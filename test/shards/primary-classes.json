@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2483,
+    "unit": 2484,
     "integration": 137,
     "bootstrap": 234,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2861,
-  "digest": "fnv1a32-40972bda",
+  "censusSize": 2862,
+  "digest": "fnv1a32-8c7b5f17",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2821,6 +2821,7 @@
     "test/wasm-service/registry-resolver.test.js": "unit",
     "test/wasm-service/resolver-precedence.test.js": "unit",
     "test/wasm-service/runtime-descriptor-validator.test.js": "unit",
+    "test/wasm-service/runtime-service-replica-handle.test.js": "unit",
     "test/wasm-service/safety-interval.test.js": "unit",
     "test/wasm-service/service-cell-v2-world-abi.test.js": "unit",
     "test/wasm-service/service-cell-world-abi.test.js": "unit",

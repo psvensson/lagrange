@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2835,
+    "ordinary": 2836,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2861,
-  "digest": "fnv1a32-d22c37bf",
+  "censusSize": 2862,
+  "digest": "fnv1a32-aaf8aade",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2820,6 +2820,7 @@
     "test/wasm-service/registry-resolver.test.js": "ordinary",
     "test/wasm-service/resolver-precedence.test.js": "ordinary",
     "test/wasm-service/runtime-descriptor-validator.test.js": "ordinary",
+    "test/wasm-service/runtime-service-replica-handle.test.js": "ordinary",
     "test/wasm-service/safety-interval.test.js": "ordinary",
     "test/wasm-service/service-cell-v2-world-abi.test.js": "external-toolchain",
     "test/wasm-service/service-cell-world-abi.test.js": "external-toolchain",

@@ -23,12 +23,12 @@
     "test-infrastructure": 175,
     "transactions": 17,
     "transport-messaging": 123,
-    "wasm-toolchain": 73
+    "wasm-toolchain": 74
   },
-  "censusSize": 2861,
-  "digest": "fnv1a32-33d71536",
+  "censusSize": 2862,
+  "digest": "fnv1a32-55a16b17",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-a8580735",
+  "observationDigest": "fnv1a32-967847b0",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2840,6 +2840,7 @@
     "test/wasm-service/registry-resolver.test.js": "wasm-toolchain",
     "test/wasm-service/resolver-precedence.test.js": "wasm-toolchain",
     "test/wasm-service/runtime-descriptor-validator.test.js": "wasm-toolchain",
+    "test/wasm-service/runtime-service-replica-handle.test.js": "wasm-toolchain",
     "test/wasm-service/safety-interval.test.js": "wasm-toolchain",
     "test/wasm-service/service-cell-v2-world-abi.test.js": "wasm-toolchain",
     "test/wasm-service/service-cell-world-abi.test.js": "wasm-toolchain",
@@ -11337,10 +11338,13 @@
         "src/config/configuration-manager.js",
         "src/control-plane/owners/service-install-catalog-contract.js",
         "src/function/function-constants.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
         "src/runtime/wasi-component-cell-runtime.js",
-        "src/runtime/wasm-component-driver.js"
+        "src/runtime/wasm-component-driver.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
       ]
     },
     "test/helm/lagrange-node-admin-default-deny.test.js": {
@@ -11944,13 +11948,16 @@
         "src/control-plane/owners/deployment-binding-contract.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/call-cell-driver-invoke.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
         "src/runtime/wasi-component-cell-runtime.js",
         "src/runtime/wasm-component-driver.js",
         "src/service/external-service-manifest.js",
-        "test/wasm-service/fixtures/call-cell-world/guest.js"
+        "test/wasm-service/fixtures/call-cell-world/guest.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
       ],
       "directories": [
         "wit"
@@ -26863,7 +26870,10 @@
     },
     "test/runtime/wasi-component-derivation.test.js": {
       "files": [
-        "src/runtime/wasi-component-cell-runtime.js"
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
       ]
     },
     "test/runtime/wasi-component-startup-budget.test.js": {
@@ -31460,10 +31470,13 @@
         "src/config/configuration-manager.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/control-plane/owners/service-install-catalog-contract.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
         "src/runtime/wasi-component-cell-runtime.js",
-        "src/runtime/wasm-component-driver.js"
+        "src/runtime/wasm-component-driver.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
       ]
     },
     "test/wasm-service/read-router.property.test.js": {
@@ -31477,6 +31490,12 @@
       "files": [
         "src/wasm-service/read-router.js",
         "src/wasm-service/wasm-service-constants.js"
+      ]
+    },
+    "test/wasm-service/runtime-service-replica-handle.test.js": {
+      "files": [
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js"
       ]
     },
     "test/wasm-service/service-cell-v2-world-abi.test.js": {
@@ -31515,10 +31534,13 @@
         "src/config/configuration-manager.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/control-plane/owners/service-install-catalog-contract.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
         "src/runtime/wasi-component-cell-runtime.js",
-        "src/runtime/wasm-component-driver.js"
+        "src/runtime/wasm-component-driver.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
       ]
     },
     "test/wasm-service/wasm-creation-bound-native.test.js": {

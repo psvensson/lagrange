@@ -108,7 +108,7 @@ documentClass: generated
 - [runtime-service-call-cell-handler.js](runtime-service-call-cell-handler.js) - A Call Cell invocation arrived (or was re-checked) after its deadline: one wait_bound_spent ERROR with how far past... (importers: many)
 - [runtime-service-creation-execution.js](runtime-service-creation-execution.js) - The handler's existing canonical execution gate. (importers: few)
 - [runtime-service-definition-resolution.js](runtime-service-definition-resolution.js) - No leading comment; first export: AUTHORITATIVE_DEFINITION_READ_AUTHORITY. (importers: few)
-- [runtime-service-generic-replica.js](runtime-service-generic-replica.js) - The handler's generic runtime-service execution. (importers: one)
+- [runtime-service-generic-replica.js](runtime-service-generic-replica.js) - The handler's generic runtime-service execution. (importers: few)
 - [runtime-service-handler-constants.js](runtime-service-handler-constants.js) - Constants for RuntimeServiceHandler. (importers: many)
 - [runtime-service-handler.js](runtime-service-handler.js) - RuntimeServiceHandler - Handles CREATE_REPLICA and REMOVE_REPLICA operations for runtime-service entities. (importers: many)
 - [runtime-service-message-dispatch.js](runtime-service-message-dispatch.js) - Message envelope dispatch for RuntimeServiceHandler. (importers: one)
