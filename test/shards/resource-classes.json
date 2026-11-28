@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2836,
+    "ordinary": 2837,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2862,
-  "digest": "fnv1a32-aaf8aade",
+  "censusSize": 2863,
+  "digest": "fnv1a32-a914b691",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1554,6 +1554,7 @@
     "test/partition/partition-write-leadership-transfer-committed.test.js": "ordinary",
     "test/partition/partition-write-leadership-transfer.test.js": "ordinary",
     "test/partition/partition-write-typed-releases.test.js": "ordinary",
+    "test/partition/partitions-durable-record-open.test.js": "ordinary",
     "test/partition/peer-admission-unparsable-address.test.js": "ordinary",
     "test/partition/pending-request-round-trip.property.test.js": "ordinary",
     "test/partition/pending-request-tracker-wait-bound-spent.test.js": "ordinary",

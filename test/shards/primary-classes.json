@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2484,
+    "unit": 2485,
     "integration": 137,
     "bootstrap": 234,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2862,
-  "digest": "fnv1a32-8c7b5f17",
+  "censusSize": 2863,
+  "digest": "fnv1a32-8a08c91a",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1555,6 +1555,7 @@
     "test/partition/partition-write-leadership-transfer-committed.test.js": "unit",
     "test/partition/partition-write-leadership-transfer.test.js": "unit",
     "test/partition/partition-write-typed-releases.test.js": "unit",
+    "test/partition/partitions-durable-record-open.test.js": "unit",
     "test/partition/peer-admission-unparsable-address.test.js": "unit",
     "test/partition/pending-request-round-trip.property.test.js": "unit",
     "test/partition/pending-request-tracker-wait-bound-spent.test.js": "unit",
