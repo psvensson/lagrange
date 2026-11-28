@@ -7,13 +7,13 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "12fd9b42a4b7e49aaeffd3eaedc86159aa2b17cf1b3f66ce5f2d778fce136b83"
+        "sha256": "87636541e90aeec4c4c4b5f3b9f21d8854949289b46f996eb96b77934a6e2b0c"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "7bcabfdbbbf82743e85d0d2413723a7cb2f4d9179bd577ce64c0c278efe246d0"
+        "sha256": "9ae7fdb404cc2b60e8f32c4b63f13e00ec993c42b1faae1dc48f3a79a0689595"
       },
       {
         "path": "test-output/analysis/madge-circular-src-scripts-test.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4002091,
-        "sha256": "7729c5ea857c1e72bd1ff810ae98acdae3129fab002104971332777a4e827963"
+        "bytes": 4011287,
+        "sha256": "a276ae4f74af586b7a817a0164869706ad45b2538138fd7ad86bbdd863807769"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "d86538d486161965577b0e78d74e2d3a0edfaf10dfda8bc020ec695518dd7844"
+        "sha256": "9852d7372ea8d788ed03aea9f79c113957069b732617c98c87418b4f028ebf2e"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "5c6b3a13ef07792cbd88b9f6e87d6ef8835658cf7fde580a84d41ad63708bf5c"
+        "sha256": "77a9c6839c164dc352a9e4102ccf59a4b06cf5fbc12f357b877616a507841d0f"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "eea588ec378354efbdf9154a666bac6a1c0788186cae982caa4372207d1598cc"
+    "inputDigest": "6cf671f5b42d6ccffb4c812a3eac1707e4071e8cf9a8620e834c7b97f58d04ce"
   },
   "reconciliation": {
     "complexity": {
@@ -73,18 +73,18 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "12fd9b42a4b7e49aaeffd3eaedc86159aa2b17cf1b3f66ce5f2d778fce136b83"
+        "sha256": "87636541e90aeec4c4c4b5f3b9f21d8854949289b46f996eb96b77934a6e2b0c"
       },
-      "declaredCount": 1707,
-      "observedCount": 1707,
-      "assignedCount": 1707
+      "declaredCount": 1706,
+      "observedCount": 1706,
+      "assignedCount": 1706
     },
     "cognitive": {
       "identity": {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "7bcabfdbbbf82743e85d0d2413723a7cb2f4d9179bd577ce64c0c278efe246d0"
+        "sha256": "9ae7fdb404cc2b60e8f32c4b63f13e00ec993c42b1faae1dc48f3a79a0689595"
       },
       "declaredCount": 155,
       "observedCount": 155,
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "d86538d486161965577b0e78d74e2d3a0edfaf10dfda8bc020ec695518dd7844"
+          "sha256": "9852d7372ea8d788ed03aea9f79c113957069b732617c98c87418b4f028ebf2e"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "5c6b3a13ef07792cbd88b9f6e87d6ef8835658cf7fde580a84d41ad63708bf5c"
+          "sha256": "77a9c6839c164dc352a9e4102ccf59a4b06cf5fbc12f357b877616a507841d0f"
         },
         "cloneGroups": 592,
         "duplicatedLines": 21028,
@@ -173,29 +173,29 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4002091,
-        "sha256": "7729c5ea857c1e72bd1ff810ae98acdae3129fab002104971332777a4e827963"
+        "bytes": 4011287,
+        "sha256": "a276ae4f74af586b7a817a0164869706ad45b2538138fd7ad86bbdd863807769"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "1d5d520a7259011d69c0e60b7ad322b7f8c2c279f975d9e8bb45b9586803ff30",
-      "moduleCount": 6594,
-      "edgeCount": 40933,
+      "sourceDigest": "19faca856ac72bc722275dbc399e467dbdff9bd5d9ef8060f38cf2e40627f429",
+      "moduleCount": 6608,
+      "edgeCount": 41034,
       "unresolvedCount": 40
     }
   },
   "assignment": {
-    "sourceSignalCount": 2398,
-    "assignedSignalCount": 2398,
-    "uniqueAssignmentCount": 2398,
-    "digest": "3c154df30f31556d2b37cfaf6b19a785f80364d446dc8ee76d18d364e1d7013f"
+    "sourceSignalCount": 2397,
+    "assignedSignalCount": 2397,
+    "uniqueAssignmentCount": 2397,
+    "digest": "326f2393509613674c5bd938f911e4e9daaacd13254cbfe27adb97076ce95a9c"
   },
   "signalCounts": {
     "cognitive": 155,
-    "complexity": 1707,
+    "complexity": 1706,
     "duplication": 440,
     "fileSize": 56,
     "lintExclusion": 40
@@ -298,7 +298,7 @@
         "duplicatedLines": 0,
         "cycleGroups": 0,
         "lintExclusions": 0,
-        "importIn": 173,
+        "importIn": 175,
         "importOut": 97,
         "score": 172
       },
@@ -320,7 +320,7 @@
         "cycleGroups": 0,
         "lintExclusions": 0,
         "importIn": 46,
-        "importOut": 95,
+        "importOut": 96,
         "score": 136
       },
       {
@@ -622,8 +622,8 @@
     "contractAmbiguity": {
       "unownedSourceBoundaryCount": 32,
       "unownedSourceFileCount": 443,
-      "unownedSourceSignalCount": 937,
-      "unownedSourceScore": 4305.8,
+      "unownedSourceSignalCount": 936,
+      "unownedSourceScore": 4301.8,
       "unownedSourceBoundaries": [
         {
           "boundary": "src/control-plane",
@@ -695,8 +695,8 @@
             "src/query"
           ],
           "fileCount": 23,
-          "signalCount": 48,
-          "score": 220,
+          "signalCount": 47,
+          "score": 216,
           "topPaths": [
             "src/query/distributed/distributed-transaction-settlement.js",
             "src/query/distributed/distributed-write-coordinator.js",
@@ -1397,8 +1397,8 @@
       "cloneTouches": 60,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 65,
-      "importOut": 456,
+      "importIn": 67,
+      "importOut": 457,
       "score": 274.2,
       "topPaths": [
         "test/query/deferred-hash.test.js",
@@ -1417,8 +1417,8 @@
         "src/query"
       ],
       "fileCount": 23,
-      "signalCount": 48,
-      "complexity": 42,
+      "signalCount": 47,
+      "complexity": 41,
       "cognitive": 5,
       "oversizedFiles": 1,
       "duplicatedLines": 0,
@@ -1426,8 +1426,8 @@
       "cycleGroups": 0,
       "lintExclusions": 0,
       "importIn": 162,
-      "importOut": 169,
-      "score": 220,
+      "importOut": 173,
+      "score": 216,
       "topPaths": [
         "src/query/distributed/distributed-transaction-settlement.js",
         "src/query/distributed/distributed-write-coordinator.js",
@@ -1593,7 +1593,7 @@
       "cloneTouches": 0,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 173,
+      "importIn": 175,
       "importOut": 97,
       "score": 172,
       "topPaths": [
@@ -1622,7 +1622,7 @@
       "cycleGroups": 0,
       "lintExclusions": 0,
       "importIn": 56,
-      "importOut": 95,
+      "importOut": 96,
       "score": 171.6,
       "topPaths": [
         "src/admin/admin-websocket-message-dispatch-methods.js",
@@ -1678,7 +1678,7 @@
       "cycleGroups": 0,
       "lintExclusions": 0,
       "importIn": 46,
-      "importOut": 95,
+      "importOut": 96,
       "score": 136,
       "topPaths": [
         "src/query/query-executor-write-retry-routing.js",
@@ -2208,7 +2208,7 @@
       "cloneTouches": 0,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 733,
+      "importIn": 736,
       "importOut": 44,
       "score": 56,
       "topPaths": [
@@ -2979,7 +2979,7 @@
       "cycleGroups": 0,
       "lintExclusions": 0,
       "importIn": 8,
-      "importOut": 26,
+      "importOut": 27,
       "score": 12,
       "topPaths": [
         "src/entrypoint-runtime-admin-composition.js"
@@ -4305,14 +4305,13 @@
           "test/bootstrap/node-joining-control-plane-readiness-wiring.test.js",
           "test/bootstrap/node-joining-service-final-sql-runtime-handoff.test.js",
           "test/bootstrap/shared/startup-sql-runtime-handoff.test.js",
-          "test/cdc/current-epoch-propagation.integration.test.js"
+          "test/bootstrap/transaction-telemetry-production-scenarios.js"
         ],
         "ownerAreas": [
           "scripts/run-owner-complexity-sql-query-engine-owner-sql-query-planning-execution-scenarios.js",
           "solve/quests",
           "src/query",
-          "test/bootstrap",
-          "test/cdc"
+          "test/bootstrap"
         ],
         "engagementPaths": [
           "src/query/sql-query-engine-provision-target-methods.js",
