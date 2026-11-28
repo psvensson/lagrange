@@ -406,17 +406,25 @@ test('DistributedTransactionCoordinator - uses injected workflow coordinator',
     );
   });
 
+// Superseded (PO-2, D7): only a recorded COMMIT decision resumes the commit
+// lane; an undecided PREPARED row (or an expired live undecided PREPARED
+// transaction encountered by the recovery sweep) rolls back after its deadline.
 test('DistributedTransactionCoordinator - recovery replay resumes commit lane',
   async (t) => {
     const prepareCalls = [];
     const commitCalls = [];
+    const rollbackCalls = [];
     const persistedStatuses = [];
     const coordinator = createTestTransactionCoordinator({
+      now: () => 1000,
       prepareParticipant: async (sessionId, partitionId) => {
         prepareCalls.push(`${sessionId}:${partitionId}`);
       },
       commitParticipant: async (sessionId, partitionId) => {
         commitCalls.push(`${sessionId}:${partitionId}`);
+      },
+      rollbackParticipant: async (sessionId, partitionId) => {
+        rollbackCalls.push(`${sessionId}:${partitionId}`);
       },
       persistTransaction: async (record) => {
         persistedStatuses.push(record.status);
@@ -424,20 +432,37 @@ test('DistributedTransactionCoordinator - recovery replay resumes commit lane',
     });
 
     discoverWithAuthority(coordinator, {
-      transactions: [{
-        transaction_id: 'tx-recover-commit-1',
-        session_id: 'recover-commit-1',
-        status: TRANSACTION_STATUS.PREPARED,
-        transaction_epoch: 1,
-        timeout_deadline: 100,
-        participant_set_text: JSON.stringify([
-          ['tx-recover-commit-1:p1', 'p1'],
-          ['tx-recover-commit-1:p2', 'p2'],
-        ]),
-        ...frozenTransactionDecision(2),
-        created_at: 1,
-        updated_at: 1,
-      }],
+      transactions: [
+        {
+          transaction_id: 'tx-recover-commit-1',
+          ...recordedCommit('tx-recover-commit-1', ['p1', 'p2']),
+          session_id: 'recover-commit-1',
+          status: TRANSACTION_STATUS.PREPARED,
+          transaction_epoch: 1,
+          timeout_deadline: 100,
+          participant_set_text: JSON.stringify([
+            ['tx-recover-commit-1:p1', 'p1'],
+            ['tx-recover-commit-1:p2', 'p2'],
+          ]),
+          ...frozenTransactionDecision(2),
+          created_at: 1,
+          updated_at: 1,
+        },
+        {
+          transaction_id: 'tx-recover-undecided-prepared-1',
+          session_id: 'recover-undecided-prepared-1',
+          status: TRANSACTION_STATUS.PREPARED,
+          transaction_epoch: 1,
+          timeout_deadline: 100,
+          participant_set_text: JSON.stringify([
+            ['tx-recover-undecided-prepared-1:p1', 'p1'],
+            ['tx-recover-undecided-prepared-1:p2', 'p2'],
+          ]),
+          ...frozenTransactionDecision(2),
+          created_at: 1,
+          updated_at: 1,
+        },
+      ],
       participants: [
         {
           participant_id: 'tx-recover-commit-1:p1',
@@ -461,17 +486,86 @@ test('DistributedTransactionCoordinator - recovery replay resumes commit lane',
           created_at: 1,
           updated_at: 1,
         },
+        {
+          participant_id: 'tx-recover-undecided-prepared-1:p1',
+          transaction_id: 'tx-recover-undecided-prepared-1',
+          partition_id: 'p1',
+          status: TRANSACTION_STATUS.PREPARED,
+          prepared_digest: RECOVERY_PREPARE_EVIDENCE.preparedDigest,
+          prepare_index: RECOVERY_PREPARE_EVIDENCE.prepareIndex,
+          prepare_term: RECOVERY_PREPARE_EVIDENCE.prepareTerm,
+          created_at: 1,
+          updated_at: 1,
+        },
+        {
+          participant_id: 'tx-recover-undecided-prepared-1:p2',
+          transaction_id: 'tx-recover-undecided-prepared-1',
+          partition_id: 'p2',
+          status: TRANSACTION_STATUS.PREPARED,
+          prepared_digest: RECOVERY_PREPARE_EVIDENCE.preparedDigest,
+          prepare_index: RECOVERY_PREPARE_EVIDENCE.prepareIndex,
+          prepare_term: RECOVERY_PREPARE_EVIDENCE.prepareTerm,
+          created_at: 1,
+          updated_at: 1,
+        },
       ],
     });
 
     const recovery = await coordinator.resumeRecoveredTransactions();
-    t.equal(recovery.totalRecovered, 1);
-    t.equal(recovery.resumed, 1);
+    t.equal(recovery.totalRecovered, 2);
+    t.equal(recovery.resumed, 2);
     t.equal(recovery.failed, 0);
     t.same(prepareCalls, []);
     t.same(commitCalls.sort(), ['recover-commit-1:p1', 'recover-commit-1:p2']);
+    t.same(rollbackCalls.sort(), [
+      'recover-undecided-prepared-1:p1',
+      'recover-undecided-prepared-1:p2',
+    ]);
     t.ok(persistedStatuses.includes(TRANSACTION_STATUS.COMMITTED));
+    t.ok(persistedStatuses.includes(TRANSACTION_STATUS.ROLLED_BACK));
     t.equal(coordinator.hasActiveTransaction('recover-commit-1'), false);
+    t.equal(coordinator.hasActiveTransaction('recover-undecided-prepared-1'), false);
+
+    // Live-owner sweep of an expired undecided PREPARED transaction rolls back
+    // rather than constructing a new COMMIT decision after timeout.
+    let liveNow = 1000;
+    const liveCommits = [];
+    const liveRollbacks = [];
+    const liveDecisions = [];
+    const liveCoordinator = createTestTransactionCoordinator({
+      now: () => liveNow,
+      transactionBudgetMs: 50,
+      beginParticipant: async () => {},
+      commitParticipant: async (sessionId, partitionId) => {
+        liveCommits.push(`${sessionId}:${partitionId}`);
+      },
+      rollbackParticipant: async (sessionId, partitionId) => {
+        liveRollbacks.push(`${sessionId}:${partitionId}`);
+      },
+      persistTransactionDecision: async (record) => {
+        liveDecisions.push(record.decision);
+      },
+    });
+    await liveCoordinator.begin('live-expired-prepared');
+    await liveCoordinator.enlistParticipants('live-expired-prepared', ['p1']);
+    const liveTx = liveCoordinator.workflowCoordinator.getWorkflowByOwnerKey(
+      'live-expired-prepared',
+    );
+    await liveCoordinator.freezeParticipantSet(liveTx);
+    liveTx.status = TRANSACTION_STATUS.PREPARED;
+    liveTx.participants.get('p1').status = TRANSACTION_STATUS.PREPARED;
+    liveTx.participants.get('p1').preparedDigest =
+      RECOVERY_PREPARE_EVIDENCE.preparedDigest;
+    liveNow = 2000;
+    const liveSweep = await liveCoordinator.runRecoverySweep();
+    t.equal(liveSweep.swept, 1);
+    t.equal(liveSweep.resolved, 1);
+    t.equal(liveSweep.results[0].sweepPath, 'ROLLBACK');
+    t.equal(liveSweep.results[0].statusAfter, TRANSACTION_STATUS.ROLLED_BACK);
+    t.same(liveCommits, []);
+    t.same(liveRollbacks, ['live-expired-prepared:p1']);
+    t.same(liveDecisions, ['ROLLBACK']);
+    t.equal(liveCoordinator.hasActiveTransaction('live-expired-prepared'), false);
   });
 
 // Superseded (TX1 seam D, S2; design 9.2 row

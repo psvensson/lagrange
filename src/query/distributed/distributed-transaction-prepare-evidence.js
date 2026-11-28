@@ -1,7 +1,9 @@
 /**
- * The single positive PREPARE-evidence predicate shared by live decision
- * formation and restart recovery. A coordinator may record COMMIT only when
- * every participant supplied all three durable coordinates.
+ * The single positive PREPARE-evidence predicate of a participant's PREPARE
+ * answer, shared by the participant wire and the coordinator's decision
+ * formation. A coordinator may record COMMIT only when every participant's
+ * answer supplied all three coordinates; the decision record then carries
+ * each prepared digest, the one durable record of it.
  */
 
 import {copyStrictOwnDataRecord} from '../../utils/strict-own-data.js';

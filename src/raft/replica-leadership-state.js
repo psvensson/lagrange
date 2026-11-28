@@ -50,6 +50,19 @@ function endReplicaLeadershipTenure(replica) {
   replica.leadershipTenure = null;
 }
 
+/**
+ * The term-start barrier of a leadership tenure: the replica leads, its core
+ * applied past the index it held when it became leader (every entry of the
+ * earlier terms is applied here), at the tenure's own term. One predicate for
+ * every owner that waits for it (placement custody, recovery discovery).
+ * @param {Object} status - The replica's consensus status (raft.readStatus()).
+ * @param {Object} tenure - The live leadershipTenure token.
+ * @return {boolean} Whether the tenure's term start is applied here.
+ */
+function isTenureTermStartApplied(status, tenure) {
+  return status.currentTermApplied === true && status.term === tenure.term;
+}
+
 function renewReplicaLeadershipTenureOnTerm(replica, term) {
   const observedTerm = Number(term);
   if (replica.isLeader !== true || !Number.isFinite(observedTerm) ||
@@ -211,5 +224,6 @@ export {
   applyReplicaLeadership,
   applyReplicaDemotion,
   endReplicaLeadershipTenure,
+  isTenureTermStartApplied,
   wireReplicaLifecycleEvents,
 };

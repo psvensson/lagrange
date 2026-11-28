@@ -1,0 +1,112 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "coordinator-row-propagation-stop",
+  "status": "pass",
+  "testFileDigests": {
+    "test/partition/coordinator-row-cdc-policy.test.js": "dbbe80c4ea8427b56eedb3f928d9cbb906a0e6fdde1e84c58124428fb1965184",
+    "test/query/transaction-recovery-local-replica-discovery.test.js": "9ea58946e9e1f672ff1075cbcec25f03f4af32ea42889f90f2ef2df4144cba98",
+    "test/integration/transaction-recovery-local-replica-discovery.integration.test.js": "625fadea1b285c688619fed083c41586e94b482988a431e9bd227c5512a7cbed",
+    "test/integration/transaction-coordinator-restart.integration.test.js": "e9198a15a6974e2eb7f377124a54776a12d1cd13ea1671077c65448d8f966780"
+  },
+  "generatedAt": "2026-11-28T18:43:31.764Z",
+  "receipts": [
+    {
+      "id": "W1-no-obligation-no-cache-row",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^W1: .*$\" test/partition/coordinator-row-cdc-policy.test.js",
+      "detail": "Committed coordinator writes to sql_transactions and sql_transaction_participants record zero durable CDC obligations and apply zero rows to SystemTableCache.",
+      "testFile": "test/partition/coordinator-row-cdc-policy.test.js"
+    },
+    {
+      "id": "W2-policy-lists",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^W2: .*$\" test/partition/coordinator-row-cdc-policy.test.js",
+      "detail": "Both coordinator tables use CONTROL_NO_INTERNAL_PROPAGATION: omitted from cache hydration, omitted from partition CDC propagation subscribers, and not obligation-recorded.",
+      "testFile": "test/partition/coordinator-row-cdc-policy.test.js"
+    },
+    {
+      "id": "W3-bounded-discovery-pass",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^W3: .*$\" test/query/transaction-recovery-local-replica-discovery.test.js",
+      "detail": "One recovery discovery pass examines only open non-terminal rows via idx_sql_transactions_status (<= 256 per replica per pass), never O(history) terminal rows.",
+      "testFile": "test/query/transaction-recovery-local-replica-discovery.test.js"
+    },
+    {
+      "id": "W4-no-replica-no-discovery",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^W4: .*$\" test/query/transaction-recovery-local-replica-discovery.test.js",
+      "detail": "An engine on a node hosting no local replica of sql_transactions discovers nothing and issues zero authoritative owner reads regardless of cache contents.",
+      "testFile": "test/query/transaction-recovery-local-replica-discovery.test.js"
+    },
+    {
+      "id": "G1-follower-holders-discover",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^G1: .*$\" test/integration/transaction-recovery-local-replica-discovery.integration.test.js",
+      "detail": "When the leader replica holder runs no active engine yet, follower replica holders discover from their own local replicas with zero cached rows and complete the transaction across the three-replica participant group.",
+      "testFile": "test/integration/transaction-recovery-local-replica-discovery.integration.test.js"
+    },
+    {
+      "id": "G3-failing-row-isolated-and-sweep-starts",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^G3: .*$\" test/query/transaction-recovery-local-replica-discovery.test.js",
+      "detail": "An unrestorable row is reported with its transaction identity on every pass without blocking other rows, and activation still starts the periodic recovery sweep.",
+      "testFile": "test/query/transaction-recovery-local-replica-discovery.test.js"
+    },
+    {
+      "id": "Q2-owed-rows-not-driven-and-reported",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^Q2: .*$\" test/partition/coordinator-row-cdc-policy.test.js",
+      "detail": "Pre-existing owed obligations on coordinator partitions transition immediately to DRIVE.NOT_RECORDED without delivery or retry, never refuse write admission, and are reported via getCDCSubscriptionDiagnostics().undrivenOwedObligations.",
+      "testFile": "test/partition/coordinator-row-cdc-policy.test.js"
+    },
+    {
+      "id": "RW1-RF-idempotent-redrive",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^RW1/RF: .*$\" test/integration/transaction-recovery-local-replica-discovery.integration.test.js",
+      "detail": "A decided transaction abandoned before fan-out is discovered by multiple replica-hosting engines; concurrent re-drives apply the decision exactly once on every participant replica.",
+      "testFile": "test/integration/transaction-recovery-local-replica-discovery.integration.test.js"
+    },
+    {
+      "id": "RW2-open-row-rolled-back",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^RW2: .*$\" test/integration/transaction-recovery-local-replica-discovery.integration.test.js",
+      "detail": "An undecided OPEN transaction abandoned past its deadline is discovered from a local replica, frozen, and rolled back across all participant replicas.",
+      "testFile": "test/integration/transaction-recovery-local-replica-discovery.integration.test.js"
+    },
+    {
+      "id": "RW3-held-discoverer-changes-nothing",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^RW3: .*$\" test/integration/transaction-recovery-local-replica-discovery.integration.test.js",
+      "detail": "A discoverer held at its first authoritative owner read while another replica holder completes the transaction observes the settled owner upon release and writes zero mutations.",
+      "testFile": "test/integration/transaction-recovery-local-replica-discovery.integration.test.js"
+    },
+    {
+      "id": "RW4-owner-unavailable-held",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^RW4: .*$\" test/query/transaction-recovery-local-replica-discovery.test.js",
+      "detail": "When the authoritative partition owner cannot be read, a discovered obligation is held with zero writes and zero participant requests and retained for later sweeps.",
+      "testFile": "test/query/transaction-recovery-local-replica-discovery.test.js"
+    },
+    {
+      "id": "RW5-own-transaction-not-restored",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^RW5: .*$\" test/query/transaction-recovery-local-replica-discovery.test.js",
+      "detail": "An in-flight transaction on its own coordinator engine is never enrolled by that node's discovery pass and commits to each participant once.",
+      "testFile": "test/query/transaction-recovery-local-replica-discovery.test.js"
+    },
+    {
+      "id": "lagging-follower-no-write",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^lagging follower: .*$\" test/query/transaction-recovery-local-replica-discovery.test.js",
+      "detail": "A stale non-terminal row discovered on a lagging follower replica is re-read from the authoritative owner, observed settled, and causes zero writes and zero participant requests.",
+      "testFile": "test/query/transaction-recovery-local-replica-discovery.test.js"
+    },
+    {
+      "id": "tx1-restart-milestone-local-replica-discovery",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^TX1 restart milestone: .*$\" test/integration/transaction-coordinator-restart.integration.test.js",
+      "detail": "The TX1 restart milestone recovers a recorded COMMIT decision after participant leadership transfer by discovering from the restarted coordinator's local sql_transactions replica with zero cached coordinator rows.",
+      "testFile": "test/integration/transaction-coordinator-restart.integration.test.js"
+    }
+  ]
+}

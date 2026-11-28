@@ -76,10 +76,11 @@ function hasTimeoutFailure(failedParticipants) {
 }
 
 /**
- * Resolve prepare-stage participant keys: every participant whose PREPARE
- * evidence this coordinator has not retained (a PREPARED participant row
- * recovered without its digest is asked again under the same identity; the
- * participant answers a PREPARED row from the row).
+ * Resolve prepare-stage participant keys: every participant this
+ * coordinator does not hold PREPARED. A live participant is PREPARED here
+ * only after this coordinator validated its PREPARE answer and retained its
+ * digest; a transaction recovered from rows is never prepared (recovery
+ * rolls it back or follows its recorded decision).
  * @param {Object} tx - Transaction state.
  * @return {string[]} Participant keys.
  * @private
@@ -90,8 +91,7 @@ function getPrepareParticipantKeys(tx) {
     .filter(
       (participant) =>
         participant.status !== PARTICIPANT_STATUS.COMMITTED &&
-        !(participant.status === PARTICIPANT_STATUS.PREPARED &&
-          participant.prepareEvidenceRetained === true),
+        participant.status !== PARTICIPANT_STATUS.PREPARED,
     )
     .map((participant) => participant.partitionId)
     .sort();

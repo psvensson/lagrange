@@ -16,6 +16,14 @@ import {createTransactionPersistenceGateway} from
 
 // Initialize configuration for tests
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
+import {isSweepEligibleTransactionRow} from
+  '../../src/query/distributed/distributed-transaction-recovery.js';
+import {
+  coordinatorReplicaOf,
+  coordinatorTableDb,
+  hostedCoordinatorReplicasOf,
+  insertCoordinatorRows,
+} from '../test-helpers/coordinator-table-replica-fixture.js';
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
 const config = ConfigurationManager.getInstance();
 config.initialize();
@@ -382,7 +390,8 @@ test('Transaction - getTransactionPartition returns bound partition', async (t) 
 });
 
 test('Transaction recovery settlement predicate requires all participants terminal ' +
-  'in filterEligibleRecoveryRows and recoverDistributedTransactionStateFromCache',
+  'in isSweepEligibleTransactionRow and recoverFromSystemTables; status-only discovery ' +
+  'never reads a terminal row',
 async (t) => {
   // Produce a real owner-built COMMITTED coordinator row + participant row via the
   // canonical coordinator commit path.
@@ -450,43 +459,43 @@ async (t) => {
   ];
 
   for (const scenario of scenarios) {
-    const systemCache = createMockSystemCache([], []);
-    systemCache.applySystemTableChange('sql_transactions', 'INSERT', committedTxRow);
-    for (const participantRow of scenario.participants) {
-      systemCache.applySystemTableChange(
-        'sql_transaction_participants',
-        'INSERT',
-        participantRow,
-      );
-    }
     const recoveryGateway = createTransactionPersistenceGateway();
     t.teardown(() => recoveryGateway.db.close());
+    const replicaDb = coordinatorTableDb();
+    t.teardown(() => replicaDb.close());
+    insertCoordinatorRows(replicaDb, [committedTxRow]);
     const recoveryEngine = new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       controlPlaneSystemTableGateway: recoveryGateway,
-      systemCache,
+      cdcIntegrationService: hostedCoordinatorReplicasOf([
+        coordinatorReplicaOf(replicaDb, {leads: true})]),
       now: () => now,
       autoStartDistributedTransactionRecovery: false,
     });
     t.teardown(() => recoveryEngine.shutdown());
 
-    const filtered = recoveryEngine.filterEligibleRecoveryRows(
-      [committedTxRow],
-      now,
-    );
     t.equal(
-      filtered.transactions.length > 0,
+      isSweepEligibleTransactionRow(committedTxRow, now, scenario.participants),
       scenario.expectedEligible,
-      `filterEligibleRecoveryRows: ${scenario.name}`,
+      `isSweepEligibleTransactionRow: ${scenario.name}`,
     );
 
-    recoveryEngine.recoverDistributedTransactionStateFromCache();
+    recoveryEngine.transactionCoordinator.recoverFromSystemTables({
+      transactions: [committedTxRow],
+      participants: scenario.participants,
+      writeOperations: [],
+    });
     t.equal(
       recoveryEngine.transactionCoordinator.recoveredTransactionIds.has(
         committedTxRow.transaction_id,
       ),
       scenario.expectedEligible,
-      `recoverDistributedTransactionStateFromCache: ${scenario.name}`,
+      `recoverFromSystemTables: ${scenario.name}`,
+    );
+    t.same(
+      recoveryEngine.loadDistributedTransactionRecoveryState().transactions,
+      [],
+      `status-only discovery never reads the terminal row: ${scenario.name}`,
     );
   }
 });

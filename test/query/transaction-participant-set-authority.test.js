@@ -11,11 +11,11 @@ import {
 import {
   isFullyTerminalTransactionRow,
 } from '../../src/query/distributed/distributed-transaction-recovery-authority.js';
-import {TRANSACTION_OPERATION_KIND} from
-  '../../src/diagnostics/transaction-telemetry-collection.js';
 import {transactionSampleOf} from '../diagnostics/transaction-telemetry-sample-reader.js';
 
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
+import {coordinatorReplicaOf, hostedCoordinatorReplicasOf} from
+  '../test-helpers/coordinator-table-replica-fixture.js';
 const logger = {debug() {}, warn() {}, error() {}};
 const deferred = () => {
   let resolve;
@@ -397,9 +397,9 @@ test('R2 sweep discovery: live undecided waits for deadline while decided rows s
       controlPlaneSystemTableGateway: gateway,
     });
     await engine.waitForDistributedTransactionRecoveryReplay();
-    engine.systemCache = {
-      getAll: (tableName) => gateway.rows(tableName),
-    };
+    // The engine's node leads the coordinator table: its replica is the store.
+    engine.cdcIntegrationService = hostedCoordinatorReplicasOf([
+      coordinatorReplicaOf(gateway.db, {leads: true})]);
     const coordinator = engine.transactionCoordinator;
     coordinator.now = () => now;
     coordinator.loadRecoveryStateForSweep = () =>
@@ -436,7 +436,7 @@ test('R2 sweep discovery: live undecided waits for deadline while decided rows s
     );
   });
 
-test('restart cache recovery filters already-terminal rows and authoritative recovery never downgrades terminal status',
+test('restart recovery filters already-terminal rows and authoritative recovery never downgrades terminal status',
   async (t) => {
     const now = 5000;
     const gateway = createTransactionPersistenceGateway();
@@ -470,30 +470,22 @@ test('restart cache recovery filters already-terminal rows and authoritative rec
       updated_at: 1,
     });
 
-    const cacheTables = new Set([
-      'sql_transactions',
-      'sql_transaction_participants',
-      'sql_write_operations',
-    ]);
-    const cache = {
-      getAll: (tableName) => cacheTables.has(tableName) ? gateway.rows(tableName) : [],
-      find: () => [],
-    };
     const engine = new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       controlPlaneSystemTableGateway: gateway,
-      systemCache: cache,
+      cdcIntegrationService: hostedCoordinatorReplicasOf([
+        coordinatorReplicaOf(gateway.db, {leads: true})]),
       logger,
       now: () => now,
       autoStartDistributedTransactionRecovery: false,
     });
     t.after(() => engine.shutdown());
 
-    // 1. Cache recovery filters by isSweepEligibleTransactionRow: terminal rows are never enrolled.
-    engine.recoverDistributedTransactionStateFromCache();
-    assert.equal(engine.transactionStateRecovered, true);
+    // 1. Restart discovery reads the node's replica: terminal rows are never enrolled.
+    const restart = await engine.activateDistributedTransactionRecovery();
+    assert.equal(restart.totalRecovered, 0);
     assert.equal(engine.transactionCoordinator.recoveredTransactionIds.size, 0,
-      'already-terminal rows in cache must never be enrolled as active recovery obligations');
+      'already-terminal durable rows must never be enrolled as active recovery obligations');
 
     // 2. Direct recoverFromSystemTables also skips fully terminal rows when all participants match.
     engine.transactionCoordinator.recoverFromSystemTables({
@@ -623,7 +615,12 @@ test('Optimization 5C: zero-participant COMMIT persists COMMITTED atomically wit
     assert.equal(submissions.settlement, 0);
   });
 
-test('Optimization 5C: executeWriteStatement overlaps participant ACTIVE upsert with executeWrite and COMMIT overlaps read-only release with COMMITTED status',
+// Superseded by quest transaction-redundant-progress-writes: the ACTIVE
+// participant row is no longer written, so the statement has nothing to
+// overlap with executeWrite. What the witness kept: write-operation rows are
+// persisted only after executeWrite settles, and COMMIT overlaps the
+// read-only release with the COMMITTED status.
+test('Optimization 5C: executeWriteStatement writes no participant row, persists its write outcome only after executeWrite settles, and COMMIT overlaps read-only release with COMMITTED status',
   async (t) => {
     const gateway = createTransactionPersistenceGateway();
     t.after(() => gateway.db.close());
@@ -635,19 +632,8 @@ test('Optimization 5C: executeWriteStatement overlaps participant ACTIVE upsert 
     });
     t.after(() => engine.shutdown());
     const coordinator = engine.transactionCoordinator;
-
-    const activePersistStarted = deferred();
-    const releaseActivePersist = deferred();
-    const baseSubmit = gateway.submitMutation.bind(gateway);
-    gateway.submitMutation = async (mutation, options) => {
-      if (mutation.tableName === 'sql_transaction_participants' &&
-          mutation.data?.status === undefined &&
-          mutation.row?.status === 'ACTIVE') {
-        activePersistStarted.resolve();
-        await releaseActivePersist.promise;
-      }
-      return baseSubmit(mutation, options);
-    };
+    const participantRowWrites = () => gateway.mutations.filter((mutation) =>
+      mutation.tableName === 'sql_transaction_participants').length;
 
     coordinator.beginParticipant = async () => {};
     coordinator.prepareParticipant = async (_s, partitionId) => ({
@@ -673,26 +659,29 @@ test('Optimization 5C: executeWriteStatement overlaps participant ACTIVE upsert 
       async ({enlist}) => enlist(['p-ro']),
     );
 
-    let sawActiveInFlightDuringWrite = false;
-    let writeOutcomeBeforePersistReleased = 0;
+    const writeStarted = deferred();
+    const releaseWrite = deferred();
+    let writeOutcomeRowsDuringWrite = null;
     const writePromise = coordinator.executeWriteStatement(
       'overlap-tx',
       {operationId: 'op-overlap-1', sql: 'UPDATE t SET v = 1 WHERE id = 1', partitionIds: ['p-rw']},
       async () => {
-        await activePersistStarted.promise;
-        sawActiveInFlightDuringWrite = true;
-        writeOutcomeBeforePersistReleased = gateway.rows('sql_write_operations').length;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        writeOutcomeRowsDuringWrite = gateway.rows('sql_write_operations').length;
         return {success: true, affectedRows: 1};
       },
     );
-    await activePersistStarted.promise;
-    releaseActivePersist.resolve();
+    await writeStarted.promise;
+    assert.equal(participantRowWrites(), 0,
+      'no sql_transaction_participants write while the statement runs');
+    releaseWrite.resolve();
     const written = await writePromise;
     assert.equal(written.success, true);
-    assert.equal(sawActiveInFlightDuringWrite, true,
-      'upsertParticipant(ACTIVE) must start concurrently with executeWrite');
-    assert.equal(writeOutcomeBeforePersistReleased, 0,
-      'sql_write_operations persistence waits until concurrent upsertParticipant(ACTIVE) and executeWrite settle');
+    assert.equal(writeOutcomeRowsDuringWrite, 0,
+      'sql_write_operations persistence waits until executeWrite settles');
+    assert.equal(participantRowWrites(), 0,
+      'the statement writes no participant row: the manifest is the admitted set');
     assert.equal(
       coordinator.getTransaction('overlap-tx').writeOperations[0].status,
       'SUCCEEDED',
@@ -710,7 +699,13 @@ test('Optimization 5C: executeWriteStatement overlaps participant ACTIVE upsert 
     assert.deepEqual(roRollbacks, ['p-ro']);
   });
 
-test('Finding 1B: parallel ACTIVE persistence waits for all siblings before releasing session queue, CAS-guards upsertParticipant rollback against PREPARED state, and deduplicates overlapped read-only release on status persist failure',
+// Superseded by quest transaction-redundant-progress-writes: parts 1-2 of the
+// original witnessed a failed, delayed or late-rejected ACTIVE participant
+// write; that write no longer exists. Kept: a write promotes read-only
+// participants without a second BEGIN (the in-memory begin gate) and without
+// a participant row, and an overlapped read-only release is not duplicated
+// when setTransactionStatus(COMMITTED) rejects.
+test('Finding 1B: a write promotes read-only participants without a second BEGIN or a participant row, and deduplicates overlapped read-only release on status persist failure',
   async (t) => {
     const gateway = createTransactionPersistenceGateway();
     t.after(() => gateway.db.close());
@@ -723,25 +718,9 @@ test('Finding 1B: parallel ACTIVE persistence waits for all siblings before rele
     t.after(() => engine.shutdown());
     const coordinator = engine.transactionCoordinator;
 
-    const p2ActiveStarted = deferred();
-    const releaseP2Active = deferred();
-    let failP1ActiveOnce = true;
-    let blockP2ActiveOnce = true;
     let failCommittedStatusOnce = false;
     const baseSubmit = gateway.submitMutation.bind(gateway);
     gateway.submitMutation = async (mutation, options) => {
-      if (mutation.tableName === 'sql_transaction_participants' &&
-          mutation.row?.status === 'ACTIVE') {
-        if (mutation.row.partition_id === 'p1' && failP1ActiveOnce) {
-          failP1ActiveOnce = false;
-          throw new Error('p1 ACTIVE persistence failed');
-        }
-        if (mutation.row.partition_id === 'p2' && blockP2ActiveOnce) {
-          blockP2ActiveOnce = false;
-          p2ActiveStarted.resolve();
-          await releaseP2Active.promise;
-        }
-      }
       if (failCommittedStatusOnce &&
           mutation.tableName === 'sql_transactions' &&
           mutation.data?.status === 'COMMITTED') {
@@ -751,16 +730,15 @@ test('Finding 1B: parallel ACTIVE persistence waits for all siblings before rele
       return baseSubmit(mutation, options);
     };
 
-    const preparedPartitions = [];
-    coordinator.beginParticipant = async () => {};
-    coordinator.prepareParticipant = async (_s, partitionId) => {
-      preparedPartitions.push(partitionId);
-      return {
-        preparedDigest: `digest-${partitionId}`.padEnd(64, '0'),
-        prepareIndex: 1,
-        prepareTerm: 1,
-      };
+    const begins = [];
+    coordinator.beginParticipant = async (_s, partitionId) => {
+      begins.push(partitionId);
     };
+    coordinator.prepareParticipant = async (_s, partitionId) => ({
+      preparedDigest: `digest-${partitionId}`.padEnd(64, '0'),
+      prepareIndex: 1,
+      prepareTerm: 1,
+    });
     coordinator.commitParticipant = async () => {};
 
     const roReleaseStarted = deferred();
@@ -780,90 +758,25 @@ test('Finding 1B: parallel ACTIVE persistence waits for all siblings before rele
       async ({enlist}) => enlist(['p1', 'p2', 'p-ro']),
     );
 
-    // 1. Write promotes p1 and p2 from readOnlyParticipants; p1 ACTIVE persist rejects immediately while p2 is delayed.
-    let writeSettled = false;
-    const writePromise = coordinator.executeWriteStatement(
-      'f1b-tx',
-      {
-        operationId: 'op-f1b-1',
-        sql: 'UPDATE t SET v = 1',
-        partitionIds: ['p1', 'p2'],
-      },
-      async () => ({success: true, affectedRows: 2}),
-    ).finally(() => {
-      writeSettled = true;
-    });
-
-    await p2ActiveStarted.promise;
-    let p2ActiveReleased = false;
-    let queuedProbeRan = false;
-    let commitStartedBeforeP2Settled = false;
-    const queuedProbe = coordinator.runTransactionOperation('f1b-tx',
-      TRANSACTION_OPERATION_KIND.COMMIT, async () => {
-        commitStartedBeforeP2Settled = !p2ActiveReleased;
-        queuedProbeRan = true;
-      });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      writeSettled,
-      false,
-      'executeWriteStatement must hold the session queue until delayed sibling p2 ACTIVE persistence settles',
-    );
-    assert.equal(
-      queuedProbeRan,
-      false,
-      'next queued session operation must not start while p2 ACTIVE persistence is still in flight',
-    );
-
-    p2ActiveReleased = true;
-    releaseP2Active.resolve();
-    await assert.rejects(writePromise, /p1 ACTIVE persistence failed/u);
-    await queuedProbe;
-    assert.equal(queuedProbeRan, true);
-    assert.equal(commitStartedBeforeP2Settled, false);
-
-    // 2. Even if a delayed upsertParticipant(ACTIVE) rejects after a participant advanced to PREPARED,
-    // upsertParticipant must not clobber PREPARED back to stale ACTIVE.
+    // 1. The write promotes p1 and p2 from readOnlyParticipants.
+    for (const operationId of ['op-f1b-1', 'op-f1b-2']) {
+      const written = await coordinator.executeWriteStatement(
+        'f1b-tx',
+        {operationId, sql: 'UPDATE t SET v = 1', partitionIds: ['p1', 'p2']},
+        async () => ({success: true, affectedRows: 2}),
+      );
+      assert.equal(written.success, true);
+    }
+    assert.deepEqual(begins.sort(), ['p-ro', 'p1', 'p2'],
+      'each participant is begun exactly once across the read and both writes');
+    assert.equal(gateway.mutations.filter((mutation) =>
+      mutation.tableName === 'sql_transaction_participants').length, 0,
+    'no participant row before the PREPARE evidence');
     const tx = coordinator.workflowCoordinator.getWorkflowByOwnerKey('f1b-tx');
-    const staleActiveGate = deferred();
-    const origPersistParticipant = coordinator.workflowCoordinator.persistParticipant;
-    let interceptStaleP2 = true;
-    coordinator.workflowCoordinator.persistParticipant = async (participant) => {
-      if (interceptStaleP2 &&
-          participant.partitionId === 'p2' &&
-          participant.status === 'ACTIVE') {
-        interceptStaleP2 = false;
-        await staleActiveGate.promise;
-        throw new Error('late stale ACTIVE persistence rejection');
-      }
-      return origPersistParticipant(participant);
-    };
-    const lateStaleActiveUpsert = coordinator.workflowCoordinator.upsertParticipant(
-      tx.workflowId,
-      {
-        ...tx.participants.get('p2'),
-        status: 'ACTIVE',
-        lastError: null,
-        updatedAt: coordinator.now(),
-      },
-    );
 
-    // Advance p2 to PREPARED during commit, then reject the late stale ACTIVE upsert before decision recording:
-    const origPrepare = coordinator.prepareParticipant;
-    coordinator.prepareParticipant = async (s, partitionId, identity) => {
-      const evidence = await origPrepare(s, partitionId, identity);
-      if (partitionId === 'p2') {
-        queueMicrotask(async () => {
-          staleActiveGate.resolve();
-        });
-      }
-      return evidence;
-    };
-
-    // 3. Also test overlapped read-only release when setTransactionStatus(COMMITTED) rejects:
+    // 2. Overlapped read-only release when setTransactionStatus(COMMITTED) rejects:
     failCommittedStatusOnce = true;
     const failedStatusCommitPromise = coordinator.commit('f1b-tx');
-    await assert.rejects(lateStaleActiveUpsert, /late stale ACTIVE persistence rejection/u);
     await roReleaseStarted.promise;
     // Allow in-flight p-ro rollback to complete after COMMITTED status update has already rejected:
     releaseRoRollback.resolve();
@@ -873,11 +786,7 @@ test('Finding 1B: parallel ACTIVE persistence waits for all siblings before rele
       ['p-ro'],
       'overlapped read-only release must settle before commitOwned catch and never duplicate p-ro rollback',
     );
-    assert.equal(
-      tx.participants.get('p2').status,
-      'COMMITTED',
-      'late stale ACTIVE rejection must not overwrite advanced participant state or cause TRANSACTION_RECOVERY_INCOMPLETE',
-    );
+    assert.equal(tx.participants.get('p2').status, 'COMMITTED');
 
     // Retrying commit completes cleanly to COMMITTED:
     const finalCommit = await coordinator.commit('f1b-tx');
@@ -885,7 +794,11 @@ test('Finding 1B: parallel ACTIVE persistence waits for all siblings before rele
     assert.deepEqual(roRollbacks, ['p-ro']);
   });
 
-test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write before releasing session queue to rollbackTransaction',
+// Superseded (PO-2): PREPARED participant rows are elided while prepared
+// digests are carried in the decision record; a failed PREPARE still persists a
+// FAILED participant row and waits for delayed sibling PREPARE completion
+// before releasing the session queue to rollbackTransaction.
+test('P2: concurrent PREPARE settles delayed sibling RPC and elides PREPARED row write before releasing session queue to rollbackTransaction',
   async (t) => {
     const gateway = createTransactionPersistenceGateway();
     t.after(() => gateway.db.close());
@@ -899,31 +812,21 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     const coordinator = engine.transactionCoordinator;
 
     const timeline = [];
-    const p1PreparedFailed = deferred();
+    const p1FailedPersistFailed = deferred();
     const p2PrepareStarted = deferred();
     const releaseP2Prepare = deferred();
-    const p2PreparedPersistStarted = deferred();
-    const releaseP2PreparedPersist = deferred();
-    let failP1PreparedOnce = true;
-    let holdP2PreparedOnce = true;
+    let failP1FailedPersistOnce = true;
 
     const baseSubmit = gateway.submitMutation.bind(gateway);
     gateway.submitMutation = async (mutation, options) => {
       if (mutation.tableName === 'sql_transaction_participants' &&
-          mutation.row?.status === 'PREPARED') {
-        if (mutation.row.partition_id === 'p1' && failP1PreparedOnce) {
-          failP1PreparedOnce = false;
-          timeline.push('p1:persist_prepared:fail');
-          p1PreparedFailed.resolve();
-          throw new Error('p1 PREPARED metadata write failed');
-        }
-        if (mutation.row.partition_id === 'p2' && holdP2PreparedOnce) {
-          holdP2PreparedOnce = false;
-          timeline.push('p2:persist_prepared:start');
-          p2PreparedPersistStarted.resolve();
-          await releaseP2PreparedPersist.promise;
-          timeline.push('p2:persist_prepared:done');
-        }
+          mutation.row?.status === 'FAILED' &&
+          mutation.row.partition_id === 'p1' &&
+          failP1FailedPersistOnce) {
+        failP1FailedPersistOnce = false;
+        timeline.push('p1:persist_failed:fail');
+        p1FailedPersistFailed.resolve();
+        throw new Error('p1 FAILED metadata write failed');
       }
       return baseSubmit(mutation, options);
     };
@@ -931,6 +834,12 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     coordinator.beginParticipant = async () => {};
     coordinator.prepareParticipant = async (_s, partitionId) => {
       timeline.push(`${partitionId}:prepare:start`);
+      if (partitionId === 'p1') {
+        timeline.push('p1:prepare:refused');
+        const refusal = new Error('p1 prepare conflict');
+        refusal.participantDisposition = 'refused';
+        throw refusal;
+      }
       if (partitionId === 'p2') {
         p2PrepareStarted.resolve();
         await releaseP2Prepare.promise;
@@ -966,7 +875,7 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
       timeline.push('commit:settled');
     });
 
-    await Promise.all([p1PreparedFailed.promise, p2PrepareStarted.promise]);
+    await Promise.all([p1FailedPersistFailed.promise, p2PrepareStarted.promise]);
     const rollbackPromise = coordinator.rollbackTransaction('p2-prepare-settle');
 
     await new Promise((resolve) => setImmediate(resolve));
@@ -974,7 +883,7 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     assert.equal(
       commitSettled,
       false,
-      'commit must wait for delayed sibling p2 prepare RPC after p1 PREPARED write fails',
+      'commit must wait for delayed sibling p2 prepare RPC after p1 FAILED write fails',
     );
     assert.equal(
       timeline.some((entry) => entry.startsWith('rollback:')),
@@ -983,42 +892,36 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     );
 
     releaseP2Prepare.resolve();
-    await p2PreparedPersistStarted.promise;
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      commitSettled,
-      false,
-      'commit must wait for delayed sibling p2 PREPARED metadata write before releasing session queue',
-    );
-    assert.equal(
-      timeline.some((entry) => entry.startsWith('rollback:')),
-      false,
-      'queued rollbackTransaction must not begin while sibling p2 PREPARED write is in flight',
-    );
-
-    releaseP2PreparedPersist.resolve();
-    await assert.rejects(commitPromise, /p1 PREPARED metadata write failed/u);
+    await assert.rejects(commitPromise, /p1 FAILED metadata write failed/u);
     const rollbackResult = await rollbackPromise;
     assert.equal(rollbackResult.success, true);
 
-    const p1FailIdx = timeline.indexOf('p1:persist_prepared:fail');
+    const p1FailIdx = timeline.indexOf('p1:persist_failed:fail');
     const p2PrepareDoneIdx = timeline.indexOf('p2:prepare:done');
-    const p2PersistDoneIdx = timeline.indexOf('p2:persist_prepared:done');
     const commitSettledIdx = timeline.indexOf('commit:settled');
     const firstRollbackIdx = timeline.findIndex((entry) => entry.startsWith('rollback:'));
 
     assert.ok(p1FailIdx >= 0);
     assert.ok(p2PrepareDoneIdx > p1FailIdx);
-    assert.ok(p2PersistDoneIdx > p2PrepareDoneIdx);
-    assert.ok(commitSettledIdx > p2PersistDoneIdx);
+    assert.ok(commitSettledIdx > p2PrepareDoneIdx);
     assert.ok(firstRollbackIdx > commitSettledIdx,
       `expected zero timeline overlap before rollback, got: ${JSON.stringify(timeline)}`);
     assert.deepEqual(
       timeline.slice(firstRollbackIdx).sort(),
       ['rollback:p1', 'rollback:p2'],
     );
-    assert.equal(gateway.rows('sql_transactions')[0].status, 'ROLLED_BACK');
+    assert.equal(
+      gateway.mutations.some((m) =>
+        m.tableName === 'sql_transaction_participants' && m.row?.status === 'PREPARED'),
+      false,
+      'p2 PREPARED participant row write is elided under PO-2',
+    );
+    const txRow = gateway.rows('sql_transactions')[0];
+    assert.equal(txRow.status, 'ROLLED_BACK');
+    assert.deepEqual(JSON.parse(txRow.decision_text).participants, [
+      [`${begun.transactionId}:p1`, null],
+      [`${begun.transactionId}:p2`, 'digest-p2'.padEnd(64, '0')],
+    ]);
   });
 
 test('P2: concurrent COMMIT settles delayed sibling before throwing and reverts failed COMMITTED participant status for retry',

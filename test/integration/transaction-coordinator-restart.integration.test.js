@@ -167,14 +167,15 @@ async function recoverRecordedDecision(ctx, {begun, transactionId, recorded,
 }
 
 function digestFactsOf(atInterruption, afterRecovery, recorded) {
+  const replicaPreparedDigest =
+    atInterruption.replicas[0].transactions[0]?.preparedDigest;
   return {
     preparedOnEveryReplica: new Set(atInterruption.replicas.flatMap(
       (replica) => replica.transactions.map((row) => row.preparedDigest)))
       .size,
-    retainedIsPrepared: atInterruption.retained[0] ===
-      atInterruption.replicas[0].transactions[0]?.preparedDigest,
+    noParticipantRowBeforeSettlement: atInterruption.retained.length === 0,
     decisionNamesPrepared: atInterruption.decisionNames?.[0]?.[1] ===
-      atInterruption.retained[0],
+      replicaPreparedDigest,
     decisionAppliedIsRecorded: afterRecovery.replicas.every((replica) =>
       replica.transactions[0]?.decisionDigest ===
         recorded?.decision_digest),
@@ -258,9 +259,9 @@ async () => {
     staged: [true, true],
     atInterruption: {
       stoppedBeforeFanout: true,
-      row: {status: 'PREPARED', decision: 'COMMIT'},
+      row: {status: 'COMMITTING', decision: 'COMMIT'},
       decisionNames: 1,
-      retained: 1,
+      retained: 0,
       replicas: facts.atInterruption.replicas.map(prepared),
     },
     leadershipMoved: true,
@@ -274,9 +275,9 @@ async () => {
       interruptedCommitAnswered: false,
     },
     generationStep: [1, 1, 1],
-    secondRecovery: {resumed: 1, failed: 0,
+    secondRecovery: {resumed: 0, failed: 0,
       replicas: facts.afterRecovery.replicas},
-    digests: {preparedOnEveryReplica: 1, retainedIsPrepared: true,
+    digests: {preparedOnEveryReplica: 1, noParticipantRowBeforeSettlement: true,
       decisionNamesPrepared: true, decisionAppliedIsRecorded: true},
   }, 'the recovered coordinator completes the recorded COMMIT under the ' +
     'same identity on every replica, exactly once');

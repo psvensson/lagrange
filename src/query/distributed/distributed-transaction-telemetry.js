@@ -274,7 +274,11 @@ function adoptBeginOperation(coordinator, sessionId, telemetry) {
 
 /**
  * The sampled handle of one transaction, created with its registration; the
- * registration insert is its first metadata submission.
+ * registration insert is its first metadata submission. Its participant
+ * rows are written by its participant stages only, the prepare stage first
+ * (a refused PREPARE's FAILED row; a PREPARED status is not written, the
+ * decision record carries its evidence), and every stage hands its purpose
+ * before it writes its rows.
  * @param {Object} coordinator
  * @param {string} transactionId
  * @param {string} sessionId
@@ -408,7 +412,7 @@ function handTransactionStatusWritePurpose(tx, purpose) {
 
 /**
  * Hand the purpose of the participant-row writes the workflow coordinator
- * makes next (admission, or a participant stage).
+ * makes next (a participant stage).
  * @param {Object} tx
  * @param {string} purpose
  */

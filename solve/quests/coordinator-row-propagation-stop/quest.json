@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "coordinator-row-propagation-stop",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "Stop the internal cache propagation of sql_transactions and sql_transaction_participants rows (lever 1, design reports/lever1-coordinator-row-propagation-design.md of the 2026-11-28 programme, with the lead's rulings). Both tables take the sql_write_operations policy (no durable CDC obligation, no cache hydration, no propagation subscriber, not CDC-readiness-relevant). Recovery discovery reads, on every engine with an active sweep, the node's own local replicas of each sql_transactions partition (leader after its term-start barrier, or follower) through the status index, one 256-row page of non-terminal rows per replica per pass, as a hint: every re-drive re-reads the owner before any stage. A node holding no replica discovers nothing. Activation starts the sweep and runs its first pass through the sweep's refusal handling; a row that cannot be restored is reported with its identity on every pass and does not stop the others. Owed obligations an earlier policy left on these partitions are not driven (DRIVE.NOT_RECORDED), never refuse a write and are reported (getCDCSubscriptionDiagnostics().undrivenOwedObligations). Nothing reads these rows from a cache.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/coordinator-row-propagation-stop/evidence/receipt.json",
+      "requiredReceipts": [
+        "W1-no-obligation-no-cache-row",
+        "W2-policy-lists",
+        "W3-bounded-discovery-pass",
+        "W4-no-replica-no-discovery",
+        "G1-follower-holders-discover",
+        "G3-failing-row-isolated-and-sweep-starts",
+        "Q2-owed-rows-not-driven-and-reported",
+        "RW1-RF-idempotent-redrive",
+        "RW2-open-row-rolled-back",
+        "RW3-held-discoverer-changes-nothing",
+        "RW4-owner-unavailable-held",
+        "RW5-own-transaction-not-restored",
+        "lagging-follower-no-write"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "one-discovery-path",
+      "statement": "Discovery has one source, the node's local sql_transactions replicas; no cache read, fallback, flag or second discovery path. The owner re-read before any stage is unchanged on every path (the invariant sealed after the October 2026 stale-cached-row defect)."
+    },
+    {
+      "id": "supersessions-recorded",
+      "statement": "Two records are superseded, not reinterpreted, and were approved by the owner on 2026-11-28 ('Recovery discovers candidate IDs from the node's own sql_transactions replicas, including followers. Every recovery effect continues through the existing authoritative reread and decision owner. The restart fixture is updated to exercise that discovery source.'): (1) the TX1 design sentence 'Cache rows discover exact IDs only.' (solve/quests/replicated-transaction-decision-and-apply/design-query-recovery-set-2026-10-11.md:74) is superseded by 'The node's own sql_transactions replicas (including followers) discover candidate IDs only'; (2) the TX1 restart-milestone fixture and witness (test/test-helpers/transaction-coordinator-group-fixture.js recoverRows and createPersistenceHold, test/integration/transaction-coordinator-restart.integration.test.js): the restarted coordinator discovers from its node's local sql_transactions replica with no cached coordinator rows, holds after the atomic decision + COMMITTING write so the decision is durable before fan-out is suspended (atInterruption.row.status = COMMITTING), and discovers 0 rows on the post-settlement recovery pass (secondRecovery.resumed = 0) because status-only discovery skips terminal COMMITTED rows."
+    },
+    {
+      "id": "readiness-meaning-unchanged",
+      "statement": "The full-readiness probe's recovery dimension keeps its contract for the pass this node performs (its first local-replica discovery pass and that replay); a node with no replica replays nothing and is not held."
+    },
+    {
+      "id": "independent-verification",
+      "statement": "Every source attempt requires independent verification newer than the attempt, recorded with verifier subagent:<id>, before landing."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "sweep-timer",
+    "owner-interaction",
+    "adversarial-js-intrinsics"
+  ],
+  "sealedAt": "fab0dce8ab93aa94a8743d3d96840c2f13532d89"
+}
