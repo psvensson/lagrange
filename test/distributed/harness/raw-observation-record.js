@@ -50,12 +50,8 @@ import {
 } from './oltp-scenario-a-semantic-gate.js';
 // The storage vocabulary is the deployment contract's (one declaration).
 import {
-  loadGeneratorSharesProductHost,
-  validateEvidenceCustody,
-  validateRoundTrip,
-  validateStatementCatalog,
-  validateSubstrate,
-  validateTimeline,
+  loadGeneratorSharesProductHost, validateEvidenceCustody, validateResearchSessionRunFields,
+  validateRoundTrip, validateStatementCatalog, validateSubstrate, validateTimeline,
 } from './raw-observation-research-fields.js';
 import {STORAGE_KIND} from './real-product-deployment-contract.js';
 
@@ -77,20 +73,10 @@ const jsonParse = JSON.parse;
 const jsonStringify = JSON.stringify;
 const dateParse = Date.parse;
 
-const RAW_OBSERVATION_SCHEMA = Object.freeze({
-  V2: 'lagrange-raw-observation-v2',
-});
-
-const RAW_RECORD_TYPE = Object.freeze({
-  CAMPAIGN_HEADER: 'campaign-header',
-  RUN: 'run',
-});
-
+const RAW_OBSERVATION_SCHEMA = Object.freeze({V2: 'lagrange-raw-observation-v2'});
+const RAW_RECORD_TYPE = Object.freeze({CAMPAIGN_HEADER: 'campaign-header', RUN: 'run'});
 const EXECUTION_TARGET = Object.freeze({LAB: 'lab', GCP: 'gcp'});
-
 const READINESS_STATE = Object.freeze({READY: 'ready', EXHAUSTED: 'exhausted'});
-
-
 const NETWORK_SCOPE = Object.freeze({HOST_NIC_TOTAL: 'host-nic-total',
   ROUND_TRIP_ONLY: 'round-trip-only'});
 
@@ -117,7 +103,11 @@ const RUNS_WITHOUT_WINDOW = Object.freeze([
   BENCHMARK_RUN_STATUS.SEED_UNVERIFIED,
 ]);
 
-const CLOSURE_STATUS = Object.freeze({COMPLETE: 'complete', INCOMPLETE: 'incomplete'});
+const CLOSURE_STATUS = Object.freeze({
+  COMPLETE: 'complete',
+  INCOMPLETE: 'incomplete',
+  KEPT: 'kept',
+});
 
 // Deployment events that break a measurement window when they fall inside it.
 const DEPLOYMENT_EVENT_KIND = Object.freeze({
@@ -1365,6 +1355,7 @@ function validateRunRecord(run) {
     reject(RECORD_REJECTION.INVALID_TEXT, `claimKey ${run.claimKey} != ${expectedKey}`);
   }
   requireText(run[RUN_FIELD.RAW_OBSERVATIONS_DIGEST], RUN_FIELD.RAW_OBSERVATIONS_DIGEST);
+  validateResearchSessionRunFields(FIELD_CHECKS, run);
   validateRunSemanticGateEvidence(run);
   return run;
 }

@@ -38,8 +38,12 @@ import {
 } from './oltp-paired-sweep-plan.js';
 import {
   arrayIncludes,
+  arrayIsArray,
   arrayMap,
+  numberIsFinite,
+  numberIsSafeInteger,
   stringPadStart,
+  stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {COMPARATIVE_TARGET} from './real-product-cluster-deployers.js';
 import {
@@ -60,6 +64,12 @@ const RESEARCH_WORKLOAD_PROFILE =
   BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_A_RESEARCH];
 const PLAN_KIND = Object.freeze({SMOKE: 'smoke', CAPACITY: 'capacity', RESEARCH: 'research'});
 const SMOKE_EXECUTION_ORDER = 'recorded-not-counterbalanced';
+const STRATEGY_TRANSITION_KIND = Object.freeze({
+  FRESH_DEPLOYMENT: 'fresh-deployment',
+  RETAINED_PROCESS: 'retained-process',
+});
+const GROUP_ORDINAL_PREFIX = 'g';
+const MIN_TRIALS = 1;
 
 // A smoke campaign is not a comparison: one run per arm at one offered rate,
 // in the recorded order of its targets (not counter-balanced), no sweep plan.
@@ -151,6 +161,178 @@ function researchProfileWithFormationWait(seconds) {
 function researchProfileWithProduct(profile, {declaredCommit, sourceFingerprintExpected}) {
   return Object.freeze({...profile, product: Object.freeze({declaredCommit,
     sourceFingerprintExpected})});
+}
+
+function normalizeStrategyParameters(strategyId, rawParams) {
+  if (rawParams === undefined) return Object.freeze({});
+  if (!rawParams || typeof rawParams !== 'object' || arrayIsArray(rawParams)) {
+    throw new Error(`research strategy ${strategyId} parameters must be an object`);
+  }
+  return deepFreeze({...rawParams});
+}
+
+function normalizeTrialStrategy(item, index) {
+  if (typeof item === 'string') {
+    const strategyId = stringTrim(item);
+    if (!strategyId) throw new Error(`research strategy at index ${index} must be non-empty`);
+    return Object.freeze({strategyId, parameters: Object.freeze({})});
+  }
+  const isObj = Boolean(item && typeof item === 'object' && !arrayIsArray(item));
+  const strategyId = isObj && typeof item.strategyId === 'string' ?
+    stringTrim(item.strategyId) : '';
+  if (!strategyId) {
+    throw new Error(`research strategy at index ${index} requires a non-empty strategyId`);
+  }
+  return Object.freeze({
+    strategyId,
+    parameters: normalizeStrategyParameters(strategyId, item.parameters),
+  });
+}
+
+function validatePositiveTrialCount(trials) {
+  if (trials === undefined) return;
+  if (!numberIsSafeInteger(trials) || trials < MIN_TRIALS) {
+    throw new Error(`research session trials must be an integer >= 1, got ${trials}`);
+  }
+}
+
+function validatePositiveOfferedRate(offeredRatePerSec) {
+  if (offeredRatePerSec === undefined) return;
+  if (!numberIsFinite(offeredRatePerSec) || offeredRatePerSec <= 0) {
+    throw new Error(
+      `research session offeredRatePerSec must be a positive number, got ${offeredRatePerSec}`,
+    );
+  }
+}
+
+function validateSafeIntegerAtLeast(value, name, min) {
+  if (value === undefined) return;
+  if (!numberIsSafeInteger(value) || value < min) {
+    throw new Error(`research session ${name} must be an integer >= ${min}, got ${value}`);
+  }
+}
+
+function resolveWorkersOption(workers, concurrency) {
+  if (workers !== undefined && concurrency !== undefined) {
+    throw new Error('research session cannot specify both workers and concurrency');
+  }
+  const resolved = workers ?? concurrency;
+  validateSafeIntegerAtLeast(resolved, 'workers', 1);
+  return resolved;
+}
+
+function resolveMeasurementOpsPerWorker({
+  measuredOperations,
+  sampleSize,
+  measurementOperationsPerWorker,
+  effectiveWorkers,
+}) {
+  if (measuredOperations !== undefined && sampleSize !== undefined) {
+    throw new Error('research session cannot specify both measuredOperations and sampleSize');
+  }
+  const totalMeasured = measuredOperations ?? sampleSize;
+  validateSafeIntegerAtLeast(
+    measurementOperationsPerWorker,
+    'measurementOperationsPerWorker',
+    1,
+  );
+  if (totalMeasured === undefined) return measurementOperationsPerWorker;
+  if (measurementOperationsPerWorker !== undefined) {
+    throw new Error(
+      'research session cannot specify both measuredOperations and measurementOperationsPerWorker',
+    );
+  }
+  validateSafeIntegerAtLeast(totalMeasured, 'measuredOperations', 1);
+  if (totalMeasured % effectiveWorkers !== 0) {
+    throw new Error(
+      `research session measuredOperations (${totalMeasured}) must be a multiple of ` +
+        `workers (${effectiveWorkers})`,
+    );
+  }
+  return totalMeasured / effectiveWorkers;
+}
+
+function resolveResearchWorkloadOverrides(options = {}, baseWorkload) {
+  const workers = resolveWorkersOption(options.workers, options.concurrency);
+  const effectiveWorkers = workers ?? baseWorkload.workers;
+  const measurementOperationsPerWorker = resolveMeasurementOpsPerWorker({
+    measuredOperations: options.measuredOperations,
+    sampleSize: options.sampleSize,
+    measurementOperationsPerWorker: options.measurementOperationsPerWorker,
+    effectiveWorkers,
+  });
+  validateSafeIntegerAtLeast(
+    options.warmupOperationsPerWorker,
+    'warmupOperationsPerWorker',
+    0,
+  );
+  const warmupOperationsPerWorker = options.warmupOperationsPerWorker;
+  if (workers === undefined &&
+      measurementOperationsPerWorker === undefined &&
+      warmupOperationsPerWorker === undefined) {
+    return undefined;
+  }
+  return Object.freeze({
+    ...baseWorkload,
+    ...(workers === undefined ? {} : {workers}),
+    ...(measurementOperationsPerWorker === undefined ? {} : {measurementOperationsPerWorker}),
+    ...(warmupOperationsPerWorker === undefined ? {} : {warmupOperationsPerWorker}),
+  });
+}
+
+function normalizeStrategiesList(strategies, trials) {
+  if (strategies === undefined || strategies === null) return undefined;
+  if (!arrayIsArray(strategies) || strategies.length === 0) {
+    throw new Error('research session strategies must be a non-empty array');
+  }
+  const normalizedStrategies = Object.freeze(arrayMap(strategies, normalizeTrialStrategy));
+  if (trials !== undefined && normalizedStrategies.length > trials) {
+    throw new Error(
+      `research session strategies count (${normalizedStrategies.length}) ` +
+        `exceeds trials (${trials})`,
+    );
+  }
+  return normalizedStrategies;
+}
+
+function normalizeResearchSessionOptions(
+  options = {},
+  baseWorkload = COMPARATIVE_RESEARCH_PROFILE.workload,
+) {
+  const {trials, strategies, offeredRatePerSec} = options;
+  validatePositiveTrialCount(trials);
+  validatePositiveOfferedRate(offeredRatePerSec);
+  const normalizedStrategies = normalizeStrategiesList(strategies, trials);
+  const workload = resolveResearchWorkloadOverrides(options, baseWorkload);
+  return {
+    trials,
+    strategies: normalizedStrategies,
+    offeredRatePerSec,
+    workload,
+  };
+}
+
+/**
+ * A research profile configured for a multi-trial warm-cluster experiment session
+ * or custom research load controls.
+ * @param {Object} profileOrOptions a research profile or session options
+ * @param {Object} [maybeOptions]
+ * @return {Object} the frozen profile
+ */
+function researchProfileWithSession(profileOrOptions, maybeOptions) {
+  const hasProfile = Boolean(profileOrOptions && typeof profileOrOptions === 'object' &&
+    profileOrOptions.kind === PLAN_KIND.RESEARCH);
+  const baseProfile = hasProfile ? profileOrOptions : COMPARATIVE_RESEARCH_PROFILE;
+  const rawOptions = (hasProfile ? maybeOptions : profileOrOptions) ?? {};
+  const {trials, strategies, offeredRatePerSec, workload} =
+    normalizeResearchSessionOptions(rawOptions, baseProfile.workload);
+  return Object.freeze({
+    ...baseProfile,
+    ...(trials === undefined ? {} : {trials}),
+    ...(strategies === undefined ? {} : {strategies}),
+    ...(offeredRatePerSec === undefined ? {} : {offeredRatePerSec}),
+    ...(workload === undefined ? {} : {workload}),
+  });
 }
 
 /**
@@ -249,6 +431,46 @@ function runOf({campaignId, profile, targetId, offeredRatePerSec, repetition, or
   offeredRatePerSec, repetition, orderIndex, freshDeployment: true};
 }
 
+function appendResearchTargetRuns({runs, campaignId, profile, targetId, groupIndex}) {
+  const session = normalizeResearchSessionOptions({
+    trials: profile.trials,
+    strategies: profile.strategies,
+  });
+  const strategies = session.strategies ?? null;
+  const trialCount = session.trials ?? (strategies ? strategies.length : MIN_TRIALS);
+  const isSession = trialCount > MIN_TRIALS || strategies !== null;
+  if (!isSession) {
+    runs.push(runOf({campaignId, profile, targetId, repetition: MIN_TRIALS,
+      offeredRatePerSec: profile.offeredRatePerSec, orderIndex: runs.length}));
+    return;
+  }
+  const groupOrdinal = stringPadStart(String(groupIndex + 1), RUN_ORDINAL_WIDTH, '0');
+  const deploymentGroup = `${campaignId}-${targetId}-${GROUP_ORDINAL_PREFIX}${groupOrdinal}`;
+  for (let trialIndex = MIN_TRIALS; trialIndex <= trialCount; trialIndex += 1) {
+    const base = runOf({campaignId, profile, targetId, repetition: trialIndex,
+      offeredRatePerSec: profile.offeredRatePerSec, orderIndex: runs.length});
+    const strategyEntry = strategies ?
+      strategies[(trialIndex - 1) % strategies.length] : null;
+    const transitionKind = trialIndex === MIN_TRIALS ?
+      STRATEGY_TRANSITION_KIND.FRESH_DEPLOYMENT :
+      STRATEGY_TRANSITION_KIND.RETAINED_PROCESS;
+    runs.push({
+      ...base,
+      deploymentGroup,
+      trialIndex,
+      trialCount,
+      freshDeployment: trialIndex === MIN_TRIALS,
+      ...(strategyEntry ? {
+        strategy: {
+          strategyId: strategyEntry.strategyId,
+          parameters: strategyEntry.parameters,
+          transitionKind,
+        },
+      } : {}),
+    });
+  }
+}
+
 function planOf(sweep, profile) {
   const identity = sweep.identity;
   return {
@@ -285,11 +507,16 @@ function buildComparativeCampaignManifest({campaignId, profile, targets}) {
   }
   const runs = [];
   let plan;
-  if (profile.kind === PLAN_KIND.SMOKE || profile.kind === PLAN_KIND.RESEARCH) {
+  if (profile.kind === PLAN_KIND.SMOKE) {
     for (const targetId of selected) {
       runs.push(runOf({campaignId, profile, targetId, repetition: 1,
         offeredRatePerSec: profile.offeredRatePerSec, orderIndex: runs.length}));
     }
+    plan = smokePlanOf(profile, systems);
+  } else if (profile.kind === PLAN_KIND.RESEARCH) {
+    selected.forEach((targetId, groupIndex) => {
+      appendResearchTargetRuns({runs, campaignId, profile, targetId, groupIndex});
+    });
     plan = smokePlanOf(profile, systems);
   } else {
     const sweep = buildScenarioAPairedSweepPlan({...profile.sweep, slo: profile.slo,
@@ -314,10 +541,12 @@ export {
   COMPARATIVE_CAPACITY_PROFILE,
   COMPARATIVE_RESEARCH_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
+  STRATEGY_TRANSITION_KIND,
   buildComparativeCampaignManifest,
   canonicalJson,
   digestCampaignManifest,
   researchProfileWithFormationWait,
   researchProfileWithProduct,
+  researchProfileWithSession,
   researchReadinessBudget,
 };

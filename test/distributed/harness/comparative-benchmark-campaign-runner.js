@@ -35,6 +35,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {BENCHMARK_PROFILE_CLASS} from './benchmark-workload-dispatch.js';
+import {CLOSURE_STATUS} from './raw-observation-record.js';
+import {
+  PRODUCT_QUIESCENCE_STATUS,
+  STRATEGY_FAILURE_CODE,
+  applyConfiguredTrialStrategy,
+  cleanupRetainedGroupDeployment,
+  createDeploymentGroupState,
+  createProductQuiescenceObserver,
+  createTransactionTelemetryCollectors,
+  createTrialStrategyApplicator,
+  executeSettleStage,
+  groupCampaignRuns,
+  isStrategyFailure,
+  requireStrategyApplicator,
+  strategyFailure,
+  writeResearchSessionSummary,
+} from './raw-observation-research-fields.js';
 import {DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH} from './raw-observation-store.js';
 import {resolveRunExitCode} from './scenario-outcome.js';
 import {canonicalJson} from './comparative-benchmark-campaign-manifest.js';
@@ -72,8 +89,8 @@ const RECORDED_STATES = Object.freeze([RUN_STATE.COMPLETED, RUN_STATE.PRODUCT_FA
 // deployment.events so the record stays in A's shape.
 const EVENT = Object.freeze({WATCHDOG_STOP: 'watchdog-stop', ROLE_CHANGED: 'role-changed',
   ROLE_OBSERVATION_FAILED: 'role-observation-failed',
-  SEMANTIC_GATE_UNAVAILABLE: 'semantic-gate-unavailable'});
-const CLOSURE_STATUS = Object.freeze({COMPLETE: 'complete', INCOMPLETE: 'incomplete'});
+  SEMANTIC_GATE_UNAVAILABLE: 'semantic-gate-unavailable',
+  SESSION_STOPPED: 'session-stopped'});
 const RECORD_REJECTED = 'record_rejected';
 const PRODUCTS_UNPINNED = 'campaign_products_unpinned';
 // The deployer's readiness exhaustion as the run's setup failure: the product
@@ -270,6 +287,9 @@ function assertEndpointBound(deployment) {
 
 function closureOf(closure) {
   if (!closure) return null;
+  if (closure.status === CLOSURE_STATUS.KEPT) {
+    return {status: CLOSURE_STATUS.KEPT, unclosed: closure.unclosed ?? []};
+  }
   return {
     status: closure.complete ? CLOSURE_STATUS.COMPLETE : CLOSURE_STATUS.INCOMPLETE,
     removed: closure.removed,
@@ -306,7 +326,7 @@ function workloadDeploymentFields(deployment, workload) {
     loadGenerator: workload.loadGenerator};
 }
 
-function recordedDeployment({attempt, header, events, closure}) {
+function recordedDeployment({attempt, header, events, closure, run = null}) {
   const deployment = attempt?.deployment;
   if (!deployment) return null;
   const workload = attempt.workload;
@@ -318,7 +338,9 @@ function recordedDeployment({attempt, header, events, closure}) {
     accessEvidence: Object.hasOwn(deployment, 'accessEvidence') ?
       deployment.accessEvidence : null,
     events: arrayFilter(events, (event) => arrayIncludes(DEPLOYMENT_EVENT_KINDS, event.kind)),
-    closure: closureOf(closure), roleObservations: attempt.roleObservations};
+    closure: closureOf(closure), roleObservations: attempt.roleObservations,
+    ...(run?.deploymentGroup ? {deploymentGroup: run.deploymentGroup} : {}),
+    ...(attempt?.placementEpoch !== undefined ? {placementEpoch: attempt.placementEpoch} : {})};
 }
 
 function recordRoleObservationFailure(events, error, phase, clock) {
@@ -440,68 +462,209 @@ function requirePassedGateForResearch(manifest, gate) {
 }
 
 // The round trip measured right after the containers started, before the readiness wait.
-async function deploymentRoundTripOf(deps, run) {
-  const atDeployment = await deps.deploymentRoundTrip?.(run);
+async function deploymentRoundTripOf(deps, run, groupState = null) {
+  const atDeployment = (await deps.deploymentRoundTrip?.(run)) ??
+    groupState?.roundTripAtDeployment ?? null;
   return atDeployment ? {atDeployment} : {};
 }
 
-async function measureRun({run, manifest, deps, events, signal}) {
-  const deadlineAtMs = deps.deadlineAt ?? null;
+const FIRST_TRIAL_INDEX = 1;
+const CONTAINER_ABSENT_EVENT = 'container-absent';
+const VERIFIED_DATASET_STATUS = 'verified';
+const RECONCILED_FINAL_STATE_STATUS = 'reconciled';
+const STOP_REASON = Object.freeze({
+  PRODUCT_CHANGED: 'product_changed',
+  UNRESOLVED_REQUESTS: 'unresolved_requests',
+  AMBIGUOUS_COMMITS: 'ambiguous_commits',
+  TRANSPORT_FAILURE: 'transport_failure',
+  SEED_UNVERIFIED: 'seed_unverified',
+  FINAL_STATE_UNRECONCILED: 'final_state_unreconciled',
+});
+
+function setGroupActiveDeployment(groupState, deployment, run) {
+  if (!groupState) return;
+  groupState.deployment = deployment;
+  groupState.activeDeployment = deployment;
+  if (run !== undefined) groupState.activeRun = run;
+}
+
+async function storeGroupDeploymentBaseline(groupState, attempt, deps, run) {
+  if (!groupState) return;
+  groupState.readyAfterMs = attempt.readyAfterMs;
+  groupState.semanticGate = attempt.semanticGate;
+  groupState.baselineProducts = structuredClone(attempt.deployment?.identity?.products ?? []);
+  groupState.roundTripAtDeployment = (await deps.deploymentRoundTrip?.(run)) ?? null;
+}
+
+async function openGroupDeployment({run, manifest, deps, groupState, events, signal,
+  deadlineAtMs}) {
+  requireStrategyApplicator({
+    run,
+    trialIndex: run.trialIndex ?? FIRST_TRIAL_INDEX,
+    deps,
+  });
   const formationStartedMs = deps.now();
+  const deployed = await deps.deployRun(run, {signal, deadlineAtMs});
+  setGroupActiveDeployment(groupState, deployed, run);
   const attempt = {
-    deployment: await deps.deployRun(run, {signal, deadlineAtMs}),
-    // The measured time to ready (a research record states it, from the containers started).
+    deployment: deployed,
     readyAfterMs: null,
     workload: null,
     semanticGate: null,
     productsAfter: null,
     roleObservations: null,
+    settle: null,
+    ...(groupState?.isSessionGroup ? {placementEpoch: groupState.placementEpoch} : {}),
   };
   attempt.readyAfterMs = readyAfterMsOf(attempt.deployment, deps.now() - formationStartedMs);
-  // The deployment stays in the record (and pins its identity) when refused.
   await withAttempt(attempt, () => assertEndpointBound(attempt.deployment));
   const staged = await withAttempt(attempt, () => semanticGateStage({run, manifest, deps,
     attempt, deployment: attempt.deployment, events, signal}));
   attempt.deployment = staged.deployment;
   attempt.semanticGate = staged.gate ?? null;
-  const deployment = attempt.deployment;
-  assertEndpointBound(deployment);
+  setGroupActiveDeployment(groupState, attempt.deployment);
+  assertEndpointBound(attempt.deployment);
   await withAttempt(attempt, () => requirePassedGateForResearch(manifest, attempt.semanticGate));
-  const rolesBefore = await withAttempt(attempt, () => observeRolesSafely(deployment, events,
-    'before-window', {signal, deadlineAtMs, now: deps.now}));
-  // A research run's round trips are measured before and after the workload's
-  // window and never inside it.
-  const research = manifest.plan.profileClass === BENCHMARK_PROFILE_CLASS.RESEARCH;
-  const roundTripBefore = research ?
-    await withAttempt(attempt, () => deps.measureRoundTrip({deployment, signal})) : null;
-  attempt.workload = await withAttempt(attempt, () => deps.executeWorkloadRun({
-    run,
-    manifest,
-    deployment,
-    signal,
-    deadlineAtMs,
-    semanticGate: staged.gate,
-  }));
-  if (research) {
-    const after = await withAttempt(attempt, () => deps.measureRoundTrip({deployment, signal}));
-    attempt.workload.observations = {...attempt.workload.observations,
-      network: {scope: ROUND_TRIP_ONLY_SCOPE, roundTrip: {...await deploymentRoundTripOf(deps, run),
-        before: roundTripBefore, after}}};
+  await storeGroupDeploymentBaseline(groupState, attempt, deps, run);
+  return attempt;
+}
+
+function retainGroupDeploymentAttempt(groupState) {
+  return {
+    deployment: {
+      ...groupState.deployment,
+      identity: {
+        ...groupState.deployment.identity,
+        products: structuredClone(groupState.baselineProducts),
+      },
+    },
+    readyAfterMs: groupState.readyAfterMs,
+    workload: null,
+    semanticGate: groupState.semanticGate,
+    productsAfter: null,
+    roleObservations: null,
+    settle: null,
+    placementEpoch: groupState.placementEpoch,
+  };
+}
+
+function advancePlacementEpochIfChanged(groupState, attempt, events, beforeRoles, afterRoles,
+  nowFn) {
+  if (!beforeRoles || !afterRoles) return;
+  if (canonicalJson(beforeRoles) === canonicalJson(afterRoles)) return;
+  if (groupState) {
+    groupState.placementEpoch += 1;
+    attempt.placementEpoch = groupState.placementEpoch;
   }
-  events.push(...(attempt.workload.events || []));
+  recordRoleChangeIfNeeded(events, beforeRoles, afterRoles, nowFn);
+}
+
+async function measureRoundTripIfConfigured(research, deps, deployment, signal) {
+  if (!research || typeof deps.measureRoundTrip !== 'function') return null;
+  return deps.measureRoundTrip({deployment, signal});
+}
+
+async function captureTelemetryCursorIfConfigured(research, deps, context) {
+  if (!research || typeof deps.captureTransactionTelemetryCursor !== 'function') return null;
+  return deps.captureTransactionTelemetryCursor(context);
+}
+
+async function attachResearchTransactionTelemetry({
+  research,
+  attempt,
+  deps,
+  run,
+  manifest,
+  deployment,
+  preWindowCursor,
+  signal,
+  deadlineAtMs,
+}) {
+  if (!research || typeof deps.collectTransactionTelemetryWindow !== 'function') return;
+  const transactionTelemetry = await withAttempt(attempt, () =>
+    deps.collectTransactionTelemetryWindow({
+      run,
+      manifest,
+      deployment,
+      preWindowCursor,
+      signal,
+      deadlineAtMs,
+    }));
+  if (!transactionTelemetry || !attempt?.workload?.observations) return;
+  attempt.workload.observations = {
+    ...attempt.workload.observations,
+    transactionTelemetry,
+  };
+}
+
+async function attachResearchRoundTrips({research, attempt, deps, run, groupState,
+  roundTripBefore, deployment, signal}) {
+  if (!research || typeof deps.measureRoundTrip !== 'function') return;
+  const after = await withAttempt(attempt, () => deps.measureRoundTrip({deployment, signal}));
+  const atDep = await deploymentRoundTripOf(deps, run, groupState);
+  attempt.workload.observations = {
+    ...attempt.workload.observations,
+    network: {
+      scope: ROUND_TRIP_ONLY_SCOPE,
+      roundTrip: {...atDep, before: roundTripBefore, after},
+    },
+  };
+}
+
+async function verifyProductsAndRolesAfterWindow({attempt, groupState, deployment, rolesBefore,
+  deps, events, signal, deadlineAtMs}) {
   attempt.productsAfter = await withAttempt(attempt, () => deps.inspectProducts(deployment));
-  const identityEvents = compareProductIdentity(deployment.identity.products,
+  const baselineProducts = groupState ?
+    groupState.baselineProducts : deployment.identity.products;
+  const identityEvents = compareProductIdentity(baselineProducts,
     attempt.productsAfter, iso(deps.now()));
   events.push(...identityEvents);
   const rolesAfter = await withAttempt(attempt, () => observeRolesSafely(deployment, events,
     'after-window', {signal, deadlineAtMs, now: deps.now}));
   attempt.roleObservations = {before: rolesBefore, after: rolesAfter};
-  recordRoleChangeIfNeeded(events, rolesBefore, rolesAfter, deps.now);
+  advancePlacementEpochIfChanged(groupState, attempt, events, rolesBefore, rolesAfter, deps.now);
+  if (groupState && rolesAfter) groupState.previousRolesAfter = rolesAfter;
   if (identityEvents.length > 0) {
     throw Object.assign(deploymentFailure(DEPLOYMENT_FAILURE.PRODUCT_CHANGED,
       'product containers changed across the measured window', {events: identityEvents}),
     {attempt});
   }
+}
+
+async function measureRun({run, trialIndex = FIRST_TRIAL_INDEX, groupState = null, manifest, deps,
+  events, signal}) {
+  const deadlineAtMs = deps.deadlineAt ?? null;
+  const attempt = groupState?.deployment ?
+    retainGroupDeploymentAttempt(groupState) :
+    await openGroupDeployment({run, manifest, deps, groupState, events, signal, deadlineAtMs});
+  const deployment = attempt.deployment;
+  attempt.settle = await withAttempt(attempt, () => executeSettleStage({
+    run, manifest, deployment, trialIndex, groupState, deps, events, signal, deadlineAtMs,
+  }));
+  const rolesBefore = await withAttempt(attempt, () => observeRolesSafely(deployment, events,
+    'before-window', {signal, deadlineAtMs, now: deps.now}));
+  advancePlacementEpochIfChanged(groupState, attempt, events, groupState?.previousRolesAfter,
+    rolesBefore, deps.now);
+  const research = manifest.plan.profileClass === BENCHMARK_PROFILE_CLASS.RESEARCH;
+  const roundTripBefore = await withAttempt(attempt, () =>
+    measureRoundTripIfConfigured(research, deps, deployment, signal));
+  const preWindowCursor = await withAttempt(attempt, () =>
+    captureTelemetryCursorIfConfigured(research, deps, {
+      run, manifest, deployment, signal, deadlineAtMs,
+    }));
+  attempt.workload = await withAttempt(attempt, () => deps.executeWorkloadRun({
+    run, manifest, deployment, signal, deadlineAtMs, semanticGate: attempt.semanticGate,
+  }));
+  await attachResearchTransactionTelemetry({
+    research, attempt, deps, run, manifest, deployment, preWindowCursor, signal, deadlineAtMs,
+  });
+  await attachResearchRoundTrips({
+    research, attempt, deps, run, groupState, roundTripBefore, deployment, signal,
+  });
+  events.push(...(attempt.workload.events || []));
+  await verifyProductsAndRolesAfterWindow({
+    attempt, groupState, deployment, rolesBefore, deps, events, signal, deadlineAtMs,
+  });
   throwIfWorkloadFailed(attempt.workload.failure, attempt);
   if (signal.aborted) {
     throw Object.assign(deploymentFailure(DEPLOYMENT_FAILURE.WATCHDOG_STOPPED,
@@ -520,10 +683,19 @@ async function teardownSafely(deps, run, deployment) {
 
 // The frozen manifest's preregistered plan (warm-up spec included), then the
 // plan identity the workload executed, as stream A composes them.
-function recordedPlan(run, manifest, workload) {
+function recordedPlan(run, manifest, workload, attempt = null) {
+  const strategy = attempt?.settle?.strategy ?? run.strategy ?? null;
   return {...manifest.plan, manifestDigest: manifest.manifestDigest,
     offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
-    orderIndex: run.orderIndex, ...(workload?.plan || {})};
+    orderIndex: run.orderIndex,
+    ...(run.deploymentGroup ? {
+      deploymentGroup: run.deploymentGroup,
+      trialIndex: run.trialIndex,
+      trialCount: run.trialCount,
+      freshDeployment: run.freshDeployment,
+    } : {}),
+    ...(strategy ? {strategy} : {}),
+    ...(workload?.plan || {})};
 }
 
 function recordedIdentity(run, header, attempt) {
@@ -666,40 +838,75 @@ function recordedProduct(header, deployment) {
     revisionLabel: available ? label : null, revisionLabelAvailable: available}};
 }
 
+function withSettleAndDeploymentRoundTrip(observations, atDeployment, settle) {
+  const withRtt = withDeploymentRoundTrip(observations, atDeployment);
+  if (!settle || !withRtt) return withRtt;
+  return {...withRtt, settle};
+}
+
+function optionalSessionRecordFields(_run, attempt, sessionStop) {
+  const settle = attempt?.settle ?? null;
+  const strategy = settle?.strategy ?? null;
+  return {
+    ...(settle ? {settle} : {}),
+    ...(strategy ? {strategy} : {}),
+    ...(sessionStop ? {sessionStop} : {}),
+  };
+}
+
+function optionalFormationAndDiagnostics(manifest, attempt, diagnostics) {
+  const waitSec = manifest.plan.formationWaitSeconds;
+  const formation = waitSec === undefined ? null : {
+    declaredWaitSeconds: waitSec,
+    deadlineMs: waitSec * 1000,
+    readyAfterMs: attempt?.readyAfterMs ?? null,
+    ...formationFacts(attempt?.deployment),
+  };
+  return {
+    ...(formation ? {formation} : {}),
+    ...(diagnostics ? {diagnostics} : {}),
+  };
+}
+
+function buildExecutionSection({state, failure, failureClass, timedOut, startedAt, endedAt}) {
+  return {
+    state,
+    failure,
+    ...(failureClass ? {failureClass} : {}),
+    ...(timedOut ? {timedOut: true} : {}),
+    startedAt,
+    endedAt,
+  };
+}
+
 function runRecord({run, manifest, header, state, failure, attempt, events, closure,
-  startedAt, endedAt, recordOwner, roundTripAtDeployment = null, diagnostics = null}) {
-  const workload = attempt?.workload ?? null;
-  const deployment = recordedDeployment({attempt, header, events, closure});
+  startedAt, endedAt, recordOwner, roundTripAtDeployment = null, diagnostics = null,
+  sessionStop = null}) {
+  const workload = attempt ? attempt.workload : null;
+  const deployment = recordedDeployment({attempt, header, events, closure, run});
   const failureClass = resolveRecordFailureClass(failure, state);
-  const timedOut = failure?.timedOut === true;
+  const timedOut = Boolean(failure && failure.timedOut === true);
   const lastObservation = resolveRecordLastObservation(failure, deployment);
-  const recordedClosure = deployment?.closure ?? closureOf(closure);
+  const recordedClosure = deployment ? deployment.closure : closureOf(closure);
   const record = {recordType: RECORD_TYPE.RUN, schemaVersion: RECORD_SCHEMA,
     campaignId: manifest.campaignId, runId: run.runId, claimKey: run.claimKey,
     targetId: run.targetId, scenario: run.scenario, subkind: run.subkind,
     executionTarget: header.executionTarget,
     ...(header.substrate ? {substrate: header.substrate} : {}),
-    ...recordedProduct(header, attempt?.deployment),
+    ...recordedProduct(header, attempt ? attempt.deployment : null),
     ...optionalTopLevelRunStatusFields({failureClass, timedOut, lastObservation, recordedClosure}),
-    execution: {
-      state,
-      failure,
-      ...(failureClass ? {failureClass} : {}),
-      ...(timedOut ? {timedOut: true} : {}),
-      startedAt,
-      endedAt,
-    },
+    ...optionalSessionRecordFields(run, attempt, sessionStop),
+    execution: buildExecutionSection({state, failure, failureClass, timedOut, startedAt, endedAt}),
     identity: recordedIdentity(run, header, attempt),
-    plan: recordedPlan(run, manifest, workload),
+    plan: recordedPlan(run, manifest, workload, attempt),
     deployment,
-    observations: withDeploymentRoundTrip(workload?.observations ?? null, roundTripAtDeployment),
+    observations: withSettleAndDeploymentRoundTrip(
+      workload ? workload.observations : null,
+      roundTripAtDeployment,
+      attempt ? attempt.settle : null,
+    ),
     correctness: resolveRecordCorrectness(workload, attempt),
-    ...(manifest.plan.formationWaitSeconds === undefined ? {} : {formation: {
-      declaredWaitSeconds: manifest.plan.formationWaitSeconds,
-      deadlineMs: manifest.plan.formationWaitSeconds * 1000,
-      readyAfterMs: attempt?.readyAfterMs ?? null,
-      ...formationFacts(attempt?.deployment)}}),
-    ...(diagnostics ? {diagnostics} : {}),
+    ...optionalFormationAndDiagnostics(manifest, attempt, diagnostics),
     harnessEvents: arrayFilter(events,
       (event) => !arrayIncludes(DEPLOYMENT_EVENT_KINDS, event.kind))};
   record.rawObservationsDigest = recordOwner.computeRunObservationsDigest(record);
@@ -774,10 +981,15 @@ function buildEmptyDeploymentAttempt(error) {
 
 // Measure the run, or record the deployer's described readiness exhaustion;
 // any failure keeps the attempt it reached.
-async function settleAttempt({run, manifest, deps, events, signal}) {
+async function settleAttempt({run, trialIndex = FIRST_TRIAL_INDEX, groupState = null, manifest,
+  deps, events, signal}) {
   try {
-    return {attempt: await measureRun({run, manifest, deps, events, signal}), failure: null};
+    return {
+      attempt: await measureRun({run, trialIndex, groupState, manifest, deps, events, signal}),
+      failure: null,
+    };
   } catch (error) {
+    if (isStrategyFailure(error)) throw error;
     const failure = failureOf(error, signal);
     if (failure.aborted) {
       events.push({kind: EVENT.WATCHDOG_STOP, observedAt: iso(deps.now())});
@@ -813,31 +1025,244 @@ function deadlinePassed(deps, watchdog) {
     (Number.isFinite(deps.deadlineAt) && deps.now() >= deps.deadlineAt);
 }
 
-async function attemptRun({run, manifest, header, deps, watchdog}) {
+function hasIdentityChangeEvents(events) {
+  return arraySome(events, (e) => arrayIncludes(DEPLOYMENT_EVENT_KINDS, e.kind) ||
+    e.kind === CONTAINER_ABSENT_EVENT);
+}
+
+function checkAccountingStopReason(accounting) {
+  if (!accounting) return null;
+  if ((accounting.unresolved ?? 0) > 0) return STOP_REASON.UNRESOLVED_REQUESTS;
+  if ((accounting.ambiguousCommits ?? 0) > 0) return STOP_REASON.AMBIGUOUS_COMMITS;
+  if ((accounting.terminalFailures?.transport_failure ?? 0) > 0) {
+    return STOP_REASON.TRANSPORT_FAILURE;
+  }
+  return null;
+}
+
+function extractDatasetVerificationStatus(attempt) {
+  const dataset = attempt?.workload?.dataset || attempt?.deployment?.dataset;
+  return dataset?.verification?.status;
+}
+
+function checkVerificationAndReconciliationStopReason(attempt) {
+  const verificationStatus = extractDatasetVerificationStatus(attempt);
+  if (verificationStatus !== undefined && verificationStatus !== VERIFIED_DATASET_STATUS) {
+    return STOP_REASON.SEED_UNVERIFIED;
+  }
+  const finalState = attempt?.workload?.correctness?.finalState;
+  if (finalState && finalState.status !== undefined &&
+      finalState.status !== RECONCILED_FINAL_STATE_STATUS) {
+    return STOP_REASON.FINAL_STATE_UNRECONCILED;
+  }
+  return null;
+}
+
+function evaluateTrialStopRule({outcome, attempt, events}) {
+  if (hasIdentityChangeEvents(events) ||
+      outcome.failure?.code === DEPLOYMENT_FAILURE.PRODUCT_CHANGED) {
+    return STOP_REASON.PRODUCT_CHANGED;
+  }
+  if (outcome.state !== RUN_STATE.COMPLETED) {
+    return outcome.failure?.code ?? outcome.state;
+  }
+  const accountingStop = checkAccountingStopReason(attempt?.workload?.observations?.accounting);
+  if (accountingStop) return accountingStop;
+  return checkVerificationAndReconciliationStopReason(attempt);
+}
+
+function buildStoppedAfterTrialRecord({run, manifest, header, deps, stopped}) {
+  const startedAt = iso(deps.now());
+  const code = `stopped_after_trial_${stopped.trialIndex}:${stopped.reason}`;
+  const events = [{
+    kind: EVENT.SESSION_STOPPED,
+    stoppedAfterTrialIndex: stopped.trialIndex,
+    reason: stopped.reason,
+    observedAt: startedAt,
+  }];
+  const failure = {
+    code,
+    reason: stopped.reason,
+    stoppedAfterTrialIndex: stopped.trialIndex,
+    stoppedAfterRunId: stopped.runId,
+    message: `session stopped after trial ${stopped.trialIndex}: ${stopped.reason}`,
+    diagnostic: {
+      stoppedAfterTrialIndex: stopped.trialIndex,
+      stoppedAfterRunId: stopped.runId,
+      reason: stopped.reason,
+    },
+  };
+  return {
+    attempt: null,
+    record: runRecord({
+      run,
+      manifest,
+      header,
+      recordOwner: deps.recordOwner,
+      state: RUN_STATE.INTERRUPTED,
+      failure,
+      attempt: null,
+      events,
+      closure: null,
+      startedAt,
+      endedAt: startedAt,
+    }),
+  };
+}
+
+function resolveActiveGroupDeployment(attempt, groupState) {
+  if (attempt?.deployment) return attempt.deployment;
+  if (!groupState) return null;
+  return groupState.activeDeployment ?? groupState.deployment ?? null;
+}
+
+async function closeGroupDeployment({deps, run, attempt, groupState}) {
+  const activeDeployment = resolveActiveGroupDeployment(attempt, groupState);
+  const diagnostics = deps.collectNodeLogs ?
+    await deps.collectNodeLogs({run, deployment: activeDeployment}) : null;
+  const roundTripAtDeployment = (await deps.deploymentRoundTrip?.(run)) ??
+    groupState?.roundTripAtDeployment ?? null;
+  const closure = await teardownSafely(deps, run, activeDeployment);
+  setGroupActiveDeployment(groupState, null, null);
+  return {diagnostics, roundTripAtDeployment, closure};
+}
+
+async function finalizeSessionTrial({run, trialIndex, trialCount, groupState, manifest, header,
+  deps, events, attempt, outcome, startedAt}) {
+  const stopReason = evaluateTrialStopRule({outcome, attempt, events});
+  if (stopReason !== null) {
+    groupState.stopped = {trialIndex, runId: run.runId, reason: stopReason};
+    const {diagnostics, roundTripAtDeployment, closure} =
+      await closeGroupDeployment({deps, run, attempt, groupState});
+    const sessionStop = {stopped: true, trialIndex, reason: stopReason};
+    const record = runRecord({run, manifest, header, events, closure, attempt, ...outcome,
+      recordOwner: deps.recordOwner, startedAt, endedAt: iso(deps.now()),
+      roundTripAtDeployment, diagnostics, sessionStop});
+    groupState.previousRecord = record;
+    return {attempt, record};
+  }
+  if (trialIndex < trialCount) {
+    const roundTripAtDeployment = (await deps.deploymentRoundTrip?.(run)) ??
+      groupState.roundTripAtDeployment ?? null;
+    const closure = {status: CLOSURE_STATUS.KEPT, unclosed: []};
+    const record = runRecord({run, manifest, header, events, closure, attempt, ...outcome,
+      recordOwner: deps.recordOwner, startedAt, endedAt: iso(deps.now()),
+      roundTripAtDeployment});
+    groupState.previousRecord = record;
+    return {attempt, record};
+  }
+  const {diagnostics, roundTripAtDeployment, closure} =
+    await closeGroupDeployment({deps, run, attempt, groupState});
+  const record = runRecord({run, manifest, header, events, closure, attempt, ...outcome,
+    recordOwner: deps.recordOwner, startedAt, endedAt: iso(deps.now()),
+    roundTripAtDeployment, diagnostics});
+  groupState.previousRecord = record;
+  return {attempt, record};
+}
+
+async function buildDeadlineExpiredAttemptResult({run, groupState, manifest, header, deps,
+  watchdog, events, startedAt}) {
+  watchdog.controller.abort();
+  events.push({kind: EVENT.WATCHDOG_STOP, observedAt: startedAt});
+  const activeDeployment = resolveActiveGroupDeployment(null, groupState);
+  const closure = activeDeployment ?
+    await teardownSafely(deps, run, activeDeployment) : null;
+  setGroupActiveDeployment(groupState, null, null);
+  return {
+    attempt: null,
+    record: runRecord({
+      run,
+      manifest,
+      header,
+      recordOwner: deps.recordOwner,
+      state: RUN_STATE.INTERRUPTED,
+      failure: {
+        code: DEPLOYMENT_FAILURE.WATCHDOG_STOPPED,
+        message: 'campaign deadline passed before the run was issued',
+        diagnostic: null,
+      },
+      attempt: null,
+      events,
+      closure,
+      startedAt,
+      endedAt: startedAt,
+    }),
+  };
+}
+
+async function attemptRun({run, trialIndex = FIRST_TRIAL_INDEX, trialCount = FIRST_TRIAL_INDEX,
+  groupState = null, manifest, header, deps, watchdog}) {
+  if (groupState?.stopped) {
+    return buildStoppedAfterTrialRecord({run, manifest, header, deps,
+      stopped: groupState.stopped});
+  }
   const events = [];
   const startedAt = iso(deps.now());
   if (deadlinePassed(deps, watchdog)) {
-    watchdog.controller.abort();
-    events.push({kind: EVENT.WATCHDOG_STOP, observedAt: startedAt});
-    return {attempt: null, record: runRecord({run, manifest, header,
-      recordOwner: deps.recordOwner, state: RUN_STATE.INTERRUPTED,
-      failure: {code: DEPLOYMENT_FAILURE.WATCHDOG_STOPPED,
-        message: 'campaign deadline passed before the run was issued', diagnostic: null},
-      attempt: null, events, closure: null, startedAt, endedAt: startedAt})};
+    return buildDeadlineExpiredAttemptResult({
+      run, groupState, manifest, header, deps, watchdog, events, startedAt,
+    });
   }
-  const {attempt, failure} = await settleAttempt({run, manifest, deps, events,
-    signal: watchdog.controller.signal});
+  const {attempt, failure} = await settleAttempt({run, trialIndex, groupState, manifest, deps,
+    events, signal: watchdog.controller.signal});
   const outcome = outcomeOfAttempt(attempt, failure);
-  // A research run keeps what its nodes logged, formed or not, collected before the
-  // containers go.
-  const diagnostics = deps.collectNodeLogs ?
-    await deps.collectNodeLogs({run, deployment: attempt?.deployment ?? null}) : null;
-  // The matrix measured beside the formation is settled before the containers go.
-  const roundTripAtDeployment = await deps.deploymentRoundTrip?.(run) ?? null;
-  const closure = await teardownSafely(deps, run, attempt?.deployment ?? null);
+  if (groupState?.isSessionGroup) {
+    return finalizeSessionTrial({run, trialIndex, trialCount, groupState, manifest, header, deps,
+      events, attempt, outcome, startedAt});
+  }
+  const {diagnostics, roundTripAtDeployment, closure} =
+    await closeGroupDeployment({deps, run, attempt, groupState});
   return {attempt, record: runRecord({run, manifest, header, events, closure, attempt,
     ...outcome, recordOwner: deps.recordOwner, startedAt, endedAt: iso(deps.now()),
     roundTripAtDeployment, diagnostics})};
+}
+
+function buildAttemptedSummaryEntry(run, record) {
+  const closureStatus = record.deployment?.closure?.status ?? record.cleanup?.status;
+  return {
+    runId: run.runId,
+    claimKey: run.claimKey,
+    targetId: run.targetId,
+    state: record.execution.state,
+    failureCode: record.execution.failure?.code ?? null,
+    closureComplete: closureStatus === CLOSURE_STATUS.COMPLETE,
+  };
+}
+
+async function executeDeploymentGroup({group, manifest, header, deps, watchdog, log, records,
+  attempted}) {
+  const groupState = createDeploymentGroupState(group);
+  let currentRun = group.runs[0] ?? null;
+  let caughtError = null;
+  try {
+    for (let idx = 0; idx < group.runs.length; idx += 1) {
+      const run = group.runs[idx];
+      currentRun = run;
+      groupState.activeRun = run;
+      const trialIndex = run.trialIndex ?? (idx + 1);
+      const trialCount = run.trialCount ?? groupState.trialCount;
+      const {attempt, record} = await attemptRun({run, trialIndex, trialCount, groupState,
+        manifest, header, deps, watchdog});
+      // Appended as soon as the header is pinned: an interrupted campaign keeps its runs.
+      await log.append(run, attempt, record);
+      if (typeof deps.onRunComplete === 'function') {
+        await deps.onRunComplete(record, {run, attempt, trialIndex, trialCount, groupState});
+      }
+      records.push(record);
+      attempted.push(buildAttemptedSummaryEntry(run, record));
+    }
+  } catch (error) {
+    caughtError = error;
+    throw error;
+  } finally {
+    await cleanupRetainedGroupDeployment({
+      groupState,
+      run: currentRun,
+      deps,
+      closureOf,
+      caughtError,
+    });
+  }
 }
 
 const RESEARCH_STORE_REFUSAL = 'refused_research_store_is_published_store';
@@ -970,16 +1395,18 @@ async function runComparativeCampaign({manifest, header, deps}) {
   const watchdog = watchdogFor(deps);
   const attempted = [];
   try {
-    for (const run of manifest.runs) {
-      const {attempt, record} = await attemptRun({run, manifest, header, deps, watchdog});
-      // Appended as soon as the header is pinned: an interrupted campaign keeps its runs.
-      await log.append(run, attempt, record);
-      records.push(record);
-      attempted.push({runId: run.runId, claimKey: run.claimKey, targetId: run.targetId,
-        state: record.execution.state, failureCode: record.execution.failure?.code ?? null,
-        closureComplete:
-          (record.deployment?.closure?.status ?? record.cleanup?.status) ===
-          CLOSURE_STATUS.COMPLETE});
+    const groups = groupCampaignRuns(manifest.runs);
+    for (const group of groups) {
+      await executeDeploymentGroup({
+        group,
+        manifest,
+        header,
+        deps,
+        watchdog,
+        log,
+        records,
+        attempted,
+      });
     }
   } finally {
     watchdog.clear();
@@ -995,8 +1422,17 @@ async function runComparativeCampaign({manifest, header, deps}) {
 }
 
 export {
+  PRODUCT_QUIESCENCE_STATUS,
+  STRATEGY_FAILURE_CODE,
+  applyConfiguredTrialStrategy,
   beginDeploymentRoundTrip,
   campaignEvidenceDirOf,
   createCampaignRecordWriter,
+  createProductQuiescenceObserver,
+  createTransactionTelemetryCollectors,
+  createTrialStrategyApplicator,
+  isStrategyFailure,
   runComparativeCampaign,
+  strategyFailure,
+  writeResearchSessionSummary,
 };

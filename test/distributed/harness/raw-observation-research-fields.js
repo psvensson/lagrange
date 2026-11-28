@@ -5,8 +5,41 @@
 // record validator passes in (raw-observation-record.js), so there is one
 // validator and one entry point. Records of earlier campaigns carry none of
 // these fields and stay valid; where a field is present it must be well formed.
-import {arrayEvery, arrayMap} from './real-product-captured-intrinsics.js';
-import {deploymentFailure} from './real-product-deployment-contract.js';
+import path from 'node:path';
+
+import {
+  DateConstructor,
+  arrayEvery,
+  arrayFind,
+  arrayIncludes,
+  arrayIsArray,
+  arrayMap,
+  dateNow,
+  dateParse,
+  dateToISOString,
+  jsonStringify,
+  numberIsFinite,
+  objectFreeze,
+  objectHasOwn,
+  objectKeys,
+  stringTrim,
+} from './real-product-captured-intrinsics.js';
+import {
+  DEPLOYMENT_FAILURE,
+  deploymentFailure,
+} from './real-product-deployment-contract.js';
+import {compareProductIdentity} from './real-product-identity.js';
+import {errorText} from './real-product-remote-shell.js';
+import {summarizeResearchSession} from './raw-observation-metrics.js';
+import {
+  TRANSACTION_TELEMETRY_ADMIN_PATH,
+  TRANSACTION_TELEMETRY_ADMIN_PORT,
+  TRANSACTION_TELEMETRY_NODE_STATE,
+  TRANSACTION_TELEMETRY_STATUS,
+  buildTransactionTelemetryUrl,
+  createTransactionTelemetryCollectors,
+  validateTransactionTelemetryObservation,
+} from './raw-observation-transaction-telemetry.js';
 
 const TIMELINE_ENTRY_LENGTH = 4;
 // Matrices of one moment each: right after the containers started (a formation that
@@ -77,6 +110,610 @@ function validateSubstrate(checks, substrate, at) {
   checks.requireArray(substrate.hosts, `${at}.hosts`);
   checks.requireArray(substrate.nodeHostMap, `${at}.nodeHostMap`);
   checks.requireCount(substrate.declaredHostCount, `${at}.declaredHostCount`);
+}
+
+const PRODUCT_QUIESCENCE_STATUS = Object.freeze({
+  QUIESCENT: 'quiescent',
+  ACTIVE: 'active',
+  UNAVAILABLE: 'unavailable',
+});
+const VALID_PRODUCT_QUIESCENCE_STATUSES = Object.freeze([
+  PRODUCT_QUIESCENCE_STATUS.QUIESCENT,
+  PRODUCT_QUIESCENCE_STATUS.ACTIVE,
+  PRODUCT_QUIESCENCE_STATUS.UNAVAILABLE,
+]);
+const PRODUCT_QUIESCENCE_UNAVAILABLE = Object.freeze({
+  status: PRODUCT_QUIESCENCE_STATUS.UNAVAILABLE,
+  reason: 'no-product-census-call',
+});
+const STRATEGY_FAILURE_CODE = Object.freeze({
+  APPLICATOR_UNAVAILABLE: 'STRATEGY_APPLICATOR_UNAVAILABLE',
+  ACTIVATION_UNCONFIRMED: 'STRATEGY_ACTIVATION_UNCONFIRMED',
+  UNSUPPORTED: 'STRATEGY_UNSUPPORTED',
+});
+const STRATEGY_FAILURE_CODES = Object.freeze([
+  STRATEGY_FAILURE_CODE.APPLICATOR_UNAVAILABLE,
+  STRATEGY_FAILURE_CODE.ACTIVATION_UNCONFIRMED,
+  STRATEGY_FAILURE_CODE.UNSUPPORTED,
+]);
+const CANONICAL_BASELINE_STRATEGY_IDS = Object.freeze(['baseline', 'default']);
+const RESEARCH_SESSION_SUMMARY_FILE = 'research-session-summary.json';
+const QUIESCENCE_SQL =
+  'SELECT status FROM sql_transactions WHERE status NOT IN (\'COMMITTED\', \'ROLLED_BACK\')';
+const NON_AUTHORITATIVE_CENSUS = 'non-authoritative';
+const SQL_TRANSACTIONS_SOURCE = 'sql_transactions';
+const IDENTITY_UNVERIFIED_CODE = 'identity_unverified';
+
+function validateTrialStrategy(checks, strategy, at) {
+  if (strategy === undefined || strategy === null) return;
+  checks.requireObject(strategy, at);
+  checks.requireText(strategy.strategyId, `${at}.strategyId`);
+  checks.requireObject(strategy.parameters, `${at}.parameters`);
+  if (strategy.transitionKind !== undefined) {
+    checks.requireText(strategy.transitionKind, `${at}.transitionKind`);
+  }
+  if (strategy.activatedAt !== undefined && strategy.activatedAt !== null) {
+    checks.requireIsoTime(strategy.activatedAt, `${at}.activatedAt`);
+  }
+}
+
+function validateSettleObservation(checks, settle, at) {
+  if (settle === undefined || settle === null) return;
+  checks.requireObject(settle, at);
+  checks.requireIsoTime(settle.settledAt, `${at}.settledAt`);
+  const trialIndex = checks.requireCount(settle.trialIndex, `${at}.trialIndex`);
+  if (trialIndex < 1) {
+    checks.reject(checks.invalidTiming, `${at}.trialIndex must be >= 1`);
+  }
+  if (typeof settle.previousTrialAccounted !== 'boolean') {
+    checks.reject(checks.invalidTiming, `${at}.previousTrialAccounted must be a boolean`);
+  }
+  if (typeof settle.identityVerified !== 'boolean') {
+    checks.reject(checks.invalidTiming, `${at}.identityVerified must be a boolean`);
+  }
+  const quiescence = checks.requireObject(settle.productQuiescence, `${at}.productQuiescence`);
+  const status = checks.requireText(quiescence.status, `${at}.productQuiescence.status`);
+  if (!arrayIncludes(VALID_PRODUCT_QUIESCENCE_STATUSES, status)) {
+    checks.reject(
+      checks.invalidTiming,
+      `${at}.productQuiescence.status must be one of ` +
+        VALID_PRODUCT_QUIESCENCE_STATUSES.join('|'),
+    );
+  }
+  if (settle.strategy !== undefined && settle.strategy !== null) {
+    validateTrialStrategy(checks, settle.strategy, `${at}.strategy`);
+  }
+}
+
+function validateResearchSessionRunFields(checks, run) {
+  validateSettleObservation(checks, run?.settle, 'settle');
+  validateSettleObservation(checks, run?.observations?.settle, 'observations.settle');
+  validateTrialStrategy(checks, run?.strategy, 'strategy');
+  validateTrialStrategy(checks, run?.plan?.strategy, 'plan.strategy');
+  validateTransactionTelemetryObservation(
+    checks,
+    run?.observations?.transactionTelemetry,
+    'observations.transactionTelemetry',
+  );
+}
+
+function strategyFailure(code, message, diagnostic = null) {
+  const err = new Error(message);
+  err.name = 'StrategyActivationError';
+  err.code = code;
+  err.diagnostic = diagnostic;
+  return err;
+}
+
+function isStrategyFailure(error) {
+  return Boolean(error && typeof error === 'object' &&
+    arrayIncludes(STRATEGY_FAILURE_CODES, error.code));
+}
+
+function isPlainRecordObject(value) {
+  return Boolean(value && typeof value === 'object' && !arrayIsArray(value));
+}
+
+function isValidIsoTimestamp(value) {
+  return typeof value === 'string' && stringTrim(value) !== '' &&
+    numberIsFinite(dateParse(value));
+}
+
+function requireStrategyApplicator({run, trialIndex = 1, deps}) {
+  if (!run?.strategy) return;
+  if (typeof deps?.applyTrialStrategy !== 'function') {
+    throw strategyFailure(
+      STRATEGY_FAILURE_CODE.APPLICATOR_UNAVAILABLE,
+      `trial ${trialIndex} (${run.runId}) requests strategy ` +
+        `${jsonStringify(run.strategy.strategyId)} without deps.applyTrialStrategy`,
+      {runId: run.runId, trialIndex, strategy: run.strategy},
+    );
+  }
+}
+
+function resolveUnconfirmedStrategyCode(applied) {
+  if (applied?.code === STRATEGY_FAILURE_CODE.UNSUPPORTED || applied?.supported === false) {
+    return STRATEGY_FAILURE_CODE.UNSUPPORTED;
+  }
+  return STRATEGY_FAILURE_CODE.ACTIVATION_UNCONFIRMED;
+}
+
+function hasConfirmedStrategyFields(requested, applied) {
+  return applied.applied === true &&
+    applied.strategyId === requested.strategyId &&
+    applied.transitionKind === requested.transitionKind &&
+    isPlainRecordObject(applied.parameters) &&
+    isValidIsoTimestamp(applied.activatedAt);
+}
+
+function confirmAppliedTrialStrategy({requested, applied, runId = null, trialIndex = 1}) {
+  if (!isPlainRecordObject(requested) || !isPlainRecordObject(applied) ||
+      !hasConfirmedStrategyFields(requested, applied)) {
+    const code = resolveUnconfirmedStrategyCode(applied);
+    throw strategyFailure(
+      code,
+      `trial ${trialIndex} (${runId}) strategy ${jsonStringify(requested?.strategyId)} ` +
+        'activation was not confirmed by applyTrialStrategy',
+      {runId, trialIndex, requested: requested ?? null, applied: applied ?? null},
+    );
+  }
+  return objectFreeze({
+    applied: true,
+    strategyId: applied.strategyId,
+    parameters: objectFreeze({...applied.parameters}),
+    transitionKind: applied.transitionKind,
+    activatedAt: applied.activatedAt,
+  });
+}
+
+function activeDeploymentOf(deployment, groupState) {
+  if (deployment) return deployment;
+  if (!groupState) return null;
+  return groupState.activeDeployment ?? groupState.deployment ?? null;
+}
+
+async function applyConfiguredTrialStrategy({run, manifest, deployment, groupState,
+  trialIndex = 1, deps, signal, deadlineAtMs}) {
+  if (!run?.strategy) return null;
+  requireStrategyApplicator({run, trialIndex, deps});
+  const activeDeployment = activeDeploymentOf(deployment, groupState);
+  const applied = await deps.applyTrialStrategy({
+    run,
+    manifest,
+    deployment: activeDeployment,
+    groupState,
+    strategy: run.strategy,
+    trialIndex,
+    signal,
+    deadlineAtMs,
+  });
+  return confirmAppliedTrialStrategy({
+    requested: run.strategy,
+    applied,
+    runId: run.runId,
+    trialIndex,
+  });
+}
+
+function resolveRegisteredStrategyHandler(strategies, strategyId, activeDeployment) {
+  if (strategies) {
+    if (typeof strategies.get === 'function') return strategies.get(strategyId) ?? null;
+    if (isPlainRecordObject(strategies) && objectHasOwn(strategies, strategyId)) {
+      return strategies[strategyId];
+    }
+  }
+  const opHandler = activeDeployment?.operations?.applyTrialStrategy;
+  return typeof opHandler === 'function' ? opHandler : null;
+}
+
+function isRoleBoundToEndpoint(role, containerId, host) {
+  const roleHost = role.address ?? role.host;
+  return role.containerId === containerId && roleHost === host;
+}
+
+function verifyLiveDeploymentForStrategy(deployment, strategyId, trialIndex) {
+  const endpoint = deployment?.endpoint;
+  const containerId = endpoint?.containerId;
+  const roles = deployment?.roles;
+  const bound = arrayIsArray(roles) && Boolean(containerId) &&
+    Boolean(arrayFind(roles, (role) => isRoleBoundToEndpoint(role, containerId, endpoint.host)));
+  if (!bound) {
+    throw strategyFailure(
+      STRATEGY_FAILURE_CODE.ACTIVATION_UNCONFIRMED,
+      `cannot confirm strategy ${jsonStringify(strategyId)} on trial ${trialIndex}: ` +
+        'deployment endpoint is not bound to a live role container',
+      {strategyId, trialIndex, endpoint: endpoint ?? null},
+    );
+  }
+}
+
+function extractRequestedStrategy(context) {
+  const requested = context.strategy ?? context.run?.strategy ?? null;
+  const rawId = requested?.strategyId;
+  const strategyId = typeof rawId === 'string' ? stringTrim(rawId) : '';
+  const trialIndex = context.trialIndex ?? 1;
+  if (!strategyId) {
+    throw strategyFailure(
+      STRATEGY_FAILURE_CODE.UNSUPPORTED,
+      `trial ${trialIndex} strategy requires a non-empty strategyId`,
+      {trialIndex, strategy: requested},
+    );
+  }
+  return {requested, strategyId, trialIndex};
+}
+
+async function runCustomStrategyHandler({handler, context, activeDeployment, requested,
+  trialIndex, clock}) {
+  const out = await handler({...context, deployment: activeDeployment, strategy: requested});
+  const activatedAt = out?.activatedAt ?? dateToISOString(new DateConstructor(clock()));
+  return confirmAppliedTrialStrategy({
+    requested,
+    applied: isPlainRecordObject(out) ? {activatedAt, ...out} : out,
+    runId: context.run?.runId ?? null,
+    trialIndex,
+  });
+}
+
+function requireSupportedBaselineStrategy(strategyId, requested, trialIndex, run) {
+  const isBaseline = arrayIncludes(CANONICAL_BASELINE_STRATEGY_IDS, strategyId);
+  const params = isPlainRecordObject(requested.parameters) ? requested.parameters : {};
+  if (!isBaseline || objectKeys(params).length > 0) {
+    throw strategyFailure(
+      STRATEGY_FAILURE_CODE.UNSUPPORTED,
+      `unsupported trial strategy ${jsonStringify(strategyId)}`,
+      {strategyId, parameters: params, trialIndex, runId: run?.runId ?? null},
+    );
+  }
+  return params;
+}
+
+function createTrialStrategyApplicator({
+  now = dateNow,
+  strategies = null,
+  verifyDeployment = null,
+} = {}) {
+  const clock = typeof now === 'function' ? now : dateNow;
+  return async function applyTrialStrategy(context = {}) {
+    const {requested, strategyId, trialIndex} = extractRequestedStrategy(context);
+    const activeDeployment = activeDeploymentOf(context.deployment, context.groupState);
+    const handler = resolveRegisteredStrategyHandler(strategies, strategyId, activeDeployment);
+    if (typeof handler === 'function') {
+      return runCustomStrategyHandler({
+        handler, context, activeDeployment, requested, trialIndex, clock,
+      });
+    }
+    const params = requireSupportedBaselineStrategy(strategyId, requested, trialIndex, context.run);
+    if (activeDeployment) verifyLiveDeploymentForStrategy(activeDeployment, strategyId, trialIndex);
+    if (typeof verifyDeployment === 'function') {
+      await verifyDeployment({...context, deployment: activeDeployment, strategy: requested});
+    }
+    return objectFreeze({
+      applied: true,
+      strategyId,
+      parameters: objectFreeze({...params}),
+      transitionKind: requested.transitionKind,
+      activatedAt: dateToISOString(new DateConstructor(clock())),
+    });
+  };
+}
+
+function assertValidQuiescenceObservation(observed, trialIndex, run) {
+  if (!isPlainRecordObject(observed) ||
+      !arrayIncludes(VALID_PRODUCT_QUIESCENCE_STATUSES, observed.status)) {
+    throw deploymentFailure(
+      IDENTITY_UNVERIFIED_CODE,
+      `invalid productQuiescence status: ${jsonStringify(observed?.status)}`,
+      {observed: observed ?? null, trialIndex, runId: run?.runId ?? null},
+    );
+  }
+}
+
+async function observeConfiguredProductQuiescence({run, manifest, deployment, groupState,
+  trialIndex = 1, deps, signal, deadlineAtMs}) {
+  if (typeof deps?.observeProductQuiescence !== 'function') {
+    return PRODUCT_QUIESCENCE_UNAVAILABLE;
+  }
+  const activeDeployment = activeDeploymentOf(deployment, groupState);
+  const observed = await deps.observeProductQuiescence({
+    run,
+    manifest,
+    groupState,
+    deployment: activeDeployment,
+    trialIndex,
+    signal,
+    deadlineAtMs,
+  });
+  assertValidQuiescenceObservation(observed, trialIndex, run);
+  return objectFreeze({...observed});
+}
+
+function canQueryDeploymentTransactions(createQueryReader, deployment) {
+  return typeof createQueryReader === 'function' &&
+    Boolean(deployment?.endpoint?.host) &&
+    Boolean(deployment?.access?.connection);
+}
+
+function buildSqlQuiescenceObservation(rows) {
+  const activeTransactions = arrayIsArray(rows) ? rows.length : 0;
+  const status = activeTransactions === 0 ?
+    PRODUCT_QUIESCENCE_STATUS.QUIESCENT :
+    PRODUCT_QUIESCENCE_STATUS.ACTIVE;
+  return objectFreeze({
+    status,
+    activeTransactions,
+    authority: NON_AUTHORITATIVE_CENSUS,
+    source: SQL_TRANSACTIONS_SOURCE,
+  });
+}
+
+function handleQuiescenceQueryError(error, signal) {
+  if (signal?.aborted || error?.aborted) throw error;
+  return objectFreeze({
+    status: PRODUCT_QUIESCENCE_STATUS.UNAVAILABLE,
+    reason: errorText(error),
+    source: SQL_TRANSACTIONS_SOURCE,
+  });
+}
+
+function createProductQuiescenceObserver({createQueryReader = null} = {}) {
+  return async function observeProductQuiescence({deployment, signal, deadlineAtMs} = {}) {
+    const customOp = deployment?.operations?.observeProductQuiescence;
+    if (typeof customOp === 'function') {
+      return customOp({signal, deadlineAtMs});
+    }
+    if (!canQueryDeploymentTransactions(createQueryReader, deployment)) {
+      return PRODUCT_QUIESCENCE_UNAVAILABLE;
+    }
+    try {
+      const query = createQueryReader(deployment);
+      return buildSqlQuiescenceObservation(await query(QUIESCENCE_SQL, {signal}));
+    } catch (error) {
+      return handleQuiescenceQueryError(error, signal);
+    }
+  };
+}
+
+function buildSessionSummaryInput(header, records) {
+  const list = arrayIsArray(records) ? records : [];
+  return header ? [header, ...list] : list;
+}
+
+function canWriteSessionSummaryFile(rootDir, rawObservationsPath, writeFileSync) {
+  return Boolean(rootDir && rawObservationsPath && typeof writeFileSync === 'function');
+}
+
+function writeResearchSessionSummary(options = {}) {
+  const {rootDir, rawObservationsPath, header, records, writeFileSync, mkdirSync} = options;
+  const sessionSummary = summarizeResearchSession(buildSessionSummaryInput(header, records));
+  if (!canWriteSessionSummaryFile(rootDir, rawObservationsPath, writeFileSync)) {
+    return {sessionSummary, sessionSummaryPath: null};
+  }
+  const rawAbsPath = path.resolve(rootDir, rawObservationsPath);
+  const summaryAbsPath = path.join(path.dirname(rawAbsPath), RESEARCH_SESSION_SUMMARY_FILE);
+  if (typeof mkdirSync === 'function') {
+    mkdirSync(path.dirname(summaryAbsPath), {recursive: true});
+  }
+  writeFileSync(summaryAbsPath, `${jsonStringify(sessionSummary, null, 2)}\n`);
+  return {
+    sessionSummary,
+    sessionSummaryPath: path.relative(rootDir, summaryAbsPath),
+  };
+}
+
+const FIRST_TRIAL_INDEX = 1;
+const INITIAL_PLACEMENT_EPOCH = 1;
+const COMPLETED_RUN_STATE = 'completed';
+
+function isoFromClock(clock) {
+  const fn = typeof clock === 'function' ? clock : dateNow;
+  return dateToISOString(new DateConstructor(fn()));
+}
+
+function isPreviousTrialAccounted(trialIndex, previousRecord) {
+  if (trialIndex <= FIRST_TRIAL_INDEX) return true;
+  return Boolean(previousRecord && previousRecord.execution?.state === COMPLETED_RUN_STATE);
+}
+
+async function defaultSettleBeforeRun({run, manifest, deployment, trialIndex, previousRecord,
+  groupState, deps, events, signal, deadlineAtMs}) {
+  const previousTrialAccounted = isPreviousTrialAccounted(trialIndex, previousRecord);
+  if (typeof deps.checkThermalHeadroom === 'function') {
+    await deps.checkThermalHeadroom({run, manifest, deployment, trialIndex, signal, deadlineAtMs});
+  }
+  const strategy = await applyConfiguredTrialStrategy({
+    run, manifest, deployment, groupState, trialIndex, deps, signal, deadlineAtMs,
+  });
+  const productQuiescence = await observeConfiguredProductQuiescence({
+    run, manifest, deployment, groupState, trialIndex, deps, signal, deadlineAtMs,
+  });
+  const productsBefore = await deps.inspectProducts(deployment);
+  const baselineProducts = groupState?.baselineProducts ?? deployment.identity.products;
+  const identityEvents = compareProductIdentity(
+    baselineProducts,
+    productsBefore,
+    isoFromClock(deps.now),
+  );
+  events.push(...identityEvents);
+  if (identityEvents.length > 0) {
+    throw deploymentFailure(DEPLOYMENT_FAILURE.PRODUCT_CHANGED,
+      'product containers changed before trial start',
+      {events: identityEvents, trialIndex});
+  }
+  return {
+    settledAt: isoFromClock(deps.now),
+    trialIndex,
+    previousTrialAccounted,
+    identityVerified: true,
+    productQuiescence,
+    strategy,
+  };
+}
+
+async function resolveCustomSettleStrategy({src, run, manifest, deployment, groupState,
+  trialIndex, deps, signal, deadlineAtMs}) {
+  if (!run.strategy) return src.strategy ?? null;
+  if (src.strategy !== undefined) {
+    return confirmAppliedTrialStrategy({
+      requested: run.strategy,
+      applied: src.strategy,
+      runId: run.runId,
+      trialIndex,
+    });
+  }
+  return applyConfiguredTrialStrategy({
+    run, manifest, deployment, groupState, trialIndex, deps, signal, deadlineAtMs,
+  });
+}
+
+async function normalizeCustomSettle(custom, {run, manifest, deployment, groupState,
+  trialIndex, previousRecord, deps, signal, deadlineAtMs}) {
+  const src = custom || {};
+  const strategy = await resolveCustomSettleStrategy({
+    src, run, manifest, deployment, groupState, trialIndex, deps, signal, deadlineAtMs,
+  });
+  const productQuiescence = src.productQuiescence ??
+    await observeConfiguredProductQuiescence({
+      run, manifest, deployment, groupState, trialIndex, deps, signal, deadlineAtMs,
+    });
+  return {
+    settledAt: src.settledAt || isoFromClock(deps.now),
+    trialIndex: src.trialIndex || trialIndex,
+    previousTrialAccounted: typeof src.previousTrialAccounted === 'boolean' ?
+      src.previousTrialAccounted :
+      isPreviousTrialAccounted(trialIndex, previousRecord),
+    identityVerified: typeof src.identityVerified === 'boolean' ? src.identityVerified : true,
+    productQuiescence,
+    strategy,
+  };
+}
+
+function shouldRunSettleStage(run, groupState, deps) {
+  return Boolean(
+    groupState?.isSessionGroup ||
+    typeof deps.settleBeforeRun === 'function' ||
+    typeof deps.observeProductQuiescence === 'function' ||
+    run.strategy,
+  );
+}
+
+async function executeSettleStage({run, manifest, deployment, trialIndex, groupState, deps,
+  events, signal, deadlineAtMs}) {
+  if (!shouldRunSettleStage(run, groupState, deps)) return null;
+  const previousRecord = groupState?.previousRecord ?? null;
+  if (typeof deps.settleBeforeRun === 'function') {
+    const custom = await deps.settleBeforeRun({
+      run,
+      manifest,
+      deployment,
+      groupState,
+      trialIndex,
+      previousRecord,
+      signal,
+      deadlineAtMs,
+    });
+    return normalizeCustomSettle(custom, {
+      run, manifest, deployment, groupState, trialIndex, previousRecord, deps, signal,
+      deadlineAtMs,
+    });
+  }
+  return defaultSettleBeforeRun({
+    run,
+    manifest,
+    deployment,
+    trialIndex,
+    previousRecord,
+    groupState,
+    deps,
+    events,
+    signal,
+    deadlineAtMs,
+  });
+}
+
+function groupCampaignRuns(runs) {
+  const groups = [];
+  for (const run of runs) {
+    const groupId = run.deploymentGroup ?? null;
+    const last = groups[groups.length - 1];
+    if (groupId && last && last.deploymentGroup === groupId) {
+      last.runs.push(run);
+    } else {
+      groups.push({deploymentGroup: groupId, runs: [run]});
+    }
+  }
+  return groups;
+}
+
+function createDeploymentGroupState(group) {
+  return {
+    deploymentGroup: group.deploymentGroup,
+    isSessionGroup: Boolean(group.deploymentGroup),
+    trialCount: group.runs.length,
+    deployment: null,
+    activeDeployment: null,
+    activeRun: null,
+    readyAfterMs: null,
+    semanticGate: null,
+    baselineProducts: null,
+    roundTripAtDeployment: null,
+    previousRecord: null,
+    previousRolesAfter: null,
+    placementEpoch: INITIAL_PLACEMENT_EPOCH,
+    stopped: null,
+  };
+}
+
+function attachCleanupOutcomeToError(caughtError, recordedClosure, teardownError, rawClosure) {
+  if (!caughtError || typeof caughtError !== 'object') return;
+  caughtError.cleanupClosure = recordedClosure;
+  if (teardownError) {
+    caughtError.cleanupError = teardownError;
+    return;
+  }
+  const hasUnclosed = (rawClosure?.unclosed?.length ?? 0) > 0;
+  if (rawClosure?.complete === false || hasUnclosed) {
+    caughtError.cleanupError = new Error(
+      rawClosure?.error || 'retained deployment teardown incomplete',
+    );
+  }
+}
+
+function clearGroupActiveDeployment(groupState) {
+  if (!groupState) return;
+  groupState.deployment = null;
+  groupState.activeDeployment = null;
+  groupState.activeRun = null;
+}
+
+async function runTeardownForCleanup(deps, targetRun, activeDeployment) {
+  const teardownFn = deps.teardownRun ?? deps.teardown;
+  if (typeof teardownFn !== 'function') {
+    return {
+      rawClosure: {complete: false, removed: [], unclosed: [], error: 'teardownRun not configured'},
+      teardownError: null,
+    };
+  }
+  try {
+    return {rawClosure: await teardownFn(targetRun, activeDeployment), teardownError: null};
+  } catch (error) {
+    return {
+      rawClosure: {complete: false, removed: [], unclosed: [], error: errorText(error)},
+      teardownError: error,
+    };
+  }
+}
+
+async function cleanupRetainedGroupDeployment({groupState, run, deps, closureOf,
+  caughtError = null}) {
+  const activeDeployment = activeDeploymentOf(null, groupState);
+  if (!activeDeployment) return null;
+  const targetRun = run ?? groupState.activeRun;
+  clearGroupActiveDeployment(groupState);
+  const {rawClosure, teardownError} =
+    await runTeardownForCleanup(deps, targetRun, activeDeployment);
+  const recordedClosure = typeof closureOf === 'function' ? closureOf(rawClosure) : rawClosure;
+  attachCleanupOutcomeToError(caughtError, recordedClosure, teardownError, rawClosure);
+  return recordedClosure;
 }
 
 // The gate event's method text: what the adapter that did the reset reported.
@@ -193,18 +830,47 @@ function loadGeneratorSharesProductHost(run) {
 }
 
 export {
+  CANONICAL_BASELINE_STRATEGY_IDS,
   DECLARED_HOST_IDENTITY,
   EVIDENCE_USE,
   EVIDENCE_USE_NOTE,
   INTER_NODE_PATH,
   NODE_COUNT,
+  PRODUCT_QUIESCENCE_STATUS,
+  PRODUCT_QUIESCENCE_UNAVAILABLE,
+  RESEARCH_SESSION_SUMMARY_FILE,
+  STRATEGY_FAILURE_CODE,
   SUBSTRATE_KIND,
+  TRANSACTION_TELEMETRY_ADMIN_PATH,
+  TRANSACTION_TELEMETRY_ADMIN_PORT,
+  TRANSACTION_TELEMETRY_NODE_STATE,
+  TRANSACTION_TELEMETRY_STATUS,
+  applyConfiguredTrialStrategy,
   buildSubstrateDescriptor,
+  buildTransactionTelemetryUrl,
+  cleanupRetainedGroupDeployment,
+  confirmAppliedTrialStrategy,
+  createDeploymentGroupState,
+  createProductQuiescenceObserver,
+  createTransactionTelemetryCollectors,
+  createTrialStrategyApplicator,
   datasetResetEventMethod,
+  executeSettleStage,
+  groupCampaignRuns,
+  isStrategyFailure,
   loadGeneratorSharesProductHost,
+  observeConfiguredProductQuiescence,
+  requireStrategyApplicator,
+  strategyFailure,
+  summarizeResearchSession,
   validateEvidenceCustody,
+  validateResearchSessionRunFields,
   validateRoundTrip,
+  validateSettleObservation,
   validateStatementCatalog,
   validateSubstrate,
   validateTimeline,
+  validateTransactionTelemetryObservation,
+  validateTrialStrategy,
+  writeResearchSessionSummary,
 };

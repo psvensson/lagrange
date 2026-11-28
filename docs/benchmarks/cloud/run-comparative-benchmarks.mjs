@@ -52,13 +52,19 @@ import {
   buildComparativeCampaignManifest,
   researchProfileWithFormationWait,
   researchProfileWithProduct,
+  researchProfileWithSession,
   researchReadinessBudget,
 } from '../../../test/distributed/harness/comparative-benchmark-campaign-manifest.js';
 import {
   beginDeploymentRoundTrip,
   campaignEvidenceDirOf,
   createCampaignRecordWriter,
+  createProductQuiescenceObserver,
+  createTransactionTelemetryCollectors,
+  createTrialStrategyApplicator,
+  isStrategyFailure,
   runComparativeCampaign,
+  writeResearchSessionSummary,
 } from '../../../test/distributed/harness/comparative-benchmark-campaign-runner.js';
 import {
   buildSubstrateDescriptor,
@@ -136,6 +142,7 @@ import {
 } from '../../../test/distributed/harness/real-product-deployment-contract.js';
 import {
   createSshCommandRunner,
+  httpFromHost,
   sshOptions,
 } from '../../../test/distributed/harness/real-product-remote-shell.js';
 import {
@@ -145,6 +152,9 @@ import {
 import {
   observeProductsAfterWindow,
 } from '../../../test/distributed/harness/real-product-identity.js';
+import {
+  createPsqlQueryReader,
+} from '../../../test/distributed/harness/real-product-sql-clients.js';
 import {measureCheckoutSourceFingerprint} from '../../../src/diagnostics/runtime-content-fingerprint.js';
 import {localRevisionSourceFingerprint, productCommitProvenance} from
   '../../../test/distributed/harness/comparative-benchmark-revision-source.js';
@@ -215,6 +225,21 @@ Options:
   --formation-wait-seconds <n>  research only: the formation readiness deadline of the plan, in
                                 whole seconds, 1 to 1800 (default: the shared comparative
                                 deadline); recorded in the manifest and each run
+  --trials <n>                  research only: consecutive trials on one retained deployment
+                                group (integer >= 1, default: 1)
+  --strategies <id1,id2,...>    research only: comma-separated runtime strategy identifiers
+                                applied across trials in the retained deployment group
+  --offered-rate-per-sec <n>,   research only: open-loop offered rate per second (> 0)
+  --offered-rate <n>
+  --workers <n>,                research only: concurrent OLTP client workers (integer >= 1)
+  --concurrency <n>
+  --measured-operations <n>,    research only: total measured operations across workers
+  --sample-size <n>             (must be divisible by workers; mutually exclusive with
+                                --measurement-operations-per-worker)
+  --measurement-operations-per-worker <n>
+                                research only: measured operations per worker (integer >= 1)
+  --warmup-operations-per-worker <n>
+                                research only: warmup operations per worker (integer >= 0)
   --product-commit <sha>        research only: the full 40-hex commit of the product source
                                 the image under test was built from (default: the harness
                                 checkout); its source fingerprint and version become the
@@ -258,7 +283,14 @@ const VALUE_FLAGS = Object.freeze({
   '--ssh-hosts': 'sshHostsRaw', '--ssh-user': 'sshUser', '--ssh-key': 'sshKey',
   '--targets': 'targetsRaw', '--profile': 'profile', '--substrate': 'substrate',
   '--single-host': 'singleHostName', '--product-commit': 'productCommit',
-  '--formation-wait-seconds': 'formationWaitRaw', '--campaign-id': 'campaignId',
+  '--formation-wait-seconds': 'formationWaitRaw', '--trials': 'trialsRaw',
+  '--strategies': 'strategiesRaw',
+  '--offered-rate-per-sec': 'offeredRateRaw', '--offered-rate': 'offeredRateRaw',
+  '--workers': 'workersRaw', '--concurrency': 'workersRaw',
+  '--measured-operations': 'measuredOperationsRaw', '--sample-size': 'measuredOperationsRaw',
+  '--measurement-operations-per-worker': 'measurementOpsPerWorkerRaw',
+  '--warmup-operations-per-worker': 'warmupOpsPerWorkerRaw',
+  '--campaign-id': 'campaignId',
   '--storage-root': 'storageRoot', '--lagrange-image': 'lagrangeImage',
   '--raw-observations': 'rawObservationsPath', '--output': 'outputPath',
   '--lock-wait-minutes': 'lockWaitMinutes', '--client-checkout': 'clientCheckout',
@@ -314,13 +346,73 @@ function validateCliOptions(opts) {
   if (opts.provision) validateProvisionOptions(opts);
 }
 
+function parseOptionalNumberFlag(raw) {
+  if (raw === '' || raw === null || raw === undefined) return undefined;
+  const trimmed = String(raw).trim();
+  return trimmed === '' ? Number.NaN : Number(trimmed);
+}
+
+function hasResearchSessionOrLoadFlags(opts) {
+  return Boolean(
+    opts.trialsRaw !== '' ||
+    opts.strategiesRaw !== '' ||
+    opts.offeredRateRaw !== '' ||
+    opts.workersRaw !== '' ||
+    opts.measuredOperationsRaw !== '' ||
+    opts.measurementOpsPerWorkerRaw !== '' ||
+    opts.warmupOpsPerWorkerRaw !== '',
+  );
+}
+
+function applyResearchSessionCliFlags(opts) {
+  if (opts.formationWaitRaw !== '') {
+    try {
+      opts.profileOverride = researchProfileWithFormationWait(Number(opts.formationWaitRaw));
+    } catch (error) {
+      throw new UsageError(`--formation-wait-seconds: ${error.message}`);
+    }
+  }
+  if (!hasResearchSessionOrLoadFlags(opts)) return;
+  const trials = parseOptionalNumberFlag(opts.trialsRaw);
+  const strategies = opts.strategiesRaw !== '' ? list(opts.strategiesRaw) : undefined;
+  if (opts.strategiesRaw !== '' && strategies.length === 0) {
+    throw new UsageError('--strategies: requires at least one strategy identifier');
+  }
+  const offeredRatePerSec = parseOptionalNumberFlag(opts.offeredRateRaw);
+  const workers = parseOptionalNumberFlag(opts.workersRaw);
+  const measuredOperations = parseOptionalNumberFlag(opts.measuredOperationsRaw);
+  const measurementOperationsPerWorker = parseOptionalNumberFlag(opts.measurementOpsPerWorkerRaw);
+  const warmupOperationsPerWorker = parseOptionalNumberFlag(opts.warmupOpsPerWorkerRaw);
+  try {
+    opts.profileOverride = researchProfileWithSession(
+      opts.profileOverride ?? PROFILES[opts.profile],
+      {
+        trials,
+        strategies,
+        offeredRatePerSec,
+        workers,
+        measuredOperations,
+        measurementOperationsPerWorker,
+        warmupOperationsPerWorker,
+      },
+    );
+  } catch (error) {
+    throw new UsageError(`research session/load options: ${error.message}`);
+  }
+}
+
+function hasResearchOnlyFlags(opts) {
+  return Boolean(opts.substrate || opts.singleHostName || opts.formationWaitRaw ||
+    opts.productCommit || hasResearchSessionOrLoadFlags(opts));
+}
+
 // The substrate of a research campaign names its rung of the ladder; no other
 // profile has one. The GCP target is the final-verification rung.
 function validateSubstrateOptions(opts) {
   if (opts.profile !== RESEARCH_PROFILE) {
-    if (opts.substrate || opts.singleHostName || opts.formationWaitRaw || opts.productCommit) {
-      throw new UsageError('--substrate, --single-host, --formation-wait-seconds and ' +
-        '--product-commit are only for --profile research');
+    if (hasResearchOnlyFlags(opts)) {
+      throw new UsageError('--substrate, --single-host, --formation-wait-seconds, ' +
+        '--product-commit, --trials and --strategies are only for --profile research');
     }
     return;
   }
@@ -343,13 +435,7 @@ function validateSubstrateOptions(opts) {
       'with it');
   }
   opts.substrate = rung;
-  if (opts.formationWaitRaw !== '') {
-    try {
-      opts.profileOverride = researchProfileWithFormationWait(Number(opts.formationWaitRaw));
-    } catch (error) {
-      throw new UsageError(`--formation-wait-seconds: ${error.message}`);
-    }
-  }
+  applyResearchSessionCliFlags(opts);
 }
 
 function validateProvisionOptions(opts) {
@@ -384,7 +470,11 @@ function parseCliArgs(argv, env) {
     storageRoot: '', lagrangeImage: LAGRANGE_IMAGE_DEFAULT,
     rawObservationsPath: '', outputPath: '',
     lockWaitMinutes: String(DEFAULT_LOCK_WAIT_MINUTES), clientCheckout: '', clientNode: 'node',
-    loadGeneratorName: null, substrate: '', singleHostName: '', formationWaitRaw: '', productCommit: '', dryRun: false, provision: false, help: false};
+    loadGeneratorName: null, substrate: '', singleHostName: '', formationWaitRaw: '',
+    trialsRaw: '', strategiesRaw: '', offeredRateRaw: '', workersRaw: '',
+    measuredOperationsRaw: '', measurementOpsPerWorkerRaw: '', warmupOpsPerWorkerRaw: '',
+    productCommit: '', dryRun: false, provision: false,
+    help: false};
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (BOOLEAN_FLAGS[arg]) opts[BOOLEAN_FLAGS[arg]] = true;
@@ -578,19 +668,11 @@ function roundTripMeasurer({opts, manifest, sshRun, client, parallel = false}) {
   };
 }
 
-async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physicalHosts,
-  pinned, recordOwner, client, harness, loadGeneratorHost}) {
-  const dataIps = hosts.filter((host) => host.role === 'data').map((host) => host.ip);
-  const single = opts.substrate === SUBSTRATE_KIND.SINGLE_HOST;
-  // The first look places all three nodes on its one host.
-  const nodeIps = single ? Array.from({length: NODE_COUNT}, () => dataIps[0]) : dataIps;
-  const substrate = manifest.plan.profileClass === RESEARCH_PROFILE ?
-    await describeSubstrate({opts, hosts, facts, sshRun}) : null;
-  // The semantic proof journey runs here, on the controller; PostgreSQL admits
-  // the controller's address (as the data host sees it) next to the load generator.
-  const controllerIp = (await sshRun(dataIps[0], opts, 'echo "${SSH_CLIENT%% *}"')).trim();
-  const deployOpts = {executionTarget: opts.executionTarget,
-    lagrangeImage: opts.lagrangeImage, lagrangeImageDigest: opts.lagrangeImageDigest || null,
+function buildPreparedDeployOpts({opts, manifest, pinned, controllerIp}) {
+  return {
+    executionTarget: opts.executionTarget,
+    lagrangeImage: opts.lagrangeImage,
+    lagrangeImageDigest: opts.lagrangeImageDigest || null,
     storageRoot: opts.storageRoot || null,
     lagrangeVersion: opts.lagrangeVersion,
     lagrangeRevision: opts.lagrangeRevision || null,
@@ -603,7 +685,96 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
     // A research plan declares its formation wait; the one readiness owner takes it.
     ...(manifest.plan.formationWaitSeconds === undefined ? {} :
       {readiness: researchReadinessBudget(manifest.plan.formationWaitSeconds)}),
-    proofClientIps: controllerIp ? [controllerIp] : []};
+    proofClientIps: controllerIp ? [controllerIp] : [],
+  };
+}
+
+function buildResearchSubstrateDeps({substrate, roundTrip, atDeployment, sshRun, opts, client,
+  manifest, evidenceDir}) {
+  if (!substrate) return {};
+  const telemetryCollectors = createTransactionTelemetryCollectors({
+    fetchHttpJson: ({url, signal, timeoutMs}) =>
+      httpFromHost({sshRun, opts, from: client.ip, url, signal, timeoutMs}),
+    now: Date.now,
+  });
+  return {
+    measureRoundTrip: roundTrip,
+    deploymentRoundTrip: (run) => atDeployment.get(run.runId) ?? null,
+    ...telemetryCollectors,
+    observeProductQuiescence: createProductQuiescenceObserver({
+      createQueryReader: (deployment) => createPsqlQueryReader({
+        sshRun,
+        opts,
+        from: client.ip,
+        campaignId: manifest.campaignId,
+        endpoint: deployment.endpoint,
+        connection: deployment.access.connection,
+      }),
+    }),
+    // A failed formation keeps what its nodes logged, collected before teardown.
+    collectNodeLogs: async ({run, deployment}) => ({nodeLogs: await collectContainerLogs({
+      containers: (deployment?.roles ?? []).filter((role) => role.role === 'lagrange-node'),
+      runId: run.runId,
+      evidenceDir,
+      sshRun,
+      opts,
+    })}),
+  };
+}
+
+function finalizePreparedCampaignSummary({summary, manifest, opts, recordOwner, substrate}) {
+  const {header: _header, records: _records, ...rest} = summary;
+  if (manifest.plan.profileClass === RESEARCH_PROFILE) {
+    const {sessionSummary, sessionSummaryPath} = writeResearchSessionSummary({
+      rootDir: REPO_ROOT,
+      rawObservationsPath: opts.rawObservationsPath,
+      header: summary.header,
+      records: summary.records,
+      writeFileSync: fs.writeFileSync,
+      mkdirSync: fs.mkdirSync,
+    });
+    // The exit code of a research campaign comes from its runs: admission has
+    // no claim to read (the explicit reason, the store refusal).
+    return {
+      ...rest,
+      admission: {status: 'not-admissible', note: researchAdmissionNote(manifest)},
+      substrate: {
+        kind: substrate.kind,
+        evidenceUse: substrate.evidenceUse,
+        declaredHostIdentity: substrate.declaredHostIdentity,
+        note: substrate.note,
+      },
+      sessionSummary,
+      sessionSummaryPath,
+      exitCode: summary.exitCode,
+    };
+  }
+  const admitted = recordOwner.campaignOutcome({
+    header: summary.header,
+    runs: summary.records,
+    file: opts.rawObservationsPath,
+    rootDir: REPO_ROOT,
+    manifest,
+  });
+  return {
+    ...rest,
+    admission: admitted,
+    exitCode: campaignExitCode(summary.exitCode, admitted.outcome),
+  };
+}
+
+async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physicalHosts,
+  pinned, recordOwner, client, harness, loadGeneratorHost}) {
+  const dataIps = hosts.filter((host) => host.role === 'data').map((host) => host.ip);
+  const single = opts.substrate === SUBSTRATE_KIND.SINGLE_HOST;
+  // The first look places all three nodes on its one host.
+  const nodeIps = single ? Array.from({length: NODE_COUNT}, () => dataIps[0]) : dataIps;
+  const substrate = manifest.plan.profileClass === RESEARCH_PROFILE ?
+    await describeSubstrate({opts, hosts, facts, sshRun}) : null;
+  // The semantic proof journey runs here, on the controller; PostgreSQL admits
+  // the controller's address (as the data host sees it) next to the load generator.
+  const controllerIp = (await sshRun(dataIps[0], opts, 'echo "${SSH_CLIENT%% *}"')).trim();
+  const deployOpts = buildPreparedDeployOpts({opts, manifest, pinned, controllerIp});
   const evidenceDir = campaignEvidenceDirOf({rootDir: REPO_ROOT,
     profileClass: manifest.plan.profileClass, rawObservationsPath: opts.rawObservationsPath,
     campaignId: manifest.campaignId});
@@ -708,14 +879,19 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
       products: deployment.identity.products,
       timeoutMs: DEFAULT_INSPECT_TIMEOUT_MS,
     }),
+    applyTrialStrategy: createTrialStrategyApplicator({now: Date.now}),
+    ...(opts.executionTarget === TARGET.LAB ? {
+      checkThermalHeadroom: () => checkLabThermalHeadroom({
+        hosts: distinctHosts(hosts),
+        sshRun,
+        opts,
+      }),
+    } : {}),
     teardownRun: teardown,
     appendRecords: (records) => recordWriter.appendRecords(records),
-    ...(substrate ? {measureRoundTrip: roundTrip,
-      deploymentRoundTrip: (run) => atDeployment.get(run.runId) ?? null,
-      // A failed formation keeps what its nodes logged, collected before teardown.
-      collectNodeLogs: async ({run, deployment}) => ({nodeLogs: await collectContainerLogs({
-        containers: (deployment?.roles ?? []).filter((role) => role.role === 'lagrange-node'),
-        runId: run.runId, evidenceDir, sshRun, opts})})} : {}),
+    ...buildResearchSubstrateDeps({
+      substrate, roundTrip, atDeployment, sshRun, opts, client, manifest, evidenceDir,
+    }),
   };
   // A signal stops issuing new runs; the run in flight finishes its teardown.
   const stop = () => {
@@ -729,19 +905,9 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
         ...(substrate ? {substrate} : {}),
         ...(manifest.plan.product ? {product: {...manifest.plan.product,
           harnessCommit: harness.gitCommit}} : {})}, deps});
-    const {header: _header, records: _records, ...rest} = summary;
-    if (manifest.plan.profileClass === RESEARCH_PROFILE) {
-      // The exit code of a research campaign comes from its runs: admission has
-      // no claim to read (the explicit reason, the store refusal).
-      return {...rest, admission: {status: 'not-admissible', note: researchAdmissionNote(manifest)},
-        substrate: {kind: substrate.kind, evidenceUse: substrate.evidenceUse,
-          declaredHostIdentity: substrate.declaredHostIdentity, note: substrate.note},
-        exitCode: summary.exitCode};
-    }
-    const admitted = recordOwner.campaignOutcome({header: summary.header,
-      runs: summary.records, file: opts.rawObservationsPath, rootDir: REPO_ROOT, manifest});
-    return {...rest, admission: admitted, exitCode: campaignExitCode(summary.exitCode,
-      admitted.outcome)};
+    return finalizePreparedCampaignSummary({
+      summary, manifest, opts, recordOwner, substrate,
+    });
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
@@ -984,7 +1150,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  const codeLabel = isDeploymentFailure(error) ? error.code : 'error';
+  const codeLabel = isDeploymentFailure(error) || isStrategyFailure(error) ? error.code : 'error';
   process.stderr.write(`${error instanceof UsageError ? '' : `${codeLabel}: `}` +
     `${error.message}\n`);
   if (error.loadGeneratorWorktree) {
