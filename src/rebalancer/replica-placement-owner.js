@@ -59,7 +59,6 @@ const LOG_CANDIDATE_FAILED = 'Replica placement candidate failed; the pass goes 
 const OPERATION_SIGNATURE_SQL = Object.freeze({
   BY_ID: 'SELECT workflow_step, status, steps_history FROM replica_operations WHERE operation_id = ?',
 });
-
 const CACHE_TABLE_TRIGGER = Object.freeze({
   [TABLES.SERVICES]: PLACEMENT_TRIGGER.SERVICES_CHANGED,
   [TABLES.PARTITIONS]: PLACEMENT_TRIGGER.PARTITIONS_CHANGED,
@@ -587,14 +586,12 @@ class ReplicaPlacementOwner {
     if (preliminary) {
       // Only this synchronous budget turn shares replica and membership inputs.
       return preliminary.map((entry) => entry.evaluation.state === PLACEMENT_DEFICIT_STATE.NONE ?
-        entry :
-        this.evaluatePassPartition(entry.partitionId, inputsByPartition.get(entry.partitionId),
-          targetInputs, entry.deficitContext));
+        entry : this.evaluatePassPartition(entry.partitionId,
+          inputsByPartition.get(entry.partitionId), targetInputs, entry.deficitContext));
     }
     return Array.from(inputsByPartition, ([partitionId, input]) =>
       this.evaluatePassPartition(partitionId, input, targetInputs, null, retainContext));
   }
-
   resolveStatementSourceNodeId(candidate, inputsByPartition) {
     if (candidate.move.type === OperationType.REMOVE) return this.nodeId;
     if (candidate.move.type === OperationType.REPLACE) {
@@ -604,7 +601,6 @@ class ReplicaPlacementOwner {
     if (!COPY_MOVE_TYPES.has(candidate.move.type)) return candidate.move.targetNodeId;
     return candidate.move.copySourceNodeId;
   }
-
   reevaluateSaturatedTarget(candidate, inputsByPartition, nodeInput, saturatedTargets,
     storageExcludedTargets, targetCapacityRanker = null) {
     if (!COPY_MOVE_TYPES.has(candidate.move.type) ||
@@ -617,7 +613,6 @@ class ReplicaPlacementOwner {
     });
     return reevaluated.state === PLACEMENT_DEFICIT_STATE.CANDIDATE ? reevaluated.candidate : null;
   }
-
   async isCandidateAdmissibleNow(candidate, repairWaitingSourceNodeIds, occupancy, pass,
     budgetSnapshot = null) {
     if (candidate.move.type === OperationType.REMOVE) {
@@ -625,25 +620,41 @@ class ReplicaPlacementOwner {
       return this.canAdmitRemove(candidate, pass);
     }
     if (!COPY_MOVE_TYPES.has(candidate.move.type)) return true;
-    const check = decideCopyCapacity(candidate, repairWaitingSourceNodeIds, occupancy,
-      budgetSnapshot);
+    const check = decideCopyCapacity(
+      candidate, repairWaitingSourceNodeIds, occupancy, budgetSnapshot);
     pass.decisionDiagnostics?.recordCopyCheck(check);
     return check.allowed;
   }
-
   preparePassOrderedCandidates(nodeInput, inputsByPartition, saturatedTargets,
     storageExcludedTargets, targetCapacityRanker = null, diagnostics, preliminary = null) {
     const evaluations = this.evaluatePassPartitions(inputsByPartition, nodeInput,
-      saturatedTargets, storageExcludedTargets,
-      targetCapacityRanker, preliminary);
-    return buildPassOrderedCandidates(evaluations, inputsByPartition, nodeInput.formation,
-      diagnostics);
+      saturatedTargets, storageExcludedTargets, targetCapacityRanker, preliminary);
+    return buildPassOrderedCandidates(
+      evaluations, inputsByPartition, nodeInput.formation, diagnostics);
   }
-
   resolveAdaptiveCopyLimitsForMove(move, nowMs = this.now()) {
     return resolveOwnerMoveCopyLimits(this, move, nowMs);
   }
-
+  unsettledCandidateDispositionOf(answer) {
+    if (answer?.failureCode) return 'refused';
+    return answer?.tenureFence ? 'tenure_ended' : 'unconfirmed';
+  }
+  recordCandidateAnswerDisposition(pass, partitionId, answer, result) {
+    const disposition = isWriteOutcomeUnknown(answer) ? 'uncertain' :
+      result?.outcome ?? this.unsettledCandidateDispositionOf(answer);
+    pass.decisionDiagnostics?.disposition(
+      partitionId, disposition, result?.reason ?? answer?.failureCode ?? null);
+  }
+  isAdmittedCandidateAnswer(pass, result) {
+    return this.isPassCurrent(pass) && result?.outcome === PLACEMENT_OUTCOME.ADMITTED;
+  }
+  copyAdmissionLimitsOf(candidate, budgetSnapshot) {
+    if (!COPY_MOVE_TYPES.has(candidate.move.type)) {
+      return {kSrc: PLACEMENT_COPY_CAPACITY.K_SRC, kTgt: PLACEMENT_COPY_CAPACITY.K_TGT};
+    }
+    return {kSrc: sourceLimitOf(candidate.move.copySourceNodeId, budgetSnapshot),
+      kTgt: targetLimitOf(candidate.move.targetNodeId, budgetSnapshot)};
+  }
   async proposeOrderedCandidate(rawCandidate, context, progress) {
     const {inputsByPartition, repairWaitingSourceNodeIds, nodeInput,
       busyPartitions, occupancy, saturatedTargets, storageExcludedTargets,
@@ -670,46 +681,35 @@ class ReplicaPlacementOwner {
       pass.decisionDiagnostics?.disposition(candidate.partitionId, 'tenure_ended');
       return null;
     }
-    const isCopy = COPY_MOVE_TYPES.has(candidate.move.type);
-    const kSrc = isCopy ? sourceLimitOf(candidate.move.copySourceNodeId, budgetSnapshot) :
-      PLACEMENT_COPY_CAPACITY.K_SRC;
-    const kTgt = isCopy ? targetLimitOf(candidate.move.targetNodeId, budgetSnapshot) :
-      PLACEMENT_COPY_CAPACITY.K_TGT;
+    const {kSrc, kTgt} = this.copyAdmissionLimitsOf(candidate, budgetSnapshot);
     const answer = await this.submitCandidateAdmission(candidate, () =>
       buildPlacementAdmissionStatement(candidate, {
         sourceNodeId: this.resolveStatementSourceNodeId(candidate, inputsByPartition),
         repairWaitingSourceNodeIds, formationLatchEpoch: nodeInput.formation.latchEpoch,
         membershipPublicationEpoch: null,
-        positions: {nodesEpoch: nodeInput.epoch?.publicationEpoch ?? null},
-        kSrc, kTgt,
+        positions: {nodesEpoch: nodeInput.epoch?.publicationEpoch ?? null}, kSrc, kTgt,
       }), pass, progress);
     const result = answer?.[PLACEMENT_RESULT_FIELD];
-    pass.decisionDiagnostics?.disposition(candidate.partitionId,
-      isWriteOutcomeUnknown(answer) ? 'uncertain' : result?.outcome ??
-        (answer?.failureCode ? 'refused' : answer?.tenureFence ? 'tenure_ended' : 'unconfirmed'),
-      result?.reason ?? answer?.failureCode ?? null);
-    if (!this.isPassCurrent(pass) || result?.outcome !== PLACEMENT_OUTCOME.ADMITTED) return null;
+    this.recordCandidateAnswerDisposition(pass, candidate.partitionId, answer, result);
+    if (!this.isAdmittedCandidateAnswer(pass, result)) return null;
     const [operationId] = result.operationIds;
     return {candidate, operationId};
   }
-
-  // A candidate's failure is classified by what is known of its proposal
-  // (replica-placement-owner-proposal-knowledge.js): not proposed or refused,
-  // recorded for it (once per pass, so at most once per wake) and the pass
-  // goes on; admitted or of unknown answer, the pass aborts (typed throw).
+  // A candidate's failure is classified by what is known of its proposal: not
+  // proposed or refused is recorded once per pass and the pass goes on;
+  // admitted or of unknown answer aborts the pass.
   async proposeCandidateIsolated(rawCandidate, context) {
     const progress = createProposalProgress();
     try {
       return await this.proposeOrderedCandidate(rawCandidate, context, progress);
     } catch (error) {
-      const failed = classifyCandidateFailure(context.pass, rawCandidate.partitionId, progress,
-        error);
+      const failed = classifyCandidateFailure(
+        context.pass, rawCandidate.partitionId, progress, error);
       this.logger.warn(LOG_CANDIDATE_FAILED, {nodeId: this.nodeId,
         partitionId: rawCandidate.partitionId, error: error?.message ?? String(error)});
       return failed;
     }
   }
-
   // A5: an admitted ledger move's hold is released while no other copy runs;
   // false when the pass's tenure ended across it.
   async releaseAdmittedLedgerHold(operationId, state, pass) {
@@ -718,7 +718,6 @@ class ReplicaPlacementOwner {
     await this.submitHoldRelease(operationId, pass);
     return this.checkpoint(pass, CHECKPOINT.AFTER_LEDGER_HOLD_RELEASE);
   }
-
   async admitUntilStopped(context, diagnostics) {
     const {ordered, busyPartitions, occupancy, saturatedTargets, pass} = context;
     const state = {incompleteCount: context.incompleteCount, copyCount: context.copyCount,

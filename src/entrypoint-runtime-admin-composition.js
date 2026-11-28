@@ -102,6 +102,16 @@ function resolvePartitionServiceByPartitionId(partitionServices, partitionId) {
   return null;
 }
 
+function readOptionalDiagnosticsReport(component) {
+  return component?.getDiagnosticsReport ? component.getDiagnosticsReport() : null;
+}
+
+function readOptionalCdcSubscriptionStatus(owner) {
+  return typeof owner?.getCdcSubscriptionStatus === 'function' ?
+    owner.getCdcSubscriptionStatus() :
+    null;
+}
+
 /**
  * Create a diagnostics provider for unified lifecycle owners.
  * @param {Object} owner
@@ -116,19 +126,10 @@ function createServiceDiagnosticsProvider(owner) {
   return () => {
     const lifecycleManager = owner?.serviceLifecycleManager || null;
     const reconciler = owner?.serviceReconciler || null;
-
-    const lifecycleDiagnostics = lifecycleManager?.getDiagnosticsReport ?
-      lifecycleManager.getDiagnosticsReport() :
-      null;
-    const reconcilerDiagnostics = reconciler?.getDiagnosticsReport ?
-      reconciler.getDiagnosticsReport() :
-      null;
+    const lifecycleDiagnostics = readOptionalDiagnosticsReport(lifecycleManager);
+    const reconcilerDiagnostics = readOptionalDiagnosticsReport(reconciler);
     const resourceDiagnostics = resourceDiagnosticsSampler.getReport();
-
-    const cdcSubscriptionStatus =
-      typeof owner?.getCdcSubscriptionStatus === 'function' ?
-        owner.getCdcSubscriptionStatus() :
-        null;
+    const cdcSubscriptionStatus = readOptionalCdcSubscriptionStatus(owner);
 
     if (
       !lifecycleDiagnostics &&

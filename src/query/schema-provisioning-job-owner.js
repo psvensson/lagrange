@@ -1,28 +1,19 @@
 import {RETAINED_PLACEMENT_ATTEMPT} from '../partition/partition-placement-admission-constants.js';
 import {WORKFLOW_ERROR_MSG} from '../workflow/workflow-constants.js';
 import {randomUUID} from 'node:crypto';
-import {
-  OWNER_CONTRACT_NEXT_ACTION,
-  OWNER_CONTRACT_STATE,
-  buildOwnerContractOutcome,
-} from '../control-plane/owner-contract-outcome.js';
+import {OWNER_CONTRACT_NEXT_ACTION, OWNER_CONTRACT_STATE, buildOwnerContractOutcome} from
+  '../control-plane/owner-contract-outcome.js';
 import {getRemainingBudgetMs} from '../control-plane/timeout-budget.js';
-import {
-  isRetryableControlPlaneError,
-} from '../control-plane/control-plane-error-classification.js';
+import {isRetryableControlPlaneError} from
+  '../control-plane/control-plane-error-classification.js';
 import {isControlPlaneWriteOutcomeUnknown} from '../control-plane/control-plane-write-identity.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
-import {DurableWorkflowCoordinator} from
-  '../workflow/durable-workflow-coordinator.js';
+import {DurableWorkflowCoordinator} from '../workflow/durable-workflow-coordinator.js';
 import {
-  SCHEMA_PROVISIONING_DEFAULT,
-  SCHEMA_PROVISIONING_ERROR_CODE,
-  SCHEMA_PROVISIONING_INTENT_VERSION,
-  SCHEMA_PROVISIONING_JOB_RECORD_VERSION,
-  SCHEMA_PROVISIONING_JOB_STATUS,
-  SCHEMA_PROVISIONING_JOB_STEP,
-  SCHEMA_PROVISIONING_JOB_TERMINAL_STATUSES,
-  SCHEMA_PROVISIONING_OPERATION,
+  SCHEMA_PROVISIONING_DEFAULT, SCHEMA_PROVISIONING_ERROR_CODE,
+  SCHEMA_PROVISIONING_INTENT_VERSION, SCHEMA_PROVISIONING_JOB_RECORD_VERSION,
+  SCHEMA_PROVISIONING_JOB_STATUS, SCHEMA_PROVISIONING_JOB_STEP,
+  SCHEMA_PROVISIONING_JOB_TERMINAL_STATUSES, SCHEMA_PROVISIONING_OPERATION,
   SCHEMA_PROVISIONING_REASON,
 } from './schema-provisioning-job-constants.js';
 import {canonicalizeSchemaProvisioningIntent, resolveIntentTableIdentity} from
@@ -30,39 +21,30 @@ import {canonicalizeSchemaProvisioningIntent, resolveIntentTableIdentity} from
 import {QUERY_ERROR_CODE, QUERY_LOG_MSG} from './query-constants.js';
 import {RECOVERY_PAGE_SIZE, isTerminalSchemaWriteRejection, rowToWorkflow, serializeWorkflow} from
   './schema-provisioning-job-repository.js';
-import {
-  runAdminActivity,
-} from '../diagnostics/formation-owner-attribution.js';
-import {
-  PLACEMENT_WAITING_CLEARING_TRIGGER,
-} from '../rebalancer/replica-placement-owner-constants.js';
+import {runAdminActivity} from '../diagnostics/formation-owner-attribution.js';
+import {PLACEMENT_WAITING_CLEARING_TRIGGER} from
+  '../rebalancer/replica-placement-owner-constants.js';
 
 const TRANSIENT_ERROR_FRAGMENT = Object.freeze({
-  CANCEL_CODE: 'CANCEL',
-  CANCEL_MESSAGE: 'cancel',
+  CANCEL_CODE: 'CANCEL', CANCEL_MESSAGE: 'cancel',
   // Zero-change idempotent re-create with pending leader visibility is retryable.
   NOT_CONFIRMED_MESSAGE: 'authoritative replica operation not confirmed',
-  STALE_FENCE_MESSAGE: 'stale fence',
-  TIMEOUT_CODE: 'TIMEOUT',
-  TIMEOUT_MESSAGE: 'timeout',
-  TIMED_OUT_MESSAGE: 'timed out',
+  STALE_FENCE_MESSAGE: 'stale fence', TIMEOUT_CODE: 'TIMEOUT',
+  TIMEOUT_MESSAGE: 'timeout', TIMED_OUT_MESSAGE: 'timed out',
 });
 const TRANSIENT_PROVISIONING_CODES = new Set([
   QUERY_ERROR_CODE.PROVISIONING_UNAVAILABLE,
   QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE,
   SCHEMA_PROVISIONING_ERROR_CODE.STALE_OWNER,
-  'PLACEMENT_LEDGER_LEADER_UNAVAILABLE',
-  'OPERATION_PERSISTENCE_CONFIRMATION_UNRESOLVED',
+  'PLACEMENT_LEDGER_LEADER_UNAVAILABLE', 'OPERATION_PERSISTENCE_CONFIRMATION_UNRESOLVED',
 ]);
 const TRANSIENT_FAILURE_CODES = new Set([
-  'FORMATION_NOT_LATCHED',
-  'PLACEMENT_REPAIR_PENDING',
+  'FORMATION_NOT_LATCHED', 'PLACEMENT_REPAIR_PENDING',
   ...Object.keys(PLACEMENT_WAITING_CLEARING_TRIGGER),
 ]);
 const TRANSIENT_SKIP_REASONS = new Set(['deferred_retry_pending']);
 const TRANSIENT_CODE_FRAGMENTS = Object.freeze([
-  TRANSIENT_ERROR_FRAGMENT.TIMEOUT_CODE,
-  TRANSIENT_ERROR_FRAGMENT.CANCEL_CODE,
+  TRANSIENT_ERROR_FRAGMENT.TIMEOUT_CODE, TRANSIENT_ERROR_FRAGMENT.CANCEL_CODE,
 ]);
 const TRANSIENT_MESSAGE_FRAGMENTS = Object.freeze([
   TRANSIENT_ERROR_FRAGMENT.TIMEOUT_MESSAGE,
@@ -91,50 +73,27 @@ function createIntentConflictError(intent) {
 
 function buildInitialWorkflow(intent, now) {
   return {
-    workflowId: intent.workflowId,
-    ownerKey: intent.ownerKey,
-    tableId: intent.tableId,
-    step: SCHEMA_PROVISIONING_JOB_STEP.PENDING,
-    status: SCHEMA_PROVISIONING_JOB_STATUS.PENDING,
-    fenceToken: 0,
-    workflowOwnerId: null,
-    leaseExpiresAt: 0,
-    attemptCount: 0,
-    rowVersion: 1,
+    workflowId: intent.workflowId, ownerKey: intent.ownerKey, tableId: intent.tableId,
+    step: SCHEMA_PROVISIONING_JOB_STEP.PENDING, status: SCHEMA_PROVISIONING_JOB_STATUS.PENDING,
+    fenceToken: 0, workflowOwnerId: null, leaseExpiresAt: 0, attemptCount: 0, rowVersion: 1,
     reasonCodes: [SCHEMA_PROVISIONING_REASON.INTENT_RECORDED],
     retryAfterMs: SCHEMA_PROVISIONING_DEFAULT.RETRY_AFTER_MS,
-    transitionHistory: [],
-    participants: new Map(),
-    result: null,
-    errorCode: null,
-    errorMessage: null,
-    createdAt: now,
-    updatedAt: now,
-    completedAt: null,
+    transitionHistory: [], participants: new Map(), result: null, errorCode: null,
+    errorMessage: null, createdAt: now, updatedAt: now, completedAt: null,
   };
 }
 
 function buildInitialRow(intent, workflow) {
   return {
-    job_id: intent.jobId,
-    record_version: SCHEMA_PROVISIONING_JOB_RECORD_VERSION,
-    row_version: workflow.rowVersion,
-    workflow_id: intent.workflowId,
-    owner_key: intent.ownerKey,
+    job_id: intent.jobId, record_version: SCHEMA_PROVISIONING_JOB_RECORD_VERSION,
+    row_version: workflow.rowVersion, workflow_id: intent.workflowId, owner_key: intent.ownerKey,
     idempotency_key: intent.idempotencyKey,
     operation_type: SCHEMA_PROVISIONING_OPERATION.CREATE_TABLE,
-    namespace: intent.namespace,
-    table_identity_key: intent.tableIdentityKey,
-    table_id: intent.tableId,
-    table_name: intent.tableName,
-    normalized_ddl: intent.normalizedDdl,
-    intent_version: SCHEMA_PROVISIONING_INTENT_VERSION,
-    intent_hash: intent.intentHash,
-    schema_revision: 1,
-    status: workflow.status,
-    current_step: workflow.step,
-    reason_codes: JSON.stringify(workflow.reasonCodes),
-    retry_after_ms: workflow.retryAfterMs,
+    namespace: intent.namespace, table_identity_key: intent.tableIdentityKey,
+    table_id: intent.tableId, table_name: intent.tableName, normalized_ddl: intent.normalizedDdl,
+    intent_version: SCHEMA_PROVISIONING_INTENT_VERSION, intent_hash: intent.intentHash,
+    schema_revision: 1, status: workflow.status, current_step: workflow.step,
+    reason_codes: JSON.stringify(workflow.reasonCodes), retry_after_ms: workflow.retryAfterMs,
     workflow_record: serializeWorkflow(workflow),
     workflow_fence_token: workflow.fenceToken,
     workflow_owner_id: null,
@@ -875,46 +834,72 @@ class SchemaProvisioningJobOwner {
     return scan;
   }
 
-  async readNonterminalRows() {
-    const jobs = [];
-    const leaders = this.recoveryLeaders();
+  pruneStaleLeadershipInventories(leaders) {
     const tenures = new Set(leaders.map((leader) => leader.leadershipTenure));
     for (const tenure of this.inventories.keys()) {
       if (!tenures.has(tenure)) this.inventories.delete(tenure);
     }
+  }
+
+  triggerIndexRecoveryIfNeeded(leaders) {
+    if (!leaders.length || !this.onResumeSucceededGlobalIndexIntents || this.indexRecovery) return;
+    this.indexRecovery = Promise.resolve().then(() =>
+      this.shuttingDown ? [] : this.onResumeSucceededGlobalIndexIntents())
+      .catch((error) => this.logger?.warn?.(QUERY_LOG_MSG.SCHEMA_PROVISIONING_RECOVERY_DEFERRED,
+        {error: error.message})).finally(() => {
+        this.indexRecovery = null;
+      });
+  }
+
+  ensureTenureInventory(tenure) {
+    let inventory = this.inventories.get(tenure);
+    if (!inventory) this.inventories.set(tenure, inventory = new Map());
+    return inventory;
+  }
+
+  recordRecoveryPageRows(leader, status, rows, prior, writes, inventory, jobs) {
+    const batch = rows.map((row) => ({row, intent: {...recoverIntentFromRow(row),
+      recoveryPartitionId: leader.partitionId}}));
+    jobs.push(...batch);
+    const last = rows.at(-1);
+    const cursor = rows.length === RECOVERY_PAGE_SIZE ?
+      {updatedAt: last.updated_at, rowId: last.recovery_rowid} : null;
+    inventory.set(status, {cursor, writes: prior?.cursor ? prior.writes : writes});
+    return Boolean(cursor);
+  }
+
+  shouldSkipRecoveryStatusPage(prior, writes) {
+    return Boolean(prior && !prior.cursor && prior.writes === writes);
+  }
+
+  isRecoveryTenureActive(leader, tenure) {
+    return Boolean(tenure && !this.shuttingDown && leader.leadershipTenure === tenure);
+  }
+
+  async readNonterminalRows() {
+    const jobs = [];
+    const leaders = this.recoveryLeaders();
+    this.pruneStaleLeadershipInventories(leaders);
     // Both the catalog notification and this missed-wake check feed the
     // index owner's keyed queue. An index backfill never holds DDL inventory.
-    if (leaders.length && this.onResumeSucceededGlobalIndexIntents && !this.indexRecovery) {
-      this.indexRecovery = Promise.resolve().then(() =>
-        this.shuttingDown ? [] : this.onResumeSucceededGlobalIndexIntents())
-        .catch((error) => this.logger?.warn?.(QUERY_LOG_MSG.SCHEMA_PROVISIONING_RECOVERY_DEFERRED,
-          {error: error.message})).finally(() => {
-          this.indexRecovery = null;
-        });
-    }
+    this.triggerIndexRecoveryIfNeeded(leaders);
     let more = false;
     let failure;
     for (const leader of leaders) {
       const tenure = leader.leadershipTenure;
-      if (!tenure || this.shuttingDown) continue;
-      let inventory = this.inventories.get(tenure);
-      if (!inventory) this.inventories.set(tenure, inventory = new Map());
+      if (!this.isRecoveryTenureActive(leader, tenure)) continue;
+      const inventory = this.ensureTenureInventory(tenure);
       for (const status of [SCHEMA_PROVISIONING_JOB_STATUS.PENDING,
         SCHEMA_PROVISIONING_JOB_STATUS.RUNNING]) {
         const prior = inventory.get(status);
         const writes = leader.writeTraffic.getSnapshot().committedWrites;
-        if (prior && !prior.cursor && prior.writes === writes) continue;
+        if (this.shouldSkipRecoveryStatusPage(prior, writes)) continue;
         try {
           const rows = await this.repository.listRecoveryPage(leader, status, prior?.cursor);
-          if (this.shuttingDown || leader.leadershipTenure !== tenure) break;
-          const batch = rows.map((row) => ({row, intent: {...recoverIntentFromRow(row),
-            recoveryPartitionId: leader.partitionId}}));
-          jobs.push(...batch);
-          const last = rows.at(-1);
-          const cursor = rows.length === RECOVERY_PAGE_SIZE ?
-            {updatedAt: last.updated_at, rowId: last.recovery_rowid} : null;
-          inventory.set(status, {cursor, writes: prior?.cursor ? prior.writes : writes});
-          if (cursor) more = true;
+          if (!this.isRecoveryTenureActive(leader, tenure)) break;
+          if (this.recordRecoveryPageRows(leader, status, rows, prior, writes, inventory, jobs)) {
+            more = true;
+          }
         } catch (error) {
           failure = error;
           more = true;

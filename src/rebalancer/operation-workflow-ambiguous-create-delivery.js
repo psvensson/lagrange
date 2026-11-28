@@ -115,6 +115,15 @@ function createDeliveryAuthorityDiverged(requested, authoritative) {
     !sameCreateDispatchIdentity(requested, authoritative);
 }
 
+function authoritativeObservedOperationOf(observation) {
+  return observation?.deferredOutcome ? null : (observation?.operation || null);
+}
+
+function requiresDeferredPartitionCreateObservation(operation, authoritativeOperation) {
+  return requiresPartitionCreateGrant(operation) &&
+    operationCarriesReplicaCreateAdmission(authoritativeOperation);
+}
+
 async function resolveAmbiguousCreateDeliveryFailure(
   owner,
   operation,
@@ -129,9 +138,7 @@ async function resolveAmbiguousCreateDeliveryFailure(
     REBALANCE_COORDINATOR_ERROR_MSG.MESSAGE_NOT_ACKED,
   );
   const observation = await observeCreateDeliveryAdmission(owner, operation);
-  const authoritativeOperation = observation?.deferredOutcome ?
-    null :
-    (observation?.operation || null);
+  const authoritativeOperation = authoritativeObservedOperationOf(observation);
   if (isRetainedAdmission(owner, operation, authoritativeOperation)) {
     Object.assign(operation, authoritativeOperation);
     return buildRetainedCreateDelivery(operation, errorMsg, owner);
@@ -144,8 +151,7 @@ async function resolveAmbiguousCreateDeliveryFailure(
     Object.assign(operation, authoritativeOperation);
     return resolveTerminalCreateDelivery(owner, operation, errorMsg);
   }
-  if (requiresPartitionCreateGrant(operation) &&
-      operationCarriesReplicaCreateAdmission(authoritativeOperation)) {
+  if (requiresDeferredPartitionCreateObservation(operation, authoritativeOperation)) {
     scheduleCreateDeliveryObservation(owner, operation);
     return buildDeferredCreateDelivery(owner, operation, errorMsg);
   }

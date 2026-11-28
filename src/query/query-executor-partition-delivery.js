@@ -76,6 +76,67 @@ function shouldRequireCanonicalLeader(executionOptions) {
     executionOptions?.readAuthority?.leaderMode === CONTROL_PLANE_READ_LEADER_MODE.REQUIRED;
 }
 
+function isParticipantStagingWriteDelivery(forRead, executionOptions) {
+  return !forRead && Boolean(executionOptions?.transactionIdentity) &&
+    typeof executionOptions?.buildRequest !== 'function';
+}
+
+function isLeaderPinnedPartitionDelivery(forRead, executionOptions) {
+  return !forRead || Boolean(executionOptions?.transactionIdentity);
+}
+
+function hasExpiredAttemptBudget(attemptBudgetMs) {
+  return attemptBudgetMs !== null && attemptBudgetMs <= 0;
+}
+
+function buildTimeoutDetailsOf(lastFailureDetails) {
+  return lastFailureDetails?.errorCode ? lastFailureDetails :
+    {...(lastFailureDetails || {}), errorCode: QUERY_ERROR_CODE.TIMEOUT};
+}
+
+function buildRoutingCallOptions(executionOptions, allowReadinessAuthoritativeRefresh) {
+  return {
+    allowReadinessAuthoritativeRefresh,
+    requireLeader: executionOptions?.requireLeader === true,
+    [QUERY_EXECUTOR_ROUTING_OPTION_FIELD.POST_ADMISSION_SETTLEMENT]:
+      executionOptions?.postAdmissionSettlement === true,
+    [QUERY_EXECUTOR_ROUTING_OPTION_FIELD.READ_AUTHORITY]: executionOptions?.readAuthority || null,
+    recoveryCandidateSelectionKey: executionOptions.recoveryCandidateSelectionKey,
+    transactionIdentity: executionOptions?.transactionIdentity || null,
+  };
+}
+
+function canAwaitDeniedRoutingRepair(
+  serviceCandidates, ownerHadCandidates, awaitedRoutingRepair, routingSnapshot,
+) {
+  return serviceCandidates.length === 0 && !ownerHadCandidates &&
+    (!awaitedRoutingRepair || hasPlanningRefreshPendingDenial(routingSnapshot));
+}
+
+function canRetryEmptyWriteCandidates(
+  attempt, maxAttempts, hasRoutableService, hasPartitionRecord,
+) {
+  return attempt < maxAttempts && (hasRoutableService || hasPartitionRecord);
+}
+
+function logNoWriteServiceForPartition(
+  executor, hasRoutableService, partitionId, attempt, routingSnapshot,
+) {
+  if (hasRoutableService) {
+    executor.logger.warn(QUERY_LOG_MSG.NO_LEADER_SERVICE_FOR_PARTITION, {
+      partitionId, attempts: attempt,
+    });
+  } else {
+    executor.logNoServiceForPartition(partitionId, routingSnapshot);
+  }
+}
+
+function resolveReadPlanningMaxAttempts(routingSnapshot, currentMaxAttempts) {
+  return hasPlanningRefreshPendingDenial(routingSnapshot) &&
+    currentMaxAttempts < LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS ?
+    LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS : currentMaxAttempts;
+}
+
 class QueryExecutorPartitionDelivery extends QueryExecutorBase {
   async executeOnPartition(
     partitionId, sql, params, forRead, preferLeader, preferSameLatencyGroup, deliveryOptions = {},
@@ -83,14 +144,10 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
     assertExecuteOnPartitionBooleanFlags(forRead, preferLeader, preferSameLatencyGroup);
     const executionOptions = withWriteEntryIdentity(deliveryOptions, forRead);
     const resolveNowMs = () => (this.nowFn ? this.nowFn() : this.timeSource.now());
-    const isParticipantStagingWrite = !forRead &&
-      Boolean(executionOptions?.transactionIdentity) &&
-      typeof executionOptions?.buildRequest !== 'function';
+    const isParticipantStagingWrite = isParticipantStagingWriteDelivery(forRead, executionOptions);
     const unknownOutcome = createUnknownOutcomeRedelivery({
       entryId: executionOptions?.entryId ?? null,
-      forRead,
-      isParticipantStagingWrite,
-      now: resolveNowMs,
+      forRead, isParticipantStagingWrite, now: resolveNowMs,
     });
     const cancellationToken = executionOptions?.cancellationToken || null;
     const failedTable = normalizeParticipantFailureString(executionOptions?.tableName);
@@ -99,7 +156,7 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
     const allowReadinessAuthoritativeRefresh =
       this.shouldAllowRoutingAuthoritativeRefresh(executionOptions);
     const requireCanonicalLeader = shouldRequireCanonicalLeader(executionOptions);
-    const isLeaderPinnedDelivery = !forRead || Boolean(executionOptions?.transactionIdentity);
+    const isLeaderPinnedDelivery = isLeaderPinnedPartitionDelivery(forRead, executionOptions);
     const attemptBudget = createPartitionAttemptBudget({
       executor: this, partitionId, forRead, executionOptions,
       routingReadinessDimension, cancellationToken,
@@ -127,73 +184,43 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
       };
 
       if (!this.messageRouter) {
-        this.logger.error(QUERY_LOG_MSG.MESSAGE_ROUTER_UNAVAILABLE, {
-          partitionId,
-        });
-        return {
-          ...buildFailureResult(QUERY_ERROR_MSG.MESSAGE_ROUTER_UNAVAILABLE),
-        };
+        this.logger.error(QUERY_LOG_MSG.MESSAGE_ROUTER_UNAVAILABLE, {partitionId});
+        return {...buildFailureResult(QUERY_ERROR_MSG.MESSAGE_ROUTER_UNAVAILABLE)};
       }
       if (!this.systemCache) {
-        this.logger.error(LOG_MSG.SYSTEM_CACHE_NOT_AVAILABLE, {
-          partitionId,
-        });
-        return {
-          ...buildFailureResult(ERRORS.SYSTEM_CACHE_NOT_AVAILABLE),
-        };
+        this.logger.error(LOG_MSG.SYSTEM_CACHE_NOT_AVAILABLE, {partitionId});
+        return {...buildFailureResult(ERRORS.SYSTEM_CACHE_NOT_AVAILABLE)};
       }
       // Writes have one retry authority: the absolute execution deadline built
       // above. An independent attempt ceiling can expire first and turn a
       // recoverable routing gap into a permanent client-visible failure. Reads
       // retain their bounded candidate-probing policy.
-      const maxAttempts = forRead ?
-        this.getReadRetryAttemptLimit() :
-        Number.MAX_SAFE_INTEGER;
+      const maxAttempts = forRead ? this.getReadRetryAttemptLimit() : Number.MAX_SAFE_INTEGER;
       let currentMaxAttempts = maxAttempts;
       let lastError = null;
       let lastFailureDetails = null;
       let awaitedRoutingRepair = false;
-      const runtimeRoutingRepairState = {
-        awaited: false,
-      };
+      const runtimeRoutingRepairState = {awaited: false};
       let lastAttempt = 0;
       attemptBudget.observeSpent(() => ({
-        attempts: lastAttempt,
-        lastError,
+        attempts: lastAttempt, lastError,
         lastErrorCode: lastFailureDetails?.errorCode ?? null,
         lastParticipantNodeId: lastFailureDetails?.participantNodeId ?? null,
         awaitedRoutingRepair,
       }));
-      const {
-        buildRequest,
-        buildSuccessResult,
-        isSuccessfulResponse,
-      } = resolvePartitionExecutionBuilders({
-        executionOptions,
-        forRead,
-        params,
-        partitionId,
-        sql,
-      });
+      const {buildRequest, buildSuccessResult, isSuccessfulResponse} =
+        resolvePartitionExecutionBuilders({executionOptions, forRead, params, partitionId, sql});
       const buildLastFailureResult = () => ({
-        ...buildFailureResult(
-          lastError || ERRORS.QUERY_FAILED,
-          lastFailureDetails,
-        ),
+        ...buildFailureResult(lastError || ERRORS.QUERY_FAILED, lastFailureDetails),
       });
-      const buildTimeoutFailureDetails = () => (lastFailureDetails?.errorCode ?
-        lastFailureDetails :
-        {...(lastFailureDetails || {}), errorCode: QUERY_ERROR_CODE.TIMEOUT});
       const buildDeadlineSpentFailureResult = () => ({
         ...buildFailureResult(
           lastError || QUERY_ERROR_MSG.QUERY_TIMEOUT,
-          buildTimeoutFailureDetails(),
+          buildTimeoutDetailsOf(lastFailureDetails),
         ),
       });
       const targetRetryTracker = createPartitionTargetRetryTracker({
-        now: resolveNowMs,
-        defaultRetryDelayMs: this.leaderRetryDelayMs,
-        waitForRetryBudget,
+        now: resolveNowMs, defaultRetryDelayMs: this.leaderRetryDelayMs, waitForRetryBudget,
       });
       // An unresolved write's re-deliveries back off (the redelivery owner).
       const waitForLeaderRetryBudget = async () => {
@@ -212,19 +239,12 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
       };
       const candidateEligibility = createPartitionCandidateEligibility(
         this, partitionId, executionOptions);
+      const routingCallOptions = buildRoutingCallOptions(
+        executionOptions, allowReadinessAuthoritativeRefresh);
       const resolveRawAttemptCandidates = () => candidateEligibility.resolve(
         this.resolvePartitionServiceCandidates(
           partitionId, forRead, preferLeader, preferSameLatencyGroup, routingReadinessDimension,
-          {
-            allowReadinessAuthoritativeRefresh,
-            requireLeader: executionOptions?.requireLeader === true,
-            [QUERY_EXECUTOR_ROUTING_OPTION_FIELD.POST_ADMISSION_SETTLEMENT]:
-              executionOptions?.postAdmissionSettlement === true,
-            [QUERY_EXECUTOR_ROUTING_OPTION_FIELD.READ_AUTHORITY]:
-              executionOptions?.readAuthority || null,
-            recoveryCandidateSelectionKey: executionOptions.recoveryCandidateSelectionKey,
-            transactionIdentity: executionOptions?.transactionIdentity || null,
-          },
+          routingCallOptions,
         ), Boolean(readDelivery), requireCanonicalLeader);
       const invocation = createInvocationTermFloorTracker(this, partitionId, {
         onWriteSubmission: (ticket) => {
@@ -264,7 +284,7 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
         lastAttempt = attempt;
         invocation.throwIfAborted();
         const attemptBudgetMs = getRemainingExecutionBudgetMs();
-        if (attemptBudgetMs !== null && attemptBudgetMs <= 0) {
+        if (hasExpiredAttemptBudget(attemptBudgetMs)) {
           attemptBudget.reportDeadlineSpentBeforeAttempt();
           return buildDeadlineSpentFailureResult();
         }
@@ -272,8 +292,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
           resolveAttemptCandidates();
         readDelivery?.reconcile(serviceCandidates);
         if (
-          serviceCandidates.length === 0 && !ownerHadCandidates &&
-          (!awaitedRoutingRepair || hasPlanningRefreshPendingDenial(routingSnapshot)) &&
+          canAwaitDeniedRoutingRepair(
+            serviceCandidates, ownerHadCandidates, awaitedRoutingRepair, routingSnapshot) &&
           (await this.maybeAwaitDeniedPartitionRoutingRepair(routingSnapshot, {
             allowReadinessAuthoritativeRefresh,
             timeoutMs: getRemainingExecutionBudgetMs(),
@@ -297,8 +317,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
           const hasRoutableService = routingSnapshot.routableServiceCount > 0;
           const hasPartitionRecord = this.hasPartitionRecord(partitionId);
           if (!forRead) {
-            const canRetryWrite =
-              attempt < maxAttempts && (hasRoutableService || hasPartitionRecord);
+            const canRetryWrite = canRetryEmptyWriteCandidates(
+              attempt, maxAttempts, hasRoutableService, hasPartitionRecord);
             lastError = resolveNoCandidateErrorMessage({
               forRead: false,
               hasRoutableService,
@@ -308,30 +328,16 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             if (canRetryWrite) {
               if (!(await waitForRetryBudget(this.leaderRetryDelayMs))) {
                 return buildPreSubmissionRouteFailureResult(lastError ||
-                  QUERY_ERROR_MSG.QUERY_TIMEOUT, buildTimeoutFailureDetails());
+                  QUERY_ERROR_MSG.QUERY_TIMEOUT, buildTimeoutDetailsOf(lastFailureDetails));
               }
               continue;
             }
-            if (hasRoutableService) {
-              this.logger.warn(QUERY_LOG_MSG.NO_LEADER_SERVICE_FOR_PARTITION, {
-                partitionId,
-                attempts: attempt,
-              });
-            } else {
-              this.logNoServiceForPartition(partitionId, routingSnapshot);
-            }
-            return buildPreSubmissionRouteFailureResult(
-              lastError,
-              lastFailureDetails,
-            );
+            logNoWriteServiceForPartition(
+              this, hasRoutableService, partitionId, attempt, routingSnapshot);
+            return buildPreSubmissionRouteFailureResult(lastError, lastFailureDetails);
           }
           lastError = QUERY_ERROR_MSG.PARTITION_SERVICE_NOT_FOUND;
-          if (
-            hasPlanningRefreshPendingDenial(routingSnapshot) &&
-            currentMaxAttempts < LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS
-          ) {
-            currentMaxAttempts = LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS;
-          }
+          currentMaxAttempts = resolveReadPlanningMaxAttempts(routingSnapshot, currentMaxAttempts);
           if (hasPartitionRecord && attempt < currentMaxAttempts) {
             if (!(await waitForRetryBudget(this.leaderRetryDelayMs))) {
               return buildDeadlineSpentFailureResult();

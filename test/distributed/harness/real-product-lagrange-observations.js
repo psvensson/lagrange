@@ -792,6 +792,56 @@ function recordTableRoutability(tableReadyAt, tables, context) {
 const SYSTEM_TABLE_FACTS_PRECHECK_REFRESH_INTERVAL = 15;
 const UNDER_REPLICATION_FACTS_STRIDE = 4;
 
+function shouldPrecheckTopologyFacts(requiredTables, lastTablesObservedAt, lastVerdictReady) {
+  return requiredTables === null && lastTablesObservedAt !== null && !lastVerdictReady;
+}
+
+function shouldInspectServeLaneAtAttempt(lastVerdictReady, attempt) {
+  return lastVerdictReady || attempt <= 1;
+}
+
+function shouldQueryTableRoutingDenials(verdict, lane) {
+  return Boolean(verdict.ready && lane.ready);
+}
+
+function buildUnderReplicationDenial(
+  underReplicatedPartitionCount, lastTablesObservedAt, sampling,
+) {
+  return {ready: false, diagnostic: {
+    denials: ['under_replicated_partitions'],
+    underReplicatedPartitionCount,
+    lastTablesObservedAt,
+    sampling: {...sampling},
+  }};
+}
+
+function buildClusterReadyPollResult(
+  lastVerdictReady, denials, tables, expectedNodeIds, sampling, tableReadyAt,
+) {
+  const partitionIds = arrayMap(tables.partitions, (row) => row.partition_id);
+  const tableNames = [...new Set(arrayFilter(
+    arrayMap(tables.partitions, (row) => row.table_name), Boolean,
+  ))];
+  return {
+    ready: lastVerdictReady && denials.length === 0,
+    diagnostic: {
+      denials,
+      nodes: tables.nodes.length,
+      tables: tableNames.length,
+      partitions: tables.partitions.length,
+      partitionIds,
+      tableNames,
+      sampling: {...sampling},
+      spreadSummary: summarizePartitionSpread({
+        partitions: tables.partitions,
+        services: tables.services,
+        expectedNodeIds,
+      }),
+      tableTimeToRoutableMs: {...tableReadyAt},
+    },
+  };
+}
+
 async function clusterReady(ctx, component, query, nodeRoles, requiredTables = null) {
   const expectedNodeIds = arrayMap(nodeRoles, (role) => role.nodeId);
   const clock = typeof ctx.now === 'function' ? ctx.now : dateNow;
@@ -805,7 +855,7 @@ async function clusterReady(ctx, component, query, nodeRoles, requiredTables = n
     factsChecks: 0, factsElapsedMs: 0, sqlBatches: 0, sqlElapsedMs: 0};
   const readiness = await readinessOf(ctx, component, async (pollContext) => {
     const attempt = pollContext?.attempt ?? 1;
-    if (requiredTables === null && lastTablesObservedAt !== null && !lastVerdictReady) {
+    if (shouldPrecheckTopologyFacts(requiredTables, lastTablesObservedAt, lastVerdictReady)) {
       const refreshDue = attempt % SYSTEM_TABLE_FACTS_PRECHECK_REFRESH_INTERVAL === 0;
       if (!refreshDue && attempt < nextFactsAttempt) {
         sampling.factsDeferred++;
@@ -823,12 +873,8 @@ async function clusterReady(ctx, component, query, nodeRoles, requiredTables = n
       const {underReplicatedPartitionCount} = answer.json.facts.topology;
       if (underReplicatedPartitionCount > 0 && !refreshDue) {
         nextFactsAttempt = attempt + UNDER_REPLICATION_FACTS_STRIDE;
-        return {ready: false, diagnostic: {
-          denials: ['under_replicated_partitions'],
-          underReplicatedPartitionCount,
-          lastTablesObservedAt,
-          sampling: {...sampling},
-        }};
+        return buildUnderReplicationDenial(
+          underReplicatedPartitionCount, lastTablesObservedAt, sampling);
       }
     }
     const sqlStartedAt = clock();
@@ -855,41 +901,17 @@ async function clusterReady(ctx, component, query, nodeRoles, requiredTables = n
       now: evaluationNow,
     });
     lastVerdictReady = verdict.ready;
-    const shouldInspectServeLane = lastVerdictReady || attempt <= 1;
+    const shouldInspectServeLane = shouldInspectServeLaneAtAttempt(lastVerdictReady, attempt);
     const lane = shouldInspectServeLane ?
       evaluateLagrangeServeLane({
         snapshots: await controlSnapshots(ctx, nodeRoles, pollContext),
       }) :
       {ready: false, denials: []};
-    const routing = verdict.ready && lane.ready ?
+    const routing = shouldQueryTableRoutingDenials(verdict, lane) ?
       await tableRoutingDenials(query, requiredTables, ctx, pollContext) : [];
     const denials = [...verdict.denials, ...lane.denials, ...routing];
-    const partitionIds = arrayMap(
-      tables.partitions,
-      (row) => row.partition_id,
-    );
-    const tableNames = [...new Set(arrayFilter(
-      arrayMap(tables.partitions, (row) => row.table_name),
-      Boolean,
-    ))];
-    return {
-      ready: lastVerdictReady && denials.length === 0,
-      diagnostic: {
-        denials,
-        nodes: tables.nodes.length,
-        tables: tableNames.length,
-        partitions: tables.partitions.length,
-        partitionIds,
-        tableNames,
-        sampling: {...sampling},
-        spreadSummary: summarizePartitionSpread({
-          partitions: tables.partitions,
-          services: tables.services,
-          expectedNodeIds,
-        }),
-        tableTimeToRoutableMs: {...tableReadyAt},
-      },
-    };
+    return buildClusterReadyPollResult(
+      lastVerdictReady, denials, tables, expectedNodeIds, sampling, tableReadyAt);
   }, ctx.budget.stablePolls).catch((error) => {
     if (error.diagnostic) error.diagnostic.sampling = {...sampling};
     throw error;

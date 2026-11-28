@@ -83,6 +83,10 @@ import {admitExpectedTransaction, STATEMENT_ADMISSION} from
   '../sql-query-engine-statement-admission.js';
 
 
+function positiveIntOptionOr(value, configured) {
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : configured;
+}
+
 /**
  * Distributed transaction coordinator with participant state persistence hooks.
  */
@@ -126,26 +130,17 @@ class DistributedTransactionCoordinator {
         this.nextEpoch += 1;
         return this.nextEpoch;
       });
-    this.transactionBudgetMs =
-      Number.isFinite(options.transactionBudgetMs) &&
-      options.transactionBudgetMs > 0 ?
-        Math.floor(options.transactionBudgetMs) :
-        TIMEOUT_BUDGET_DEFAULT.TRANSACTION_BUDGET_MS;
+    this.transactionBudgetMs = positiveIntOptionOr(
+      options.transactionBudgetMs, TIMEOUT_BUDGET_DEFAULT.TRANSACTION_BUDGET_MS);
     this.participantRetryMaxRetries =
       Number.isFinite(options.participantRetryMaxRetries) &&
       options.participantRetryMaxRetries >= 0 ?
         Math.floor(options.participantRetryMaxRetries) :
         PARTICIPANT_RETRY_DEFAULT.MAX_RETRIES;
-    this.participantRetryBaseDelayMs =
-      Number.isFinite(options.participantRetryBaseDelayMs) &&
-      options.participantRetryBaseDelayMs > 0 ?
-        Math.floor(options.participantRetryBaseDelayMs) :
-        PARTICIPANT_RETRY_DEFAULT.BASE_DELAY_MS;
-    this.participantRetryMaxDelayMs =
-      Number.isFinite(options.participantRetryMaxDelayMs) &&
-      options.participantRetryMaxDelayMs > 0 ?
-        Math.floor(options.participantRetryMaxDelayMs) :
-        PARTICIPANT_RETRY_DEFAULT.MAX_DELAY_MS;
+    this.participantRetryBaseDelayMs = positiveIntOptionOr(
+      options.participantRetryBaseDelayMs, PARTICIPANT_RETRY_DEFAULT.BASE_DELAY_MS);
+    this.participantRetryMaxDelayMs = positiveIntOptionOr(
+      options.participantRetryMaxDelayMs, PARTICIPANT_RETRY_DEFAULT.MAX_DELAY_MS);
     this.sleep =
       options.sleep ||
       ((delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)));
@@ -156,11 +151,8 @@ class DistributedTransactionCoordinator {
       typeof options.retainAdvancedTransactionReadback === 'function' ?
         options.retainAdvancedTransactionReadback :
         null;
-    this.recoverySweepIntervalMs =
-      Number.isFinite(options.recoverySweepIntervalMs) &&
-      options.recoverySweepIntervalMs > 0 ?
-        Math.floor(options.recoverySweepIntervalMs) :
-        RECOVERY_SWEEP_DEFAULT_INTERVAL_MS;
+    this.recoverySweepIntervalMs = positiveIntOptionOr(
+      options.recoverySweepIntervalMs, RECOVERY_SWEEP_DEFAULT_INTERVAL_MS);
     this.recoverySweepTimer = null;
     this.recoverySweepInFlight = false;
     this.recoverySweepDeferredUntilMs = 0;

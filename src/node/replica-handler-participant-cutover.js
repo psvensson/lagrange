@@ -211,15 +211,19 @@ function controlReleaseAnswerValid(answer, targetBuildDigest) {
       TRANSACTION_SCHEMA_ENFORCEMENT_STATE.ENFORCED);
 }
 
+function localServiceControlNodeId(handler, candidate, partitionId) {
+  if (!candidate.initialized || candidate.isShutdown ||
+      candidate.partitionId !== partitionId) {
+    return null;
+  }
+  const status = candidate.raft?.readStatus();
+  if (status?.role === RAFT_ROLE.LEADER) return handler.nodeId;
+  return releaseNodeOfAddress(status?.leaderAddress);
+}
+
 function currentControlNodeId(handler, service, partitionId) {
   for (const candidate of handler.localServices.values()) {
-    if (!candidate.initialized || candidate.isShutdown ||
-        candidate.partitionId !== partitionId) {
-      continue;
-    }
-    const status = candidate.raft?.readStatus();
-    if (status?.role === RAFT_ROLE.LEADER) return handler.nodeId;
-    const leaderNodeId = releaseNodeOfAddress(status?.leaderAddress);
+    const leaderNodeId = localServiceControlNodeId(handler, candidate, partitionId);
     if (leaderNodeId !== null) return leaderNodeId;
   }
   return releaseQueryEngine(handler, service)?.queryExecutor?.bootstrapTopologySnapshotOwner
@@ -244,6 +248,17 @@ function alternateControlPeerNodeIds(handler, partitionId, excludedNodeId) {
   return nodeIds;
 }
 
+function shouldRedirectControlRelease(answer) {
+  return answer?.outcome === OUTCOME.UNAVAILABLE &&
+    answer?.missingFact === MISSING_FACT.REPLICA_RELEASE_REPLY &&
+    !isNonEmptyString(answer?.inspectNodeId);
+}
+
+function acceptsRedirectedControlRelease(redirected, targetBuildDigest) {
+  return controlReleaseAnswerValid(redirected, targetBuildDigest) ||
+    isNonEmptyString(redirected?.inspectNodeId);
+}
+
 async function releaseControlOwnerFirst(handler, service, request) {
   if (service.tableName === TABLES.SQL_TRANSACTIONS) return null;
   const partitionId = INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS];
@@ -260,9 +275,7 @@ async function releaseControlOwnerFirst(handler, service, request) {
   let answer = await requestParticipantRelease(handler, {partitionId, nodeId,
     targetBuildDigest: request.targetBuildDigest, trigger,
     deadlineAtMs: request.deadlineAtMs, authorization});
-  if (answer?.outcome === OUTCOME.UNAVAILABLE &&
-      answer?.missingFact === MISSING_FACT.REPLICA_RELEASE_REPLY &&
-      !isNonEmptyString(answer?.inspectNodeId)) {
+  if (shouldRedirectControlRelease(answer)) {
     for (const candidateNodeId of alternateControlPeerNodeIds(handler, partitionId, nodeId)) {
       const redirected = await requestParticipantRelease(handler, {
         partitionId,
@@ -272,12 +285,7 @@ async function releaseControlOwnerFirst(handler, service, request) {
         deadlineAtMs: request.deadlineAtMs,
         authorization,
       });
-      if (controlReleaseAnswerValid(redirected, request.targetBuildDigest)) {
-        answer = redirected;
-        nodeId = candidateNodeId;
-        break;
-      }
-      if (isNonEmptyString(redirected?.inspectNodeId)) {
+      if (acceptsRedirectedControlRelease(redirected, request.targetBuildDigest)) {
         answer = redirected;
         nodeId = candidateNodeId;
         break;

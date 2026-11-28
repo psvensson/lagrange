@@ -48,17 +48,44 @@ function grantMatchesWorker(operation, worker) {
     operation.createAdmissionWorkflowUpdatedAt === worker.workflowUpdatedAt;
 }
 
+function isCreatePendingStep(operation) {
+  return operation.workflowStep === WORKFLOW_STEP.SENDING ||
+    operation.workflowStep === WORKFLOW_STEP.CREATING;
+}
+
+function receiptMatchesPriorRequest(prior, request, targetNodeId, boot) {
+  return workerMatchesRequest(prior?.worker, request, targetNodeId, boot) &&
+    prior.sourceNodeId === request.sourceNodeId &&
+    prior.membershipPublicationEpoch === request.membershipPublicationEpoch;
+}
+
+function isAcknowledgedCreateStatus(status) {
+  return status === ReplicaOperationResponseStatus.INITIATED ||
+    status === ReplicaOperationResponseStatus.IN_PROGRESS;
+}
+
+function canRecordAcknowledgedCreate(owner, delivery, reply, request, targetNodeId, boot) {
+  return isDeliveredTransportDeliveryOutcome(deliveryTransportOf(delivery)) &&
+    reply?.success !== false &&
+    isAcknowledgedCreateStatus(reply?.status) &&
+    reply.operationId === request.operationId && reply.replicaId === request.replicaId &&
+    reply.nodeId === targetNodeId &&
+    workerMatchesRequest(reply.createWorkerReceipt, request, targetNodeId, boot) &&
+    currentBoot(owner, targetNodeId) === boot;
+}
+
+function priorReceiptStatusOf(prior) {
+  return prior ? deliveryAnswerOf(prior.delivery).status : null;
+}
+
 async function deliverCreateWithReceipt(owner, operation, targetNodeId, request, routineWake,
   send) {
   if (request.type !== ReplicaOperationMessageType.CREATE_REPLICA) return send();
   const boot = currentBoot(owner, targetNodeId);
   const prior = owner.acknowledgedCreateByOperationId?.get(request.operationId);
   const grantMatches = grantMatchesWorker(operation, prior?.worker);
-  const createPending = operation.workflowStep === WORKFLOW_STEP.SENDING ||
-    operation.workflowStep === WORKFLOW_STEP.CREATING;
-  const receiptMatches = workerMatchesRequest(prior?.worker, request, targetNodeId, boot) &&
-    prior.sourceNodeId === request.sourceNodeId &&
-    prior.membershipPublicationEpoch === request.membershipPublicationEpoch;
+  const createPending = isCreatePendingStep(operation);
+  const receiptMatches = receiptMatchesPriorRequest(prior, request, targetNodeId, boot);
   if (routineWake && createPending && grantMatches && receiptMatches) {
     return prior.delivery;
   }
@@ -70,17 +97,10 @@ async function deliverCreateWithReceipt(owner, operation, targetNodeId, request,
     attemptSeq: request.createAdmissionAttemptSeq,
     grantState: operation.createAdmissionState ?? null,
     grantOwnerIncarnation: operation.createAdmissionOwnerIncarnation ?? null,
-    priorReceiptStatus: prior ? deliveryAnswerOf(prior.delivery).status : null,
+    priorReceiptStatus: priorReceiptStatusOf(prior),
   });
   const reply = deliveryAnswerOf(delivery);
-  if (isDeliveredTransportDeliveryOutcome(deliveryTransportOf(delivery)) &&
-      reply?.success !== false &&
-      (reply?.status === ReplicaOperationResponseStatus.INITIATED ||
-       reply?.status === ReplicaOperationResponseStatus.IN_PROGRESS) &&
-      reply.operationId === request.operationId && reply.replicaId === request.replicaId &&
-      reply.nodeId === targetNodeId &&
-      workerMatchesRequest(reply.createWorkerReceipt, request, targetNodeId, boot) &&
-      currentBoot(owner, targetNodeId) === boot) {
+  if (canRecordAcknowledgedCreate(owner, delivery, reply, request, targetNodeId, boot)) {
     owner.acknowledgedCreateByOperationId ??= new Map();
     owner.acknowledgedCreateByOperationId.set(request.operationId, {
       worker: Object.freeze({...reply.createWorkerReceipt}), delivery,

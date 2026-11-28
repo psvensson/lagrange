@@ -604,6 +604,19 @@ const SAMPLE_FIELDS = Object.freeze([
 
 const MAX_DIAGNOSTIC_PARTITIONS = 128;
 
+function evaluationDispositionOf(evaluation, formationReason) {
+  if (formationReason) return 'formation_wait';
+  return evaluation.candidate ? 'admission_unexamined' : evaluation.state;
+}
+
+function evaluationReasonOf(waiting, formationReason) {
+  return formationReason ?? waiting?.reason ?? null;
+}
+
+function evaluationPlacementClassOf(candidate, waiting) {
+  return (candidate ?? waiting)?.placementClass ?? null;
+}
+
 // One budget pass. Repeated candidate checks replace the source/class entry.
 // An unexamined class has no check, including candidates excluded before the gate.
 function createPlacementDecisionDiagnostics(pass, evaluatedAtMs) {
@@ -639,13 +652,13 @@ function createPlacementDecisionDiagnostics(pass, evaluatedAtMs) {
       const row = partitions[partitionId];
       if (!row) return;
       const {candidate, waiting} = evaluation;
+      const move = candidate?.move;
       Object.assign(row, {
-        disposition: formationReason ? 'formation_wait' :
-          candidate ? 'admission_unexamined' : evaluation.state,
-        reason: formationReason ?? waiting?.reason ?? null,
-        placementClass: candidate?.placementClass ?? waiting?.placementClass ?? null,
-        sourceNodeId: candidate?.move.copySourceNodeId ?? null,
-        targetNodeId: candidate?.move.targetNodeId ?? null,
+        disposition: evaluationDispositionOf(evaluation, formationReason),
+        reason: evaluationReasonOf(waiting, formationReason),
+        placementClass: evaluationPlacementClassOf(candidate, waiting),
+        sourceNodeId: move?.copySourceNodeId ?? null,
+        targetNodeId: move?.targetNodeId ?? null,
       });
     },
     disposition(partitionId, disposition, reason = null) {

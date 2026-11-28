@@ -189,6 +189,18 @@ async function configOf(ctx, image) {
   refuseImage(ctx.host, 'config_unverified', {imageId: image.id});
 }
 
+async function inspectMatchingInventoryImage(ctx, id, configDigest, contentIdentity) {
+  if (!IMAGE_DIGEST.test(id)) refuseImage(ctx.host, 'invalid_inventory', {id});
+  const image = await inspectLocalImage(ctx, id);
+  if (!image) return null;
+  if (image.id !== id) refuseImage(ctx.host, 'invalid_inventory', {id, observed: image.id});
+  if (image.contentIdentity !== contentIdentity ||
+      await configOf(ctx, image) !== configDigest) {
+    return null;
+  }
+  return image;
+}
+
 async function loadedConfig(ctx, configDigest, contentIdentity) {
   if (ctx.imageStore === 'overlay2') {
     const image = await inspectLocalImage(ctx, configDigest);
@@ -198,20 +210,23 @@ async function loadedConfig(ctx, configDigest, contentIdentity) {
     if (listing.exitCode !== 0) refuseImage(ctx.host, 'inventory_failed', {});
     let match = null;
     for (const id of new Set(arrayFilter(stringSplit(stringTrim(listing.stdout), '\n'), Boolean))) {
-      if (!IMAGE_DIGEST.test(id)) refuseImage(ctx.host, 'invalid_inventory', {id});
-      const image = await inspectLocalImage(ctx, id);
+      const image = await inspectMatchingInventoryImage(ctx, id, configDigest, contentIdentity);
       if (!image) continue;
-      if (image.id !== id) refuseImage(ctx.host, 'invalid_inventory', {id, observed: image.id});
-      if (image.contentIdentity !== contentIdentity ||
-          await configOf(ctx, image) !== configDigest) {
-        continue;
-      }
       if (match) refuseImage(ctx.host, 'ambiguous_config', {configDigest});
       match = image;
     }
     if (match) return match;
   }
   refuseImage(ctx.host, 'exact_config_absent', {configDigest, contentIdentity});
+}
+
+function buildResolvedHostImage(ctx, exact, image, registryRef, contentIdentity, configDigest) {
+  const viaRegistry = exact && arrayIncludes(image.repoDigests, registryRef);
+  return {
+    runRef: viaRegistry ? registryRef : image.id, imageId: image.id,
+    imageStore: ctx.imageStore, contentIdentity, configDigest, repoDigests: image.repoDigests,
+    provenance: viaRegistry ? `registry:${registryRef}` : `loaded:${image.id}`,
+  };
 }
 
 // First resolve Docker's requested reference wherever present. Only those
@@ -241,10 +256,8 @@ async function resolvePinnedImage({hosts, contentIdentity, registryRef, sshRun, 
   const resolved = {};
   for (const {ctx, exact} of observations) {
     const image = exact ?? await loadedConfig(ctx, configDigest, contentIdentity);
-    const viaRegistry = exact && arrayIncludes(image.repoDigests, registryRef);
-    resolved[ctx.host] = {runRef: viaRegistry ? registryRef : image.id, imageId: image.id,
-      imageStore: ctx.imageStore, contentIdentity, configDigest, repoDigests: image.repoDigests,
-      provenance: viaRegistry ? `registry:${registryRef}` : `loaded:${image.id}`};
+    resolved[ctx.host] = buildResolvedHostImage(
+      ctx, exact, image, registryRef, contentIdentity, configDigest);
   }
   return resolved;
 }

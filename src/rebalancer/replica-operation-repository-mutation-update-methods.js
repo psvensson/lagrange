@@ -180,6 +180,46 @@ function assignReplicaOperationRepositoryMutationUpdateMethods(
       return visibility;
     }
 
+    isCreateGrantRequired(operation, expectedWorkflowStep) {
+      return expectedWorkflowStep !== WORKFLOW_STEP.CREATING &&
+        operation.workflowStep === WORKFLOW_STEP.CREATING &&
+        requiresPartitionCreateGrant(operation);
+    }
+
+    buildCreateGrantCasFields(operation, grantRequired) {
+      if (!grantRequired) return null;
+      return {
+        workflow_step: WORKFLOW_STEP.SENDING, completed_at: null,
+        replica_id: operation.replicaId, target_node_id: operation.targetNodeId,
+        create_admission_state: operation.createAdmissionState,
+        create_admission_token: operation.createAdmissionToken,
+        create_admission_attempt_token: operation.createAdmissionAttemptToken,
+        create_admission_attempt_seq: operation.createAdmissionAttemptSeq,
+        create_admission_replica_created_at: operation.createAdmissionReplicaCreatedAt,
+        create_admission_workflow_updated_at: operation.createAdmissionWorkflowUpdatedAt,
+        create_admission_owner_incarnation: operation.createAdmissionOwnerIncarnation,
+      };
+    }
+
+    buildRemoveReplyCasFields(
+      options, operation, expectedWorkflowStep, expectedStepsHistory, terminalTransition,
+    ) {
+      const {acknowledgedRemovePreimage} = options;
+      if (acknowledgedRemovePreimage) {
+        return buildAcknowledgedRemoveCasFields(
+          acknowledgedRemovePreimage, operation, terminalTransition);
+      }
+      if (options.strandedRemovePreimage === undefined) return {};
+      return buildStrandedRemoveCasFields(
+        options.strandedRemovePreimage, operation, expectedWorkflowStep, expectedStepsHistory);
+    }
+
+    isInvalidElapsedPreimageFields(terminalPreimage, elapsedPreimage, fields) {
+      return !elapsedWorkflowPreimageMatches(terminalPreimage, elapsedPreimage) ||
+        fields?.source_replica_id === undefined ||
+        typeof fields.steps_history !== 'string';
+    }
+
     async persistOperationUpdate(operation, options = {}) {
       assertOperationUpdateRecord(operation, {terminal: options.terminalTransition === true});
       const expectedWorkflowStep = this.normalizeExpectedWorkflowStep(options);
@@ -196,20 +236,14 @@ function assignReplicaOperationRepositoryMutationUpdateMethods(
         expectedWorkflowStep,
         terminalTransition,
       );
-      const grantRequired = expectedWorkflowStep !== WORKFLOW_STEP.CREATING &&
-        operation.workflowStep === WORKFLOW_STEP.CREATING &&
-        requiresPartitionCreateGrant(operation);
+      const grantRequired = this.isCreateGrantRequired(operation, expectedWorkflowStep);
       if (grantRequired && !hasLiveCreateGrant(operation)) {
         return buildOperationUpdateOutcome({persisted: false,
           disposition: REPLICA_OPERATION_UPDATE_DISPOSITION.REFUSED, operation: null});
       }
       const {acknowledgedRemovePreimage} = options;
-      const removeReplyCasFields = acknowledgedRemovePreimage ?
-        buildAcknowledgedRemoveCasFields(
-          acknowledgedRemovePreimage, operation, terminalTransition) :
-        options.strandedRemovePreimage === undefined ? {} :
-          buildStrandedRemoveCasFields(options.strandedRemovePreimage, operation,
-            expectedWorkflowStep, expectedStepsHistory);
+      const removeReplyCasFields = this.buildRemoveReplyCasFields(
+        options, operation, expectedWorkflowStep, expectedStepsHistory, terminalTransition);
       const elapsedPreimage = options.elapsedWorkflowPreimage;
       let elapsedCasFields;
       if (terminalTransition) {
@@ -255,9 +289,7 @@ function assignReplicaOperationRepositoryMutationUpdateMethods(
         }
         if (elapsedPreimage) {
           const fields = preimage.persistedCasFields;
-          if (!elapsedWorkflowPreimageMatches(terminalPreimage, elapsedPreimage) ||
-              fields?.source_replica_id === undefined ||
-              typeof fields.steps_history !== 'string') {
+          if (this.isInvalidElapsedPreimageFields(terminalPreimage, elapsedPreimage, fields)) {
             return buildOperationUpdateOutcome({
               persisted: false,
               disposition: REPLICA_OPERATION_UPDATE_DISPOSITION.REFUSED,
@@ -290,17 +322,7 @@ function assignReplicaOperationRepositoryMutationUpdateMethods(
             expectedWorkflowStep,
             {
               terminalTransition,
-              createGrantCasFields: grantRequired ? {
-                workflow_step: WORKFLOW_STEP.SENDING, completed_at: null,
-                replica_id: operation.replicaId, target_node_id: operation.targetNodeId,
-                create_admission_state: operation.createAdmissionState,
-                create_admission_token: operation.createAdmissionToken,
-                create_admission_attempt_token: operation.createAdmissionAttemptToken,
-                create_admission_attempt_seq: operation.createAdmissionAttemptSeq,
-                create_admission_replica_created_at: operation.createAdmissionReplicaCreatedAt,
-                create_admission_workflow_updated_at: operation.createAdmissionWorkflowUpdatedAt,
-                create_admission_owner_incarnation: operation.createAdmissionOwnerIncarnation,
-              } : null,
+              createGrantCasFields: this.buildCreateGrantCasFields(operation, grantRequired),
               requireCreateAdmissionAbsent:
                 options.requireCreateAdmissionAbsent === true,
               requireExactCreateTarget: options.requireExactCreateTarget === true,

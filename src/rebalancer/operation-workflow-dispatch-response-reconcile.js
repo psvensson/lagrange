@@ -114,16 +114,26 @@ function logSendOperationAttempt(owner, operation, payload) {
   return isCreate && (firstAttemptForStep || firstRepeatCreate);
 }
 
+function resolveCreateDispatchErrorCode(error, answer) {
+  return error?.errorCode ?? error?.code ?? answer?.errorCode ?? null;
+}
+
+function buildCreateDispatchTransportFields(transport, error, answer) {
+  return {
+    deliveryState: transport?.deliveryState ?? null,
+    transportReason: transport?.reasonCode ?? null,
+    thrown: error !== null,
+    errorCode: resolveCreateDispatchErrorCode(error, answer),
+  };
+}
+
 function logCreateDispatchOutcome(owner, identity, transport, answer, error) {
   if (!identity) return;
   try {
     owner.logger.info(REBALANCE_COORDINATOR_LOG_MSG.CREATE_DISPATCH_OUTCOME, {
       ...identity,
-      deliveryState: transport?.deliveryState ?? null,
-      transportReason: transport?.reasonCode ?? null,
-      thrown: error !== null,
-      errorCode: error?.errorCode ?? error?.code ?? answer?.errorCode ?? null,
-      answerStatus: answer?.status ?? null,
+      ...buildCreateDispatchTransportFields(transport, error, answer),
+      answerStatus: readStateField(answer?.status),
       answerReason: answer?.reason ?? null,
       answerSuccess: answer?.success ?? null,
     });
@@ -334,44 +344,28 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
       }
     }
   },
-  async deliverReplicaOperationRequest(
-    operation,
-    target,
-    request,
-    dispatchNodeId,
+  async deliverReplicaOperationRequest(operation, target, request, dispatchNodeId) {
+    const deliveryOptions = this.buildReplicaOperationDispatchOptions(operation, dispatchNodeId);
+    const deliveryPromise = this.messageRouter.deliver(target, request, deliveryOptions);
+    if (!this.shouldBoundReplicaOperationDispatch(operation)) return deliveryPromise;
+    return this.awaitReplicaOperationDispatchDeadline(operation, deliveryPromise);
+  },
+  isNonPendingDispatchPhase(
+    operation, replaceRemoveDispatchPhase, removeRedriveDispatchPhase, createRearmDispatchPhase,
   ) {
-    const deliveryOptions = this.buildReplicaOperationDispatchOptions(
-      operation,
-      dispatchNodeId,
-    );
-    const deliveryPromise = this.messageRouter.deliver(
-      target,
-      request,
-      deliveryOptions,
-    );
-    if (!this.shouldBoundReplicaOperationDispatch(operation)) {
-      return deliveryPromise;
-    }
-    return this.awaitReplicaOperationDispatchDeadline(
-      operation,
-      deliveryPromise,
-    );
+    return replaceRemoveDispatchPhase || removeRedriveDispatchPhase || createRearmDispatchPhase ||
+      (isCreateDispatchPhase(operation, replaceRemoveDispatchPhase) &&
+        hasDurableCreateDispatchTuple(operation));
   },
   async executeOperationInternal(operation, options) {
-    if (!this.messageRouter) {
-      throw new Error(REBALANCE_COORDINATOR_ERROR_MSG.ROUTER_MISSING);
-    }
+    if (!this.messageRouter) throw new Error(REBALANCE_COORDINATOR_ERROR_MSG.ROUTER_MISSING);
     if (!this.repository.isOperationLocallyOwned(operation)) {
       return this.buildSkippedOperationResult(
-        REBALANCER_SKIP_REASON.OPERATION_OWNED_BY_ANOTHER_NODE,
-        operation?.operationId,
-      );
+        REBALANCER_SKIP_REASON.OPERATION_OWNED_BY_ANOTHER_NODE, operation?.operationId);
     }
     if (isBootstrapTopologyDispatchDeferred(operation) || isHeldGrowthPromoteOperation(operation)) {
       return this.buildSkippedOperationResult(
-        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_DISPATCHABLE,
-        operation?.operationId,
-      );
+        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_DISPATCHABLE, operation?.operationId);
     }
     if (isReplaceStoppingOwnerEntry(operation, options)) {
       return this.runReplaceStoppingOwner(operation);
@@ -379,45 +373,31 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
     const replaceRemoveDispatchPhase = this.repository.isReplaceRemoveDispatchPhase(operation);
     const removalEffectTurn = prepareReplaceRemovalEffectTurn(
       this, operation, replaceRemoveDispatchPhase, options);
-    const removeRedriveDispatchPhase =
-      operation.type === OperationType.REMOVE &&
+    const removeRedriveDispatchPhase = operation.type === OperationType.REMOVE &&
       REMOVE_PHASE_DISPATCH_WORKFLOW_STEPS.has(operation.workflowStep);
-    const createRearmDispatchPhase =
-      this.isCreateRearmDispatchPhase(operation) ||
+    const createRearmDispatchPhase = this.isCreateRearmDispatchPhase(operation) ||
       (operation.type === OperationType.GROWTH_PROMOTE &&
         !DISPATCH_PENDING_WORKFLOW_STEPS.has(operation.workflowStep));
     const replaceSourceReplicaId = this.repository.getReplaceSourceReplicaId(operation);
     const dispatchOperationId = operation.operationId;
     operation = await resolveDispatchTargetBinding(
-      this, operation, replaceRemoveDispatchPhase, replaceSourceReplicaId,
-    );
+      this, operation, replaceRemoveDispatchPhase, replaceSourceReplicaId);
     if (operation?.skipped === true) return operation;
     if (!operation) {
       return this.buildSkippedOperationResult(
-        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_DISPATCHABLE,
-        dispatchOperationId,
-      );
+        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_DISPATCHABLE, dispatchOperationId);
     }
     const createDispatchAuthority = await refreshCreateDispatchAuthority(
-      this,
-      operation,
-      replaceRemoveDispatchPhase,
-    );
-    if (createDispatchAuthority.action ===
-        CREATE_DISPATCH_AUTHORITY_ACTION.REFUSE) {
+      this, operation, replaceRemoveDispatchPhase);
+    if (createDispatchAuthority.action === CREATE_DISPATCH_AUTHORITY_ACTION.REFUSE) {
       return this.buildSkippedOperationResult(
-        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_DISPATCHABLE,
-        dispatchOperationId,
-      );
+        OPERATION_WORKFLOW_OWNER_REASON.OPERATION_NOT_DISPATCHABLE, dispatchOperationId);
     }
     operation = createDispatchAuthority.operation;
     const supersededPriorityRecoveryFailure =
       this.isPriorityRecoverySupersededTargetFailureApplicable(
-        operation,
-        replaceRemoveDispatchPhase,
-      ) ?
-        await this.getPriorityRecoverySupersededTargetFailure(operation) :
-        null;
+        operation, replaceRemoveDispatchPhase,
+      ) ? await this.getPriorityRecoverySupersededTargetFailure(operation) : null;
     if (supersededPriorityRecoveryFailure) {
       return settleDispatchFailure(this, operation, supersededPriorityRecoveryFailure.error, {
         logLevel: FAILURE_LOG_LEVEL.WARN,
@@ -426,16 +406,11 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
     }
     const unscopedRemoval = await reconcileUnscopedPlacementRemoval(this, operation);
     if (unscopedRemoval !== null) return unscopedRemoval;
-    if (
-      !replaceRemoveDispatchPhase &&
-      !removeRedriveDispatchPhase &&
-      !createRearmDispatchPhase &&
-      !(isCreateDispatchPhase(operation, replaceRemoveDispatchPhase) &&
-        hasDurableCreateDispatchTuple(operation))
-    ) {
+    if (!this.isNonPendingDispatchPhase(
+      operation, replaceRemoveDispatchPhase, removeRedriveDispatchPhase, createRearmDispatchPhase,
+    )) {
       if (operation.workflowStep === WORKFLOW_STEP.PENDING) {
-        const claimedOperation =
-          await this.claimPendingDispatchOperation(operation);
+        const claimedOperation = await this.claimPendingDispatchOperation(operation);
         if (!claimedOperation) {
           return this.buildSkippedOperationResult(
             this.isOperationDeferredRetryActive(operation.operationId) ?
@@ -725,10 +700,12 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
               dispatchWake: options?.dispatchWake ?? null,
             } : {}),
           });
-          if (observe) createSendIdentity = {
-            operationId: operation.operationId, workflowStep: operation.workflowStep,
-            targetNodeId: dispatchNodeId, attemptToken: createReceipt.attemptToken,
-          };
+          if (observe) {
+            createSendIdentity = {
+              operationId: operation.operationId, workflowStep: operation.workflowStep,
+              targetNodeId: dispatchNodeId, attemptToken: createReceipt.attemptToken,
+            };
+          }
         });
       if (wait) return wait;
       transport = deliveryTransportOf(delivery);

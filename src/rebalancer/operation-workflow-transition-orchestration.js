@@ -292,12 +292,33 @@ class OperationWorkflowTransitionOrchestration
     return {projectedOperation, currentStepsHistory};
   }
 
+  createGrantBasisOf(operation, step) {
+    return step === WORKFLOW_STEP.CREATING && requiresPartitionCreateGrant(operation) ?
+      {...operation} : null;
+  }
+
+  isInvalidCreateBasisStep(createBasis, previousStep, operation) {
+    return Boolean(createBasis && (previousStep !== WORKFLOW_STEP.SENDING ||
+      !matchesRequestedCreateGrant(createBasis, operation)));
+  }
+
+  isRefusedPartitionSendingReentry(operation, step, previousStep) {
+    return step === WORKFLOW_STEP.SENDING && previousStep !== WORKFLOW_STEP.PENDING &&
+      operation.entityType === SERVICE_TYPE.PARTITION &&
+      (operation.type === OperationType.ADD || operation.type === OperationType.REPLACE);
+  }
+
+  canRecordDeferredPriorityStep(createBasis, operation, projectedOperation, step, error, options) {
+    return !createBasis &&
+      this.shouldUsePriorityDispatchDeferredLocalProgress(operation, step, error, options) &&
+      this.recordPriorityDispatchDeferredLocalProgress(operation, projectedOperation, step, error);
+  }
+
   // options (optional): {stepMetadata} recorded on the new step entry;
   // {requireDurable}: counts only a committed durable write - the REPLACE
   // removal-intent boundary (quest replace-source-removal-owner).
   async updateStep(operation, step, reason, options) {
-    const createBasis = step === WORKFLOW_STEP.CREATING && requiresPartitionCreateGrant(operation) ?
-      {...operation} : null;
+    const createBasis = this.createGrantBasisOf(operation, step);
     const replay = await this.resolveOperationTransitionBeforeWrite(operation, step, options);
     if (replay) {
       if (isTerminalTransitionOutcomeSettled(replay)) {
@@ -306,8 +327,7 @@ class OperationWorkflowTransitionOrchestration
       return replay.reconcileOutcome;
     }
     const previousStep = operation.workflowStep;
-    if (createBasis && (previousStep !== WORKFLOW_STEP.SENDING ||
-        !matchesRequestedCreateGrant(createBasis, operation))) {
+    if (this.isInvalidCreateBasisStep(createBasis, previousStep, operation)) {
       this.scheduleObservedProgressRetry(operation.operationId,
         SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
         OPERATION_WORKFLOW_OWNER_LITERAL.SYNTHETIC_UPSERT);
@@ -315,9 +335,7 @@ class OperationWorkflowTransitionOrchestration
     }
     // CREATE attempts re-enter from their committed phase. Dispatch itself
     // cannot reopen the initial SENDING edge after ADD or REPLACE progress.
-    if (step === WORKFLOW_STEP.SENDING && previousStep !== WORKFLOW_STEP.PENDING &&
-        operation.entityType === SERVICE_TYPE.PARTITION &&
-        (operation.type === OperationType.ADD || operation.type === OperationType.REPLACE)) {
+    if (this.isRefusedPartitionSendingReentry(operation, step, previousStep)) {
       return OPERATION_RECONCILE_OUTCOME.REFUSED;
     }
     const transitionReason =
@@ -355,20 +373,9 @@ class OperationWorkflowTransitionOrchestration
         },
       );
     } catch (error) {
-      if (
-        createBasis || !this.shouldUsePriorityDispatchDeferredLocalProgress(
-          operation,
-          step,
-          error,
-          options,
-        ) ||
-        !this.recordPriorityDispatchDeferredLocalProgress(
-          operation,
-          projectedOperation,
-          step,
-          error,
-        )
-      ) {
+      if (!this.canRecordDeferredPriorityStep(
+        createBasis, operation, projectedOperation, step, error, options,
+      )) {
         throw error;
       }
       return OPERATION_RECONCILE_OUTCOME.WAITING;

@@ -36,36 +36,17 @@ function normalizeStepsHistory(stepsHistory) {
   }
 }
 
-function normalizeReplicaOperationRow(row = {}) {
-  const normalized = {...row};
-  const operationId = row.operation_id ?? row.operationId ?? null;
-  const partitionId = row.partition_id ?? row.partitionId ?? null;
-  const replicaId = row.replica_id ?? row.replicaId ?? null;
-  const targetClaimKey =
-    row.target_claim_key ?? row.targetClaimKey ?? null;
-  const sourceNodeId = row.source_node_id ?? row.sourceNodeId ?? null;
-  const targetNodeId = row.target_node_id ?? row.targetNodeId ?? row.nodeId ?? null;
-  const workflowStep = row.workflow_step ?? row.workflowStep ?? null;
-  const createdAt = row.created_at ?? row.createdAt ?? null;
-  const updatedAt = row.updated_at ?? row.updatedAt ?? createdAt;
-  const completedAt = row.completed_at ?? row.completedAt ?? null;
-  const leaseExpiresAt =
-    row.lease_expires_at ?? row.leaseExpiresAt ?? null;
-  const errorMessage = row.error_message ?? row.errorMessage ?? null;
-  const rawStepsHistory =
-    row.steps_history ?? row.stepsHistory ?? [];
-  const stepsHistory = normalizeStepsHistory(rawStepsHistory);
-  const serializedStepsHistory =
-    typeof row.steps_history === 'string' ?
-      row.steps_history :
-      typeof row.stepsHistory === 'string' ?
-        row.stepsHistory :
-        JSON.stringify(stepsHistory);
-  const entityType = row.entity_type ?? row.entityType ?? null;
-  const entityId = row.entity_id ?? row.entityId ?? null;
-  const membershipPublicationEpoch =
-    row.membership_publication_epoch ?? row.membershipPublicationEpoch ?? null;
+function pickRowField(row, snakeKey, camelKey, absent = null) {
+  return row[snakeKey] ?? row[camelKey] ?? absent;
+}
 
+function normalizeReplicaOperationAddresses(row, normalized) {
+  const operationId = pickRowField(row, 'operation_id', 'operationId');
+  const partitionId = pickRowField(row, 'partition_id', 'partitionId');
+  const replicaId = pickRowField(row, 'replica_id', 'replicaId');
+  const targetClaimKey = pickRowField(row, 'target_claim_key', 'targetClaimKey');
+  const sourceNodeId = pickRowField(row, 'source_node_id', 'sourceNodeId');
+  const targetNodeId = pickRowField(row, 'target_node_id', 'targetNodeId', row.nodeId ?? null);
   normalized.operation_id = operationId;
   normalized.operationId = operationId;
   normalized.partition_id = partitionId;
@@ -78,6 +59,15 @@ function normalizeReplicaOperationRow(row = {}) {
   normalized.sourceNodeId = sourceNodeId;
   normalized.target_node_id = targetNodeId;
   normalized.targetNodeId = targetNodeId;
+}
+
+function normalizeReplicaOperationTimestamps(row, normalized) {
+  const workflowStep = pickRowField(row, 'workflow_step', 'workflowStep');
+  const createdAt = pickRowField(row, 'created_at', 'createdAt');
+  const updatedAt = pickRowField(row, 'updated_at', 'updatedAt', createdAt);
+  const completedAt = pickRowField(row, 'completed_at', 'completedAt');
+  const leaseExpiresAt = pickRowField(row, 'lease_expires_at', 'leaseExpiresAt');
+  const errorMessage = pickRowField(row, 'error_message', 'errorMessage');
   normalized.workflow_step = workflowStep;
   normalized.workflowStep = workflowStep;
   normalized.created_at = createdAt;
@@ -90,7 +80,25 @@ function normalizeReplicaOperationRow(row = {}) {
   normalized.leaseExpiresAt = leaseExpiresAt;
   normalized.error_message = errorMessage;
   normalized.errorMessage = errorMessage;
-  normalized.steps_history = serializedStepsHistory;
+}
+
+function serializeReplicaStepsHistory(row, stepsHistory) {
+  if (typeof row.steps_history === 'string') return row.steps_history;
+  if (typeof row.stepsHistory === 'string') return row.stepsHistory;
+  return JSON.stringify(stepsHistory);
+}
+
+function normalizeReplicaOperationRow(row = {}) {
+  const normalized = {...row};
+  normalizeReplicaOperationAddresses(row, normalized);
+  normalizeReplicaOperationTimestamps(row, normalized);
+  const rawStepsHistory = row.steps_history ?? row.stepsHistory ?? [];
+  const stepsHistory = normalizeStepsHistory(rawStepsHistory);
+  const entityType = row.entity_type ?? row.entityType ?? null;
+  const entityId = row.entity_id ?? row.entityId ?? null;
+  const membershipPublicationEpoch =
+    row.membership_publication_epoch ?? row.membershipPublicationEpoch ?? null;
+  normalized.steps_history = serializeReplicaStepsHistory(row, stepsHistory);
   normalized.stepsHistory = stepsHistory;
   normalized.entity_type = entityType;
   normalized.entityType = entityType;
@@ -98,7 +106,6 @@ function normalizeReplicaOperationRow(row = {}) {
   normalized.entityId = entityId;
   normalized.membership_publication_epoch = membershipPublicationEpoch;
   normalized.membershipPublicationEpoch = membershipPublicationEpoch;
-
   return normalized;
 }
 
