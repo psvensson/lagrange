@@ -55,7 +55,7 @@
   "targets": [
     {
       "targetId": "lagrange",
-      "label": "Lagrange 0.4.0 (3 nodes)",
+      "label": "Lagrange 0.4.2 (3 nodes)",
       "advertisedLabel": "Lagrange",
       "category": "distributed-native",
       "detailPageMd": "tidb-comparison-progress.md",
@@ -204,6 +204,10 @@
           "metrics": {
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+            "observedIdentity": {
+              "reportedVersion": "0.4.2",
+              "gitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+            },
             "accounting": {
               "offered": 100,
               "issued": 100,
@@ -256,15 +260,15 @@
                   "maxSingleTxnExecutionSec": 13.291,
                   "maxSingleRequestSec": 164.114,
                   "partsSec": {
-                    "loadAndCases1To2Sec": 75.97,
-                    "case3PaymentSec": 6.63,
-                    "case4OrderStatusSec": 8.05,
-                    "case5DeliverySec": 17.99,
-                    "case6StockLevelSec": 19.37,
-                    "case7FailureAtomicitySec": 11.07,
-                    "case8RetryableConflictSec": 7.88,
-                    "case9aDurabilityPreRestartSec": 7.45,
-                    "case9bDurabilityRestartReloadSec": 90.87
+                    "case1NewOrderAndVisibilityResetSec": 75.97,
+                    "case2VisibilityAndPaymentResetSec": 6.63,
+                    "case3PaymentAndOrderStatusResetSec": 8.05,
+                    "case4OrderStatusAndDeliveryResetSec": 17.99,
+                    "case5DeliveryAndStockLevelResetSec": 19.37,
+                    "case6StockLevelAndFailureAtomicityResetSec": 11.07,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 7.88,
+                    "case8RetryableConflictAndDurabilityResetSec": 7.45,
+                    "case9DurabilityAndWorkloadReloadSec": 90.87
                   }
                 }
               }
@@ -716,7 +720,7 @@
     },
     {
       "targetId": "lagrange-5node-rf3",
-      "label": "Lagrange 0.4.0 (5 nodes, RF=3 configured)",
+      "label": "Lagrange 0.4.2 (5 nodes, RF=3 configured)",
       "advertisedLabel": "Lagrange (5-Node RF=3)",
       "category": "distributed-native-scaleout",
       "detailPageMd": "scaleout-3to5-node-rf3-progress.md",
@@ -1343,6 +1347,10 @@
           "metrics": {
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+            "observedIdentity": {
+              "reportedVersion": "8.5.8",
+              "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+            },
             "accounting": {
               "offered": 100,
               "issued": 100,
@@ -1395,15 +1403,15 @@
                   "maxSingleTxnExecutionSec": 0.109,
                   "maxSingleRequestSec": 0.11,
                   "partsSec": {
-                    "loadAndCases1To2Sec": 5.35,
-                    "case3PaymentSec": 2.5,
-                    "case4OrderStatusSec": 2.59,
-                    "case5DeliverySec": 2.65,
-                    "case6StockLevelSec": 2.58,
-                    "case7FailureAtomicitySec": 2.46,
-                    "case8RetryableConflictSec": 2.42,
-                    "case9aDurabilityPreRestartSec": 2.24,
-                    "case9bDurabilityRestartReloadSec": 20.8
+                    "case1NewOrderAndVisibilityResetSec": 5.35,
+                    "case2VisibilityAndPaymentResetSec": 2.5,
+                    "case3PaymentAndOrderStatusResetSec": 2.59,
+                    "case4OrderStatusAndDeliveryResetSec": 2.65,
+                    "case5DeliveryAndStockLevelResetSec": 2.58,
+                    "case6StockLevelAndFailureAtomicityResetSec": 2.46,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 2.42,
+                    "case8RetryableConflictAndDurabilityResetSec": 2.24,
+                    "case9DurabilityAndWorkloadReloadSec": 20.8
                   }
                 }
               }
@@ -1983,6 +1991,10 @@
           "metrics": {
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+            "observedIdentity": {
+              "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+              "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+            },
             "accounting": {
               "offered": 100,
               "issued": 100,
@@ -2035,15 +2047,15 @@
                   "maxSingleTxnExecutionSec": 0.044,
                   "maxSingleRequestSec": 0.045,
                   "partsSec": {
-                    "loadAndCases1To2Sec": 4.22,
-                    "case3PaymentSec": 1.34,
-                    "case4OrderStatusSec": 1.4,
-                    "case5DeliverySec": 1.43,
-                    "case6StockLevelSec": 1.36,
-                    "case7FailureAtomicitySec": 1.37,
-                    "case8RetryableConflictSec": 1.37,
-                    "case9aDurabilityPreRestartSec": 1.35,
-                    "case9bDurabilityRestartReloadSec": 6.63
+                    "case1NewOrderAndVisibilityResetSec": 4.22,
+                    "case2VisibilityAndPaymentResetSec": 1.34,
+                    "case3PaymentAndOrderStatusResetSec": 1.4,
+                    "case4OrderStatusAndDeliveryResetSec": 1.43,
+                    "case5DeliveryAndStockLevelResetSec": 1.36,
+                    "case6StockLevelAndFailureAtomicityResetSec": 1.37,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 1.37,
+                    "case8RetryableConflictAndDurabilityResetSec": 1.35,
+                    "case9DurabilityAndWorkloadReloadSec": 6.63
                   }
                 }
               }
@@ -2645,6 +2657,10 @@
           "metrics": {
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+            "observedIdentity": {
+              "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+              "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+            },
             "accounting": {
               "offered": 100,
               "issued": 100,
@@ -2697,15 +2713,15 @@
                   "maxSingleTxnExecutionSec": 0.051,
                   "maxSingleRequestSec": 0.052,
                   "partsSec": {
-                    "loadAndCases1To2Sec": 4.74,
-                    "case3PaymentSec": 1.38,
-                    "case4OrderStatusSec": 1.42,
-                    "case5DeliverySec": 1.42,
-                    "case6StockLevelSec": 1.45,
-                    "case7FailureAtomicitySec": 1.41,
-                    "case8RetryableConflictSec": 1.38,
-                    "case9aDurabilityPreRestartSec": 1.46,
-                    "case9bDurabilityRestartReloadSec": 15.7
+                    "case1NewOrderAndVisibilityResetSec": 4.74,
+                    "case2VisibilityAndPaymentResetSec": 1.38,
+                    "case3PaymentAndOrderStatusResetSec": 1.42,
+                    "case4OrderStatusAndDeliveryResetSec": 1.42,
+                    "case5DeliveryAndStockLevelResetSec": 1.45,
+                    "case6StockLevelAndFailureAtomicityResetSec": 1.41,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 1.38,
+                    "case8RetryableConflictAndDurabilityResetSec": 1.46,
+                    "case9DurabilityAndWorkloadReloadSec": 15.7
                   }
                 }
               }
@@ -6753,7 +6769,7 @@
       "rows": [
         {
           "rowId": "fixed/lagrange",
-          "label": "Fixed workload: Lagrange 0.4.0",
+          "label": "Fixed workload: Lagrange 0.4.2",
           "cells": {
             "3-node": {
               "claimKey": "lagrange/scaleout/fixed-3node",
@@ -7193,7 +7209,7 @@
         },
         {
           "rowId": "prop/lagrange",
-          "label": "Proportional growth: Lagrange 0.4.0",
+          "label": "Proportional growth: Lagrange 0.4.2",
           "cells": {
             "3-node": {
               "claimKey": "lagrange/scaleout/prop-3node",
@@ -7633,7 +7649,7 @@
         },
         {
           "rowId": "hot/lagrange",
-          "label": "Hot contention: Lagrange 0.4.0",
+          "label": "Hot contention: Lagrange 0.4.2",
           "cells": {
             "3-node": {
               "claimKey": "lagrange/scaleout/hot-3node",
@@ -12241,26 +12257,17 @@
       ],
       "rows": [
         {
-          "rowId": "v0.4.0-a23d0dfc0-3node-smoke",
-          "label": "v0.4.0 @ a23d0dfc0, 3 nodes (Scenario A smoke)",
+          "rowId": "v0.4.2-1b021c220-3node-smoke",
+          "label": "v0.4.2 @ 1b021c220, 3 nodes (Scenario A smoke)",
           "cells": {
             "scenarioA": {
-              "claimKey": "lagrange/scenarioA/smoke",
+              "claimKey": "lagrange/scenarioA/smoke@v0.4.2-1b021c220",
               "claimKind": "throughput",
               "status": "valid-observed",
               "reasons": [
                 "smoke-profile-no-capacity-claim"
               ],
-              "defectIds": [
-                "D33",
-                "D34",
-                "D35",
-                "D37",
-                "D38",
-                "D39",
-                "D40",
-                "D41"
-              ],
+              "defectIds": [],
               "evidence": {
                 "runIds": [
                   "bench-oltp-1b0-three-2354-r001"
@@ -12268,31 +12275,7 @@
                 "rawObservationsDigests": [
                   "sha256:a3368d2ab16c1340fc2c60ccc5f87db4cb3c2f0be3e7ac72746c7a6c5c1ecde3"
                 ],
-                "invalidatedRunIds": [
-                  "bench-live-20261101-b-r6-r001",
-                  "bench-live-20261101-b-r7-r001",
-                  "bench-live-20261101-b-r8-r001",
-                  "bench-live-20261101-b-r9-r001",
-                  "bench-lab-20261116T0206Z-r001",
-                  "bench-lab-20261116T0431Z-r001",
-                  "bench-lab-20261116T0744Z-r001",
-                  "bench-gcp-lagrange-smoke-234f478e0-20261123-r001",
-                  "bench-gcp-lagrange-smoke-357783544-20261123-r001",
-                  "bench-gcp-lagrange-smoke-09e4e64ea-v2-20261123-r001",
-                  "bench-lab-lagrange-smoke-9265a47d2-20261123-r001",
-                  "bench-lab-lagrange-smoke-wifi-9265a47d2-20261123-r001",
-                  "bench-gcp-lagrange-smoke-480cf0f29-20261123-r001",
-                  "bench-gcp-lagrange-smoke-480cf0f29-r2-20261123-r001",
-                  "bench-gcp-lagrange-smoke-3908f1e59-20261123-r001",
-                  "bench-gcp-lagrange-smoke-b1e097b09-20261124-r001",
-                  "bench-gcp-3sys-smoke-887007107-20261124-r001",
-                  "bench-gcp-lagrange-smoke-887007107-r2-20261124-r001",
-                  "bench-gcp-3sys-smoke-44eeb290a-20261124-r001",
-                  "bench-gcp-lagrange-smoke-77fe9bc52-20261124-r001",
-                  "bench-gcp-lagrange-smoke-dcbf6e266-20261124-r001",
-                  "bench-gcp-lagrange-smoke-55c78e6dc-20261124-r001",
-                  "bench-gcp-lagrange-smoke-a23d0dfc0-20261124-r001"
-                ],
+                "invalidatedRunIds": [],
                 "forensic": [],
                 "semanticProofIds": [
                   "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
@@ -12333,6 +12316,10 @@
               "metrics": {
                 "profileClass": "smoke",
                 "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                "observedIdentity": {
+                  "reportedVersion": "0.4.2",
+                  "gitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+                },
                 "accounting": {
                   "offered": 100,
                   "issued": 100,
@@ -12385,15 +12372,15 @@
                       "maxSingleTxnExecutionSec": 13.291,
                       "maxSingleRequestSec": 164.114,
                       "partsSec": {
-                        "loadAndCases1To2Sec": 75.97,
-                        "case3PaymentSec": 6.63,
-                        "case4OrderStatusSec": 8.05,
-                        "case5DeliverySec": 17.99,
-                        "case6StockLevelSec": 19.37,
-                        "case7FailureAtomicitySec": 11.07,
-                        "case8RetryableConflictSec": 7.88,
-                        "case9aDurabilityPreRestartSec": 7.45,
-                        "case9bDurabilityRestartReloadSec": 90.87
+                        "case1NewOrderAndVisibilityResetSec": 75.97,
+                        "case2VisibilityAndPaymentResetSec": 6.63,
+                        "case3PaymentAndOrderStatusResetSec": 8.05,
+                        "case4OrderStatusAndDeliveryResetSec": 17.99,
+                        "case5DeliveryAndStockLevelResetSec": 19.37,
+                        "case6StockLevelAndFailureAtomicityResetSec": 11.07,
+                        "case7FailureAtomicityAndRetryableConflictResetSec": 7.88,
+                        "case8RetryableConflictAndDurabilityResetSec": 7.45,
+                        "case9DurabilityAndWorkloadReloadSec": 90.87
                       }
                     }
                   }
@@ -12401,6 +12388,129 @@
                 "setupFailures": [],
                 "capacity": null
               }
+            },
+            "scenarioB": {
+              "claimKey": "lagrange/scenarioB/one-remote-stage",
+              "claimKind": "decision-throughput",
+              "status": "blocked",
+              "reasons": [
+                "closed-loop-throughput",
+                "compiled-risk-service-missing",
+                "constant-phase-or-byte",
+                "dataset-unverified",
+                "emulated-product",
+                "invalidated:inv-0003",
+                "invalidated:inv-0006",
+                "label-hash-identity",
+                "non-canonical-workload"
+              ],
+              "defectIds": [
+                "D06",
+                "D08",
+                "D09",
+                "D15",
+                "D17"
+              ],
+              "evidence": {
+                "runIds": [],
+                "rawObservationsDigests": [],
+                "forensic": [
+                  {
+                    "file": "data/tidb-comparison/raw-observations.ndjson",
+                    "receiptId": "receipt-lagrange-one-remote-stage",
+                    "rawObservationsDigest": "sha256:cae53591cbb9a99b727ef90ac2ad71e00e5e3266881570fc8bccc4fa78ed1ed3",
+                    "invalidationIds": [
+                      "inv-0003"
+                    ]
+                  },
+                  {
+                    "file": "data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson",
+                    "receiptId": "receipt-lagrange-one-remote-stage",
+                    "rawObservationsDigest": "sha256:8e026b041b6e49a0a1d8271e0c914a7cd6edbc7f401d5e453af4212d332527bc",
+                    "invalidationIds": [
+                      "inv-0006"
+                    ]
+                  }
+                ]
+              },
+              "metrics": null
+            },
+            "scenarioC": {
+              "claimKey": "lagrange/scenarioC/fresh-0ms",
+              "claimKind": "freshness",
+              "status": "invalid-measurement",
+              "reasons": [
+                "closed-loop-throughput",
+                "constant-phase-or-byte",
+                "dataset-unverified",
+                "emulated-product",
+                "forensic-record-not-admissible",
+                "freshness-not-observed",
+                "invalidated:inv-0003",
+                "invalidated:inv-0004",
+                "invalidated:inv-0006",
+                "label-hash-identity",
+                "non-canonical-workload"
+              ],
+              "defectIds": [
+                "D06",
+                "D08",
+                "D09",
+                "D10",
+                "D15",
+                "D17",
+                "D24"
+              ],
+              "evidence": {
+                "runIds": [],
+                "rawObservationsDigests": [],
+                "forensic": [
+                  {
+                    "file": "data/tidb-comparison/raw-observations.ndjson",
+                    "receiptId": "receipt-lagrange-scen-c-0ms",
+                    "rawObservationsDigest": "sha256:ef623881df1eb52cd248e7f063fe45411355ca196b3834be78548e0f78f38fae",
+                    "invalidationIds": [
+                      "inv-0003",
+                      "inv-0004"
+                    ]
+                  },
+                  {
+                    "file": "data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson",
+                    "receiptId": "receipt-lagrange-scen-c-0ms",
+                    "rawObservationsDigest": "sha256:b642f60978940bf9f3e910844069ff25bf38d93225eac08d9f12a6b7de9cba62",
+                    "invalidationIds": [
+                      "inv-0006"
+                    ]
+                  }
+                ]
+              },
+              "metrics": null
+            }
+          }
+        },
+        {
+          "rowId": "v0.4.0-a23d0dfc0-3node-smoke",
+          "label": "v0.4.0 @ a23d0dfc0, 3 nodes (Scenario A smoke)",
+          "cells": {
+            "scenarioA": {
+              "claimKey": "lagrange/scenarioA/smoke@v0.4.0-a23d0dfc0",
+              "claimKind": "throughput",
+              "status": "invalid-measurement",
+              "reasons": [
+                "duplicate-claim",
+                "invalidated:inv-0033"
+              ],
+              "defectIds": [],
+              "evidence": {
+                "runIds": [
+                  "bench-gcp-lagrange-smoke-a23d0dfc0-20261124-r001"
+                ],
+                "rawObservationsDigests": [
+                  "sha256:89dfbd2b4eabe9dd81ac955c3d9abcd1d0242b91a71df19fc73aaa4942278f87"
+                ],
+                "forensic": []
+              },
+              "metrics": null
             },
             "scenarioB": {
               "claimKey": "lagrange/scenarioB/one-remote-stage",

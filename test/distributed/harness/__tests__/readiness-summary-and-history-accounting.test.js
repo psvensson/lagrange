@@ -5,9 +5,17 @@ import path from 'node:path';
 import {describe, it} from 'node:test';
 
 import {
+  ADMISSION_REASON,
+  CLAIM_CELL_STATUS,
+  admitClaim,
+} from '../benchmark-claim-admission.js';
+import {
   extractReadinessDenial,
   readinessDenialOf,
 } from '../benchmark-readiness-denial.js';
+import {
+  buildCoverageManifest,
+} from '../comparative-coverage-manifest.js';
 import {
   formatCell,
   formatReadinessDenial,
@@ -34,6 +42,7 @@ import {
   stringTrim,
 } from '../real-product-captured-intrinsics.js';
 
+const arrayFlatMap = Function.call.bind(Array.prototype.flatMap);
 const arraySlice = Function.call.bind(Array.prototype.slice);
 import {describeExhaustedDeployment} from '../real-product-exhausted-deployment.js';
 import {
@@ -355,8 +364,8 @@ describe('readiness summary and canonical history outcome accounting', () => {
       }, roles);
       assert.equal(ready.attempts, 10);
       assert.deepEqual(factsAttempts, [2, 3, 4, 8]);
-      assert.deepEqual(sqlAttempts, [1, 8, 9, 10].flatMap((n) => Array(4).fill(n)));
-      assert.deepEqual(laneAttempts, [1, 8, 9, 10].flatMap((n) => Array(3).fill(n)));
+      assert.deepEqual(sqlAttempts, arrayFlatMap([1, 8, 9, 10], (n) => Array(4).fill(n)));
+      assert.deepEqual(laneAttempts, arrayFlatMap([1, 8, 9, 10], (n) => Array(3).fill(n)));
       assert.equal(ready.evidence.sampling.sqlBatches, 4);
       assert.equal(ready.evidence.sampling.factsChecks, 4);
     });
@@ -372,19 +381,19 @@ describe('readiness summary and canonical history outcome accounting', () => {
       attempt++;
     };
     ctx.sshRun = async (host, opts, command, timeout) => {
-      if (command.includes('/management/v1/facts')) {
+      if (stringIncludes(command, '/management/v1/facts')) {
         facts.push(attempt);
         return JSON.stringify({facts: {topology: {state: 'observed',
           underReplicatedPartitionCount: 1}}}) + '\nhttp_status=200';
       }
-      if (command.includes('/api/admin/control-snapshot')) lanes.push(attempt);
+      if (stringIncludes(command, '/api/admin/control-snapshot')) lanes.push(attempt);
       return sshRun(host, opts, command, timeout);
     };
-    const roles = [1, 2, 3].map((n) => ({host: `10.166.0.1${n}`,
+    const roles = arrayMap([1, 2, 3], (n) => ({host: `10.166.0.1${n}`,
       nodeId: `00000000-0000-4000-8000-00000000000${n}`}));
     const query = createSystemTableQueryStub(now);
     const ready = await clusterReady(ctx, 'lagrange-system-tables', (sql) => {
-      if (sql.includes('FROM services')) {
+      if (stringIncludes(sql, 'FROM services')) {
         batches.push(attempt);
         if (attempt === 1) return [];
       }
@@ -392,7 +401,7 @@ describe('readiness summary and canonical history outcome accounting', () => {
     }, roles);
     assert.deepEqual(facts, [2, 6, 10, 14, 15]);
     assert.deepEqual(batches, [1, 15, 16, 17]);
-    assert.deepEqual(lanes, [1, 15, 16, 17].flatMap((n) => Array(3).fill(n)));
+    assert.deepEqual(lanes, arrayFlatMap([1, 15, 16, 17], (n) => Array(3).fill(n)));
     assert.equal(ready.evidence.sampling.factsDeferred, 9);
   });
 
@@ -1043,19 +1052,74 @@ describe('readiness summary and canonical history outcome accounting', () => {
     assert.equal(metrics.timingsSec.maxSingleTxnExecutionSec, 14.496);
     assert.equal(metrics.timingsSec.maxSingleRequestSec, 222.242);
     assert.deepEqual(metrics.timingsSec.partsSec, {
-      loadAndCases1To2Sec: 70,
-      case3PaymentSec: 3,
-      case4OrderStatusSec: 6,
-      case5DeliverySec: 10,
-      case6StockLevelSec: 6,
-      case7FailureAtomicitySec: 5,
-      case8RetryableConflictSec: 5,
-      case9aDurabilityPreRestartSec: 4,
-      case9bDurabilityRestartReloadSec: 77,
+      case1NewOrderAndVisibilityResetSec: 70,
+      case2VisibilityAndPaymentResetSec: 3,
+      case3PaymentAndOrderStatusResetSec: 6,
+      case4OrderStatusAndDeliveryResetSec: 10,
+      case5DeliveryAndStockLevelResetSec: 6,
+      case6StockLevelAndFailureAtomicityResetSec: 5,
+      case7FailureAtomicityAndRetryableConflictResetSec: 5,
+      case8RetryableConflictAndDurabilityResetSec: 4,
+      case9DurabilityAndWorkloadReloadSec: 77,
     });
 
     const badOrder = structuredClone(run);
     badOrder.harnessEvents[0].caseId = 'new-order-contention';
     assert.equal(deriveRunMetrics(badOrder).timingsSec.partsSec, null);
+  });
+
+  it('binds evolution milestones to their declared revision and version and rejects ' +
+    'runs from another commit', () => {
+    const manifest = buildCoverageManifest();
+    const evolution = arrayFilter(
+      manifest.experiments,
+      (exp) => exp.experimentId === 'lagrange-evolution',
+    )[0];
+    assert.ok(evolution);
+    const v042Row = arrayFilter(
+      evolution.rows,
+      (r) => r.rowId === 'v0.4.2-1b021c220-3node-smoke',
+    )[0];
+    const v040Row = arrayFilter(
+      evolution.rows,
+      (r) => r.rowId === 'v0.4.0-a23d0dfc0-3node-smoke',
+    )[0];
+    assert.ok(v042Row);
+    assert.ok(v040Row);
+    assert.equal(v042Row.cells.scenarioA.requiredVersion, '0.4.2');
+    assert.equal(
+      v042Row.cells.scenarioA.requiredRevision,
+      '1b021c2203825b8bdd5f829bea9c7b2885e2c5a2',
+    );
+    assert.equal(v040Row.cells.scenarioA.requiredVersion, '0.4.0');
+    assert.equal(
+      v040Row.cells.scenarioA.requiredRevision,
+      'a23d0dfc00170dd5e317aa0463b3e8f66c981e41',
+    );
+
+    const runFrom1b0 = {
+      file: 'data/tidb-comparison/raw-observations.ndjson',
+      run: {
+        runId: 'bench-oltp-1b0-three-2354-r001',
+        campaignId: 'bench-oltp-1b0-three-2354',
+        targetId: 'lagrange',
+        scenario: 'tidb-oltp-baseline',
+        subkind: 'smoke',
+        identity: {
+          harness: {gitCommit: '1b021c2203825b8bdd5f829bea9c7b2885e2c5a2'},
+          products: [{reportedVersion: '0.4.2'}],
+        },
+      },
+    };
+    const cellForV040 = admitClaim({
+      claim: v040Row.cells.scenarioA,
+      runs: [runFrom1b0],
+      campaignHeaders: new Map(),
+      retainedReferences: [],
+      invalidations: [],
+    });
+    assert.equal(cellForV040.status, CLAIM_CELL_STATUS.NOT_MEASURED);
+    assert.deepEqual(cellForV040.reasons, [ADMISSION_REASON.NO_OBSERVATION]);
+    assert.deepEqual(cellForV040.evidence.runIds, []);
   });
 });

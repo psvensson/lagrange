@@ -4391,6 +4391,10 @@
       "metrics": {
         "profileClass": "smoke",
         "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+        "observedIdentity": {
+          "reportedVersion": "0.4.2",
+          "gitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+        },
         "accounting": {
           "offered": 100,
           "issued": 100,
@@ -4443,15 +4447,164 @@
               "maxSingleTxnExecutionSec": 13.291,
               "maxSingleRequestSec": 164.114,
               "partsSec": {
-                "loadAndCases1To2Sec": 75.97,
-                "case3PaymentSec": 6.63,
-                "case4OrderStatusSec": 8.05,
-                "case5DeliverySec": 17.99,
-                "case6StockLevelSec": 19.37,
-                "case7FailureAtomicitySec": 11.07,
-                "case8RetryableConflictSec": 7.88,
-                "case9aDurabilityPreRestartSec": 7.45,
-                "case9bDurabilityRestartReloadSec": 90.87
+                "case1NewOrderAndVisibilityResetSec": 75.97,
+                "case2VisibilityAndPaymentResetSec": 6.63,
+                "case3PaymentAndOrderStatusResetSec": 8.05,
+                "case4OrderStatusAndDeliveryResetSec": 17.99,
+                "case5DeliveryAndStockLevelResetSec": 19.37,
+                "case6StockLevelAndFailureAtomicityResetSec": 11.07,
+                "case7FailureAtomicityAndRetryableConflictResetSec": 7.88,
+                "case8RetryableConflictAndDurabilityResetSec": 7.45,
+                "case9DurabilityAndWorkloadReloadSec": 90.87
+              }
+            }
+          }
+        ],
+        "setupFailures": [],
+        "capacity": null
+      }
+    },
+    {
+      "claimKey": "lagrange/scenarioA/smoke@v0.4.0-a23d0dfc0",
+      "claimKind": "throughput",
+      "status": "invalid-measurement",
+      "reasons": [
+        "duplicate-claim",
+        "invalidated:inv-0033"
+      ],
+      "defectIds": [],
+      "evidence": {
+        "runIds": [
+          "bench-gcp-lagrange-smoke-a23d0dfc0-20261124-r001"
+        ],
+        "rawObservationsDigests": [
+          "sha256:89dfbd2b4eabe9dd81ac955c3d9abcd1d0242b91a71df19fc73aaa4942278f87"
+        ],
+        "forensic": []
+      },
+      "metrics": null
+    },
+    {
+      "claimKey": "lagrange/scenarioA/smoke@v0.4.2-1b021c220",
+      "claimKind": "throughput",
+      "status": "valid-observed",
+      "reasons": [
+        "smoke-profile-no-capacity-claim"
+      ],
+      "defectIds": [],
+      "evidence": {
+        "runIds": [
+          "bench-oltp-1b0-three-2354-r001"
+        ],
+        "rawObservationsDigests": [
+          "sha256:a3368d2ab16c1340fc2c60ccc5f87db4cb3c2f0be3e7ac72746c7a6c5c1ecde3"
+        ],
+        "invalidatedRunIds": [],
+        "forensic": [],
+        "semanticProofIds": [
+          "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+          "forbidden:dirty_read",
+          "forbidden:duplicate_success_effect",
+          "forbidden:lost_successful_write",
+          "forbidden:partial_commit",
+          "forbidden:read_only_transaction_mutation",
+          "isolation:atomicCommitRequired",
+          "isolation:dirtyReadsForbidden",
+          "isolation:lostSuccessfulWriteForbidden",
+          "isolation:readYourOwnWritesRequired",
+          "isolation:successfulCommitDurable",
+          "isolation:successfulEffectsExactlyOnce",
+          "outcome:retryableConflictSqlState:40001",
+          "transaction:delivery:customer_balance_increases_by_selected_line_total",
+          "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+          "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+          "transaction:delivery:selected_order_carrier_is_set_once",
+          "transaction:delivery:selected_order_lines_are_marked_delivered",
+          "transaction:new_order:district_next_order_id_advances_once",
+          "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+          "transaction:new_order:one_order_line_created_per_input_line",
+          "transaction:new_order:one_order_row_created_for_allocated_order_id",
+          "transaction:new_order:stock_effects_applied_once_per_input_line",
+          "transaction:order_status:database_state_is_unchanged",
+          "transaction:order_status:latest_customer_order_is_returned_when_present",
+          "transaction:order_status:returned_lines_belong_to_returned_order",
+          "transaction:payment:customer_balance_decreases_by_payment_amount",
+          "transaction:payment:customer_payment_counters_advance_once",
+          "transaction:payment:district_ytd_increases_by_payment_amount",
+          "transaction:payment:one_history_row_created_for_logical_payment",
+          "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+          "transaction:stock_level:database_state_is_unchanged",
+          "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+        ]
+      },
+      "metrics": {
+        "profileClass": "smoke",
+        "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+        "observedIdentity": {
+          "reportedVersion": "0.4.2",
+          "gitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+        },
+        "accounting": {
+          "offered": 100,
+          "issued": 100,
+          "unissued": 0,
+          "attempts": 140,
+          "committed": 98,
+          "conflicts": 42,
+          "conflictExhausted": 2,
+          "terminalFailures": {
+            "product_error": 0,
+            "correctness_failure": 0,
+            "transport_failure": 0,
+            "harness_fault": 0
+          },
+          "unresolved": 0,
+          "ambiguousCommits": 0
+        },
+        "runs": [
+          {
+            "runId": "bench-oltp-1b0-three-2354-r001",
+            "runStatus": "completed",
+            "offeredRatePerSec": 5,
+            "repetition": 1,
+            "accounting": {
+              "offered": 100,
+              "issued": 100,
+              "unissued": 0,
+              "attempts": 140,
+              "committed": 98,
+              "conflicts": 42,
+              "conflictExhausted": 2,
+              "terminalFailures": {
+                "product_error": 0,
+                "correctness_failure": 0,
+                "transport_failure": 0,
+                "harness_fault": 0
+              },
+              "unresolved": 0,
+              "ambiguousCommits": 0
+            },
+            "drainOverrunMs": 163760.737,
+            "maxLatencyMs": 164113.954,
+            "timingsSec": {
+              "totalScenarioSec": 692.26,
+              "clusterReadySec": 212.06,
+              "semanticGateTotalSec": 245.28,
+              "warmupSec": 15.48,
+              "workloadDrainSec": 183.76,
+              "postVerifySec": 35.67,
+              "maxSingleTxnExecutionSec": 13.291,
+              "maxSingleRequestSec": 164.114,
+              "partsSec": {
+                "case1NewOrderAndVisibilityResetSec": 75.97,
+                "case2VisibilityAndPaymentResetSec": 6.63,
+                "case3PaymentAndOrderStatusResetSec": 8.05,
+                "case4OrderStatusAndDeliveryResetSec": 17.99,
+                "case5DeliveryAndStockLevelResetSec": 19.37,
+                "case6StockLevelAndFailureAtomicityResetSec": 11.07,
+                "case7FailureAtomicityAndRetryableConflictResetSec": 7.88,
+                "case8RetryableConflictAndDurabilityResetSec": 7.45,
+                "case9DurabilityAndWorkloadReloadSec": 90.87
               }
             }
           }
@@ -5216,6 +5369,10 @@
       "metrics": {
         "profileClass": "smoke",
         "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+        "observedIdentity": {
+          "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+          "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+        },
         "accounting": {
           "offered": 100,
           "issued": 100,
@@ -5268,15 +5425,15 @@
               "maxSingleTxnExecutionSec": 0.051,
               "maxSingleRequestSec": 0.052,
               "partsSec": {
-                "loadAndCases1To2Sec": 4.74,
-                "case3PaymentSec": 1.38,
-                "case4OrderStatusSec": 1.42,
-                "case5DeliverySec": 1.42,
-                "case6StockLevelSec": 1.45,
-                "case7FailureAtomicitySec": 1.41,
-                "case8RetryableConflictSec": 1.38,
-                "case9aDurabilityPreRestartSec": 1.46,
-                "case9bDurabilityRestartReloadSec": 15.7
+                "case1NewOrderAndVisibilityResetSec": 4.74,
+                "case2VisibilityAndPaymentResetSec": 1.38,
+                "case3PaymentAndOrderStatusResetSec": 1.42,
+                "case4OrderStatusAndDeliveryResetSec": 1.42,
+                "case5DeliveryAndStockLevelResetSec": 1.45,
+                "case6StockLevelAndFailureAtomicityResetSec": 1.41,
+                "case7FailureAtomicityAndRetryableConflictResetSec": 1.38,
+                "case8RetryableConflictAndDurabilityResetSec": 1.46,
+                "case9DurabilityAndWorkloadReloadSec": 15.7
               }
             }
           }
@@ -7424,6 +7581,10 @@
       "metrics": {
         "profileClass": "smoke",
         "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+        "observedIdentity": {
+          "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+          "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+        },
         "accounting": {
           "offered": 100,
           "issued": 100,
@@ -7476,15 +7637,15 @@
               "maxSingleTxnExecutionSec": 0.044,
               "maxSingleRequestSec": 0.045,
               "partsSec": {
-                "loadAndCases1To2Sec": 4.22,
-                "case3PaymentSec": 1.34,
-                "case4OrderStatusSec": 1.4,
-                "case5DeliverySec": 1.43,
-                "case6StockLevelSec": 1.36,
-                "case7FailureAtomicitySec": 1.37,
-                "case8RetryableConflictSec": 1.37,
-                "case9aDurabilityPreRestartSec": 1.35,
-                "case9bDurabilityRestartReloadSec": 6.63
+                "case1NewOrderAndVisibilityResetSec": 4.22,
+                "case2VisibilityAndPaymentResetSec": 1.34,
+                "case3PaymentAndOrderStatusResetSec": 1.4,
+                "case4OrderStatusAndDeliveryResetSec": 1.43,
+                "case5DeliveryAndStockLevelResetSec": 1.36,
+                "case6StockLevelAndFailureAtomicityResetSec": 1.37,
+                "case7FailureAtomicityAndRetryableConflictResetSec": 1.37,
+                "case8RetryableConflictAndDurabilityResetSec": 1.35,
+                "case9DurabilityAndWorkloadReloadSec": 6.63
               }
             }
           }
@@ -9518,6 +9679,10 @@
       "metrics": {
         "profileClass": "smoke",
         "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+        "observedIdentity": {
+          "reportedVersion": "8.5.8",
+          "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+        },
         "accounting": {
           "offered": 100,
           "issued": 100,
@@ -9570,15 +9735,15 @@
               "maxSingleTxnExecutionSec": 0.109,
               "maxSingleRequestSec": 0.11,
               "partsSec": {
-                "loadAndCases1To2Sec": 5.35,
-                "case3PaymentSec": 2.5,
-                "case4OrderStatusSec": 2.59,
-                "case5DeliverySec": 2.65,
-                "case6StockLevelSec": 2.58,
-                "case7FailureAtomicitySec": 2.46,
-                "case8RetryableConflictSec": 2.42,
-                "case9aDurabilityPreRestartSec": 2.24,
-                "case9bDurabilityRestartReloadSec": 20.8
+                "case1NewOrderAndVisibilityResetSec": 5.35,
+                "case2VisibilityAndPaymentResetSec": 2.5,
+                "case3PaymentAndOrderStatusResetSec": 2.59,
+                "case4OrderStatusAndDeliveryResetSec": 2.65,
+                "case5DeliveryAndStockLevelResetSec": 2.58,
+                "case6StockLevelAndFailureAtomicityResetSec": 2.46,
+                "case7FailureAtomicityAndRetryableConflictResetSec": 2.42,
+                "case8RetryableConflictAndDurabilityResetSec": 2.24,
+                "case9DurabilityAndWorkloadReloadSec": 20.8
               }
             }
           }
