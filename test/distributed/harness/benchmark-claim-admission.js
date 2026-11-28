@@ -11,6 +11,7 @@ import {resolveOltpBaselineConfig} from './oltp-baseline-workload.js';
 import {OLTP_OPEN_LOOP_PROFILE} from './oltp-open-loop-step-owner.js';
 import {OLTP_PAIRED_RETRY_POLICIES} from './oltp-paired-retry-owner.js';
 import {isImageId} from './real-product-deployment-contract.js';
+import {actualGitCommitOf, observedProductRevisionOf} from './real-product-identity.js';
 import {
   CANONICAL_SCENARIO_A_CASE_PROOF_IDS,
   CANONICAL_SCENARIO_A_PROOF_IDS,
@@ -1096,9 +1097,10 @@ function isReadinessExhaustedRun(run) {
 function checkClaimRequiredIdentity(run, claim) {
   const requiredRevision = claim.requiredRevision ?? null;
   const requiredVersion = claim.requiredVersion ?? null;
-  const revisionMismatch = requiredRevision !== null &&
-    run.identity?.harness?.gitCommit !== requiredRevision;
   const products = run.identity?.products || [];
+  const revisionMismatch = requiredRevision !== null &&
+    (products.length === 0 ||
+      arraySome(products, (p) => actualGitCommitOf(p) !== requiredRevision));
   const versionMismatch = requiredVersion !== null &&
     (products.length === 0 || arraySome(products, (p) => p.reportedVersion !== requiredVersion));
   return revisionMismatch || versionMismatch ? [ADMISSION_REASON.PRODUCT_IDENTITY_MISMATCH] : [];
@@ -1245,9 +1247,11 @@ function observedProductVersionOf(products) {
 
 function deriveObservedIdentity(entries) {
   const firstRun = entries[0]?.run;
+  const products = firstRun?.identity?.products;
   return {
-    reportedVersion: observedProductVersionOf(firstRun?.identity?.products),
-    gitCommit: nonEmptyTextOrNull(firstRun?.identity?.harness?.gitCommit),
+    reportedVersion: observedProductVersionOf(products),
+    productRevision: observedProductRevisionOf(products),
+    harnessGitCommit: nonEmptyTextOrNull(firstRun?.identity?.harness?.gitCommit),
   };
 }
 
@@ -1326,7 +1330,8 @@ function matchesClaimRunSelection(entry, claim) {
   const run = entry.run;
   if (run?.targetId !== claim.targetId || run?.subkind !== claim.subkind) return false;
   const requiredRevision = claim.requiredRevision ?? null;
-  return requiredRevision === null || run?.identity?.harness?.gitCommit === requiredRevision;
+  return requiredRevision === null ||
+    observedProductRevisionOf(run?.identity?.products) === requiredRevision;
 }
 
 /**

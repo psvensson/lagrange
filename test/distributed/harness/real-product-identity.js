@@ -346,8 +346,20 @@ function expectedFingerprintOf(expectation) {
 }
 
 function actualGitCommitOf(product) {
-  return product.bootProvenance?.gitCommit ??
-    product.imageLabels?.['org.opencontainers.image.revision'] ?? null;
+  return product?.bootProvenance?.gitCommit ??
+    product?.imageLabels?.['org.opencontainers.image.revision'] ?? null;
+}
+
+function observedProductRevisionOf(products) {
+  if (!Array.isArray(products) || products.length === 0) return null;
+  let revision = null;
+  for (const product of products) {
+    const actual = actualGitCommitOf(product);
+    if (typeof actual !== 'string' || actual.length === 0) return null;
+    if (revision !== null && actual !== revision) return null;
+    revision = actual;
+  }
+  return revision;
 }
 
 function hasBootVersionMismatch(product) {
@@ -473,12 +485,14 @@ function compareProductIdentity(before, after, observedAt) {
 
 export {
   EVENT_KIND as IDENTITY_EVENT_KIND,
+  actualGitCommitOf,
   classifyStorage,
   compareProductIdentity,
   contentIdentityOf,
   imageStoreOf,
   inspectProducts,
   observeProductsAfterWindow,
+  observedProductRevisionOf,
   pinnedVersionPattern,
   runClassOf,
   verifyProductIdentity,

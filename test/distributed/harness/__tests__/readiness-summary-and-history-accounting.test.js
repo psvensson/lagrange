@@ -1107,7 +1107,12 @@ describe('readiness summary and canonical history outcome accounting', () => {
         subkind: 'smoke',
         identity: {
           harness: {gitCommit: '1b021c2203825b8bdd5f829bea9c7b2885e2c5a2'},
-          products: [{reportedVersion: '0.4.2'}],
+          products: [{
+            reportedVersion: '0.4.2',
+            imageLabels: {
+              'org.opencontainers.image.revision': '1b021c2203825b8bdd5f829bea9c7b2885e2c5a2',
+            },
+          }],
         },
       },
     };
@@ -1121,5 +1126,43 @@ describe('readiness summary and canonical history outcome accounting', () => {
     assert.equal(cellForV040.status, CLAIM_CELL_STATUS.NOT_MEASURED);
     assert.deepEqual(cellForV040.reasons, [ADMISSION_REASON.NO_OBSERVATION]);
     assert.deepEqual(cellForV040.evidence.runIds, []);
+
+    // Counterexample A: harness at 1b021c220 deploying a different product revision
+    // must NOT be admitted under the 1b021c220 product milestone.
+    const harness1b0OtherProduct = structuredClone(runFrom1b0);
+    harness1b0OtherProduct.run.identity.products[0].imageLabels[
+      'org.opencontainers.image.revision'
+    ] = '9999999999999999999999999999999999999999';
+    const cellMismatchedProduct = admitClaim({
+      claim: v042Row.cells.scenarioA,
+      runs: [harness1b0OtherProduct],
+      campaignHeaders: new Map(),
+      retainedReferences: [],
+      invalidations: [],
+    });
+    assert.equal(cellMismatchedProduct.status, CLAIM_CELL_STATUS.NOT_MEASURED);
+    assert.deepEqual(cellMismatchedProduct.evidence.runIds, []);
+
+    // Counterexample B: newer harness revision measuring the exact 1b021c220 product
+    // revision IS selected for the 1b021c220 product milestone (and fails only on
+    // the minimal stub run record fields, not on product-identity-mismatch).
+    const newerHarnessSameProduct = structuredClone(runFrom1b0);
+    newerHarnessSameProduct.run.identity.harness.gitCommit =
+      'ffffffffffffffffffffffffffffffffffffffff';
+    const cellNewerHarness = admitClaim({
+      claim: v042Row.cells.scenarioA,
+      runs: [newerHarnessSameProduct],
+      campaignHeaders: new Map(),
+      retainedReferences: [],
+      invalidations: [],
+    });
+    assert.deepEqual(cellNewerHarness.evidence.runIds, ['bench-oltp-1b0-three-2354-r001']);
+    assert.deepEqual(
+      arrayFilter(
+        cellNewerHarness.reasons,
+        (r) => r === ADMISSION_REASON.PRODUCT_IDENTITY_MISMATCH,
+      ),
+      [],
+    );
   });
 });

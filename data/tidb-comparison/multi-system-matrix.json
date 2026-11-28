@@ -206,7 +206,8 @@
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
               "reportedVersion": "0.4.2",
-              "gitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+              "productRevision": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2",
+              "harnessGitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
             },
             "accounting": {
               "offered": 100,
@@ -1349,7 +1350,8 @@
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
               "reportedVersion": "8.5.8",
-              "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+              "productRevision": null,
+              "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
             },
             "accounting": {
               "offered": 100,
@@ -1993,7 +1995,8 @@
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
               "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
-              "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+              "productRevision": null,
+              "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
             },
             "accounting": {
               "offered": 100,
@@ -2659,7 +2662,8 @@
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
               "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
-              "gitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+              "productRevision": null,
+              "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
             },
             "accounting": {
               "offered": 100,
@@ -12318,7 +12322,8 @@
                 "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
                 "observedIdentity": {
                   "reportedVersion": "0.4.2",
-                  "gitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+                  "productRevision": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2",
+                  "harnessGitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
                 },
                 "accounting": {
                   "offered": 100,
