@@ -7,13 +7,13 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "4e9965334764c6da5b48f0ae8df18de24edac2e14b0e43de8f6260864f698901"
+        "sha256": "81979621e3ca4ab1c6c21a12b899bdbfbbdcd55b8b000f8eed809dfcc86d4874"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "c5f67aa0978ab27c5abb91a1d27644d88ff72b3ce71934de4d4e10583065969a"
+        "sha256": "a59a8f1a54d5699ac8487e7ee3958b0351899d3accc227813eddcb23d31bbf31"
       },
       {
         "path": "test-output/analysis/madge-circular-src-scripts-test.json",
@@ -24,7 +24,7 @@
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4040186,
-        "sha256": "fe83cbcd1dd656488ab8506aa7b48094e8034ef6fba4aa6b8f4eea3c416429b5"
+        "sha256": "78649c7787ef83cc41e9ad6c690e97b758b11c74a0b27975013f37ffc7e368b5"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "35032087a535c55b417150492ad4b4c3e68813a025f6641deebc686e27fb489d"
+    "inputDigest": "695c0ee811c89ad970fceff388c1d490e0c2c34b0870827596d378f9fc27cc64"
   },
   "reconciliation": {
     "complexity": {
@@ -73,7 +73,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "4e9965334764c6da5b48f0ae8df18de24edac2e14b0e43de8f6260864f698901"
+        "sha256": "81979621e3ca4ab1c6c21a12b899bdbfbbdcd55b8b000f8eed809dfcc86d4874"
       },
       "declaredCount": 1585,
       "observedCount": 1585,
@@ -84,7 +84,7 @@
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "c5f67aa0978ab27c5abb91a1d27644d88ff72b3ce71934de4d4e10583065969a"
+        "sha256": "a59a8f1a54d5699ac8487e7ee3958b0351899d3accc227813eddcb23d31bbf31"
       },
       "declaredCount": 141,
       "observedCount": 141,
@@ -174,14 +174,14 @@
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4040186,
-        "sha256": "fe83cbcd1dd656488ab8506aa7b48094e8034ef6fba4aa6b8f4eea3c416429b5"
+        "sha256": "78649c7787ef83cc41e9ad6c690e97b758b11c74a0b27975013f37ffc7e368b5"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "9b502315938bf8d5bc100b179a51f6f0a109376769d67d106fbaf85a4fc779e9",
+      "sourceDigest": "c9983390585a0f8e0ba31b7909b83ebd16dcd9defe457408e8e16523b30c7903",
       "moduleCount": 6648,
       "edgeCount": 41335,
       "unresolvedCount": 40
@@ -191,7 +191,7 @@
     "sourceSignalCount": 2244,
     "assignedSignalCount": 2244,
     "uniqueAssignmentCount": 2244,
-    "digest": "99403b4910ad24889168d35069085b5a9c136ebd7dcf7df43ce1205b44d9d482"
+    "digest": "d0d3970ae13781305887c387a56722795b6b12c96ed5b65cd759bd5902c3547d"
   },
   "signalCounts": {
     "cognitive": 141,
