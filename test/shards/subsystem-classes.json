@@ -28,7 +28,7 @@
   "censusSize": 2854,
   "digest": "fnv1a32-a47f4ff5",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-e9e3440d",
+  "observationDigest": "fnv1a32-ecc4ef89",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -3230,7 +3230,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -3292,6 +3291,12 @@
       "files": [
         "src/bootstrap/owners/support-envelope-owner.js",
         "src/constants/index.js"
+      ]
+    },
+    "test/bootstrap/artifact-payload-table-schemas.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js"
       ]
     },
     "test/bootstrap/behaviour-changing-consumer-convergence.test.js": {
@@ -3423,6 +3428,11 @@
         "test/test-helpers/canonical-system-metadata-seed.js"
       ]
     },
+    "test/bootstrap/bootstrap-endpoint-table.property.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js"
+      ]
+    },
     "test/bootstrap/bootstrap-epoch-manager-lifecycle.test.js": {
       "files": [
         "src/bootstrap/rejoin-hints.js",
@@ -3537,7 +3547,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -3621,6 +3630,11 @@
         "src/rebalancer/operation-workflow-dispatch-response-reconcile.js"
       ]
     },
+    "test/bootstrap/debug-meta-table-schemas.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js"
+      ]
+    },
     "test/bootstrap/duplicate-replica-assignment.test.js": {
       "files": [
         "src/bootstrap/owners/support-envelope-owner.js"
@@ -3635,7 +3649,7 @@
         "src/control-plane/control-plane-write-identity.js",
         "src/control-plane/node-ready-lease-authority.js",
         "src/control-plane/owners/membership-publication-runtime-owner.js",
-        "src/partition/partition-write-kernel.js",
+        "src/partition/partition-service-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/rebalancer/node-storage-budget-service.js"
       ]
@@ -4514,7 +4528,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-service-constants.js",
         "src/partition/partition-service-entry-apply-base.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
         "src/raft/raft-rs-application-transaction-owner.js",
@@ -4568,7 +4581,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -4592,6 +4604,7 @@
     },
     "test/bootstrap/service-instance-table-schema.test.js": {
       "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/cache/system-cache-key-descriptor.js",
         "src/partition/partition-service-table-bootstrap.js"
       ]
@@ -4695,6 +4708,11 @@
         "src/bootstrap/phases/create-message-group-phase.js",
         "src/bootstrap/phases/seed-message-groups-phase.js",
         "src/bootstrap/phases/seed-partitions-phase.js"
+      ]
+    },
+    "test/bootstrap/wasm-meta-table-schemas.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js"
       ]
     },
     "test/cache/cdc-cache-delete-resurrection.test.js": {
@@ -5667,7 +5685,7 @@
       "files": [
         "src/bootstrap/shared/retryable-control-plane-write.js",
         "src/control-plane/control-plane-named-write-wait.js",
-        "src/partition/partition-write-kernel.js"
+        "src/partition/partition-service-constants.js"
       ]
     },
     "test/control-plane/core-system-logic-runtime-witness.test.js": {
@@ -5729,6 +5747,7 @@
     },
     "test/control-plane/deployment-binding-owner.test.js": {
       "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/owners/service-install-catalog-contract.js"
       ]
     },
@@ -5798,9 +5817,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -6181,7 +6200,6 @@
         "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-service-constants.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-write-coordinator.js"
       ]
     },
@@ -6194,6 +6212,7 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/control-plane/owner-contract-outcome.js",
         "src/control-plane/owners/system-metadata-owner-base.js",
+        "src/partition/partition-service-constants.js",
         "src/query/distributed/distributed-write-coordinator.js"
       ]
     },
@@ -6723,7 +6742,7 @@
         "src/control-plane/node-lifecycle-publication.js",
         "src/control-plane/node-ready-lease-authority.js",
         "src/control-plane/replica-dispatch-service.js",
-        "src/partition/partition-write-kernel.js",
+        "src/partition/partition-service-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "test/control-plane/replica-dispatch-node-state-operation-dispatch-retry-test-cases.js"
       ]
@@ -6912,6 +6931,11 @@
         "src/control-plane/control-plane-system-table-gateway-constants.js"
       ]
     },
+    "test/control-plane/service-install-catalog-owner.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js"
+      ]
+    },
     "test/control-plane/service-instance-creation-cas.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -6977,7 +7001,7 @@
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/membership-publication-planning-evidence.js",
-        "src/partition/partition-write-kernel.js"
+        "src/partition/partition-service-constants.js"
       ]
     },
     "test/control-plane/topology-blocked-by-serve-readiness.test.js": {
@@ -7127,7 +7151,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -7356,7 +7379,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -7605,7 +7627,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -11363,7 +11384,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -11405,7 +11425,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -11448,7 +11467,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -11478,7 +11496,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -11504,7 +11521,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -11531,7 +11547,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-query-planner.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -11563,6 +11578,7 @@
     },
     "test/integration/artifact-payload-durability.integration.test.js": {
       "files": [
+        "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/owners/index.js",
         "src/runtime/wasi-component-cell-runtime.js",
         "src/service/service-lifecycle-command-contract.js",
@@ -11658,7 +11674,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -11843,6 +11858,7 @@
     },
     "test/integration/developer-journey-j1-j2-j3.integration.test.js": {
       "files": [
+        "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js"
       ]
@@ -11866,7 +11882,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -12741,7 +12756,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -12825,7 +12839,6 @@
         "src/partition/partition-service.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -12878,7 +12891,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -12906,7 +12918,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -12995,7 +13006,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -13373,7 +13383,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -13934,6 +13943,11 @@
         "src/partition/partition-participant-transaction-cutover-constants.js"
       ]
     },
+    "test/node/replica-create-admission-owner.test.js": {
+      "files": [
+        "src/node/replica-create-admission-owner.js"
+      ]
+    },
     "test/node/replica-create-admission-recovery.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -14043,7 +14057,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14090,7 +14103,6 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",
-        "src/node/replica-create-admission-owner.js",
         "src/node/replica-handler-constants.js",
         "src/node/replica-handler-leader-handoff-methods.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -14286,7 +14298,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14468,7 +14479,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14493,7 +14503,6 @@
         "src/partition/partition-service-hydration-image-methods.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14515,7 +14524,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14548,7 +14556,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14567,6 +14574,7 @@
     "test/partition/committed-statement-outcome.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/config/configuration-manager.js",
         "src/partition/partition-cdc-obligation-ledger.js",
         "src/partition/partition-committed-command-admission.js",
@@ -14579,7 +14587,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -14613,7 +14620,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-settlement.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -14638,7 +14644,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-schema-enforcement.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -14654,6 +14659,7 @@
     "test/partition/durable-replay-cursor.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -14665,7 +14671,6 @@
         "src/partition/partition-service-leader-activation-methods.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -14798,6 +14803,7 @@
     "test/partition/managed-split-epoch-persistence-effects.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -14806,7 +14812,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -14829,7 +14834,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14849,6 +14853,7 @@
     "test/partition/managed-split-workflow-terminal-lifecycle.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -14857,7 +14862,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -14878,6 +14882,7 @@
     "test/partition/merge-source-replication.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -14886,7 +14891,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -14916,7 +14920,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -14971,7 +14974,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-participant-manifest.js",
         "src/query/distributed/distributed-transaction-settlement.js",
         "src/raft/raft-committed-membership-constants.js",
@@ -15000,7 +15002,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15036,7 +15037,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15082,7 +15082,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15107,7 +15106,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15134,7 +15132,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15162,7 +15159,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15192,7 +15188,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15224,7 +15219,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-participant-manifest.js",
         "src/query/distributed/distributed-transaction-release-census.js",
         "src/query/distributed/distributed-transaction-settlement.js",
@@ -15253,10 +15247,8 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
-        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-schema-enforcement.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15287,7 +15279,6 @@
         "src/partition/partition-participant-transaction-store.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-participant-manifest.js",
         "src/query/distributed/distributed-transaction-settlement.js",
         "src/raft/raft-committed-membership-constants.js",
@@ -15317,7 +15308,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15364,7 +15354,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15393,7 +15382,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15416,9 +15404,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15441,7 +15429,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15466,7 +15453,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15495,7 +15481,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15526,7 +15511,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15551,7 +15535,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15579,7 +15562,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15608,7 +15590,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15633,7 +15614,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15660,7 +15640,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15689,7 +15668,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15715,7 +15693,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15737,9 +15714,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15761,9 +15738,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15785,9 +15762,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15812,7 +15789,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15846,7 +15822,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15872,7 +15847,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-settlement.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15927,7 +15901,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/transaction-participant-error-projection.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15955,7 +15928,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15978,7 +15950,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -15999,7 +15970,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16022,7 +15992,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16090,6 +16059,7 @@
     "test/partition/partition-replication-restart-attempt-handoff.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/managed-merge-topology-adapter.js",
         "src/partition/managed-merge-workflow.js",
         "src/partition/partition-committed-statement-outcome.js",
@@ -16101,7 +16071,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/sql-query-engine-partition-routing-readiness.js",
         "src/query/sql-query-engine.js",
         "src/raft/raft-committed-membership-constants.js",
@@ -16142,7 +16111,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16163,7 +16131,6 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-service-constants.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16228,7 +16195,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16250,7 +16216,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16301,6 +16266,7 @@
     "test/partition/partition-service-size-split-transport.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-peer-address.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
@@ -16310,7 +16276,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16336,7 +16301,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16358,7 +16322,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16397,7 +16360,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16421,7 +16383,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16460,7 +16421,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16484,7 +16444,6 @@
         "src/partition/partition-statement-admission-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16508,7 +16467,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16530,7 +16488,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16552,7 +16509,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16574,7 +16530,6 @@
         "src/partition/partition-participant-transaction-session.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16598,7 +16553,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16618,7 +16572,6 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-service-constants.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16646,10 +16599,10 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-service-raft-write-commit.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16662,6 +16615,7 @@
     },
     "test/partition/partition-write-kernel.test.js": {
       "files": [
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-write-kernel.js",
         "src/partition/proposal-queue-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16700,7 +16654,6 @@
         "src/bootstrap/system-table-workflow-schema-definitions.js",
         "src/config/configuration-manager.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16785,7 +16738,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16815,7 +16767,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16844,7 +16795,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16874,7 +16824,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -16909,7 +16858,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16951,7 +16899,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16993,7 +16940,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17036,7 +16982,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17077,7 +17022,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/query/schema-provisioning-child-intent.js",
         "src/raft/raft-committed-membership-constants.js",
@@ -17125,7 +17069,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17162,7 +17105,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -17191,7 +17133,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -17221,7 +17162,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17259,7 +17199,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17297,7 +17236,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17334,7 +17272,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17374,7 +17311,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17414,7 +17350,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17450,7 +17385,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -17521,7 +17455,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17573,7 +17506,6 @@
         "src/partition/partition-statement-admission-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17604,7 +17536,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -17632,7 +17563,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17651,6 +17581,7 @@
     "test/partition/split-abort-fence-parity.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -17659,7 +17590,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17683,7 +17613,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -17711,7 +17640,6 @@
         "src/partition/partition-split-descriptor-command.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17736,7 +17664,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -17751,6 +17678,7 @@
     "test/partition/split-descriptor-redrive-attempt.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -17758,7 +17686,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17819,7 +17746,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17839,6 +17765,7 @@
     "test/partition/split-sibling-workflow-recovery.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -17846,7 +17773,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17862,6 +17788,7 @@
     "test/partition/split-source-participant-ack.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -17871,7 +17798,6 @@
         "src/partition/partition-service.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17899,7 +17825,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -17919,6 +17844,7 @@
     "test/partition/workflow-record-change-preconditions.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -17927,7 +17853,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/partition/target-provisioning-mark.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -17944,6 +17869,7 @@
     "test/partition/workflow-record-incarnation.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
@@ -17952,7 +17878,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -17969,6 +17894,7 @@
     "test/partition/workflow-record-interleaving.property.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/managed-workflow-ownership-core.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
@@ -17978,7 +17904,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/partition/target-provisioning-mark.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -17996,6 +17921,7 @@
     "test/partition/workflow-record-lagging-view.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/managed-workflow-ownership-core.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
@@ -18004,7 +17930,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18020,6 +17945,7 @@
     "test/partition/workflow-record-projection-drop.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -18027,7 +17953,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18044,6 +17969,7 @@
     "test/partition/workflow-record-reconcile.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/managed-workflow-ownership-core.js",
         "src/partition/managed-workflow-record-store.js",
         "src/partition/partition-committed-statement-outcome.js",
@@ -18053,7 +17979,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18069,6 +17994,7 @@
     "test/partition/workflow-record-same-owner-race.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/managed-workflow-ownership-core.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
@@ -18077,7 +18003,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18094,6 +18019,7 @@
     "test/partition/workflow-record-stale-owner.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/managed-workflow-ownership-core.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
@@ -18103,7 +18029,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18119,6 +18044,7 @@
     "test/partition/workflow-record-two-owners.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -18126,7 +18052,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18435,9 +18360,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18469,7 +18394,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18504,7 +18428,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18548,10 +18471,10 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-service-remote-query-methods.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/query-executor-partition-request-builders.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18594,7 +18517,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-decision.js",
         "src/query/distributed/distributed-transaction-identity.js",
         "src/query/distributed/distributed-transaction-participant-manifest.js",
@@ -18767,7 +18689,7 @@
       "files": [
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
-        "src/partition/partition-write-kernel.js",
+        "src/partition/partition-service-constants.js",
         "test/test-helpers/canonical-system-metadata-seed.js"
       ]
     },
@@ -18801,7 +18723,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18896,7 +18817,6 @@
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -18927,7 +18847,7 @@
       "files": [
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
-        "src/partition/partition-write-kernel.js",
+        "src/partition/partition-service-constants.js",
         "src/query/distributed/distributed-write-coordinator.js",
         "src/transport/transport-error-codes.js"
       ]
@@ -18961,7 +18881,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -18986,7 +18905,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -19015,7 +18933,6 @@
         "src/partition/partition-placement-admission-decision.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/coordinator-merge-process.js",
         "src/query/sql-statement-renderer.js",
         "src/query/sql-table-definition.js",
@@ -19071,7 +18988,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19188,7 +19104,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -19220,7 +19135,6 @@
         "src/partition/partition-split-descriptor-command.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19261,7 +19175,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19402,7 +19315,7 @@
         "src/control-plane/owner-contract-outcome.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/partition/partition-participant-transaction-constants.js",
-        "src/partition/partition-write-kernel.js",
+        "src/partition/partition-service-constants.js",
         "test/test-helpers/canonical-system-metadata-seed.js",
         "test/test-helpers/participant-protocol-double.js"
       ]
@@ -19729,7 +19642,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -19758,7 +19670,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -19803,9 +19714,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/query-executor-unknown-outcome.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -19839,9 +19750,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19872,9 +19783,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19906,7 +19817,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19940,9 +19850,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19971,9 +19881,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-write-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -20246,6 +20156,7 @@
     },
     "test/raft/raft-rs-backend/connection-held-raft-facts.test.js": {
       "files": [
+        "src/partition/partition-mirror-effect-retention.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-rs-durable-store-constants.js",
         "src/raft/raft-rs-lifecycle-administration.js",
@@ -20278,7 +20189,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -20478,7 +20388,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -20518,7 +20427,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -20569,7 +20477,6 @@
         "src/partition/partition-service-raft-lifecycle-wiring.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -20622,6 +20529,7 @@
     },
     "test/raft/raft-rs-backend/founding-growth-lifecycle-witnesses.test.js": {
       "files": [
+        "src/partition/partition-mirror-effect-retention.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-request.js",
@@ -21088,6 +20996,11 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/raft/raft-rs-backend/partition-snapshot-compaction-catchup.test.js": {
+      "files": [
+        "src/partition/partition-mirror-effect-retention.js"
+      ]
+    },
     "test/raft/raft-rs-backend/peer-identity.test.js": {
       "files": [
         "src/raft/raft-rs-host-contract.js",
@@ -21177,6 +21090,7 @@
     },
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": {
       "files": [
+        "src/partition/partition-mirror-effect-retention.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-rs-durable-store-constants.js",
         "src/raft/raft-rs-lifecycle-administration.js",
@@ -21327,7 +21241,6 @@
         "src/partition/partition-service-shared.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -21468,7 +21381,6 @@
         "src/partition/partition-service.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -21542,7 +21454,6 @@
         "src/partition/partition-service.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -21868,6 +21779,11 @@
         "test/raft/raft-rs-backend/partition-node-cluster.js"
       ]
     },
+    "test/raft/snapshot-compaction-catchup-integration.test.js": {
+      "files": [
+        "src/partition/partition-mirror-effect-retention.js"
+      ]
+    },
     "test/raft/snapshot-dispatcher-wiring.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -21897,6 +21813,11 @@
       "directories": [
         "src",
         "src/raft"
+      ]
+    },
+    "test/raft/snapshot-proof-gated-compaction.test.js": {
+      "files": [
+        "src/partition/partition-mirror-effect-retention.js"
       ]
     },
     "test/raft/snapshot-recorded-gaps.test.js": {
@@ -21936,7 +21857,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -22222,7 +22142,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -22269,7 +22188,7 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/control-plane/control-plane-write-identity.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/partition/partition-write-kernel.js",
+        "src/partition/partition-service-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js"
@@ -22312,6 +22231,7 @@
         "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
+        "src/node/replica-create-admission-owner.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -22322,7 +22242,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -22370,7 +22289,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -22465,7 +22383,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -22945,7 +22862,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -23007,7 +22923,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -23260,7 +23175,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23281,7 +23195,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23303,7 +23216,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23323,9 +23235,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23344,9 +23256,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23369,7 +23281,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/sql-query-engine-provisioning-admission-methods.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -23389,9 +23300,9 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23412,7 +23323,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23433,7 +23343,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -23923,7 +23832,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -24002,7 +23910,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -24077,7 +23984,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -24113,7 +24019,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -24187,7 +24092,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -24224,7 +24128,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -24264,7 +24167,6 @@
         "src/partition/partition-service-raft-membership-administration.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24319,7 +24221,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24368,7 +24269,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24418,7 +24318,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24468,7 +24367,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24520,7 +24418,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24576,7 +24473,6 @@
         "src/partition/partition-service-raft-membership-administration.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24626,7 +24522,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24676,7 +24571,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -24759,7 +24653,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -24818,6 +24711,7 @@
         "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
+        "src/node/replica-create-admission-owner.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
@@ -24947,7 +24841,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -25049,7 +24942,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -25080,7 +24972,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -25113,7 +25004,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -25145,7 +25035,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -25256,7 +25145,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -25457,7 +25345,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -25573,7 +25460,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -25773,7 +25659,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/partition/partition-write-kernel.js",
+        "src/partition/partition-service-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js"
@@ -25878,7 +25764,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -30231,6 +30116,11 @@
         "src/service/service-lifecycle-command-contract.js"
       ]
     },
+    "test/service/artifact-payload-store.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js"
+      ]
+    },
     "test/service/call-binding-route-resolver.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -30280,6 +30170,7 @@
     },
     "test/service/h4-http-invocation-recovery-and-cancellation.test.js": {
       "files": [
+        "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
@@ -30290,6 +30181,7 @@
     "test/service/h5-compiled-public-hono-journey.test.js": {
       "files": [
         "src/authoring/index.js",
+        "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
@@ -30368,6 +30260,7 @@
     },
     "test/service/minimal-deployment-request-cell-routing.test.js": {
       "files": [
+        "src/bootstrap/system-table-schema-sql.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/node/runtime-service-handler.js",
@@ -30921,7 +30814,6 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -31058,6 +30950,8 @@
       "files": [
         "src/bootstrap/bootstrap-service-control-plane-runtime-methods.js",
         "src/bootstrap/shared/node-registration-owner.js",
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/lagrange-runtime-process-claim.js",
         "src/partition/partition-service-entry-apply-base.js",
         "src/storage/data-directory-process-owner.js"
@@ -31100,7 +30994,6 @@
         "src/partition/partition-service-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
-        "src/partition/partition-write-kernel.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -31336,6 +31229,7 @@
       "files": [
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-service-constants.js",
         "src/transport/transport-semantic-outcome.js"
       ]
     },
