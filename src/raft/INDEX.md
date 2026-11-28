@@ -101,3 +101,4 @@ documentClass: generated
 - [snapshot-transfer-constants.js](snapshot-transfer-constants.js) - Raft snapshot bulk-transfer vocabulary (quest raft-snapshot-bulk-transfer, spec... (importers: many)
 - [snapshot-transfer-receiver.js](snapshot-transfer-receiver.js) - Raft snapshot bulk-transfer RECEIVER state machine (quest raft-snapshot-bulk-transfer, R2/S3): offer admission... (importers: few)
 - [snapshot-transfer.js](snapshot-transfer.js) - Raft snapshot bulk transfer (quest raft-snapshot-bulk-transfer, R2/S3): versioned receiver-driven chunk protocol... (importers: many)
+- [thrown-value-description.js](thrown-value-description.js) - One total description of a thrown value, for a log line or a typed failure. (importers: few)
