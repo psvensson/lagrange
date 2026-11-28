@@ -277,11 +277,44 @@ const PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL = Object.freeze({
     'ON CONFLICT (entry_key) DO UPDATE SET ' +
     'mutation_kind = excluded.mutation_kind, ' +
     'typed_effects_json = excluded.typed_effects_json',
+  SELECT_REPLAY_AFTER_LOG_INDEX:
+    'SELECT entry_key, log_index, typed_effects_json FROM _partition_statement_outcome_effects ' +
+    'WHERE log_index > ? ORDER BY log_index',
+  // The first outcome above a watermark that owes a retained effect, without
+  // and with the effects table to check it against.
+  SELECT_FIRST_REQUIRED_OUTCOME_AFTER:
+    `SELECT o.entry_key FROM ${PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE} o ` +
+    'WHERE o.mirror_effect_required = 1 AND o.log_index > ? LIMIT 1',
+  SELECT_FIRST_UNCOVERED_REQUIRED_OUTCOME_AFTER:
+    `SELECT o.entry_key FROM ${PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE} o ` +
+    'WHERE o.mirror_effect_required = 1 AND o.log_index > ? ' +
+    'AND NOT EXISTS (SELECT 1 FROM _partition_statement_outcome_effects e ' +
+    'WHERE e.entry_key = o.entry_key AND e.log_index = o.log_index) LIMIT 1',
+});
+
+// Persisted mirror-custody formats: the custody record (written by
+// partition-mirror-effect-retention.js, decoded by partition-mirror-custody-codec.js)
+// and the release singleton, which crosses snapshot installation as
+// application state. The record has exactly seven fields: format,
+// barrierIndex, workflowId, workflowAttempt, workflowFenceToken,
+// targetPartitionVersion and family.
+const MIRROR_CUSTODY_FORMAT = 'partition-mirror-custody/1';
+const MIRROR_CUSTODY_FIELD_COUNT = 7;
+const MIRROR_RELEASE_SQL = Object.freeze({
+  TABLE: '_partition_mirror_release',
+  SELECT_ATTEMPT: 'SELECT attempt FROM _partition_mirror_release WHERE singleton = 1',
+  CREATE_TABLE: 'CREATE TABLE IF NOT EXISTS _partition_mirror_release ' +
+    '(singleton INTEGER PRIMARY KEY CHECK(singleton = 1), attempt INTEGER NOT NULL)',
+  RECORD_ATTEMPT: 'INSERT INTO _partition_mirror_release VALUES (1, ?) ' +
+    'ON CONFLICT(singleton) DO UPDATE SET attempt = MAX(attempt, excluded.attempt)',
 });
 
 export {
   committedCommandDigest,
   committedStatementResult,
+  MIRROR_CUSTODY_FIELD_COUNT,
+  MIRROR_CUSTODY_FORMAT,
+  MIRROR_RELEASE_SQL,
   MIRROR_RETENTION_BARRIER_ENTRY_KEY,
   MIRROR_RETENTION_BARRIER_KIND,
   MIRROR_RETENTION_CUSTODY_ACTION,
