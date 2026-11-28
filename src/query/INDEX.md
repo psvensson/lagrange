@@ -42,7 +42,7 @@ documentClass: generated
 - [parser-constants.js](parser-constants.js) - SQL parser AST type constants. (importers: hub)
 - [partition-resolver-composite.js](partition-resolver-composite.js) - Composite partition resolution helpers for multi-column primary keys. (importers: few)
 - [partition-resolver-key-conditions.js](partition-resolver-key-conditions.js) - Extract a bound parameter value from the resolution context. (importers: few)
-- [partition-resolver.js](partition-resolver.js) - Partition Resolver - Routes queries to appropriate partitions. (importers: many)
+- [partition-resolver.js](partition-resolver.js) - Partition Resolver - Routes queries to appropriate partitions. (importers: hub)
 - [plan-diagnostics.js](plan-diagnostics.js) - Plan diagnostics - EXPLAIN output for strategy decisions, primitive telemetry, and query execution metadata. (importers: few)
 - [primitive-telemetry.js](primitive-telemetry.js) - Per-primitive telemetry counters and trace hooks. (importers: few)
 - [provisioning-completion-summary.js](provisioning-completion-summary.js) - Canonical provisioning-completion summary shared by initial-partition provisioning and table creation completion:... (importers: few)
