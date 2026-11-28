@@ -7,13 +7,13 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "fa789c7037910f31cc61c9cba62fc821d3d5af3c7653a01cc768234e02bef53f"
+        "sha256": "3bd03fc53ab728c4c4c287e7be7974391ae127719b8e73f9ed5f1c52fc1eafa5"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "6b6351cdffbb065fc2cee38dddae86e485aa6f8d7839903952750d05ec0fe940"
+        "sha256": "3d74eeb2f095723415f0ac9908dbe6ad4ea441be37b7e0e48bf13260d3287de9"
       },
       {
         "path": "test-output/analysis/madge-circular-src-scripts-test.json",
@@ -24,7 +24,7 @@
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4060602,
-        "sha256": "7de89180c581f2884d79a4003791034d3422285803d5c1c9403bab46a35b824b"
+        "sha256": "4b375f6ed79d2bacb48a4e969c256a8ef28f064d1b12f022020547fe6ececef9"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "be0fb2825906e4fb1a8f486d93530fda35a1e2cc50c7af7fd6aa109de66aa1c3"
+        "sha256": "6a5624a4ddac1d8f6cf0922a8bd660b7a10620b4cbb26ac1f7772b0c549e0534"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "5c4d5bf07d18967513e279ccb1a4c52045d1552f3d002ee2939cc7a89a9654f3"
+    "inputDigest": "74d15b04bf6228d4b00106bb0a13ca6b336707803e76ac3e8e66812041e7fe49"
   },
   "reconciliation": {
     "complexity": {
@@ -73,18 +73,18 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "fa789c7037910f31cc61c9cba62fc821d3d5af3c7653a01cc768234e02bef53f"
+        "sha256": "3bd03fc53ab728c4c4c287e7be7974391ae127719b8e73f9ed5f1c52fc1eafa5"
       },
-      "declaredCount": 1586,
-      "observedCount": 1586,
-      "assignedCount": 1586
+      "declaredCount": 1583,
+      "observedCount": 1583,
+      "assignedCount": 1583
     },
     "cognitive": {
       "identity": {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "6b6351cdffbb065fc2cee38dddae86e485aa6f8d7839903952750d05ec0fe940"
+        "sha256": "3d74eeb2f095723415f0ac9908dbe6ad4ea441be37b7e0e48bf13260d3287de9"
       },
       "declaredCount": 141,
       "observedCount": 141,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "be0fb2825906e4fb1a8f486d93530fda35a1e2cc50c7af7fd6aa109de66aa1c3"
+          "sha256": "6a5624a4ddac1d8f6cf0922a8bd660b7a10620b4cbb26ac1f7772b0c549e0534"
         },
         "cloneGroups": 590,
         "duplicatedLines": 20948,
@@ -174,34 +174,34 @@
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4060602,
-        "sha256": "7de89180c581f2884d79a4003791034d3422285803d5c1c9403bab46a35b824b"
+        "sha256": "4b375f6ed79d2bacb48a4e969c256a8ef28f064d1b12f022020547fe6ececef9"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "603ae3a11727d896f5518406336efb76fbd17741a142673eb56d2e9805d39b14",
+      "sourceDigest": "5df332728d42758cb7f289713d554e31c5dfe5a9f42fc1099b9096d810d92afb",
       "moduleCount": 6679,
       "edgeCount": 41550,
       "unresolvedCount": 40
     }
   },
   "assignment": {
-    "sourceSignalCount": 2245,
-    "assignedSignalCount": 2245,
-    "uniqueAssignmentCount": 2245,
-    "digest": "ef6ba70f7b949714e60179fff9385306631528f980809d6e62b568809e84ba4b"
+    "sourceSignalCount": 2242,
+    "assignedSignalCount": 2242,
+    "uniqueAssignmentCount": 2242,
+    "digest": "cfcd2a346666bcae6310c99315a270bd9117cf84145058a1939fb3968b372d22"
   },
   "signalCounts": {
     "cognitive": 141,
-    "complexity": 1586,
+    "complexity": 1583,
     "duplication": 438,
     "fileSize": 40,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1233,
+    "filesWithDebt": 1231,
     "rankedBoundaryCount": 109,
     "semanticBoundaryCount": 19,
     "fallbackBoundaryCount": 90,
@@ -1306,18 +1306,18 @@
       "ownerAreas": [
         "test/query"
       ],
-      "fileCount": 37,
-      "signalCount": 40,
-      "complexity": 13,
+      "fileCount": 35,
+      "signalCount": 37,
+      "complexity": 10,
       "cognitive": 0,
       "oversizedFiles": 1,
       "duplicatedLines": 1736,
       "cloneTouches": 54,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 76,
-      "importOut": 427,
-      "score": 237.6,
+      "importIn": 69,
+      "importOut": 401,
+      "score": 225.6,
       "topPaths": [
         "test/query/deferred-hash.test.js",
         "test/query/query-executor-deferred-control-plane-write-test-cases.js",
@@ -4760,8 +4760,8 @@
           }
         ],
         "baseline": {
-          "score": 237.6,
-          "complexity": 13,
+          "score": 225.6,
+          "complexity": 10,
           "cognitive": 0,
           "oversizedFiles": 1,
           "duplicatedLines": 1736,
