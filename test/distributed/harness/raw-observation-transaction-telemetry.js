@@ -21,6 +21,7 @@ const arraySort = Function.call.bind(Array.prototype.sort);
 
 const TRANSACTION_TELEMETRY_ADMIN_PORT = 8081;
 const TRANSACTION_TELEMETRY_ADMIN_PATH = '/api/admin/diagnostics/transactions';
+const SERVICE_DIAGNOSTICS_ADMIN_PATH = '/api/admin/diagnostics/services';
 const LAGRANGE_NODE_ROLE = 'lagrange-node';
 const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
@@ -31,22 +32,16 @@ const COMMITTED_SERVER_OUTCOME = 'COMMITTED';
 const ROLLED_BACK_SERVER_OUTCOME = 'ROLLED_BACK';
 
 const TRANSACTION_TELEMETRY_STATUS = Object.freeze({
-  MEASURED: 'measured',
-  UNAVAILABLE: 'unavailable',
+  MEASURED: 'measured', UNAVAILABLE: 'unavailable',
 });
 
 const TRANSACTION_TELEMETRY_NODE_STATE = Object.freeze({
-  ANSWERED: 'ANSWERED',
-  UNAVAILABLE: 'UNAVAILABLE',
-  HTTP_REFUSED: 'HTTP_REFUSED',
-  UNREACHABLE: 'UNREACHABLE',
-  TIMED_OUT: 'TIMED_OUT',
-  MALFORMED: 'MALFORMED',
+  ANSWERED: 'ANSWERED', UNAVAILABLE: 'UNAVAILABLE', HTTP_REFUSED: 'HTTP_REFUSED',
+  UNREACHABLE: 'UNREACHABLE', TIMED_OUT: 'TIMED_OUT', MALFORMED: 'MALFORMED',
 });
 
 const VALID_TELEMETRY_STATUSES = Object.freeze([
-  TRANSACTION_TELEMETRY_STATUS.MEASURED,
-  TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
+  TRANSACTION_TELEMETRY_STATUS.MEASURED, TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
 ]);
 
 const TRANSACTION_OPERATION_KINDS = Object.freeze([
@@ -220,14 +215,34 @@ function classifySingleTelemetryPage(base, response) {
 }
 
 function emptyPreWindowCursorFields() {
-  return {
-    sinceSequence: 0,
-    bootIncarnation: null,
-    telemetryEpoch: null,
-    lastWithoutSampleSequence: 0,
-    answerBuildMs: 0,
-    answer: null,
-  };
+  return {sinceSequence: 0, bootIncarnation: null, telemetryEpoch: null,
+    lastWithoutSampleSequence: 0, answerBuildMs: 0, answer: null};
+}
+
+async function fetchNodeResourceDiagnostics(address, nodeId, {
+  fetchHttpJson, port, signal, timeoutMs,
+}) {
+  const url = `http://${address}:${port}${SERVICE_DIAGNOSTICS_ADMIN_PATH}`;
+  try {
+    const res = await fetchHttpJson({nodeId, address, url, signal, timeoutMs});
+    const latest = extractResponseBody(res)?.diagnostics?.resources?.latest;
+    if (res?.status !== HTTP_OK || !latest?.process) return null;
+    const p = latest.process;
+    const io = latest.io || {};
+    return {
+      sampleId: latest.sampleId ?? null,
+      sampleIntervalMs: round(p.sampleIntervalMs),
+      eventLoopDelayMs: round(p.eventLoopDelayMs),
+      eventLoopUtilizationPercent: round(p.eventLoopUtilizationPercent),
+      mainThreadCpuPercent: round(p.mainThreadCpuPercent),
+      processCpuCores: round(p.processCpuCores),
+      hostCpuUtilizationPercent: round(p.hostCpuUtilizationPercent),
+      writeBytesDelta: numberIsFinite(io.writeBytesDelta) ? io.writeBytesDelta : null,
+      writeBytesPerSec: round(io.writeBytesPerSec),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function extractAnsweredPreWindowCursor(classified, address) {
@@ -236,20 +251,17 @@ function extractAnsweredPreWindowCursor(classified, address) {
   const samples = coord.samples || {};
   const withoutSample = coord.withoutSample || {};
   return {
-    nodeId: classified.nodeId,
-    address,
-    state: TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED,
-    httpStatus: HTTP_OK,
-    sinceSequence: samples.lastCompletionSequence ?? 0,
-    bootIncarnation: body.bootIncarnation ?? null,
-    telemetryEpoch: coord.telemetryEpoch ?? null,
+    nodeId: classified.nodeId, address, state: TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED,
+    httpStatus: HTTP_OK, sinceSequence: samples.lastCompletionSequence ?? 0,
+    bootIncarnation: body.bootIncarnation ?? null, telemetryEpoch: coord.telemetryEpoch ?? null,
     lastWithoutSampleSequence: maxCompletionSequenceOf(withoutSample.entries),
-    answerBuildMs: numberIsFinite(body.answerBuildMs) ? body.answerBuildMs : 0,
-    answer: body,
+    answerBuildMs: numberIsFinite(body.answerBuildMs) ? body.answerBuildMs : 0, answer: body,
   };
 }
 
-async function capturePreWindowNodeCursor(role, index, {fetchHttpJson, port, signal, timeoutMs}) {
+async function capturePreWindowNodeCursor(role, index, {
+  fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics = false,
+}) {
   const address = roleAddressOf(role);
   const base = {nodeId: fallbackNodeIdOf(role, index), address};
   const url = buildTransactionTelemetryUrl(address, {sinceSequence: 0, port});
@@ -257,16 +269,17 @@ async function capturePreWindowNodeCursor(role, index, {fetchHttpJson, port, sig
   try {
     response = await fetchHttpJson({nodeId: base.nodeId, address, url, signal, timeoutMs});
   } catch (error) {
-    return {
-      ...base,
-      state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
-      error: String(error?.message || error),
-      ...emptyPreWindowCursorFields(),
-    };
+    return {...base, state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
+      error: String(error?.message || error), ...emptyPreWindowCursorFields()};
   }
   const classified = classifySingleTelemetryPage(base, response);
   if (classified.state !== TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) {
     return {...classified, ...emptyPreWindowCursorFields()};
+  }
+  if (collectServiceDiagnostics) {
+    await fetchNodeResourceDiagnostics(address, classified.nodeId, {
+      fetchHttpJson, port, signal, timeoutMs,
+    });
   }
   return extractAnsweredPreWindowCursor(classified, address);
 }
@@ -459,18 +472,13 @@ async function fetchOnePostWindowPage(base, url, {fetchHttpJson, signal, timeout
 }
 
 async function collectPostWindowNodeTelemetry(role, index, preNode, {
-  fetchHttpJson,
-  port,
-  signal,
-  timeoutMs,
+  fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics = false,
 }) {
   const address = roleAddressOf(role);
   const base = {nodeId: preNode?.nodeId || fallbackNodeIdOf(role, index), address};
   if (preNode?.state === TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE) {
     return buildUnansweredNodeResult({
-      ...base,
-      state: TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE,
-      httpStatus: HTTP_NOT_FOUND,
+      ...base, state: TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE, httpStatus: HTTP_NOT_FOUND,
     }, preNode, 0);
   }
   let cursor = initialPostWindowCursor(preNode);
@@ -484,7 +492,12 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
     arrayPush(pages, classified.answer);
     cursor = nextCursorFromPage(cursor, classified.answer);
   }
-  return buildAnsweredNodeTelemetryResult({base, preNode, pages});
+  const answered = buildAnsweredNodeTelemetryResult({base, preNode, pages});
+  const resourceDiagnostics = collectServiceDiagnostics ?
+    await fetchNodeResourceDiagnostics(address, answered.nodeId, {
+      fetchHttpJson, port, signal, timeoutMs,
+    }) : null;
+  return resourceDiagnostics ? {...answered, resourceDiagnostics} : answered;
 }
 
 function summarizeNodeResultForRecord(node) {
@@ -542,28 +555,23 @@ function createTransactionTelemetryCollectors({
   fetchHttpJson,
   now = dateNow,
   port = TRANSACTION_TELEMETRY_ADMIN_PORT,
+  collectServiceDiagnostics = false,
 } = {}) {
   const clock = typeof now === 'function' ? now : dateNow;
   async function captureTransactionTelemetryCursor({deployment, signal, timeoutMs} = {}) {
     const roles = lagrangeNodeRolesOf(deployment);
     const startedAtMs = clock();
     const nodes = await Promise.all(
-      arrayMap(roles, (role, index) =>
-        capturePreWindowNodeCursor(role, index, {fetchHttpJson, port, signal, timeoutMs})),
+      arrayMap(roles, (role, index) => capturePreWindowNodeCursor(role, index, {
+        fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics,
+      })),
     );
     const preWindowCaptureElapsedMs = round(Math.max(0, clock() - startedAtMs)) ?? 0;
-    return {
-      capturedAt: isoFromClock(clock),
-      preWindowCaptureElapsedMs,
-      nodes,
-    };
+    return {capturedAt: isoFromClock(clock), preWindowCaptureElapsedMs, nodes};
   }
 
   async function collectTransactionTelemetryWindow({
-    deployment,
-    preWindowCursor = null,
-    signal,
-    timeoutMs,
+    deployment, preWindowCursor = null, signal, timeoutMs,
   } = {}) {
     const roles = lagrangeNodeRolesOf(deployment);
     const startedAtMs = clock();
@@ -571,7 +579,7 @@ function createTransactionTelemetryCollectors({
       arrayMap(roles, (role, index) => {
         const preNode = findPreNodeForRole(preWindowCursor, role, index);
         return collectPostWindowNodeTelemetry(role, index, preNode, {
-          fetchHttpJson, port, signal, timeoutMs,
+          fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics,
         });
       }),
     );
@@ -582,10 +590,7 @@ function createTransactionTelemetryCollectors({
     });
   }
 
-  return {
-    captureTransactionTelemetryCursor,
-    collectTransactionTelemetryWindow,
-  };
+  return {captureTransactionTelemetryCursor, collectTransactionTelemetryWindow};
 }
 
 function validateTransactionTelemetryObservation(
@@ -1217,37 +1222,58 @@ function summarizeObserverOverhead(txTelemetry, allSamples) {
   };
 }
 
+function summarizeTrialResourceDiagnostics(nodes) {
+  const withDiag = arrayFilter(nodes || [], (n) => n?.resourceDiagnostics);
+  if (withDiag.length === 0) return null;
+  let coordinator = withDiag[0];
+  for (const node of withDiag) {
+    if ((node.sampleCount ?? 0) > (coordinator.sampleCount ?? 0)) coordinator = node;
+  }
+  const c = coordinator.resourceDiagnostics;
+  return {
+    coordinatorNodeId: coordinator.nodeId,
+    coordinatorEventLoopDelayMs: c.eventLoopDelayMs,
+    coordinatorEventLoopUtilizationPercent: c.eventLoopUtilizationPercent,
+    coordinatorMainThreadCpuPercent: c.mainThreadCpuPercent,
+    coordinatorWriteBytesDelta: c.writeBytesDelta,
+    clusterMeanEventLoopDelayMs: numericMean(
+      arrayMap(withDiag, (n) => n.resourceDiagnostics.eventLoopDelayMs)),
+    clusterMeanEventLoopUtilizationPercent: numericMean(
+      arrayMap(withDiag, (n) => n.resourceDiagnostics.eventLoopUtilizationPercent)),
+    nodes: arrayMap(withDiag, (n) => ({
+      nodeId: n.nodeId, sampleCount: n.sampleCount ?? 0, ...n.resourceDiagnostics,
+    })),
+  };
+}
+
 function summarizeTrialTransactionTelemetry(observations) {
   const txTelemetry = observations?.transactionTelemetry;
   if (!txTelemetry || typeof txTelemetry !== 'object') return null;
   const allSamples = arrayIsArray(txTelemetry.samples) ? txTelemetry.samples : [];
   const joined = joinClientRequestsToServerTelemetry(observations);
   const observerOverhead = summarizeObserverOverhead(txTelemetry, allSamples);
+  const resourceDiagnostics = summarizeTrialResourceDiagnostics(txTelemetry.nodes);
   if (txTelemetry.status === TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE) {
     return {
-      status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
-      observerOverhead,
-      joinSummary: joined.joinSummary,
-      metadataSubmissionsPerCommittedTx: null,
-      metadataPersistMsPerCommittedTx: null,
-      phaseTimingsMs: null,
-      commitSubPhaseTimingsMs: null,
-      byOperationKind: {},
+      status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE, observerOverhead,
+      joinSummary: joined.joinSummary, metadataSubmissionsPerCommittedTx: null,
+      metadataPersistMsPerCommittedTx: null, phaseTimingsMs: null,
+      commitSubPhaseTimingsMs: null, byOperationKind: {},
+      ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
     };
   }
   const committedSamples = arrayFilter(
-    joined.measurementSamples,
-    (s) => s?.outcome === COMMITTED_SERVER_OUTCOME,
+    joined.measurementSamples, (s) => s?.outcome === COMMITTED_SERVER_OUTCOME,
   );
   return {
-    status: TRANSACTION_TELEMETRY_STATUS.MEASURED,
-    observerOverhead,
+    status: TRANSACTION_TELEMETRY_STATUS.MEASURED, observerOverhead,
     joinSummary: joined.joinSummary,
     metadataSubmissionsPerCommittedTx: summarizeMetadataSubmissions(committedSamples),
     metadataPersistMsPerCommittedTx: summarizeMetadataPersistMs(committedSamples),
     phaseTimingsMs: summarizePhaseTimings(joined.measurementSamples),
     commitSubPhaseTimingsMs: summarizeCommitSubPhases(joined.measurementSamples),
     byOperationKind: summarizeJoinedByOperationKind(joined.joinedPairs, observations?.requests),
+    ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
   };
 }
 
@@ -1400,38 +1426,53 @@ function aggregateObserverOverhead(telemetries) {
   };
 }
 
+function aggregateStrategyResourceDiagnostics(measuredTelemetries) {
+  const entries = arrayFilter(
+    arrayMap(measuredTelemetries, (t) => t.resourceDiagnostics), Boolean);
+  if (entries.length === 0) return null;
+  const delayVals = arrayMap(entries, (e) => e.coordinatorEventLoopDelayMs);
+  const eluVals = arrayMap(entries, (e) => e.coordinatorEventLoopUtilizationPercent);
+  const cpuVals = arrayMap(entries, (e) => e.coordinatorMainThreadCpuPercent);
+  return {
+    coordinatorEventLoopDelayMs: {mean: numericMean(delayVals), p50: numericMedian(delayVals)},
+    coordinatorEventLoopUtilizationPercent: {
+      mean: numericMean(eluVals), p50: numericMedian(eluVals),
+    },
+    coordinatorMainThreadCpuPercent: {mean: numericMean(cpuVals), p50: numericMedian(cpuVals)},
+    coordinatorWriteBytesDeltaMean: numericMean(
+      arrayMap(entries, (e) => e.coordinatorWriteBytesDelta)),
+    clusterMeanEventLoopDelayMs: numericMean(
+      arrayMap(entries, (e) => e.clusterMeanEventLoopDelayMs)),
+    clusterMeanEventLoopUtilizationPercent: numericMean(
+      arrayMap(entries, (e) => e.clusterMeanEventLoopUtilizationPercent)),
+  };
+}
+
 function summarizeStrategyTransactionTelemetry(completedTrials) {
   const telemetries = arrayFilter(
-    arrayMap(completedTrials, (t) => t?.transactionTelemetry),
-    Boolean,
+    arrayMap(completedTrials, (t) => t?.transactionTelemetry), Boolean,
   );
   if (telemetries.length === 0) return null;
   const measured = arrayFilter(
-    telemetries,
-    (t) => t.status === TRANSACTION_TELEMETRY_STATUS.MEASURED,
+    telemetries, (t) => t.status === TRANSACTION_TELEMETRY_STATUS.MEASURED,
   );
   const observerOverhead = aggregateObserverOverhead(telemetries);
   const joinSummary = sumJoinSummaries(telemetries);
+  const resourceDiagnostics = aggregateStrategyResourceDiagnostics(measured);
   if (measured.length === 0) {
     return {
-      status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
-      observerOverhead,
-      joinSummary,
-      metadataSubmissionsPerCommittedTx: null,
-      metadataPersistMsPerCommittedTx: null,
-      phaseTimingsMs: null,
-      commitSubPhaseTimingsMs: null,
-      byOperationKind: {},
+      status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE, observerOverhead, joinSummary,
+      metadataSubmissionsPerCommittedTx: null, metadataPersistMsPerCommittedTx: null,
+      phaseTimingsMs: null, commitSubPhaseTimingsMs: null, byOperationKind: {},
     };
   }
   return {
-    status: TRANSACTION_TELEMETRY_STATUS.MEASURED,
-    observerOverhead,
-    joinSummary,
+    status: TRANSACTION_TELEMETRY_STATUS.MEASURED, observerOverhead, joinSummary,
     ...aggregateStrategyMetadataSummaries(measured),
     phaseTimingsMs: aggregateStrategyPhaseTimings(measured),
     commitSubPhaseTimingsMs: aggregateStrategyCommitSubPhases(measured),
     byOperationKind: aggregateStrategyByOperationKind(measured),
+    ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
   };
 }
 

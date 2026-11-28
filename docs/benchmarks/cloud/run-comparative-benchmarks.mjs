@@ -696,6 +696,7 @@ function buildResearchSubstrateDeps({substrate, roundTrip, atDeployment, sshRun,
     fetchHttpJson: ({url, signal, timeoutMs}) =>
       httpFromHost({sshRun, opts, from: client.ip, url, signal, timeoutMs}),
     now: Date.now,
+    collectServiceDiagnostics: true,
   });
   return {
     measureRoundTrip: roundTrip,
