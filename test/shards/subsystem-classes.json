@@ -18,17 +18,17 @@
     "runtime-primitives": 24,
     "services-runtime": 160,
     "solver-tooling": 7,
-    "storage-partition": 267,
+    "storage-partition": 268,
     "storage-raft": 166,
     "test-infrastructure": 175,
     "transactions": 17,
     "transport-messaging": 123,
     "wasm-toolchain": 73
   },
-  "censusSize": 2851,
-  "digest": "fnv1a32-8b03b849",
+  "censusSize": 2852,
+  "digest": "fnv1a32-2b01fd8a",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-9fba03c6",
+  "observationDigest": "fnv1a32-57146815",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1571,6 +1571,7 @@
     "test/partition/partition-write-leadership-transfer-committed.test.js": "storage-partition",
     "test/partition/partition-write-leadership-transfer.test.js": "storage-partition",
     "test/partition/partition-write-typed-releases.test.js": "storage-partition",
+    "test/partition/partitions-durable-record-open.test.js": "storage-partition",
     "test/partition/peer-admission-unparsable-address.test.js": "storage-partition",
     "test/partition/pending-request-round-trip.property.test.js": "storage-partition",
     "test/partition/pending-request-tracker-wait-bound-spent.test.js": "storage-partition",
@@ -16708,6 +16709,13 @@
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/participant-transaction-fixture.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/partition/partitions-durable-record-open.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/partition/partition-service-table-bootstrap.js"
       ]
     },
     "test/partition/peer-admission-unparsable-address.test.js": {
