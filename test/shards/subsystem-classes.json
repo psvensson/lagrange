@@ -28,7 +28,7 @@
   "censusSize": 2862,
   "digest": "fnv1a32-55a16b17",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-967847b0",
+  "observationDigest": "fnv1a32-71511d77",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -11715,7 +11715,15 @@
         "Dockerfile",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-system-table-gateway.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-service-constants.js",
+        "src/partition/partition-service-entry-apply-base.js",
+        "src/partition/partition-write-kernel.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "src/query/query-execution-budget.js",
+        "src/query/query-executor-partition-failure.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
@@ -11725,9 +11733,16 @@
     "test/integration/control-plane-node-terminal-removal.integration.test.js": {
       "files": [
         "src/bootstrap/shared/node-registration-owner-row-builder.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/control-plane/owners/node-registration-incarnation-write.js",
-        "src/partition/partition-committed-statement-outcome-constants.js"
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-service-constants.js",
+        "src/partition/partition-service-entry-apply-base.js",
+        "src/partition/partition-write-kernel.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "src/query/query-execution-budget.js",
+        "src/query/query-executor-partition-failure.js"
       ]
     },
     "test/integration/control-plane-pgwire-scale-callers.integration.test.js": {
@@ -11769,7 +11784,14 @@
         "src/bootstrap/shared/runtime-service-rebalancer-setup.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-system-table-gateway.js",
-        "src/control-plane/owners/service-definitions-owner.js"
+        "src/control-plane/owners/service-definitions-owner.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-service-constants.js",
+        "src/partition/partition-service-entry-apply-base.js",
+        "src/partition/partition-write-kernel.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "src/query/query-execution-budget.js",
+        "src/query/query-executor-partition-failure.js"
       ]
     },
     "test/integration/control-plane-rebalance.integration.test.js": {
@@ -12427,6 +12449,7 @@
     "test/integration/minimal-deployment-runtime-access-policy-live-validation.integration.test.js": {
       "files": [
         "src/bootstrap/shared/control-plane-setup.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/cache/system-cache-key-descriptor.js",
         "src/cdc/cdc-integration-service.js",
         "src/config/configuration-manager.js",
@@ -12436,11 +12459,21 @@
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/control-plane/owners/service-install-catalog-contract.js",
         "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-service-constants.js",
+        "src/partition/partition-service-entry-apply-base.js",
+        "src/partition/partition-write-kernel.js",
+        "src/query/distributed/distributed-write-coordinator.js",
         "src/query/pg/postgres-wire-adapter.js",
+        "src/query/query-execution-budget.js",
+        "src/query/query-executor-partition-failure.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/pgwire-auth-handler.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
-        "src/runtime/wasm-component-driver.js"
+        "src/runtime/wasm-component-driver.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
       ]
     },
     "test/integration/multi-node-cluster.integration.test.js": {
@@ -12482,8 +12515,16 @@
       "files": [
         "src/bootstrap/rejoin-hints.js",
         "src/bootstrap/seed-startup-storage-admission.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-service-constants.js",
+        "src/partition/partition-service-entry-apply-base.js",
+        "src/partition/partition-write-kernel.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "src/query/query-execution-budget.js",
+        "src/query/query-executor-partition-failure.js",
         "src/storage/data-directory-process-owner.js"
       ]
     },
