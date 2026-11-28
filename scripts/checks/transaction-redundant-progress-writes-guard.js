@@ -10,14 +10,20 @@
  *
  * Removal properties (unmet while the ACTIVE row is written); counted on
  * purposes, never on absolute write totals:
- *   1 no sql_transaction_participants write precedes the first PREPARE;
+ *   1 no sql_transaction_participants write precedes the first PREPARE, on
+ *     every enlistment path: a write, a read promoted to a write, an
+ *     AUTHORITATIVE enlistment, and a locking read (a SELECT ... FOR UPDATE)
+ *     with and without a following write;
  *   2 participant-admission submissions equal the manifest changes;
  *   3 each participant's rows are its PREPARE evidence and its settlement.
  * Preservation properties (met today; the removal may not take them away):
  *   4 one BEGIN per participant across repeated writes, a read promoted to
  *     a write, and an AUTHORITATIVE enlistment followed by writes;
  *   5 a participant that lost its session is not begun again: the write is
- *     refused, the transaction rolls back with nothing applied;
+ *     refused, the transaction rolls back with nothing applied; a
+ *     participant whose BEGIN failed is not marked begun: the next statement
+ *     begins it again and the transaction commits (alone, and enlisted
+ *     beside a sibling whose BEGIN succeeded);
  *   6 every participant is in the manifest before its first request;
  *   7 PREPARE evidence precedes the decision, which precedes fanout;
  *   8 restart after the manifest append, BEGIN not delivered: tombstone;
@@ -31,15 +37,18 @@
 import assert from 'node:assert/strict';
 import {
   BEGIN_GATE_SCENARIO,
+  REAL_PARTICIPANT_SCENARIO,
   isDecisionWrite,
   isManifestFreezeWrite,
   measureBeginGate,
+  measureLockingReadTransaction,
   measureWriteTransaction,
   nthParticipantRowWrite,
   participantDeliveryOf,
   runBeginNotDeliveredCrashScenario,
   runCrashScenario,
   runParticipantSessionLossScenario,
+  runRealParticipantScenario,
   timelinePositionsOf,
 } from '../../test/query/transaction-progress-write-witness-support.js';
 
@@ -80,6 +89,7 @@ const PROPERTY = Object.freeze({
   ROWS_ARE_EVIDENCE_AND_SETTLEMENT: 'participant-rows-are-evidence-and-settlement',
   ONE_BEGIN_PER_PARTICIPANT: 'one-begin-per-participant',
   SESSION_LOSS_NOT_REOPENED: 'lost-session-not-reopened-by-begin',
+  FAILED_BEGIN_RETRIED: 'failed-begin-retried-by-next-statement',
   MANIFEST_FIRST: 'manifest-precedes-participant-requests',
   EVIDENCE_FIRST: 'prepare-evidence-precedes-decision',
   RECOVERY_BEGIN_NOT_DELIVERED: 'recovery-begin-not-delivered',
@@ -119,12 +129,31 @@ function settled(recovery, decision, participants) {
   assert.deepEqual(recovery.violations, []);
 }
 
-function checkRowsStartAtPrepare(cases) {
+async function checkRowsStartAtPrepare(cases) {
   const positions = timelinePositionsOf(cases.twoCommit.timeline);
   assert.equal(positions.prepares.length, TWO);
   const firstPrepare = Math.min(...positions.prepares);
   assert.deepEqual(arrayFilter(positions.participantRows,
     (index) => index < firstPrepare), []);
+  // The other enlistment paths: the read, the read promoted to a write and
+  // the AUTHORITATIVE enlistment (the begin gate's scenarios), and a locking
+  // read of a second participant with and without a following write.
+  for (const scenario of Object.values(BEGIN_GATE_SCENARIO)) {
+    const facts = await measureBeginGate(scenario);
+    assert.deepEqual(facts.participantRowsBeforePrepare, [], scenario);
+  }
+  for (const thenWrite of [false, true]) {
+    const facts = await measureLockingReadTransaction({thenWrite});
+    assert.equal(facts.success, true, `locking read, thenWrite=${thenWrite}`);
+    const lockingPositions = timelinePositionsOf(facts.timeline);
+    assert.equal(lockingPositions.prepares.length, TWO);
+    assert.deepEqual(arrayFilter(lockingPositions.participantRows,
+      (index) => index < Math.min(...lockingPositions.prepares)), [],
+    `locking read, thenWrite=${thenWrite}`);
+    assert.deepEqual(facts.participantRowsByPartition,
+      {[PARTITION_ONE]: COMMIT_ROWS, [PARTITION_TWO]: COMMIT_ROWS},
+      `locking read, thenWrite=${thenWrite}`);
+  }
 }
 
 function checkAdmissionEqualsManifestChanges(cases) {
@@ -163,6 +192,22 @@ async function checkLostSessionNotReopened() {
   assert.equal(facts.rolledBack, true);
   assert.equal(facts.appliedRows, ZERO);
   assert.equal(facts.row.decision, DECISION_ROLLBACK);
+}
+
+async function checkFailedBeginRetried() {
+  for (const scenario of [REAL_PARTICIPANT_SCENARIO.BEGIN_FAILS_ONCE,
+    REAL_PARTICIPANT_SCENARIO.SIBLING_ENLISTED_BEGIN_FAILS_ONCE]) {
+    const facts = await runRealParticipantScenario(scenario);
+    assert.deepEqual(facts.statements.map((statement) => statement.success),
+      [false, true], scenario.name);
+    assert.equal(facts.beginsDelivered, ONE, scenario.name);
+    assert.deepEqual(facts.finished, {success: true, errorCode: null,
+      stage: null}, scenario.name);
+    assert.deepEqual(facts.finishAnswers, ['PREPARE:ok', 'COMMIT:ok'],
+      scenario.name);
+    assert.equal(facts.transactionRow.status, STATUS_COMMITTED, scenario.name);
+    assert.equal(facts.appliedRows, ONE, scenario.name);
+  }
 }
 
 function checkManifestPrecedesRequests(cases) {
@@ -235,6 +280,7 @@ async function runAllChecks() {
       () => checkRowsAreEvidenceAndSettlement(cases)],
     [PROPERTY.ONE_BEGIN_PER_PARTICIPANT, checkOneBeginPerParticipant],
     [PROPERTY.SESSION_LOSS_NOT_REOPENED, checkLostSessionNotReopened],
+    [PROPERTY.FAILED_BEGIN_RETRIED, checkFailedBeginRetried],
     [PROPERTY.MANIFEST_FIRST, () => checkManifestPrecedesRequests(cases)],
     [PROPERTY.EVIDENCE_FIRST, () => checkEvidenceBeforeDecision(cases)],
     [PROPERTY.RECOVERY_BEGIN_NOT_DELIVERED, checkRecoveryBeginNotDelivered],

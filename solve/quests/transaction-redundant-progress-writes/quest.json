@@ -51,5 +51,6 @@
       "id": "independent-verification",
       "statement": "Every source attempt requires independent verification newer than the attempt, recorded with verifier subagent:<id>, before landing."
     }
-  ]
+  ],
+  "sealedAt": "e30b927da9751a2d2067ab6231fa78a9073b9f39"
 }

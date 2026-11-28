@@ -15,6 +15,18 @@
  * the success-only participant double that is a BEGIN count; against a real
  * participant (fixture PartitionService) a lost session is not silently
  * reopened by a second BEGIN that would drop earlier staged writes.
+ * The real-participant kept tests (stage 1) also cover a participant whose
+ * BEGIN never arrived and a participant-leader change (its sessions
+ * discarded) between enlistment and the client's COMMIT or ROLLBACK; their
+ * answers were compared field by field against the unchanged tree. They
+ * compare participant-row writes without the ACTIVE row, which only the
+ * unchanged tree writes (the red tests own that difference).
+ * The held-obligation tests pin the one answer that changes (lead ruling
+ * 2026-11-28, design-note.md transition record item 9): before its
+ * authoritative refresh, a transaction restored from rows lists the
+ * participants it loaded from rows, so with no ACTIVE row an unprepared
+ * participant is not listed; after the refresh both trees list the
+ * manifest's participants and resolve identically.
  *
  * World: test/query/transaction-progress-write-witness-support.js.
  */
@@ -22,9 +34,13 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {
   BEGIN_GATE_SCENARIO,
+  REAL_PARTICIPANT_SCENARIO,
   measureBeginGate,
+  measureLockingReadTransaction,
   measureWriteTransaction,
+  runHeldObligationScenario,
   runParticipantSessionLossScenario,
+  runRealParticipantScenario,
   timelinePositionsOf,
 } from './transaction-progress-write-witness-support.js';
 
@@ -76,7 +92,30 @@ for (const scenario of Object.values(BEGIN_GATE_SCENARIO)) {
   test(`kept: one BEGIN per participant (${scenario})`, async () => {
     const facts = await measureBeginGate(scenario);
     assert.deepEqual(facts, {beginsByPartition: {p1: 1},
-      statements: [true, true, true], committed: true});
+      statements: [true, true, true], committed: true,
+      participantRowsBeforePrepare: []});
+  });
+}
+
+// The removal holds on every enlistment path, not only for an INSERT: the
+// read, the read promoted to a write and the AUTHORITATIVE enlistment are the
+// begin gate's scenarios; the locking read (SELECT ... FOR UPDATE) of a
+// second participant enlists it AUTHORITATIVELY, with or without a write.
+for (const thenWrite of [false, true]) {
+  test(`red: a locking read of a second participant ${thenWrite ?
+    'then written' : 'alone'} writes its participant row only as PREPARE ` +
+    'evidence and settlement, none before the first PREPARE delivery',
+  async () => {
+    const facts = await measureLockingReadTransaction({thenWrite});
+    assert.equal(facts.success, true, 'the transaction commits');
+    assert.deepEqual(facts.writes, thenWrite ? [true, true, true] : [true, true]);
+    assert.deepEqual(facts.participantRowsByPartition, {
+      p1: ['PREPARED', 'COMMITTED'], p2: ['PREPARED', 'COMMITTED']});
+    const positions = timelinePositionsOf(facts.timeline);
+    assert.equal(positions.prepares.length, 2, 'both participants prepare');
+    assert.deepEqual(positions.participantRows.filter((index) =>
+      index < Math.min(...positions.prepares)), []);
+    assert.equal(facts.admission.submissions, facts.admission.manifestChanges);
   });
 }
 
@@ -94,6 +133,194 @@ test('kept: a participant that lost its session is not begun again; the ' +
     participantRows: [{state: 'ROLLED_BACK', decision: 'ROLLBACK'}],
     row: {status: 'ROLLED_BACK', decision: 'ROLLBACK'},
   });
+});
+
+const ROLLED_BACK_TOMBSTONE = Object.freeze([
+  Object.freeze({state: 'ROLLED_BACK', decision: 'ROLLBACK'})]);
+const REFUSED_PREPARES = Object.freeze([
+  'PREPARE:participant_transaction_not_active',
+  'PREPARE:participant_transaction_not_active',
+  'PREPARE:participant_transaction_not_active',
+  'PREPARE:participant_transaction_not_active',
+  'ROLLBACK:ok']);
+
+function settlementFactsOf(facts) {
+  return {
+    transactionRow: facts.transactionRow,
+    settlementRowWrites: facts.participantRowWrites.filter((status) =>
+      status !== 'ACTIVE'),
+    participantRecords: facts.participantRecords,
+    committedProposals: facts.committedProposals,
+    appliedRows: facts.appliedRows,
+  };
+}
+
+test('kept: two writes staged at a real participant are begun once and ' +
+  'committed together', async () => {
+  const facts = await runRealParticipantScenario(
+    REAL_PARTICIPANT_SCENARIO.COMMITTED);
+  assert.equal(facts.beginsDelivered, 1, 'one BEGIN for both writes');
+  assert.deepEqual(facts.statements.map((answer) => answer.success),
+    [true, true]);
+  assert.deepEqual(facts.finished, {success: true, errorCode: null,
+    stage: null});
+  assert.deepEqual(settlementFactsOf(facts), {
+    transactionRow: {status: 'COMMITTED', decision: 'COMMIT'},
+    settlementRowWrites: ['PREPARED', 'COMMITTED'],
+    participantRecords: [{state: 'COMMITTED', decision: 'COMMIT'}],
+    committedProposals: ['PARTICIPANT_PREPARE', 'PARTICIPANT_DECISION'],
+    appliedRows: 2,
+  });
+});
+
+test('kept: a participant that never began (its BEGIN never arrived) ends ' +
+  'in one ROLLBACK with a tombstone and nothing applied', async () => {
+  const facts = await runRealParticipantScenario(
+    REAL_PARTICIPANT_SCENARIO.NEVER_BEGAN);
+  assert.equal(facts.beginsDelivered, 0, 'the participant never began');
+  assert.ok(facts.beginsUndelivered > 0, 'the BEGIN was attempted');
+  assert.deepEqual(facts.statements, [{success: false,
+    errorCode: 'INTERNAL_ERROR', stage: null}]);
+  assert.deepEqual(facts.finished, {success: false,
+    errorCode: 'DISTRIBUTED_PARTICIPANT_FAILURE', stage: 'PREPARING'});
+  assert.deepEqual(facts.finishAnswers, REFUSED_PREPARES,
+    'PREPARE is refused, never answered by a session the COMMIT opened');
+  assert.deepEqual(settlementFactsOf(facts), {
+    transactionRow: {status: 'ROLLED_BACK', decision: 'ROLLBACK'},
+    settlementRowWrites: ['FAILED', 'ROLLED_BACK'],
+    participantRecords: ROLLED_BACK_TOMBSTONE,
+    committedProposals: ['PARTICIPANT_DECISION'],
+    appliedRows: 0,
+  });
+});
+
+test('kept: a participant-leader change between enlistment and COMMIT is ' +
+  'not reopened by a BEGIN; the COMMIT ends in one ROLLBACK with nothing ' +
+  'applied', async () => {
+  const facts = await runRealParticipantScenario(
+    REAL_PARTICIPANT_SCENARIO.LOST_BEFORE_COMMIT);
+  assert.equal(facts.beginsDelivered, 1, 'no second BEGIN after the loss');
+  assert.deepEqual(facts.statements.map((answer) => answer.success),
+    [true, true]);
+  assert.deepEqual(facts.finished, {success: false,
+    errorCode: 'DISTRIBUTED_PARTICIPANT_FAILURE', stage: 'PREPARING'});
+  assert.deepEqual(facts.finishAnswers, REFUSED_PREPARES);
+  assert.deepEqual(settlementFactsOf(facts), {
+    transactionRow: {status: 'ROLLED_BACK', decision: 'ROLLBACK'},
+    settlementRowWrites: ['FAILED', 'ROLLED_BACK'],
+    participantRecords: ROLLED_BACK_TOMBSTONE,
+    committedProposals: ['PARTICIPANT_DECISION'],
+    appliedRows: 0,
+  });
+});
+
+test('kept: a participant-leader change between enlistment and ROLLBACK ' +
+  'ends in one ROLLBACK with a tombstone and nothing applied', async () => {
+  const facts = await runRealParticipantScenario(
+    REAL_PARTICIPANT_SCENARIO.LOST_BEFORE_ROLLBACK);
+  assert.equal(facts.beginsDelivered, 1);
+  assert.deepEqual(facts.finished, {success: true, errorCode: null,
+    stage: null});
+  assert.deepEqual(facts.finishAnswers, ['ROLLBACK:ok']);
+  assert.deepEqual(settlementFactsOf(facts), {
+    transactionRow: {status: 'ROLLED_BACK', decision: 'ROLLBACK'},
+    settlementRowWrites: ['ROLLED_BACK'],
+    participantRecords: ROLLED_BACK_TOMBSTONE,
+    committedProposals: ['PARTICIPANT_DECISION'],
+    appliedRows: 0,
+  });
+});
+
+// A BEGIN that fails is not a begun participant: the next statement begins it
+// again (one BEGIN delivered, after the failed ones) and the transaction
+// commits with that statement's write alone.
+test('kept: a participant whose BEGIN failed is begun again by the next ' +
+  'statement and the transaction commits (real participant)', async () => {
+  const facts = await runRealParticipantScenario(
+    REAL_PARTICIPANT_SCENARIO.BEGIN_FAILS_ONCE);
+  assert.ok(facts.beginsUndelivered > 0, 'the first BEGIN failed');
+  assert.equal(facts.beginsDelivered, 1, 'the next statement begins it once');
+  assert.deepEqual(facts.statements.map((answer) => answer.success),
+    [false, true]);
+  assert.deepEqual(facts.finished, {success: true, errorCode: null,
+    stage: null});
+  assert.deepEqual(facts.finishAnswers, ['PREPARE:ok', 'COMMIT:ok']);
+  assert.deepEqual(settlementFactsOf(facts), {
+    transactionRow: {status: 'COMMITTED', decision: 'COMMIT'},
+    settlementRowWrites: ['PREPARED', 'COMMITTED'],
+    participantRecords: [{state: 'COMMITTED', decision: 'COMMIT'}],
+    committedProposals: ['PARTICIPANT_PREPARE', 'PARTICIPANT_DECISION'],
+    appliedRows: 1,
+  });
+});
+
+test('kept: enlisted beside a sibling whose BEGIN succeeded, a participant ' +
+  'whose BEGIN failed is not marked begun: the next write begins it again ' +
+  'and the transaction commits (real participant)', async () => {
+  const facts = await runRealParticipantScenario(
+    REAL_PARTICIPANT_SCENARIO.SIBLING_ENLISTED_BEGIN_FAILS_ONCE);
+  assert.ok(facts.beginsUndelivered > 0, 'the real participant\'s BEGIN failed');
+  assert.equal(facts.beginsDelivered, 1, 'the next write begins it once');
+  assert.deepEqual(facts.statements.map((answer) => answer.success),
+    [false, true]);
+  assert.deepEqual(facts.siblingAnswers, ['BEGIN', 'PREPARE', 'COMMIT'],
+    'the sibling began once, prepared and committed');
+  assert.deepEqual(facts.finished, {success: true, errorCode: null,
+    stage: null});
+  assert.deepEqual(facts.finishAnswers, ['PREPARE:ok', 'COMMIT:ok']);
+  assert.deepEqual(settlementFactsOf(facts), {
+    transactionRow: {status: 'COMMITTED', decision: 'COMMIT'},
+    settlementRowWrites: ['PREPARED', 'PREPARED', 'COMMITTED', 'COMMITTED'],
+    participantRecords: [{state: 'COMMITTED', decision: 'COMMIT'}],
+    committedProposals: ['PARTICIPANT_PREPARE', 'PARTICIPANT_DECISION'],
+    appliedRows: 1,
+  });
+});
+
+const MANIFEST_MEMBERS = Object.freeze(['p1', 'p2']);
+const HELD_IN_DOUBT = 'TRANSACTION_DECISION_IN_DOUBT';
+
+function heldBeforeRefresh(participants, statuses) {
+  return {replayFailed: 1,
+    obligation: {participants, statuses},
+    clientCommit: {success: false, errorCode: HELD_IN_DOUBT,
+      decisionReadState: 'unavailable', participants}};
+}
+
+// After the refresh: the manifest's members, without PREPARE evidence; the
+// freeze write still fails, so the obligation stays held. Then one ROLLBACK.
+const HELD_AFTER_REFRESH = Object.freeze({
+  obligation: {participants: MANIFEST_MEMBERS, statuses: ['FAILED', 'FAILED']},
+  clientCommit: {success: false, errorCode: HELD_IN_DOUBT,
+    decisionReadState: 'absent', participants: MANIFEST_MEMBERS},
+});
+const HELD_RESOLUTION = Object.freeze({obligation: null, decision: 'ROLLBACK',
+  status: 'ROLLED_BACK', participantDecisions: [['ROLLBACK'], ['ROLLBACK']],
+  orphanedSessions: [], violations: []});
+
+test('red: a transaction restored from rows and held before its authoritative ' +
+  'refresh lists no participant (no participant row exists before the PREPARE ' +
+  'evidence); after the refresh it lists the manifest\'s participants and rolls ' +
+  'back as before (unchanged tree: the ACTIVE rows are listed)', async () => {
+  const facts = await runHeldObligationScenario({tables: TWO_TABLES});
+  assert.equal(facts.stopped, true);
+  assert.deepEqual(facts.manifest, MANIFEST_MEMBERS);
+  assert.deepEqual(facts.beforeRefresh, heldBeforeRefresh([], []));
+  assert.deepEqual(facts.afterRefresh, HELD_AFTER_REFRESH);
+  assert.deepEqual(facts.resolution, HELD_RESOLUTION);
+});
+
+test('kept: with the unchanged tree\'s ACTIVE rows planted (upgrade), the held ' +
+  'obligation lists them before the refresh; the refresh restores the ' +
+  'manifest\'s participants and the transaction rolls back identically',
+async () => {
+  const facts = await runHeldObligationScenario({tables: TWO_TABLES,
+    plantActiveRows: true});
+  assert.equal(facts.stopped, true);
+  assert.deepEqual(facts.beforeRefresh, heldBeforeRefresh(MANIFEST_MEMBERS,
+    ['ACTIVE', 'ACTIVE']));
+  assert.deepEqual(facts.afterRefresh, HELD_AFTER_REFRESH);
+  assert.deepEqual(facts.resolution, HELD_RESOLUTION);
 });
 
 test('kept: each participant is appended to the manifest before its first ' +
