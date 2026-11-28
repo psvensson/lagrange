@@ -7,13 +7,13 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "cf048b92d841c4c8c39873980c4346ed472fd8b101e29cf14b13a5b659cd5f5b"
+        "sha256": "6277e964496e36b65812ec380bb1a87098b54832905306bf73fd279086131d89"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "355d6eb423da9bae413e6d187321f7eb75fee31fbf9fc3d69413a6155acf3c02"
+        "sha256": "d7454e6715d0e08cd02e1cf53723edcf2941bc4130d80eaa25ac97d07b81fae5"
       },
       {
         "path": "test-output/analysis/madge-circular-src-scripts-test.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4004943,
-        "sha256": "3d457b73c8583b870fce8fb7d61ee07b426637fec18eb7c5cb284d08677406e8"
+        "bytes": 4006506,
+        "sha256": "7300c8d9f3d24d9f245226f48a41e6afe07604aab6981aabc40c43dcb47ea859"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "b039291e283f8f5889143620b383b8af58e1a68273425be8fd78d95a9aa0fddc"
+        "sha256": "835d9ba813b5e1103b2536831f29604732291e48f7df1c027c732ed720310b7d"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "cdac9d6978da1f0117649e2e9bf0dca7f27bd8838e64af9009d264675d1338c0"
+        "sha256": "1178f1383b9c7ae06660ca48b67ea70dadbaccd5fbb798745d15ca9d456dafcf"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "964a2ae27a47ad4760d19f61964fda6707b8678b8b3a66a3cfdf1d62139adf0b"
+    "inputDigest": "dadaa9ed26f1435b0d0d17e7efd0019350a3621fee229f4e7dcf5e8ca4cf5c55"
   },
   "reconciliation": {
     "complexity": {
@@ -73,22 +73,22 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "cf048b92d841c4c8c39873980c4346ed472fd8b101e29cf14b13a5b659cd5f5b"
+        "sha256": "6277e964496e36b65812ec380bb1a87098b54832905306bf73fd279086131d89"
       },
-      "declaredCount": 1679,
-      "observedCount": 1679,
-      "assignedCount": 1679
+      "declaredCount": 1667,
+      "observedCount": 1667,
+      "assignedCount": 1667
     },
     "cognitive": {
       "identity": {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "355d6eb423da9bae413e6d187321f7eb75fee31fbf9fc3d69413a6155acf3c02"
+        "sha256": "d7454e6715d0e08cd02e1cf53723edcf2941bc4130d80eaa25ac97d07b81fae5"
       },
-      "declaredCount": 155,
-      "observedCount": 155,
-      "assignedCount": 155
+      "declaredCount": 154,
+      "observedCount": 154,
+      "assignedCount": 154
     },
     "fileSize": {
       "authority": {
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "b039291e283f8f5889143620b383b8af58e1a68273425be8fd78d95a9aa0fddc"
+          "sha256": "835d9ba813b5e1103b2536831f29604732291e48f7df1c027c732ed720310b7d"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "cdac9d6978da1f0117649e2e9bf0dca7f27bd8838e64af9009d264675d1338c0"
+          "sha256": "1178f1383b9c7ae06660ca48b67ea70dadbaccd5fbb798745d15ca9d456dafcf"
         },
         "cloneGroups": 593,
         "duplicatedLines": 21051,
@@ -173,41 +173,41 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4004943,
-        "sha256": "3d457b73c8583b870fce8fb7d61ee07b426637fec18eb7c5cb284d08677406e8"
+        "bytes": 4006506,
+        "sha256": "7300c8d9f3d24d9f245226f48a41e6afe07604aab6981aabc40c43dcb47ea859"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "e9991290463fa18c40156941c5834f702764306b847cf080613321d7395a2e44",
-      "moduleCount": 6599,
-      "edgeCount": 40955,
+      "sourceDigest": "1d9fda3cfd054b93c3bb7f9d2ab513b17fbd3dae944b2a11123b9b57e9b25c62",
+      "moduleCount": 6600,
+      "edgeCount": 40971,
       "unresolvedCount": 40
     }
   },
   "assignment": {
-    "sourceSignalCount": 2369,
-    "assignedSignalCount": 2369,
-    "uniqueAssignmentCount": 2369,
-    "digest": "94d3840a7c64f818c1d5cd50d32e0e7cd4c3857169fa8ab3099738b23380a171"
+    "sourceSignalCount": 2356,
+    "assignedSignalCount": 2356,
+    "uniqueAssignmentCount": 2356,
+    "digest": "5efc6b12d3224634b6086264476fd8108e0d93053f35c3b63bfcee579b00258c"
   },
   "signalCounts": {
-    "cognitive": 155,
-    "complexity": 1679,
+    "cognitive": 154,
+    "complexity": 1667,
     "duplication": 441,
     "fileSize": 54,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1283,
+    "filesWithDebt": 1280,
     "rankedBoundaryCount": 111,
     "semanticBoundaryCount": 20,
     "fallbackBoundaryCount": 91,
     "declaredLogicalOwnerCount": 19,
     "unownedSourceBoundaryCount": 32,
-    "unownedSourceFileCount": 436,
+    "unownedSourceFileCount": 433,
     "childQuestCount": 16
   },
   "logicalOwnerAndAmbiguitySummary": {
@@ -621,9 +621,9 @@
     ],
     "contractAmbiguity": {
       "unownedSourceBoundaryCount": 32,
-      "unownedSourceFileCount": 436,
-      "unownedSourceSignalCount": 924,
-      "unownedSourceScore": 4241.8,
+      "unownedSourceFileCount": 433,
+      "unownedSourceSignalCount": 911,
+      "unownedSourceScore": 4185.8,
       "unownedSourceBoundaries": [
         {
           "boundary": "src/control-plane",
@@ -678,15 +678,15 @@
           "ownerAreas": [
             "src/partition"
           ],
-          "fileCount": 36,
-          "signalCount": 73,
-          "score": 340,
+          "fileCount": 33,
+          "signalCount": 60,
+          "score": 284,
           "topPaths": [
-            "src/partition/partition-membership-recovery-store.js",
             "src/partition/managed-workflow-record-store.js",
             "src/partition/managed-workflow-record-changes.js",
             "src/partition/partition-participant-transaction-session.js",
-            "src/partition/partition-participant-release-contract.js"
+            "src/partition/partition-participant-release-contract.js",
+            "src/partition/managed-merge-workflow-execution-gate-methods.js"
           ]
         },
         {
@@ -1303,24 +1303,24 @@
       "ownerAreas": [
         "src/partition"
       ],
-      "fileCount": 36,
-      "signalCount": 73,
-      "complexity": 65,
-      "cognitive": 4,
+      "fileCount": 33,
+      "signalCount": 60,
+      "complexity": 53,
+      "cognitive": 3,
       "oversizedFiles": 4,
       "duplicatedLines": 0,
       "cloneTouches": 0,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 358,
-      "importOut": 320,
-      "score": 340,
+      "importIn": 343,
+      "importOut": 299,
+      "score": 284,
       "topPaths": [
-        "src/partition/partition-membership-recovery-store.js",
         "src/partition/managed-workflow-record-store.js",
         "src/partition/managed-workflow-record-changes.js",
         "src/partition/partition-participant-transaction-session.js",
-        "src/partition/partition-participant-release-contract.js"
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/managed-merge-workflow-execution-gate-methods.js"
       ]
     },
     {
