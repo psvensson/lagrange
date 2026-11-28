@@ -77,9 +77,11 @@ function hasExpectedResetSequence(resets) {
   return true;
 }
 
-// Each dataset-reset event is emitted after its case finishes (Case 1 shares
-// the initial dataset with Case 2; durability emits its reset after pre-restart
-// setup/commit and right before the node restart).
+// Each dataset-reset event in EXPECTED_RESET_CASE_IDS is emitted when dataset
+// preparation finishes before the named case executes (Case 1 runs on the
+// initial dataset; resets[0] prepares Case 2 visibility, ..., resets[7]
+// prepares Case 9 durability before pre-restart commit, restart, recovery, and
+// pre-measurement workload reload).
 function derivePartsSec(run, tReadyMs, tMeasureStartMs, warmupSec) {
   const resets = arrayFilter(run.harnessEvents || [], (e) => e?.kind === DATASET_RESET_KIND);
   if (!hasExpectedResetSequence(resets) || tReadyMs === null || tMeasureStartMs === null) {
@@ -89,15 +91,15 @@ function derivePartsSec(run, tReadyMs, tMeasureStartMs, warmupSec) {
   if (arrayIncludes(times, null)) return null;
   const gateEndMs = tMeasureStartMs - ((warmupSec ?? 0) * MS_PER_SEC);
   return {
-    loadAndCases1To2Sec: diffSec(tReadyMs, times[0]),
-    case3PaymentSec: diffSec(times[0], times[1]),
-    case4OrderStatusSec: diffSec(times[1], times[2]),
-    case5DeliverySec: diffSec(times[2], times[3]),
-    case6StockLevelSec: diffSec(times[3], times[4]),
-    case7FailureAtomicitySec: diffSec(times[4], times[5]),
-    case8RetryableConflictSec: diffSec(times[5], times[6]),
-    case9aDurabilityPreRestartSec: diffSec(times[6], times[7]),
-    case9bDurabilityRestartReloadSec: round(Math.max(0, (gateEndMs - times[7]) / MS_PER_SEC),
+    case1NewOrderAndVisibilityResetSec: diffSec(tReadyMs, times[0]),
+    case2VisibilityAndPaymentResetSec: diffSec(times[0], times[1]),
+    case3PaymentAndOrderStatusResetSec: diffSec(times[1], times[2]),
+    case4OrderStatusAndDeliveryResetSec: diffSec(times[2], times[3]),
+    case5DeliveryAndStockLevelResetSec: diffSec(times[3], times[4]),
+    case6StockLevelAndFailureAtomicityResetSec: diffSec(times[4], times[5]),
+    case7FailureAtomicityAndRetryableConflictResetSec: diffSec(times[5], times[6]),
+    case8RetryableConflictAndDurabilityResetSec: diffSec(times[6], times[7]),
+    case9DurabilityAndWorkloadReloadSec: round(Math.max(0, (gateEndMs - times[7]) / MS_PER_SEC),
       SEC_DIGITS),
   };
 }

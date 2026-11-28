@@ -62,8 +62,8 @@ const PG_SYNC_STANDBYS_LABEL =
 // The 14 advertised configurations. `advertisedLabel` is what earlier pages
 // called the configuration; `label` describes what the deployer starts.
 const ADVERTISED_TARGETS = Object.freeze(arrayMap([
-  [T.LAGRANGE, 'Lagrange 0.4.0 (3 nodes)', 'Lagrange', 'distributed-native', DETAIL.TIDB, 3],
-  [T.LAGRANGE_5, 'Lagrange 0.4.0 (5 nodes, RF=3 configured)', 'Lagrange (5-Node RF=3)',
+  [T.LAGRANGE, 'Lagrange 0.4.2 (3 nodes)', 'Lagrange', 'distributed-native', DETAIL.TIDB, 3],
+  [T.LAGRANGE_5, 'Lagrange 0.4.2 (5 nodes, RF=3 configured)', 'Lagrange (5-Node RF=3)',
     'distributed-native-scaleout', DETAIL.SCALEOUT, 5],
   [T.TIDB, 'TiDB + TiKV v8.5.8', 'TiDB + TiKV', 'distributed-sql', DETAIL.TIDB, 3],
   [T.PG_SINGLE, 'PostgreSQL 17 (single primary)',
@@ -133,12 +133,17 @@ function requiredHostCount(targetId, explicit) {
 }
 
 function claim(targetId, scenario, subkind, claimKind, forensicReceiptIds, options = {}) {
+  const baseClaimKey = `${targetId}/${scenario}/${subkind}`;
+  const claimKey = options.claimKeySuffix ?
+    `${baseClaimKey}@${options.claimKeySuffix}` : baseClaimKey;
   return Object.freeze({
-    claimKey: `${targetId}/${scenario}/${subkind}`,
+    claimKey,
     targetId, scenario, subkind, claimKind,
     minDistinctHosts: requiredHostCount(targetId, options.minDistinctHosts),
     forensicReceiptIds: Object.freeze(forensicReceiptIds),
     declared: options.declared ?? null,
+    requiredVersion: options.requiredVersion ?? null,
+    requiredRevision: options.requiredRevision ?? null,
   });
 }
 
@@ -175,7 +180,7 @@ function buildTargetClaims(targetId) {
 }
 
 const SCALEOUT_ITEMS = Object.freeze([
-  [T.LAGRANGE, 'Lagrange 0.4.0'],
+  [T.LAGRANGE, 'Lagrange 0.4.2'],
   [T.TIDB, 'TiDB + TiKV v8.5.8'],
   [T.CITUS_SQL, 'Citus 13 (Sharded SQL + App)'],
   [T.YUGABYTE_YSQL, 'YugabyteDB 2024.2 (YSQL + App)'],
@@ -284,6 +289,17 @@ function milestone(rowId, label, claims) {
   return row(rowId, label, claims);
 }
 
+const MILESTONE_V042_SMOKE_CLAIM = Object.freeze({
+  claimKeySuffix: 'v0.4.2-1b021c220',
+  requiredVersion: '0.4.2',
+  requiredRevision: '1b021c2203825b8bdd5f829bea9c7b2885e2c5a2',
+});
+const MILESTONE_V040_SMOKE_CLAIM = Object.freeze({
+  claimKeySuffix: 'v0.4.0-a23d0dfc0',
+  requiredVersion: '0.4.0',
+  requiredRevision: 'a23d0dfc00170dd5e317aa0463b3e8f66c981e41',
+});
+
 function evolutionRows(targetClaims) {
   const l3 = targetClaims.get(T.LAGRANGE);
   const l5 = targetClaims.get(T.LAGRANGE_5);
@@ -291,11 +307,16 @@ function evolutionRows(targetClaims) {
   const l4B = claim(T.LAGRANGE_4, BENCHMARK_SCENARIO.B, SUBKIND.MAIN,
     CLAIM_KIND.DECISION_THROUGHPUT, [`receipt-${T.LAGRANGE_4}-scenario-b`],
     {declared: BLOCKED_LAGRANGE_B});
+  const v042SmokeA = claim(T.LAGRANGE, BENCHMARK_SCENARIO.A, SUBKIND.SMOKE,
+    CLAIM_KIND.THROUGHPUT, [], MILESTONE_V042_SMOKE_CLAIM);
+  const v040SmokeA = claim(T.LAGRANGE, BENCHMARK_SCENARIO.A, SUBKIND.SMOKE,
+    CLAIM_KIND.THROUGHPUT, [], MILESTONE_V040_SMOKE_CLAIM);
   const scenarioCols = (a, b, c) => ({scenarioA: a, scenarioB: b, scenarioC: c});
   return [
+    milestone('v0.4.2-1b021c220-3node-smoke', 'v0.4.2 @ 1b021c220, 3 nodes (Scenario A smoke)',
+      scenarioCols(v042SmokeA, l3['scenarioB/one-remote-stage'], l3['scenarioC/fresh-0ms'])),
     milestone('v0.4.0-a23d0dfc0-3node-smoke', 'v0.4.0 @ a23d0dfc0, 3 nodes (Scenario A smoke)',
-      scenarioCols(l3['scenarioA/smoke'], l3['scenarioB/one-remote-stage'],
-        l3['scenarioC/fresh-0ms'])),
+      scenarioCols(v040SmokeA, l3['scenarioB/one-remote-stage'], l3['scenarioC/fresh-0ms'])),
     milestone('v0.4.0-3node', 'v0.4.0, 3 nodes', scenarioCols(l3.scenarioA,
       l3['scenarioB/one-remote-stage'], l3['scenarioC/fresh-0ms'])),
     milestone('v0.4.0-4node', 'v0.4.0, 4 nodes', scenarioCols(l4.scenarioA, l4B,

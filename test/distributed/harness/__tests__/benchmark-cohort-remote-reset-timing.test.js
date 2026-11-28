@@ -146,4 +146,12 @@ test('remote-reset-timing-boundary: executeRemoteGateAction and createSemanticGa
     assert.equal(event.durationMs, expectedReset.resetDurationMs);
     assert.equal(event.seedLoadDurationMs, expectedReset.seedLoadDurationMs);
   }
+  assert.equal(staged.gate.cases.length, OLTP_SCENARIO_A_PROOF_CASES.length);
+  for (const gateCase of staged.gate.cases) {
+    assert.equal(typeof gateCase.startedAt, 'string');
+    assert.equal(typeof gateCase.endedAt, 'string');
+    assert.equal(gateCase.startedAt, lateControllerIso);
+    assert.equal(gateCase.endedAt, lateControllerIso);
+    assert.equal(gateCase.durationMs, 0);
+  }
 });

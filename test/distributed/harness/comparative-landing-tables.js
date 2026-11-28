@@ -120,15 +120,15 @@ const PHASE_SPEED_HEADERS = Object.freeze([
 
 const PART_SPEED_HEADERS = Object.freeze([
   'System / Configuration',
-  'Part 1: Load + Cases 1-2 (New-Order & Visibility + Reset) (s)',
-  'Part 2: Case 3 (Payment + Reset) (s)',
-  'Part 3: Case 4 (Order-Status + Reset) (s)',
-  'Part 4: Case 5 (Delivery + Reset) (s)',
-  'Part 5: Case 6 (Stock-Level + Reset) (s)',
-  'Part 6: Case 7 (Failure-Atomicity + Reset) (s)',
-  'Part 7: Case 8 (Retryable-Conflict + Reset) (s)',
-  'Part 8: Case 9a (Durability Pre-Restart Setup & Reset) (s)',
-  'Part 9: Case 9b (Durability Restart, Recovery & Workload Reload) (s)',
+  'Part 1: Initial Load + Case 1 (New-Order) + Case 2 (Visibility) Reset (s)',
+  'Part 2: Case 2 (Visibility) + Case 3 (Payment) Reset (s)',
+  'Part 3: Case 3 (Payment) + Case 4 (Order-Status) Reset (s)',
+  'Part 4: Case 4 (Order-Status) + Case 5 (Delivery) Reset (s)',
+  'Part 5: Case 5 (Delivery) + Case 6 (Stock-Level) Reset (s)',
+  'Part 6: Case 6 (Stock-Level) + Case 7 (Failure-Atomicity) Reset (s)',
+  'Part 7: Case 7 (Failure-Atomicity) + Case 8 (Retryable-Conflict) Reset (s)',
+  'Part 8: Case 8 (Retryable-Conflict) + Case 9 (Durability) Reset (s)',
+  'Part 9: Case 9 (Durability, Restart, Recovery & Workload Reload) (s)',
   'Part 10: Warmup (10 txns) (s)',
   'Part 11: Measured Workload (100 txns) (s)',
 ]);
@@ -137,20 +137,29 @@ function fmtSec(value, digits = 2) {
   return typeof value === 'number' ? `${formatNum(value, digits)} s` : '-';
 }
 
+function resolveObservedTargetLabel(target, cell) {
+  const reportedVersion = cell?.metrics?.observedIdentity?.reportedVersion;
+  if (typeof reportedVersion !== 'string' || !/^\d+\.\d+\.\d+$/u.test(reportedVersion)) {
+    return target.label;
+  }
+  return stringReplace(target.label, /^(Lagrange\s+)\d+\.\d+\.\d+/u, `$1${reportedVersion}`);
+}
+
 function buildPhaseSpeedRow(target, claimKey) {
   const cell = target.claims[claimKey];
   if (!cell) throw new Error(`${target.label}/${claimKey}: no admission cell`);
+  const label = resolveObservedTargetLabel(target, cell);
   const t = cell.metrics?.runs?.[0]?.timingsSec;
   if (!t) {
     return {
       status: cell.status,
-      values: [target.label, '-', '-', '-', '-', '-', '-', '-', '-'],
+      values: [label, '-', '-', '-', '-', '-', '-', '-', '-'],
     };
   }
   return {
     status: cell.status,
     values: [
-      target.label,
+      label,
       fmtSec(t.totalScenarioSec),
       fmtSec(t.clusterReadySec),
       fmtSec(t.semanticGateTotalSec),
@@ -166,27 +175,28 @@ function buildPhaseSpeedRow(target, claimKey) {
 function buildPartSpeedRow(target, claimKey) {
   const cell = target.claims[claimKey];
   if (!cell) throw new Error(`${target.label}/${claimKey}: no admission cell`);
+  const label = resolveObservedTargetLabel(target, cell);
   const t = cell.metrics?.runs?.[0]?.timingsSec;
   const p = t?.partsSec;
   if (!t || !p) {
     return {
       status: cell.status,
-      values: [target.label, '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-'],
+      values: [label, '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-'],
     };
   }
   return {
     status: cell.status,
     values: [
-      target.label,
-      fmtSec(p.loadAndCases1To2Sec),
-      fmtSec(p.case3PaymentSec),
-      fmtSec(p.case4OrderStatusSec),
-      fmtSec(p.case5DeliverySec),
-      fmtSec(p.case6StockLevelSec),
-      fmtSec(p.case7FailureAtomicitySec),
-      fmtSec(p.case8RetryableConflictSec),
-      fmtSec(p.case9aDurabilityPreRestartSec),
-      fmtSec(p.case9bDurabilityRestartReloadSec),
+      label,
+      fmtSec(p.case1NewOrderAndVisibilityResetSec),
+      fmtSec(p.case2VisibilityAndPaymentResetSec),
+      fmtSec(p.case3PaymentAndOrderStatusResetSec),
+      fmtSec(p.case4OrderStatusAndDeliveryResetSec),
+      fmtSec(p.case5DeliveryAndStockLevelResetSec),
+      fmtSec(p.case6StockLevelAndFailureAtomicityResetSec),
+      fmtSec(p.case7FailureAtomicityAndRetryableConflictResetSec),
+      fmtSec(p.case8RetryableConflictAndDurabilityResetSec),
+      fmtSec(p.case9DurabilityAndWorkloadReloadSec),
       fmtSec(t.warmupSec),
       fmtSec(t.workloadDrainSec),
     ],

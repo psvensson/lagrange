@@ -1093,6 +1093,17 @@ function isReadinessExhaustedRun(run) {
     run.observations.runStatus === BENCHMARK_RUN_STATUS.SETUP_FAILED;
 }
 
+function checkClaimRequiredIdentity(run, claim) {
+  const requiredRevision = claim.requiredRevision ?? null;
+  const requiredVersion = claim.requiredVersion ?? null;
+  const revisionMismatch = requiredRevision !== null &&
+    run.identity?.harness?.gitCommit !== requiredRevision;
+  const products = run.identity?.products || [];
+  const versionMismatch = requiredVersion !== null &&
+    (products.length === 0 || arraySome(products, (p) => p.reportedVersion !== requiredVersion));
+  return revisionMismatch || versionMismatch ? [ADMISSION_REASON.PRODUCT_IDENTITY_MISMATCH] : [];
+}
+
 function checkRun(entry, claim, context) {
   const run = entry.run;
   const reasons = [];
@@ -1106,8 +1117,8 @@ function checkRun(entry, claim, context) {
     reasons.push(ADMISSION_REASON.RAW_DIGEST_MISMATCH);
   }
   const header = context.campaignHeaders.get(run.campaignId) || null;
-  reasons.push(...checkIdentityAgainstHeader(run, header), ...checkProducts(run),
-    ...checkExecution(run));
+  reasons.push(...checkIdentityAgainstHeader(run, header),
+    ...checkClaimRequiredIdentity(run, claim), ...checkProducts(run), ...checkExecution(run));
   if (hasWindow(run) && run.observations.accounting.issued === 0) {
     reasons.push(ADMISSION_REASON.NO_ISSUED_OPERATIONS);
   }
@@ -1223,15 +1234,33 @@ function failureReasons(entries, accounting) {
   return reasons;
 }
 
+function observedProductVersionOf(products) {
+  if (!Array.isArray(products)) return null;
+  for (const product of products) {
+    const ver = nonEmptyTextOrNull(product?.reportedVersion);
+    if (ver !== null && !isFixtureReportedVersion(ver)) return ver;
+  }
+  return null;
+}
+
+function deriveObservedIdentity(entries) {
+  const firstRun = entries[0]?.run;
+  return {
+    reportedVersion: observedProductVersionOf(firstRun?.identity?.products),
+    gitCommit: nonEmptyTextOrNull(firstRun?.identity?.harness?.gitCommit),
+  };
+}
+
 function admittedCell(claim, entries, evidence, defectIds, notes) {
   const runMetrics = arrayMap(entries, (e) => deriveRunMetrics(e.run));
   const accounting = sumAccounting(runMetrics);
   const profileClass = entries[0].run.plan.profileClass;
+  const observedIdentity = deriveObservedIdentity(entries);
   const setupFailures = arrayMap(arrayFilter(entries, (e) => e.run.observations.setup),
     (e) => ({runId: e.run.runId, ...e.run.observations.setup,
       ...(isReadinessExhaustedRun(e.run) ? {readinessDenial: readinessDenialOf(e.run)} : {})}));
-  const counts = {profileClass, sufficiencyRuleId: SUFFICIENCY_RULE.id, accounting,
-    runs: arrayMap(runMetrics, countsOnly), setupFailures, capacity: null};
+  const counts = {profileClass, sufficiencyRuleId: SUFFICIENCY_RULE.id, observedIdentity,
+    accounting, runs: arrayMap(runMetrics, countsOnly), setupFailures, capacity: null};
   const failed = failureReasons(entries, accounting);
   if (failed.length > 0) {
     return buildCell(claim, CLAIM_CELL_STATUS.PRODUCT_FAILURE,
@@ -1293,6 +1322,13 @@ function partitionByLedger(entries, campaignHeaders, invalidations) {
   return {live, invalidated};
 }
 
+function matchesClaimRunSelection(entry, claim) {
+  const run = entry.run;
+  if (run?.targetId !== claim.targetId || run?.subkind !== claim.subkind) return false;
+  const requiredRevision = claim.requiredRevision ?? null;
+  return requiredRevision === null || run?.identity?.harness?.gitCommit === requiredRevision;
+}
+
 /**
  * Admit one claim.
  * @param {{claim: Object, runs: Array<{file: string, run: Object}>,
@@ -1302,8 +1338,7 @@ function partitionByLedger(entries, campaignHeaders, invalidations) {
  */
 function admitClaim({claim, runs, campaignHeaders, retainedReferences, invalidations}) {
   const forensic = forensicEvidence(claim, retainedReferences, invalidations);
-  const entries = arrayFilter(runs, (e) =>
-    e.run?.targetId === claim.targetId && e.run?.subkind === claim.subkind);
+  const entries = arrayFilter(runs, (e) => matchesClaimRunSelection(e, claim));
   const {live, invalidated} = partitionByLedger(entries, campaignHeaders, invalidations);
   if (live.length === 0) return cellWithoutLiveRuns(claim, forensic, invalidated);
   const semanticProofIds = unique(arrayMap(live,

@@ -678,23 +678,18 @@ async function executeRemotePgCase(req, overrides) {
   let adapter = null;
   try {
     const outcome = await executor({
-      context,
+      context, cluster: null,
       options: {
-        createAdapter,
-        prepareContext: async () => context,
+        createAdapter, prepareContext: async () => context,
         persistentStorage: req.persistentStorage,
         ...pgCaseObserverOptions(overrides.createPgClient),
       },
-      cluster: null,
     });
     adapter = outcome.adapter;
     const evidence = buildProofEvidence(outcome);
     return {
-      evaluation: outcome.evaluation,
-      proofRecord: evidence.proofRecord,
-      evidence,
-      datasetPrepared: true,
-      resetOutcome: adapter?.schemaProvisioning ?? null,
+      evaluation: outcome.evaluation, proofRecord: evidence.proofRecord, evidence,
+      datasetPrepared: true, resetOutcome: adapter?.schemaProvisioning ?? null,
     };
   } finally {
     await closePgAdapterQuietly(adapter, cleanupDiagnostics);
@@ -707,11 +702,8 @@ async function executeRemotePgDurabilityBefore(req, overrides) {
   const definition = buildScenarioADurabilityCase();
   const payment = buildScenarioAPaymentCase();
   const adapter = await createAndValidateAdapter({
-    createAdapter,
-    context,
-    workload: definition.identity.workload,
-    expectedDatasetSha256: definition.identity.datasetSha256,
-    proofCaseId: DURABILITY_CASE_ID,
+    createAdapter, context, workload: definition.identity.workload,
+    expectedDatasetSha256: definition.identity.datasetSha256, proofCaseId: DURABILITY_CASE_ID,
   });
   const cleanupDiagnostics = [];
   try {
@@ -720,22 +712,15 @@ async function executeRemotePgDurabilityBefore(req, overrides) {
     });
     const clientOpt = overrides.createPgClient ? {createClient: overrides.createPgClient} : {};
     const paymentBeforeRestart = await observeLagrangePaymentState({
-      endpoint: context.endpoint,
-      connection: context.connection,
-      operation: payment.identity.operation,
-      ...clientOpt,
+      endpoint: context.endpoint, connection: context.connection,
+      operation: payment.identity.operation, ...clientOpt,
     });
     const stateBeforeRestart = await observeLagrangeOltpStateSnapshot({
-      endpoint: context.endpoint,
-      connection: context.connection,
-      ...clientOpt,
+      endpoint: context.endpoint, connection: context.connection, ...clientOpt,
     });
     return {
-      paidCents: toNumber(retryOutcome.result?.paidCents),
-      retryEvidence: retryOutcome.evidence,
-      paymentBeforeRestart,
-      stateBeforeRestart,
-      datasetPrepared: true,
+      paidCents: toNumber(retryOutcome.result?.paidCents), retryEvidence: retryOutcome.evidence,
+      paymentBeforeRestart, stateBeforeRestart, datasetPrepared: true,
       resetOutcome: adapter?.schemaProvisioning ?? null,
     };
   } finally {
@@ -749,72 +734,52 @@ async function executeRemotePgDurabilityAfter(req, overrides) {
   const payment = buildScenarioAPaymentCase();
   const clientOpt = overrides.createPgClient ? {createClient: overrides.createPgClient} : {};
   const paymentAfterRestart = await observeLagrangePaymentState({
-    endpoint: context.endpoint,
-    connection: context.connection,
-    operation: payment.identity.operation,
-    ...clientOpt,
+    endpoint: context.endpoint, connection: context.connection,
+    operation: payment.identity.operation, ...clientOpt,
   });
   const stateAfterRestart = await observeLagrangeOltpStateSnapshot({
-    endpoint: context.endpoint,
-    connection: context.connection,
-    ...clientOpt,
+    endpoint: context.endpoint, connection: context.connection, ...clientOpt,
   });
   const paymentObservation = objectFreeze({
-    paidCents: req.before.paidCents,
-    ...paymentAfterRestart,
+    paidCents: req.before.paidCents, ...paymentAfterRestart,
   });
   const evaluation = evaluateScenarioADurabilityObservation({
-    commitAcknowledged: true,
-    paymentObservation,
+    commitAcknowledged: true, paymentObservation,
     stateBeforeRestartSha256: req.before.stateBeforeRestart.stateSha256,
-    stateAfterRestartSha256: stateAfterRestart.stateSha256,
-    faultEvidence: req.faultEvidence,
+    stateAfterRestartSha256: stateAfterRestart.stateSha256, faultEvidence: req.faultEvidence,
   });
   const payload = buildBasePayload({
-    evidenceId: `${req.system}-scenario-a-durability`,
-    definition,
-    adapter: null,
-    context,
+    evidenceId: `${req.system}-scenario-a-durability`, definition, adapter: null, context,
     extra: {
-      operation: definition.identity.operation,
-      retryEvidence: req.before.retryEvidence ?? null,
-      paymentBeforeRestart: req.before.paymentBeforeRestart,
-      paymentAfterRestart,
+      operation: definition.identity.operation, retryEvidence: req.before.retryEvidence ?? null,
+      paymentBeforeRestart: req.before.paymentBeforeRestart, paymentAfterRestart,
       stateBeforeRestartSha256: req.before.stateBeforeRestart.stateSha256,
-      stateAfterRestartSha256: stateAfterRestart.stateSha256,
-      faultEvidence: req.faultEvidence,
+      stateAfterRestartSha256: stateAfterRestart.stateSha256, faultEvidence: req.faultEvidence,
       evaluation,
     },
   });
   const evidence = buildProofEvidence({
-    payload,
-    proofIds: OLTP_SCENARIO_A_DURABILITY_PROOF_IDS,
-    evaluation,
+    payload, proofIds: OLTP_SCENARIO_A_DURABILITY_PROOF_IDS, evaluation,
   });
   return {evaluation, proofRecord: evidence.proofRecord, evidence};
 }
-
 
 async function executeRemoteTiDbCase(req, overrides) {
   const caseId = ownField(req, 'caseId');
   const executor = ownField(TIDB_CASE_EXECUTORS, caseId);
   if (!executor) throw new Error(`unknown remote TiDB Scenario A case ${caseId}`);
   return executor({
-    connection: req.connection,
-    binding: req.binding,
+    connection: req.connection, binding: req.binding,
     createMysqlConnection: ownField(overrides, 'createMysqlConnection') ?? null,
   });
 }
 
 async function executeRemoteTiDbDurabilityCleanup(req, overrides) {
   const createConnection = mysqlConnectionFactoryOf(
-    req.connection,
-    ownField(overrides, 'createMysqlConnection') ?? null,
+    req.connection, ownField(overrides, 'createMysqlConnection') ?? null,
   );
   await dropTiDbDatabase(
-    req.connection.endpoint,
-    TIDB_DATABASE_BY_CASE[DURABILITY_CASE_ID],
-    createConnection,
+    req.connection.endpoint, TIDB_DATABASE_BY_CASE[DURABILITY_CASE_ID], createConnection,
   );
   return {cleanedUp: true};
 }
@@ -859,35 +824,37 @@ function durabilityPreconditionResult(proofCase, persistentStorage, restartProdu
   if (proofCase.id !== DURABILITY_CASE_ID) return null;
   if (persistentStorage === false) {
     return buildCanonicalSemanticGateCaseRecord({
-      proofCase,
-      binding,
-      status: 'failed',
+      proofCase, binding, status: 'failed',
       failureKind: OLTP_SCENARIO_A_PROOF_FAILURE_KIND.PROBE_INAPPLICABLE,
       failureReasons: ['durability_requires_persistent_storage'],
     });
   }
   if (!restartProduct) {
     return buildCanonicalSemanticGateCaseRecord({
-      proofCase,
-      binding,
-      status: 'not-executed',
-      reason: 'caller-supplied-no-restart-capability',
+      proofCase, binding, status: 'not-executed', reason: 'caller-supplied-no-restart-capability',
     });
   }
   return null;
 }
 
+function withCaseExecutionTiming(caseRecord, startedAtMs, endedAtMs) {
+  if (!isRecordObject(caseRecord) || !numberIsFinite(startedAtMs) || !numberIsFinite(endedAtMs)) {
+    return caseRecord;
+  }
+  return objectFreeze({
+    ...caseRecord,
+    startedAt: dateToISOString(new DateConstructor(startedAtMs)),
+    endedAt: dateToISOString(new DateConstructor(endedAtMs)),
+    durationMs: Math.max(0, endedAtMs - startedAtMs),
+  });
+}
+
 async function recordCaseOutcome({result, proofCase, system, outcome, evidenceDir}) {
   const evidencePath = await persistGateArtifact(
-    evidenceDir,
-    `scenario-a-${proofCase.id}-${system}.json`,
-    outcome.evidence,
+    evidenceDir, `scenario-a-${proofCase.id}-${system}.json`, outcome.evidence,
   );
   return buildCanonicalSemanticGateCaseRecord({
-    proofCase,
-    binding: result.binding,
-    outcome,
-    evidencePath,
+    proofCase, binding: result.binding, outcome, evidencePath,
     classifyFailure: classifyCaseFailure,
     ...(result.cleanupError !== undefined ? {cleanupError: result.cleanupError} : {}),
   });
@@ -895,25 +862,16 @@ async function recordCaseOutcome({result, proofCase, system, outcome, evidenceDi
 
 async function recordCaseError({result, proofCase, system, error, evidenceDir}) {
   const baseErrored = buildCanonicalSemanticGateCaseRecord({
-    proofCase,
-    binding: result.binding,
-    status: 'errored',
-    error: errorText(error),
+    proofCase, binding: result.binding, status: 'errored', error: errorText(error),
     failureKind: OLTP_SCENARIO_A_PROOF_FAILURE_KIND.EVIDENCE_INSUFFICIENT,
     failureReasons: ['case_errored'],
     ...(result.cleanupError !== undefined ? {cleanupError: result.cleanupError} : {}),
   });
   const evidencePath = await persistGateArtifact(
-    evidenceDir,
-    `scenario-a-${proofCase.id}-${system}.json`,
-    baseErrored,
+    evidenceDir, `scenario-a-${proofCase.id}-${system}.json`, baseErrored,
   );
-  if (evidencePath === null) return baseErrored;
-  return buildCanonicalSemanticGateCaseRecord({
-    ...baseErrored,
-    proofCase,
-    evidencePath,
-  });
+  return evidencePath === null ?
+    baseErrored : buildCanonicalSemanticGateCaseRecord({...baseErrored, proofCase, evidencePath});
 }
 
 function notifyCaseDatasetPrepared(onCaseDatasetPrepared, caseId, outcome) {
@@ -957,6 +915,8 @@ async function runRemotePgWireCase({proofCase, system, connection, binding, pers
   const precondition = durabilityPreconditionResult(
     proofCase, persistentStorage, restartProduct, binding);
   if (precondition) return precondition;
+  const clock = resolveGateClock(caseControl.nowFn);
+  const startedAtMs = clock();
   const result = {caseId: proofCase.id, proofIds: proofCase.proofIds, binding};
   let recorded;
   try {
@@ -984,7 +944,7 @@ async function runRemotePgWireCase({proofCase, system, connection, binding, pers
     recorded = await recordCaseError({result, proofCase, system, error, evidenceDir});
   }
   assertSemanticGateActive({...caseControl, stage: 'after-case'});
-  return recorded;
+  return withCaseExecutionTiming(recorded, startedAtMs, clock());
 }
 
 function summarizeCasesToGate(system, cases) {
@@ -1081,6 +1041,8 @@ async function runTiDbExecutedCase({proofCase, connection, binding, persistentSt
   const precondition = durabilityPreconditionResult(
     proofCase, persistentStorage, restartProduct, binding);
   if (precondition) return precondition;
+  const clock = resolveGateClock(baseControl.nowFn);
+  const startedAtMs = clock();
   const result = {caseId: proofCase.id, proofIds: proofCase.proofIds, binding};
   try {
     const outcome = await executeTiDbCaseOutcome({
@@ -1088,15 +1050,15 @@ async function runTiDbExecutedCase({proofCase, connection, binding, persistentSt
       createMysqlConnection, rawCreateMysqlConnection, result, gateControl, onCaseDatasetPrepared,
     });
     assertSemanticGateActive({...baseControl, stage: 'case-complete', caseId: proofCase.id});
-    return await recordCaseOutcome({
+    return withCaseExecutionTiming(await recordCaseOutcome({
       result, proofCase, system: SYSTEM.TIDB_TIKV, outcome, evidenceDir,
-    });
+    }), startedAtMs, clock());
   } catch (error) {
     assertSemanticGateActive({...baseControl, stage: 'case-error', caseId: proofCase.id});
     if (isGateAbortError(error, gateControl?.signal)) throw error;
-    return await recordCaseError({
+    return withCaseExecutionTiming(await recordCaseError({
       result, proofCase, system: SYSTEM.TIDB_TIKV, error, evidenceDir,
-    });
+    }), startedAtMs, clock());
   }
 }
 
@@ -1378,6 +1340,21 @@ function createStageProductRestarter({
   };
 }
 
+function attachStageCaseTimings(gate, caseStartsById, caseEndsById, fallbackStartMs,
+  fallbackEndMs) {
+  if (!isRecordObject(gate) || !arrayIsArray(gate.cases)) return gate;
+  const timedCases = arrayMap(gate.cases, (entry) => {
+    if (!isRecordObject(entry) || ownField(entry, 'startedAt') !== undefined) return entry;
+    const status = ownField(entry, 'status');
+    if (status === 'not-executed' || status === 'skipped') return entry;
+    const caseId = ownField(entry, 'caseId');
+    const startMs = mapGet(caseStartsById, caseId) ?? fallbackStartMs;
+    const endMs = mapGet(caseEndsById, caseId) ?? fallbackEndMs;
+    return withCaseExecutionTiming(entry, startMs, endMs);
+  });
+  return objectFreeze({...gate, cases: objectFreeze(timedCases)});
+}
+
 /**
  * Create the Scenario A semantic-gate execution stage for a campaign run.
  */
@@ -1417,6 +1394,9 @@ function createSemanticGateStage({journey, tidbJourney = null, _redeploy, sshRun
     }
     const events = [];
     const current = deployment;
+    const caseStartsById = new MapConstructor();
+    const caseEndsById = new MapConstructor();
+    let activeCaseId = null;
     let casesStarted = 0;
     let preparedCases = 0;
     const hasOuterReset = hasOuterDatasetReset(run);
@@ -1431,31 +1411,27 @@ function createSemanticGateStage({journey, tidbJourney = null, _redeploy, sshRun
       assertSemanticGateActive(resetControl);
       const resetEndedAt = at();
       arrayPush(events, {
-        kind: EVENT.DATASET_RESET,
-        at: resetEndedAt,
-        startedAt: resetStartedAt,
-        endedAt: resetEndedAt,
-        caseId,
-        method: datasetResetMethodForSystem(run.system),
+        kind: EVENT.DATASET_RESET, at: resetEndedAt, startedAt: resetStartedAt,
+        endedAt: resetEndedAt, caseId, method: datasetResetMethodForSystem(run.system),
       });
     };
     const onCaseDatasetPrepared = ({caseId, adapter, resetOutcome}) => {
       preparedCases += 1;
       if (!hasOuterReset && preparedCases > 1) {
-        arrayPush(
-          events,
-          buildPreparedCaseDatasetResetEvent({
-            caseId, system: run.system, adapter, resetOutcome, at,
-          }),
-        );
+        arrayPush(events, buildPreparedCaseDatasetResetEvent({
+          caseId, system: run.system, adapter, resetOutcome, at,
+        }));
       }
     };
     const beforeCase = async ({caseId}) => {
       assertSemanticGateActive({...gateControl, stage: 'before-case', caseId});
+      if (activeCaseId !== null) mapSet(caseEndsById, activeCaseId, now());
       casesStarted += 1;
-      if (casesStarted === 1) return null;
-      await reset(caseId);
-      return {connection: connectionOf(current), binding: bindingOf(manifest, current)};
+      if (casesStarted > 1) await reset(caseId);
+      activeCaseId = caseId;
+      mapSet(caseStartsById, caseId, now());
+      return casesStarted === 1 ?
+        null : {connection: connectionOf(current), binding: bindingOf(manifest, current)};
     };
     const restartProduct = createStageProductRestarter({
       run, current, gateControl, effectiveDeadlineAtMs, effectiveSignal, now, opts,
@@ -1471,10 +1447,16 @@ function createSemanticGateStage({journey, tidbJourney = null, _redeploy, sshRun
     };
     let gate = null;
     try {
+      const fallbackStartMs = now();
       gate = await dispatchStageSemanticGate({
         run, gateArgs, gateControl, tidbJourney, journey, trackedSshRun, opts, loadGeneratorHost,
         createMysqlConnection,
       });
+      const fallbackEndMs = now();
+      if (activeCaseId !== null) mapSet(caseEndsById, activeCaseId, fallbackEndMs);
+      gate = attachStageCaseTimings(
+        gate, caseStartsById, caseEndsById, fallbackStartMs, fallbackEndMs,
+      );
       assertSemanticGateActive({...gateControl, stage: 'complete'});
       if (run.system === SYSTEM.LAGRANGE && hasOuterReset) await reset(BEFORE_MEASUREMENT);
       return {gate, deployment: current, events};
