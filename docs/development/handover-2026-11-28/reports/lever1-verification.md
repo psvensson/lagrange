@@ -1,15 +1,16 @@
 # Independent Verification Report: Lever 1 (Coordinator-Row Propagation Stop)
 
-VERDICT: **approve** (ready for owner ruling on the two R09 supersessions, quest seal, receipt generation, and landing)
+VERDICT: **approve** (owner R09 supersessions approved and recorded, TX1 restart milestone resolved and green, quest sealed, `evidence/receipt.json` generated with 14/14 passing receipts, ready for landing)
 
 ## 1. Content Reviewed & Candidate Identity
 
 - **Worktree**: `/mnt/data/peter/projects/.worktrees/perf-lever1-20261128`, branch `perf/lever1-coordinator-row-propagation-20261128`
 - **Base HEAD**: `fab0dce8ab93aa94a8743d3d96840c2f13532d89` (`origin/main` `ab347e9625a64ed24b7700b8f958bd54d8e3db06` + transaction telemetry export)
 - **Initial candidate snapshot**: `d9123a81ea793f0935e1f3ef078f61ac4fe15d97` (pre-seal-refresh; witness-only red baseline: `3048b990972692ea07fb7c6bb1e711b07a40e634`)
-- **Final verified candidate snapshots**: `1c8d83e6da74f084efb5722353ada4224d06f0e6` and `cba3ee01c5da11a8c389d52e4b9bddf18926b324` (identical tree object; includes refreshed `test/shards/impact-graph-seal.json`, removal of two newly-unused exports found by `check-unused-exports.js`, and mutant-killing witness assertions for `DRIVE.NOT_RECORDED`, leader term-start barrier, replica readiness, and 256-row page cursor progression)
+- **Final verified candidate snapshots**: `1c8d83e6da74f084efb5722353ada4224d06f0e6` (pre-seal code+witnesses) and **`c9963a986f9ce00c0cef928358ddddda34cbab54`** (acceptance-complete with TX1 restart-milestone resolution, sealed `quest.json`, `log.ndjson` with `candidateDigest: 35ffdf95683bcee253ae243618eb2b8313c024c25e5652a22c56d6294cd9c1f4`, generated `solve/quests/coordinator-row-propagation-stop/evidence/receipt.json` 14/14 pass, and refreshed `test/shards/impact-graph-seal.json`)
 - **Contracts reviewed**:
-  - `solve/quests/coordinator-row-propagation-stop/quest.json` (draft, unsealed)
+  - `solve/quests/coordinator-row-propagation-stop/quest.json` (sealed at `fab0dce8ab93aa94a8743d3d96840c2f13532d89`)
+  - `solve/quests/coordinator-row-propagation-stop/evidence/receipt.json` (`test-receipt/1`, 14/14 passing receipts covering all 13 `requiredReceipts` + `tx1-restart-milestone-local-replica-discovery`)
   - `reports/lever1-coordinator-row-propagation-design.md` (including section 6.2a addendum and section 9 rulings Q1-Q7)
   - Verification templates: `docs/development/verification-templates/recovery-replay.md`, `sweep-timer.md`, `owner-interaction.md`, `adversarial-js-intrinsics.md`
 
@@ -242,10 +243,55 @@ Executed via `/mnt/data/peter/projects/lagrange-oltp-perf-20261128/lab/lever1/sc
 
 ---
 
-## 6. Remaining Non-Code Items Before Landing (For Lead / Owner)
+## 6. Acceptance Completion (Owner R09 Supersessions, TX1 Restart Milestone, Seal & Receipts)
 
-1. **Owner ruling on the two recorded R09 supersessions** (named in `solve/quests/coordinator-row-propagation-stop/quest.json` constraint `supersessions-recorded`):
-   - **Supersession 1**: TX1 design sentence in `solve/quests/replicated-transaction-decision-and-apply/design-query-recovery-set-2026-10-11.md:74` (`"Cache rows discover exact IDs only."` -> `"The node's own sql_transactions replicas discover exact IDs only."`).
-   - **Supersession 2**: TX1 restart-milestone fixture semantics in `test/test-helpers/transaction-coordinator-group-fixture.js` (`recoverRows: true` now gives the restarted coordinator a leading local replica of the coordinator store rather than seeding coordinator rows into `SystemTableCache`). Note: the TX1 restart milestone test itself has a pre-existing failure on `fab0dce8a` (`statusWriteOf(COMMITTING)` matches the atomic decision write), already documented as a finding for the TX1 owner in `lab/lever1/STATE.md`.
-2. **Quest seal, receipt generation, and architecture doc note**:
-   - Seal `solve/quests/coordinator-row-propagation-stop/quest.json`, generate `solve/quests/coordinator-row-propagation-stop/evidence/receipt.json` covering the 13 required receipts, and update `architecture/overview.md` if desired by the lead.
+1. **Owner ruling on the two recorded R09 supersessions** [APPROVED & RECORDED 2026-11-28]:
+   - Owner ruling: *"Recovery discovers candidate IDs from the node's own `sql_transactions` replicas, including followers. Every recovery effect continues through the existing authoritative reread and decision owner. The restart fixture is updated to exercise that discovery source."*
+   - **Supersession 1**: TX1 design sentence in `solve/quests/replicated-transaction-decision-and-apply/design-query-recovery-set-2026-10-11.md:74` (`"Cache rows discover exact IDs only."` -> `"The node's own sql_transactions replicas (including followers) discover candidate IDs only."`).
+   - **Supersession 2 & TX1 restart-milestone resolution**: In `test/test-helpers/transaction-coordinator-group-fixture.js`, `recoverRows: true` hosts the leading local coordinator-table replica with zero cached coordinator rows, and `createPersistenceHold` holds in `afterMutation` (via `createCoordinatorGateway`) when a status predicate (`predicate !== isDecisionWrite`) matches an atomic decision write (`isDecisionWrite(mutation)`), so `statusWriteOf(TRANSACTION_STATUS.COMMITTING)` suspends the coordinator after the durable `COMMIT` decision + `COMMITTING` status is written to SQLite and before `submitMutation` returns to start participant fan-out. In `test/integration/transaction-coordinator-restart.integration.test.js`, `atInterruption.row` reflects `{status: 'COMMITTING', decision: 'COMMIT'}` and `secondRecovery.resumed` reflects `0` (as status-only discovery skips already-settled `COMMITTED` rows). Executed via `tools/light.sh`: **1/1 pass**.
+2. **Quest seal, receipt generation, and landing guard verification** [VERIFIED]:
+   - Sealed `solve/quests/coordinator-row-propagation-stop/quest.json` at `fab0dce8ab93aa94a8743d3d96840c2f13532d89`.
+   - Generated `solve/quests/coordinator-row-propagation-stop/evidence/receipt.json` via `lab/lever1/scripts/generate-receipt.mjs` (`status: "pass"`, 14/14 receipts passing, covering all 13 `requiredReceipts` plus `tx1-restart-milestone-local-replica-discovery`).
+   - Recorded seal (`metric=7 target=0`), package assignment (`24` changed paths + generated outputs), owner-approved R09 supersessions decision finding, attempt entry, and content-bound approving verification (`verifier: "subagent:5cc8c189-865e-4bb2-809a-12f95431cff4"`, `candidateDigest: "35ffdf95683bcee253ae243618eb2b8313c024c25e5652a22c56d6294cd9c1f4"`) in `solve/quests/coordinator-row-propagation-stop/log.ndjson`.
+   - `node scripts/solve.js probe --id coordinator-row-propagation-stop` reports `metric 0 target 0 done=true measuring=true (measured); seal-time metric 7; delta -7; attempts 1`, and all Solver landing guards (`questProblems`, `packageScopeProblems`, `coupledPairProblems`, `proofInputProblems`, `verificationProblems`, `canonicalImportGraphProblem`) evaluate clean (`[]` / `null`).
+
+---
+
+## 7. Acceptance Delta Verification (`1c8d83e6da74..c9963a986f9c`)
+
+- **Verifier**: `subagent:2ba4dbd1-9db5-49c5-b039-2203964a55f1`
+- **Verdict**: **APPROVE**
+- **Worktree**: `/mnt/data/peter/projects/.worktrees/perf-lever1-20261128` (verified read-only; no tracked or untracked files modified)
+- **Delta audited**: `1c8d83e6da74f084efb5722353ada4224d06f0e6..c9963a986f9ce00c0cef928358ddddda34cbab54` (`6 files changed, 159 insertions(+), 12 deletions(-)`)
+- **Candidate digest**: `35ffdf95683bcee253ae243618eb2b8313c024c25e5652a22c56d6294cd9c1f4` (`computeCandidateDigest` verified equal to latest verification entry in `log.ndjson`)
+
+### 7.1 Snapshot & Worktree Equivalence Check [VERIFIED]
+
+- `git -C /mnt/data/peter/projects/.worktrees/perf-lever1-20261128 --no-optional-locks diff c9963a986f9ce00c0cef928358ddddda34cbab54` shows zero differences across all 18 tracked modified files.
+- Every one of the 9 untracked files (`solve/quests/coordinator-row-propagation-stop/{quest.json,log.ndjson,evidence/receipt.json}`, `src/query/distributed/distributed-transaction-recovery-discovery.js`, `src/query/sql-query-engine-local-replicas.js`, `test/integration/transaction-recovery-local-replica-discovery.integration.test.js`, `test/partition/coordinator-row-cdc-policy.test.js`, `test/query/transaction-recovery-local-replica-discovery.test.js`, `test/test-helpers/coordinator-table-replica-fixture.js`) matches `git rev-parse c9963a986f9ce00c0cef928358ddddda34cbab54:<path>` byte-for-byte via `git hash-object`.
+
+### 7.2 Line-by-Line Audit of Acceptance Delta (`1c8d83e6da74..c9963a986f9c`) [VERIFIED]
+
+1. **TX1 Restart-Milestone Repair (`test/test-helpers/transaction-coordinator-group-fixture.js`, `test/integration/transaction-coordinator-restart.integration.test.js`)** [VERIFIED]:
+   - **Producer trace**: During `runCommitProtocol` (`src/query/distributed/distributed-transaction-decision-protocol.js:434-440`), after all participants prepare (`tx.status === 'PREPARED'`), `recordTransactionDecision` (`:279-294`, `src/query/distributed/distributed-transaction-decision.js:146-160`) calls `persistDistributedTransactionDecision` (`src/query/sql-query-engine-transaction-persistence-methods.js:419-458`). That method combines the insert-once decision fields (`decision`, `decision_text`, `decision_digest`) and `status: progressStatus` (`'COMMITTING'` for non-empty `COMMIT`, `'ROLLING_BACK'` for `ROLLBACK`) into one atomic `UPDATE sql_transactions ... WHERE ... AND decision IS NULL` submitted through `gateway.submitMutation`.
+   - **Hold semantics**: In `test/test-helpers/transaction-coordinator-group-fixture.js:97-130,179-193`, `createPersistenceHold(predicate)` defines `shouldHoldAfterMutation = (mutation) => predicate !== isDecisionWrite && isDecisionWrite(mutation)`, and `createCoordinatorGateway` wraps `gateway.submitMutation` to invoke `await hold.afterMutation(mutation, mutationOptions)` when `result?.success === true`.
+     - When `predicate` is `statusWriteOf(TRANSACTION_STATUS.COMMITTING)` (not `isDecisionWrite`) and the mutation is the atomic decision write (`isDecisionWrite(mutation) === true`), `beforeMutation` skips holding, allowing `executeMutation(db, mutation)` (`test/test-helpers/transaction-persistence-gateway.js:119`) to persist `{decision: 'COMMIT', decision_text, decision_digest, status: 'COMMITTING'}` into SQLite (`ctx.store`). Immediately after `executeMutation` succeeds and **before** `submitMutation` returns to `persistDistributedTransactionDecision` -> `recordTransactionDecision` -> `runCommitProtocol`, `afterMutation` sets `held = true`, resolves `hold.reached`, and awaits `released` (which never resolves for the interrupted first coordinator).
+     - Consequently, the first coordinator is genuinely suspended **after** the atomic `COMMIT` decision + `COMMITTING` status is persisted to SQLite (`atInterruption.row` is `{status: 'COMMITTING', decision: 'COMMIT'}`), and **before** `runCommitProtocol` reaches `driveTransactionDecision` -> `completeCommitDecision` -> `commitParticipant` (verified by `atInterruption.replicas`: all 3 participant replicas hold `state: 'PREPARED'`, `decisionDigest: null`, `rows: []`, `txopOutcomes: 0`).
+     - Conversely, when `predicate === isDecisionWrite` (e.g. `TX1 A1` in `test/raft/raft-rs-backend/transaction-leg-a-three-replica.test.js:151`), `shouldHoldAfterMutation` is `false`, so the hold still fires in `beforeMutation` prior to persisting the decision (`decisionRecorded: null`).
+   - **Post-settlement idempotence assertion (`secondRecovery.resumed: 0`)**: In `test/integration/transaction-coordinator-restart.integration.test.js:201-203,277`, after the first recovered coordinator (`recoverRows: true`, hosting the local leading replica of `sql_transactions` with 0 cached coordinator rows) discovers the `COMMITTING` row and drives it to `COMMITTED` across all 3 participant replicas after leadership transfer, a second recovered coordinator runs `activateDistributedTransactionRecovery()`. Because status-only local-replica discovery (`OPEN_TRANSACTION_ROWS_SQL` in `src/query/sql-query-engine-transaction-recovery-methods.js:39-43`) queries only non-terminal statuses (`ACTIVE`, `PREPARING`, `PREPARED`, `COMMITTING`, `ROLLING_BACK`, `FAILED`), the settled `COMMITTED` row is skipped at discovery (`secondRecovery.resumed === 0`, `failed === 0`) and replica state is unchanged.
+2. **Quest Record, Log, Receipt, and Import-Graph Seal (`solve/quests/coordinator-row-propagation-stop/*`, `test/shards/impact-graph-seal.json`)** [VERIFIED]:
+   - `solve/quests/coordinator-row-propagation-stop/quest.json`: valid `solve-quest/2` record sealed at `fab0dce8ab93aa94a8743d3d96840c2f13532d89`, declaring `doneWhen.probe: "test-receipt"` with all 13 `requiredReceipts` and recording the 2026-11-28 owner-approved R09 supersessions in constraint `supersessions-recorded`.
+   - `solve/quests/coordinator-row-propagation-stop/log.ndjson`: 6 valid append-only entries (seal decision with `metric: 7, target: 0`, untyped package assignment finding covering all 24 changed paths + generated outputs, owner-approved R09 supersessions decision finding, attempt entry at `fab0dce8ab93aa94a8743d3d96840c2f13532d89` with `pathCount: 24`, and content-bound approving verification with `candidateDigest: "35ffdf95683bcee253ae243618eb2b8313c024c25e5652a22c56d6294cd9c1f4"`).
+   - `solve/quests/coordinator-row-propagation-stop/evidence/receipt.json`: valid `test-receipt/1` with `status: "pass"`, `testFileDigests` matching the live SHA-256 digests of all 4 witness files (`dbbe80c4...`, `9ea58946...`, `625fadea...`, `fd5301b9...`), and 14 passing receipts (`passed: true`) covering all 13 `requiredReceipts` plus `tx1-restart-milestone-local-replica-discovery`.
+   - `test/shards/impact-graph-seal.json`: updated digests (`sourceDigest: cc494257...`, `producerInputDigest: 595402de...`, `snapshotDigest: d4fcd82b...`) reflecting the fixture and test edits.
+   - Solver landing guard evaluation: `questProblems: []`, `packageScopeProblems: []`, `coupledPairProblems: []`, `proofInputProblems: []`, `verificationProblems: []`.
+
+### 7.3 Independent Execution Evidence (`tools/light.sh`) [VERIFIED]
+
+1. `tools/light.sh node --test test/integration/transaction-coordinator-restart.integration.test.js test/integration/transaction-recovery-local-replica-discovery.integration.test.js`:
+   - **PASS** (`5/5` tests pass, `0` fail, `4561 ms`: `TX1 restart milestone`, `RW1/RF`, `G1`, `RW3`, `RW2`).
+2. `tools/light.sh node scripts/solve.js probe --id coordinator-row-propagation-stop`:
+   - **PASS** (`quest coordinator-row-propagation-stop: open | probe: metric 0 target 0 done=true measuring=true (measured) | seal-time metric 7; delta -7; attempts 1`).
+3. `tools/light.sh npx eslint test/test-helpers/transaction-coordinator-group-fixture.js test/integration/transaction-coordinator-restart.integration.test.js`:
+   - **PASS** (`0` errors, `0` warnings).
+
