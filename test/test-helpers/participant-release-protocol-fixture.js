@@ -11,8 +11,13 @@ import {ReplicaHandler} from '../../src/node/replica-handler-class.js';
 import {runtimeBuildProvenance} from '../../src/diagnostics/runtime-build-provenance.js';
 import {SQL_TRANSACTIONS_SCHEMA} from
   '../../src/bootstrap/system-table-workflow-schema-definitions.js';
-import {PARTICIPANT_CUTOVER_OUTCOME as OUTCOME} from
-  '../../src/partition/partition-participant-transaction-cutover-constants.js';
+import {
+  PARTICIPANT_CUTOVER_OUTCOME as OUTCOME,
+  PARTICIPANT_RELEASE_ACTION as RELEASE_ACTION,
+  PARTICIPANT_RELEASE_RESULT_FIELD,
+  PARTICIPANT_RELEASE_ROUTE_SUFFIX,
+  PARTICIPANT_RELEASE_TYPE,
+} from '../../src/partition/partition-participant-transaction-cutover-constants.js';
 import {createInProcessMockTransport} from './replica-handler-identity-fixture.js';
 import {cleanOwnedParticipantFixture as cleanOwnedFixture} from
   './participant-transaction-fixture.js';
@@ -28,6 +33,31 @@ const CONTROL_PARTITION = 'sql_transactions-p1';
 const CONTROL_REPLICA = 'release-sql-transactions-r1';
 const SQL = `INSERT INTO ${TABLE} (id, value) VALUES (?, ?)`;
 const cache = {getAll: () => [], get: () => null, filter: () => []};
+
+function retainFailure(current, next, message) {
+  return current === null ? next : new AggregateError([current, next], message);
+}
+
+// A RELEASE as the lifecycle route receives it, and its registered delivery.
+function registeredReleaseRequest(fields = {}) {
+  return {
+    type: PARTICIPANT_RELEASE_TYPE,
+    action: RELEASE_ACTION.RELEASE,
+    partitionId: PARTITION,
+    targetBuildDigest: 'a'.repeat(64),
+    deadlineAtMs: 1_000_000,
+    ...fields,
+  };
+}
+
+async function sendRegisteredRelease(handler, transport, request, messageId) {
+  const registered = transport.getRegisteredHandler(
+    `${handler.nodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
+  );
+  assert.equal(typeof registered, 'function', 'release route must be registered');
+  const response = await registered({payload: request, messageId});
+  return response[PARTICIPANT_RELEASE_RESULT_FIELD];
+}
 
 function createControlService(directory, remoteControl, overrides) {
   return new PartitionService(withFoundingStamp({
@@ -130,4 +160,5 @@ async function withParticipantReleaseProtocol(measure, table = {tableId: TABLE, 
 }
 
 export {CONTROL_PARTITION, CONTROL_REPLICA, NODE, PARTITION, REPLICA, SQL, cache,
+  registeredReleaseRequest, retainFailure, sendRegisteredRelease,
   withParticipantReleaseProtocol};

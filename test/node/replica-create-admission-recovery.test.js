@@ -113,6 +113,11 @@ async function withHeldActivationRead(t, run, {refuseRead = false,
   }
 }
 
+function cdcScenarioTableOverride(rejectedSubscription, unacknowledged) {
+  return rejectedSubscription || unacknowledged ?
+    {tableName: SYSTEM_TABLE_NAME.NODES, schema: NODES_SCHEMA} : {};
+}
+
 for (const scenario of ['owned join factory', 'replaced during join factory',
   'refused CDC subscription', 'unacknowledged CDC path', 'uncaptured native return',
   'mismatched native return', 'repeated handoff']) {
@@ -123,8 +128,7 @@ for (const scenario of ['owned join factory', 'replaced during join factory',
     const outcomes = [];
     const fixture = await createHandlerFixture({
       row, targetRow: targetLifecycle(row),
-      ...(rejectedSubscription || unacknowledged ?
-        {tableName: SYSTEM_TABLE_NAME.NODES, schema: NODES_SCHEMA} : {}),
+      ...cdcScenarioTableOverride(rejectedSubscription, unacknowledged),
       authorityFor: (cache) => sqlOperationsAuthority(cache, [row]),
       executorOutcomeEmitter: {emitOutcome: (_type, _id, step) => outcomes.push(step)},
     });
@@ -133,6 +137,7 @@ for (const scenario of ['owned join factory', 'replaced during join factory',
     const finishFactory = Promise.withResolvers();
     const uncapturedReturn = scenario === 'uncaptured native return';
     const mismatchedReturn = scenario === 'mismatched native return';
+    const foreignReturn = uncapturedReturn || mismatchedReturn;
     let enteredCdc = false;
     const joining = Object.assign(Object.create(NodeJoiningPublicationActivation.prototype), {
       nodeId: row.target_node_id,
@@ -222,7 +227,7 @@ for (const scenario of ['owned join factory', 'replaced during join factory',
         return;
       }
       if (rejectedSubscription) assert.equal(enteredCdc, true);
-      if (uncapturedReturn || mismatchedReturn) {
+      if (foreignReturn) {
         assert.ok(other?.raft && other.db?.open, 'the foreign native runtime is live');
       }
       if (!uncapturedReturn) {
@@ -244,7 +249,7 @@ for (const scenario of ['owned join factory', 'replaced during join factory',
       }
       finishFactory.resolve();
       await worker;
-      if (uncapturedReturn || mismatchedReturn) {
+      if (foreignReturn) {
         assert.deepEqual(outcomes, [WORKFLOW_STEP.FAILED]);
         if (mismatchedReturn) assert.equal(opened.isShutdown, true, 'only the captured runtime retires');
         assert.equal(other.isShutdown, false, 'the foreign runtime remains live');

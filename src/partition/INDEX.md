@@ -92,7 +92,7 @@ documentClass: generated
 - [partition-locking-read-store.js](partition-locking-read-store.js) - Durable SQLite store for participant locking-read reservations (_lagrange_locking_read_reservations). (importers: many)
 - [partition-locking-read-write-check.js](partition-locking-read-write-check.js) - Authoritative partition-side write conflict & read-generation validation for SELECT ... (importers: many)
 - [partition-membership-recovery-constants.js](partition-membership-recovery-constants.js) - Constants and schema definitions for group-bound permanent member loss recovery intents, generation bindings, and... (importers: many)
-- [partition-membership-recovery-store.js](partition-membership-recovery-store.js) - Durable store, generation bindings, log-entry validation, and excluded-member fencing for group-bound permanent... (importers: few)
+- [partition-membership-recovery-store.js](partition-membership-recovery-store.js) - Durable store, generation bindings, log-entry validation, and excluded-member fencing for group-bound permanent... (importers: many)
 - [partition-membership-recovery.js](partition-membership-recovery.js) - Public entry: buildPartitionMembershipRecoveryCommand, isPinnedMembershipRecoveryCommand,... (importers: many)
 - [partition-mirror-custody-codec.js](partition-mirror-custody-codec.js) - No leading comment; first export: lexedMutationOperationType. (importers: many)
 - [partition-mirror-custody-lifecycle.js](partition-mirror-custody-lifecycle.js) - No leading comment; first export: reconcileFailedMirrorCustody. (importers: many)

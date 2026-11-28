@@ -25,7 +25,7 @@ import {runtimeBuildProvenance} from '../../src/diagnostics/runtime-build-proven
 import {ReplicaHandler} from '../../src/node/replica-handler-class.js';
 import {
   persistRecoveredServicesRowsAsync,
-} from '../../src/node/replica-handler-membership-recovery-decision.js';
+} from '../../src/node/replica-handler-membership-recovery-publication.js';
 import {
   PARTITION_MEMBERSHIP_RECOVERY_ERROR as RECOVERY_ERROR,
   PARTITION_MEMBERSHIP_RECOVERY_OUTCOME as RECOVERY_OUTCOME,
@@ -125,6 +125,125 @@ async function buildGroupRecoveryDecision(group, {
   };
 }
 
+// A ReplicaHandler of these scenarios: real partition construction, the given
+// cache and clock, and the control leader lookup the participant cutover asks.
+function interlockReplicaHandler({nodeId, ownerIncarnation = 1, systemTableCache, transport,
+  startMs = 1000, dataDir, leaderGroup}) {
+  return new ReplicaHandler({nodeId, ownerIncarnation, systemTableCache,
+    messageRouter: transport, timeSource: new VirtualTimeSource({startMs}), dataDir,
+    createPartitionService: (options) => new PartitionService(options),
+    cdcIntegrationService: {sqlQueryEngine: {queryExecutor: {bootstrapTopologySnapshotOwner: {
+      resolveCanonicalPartitionLeaderNodeId: () => leaderOf(leaderGroup)?.nodeId,
+    }}}}});
+}
+
+function registerControlGroupHandlers({control, groups, transport, handlers}) {
+  for (const [i, nodeId] of nodes.entries()) {
+    const service = control.services[i];
+    const handler = interlockReplicaHandler({nodeId, systemTableCache: service.systemTableCache,
+      transport, dataDir: path.dirname(control.dbFileOf([service.replicaId, nodeId])),
+      leaderGroup: control});
+    handlers.set(nodeId, handler);
+    handler.registerWithRouter(transport);
+    for (const group of groups) {
+      const member = group.services[i];
+      handler.localServices.set(member.replicaId, member);
+    }
+  }
+}
+
+function bindGroupsMemberGenerations(groups, memberNodes, options) {
+  for (const group of groups) {
+    bindGroupMemberGenerations(group, memberNodes, options);
+  }
+}
+
+function registerServiceHandlers({services, group, transport, handlers}) {
+  for (const service of services) {
+    const handler = interlockReplicaHandler({nodeId: service.nodeId,
+      systemTableCache: service.systemTableCache, transport,
+      dataDir: path.dirname(group.dbFileOf([service.replicaId, service.nodeId])),
+      leaderGroup: group});
+    handlers.set(service.nodeId, handler);
+    handler.registerWithRouter(transport);
+    handler.localServices.set(service.replicaId, service);
+  }
+}
+
+function clearIfPresent(collection) {
+  collection?.clear?.();
+}
+
+function pointRecoveryRecordTarget(members, targetNodeId, decisionId) {
+  for (const member of members) {
+    member.db.prepare(
+      'UPDATE _partition_membership_recovery SET target_node_id = ? WHERE decision_id = ?',
+    ).run(targetNodeId, decisionId);
+  }
+}
+
+// The eleven SERVICES values of a published row, with the given node and address.
+function servicesRowParams(row, partitionId, nodeId, address) {
+  return [
+    row.service_id,
+    row.replica_id ?? row.service_id,
+    row.partition_id ?? partitionId,
+    row.service_type ?? 'partition',
+    nodeId,
+    address,
+    row.status ?? 'active',
+    row.raft_role ?? 'follower',
+    Number(row.created_at) || 1000,
+    Number(row.state_entered_at ?? row.created_at) || 1000,
+    Number(row.updated_at ?? row.created_at) || 1000,
+  ];
+}
+
+function seedAuthoritativeServicesRows(servicesDb, rows, partitionId) {
+  for (const existingRow of rows) {
+    servicesDb.prepare(
+      `INSERT OR REPLACE INTO services (
+        service_id, replica_id, partition_id, service_type, node_id, address,
+        status, raft_role, created_at, state_entered_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(...servicesRowParams(existingRow, partitionId, existingRow.node_id ?? NODE.A,
+      existingRow.address ?? `${existingRow.node_id ?? NODE.A}/partition/${existingRow.service_id}`));
+  }
+}
+
+// One authoritative SERVICES statement and its projection into the cache; the
+// excluded-recovery refusal is the gateway's refusal answer.
+function applyAuthoritativeServicesChange(execute, cache, change, sql, params) {
+  try {
+    const outcome = execute(sql, params);
+    for (const appliedRow of outcome.affectedRows ?? []) {
+      cache.applySystemTableChange('services', change, appliedRow);
+    }
+  } catch (error) {
+    if (error?.refusalLayer === 'excluded_recovery_service_replica') {
+      return {
+        success: false,
+        failureCode: error.code,
+        refusalLayer: error.refusalLayer,
+      };
+    }
+    throw error;
+  }
+  return {success: true};
+}
+
+function insertReadyNodeRows(cache) {
+  for (const liveNodeId of [NODE.B, NODE.C, NODE.D]) {
+    cache.applySystemTableChange('nodes', 'INSERT', {
+      node_id: liveNodeId,
+      boot_incarnation: liveNodeId === NODE.D ? 3 : 1,
+      status: 'ready',
+      connection_state: 'connected',
+      ready_lease_expires_at: 999999,
+    });
+  }
+}
+
 test('a live ledger quorum needs control release to authorize new retirement after founder loss',
   {timeout: 120000}, async (t) => {
     const transport = createLoopbackTransport();
@@ -151,23 +270,7 @@ test('a live ledger quorum needs control release to authorize new retirement aft
           tableId: schema.tableName, tableName: schema.tableName, schema}}));
     }
     const [control, schemaGroup, ledger] = groups;
-    for (const [i, nodeId] of nodes.entries()) {
-      const service = control.services[i];
-      const handler = new ReplicaHandler({nodeId, ownerIncarnation: 1,
-        systemTableCache: service.systemTableCache, messageRouter: transport,
-        timeSource: new VirtualTimeSource({startMs: 1000}),
-        dataDir: path.dirname(control.dbFileOf([service.replicaId, nodeId])),
-        createPartitionService: (options) => new PartitionService(options),
-        cdcIntegrationService: {sqlQueryEngine: {queryExecutor: {bootstrapTopologySnapshotOwner: {
-          resolveCanonicalPartitionLeaderNodeId: () => leaderOf(control)?.nodeId,
-        }}}}});
-      handlers.set(nodeId, handler);
-      handler.registerWithRouter(transport);
-      for (const group of groups) {
-        const member = group.services[i];
-        handler.localServices.set(member.replicaId, member);
-      }
-    }
+    registerControlGroupHandlers({control, groups, transport, handlers});
     const build = await runtimeBuildProvenance();
     assert.equal(build.state, 'measured');
     const release = (group) => {
@@ -241,9 +344,7 @@ test('a live ledger quorum needs control release to authorize new retirement aft
     assert.deepEqual(readCommittedMembershipRecoveriesIn(controlLeader.db), []);
 
     // Record authoritative member generation bindings on all groups.
-    for (const group of groups) {
-      bindGroupMemberGenerations(group, nodes, {bootIncarnation: 1, baseCreatedAt: 1000});
-    }
+    bindGroupsMemberGenerations(groups, nodes, {bootIncarnation: 1, baseCreatedAt: 1000});
 
     // 2b. Absent required binding field in decision -> refused with BINDING_ABSENT.
     const missingFieldAttempt = await controlLeaderHandler.stagePermanentMemberLossRecovery({
@@ -325,24 +426,10 @@ test('a live ledger quorum needs control release to authorize new retirement aft
     assert.equal(pausedAfterStage.failureCode, PARTITION_WRITE_LEADERSHIP_REFUSAL.CUTOVER_PAUSED);
 
     // Register replacement target node handler NODE.D.
-    const replacementHandler = new ReplicaHandler({
-      nodeId: NODE.D,
-      ownerIncarnation: 1,
-      systemTableCache: controlLeader.systemTableCache,
-      messageRouter: transport,
-      timeSource: new VirtualTimeSource({startMs: 1000}),
+    const replacementHandler = interlockReplicaHandler({nodeId: NODE.D,
+      systemTableCache: controlLeader.systemTableCache, transport,
       dataDir: path.dirname(control.dbFileOf([control.services[0].replicaId, NODE.A])),
-      createPartitionService: (options) => new PartitionService(options),
-      cdcIntegrationService: {
-        sqlQueryEngine: {
-          queryExecutor: {
-            bootstrapTopologySnapshotOwner: {
-              resolveCanonicalPartitionLeaderNodeId: () => leaderOf(control)?.nodeId,
-            },
-          },
-        },
-      },
-    });
+      leaderGroup: control});
     handlers.set(NODE.D, replacementHandler);
     replacementHandler.registerWithRouter(transport);
 
@@ -638,29 +725,7 @@ test('committed recovery application is deterministic across divergent voter met
   firstLeader.systemTableCache = leaderCache;
   firstFollower.systemTableCache = divergentCache;
 
-  for (const service of [firstLeader, firstFollower]) {
-    const handler = new ReplicaHandler({
-      nodeId: service.nodeId,
-      ownerIncarnation: 1,
-      systemTableCache: service.systemTableCache,
-      messageRouter: transport,
-      timeSource: new VirtualTimeSource({startMs: 1000}),
-      dataDir: path.dirname(group.dbFileOf([service.replicaId, service.nodeId])),
-      createPartitionService: (options) => new PartitionService(options),
-      cdcIntegrationService: {
-        sqlQueryEngine: {
-          queryExecutor: {
-            bootstrapTopologySnapshotOwner: {
-              resolveCanonicalPartitionLeaderNodeId: () => leaderOf(group)?.nodeId,
-            },
-          },
-        },
-      },
-    });
-    handlers.set(service.nodeId, handler);
-    handler.registerWithRouter(transport);
-    handler.localServices.set(service.replicaId, service);
-  }
+  registerServiceHandlers({services: [firstLeader, firstFollower], group, transport, handlers});
 
   // Finding 1 Witness: commit recovery intent for boot-1 NODE.D while follower has a divergent cache.
   const boot1Decision = await buildGroupRecoveryDecision(group, {
@@ -699,24 +764,9 @@ test('committed recovery application is deterministic across divergent voter met
   assert.equal(replayedOnLeader.replayed, true);
 
   // Finding 3 Witness: Target NODE.D restarts to ownerIncarnation = 2 BEFORE learner materialization.
-  const targetHandlerBoot2 = new ReplicaHandler({
-    nodeId: NODE.D,
-    ownerIncarnation: 2,
-    systemTableCache: leaderCache,
-    messageRouter: transport,
-    timeSource: new VirtualTimeSource({startMs: 2000}),
-    dataDir: path.dirname(group.dbFileOf([founderReplicaId, NODE.A])),
-    createPartitionService: (options) => new PartitionService(options),
-    cdcIntegrationService: {
-      sqlQueryEngine: {
-        queryExecutor: {
-          bootstrapTopologySnapshotOwner: {
-            resolveCanonicalPartitionLeaderNodeId: () => leaderOf(group)?.nodeId,
-          },
-        },
-      },
-    },
-  });
+  const targetHandlerBoot2 = interlockReplicaHandler({nodeId: NODE.D, ownerIncarnation: 2,
+    systemTableCache: leaderCache, transport, startMs: 2000,
+    dataDir: path.dirname(group.dbFileOf([founderReplicaId, NODE.A])), leaderGroup: group});
   handlers.set(NODE.D, targetHandlerBoot2);
   targetHandlerBoot2.registerWithRouter(transport);
 
@@ -818,24 +868,9 @@ test('committed recovery application is deterministic across divergent voter met
   // so the recovery owner itself must durably reconstruct and close both superseded runtimes.
   await targetHandlerBoot2.participantReleaseRecovery.shutdown();
   targetHandlerBoot2.unregisterFromRouter(transport);
-  const targetHandlerBoot3 = new ReplicaHandler({
-    nodeId: NODE.D,
-    ownerIncarnation: 3,
-    systemTableCache: leaderCache,
-    messageRouter: transport,
-    timeSource: new VirtualTimeSource({startMs: 3000}),
-    dataDir: path.dirname(group.dbFileOf([founderReplicaId, NODE.A])),
-    createPartitionService: (options) => new PartitionService(options),
-    cdcIntegrationService: {
-      sqlQueryEngine: {
-        queryExecutor: {
-          bootstrapTopologySnapshotOwner: {
-            resolveCanonicalPartitionLeaderNodeId: () => leaderOf(group)?.nodeId,
-          },
-        },
-      },
-    },
-  });
+  const targetHandlerBoot3 = interlockReplicaHandler({nodeId: NODE.D, ownerIncarnation: 3,
+    systemTableCache: leaderCache, transport, startMs: 3000,
+    dataDir: path.dirname(group.dbFileOf([founderReplicaId, NODE.A])), leaderGroup: group});
   // Retain materializedBoot2Service in targetHandlerBoot3 so recovery must shut it down and remove it.
   targetHandlerBoot3.localServices.set(boot2MaterializedReplicaId, materializedBoot2Service);
   targetHandlerBoot3.setLocalReplica(boot2MaterializedReplicaId, {
@@ -852,12 +887,8 @@ test('committed recovery application is deterministic across divergent voter met
   // clear the volatile settled-cleanup set to simulate durable reconstruction, and register
   // a live mock runtime for boot1Decision.targetReplicaId on NODE.C's handler.
   let crossNodeSupersededShutdownCount = 0;
-  firstLeader.settledSupersededTargetReplicaIds?.clear?.();
-  for (const member of [firstLeader, firstFollower]) {
-    member.db.prepare(
-      'UPDATE _partition_membership_recovery SET target_node_id = ? WHERE decision_id = ?',
-    ).run(NODE.C, boot1Decision.decisionId);
-  }
+  clearIfPresent(firstLeader.settledSupersededTargetReplicaIds);
+  pointRecoveryRecordTarget([firstLeader, firstFollower], NODE.C, boot1Decision.decisionId);
   handlers.get(NODE.C).localServices.set(boot1Decision.targetReplicaId, {
     replicaId: boot1Decision.targetReplicaId,
     partitionId,
@@ -904,17 +935,14 @@ test('committed recovery application is deterministic across divergent voter met
     null,
     'cross-node superseded target removed from NODE.C registry',
   );
-  for (const member of [firstLeader, firstFollower]) {
-    member.db.prepare(
-      'UPDATE _partition_membership_recovery SET target_node_id = ? WHERE decision_id = ?',
-    ).run(boot1Decision.targetNodeId, boot1Decision.decisionId);
-  }
+  pointRecoveryRecordTarget([firstLeader, firstFollower], boot1Decision.targetNodeId,
+    boot1Decision.decisionId);
 
   // Step 3b (P2 #1 Witness): Simulate a leader whose volatile targetNodeBoots map is empty and whose
   // NODES cache has a STALE boot_incarnation = 1 (even with status = 'failed') for NODE.D while
   // the committed recovery record and healthy admitted learner on NODE.D are at boot 3!
-  firstLeader.targetNodeBoots?.clear?.();
-  firstLeader.settledSupersededTargetReplicaIds?.clear?.();
+  clearIfPresent(firstLeader.targetNodeBoots);
+  clearIfPresent(firstLeader.settledSupersededTargetReplicaIds);
   leaderCache.applySystemTableChange('nodes', 'INSERT', {
     node_id: NODE.D,
     boot_incarnation: 1,
@@ -1053,26 +1081,7 @@ test('committed recovery application is deterministic across divergent voter met
   };
   registerRecoveryPublicationPartitionService(servicesPartition, divergentCache);
   registerRecoveryPublicationPartitionService(successorLeader, divergentCache);
-  for (const existingRow of divergentCache.getAll('services')) {
-    servicesDb.prepare(
-      `INSERT OR REPLACE INTO services (
-        service_id, replica_id, partition_id, service_type, node_id, address,
-        status, raft_role, created_at, state_entered_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      existingRow.service_id,
-      existingRow.replica_id ?? existingRow.service_id,
-      existingRow.partition_id ?? partitionId,
-      existingRow.service_type ?? 'partition',
-      existingRow.node_id ?? NODE.A,
-      existingRow.address ?? `${existingRow.node_id ?? NODE.A}/partition/${existingRow.service_id}`,
-      existingRow.status ?? 'active',
-      existingRow.raft_role ?? 'follower',
-      Number(existingRow.created_at) || 1000,
-      Number(existingRow.state_entered_at ?? existingRow.created_at) || 1000,
-      Number(existingRow.updated_at ?? existingRow.created_at) || 1000,
-    );
-  }
+  seedAuthoritativeServicesRows(servicesDb, divergentCache.getAll('services'), partitionId);
   const executeAuthoritativeServicesSql = (sql, params) =>
     runCommittedPartitionStatement(servicesPartition, {
       type: OP.EXECUTE_STATEMENT,
@@ -1084,71 +1093,29 @@ test('committed recovery application is deterministic across divergent voter met
       publishedMutations.push(mutation);
       if (mutation.tableName === 'services' && mutation.row) {
         const row = mutation.row;
-        try {
-          const outcome = executeAuthoritativeServicesSql(
-            `INSERT OR IGNORE INTO services (
+        return applyAuthoritativeServicesChange(executeAuthoritativeServicesSql, divergentCache,
+          'INSERT', `INSERT OR IGNORE INTO services (
               service_id, replica_id, partition_id, service_type, node_id, address,
               status, raft_role, created_at, state_entered_at, updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              row.service_id,
-              row.replica_id ?? row.service_id,
-              row.partition_id ?? partitionId,
-              row.service_type ?? 'partition',
-              row.node_id,
-              row.address,
-              row.status ?? 'active',
-              row.raft_role ?? 'follower',
-              Number(row.created_at) || 1000,
-              Number(row.state_entered_at ?? row.created_at) || 1000,
-              Number(row.updated_at ?? row.created_at) || 1000,
-            ],
-          );
-          for (const appliedRow of outcome.affectedRows ?? []) {
-            divergentCache.applySystemTableChange('services', 'INSERT', appliedRow);
-          }
-        } catch (error) {
-          if (error?.refusalLayer === 'excluded_recovery_service_replica') {
-            return {
-              success: false,
-              failureCode: error.code,
-              refusalLayer: error.refusalLayer,
-            };
-          }
-          throw error;
-        }
+          servicesRowParams(row, partitionId, row.node_id, row.address));
       }
       return {success: true};
     },
     async updateSystemTableRow(tableName, where, updates) {
       if (tableName === 'services' && where?.service_id) {
-        try {
-          const outcome = executeAuthoritativeServicesSql(
-            `UPDATE services
+        return applyAuthoritativeServicesChange(executeAuthoritativeServicesSql, divergentCache,
+          'UPDATE', `UPDATE services
                 SET status = COALESCE(?, status),
                     raft_role = COALESCE(?, raft_role),
                     updated_at = COALESCE(?, updated_at)
               WHERE service_id = ?`,
-            [
-              updates?.status ?? null,
-              updates?.raft_role ?? null,
-              updates?.updated_at ?? null,
-              where.service_id,
-            ],
-          );
-          for (const appliedRow of outcome.affectedRows ?? []) {
-            divergentCache.applySystemTableChange('services', 'UPDATE', appliedRow);
-          }
-        } catch (error) {
-          if (error?.refusalLayer === 'excluded_recovery_service_replica') {
-            return {
-              success: false,
-              failureCode: error.code,
-              refusalLayer: error.refusalLayer,
-            };
-          }
-          throw error;
-        }
+          [
+            updates?.status ?? null,
+            updates?.raft_role ?? null,
+            updates?.updated_at ?? null,
+            where.service_id,
+          ]);
       }
       return {success: true};
     },
@@ -1209,15 +1176,7 @@ test('committed recovery application is deterministic across divergent voter met
   );
   successorLeader.lastCompletedMembershipRecovery = null;
   successorLeader.lastCompletedMembershipRecoveryPersisted = false;
-  for (const liveNodeId of [NODE.B, NODE.C, NODE.D]) {
-    divergentCache.applySystemTableChange('nodes', 'INSERT', {
-      node_id: liveNodeId,
-      boot_incarnation: liveNodeId === NODE.D ? 3 : 1,
-      status: 'ready',
-      connection_state: 'connected',
-      ready_lease_expires_at: 999999,
-    });
-  }
+  insertReadyNodeRows(divergentCache);
 
   // Enter through the normal registered per-partition recovery queue (wake -> dispatch -> reconcile)
   // on this ordinary non-priority partition rather than calling tryAutonomousPermanentMemberLossRecovery directly.

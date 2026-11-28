@@ -699,10 +699,12 @@
         "test/raft/raft-rs-backend/transaction-leg-a-three-replica.test.js",
         "test/partition/participant-envelope-admission.test.js",
         "test/node/replica-handler-release-recovery.test.js",
+        "test/node/replica-handler-release-recovery-reconcile.test.js",
         "test/node/replica-handler.test.js",
         "test/node/replica-handler-leadership-transfer.test.js",
         "test/node/replica-handler-replica-membership.test.js",
         "test/partition/participant-release-protocol.test.js",
+        "test/partition/participant-release-registered-join-diagnostics.test.js",
         "test/bootstrap/seed-participant-release-failure-projection.test.js",
         "test/partition/participant-release-native-application-order.test.js",
         "test/partition/participant-release-prepared-settlement-native.test.js",
@@ -1322,7 +1324,8 @@
         "test/bootstrap/seed-release-once-per-cohort.test.js",
         "test/scripts/participant-release-completion-owner.test.js",
         "test/node/replica-handler-release-recovery.test.js",
-        "test/partition/participant-release-protocol.test.js"
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/participant-release-registered-join-diagnostics.test.js"
       ]
     },
     "original-retained-history-observation": {
@@ -3084,10 +3087,12 @@
         "test/raft/raft-rs-backend/transaction-leg-a-three-replica.test.js",
         "test/partition/participant-envelope-admission.test.js",
         "test/node/replica-handler-release-recovery.test.js",
+        "test/node/replica-handler-release-recovery-reconcile.test.js",
         "test/node/replica-handler.test.js",
         "test/node/replica-handler-leadership-transfer.test.js",
         "test/node/replica-handler-replica-membership.test.js",
         "test/partition/participant-release-protocol.test.js",
+        "test/partition/participant-release-registered-join-diagnostics.test.js",
         "test/bootstrap/seed-participant-release-failure-projection.test.js",
         "test/partition/participant-release-native-application-order.test.js",
         "test/partition/participant-release-prepared-settlement-native.test.js",
@@ -3871,7 +3876,8 @@
         "test/bootstrap/seed-release-once-per-cohort.test.js",
         "test/scripts/participant-release-completion-owner.test.js",
         "test/node/replica-handler-release-recovery.test.js",
-        "test/partition/participant-release-protocol.test.js"
+        "test/partition/participant-release-protocol.test.js",
+        "test/partition/participant-release-registered-join-diagnostics.test.js"
       ]
     },
     "original-preparation-native-history": {
