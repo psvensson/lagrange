@@ -63,6 +63,27 @@ Unified diagnostics surface:
 4. `GET /api/admin/diagnostics/sql` exposes node-local SQL execution telemetry
    such as coordinator fanout metrics, provision-target diagnostics, and split
    evaluation owner diagnostics.
+5. `GET /api/admin/diagnostics/transactions` exposes node-local
+   transaction-path telemetry from memory: session-lane operations, COMMIT and
+   ROLLBACK sub-phases, participant requests and metadata persistence by
+   purpose, plus rings of the last 512 completed transactions and the last 128
+   completed without a sample (restored from rows), each joined with its
+   participant requests from the executor's 16384-record ring (the `delivery`
+   section reports that ring's `capacity`, `retainedCount` and `droppedCount`).
+   The whole serialized answer never exceeds 8 MiB
+   (`TRANSACTION_TELEMETRY_ANSWER_MAX_BYTES`): identifiers longer than 256 UTF-8
+   bytes are truncated (`truncated: true`, `truncatedBytes`), joined
+   `participantRequests` on without-sample entries and on a page's first sample
+   truncate with `state: "truncated"` and `droppedCount` when they would cross
+   the bound, further samples page, and a reader continues from
+   `samples.nextSinceSequence` while `samples.moreFollows`. A cursor above 0
+   names its window (`bootIncarnation`, `telemetryEpoch`); a malformed cursor
+   answers 400 and one not issued by this window 409 with its reason
+   (`OTHER_BOOT_INCARNATION`, `OTHER_TELEMETRY_EPOCH`, `AHEAD_OF_RING`).
+   Building and serializing a full answer blocks the node's main thread for 25
+   to 57 ms. It counts no open or in-doubt transactions; node-level metadata
+   persistence and readbacks count only transactions the coordinator holds. See
+   [Admin API Reference](../docs/admin-api-reference.md#transaction-path-telemetry).
 
 Unified lifecycle anti-patterns (forbidden):
 
