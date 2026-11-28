@@ -16,10 +16,8 @@ import {committedStatementEntryKey, createCommittedStatementOutcomeTable} from
 import {openParticipantTransactionStore} from '../../src/partition/partition-participant-transaction-store.js';
 import {buildPlacementCommand} from '../../src/partition/partition-placement-admission-command.js';
 import {
-  PLACEMENT_ADMIT_TYPE,
-  PLACEMENT_RELEASE_HOLD_TYPE,
-  PLACEMENT_REPAIR_PREPARE_TYPE,
-  RETAINED_PLACEMENT_ATTEMPT,
+  PLACEMENT_ADMIT_TYPE, PLACEMENT_RELEASE_HOLD_TYPE,
+  PLACEMENT_REPAIR_PREPARE_TYPE, RETAINED_PLACEMENT_ATTEMPT,
 } from '../../src/partition/partition-placement-admission-constants.js';
 import {requestPlacementRepairPreparation} from '../../src/partition/partition-placement-repair-preparation.js';
 import {LEDGER_PARTITION_ID} from '../../src/partition/partition-placement-admission-decision.js';
@@ -30,21 +28,16 @@ import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {
-  PLACEMENT_ADAPTIVE_BUDGET_REASON as REASON,
-  PLACEMENT_ADAPTIVE_OBSERVATION_STATE as OBS_STATE,
-  PLACEMENT_ADAPTIVE_WINDOW_ACTION as ACTION,
-  createAdaptivePlacementBudgetController,
-  decideAdaptiveResourceWindow,
-  normalizeWindowConfig,
+  PLACEMENT_ADAPTIVE_BUDGET_REASON as REASON, PLACEMENT_ADAPTIVE_OBSERVATION_STATE as OBS_STATE,
+  PLACEMENT_ADAPTIVE_WINDOW_ACTION as ACTION, createAdaptivePlacementBudgetController,
+  decideAdaptiveResourceWindow, normalizeWindowConfig,
 } from '../../src/rebalancer/replica-placement-adaptive-budget.js';
 import {PLACEMENT_FORMATION_STATE, PLACEMENT_REFUSAL, PLACEMENT_TRIGGER} from
   '../../src/rebalancer/replica-placement-owner-constants.js';
 import {createControlPlanePlacementNodeObservationReader, readRemoteHeartbeatObservation} from
   '../../src/rebalancer/replica-placement-owner-capacity.js';
-import {NodeLifecyclePublication} from
-  '../../src/control-plane/node-lifecycle-publication.js';
-import {readLinuxMemAvailableBytes} from
-  '../../src/node/node-host-statistics-sampler.js';
+import {NodeLifecyclePublication} from '../../src/control-plane/node-lifecycle-publication.js';
+import {readLinuxMemAvailableBytes} from '../../src/node/node-host-statistics-sampler.js';
 import {applyRebalanceCoordinatorOperationCreationSupportMethods} from
   '../../src/rebalancer/rebalance-coordinator-operation-creation-support.js';
 import {ResourceDiagnosticsSampler} from '../../src/diagnostics/resource-diagnostics-sampler.js';
@@ -575,7 +568,11 @@ test('one placement pass distinguishes admissions sharing a copy source and clas
     const inputs = readInputs(...args);
     for (const input of inputs.values()) {
       input.replicaRows = input.replicaRows.map((row) => ({
-        ...row, get isLearner() { rowClassifications++; return row.isLearner; },
+        ...row,
+        get isLearner() {
+          rowClassifications++;
+          return row.isLearner;
+        },
       }));
     }
     return inputs;
@@ -586,7 +583,9 @@ test('one placement pass distinguishes admissions sharing a copy source and clas
     return evaluate(id, ...rest);
   };
   const prepare = owner.preparePassOrderedCandidates.bind(owner);
-  owner.preparePassOrderedCandidates = (nodes, inputs, saturated, excluded, rank, diagnostics, preliminary) => {
+  owner.preparePassOrderedCandidates = (
+    nodes, inputs, saturated, excluded, rank, diagnostics, preliminary,
+  ) => {
     const start = calls.length;
     const startReads = rowClassifications;
     const actual = prepare(nodes, inputs, saturated, excluded, rank, diagnostics, preliminary);
@@ -619,21 +618,26 @@ test('one placement pass distinguishes admissions sharing a copy source and clas
     }
     await owner.awaitCurrentWorkIdle();
     const decision = owner.lastPlacementDecision;
-    assert.equal(decision.triggerNotifications.SERVICES_CHANGED - before.triggerNotifications.SERVICES_CHANGED, 2);
-    assert.equal(decision.passesByTrigger.SERVICES_CHANGED - before.passesByTrigger.SERVICES_CHANGED, 1);
-    assert.equal(decision.serviceWakes.adjacentRepeatedUpdates - before.serviceWakes.adjacentRepeatedUpdates, 1);
-    assert.equal(decision.serviceWakes.repeatOnlyPasses, before.serviceWakes.repeatOnlyPasses);
+    const wakes = decision.serviceWakes;
+    assert.equal(decision.triggerNotifications.SERVICES_CHANGED -
+      before.triggerNotifications.SERVICES_CHANGED, 2);
+    assert.equal(decision.passesByTrigger.SERVICES_CHANGED -
+      before.passesByTrigger.SERVICES_CHANGED, 1);
+    assert.equal(wakes.adjacentRepeatedUpdates - before.serviceWakes.adjacentRepeatedUpdates, 1);
+    assert.equal(wakes.repeatOnlyPasses, before.serviceWakes.repeatOnlyPasses);
     cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPDATE, {...spread[0], [COLUMN.SERVICE_ID]: 'service-a'});
     await owner.awaitCurrentWorkIdle();
     const observed = owner.lastPlacementDecision.serviceWakes;
-    assert.equal(observed.repeatOnlyPasses, decision.serviceWakes.repeatOnlyPasses + 1);
+    assert.equal(observed.repeatOnlyPasses, wakes.repeatOnlyPasses + 1);
     const repeatedPass = owner.lastPassSnapshot;
-    assert.equal(observed.serviceOnlyPasses - decision.serviceWakes.serviceOnlyPasses, 1);
+    assert.equal(observed.serviceOnlyPasses - wakes.serviceOnlyPasses, 1);
     assert.ok(repeatedPass.evaluated > 0 && repeatedPass.evaluated <= 5);
-    assert.equal(observed.repeatOnlyEvaluations - decision.serviceWakes.repeatOnlyEvaluations, repeatedPass.evaluated);
-    assert.equal(observed.serviceOnlyEvaluations - decision.serviceWakes.serviceOnlyEvaluations, repeatedPass.evaluated);
-    assert.equal(observed.repeatOnlyProposals - decision.serviceWakes.repeatOnlyProposals, repeatedPass.proposals);
-    assert.equal(observed.repeatOnlyAdmissions - decision.serviceWakes.repeatOnlyAdmissions, 0);
+    assert.equal(observed.repeatOnlyEvaluations - wakes.repeatOnlyEvaluations,
+      repeatedPass.evaluated);
+    assert.equal(observed.serviceOnlyEvaluations - wakes.serviceOnlyEvaluations,
+      repeatedPass.evaluated);
+    assert.equal(observed.repeatOnlyProposals - wakes.repeatOnlyProposals, repeatedPass.proposals);
+    assert.equal(observed.repeatOnlyAdmissions - wakes.repeatOnlyAdmissions, 0);
     owner.notify(PLACEMENT_TRIGGER.RESYNC);
     cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPDATE, {...spread[0], [COLUMN.SERVICE_ID]: 'service-a'});
     owner.notify(PLACEMENT_TRIGGER.RESYNC);
@@ -648,7 +652,8 @@ test('one placement pass distinguishes admissions sharing a copy source and clas
       assert.ok(referenceEvaluated.includes(settled));
       assert.ok(referenceEvaluated.includes(catchingUp));
       assert.ok(evaluated.includes(waiting));
-      assert.deepEqual(evaluated, referenceEvaluated.filter((id) => id !== settled && id !== catchingUp));
+      assert.deepEqual(evaluated,
+        referenceEvaluated.filter((id) => id !== settled && id !== catchingUp));
     }
     const rows = ledger.db.prepare('SELECT partition_id FROM replica_operations').all();
     assert.equal(rows.length, 1);
@@ -681,8 +686,10 @@ test('one placement pass distinguishes admissions sharing a copy source and clas
     const higher = createAdaptivePlacementBudgetController({
       sourceWindow: {initialLimit: 2, minLimit: 2, maxLimit: 2},
     });
-    for (const row of nodeRows) higher.recordObservation(row[COLUMN.NODE_ID], healthyObs(),
-      {nowMs: NOW_MS, notifyOnRecovery: false});
+    for (const row of nodeRows) {
+      higher.recordObservation(row[COLUMN.NODE_ID], healthyObs(),
+        {nowMs: NOW_MS, notifyOnRecovery: false});
+    }
     owner.adaptiveBudgetController = higher;
     owner.notify(PLACEMENT_TRIGGER.RESYNC);
     await owner.awaitCurrentWorkIdle();
@@ -732,8 +739,10 @@ test('46-partition source-limited owner pass CPU', async (t) => {
   const controller = createAdaptivePlacementBudgetController({
     sourceWindow: {initialLimit: 1, minLimit: 1, maxLimit: 1},
   });
-  for (const row of nodes) controller.recordObservation(row[COLUMN.NODE_ID], healthyObs(),
-    {nowMs: NOW_MS, notifyOnRecovery: false});
+  for (const row of nodes) {
+    controller.recordObservation(row[COLUMN.NODE_ID], healthyObs(),
+      {nowMs: NOW_MS, notifyOnRecovery: false});
+  }
   const owner = createReplicaPlacementOwner({
     nodeId: 'n1', ledgerPartitionService: ledger.service, systemTableCache: cache,
     nodeAuthority: {subscribe: () => () => {}, scheduleRefresh() {},
@@ -803,11 +812,13 @@ test('a repeated SERVICES wake admits the same newly feasible copy as a fresh re
       if (repeat) cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPDATE, {...update});
       else owner.notify(PLACEMENT_TRIGGER.RESYNC);
       await owner.awaitCurrentWorkIdle();
-      const admissions = ledger.submittedStatements.filter(({type}) => type === PLACEMENT_ADMIT_TYPE);
+      const admissions = ledger.submittedStatements.filter(
+        ({type}) => type === PLACEMENT_ADMIT_TYPE,
+      );
       assert.equal(admissions.length, 1);
       assert.equal(admissions[0].body.moves[0].targetNodeId, 'n3');
-      assert.equal(owner.lastPlacementDecision.serviceWakes.repeatOnlyAdmissions - before.repeatOnlyAdmissions,
-        repeat ? 1 : 0);
+      const curWakes = owner.lastPlacementDecision.serviceWakes;
+      assert.equal(curWakes.repeatOnlyAdmissions - before.repeatOnlyAdmissions, repeat ? 1 : 0);
       return admissions.map(({body}) => body);
     } finally {
       owner.shutdown();
@@ -1757,34 +1768,28 @@ test('A10-1, A9-2, A9-3: multicore low normalized CPU never vetoes measured even
   );
   assert.equal(moderateDelay.action, ACTION.HOLD);
   assert.equal(moderateDelay.reason, REASON.HYSTERESIS_BAND_HOLD);
-  const highEluDecision = decideAdaptiveResourceWindow(
-    null, {...baseObs, sampleId: 502, congestionEpochId: 502, eventLoopUtilizationPercent: 95, eventLoopDelayMs: 30}, ctx, config,
-  );
+  const highEluObs = {
+    ...baseObs, sampleId: 502, congestionEpochId: 502,
+    eventLoopUtilizationPercent: 95, eventLoopDelayMs: 30,
+  };
+  const highEluDecision = decideAdaptiveResourceWindow(null, highEluObs, ctx, config);
   assert.equal(highEluDecision.action, ACTION.DECREASE);
   assert.equal(highEluDecision.reason, REASON.EVENT_LOOP_CONGESTION);
   assert.equal(highEluDecision.limit, 4);
-  const healthyMulticoreDecision = decideAdaptiveResourceWindow(
-    null,
-    {
-      ...baseObs, sampleId: 503, congestionEpochId: 503,
-      mainThreadCpuPercent: 54, eventLoopDelayMs: 10, eventLoopUtilizationPercent: 30,
-    },
-    ctx,
-    config,
-  );
+  const healthyMulticoreObs = {
+    ...baseObs, sampleId: 503, congestionEpochId: 503,
+    mainThreadCpuPercent: 54, eventLoopDelayMs: 10, eventLoopUtilizationPercent: 30,
+  };
+  const healthyMulticoreDecision =
+    decideAdaptiveResourceWindow(null, healthyMulticoreObs, ctx, config);
   assert.equal(healthyMulticoreDecision.action, ACTION.INCREASE);
   assert.equal(healthyMulticoreDecision.reason, REASON.HEALTHY_BUDGET_CONSTRAINED_DEMAND);
   assert.equal(healthyMulticoreDecision.limit, 7);
-  const backgroundWorkerCpuDecision = decideAdaptiveResourceWindow(
-    null,
-    {
-      ...baseObs, sampleId: 504, congestionEpochId: 504,
-      processCpuCores: 1.5, mainThreadCpuPercent: 25,
-      eventLoopDelayMs: 10, eventLoopUtilizationPercent: 45,
-    },
-    ctx,
-    config,
-  );
+  const bgWorkerObs = {
+    ...baseObs, sampleId: 504, congestionEpochId: 504, processCpuCores: 1.5,
+    mainThreadCpuPercent: 25, eventLoopDelayMs: 10, eventLoopUtilizationPercent: 45,
+  };
+  const backgroundWorkerCpuDecision = decideAdaptiveResourceWindow(null, bgWorkerObs, ctx, config);
   assert.equal(backgroundWorkerCpuDecision.action, ACTION.INCREASE);
   assert.equal(backgroundWorkerCpuDecision.reason, REASON.HEALTHY_BUDGET_CONSTRAINED_DEMAND);
   assert.equal(backgroundWorkerCpuDecision.limit, 7);
@@ -1796,25 +1801,20 @@ test('A10-1, A9-2, A9-3: multicore low normalized CPU never vetoes measured even
     [COLUMN.LAST_HEARTBEAT]: NOW_MS - 5_000, [COLUMN.BOOT_INCARNATION]: 1,
     [COLUMN.READY_LEASE_EXPIRES_AT]: NOW_MS + LEASE_MS, [COLUMN.CREATED_AT]: NOW_MS - 60_000,
   };
+  const leaseAuthority = {
+    readyLeaseMs: LEASE_MS, renewalIntervalMs: 5_000,
+    holdsLiveLease: () => true, grant: (atMs) => atMs + LEASE_MS,
+  };
   const publication = new NodeLifecyclePublication({
-    gateway: {},
-    leaseAuthority: {
-      readyLeaseMs: LEASE_MS, renewalIntervalMs: 5_000,
-      holdsLiveLease: () => true, grant: (atMs) => atMs + LEASE_MS,
-    },
-    now: () => NOW_MS,
+    gateway: {}, leaseAuthority, now: () => NOW_MS,
   });
-  const plan = publication.planPublication(
-    {
-      nodeId: 'n2', nodeAddress: '127.0.0.1:9102', state: 'ready', heartbeatAt: NOW_MS,
-      telemetry: {
-        host_cpu_utilization_percent: 22, memory_usage_percent: 40, disk_usage_percent: 15,
-        telemetry_sampled_at: NOW_MS - 500, telemetry_sample_id: 77,
-      },
+  const plan = publication.planPublication({
+    nodeId: 'n2', nodeAddress: '127.0.0.1:9102', state: 'ready', heartbeatAt: NOW_MS,
+    telemetry: {
+      host_cpu_utilization_percent: 22, memory_usage_percent: 40, disk_usage_percent: 15,
+      telemetry_sampled_at: NOW_MS - 500, telemetry_sample_id: 77,
     },
-    existingRow,
-    1,
-  );
+  }, existingRow, 1);
   assert.equal(plan.update.telemetry_sampled_at, NOW_MS - 500);
   assert.equal(plan.update.telemetry_sample_id, 77);
   assert.equal(plan.expectedRow.telemetry_sampled_at, NOW_MS - 500);

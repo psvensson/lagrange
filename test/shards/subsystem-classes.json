@@ -28,7 +28,7 @@
   "censusSize": 2884,
   "digest": "fnv1a32-ded95cbc",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-61b3b5fa",
+  "observationDigest": "fnv1a32-8e8e4346",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -25286,8 +25286,6 @@
     },
     "test/rebalancer/replica-placement-adaptive-budget.test.js": {
       "files": [
-        "src/control-plane/node-lifecycle-publication.js",
-        "src/node/node-host-statistics-sampler.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
