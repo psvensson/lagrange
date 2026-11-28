@@ -29,6 +29,7 @@ import {
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {
   cdcCommittedWriteAnswer,
+  committedPartitionWriteAnswer,
   engineCommittedWriteAnswer,
 } from './committed-write-answer.js';
 
@@ -80,6 +81,22 @@ test('engine answers built by the producers are APPLIED for their own entry only
     assert.equal(judgeNamedWriteOutcome(answer, attempt('another-p1')),
       NAMED_WRITE_ATTEMPT.UNKNOWN, `${label}: not APPLIED for another partition`);
   }
+});
+
+test('a settled replay may retain no count, a fresh commit may not', async () => {
+  const sql = 'UPDATE nodes SET status = ? WHERE node_id = ?';
+  const params = ['active', 'pin-node'];
+  const replay = await engineCommittedWriteAnswer(sql, params, {idempotencyKey: KEY},
+    {settledReplay: true, changes: null});
+  assert.equal(replay.success, true, 'the settled replay answers success');
+  assert.equal(judgeNamedWriteOutcome(replay, attempt(NODES_PARTITION)),
+    NAMED_WRITE_ATTEMPT.APPLIED, 'the settled replay without a count is APPLIED');
+  assert.throws(
+    () => committedPartitionWriteAnswer(
+      {partitionId: NODES_PARTITION, entryId: 'pin-entry', idempotencyKey: KEY},
+      {changes: null}),
+    /changes null means the settled row retains no count/u,
+    'a fresh commit without a count is refused: no product path answers it');
 });
 
 test('the real CDC service over the helper engine answers APPLIED for each write method', async () => {
