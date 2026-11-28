@@ -28,6 +28,13 @@
  * participant is not listed; after the refresh both trees list the
  * manifest's participants and resolve identically.
  *
+ * Superseded by proof obligation PO-2 (reports/po2-design.md section 8):
+ * no PREPARED evidence row is written, so the participant rows were
+ * "PREPARE evidence and settlement" and are now the settlement only, and
+ * "every PREPARED evidence row precedes the decision" is now "every PREPARE
+ * precedes the decision and no participant row precedes it"; the settlement
+ * rows carry no PREPARE coordinates (the decision record carries the digest).
+ *
  * World: test/query/transaction-progress-write-witness-support.js.
  */
 import assert from 'node:assert/strict';
@@ -46,23 +53,22 @@ import {
 const ONE_TABLE = Object.freeze(['users']);
 const TWO_TABLES = Object.freeze(['users', 'orders']);
 
-test('red: a one-table COMMIT writes each participant row only as PREPARE ' +
-  'evidence and settlement (unchanged tree: ACTIVE first)', async () => {
+test('red: a one-table COMMIT writes each participant row only as its ' +
+  'settlement (unchanged tree: ACTIVE first; PO-2 base: PREPARED evidence ' +
+  'too)', async () => {
   const facts = await measureWriteTransaction({tables: ONE_TABLE,
     finish: 'COMMIT'});
   assert.equal(facts.success, true, 'the transaction commits');
-  assert.deepEqual(facts.participantRowsByPartition,
-    {p1: ['PREPARED', 'COMMITTED']});
+  assert.deepEqual(facts.participantRowsByPartition, {p1: ['COMMITTED']});
 });
 
-test('red: a two-table COMMIT writes each participant row only as PREPARE ' +
-  'evidence and settlement, none before the first PREPARE delivery',
-async () => {
+test('red: a two-table COMMIT writes each participant row only as its ' +
+  'settlement, none before the first PREPARE delivery', async () => {
   const facts = await measureWriteTransaction({tables: TWO_TABLES,
     finish: 'COMMIT'});
   assert.equal(facts.success, true, 'the transaction commits');
   assert.deepEqual(facts.participantRowsByPartition, {
-    p1: ['PREPARED', 'COMMITTED'], p2: ['PREPARED', 'COMMITTED']});
+    p1: ['COMMITTED'], p2: ['COMMITTED']});
   const positions = timelinePositionsOf(facts.timeline);
   assert.equal(positions.prepares.length, 2, 'both participants prepare');
   assert.deepEqual(positions.participantRows.filter((index) =>
@@ -142,7 +148,7 @@ test('kept: two writes staged at a real participant are begun once and ' +
     stage: null});
   assert.deepEqual(settlementFactsOf(facts), {
     transactionRow: {status: 'COMMITTED', decision: 'COMMIT'},
-    settlementRowWrites: ['PREPARED', 'COMMITTED'],
+    settlementRowWrites: ['COMMITTED'],
     participantRecords: [{state: 'COMMITTED', decision: 'COMMIT'}],
     committedProposals: ['PARTICIPANT_PREPARE', 'PARTICIPANT_DECISION'],
     appliedRows: 2,
@@ -266,16 +272,19 @@ test('kept: each participant is appended to the manifest before its first ' +
   }
 });
 
-test('kept: every participant\'s PREPARED evidence row precedes the ' +
-  'decision, which precedes every COMMIT delivery; the transaction settles',
-async () => {
+test('kept: every participant\'s PREPARE precedes the decision, no ' +
+  'participant row precedes it, and the decision precedes every COMMIT ' +
+  'delivery; the transaction settles', async () => {
   const facts = await measureWriteTransaction({tables: TWO_TABLES,
     finish: 'COMMIT'});
   const positions = timelinePositionsOf(facts.timeline);
-  assert.equal(positions.preparedRows.length, 2);
+  assert.equal(positions.prepares.length, 2);
+  assert.deepEqual(positions.preparedRows, [], 'no PREPARED evidence row');
   assert.equal(positions.decisions.length, 1);
-  assert.ok(Math.max(...positions.preparedRows) < positions.decisions[0],
-    'PREPARE evidence is retained before the decision');
+  assert.ok(Math.max(...positions.prepares) < positions.decisions[0],
+    'every PREPARE is answered before the decision');
+  assert.deepEqual(positions.participantRows.filter((index) =>
+    index < positions.decisions[0]), [], 'no participant row precedes it');
   assert.ok(positions.decisions[0] < Math.min(...positions.commits),
     'the decision is recorded before any decision fanout');
   assert.deepEqual({
@@ -289,7 +298,7 @@ async () => {
   }, {
     status: 'COMMITTED',
     decision: 'COMMIT',
-    participantRows: [['COMMITTED', true], ['COMMITTED', true]],
+    participantRows: [['COMMITTED', false], ['COMMITTED', false]],
     participantDecisions: [['COMMIT'], ['COMMIT']],
     violations: [],
   });

@@ -8,28 +8,24 @@
  * per-purpose counts read them from here, so a later change that alters them
  * supersedes this one file.
  *
- * Base: the tree after quest transaction-redundant-progress-writes (no ACTIVE
- * participant row), on which this export is stacked. Measured with the
- * scenarios module on an export of that quest's candidate snapshot
- * aa97367886bbe65c4206c5d89e40d86f698c0340 (main ab347e962 plus the removal,
- * without the telemetry export); two runs gave identical values. The same
- * procedure on an export of ab347e962 reproduces the previous version of this
- * file byte for byte, which was measured on the export's seal commit
- * 86d4d392b716b015e9335b0d658e99212ea3d865 (src byte-identical to ab347e962).
- * The values are emitted by a program from the measurement, not written by
- * hand (lab/perf-stack/fixture/ in the OLTP programme's coordination
- * directory). Against ab347e962 every scenario lacks the
- * sql_transaction_participants ACTIVE upsert and causes 14 fewer promises, and
- * COMMIT_ONE_WRITE counts one participantAdmission submission (the manifest
- * append) where ab347e962 counted two (the append and the ACTIVE row).
+ * Base: the PO-2 prototype tree (no ACTIVE or PREPARED participant row;
+ * PREPARE evidence carried only in the decision record) stacked on the
+ * latency stack 8eed35a5d58988be88db0706e8bd4ebe01d93a20. Measured with the
+ * scenarios module on snapshot 4197c7a99000adbd8a43e7dc71c229af36a9d7a8; two
+ * runs gave identical values. The values are emitted by a program from the
+ * measurement, not written by hand (lab/perf-stack/fixture/ in the OLTP
+ * programme's coordination directory). Against 8eed35a5d58988be88db0706e8bd4ebe01d93a20
+ * COMMIT_ONE_WRITE lacks the sql_transaction_participants PREPARED upsert,
+ * causes 2 fewer promises (355 vs 357), and counts one preparing submission
+ * (the PREPARED transaction status write) where 8eed35a5d counted two (the
+ * PREPARED participant row and the PREPARED transaction status write).
  * promiseCreations counts the promises the scenario causes (async resources
  * triggered from its root). The per-purpose counts are those of
- * COMMIT_ONE_WRITE, read from that tree's per-transaction breakdown; the
- * other scenarios end in FAILED participant rows, whose purposes the base
- * inferred from status where the export takes the purpose its stage hands
- * (ruling D8, telemetry only), so they pin no purposes.
+ * COMMIT_ONE_WRITE; the other scenarios end in FAILED participant rows,
+ * whose purposes the base inferred from status where the export takes the
+ * purpose its stage hands (ruling D8, telemetry only), so they pin no
+ * purposes.
  */
-
 // {tableName, operation, status, participantSetState, decision, rowCount}
 function mutations(rows) {
   return Object.freeze(rows.map(([tableName, operation, status, participantSetState, decision,
@@ -50,7 +46,7 @@ function scenario(values) {
 }
 
 const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
-  baseCommit: 'aa97367886bbe65c4206c5d89e40d86f698c0340',
+  baseCommit: '4197c7a99000adbd8a43e7dc71c229af36a9d7a8',
   scenarios: Object.freeze({
     COMMIT_ONE_WRITE: scenario({
       gatewayMutations: mutations([
@@ -58,7 +54,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
         ['sql_transactions', 'update', null, 'OPEN', null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
-        ['sql_transaction_participants', 'upsert', 'PREPARED', null, null, null],
         ['sql_transactions', 'update', 'PREPARED', null, null, null],
         ['sql_transactions', 'update', 'COMMITTING', null, 'COMMIT', null],
         ['sql_transaction_participants', 'upsert', 'COMMITTED', null, null, null],
@@ -78,7 +73,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 357,
+      promiseCreations: 355,
       asyncHookCreations: 0,
       metricsTags: [],
       // The decision trace of the last answer that carries one, without timestamps.
@@ -92,7 +87,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
         participantAdmission: 1,
         statementOutcome: 1,
         manifestFreeze: 1,
-        preparing: 2,
+        preparing: 1,
         decisionAndCommitting: 1,
         settlement: 2,
       }),

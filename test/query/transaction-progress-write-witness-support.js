@@ -277,6 +277,26 @@ function createHold(predicate) {
   };
 }
 
+/**
+ * The routing cache of one coordinator incarnation; a recovering one also
+ * finds the coordinator-table rows in it (the cache rows the startup replay
+ * and the sweep's discovery read), served from its gateway's store.
+ * @param {Object[]} tables - Table definitions.
+ * @param {Object[]} partitions - Partition rows.
+ * @param {Object} gateway - The incarnation's gateway double.
+ * @param {boolean} recoverRows - Whether the cache serves coordinator rows.
+ * @return {Object} The cache.
+ */
+function routingCacheOf(tables, partitions, gateway, recoverRows) {
+  const cache = createMockSystemCache(tables, partitions);
+  if (recoverRows) {
+    const baseGetAll = cache.getAll.bind(cache);
+    cache.getAll = (type) => (COORDINATOR_TABLES.includes(type) ?
+      gateway.rows(type) : baseGetAll(type));
+  }
+  return cache;
+}
+
 function resetEnvironment() {
   ConfigurationManager.resetInstance();
   LoggingService.resetInstance();
@@ -319,12 +339,8 @@ function createProgressWriteWorld(options = {}) {
           await engineOptions.beforeMutation?.(mutation);
           await engineOptions.mutationHold?.wait(mutation);
         }});
-      const cache = createMockSystemCache(layout.tables, layout.partitions);
-      if (engineOptions.recoverRows === true) {
-        const baseGetAll = cache.getAll.bind(cache);
-        cache.getAll = (type) => (COORDINATOR_TABLES.includes(type) ?
-          gateway.rows(type) : baseGetAll(type));
-      }
+      const cache = routingCacheOf(layout.tables, layout.partitions, gateway,
+        engineOptions.recoverRows === true);
       const router = {
         async deliver(address, message) {
           const partitionId = address.split('/')[2];
@@ -749,6 +765,21 @@ function participantDeliveryOf(operation) {
 }
 
 /**
+ * The n-th participant delivery of an operation (1-based).
+ * @param {string} operation - The participant operation.
+ * @param {number} ordinal - Which one.
+ * @return {Function} The predicate.
+ */
+function nthParticipantDelivery(operation, ordinal) {
+  let seen = 0;
+  return (message) => {
+    if (message.operation !== operation) return false;
+    seen += 1;
+    return seen === ordinal;
+  };
+}
+
+/**
  * Plants, for every manifest member without a participant row, the ACTIVE
  * row the unchanged tree wrote at its first write (status ACTIVE, no PREPARE
  * evidence): the durable state a coordinator of the unchanged tree leaves
@@ -826,16 +857,19 @@ async function runCrashScenario(options) {
 
 /**
  * A coordinator of `world` stops at a hold on a coordinator-table mutation
- * during COMMIT of a write transaction; optionally the unchanged tree's
- * ACTIVE rows are planted (plantActiveParticipantRows).
+ * or a participant delivery during COMMIT of a write transaction;
+ * optionally the unchanged tree's ACTIVE rows are planted
+ * (plantActiveParticipantRows).
  * @param {Object} world - The witness world.
- * @param {Object} options - {tables, mutationHold, plantActiveRows}.
+ * @param {Object} options - {tables, mutationHold | deliveryHold predicate,
+ *   plantActiveRows}.
  * @param {string} sessionId - The transaction's session.
  * @return {Promise<Object>} {stopped, transactionId, planted}.
  */
 async function stopCoordinatorAtHold(world, options, sessionId) {
-  const hold = createHold(options.mutationHold);
-  const {engine} = world.createEngine({mutationHold: hold});
+  const hold = createHold(options.mutationHold || options.deliveryHold);
+  const {engine} = world.createEngine(options.mutationHold ?
+    {mutationHold: hold} : {deliveryHold: hold});
   const run = await startWriteTransaction(engine, sessionId, options.tables,
     'COMMIT');
   const stopped = (await within(hold.reached, HOLD_WAIT_MS)) !== null;
@@ -864,7 +898,8 @@ function ledgerOutcomeOf(world) {
  * a releasing participant runs before it hands its rows on) settles the
  * stopped transaction from its census and authoritative read, with a
  * second coordinator delivering the participant decisions.
- * @param {Object} options - {tables, mutationHold, plantActiveRows}.
+ * @param {Object} options - {tables, mutationHold | deliveryHold,
+ *   plantActiveRows}.
  * @return {Promise<Object>} {stopped, planted, census, settled, row,
  *   participantRowStatuses, participantDecisions, orphanedSessions,
  *   violations}.
@@ -1035,10 +1070,14 @@ const REAL_PARTICIPANT_SESSION = 'real-participant';
  * own controllable consensus port). `script` drives the transaction; the
  * router records every participant answer and may fail a delivery before
  * it reaches the participant (options.failDelivery(message) returns the
- * error to throw, or null).
+ * error to throw, or null). options.nowFn is the coordinators' clock
+ * (default the wall clock). The script's createEngine({recoverRows}) starts
+ * another coordinator incarnation over the same durable rows and the same
+ * participant (another engine, or this one after a restart); recoverRows
+ * makes the coordinator rows visible to its startup replay and sweep.
  * @param {Function} script - ({leader, proposed, engine, gateway, answers,
- *   undelivered}) => facts.
- * @param {Object} [options] - {failDelivery}.
+ *   undelivered, createEngine}) => facts.
+ * @param {Object} [options] - {failDelivery, nowFn}.
  * @return {Promise<Object>} What the script returned.
  */
 async function onRealParticipant(script, options = {}) {
@@ -1054,38 +1093,47 @@ async function onRealParticipant(script, options = {}) {
     return await fixture.onFixtureLeader(async (leader, proposed) => {
       const answers = [];
       const undelivered = [];
-      const gateway = createTransactionPersistenceGateway();
-      const cache = createMockSystemCache(
-        [{table_name: SESSION_LOSS_TABLE, primaryKey: 'id'}],
-        [{partition_id: leader.partitionId, table_name: SESSION_LOSS_TABLE,
-          partition_key_start: null, partition_key_end: null}]);
-      const engine = new SQLQueryEngine({
-        controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
-        systemCache: cache, controlPlaneSystemTableGateway: gateway,
-        autoStartDistributedTransactionRecovery: false,
-        unrefRetryDelayTimers: true, logger: SILENT_LOGGER,
-        messageRouter: {async deliver(_address, message) {
-          const failure = options.failDelivery?.(message) ?? null;
-          if (failure !== null) {
-            undelivered.push(message.operation ?? message.type);
-            throw failure;
-          }
-          const answer = await leader.handleApplicationMessage(
-            structuredClone(message));
-          answers.push({operation: message.operation ?? message.type,
-            success: answer?.success === true,
-            failureCode: answer?.failureCode ?? null});
-          return buildDeliveryEnvelope({acknowledged: true}, answer);
-        }},
-      });
-      engine.transactionCoordinator.sleep = async () => {};
-      engine.transactionCoordinator.logger = SILENT_LOGGER;
+      const store = createTransactionPersistenceGateway().db;
+      const engines = [];
+      const createEngine = ({recoverRows = false} = {}) => {
+        const gateway = createTransactionPersistenceGateway({db: store});
+        const engine = new SQLQueryEngine({
+          controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+          systemCache: routingCacheOf(
+            [{table_name: SESSION_LOSS_TABLE, primaryKey: 'id'}],
+            [{partition_id: leader.partitionId, table_name: SESSION_LOSS_TABLE,
+              partition_key_start: null, partition_key_end: null}],
+            gateway, recoverRows),
+          controlPlaneSystemTableGateway: gateway,
+          autoStartDistributedTransactionRecovery: false,
+          unrefRetryDelayTimers: true, logger: SILENT_LOGGER,
+          ...(options.nowFn ? {nowFn: options.nowFn} : {}),
+          messageRouter: {async deliver(_address, message) {
+            const failure = options.failDelivery?.(message) ?? null;
+            if (failure !== null) {
+              undelivered.push(message.operation ?? message.type);
+              throw failure;
+            }
+            const answer = await leader.handleApplicationMessage(
+              structuredClone(message));
+            answers.push({operation: message.operation ?? message.type,
+              success: answer?.success === true,
+              failureCode: answer?.failureCode ?? null});
+            return buildDeliveryEnvelope({acknowledged: true}, answer);
+          }},
+        });
+        engine.transactionCoordinator.sleep = async () => {};
+        engine.transactionCoordinator.logger = SILENT_LOGGER;
+        engines.push(engine);
+        return {engine, gateway};
+      };
+      const {engine, gateway} = createEngine();
       try {
         return await script({leader, proposed, engine, gateway, answers,
-          undelivered});
+          undelivered, createEngine});
       } finally {
-        await engine.shutdown();
-        gateway.db.close();
+        for (const started of engines) await started.shutdown();
+        store.close();
       }
     }, {systemTableCache: participantCache});
   } finally {
@@ -1289,13 +1337,20 @@ export {
   BEGIN_GATE_SCENARIO,
   REAL_PARTICIPANT_SCENARIO,
   RECOVERY_ENTRY,
+  SESSION_LOSS_INSERT,
+  SESSION_LOSS_TABLE,
   TRANSACTION_SHAPE,
+  classifyCoordinatorMutation,
+  commitEveryProposal,
   isDecisionWrite,
   isManifestFreezeWrite,
   measureBeginGate,
   measureTransactionShape,
   measureWriteTransaction,
+  mutationLabelOf,
+  nthParticipantDelivery,
   nthParticipantRowWrite,
+  onRealParticipant,
   participantDeliveryOf,
   runBeginNotDeliveredCrashScenario,
   runCrashScenario,

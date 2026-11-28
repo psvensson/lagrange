@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2475,
+    "unit": 2477,
     "integration": 137,
     "bootstrap": 235,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2854,
-  "digest": "fnv1a32-57cb4510",
+  "censusSize": 2856,
+  "digest": "fnv1a32-f29d3732",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1811,6 +1811,7 @@
     "test/query/transaction-begin-collision-production.test.js": "unit",
     "test/query/transaction-coordinator-participant-protocol.test.js": "unit",
     "test/query/transaction-coordinator-settlement.test.js": "unit",
+    "test/query/transaction-decision-carries-prepare-evidence.test.js": "unit",
     "test/query/transaction-evidence-binding-production.test.js": "unit",
     "test/query/transaction-owned-commit-mode-guard.test.js": "unit",
     "test/query/transaction-participant-set-authority.test.js": "unit",
@@ -1826,6 +1827,7 @@
     "test/query/transaction-schema-enforcement.test.js": "unit",
     "test/query/transaction-session-reads.test.js": "unit",
     "test/query/transaction-stale-read-order-allocation.test.js": "unit",
+    "test/query/transaction-told-not-committed-recovery.test.js": "unit",
     "test/query/tx-metadata-pgwire-and-result-representation.test.js": "unit",
     "test/query/unknown-outcome-redelivery-budget.test.js": "unit",
     "test/query/unknown-outcome-same-entry.test.js": "unit",

@@ -12,18 +12,23 @@
  * purposes, never on absolute write totals:
  *   1 no sql_transaction_participants write precedes the first PREPARE;
  *   2 participant-admission submissions equal the manifest changes;
- *   3 each participant's rows are its PREPARE evidence and its settlement.
+ *   3 each participant's rows are its settlement only (superseded by PO-2,
+ *     reports/po2-design.md section 8: was "its PREPARE evidence and its
+ *     settlement"; no PREPARED evidence row is written).
  * Preservation properties (met today; the removal may not take them away):
  *   4 one BEGIN per participant across repeated writes, a read promoted to
  *     a write, and an AUTHORITATIVE enlistment followed by writes;
  *   5 a participant that lost its session is not begun again: the write is
  *     refused, the transaction rolls back with nothing applied;
  *   6 every participant is in the manifest before its first request;
- *   7 PREPARE evidence precedes the decision, which precedes fanout;
+ *   7 every PREPARE precedes the decision, no participant row precedes it,
+ *     and it precedes fanout (superseded by PO-2: was "PREPARE evidence
+ *     precedes the decision");
  *   8 restart after the manifest append, BEGIN not delivered: tombstone;
  *   9 restart before PREPARE (with and without participant rows): ROLLBACK;
- *  10 restart before the decision: COMMIT with complete evidence, ROLLBACK
- *     with partial evidence;
+ *  10 restart before the decision: ROLLBACK with every participant
+ *     prepared and with one prepared only (superseded by PO-2: was "COMMIT
+ *     with complete evidence"; recovery never commits an undecided row);
  *  11 restart after the decision: the recorded COMMIT.
  *
  * --metric prints the count (target 0); --json prints the failures.
@@ -35,7 +40,7 @@ import {
   isManifestFreezeWrite,
   measureBeginGate,
   measureWriteTransaction,
-  nthParticipantRowWrite,
+  nthParticipantDelivery,
   participantDeliveryOf,
   runBeginNotDeliveredCrashScenario,
   runCrashScenario,
@@ -64,7 +69,6 @@ const DECISION_COMMIT = 'COMMIT';
 const DECISION_ROLLBACK = 'ROLLBACK';
 const STATUS_COMMITTED = 'COMMITTED';
 const STATUS_ROLLED_BACK = 'ROLLED_BACK';
-const STATUS_PREPARED = 'PREPARED';
 const SET_STATE_OPEN = 'OPEN';
 const SET_STATE_FROZEN = 'FROZEN';
 const REFUSAL_NOT_ACTIVE = 'participant_transaction_not_active';
@@ -72,16 +76,17 @@ const PARTITION_ONE = 'p1';
 const PARTITION_TWO = 'p2';
 const ONE_TABLE = Object.freeze(['users']);
 const TWO_TABLES = Object.freeze(['users', 'orders']);
-const COMMIT_ROWS = Object.freeze([STATUS_PREPARED, STATUS_COMMITTED]);
+const OPERATION_PREPARE = 'PREPARE';
+const COMMIT_ROWS = Object.freeze([STATUS_COMMITTED]);
 const ROLLBACK_ROWS = Object.freeze([STATUS_ROLLED_BACK]);
 const PROPERTY = Object.freeze({
   ROWS_START_AT_PREPARE: 'participant-rows-start-at-prepare',
   ADMISSION_EQUALS_MANIFEST: 'admission-submissions-equal-manifest-changes',
-  ROWS_ARE_EVIDENCE_AND_SETTLEMENT: 'participant-rows-are-evidence-and-settlement',
+  ROWS_ARE_SETTLEMENT: 'participant-rows-are-settlement',
   ONE_BEGIN_PER_PARTICIPANT: 'one-begin-per-participant',
   SESSION_LOSS_NOT_REOPENED: 'lost-session-not-reopened-by-begin',
   MANIFEST_FIRST: 'manifest-precedes-participant-requests',
-  EVIDENCE_FIRST: 'prepare-evidence-precedes-decision',
+  PREPARES_FIRST: 'prepares-precede-decision',
   RECOVERY_BEGIN_NOT_DELIVERED: 'recovery-begin-not-delivered',
   RECOVERY_BEFORE_PREPARE: 'recovery-before-prepare',
   RECOVERY_BEFORE_DECISION: 'recovery-before-decision',
@@ -135,7 +140,7 @@ function checkAdmissionEqualsManifestChanges(cases) {
   }
 }
 
-function checkRowsAreEvidenceAndSettlement(cases) {
+function checkRowsAreSettlement(cases) {
   assertAllSucceeded(cases);
   assert.deepEqual(cases.oneCommit.participantRowsByPartition,
     {[PARTITION_ONE]: COMMIT_ROWS});
@@ -174,12 +179,15 @@ function checkManifestPrecedesRequests(cases) {
   }
 }
 
-function checkEvidenceBeforeDecision(cases) {
+function checkPreparesBeforeDecision(cases) {
   const facts = cases.twoCommit;
   const positions = timelinePositionsOf(facts.timeline);
-  assert.equal(positions.preparedRows.length, TWO);
+  assert.equal(positions.prepares.length, TWO);
+  assert.deepEqual(positions.preparedRows, []);
   assert.equal(positions.decisions.length, ONE);
-  assert.ok(Math.max(...positions.preparedRows) < positions.decisions[ZERO]);
+  assert.ok(Math.max(...positions.prepares) < positions.decisions[ZERO]);
+  assert.deepEqual(arrayFilter(positions.participantRows,
+    (index) => index < positions.decisions[ZERO]), []);
   assert.ok(positions.decisions[ZERO] < Math.min(...positions.commits));
   assert.equal(facts.row?.status, STATUS_COMMITTED);
   assert.deepEqual(facts.violations, []);
@@ -209,9 +217,9 @@ async function checkRecoveryBeforeDecision() {
     mutationHold: isDecisionWrite, pastDeadline: true});
   assert.equal(complete.stopped, true);
   assert.equal(complete.atStop.participantSetState, SET_STATE_FROZEN);
-  settled(complete.recovery, DECISION_COMMIT, TWO);
+  settled(complete.recovery, DECISION_ROLLBACK, TWO);
   const partial = await runCrashScenario({tables: TWO_TABLES,
-    mutationHold: nthParticipantRowWrite(STATUS_PREPARED, TWO),
+    deliveryHold: nthParticipantDelivery(OPERATION_PREPARE, TWO),
     pastDeadline: true});
   assert.equal(partial.stopped, true);
   settled(partial.recovery, DECISION_ROLLBACK, TWO);
@@ -231,12 +239,11 @@ async function runAllChecks() {
     [PROPERTY.ROWS_START_AT_PREPARE, () => checkRowsStartAtPrepare(cases)],
     [PROPERTY.ADMISSION_EQUALS_MANIFEST,
       () => checkAdmissionEqualsManifestChanges(cases)],
-    [PROPERTY.ROWS_ARE_EVIDENCE_AND_SETTLEMENT,
-      () => checkRowsAreEvidenceAndSettlement(cases)],
+    [PROPERTY.ROWS_ARE_SETTLEMENT, () => checkRowsAreSettlement(cases)],
     [PROPERTY.ONE_BEGIN_PER_PARTICIPANT, checkOneBeginPerParticipant],
     [PROPERTY.SESSION_LOSS_NOT_REOPENED, checkLostSessionNotReopened],
     [PROPERTY.MANIFEST_FIRST, () => checkManifestPrecedesRequests(cases)],
-    [PROPERTY.EVIDENCE_FIRST, () => checkEvidenceBeforeDecision(cases)],
+    [PROPERTY.PREPARES_FIRST, () => checkPreparesBeforeDecision(cases)],
     [PROPERTY.RECOVERY_BEGIN_NOT_DELIVERED, checkRecoveryBeginNotDelivered],
     [PROPERTY.RECOVERY_BEFORE_PREPARE, checkRecoveryBeforePrepare],
     [PROPERTY.RECOVERY_BEFORE_DECISION, checkRecoveryBeforeDecision],

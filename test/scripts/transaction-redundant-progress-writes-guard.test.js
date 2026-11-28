@@ -2,9 +2,12 @@
  * The transaction-redundant-progress-writes probe measures what it names:
  * every property is reported by name, the metric is the count of unmet
  * ones and the exit status agrees with it. Two known-bad candidates that
- * remove too much are refused by the preservation properties, not only by
+ * break a kept rule are refused by the preservation properties, not only by
  * the removal properties:
- * - one stops retaining the participants' PREPARE evidence rows;
+ * - one whose recovery records COMMIT for an undecided transaction from the
+ *   participants' PREPARE digests (superseded by PO-2, reports/po2-design.md
+ *   section 8: was "one stops retaining the participants' PREPARE evidence
+ *   rows", which is the PO-2 protocol itself);
  * - one drops the ACTIVE row together with the in-memory ACTIVE transition,
  *   so a participant is begun again on every write (design review C1).
  */
@@ -22,19 +25,18 @@ const GUARD = path.join(REPO_ROOT, 'scripts', 'checks',
 const PROPERTIES = Object.freeze([
   'participant-rows-start-at-prepare',
   'admission-submissions-equal-manifest-changes',
-  'participant-rows-are-evidence-and-settlement',
+  'participant-rows-are-settlement',
   'one-begin-per-participant',
   'lost-session-not-reopened-by-begin',
   'manifest-precedes-participant-requests',
-  'prepare-evidence-precedes-decision',
+  'prepares-precede-decision',
   'recovery-begin-not-delivered',
   'recovery-before-prepare',
   'recovery-before-decision',
   'recovery-after-decision',
 ]);
 const PRESERVATION_PROPERTIES = Object.freeze(PROPERTIES.slice(3));
-const PREPARE_EVIDENCE_PROPERTIES = Object.freeze([
-  'prepare-evidence-precedes-decision',
+const RECOVERY_RULE_PROPERTIES = Object.freeze([
   'recovery-before-decision',
 ]);
 const BEGIN_GATE_PROPERTIES = Object.freeze([
@@ -60,21 +62,31 @@ function writePreload(directory, name, lines) {
   return pathToFileURL(preload).href;
 }
 
-// Elides every PREPARED participant row at the engine's persistence owner:
-// the coordinator then decides without retained evidence.
-function evidenceDroppingPreload(directory) {
-  return writePreload(directory, 'drop-prepare-evidence.mjs', [
-    'const {SQLQueryEngine} = await import(' +
-      `${JSON.stringify(moduleUrl('src', 'query', 'sql-query-engine.js'))});`,
-    'const persist = SQLQueryEngine.prototype.' +
-      'persistDistributedTransactionParticipantRow;',
-    'Object.defineProperty(SQLQueryEngine.prototype,',
-    '  \'persistDistributedTransactionParticipantRow\', {configurable: true,',
-    '    writable: true, enumerable: false,',
-    '    value: async function(record) {',
-    '      if (record?.status === \'PREPARED\') return undefined;',
-    '      return persist.call(this, record);',
-    '    }});',
+// Recovery records COMMIT for an undecided transaction restored from rows,
+// bound to the participants' PREPARE digests (the participant double's), in
+// place of the ROLLBACK the rule allows: the deleted COMMIT-from-evidence
+// branch, put back by another route.
+function recoveryCommitPreload(directory) {
+  return writePreload(directory, 'recovery-commits-undecided.mjs', [
+    'const {DistributedTransactionCoordinator} = await import(' +
+      `${JSON.stringify(moduleUrl('src', 'query', 'distributed',
+        'distributed-transaction-coordinator.js'))});`,
+    'const {preparedDigestOf} = await import(' +
+      `${JSON.stringify(moduleUrl('test', 'test-helpers',
+        'participant-protocol-double.js'))});`,
+    'const record = DistributedTransactionCoordinator.prototype' +
+      '.recordTransactionDecision;',
+    'DistributedTransactionCoordinator.prototype.recordTransactionDecision =',
+    '  async function(tx, decision) {',
+    '    if (tx.recoveryDiscovered !== true || decision !== \'ROLLBACK\' ||',
+    '        tx.participantSetState !== \'FROZEN\') {',
+    '      return record.call(this, tx, decision);',
+    '    }',
+    '    for (const participant of tx.participants.values()) {',
+    '      participant.preparedDigest = preparedDigestOf(participant.participantId);',
+    '    }',
+    '    return record.call(this, tx, \'COMMIT\');',
+    '  };',
   ]);
 }
 
@@ -117,8 +129,8 @@ test('the probe names every property and its metric is the unmet count',
   });
 
 for (const [label, preloadOf, expected] of [
-  ['stops retaining PREPARE evidence', evidenceDroppingPreload,
-    PREPARE_EVIDENCE_PROPERTIES],
+  ['lets recovery commit an undecided transaction', recoveryCommitPreload,
+    RECOVERY_RULE_PROPERTIES],
   ['drops the in-memory begin gate', beginGateDroppingPreload,
     BEGIN_GATE_PROPERTIES],
 ]) {

@@ -393,14 +393,15 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
   assert.deepEqual(sample.metadata.submissionCountByPurpose,
     COMMIT_ONE_WRITE.submissionCountByPurpose);
   assert.equal(harness.gateway.mutations.length, COMMIT_ONE_WRITE.gatewayMutations.length);
-  // One admission write, the manifest append; no participant row precedes the
-  // PREPARE evidence (quest transaction-redundant-progress-writes).
+  // One admission write (manifest append); under PO-2, PREPARED participant
+  // rows are elided (bindings live in decision_text) and COMMITTED is first.
   const appends = harness.gateway.mutations.filter((m) =>
     m.tableName === TABLES.SQL_TRANSACTIONS && m.data?.participant_set_state === 'OPEN').length;
   assert.deepEqual([appends, sample.metadata.submissionCountByPurpose.participantAdmission],
     [1, 1]);
   assert.equal(harness.gateway.mutations.find((m) =>
-    m.tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS)?.row?.status, 'PREPARED');
+    m.tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS)?.row?.status, 'COMMITTED');
+  assert.equal(typeof JSON.parse(decisionMutation.data.decision_text).participants[0]?.[1], 'string');
 
   assert.equal(transactionSamplesOf(readTransactionTelemetryAnswer(harness.engine)).length, 1);
 });

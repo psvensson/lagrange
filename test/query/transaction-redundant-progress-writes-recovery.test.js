@@ -14,9 +14,17 @@
  *
  * Recovery entry points (stage 1): the startup replay and the periodic
  * sweep's discovery both read the sql_transactions row and the participant
- * rows authoritatively and restore the participants from the manifest; a
- * participant row is PREPARE evidence or nothing, and an ACTIVE row reads as
- * FAILED exactly like a missing one. The coordinator-table release
+ * rows authoritatively and restore the participants from the manifest; an
+ * ACTIVE row reads as FAILED exactly like a missing one.
+ *
+ * Superseded by proof obligation PO-2 (no PREPARED evidence row; recovery
+ * never commits an undecided transaction; reports/po2-design.md section 8):
+ * the restart before the decision was "recovery commits every participant
+ * once, bound to its digest" and is now one bound ROLLBACK (cell D7); the
+ * stops "with PREPARE evidence for one participant only" (a hold on the
+ * second PREPARED row write, which no longer exists) are now "with one
+ * participant prepared only" (a hold on the second PREPARE delivery), with
+ * the same outcome, one bound ROLLBACK for every manifest member. The coordinator-table release
  * settlement checks each participant row against the manifest and settles
  * from the row's decision state. Each is run with the rows as written and
  * with the ACTIVE rows a coordinator of the unchanged tree leaves behind
@@ -30,7 +38,7 @@ import {
   RECOVERY_ENTRY,
   isDecisionWrite,
   isManifestFreezeWrite,
-  nthParticipantRowWrite,
+  nthParticipantDelivery,
   participantDeliveryOf,
   runBeginNotDeliveredCrashScenario,
   runCrashScenario,
@@ -77,9 +85,9 @@ for (const withoutParticipantRows of [false, true]) {
   });
 }
 
-test('restart after the PREPARE evidence and before the decision: past the ' +
-  'deadline recovery commits every participant once, bound to its digest',
-async () => {
+test('restart after every PREPARE and before the decision (no participant ' +
+  'row is durable): past the deadline recovery records one bound ROLLBACK ' +
+  'for every participant', async () => {
   const facts = await runCrashScenario({tables: TWO_TABLES,
     mutationHold: isDecisionWrite, pastDeadline: true});
   assert.deepEqual({stopped: facts.stopped,
@@ -87,20 +95,18 @@ async () => {
     decision: facts.atStop.decision,
     participantRows: facts.atStop.participantRows}, {
     stopped: true, participantSetState: 'FROZEN', decision: null,
-    participantRows: [{status: 'PREPARED', hasDigest: true},
-      {status: 'PREPARED', hasDigest: true}],
+    participantRows: [],
   });
-  assert.deepEqual(facts.recovery, settledAs('COMMIT'));
+  assert.deepEqual(facts.recovery, settledAs('ROLLBACK'));
 });
 
-test('restart with PREPARE evidence retained for one participant only: ' +
-  'past the deadline recovery rolls both back', async () => {
+test('restart with one participant prepared only (the other PREPARE never ' +
+  'delivered): past the deadline recovery rolls both back', async () => {
   const facts = await runCrashScenario({tables: TWO_TABLES,
-    mutationHold: nthParticipantRowWrite('PREPARED', 2), pastDeadline: true});
+    deliveryHold: nthParticipantDelivery('PREPARE', 2), pastDeadline: true});
   assert.equal(facts.stopped, true);
   assert.equal(facts.atStop.participantSetState, 'FROZEN');
-  assert.equal(facts.atStop.participantRows.filter((row) =>
-    row.status === 'PREPARED' && row.hasDigest).length, 1);
+  assert.deepEqual(facts.atStop.participantRows, []);
   assert.deepEqual(facts.recovery, settledAs('ROLLBACK'));
 });
 
@@ -137,16 +143,17 @@ test('restart after the manifest append and before the participant BEGIN ' +
   });
 });
 
-// The stops at which a participant may hold an ACTIVE row and no PREPARE
-// evidence, with the participant-row statuses once the unchanged tree's
-// ACTIVE rows are planted. Factories: nthParticipantRowWrite counts.
+// The stops at which a participant may hold an ACTIVE row and no decision,
+// with the participant-row statuses once the unchanged tree's ACTIVE rows
+// are planted. Factories: the ordinal holds count. holdOf returns the
+// runCrashScenario hold option.
 const ACTIVE_ROW_STOPS = Object.freeze([
   Object.freeze({name: 'after the manifest append and before PREPARE',
-    holdOf: () => isManifestFreezeWrite,
+    holdOf: () => ({mutationHold: isManifestFreezeWrite}),
     plantedStatuses: Object.freeze(['ACTIVE', 'ACTIVE'])}),
-  Object.freeze({name: 'with PREPARE evidence for one participant only',
-    holdOf: () => nthParticipantRowWrite('PREPARED', 2),
-    plantedStatuses: Object.freeze(['ACTIVE', 'PREPARED'])}),
+  Object.freeze({name: 'with one participant prepared only',
+    holdOf: () => ({deliveryHold: nthParticipantDelivery('PREPARE', 2)}),
+    plantedStatuses: Object.freeze(['ACTIVE', 'ACTIVE'])}),
 ]);
 
 function rowsLabelOf(plantActiveRows) {
@@ -161,8 +168,7 @@ for (const entry of Object.values(RECOVERY_ENTRY)) {
         'past the deadline one bound ROLLBACK for every manifest member',
       async () => {
         const facts = await runCrashScenario({tables: TWO_TABLES,
-          mutationHold: stop.holdOf(), pastDeadline: true, entry,
-          plantActiveRows});
+          ...stop.holdOf(), pastDeadline: true, entry, plantActiveRows});
         assert.equal(facts.stopped, true);
         if (plantActiveRows) {
           assert.deepEqual(facts.atStop.participantRows
@@ -180,7 +186,7 @@ for (const stop of ACTIVE_ROW_STOPS) {
       'one ROLLBACK for every manifest member, no session left open',
     async () => {
       const facts = await runReleaseSettlementScenario({tables: TWO_TABLES,
-        mutationHold: stop.holdOf(), plantActiveRows});
+        ...stop.holdOf(), plantActiveRows});
       assert.equal(facts.stopped, true);
       if (plantActiveRows) {
         assert.deepEqual([...facts.participantRowStatuses].sort(),

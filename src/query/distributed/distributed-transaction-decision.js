@@ -26,6 +26,8 @@
 
 import {buildDecisionRecord, canonicalDecisionRecord} from
   '../../partition/partition-participant-transaction-bytes.js';
+import {PARTICIPANT_TRANSACTION_DECISION} from
+  '../../partition/partition-participant-transaction-constants.js';
 import {buildTransactionRecoveryIncompleteError, hasExactDecisionParticipants,
   TRANSACTION_RECOVERY_DIMENSION} from
   './distributed-transaction-recovery-validation.js';
@@ -35,6 +37,7 @@ import {participantIdOf} from './distributed-transaction-identity.js';
 import {
   TRANSACTION_DECISION_LOG_MSG,
   TRANSACTION_DECISION_RECORDING,
+  TRANSACTION_STATUS,
 } from './distributed-transaction-coordinator-constants.js';
 import {COMMIT_POINT_REACHED_FIELD} from
   './distributed-transaction-commit-point.js';
@@ -143,11 +146,20 @@ async function readRecordedDecision(coordinator, transactionId) {
  * @param {string} decision - The decision this coordinator would record.
  * @return {Promise<string>} A TRANSACTION_DECISION_RECORDING state.
  */
+function canRecordExpiredUndecidedRollback(coordinator, tx,
+  decision = PARTICIPANT_TRANSACTION_DECISION.ROLLBACK) {
+  return decision === PARTICIPANT_TRANSACTION_DECISION.ROLLBACK &&
+    tx.status !== TRANSACTION_STATUS.COMMITTING &&
+    tx.decisionReadState === RECORDED_DECISION_STATE.ABSENT &&
+    Boolean(coordinator.isTransactionBudgetExceeded?.(tx));
+}
+
 async function recordTransactionDecision(coordinator, tx, decision) {
   if (tx.decision) {
     return TRANSACTION_DECISION_RECORDING.RECORDED;
   }
-  if (tx[COMMIT_POINT_REACHED_FIELD]) {
+  if (tx[COMMIT_POINT_REACHED_FIELD] &&
+      !canRecordExpiredUndecidedRollback(coordinator, tx, decision)) {
     return adoptRecordedTransactionDecision(coordinator, tx);
   }
   const record = buildTransactionDecisionRecord(tx, decision);
@@ -204,6 +216,7 @@ async function adoptRecordedTransactionDecision(coordinator, tx) {
 
 export {
   adoptRecordedTransactionDecision,
+  canRecordExpiredUndecidedRollback,
   RECORDED_DECISION_STATE,
   buildTransactionDecisionRecord,
   decisionRecordOfRow,

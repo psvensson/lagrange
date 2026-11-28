@@ -11,8 +11,9 @@
  * - The decision is recorded once: an UPDATE of the row guarded on
  *   `decision IS NULL`. A guarded write that changes no row lost to the
  *   decision recorded first, which the coordinator then reads and follows.
- * - Each participant row retains the participant's PREPARE evidence
- *   (prepared digest, index, term) before the decision.
+ * - A participant row records a participant's failure or its settled
+ *   decision. No participant row precedes the decision with PREPARE
+ *   evidence: the decision record carries each prepared digest.
  * - An engine that cannot persist transaction state refuses, typed
  *   (TRANSACTION_STATE_PERSISTENCE_UNAVAILABLE), instead of skipping the
  *   write: BEGIN fails before any participant work.
@@ -66,8 +67,13 @@ const SQL_TRANSACTION_COALESCING_PREFIX = 'sql-transaction:';
 const SQL_TRANSACTION_PARTICIPANT_COALESCING_PREFIX =
   'sql-transaction-participant:';
 const SQL_WRITE_OPERATION_COALESCING_PREFIX = 'sql-write-operation:';
-const TRANSIENT_PARTICIPANT_STATUSES = Object.freeze(new Set([
+// Participant statuses no sql_transaction_participants row records: a
+// stage's transient status, and PREPARED, whose PREPARE evidence (the
+// prepared digest) travels only in the insert-once decision record and is
+// checked there by the participant at apply.
+const UNRECORDED_PARTICIPANT_STATUSES = Object.freeze(new Set([
   'PREPARING',
+  'PREPARED',
   'COMMITTING',
   'ROLLING_BACK',
 ]));
@@ -208,9 +214,9 @@ function isValidParticipantSetReadbackRow(row, record, data) {
   );
 }
 
-function shouldElideTransientParticipantStatus(record) {
+function shouldElideParticipantStatus(record) {
   return (
-    TRANSIENT_PARTICIPANT_STATUSES.has(record?.status) &&
+    UNRECORDED_PARTICIPANT_STATUSES.has(record?.status) &&
     !record?.lastError
   );
 }
@@ -228,9 +234,6 @@ function buildParticipantRowPayload(participantId, transactionId, record) {
     partition_id: record.partitionId,
     status: record.status,
     last_error: record.lastError,
-    prepared_digest: record.preparedDigest ?? null,
-    prepare_index: record.prepareIndex ?? null,
-    prepare_term: record.prepareTerm ?? null,
     created_at: record.createdAt,
     updated_at: record.updatedAt,
   };
@@ -532,8 +535,9 @@ const sqlQueryEngineTransactionPersistenceMethods = {
   },
 
   /**
-   * Persist one distributed transaction participant row, with the PREPARE
-   * evidence the participant answered.
+   * Persist one distributed transaction participant row: a participant's
+   * failure or its settled decision. A status no row records
+   * (UNRECORDED_PARTICIPANT_STATUSES) is not written.
    * @param {Object} record - Participant persistence payload.
    * @return {Promise<void>}
    * @private
@@ -543,7 +547,7 @@ const sqlQueryEngineTransactionPersistenceMethods = {
       throw persistenceUnavailableError();
     }
     const transactionId = trimmedString(record?.transactionId);
-    if (shouldElideTransientParticipantStatus(record)) {
+    if (shouldElideParticipantStatus(record)) {
       noteElidedParticipantRowMutation(this.transactionCoordinator, transactionId);
       return;
     }

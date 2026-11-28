@@ -305,7 +305,7 @@ const distributedTransactionParticipantSetMethods = {
     // begun again (a second BEGIN after its leader lost the session would
     // open an empty one and drop the writes staged before). The durable
     // manifest above is the admitted set; no participant row is written
-    // before the PREPARE evidence.
+    // before a participant stage.
     markParticipantsBegun(begun, this.now());
     tx.updatedAt = this.now();
     return {

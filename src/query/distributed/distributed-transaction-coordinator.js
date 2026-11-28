@@ -17,7 +17,6 @@ import {
 } from '../../constants/index.js';
 import {
   PARTICIPANT_RETRY_DEFAULT,
-  PARTICIPANT_STATUS,
   RECOVERY_SWEEP_DEFAULT_INTERVAL_MS,
   TRANSACTION_ID_MINT_ATTEMPTS,
   TRANSACTION_STATUS,
@@ -188,6 +187,8 @@ class DistributedTransactionCoordinator {
           }, {insertOnce: workflow.transactionRowInserted !== true});
           workflow.transactionRowInserted = true;
         },
+        // A participant row records a failure or a settled decision; a
+        // participant's PREPARE evidence is carried by the decision record.
         persistParticipant: async (participant) => {
           noteParticipantRowMutation(this, participant.transactionId || participant.workflowId);
           await this.persistParticipant({
@@ -196,15 +197,9 @@ class DistributedTransactionCoordinator {
             partitionId: participant.partitionId || participant.participantKey,
             status: participant.status,
             lastError: participant.lastError,
-            preparedDigest: participant.preparedDigest ?? null,
-            prepareIndex: participant.prepareIndex ?? null,
-            prepareTerm: participant.prepareTerm ?? null,
             createdAt: participant.createdAt,
             updatedAt: participant.updatedAt,
           });
-          if (participant.status === PARTICIPANT_STATUS.PREPARED) {
-            participant.prepareEvidenceRetained = true;
-          }
         },
         now: this.now,
       });

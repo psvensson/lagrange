@@ -800,7 +800,11 @@ test('Finding 1B: a write promotes read-only participants without a second BEGIN
     assert.deepEqual(roRollbacks, ['p-ro']);
   });
 
-test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write before releasing session queue to rollbackTransaction',
+// Superseded (PO-2): PREPARED participant rows are elided while prepared
+// digests are carried in the decision record; a failed PREPARE still persists a
+// FAILED participant row and waits for delayed sibling PREPARE completion
+// before releasing the session queue to rollbackTransaction.
+test('P2: concurrent PREPARE settles delayed sibling RPC and elides PREPARED row write before releasing session queue to rollbackTransaction',
   async (t) => {
     const gateway = createTransactionPersistenceGateway();
     t.after(() => gateway.db.close());
@@ -814,31 +818,21 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     const coordinator = engine.transactionCoordinator;
 
     const timeline = [];
-    const p1PreparedFailed = deferred();
+    const p1FailedPersistFailed = deferred();
     const p2PrepareStarted = deferred();
     const releaseP2Prepare = deferred();
-    const p2PreparedPersistStarted = deferred();
-    const releaseP2PreparedPersist = deferred();
-    let failP1PreparedOnce = true;
-    let holdP2PreparedOnce = true;
+    let failP1FailedPersistOnce = true;
 
     const baseSubmit = gateway.submitMutation.bind(gateway);
     gateway.submitMutation = async (mutation, options) => {
       if (mutation.tableName === 'sql_transaction_participants' &&
-          mutation.row?.status === 'PREPARED') {
-        if (mutation.row.partition_id === 'p1' && failP1PreparedOnce) {
-          failP1PreparedOnce = false;
-          timeline.push('p1:persist_prepared:fail');
-          p1PreparedFailed.resolve();
-          throw new Error('p1 PREPARED metadata write failed');
-        }
-        if (mutation.row.partition_id === 'p2' && holdP2PreparedOnce) {
-          holdP2PreparedOnce = false;
-          timeline.push('p2:persist_prepared:start');
-          p2PreparedPersistStarted.resolve();
-          await releaseP2PreparedPersist.promise;
-          timeline.push('p2:persist_prepared:done');
-        }
+          mutation.row?.status === 'FAILED' &&
+          mutation.row.partition_id === 'p1' &&
+          failP1FailedPersistOnce) {
+        failP1FailedPersistOnce = false;
+        timeline.push('p1:persist_failed:fail');
+        p1FailedPersistFailed.resolve();
+        throw new Error('p1 FAILED metadata write failed');
       }
       return baseSubmit(mutation, options);
     };
@@ -846,6 +840,12 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     coordinator.beginParticipant = async () => {};
     coordinator.prepareParticipant = async (_s, partitionId) => {
       timeline.push(`${partitionId}:prepare:start`);
+      if (partitionId === 'p1') {
+        timeline.push('p1:prepare:refused');
+        const refusal = new Error('p1 prepare conflict');
+        refusal.participantDisposition = 'refused';
+        throw refusal;
+      }
       if (partitionId === 'p2') {
         p2PrepareStarted.resolve();
         await releaseP2Prepare.promise;
@@ -881,7 +881,7 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
       timeline.push('commit:settled');
     });
 
-    await Promise.all([p1PreparedFailed.promise, p2PrepareStarted.promise]);
+    await Promise.all([p1FailedPersistFailed.promise, p2PrepareStarted.promise]);
     const rollbackPromise = coordinator.rollbackTransaction('p2-prepare-settle');
 
     await new Promise((resolve) => setImmediate(resolve));
@@ -889,7 +889,7 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     assert.equal(
       commitSettled,
       false,
-      'commit must wait for delayed sibling p2 prepare RPC after p1 PREPARED write fails',
+      'commit must wait for delayed sibling p2 prepare RPC after p1 FAILED write fails',
     );
     assert.equal(
       timeline.some((entry) => entry.startsWith('rollback:')),
@@ -898,42 +898,36 @@ test('P2: concurrent PREPARE settles delayed sibling RPC and PREPARED write befo
     );
 
     releaseP2Prepare.resolve();
-    await p2PreparedPersistStarted.promise;
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(
-      commitSettled,
-      false,
-      'commit must wait for delayed sibling p2 PREPARED metadata write before releasing session queue',
-    );
-    assert.equal(
-      timeline.some((entry) => entry.startsWith('rollback:')),
-      false,
-      'queued rollbackTransaction must not begin while sibling p2 PREPARED write is in flight',
-    );
-
-    releaseP2PreparedPersist.resolve();
-    await assert.rejects(commitPromise, /p1 PREPARED metadata write failed/u);
+    await assert.rejects(commitPromise, /p1 FAILED metadata write failed/u);
     const rollbackResult = await rollbackPromise;
     assert.equal(rollbackResult.success, true);
 
-    const p1FailIdx = timeline.indexOf('p1:persist_prepared:fail');
+    const p1FailIdx = timeline.indexOf('p1:persist_failed:fail');
     const p2PrepareDoneIdx = timeline.indexOf('p2:prepare:done');
-    const p2PersistDoneIdx = timeline.indexOf('p2:persist_prepared:done');
     const commitSettledIdx = timeline.indexOf('commit:settled');
     const firstRollbackIdx = timeline.findIndex((entry) => entry.startsWith('rollback:'));
 
     assert.ok(p1FailIdx >= 0);
     assert.ok(p2PrepareDoneIdx > p1FailIdx);
-    assert.ok(p2PersistDoneIdx > p2PrepareDoneIdx);
-    assert.ok(commitSettledIdx > p2PersistDoneIdx);
+    assert.ok(commitSettledIdx > p2PrepareDoneIdx);
     assert.ok(firstRollbackIdx > commitSettledIdx,
       `expected zero timeline overlap before rollback, got: ${JSON.stringify(timeline)}`);
     assert.deepEqual(
       timeline.slice(firstRollbackIdx).sort(),
       ['rollback:p1', 'rollback:p2'],
     );
-    assert.equal(gateway.rows('sql_transactions')[0].status, 'ROLLED_BACK');
+    assert.equal(
+      gateway.mutations.some((m) =>
+        m.tableName === 'sql_transaction_participants' && m.row?.status === 'PREPARED'),
+      false,
+      'p2 PREPARED participant row write is elided under PO-2',
+    );
+    const txRow = gateway.rows('sql_transactions')[0];
+    assert.equal(txRow.status, 'ROLLED_BACK');
+    assert.deepEqual(JSON.parse(txRow.decision_text).participants, [
+      [`${begun.transactionId}:p1`, null],
+      [`${begun.transactionId}:p2`, 'digest-p2'.padEnd(64, '0')],
+    ]);
   });
 
 test('P2: concurrent COMMIT settles delayed sibling before throwing and reverts failed COMMITTED participant status for retry',

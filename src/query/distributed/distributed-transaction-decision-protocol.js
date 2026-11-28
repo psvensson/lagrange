@@ -6,11 +6,13 @@
  *
  * Every coordinator-managed transaction prepares before its decision, a
  * single participant included (the ONE_PHASE_COMMIT fast path is retired).
- * Each participant's positive PREPARE evidence (prepared digest, index,
- * term) is retained on its durable participant row before the decision is
- * recorded. The decision is one insert-once record written before any
- * decision fanout; a coordinator that does not land it follows the decision
- * recorded first, and with neither it fans out nothing (in doubt).
+ * Each participant's positive PREPARE answer (prepared digest, index, term)
+ * is validated, and its prepared digest is held by this coordinator until
+ * the decision record carries it: no other durable record retains it. The
+ * decision is one insert-once record written before any decision fanout; a
+ * coordinator that does not land it follows the decision recorded first,
+ * and with neither it fans out nothing (in doubt). Only the coordinator that
+ * received every PREPARE answer can therefore record COMMIT.
  *
  * After a COMMIT decision the transaction only moves forward: no budget,
  * lost answer or participant failure rolls it back, it never becomes FAILED
@@ -47,6 +49,7 @@ import {
 } from './distributed-transaction-coordinator-constants.js';
 import {
   adoptRecordedTransactionDecision,
+  canRecordExpiredUndecidedRollback,
   participantDecisionBindingOf,
   recordTransactionDecision,
 } from './distributed-transaction-decision.js';
@@ -130,8 +133,9 @@ function applyDecisionProgressState(coordinator, tx) {
 }
 
 /**
- * Retain what a participant's PREPARE resolved with on its participant
- * record (persisted with the PREPARED status, before any decision).
+ * Retain the prepared digest a participant's validated PREPARE answer
+ * carried on its in-memory participant record: the entry the decision
+ * record will name for it.
  * @param {Object} participant - The participant record.
  * @param {*} answer - The participant's PREPARE evidence.
  */
@@ -142,8 +146,7 @@ function retainPrepareEvidence(participant, answer) {
     error.errorCode = QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE;
     throw error;
   }
-  Object.assign(participant, evidence);
-  participant.prepareEvidenceRetained = false;
+  participant.preparedDigest = evidence.preparedDigest;
 }
 
 function rolledBackCommitFailure(preparation) {
@@ -242,19 +245,18 @@ async function settleInDoubtRollback(coordinator, tx) {
 }
 
 async function prepareEnlistedParticipantsForDecision(coordinator, tx,
-  recovering, timedOut) {
+  timedOut) {
   if (!PREPARE_SENT_TRANSACTION_STATUS.has(tx.status)) {
     await coordinator.setTransactionStatus(tx, TRANSACTION_STATUS.PREPARING,
       TRANSACTION_METADATA_PERSIST_PURPOSE.PREPARING);
   }
-  const failedParticipants = await coordinator.runPrepareStage(tx,
-    {skipBudgetEnforcement: recovering});
+  const failedParticipants = await coordinator.runPrepareStage(tx);
   if (failedParticipants.length > 0) {
     return {decision: ROLLBACK, stage: TRANSACTION_STATUS.PREPARING,
       failedParticipants,
       timedOut: coordinator.hasTimeoutFailure(failedParticipants)};
   }
-  if (!recovering && coordinator.isTransactionBudgetExceeded(tx)) {
+  if (coordinator.isTransactionBudgetExceeded(tx)) {
     return timedOut();
   }
   if (tx.status !== TRANSACTION_STATUS.PREPARED) {
@@ -294,8 +296,8 @@ const distributedTransactionDecisionProtocolMethods = {
   },
 
   /**
-   * Run the prepare stage over every participant whose PREPARE evidence is
-   * not retained, retaining what each answered.
+   * Run the prepare stage over every participant this coordinator does not
+   * hold PREPARED, retaining the digest each answered.
    * @param {Object} tx - Transaction state.
    * @param {Object} options - {skipBudgetEnforcement}.
    * @return {Promise<Object[]>} Failed participant entries.
@@ -385,26 +387,23 @@ const distributedTransactionDecisionProtocolMethods = {
    * COMMIT only when every participant's PREPARE resolved, ROLLBACK when any
    * failed or the budget is spent before the decision.
    * @param {Object} tx - Transaction state.
-   * @param {Object} options - {recovering}.
    * @return {Promise<Object>} {decision, stage, failedParticipants,
    *   timedOut}.
    */
-  async prepareForDecision(tx, options = {}) {
-    const recovering = options.recovering === true;
+  async prepareForDecision(tx) {
     const timedOut = () => {
       reportTransactionBudgetSpent(this, tx, tx.status);
       return {decision: ROLLBACK, stage: tx.status, failedParticipants: [],
         timedOut: true};
     };
-    if (!recovering && this.isTransactionBudgetExceeded(tx)) {
+    if (this.isTransactionBudgetExceeded(tx)) {
       return timedOut();
     }
     if (tx.participants.size === 0) {
       return {decision: COMMIT, stage: tx.status, failedParticipants: [],
         timedOut: false};
     }
-    return prepareEnlistedParticipantsForDecision(this, tx, recovering,
-      timedOut);
+    return prepareEnlistedParticipantsForDecision(this, tx, timedOut);
   },
 
   /**
@@ -412,12 +411,9 @@ const distributedTransactionDecisionProtocolMethods = {
    * insert-once decision, then the decision's fanout. A transaction that
    * already holds a recorded decision only drives it.
    * @param {Object} tx - Transaction state.
-   * @param {Object} [options] - {allowTimedOutCommitStatuses}: recovery's
-   *   re-drive, whose budget is already spent.
    * @return {Promise<Object>} Commit result.
    */
-  async runCommitProtocol(tx, options = {}) {
-    const recovering = options.allowTimedOutCommitStatuses === true;
+  async runCommitProtocol(tx) {
     if (!tx.decision && (tx.status === TRANSACTION_STATUS.COMMITTING ||
         tx[COMMIT_POINT_REACHED_FIELD])) {
       // COMMITTING proves a decision may exist, never what it contains.
@@ -431,7 +427,7 @@ const distributedTransactionDecisionProtocolMethods = {
     if (tx.decision) {
       return this.driveTransactionDecision(tx, null);
     }
-    const preparation = await this.prepareForDecision(tx, {recovering});
+    const preparation = await this.prepareForDecision(tx);
     if (await this.recordTransactionDecision(tx, preparation.decision) !==
         TRANSACTION_DECISION_RECORDING.RECORDED) {
       await this.releaseReadOnlyParticipants(tx);
@@ -669,7 +665,8 @@ const distributedTransactionDecisionProtocolMethods = {
     if (!tx.decision && (tx.status === TRANSACTION_STATUS.COMMITTING ||
         tx[COMMIT_POINT_REACHED_FIELD])) {
       if (await adoptRecordedTransactionDecision(this, tx) !==
-          TRANSACTION_DECISION_RECORDING.RECORDED) {
+          TRANSACTION_DECISION_RECORDING.RECORDED &&
+          !canRecordExpiredUndecidedRollback(this, tx)) {
         return settleInDoubtRollback(this, tx);
       }
       applyDecisionProgressState(this, tx);

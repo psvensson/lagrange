@@ -342,9 +342,11 @@ Implementation summary:
 8. Recovery rereads the authoritative transaction row before each stage,
    restores missing participant hints from the manifest, and always follows an
    exact recorded decision. An undecided OPEN row waits for its persisted
-   deadline before freeze and rollback. An undecided FROZEN row can choose
-   COMMIT only with complete retained positive prepare evidence; otherwise it
-   records ROLLBACK. A missing, NULL, or corrupt manifest remains held.
+   deadline before freeze and rollback. Recovery never records COMMIT for an
+   undecided row: the PREPARE digests a COMMIT binds are durable only in the
+   decision record, which only the coordinator that received every PREPARE
+   answer writes. An undecided FROZEN row is rolled back after its persisted
+   deadline. A missing, NULL, or corrupt manifest remains held.
 9. Session reads synchronously replay the transaction's deterministic staged
    operations inside a rolled-back SQLite transaction over current committed
    state. They therefore see current committed state plus their own writes,

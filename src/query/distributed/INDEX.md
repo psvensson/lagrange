@@ -29,7 +29,7 @@ documentClass: generated
 - [distributed-transaction-participant-admission.js](distributed-transaction-participant-admission.js) - The coordinator ledger cannot also reserve itself as a participant: its decision write must remain possible after... (importers: few)
 - [distributed-transaction-participant-manifest.js](distributed-transaction-participant-manifest.js) - Canonical retained participant bytes, shared by query admission and committed settlement. (importers: many)
 - [distributed-transaction-participant-set.js](distributed-transaction-participant-set.js) - Exact admitted participants in the existing sql_transactions owner row. (importers: few)
-- [distributed-transaction-prepare-evidence.js](distributed-transaction-prepare-evidence.js) - The single positive PREPARE-evidence predicate shared by live decision formation and restart recovery. (importers: few)
+- [distributed-transaction-prepare-evidence.js](distributed-transaction-prepare-evidence.js) - The single positive PREPARE-evidence predicate of a participant's PREPARE answer, shared by the participant wire and... (importers: few)
 - [distributed-transaction-protocol.js](distributed-transaction-protocol.js) - Check whether participant failures include a timeout condition. (importers: few)
 - [distributed-transaction-records.js](distributed-transaction-records.js) - Persist selected participants for a transaction. (importers: one)
 - [distributed-transaction-recovery-authority.js](distributed-transaction-recovery-authority.js) - A discovered ID is an obligation, not an execution snapshot. (importers: few)

@@ -395,6 +395,9 @@ test('C56-6: matching advanced readback is left to durable recovery without ' +
   const replay = await engine.waitForDistributedTransactionRecoveryReplay();
   const after = gateway.rows('sql_transactions');
   const participantAfter = gateway.rows('sql_transaction_participants')[0];
+  // Superseded (PO-2): prepared digest bindings live on the durable decision
+  // record and COMMIT delivery; settled participant rows record COMMITTED
+  // without redundant evidence columns.
   assert.deepEqual({beginSuccess: begun.success,
     beginError: begun.errorCode, insertedId, sessionAfterBegin,
     heldAfterBegin: heldAfterBegin && [heldAfterBegin.transactionId,
@@ -404,9 +407,11 @@ test('C56-6: matching advanced readback is left to durable recovery without ' +
     replay: {resumed: replay.resumed, failed: replay.failed},
     rowsAfter: after.map((row) => [row.transaction_id, row.status, row.decision,
       row.frozen_participant_count]),
+    decisionParticipants: JSON.parse(after[0].decision_text).participants,
     operations: deliveries.map((message) => [message.operation,
-      message.transactionId, message.decision]),
-    prepareCoordinates: [participantAfter.prepare_index,
+      message.transactionId, message.decision, message.preparedDigest]),
+    participantAfter: [participantAfter.status,
+      participantAfter.prepared_digest, participantAfter.prepare_index,
       participantAfter.prepare_term],
     inserts: gateway.mutations.filter((entry) =>
       entry.tableName === 'sql_transactions' && entry.operation === 'insert').length},
@@ -415,8 +420,9 @@ test('C56-6: matching advanced readback is left to durable recovery without ' +
     rowsBefore: [[insertedId, 'COMMITTING', 'COMMIT', 1]],
     replay: {resumed: 1, failed: 0},
     rowsAfter: [[insertedId, 'COMMITTED', 'COMMIT', 1]],
-    operations: [['COMMIT', insertedId, 'COMMIT']],
-    prepareCoordinates: [3, 2], inserts: 1});
+    decisionParticipants: [[`${insertedId}:p1`, evidence.preparedDigest]],
+    operations: [['COMMIT', insertedId, 'COMMIT', evidence.preparedDigest]],
+    participantAfter: ['COMMITTED', null, null, null], inserts: 1});
 });
 
 test('C56-6: BEGIN admits only the canonical recovery epoch domain before ' +
