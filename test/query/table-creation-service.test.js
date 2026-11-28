@@ -1299,9 +1299,9 @@ test('resolveActivePartitionVersion and isPartitionVisibleForRouting require ' +
 
 test('TableCreationService - validates collaborators at composition point',
   async (t) => {
-    t.throws(() => new TableCreationService({systemCache: {getAll: () => []}}), TypeError);
+    t.throws(() => new TableCreationService({systemCache: {getAll: () => []}}), {name: 'TypeError', message: 'TableCreationService systemCache must implement find()'});
     const service = new TableCreationService();
-    t.throws(() => service.setSystemCache({getAll: () => []}), TypeError);
+    t.throws(() => service.setSystemCache({getAll: () => []}), {name: 'TypeError', message: 'TableCreationService systemCache must implement find()'});
     t.throws(() => new TableCreationService({
       controlPlaneSystemTableGateway: {async readRows() {}},
     }), TypeError);

@@ -7,7 +7,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "2f1ac98326bc30293dea2a045b3f759d44928a788e693bd4f10df807b08f18a7"
+        "sha256": "dca37379c58ee012addd7d6fc4bfb7da305e9d678b3d5eb27845e9c0fc689c50"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4009166,
-        "sha256": "8ed92b92b0c09165dcf97f01bae0b86081272cff392cf9fe2639533e783ddbd9"
+        "bytes": 4011216,
+        "sha256": "9ad68462d66768613fa843f4634fbb69092272e689934654a118d5ec827aca4a"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "c8c4ea532858bd97310d2217e82b4a78e90738caea542e36d809bbb617fa8896"
+        "sha256": "5f2d6804cebea70333eac2197d03571ce1413eba66b6eb7c4285f31f1d229033"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "7a917cb634808067abab27a80953bee0dd736a6398a3d6df25ab63fe301cdb2f"
+    "inputDigest": "bdef9ef9dc639ef01b2fa13b5a43e799782c413047bab412eba7c9c06a7d841c"
   },
   "reconciliation": {
     "complexity": {
@@ -73,7 +73,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "2f1ac98326bc30293dea2a045b3f759d44928a788e693bd4f10df807b08f18a7"
+        "sha256": "dca37379c58ee012addd7d6fc4bfb7da305e9d678b3d5eb27845e9c0fc689c50"
       },
       "declaredCount": 1667,
       "observedCount": 1667,
@@ -135,13 +135,13 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "c8c4ea532858bd97310d2217e82b4a78e90738caea542e36d809bbb617fa8896"
+          "sha256": "5f2d6804cebea70333eac2197d03571ce1413eba66b6eb7c4285f31f1d229033"
         },
-        "cloneGroups": 593,
-        "duplicatedLines": 21051,
-        "sourceCloneTouches": 1186,
-        "sourceDuplicatedLineTouches": 42102,
-        "nonzeroSourceCount": 396,
+        "cloneGroups": 590,
+        "duplicatedLines": 20948,
+        "sourceCloneTouches": 1180,
+        "sourceDuplicatedLineTouches": 41896,
+        "nonzeroSourceCount": 393,
         "touchMultiplicity": 2
       }
     ],
@@ -173,35 +173,35 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4009166,
-        "sha256": "8ed92b92b0c09165dcf97f01bae0b86081272cff392cf9fe2639533e783ddbd9"
+        "bytes": 4011216,
+        "sha256": "9ad68462d66768613fa843f4634fbb69092272e689934654a118d5ec827aca4a"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "02b3021041ecb436da98546196e959f793d92757a5afc008f9f8164e1dea2f9f",
-      "moduleCount": 6603,
-      "edgeCount": 40993,
+      "sourceDigest": "40ef4f90297557c469a79e2fc1ee60fb954c7dd7413739c4965462c6145be5df",
+      "moduleCount": 6604,
+      "edgeCount": 41025,
       "unresolvedCount": 40
     }
   },
   "assignment": {
-    "sourceSignalCount": 2355,
-    "assignedSignalCount": 2355,
-    "uniqueAssignmentCount": 2355,
-    "digest": "2306c809d7d25afa3f8cf0ff43f5a098cb18f68ee4fa24cfc5d8d614ab0d615c"
+    "sourceSignalCount": 2352,
+    "assignedSignalCount": 2352,
+    "uniqueAssignmentCount": 2352,
+    "digest": "4c12b3f52ed349950e4ddd00a0b6cc001b323b3f3bd5f8bdc436a91be84f971d"
   },
   "signalCounts": {
     "cognitive": 154,
     "complexity": 1667,
-    "duplication": 441,
+    "duplication": 438,
     "fileSize": 53,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1279,
+    "filesWithDebt": 1276,
     "rankedBoundaryCount": 111,
     "semanticBoundaryCount": 20,
     "fallbackBoundaryCount": 91,
@@ -1285,7 +1285,7 @@
       "cycleGroups": 0,
       "lintExclusions": 1,
       "importIn": 5,
-      "importOut": 476,
+      "importOut": 478,
       "score": 428.3,
       "topPaths": [
         "test/bootstrap/connect-websocket-phase-mesh-test-cases.js",
@@ -1352,34 +1352,6 @@
       ]
     },
     {
-      "key": "area:test/query",
-      "owner": null,
-      "boundary": "test/query",
-      "classification": "test-owner-area",
-      "ownerAreas": [
-        "test/query"
-      ],
-      "fileCount": 40,
-      "signalCount": 43,
-      "complexity": 11,
-      "cognitive": 0,
-      "oversizedFiles": 3,
-      "duplicatedLines": 1942,
-      "cloneTouches": 60,
-      "cycleGroups": 0,
-      "lintExclusions": 0,
-      "importIn": 65,
-      "importOut": 456,
-      "score": 274.2,
-      "topPaths": [
-        "test/query/deferred-hash.test.js",
-        "test/query/sql-query-engine-partition-readiness-waits.test.js",
-        "test/query/schema-provisioning-job-owner.test.js",
-        "test/query/query-executor-deferred-control-plane-write-test-cases.js",
-        "test/query/read-completion-authority-and-storage-term.test.js"
-      ]
-    },
-    {
       "key": "semantic:replica_handler_owner/replica_handler_workflow",
       "owner": "replica_handler_owner",
       "boundary": "replica_handler_workflow",
@@ -1405,6 +1377,34 @@
         "src/node/replica-handler-membership-recovery.js",
         "src/node/replica-handler-create-status-methods.js",
         "src/node/replica-handler-runtime-methods.js"
+      ]
+    },
+    {
+      "key": "area:test/query",
+      "owner": null,
+      "boundary": "test/query",
+      "classification": "test-owner-area",
+      "ownerAreas": [
+        "test/query"
+      ],
+      "fileCount": 37,
+      "signalCount": 40,
+      "complexity": 11,
+      "cognitive": 0,
+      "oversizedFiles": 3,
+      "duplicatedLines": 1736,
+      "cloneTouches": 54,
+      "cycleGroups": 0,
+      "lintExclusions": 0,
+      "importIn": 65,
+      "importOut": 439,
+      "score": 253.6,
+      "topPaths": [
+        "test/query/deferred-hash.test.js",
+        "test/query/schema-provisioning-job-owner.test.js",
+        "test/query/query-executor-deferred-control-plane-write-test-cases.js",
+        "test/query/read-completion-authority-and-storage-term.test.js",
+        "test/query/scenario-a-transaction-coordination-fast-path.test.js"
       ]
     },
     {
@@ -4745,7 +4745,7 @@
           "test/query/query-executor-deferred-control-plane-write-test-cases.js",
           "test/query/read-completion-authority-and-storage-term.test.js",
           "test/query/scenario-a-transaction-coordination-fast-path.test.js",
-          "test/query/sql-query-engine-partition-readiness-waits.test.js"
+          "test/query/schema-provisioning-job-owner.test.js"
         ],
         "ownerAreas": [
           "scripts/run-test-structure-burndown-test-query-scenarios.js",
@@ -4755,17 +4755,17 @@
         "engagementPaths": [
           "test/query/deferred-hash.test.js",
           "test/query/query-executor-deferred-control-plane-write-test-cases.js",
-          "test/query/sql-query-engine-partition-readiness-waits.test.js",
           "test/query/read-completion-authority-and-storage-term.test.js",
-          "test/query/scenario-a-transaction-coordination-fast-path.test.js"
+          "test/query/scenario-a-transaction-coordination-fast-path.test.js",
+          "test/query/schema-provisioning-job-owner.test.js"
         ],
         "engagementTargets": [
           {
             "path": "test/query/deferred-hash.test.js",
-            "duplicatedLines": 239,
+            "duplicatedLines": 212,
             "oversizedLines": 0,
             "lintExclusions": 0,
-            "structuralScore": 23.9
+            "structuralScore": 21.2
           },
           {
             "path": "test/query/query-executor-deferred-control-plane-write-test-cases.js",
@@ -4773,13 +4773,6 @@
             "oversizedLines": 0,
             "lintExclusions": 0,
             "structuralScore": 14.6
-          },
-          {
-            "path": "test/query/sql-query-engine-partition-readiness-waits.test.js",
-            "duplicatedLines": 144,
-            "oversizedLines": 0,
-            "lintExclusions": 0,
-            "structuralScore": 14.4
           },
           {
             "path": "test/query/read-completion-authority-and-storage-term.test.js",
@@ -4794,14 +4787,21 @@
             "oversizedLines": 1859,
             "lintExclusions": 0,
             "structuralScore": 12
+          },
+          {
+            "path": "test/query/schema-provisioning-job-owner.test.js",
+            "duplicatedLines": 0,
+            "oversizedLines": 1624,
+            "lintExclusions": 0,
+            "structuralScore": 12
           }
         ],
         "baseline": {
-          "score": 274.2,
+          "score": 253.6,
           "complexity": 11,
           "cognitive": 0,
           "oversizedFiles": 3,
-          "duplicatedLines": 1942,
+          "duplicatedLines": 1736,
           "lintExclusions": 0
         },
         "proof": "focused behavior or decision-trace parity, scoped strict metrics, and a lower committed global signal count"
