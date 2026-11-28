@@ -316,6 +316,9 @@ const PARTITION_CDC_OBLIGATION_DRIVE_STATE = Object.freeze({
   JOINED_IN_FLIGHT: 'joined_in_flight',
   NO_SUBSCRIBERS: 'no_subscribers',
   NO_LEDGER: 'no_ledger',
+  // The partition's table records no obligation (isTableCdcObligationRecorded):
+  // rows an earlier policy left owed stay inert and reported, never driven.
+  NOT_RECORDED: 'not_recorded',
   DRAINED: 'drained',
   PAGE_YIELDED: 'page_yielded',
   PROVISIONAL: 'provisional',

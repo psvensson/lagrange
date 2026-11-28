@@ -35,10 +35,13 @@ import {
   WRITE_OPERATION_STATUS,
 } from './distributed-transaction-coordinator-constants.js';
 import {TRANSACTION_OPERATION_KIND} from '../../diagnostics/transaction-telemetry-collection.js';
+import {
+  reportRecoveryDiscoveryRefusal,
+  restoreDiscoveredRows,
+} from './distributed-transaction-recovery-discovery.js';
 
 // The session-lane kind recovery's re-drives are measured under.
 const RECOVERY_OPERATION = TRANSACTION_OPERATION_KIND.RECOVERY;
-const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_TRANSACTION_EPOCH = 'transaction_epoch';
 const LOCAL_STR_TRANSACTIONEPOCH = 'transactionEpoch';
@@ -357,26 +360,7 @@ const distributedTransactionRecoveryMethods = {
     }
     this.recoverySweepInFlight = true;
     try {
-      if (typeof this.loadRecoveryStateForSweep === LOCAL_STR_FUNCTION) {
-        try {
-          const payload = await this.loadRecoveryStateForSweep();
-          if (payload && typeof payload === LOCAL_STR_OBJECT) {
-            this.recoverFromSystemTables(payload);
-          }
-        } catch (error) {
-          // Fetch and validation share one discovery boundary. Its refusal
-          // stays attributable, while independently retained IDs still reach
-          // their authoritative reader. No malformed row is repaired here.
-          this.logger?.warn?.(RECOVERY_SWEEP_LOG_MSG, {
-            error: error?.message || String(error),
-            errorCode: error?.errorCode,
-            transactionId: error?.transactionId,
-            sessionId: error?.sessionId,
-            decisionDimension: error?.decisionDimension,
-            retainedTransactions: this.recoveredTransactionIds.size,
-          });
-        }
-      }
+      await this.discoverRecoveryObligations();
 
       const stuckTransactions = Array.from(
         this.workflowCoordinator.workflowsById.values(),
@@ -482,12 +466,35 @@ const distributedTransactionRecoveryMethods = {
   },
 
   /**
-   * Start periodic transaction recovery sweep.
+   * One discovery pass: load what the discovery source finds and restore it
+   * as recovery obligations. The activation's first pass and every sweep run
+   * it; a load that fails, or a row that cannot be restored, is reported
+   * (reportRecoveryDiscoveryRefusal) and never ends the pass for other rows.
+   * @return {Promise<void>}
+   */
+  async discoverRecoveryObligations() {
+    if (!this.loadRecoveryStateForSweep) return;
+    let payload = null;
+    try {
+      payload = await this.loadRecoveryStateForSweep();
+    } catch (error) {
+      reportRecoveryDiscoveryRefusal(this, error);
+    }
+    if (payload && typeof payload === LOCAL_STR_OBJECT) {
+      restoreDiscoveredRows(this, payload);
+    }
+  },
+
+  /**
+   * Start periodic transaction recovery sweep and run its first discovery
+   * pass.
+   * @return {Promise<void>} The first pass (resolved at once when the sweep
+   *   already runs).
    */
 
   startRecoverySweep() {
     if (this.recoverySweepTimer) {
-      return;
+      return Promise.resolve();
     }
     this.recoverySweepTimer = setInterval(() => {
       void this.runRecoverySweep().catch((error) => {
@@ -497,6 +504,8 @@ const distributedTransactionRecoveryMethods = {
       });
     }, this.recoverySweepIntervalMs);
     this.recoverySweepTimer.unref();
+    // The sweep runs from here on whatever its first discovery pass meets.
+    return this.discoverRecoveryObligations();
   },
 
   /**
@@ -774,6 +783,5 @@ const distributedTransactionRecoveryMethods = {
 
 export {
   distributedTransactionRecoveryMethods,
-  groupParticipantRowsByTransactionId,
   isSweepEligibleTransactionRow,
 };

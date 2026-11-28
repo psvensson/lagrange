@@ -15,6 +15,7 @@
 // at its start; it is current while the custody is the owner's and its token
 // is the ledger's live token. Nothing here grants authority.
 import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from '../partition/partition-write-kernel.js';
+import {isTenureTermStartApplied} from '../raft/replica-leadership-state.js';
 import {PLACEMENT_TRIGGER} from './replica-placement-owner-constants.js';
 import {
   recordLeadershipStartDriveFailure, recordLeadershipStartDriveJoined,
@@ -56,8 +57,7 @@ function createTenureCustody(tenure) {
  * @return {boolean} Whether the tenure's term start is applied here.
  */
 function isTermStartApplied(ledger, tenure) {
-  const status = ledger.raft.readStatus();
-  return status.currentTermApplied === true && status.term === tenure.term;
+  return isTenureTermStartApplied(ledger.raft.readStatus(), tenure);
 }
 
 /**

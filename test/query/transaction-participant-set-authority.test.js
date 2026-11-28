@@ -16,6 +16,8 @@ import {TRANSACTION_OPERATION_KIND} from
 import {transactionSampleOf} from '../diagnostics/transaction-telemetry-sample-reader.js';
 
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
+import {coordinatorReplicaOf, hostedCoordinatorReplicasOf} from
+  '../test-helpers/coordinator-table-replica-fixture.js';
 const logger = {debug() {}, warn() {}, error() {}};
 const deferred = () => {
   let resolve;
@@ -397,9 +399,9 @@ test('R2 sweep discovery: live undecided waits for deadline while decided rows s
       controlPlaneSystemTableGateway: gateway,
     });
     await engine.waitForDistributedTransactionRecoveryReplay();
-    engine.systemCache = {
-      getAll: (tableName) => gateway.rows(tableName),
-    };
+    // The engine's node leads the coordinator table: its replica is the store.
+    engine.cdcIntegrationService = hostedCoordinatorReplicasOf([
+      coordinatorReplicaOf(gateway.db, {leads: true})]);
     const coordinator = engine.transactionCoordinator;
     coordinator.now = () => now;
     coordinator.loadRecoveryStateForSweep = () =>
@@ -436,7 +438,7 @@ test('R2 sweep discovery: live undecided waits for deadline while decided rows s
     );
   });
 
-test('restart cache recovery filters already-terminal rows and authoritative recovery never downgrades terminal status',
+test('restart recovery filters already-terminal rows and authoritative recovery never downgrades terminal status',
   async (t) => {
     const now = 5000;
     const gateway = createTransactionPersistenceGateway();
@@ -470,30 +472,22 @@ test('restart cache recovery filters already-terminal rows and authoritative rec
       updated_at: 1,
     });
 
-    const cacheTables = new Set([
-      'sql_transactions',
-      'sql_transaction_participants',
-      'sql_write_operations',
-    ]);
-    const cache = {
-      getAll: (tableName) => cacheTables.has(tableName) ? gateway.rows(tableName) : [],
-      find: () => [],
-    };
     const engine = new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       controlPlaneSystemTableGateway: gateway,
-      systemCache: cache,
+      cdcIntegrationService: hostedCoordinatorReplicasOf([
+        coordinatorReplicaOf(gateway.db, {leads: true})]),
       logger,
       now: () => now,
       autoStartDistributedTransactionRecovery: false,
     });
     t.after(() => engine.shutdown());
 
-    // 1. Cache recovery filters by isSweepEligibleTransactionRow: terminal rows are never enrolled.
-    engine.recoverDistributedTransactionStateFromCache();
-    assert.equal(engine.transactionStateRecovered, true);
+    // 1. Restart discovery reads the node's replica: terminal rows are never enrolled.
+    const restart = await engine.activateDistributedTransactionRecovery();
+    assert.equal(restart.totalRecovered, 0);
     assert.equal(engine.transactionCoordinator.recoveredTransactionIds.size, 0,
-      'already-terminal rows in cache must never be enrolled as active recovery obligations');
+      'already-terminal durable rows must never be enrolled as active recovery obligations');
 
     // 2. Direct recoverFromSystemTables also skips fully terminal rows when all participants match.
     engine.transactionCoordinator.recoverFromSystemTables({

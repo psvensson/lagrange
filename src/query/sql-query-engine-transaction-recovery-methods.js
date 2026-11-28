@@ -4,10 +4,14 @@ import {
   buildControlPlaneWorkloadProfile,
   CONTROL_PLANE_WORKLOAD_CLASS,
 } from '../control-plane/control-plane-workload-profile.js';
+import {isSweepEligibleTransactionRow} from
+  './distributed/distributed-transaction-recovery.js';
 import {
-  groupParticipantRowsByTransactionId,
-  isSweepEligibleTransactionRow,
-} from './distributed/distributed-transaction-recovery.js';
+  TERMINAL_TRANSACTION_STATUS,
+  TRANSACTION_STATUS,
+} from './distributed/distributed-transaction-coordinator-constants.js';
+import {resolveEngineLocalSystemTableReplicas} from './sql-query-engine-local-replicas.js';
+import {isTenureTermStartApplied} from '../raft/replica-leadership-state.js';
 
 const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_FUNCTION = 'function';
@@ -25,38 +29,45 @@ const TRANSACTION_CONTROL_MUTATION_WORKLOAD_TABLES = new Set([
   TABLES.SQL_TRANSACTION_PARTICIPANTS,
 ]);
 
+// Recovery discovery reads the node's own replica of each sql_transactions
+// partition, through the table's status index, one bounded page per replica
+// per pass: the rows that are not terminal, never the history of ended ones.
+const RECOVERY_DISCOVERY_PAGE_ROWS = 256;
+const SQL_PARAMETER_PLACEHOLDER = '?';
+const OPEN_TRANSACTION_STATUSES = Object.freeze(Object.values(TRANSACTION_STATUS)
+  .filter((status) => !TERMINAL_TRANSACTION_STATUS.has(status)));
+const OPEN_TRANSACTION_ROWS_SQL = `SELECT * FROM ${TABLES.SQL_TRANSACTIONS} ` +
+  `WHERE status IN (${OPEN_TRANSACTION_STATUSES.map(() => SQL_PARAMETER_PLACEHOLDER)
+    .join(', ')}) ` +
+  'AND transaction_id > ? ORDER BY transaction_id ' +
+  `LIMIT ${RECOVERY_DISCOVERY_PAGE_ROWS}`;
+const DISCOVERY_CURSOR_START = '';
+
+// A replica discovery may read now: open and initialized; a leading replica
+// only once its own term start is applied (a follower's rows are a hint the
+// owner re-read corrects, like any discovered row).
+function isDiscoverableReplica(replica) {
+  if (replica.isShutdown === true || replica.initialized !== true ||
+      replica.db?.open !== true) {
+    return false;
+  }
+  return replica.isLeader !== true || (replica.leadershipTenure !== null &&
+    isTenureTermStartApplied(replica.raft.readStatus(), replica.leadershipTenure));
+}
+
+// One page of one replica's open rows after its cursor; the cursor wraps to
+// the start when a page ends short.
+function readOpenTransactionPage(cursors, replica) {
+  const cursor = cursors.get(replica) ?? DISCOVERY_CURSOR_START;
+  const rows = replica.db.prepare(OPEN_TRANSACTION_ROWS_SQL)
+    .all(...OPEN_TRANSACTION_STATUSES, cursor);
+  cursors.set(replica, rows.length === RECOVERY_DISCOVERY_PAGE_ROWS ?
+    rows[rows.length - 1].transaction_id : DISCOVERY_CURSOR_START);
+  return rows;
+}
+
 class SQLQueryEngineTransactionRecoveryMethods
   extends SQLQueryEngineWriteFailureMethods {
-  /**
-   * Recover distributed transaction state from system cache snapshots.
-   * @private
-   */
-  recoverDistributedTransactionStateFromCache() {
-    if (this.transactionStateRecovered || !this.systemCache) {
-      return;
-    }
-    if (
-      typeof this.transactionCoordinator.recoverFromSystemTables !== LOCAL_STR_FUNCTION
-    ) {
-      this.transactionStateRecovered = true;
-      return;
-    }
-
-    const allTransactions = this.loadSystemTableRows(TABLES.SQL_TRANSACTIONS);
-    if (allTransactions.length === 0) {
-      return;
-    }
-
-    const payload = this.filterEligibleRecoveryRows(
-      allTransactions,
-      this.nowFn(),
-    );
-    if (payload.transactions.length > 0) {
-      this.transactionCoordinator.recoverFromSystemTables(payload);
-    }
-    this.transactionStateRecovered = true;
-  }
-
   /**
    * Replay recovered in-flight distributed transactions, if supported.
    * @return {Promise<Object>} Replay summary.
@@ -117,6 +128,7 @@ class SQLQueryEngineTransactionRecoveryMethods
    * @return {Promise<Object>} Replay summary.
    */
   async waitForDistributedTransactionRecoveryReplay() {
+    await this.transactionRecoveryActivationReplay;
     if (!this.transactionRecoveryReplayPromise) {
       return this.lastTransactionRecoveryReplayResult;
     }
@@ -124,79 +136,26 @@ class SQLQueryEngineTransactionRecoveryMethods
   }
 
   /**
-   * Load rows for one table from system cache.
-   * @param {string} tableName - System table name.
-   * @return {Object[]} Cached rows.
-   * @private
-   */
-  loadSystemTableRows(tableName) {
-    if (!this.systemCache) {
-      return [];
-    }
-    if (typeof this.systemCache.getAll === LOCAL_STR_FUNCTION) {
-      return this.systemCache.getAll(tableName) || [];
-    }
-    if (typeof this.systemCache.filter === LOCAL_STR_FUNCTION) {
-      return this.systemCache.filter(tableName, () => true) || [];
-    }
-    return [];
-  }
-
-  /**
-   * Filter recovery rows to sweep-eligible transactions and their matching
-   * participant / write-operation rows.
-   * @param {Object[]} allTransactions - All cached sql_transactions rows.
-   * @param {number} now - Current epoch milliseconds.
+   * Recovery discovery: the open sql_transactions rows of this node's own
+   * replicas (leader or follower), one page each, that the sweep may act on
+   * now (decided, or past their deadline). A hint only: every re-drive
+   * re-reads the owner before any stage. A node holding no replica of the
+   * table discovers nothing.
    * @return {{transactions: Object[], participants: Object[], writeOperations: Object[]}}
-   *   Filtered recovery payload.
-   * @private
-   */
-  filterEligibleRecoveryRows(allTransactions, now) {
-    const allParticipants = this.loadSystemTableRows(
-      TABLES.SQL_TRANSACTION_PARTICIPANTS,
-    );
-    const participantsByTransactionId =
-      groupParticipantRowsByTransactionId(allParticipants);
-    const transactions = allTransactions.filter((row) => {
-      const txId = row?.transaction_id;
-      const participantRowsForTx =
-        typeof txId === LOCAL_STR_STRING && txId.length > 0 ?
-          participantsByTransactionId.get(txId) || [] :
-          [];
-      return isSweepEligibleTransactionRow(row, now, participantRowsForTx);
-    });
-    const eligibleIds = new Set(
-      transactions
-        .map((row) => row?.transaction_id)
-        .filter((id) => typeof id === LOCAL_STR_STRING && id.length > 0),
-    );
-    const matchesEligibleTransaction = (row) => {
-      const txId = row?.transaction_id;
-      return typeof txId !== LOCAL_STR_STRING ||
-        txId.length === 0 ||
-        eligibleIds.has(txId);
-    };
-    return {
-      transactions,
-      participants: allParticipants.filter(matchesEligibleTransaction),
-      writeOperations: this.loadSystemTableRows(
-        TABLES.SQL_WRITE_OPERATIONS,
-      ).filter(matchesEligibleTransaction),
-    };
-  }
-
-  /**
-   * Load distributed transaction recovery rows from system cache snapshots.
-   * @return {{transactions: Object[], participants: Object[], writeOperations: Object[]}}
-   *   Recovery payload.
-   * @private
+   *   The discovery payload.
    */
   loadDistributedTransactionRecoveryState() {
     const now = this.transactionCoordinator.now();
-    return this.filterEligibleRecoveryRows(
-      this.loadSystemTableRows(TABLES.SQL_TRANSACTIONS),
-      now,
-    );
+    this.recoveryDiscoveryCursors ??= new WeakMap();
+    const transactions = [];
+    for (const replica of resolveEngineLocalSystemTableReplicas(
+      this, TABLES.SQL_TRANSACTIONS)) {
+      if (!isDiscoverableReplica(replica)) continue;
+      for (const row of readOpenTransactionPage(this.recoveryDiscoveryCursors, replica)) {
+        if (isSweepEligibleTransactionRow(row, now)) transactions.push(row);
+      }
+    }
+    return {transactions, participants: [], writeOperations: []};
   }
 
   /**

@@ -184,22 +184,26 @@ const SYSTEM_TABLE_CDC_POLICIES = Object.freeze({
     bootstrapHydrationMode: CDC_BOOTSTRAP_HYDRATION_MODE.BOOTSTRAP_ONLY,
     externalCdcAllowed: false,
   }),
+  // The coordinator's transaction and participant rows: high write rate,
+  // session-scoped, read on demand from their owning partition (recovery
+  // discovers from the node's own replica, every stage re-reads the owner).
+  // No node caches them.
   [TABLES.SQL_TRANSACTIONS]: createTablePolicy(TABLES.SQL_TRANSACTIONS, {
-    policyClass: CDC_POLICY_CLASS.CONTROL_INTERNAL_PROPAGATION,
+    policyClass: CDC_POLICY_CLASS.CONTROL_NO_INTERNAL_PROPAGATION,
     authorityClass: CDC_AUTHORITY_CLASS.CONTROL,
-    internalCachePropagation: true,
-    readinessRelevant: true,
-    bootstrapHydrationMode: CDC_BOOTSTRAP_HYDRATION_MODE.BOOTSTRAP_ONLY,
+    internalCachePropagation: false,
+    readinessRelevant: false,
+    bootstrapHydrationMode: CDC_BOOTSTRAP_HYDRATION_MODE.NONE,
     externalCdcAllowed: false,
   }),
   [TABLES.SQL_TRANSACTION_PARTICIPANTS]: createTablePolicy(
     TABLES.SQL_TRANSACTION_PARTICIPANTS,
     {
-      policyClass: CDC_POLICY_CLASS.CONTROL_INTERNAL_PROPAGATION,
+      policyClass: CDC_POLICY_CLASS.CONTROL_NO_INTERNAL_PROPAGATION,
       authorityClass: CDC_AUTHORITY_CLASS.CONTROL,
-      internalCachePropagation: true,
-      readinessRelevant: true,
-      bootstrapHydrationMode: CDC_BOOTSTRAP_HYDRATION_MODE.BOOTSTRAP_ONLY,
+      internalCachePropagation: false,
+      readinessRelevant: false,
+      bootstrapHydrationMode: CDC_BOOTSTRAP_HYDRATION_MODE.NONE,
       externalCdcAllowed: false,
     },
   ),

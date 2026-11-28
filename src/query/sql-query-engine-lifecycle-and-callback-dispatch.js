@@ -98,34 +98,27 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
         });
       }
     }
-    if (this.distributedTransactionRecoveryActivated) {
-      void this.activateDistributedTransactionRecovery({
-        resetRecoveryState: true,
-      });
-    }
   }
 
   /**
-   * Activate distributed transaction recovery replay and periodic sweeps.
-   * Joining nodes use this to defer replay until the READY cutover completes.
+   * Activate distributed transaction recovery: start the periodic sweep, run
+   * its first discovery pass (the node's own replicas of sql_transactions,
+   * through the sweep's own refusal handling, so a failing row never leaves
+   * the node without a sweep) and replay what it found. Joining nodes use
+   * this to defer replay until the READY cutover completes.
    *
-   * @param {Object} [options]
-   * @param {boolean} [options.resetRecoveryState=true] - When true, reload the
-   *   recovered coordinator view from the latest system-cache snapshot.
-   * @return {Promise<Object>} Replay summary.
+   * @return {Promise<Object>} Replay summary of this first pass.
    */
-  activateDistributedTransactionRecovery(options = {}) {
+  activateDistributedTransactionRecovery() {
     this.distributedTransactionRecoveryActivated = true;
-    const resetRecoveryState = options.resetRecoveryState !== false;
-    if (resetRecoveryState) {
-      this.transactionStateRecovered = false;
-    }
-    this.recoverDistributedTransactionStateFromCache();
-    const replayPromise = this.resumeRecoveredDistributedTransactions();
-    resumeDurableProvisioningWork(this);
+    let firstDiscovery = null;
     if (typeof this.transactionCoordinator.startRecoverySweep === LOCAL_STR_FUNCTION) {
-      this.transactionCoordinator.startRecoverySweep();
+      firstDiscovery = this.transactionCoordinator.startRecoverySweep();
     }
+    const replayPromise = Promise.resolve(firstDiscovery)
+      .then(() => this.resumeRecoveredDistributedTransactions());
+    this.transactionRecoveryActivationReplay = replayPromise;
+    resumeDurableProvisioningWork(this);
     return replayPromise;
   }
 

@@ -44,6 +44,8 @@ import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 import {createTransactionPersistenceGateway} from
   './transaction-persistence-gateway.js';
+import {coordinatorReplicaOf, hostedCoordinatorReplicasOf} from
+  './coordinator-table-replica-fixture.js';
 
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
 // A CDC-carrying table: the TX1 witnesses measure the committed decision's
@@ -85,9 +87,12 @@ function readReplica(dbPath, read) {
  * A hold on one coordinator persistence write: the first mutation the
  * predicate matches waits until release() - forever when release is never
  * called (its coordinator process stops there); `reached` settles with that
- * mutation.
+ * mutation. When a status predicate matches a mutation that also records a
+ * decision (the atomic decision + COMMITTING/ROLLING_BACK update), the hold
+ * fires after the durable row is written and before submitMutation returns to
+ * the coordinator, so the decision is durable before fan-out is suspended.
  * @param {Function} predicate - (mutation) => boolean.
- * @return {Object} {beforeMutation, reached, release, isHeld}.
+ * @return {Object} {beforeMutation, afterMutation, reached, release, isHeld}.
  */
 function createPersistenceHold(predicate) {
   let held = false;
@@ -99,12 +104,22 @@ function createPersistenceHold(predicate) {
   const released = new Promise((resolve) => {
     release = resolve;
   });
+  const shouldHoldAfterMutation = (mutation) =>
+    predicate !== isDecisionWrite && isDecisionWrite(mutation);
   return {
     reached,
     release: () => release(),
     isHeld: () => held,
     async beforeMutation(mutation) {
-      if (held || !predicate(mutation)) {
+      if (held || shouldHoldAfterMutation(mutation) || !predicate(mutation)) {
+        return;
+      }
+      held = true;
+      signal(mutation);
+      await released;
+    },
+    async afterMutation(mutation) {
+      if (held || !shouldHoldAfterMutation(mutation) || !predicate(mutation)) {
         return;
       }
       held = true;
@@ -161,6 +176,22 @@ function routingRowsOf(group, members, partitionId, leaderReplicaId) {
   }));
 }
 
+function createCoordinatorGateway(store, hold) {
+  const gateway = createTransactionPersistenceGateway({db: store,
+    beforeMutation: hold?.beforeMutation});
+  if (typeof hold?.afterMutation === 'function') {
+    const submitMutation = gateway.submitMutation.bind(gateway);
+    gateway.submitMutation = async (mutation, mutationOptions = {}) => {
+      const result = await submitMutation(mutation, mutationOptions);
+      if (result?.success === true) {
+        await hold.afterMutation(mutation, mutationOptions);
+      }
+      return result;
+    };
+  }
+  return gateway;
+}
+
 /**
  * Form the group and run `body` with the fixture's context.
  * @param {string} name - Names the partition (and its table).
@@ -207,9 +238,16 @@ async function withTransactionGroup(name, body) {
       service.raft?.readStatus?.().role === RAFT_ROLE.LEADER) ?? null,
     /**
      * A coordinator: a new engine whose persistence is the shared durable
-     * store (with an optional hold), and whose cache holds the routing rows
-     * and, for a restarted coordinator, the durable coordinator rows.
-     * @param {Object} [options] - {hold, recoverRows, nowFn}.
+     * store (with an optional hold) and whose cache holds the routing rows.
+     * A restarted coordinator (`recoverRows`) runs on the node that leads the
+     * coordinator table: its local replica is the store itself, the source
+     * its recovery discovers from (lever 1, 2026-11-28: no cache holds
+     * coordinator rows). `localReplicas` are other coordinator-table replicas
+     * this engine's node hosts (coordinator-table-replica-fixture.js);
+     * `cacheRows` puts the durable coordinator rows into its cache, the input
+     * a cache-fed discovery read before lever 1, which nothing reads now.
+     * @param {Object} [options] - {hold, recoverRows, cacheRows,
+     *   localReplicas, nowFn}.
      * @return {SQLQueryEngine} The engine.
      */
     createCoordinator(options = {}) {
@@ -221,9 +259,8 @@ async function withTransactionGroup(name, body) {
         members[0][0])) {
         cache.applySystemTableChange(TABLES.SERVICES, CDCOperation.INSERT, row);
       }
-      const gateway = createTransactionPersistenceGateway({db: store,
-        beforeMutation: options.hold?.beforeMutation});
-      if (options.recoverRows === true) {
+      const gateway = createCoordinatorGateway(store, options.hold);
+      if (options.cacheRows === true) {
         for (const tableName of COORDINATOR_TABLES) {
           for (const row of gateway.rows(tableName)) {
             cache.applySystemTableChange(tableName, CDCOperation.INSERT, row);
@@ -239,6 +276,11 @@ async function withTransactionGroup(name, body) {
         autoStartDistributedTransactionRecovery: false,
         migrationAutoWire: false,
         unrefRetryDelayTimers: true,
+        ...(options.localReplicas || options.recoverRows === true ? {
+          cdcIntegrationService: hostedCoordinatorReplicasOf([
+            ...(options.recoverRows === true ?
+              [coordinatorReplicaOf(store, {leads: true})] : []),
+            ...(options.localReplicas ?? [])])} : {}),
         ...(options.nowFn ? {nowFn: options.nowFn} : {})});
       engine.coordinatorStore = gateway;
       engines.push(engine);

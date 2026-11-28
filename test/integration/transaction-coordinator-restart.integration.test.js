@@ -258,7 +258,7 @@ async () => {
     staged: [true, true],
     atInterruption: {
       stoppedBeforeFanout: true,
-      row: {status: 'PREPARED', decision: 'COMMIT'},
+      row: {status: 'COMMITTING', decision: 'COMMIT'},
       decisionNames: 1,
       retained: 1,
       replicas: facts.atInterruption.replicas.map(prepared),
@@ -274,7 +274,7 @@ async () => {
       interruptedCommitAnswered: false,
     },
     generationStep: [1, 1, 1],
-    secondRecovery: {resumed: 1, failed: 0,
+    secondRecovery: {resumed: 0, failed: 0,
       replicas: facts.afterRecovery.replicas},
     digests: {preparedOnEveryReplica: 1, retainedIsPrepared: true,
       decisionNamesPrepared: true, decisionAppliedIsRecorded: true},

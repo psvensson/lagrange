@@ -275,7 +275,6 @@ class SQLQueryEngineStatementExecution extends
     const sessionId = options.sessionId || QUERY_SESSION.DEFAULT;
     const cancellationToken = options?.cancellationToken || null;
     cancellationToken?.throwIfCancelled?.();
-    this.recoverDistributedTransactionStateFromCache();
     if (EXPLAIN_DISTRIBUTED_PREFIX_REGEX.test(sql)) {
       const explainDecision = enforceApplicationDatabaseExplainPolicy(options);
       if (explainDecision.allowed !== true) return explainDecision.failure;
