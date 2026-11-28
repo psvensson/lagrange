@@ -16,6 +16,7 @@ const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayPush = Function.call.bind(Array.prototype.push);
 const arraySome = Function.call.bind(Array.prototype.some);
+const bufferIndexOf = Function.call.bind(Buffer.prototype.indexOf);
 const DateConstructor = Date;
 const dateNow = Date.now;
 const dateParse = Date.parse;
@@ -61,6 +62,7 @@ export {
   arrayMap,
   arrayPush,
   arraySome,
+  bufferIndexOf,
   dateNow,
   dateParse,
   dateToISOString,

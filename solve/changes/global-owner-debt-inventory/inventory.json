@@ -7,7 +7,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "6277e964496e36b65812ec380bb1a87098b54832905306bf73fd279086131d89"
+        "sha256": "2f1ac98326bc30293dea2a045b3f759d44928a788e693bd4f10df807b08f18a7"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4006506,
-        "sha256": "7300c8d9f3d24d9f245226f48a41e6afe07604aab6981aabc40c43dcb47ea859"
+        "bytes": 4009166,
+        "sha256": "8ed92b92b0c09165dcf97f01bae0b86081272cff392cf9fe2639533e783ddbd9"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "1178f1383b9c7ae06660ca48b67ea70dadbaccd5fbb798745d15ca9d456dafcf"
+        "sha256": "c8c4ea532858bd97310d2217e82b4a78e90738caea542e36d809bbb617fa8896"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "dadaa9ed26f1435b0d0d17e7efd0019350a3621fee229f4e7dcf5e8ca4cf5c55"
+    "inputDigest": "7a917cb634808067abab27a80953bee0dd736a6398a3d6df25ab63fe301cdb2f"
   },
   "reconciliation": {
     "complexity": {
@@ -73,7 +73,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "6277e964496e36b65812ec380bb1a87098b54832905306bf73fd279086131d89"
+        "sha256": "2f1ac98326bc30293dea2a045b3f759d44928a788e693bd4f10df807b08f18a7"
       },
       "declaredCount": 1667,
       "observedCount": 1667,
@@ -104,8 +104,8 @@
         "source": 21,
         "test": 21
       },
-      "observedCount": 54,
-      "assignedCount": 54
+      "observedCount": 53,
+      "assignedCount": 53
     },
     "duplication": [
       {
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "1178f1383b9c7ae06660ca48b67ea70dadbaccd5fbb798745d15ca9d456dafcf"
+          "sha256": "c8c4ea532858bd97310d2217e82b4a78e90738caea542e36d809bbb617fa8896"
         },
         "cloneGroups": 593,
         "duplicatedLines": 21051,
@@ -173,35 +173,35 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4006506,
-        "sha256": "7300c8d9f3d24d9f245226f48a41e6afe07604aab6981aabc40c43dcb47ea859"
+        "bytes": 4009166,
+        "sha256": "8ed92b92b0c09165dcf97f01bae0b86081272cff392cf9fe2639533e783ddbd9"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "1d9fda3cfd054b93c3bb7f9d2ab513b17fbd3dae944b2a11123b9b57e9b25c62",
-      "moduleCount": 6600,
-      "edgeCount": 40971,
+      "sourceDigest": "02b3021041ecb436da98546196e959f793d92757a5afc008f9f8164e1dea2f9f",
+      "moduleCount": 6603,
+      "edgeCount": 40993,
       "unresolvedCount": 40
     }
   },
   "assignment": {
-    "sourceSignalCount": 2356,
-    "assignedSignalCount": 2356,
-    "uniqueAssignmentCount": 2356,
-    "digest": "5efc6b12d3224634b6086264476fd8108e0d93053f35c3b63bfcee579b00258c"
+    "sourceSignalCount": 2355,
+    "assignedSignalCount": 2355,
+    "uniqueAssignmentCount": 2355,
+    "digest": "2306c809d7d25afa3f8cf0ff43f5a098cb18f68ee4fa24cfc5d8d614ab0d615c"
   },
   "signalCounts": {
     "cognitive": 154,
     "complexity": 1667,
     "duplication": 441,
-    "fileSize": 54,
+    "fileSize": 53,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1280,
+    "filesWithDebt": 1279,
     "rankedBoundaryCount": 111,
     "semanticBoundaryCount": 20,
     "fallbackBoundaryCount": 91,
@@ -1107,18 +1107,18 @@
       "ownerAreas": [
         "test/distributed/harness"
       ],
-      "fileCount": 163,
-      "signalCount": 402,
+      "fileCount": 162,
+      "signalCount": 401,
       "complexity": 326,
       "cognitive": 0,
-      "oversizedFiles": 12,
+      "oversizedFiles": 11,
       "duplicatedLines": 9426,
       "cloneTouches": 257,
       "cycleGroups": 0,
       "lintExclusions": 10,
       "importIn": 468,
-      "importOut": 700,
-      "score": 2300.6,
+      "importOut": 675,
+      "score": 2288.6,
       "topPaths": [
         "test/distributed/harness/__tests__/postgres-baseline-comparison-strict-diagnostics-tail-more-test-cases.js",
         "test/distributed/harness/__tests__/postgres-baseline-comparison-strict-diagnostics-tail-test-cases.js",
@@ -4575,10 +4575,10 @@
           }
         ],
         "baseline": {
-          "score": 2300.6,
+          "score": 2288.6,
           "complexity": 326,
           "cognitive": 0,
-          "oversizedFiles": 12,
+          "oversizedFiles": 11,
           "duplicatedLines": 9426,
           "lintExclusions": 10
         },
