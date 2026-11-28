@@ -263,6 +263,14 @@ async function reconcileRetainedCreateDeliveryStep(
   });
 }
 
+function isNonPendingDispatchPhase(
+  operation, replaceRemoveDispatchPhase, removeRedriveDispatchPhase, createRearmDispatchPhase,
+) {
+  return replaceRemoveDispatchPhase || removeRedriveDispatchPhase || createRearmDispatchPhase ||
+    (isCreateDispatchPhase(operation, replaceRemoveDispatchPhase) &&
+      hasDurableCreateDispatchTuple(operation));
+}
+
 const DISPATCH_RESPONSE_RECONCILE_METHODS = {
   async executeOperation(operation) {
     if (this.isShuttingDown || !this.isInitialized) {
@@ -350,13 +358,6 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
     if (!this.shouldBoundReplicaOperationDispatch(operation)) return deliveryPromise;
     return this.awaitReplicaOperationDispatchDeadline(operation, deliveryPromise);
   },
-  isNonPendingDispatchPhase(
-    operation, replaceRemoveDispatchPhase, removeRedriveDispatchPhase, createRearmDispatchPhase,
-  ) {
-    return replaceRemoveDispatchPhase || removeRedriveDispatchPhase || createRearmDispatchPhase ||
-      (isCreateDispatchPhase(operation, replaceRemoveDispatchPhase) &&
-        hasDurableCreateDispatchTuple(operation));
-  },
   async executeOperationInternal(operation, options) {
     if (!this.messageRouter) throw new Error(REBALANCE_COORDINATOR_ERROR_MSG.ROUTER_MISSING);
     if (!this.repository.isOperationLocallyOwned(operation)) {
@@ -406,7 +407,7 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
     }
     const unscopedRemoval = await reconcileUnscopedPlacementRemoval(this, operation);
     if (unscopedRemoval !== null) return unscopedRemoval;
-    if (!this.isNonPendingDispatchPhase(
+    if (!isNonPendingDispatchPhase(
       operation, replaceRemoveDispatchPhase, removeRedriveDispatchPhase, createRearmDispatchPhase,
     )) {
       if (operation.workflowStep === WORKFLOW_STEP.PENDING) {
