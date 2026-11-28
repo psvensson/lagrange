@@ -115,7 +115,7 @@ Order matters: **B14, then B02, then B04**; B01 after its delta confirmation.
 | S2 decision boundaries | `main-green-s2b-20261128` | `0f87b1bf2f73` | held: one drain test 3-7 % slower in 6 of 6 pairs, extra is CPU; cause not found | CPU profile, base and candidate interleaved (`lab/s2-decision-boundaries/STATE.md`, ruling 248) |
 | T-B telemetry export | `oltp-telemetry-export-20261128` | `18f90d2e64bb` | see section 5.4 | |
 | T-D ACTIVE-row removal | `oltp-tx-progress-writes-20261128` | `5ad3744e48f1` | see section 5.4 | |
-| T-C research harness | `oltp-research-substrate-20261128` | `f11611e7e1fc` | built; not verified this session | |
+| T-C research harness | `oltp-research-substrate-20261128` | `673451bbc6d6` | built; not verified this session; evidence files of one lab run added since its earlier snapshot | |
 
 Not started: B07; test-repair packages TR-05, 06, 09, 10, 11, 12, 15, 17-20, 36, 39, 42, 48
 (`reports/main-red-test-repair-plan.md`); S2's size splits; the navigability detector
