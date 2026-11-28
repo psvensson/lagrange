@@ -505,6 +505,13 @@ function createSnapshotTransferReceiver(options) {
       session.state = RECEIVER_STATE.ABORTED;
       closeStagingFd();
     },
+    // Stop after a receiver failure: discard staging exactly as a
+    // publication_invalid completion does (a generation already renamed into
+    // its directory stays, as after a crash between rename and answer).
+    abandon() {
+      session.state = RECEIVER_STATE.ABORTED;
+      discardStaging();
+    },
     verifiedChunkCount: () => session.verifiedChunkCount,
   });
 }

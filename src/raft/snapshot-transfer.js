@@ -23,7 +23,9 @@ import {
   RAFT_CHECKPOINT_PAYLOAD_FILE,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from './snapshot-checkpoint-constants.js';
+import {LoggingService} from '../logging/logging-service.js';
 import {readCheckpoint} from './snapshot-checkpoint-store.js';
+import {describeThrownValue} from './thrown-value-description.js';
 import {
   createSnapshotTransferReceiver,
   snapshotTransferAborted,
@@ -53,6 +55,8 @@ const VALIDATION = RAFT_CHECKPOINT_VALIDATION_OUTCOME;
 const HEADER_PREFIX_BYTES = RAFT_SNAPSHOT_TRANSFER_CHUNK_HEADER_PREFIX_BYTES;
 
 const HEADER_ENCODING = 'utf8';
+const SNAPSHOT_TRANSFER_LOG_SUBSYSTEM = 'raft-snapshot-transfer';
+const RECEIVER_FAILED_LOG_MSG = 'Snapshot transfer receiver could not complete';
 const TRANSFER_TYPEOF = Object.freeze({
   STRING: 'string',
 });
@@ -425,6 +429,20 @@ function classifyAwaitedChunkFrame(context) {
   return Object.freeze({chunk: frame});
 }
 
+// A receive-pipeline exception that is not a typed abort: the sender is told
+// receiver_failed first so its serve ends, the failure is logged once with
+// what was thrown (described without throwing), and staging is discarded as a
+// publication_invalid completion discards it. A cancellation is never mapped
+// here: it is a typed abort.
+function receiverFailed(socket, receiver, transferId, error) {
+  sendControl(socket, abortMessage(transferId, ABORT.RECEIVER_FAILED));
+  const described = describeThrownValue(error);
+  LoggingService.getInstance().forSubsystem(SNAPSHOT_TRANSFER_LOG_SUBSYSTEM)
+    .error(RECEIVER_FAILED_LOG_MSG, {transferId, error: described});
+  receiver.abandon();
+  return snapshotTransferAborted(ABORT.RECEIVER_FAILED, {error: described});
+}
+
 async function receiveSnapshotTransfer(options) {
   const {socket, signal, onChunkVerified} = options;
   const inbox = createTransferFrameInbox(socket, signal);
@@ -434,61 +452,67 @@ async function receiveSnapshotTransfer(options) {
     return opening.aborted;
   }
   const offer = opening.offer;
-  const admission = receiver.acceptOffer(offer);
-  if (admission.outcome !== ACCEPT_OUTCOME.ACCEPTED) {
-    sendControl(socket, abortMessage(offer.transferId, admission.reason));
-    return snapshotTransferAborted(
-      admission.reason, {reasons: admission.reasons});
-  }
-  sendControl(socket, admission.accept);
-  let verified = admission.resumeChunkCount;
-  while (verified < admission.chunkCount) {
-    if (signal?.aborted) {
-      sendControl(socket,
-        abortMessage(offer.transferId, ABORT.TRANSFER_CANCELLED));
-      receiver.cancel();
-      return snapshotTransferAborted(ABORT.TRANSFER_CANCELLED,
-        {verifiedChunkCount: verified});
-    }
-    sendControl(socket, {
-      kind: KIND.CHUNK_REQUEST,
-      transferId: offer.transferId,
-      chunkIndex: verified,
-    });
-    const frame = await inbox.next();
-    const awaited = classifyAwaitedChunkFrame(
-      {socket, receiver, transferId: offer.transferId, frame, verified});
-    if (awaited.aborted) {
-      return awaited.aborted;
-    }
-    if (awaited.retry) {
-      continue;
-    }
-    const applied = receiver.receiveChunkFrame(
-      awaited.chunk.header, awaited.chunk.bytes);
-    if (applied.outcome !== CHUNK_OUTCOME.VERIFIED) {
-      sendControl(socket, abortMessage(offer.transferId, applied.reason));
+  // Every refusal below is a typed abort; an exception the pipeline raises
+  // (local I/O, SQLite, a defect) is the receiver's failure, answered typed.
+  try {
+    const admission = receiver.acceptOffer(offer);
+    if (admission.outcome !== ACCEPT_OUTCOME.ACCEPTED) {
+      sendControl(socket, abortMessage(offer.transferId, admission.reason));
       return snapshotTransferAborted(
-        applied.reason, {verifiedChunkCount: verified});
+        admission.reason, {reasons: admission.reasons});
     }
-    verified = applied.verifiedChunkCount;
-    onChunkVerified?.(Object.freeze({verifiedChunkCount: verified}));
-  }
-  const completion = await receiver.complete();
-  if (completion.outcome !== OUTCOME.COMPLETED) {
-    sendControl(socket, abortMessage(offer.transferId, completion.reason));
+    sendControl(socket, admission.accept);
+    let verified = admission.resumeChunkCount;
+    while (verified < admission.chunkCount) {
+      if (signal?.aborted) {
+        sendControl(socket,
+          abortMessage(offer.transferId, ABORT.TRANSFER_CANCELLED));
+        receiver.cancel();
+        return snapshotTransferAborted(ABORT.TRANSFER_CANCELLED,
+          {verifiedChunkCount: verified});
+      }
+      sendControl(socket, {
+        kind: KIND.CHUNK_REQUEST,
+        transferId: offer.transferId,
+        chunkIndex: verified,
+      });
+      const frame = await inbox.next();
+      const awaited = classifyAwaitedChunkFrame(
+        {socket, receiver, transferId: offer.transferId, frame, verified});
+      if (awaited.aborted) {
+        return awaited.aborted;
+      }
+      if (awaited.retry) {
+        continue;
+      }
+      const applied = receiver.receiveChunkFrame(
+        awaited.chunk.header, awaited.chunk.bytes);
+      if (applied.outcome !== CHUNK_OUTCOME.VERIFIED) {
+        sendControl(socket, abortMessage(offer.transferId, applied.reason));
+        return snapshotTransferAborted(
+          applied.reason, {verifiedChunkCount: verified});
+      }
+      verified = applied.verifiedChunkCount;
+      onChunkVerified?.(Object.freeze({verifiedChunkCount: verified}));
+    }
+    const completion = await receiver.complete();
+    if (completion.outcome !== OUTCOME.COMPLETED) {
+      sendControl(socket, abortMessage(offer.transferId, completion.reason));
+      return Object.freeze({
+        ...completion,
+        resumeMode: admission.resumeMode,
+        resumeChunkCount: admission.resumeChunkCount,
+      });
+    }
+    sendControl(socket, {kind: KIND.COMPLETE, transferId: offer.transferId});
     return Object.freeze({
       ...completion,
       resumeMode: admission.resumeMode,
       resumeChunkCount: admission.resumeChunkCount,
     });
+  } catch (error) {
+    return receiverFailed(socket, receiver, offer.transferId, error);
   }
-  sendControl(socket, {kind: KIND.COMPLETE, transferId: offer.transferId});
-  return Object.freeze({
-    ...completion,
-    resumeMode: admission.resumeMode,
-    resumeChunkCount: admission.resumeChunkCount,
-  });
 }
 
 export {

@@ -26,6 +26,7 @@ import {
   listCheckpointGenerations,
   readCheckpoint,
 } from '../../src/raft/snapshot-checkpoint-store.js';
+import {seedPinnedMirrorEffect} from './pinned-mirror-payload-fixture.js';
 
 // raft-snapshot-checkpoint-format S1 (R1) SQLite evidence bar on the canonical
 // raft-rs replica-image path: seed consensus tables and state-machine rows,
@@ -329,3 +330,26 @@ test('memory-backed databases are typed unsupported adapters', async (t) => {
     RAFT_CHECKPOINT_CREATION_OUTCOME.UNSUPPORTED_ADAPTER,
     'null database is refused');
 });
+
+// A local copy that pins mirror effects while its committed outcome table is
+// in an unsupported format reaches the creator's own payload validation and is
+// IMAGE_REJECTED, typed, exactly as before the pinned-replay table checks: the
+// format is the payload validator's to judge, never a throw from the scrub.
+test('a pinned copy whose outcome table format is unsupported is IMAGE_REJECTED, never thrown',
+  async (t) => {
+    const fixture = createFixture();
+    try {
+      seedCommittedFixture(fixture);
+      const {db} = fixture;
+      seedPinnedMirrorEffect(db);
+      db.exec('CREATE TRIGGER outcome_unsupported AFTER INSERT ON _partition_statement_outcomes ' +
+        'BEGIN SELECT 1; END');
+      const rejected = await createSqliteStateMachineCheckpoint({db,
+        checkpointsRoot: fixture.checkpointsRoot, raftRsGroupId: PARTITION_ID, identity: IDENTITY});
+      t.equal(rejected.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.IMAGE_REJECTED);
+      t.equal(rejected.validation?.outcome, RAFT_CHECKPOINT_VALIDATION_OUTCOME.CORRUPT_PAYLOAD);
+      t.same(rejected.reasons, [RAFT_RS_CHECKPOINT_REASON.PAYLOAD_TABLES]);
+    } finally {
+      fixture.close();
+    }
+  });

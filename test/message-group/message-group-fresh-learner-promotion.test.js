@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {
+  RAFT_MEMBERSHIP_AUTHORIZATION_OUTCOME,
+  RAFT_MEMBERSHIP_AUTHORIZATION_REASON,
   RAFT_MEMBERSHIP_TRANSITION_REASON,
   RAFT_MEMBERSHIP_TRANSITION_STAGE,
   RAFT_OPERATION,
@@ -12,12 +14,14 @@ import {PartitionNodeCluster} from
   '../raft/raft-rs-backend/partition-node-cluster.js';
 import {proposeMembershipTransition} from
   '../../src/raft/raft-rs-membership-transition-runtime.js';
+import {proposeAuthorizedGroupLearner, proposeAuthorizedGroupPromotion} from
+  '../../src/raft/raft-rs-group-membership-admission.js';
 
 const GROUP = 'fresh-message-group-promotion';
 const FOUNDERS = Object.freeze(['promotion-a', 'promotion-b', 'promotion-c']);
 const TARGET = 'promotion-fresh-d';
 
-function nativePromotionAttempt({progress, commit = 12, term = 7}) {
+function nativePromotionAttempt({progress, commit = 12, term = 7, admitExecution}) {
   const command = {operationId: 'native-progress',
     transitionIdentity: 'native-progress-transition', permitSequence: 2,
     stage: RAFT_MEMBERSHIP_TRANSITION_STAGE.PROMOTE, stageOrdinal: 2,
@@ -30,7 +34,7 @@ function nativePromotionAttempt({progress, commit = 12, term = 7}) {
       configurationKey: '[["1"],[],["4"],[],false]',
       membershipGenerationIndex: 9, term: 7,
       runtimeGeneration: 3, lifecycleIncarnation: 'target-lifecycle'},
-    change: {changes: []}};
+    change: {changes: []}, ...(admitExecution === undefined ? {} : {admitExecution})};
   const status = {raftState: 2, term, commit, applied: commit,
     pendingConfIndex: 0, progress};
   const after = {...status, pendingConfIndex: Number(commit) + 1};
@@ -327,3 +331,65 @@ test('promotion matches an exact native peer without mutable intrinsics', () => 
     Reflect.defineProperty(Array.prototype, 'find', originalFind);
   }
 });
+
+// Values a host delivery fence may throw; none may authorize execution.
+const THROWN_BY_FENCE = Object.freeze([new Error('fence read failed'), 'thrown text', null,
+  Symbol('thrown'), Object.create(null)]);
+
+// A fence that answers true for its first `admitting` reads, then throws.
+function fenceThrowingAfter(admitting, thrown) {
+  let reads = 0;
+  return () => {
+    reads += 1;
+    if (reads > admitting) throw thrown;
+    return true;
+  };
+}
+
+test('a host execution fence that throws refuses the native proposal as a stale delivery',
+  () => {
+    assert.equal(nativePromotionAttempt({progress: [{id: 4, matched: 12}],
+      admitExecution: () => true}).proposals, 1, 'setup: an admitting fence proposes');
+    for (const thrown of THROWN_BY_FENCE) {
+      // 0: the entry check refuses; 1: the check just before the native call refuses.
+      for (const admitting of [0, 1]) {
+        const attempt = nativePromotionAttempt({progress: [{id: 4, matched: 12}],
+          admitExecution: fenceThrowingAfter(admitting, thrown)});
+        assert.equal(attempt.result.reason, RAFT_MEMBERSHIP_AUTHORIZATION_REASON.STALE_DELIVERY);
+        assert.equal(attempt.result.retryable, true);
+        assert.equal(attempt.proposals, 0, 'no native proposal');
+      }
+    }
+  });
+
+test('a learner delivery fence that throws refuses before and after the observation',
+  async () => {
+    const receiver = {groupId: GROUP, nodeId: 'target-node', bootIncarnation: 1,
+      localReplicaIdentity: FOUNDERS[0], senderNodeId: 'sender-node', senderBootIncarnation: 1};
+    let proposals = 0;
+    const port = {readStatus: () => ({groupId: GROUP, replicaIdentity: FOUNDERS[0]}),
+      [RAFT_OPERATION.PROPOSE_MEMBERSHIP_TRANSITION]: () => {
+        proposals += 1;
+        return settledTurn({outcome: RAFT_OPERATION_OUTCOME.CORE_OK});
+      }};
+    const observed = (stage) => async () => ({
+      outcome: RAFT_MEMBERSHIP_AUTHORIZATION_OUTCOME.OBSERVED,
+      transition: {stage, replicaIdentity: TARGET}});
+    const observeTarget = async () => ({outcome: RAFT_OPERATION_OUTCOME.CORE_OK});
+    for (const thrown of THROWN_BY_FENCE) {
+      for (const admitting of [0, 1]) {
+        const delivery = {nodeId: receiver.nodeId, bootIncarnation: 1,
+          senderNodeId: receiver.senderNodeId, senderBootIncarnation: 1,
+          isCurrent: fenceThrowingAfter(admitting, thrown)};
+        const learner = await proposeAuthorizedGroupLearner(port, receiver, {}, observed(
+          RAFT_MEMBERSHIP_TRANSITION_STAGE.ADD_LEARNER), delivery);
+        assert.equal(learner.reason, RAFT_MEMBERSHIP_AUTHORIZATION_REASON.STALE_DELIVERY);
+        assert.equal(learner.retryable, true);
+        const promotion = await proposeAuthorizedGroupPromotion(port, receiver, {}, observed(
+          RAFT_MEMBERSHIP_TRANSITION_STAGE.PROMOTE), {...delivery,
+          isCurrent: fenceThrowingAfter(admitting, thrown)}, observeTarget);
+        assert.equal(promotion.reason, RAFT_MEMBERSHIP_AUTHORIZATION_REASON.STALE_DELIVERY);
+      }
+    }
+    assert.equal(proposals, 0, 'no native proposal');
+  });

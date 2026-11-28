@@ -42,13 +42,12 @@ function normalizedOwnerSql(sql) {
     .replace(/\s*([(),=])\s*/gu, SQL_FORMAT.CAPTURE).trim();
 }
 
-function readRetainedStoreRowsIn(db, {table, select, create, indexes = []}) {
-  if (!retainedStoreTableExistsIn(db, table)) {
-    throw retainedStoreError(RETAINED_STORE_ERROR.SCHEMA_UNAVAILABLE, table);
-  }
-  // A complete explicit projection proves required columns exist even when
-  // the table is empty. A failed prepare is unavailable, never empty evidence.
-  const statement = db.prepare(select).safeIntegers(true);
+// The stored definition of a retained store table, its indexes and its
+// triggers against the owner's DDL: SCHEMA_UNAVAILABLE when the table or an
+// owned index is missing, SCHEMA_CONTRARY when any of them differs. It reads
+// only the schema, so a table SQLite cannot compile (an unknown collation or
+// module) is still refused typed.
+function assertRetainedStoreDefinitionIn(db, {table, create, indexes = []}) {
   const objects = db.prepare(SCHEMA_OBJECTS).all(table);
   const definition = objects.find(({type}) => type === SCHEMA_KIND.TABLE);
   if (!definition) throw retainedStoreError(RETAINED_STORE_ERROR.SCHEMA_UNAVAILABLE, table);
@@ -62,6 +61,16 @@ function readRetainedStoreRowsIn(db, {table, select, create, indexes = []}) {
   if (actualIndexes.length !== expectedIndexes.length) {
     throw retainedStoreError(RETAINED_STORE_ERROR.SCHEMA_UNAVAILABLE, table);
   }
+}
+
+function readRetainedStoreRowsIn(db, {table, select, create, indexes = []}) {
+  if (!retainedStoreTableExistsIn(db, table)) {
+    throw retainedStoreError(RETAINED_STORE_ERROR.SCHEMA_UNAVAILABLE, table);
+  }
+  // A complete explicit projection proves required columns exist even when
+  // the table is empty. A failed prepare is unavailable, never empty evidence.
+  const statement = db.prepare(select).safeIntegers(true);
+  assertRetainedStoreDefinitionIn(db, {table, create, indexes});
   return statement.all();
 }
 
@@ -105,6 +114,7 @@ function detectCommittedStatementOutcomeFormat(db) {
   return Object.freeze({outcome, columns});
 }
 
-export {RETAINED_STORE_ERROR, retainedStoreError, retainedStoreTableExistsIn,
+export {RETAINED_STORE_ERROR, assertRetainedStoreDefinitionIn, retainedStoreError,
+  retainedStoreTableExistsIn,
   readRetainedStoreRowsIn, detectCommittedStatementOutcomeFormat,
   isStoredInteger, isStoredNullableText, isStoredNullableInteger};

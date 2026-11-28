@@ -11,6 +11,7 @@ import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
 import {inboundStepRefusal} from './raft-rs-local-log-guard.js';
 import {recordInboundStepRefusal} from './raft-rs-peer-delivery.js';
 import {persistenceAdmitted} from './raft-rs-persistence-admission.js';
+import {describeThrownValue} from './thrown-value-description.js';
 import {
   DURABLE_PROGRESS_OBSERVATION,
   NO_LEADER,
@@ -84,7 +85,7 @@ function recordReseedHold(group) {
     group.reseedHoldWriteFailures += 1;
     if (group.reseedHoldWriteFailures === 1) {
       report(group, RUNTIME_FAULT_REPORT.RESEED_HOLD_WRITE_FAILED, {
-        reason: String(error?.message || error),
+        reason: describeThrownValue(error).message,
         ...(typeof error?.code === 'string' ? {code: error.code} : {}),
       });
     }
@@ -188,6 +189,18 @@ function reportWaitBoundExceeded(group, kind, fields) {
   report(group, kind, fields);
 }
 
+/**
+ * A transfer's host placement predicate threw: one ERROR line describing
+ * what it threw (total for any thrown value), beside the withdrawn refusal the
+ * transfer answers (unchanged).
+ * @param {Object} group - The runtime group.
+ * @param {*} error - What the predicate threw.
+ */
+function reportTransferAdmissionFailure(group, error) {
+  const {message, ...described} = describeThrownValue(error);
+  report(group, RUNTIME_FAULT_REPORT.TRANSFER_ADMISSION_FAILED, {error: message, ...described});
+}
+
 // The group's durable progress as its durable record holds it now: an
 // observation for a held group's status (nothing writes the record while
 // the group is held), or the named state that it could not be read.
@@ -202,7 +215,7 @@ function durableProgressOf(group) {
   } catch (error) {
     return deepFreeze({
       state: DURABLE_PROGRESS_OBSERVATION.UNREADABLE,
-      reason: String(error?.message || error),
+      reason: describeThrownValue(error).message,
     });
   }
 }
@@ -211,7 +224,7 @@ function durableProgressOf(group) {
 // the record table the store names and SQLite's own code.
 function durableRecordReadFailure(error) {
   return {
-    message: String(error?.message || error),
+    message: describeThrownValue(error).message,
     detail: {
       ...(typeof error?.table === 'string' ? {table: error.table} : {}),
       ...(typeof error?.code === 'string' ? {code: error.code} : {}),
@@ -222,7 +235,7 @@ function durableRecordReadFailure(error) {
 function hostFailure(phase, error, recoveryRequired = false) {
   return deepFreeze({
     outcome: RAFT_OPERATION_OUTCOME.HOST_FAILURE,
-    reason: String(error?.message || error),
+    reason: describeThrownValue(error).message,
     ...(error?.detail && typeof error.detail === 'object' ?
       {detail: error.detail} : {}),
     phase,
@@ -249,5 +262,6 @@ export {
   refuseInboundStep,
   reportCoreTrap,
   reportRuntimeReplaced,
+  reportTransferAdmissionFailure,
   reportWaitBoundExceeded,
 };
