@@ -5,6 +5,13 @@ day so that the next person or agent does not start from zero. It is not a desig
 evidence. Update it when a number or a decision changes; delete it when the epic
 `scenario-a-measured-latency-and-efficiency` carries the same content.
 
+**State at the end of 2026-11-28:** read `handover-2026-11-28/HANDOVER.md` beside this file
+first. It records what was built after this brief was written (the latency stack branch, the
+change that stops propagating coordinator rows, the prototype of the first sealed-constraint
+reversal, three proof packages, the defects of main found on the way), what is open, and the
+first tasks. The reports this brief names as living outside the repository are copied under
+`handover-2026-11-28/reports/`.
+
 ## The target (owner, 2026-11-28)
 
 Scenario A latency must end **within two to three times TiDB's** on the final substrate
