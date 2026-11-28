@@ -1,7 +1,7 @@
 # <name> <sha40>: latest snapshot per candidate; update the sha when a unit reports a new snapshot
 s2-decision-boundaries 0f87b1bf2f73dcd502163a3d0a0a556ff2891be9
 s3-deps-rule 69b70fc3aeb38ed4d2bfdb61aa52b85e207ef615
-tb-telemetry-export 18f90d2e64bbce84b852af90a7a9a3be0f9efda5
+tb-telemetry-export 24605ac5e9c8c3b684fafdc4f34723948bd98761
 tc-research-substrate 673451bbc6d66a7c56ec28da10e2ff60131b6ad3
 td-active-row-removal 5ad3744e48f112a7cb0f36d2b2399b9f49817384
 b01-workflow-store 01f6a6afe71c92cbb7714d436b15fbe16735319e
@@ -9,7 +9,7 @@ b02-mirror-retention 7408b0343cafbedf197a76add1b5d228ba1a62ed
 b03-membership-recovery ce2488c00e7b0add9efc64e137c41dfb9e2fe924
 b04-partition-write-path 1f702158584bbdc250e4f2be1b280ce513cfc870
 b08-query-layer d2d70f0127bcdf4b22134b66970cb06ca6a47991
-b14-bootstrap-raft e9b9f092d7e91cb3e1dcf67d34de157a751450d1
+b14-bootstrap-raft 9866564acc90c7c80ceb34135af37f3316c527da
 tr01-placement-fixtures 365ffb270ab3f2d8acb9d49e3fc785926020180d
 tr02-system-cache-seed 7e64ed868d5e7b25a463343bc28469a5599f1ad5
 tr08-replica-service-id 8c6975f6da64edcaafbf33e20a41f57a4ce09721
@@ -18,5 +18,7 @@ tr07-write-doubles ef53009e4d42ccefe2ba68e199fba39664967bee
 b11-test-harness 54002e148192b88a06da389cc673371deb76f69e
 tr14-local-fixtures a94deaabb656a6f3ae8c0e508262289d03e6148a
 b05-replica-handler 78ab2dbee0f50ac70a9e2ed6bdca5bb5c4c10546
-po2-evidence-in-decision 4197c7a99000adbd8a43e7dc71c229af36a9d7a8
-lever1-coordinator-row-propagation d9123a81ea793f0935e1f3ef078f61ac4fe15d97
+po2-evidence-in-decision 0033c3d8cefdc2b9318032a5b48c2d905ed8db3f
+lever1-coordinator-row-propagation 1c8d83e6da74f084efb5722353ada4224d06f0e6
+warm-session-loop cbbf1b6f0186f2bda25a22ecd286ddfc6fdf1ce8
+p2-benchmarks 34725d4a96339d4a4f574784640316a258b2d2e8

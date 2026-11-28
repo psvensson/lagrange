@@ -2,7 +2,7 @@
 
 Append-only. Each ruling names its date, the record it answers and the reason.
 
-## 2026-11-28 — O1 telemetry export design (`reports/o1-observability-export-design.md`)
+## 2026-11-28 - O1 telemetry export design (`reports/o1-observability-export-design.md`)
 
 Reviewed in full. Spot-checked at `ab347e962`: the rollback accrual runs after `endTransaction`
 (`distributed-transaction-decision-protocol.js:604-608`), in-transaction reads are not timed
@@ -63,7 +63,7 @@ Additional rulings:
    export quest rewrites that breakdown. The two quests then touch disjoint paths and run in
    parallel. Red baseline of the census probe: 2.
 
-## 2026-11-28 — substrate for latency measurement (from `reports/lab-base-ab3-three-01.md`)
+## 2026-11-28 - substrate for latency measurement (from `reports/lab-base-ab3-three-01.md`)
 
 10. The three-host Wi-Fi lab is not a latency instrument (same build: 98/100 at night, product
     failure next morning; latency x2.5-4; round trips sampled). Lab latency work uses three
@@ -71,7 +71,7 @@ Additional rulings:
     question (verified possible with Docker access only). Multi-host numbers come from
     same-zone cloud VMs. Every trial records its measured round trip.
 
-## 2026-11-28 — F1 framework design (`reports/f1-warm-session-design.md`)
+## 2026-11-28 - F1 framework design (`reports/f1-warm-session-design.md`)
 
 Read sections 1-4, 8, 14, 15. Design accepted with these rulings. Findings F1-F8 stand as
 verified by the designer; F1 (statement evidence lost) and F2 (reset method wrong for all
@@ -127,7 +127,7 @@ three systems) are defects of the existing campaign path.
     research.
 22. **Q12 drift sentinel:** every session plan ends with a repeat of its first trial.
 
-## 2026-11-28 — R1 commit path (`reports/r1-commit-path.md`)
+## 2026-11-28 - R1 commit path (`reports/r1-commit-path.md`)
 
 Read in full. The step inventory and the formulas are accepted as the working model
 (`9 + 2P` sequential consensus rounds per write transaction, `6 + 6P` proposals; read-only 3).
@@ -159,7 +159,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     purpose as count and time, which tests R1's prediction that the mean per submission is
     close to one round.
 
-## 2026-11-28 — G1 (first GCP session, agent report in the session transcript; evidence `gcp/g1/`)
+## 2026-11-28 - G1 (first GCP session, agent report in the session transcript; evidence `gcp/g1/`)
 
 28. **Result:** infrastructure proven (Cloud Build image `lagrange-bench/lagrange:ab347e962`,
     digest `sha256:4e6bbc0f...`, content `sha256:0aec1b9f...`; six e2-standard-4 VMs with a
@@ -183,7 +183,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     serves many trials); the comparative profiles keep the shared bound unchanged. Bounded
     node logs are collected on readiness exhaustion before teardown.
 
-## 2026-11-28 — corrections
+## 2026-11-28 - corrections
 
 32. **G1b did not run.** The permission system refused the VM creation requested through the
     operations agent; nothing was created (verified: no `lagrange-perf` VM, disk or rule).
@@ -200,7 +200,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     Lesson (rule 8 of the context, applied to the lead): a statistic over a record states
     which rows it could not use and why.
 
-## 2026-11-28 — main is red on its own (found through T-A's blocked stage-1 commit)
+## 2026-11-28 - main is red on its own (found through T-A's blocked stage-1 commit)
 
 34. **Verified on the clean reference checkout and in CI at `ab347e962` (merge of PR #239):**
     - pre-commit "decision boundaries (staged files)" exits 1 for ANY staged JavaScript file:
@@ -228,7 +228,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     at whether the audit or the file is right, and the 8 lint errors) as named red-main
     repairs, and leaves the complexity ratchet to its author.
 
-## 2026-11-28 ~12:00 CET — owner decisions
+## 2026-11-28 ~12:00 CET - owner decisions
 
 37. **"please repair main"** (owner, verbatim). The lead owns the repair of the reds of
     ruling 34. Route: causal analysis first (`reports/main-red-causes.md`), then one named
@@ -241,7 +241,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
 39. T-A sealed at `6d79362f9` (probe 2, target 0); package assignment recorded; stage 2
     released.
 
-## 2026-11-28 ~12:40 CET — T-C stage 1 rulings (research substrate)
+## 2026-11-28 ~12:40 CET - T-C stage 1 rulings (research substrate)
 
 40. **Single-host substrate = campaign-scoped Docker bridge network** (not host networking
     with port blocks): the combination the development harness already forms on one machine;
@@ -255,7 +255,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     `comparative-benchmark-fixtures.js` to the assignment (bridge network cleanup; reset-method
     fixture).
 
-## 2026-11-28 ~13:00 CET — owner decision on substrates (supersedes rulings 10, 17, 40, 41)
+## 2026-11-28 ~13:00 CET - owner decision on substrates (supersedes rulings 10, 17, 40, 41)
 
 43. **Owner, verbatim, two messages:** "no - any speed/efficieny tests need to be done on three
     separate hosts, not vms on the same hosts. Start with lab machines and then use gcp for
@@ -288,7 +288,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
       stay capped and no other lab work runs beside a three-host session.
 ## 46. scenario-a-research-substrate superseded; scenario-a-research-records sealed at 25e6a5935 (probe 12, target 0); assignment recorded; stage 2 released (2026-11-28 ~13:20 CET).
 
-## 2026-11-28 ~13:50 CET — T-A verified
+## 2026-11-28 ~13:50 CET - T-A verified
 
 47. `telemetry-unproduced-field-removal`: independent review APPROVE (candidate digest
     `e5ff9910...`, diff sha256 `dd214d1a...`, snapshot `4c9e4c5e6`). Landing waits for the
@@ -300,7 +300,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     export's availability states are the systemic answer. The second export quest's brief
     must carry this.
 
-## 2026-11-28 ~14:10 CET — T-B stage 1 rulings (telemetry export), quest sealed at `86d4d392b` (probe 9)
+## 2026-11-28 ~14:10 CET - T-B stage 1 rulings (telemetry export), quest sealed at `86d4d392b` (probe 9)
 
 48. **D1** `distributed-transaction-recovery.js` joins the writable paths for the RECOVERY kind
     label at its two `runTransactionOperation` call sites only.
@@ -336,7 +336,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     created, and a changed epoch is `INCOMPARABLE` exactly like a restart.
 57. Commit attribution: an implementer names the model that actually wrote the commit.
 
-## 2026-11-28 ~14:50 CET — T-C stage 2 accepted (guard 5: properties 1-7 met), rulings for stage 3
+## 2026-11-28 ~14:50 CET - T-C stage 2 accepted (guard 5: properties 1-7 met), rulings for stage 3
 
 58. Custody stays one bound and one mechanism; the guard's evaluator resolves statements of a
     custody-retained request through the digest-verified custody file (a declared proof-input
@@ -355,7 +355,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     the ladder, round-trip matrix, CLI substrate options, runbook text. The lead then runs the
     two physical research runs (one lab host; three lab hosts).
 
-## 2026-11-28 ~14:40 CET — red-main repair 1 started
+## 2026-11-28 ~14:40 CET - red-main repair 1 started
 
 64. Causal analysis accepted (`reports/main-red-causes.md`): the commit-hook red is a real
     contract change (trace input added to the participant-release completion at `3ed2d6969`,
@@ -370,7 +370,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     `formation-health` has failed with `schema_admission_blocked` since 2026-09-24 and is the
     formation owners' open work, not part of this repair.
 
-## 2026-11-28 ~15:10 CET — red-main repair 1 sealed at `d7a1bd42f` (probe 1), stage 2 released
+## 2026-11-28 ~15:10 CET - red-main repair 1 sealed at `d7a1bd42f` (probe 1), stage 2 released
 
 66. Redirect hop records are dropped (case ii): restoring a sealed contract is the repair; a
     contract revision admitting a decision-neutral trace is the participant-release owner's
@@ -383,7 +383,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     sealed form, not adapted.
 68. `phase` is removed from `askParticipantRelease` once unfed; nothing unfed survives.
 
-## 2026-11-28 ~15:40 CET — T-D design review (`reports/td-design-review.md`): approve-with-conditions
+## 2026-11-28 ~15:40 CET - T-D design review (`reports/td-design-review.md`): approve-with-conditions
 
 69. **Removal (a), the ACTIVE participant row, goes ahead** under the reviewer's conditions C1
     (a witnessed in-memory BEGIN gate the guard cannot be fooled about), C5 (supersession list)
@@ -400,7 +400,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     by a digest that has already diverged on main; the TX1 restart receipt fails its digest
     check on main.
 
-## 2026-11-28 ~16:30 CET — T-D stage 0b accepted, NOT sealed yet
+## 2026-11-28 ~16:30 CET - T-D stage 0b accepted, NOT sealed yet
 
 72. `transaction-redundant-progress-writes` re-drafted for removal (a) only at `e8620884c`:
     guard 3 on the unchanged tree (properties on purposes, no absolute totals), 0 under the
@@ -420,7 +420,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     Finding routed: on main the fast-path test file crashes Node's test runner at its
     depcruise witness (`Unable to deserialize cloned data`).
 
-## 2026-11-28 ~16:20 CET — the size of the red main (measured), and the landing mechanics
+## 2026-11-28 ~16:20 CET - the size of the red main (measured), and the landing mechanics
 
 75. Measured at `ab347e962`: corpus ~230 failing test files of ~2,840; eslint 215 errors in 68
     `src` files; literals 308 new findings; complexity 116 new and 21 worsened in 82 files;
@@ -434,7 +434,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     Asked: whether another session is repairing or still merging into main, and whether to
     enable required status checks on main.
 
-## 2026-11-28 ~17:45 CET — single-host first look: the product never becomes ready (measured)
+## 2026-11-28 ~17:45 CET - single-host first look: the product never becomes ready (measured)
 
 77. Two research runs on adam-laptop with three nodes on a campaign bridge, real shared host
     name, declared host count 1 (`bench-research-single-0001`, `-0002`; harness snapshot
@@ -459,7 +459,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     `operation-integrity-and-reliable-formation`): a one-host deployment hangs in DEGRADED
     instead of being ready at its achievable replication or refusing explicitly (R07, R11).
 
-## 2026-11-28 ~17:30 CET — complete static gate of main (fail-slow, `lab/main-static-ab347e962/`)
+## 2026-11-28 ~17:30 CET - complete static gate of main (fail-slow, `lab/main-static-ab347e962/`)
 
 81. 9 of 36 audits fail: `lint` 1245 errors in 136 files (max-len 420, quotes 303, indent 255,
     brace-style 80, block-spacing 80, comma-dangle 44, curly 19, arrow-parens 19, no-undef 14,
@@ -471,7 +471,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
 82. Repair S1 (lint, formatting only, proof by syntax-tree equality with
     `tools/ast-equal.mjs`) started on Sonnet in `.worktrees/main-green-lint-20261128`.
 
-## 2026-11-28 ~18:00 CET — owner decision on the one-host first look
+## 2026-11-28 ~18:00 CET - owner decision on the one-host first look
 
 83. Owner, verbatim: "A one-host cluster can only ever be a very transient period or a
     research/test artifact, so synhtetic identities are OK". The first-look substrate declares
@@ -483,7 +483,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     (the sealed statement said "declared truthfully"); T-C prepares the successor's red
     baseline, the implemented code carries over.
 
-## 2026-11-28 ~18:30 CET — owner decisions on required checks and the repair route
+## 2026-11-28 ~18:30 CET - owner decisions on required checks and the repair route
 
 85. Owner, verbatim: "1. hold until changes, 2. do whatever you think is most efficient".
     (1) Required status checks on main are enabled only after the nightly `formation-health`
@@ -506,7 +506,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     (A: rebalancer, convergence, control-plane and others, 110 files; B: query, partition,
     raft, cdc, 84; C: integration, scripts and others, 48) -> `reports/main-red-triage-*.md`.
 
-## 2026-11-28 — formation within the shared bound: 1 of 4 on this build today
+## 2026-11-28 - formation within the shared bound: 1 of 4 on this build today
 
 88. Formations of product `1b021c220`/main today: lab three hosts 07:30 UTC ready (run then
     failed in the workload); GCP 07:45 UTC `readiness_exhausted` (10 of 46 system partitions
@@ -528,7 +528,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     wrapping and the seven class C rulings (one accepted log-value change).
 91. S9 trend record: option (a) approved (ruling in `lab/s9-trend-push/analysis.md`).
 
-## 2026-11-28 — candidates at verification
+## 2026-11-28 - candidates at verification
 
 92. R-1 (release completion): the diagnostic-observation file is out of the candidate (my
     ruling 2 of that repair had widened it needlessly). Final snapshot
@@ -555,7 +555,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     inventories) is regenerated once per integration commit by the hook's generators, never
     hand-merged.
 
-## 2026-11-28 — dependency rule, lint, research runs
+## 2026-11-28 - dependency rule, lint, research runs
 
 96. S3 (dependency rule, 122 errors): accepted analysis (`lab/s3-deps-rule/`): three new
     imports, none a determinism defect (A: a re-export in `system-table-schemas-constants.js`
@@ -591,7 +591,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
     under all rules and proposes file-disjoint batches; lint layout is the exception (applied
     mechanically last).
 
-## 2026-11-28 — decision boundaries, static batches, first look forms
+## 2026-11-28 - decision boundaries, static batches, first look forms
 
 101. S2 (decision boundaries, 8 violations in 6 files): analysis accepted
      (`lab/s2-decision-boundaries/`): 5 are misreads of a name-based check, 3 real in shape,
@@ -626,7 +626,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
      auto-gc there). The push succeeded; to be cleaned with `git worktree prune` on that host
      after checking no run uses it.
 
-## 2026-11-28 — R-1 verified; batch rulings
+## 2026-11-28 - R-1 verified; batch rulings
 
 106. R-1 independently verified: APPROVE with four record conditions, no source change
      (verifier outputs `/tmp/claude-1000/r1-verify-*`; differential of base and candidate
@@ -664,7 +664,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
      `FILE_TEXT.ENCODING_UTF8` and a test. Stage 2 waits for the integration head (the sampler
      file is in the lint set).
 
-## 2026-11-28 — triage B; three-host run with declared formation wait
+## 2026-11-28 - triage B; three-host run with declared formation wait
 
 109. Triage B (84 failing files; `reports/main-red-triage-B.{json,md}`): FIXTURE_STALE 47,
      witnesses of sealed quests 14, UNKNOWN 13, guards 4, unrecorded contract changes 3,
@@ -696,7 +696,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
      07:45 GCP no; 09:56 lab no; 10:22 lab at 283 s no). The first look on one host with
      synthetic identities formed in under about 3 minutes.
 
-## 2026-11-28 — triage A; R-1 integrated; formation is slow on one host too
+## 2026-11-28 - triage A; R-1 integrated; formation is slow on one host too
 
 112. Triage A (110 failing files; `reports/main-red-triage-A.{json,md}`): 66 were red at the
      base `e26459fe3` (a retained full corpus run at `4d86f0152`, 2026-11-24, in
@@ -737,7 +737,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
      `test/scripts/release-npm-package.test.js:253-254` stay byte-identical. Stage 2 waits
      for the integration head (both files are in the lint set).
 
-## 2026-11-28 ~10:55 UTC — owner: why were no changes under test? Re-sequencing
+## 2026-11-28 ~10:55 UTC - owner: why were no changes under test? Re-sequencing
 
 116. Owner (verbatim): "why were new runs made with the same image instead of using the
      changes that were supposed ot be tested? That sounds very strange". Answered: today's
@@ -764,7 +764,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
      Image content identity = sha256 of `JSON.stringify(RootFS.Layers)`
      (`real-product-identity.js:163-166`); version labels differ (`0.4.2` or `dev`).
 
-## 2026-11-28 ~11:15 UTC — lab cleanup (owner rule), identity gate, batch rulings, triage C
+## 2026-11-28 ~11:15 UTC - lab cleanup (owner rule), identity gate, batch rulings, triage C
 
 119. Owner (verbatim): "please make sure that lab work cleans up after each lab host run so
      the disk does not run out on them (maybe save latest two artefacts and logs or s)" and
@@ -828,7 +828,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
      following (B04's private duplicate retired) and ONE constant for `splitDescriptorIntent`
      in the split-descriptor command's constants owner, consumed by all ten src files.
 
-## 2026-11-28 ~11:45 UTC — investigation I1, verifier verdicts, T-D sealed, batch rulings
+## 2026-11-28 ~11:45 UTC - investigation I1, verifier verdicts, T-D sealed, batch rulings
 
 126. I1 (`reports/three-0002-formation-and-no-leader.md`). CORRECTIONS of what the lead told
      the owner: (a) the no-leader write was NOT a replica replacement (every placed replica
@@ -942,7 +942,7 @@ Read in full. The step inventory and the formulas are accepted as the working mo
      file owner after its corrective stage. Stage 2 for B08 starts when B01's step-1 snapshot
      is on the integration branch.
 
-## 2026-11-28 ~12:30 UTC — owner raises the package cap; formation series started
+## 2026-11-28 ~12:30 UTC - owner raises the package cap; formation series started
 
 137. Owner (verbatim): "raise the npm package cap". `MAX_PACKAGE_ENTRIES` 2100 -> 2150 in
      `test/integration/lagrange-server-npm-package.integration.test.js` on the integration
