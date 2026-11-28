@@ -378,7 +378,7 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
   });
 
   // Verify telemetry by purpose, read from the export; the pinned counts are
-  // the base commit's, held once in the production baseline fixture.
+  // the base's, held once in the production baseline fixture.
   const sample = transactionSampleOf(harness.engine, begun.transactionId);
   assert.equal(
     metadataSubmissionCountOf(sample),
@@ -393,6 +393,14 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
   assert.deepEqual(sample.metadata.submissionCountByPurpose,
     COMMIT_ONE_WRITE.submissionCountByPurpose);
   assert.equal(harness.gateway.mutations.length, COMMIT_ONE_WRITE.gatewayMutations.length);
+  // One admission write, the manifest append; no participant row precedes the
+  // PREPARE evidence (quest transaction-redundant-progress-writes).
+  const appends = harness.gateway.mutations.filter((m) =>
+    m.tableName === TABLES.SQL_TRANSACTIONS && m.data?.participant_set_state === 'OPEN').length;
+  assert.deepEqual([appends, sample.metadata.submissionCountByPurpose.participantAdmission],
+    [1, 1]);
+  assert.equal(harness.gateway.mutations.find((m) =>
+    m.tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS)?.row?.status, 'PREPARED');
 
   assert.equal(transactionSamplesOf(readTransactionTelemetryAnswer(harness.engine)).length, 1);
 });
