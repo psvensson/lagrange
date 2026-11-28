@@ -265,7 +265,10 @@ function adoptBeginOperation(coordinator, sessionId, telemetry) {
 
 /**
  * The sampled handle of one transaction, created with its registration; the
- * registration insert is its first metadata submission.
+ * registration insert is its first metadata submission. Its first
+ * participant-row write is its PREPARE evidence: no participant row precedes
+ * it (quest transaction-redundant-progress-writes), and every participant
+ * stage hands its purpose before it writes its rows.
  * @param {Object} coordinator
  * @param {string} transactionId
  * @param {string} sessionId
@@ -276,7 +279,7 @@ function createTransactionTelemetry(coordinator, transactionId, sessionId, trans
   const startedAtMs = readTelemetryClockMs();
   const telemetry = {
     ...createHandle({transactionId, sessionId, transactionEpoch}, startedAtMs,
-      {status: PURPOSE.REGISTRATION, participant: PURPOSE.PARTICIPANT_ADMISSION}),
+      {status: PURPOSE.REGISTRATION, participant: PURPOSE.PREPARING}),
     sampled: true,
     lastOperationEndedAtMs: startedAtMs,
     operations: [],
@@ -400,7 +403,7 @@ function handTransactionStatusWritePurpose(tx, purpose) {
 
 /**
  * Hand the purpose of the participant-row writes the workflow coordinator
- * makes next (admission, or a participant stage).
+ * makes next (a participant stage).
  * @param {Object} tx
  * @param {string} purpose
  */

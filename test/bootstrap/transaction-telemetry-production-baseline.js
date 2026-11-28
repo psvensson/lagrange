@@ -1,18 +1,30 @@
 /**
  * What production did in the transaction-path telemetry probe's scenarios
  * (test/bootstrap/transaction-telemetry-production-scenarios.js), measured
- * at the base commit named below (quest transaction-path-telemetry-export,
+ * at the base named below (quest transaction-path-telemetry-export,
  * sealed constraint production-unchanged). This file is the one copy of
  * these values: the production-defaults probe, the guard's witnesses and
  * every test that pins one of these transactions' mutation sequence or
  * per-purpose counts read them from here, so a later change that alters them
  * supersedes this one file.
  *
- * Measured with the scenarios module on an export of the quest's seal commit
- * 86d4d392b716b015e9335b0d658e99212ea3d865, whose src is byte-identical to
- * the base; two runs gave identical values. promiseCreations counts the
- * promises the scenario causes (async resources triggered from its root). The per-purpose counts are those
- * of COMMIT_ONE_WRITE, read from that tree's per-transaction breakdown; the
+ * Base: the tree after quest transaction-redundant-progress-writes (no ACTIVE
+ * participant row), on which this export is stacked. Measured with the
+ * scenarios module on an export of that quest's candidate snapshot
+ * aa97367886bbe65c4206c5d89e40d86f698c0340 (main ab347e962 plus the removal,
+ * without the telemetry export); two runs gave identical values. The same
+ * procedure on an export of ab347e962 reproduces the previous version of this
+ * file byte for byte, which was measured on the export's seal commit
+ * 86d4d392b716b015e9335b0d658e99212ea3d865 (src byte-identical to ab347e962).
+ * The values are emitted by a program from the measurement, not written by
+ * hand (lab/perf-stack/fixture/ in the OLTP programme's coordination
+ * directory). Against ab347e962 every scenario lacks the
+ * sql_transaction_participants ACTIVE upsert and causes 14 fewer promises, and
+ * COMMIT_ONE_WRITE counts one participantAdmission submission (the manifest
+ * append) where ab347e962 counted two (the append and the ACTIVE row).
+ * promiseCreations counts the promises the scenario causes (async resources
+ * triggered from its root). The per-purpose counts are those of
+ * COMMIT_ONE_WRITE, read from that tree's per-transaction breakdown; the
  * other scenarios end in FAILED participant rows, whose purposes the base
  * inferred from status where the export takes the purpose its stage hands
  * (ruling D8, telemetry only), so they pin no purposes.
@@ -38,13 +50,12 @@ function scenario(values) {
 }
 
 const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
-  baseCommit: 'ab347e9625a64ed24b7700b8f958bd54d8e3db06',
+  baseCommit: 'aa97367886bbe65c4206c5d89e40d86f698c0340',
   scenarios: Object.freeze({
     COMMIT_ONE_WRITE: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
         ['sql_transactions', 'update', null, 'OPEN', null, null],
-        ['sql_transaction_participants', 'upsert', 'ACTIVE', null, null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
         ['sql_transaction_participants', 'upsert', 'PREPARED', null, null, null],
@@ -67,7 +78,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 371,
+      promiseCreations: 357,
       asyncHookCreations: 0,
       metricsTags: [],
       // The decision trace of the last answer that carries one, without timestamps.
@@ -78,7 +89,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       submissionCountByPurpose: Object.freeze({
         registration: 1,
-        participantAdmission: 2,
+        participantAdmission: 1,
         statementOutcome: 1,
         manifestFreeze: 1,
         preparing: 2,
@@ -90,7 +101,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
         ['sql_transactions', 'update', null, 'OPEN', null, null],
-        ['sql_transaction_participants', 'upsert', 'ACTIVE', null, null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', null, 'FROZEN', null, null],
         ['sql_transactions', 'update', 'ROLLING_BACK', null, 'ROLLBACK', null],
@@ -110,7 +120,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 302,
+      promiseCreations: 288,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -119,7 +129,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
         ['sql_transactions', 'update', null, 'OPEN', null, null],
-        ['sql_transaction_participants', 'upsert', 'ACTIVE', null, null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
         ['sql_transaction_participants', 'upsert', 'FAILED', null, null, null],
@@ -141,7 +150,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 359,
+      promiseCreations: 345,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -150,7 +159,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
         ['sql_transactions', 'update', null, 'OPEN', null, null],
-        ['sql_transaction_participants', 'upsert', 'ACTIVE', null, null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', null, 'FROZEN', null, null],
         ['sql_transactions', 'update', 'ROLLING_BACK', null, 'ROLLBACK', null],
@@ -173,7 +181,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 385,
+      promiseCreations: 371,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
