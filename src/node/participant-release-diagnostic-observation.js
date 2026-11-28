@@ -3,8 +3,9 @@
 // admission, recovery, or deadline policy.
 import {performance} from 'node:perf_hooks';
 import {types} from 'node:util';
-import {PARTICIPANT_RELEASE_ACTION, PARTICIPANT_RELEASE_TRIGGER, PARTICIPANT_CUTOVER_BOUND, PARTICIPANT_CUTOVER_OUTCOME} from
-  '../partition/partition-participant-transaction-cutover-constants.js';
+import {PARTICIPANT_RELEASE_ACTION, PARTICIPANT_RELEASE_ANSWER_FIELD as ANSWER_FIELD,
+  PARTICIPANT_RELEASE_SLOW_RESPONSE_LOG, PARTICIPANT_RELEASE_TRIGGER, PARTICIPANT_CUTOVER_BOUND,
+  PARTICIPANT_CUTOVER_OUTCOME} from '../partition/partition-participant-transaction-cutover-constants.js';
 import {participantReleaseGenerationValid} from
   '../partition/partition-participant-release-contract.js';
 import {copyStrictOwnDataRecord} from '../utils/strict-own-data.js';
@@ -41,9 +42,7 @@ const FIELD = objectFreeze({
   LAST_INDEX: 'lastIndex',
   GENERATION: 'generation',
   WORK: 'work',
-  OUTCOME: 'outcome',
   BLOCKED_DRAIN: 'blockedDrain',
-  MISSING_FACT: 'missingFact',
   PHASE: 'phase',
   REASON: 'reason',
   CONTROL_PARTITION_ID: 'controlPartitionId',
@@ -53,6 +52,10 @@ const FIELD = objectFreeze({
   CONTROL_MISSING_FACT: 'controlMissingFact',
   CONTROL_PHASE: 'controlPhase',
   CONTROL_REASON: 'controlReason',
+  INSPECT_NODE_ID: 'inspectNodeId',
+  INSPECT_REPLICA_ID: 'inspectReplicaId',
+  OPERATION_ID: 'operationId',
+  ATTEMPT_TOKEN: 'attemptToken',
 });
 
 function ownDataField(record, field) {
@@ -63,7 +66,7 @@ function ownDataField(record, field) {
   return descriptor && objectHasOwn(descriptor, DESCRIPTOR_VALUE) ? descriptor.value : null;
 }
 
-function controlRefusalText(answer, field) {
+function releaseDiagnosticText(answer, field) {
   const value = ownDataField(answer, field);
   return typeof value === 'string' ? reflectApply(stringSlice, value, [0, OBSERVATION_TEXT_LIMIT]) :
     null;
@@ -87,8 +90,8 @@ function captureReleaseInspectTarget(request, nodeId) {
 }
 
 function projectedInspectTarget(answer) {
-  return inspectTarget(ownDataField(answer, 'inspectNodeId'),
-    ownDataField(answer, 'inspectReplicaId'));
+  return inspectTarget(ownDataField(answer, FIELD.INSPECT_NODE_ID),
+    ownDataField(answer, FIELD.INSPECT_REPLICA_ID));
 }
 
 function releaseDrainGeneration(record) {
@@ -134,19 +137,19 @@ function blockedDrainOf(answer, field) {
 // Bounded text prefixes and one exact diagnostic drain. The canonical
 // release answer supplies every value without granting authority here.
 function captureParticipantControlRefusal(answer) {
-  const controlBlockedDrain = ownDataField(answer, FIELD.OUTCOME) === DRAIN_PENDING ?
+  const controlBlockedDrain = ownDataField(answer, ANSWER_FIELD.OUTCOME) === DRAIN_PENDING ?
     blockedDrainOf(answer, FIELD.BLOCKED_DRAIN) : null;
   return objectFreeze({
     ...projectedInspectTarget(answer),
-    controlMissingFact: controlRefusalText(answer, FIELD.MISSING_FACT),
-    controlPhase: controlRefusalText(answer, FIELD.PHASE),
-    controlReason: controlRefusalText(answer, FIELD.REASON),
+    controlMissingFact: releaseDiagnosticText(answer, ANSWER_FIELD.MISSING_FACT),
+    controlPhase: releaseDiagnosticText(answer, FIELD.PHASE),
+    controlReason: releaseDiagnosticText(answer, FIELD.REASON),
     ...(controlBlockedDrain === null ? {} : {controlBlockedDrain}),
   });
 }
 
 function captureParticipantReleaseRecoveryDetail(answer) {
-  if (ownDataField(answer, FIELD.OUTCOME) === DRAIN_PENDING) {
+  if (ownDataField(answer, ANSWER_FIELD.OUTCOME) === DRAIN_PENDING) {
     const blockedDrain = blockedDrainOf(answer, FIELD.BLOCKED_DRAIN);
     return blockedDrain === null ? {} : {blockedDrain};
   }
@@ -160,9 +163,9 @@ function captureParticipantReleaseRecoveryDetail(answer) {
     controlNodeId: boundedIdentity(ownDataField(answer, FIELD.CONTROL_NODE_ID)),
     controlOutcome,
     ...projectedInspectTarget(answer),
-    controlMissingFact: controlRefusalText(answer, FIELD.CONTROL_MISSING_FACT),
-    controlPhase: controlRefusalText(answer, FIELD.CONTROL_PHASE),
-    controlReason: controlRefusalText(answer, FIELD.CONTROL_REASON),
+    controlMissingFact: releaseDiagnosticText(answer, FIELD.CONTROL_MISSING_FACT),
+    controlPhase: releaseDiagnosticText(answer, FIELD.CONTROL_PHASE),
+    controlReason: releaseDiagnosticText(answer, FIELD.CONTROL_REASON),
     ...(controlBlockedDrain === null ? {} : {controlBlockedDrain}),
   };
 }
@@ -273,14 +276,10 @@ function participantReleaseSeedBudgetObservation(start, terminal, budgetMs) {
     remainingMs: clockState === CLOCK_STATE.MEASURED ? remainingMs : null});
 }
 
-const releaseTraces = new WeakMap();
-
-function bindReleaseTrace(key, trace) {
-  if (trace) releaseTraces.set(key, trace);
-}
-
-function releaseTrace(key) {
-  return releaseTraces.get(key);
+// The trace of one release interaction, created by its receiver and passed
+// explicitly to the run that records its cohort hops.
+function createReleaseTrace(messageId) {
+  return {messageId, hops: {}};
 }
 
 function recordReleaseHop(trace, phase, hop) {
@@ -299,32 +298,30 @@ async function observeReleaseReceiver(handler, envelope, request, execute) {
     PARTICIPANT_RELEASE_ACTION.RESUME,
   ].includes(action)) return execute();
   const start = performance.now();
-  const trace = {messageId: envelope.messageId ?? null, hops: {}};
-  if (action === PARTICIPANT_RELEASE_ACTION.RELEASE) bindReleaseTrace(request, trace);
+  const trace = createReleaseTrace(envelope.messageId ?? null);
   let answer;
   try {
-    answer = await execute();
+    answer = await execute(trace);
     return answer;
   } finally {
     const elapsedMs = performance.now() - start;
     if (elapsedMs >= PARTICIPANT_CUTOVER_BOUND.REQUEST_TIMEOUT_MS) {
-      handler.logger?.info?.('Slow participant release response', {
+      handler.logger?.info?.(PARTICIPANT_RELEASE_SLOW_RESPONSE_LOG, {
         partitionId: request.partitionId, sourceNodeId: envelope.sourceNodeId,
-        operationId: controlRefusalText(request.createAdmissionIdentity, 'operationId'),
-        attemptToken: controlRefusalText(request.createAdmissionIdentity, 'attemptToken'),
-        action, elapsedMs, outcome: controlRefusalText(answer, 'outcome'), ...trace,
+        operationId: releaseDiagnosticText(request.createAdmissionIdentity, FIELD.OPERATION_ID),
+        attemptToken: releaseDiagnosticText(request.createAdmissionIdentity, FIELD.ATTEMPT_TOKEN),
+        action, elapsedMs, outcome: releaseDiagnosticText(answer, ANSWER_FIELD.OUTCOME), ...trace,
       });
     }
   }
 }
 
 export {
-  bindReleaseTrace,
-  controlRefusalText as releaseDiagnosticText,
   captureReleaseInspectTarget,
   captureParticipantControlRefusal,
   captureParticipantReleaseRecoveryDetail,
   captureParticipantReleaseDiagnosticTrigger,
+  createReleaseTrace,
   observeParticipantReleaseClockValue,
   observeReleaseReceiver,
   safeClockInteger as participantReleaseSafeClockInteger,
@@ -333,5 +330,5 @@ export {
   participantReleaseSeedBudgetObservation,
   readParticipantReleaseClock,
   recordReleaseHop,
-  releaseTrace,
+  releaseDiagnosticText,
 };

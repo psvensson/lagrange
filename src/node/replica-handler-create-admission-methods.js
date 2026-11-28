@@ -33,6 +33,8 @@ import {
 } from './replica-create-admission-retained-recovery.js';
 import {
   REPLICA_HANDLER_CREATE_DECISION,
+  REPLICA_HANDLER_CREATE_WORKER_BOUNDARY as WORKER_BOUNDARY,
+  REPLICA_HANDLER_CREATE_WORKER_OUTCOME as WORKER_OUTCOME,
   REPLICA_HANDLER_ERROR_MSG,
   REPLICA_HANDLER_LOG_MSG,
   REPLICA_HANDLER_TYPEOF,
@@ -472,17 +474,18 @@ function isPendingCreateStatus(status) {
 async function claimCreatePhysicalWorker(handler, createRequest) {
   const evidence = createRequest.createAdmissionEvidence;
   if (!evidence) {
-    traceCreateWorker(handler, createRequest, 'claim', 'not_required');
+    traceCreateWorker(handler, createRequest, WORKER_BOUNDARY.CLAIM, WORKER_OUTCOME.NOT_REQUIRED);
     return true;
   }
   let claim;
   try {
     claim = await handler.getReplicaCreateAdmissionOwner().claimPhysicalWorker(evidence);
   } catch (error) {
-    traceCreateWorker(handler, createRequest, 'claim', 'error', error);
+    traceCreateWorker(handler, createRequest, WORKER_BOUNDARY.CLAIM, WORKER_OUTCOME.ERROR, error);
     throw error;
   }
-  traceCreateWorker(handler, createRequest, 'claim', claim ? 'acquired' : 'refused');
+  traceCreateWorker(handler, createRequest, WORKER_BOUNDARY.CLAIM,
+    claim ? WORKER_OUTCOME.ACQUIRED : WORKER_OUTCOME.REFUSED);
   if (!claim) return false;
   createRequest.createPhysicalWorkerClaim = claim;
   return true;

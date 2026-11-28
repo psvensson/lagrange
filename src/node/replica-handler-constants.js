@@ -212,7 +212,8 @@ const REPLICA_HANDLER_PARTICIPANT_RELEASE_DISPATCH_KIND = Object.freeze({
 });
 
 // Boundary and outcome names of the `Replica CREATE physical worker` record
-// written by traceCreateWorker (replica-handler-create-work.js).
+// written by traceCreateWorker (replica-handler-create-work.js), also for the
+// worker claim (replica-handler-create-admission-methods.js).
 const REPLICA_HANDLER_CREATE_WORKER_BOUNDARY = Object.freeze({
   QUEUED_CALLBACK: 'queued_callback',
   REVALIDATE: 'revalidate',
@@ -221,6 +222,7 @@ const REPLICA_HANDLER_CREATE_WORKER_BOUNDARY = Object.freeze({
   VOTER_READINESS: 'voter_readiness',
   PARTICIPANT_RELEASE: 'participant_release',
   ACTIVATION_WORKER_REVALIDATION: 'activation_worker_revalidation',
+  CLAIM: 'claim',
 });
 
 const REPLICA_HANDLER_CREATE_WORKER_OUTCOME = Object.freeze({
@@ -233,6 +235,7 @@ const REPLICA_HANDLER_CREATE_WORKER_OUTCOME = Object.freeze({
   SUPERSEDED: 'superseded',
   SHUTDOWN: 'shutdown',
   NOT_REQUIRED: 'not_required',
+  ACQUIRED: 'acquired',
 });
 
 const REPLICA_HANDLER_ERRNO = Object.freeze({

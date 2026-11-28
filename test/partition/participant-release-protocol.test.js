@@ -54,32 +54,24 @@ import {
   clearFixtureSingletons,
   durableAppliedIndex,
   resetFixtureSingletons,
-  scriptedFixtureTimeSource as scriptedTimeSource,
   shutdownAll,
   startLeader,
   track,
 } from
   '../test-helpers/participant-transaction-fixture.js';
-import {
-  pollutePrototypeProperty,
-  replacePrototypeProperty,
-} from '../helpers/hostile-intrinsics.js';
+import {replacePrototypeProperty} from '../helpers/hostile-intrinsics.js';
 import {observeParticipantReleaseDelivery} from './participant-release-delivery-recorder.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
 import {waitForCondition} from './partition-service-test-support.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
-import {CONTROL_PARTITION, NODE, PARTITION, SQL, cache,
-  withParticipantReleaseProtocol as fixture} from
+import {CONTROL_PARTITION, NODE, PARTITION, SQL, cache, registeredReleaseRequest,
+  retainFailure, sendRegisteredRelease, withParticipantReleaseProtocol as fixture} from
   '../test-helpers/participant-release-protocol-fixture.js';
 
 beforeEach(resetFixtureSingletons);
 afterEach(clearFixtureSingletons);
 const PENDING_DELETE_SQL =
   'DELETE FROM sql_transactions WHERE transaction_id = ?';
-
-function retainFailure(current, next, message) {
-  return current === null ? next : new AggregateError([current, next], message);
-}
 
 async function retireMembershipAndIntrinsic(gate, restore, failure, message) {
   let retained = failure;
@@ -92,26 +84,6 @@ async function retireMembershipAndIntrinsic(gate, restore, failure, message) {
   return gate.retire(retained, `${message}: membership custody failed`);
 }
 
-function registeredReleaseRequest(fields = {}) {
-  return {
-    type: PARTICIPANT_RELEASE_TYPE,
-    action: RELEASE_ACTION.RELEASE,
-    partitionId: PARTITION,
-    targetBuildDigest: 'a'.repeat(64),
-    deadlineAtMs: 1_000_000,
-    ...fields,
-  };
-}
-
-async function sendRegisteredRelease(handler, transport, request, messageId) {
-  const registered = transport.getRegisteredHandler(
-    `${handler.nodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
-  );
-  assert.equal(typeof registered, 'function', 'release route must be registered');
-  const response = await registered({payload: request, messageId});
-  return response[PARTICIPANT_RELEASE_RESULT_FIELD];
-}
-
 async function cleanupBlockedDrainWitness({handler, leader, directory, pendingWrite,
   failure}) {
   return cleanOwnedFixture({directory, failure,
@@ -122,67 +94,6 @@ async function cleanupBlockedDrainWitness({handler, leader, directory, pendingWr
       ['pending write', () => pendingWrite.promise],
     ]});
 }
-
-async function withEmptyRegisteredHandler(timeSource, measure) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tx1-release-observation-'));
-  const transport = createInProcessMockTransport();
-  const handler = new ReplicaHandler({nodeId: NODE, ownerIncarnation: 1,
-    systemTableCache: cache, cdcIntegrationService: {},
-    createPartitionService: () => null, messageRouter: transport,
-    dataDir: directory, timeSource});
-  handler.registerWithRouter(transport);
-  let failure = null;
-  try {
-    await measure({handler, transport});
-  } catch (error) {
-    failure = error;
-  }
-  try {
-    await handler.shutdown();
-  } catch (error) {
-    failure = retainFailure(failure, error,
-      'release observation assertion and handler cleanup failed');
-  }
-  try {
-    fs.rmSync(directory, {recursive: true, force: true});
-  } catch (error) {
-    failure = retainFailure(failure, error,
-      'release observation assertion and artifact cleanup failed');
-  }
-  if (failure !== null) throw failure;
-}
-
-async function joinedHostedPartitionFailure(starterRequest, clockValues = [100, 100, 101, 102],
-  expectedJoinMissingFact = MISSING_FACT.HOSTED_PARTITION) {
-  let answers = null;
-  await withEmptyRegisteredHandler(scriptedTimeSource(clockValues),
-    async ({handler, transport}) => {
-      const starter = sendRegisteredRelease(handler, transport, starterRequest);
-      const joiner = sendRegisteredRelease(handler, transport,
-        registeredReleaseRequest());
-      answers = await Promise.all([starter, joiner]);
-    });
-  assert.equal(answers[0].outcome, OUTCOME.UNAVAILABLE);
-  assert.equal(answers[0].missingFact, 'hosted_partition');
-  assert.equal(answers[1].outcome, OUTCOME.UNAVAILABLE);
-  assert.equal(answers[1].missingFact, expectedJoinMissingFact);
-  assert.equal(Object.hasOwn(answers[0], 'joinedAttempt'), false,
-    'the starter is not its own joining caller');
-  assert.equal(typeof answers[1].joinedAttempt?.clockState, 'string');
-  assert.notEqual(answers[1].joinedAttempt.clockState.length, 0);
-  const {joinedAttempt, ...underlying} = answers[1];
-  if (expectedJoinMissingFact === MISSING_FACT.HOSTED_PARTITION) {
-    assert.deepEqual(underlying, answers[0],
-      'a live caller projection preserves the exact settled owner answer');
-  } else {
-    assert.deepEqual(underlying, {outcome: OUTCOME.UNAVAILABLE, releaseId: null,
-      partitionId: PARTITION, phase: RELEASE_ACTION.RELEASE,
-      missingFact: MISSING_FACT.RELEASE_DEADLINE},
-    'an unusable caller budget refuses independently without a retry grant');
-  }
-  return {starter: answers[0], joiner: answers[1], joinedAttempt};
-}
-
 
 test('real release route pauses initial writes, applies origin, censuses and resumes; ' +
   'registry and consensus triggers recover a recreated service from the same durable origin', () =>
@@ -591,176 +502,6 @@ test('registered participant release projects one real blocked drain and older j
       pendingWrite, failure});
     if (failure !== null) throw failure;
   });
-
-test('slow registered RELEASE responses identify the shared transport request only for a real join',
-  async () => {
-    await withEmptyRegisteredHandler(scriptedTimeSource([100, 100, 101, 102]),
-      async ({handler, transport}) => {
-        const logs = [];
-        const logger = handler.logger;
-        handler.logger = Object.create(logger);
-        handler.logger.info = (message, fields) => {
-          if (message === 'Slow participant release response') logs.push(fields);
-        };
-        // Advance only the diagnostic clock while the registered requests
-        // are pending. Release policy still uses the scripted handler clock.
-        const descriptor = Object.getOwnPropertyDescriptor(performance, 'now');
-        let tick = 0;
-        Object.defineProperty(performance, 'now', {configurable: true, value: () => tick});
-        try {
-          const request = registeredReleaseRequest();
-          const starter = sendRegisteredRelease(handler, transport, request, 'starter-hop');
-          const mixed = sendRegisteredRelease(handler, transport,
-            {...request, targetBuildDigest: 'b'.repeat(64)}, 'mixed-hop');
-          const joined = sendRegisteredRelease(handler, transport, request, 'joined-hop');
-          tick = 6000;
-          const answers = await Promise.all([starter, mixed, joined]);
-          assert.equal(answers[1].outcome, OUTCOME.INVALID);
-          assert.equal(logs.find((row) => row.messageId === 'joined-hop').joinedMessageId,
-            'starter-hop');
-          assert.equal(Object.hasOwn(logs.find((row) => row.messageId === 'mixed-hop'),
-            'joinedMessageId'), false);
-        } finally {
-          if (descriptor) Object.defineProperty(performance, 'now', descriptor);
-          else delete performance.now;
-          handler.logger = logger;
-        }
-      });
-  });
-
-test('registered failed joins bound triggers without getters or coercion', async () => {
-  const valid = await joinedHostedPartitionFailure(registeredReleaseRequest({
-    trigger: PARTICIPANT_RELEASE_TRIGGER.OPERATOR,
-  }));
-  assert.equal(valid.joinedAttempt.originalTrigger, PARTICIPANT_RELEASE_TRIGGER.OPERATOR);
-
-  let coercionReads = 0;
-  const coercible = {toString() {
-    coercionReads += 1;
-    return PARTICIPANT_RELEASE_TRIGGER.OPERATOR;
-  }, [Symbol.toPrimitive]() {
-    coercionReads += 1;
-    return PARTICIPANT_RELEASE_TRIGGER.OPERATOR;
-  }};
-  const invalidInputs = [
-    Object(PARTICIPANT_RELEASE_TRIGGER.OPERATOR),
-    Object(1),
-    Object(true),
-    coercible,
-    'operator-with-untrusted-suffix',
-  ];
-  for (const trigger of invalidInputs) {
-    const result = await joinedHostedPartitionFailure(registeredReleaseRequest({trigger}));
-    assert.equal(result.joinedAttempt.originalTrigger, null);
-  }
-  assert.equal(coercionReads, 0);
-
-  const nullPrototypeRequest = Object.assign(Object.create(null),
-    registeredReleaseRequest({trigger: PARTICIPANT_RELEASE_TRIGGER.OPERATOR}));
-  assert.equal((await joinedHostedPartitionFailure(nullPrototypeRequest))
-    .joinedAttempt.originalTrigger, PARTICIPANT_RELEASE_TRIGGER.OPERATOR);
-
-  const restores = [
-    pollutePrototypeProperty(Object.prototype, 'participantReleaseDiagnosticPollution', 1),
-    pollutePrototypeProperty(Array.prototype, 'participantReleaseDiagnosticPollution', 2),
-    pollutePrototypeProperty(Map.prototype, 'participantReleaseDiagnosticPollution', 3),
-    pollutePrototypeProperty(Set.prototype, 'participantReleaseDiagnosticPollution', 4),
-  ];
-  let pollutionFailure = null;
-  try {
-    const polluted = await joinedHostedPartitionFailure(registeredReleaseRequest({
-      trigger: PARTICIPANT_RELEASE_TRIGGER.OPERATOR,
-    }));
-    assert.equal(polluted.joinedAttempt.originalTrigger,
-      PARTICIPANT_RELEASE_TRIGGER.OPERATOR);
-  } catch (error) {
-    pollutionFailure = error;
-  } finally {
-    for (let index = restores.length - 1; index >= 0; index -= 1) {
-      try {
-        restores[index]();
-      } catch (error) {
-        pollutionFailure = retainFailure(pollutionFailure, error,
-          'hostile prototype assertion and restoration failed');
-      }
-    }
-  }
-  if (pollutionFailure !== null) throw pollutionFailure;
-});
-
-test('registered joins retain typed clock diagnostics when caller budget refuses', async () => {
-  const measured = await joinedHostedPartitionFailure(registeredReleaseRequest({
-    trigger: PARTICIPANT_RELEASE_TRIGGER.OPERATOR,
-  }), [100, 100, 101, 102]);
-  assert.equal(measured.joinedAttempt.joinAgeMs, 1);
-  assert.equal(measured.joinedAttempt.terminalAgeMs, 2);
-
-  const unsafeSamples = [
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-    1.5,
-    -0,
-    Number.MAX_SAFE_INTEGER + 1,
-    '101',
-  ];
-  let unsafeState = null;
-  for (const sample of unsafeSamples) {
-    const observed = await joinedHostedPartitionFailure(registeredReleaseRequest(),
-      [100, 100, sample, 102], MISSING_FACT.RELEASE_DEADLINE);
-    unsafeState ??= observed.joinedAttempt.clockState;
-    assert.equal(observed.joinedAttempt.clockState, unsafeState);
-    assert.equal(observed.joinedAttempt.joinAgeMs, null);
-    assert.equal(observed.joinedAttempt.terminalAgeMs, null);
-  }
-  assert.notEqual(unsafeState, measured.joinedAttempt.clockState);
-
-  const overflow = await joinedHostedPartitionFailure(registeredReleaseRequest(),
-    [-Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER,
-      Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER], MISSING_FACT.RELEASE_DEADLINE);
-  assert.equal(overflow.joinedAttempt.clockState, unsafeState,
-    'unsafe derived subtraction has the same typed state as unsafe samples');
-  assert.equal(overflow.joinedAttempt.joinAgeMs, null);
-  assert.equal(overflow.joinedAttempt.terminalAgeMs, null);
-
-  const backward = await joinedHostedPartitionFailure(registeredReleaseRequest(),
-    [100, 100, 99, 101]);
-  assert.notEqual(backward.joinedAttempt.clockState, measured.joinedAttempt.clockState);
-  assert.notEqual(backward.joinedAttempt.clockState, unsafeState);
-  assert.equal(backward.joinedAttempt.joinAgeMs, null);
-  assert.equal(backward.joinedAttempt.terminalAgeMs, null);
-
-  const unsafeBeforeBackward = await joinedHostedPartitionFailure(
-    registeredReleaseRequest({deadlineAtMs: Number.MAX_SAFE_INTEGER}),
-    [Number.MAX_SAFE_INTEGER, 0, -Number.MAX_SAFE_INTEGER,
-      -Number.MAX_SAFE_INTEGER], MISSING_FACT.RELEASE_DEADLINE);
-  assert.equal(unsafeBeforeBackward.joinedAttempt.clockState, unsafeState,
-    'unsafe derived age takes precedence over the same backward observation');
-  assert.equal(unsafeBeforeBackward.joinedAttempt.joinAgeMs, null);
-  assert.equal(unsafeBeforeBackward.joinedAttempt.terminalAgeMs, null);
-
-  const unavailable = await joinedHostedPartitionFailure(registeredReleaseRequest(),
-    [100, 100, 101, new Error('terminal clock unavailable')], MISSING_FACT.RELEASE_DEADLINE);
-  assert.notEqual(unavailable.joinedAttempt.clockState, measured.joinedAttempt.clockState);
-  assert.notEqual(unavailable.joinedAttempt.clockState, unsafeState);
-  assert.notEqual(unavailable.joinedAttempt.clockState, backward.joinedAttempt.clockState);
-  assert.equal(unavailable.joinedAttempt.joinAgeMs, null);
-  assert.equal(unavailable.joinedAttempt.terminalAgeMs, null);
-
-  const unavailableJoin = await joinedHostedPartitionFailure(registeredReleaseRequest(),
-    [100, 100, new Error('join clock unavailable'), 102], MISSING_FACT.RELEASE_DEADLINE);
-  const {joinedAttempt: unavailableJoinProjection, ...unavailableJoinAnswer} =
-    unavailableJoin.joiner;
-  assert.equal(unavailableJoinAnswer.missingFact, MISSING_FACT.RELEASE_DEADLINE,
-    'a throwing join clock cannot authorize a wait for the shared owner');
-  assert.equal(unavailableJoin.starter.missingFact, MISSING_FACT.HOSTED_PARTITION,
-    'caller refusal cannot alter the shared owner answer');
-  assert.deepEqual(unavailableJoinProjection, unavailableJoin.joinedAttempt);
-  assert.equal(unavailableJoin.joinedAttempt.clockState,
-    unavailable.joinedAttempt.clockState);
-  assert.equal(unavailableJoin.joinedAttempt.joinAgeMs, null);
-  assert.equal(unavailableJoin.joinedAttempt.terminalAgeMs, null);
-});
 
 test('post-ENABLE control loss returns the canonical control refusal and stays paused', () =>
   fixture(async ({service, controlService, transport, release}) => {

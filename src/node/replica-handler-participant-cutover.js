@@ -19,10 +19,9 @@ import {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained, releaseAnswer
 import {askParticipantRelease, participantReleaseAbsoluteClockValid, participantReleaseWaitRemainingMs,
   releaseNodeOfAddress, requestParticipantRelease} from
   './participant-release-client.js';
-import {bindReleaseTrace, captureParticipantControlRefusal, captureParticipantReleaseDiagnosticTrigger,
+import {captureParticipantControlRefusal, captureParticipantReleaseDiagnosticTrigger,
   participantReleaseAttemptAgeObservation, participantReleaseClockMeasured,
-  readParticipantReleaseClock, releaseTrace} from
-  './participant-release-diagnostic-observation.js';
+  readParticipantReleaseClock} from './participant-release-diagnostic-observation.js';
 import {settleTransactionReleaseRows, transactionReleaseProofOf} from
   '../query/distributed/distributed-transaction-release-settlement.js';
 import {TRANSACTION_RELEASE_CENSUS_STATE} from
@@ -77,23 +76,23 @@ function unavailableCensus(census) {
   return census.find((facts) => facts.outcome !== OUTCOME.OBSERVED) ?? null;
 }
 
-async function enableAndObserveCohort(handler, release, attempt, census, local,
+async function enableAndObserveCohort(handler, release, attempt, trace, census, local,
   queryDrainProof) {
   const enabled = await askParticipantRelease(handler, handler.nodeId,
     requestFor(release, attempt, ACTION.ENABLE, local,
-      {census, queryDrainProof}), releaseTrace(attempt));
+      {census, queryDrainProof}), trace);
   if (enabled.outcome !== OUTCOME.OBSERVED) return enabled;
-  const applied = await actOnCohort(handler, release, attempt,
+  const applied = await actOnCohort(handler, release, attempt, trace,
     ACTION.OBSERVE_APPLIED_POSITION, census, {origin: enabled.origin});
   return unavailableCensus(applied);
 }
 
-async function actOnCohort(handler, release, attempt, action, census, fields = {}) {
+async function actOnCohort(handler, release, attempt, trace, action, census, fields = {}) {
   return Promise.all(census.map((facts) => askParticipantRelease(
     handler,
     facts.generation.nodeId,
     requestFor(release, attempt, action, facts, fields),
-    releaseTrace(attempt),
+    trace,
   )));
 }
 
@@ -118,7 +117,7 @@ function normalizeMemberRefusal(request, answer) {
     {retryAfterMs: BOUND.PAUSE_RETRY_AFTER_MS, ...answer});
 }
 
-async function resumeCohort(handler, service, request, release, attempt, census,
+async function resumeCohort(handler, service, request, release, attempt, trace, census,
   fields = {}) {
   // Both first-origin and current-origin releases must re-establish control
   // authority after their own paused census, before any member can reopen.
@@ -127,24 +126,24 @@ async function resumeCohort(handler, service, request, release, attempt, census,
   const followers = census.filter((facts) =>
     facts.generation.replicaId !== service.replicaId);
   if (followers.length > 0) {
-    const followerAnswers = await actOnCohort(handler, release, attempt,
+    const followerAnswers = await actOnCohort(handler, release, attempt, trace,
       ACTION.RESUME, followers, fields);
     const followerRefusal = followerAnswers.find((answer) =>
       answer.outcome !== OUTCOME.RESUMED);
     if (followerRefusal !== undefined) {
-      await actOnCohort(handler, release, attempt, ACTION.PAUSE, followers);
+      await actOnCohort(handler, release, attempt, trace, ACTION.PAUSE, followers);
       return normalizeMemberRefusal({...request, release}, followerRefusal);
     }
   }
   const leaderMembers = census.filter((facts) =>
     facts.generation.replicaId === service.replicaId);
-  const leaderAnswers = await actOnCohort(handler, release, attempt,
+  const leaderAnswers = await actOnCohort(handler, release, attempt, trace,
     ACTION.RESUME, leaderMembers, fields);
   const leaderRefusal = leaderAnswers.find((answer) =>
     answer.outcome !== OUTCOME.RESUMED);
   if (leaderRefusal !== undefined) {
     if (followers.length > 0) {
-      await actOnCohort(handler, release, attempt, ACTION.PAUSE, followers);
+      await actOnCohort(handler, release, attempt, trace, ACTION.PAUSE, followers);
     }
     return normalizeMemberRefusal({...request, release}, leaderRefusal);
   }
@@ -171,7 +170,7 @@ function releaseQueryEngine(handler, service) {
     null : serviceEngine ?? bridgeEngine;
 }
 
-async function settleQueryRelease(handler, service, release, attempt, cohort, census) {
+async function settleQueryRelease(handler, service, release, attempt, trace, cohort, census) {
   if (service.tableName !== TABLES.SQL_TRANSACTIONS) {
     return {census, transactions: null, queryDrainProof: null};
   }
@@ -188,7 +187,7 @@ async function settleQueryRelease(handler, service, release, attempt, cohort, ce
   });
   if (transactions === null) return null;
   const refreshed = await readCohort(handler, service.partitionId, cohort,
-    attempt.deadlineAtMs, releaseTrace(attempt));
+    attempt.deadlineAtMs, trace);
   if (unavailableCensus(refreshed) !== null) return null;
   const current = refreshed.find((facts) =>
     facts.generation.replicaId === service.replicaId);
@@ -330,6 +329,7 @@ async function refreshPausedControlCohort(
   service,
   release,
   attempt,
+  trace,
   pausedCensus,
 ) {
   const local = pausedCensus.find((facts) =>
@@ -342,6 +342,7 @@ async function refreshPausedControlCohort(
     handler,
     release,
     attempt,
+    trace,
     ACTION.OBSERVE_APPLIED_POSITION,
     pausedCensus,
     {
@@ -356,6 +357,7 @@ async function refreshPausedControlCohort(
     handler,
     release,
     attempt,
+    trace,
     ACTION.PAUSE,
     pausedCensus,
   );
@@ -381,7 +383,7 @@ function refusedRevalidatableControlCohort(
 }
 
 async function proveCurrentControlCohort(handler, service, request,
-  release, attempt, pausedCensus) {
+  release, attempt, trace, pausedCensus) {
   let census = pausedCensus;
   if (!cleanCurrentControlCohort(service, release, attempt, census)) {
     if (!isRevalidatableSqlTransactionsCohort(service, census)) return null;
@@ -390,6 +392,7 @@ async function proveCurrentControlCohort(handler, service, request,
       service,
       release,
       attempt,
+      trace,
       census,
     );
     if (!cleanCurrentControlCohort(service, release, attempt, census)) {
@@ -409,7 +412,7 @@ async function proveCurrentControlCohort(handler, service, request,
   // obtains newer local facts and fences OPEN on that complete census, so a
   // second caller-side INSPECT cannot authorize anything RESUME would refuse.
   // Any intervening change keeps the affected recipient closed.
-  return resumeCohort(handler, service, request, release, attempt, census,
+  return resumeCohort(handler, service, request, release, attempt, trace, census,
     {census});
 }
 
@@ -458,7 +461,7 @@ async function freshCreateRequestRefusal(handler, request) {
   return service === null ? null : localReleaseRefusal(handler, service, request);
 }
 
-async function runCutoverAttempt(handler, request) {
+async function runCutoverAttempt(handler, request, trace) {
   if (Number.isSafeInteger(request.deadlineAtMs) &&
       handler.timeSource.now() >= request.deadlineAtMs) {
     return attemptRefusal(request, OUTCOME.UNAVAILABLE,
@@ -488,38 +491,38 @@ async function runCutoverAttempt(handler, request) {
   const attempt = Object.freeze({leaderReplicaId: service.replicaId,
     term: own.membership.term, leaderLifecycleIncarnation: own.generation.lifecycleIncarnation,
     deadlineAtMs: request.deadlineAtMs});
-  bindReleaseTrace(attempt, releaseTrace(request));
   const cohort = cohortOf(handler, own);
   if (cohort === null) {
     return attemptRefusal(request, OUTCOME.UNAVAILABLE,
       {missingFact: MISSING_FACT.COMMITTED_REPLICA_ROUTES});
   }
   let census = await readCohort(handler, service.partitionId, cohort,
-    request.deadlineAtMs, releaseTrace(request));
+    request.deadlineAtMs, trace);
   let unavailable = unavailableCensus(census);
   if (unavailable !== null) {
-    await actOnCohort(handler, release, attempt, ACTION.PAUSE,
+    await actOnCohort(handler, release, attempt, trace, ACTION.PAUSE,
       census.filter((facts) => facts.outcome === OUTCOME.OBSERVED));
     return normalizeMemberRefusal({...request, release}, unavailable);
   }
-  census = await actOnCohort(handler, release, attempt, ACTION.PAUSE, census);
+  census = await actOnCohort(handler, release, attempt, trace, ACTION.PAUSE, census);
   unavailable = unavailableCensus(census);
   if (unavailable !== null) {
     return normalizeMemberRefusal({...request, release}, unavailable);
   }
-  return runPausedCutover(handler, service, request, release, attempt, cohort, census);
+  return runPausedCutover(handler, service, request, release, attempt, trace, cohort, census);
 }
 
-async function runPausedCutover(handler, service, request, release, attempt, cohort, census) {
+async function runPausedCutover(handler, service, request, release, attempt, trace, cohort,
+  census) {
   const blockedDrain = census.find((facts) => !isReleaseDrained(facts.work));
   if (blockedDrain !== undefined) {
     return attemptRefusal({...request, release}, OUTCOME.DRAIN_PENDING,
       {blockedDrain: {generation: blockedDrain.generation, work: blockedDrain.work}});
   }
   const currentControl = await proveCurrentControlCohort(handler, service,
-    request, release, attempt, census);
+    request, release, attempt, trace, census);
   if (currentControl !== null) return currentControl;
-  const queryRelease = await settleQueryRelease(handler, service, release, attempt,
+  const queryRelease = await settleQueryRelease(handler, service, release, attempt, trace,
     cohort, census);
   if (queryRelease === null) {
     const queryCensus = census.find((facts) =>
@@ -532,18 +535,19 @@ async function runPausedCutover(handler, service, request, release, attempt, coh
   const defect = releaseCensusDefect(release, census, local, {originRequired: false,
     attempt, queryDrainProof: queryRelease.queryDrainProof});
   if (defect !== null) return attemptRefusal({...request, release}, defect);
-  const application = await enableAndObserveCohort(handler, release, attempt,
+  const application = await enableAndObserveCohort(handler, release, attempt, trace,
     census, local, queryRelease.queryDrainProof);
   if (application !== null) {
     return normalizeMemberRefusal({...request, release}, application);
   }
-  return finishEnabledCutover(handler, service, request, release, attempt, cohort, queryRelease);
+  return finishEnabledCutover(handler, service, request, release, attempt, trace, cohort,
+    queryRelease);
 }
 
-async function finishEnabledCutover(handler, service, request, release, attempt, cohort,
+async function finishEnabledCutover(handler, service, request, release, attempt, trace, cohort,
   queryRelease) {
   const census = await readCohort(handler, service.partitionId, cohort,
-    request.deadlineAtMs, releaseTrace(request));
+    request.deadlineAtMs, trace);
   const unavailable = unavailableCensus(census);
   if (unavailable !== null) {
     return normalizeMemberRefusal({...request, release}, unavailable);
@@ -559,7 +563,7 @@ async function finishEnabledCutover(handler, service, request, release, attempt,
   const finalDefect = releaseCensusDefect(release, census, finalLocal,
     {attempt, queryDrainProof: finalQueryDrainProof});
   if (finalDefect !== null) return attemptRefusal({...request, release}, finalDefect);
-  return resumeCohort(handler, service, request, release, attempt, census,
+  return resumeCohort(handler, service, request, release, attempt, trace, census,
     {census, queryDrainProof: finalQueryDrainProof});
 }
 
@@ -632,7 +636,7 @@ function wakePausedLeaderAfterCutover(handler, request, answer) {
   }
 }
 
-async function runParticipantCutover(handler, request) {
+async function runParticipantCutover(handler, request, trace) {
   const refusal = await freshCreateRequestRefusal(handler, request).catch((error) =>
     attemptRefusal(request, OUTCOME.UNAVAILABLE, {reason: String(error?.message ?? error)}));
   if (refusal !== null) return refusal;
@@ -646,19 +650,15 @@ async function runParticipantCutover(handler, request) {
     if (current.targetBuildDigest !== request.targetBuildDigest) {
       return releaseAnswer(OUTCOME.INVALID, request);
     }
-    const trace = releaseTrace(request);
-    if (trace) {
-      trace.joinedMessageId = current.trace.messageId;
-      trace.joinedHops = current.trace.hops;
-    }
+    trace.joinedMessageId = current.trace.messageId;
+    trace.joinedHops = current.trace.hops;
     return joinParticipantCutover(handler, current, request);
   }
   const originalTrigger = captureParticipantReleaseDiagnosticTrigger(request);
   const startObservation = readParticipantReleaseClock(handler.timeSource);
-  // Lifecycle recovery can own the shared run before a routed CREATE joins.
-  const trace = releaseTrace(request) ?? {messageId: null, hops: {}};
-  bindReleaseTrace(request, trace);
-  const running = runCutoverAttempt(handler, request).catch((error) =>
+  // Lifecycle recovery can own the shared run before a routed CREATE joins;
+  // its trace then names no transport message.
+  const running = runCutoverAttempt(handler, request, trace).catch((error) =>
     attemptRefusal(request, OUTCOME.UNAVAILABLE, {reason: String(error?.message ?? error)}));
   const record = {trace, targetBuildDigest: request.targetBuildDigest, originalTrigger,
     startObservation, waiters: new Set(), settled: false, answer: null, promise: null};

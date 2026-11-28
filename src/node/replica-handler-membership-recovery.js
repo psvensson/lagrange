@@ -10,7 +10,6 @@ import {
 } from '../partition/partition-membership-recovery-constants.js';
 import {
   readCommittedMembershipRecoveryByIdIn,
-  readPartitionMemberBinding,
   stagePartitionMembershipRecoveryIntent,
 } from '../partition/partition-membership-recovery.js';
 import {
@@ -38,8 +37,6 @@ import {
   COMMITTED_REPLICA_ROLE,
   projectPeerRole,
 } from '../raft/raft-rs-committed-membership-read.js';
-import {readRaftRsPeerIdentityReservations} from
-  '../raft/raft-rs-peer-identity.js';
 import {turnChainValue} from '../raft/raft-rs-turn-answer.js';
 import {
   ReplicaOperationMessageType,
@@ -53,42 +50,21 @@ import {
 import {PARTICIPANT_RELEASE_ROUTE_SUFFIX} from
   '../partition/partition-participant-transaction-cutover-constants.js';
 import {
-  collectUnsettledSupersededRecoveries,
   handleMaterializeRecoveryLearner,
   handleObserveRecoveryLearner,
-  isNodeEligibleForPermanentLossRecovery,
-  isTargetBootSuperseded,
-  persistRecoveredServicesRowsAsync,
   planAutonomousPermanentLossRecovery,
-  reconcileCompletedMembershipRecoveryPublications,
+  recordReportedTargetBootAndCheckSupersession,
+  recoveryMaterializePayload,
 } from './replica-handler-membership-recovery-decision.js';
+import {
+  collectUnsettledSupersededRecoveries,
+  committedVoterPeerIds,
+  persistRecoveredServicesRowsAsync,
+  reconcileCompletedMembershipRecoveryPublications,
+} from './replica-handler-membership-recovery-publication.js';
 
 // ends-on: committed membership recovery completes source removal
 const DEFAULT_RECOVERY_TIMEOUT_MS = 20_000;
-
-function recordReportedTargetBootAndCheckSupersession(
-  handler,
-  leaderService,
-  recovery,
-  materialized,
-) {
-  const actualBoot = Number(materialized?.actualTargetNodeBootIncarnation);
-  if (Number.isSafeInteger(actualBoot) && actualBoot >= 1) {
-    leaderService.targetNodeBoots ??= new Map();
-    leaderService.targetNodeBoots.set(recovery.targetNodeId, actualBoot);
-  }
-  const explicitBootMismatch =
-    materialized?.failureCode === ERROR.SOURCE_GENERATION_MISMATCH &&
-    Number.isSafeInteger(actualBoot) &&
-    actualBoot > recovery.targetNodeBootIncarnation;
-  const superseded = explicitBootMismatch ||
-    isTargetBootSuperseded(handler, leaderService, recovery);
-  if (superseded) {
-    leaderService.supersededRecoveryDecisionIds ??= new Set();
-    leaderService.supersededRecoveryDecisionIds.add(recovery.decisionId);
-  }
-  return superseded;
-}
 
 function nowOf(handler) {
   return handler.timeSource.now();
@@ -115,41 +91,27 @@ function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
 }
 
-function collectKnownMemberBindings(service, recovery) {
-  const bindings = [];
-  const reservations = readRaftRsPeerIdentityReservations(service.db);
-  for (const item of reservations) {
-    const bound = readPartitionMemberBinding(service, item.replicaIdentity);
-    if (bound !== null) {
-      bindings.push({
-        replicaId: bound.replicaId,
-        peerId: bound.peerId,
-        nodeId: bound.nodeId,
-        nodeBootIncarnation: bound.nodeBootIncarnation,
-        replicaCreatedAt: bound.replicaCreatedAt,
-      });
-    }
-  }
-  if (recovery) {
-    bindings.push(
-      {
-        replicaId: recovery.sourceReplicaId,
-        peerId: recovery.sourcePeerId,
-        nodeId: recovery.sourceNodeId,
-        nodeBootIncarnation: recovery.sourceNodeBootIncarnation,
-        replicaCreatedAt: recovery.sourceReplicaCreatedAt,
-      },
-      {
-        replicaId: recovery.targetReplicaId,
-        peerId: recovery.targetPeerId,
-        nodeId: recovery.targetNodeId,
-        nodeBootIncarnation: recovery.targetNodeBootIncarnation,
-        replicaCreatedAt: recovery.targetReplicaCreatedAt,
-      },
-    );
-  }
-  return bindings;
+// The frozen refusal of a recovery run; details follow the four fixed fields.
+function memberLossRefusal(partitionId, failureCode, details = {}) {
+  return Object.freeze({
+    success: false,
+    committed: false,
+    partitionId,
+    failureCode,
+    ...details,
+  });
 }
+
+// A phase either ends the run with its answer or hands the run on.
+function phaseAnswer(answer) {
+  return Object.freeze({terminal: true, answer});
+}
+
+function phaseMembership(membership) {
+  return Object.freeze({terminal: false, membership});
+}
+
+const PHASE_CONTINUES = Object.freeze({terminal: false});
 
 async function deliverRecoveryHandlerMessage(handler, targetNodeId, payload, timeoutMs) {
   if (targetNodeId === handler.nodeId) {
@@ -204,13 +166,17 @@ async function waitForRecoveryMembershipPredicate(
   return null;
 }
 
+function directLeaderCandidate(handler, partitionId, leaderReplicaId) {
+  if (!isNonEmptyString(leaderReplicaId)) return null;
+  const direct = handler.getTrackedService(leaderReplicaId);
+  return direct && !direct.isShutdown &&
+    (!isNonEmptyString(partitionId) || direct.partitionId === partitionId) ? direct : null;
+}
+
 function resolveActiveLocalLeaderService(handler, partitionId, leaderReplicaId) {
-  if (isNonEmptyString(leaderReplicaId)) {
-    const direct = handler.getTrackedService(leaderReplicaId);
-    if (direct && !direct.isShutdown &&
-        (!isNonEmptyString(partitionId) || direct.partitionId === partitionId)) {
-      return direct;
-    }
+  const direct = directLeaderCandidate(handler, partitionId, leaderReplicaId);
+  if (direct !== null) {
+    return direct;
   }
   let firstActive = null;
   for (const service of handler.localServices.values()) {
@@ -232,14 +198,26 @@ async function stagePermanentMemberLossRecovery(handler, request) {
     request?.leaderReplicaId,
   );
   if (!leaderService || leaderService.isShutdown) {
-    return Object.freeze({
-      success: false,
-      committed: false,
-      partitionId: request?.partitionId ?? null,
-      failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER,
-    });
+    return memberLossRefusal(request?.partitionId ?? null,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER);
   }
   return stagePartitionMembershipRecoveryIntent(leaderService, request);
+}
+
+function isAlreadyTransitioning(existing, membershipNow) {
+  return existing !== null &&
+    membershipNow?.kind === COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED &&
+    (membershipNow.configurationKey !== existing.configurationKey ||
+      Number(membershipNow.membershipGenerationIndex) !==
+        existing.membershipGenerationIndex);
+}
+
+function matchesRequestedRecovery(existing, request) {
+  const sourceMatches = !isNonEmptyString(request?.sourceReplicaId) ||
+    existing?.sourceReplicaId === request.sourceReplicaId;
+  const targetMatches = !isNonEmptyString(request?.targetReplicaId) ||
+    existing?.targetReplicaId === request.targetReplicaId;
+  return sourceMatches && targetMatches;
 }
 
 async function resolveOrStageRecoveryRecord(leaderService, request) {
@@ -253,16 +231,9 @@ async function resolveOrStageRecoveryRecord(leaderService, request) {
     readCommittedMembershipRecoveryByIdIn(leaderService, decisionId) :
     null;
   const membershipNow = await readPartitionCommittedMembership(leaderService);
-  const alreadyTransitioning = existing !== null &&
-    membershipNow?.kind === COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED &&
-    (membershipNow.configurationKey !== existing.configurationKey ||
-      Number(membershipNow.membershipGenerationIndex) !==
-        existing.membershipGenerationIndex);
-  const sourceMatches = !isNonEmptyString(request?.sourceReplicaId) ||
-    existing?.sourceReplicaId === request.sourceReplicaId;
-  const targetMatches = !isNonEmptyString(request?.targetReplicaId) ||
-    existing?.targetReplicaId === request.targetReplicaId;
-  if (alreadyTransitioning && sourceMatches && targetMatches) {
+  const alreadyTransitioning = isAlreadyTransitioning(existing, membershipNow);
+  const requestedRecoveryMatches = matchesRequestedRecovery(existing, request);
+  if (alreadyTransitioning && requestedRecoveryMatches) {
     return {staged: null, recovery: existing};
   }
   const staged = await stagePartitionMembershipRecoveryIntent(
@@ -287,19 +258,21 @@ function notifyExcludedSourceFence(handler, recovery) {
   });
 }
 
-async function runPermanentMemberLossRecoveryInternal(handler, request) {
+function endsAtStaging(staged, request) {
+  return staged !== null && (!staged.success || request?.stageOnly === true);
+}
+
+// Leader, deadline, recovery record, committed membership and superseded
+// cleanup: the run context every later phase reads.
+async function prepareMemberLossRun(handler, request) {
   const leaderService = resolveActiveLocalLeaderService(
     handler,
     request?.partitionId,
     request?.leaderReplicaId,
   );
   if (!leaderService || leaderService.isShutdown) {
-    return Object.freeze({
-      success: false,
-      committed: false,
-      partitionId: request?.partitionId ?? null,
-      failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER,
-    });
+    return phaseAnswer(memberLossRefusal(request?.partitionId ?? null,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER));
   }
   const deadlineAtMs = resolveRecoveryWallDeadlineMs(
     handler,
@@ -307,25 +280,16 @@ async function runPermanentMemberLossRecoveryInternal(handler, request) {
   );
   const {staged, recovery} = await resolveOrStageRecoveryRecord(
     leaderService, request);
-  if (staged !== null && (!staged.success || request?.stageOnly === true)) {
-    return staged;
+  if (endsAtStaging(staged, request)) {
+    return phaseAnswer(staged);
   }
   if (!recovery) {
-    return Object.freeze({
-      success: false,
-      committed: false,
-      partitionId: leaderService.partitionId,
-      failureCode: ERROR.BINDING_ABSENT,
-    });
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId, ERROR.BINDING_ABSENT));
   }
-  let membership = await readPartitionCommittedMembership(leaderService);
+  const membership = await readPartitionCommittedMembership(leaderService);
   if (membership?.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED) {
-    return Object.freeze({
-      success: false,
-      committed: false,
-      partitionId: leaderService.partitionId,
-      failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER,
-    });
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER));
   }
   await reconcileSupersededRecoveryTargets(
     handler,
@@ -333,324 +297,298 @@ async function runPermanentMemberLossRecoveryInternal(handler, request) {
     membership,
     Math.max(DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS, deadlineAtMs - wallNowMs()),
   );
-  const materializePayload = {
-    type: ReplicaOperationMessageType.MATERIALIZE_RECOVERY_LEARNER,
-    partitionId: leaderService.partitionId,
-    tableId: leaderService.tableId,
-    tableName: leaderService.tableName,
-    schema: leaderService.schema,
-    keyRange: leaderService.keyRange,
-    targetReplicaId: recovery.targetReplicaId,
-    targetNodeId: recovery.targetNodeId,
-    targetNodeBootIncarnation: recovery.targetNodeBootIncarnation,
-    targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
-    decisionId: recovery.decisionId,
-    memberBindings: collectKnownMemberBindings(leaderService, recovery),
-    supersededTargetReplicaId: request?.supersededTargetReplicaId ?? null,
-  };
-  let targetRole = projectPeerRole(membership, recovery.targetPeerId);
-  const sourceRoleInitial = projectPeerRole(membership, recovery.sourcePeerId);
-  if (targetRole === COMMITTED_REPLICA_ROLE.ABSENT &&
-      sourceRoleInitial === COMMITTED_REPLICA_ROLE.VOTER) {
-    const stampAnswer = await leaderService.raft.readCommittedMembership({
-      purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
-    });
-    const stamp = committedStampOfAnswer(stampAnswer);
-    if (!stamp) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER,
+  const run = Object.freeze({handler, request, leaderService, recovery, deadlineAtMs,
+    materializePayload: recoveryMaterializePayload(leaderService, recovery, request)});
+  return Object.freeze({terminal: false, run, membership});
+}
+
+async function refusedMaterialization(run, materialized, superseded) {
+  const {handler, request, leaderService, recovery, deadlineAtMs} = run;
+  const matCode = isNonEmptyString(materialized?.failureCode) ?
+    materialized.failureCode : ERROR.TARGET_INVALID;
+  const matError = isNonEmptyString(materialized?.error) ?
+    materialized.error : DEFAULT_VALUE.MATERIALIZE_FAILED_MSG;
+  if (superseded &&
+      request?.allowTargetSupersession !== false &&
+      wallNowMs() < deadlineAtMs) {
+    const replanned = await planAutonomousPermanentLossRecovery(
+      handler,
+      leaderService,
+      recovery.sourceNodeId,
+      recovery.sourceReplicaId,
+    );
+    if (replanned.plan && replanned.plan.decisionId !== recovery.decisionId) {
+      return runPermanentMemberLossRecoveryInternal(handler, {
+        ...request,
+        ...replanned.plan,
+        allowTargetSupersession: false,
       });
     }
-    const materialized = await deliverRecoveryHandlerMessage(
+  }
+  return memberLossRefusal(leaderService.partitionId, matCode, {error: matError});
+}
+
+// Target ABSENT, source VOTER: materialize the target and admit it as a learner.
+async function admitRecoveryLearner(run) {
+  const {handler, leaderService, recovery, deadlineAtMs, materializePayload} = run;
+  const stampAnswer = await leaderService.raft.readCommittedMembership({
+    purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
+  });
+  const stamp = committedStampOfAnswer(stampAnswer);
+  if (!stamp) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER));
+  }
+  const materialized = await deliverRecoveryHandlerMessage(
+    handler,
+    recovery.targetNodeId,
+    {...materializePayload, bootstrapMembership: stamp},
+    Math.max(DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS, deadlineAtMs - wallNowMs()),
+  );
+  const superseded = recordReportedTargetBootAndCheckSupersession(
+    handler,
+    leaderService,
+    recovery,
+    materialized,
+  );
+  if (!materialized ||
+      materialized.status !== ReplicaOperationResponseStatus.COMPLETED) {
+    return phaseAnswer(await refusedMaterialization(run, materialized, superseded));
+  }
+  reservePartitionRaftPeerIdentity(leaderService, recovery.targetReplicaId);
+  const admission = admitPartitionRaftLearner(leaderService, {
+    replicaIdentity: recovery.targetReplicaId,
+    nodeId: recovery.targetNodeId,
+    operationId: recovery.decisionId,
+  });
+  const settledAdmission = admission.settled ?
+    await admission.settled : admission;
+  if (![
+    RAFT_MEMBERSHIP_ADMISSION_OUTCOME.PROPOSED,
+    RAFT_MEMBERSHIP_ADMISSION_OUTCOME.ALREADY_MEMBER,
+    RAFT_MEMBERSHIP_ADMISSION_OUTCOME.IN_FLIGHT,
+  ].includes(settledAdmission.outcome)) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      ERROR.CONFIGURATION_IN_TRANSITION));
+  }
+  const membership = await waitForRecoveryMembershipPredicate(
+    handler,
+    leaderService,
+    deadlineAtMs,
+    (m) => {
+      const role = projectPeerRole(m, recovery.targetPeerId);
+      return role === COMMITTED_REPLICA_ROLE.LEARNER ||
+        role === COMMITTED_REPLICA_ROLE.VOTER;
+    },
+  );
+  if (!membership) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.COMMIT_DEADLINE_EXCEEDED));
+  }
+  return phaseMembership(membership);
+}
+
+async function retireSupersededLearner(run) {
+  const {handler, request, leaderService, recovery, deadlineAtMs} = run;
+  await retirePartitionRaftPeer(leaderService, recovery.targetReplicaId);
+  const afterLearnerRetire = await waitForRecoveryMembershipPredicate(
+    handler,
+    leaderService,
+    deadlineAtMs,
+    (m) => projectPeerRole(m, recovery.targetPeerId) ===
+      COMMITTED_REPLICA_ROLE.ABSENT,
+  );
+  if (afterLearnerRetire &&
+      request?.allowTargetSupersession !== false &&
+      wallNowMs() < deadlineAtMs) {
+    const replanned = await planAutonomousPermanentLossRecovery(
+      handler,
+      leaderService,
+      recovery.sourceNodeId,
+      recovery.sourceReplicaId,
+    );
+    if (replanned.plan && replanned.plan.decisionId !== recovery.decisionId) {
+      return runPermanentMemberLossRecoveryInternal(handler, {
+        ...request,
+        ...replanned.plan,
+        allowTargetSupersession: false,
+      });
+    }
+  }
+  return memberLossRefusal(leaderService.partitionId, ERROR.SOURCE_GENERATION_MISMATCH);
+}
+
+// Target LEARNER: refresh its materialization; a superseded target boot
+// retires the learner and replans.
+async function rematerializeRecoveryLearner(run) {
+  const {handler, leaderService, recovery, deadlineAtMs, materializePayload} = run;
+  const stampAnswer = await leaderService.raft.readCommittedMembership({
+    purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
+  });
+  const stamp = committedStampOfAnswer(stampAnswer);
+  let reMaterialized = null;
+  if (stamp) {
+    reMaterialized = await deliverRecoveryHandlerMessage(
       handler,
       recovery.targetNodeId,
       {...materializePayload, bootstrapMembership: stamp},
       Math.max(DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS, deadlineAtMs - wallNowMs()),
     );
-    const superseded = recordReportedTargetBootAndCheckSupersession(
-      handler,
-      leaderService,
-      recovery,
-      materialized,
-    );
-    if (!materialized ||
-        materialized.status !== ReplicaOperationResponseStatus.COMPLETED) {
-      const matCode = isNonEmptyString(materialized?.failureCode) ?
-        materialized.failureCode : ERROR.TARGET_INVALID;
-      const matError = isNonEmptyString(materialized?.error) ?
-        materialized.error : DEFAULT_VALUE.MATERIALIZE_FAILED_MSG;
-      if (superseded &&
-          request?.allowTargetSupersession !== false &&
-          wallNowMs() < deadlineAtMs) {
-        const replanned = await planAutonomousPermanentLossRecovery(
-          handler,
-          leaderService,
-          recovery.sourceNodeId,
-          recovery.sourceReplicaId,
-        );
-        if (replanned.plan && replanned.plan.decisionId !== recovery.decisionId) {
-          return runPermanentMemberLossRecoveryInternal(handler, {
-            ...request,
-            ...replanned.plan,
-            allowTargetSupersession: false,
-          });
-        }
-      }
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: matCode,
-        error: matError,
-      });
-    }
-    reservePartitionRaftPeerIdentity(leaderService, recovery.targetReplicaId);
-    const admission = admitPartitionRaftLearner(leaderService, {
-      replicaIdentity: recovery.targetReplicaId,
-      nodeId: recovery.targetNodeId,
-      operationId: recovery.decisionId,
-    });
-    const settledAdmission = admission.settled ?
-      await admission.settled : admission;
-    if (![
-      RAFT_MEMBERSHIP_ADMISSION_OUTCOME.PROPOSED,
-      RAFT_MEMBERSHIP_ADMISSION_OUTCOME.ALREADY_MEMBER,
-      RAFT_MEMBERSHIP_ADMISSION_OUTCOME.IN_FLIGHT,
-    ].includes(settledAdmission.outcome)) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: ERROR.CONFIGURATION_IN_TRANSITION,
-      });
-    }
-    membership = await waitForRecoveryMembershipPredicate(
-      handler,
-      leaderService,
-      deadlineAtMs,
-      (m) => {
-        const role = projectPeerRole(m, recovery.targetPeerId);
-        return role === COMMITTED_REPLICA_ROLE.LEARNER ||
-          role === COMMITTED_REPLICA_ROLE.VOTER;
-      },
-    );
-    if (!membership) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.COMMIT_DEADLINE_EXCEEDED,
-      });
-    }
-    targetRole = projectPeerRole(membership, recovery.targetPeerId);
   }
+  const learnerTargetSuperseded = recordReportedTargetBootAndCheckSupersession(
+    handler,
+    leaderService,
+    recovery,
+    reMaterialized,
+  );
+  if (learnerTargetSuperseded) {
+    return phaseAnswer(await retireSupersededLearner(run));
+  }
+  return PHASE_CONTINUES;
+}
 
-  if (targetRole === COMMITTED_REPLICA_ROLE.LEARNER) {
-    const stampAnswer = await leaderService.raft.readCommittedMembership({
-      purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
-    });
-    const stamp = committedStampOfAnswer(stampAnswer);
-    let reMaterialized = null;
-    if (stamp) {
-      reMaterialized = await deliverRecoveryHandlerMessage(
+function requiredAppliedBoundaryOf(leaderService, recovery, request) {
+  const leaderCommitBoundary = Math.max(
+    Number(leaderService.raft.readStatus()?.commitIndex ?? 0),
+    recovery.intentLogIndex,
+  );
+  return Number.isSafeInteger(
+    request?.requiredAppliedBoundary,
+  ) ?
+    Math.max(request.requiredAppliedBoundary, recovery.intentLogIndex) :
+    leaderCommitBoundary;
+}
+
+function shouldFailFastOnCatchUp(request, targetObs, requiredAppliedBoundary) {
+  return request?.failFastOnCatchUpBehind === true &&
+    targetObs !== null &&
+    targetObs.appliedIndex < requiredAppliedBoundary;
+}
+
+async function awaitRecoveryLearnerCatchUp(run) {
+  const {handler, request, leaderService, recovery, deadlineAtMs} = run;
+  const requiredAppliedBoundary = requiredAppliedBoundaryOf(leaderService, recovery, request);
+
+  let caughtUpTargetObservation = null;
+  while (wallNowMs() < deadlineAtMs) {
+    const [observed, catchUp] = await Promise.all([
+      deliverRecoveryHandlerMessage(
         handler,
         recovery.targetNodeId,
-        {...materializePayload, bootstrapMembership: stamp},
-        Math.max(DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS, deadlineAtMs - wallNowMs()),
-      );
-    }
-    const learnerTargetSuperseded = recordReportedTargetBootAndCheckSupersession(
-      handler,
-      leaderService,
-      recovery,
-      reMaterialized,
-    );
-    if (learnerTargetSuperseded) {
-      await retirePartitionRaftPeer(leaderService, recovery.targetReplicaId);
-      const afterLearnerRetire = await waitForRecoveryMembershipPredicate(
-        handler,
-        leaderService,
-        deadlineAtMs,
-        (m) => projectPeerRole(m, recovery.targetPeerId) ===
-          COMMITTED_REPLICA_ROLE.ABSENT,
-      );
-      if (afterLearnerRetire &&
-          request?.allowTargetSupersession !== false &&
-          wallNowMs() < deadlineAtMs) {
-        const replanned = await planAutonomousPermanentLossRecovery(
-          handler,
-          leaderService,
-          recovery.sourceNodeId,
-          recovery.sourceReplicaId,
-        );
-        if (replanned.plan && replanned.plan.decisionId !== recovery.decisionId) {
-          return runPermanentMemberLossRecoveryInternal(handler, {
-            ...request,
-            ...replanned.plan,
-            allowTargetSupersession: false,
-          });
-        }
-      }
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: ERROR.SOURCE_GENERATION_MISMATCH,
-      });
-    }
-    const leaderCommitBoundary = Math.max(
-      Number(leaderService.raft.readStatus()?.commitIndex ?? 0),
-      recovery.intentLogIndex,
-    );
-    const requiredAppliedBoundary = Number.isSafeInteger(
-      request?.requiredAppliedBoundary,
-    ) ?
-      Math.max(request.requiredAppliedBoundary, recovery.intentLogIndex) :
-      leaderCommitBoundary;
-
-    let caughtUpTargetObservation = null;
-    while (wallNowMs() < deadlineAtMs) {
-      const [observed, catchUp] = await Promise.all([
-        deliverRecoveryHandlerMessage(
-          handler,
-          recovery.targetNodeId,
-          {
-            type: ReplicaOperationMessageType.OBSERVE_RECOVERY_LEARNER,
-            partitionId: leaderService.partitionId,
-            targetReplicaId: recovery.targetReplicaId,
-            targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
-          },
-          Math.max(DEFAULT_VALUE.MIN_OBSERVE_BUDGET_MS, deadlineAtMs - wallNowMs()),
-        ),
-        turnChainValue(
-          evaluatePartitionLearnerCatchUp(leaderService, {
-            operationId: recovery.decisionId,
-            replicaIdentity: recovery.targetReplicaId,
-          }),
-        ),
-      ]);
-      const targetObs = observed?.targetObservation ?? null;
-      const leaderStatus = leaderService.raft.readStatus();
-      const appliedEnough = targetObs !== null &&
-        targetObs.appliedIndex >= requiredAppliedBoundary &&
-        targetObs.configurationKey === leaderStatus.configurationKey &&
-        targetObs.membershipGenerationIndex ===
-          leaderStatus.membershipGenerationIndex;
-      if (appliedEnough && catchUp?.caughtUp === true) {
-        caughtUpTargetObservation = targetObs;
-        break;
-      }
-      if (request?.failFastOnCatchUpBehind === true &&
-          targetObs !== null &&
-          targetObs.appliedIndex < requiredAppliedBoundary) {
-        return Object.freeze({
-          success: false,
-          committed: false,
+        {
+          type: ReplicaOperationMessageType.OBSERVE_RECOVERY_LEARNER,
           partitionId: leaderService.partitionId,
-          failureCode: ERROR.TARGET_CATCHUP_INCOMPLETE,
-          targetAppliedIndex: targetObs.appliedIndex,
-          requiredAppliedBoundary,
-        });
-      }
-      await sleepOf(handler, DEFAULT_VALUE.POLL_INTERVAL_MS);
+          targetReplicaId: recovery.targetReplicaId,
+          targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
+        },
+        Math.max(DEFAULT_VALUE.MIN_OBSERVE_BUDGET_MS, deadlineAtMs - wallNowMs()),
+      ),
+      turnChainValue(
+        evaluatePartitionLearnerCatchUp(leaderService, {
+          operationId: recovery.decisionId,
+          replicaIdentity: recovery.targetReplicaId,
+        }),
+      ),
+    ]);
+    const targetObs = observed?.targetObservation ?? null;
+    const leaderStatus = leaderService.raft.readStatus();
+    const appliedEnough = targetObs !== null &&
+      targetObs.appliedIndex >= requiredAppliedBoundary &&
+      targetObs.configurationKey === leaderStatus.configurationKey &&
+      targetObs.membershipGenerationIndex ===
+        leaderStatus.membershipGenerationIndex;
+    if (appliedEnough && catchUp?.caughtUp === true) {
+      caughtUpTargetObservation = targetObs;
+      break;
     }
-
-    if (caughtUpTargetObservation === null) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: ERROR.TARGET_CATCHUP_INCOMPLETE,
-        requiredAppliedBoundary,
-      });
+    if (shouldFailFastOnCatchUp(request, targetObs, requiredAppliedBoundary)) {
+      return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+        ERROR.TARGET_CATCHUP_INCOMPLETE,
+        {targetAppliedIndex: targetObs.appliedIndex, requiredAppliedBoundary}));
     }
-
-    const voterCount = (membership.voters || []).length;
-    const promotion = await turnChainValue(
-      proposePartitionReplacePromote(leaderService, {
-        operationId: recovery.decisionId,
-        targetReplicaIdentity: recovery.targetReplicaId,
-        sourceReplicaIdentity: recovery.sourceReplicaId,
-        targetVoterCount: voterCount,
-      }),
-    );
-    if (promotion?.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: ERROR.CONFIGURATION_IN_TRANSITION,
-      });
-    }
-
-    membership = await waitForRecoveryMembershipPredicate(
-      handler,
-      leaderService,
-      deadlineAtMs,
-      (m) => projectPeerRole(m, recovery.targetPeerId) ===
-        COMMITTED_REPLICA_ROLE.VOTER,
-    );
-    if (!membership) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.COMMIT_DEADLINE_EXCEEDED,
-      });
-    }
-    await deliverRecoveryHandlerMessage(
-      handler,
-      recovery.targetNodeId,
-      {
-        type: ReplicaOperationMessageType.OBSERVE_RECOVERY_LEARNER,
-        partitionId: leaderService.partitionId,
-        targetReplicaId: recovery.targetReplicaId,
-        targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
-        promoted: true,
-      },
-      Math.max(DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS, deadlineAtMs - wallNowMs()),
-    );
+    await sleepOf(handler, DEFAULT_VALUE.POLL_INTERVAL_MS);
   }
 
-  const sourceRole = projectPeerRole(membership, recovery.sourcePeerId);
-  if (sourceRole === COMMITTED_REPLICA_ROLE.VOTER) {
-    const removal = await retirePartitionRaftPeer(
-      leaderService,
-      recovery.sourceReplicaId,
-    );
-    if (![
-      RAFT_MEMBERSHIP_ADMISSION_OUTCOME.PROPOSED,
-      RAFT_MEMBERSHIP_ADMISSION_OUTCOME.ALREADY_MEMBER,
-      RAFT_MEMBERSHIP_ADMISSION_OUTCOME.IN_FLIGHT,
-      RAFT_MEMBERSHIP_ADMISSION_OUTCOME.DEFERRED,
-    ].includes(removal.outcome)) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: ERROR.CONFIGURATION_IN_TRANSITION,
-      });
-    }
-    membership = await waitForRecoveryMembershipPredicate(
-      handler,
-      leaderService,
-      deadlineAtMs,
-      (m) => projectPeerRole(m, recovery.sourcePeerId) ===
-        COMMITTED_REPLICA_ROLE.ABSENT,
-    );
-    if (!membership) {
-      return Object.freeze({
-        success: false,
-        committed: false,
-        partitionId: leaderService.partitionId,
-        failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.COMMIT_DEADLINE_EXCEEDED,
-      });
-    }
+  if (caughtUpTargetObservation === null) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      ERROR.TARGET_CATCHUP_INCOMPLETE, {requiredAppliedBoundary}));
+  }
+  return PHASE_CONTINUES;
+}
+
+async function promoteCaughtUpLearner(run, membership) {
+  const {handler, leaderService, recovery, deadlineAtMs} = run;
+  const voterCount = (membership.voters || []).length;
+  const promotion = await turnChainValue(
+    proposePartitionReplacePromote(leaderService, {
+      operationId: recovery.decisionId,
+      targetReplicaIdentity: recovery.targetReplicaId,
+      sourceReplicaIdentity: recovery.sourceReplicaId,
+      targetVoterCount: voterCount,
+    }),
+  );
+  if (promotion?.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      ERROR.CONFIGURATION_IN_TRANSITION));
   }
 
+  const promotedMembership = await waitForRecoveryMembershipPredicate(
+    handler,
+    leaderService,
+    deadlineAtMs,
+    (m) => projectPeerRole(m, recovery.targetPeerId) ===
+      COMMITTED_REPLICA_ROLE.VOTER,
+  );
+  if (!promotedMembership) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.COMMIT_DEADLINE_EXCEEDED));
+  }
+  await deliverRecoveryHandlerMessage(
+    handler,
+    recovery.targetNodeId,
+    {
+      type: ReplicaOperationMessageType.OBSERVE_RECOVERY_LEARNER,
+      partitionId: leaderService.partitionId,
+      targetReplicaId: recovery.targetReplicaId,
+      targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
+      promoted: true,
+    },
+    Math.max(DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS, deadlineAtMs - wallNowMs()),
+  );
+  return phaseMembership(promotedMembership);
+}
+
+async function retireRecoverySource(run) {
+  const {handler, leaderService, recovery, deadlineAtMs} = run;
+  const removal = await retirePartitionRaftPeer(
+    leaderService,
+    recovery.sourceReplicaId,
+  );
+  if (![
+    RAFT_MEMBERSHIP_ADMISSION_OUTCOME.PROPOSED,
+    RAFT_MEMBERSHIP_ADMISSION_OUTCOME.ALREADY_MEMBER,
+    RAFT_MEMBERSHIP_ADMISSION_OUTCOME.IN_FLIGHT,
+    RAFT_MEMBERSHIP_ADMISSION_OUTCOME.DEFERRED,
+  ].includes(removal.outcome)) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      ERROR.CONFIGURATION_IN_TRANSITION));
+  }
+  const membership = await waitForRecoveryMembershipPredicate(
+    handler,
+    leaderService,
+    deadlineAtMs,
+    (m) => projectPeerRole(m, recovery.sourcePeerId) ===
+      COMMITTED_REPLICA_ROLE.ABSENT,
+  );
+  if (!membership) {
+    return phaseAnswer(memberLossRefusal(leaderService.partitionId,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.COMMIT_DEADLINE_EXCEEDED));
+  }
+  return phaseMembership(membership);
+}
+
+function completeMemberLossRecovery(run, membership) {
+  const {handler, leaderService, recovery} = run;
   notifyExcludedSourceFence(handler, recovery);
   const currentVoterReplicaIds = (membership.voters || [])
     .map((peerId) => membership.identities?.[peerId] || String(peerId));
@@ -678,6 +616,44 @@ async function runPermanentMemberLossRecoveryInternal(handler, request) {
   });
 }
 
+// Each awaited phase is called exactly where its block stood; a terminal
+// phase answer ends the run, otherwise the run continues with its membership.
+async function runPermanentMemberLossRecoveryInternal(handler, request) {
+  const prepared = await prepareMemberLossRun(handler, request);
+  if (prepared.terminal) return prepared.answer;
+  const {run} = prepared;
+  const {recovery} = run;
+  let membership = prepared.membership;
+  let targetRole = projectPeerRole(membership, recovery.targetPeerId);
+  const sourceRoleInitial = projectPeerRole(membership, recovery.sourcePeerId);
+  if (targetRole === COMMITTED_REPLICA_ROLE.ABSENT &&
+      sourceRoleInitial === COMMITTED_REPLICA_ROLE.VOTER) {
+    const admitted = await admitRecoveryLearner(run);
+    if (admitted.terminal) return admitted.answer;
+    membership = admitted.membership;
+    targetRole = projectPeerRole(membership, recovery.targetPeerId);
+  }
+
+  if (targetRole === COMMITTED_REPLICA_ROLE.LEARNER) {
+    const rematerialized = await rematerializeRecoveryLearner(run);
+    if (rematerialized.terminal) return rematerialized.answer;
+    const caughtUp = await awaitRecoveryLearnerCatchUp(run);
+    if (caughtUp.terminal) return caughtUp.answer;
+    const promoted = await promoteCaughtUpLearner(run, membership);
+    if (promoted.terminal) return promoted.answer;
+    membership = promoted.membership;
+  }
+
+  const sourceRole = projectPeerRole(membership, recovery.sourcePeerId);
+  if (sourceRole === COMMITTED_REPLICA_ROLE.VOTER) {
+    const sourceRemoval = await retireRecoverySource(run);
+    if (sourceRemoval.terminal) return sourceRemoval.answer;
+    membership = sourceRemoval.membership;
+  }
+
+  return completeMemberLossRecovery(run, membership);
+}
+
 async function executePermanentMemberLossRecovery(handler, request) {
   const partitionId = request?.partitionId;
   const inFlight = handler.membershipRecoveryInFlight;
@@ -701,23 +677,31 @@ function isLeaderEligibleForAutonomousRecovery(handler, leaderService) {
   return !handler.shuttingDown;
 }
 
+function isRecoveryLeaderUnavailable(leaderService) {
+  return !leaderService || leaderService.isShutdown || !leaderService.db;
+}
+
+function settledSupersededTargetsOf(leaderService) {
+  return leaderService.settledSupersededTargetReplicaIds instanceof Set ?
+    leaderService.settledSupersededTargetReplicaIds :
+    (leaderService.settledSupersededTargetReplicaIds = new Set());
+}
+
 async function reconcileSupersededRecoveryTargets(
   handler,
   leaderService,
   membership = null,
   timeoutMs = DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS,
 ) {
-  if (!leaderService || leaderService.isShutdown || !leaderService.db) return false;
+  if (isRecoveryLeaderUnavailable(leaderService)) return false;
   const resolvedMembership = membership ?? await readPartitionCommittedMembership(
     leaderService, COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT,
   );
   if (resolvedMembership?.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED) return false;
-  const voterPeerIds = new Set((resolvedMembership.voters || []).map(String));
+  const voterPeerIds = committedVoterPeerIds(resolvedMembership);
   const unsettled = collectUnsettledSupersededRecoveries(leaderService, null, voterPeerIds);
   if (unsettled.length === 0) return false;
-  const settled = leaderService.settledSupersededTargetReplicaIds instanceof Set ?
-    leaderService.settledSupersededTargetReplicaIds :
-    (leaderService.settledSupersededTargetReplicaIds = new Set());
+  const settled = settledSupersededTargetsOf(leaderService);
   let pendingCleanup = false;
   for (const record of unsettled) {
     if (projectPeerRole(resolvedMembership, record.targetPeerId) !==
@@ -768,9 +752,6 @@ export {
   executePermanentMemberLossRecovery,
   handleMaterializeRecoveryLearner,
   handleObserveRecoveryLearner,
-  isNodeEligibleForPermanentLossRecovery,
-  planAutonomousPermanentLossRecovery,
-  readPartitionMemberBinding,
   stagePermanentMemberLossRecovery,
   tryAutonomousPermanentMemberLossRecovery,
 };

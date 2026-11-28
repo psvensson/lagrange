@@ -179,9 +179,9 @@ function assignReplicaHandlerLifecycleMethods(ReplicaHandler) {
       if (type === PARTICIPANT_RELEASE_TYPE) {
         const {request, refusal, observationValidated} = captured;
         const response = refusal ??
-          await observeReleaseReceiver(this, envelope, request, () =>
+          await observeReleaseReceiver(this, envelope, request, (trace) =>
             request.action === PARTICIPANT_RELEASE_ACTION.RELEASE ?
-              runParticipantCutover(this, request) :
+              runParticipantCutover(this, request, trace) :
               receiveParticipantRelease(this, request,
                 observationValidated));
         return {[PARTICIPANT_RELEASE_RESULT_FIELD]: response, correlationId};
