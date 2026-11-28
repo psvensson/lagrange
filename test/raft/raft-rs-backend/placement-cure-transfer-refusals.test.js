@@ -5,6 +5,9 @@ import {RAFT_LEADERSHIP_TRANSFER_REASON as REASON, RAFT_LEADERSHIP_TRANSFER_SUCC
 import {RAFT_RS_CONF_CHANGE_TYPE} from '../../../src/raft/raft-rs-ready-loop-constants.js';
 import {turnChainValue} from '../../../src/raft/raft-rs-turn-answer.js';
 import {TransferLeadershipDriver, assertRefused, namedSuccessor} from './transfer-leadership-driver.js';
+import {capturingErrors} from './identity-reuse-harness.js';
+import {RUNTIME_FAULT_REPORT} from '../../../src/raft/raft-rs-runtime-owner-constants.js';
+import {THROWN_VALUE_STACK_STATE} from '../../../src/raft/thrown-value-description.js';
 
 const [a, b, c] = ['placement-source', 'placement-other', 'placement-target'];
 function open(t) {
@@ -88,3 +91,67 @@ test('a matching stamp during joint consensus still refuses placement transfer',
   assert.ok(status.confState.voters.includes(driver.raftIdAt(a, c)));
   await assertRefusalSteps(driver, request(status), () => true, REASON.SOURCE_CHANGED);
 });
+
+test('a placement predicate that throws or answers non-true withdraws the transfer; a throw is reported',
+  async (t) => {
+    const driver = open(t);
+    const captured = request(driver.status(a));
+    const failure = Object.assign(new Error('placement read failed'), {code: 'PLACEMENT_READ'});
+    const errors = await capturingErrors(async () => {
+      await assertRefusalSteps(driver, captured, () => {
+        throw failure;
+      }, REASON.PLACEMENT_WITHDRAWN);
+    });
+    const reported = errors.filter(({context}) =>
+      context.report === RUNTIME_FAULT_REPORT.TRANSFER_ADMISSION_FAILED);
+    assert.equal(reported.length, 1, JSON.stringify(errors));
+    assert.equal(reported[0].context.error, 'placement read failed');
+    assert.equal(reported[0].context.code, 'PLACEMENT_READ');
+    assert.equal(reported[0].context.groupId, driver.status(a).groupId);
+    for (const answer of [1, 'true', {}, undefined]) {
+      const quiet = await capturingErrors(async () => {
+        await assertRefusalSteps(driver, captured, () => answer, REASON.PLACEMENT_WITHDRAWN);
+      });
+      assert.deepEqual(quiet.filter(({context}) =>
+        context.report === RUNTIME_FAULT_REPORT.TRANSFER_ADMISSION_FAILED), [],
+      `a ${JSON.stringify(answer)} answer is a withdrawal, not a failure`);
+    }
+    assert.equal(driver.leads(a), true);
+  });
+
+test('a predicate that throws an undescribable value still withdraws the transfer and the source keeps leading',
+  async (t) => {
+    const driver = open(t);
+    const captured = request(driver.status(a));
+    const nullPrototype = Object.create(null);
+    const throwingMessage = {
+      get message() {
+        throw new Error('message getter');
+      },
+    };
+    class HostileName extends Error {
+      get name() {
+        throw new Error('name getter');
+      }
+    }
+    const cases = [
+      [nullPrototype, 'object', THROWN_VALUE_STACK_STATE.ABSENT],
+      [throwingMessage, 'object', THROWN_VALUE_STACK_STATE.ABSENT],
+      [new HostileName('hostile name'), 'hostile name', THROWN_VALUE_STACK_STATE.FORMATTER_THREW],
+    ];
+    for (const [thrown, expectedError, expectedStackState] of cases) {
+      const errors = await capturingErrors(async () => {
+        await assertRefusalSteps(driver, captured, () => {
+          throw thrown;
+        }, REASON.PLACEMENT_WITHDRAWN);
+      });
+      const reported = errors.filter(({context}) =>
+        context.report === RUNTIME_FAULT_REPORT.TRANSFER_ADMISSION_FAILED);
+      assert.equal(reported.length, 1, JSON.stringify(errors));
+      assert.equal(reported[0].context.error, expectedError);
+      assert.equal(reported[0].context.stackState, expectedStackState);
+      assert.equal(driver.leads(a), true, 'the source still leads');
+    }
+    const after = await turnChainValue(driver.port(a).transferLeadership(captured, () => false));
+    assertRefused(after, REASON.PLACEMENT_WITHDRAWN);
+  });

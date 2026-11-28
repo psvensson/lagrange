@@ -5,10 +5,15 @@
 // promise reactions the earlier value-or-promise chaining took.
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import Database from 'better-sqlite3';
 
+import {RAFT_OPERATION_OUTCOME} from '../../src/raft/raft-operation-port-constants.js';
+import {createRuntimeDispatcher} from '../../src/raft/raft-rs-runtime-owner.js';
+import {RUNTIME_PHASE} from '../../src/raft/raft-rs-runtime-owner-constants.js';
 import {
   continueTurn,
   pendingTurn,
+  readHostAdmission,
   settledTurn,
   turnChainValue,
   turnFromForeignAnswer,
@@ -96,4 +101,80 @@ test('a foreign answer is named once: settled values, pending promises and ' +
   assert.equal(adopted.settled, false);
   assert.equal(await adopted.pending, 'adopted');
   assert.equal(reads, 1, 'the foreign then is read once');
+});
+
+test('a host admission predicate admits only on true, called once with no receiver or arguments',
+  () => {
+    const calls = [];
+    const admitted = readHostAdmission(function(...args) {
+      calls.push({receiver: this, args});
+      return true;
+    });
+    assert.deepEqual(admitted, {admitted: true, threw: false, error: null});
+    assert.deepEqual(calls, [{receiver: undefined, args: []}]);
+    const pending = Promise.resolve(true);
+    for (const answer of [false, 1, 'true', {}, null, undefined, pending]) {
+      assert.deepEqual(readHostAdmission(() => answer),
+        {admitted: false, threw: false, error: null}, `answer ${typeof answer}`);
+    }
+    assert.ok(Object.isFrozen(admitted));
+  });
+
+test('a host admission predicate that throws refuses, and the thrown value is kept as thrown',
+  () => {
+    const error = new Error('placement read failed');
+    const symbol = Symbol('thrown');
+    const nullPrototype = Object.create(null);
+    for (const thrown of [error, 'thrown text', null, symbol, nullPrototype]) {
+      const read = readHostAdmission(() => {
+        throw thrown;
+      });
+      assert.equal(read.admitted, false);
+      assert.equal(read.threw, true);
+      assert.equal(read.error, thrown, 'the same value, unconverted');
+      assert.ok(Object.isFrozen(read));
+    }
+    const notCallable = readHostAdmission(undefined);
+    assert.equal(notCallable.admitted, false);
+    assert.equal(notCallable.threw, true);
+  });
+
+test('containUnexpectedThrow describes a null-prototype object and a throwing message getter ' +
+  'without throwing', (t) => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  const dispatcher = createRuntimeDispatcher({
+    database: db,
+    groupId: 'unexpected-throw-group',
+    replicaIdentity: 'unexpected-throw-r1',
+    peerId: '1',
+    readOpeningHistory: () => 'never-opened',
+    recordOpeningHistory: () => undefined,
+    bootstrap: {voters: ['1'], learners: [], joiningExistingGroup: false, identityExisted: false},
+    timing: {heartbeatMs: 30, electionMinMs: 150, electionMaxMs: 300, tickIntervalMs: 10},
+    timers: {now: () => 1000, setTimeout: () => 1, clearTimeout: () => undefined},
+    sendToPeer: () => undefined,
+    resolvePeerAddress: () => 'inproc://r1',
+    resolvePeerIdentity: () => 'unexpected-throw-r1',
+    applyCommittedEntry: () => undefined,
+    applyTransactionRolledBack: () => undefined,
+    emit: () => undefined,
+  });
+  t.after(() => dispatcher.close({enterCore: true}));
+
+  const nullPrototype = Object.create(null);
+  const throwingMessage = {
+    get message() {
+      throw new Error('message getter');
+    },
+  };
+  for (const thrown of [nullPrototype, throwingMessage]) {
+    const contained = dispatcher.containUnexpectedThrow(thrown);
+    assert.equal(contained.outcome, RAFT_OPERATION_OUTCOME.HOST_FAILURE);
+    assert.equal(contained.phase, RUNTIME_PHASE.UNEXPECTED_THROW);
+    assert.equal(contained.reason, 'object');
+    assert.equal(contained.recoveryRequired, true);
+    assert.equal(contained.failure?.phase, RUNTIME_PHASE.UNEXPECTED_THROW);
+    assert.equal(contained.failure?.reason, 'object');
+  }
 });
