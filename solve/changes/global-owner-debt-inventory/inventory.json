@@ -7,7 +7,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "f5c1bb8b5de51a941113452d86d324ea3aa4c7f3de29c5c0499cdf1c65f9450a"
+        "sha256": "570f9f852808b20edddffc603d54bae2997c15437cb6e406592682cfaf0b2c86"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4018440,
-        "sha256": "938e760c3c1a104a7dabfd63d6ce2365b468abba67b604d19d233f2183862fe5"
+        "bytes": 4019694,
+        "sha256": "87f37127736b0b85d13038a3993aae6533b0db83272949c527943119b9e5abaf"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "90d1441b5ac26a98295c4c65e672eb24d65d22230bc0476dc996e376402cb420"
+        "sha256": "16ae489f263bdcf2b05d3e8bc2e226b82a4f3385e5bd1654bedd36e3947877ea"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "373d67315f610a2cb314f199626fe45edd5ca19e7a22fb862a34a23a1c4b2584"
+    "inputDigest": "e7bfbdb9e8409f170b784fcd0e2bc8cc9917bcd7029c201f6348b89eecb526b7"
   },
   "reconciliation": {
     "complexity": {
@@ -73,7 +73,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "f5c1bb8b5de51a941113452d86d324ea3aa4c7f3de29c5c0499cdf1c65f9450a"
+        "sha256": "570f9f852808b20edddffc603d54bae2997c15437cb6e406592682cfaf0b2c86"
       },
       "declaredCount": 1656,
       "observedCount": 1656,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "90d1441b5ac26a98295c4c65e672eb24d65d22230bc0476dc996e376402cb420"
+          "sha256": "16ae489f263bdcf2b05d3e8bc2e226b82a4f3385e5bd1654bedd36e3947877ea"
         },
         "cloneGroups": 590,
         "duplicatedLines": 20948,
@@ -173,17 +173,17 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4018440,
-        "sha256": "938e760c3c1a104a7dabfd63d6ce2365b468abba67b604d19d233f2183862fe5"
+        "bytes": 4019694,
+        "sha256": "87f37127736b0b85d13038a3993aae6533b0db83272949c527943119b9e5abaf"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "f06b888c7796924e70572cae8f1a17248ee62d1d747f638e848dd094b7892e68",
-      "moduleCount": 6615,
-      "edgeCount": 41105,
+      "sourceDigest": "a8992c78fe5bb885167eb08c33ba0734346bbfbdcdc7b7ce761953cdb8a8a5f6",
+      "moduleCount": 6617,
+      "edgeCount": 41120,
       "unresolvedCount": 40
     }
   },
@@ -191,7 +191,7 @@
     "sourceSignalCount": 2336,
     "assignedSignalCount": 2336,
     "uniqueAssignmentCount": 2336,
-    "digest": "c18b78daf8547f7cb6011d4987e82243a419c84946461e34937b9cd873a5f416"
+    "digest": "e2b60573d1553a092f0709db7f306c5c84ffa49be0b86e2a920807e312e12586"
   },
   "signalCounts": {
     "cognitive": 151,
@@ -201,7 +201,7 @@
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1267,
+    "filesWithDebt": 1268,
     "rankedBoundaryCount": 110,
     "semanticBoundaryCount": 19,
     "fallbackBoundaryCount": 91,
@@ -1114,7 +1114,7 @@
       "ownerAreas": [
         "test/rebalancer"
       ],
-      "fileCount": 115,
+      "fileCount": 116,
       "signalCount": 140,
       "complexity": 52,
       "cognitive": 0,
@@ -1123,8 +1123,8 @@
       "cloneTouches": 260,
       "cycleGroups": 0,
       "lintExclusions": 15,
-      "importIn": 303,
-      "importOut": 982,
+      "importIn": 304,
+      "importOut": 990,
       "score": 1364,
       "topPaths": [
         "test/rebalancer/quorum-conditioned-remove-safety-tail-more-test-cases.js",
@@ -1179,7 +1179,7 @@
       "cloneTouches": 2,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 1007,
+      "importIn": 1009,
       "importOut": 599,
       "score": 804.8,
       "topPaths": [
@@ -2158,7 +2158,7 @@
       "cloneTouches": 0,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 734,
+      "importIn": 736,
       "importOut": 44,
       "score": 56,
       "topPaths": [
