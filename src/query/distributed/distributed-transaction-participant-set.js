@@ -158,6 +158,31 @@ function markParticipantsBegun(participants, now) {
   }
 }
 
+function shouldPersistParticipantSetBeforePrepare(tx, options) {
+  if (options?.durableBeforePrepare === true) {
+    tx.hasDurablePrePrepareObligation = true;
+    return true;
+  }
+  return tx.hasDurablePrePrepareObligation === true;
+}
+
+function registerAdmittedParticipantEntries(tx, pairs, now) {
+  for (const [participantId, partitionId] of pairs) {
+    if (!tx.participants.has(partitionId)) {
+      tx.participants.set(partitionId, {
+        workflowId: tx.workflowId,
+        transactionId: tx.transactionId,
+        participantId,
+        participantKey: partitionId,
+        partitionId,
+        status: PARTICIPANT_STATUS.FAILED,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+}
+
 function shouldAdvanceFrozenSetToPreparing(coordinator, tx, participantCount, options) {
   if (options?.advanceToPreparing === false || tx.recoveryDiscovered === true) {
     return false;
@@ -177,18 +202,20 @@ const distributedTransactionParticipantSetMethods = {
     if (tx && drainBookkeeping !== null) {
       tx.pendingBookkeepingDrainPromise = null;
     }
+    const previousText = tx.persistedParticipantSetText ?? tx.participantSetText;
     const startedAtMs = readTelemetryClockMs();
     try {
       noteMetadataMutation(tx, purpose);
       const persistPromise = this.persistTransactionParticipantSet(
         intended,
-        tx.participantSetText,
+        previousText,
       );
       if (drainBookkeeping !== null) {
         await settleAllOrThrow([drainBookkeeping, persistPromise]);
       } else {
         await persistPromise;
       }
+      tx.persistedParticipantSetText = intended.participantSetText;
       noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
     } catch (error) {
       noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
@@ -200,29 +227,30 @@ const distributedTransactionParticipantSetMethods = {
     }
   },
 
-  async retainParticipantSet(tx, partitionIds) {
+  async retainParticipantSet(tx, partitionIds, options = {}) {
+    const persistNow = shouldPersistParticipantSetBeforePrepare(tx, options);
     const prior = readParticipantSet(tx.transactionId, tx.participantSetText);
     if (!prior) throw incompleteParticipantSet();
     const text = participantSetTextOf(tx.transactionId,
       [...prior.map((pair) => pair[1]), ...partitionIds]);
-    let pairs = prior;
     if (text === tx.participantSetText) {
       noteSkippedParticipantSetMutation(tx);
-    } else {
+    }
+    const persistedPrior = tx.persistedParticipantSetText ?? tx.participantSetText;
+    if (persistNow && text !== persistedPrior) {
       await this.persistAdmittedParticipantSet(tx, {...tx, participantSetText: text});
-      tx.participantSetText = text;
-      pairs = readParticipantSet(tx.transactionId, text);
     }
-    // An admitted identity must survive even if BEGIN or progress persistence
-    // fails. Its durable manifest precedes every possible participant request.
-    for (const [participantId, partitionId] of pairs) {
-      if (!tx.participants.has(partitionId)) {
-        tx.participants.set(partitionId, {workflowId: tx.workflowId,
-          transactionId: tx.transactionId, participantId, participantKey: partitionId,
-          partitionId, status: PARTICIPANT_STATUS.FAILED,
-          createdAt: this.now(), updatedAt: this.now()});
-      }
+    tx.participantSetText = text;
+    if (persistNow) {
+      tx.persistedParticipantSetText = text;
     }
+    const pairs = readParticipantSet(tx.transactionId, text);
+    // Under PO-1, ordinary write participants are admitted in coordinator
+    // memory and persisted once when freezeParticipantSet closes the manifest
+    // before PREPARE. Participants that acquire a durable pre-PREPARE
+    // obligation (Condition C2: locking-read reservation) persist before
+    // acquiring that obligation.
+    registerAdmittedParticipantEntries(tx, pairs, this.now());
   },
 
   async freezeParticipantSet(tx, options = {}) {
@@ -271,6 +299,7 @@ const distributedTransactionParticipantSetMethods = {
     sessionId,
     partitionIds,
     enlistmentMode = PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE,
+    options = {},
   ) {
     const tx = this.transactionsBySession.get(sessionId);
     if (!tx) {
@@ -287,7 +316,7 @@ const distributedTransactionParticipantSetMethods = {
     if (enlistmentMode === PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ) {
       return enlistReadOnlyParticipants(this, tx, sessionId, requested);
     }
-    await this.retainParticipantSet(tx, requested);
+    await this.retainParticipantSet(tx, requested, options);
     const begun = collectPromotedActiveParticipants(tx, requested);
     const newlyEnlisted = requested.filter((partitionId) =>
       tx.participants.get(partitionId)?.status !== PARTICIPANT_STATUS.ACTIVE);
@@ -316,5 +345,5 @@ const distributedTransactionParticipantSetMethods = {
   },
 };
 
-export {readParticipantSet, incompleteParticipantSet,
+export {participantSetTextOf, readParticipantSet, incompleteParticipantSet,
   distributedTransactionParticipantSetMethods};

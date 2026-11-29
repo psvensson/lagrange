@@ -2,7 +2,8 @@
  * authority from the existing transaction row under the request FIFO. */
 import {isCanonicalTransactionEpoch, PARTICIPANT_SET_STATE} from
   '../../constants/transactions.js';
-import {readParticipantSet} from './distributed-transaction-participant-set.js';
+import {participantSetTextOf, readParticipantSet} from
+  './distributed-transaction-participant-set.js';
 import {decisionRecordOfRow, RECORDED_DECISION_STATE, isRecordedDecision} from
   './distributed-transaction-decision.js';
 import {validateRecoveredTransactionDecision} from
@@ -107,6 +108,32 @@ function restoredParticipants(tx, pairs, rows, terminalParticipantStatus = null)
   }));
 }
 
+function resolveEffectiveAuthorityPairs(tx, row, durablePairs, frozen) {
+  if (frozen || !(tx.participants instanceof Map) || tx.participants.size === 0) {
+    if (frozen && tx.participants instanceof Map && tx.readOnlyParticipants instanceof Map) {
+      for (const [partitionId, participant] of tx.participants.entries()) {
+        if (!durablePairs.some(([, p]) => p === partitionId) &&
+            !tx.readOnlyParticipants.has(partitionId)) {
+          tx.readOnlyParticipants.set(partitionId, {
+            ...participant,
+            readOnly: true,
+            status: PARTICIPANT_STATUS.ACTIVE,
+          });
+        }
+      }
+    }
+    return {pairs: durablePairs, participantSetText: row.participant_set_text};
+  }
+  const participantSetText = participantSetTextOf(tx.transactionId, [
+    ...durablePairs.map((pair) => pair[1]),
+    ...tx.participants.keys(),
+  ]);
+  return {
+    pairs: readParticipantSet(tx.transactionId, participantSetText),
+    participantSetText,
+  };
+}
+
 // What an AVAILABLE authoritative read establishes: the restored candidate,
 // or the named state that holds it (a row without the admitted-set column is
 // legacy authority, any other refusal is invalid).
@@ -117,13 +144,15 @@ function authorityCandidate(tx, payload) {
   if (row?.transaction_id !== tx.transactionId || row.session_id !== tx.sessionId ||
       !isCanonicalTransactionEpoch(row.transaction_epoch) ||
       !Number.isFinite(row.timeout_deadline) || row.timeout_deadline < 0) return refused;
-  const pairs = readParticipantSet(tx.transactionId, row.participant_set_text);
+  const durablePairs = readParticipantSet(tx.transactionId, row.participant_set_text);
   const frozen = row.participant_set_state === PARTICIPANT_SET_STATE.FROZEN;
   const record = decisionRecordOfRow(row, tx.transactionId);
-  if (!pairs || record.state === RECORDED_DECISION_STATE.INVALID ||
+  if (!durablePairs || record.state === RECORDED_DECISION_STATE.INVALID ||
       (isRecordedDecision(record) && !frozen) || (tx.decision &&
         (!isRecordedDecision(record) || tx.decision.decisionText !== record.decisionText ||
           tx.decision.decisionDigest !== record.decisionDigest))) return refused;
+  const {pairs, participantSetText} = resolveEffectiveAuthorityPairs(
+    tx, row, durablePairs, frozen);
   const terminalSettled = terminalSettledStatusOf(
     row,
     pairs,
@@ -139,7 +168,8 @@ function authorityCandidate(tx, payload) {
   if (!participants) return refused;
   const candidate = {...tx, participants, transactionEpoch: row.transaction_epoch,
     transactionMode: row.transaction_mode, timeoutDeadline: row.timeout_deadline,
-    participantSetState: row.participant_set_state, participantSetText: row.participant_set_text,
+    participantSetState: row.participant_set_state, participantSetText,
+    persistedParticipantSetText: row.participant_set_text,
     commitMode: row.commit_mode, frozenParticipantCount: row.frozen_participant_count,
     decision: isRecordedDecision(record) ? record : null, decisionReadState: record.state,
     status: terminalSettled.settled ?

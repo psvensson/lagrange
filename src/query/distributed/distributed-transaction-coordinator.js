@@ -390,6 +390,7 @@ class DistributedTransactionCoordinator {
       transactionMode,
       participantSetState: PARTICIPANT_SET_STATE.OPEN,
       participantSetText: JSON.stringify([]),
+      persistedParticipantSetText: JSON.stringify([]),
       commitMode: COMMIT_MODE.NOT_SELECTED,
       frozenParticipantCount: 0,
       participantSetFrozenAt: 0,
@@ -413,14 +414,23 @@ class DistributedTransactionCoordinator {
    * @param {string[]} partitionIds - Target partition IDs.
    * @return {Promise<Object>} Enlistment result.
    */
-  async enlistParticipants(sessionId, partitionIds,
-    expectedTransactionId = this.transactionsBySession.get(sessionId)?.transactionId) {
+  async enlistParticipants(
+    sessionId,
+    partitionIds,
+    expectedTransactionId = this.transactionsBySession.get(sessionId)?.transactionId,
+    options = {},
+  ) {
     return this.runTransactionOperation(
       sessionId, TRANSACTION_OPERATION_KIND.WRITE,
       () => {
         const admission = admitExpectedTransaction(this, sessionId, expectedTransactionId);
         return admission.state === STATEMENT_ADMISSION.REFUSED ? admission.failure :
-          this.enlistParticipantsOwned(sessionId, partitionIds);
+          this.enlistParticipantsOwned(
+            sessionId,
+            partitionIds,
+            undefined,
+            options,
+          );
       },
     );
   }

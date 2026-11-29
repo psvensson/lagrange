@@ -135,8 +135,8 @@ function checkRowsStartAtPrepare(cases) {
 function checkAdmissionEqualsManifestChanges(cases) {
   assertAllSucceeded(cases);
   for (const facts of [cases.oneCommit, cases.twoCommit, cases.oneRollback]) {
-    assert.ok(facts.admission.manifestChanges > ZERO);
-    assert.equal(facts.admission.submissions, facts.admission.manifestChanges);
+    assert.equal(facts.admission.manifestChanges, ZERO);
+    assert.equal(facts.admission.submissions, ZERO);
   }
 }
 
@@ -173,10 +173,9 @@ async function checkLostSessionNotReopened() {
 function checkManifestPrecedesRequests(cases) {
   const positions = timelinePositionsOf(cases.twoCommit.timeline);
   assert.equal(positions.begins.length, TWO);
-  assert.equal(positions.manifestAppends.length, TWO);
-  for (const [index, beginAt] of positions.begins.entries()) {
-    assert.ok(positions.manifestAppends[index] < beginAt);
-  }
+  assert.equal(positions.manifestAppends.length, ZERO);
+  assert.equal(positions.manifestFreezes.length, ONE);
+  assert.ok(positions.manifestFreezes[ZERO] < Math.min(...positions.prepares));
 }
 
 function checkPreparesBeforeDecision(cases) {
@@ -197,18 +196,27 @@ async function checkRecoveryBeginNotDelivered() {
   const facts = await runBeginNotDeliveredCrashScenario({tables: TWO_TABLES});
   assert.equal(facts.stopped, true);
   assert.equal(facts.atStop.participantSetState, SET_STATE_OPEN);
-  assert.deepEqual(facts.begins, [ZERO]);
-  settled(facts.recovery, DECISION_ROLLBACK, ONE);
+  assert.deepEqual(facts.begins, []);
+  settled(facts.recovery, DECISION_ROLLBACK, ZERO);
 }
 
 async function checkRecoveryBeforePrepare() {
   for (const withoutParticipantRows of [false, true]) {
-    const facts = await runCrashScenario({tables: TWO_TABLES,
+    const beforeFreeze = await runCrashScenario({tables: TWO_TABLES,
       mutationHold: isManifestFreezeWrite, pastDeadline: true,
       withoutParticipantRows});
-    assert.equal(facts.stopped, true);
-    assert.equal(facts.atStop.participantSetState, SET_STATE_OPEN);
-    settled(facts.recovery, DECISION_ROLLBACK, TWO);
+    assert.equal(beforeFreeze.stopped, true);
+    assert.equal(beforeFreeze.atStop.participantSetState, SET_STATE_OPEN);
+    assert.equal(beforeFreeze.recovery.decision, DECISION_ROLLBACK);
+    assert.equal(beforeFreeze.recovery.status, STATUS_ROLLED_BACK);
+    assert.deepEqual(beforeFreeze.recovery.orphanedSessions, []);
+    assert.deepEqual(beforeFreeze.recovery.violations, []);
+    const afterFreeze = await runCrashScenario({tables: TWO_TABLES,
+      deliveryHold: participantDeliveryOf(OPERATION_PREPARE),
+      pastDeadline: true, withoutParticipantRows});
+    assert.equal(afterFreeze.stopped, true);
+    assert.equal(afterFreeze.atStop.participantSetState, SET_STATE_FROZEN);
+    settled(afterFreeze.recovery, DECISION_ROLLBACK, TWO);
   }
 }
 

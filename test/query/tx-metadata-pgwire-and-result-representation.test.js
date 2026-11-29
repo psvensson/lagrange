@@ -328,19 +328,18 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
   });
   assert.equal(committed.success, true);
 
-  // Verify sql_transactions mutations:
-  // 1. INSERT (ACTIVE, OPEN)
-  // 2. UPDATE (participant admission)
-  // 3. UPDATE (atomic manifest freeze + status='PREPARING')
-  // 4. UPDATE (status='PREPARED')
-  // 5. UPDATE (atomic decision='COMMIT' + status='COMMITTING')
-  // 6. UPDATE (status='COMMITTED')
+  // Verify sql_transactions mutations (under PO-1 + PO-2):
+  // 1. INSERT (ACTIVE, OPEN, participant_set_text='[]')
+  // 2. UPDATE (atomic manifest freeze + participant_set_text + status='PREPARING')
+  // 3. UPDATE (status='PREPARED')
+  // 4. UPDATE (atomic decision='COMMIT' + status='COMMITTING')
+  // 5. UPDATE (status='COMMITTED')
   const txMutations = harness.gateway.mutations.filter(
     (m) => m.tableName === TABLES.SQL_TRANSACTIONS,
   );
-  assert.equal(txMutations.length, 6, 'eliminated 2 serial sql_transactions round-trips');
+  assert.equal(txMutations.length, 5, 'eliminated 3 serial sql_transactions round-trips');
 
-  const freezeMutation = txMutations[2];
+  const freezeMutation = txMutations[1];
   assert.equal(freezeMutation.data.participant_set_state, 'FROZEN');
   assert.equal(freezeMutation.data.commit_mode, 'TWO_PHASE_COMMIT');
   assert.equal(freezeMutation.data.frozen_participant_count, 1);
@@ -350,7 +349,7 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
     'manifest freeze atomically transitions status to PREPARING',
   );
 
-  const decisionMutation = txMutations[4];
+  const decisionMutation = txMutations[3];
   assert.equal(decisionMutation.whereClause.decision, null);
   assert.equal(decisionMutation.data.decision, 'COMMIT');
   assert.equal(
@@ -393,12 +392,12 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
   assert.deepEqual(sample.metadata.submissionCountByPurpose,
     COMMIT_ONE_WRITE.submissionCountByPurpose);
   assert.equal(harness.gateway.mutations.length, COMMIT_ONE_WRITE.gatewayMutations.length);
-  // One admission write (manifest append); under PO-2, PREPARED participant
-  // rows are elided (bindings live in decision_text) and COMMITTED is first.
+  // Under PO-1, participant admission is deferred to manifestFreeze (0 OPEN updates);
+  // under PO-2, PREPARED participant rows are elided (bindings live in decision_text).
   const appends = harness.gateway.mutations.filter((m) =>
     m.tableName === TABLES.SQL_TRANSACTIONS && m.data?.participant_set_state === 'OPEN').length;
   assert.deepEqual([appends, sample.metadata.submissionCountByPurpose.participantAdmission],
-    [1, 1]);
+    [0, 0]);
   assert.equal(harness.gateway.mutations.find((m) =>
     m.tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS)?.row?.status, 'COMMITTED');
   assert.equal(typeof JSON.parse(decisionMutation.data.decision_text).participants[0]?.[1], 'string');

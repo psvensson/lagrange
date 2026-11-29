@@ -192,15 +192,16 @@ test('an authoritative row that fails the decision validator holds a valid ' +
   assert.deepEqual(mutations, []);
 });
 
-test('a live transaction whose admission answer was lost is not frozen on ' +
+test('a live transaction whose admission or freeze answer was lost is not frozen on ' +
   'its stale set by a later COMMIT', async () => {
   const {coordinator, mutations} = recordingCoordinator();
   coordinator.persistTransactionParticipantSet = async () => {
     throw new Error('admission answer lost');
   };
   const begun = await coordinator.begin(SESSION_ID);
-  await assert.rejects(coordinator.enlistParticipants(SESSION_ID, ['p1']),
-    /admission answer lost/u);
+  await assert.rejects(coordinator.enlistParticipants(
+    SESSION_ID, ['p1'], begun.transactionId, {durableBeforePrepare: true}),
+  /admission answer lost/u);
   assert.equal(coordinator.recoveredTransactionIds.has(begun.transactionId), true,
     'the exact ID moved to the authoritative recovery path');
   mutations.length = 0;

@@ -218,6 +218,13 @@ function createParticipantLedger() {
     entries: () => Array.from(byParticipant.values())
       .map((entry) => ({...entry, decisions: [...entry.decisions]}))
       .sort((left, right) => (left.participantId < right.participantId ? -1 : 1)),
+    sweepExpiredSessions() {
+      for (const entry of byParticipant.values()) {
+        if (entry.state === STATE.ACTIVE) {
+          entry.state = STATE.ABSENT;
+        }
+      }
+    },
     stage(message, partitionId) {
       if (typeof message.participantId !== 'string') return;
       entryOf(message.participantId, partitionId).staged += 1;
@@ -390,6 +397,7 @@ function createProgressWriteWorld(options = {}) {
     },
     advancePastDeadline() {
       clock.nowMs += PAST_DEADLINE_MS;
+      ledger.sweepExpiredSessions();
     },
     transactionRow(transactionId) {
       return store.prepare(`SELECT * FROM ${TABLES.SQL_TRANSACTIONS} ` +
@@ -985,7 +993,10 @@ async function runHeldObligationScenario(options) {
   try {
     const sessionId = 'held-obligation';
     const {stopped, transactionId, planted} = await stopCoordinatorAtHold(
-      world, {...options, mutationHold: isManifestFreezeWrite}, sessionId);
+      world, {
+        ...options,
+        deliveryHold: participantDeliveryOf(QUERY_OPERATION.PREPARE),
+      }, sessionId);
     const manifest = JSON.parse(world.transactionRow(transactionId)
       ?.participant_set_text ?? '[]').map(([, partitionId]) => partitionId);
     world.advancePastDeadline();
@@ -999,7 +1010,8 @@ async function runHeldObligationScenario(options) {
         read(tableName, ...rest));
     const submit = restarted.gateway.submitMutation.bind(restarted.gateway);
     restarted.gateway.submitMutation = async (mutation, ...rest) => {
-      if (!freezeWritable && isManifestFreezeWrite(mutation)) {
+      if (!freezeWritable &&
+          (isManifestFreezeWrite(mutation) || isDecisionWrite(mutation))) {
         throw new Error(FREEZE_UNAVAILABLE);
       }
       return submit(mutation, ...rest);
@@ -1343,6 +1355,7 @@ function timelinePositionsOf(timeline) {
     prepares: deliveries(QUERY_OPERATION.PREPARE),
     commits: deliveries(QUERY_OPERATION.COMMIT),
     manifestAppends: mutations(MUTATION_KIND.MANIFEST_APPEND),
+    manifestFreezes: mutations(MUTATION_KIND.MANIFEST_FREEZE),
     preparedRows: mutations(`${MUTATION_KIND.PARTICIPANT_ROW}:PREPARED`),
     decisions: mutations(MUTATION_KIND.DECISION),
     participantRows: indexes((event) => event.kind === 'mutation' &&

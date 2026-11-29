@@ -77,11 +77,13 @@ async function enlistTransactionSelectParticipants(
   if (!transactionRead) return null;
   const allParticipants = Array.from(distributedPlan.tablePlans.values())
     .flatMap((plan) => plan.partitions);
+  const lockingRead = isLockingReadAst(ast);
   const enlisted = await transactionRead.enlist(
     allParticipants,
-    isLockingReadAst(ast) ?
+    lockingRead ?
       PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE :
       PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
+    {durableBeforePrepare: lockingRead},
   );
   return enlisted.success === true ? null : enlisted;
 }

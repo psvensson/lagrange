@@ -49,7 +49,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
     COMMIT_ONE_WRITE: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_transactions', 'update', null, 'OPEN', null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
         ['sql_transactions', 'update', 'PREPARED', null, null, null],
@@ -71,7 +70,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 355,
+      promiseCreations: 347,
       asyncHookCreations: 0,
       metricsTags: [],
       // The decision trace of the last answer that carries one, without timestamps.
@@ -82,7 +81,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       submissionCountByPurpose: Object.freeze({
         registration: 1,
-        participantAdmission: 1,
+        participantAdmission: 0,
         statementOutcome: 1,
         manifestFreeze: 1,
         preparing: 1,
@@ -93,7 +92,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
     ROLLBACK_ONE_WRITE: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_transactions', 'update', null, 'OPEN', null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', null, 'FROZEN', null, null],
         ['sql_transactions', 'update', 'ROLLING_BACK', null, 'ROLLBACK', null],
@@ -113,7 +111,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 288,
+      promiseCreations: 280,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -121,7 +119,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
     REFUSED_PREPARE: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_transactions', 'update', null, 'OPEN', null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
         ['sql_transaction_participants', 'upsert', 'FAILED', null, null, null],
@@ -143,7 +140,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 345,
+      promiseCreations: 337,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -151,7 +148,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
     ROLLBACK_FANOUT_FAILED_THEN_COMMIT: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_transactions', 'update', null, 'OPEN', null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', null, 'FROZEN', null, null],
         ['sql_transactions', 'update', 'ROLLING_BACK', null, 'ROLLBACK', null],
@@ -174,7 +170,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 371,
+      promiseCreations: 363,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,

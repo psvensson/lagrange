@@ -245,7 +245,8 @@ const distributedTransactionStatementMethods = {
         enlist: (
           partitionIds,
           enlistmentMode = PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
-        ) => this.enlistParticipantsOwned(sessionId, partitionIds, enlistmentMode),
+          options = {},
+        ) => this.enlistParticipantsOwned(sessionId, partitionIds, enlistmentMode, options),
       });
     });
   },

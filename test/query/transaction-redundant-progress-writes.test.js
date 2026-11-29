@@ -83,13 +83,19 @@ test('red: a one-table ROLLBACK writes the participant row only as its ' +
   assert.deepEqual(facts.participantRowsByPartition, {p1: ['ROLLED_BACK']});
 });
 
+// Superseded (PO-1): ordinary write participant admission happens in
+// coordinator memory (0 pre-freeze participant-admission submissions) and
+// the complete manifest is persisted once at manifestFreeze.
 test('red: participant-admission submissions equal the manifest changes ' +
-  '(one manifest append per admitted participant, nothing else)', async () => {
+  '(under PO-1: zero pre-freeze admission writes; manifest persisted once ' +
+  'at freeze)', async () => {
   for (const tables of [ONE_TABLE, TWO_TABLES]) {
     const facts = await measureWriteTransaction({tables, finish: 'COMMIT'});
-    assert.equal(facts.admission.manifestChanges, tables.length);
-    assert.equal(facts.admission.submissions, facts.admission.manifestChanges,
-      `admission writes for ${tables.length} participant(s)`);
+    assert.equal(facts.admission.manifestChanges, 0);
+    assert.equal(facts.admission.submissions, 0,
+      `zero pre-freeze admission writes for ${tables.length} participant(s)`);
+    assert.equal(JSON.parse(facts.row?.participant_set_text ?? '[]').length,
+      tables.length);
   }
 });
 
@@ -259,17 +265,19 @@ async () => {
   assert.deepEqual(facts.resolution, HELD_RESOLUTION);
 });
 
-test('kept: each participant is appended to the manifest before its first ' +
-  'participant request', async () => {
+// Superseded (PO-1, Condition C1): the complete participant manifest is
+// persisted once at manifestFreeze before any participant PREPARE delivery.
+test('kept: the frozen manifest is persisted once before any participant ' +
+  'PREPARE request (PO-1 Condition C1)', async () => {
   const facts = await measureWriteTransaction({tables: TWO_TABLES,
     finish: 'COMMIT'});
   const positions = timelinePositionsOf(facts.timeline);
-  assert.equal(positions.manifestAppends.length, 2);
+  assert.equal(positions.manifestAppends.length, 0);
+  assert.equal(positions.manifestFreezes.length, 1);
   assert.equal(positions.begins.length, 2);
-  for (const [index, beginAt] of positions.begins.entries()) {
-    assert.ok(positions.manifestAppends[index] < beginAt,
-      `manifest append ${index} precedes BEGIN ${index}`);
-  }
+  assert.equal(positions.prepares.length, 2);
+  assert.ok(positions.manifestFreezes[0] < Math.min(...positions.prepares),
+    'manifest freeze precedes every PREPARE delivery');
 });
 
 test('kept: every participant\'s PREPARE precedes the decision, no ' +

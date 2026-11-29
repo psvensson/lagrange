@@ -44,7 +44,12 @@ function discover(coordinator, row, status = 'ACTIVE') {
     decision: null, decision_text: null, decision_digest: null}], participants: []});
 }
 
-test('R2 set authority: every possible participant is durable before BEGIN',
+// Superseded (PO-1, Conditions C1 & C2): ordinary write participants are
+// admitted in coordinator memory at BEGIN and persisted once in canonical
+// sorted order at freezeParticipantSet before any PREPARE is sent (C1), while
+// participants that acquire a durable pre-PREPARE obligation
+// (durableBeforePrepare: true, C2) are persisted before BEGIN.
+test('R2 set authority (PO-1 C1 & C2): ordinary writes defer participant-set persistence until freeze before PREPARE while durableBeforePrepare persists before BEGIN',
   async (t) => {
     const gateway = createTransactionPersistenceGateway();
     t.after(() => gateway.db.close());
@@ -57,18 +62,44 @@ test('R2 set authority: every possible participant is durable before BEGIN',
     assert.equal(gateway.rows('sql_transactions')[0].participant_set_text, '[]',
       'only a newly inserted transaction owns a known empty set');
     const beginCalls = [];
+    const prepareCalls = [];
     coordinator.beginParticipant = async (_session, partition, identity) => {
       const row = gateway.rows('sql_transactions')[0];
-      assert.deepEqual(JSON.parse(row.participant_set_text), [
-        [`${begun.transactionId}:p1`, 'p1'], [`${begun.transactionId}:p2`, 'p2']]);
+      assert.equal(row.participant_set_text, '[]',
+        'ordinary write enlistment stays in memory before freeze');
       assert.equal(identity.transactionId, begun.transactionId);
       beginCalls.push(partition);
     };
+    coordinator.prepareParticipant = async (_session, partition) => {
+      const row = gateway.rows('sql_transactions')[0];
+      assert.equal(row.participant_set_state, 'FROZEN');
+      assert.deepEqual(JSON.parse(row.participant_set_text), [
+        [`${begun.transactionId}:p1`, 'p1'], [`${begun.transactionId}:p2`, 'p2']]);
+      prepareCalls.push(partition);
+      return {preparedDigest: `digest-${partition}`.padEnd(64, '0'),
+        prepareIndex: 1, prepareTerm: 1};
+    };
+    coordinator.commitParticipant = async () => {};
     assert.equal((await coordinator.enlistParticipants('set', ['p2', 'p1'])).success, true);
     assert.deepEqual(beginCalls.sort(), ['p1', 'p2']);
+    assert.equal((await coordinator.commit('set')).success, true);
+    assert.deepEqual(prepareCalls.sort(), ['p1', 'p2']);
+
+    // Condition C2: durableBeforePrepare persists before participant BEGIN.
+    const begunC2 = await coordinator.begin('set-c2');
+    let c2DurableAtBegin = false;
+    coordinator.beginParticipant = async () => {
+      const row = gateway.rows('sql_transactions').find(
+        (r) => r.transaction_id === begunC2.transactionId);
+      c2DurableAtBegin = JSON.stringify(JSON.parse(row.participant_set_text)) ===
+        JSON.stringify([[`${begunC2.transactionId}:p1`, 'p1']]);
+    };
+    assert.equal((await coordinator.enlistParticipants(
+      'set-c2', ['p1'], begunC2.transactionId, {durableBeforePrepare: true})).success, true);
+    assert.equal(c2DurableAtBegin, true);
   });
 
-test('R2 set authority: interrupted enlist retains the participant whose BEGIN failed',
+test('R2 set authority: interrupted enlist retains the participant whose BEGIN failed and persists it on rollback freeze',
   async (t) => {
     const gateway = createTransactionPersistenceGateway();
     t.after(() => gateway.db.close());
@@ -77,14 +108,22 @@ test('R2 set authority: interrupted enlist retains the participant whose BEGIN f
       logger, controlPlaneSystemTableGateway: gateway});
     const coordinator = engine.transactionCoordinator;
     const begun = await coordinator.begin('partial');
+    const rollbacks = [];
     coordinator.beginParticipant = async () => {
       throw new Error('lost BEGIN answer');
     };
+    coordinator.rollbackParticipant = async (_session, partition) => {
+      rollbacks.push(partition);
+    };
     await assert.rejects(coordinator.enlistParticipants('partial', ['p1']),
       /lost BEGIN answer/u);
+    assert.deepEqual(coordinator.getTransaction('partial').participants, ['p1'],
+      'the admitted obligation survives in memory even when BEGIN fails');
+    assert.equal((await coordinator.rollback('partial')).success, true);
+    assert.deepEqual(rollbacks, ['p1']);
     assert.equal(gateway.rows('sql_transactions')[0].participant_set_text,
       JSON.stringify([[`${begun.transactionId}:p1`, 'p1']]),
-      'the admitted obligation survives without a participant progress row');
+      'rollback freezes the retained participant set into sql_transactions');
   });
 
 test('R2 authority: every stale status redrives the exact decision with missing progress rows',
@@ -186,12 +225,16 @@ test('R2 authority: recovery waits for an undecided OPEN deadline, then freezes 
     assert.equal(calls[0].preparedDigest, null, 'missing evidence is never a fresh COMMIT');
   });
 
-test('R2 CAS: recovery freezes before an admitted-set addition reaches the row', async (t) => {
+// Superseded (PO-1, Cell D5): recovery freezes the OPEN empty row past its
+// deadline before the live coordinator's manifestFreeze CAS reaches the row;
+// the losing live COMMIT sends no PREPARE and hands the transaction to
+// authoritative recovery.
+test('R2 CAS (PO-1 D5): recovery freezes the OPEN row before the live coordinator manifest freeze reaches the row', async (t) => {
   const entered = deferred();
   const release = deferred();
   let held = false;
   const gateway = createTransactionPersistenceGateway({beforeMutation: async (mutation) => {
-    if (!held && mutation.data?.participant_set_state === 'OPEN' &&
+    if (!held && mutation.data?.participant_set_state === 'FROZEN' &&
         mutation.data.participant_set_text !== '[]') {
       held = true;
       entered.resolve();
@@ -204,9 +247,14 @@ test('R2 CAS: recovery freezes before an admitted-set addition reaches the row',
     logger, controlPlaneSystemTableGateway: gateway});
   const first = engine.transactionCoordinator;
   const begun = await first.begin('recover', {timeoutDeadline: 1});
-  let begins = 0;
-  first.beginParticipant = async () => begins += 1;
-  const addition = first.enlistParticipants('recover', ['p1']);
+  let prepares = 0;
+  first.beginParticipant = async () => {};
+  first.prepareParticipant = async () => {
+    prepares += 1;
+    return {preparedDigest: 'a'.repeat(64), prepareIndex: 1, prepareTerm: 1};
+  };
+  assert.equal((await first.enlistParticipants('recover', ['p1'])).success, true);
+  const committing = first.commit('recover');
   await entered.promise;
   const restart = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
@@ -216,8 +264,8 @@ test('R2 CAS: recovery freezes before an admitted-set addition reaches the row',
   discover(recovery, gateway.rows('sql_transactions')[0]);
   assert.equal((await recovery.resumeRecoveredTransactions()).resumed, 1);
   release.resolve();
-  await assert.rejects(addition, /incomplete|incompatible/u);
-  assert.equal(begins, 0, 'the losing admission reaches no participant');
+  await assert.rejects(committing, /incomplete|incompatible/u);
+  assert.equal(prepares, 0, 'the losing freeze reaches no participant PREPARE');
   const row = gateway.rows('sql_transactions')[0];
   assert.equal(row.transaction_id, begun.transactionId);
   assert.equal(row.participant_set_text, '[]');
@@ -245,13 +293,14 @@ test('R2 CAS: lost admission and freeze answers resolve only through exact owner
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       logger, controlPlaneSystemTableGateway: gateway});
     const coordinator = engine.transactionCoordinator;
-    await coordinator.begin('lost');
+    const begun = await coordinator.begin('lost');
     let begins = 0;
     const rollbacks = [];
     coordinator.beginParticipant = async () => begins += 1;
     coordinator.rollbackParticipant = async (_session, _partition, request) =>
       rollbacks.push(request);
-    assert.equal((await coordinator.enlistParticipants('lost', ['p1'])).success, true);
+    assert.equal((await coordinator.enlistParticipants(
+      'lost', ['p1'], begun.transactionId, {durableBeforePrepare: true})).success, true);
     assert.equal((await coordinator.rollback('lost')).success, true);
     assert.deepEqual(lost, ['OPEN', 'FROZEN']);
     assert.equal(begins, 1);
