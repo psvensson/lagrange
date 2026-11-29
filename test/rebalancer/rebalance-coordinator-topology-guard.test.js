@@ -950,7 +950,6 @@ test('s14 orphan census: 2 voters + 1 ORPHAN (active, non-voter, no in-flight op
     type: TEST_ADD_OPERATION_TYPE,
     partitionId: CRIT_PARTITION_ID,
     nodeId: 'node-4',
-    replicaId: CRIT_PARTITION_ID + '-r5',
     enforceConcurrentOperationBudget: true,
   });
   t.equal(
@@ -979,7 +978,6 @@ test('s14 orphan census: a CATCHING-UP learner (status=creating) still counts, '
     type: TEST_ADD_OPERATION_TYPE,
     partitionId: CRIT_PARTITION_ID,
     nodeId: 'node-4',
-    replicaId: CRIT_PARTITION_ID + '-r5',
     enforceConcurrentOperationBudget: true,
   }));
   t.ok(error, 'catching-up learner counts (3 nodes == target) -> redundant ADD held');
@@ -1004,7 +1002,6 @@ test('s14 orphan census: the one-node-per-replica occupancy check is UNCHANGED â
     type: TEST_ADD_OPERATION_TYPE,
     partitionId: CRIT_PARTITION_ID,
     nodeId: 'node-3',
-    replicaId: CRIT_PARTITION_ID + '-r6',
     enforceConcurrentOperationBudget: true,
   }));
   t.ok(error, 'target node already occupied (full-occupancy check intact) -> blocked');
