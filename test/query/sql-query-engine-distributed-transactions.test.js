@@ -12,6 +12,10 @@ import {extractWireErrorDetail, resolveFailureSqlState} from
   '../../src/runtime/pgwire-result-mapper.js';
 import {createTransactionPersistenceGateway} from
   '../test-helpers/transaction-persistence-gateway.js';
+import {
+  coordinatorReplicaOf,
+  hostedCoordinatorReplicasOf,
+} from '../test-helpers/coordinator-table-replica-fixture.js';
 import {answerParticipantTransactionRequest} from
   '../test-helpers/participant-protocol-double.js';
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
@@ -42,61 +46,47 @@ test('SQLQueryEngine - explicit activation gates distributed transaction ' +
 async (t) => {
   const cache = createMockSystemCache([], []);
   const transactionRows = [{
-    transaction_id: 'tx-activation-gate-1',
-    session_id: 'activation-gate-session',
-    status: 'PREPARING',
-    created_at: 1,
-    updated_at: 2,
+    transaction_id: 'tx-activation-gate-1', session_id: 'activation-gate-session',
+    status: 'PREPARING', transaction_epoch: 1, timeout_deadline: 5,
+    transaction_mode: 'EXPLICIT', participant_set_state: 'FROZEN',
+    participant_set_text: '[["tx-activation-gate-1:p1","p1"]]',
+    commit_mode: 'TWO_PHASE_COMMIT', frozen_participant_count: 1,
+    created_at: 1, updated_at: 2,
   }];
-  const participantRows = [{
-    participant_id: 'tx-activation-gate-1:p1',
-    transaction_id: 'tx-activation-gate-1',
-    partition_id: 'p1',
-    status: 'ACTIVE',
-    created_at: 1,
-    updated_at: 2,
-  }];
-  const writeOperationRows = [];
-  const originalGetAll = cache.getAll.bind(cache);
-  cache.getAll = function(type) {
-    if (type === TABLES.SQL_TRANSACTIONS) {
-      return transactionRows;
-    }
-    if (type === TABLES.SQL_TRANSACTION_PARTICIPANTS) {
-      return participantRows;
-    }
-    if (type === TABLES.SQL_WRITE_OPERATIONS) {
-      return writeOperationRows;
-    }
-    return originalGetAll(type);
-  };
+  const gateway = createTransactionPersistenceGateway();
+  t.after(() => gateway.db.close());
+  transactionRows.forEach((row) => gateway.seed(TABLES.SQL_TRANSACTIONS, row));
 
   const capturedRecoverPayloads = [];
   let replayCalls = 0;
   let sweepStarts = 0;
+  let engine = null;
   const transactionCoordinator = {
     transactionsBySession: new Map(),
+    now: () => 10,
     recoverFromSystemTables(payload) {
       capturedRecoverPayloads.push(payload);
     },
     async resumeRecoveredTransactions() {
       replayCalls += 1;
-      return {
-        totalRecovered: 1,
-        resumed: 1,
-        failed: 0,
-        results: [],
-      };
+      return {totalRecovered: 1, resumed: 1, failed: 0, results: []};
     },
     startRecoverySweep() {
       sweepStarts += 1;
+      this.recoverFromSystemTables(
+        engine.loadDistributedTransactionRecoveryState(),
+      );
     },
   };
 
-  const engine = new SQLQueryEngine({
+  engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
     systemCache: cache,
     messageRouter: createMockMessageRouter(),
+    controlPlaneSystemTableGateway: gateway,
+    cdcIntegrationService: hostedCoordinatorReplicasOf([
+      coordinatorReplicaOf(gateway.db, {leads: true}),
+    ]),
     transactionCoordinator,
     autoStartDistributedTransactionRecovery: false,
   });
@@ -121,9 +111,9 @@ async (t) => {
 
   replay = await engine.activateDistributedTransactionRecovery();
   t.equal(capturedRecoverPayloads.length, 1,
-    'activation should hydrate recovery state from the latest cache');
+    'activation should hydrate recovery state from the local coordinator replica');
   t.equal(capturedRecoverPayloads[0].transactions.length, 1);
-  t.equal(capturedRecoverPayloads[0].participants.length, 1);
+  t.equal(capturedRecoverPayloads[0].participants.length, 0);
   t.equal(replayCalls, 1,
     'activation should trigger replay exactly once');
   t.equal(sweepStarts, 1,

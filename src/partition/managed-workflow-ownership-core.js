@@ -13,7 +13,7 @@ import {
   PARTITION_TRANSITION_METADATA_FIELD,
 } from './partition-constants.js';
 
-const RECORD_CHANGE_SUPERSEDED = 'SUPERSEDED';
+const RECORD_CHANGE_SUPERSEDED = 'superseded';
 const WORKFLOW_RECORD_NOT_HELD = 'Workflow record not held by this owner ' +
   'at apply time; the irreversible step is refused for ';
 

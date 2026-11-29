@@ -224,7 +224,12 @@ async function witnessCommitDecidedUndelivered(seed,
     const group = seed.replicas.filter((replica) => getPartitionId(replica) === partitionId);
     assert.equal(group.length, 1, 'each witness group has one real founding SQLite replica');
     const expected = await seed.readLocal(partitionId, sql, params);
-    assert.ok(expected.length > 0, 'each durable observation must be populated');
+    if (partitionId === PARTITION_OF.participants) {
+      assert.equal(expected.length, 0,
+        'no participant row is persisted before COMMIT settlement under PO-1/PO-2');
+    } else {
+      assert.ok(expected.length > 0, 'each durable observation must be populated');
+    }
     await assertGroupConverges(group, sql, params, expected,
       'all three replicas converge on the same pre-fanout state');
     if (partitionId === PARTITION_OF.tables ||
@@ -241,9 +246,12 @@ async function witnessCommitDecidedUndelivered(seed,
   }
   const prepared = expectedRows.filter((row, index) =>
     requests[index].partitionId === PARTITION_OF.participants)[0]?.rows || [];
-  assert.equal(prepared.length, 2);
-  assert.ok(prepared.every((row) => row.prepared_digest &&
-    row.status !== 'COMMITTED'), 'both prepared participants remain undecided');
+  assert.equal(prepared.length, 0);
+  const decisionParticipants = JSON.parse(tx.decision_text).participants;
+  assert.equal(decisionParticipants.length, 2);
+  assert.ok(decisionParticipants.every(([id, digest]) =>
+    typeof id === 'string' && typeof digest === 'string' && digest.length > 0),
+  'both prepared participants and their digests are carried in the decision record');
   const schema = JSON.parse(observedEffects[0].rows[0].schema_definition);
   assert.equal((schema.columns || []).some((column) => column.name === ADDED_COLUMN),
     false, 'tables update must not apply before participant COMMIT');

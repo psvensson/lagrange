@@ -270,7 +270,8 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
     assert.equal(engine.hasActiveTransaction(sessionId), false);
 
     // Force socket backpressure on the very first write of the BEGIN response
-    // (CommandComplete('BEGIN')), so ReadyForQuery has not even been written.
+    // (ParameterStatus(lagrange.session_id)), so CommandComplete('BEGIN') and
+    // ReadyForQuery have not even been written.
     socket.forceBackpressure = true;
     socket.emit('data', buildQueryBuffer('BEGIN'));
     await new Promise((resolve) => setImmediate(resolve));
@@ -278,8 +279,8 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
     assert.equal(socket.backpressured, true,
       'BEGIN response must be parked on socket backpressure before drain');
     assert.equal(socket.written.length, 1,
-      'only CommandComplete(BEGIN) was written before backpressure');
-    assert.equal(socket.written[0][0], PG_BACKEND_MSG.COMMAND_COMPLETE);
+      'only the first BEGIN response frame was written before backpressure');
+    assert.equal(socket.written[0][0], PG_BACKEND_MSG.PARAMETER_STATUS);
 
     // Engine created the transaction AND session already holds custody of it
     // before CommandComplete(BEGIN) / ReadyForQuery finish draining.
