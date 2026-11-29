@@ -47,6 +47,8 @@ const STEP_OPERATION = 'step';
 // raft-rs-runtime-owner.js MAX_SCHEDULED_INBOUND_DRAIN_BATCH: the envelopes
 // one scheduled drain of one group may step before the others get a turn.
 const DRAIN_BATCH_BOUND = 32;
+const SHARED_PASS_STEP_BOUND = 64;
+const MULTI_GROUP_BURST_PER_GROUP = 40;
 const FAIRNESS_BURST = 100;
 // Independent of G: the largest world may arm at most this many times the
 // wakes of the smallest (today about the ratio of their G, here 4).
@@ -238,6 +240,45 @@ class DrainWorld {
     };
   }
 
+  // Every group on the measured node receives a multi-batch burst (40 envelopes)
+  // at one instant, followed by an unrelated foreground 0ms timer.
+  async multiGroupBurst() {
+    this.stepLog = [];
+    this.recording = true;
+    for (const group of this.groups) {
+      const replay = this.lastHeartbeat.get(group.partitionId);
+      for (let copy = 0; copy < MULTI_GROUP_BURST_PER_GROUP; copy += 1) {
+        this.deliver(group, replay.to, replay.envelope);
+      }
+    }
+    let stepsBeforeForeground = -1;
+    this.clock.setTimeout(() => {
+      stepsBeforeForeground = this.stepLog
+        .filter((key) => this.measuredKeys.has(key)).length;
+    }, 0);
+    await this.run(TAIL_MS);
+    this.recording = false;
+    const measuredSteps = this.stepLog
+      .filter((key) => this.measuredKeys.has(key))
+      .map((key) => this.measuredKeys.get(key).partitionId);
+    const groupTransitions = [];
+    for (const partitionId of measuredSteps) {
+      if (groupTransitions.at(-1) !== partitionId) {
+        groupTransitions.push(partitionId);
+      }
+    }
+    return {
+      totalStepped: measuredSteps.length,
+      expectedTotal: this.groups.length * MULTI_GROUP_BURST_PER_GROUP,
+      stepsBeforeForeground,
+      groupTransitions,
+      expectedRotation: [
+        ...this.groups.map((group) => group.partitionId),
+        ...this.groups.map((group) => group.partitionId),
+      ],
+    };
+  }
+
   dispose() {
     setCoreFaultInjector(null);
     for (const group of this.groups) {
@@ -251,18 +292,22 @@ test('(b) a node arms drain wakes independent of its idle groups, and ' +
 {timeout: WITNESS_TIMEOUT_MS}, async () => {
   const results = [];
   let fairness = null;
+  let multiBurst = null;
   for (const groupCount of GROUP_COUNTS) {
     const world = new DrainWorld(groupCount);
     try {
       await world.elect();
       results.push(await world.measureWindow());
-      if (fairness === null) fairness = await world.burst();
+      if (fairness === null) {
+        fairness = await world.burst();
+        multiBurst = await world.multiGroupBurst();
+      }
     } finally {
       world.dispose();
     }
   }
   const report = `measured per ${WINDOW_MS} virtual ms ${JSON.stringify(results)}` +
-    ` fairness ${JSON.stringify(fairness)}`;
+    ` fairness ${JSON.stringify(fairness)} multiBurst ${JSON.stringify(multiBurst)}`;
   // Anti-vacuity and the kept invariants.
   for (const result of results) {
     assert.equal(result.mismatchedKeys, 0,
@@ -278,6 +323,12 @@ test('(b) a node arms drain wakes independent of its idle groups, and ' +
     `the burst and every single envelope were stepped: ${report}`);
   assert.ok(fairness.burstStepsBeforeLastSingle <= DRAIN_BATCH_BOUND,
     `no group waited behind more than one drain batch of another: ${report}`);
+  assert.equal(multiBurst.totalStepped, multiBurst.expectedTotal,
+    `every multi-group burst envelope was stepped: ${report}`);
+  assert.equal(multiBurst.stepsBeforeForeground, SHARED_PASS_STEP_BOUND,
+    `shared pass yields at ${SHARED_PASS_STEP_BOUND} steps so foreground timers interleave: ${report}`);
+  assert.deepEqual(multiBurst.groupTransitions, multiBurst.expectedRotation,
+    `multi-group bursts rotate across all queued groups in fair FIFO order: ${report}`);
   // The contract (red today: wakes grow with the groups).
   assert.deepEqual({
     measuredNode: largest.zeroDelayAtMeasuredNode <=

@@ -10,6 +10,8 @@ const TIMER_SLOT = Object.freeze({
   RECOVERY: 'recoveryTimer',
   RESUME: 'runtimeResumeTimer',
 });
+const MAX_SHARED_DRAIN_GROUPS_PER_PASS = 32;
+const MAX_SHARED_DRAIN_STEPS_PER_PASS = 64;
 const SHARED_CLOCK_DRAINS = [];
 
 function getSharedClockDrain(source) {
@@ -34,27 +36,51 @@ function releaseSharedClockDrainIfIdle(clockDrain) {
       clockDrain.members.size > 0) {
     return;
   }
+  clockDrain.queue.length = 0;
   const index = SHARED_CLOCK_DRAINS.indexOf(clockDrain);
   if (index !== -1) SHARED_CLOCK_DRAINS.splice(index, 1);
+}
+
+function inboundStepsInWake(group, inboundBefore) {
+  const inboundAfter = group.inbound.length;
+  return inboundBefore > inboundAfter ? inboundBefore - inboundAfter : 1;
+}
+
+function drainNextSharedClockSlice(clockDrain) {
+  let remainingInCohort = clockDrain.queue.length;
+  let groupsServiced = 0;
+  let stepsDrained = 0;
+  while (
+    remainingInCohort > 0 &&
+    groupsServiced < MAX_SHARED_DRAIN_GROUPS_PER_PASS &&
+    stepsDrained < MAX_SHARED_DRAIN_STEPS_PER_PASS
+  ) {
+    remainingInCohort -= 1;
+    const record = clockDrain.queue.shift();
+    if (!record.active || record.group[TIMER_SLOT.INBOUND] !== record) {
+      continue;
+    }
+    record.active = false;
+    clockDrain.members.delete(record.group);
+    record.group[TIMER_SLOT.INBOUND] = null;
+    const inboundBefore = record.group.inbound.length;
+    record.onWake();
+    groupsServiced += 1;
+    stepsDrained += inboundStepsInWake(record.group, inboundBefore);
+  }
 }
 
 function runSharedClockDrainPass(clockDrain) {
   clockDrain.active = false;
   clockDrain.handle = null;
-  const batch = clockDrain.queue.splice(0);
   clockDrain.drainingPass = true;
   try {
-    for (const record of batch) {
-      if (!record.active || record.group[TIMER_SLOT.INBOUND] !== record) {
-        continue;
-      }
-      record.active = false;
-      clockDrain.members.delete(record.group);
-      record.group[TIMER_SLOT.INBOUND] = null;
-      record.onWake();
-    }
+    drainNextSharedClockSlice(clockDrain);
   } finally {
     clockDrain.drainingPass = false;
+    if (clockDrain.members.size === 0) {
+      clockDrain.queue.length = 0;
+    }
   }
   ensureSharedClockTimerArmed(clockDrain);
   releaseSharedClockDrainIfIdle(clockDrain);

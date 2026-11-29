@@ -85,12 +85,14 @@ async function withNativeInboundGroups(configurations, body) {
   }
 }
 
-function admitNativeEnvelopes(groups) {
+function admitNativeEnvelopes(groups, countPerGroup = 1) {
   for (const {recipient, envelope} of groups) {
-    const accepted = turnChainValue(recipient.node.step(envelope));
-    assert.notEqual(typeof accepted?.then, 'function');
-    assert.equal(accepted.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
-    assert.equal(accepted.reason, 'inbound-enqueued');
+    for (let index = 0; index < countPerGroup; index += 1) {
+      const accepted = turnChainValue(recipient.node.step(envelope));
+      assert.notEqual(typeof accepted?.then, 'function');
+      assert.equal(accepted.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+      assert.equal(accepted.reason, 'inbound-enqueued');
+    }
   }
 }
 
@@ -131,6 +133,105 @@ test('default production ports share a host wake and closing one group preserves
       'the actual host callback steps each live group once and never the closed group');
     assert.equal(drains[0].fired, true);
   }));
+
+test('shared host clock bounds aggregate steps per callback turn, interleaves foreground timers, ' +
+  'and rotates groups in FIFO order',
+{timeout: 15000}, async (context) => withNativeInboundGroups([
+  {partitionId: 'bounded-slice-g1'},
+  {partitionId: 'bounded-slice-g2'},
+  {partitionId: 'bounded-slice-g3'},
+  {partitionId: 'bounded-slice-g4'},
+], async (groups) => {
+  const host = observeHostTimeouts(context);
+  const observed = observeNativeSteps(144);
+  admitNativeEnvelopes(groups.slice(0, 2), 40);
+  admitNativeEnvelopes(groups.slice(2), 32);
+  const initialDrains = host.issued.filter((record) => record.ms === 0);
+  assert.equal(initialDrains.length, 1,
+    'all four multi-envelope group bursts coalesce onto one initial host timer');
+  let foregroundStepsObserved = -1;
+  let foregroundDistinctGroups = [];
+  const foregroundRan = new Promise((resolve) => {
+    setTimeout(() => {
+      foregroundStepsObserved = observed.steps.length;
+      foregroundDistinctGroups = [...new Set(observed.steps)];
+      resolve();
+    }, 0);
+  });
+  await foregroundRan;
+  assert.equal(foregroundStepsObserved, 64,
+    'first shared host callback stops at 64 aggregate steps so foreground timer interleaves');
+  assert.deepEqual(foregroundDistinctGroups, ['bounded-slice-g1', 'bounded-slice-g2'],
+    'first slice services only the first two FIFO groups before yielding to foreground work');
+  await observed.finished;
+  const drains = host.issued.filter((record) => record.ms === 0);
+  assert.equal(drains.length, 3,
+    '144 steps across 4 groups complete in 3 bounded shared-timer slices (64 + 64 + 16)');
+  const sliceGroups = [
+    [...new Set(observed.steps.slice(0, 64))],
+    [...new Set(observed.steps.slice(64, 128))],
+    [...new Set(observed.steps.slice(128, 144))],
+  ];
+  assert.deepEqual(sliceGroups, [
+    ['bounded-slice-g1', 'bounded-slice-g2'],
+    ['bounded-slice-g3', 'bounded-slice-g4'],
+    ['bounded-slice-g1', 'bounded-slice-g2'],
+  ], 'remaining queued groups (g3, g4) drain before re-armed groups (g1, g2) in fair FIFO order');
+}));
+
+test('closing a remaining group before a continuation slice skips it cleanly and ' +
+  'closing all remaining groups cancels the continuation timer',
+{timeout: 15000}, async (context) => withNativeInboundGroups([
+  {partitionId: 'cont-close-g1'},
+  {partitionId: 'cont-close-g2'},
+  {partitionId: 'cont-close-g3'},
+  {partitionId: 'cont-close-g4'},
+], async (groups) => {
+  const host = observeHostTimeouts(context);
+  const observed = observeNativeSteps(65);
+  admitNativeEnvelopes(groups.slice(0, 2), 32);
+  admitNativeEnvelopes(groups.slice(2), 1);
+  await new Promise((resolve) => {
+    setTimeout(() => {
+      assert.equal(observed.steps.length, 64,
+        'first slice drains g1 and g2 (64 steps) and yields before g3 and g4');
+      assert.equal(groups[2].recipient.node.close().outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+      assert.equal(host.cleared.length, 0,
+        'closing one remaining group leaves the continuation timer armed for g4');
+      resolve();
+    }, 0);
+  });
+  await observed.finished;
+  assert.equal(observed.steps.includes('cont-close-g3'), false,
+    'closed group g3 is never stepped when the continuation slice fires');
+  assert.equal(observed.steps.at(-1), 'cont-close-g4',
+    'surviving group g4 is stepped by the continuation slice');
+
+  // Now queue another 2-slice workload across g1, g2, and g4, and close g4
+  // (the sole remaining group for slice 2) before the continuation timer fires.
+  const drainsBefore = host.issued.filter((record) => record.ms === 0).length;
+  const secondRound = observeNativeSteps(64);
+  admitNativeEnvelopes(groups.slice(0, 2), 32);
+  admitNativeEnvelopes([groups[3]], 1);
+  await new Promise((resolve) => {
+    setTimeout(() => {
+      const roundDrains = host.issued.filter((record) => record.ms === 0).slice(drainsBefore);
+      assert.equal(roundDrains.length, 2,
+        'slice 1 armed one continuation timer for g4');
+      assert.equal(roundDrains[1].fired, false);
+      assert.equal(groups[3].recipient.node.close().outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+      assert.deepEqual(host.cleared, [roundDrains[1].handle],
+        'closing the final remaining group cancels the exact continuation timer handle');
+      resolve();
+    }, 0);
+  });
+  await secondRound.finished;
+  await new Promise((resolve) => setImmediate(resolve));
+  const roundDrains = host.issued.filter((record) => record.ms === 0).slice(drainsBefore);
+  assert.equal(roundDrains[1].fired, false, 'cancelled continuation timer never fires');
+  assert.equal(secondRound.steps.includes('cont-close-g4'), false,
+    'closed final remaining group never enters the native core');
+}));
 
 test('final default-port close cancels the exact shared host timer before any native step',
   {timeout: 10000}, async (context) => withNativeInboundGroups([
