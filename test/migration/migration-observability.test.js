@@ -14,10 +14,12 @@ function createSystemCache() {
       {
         table_id: 'schema-migrations-table',
         table_name: TABLES.SCHEMA_MIGRATIONS,
+        active_partition_version: 1,
       },
       {
         table_id: 'schema-migration-partitions-table',
         table_name: TABLES.SCHEMA_MIGRATION_PARTITIONS,
+        active_partition_version: 1,
       },
     ],
     [TABLES.PARTITIONS]: [
@@ -26,12 +28,16 @@ function createSystemCache() {
         table_id: 'schema-migrations-table',
         table_name: TABLES.SCHEMA_MIGRATIONS,
         leader_node_id: 'node-1',
+        partition_version: 1,
+        state: 'NORMAL',
       },
       {
         partition_id: 'schema-migration-partitions-p1',
         table_id: 'schema-migration-partitions-table',
         table_name: TABLES.SCHEMA_MIGRATION_PARTITIONS,
         leader_node_id: 'node-1',
+        partition_version: 1,
+        state: 'NORMAL',
       },
     ],
     [TABLES.SERVICES]: [

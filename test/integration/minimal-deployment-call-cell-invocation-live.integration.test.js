@@ -16,6 +16,8 @@
  */
 
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {engineCommittedWriteAnswer} from
+  '../test-helpers/committed-write-answer.js';
 import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -245,6 +247,11 @@ function parseColumnAssignments(fragment) {
 function createCdcBackedStore(systemTableCache) {
   const tables = new Map();
   const cacheApplies = [];
+  let commitSequence = 0;
+  const nextOriginHlc = () => {
+    commitSequence += 1;
+    return `1793615397288-${commitSequence}-fixture-commit`;
+  };
 
   function table(tableName) {
     if (!tables.has(tableName)) tables.set(tableName, new Map());
@@ -265,7 +272,7 @@ function createCdcBackedStore(systemTableCache) {
     cacheApplies.push(pending);
   }
 
-  async function execute(sql, params) {
+  async function execute(sql, params, options) {
     const insert =
       /^INSERT(?: OR REPLACE)? INTO ([a-z_]+) \(([^)]+)\) VALUES \(([^)]+)\)$/iu
         .exec(sql);
@@ -276,9 +283,12 @@ function createCdcBackedStore(systemTableCache) {
           [column.trim(), params[index]]),
       );
       const primaryKey = getSystemCachePrimaryKeyField(tableName);
+      const originHlc = nextOriginHlc();
+      row.updated_at_hlc = originHlc;
       table(tableName).set(row[primaryKey], {...row});
       scheduleCacheUpsert(tableName, row);
-      return {affectedRows: 1, rows: [], success: true};
+      return engineCommittedWriteAnswer(sql, params, options,
+        {changes: 1, originHlc, rows: []});
     }
 
     const update = /^UPDATE ([a-z_]+) SET (.+) WHERE (.+)$/iu.exec(sql);
@@ -289,6 +299,7 @@ function createCdcBackedStore(systemTableCache) {
       const setValues = params.slice(0, setColumns.length);
       const whereValues = params.slice(setColumns.length);
       let affectedRows = 0;
+      const originHlc = nextOriginHlc();
       for (const [key, current] of table(tableName)) {
         if (!whereColumns.every((column, index) =>
           current[column] === whereValues[index])) {
@@ -298,12 +309,14 @@ function createCdcBackedStore(systemTableCache) {
           ...current,
           ...Object.fromEntries(setColumns.map((column, index) =>
             [column, setValues[index]])),
+          updated_at_hlc: originHlc,
         };
         table(tableName).set(key, row);
         scheduleCacheUpsert(tableName, row);
         affectedRows += 1;
       }
-      return {affectedRows, rows: [], success: true};
+      return engineCommittedWriteAnswer(sql, params, options,
+        {changes: affectedRows, originHlc, rows: []});
     }
 
     throw new Error(`unsupported fixture SQL: ${sql}`);
@@ -639,6 +652,7 @@ function seedDeclaredTableRouting(systemTableCache) {
     TABLES.TABLES,
     CDC_OPERATION.UPSERT,
     {
+      active_partition_version: 1,
       primary_key: 'id',
       table_id: DECLARED_TABLE,
       table_name: DECLARED_TABLE,
@@ -657,6 +671,8 @@ function seedDeclaredTableRouting(systemTableCache) {
       {
         ...partition,
         leader_node_id: NODE_ID,
+        partition_version: 1,
+        state: 'NORMAL',
         table_name: DECLARED_TABLE,
       },
     );

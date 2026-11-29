@@ -136,6 +136,7 @@ function createDurableGateway(t, serviceRows) {
         reservationReadRows.push(...resultRows.map((row) => ({...row})));
         return {
           success: true,
+          rowSetComplete: true,
           rows: resultRows,
           affectedRows: resultRows.length,
         };
@@ -163,6 +164,10 @@ function createDurableGateway(t, serviceRows) {
     if (sql.includes('operation_id = ?')) {
       return candidates.filter((row) => row.operation_id === params[0]);
     }
+    if (sql.includes('operation_id IN (')) {
+      const requestedIds = new Set(params);
+      return candidates.filter((row) => requestedIds.has(row.operation_id));
+    }
     if (sql.includes('target_node_id = ?')) {
       return candidates.filter((row) =>
         row.partition_id === params[0] && row.target_node_id === params[1],
@@ -180,26 +185,47 @@ function createDurableGateway(t, serviceRows) {
   }
 
   async function readRows(tableName, sql = '', params = []) {
-    if (tableName === TABLES.SERVICES) return {success: true, rows: serviceRows};
+    if (tableName === TABLES.SERVICES) {
+      const matched = sql.includes('service_id = ?') ?
+        serviceRows.filter((row) => row.service_id === params[0]) :
+        serviceRows;
+      return {success: true, rowSetComplete: true, rows: matched};
+    }
     if (tableName === TABLES.STORAGE_RESERVATIONS) {
       return executeReservationSql(sql, params);
     }
     if (tableName === TABLES.REPLICA_OPERATIONS) {
-      return {success: true, rows: readReplicaOperations(sql, params)};
+      return {
+        success: true,
+        rowSetComplete: true,
+        rows: readReplicaOperations(sql, params),
+      };
     }
     const candidates = tableRows(tableName);
     if (tableName === TABLES.SCHEMA_OPERATIONS) {
-      return {rows: params.length === 0 ? candidates.filter(
-        (row) => row.status !== 'SUCCEEDED' && row.status !== 'FAILED',
-      ) : candidates.filter((row) => row.table_identity_key === params[0])};
+      return {
+        success: true,
+        rowSetComplete: true,
+        rows: params.length === 0 ? candidates.filter(
+          (row) => row.status !== 'SUCCEEDED' && row.status !== 'FAILED',
+        ) : candidates.filter((row) => row.table_identity_key === params[0]),
+      };
     }
     if (tableName === TABLES.TABLES) {
-      return {rows: candidates.filter((row) => row.table_name === params[0])};
+      return {
+        success: true,
+        rowSetComplete: true,
+        rows: candidates.filter((row) => row.table_name === params[0]),
+      };
     }
     if (tableName === TABLES.PARTITIONS) {
-      return {rows: candidates.filter((row) => row.partition_id === params[0])};
+      return {
+        success: true,
+        rowSetComplete: true,
+        rows: candidates.filter((row) => row.partition_id === params[0]),
+      };
     }
-    return {success: true, rows: candidates};
+    return {success: true, rowSetComplete: true, rows: candidates};
   }
 
   const gateway = {
@@ -388,6 +414,8 @@ function createRuntime(options) {
     nowFn: () => clock.value,
   });
   coordinator.ensureOperationLedgerSelfMoveSerialized = async () => null;
+  coordinator.isPlacementAdmissionManagedEntityType = () => false;
+  coordinator.repository.ensureRetainedOperationRow = async () => true;
   // The in-memory durable gateway is the only mutation route in this
   // directed world; the coordinator's route observation sees it as live.
   coordinator.observeReplicaOperationMutationRoute = () =>

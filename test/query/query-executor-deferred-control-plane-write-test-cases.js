@@ -67,14 +67,11 @@ export function registerQueryExecutorDeferredControlPlaneWriteTests({test}) {
           if (leaderAttempts === 1) {
             return buildDeliveryEnvelope(
               {
-                acknowledged: true,
-                errorCode: 'ROUTER_CONNECTION_CLOSED',
+                acknowledged: false,
+                errorCode: 'OUTBOUND_QUEUE_BACKPRESSURED',
                 deferRetry: true,
                 retryAfterMs: 250,
-              },
-              {
-                success: false,
-                error: 'Connection to node leader-node closed',
+                error: 'Outbound queue for node leader-node is backpressured',
               });
           }
           return buildDeliveryEnvelope({acknowledged: true}, {
@@ -183,14 +180,11 @@ export function registerQueryExecutorDeferredControlPlaneWriteTests({test}) {
           if (leaderAttempts === 1) {
             return buildDeliveryEnvelope(
               {
-                acknowledged: true,
-                errorCode: 'ROUTER_CONNECTION_CLOSED',
+                acknowledged: false,
+                errorCode: 'OUTBOUND_QUEUE_BACKPRESSURED',
                 deferRetry: true,
                 retryAfterMs: 250,
-              },
-              {
-                success: false,
-                error: 'Connection to node leader-node closed',
+                error: 'Outbound queue for node leader-node is backpressured',
               });
           }
           return buildDeliveryEnvelope({acknowledged: true}, {

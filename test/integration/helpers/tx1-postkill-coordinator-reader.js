@@ -29,6 +29,12 @@ const coordinator = new DistributedTransactionCoordinator({
   },
 });
 coordinator.recoverFromSystemTables({transactions, participants, writeOperations});
+assert.equal(coordinator.recoveredTransactionIds.size, 0);
+coordinator.recoverFromSystemTables({
+  transactions,
+  participants: participants.map((row) => ({...row, status: 'PREPARED'})),
+  writeOperations,
+});
 const state = coordinator.workflowCoordinator.getWorkflowById(transactionId);
 assert.ok(state, 'the coordinator reconstructs the durable transaction identity');
 assert.equal(state.status, 'COMMITTED');

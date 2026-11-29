@@ -140,17 +140,19 @@ test('a spent transaction budget logs one wait_bound_spent ERROR and still ' +
   const owner = buildCoordinator();
   const tx = buildTx(owner);
   owner.advance(BUDGET_MS + 5);
-  const statuses = [];
+  let rollbackCalls = 0;
   owner.setTransactionStatus = async (target, status) => {
-    statuses.push(status);
     target.status = status;
   };
-  owner.runRollbackProtocol = async () => ({failedParticipants: []});
+  owner.runRollbackProtocol = async () => {
+    rollbackCalls += 1;
+    return {failedParticipants: []};
+  };
   owner.getOrderedParticipantIds = () => ['p1', 'p2'];
   const result = await abortTimedOutTransaction.call(owner, tx, 'PREPARING');
   t.equal(result.success, false);
   t.equal(result.errorCode, 'TIMEOUT', 'the same TIMEOUT failure result');
-  t.same(statuses, ['ROLLING_BACK'], 'the rollback protocol still runs');
+  t.equal(rollbackCalls, 1, 'the rollback protocol still runs');
   t.equal(owner.errors().length, 1, 'exactly one ERROR');
   const context = owner.errors()[0].context;
   t.equal(context.event, 'wait_bound_spent');

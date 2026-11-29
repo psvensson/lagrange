@@ -568,10 +568,10 @@ test('SQLQueryEngine - executeManagedSplit rejects non-leader callers', async (t
         return {success: true, affectedRows: 1};
       },
       async insertSystemTableRow() {
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
       async upsertSystemTableRow() {
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
     },
     partitionSplitMergeManager: {
@@ -778,7 +778,7 @@ test('SQLQueryEngine - executeManagedSplit dispatches both child metadata writes
           notifyLeftInsertStarted();
           await leftInsertPromise;
         }
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
       async upsertSystemTableRow(tableName, row, options = {}) {
         if (tableName === TABLES.PARTITIONS) {
@@ -792,7 +792,7 @@ test('SQLQueryEngine - executeManagedSplit dispatches both child metadata writes
             await leftInsertPromise;
           }
         }
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
     },
   });
@@ -898,10 +898,10 @@ test('SQLQueryEngine - executeManagedSplit provisions child partitions with ' +
         return {success: true, affectedRows: 1};
       },
       async insertSystemTableRow() {
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
       async upsertSystemTableRow() {
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
     },
   });
@@ -1010,10 +1010,10 @@ async (t) => {
         return {success: true, affectedRows: 1};
       },
       async insertSystemTableRow() {
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
       async upsertSystemTableRow() {
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
     },
   });

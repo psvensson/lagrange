@@ -33,6 +33,10 @@ import {
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {restartOverCommittedCommands} from
   './partition-rs-raft-restart-fixture.js';
+import {sourceMirrorReservationFixture} from
+  './source-mirror-reservation-fixture.js';
+import {replicateSourceMirrorRetentionCustody} from
+  '../../src/partition/partition-mirror-effect-retention.js';
 
 const PARTITION_ID = 'users-p1';
 const FIELD = PARTITION_TRANSITION_METADATA_FIELD;
@@ -42,6 +46,7 @@ function transitionRow(state, metadata) {
     partition_transition_state: state,
     partition_transition_metadata: JSON.stringify({
       [FIELD.WORKFLOW_ID]: 'wf-1',
+      [FIELD.WORKFLOW_ATTEMPT]: 1,
       [FIELD.WORKFLOW_FENCE_TOKEN]: 1,
       [FIELD.PRIMARY_KEY_COLUMN]: 'id',
       [FIELD.TARGET_PARTITION_VERSION]: 2,
@@ -58,6 +63,11 @@ function resumeContext(row, base = {}) {
     role: RAFT_ROLE.LEADER,
     splitReplication: null,
     mergeReplication: null,
+    sqlQueryEngine: {
+      managedSplitWorkflow: {
+        reserveSourceMirrorCustody: sourceMirrorReservationFixture(),
+      },
+    },
     logger: {info() {}, warn() {}, error() {}, debug() {}},
     systemTableCache: {getAll: (table) => table === 'tables' ? [row] : []},
     runSplitReplicationWorkflow() {
@@ -122,15 +132,21 @@ test('control: a split source still mirroring at the cutover resumes',
     }, [{entryId: 'cutover-barrier', type: 'INSERT',
       sql: 'INSERT INTO users (id) VALUES (?)', params: ['a']}]);
     try {
+      const row = splitRow(SPLIT_ACK_STATUS.CUTOVER_APPLIED, {
+        [FIELD.SOURCE_CHECKPOINT]: {
+          [SPLIT_ACK_CHECKPOINT_FIELD.SNAPSHOT_BARRIER_INDEX]:
+            source.committed[0].index,
+          [SPLIT_ACK_CHECKPOINT_FIELD.REPLAY_WATERMARK_INDEX]:
+            source.committed[0].index,
+        },
+      });
+      await replicateSourceMirrorRetentionCustody(
+        source.restarted,
+        JSON.parse(row.partition_transition_metadata),
+        {family: 'split', barrierIndex: source.committed[0].index},
+      );
       const {context, workerRuns} = resumeContext(
-        splitRow(SPLIT_ACK_STATUS.CUTOVER_APPLIED, {
-          [FIELD.SOURCE_CHECKPOINT]: {
-            [SPLIT_ACK_CHECKPOINT_FIELD.SNAPSHOT_BARRIER_INDEX]:
-              source.committed[0].index,
-            [SPLIT_ACK_CHECKPOINT_FIELD.REPLAY_WATERMARK_INDEX]:
-              source.committed[0].index,
-          },
-        }),
+        row,
         Object.create(source.restarted));
       const resumed = await PartitionService.prototype
         .startOrResumeSplitReplicationFromDurable.call(context);

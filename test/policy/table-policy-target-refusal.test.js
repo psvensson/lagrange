@@ -69,9 +69,12 @@ test('CREATE target requests refuse before schema intent, metadata or existing-t
     writes.push('schema intent');
   }, shutdown: async () => {}};
   const service = new TableCreationService({schemaProvisioningJobOwner: schemaOwner,
-    controlPlaneSystemTableGateway: {submitMutation: async () => {
-      writes.push('metadata');
-    }}});
+    controlPlaneSystemTableGateway: {
+      readRows: async () => ({rows: []}),
+      submitMutation: async () => {
+        writes.push('metadata');
+      },
+    }});
   service.findExistingTableRecord = async () => {
     writes.push('existing table lookup');
     return {table_id: TABLE_ID};

@@ -81,6 +81,12 @@ test('R1 follower, partial, degraded or mismatched catalog evidence is refused a
 
   let mockReadResult = null;
   const gateway = {
+    async readRows(tableName, sql, params, options) {
+      return this.readAuthoritativeRows(tableName, sql, params, options);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows(tableName, _sql, _params, _options) {
       if (typeof mockReadResult === 'function') {
         return mockReadResult(tableName);
@@ -223,6 +229,12 @@ test('R2 genuine leader-witnessed catalog absence evicts cached rows and records
   cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATIONS.INSERT, partitionRow);
 
   const gateway = {
+    async readRows(tableName, sql, params, options) {
+      return this.readAuthoritativeRows(tableName, sql, params, options);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows(tableName) {
       return {
         success: true,
@@ -322,6 +334,12 @@ test('R3 causally newer authoritative observation restores metadata without wait
   const serviceRow = buildServiceRow('orders-p1');
 
   const gateway = {
+    async readRows(tableName, sql, params, options) {
+      return this.readAuthoritativeRows(tableName, sql, params, options);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows(tableName) {
       if (currentReadMode === 'absent') {
         return {
@@ -409,6 +427,12 @@ test('R4 application success describes verified visible state and enables workin
   });
 
   const gatewayWithRows = {
+    async readRows(tableName, sql, params, options) {
+      return this.readAuthoritativeRows(tableName, sql, params, options);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows(tableName) {
       if (tableName === TABLES.TABLES) {
         return {
@@ -478,6 +502,12 @@ test('R4 application success describes verified visible state and enables workin
   // 4b. When properly visible, query routing works end-to-end
   const cleanCache = new SystemTableCache();
   const goodGateway = {
+    async readRows(tableName, sql, params, options) {
+      return this.readAuthoritativeRows(tableName, sql, params, options);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows(tableName) {
       if (tableName === TABLES.TABLES) {
         return {

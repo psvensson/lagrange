@@ -288,7 +288,7 @@ function isTypedCommittedStatementFailure(candidate) {
     candidate.failureCode.length > 0;
 }
 
-function classifyTypedDistributedFailure(value) {
+function classifyTypedDistributedFailureCandidate(value) {
   const failures = Array.isArray(value?.participantFailures) ?
     value.participantFailures :
     (Array.isArray(value?.partitionErrors) ? value.partitionErrors : null);
@@ -300,6 +300,16 @@ function classifyTypedDistributedFailure(value) {
   }
   if (failures.every(isTypedCommittedStatementFailure)) {
     return TYPED_DISTRIBUTED_FAILURE_DECISION.TERMINAL;
+  }
+  return TYPED_DISTRIBUTED_FAILURE_DECISION.UNCLASSIFIED;
+}
+
+function classifyTypedDistributedFailure(value) {
+  for (const candidate of collectLinkedControlPlaneFailures(value)) {
+    const decision = classifyTypedDistributedFailureCandidate(candidate);
+    if (decision !== TYPED_DISTRIBUTED_FAILURE_DECISION.UNCLASSIFIED) {
+      return decision;
+    }
   }
   return TYPED_DISTRIBUTED_FAILURE_DECISION.UNCLASSIFIED;
 }

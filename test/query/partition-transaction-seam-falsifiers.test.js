@@ -116,7 +116,9 @@ test('TX1 seam W10c: BEGIN persists the identity insert-once before any fanout, 
   const engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
     autoStartDistributedTransactionRecovery: false,
-    controlPlaneSystemTableGateway: {supportsMutationSubmission: () => true,
+    controlPlaneSystemTableGateway: {
+      supportsMutationSubmission: () => true,
+      readRows: async () => ({rows: []}),
       submitMutation: async (mutation, options) => {
         submitted.push({tableName: mutation.tableName, operation: mutation.operation,
           coalescingKey: options?.coalescingKey ?? null});
@@ -385,7 +387,8 @@ async function seedPhaseEngine(existing) {
   let cdc = existing;
   const d = {getLogger: () => QUIET, getConfig: () => ({}), getNodeId: () => 'node-s4d',
     getPartitionServices: () => new Map([['p-s4d', partition]]),
-    getMessageGroupServices: () => new Map(), getSystemTableCache: () => ({}),
+    getMessageGroupServices: () => new Map(),
+    getSystemTableCache: () => ({find: () => null}),
     getLeaderMessageGroupService: () => ({}),
     createCdcPipelineReadinessGate: () => ({waitForReady: async () => {}}),
     getMessageRouter: () => ({on() {}, off() {}, registerHandler() {}}),

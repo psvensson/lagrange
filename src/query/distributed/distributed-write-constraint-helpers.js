@@ -655,11 +655,8 @@ async function enforceCoordinatorUniqueConstraints(coordinator, ast, params = []
   const uniqueColumnSets = collectUniqueColumnSets(schema);
   if (uniqueColumnSets.length === 0) return;
   const partitionIds = resolveTablePartitionIds(coordinator, ast.table);
-  if (partitionIds.length === 0) return;
-  if (
-    ast.type === QUERY_AST_TYPE.INSERT &&
-    (ast.orIgnore === true || (ast.orReplace === true && partitionIds.length <= 1))
-  ) {
+  if (partitionIds.length <= 1) return;
+  if (ast.type === QUERY_AST_TYPE.INSERT && ast.orIgnore === true) {
     return;
   }
 

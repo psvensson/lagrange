@@ -83,6 +83,12 @@ function resolveCatalogTableRows(catalog, tableName, targetTable) {
 
 function buildAuthoritativeCatalogGateway(catalog, hooks = {}) {
   return {
+    async readRows(tableName, sql, params = [], options = {}) {
+      return this.readAuthoritativeRows(tableName, sql, params, options);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows(tableName, _sql, params = [], options = {}) {
       hooks.onRead?.({tableName, params, options});
       if (typeof hooks.overrideRead === 'function') {

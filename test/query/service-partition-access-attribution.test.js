@@ -120,6 +120,7 @@ test('accumulator: record, drain, merge-on-failure semantics', (t) => {
 test('engine records reads for issuing services only', async (t) => {
   const engine = buildEngine();
   engine.queryExecutor = {
+    hasAggregates: () => false,
     executeSelect: async () => ({
       success: true,
       results: [],
@@ -160,6 +161,7 @@ test('engine records reads for issuing services only', async (t) => {
 test('engine does not record failed selects', async (t) => {
   const engine = buildEngine();
   engine.queryExecutor = {
+    hasAggregates: () => false,
     executeSelect: async () => ({
       success: false,
       error: 'boom',
