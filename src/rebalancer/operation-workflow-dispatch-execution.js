@@ -333,6 +333,16 @@ class OperationWorkflowDispatchExecution extends OperationWorkflowTransitionPers
       return null;
     }
     if (
+      typeof operationInput.operation_id ===
+        OPERATION_WORKFLOW_OWNER_LITERAL.STRING &&
+      operationInput.operation_id.length > 0
+    ) {
+      const operation = this.repository.rowToOperation(operationInput);
+      return isCoordinatorOwnedOperationType(operation?.type) ?
+        operation :
+        null;
+    }
+    if (
       typeof operationInput.operationId ===
         OPERATION_WORKFLOW_OWNER_LITERAL.STRING &&
       operationInput.operationId.length > 0
@@ -356,16 +366,6 @@ class OperationWorkflowDispatchExecution extends OperationWorkflowTransitionPers
         if (precondition) operation[preconditionField] = precondition;
       }
       return operation;
-    }
-    if (
-      typeof operationInput.operation_id ===
-        OPERATION_WORKFLOW_OWNER_LITERAL.STRING &&
-      operationInput.operation_id.length > 0
-    ) {
-      const operation = this.repository.rowToOperation(operationInput);
-      return isCoordinatorOwnedOperationType(operation?.type) ?
-        operation :
-        null;
     }
     return null;
   }

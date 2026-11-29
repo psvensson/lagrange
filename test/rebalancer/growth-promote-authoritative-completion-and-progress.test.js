@@ -1,4 +1,7 @@
-import {buildTerminalOperationFixtureOutcome} from './operation-outcome-fixture.js';
+import {
+  buildTerminalOperationFixtureOutcome,
+  installRetainedPlacementRepairFixture,
+} from './operation-outcome-fixture.js';
 import {buildOperationTransitionOutcome} from '../../src/rebalancer/operation-workflow-transition-outcome.js';
 import {buildOperationUpdateOutcome} from '../../src/rebalancer/replica-operation-update-outcome.js';
 import {test} from '../../src/test-helpers/tap.js';
@@ -486,6 +489,7 @@ test(
       nodeId: TEST_LEADER_NODE_1,
       enableTimeouts: false,
     });
+    installRetainedPlacementRepairFixture(coordinator);
     const owner = coordinator.workflowOwner;
 
     try {
@@ -745,6 +749,7 @@ test(
       nodeId: TEST_LEADER_NODE_1,
       enableTimeouts: false,
     });
+    installRetainedPlacementRepairFixture(coordinator);
     const owner = coordinator.workflowOwner;
 
     const releasedReservationIds = [];

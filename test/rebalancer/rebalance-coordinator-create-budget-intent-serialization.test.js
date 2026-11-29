@@ -165,7 +165,7 @@ test('createOperation admits the second target-slot occupant from a hidden owner
       t.equal(fixture.slotCalls.at(-1).cachedOperationIds.length, 0);
       t.equal(fixture.slotCalls.at(-1).decision.occupiedCount, 1,
         'the permitted second operation still counts its hidden predecessor');
-      t.equal(fixture.slotCalls.at(-1).decision.maxPerTargetNode, 2);
+      t.equal(fixture.slotCalls.at(-1).decision.maxPerTargetNode, 3);
       t.ok(fixture.persistedRows.has(created.operationId));
       t.equal(fixture.persistedRows.size, 2, 'one held operation plus the admitted second');
     } finally {
@@ -175,16 +175,16 @@ test('createOperation admits the second target-slot occupant from a hidden owner
 
 test('createOperation refuses a third target-slot occupant from two hidden owner records',
   async (t) => {
-    const fixture = await createTargetSlotAuthorityFixture({heldCount: 2});
+    const fixture = await createTargetSlotAuthorityFixture({heldCount: 3});
     try {
       await t.rejects(fixture.createContender(), {
         rebalanceSkipReason: REBALANCER_SKIP_REASON.BUDGET_EXCEEDED,
         reasonCode: TARGET_SLOT_REFUSAL_REASON,
-        limit: 2,
+        limit: 3,
       });
-      assertTargetSlotOwnerObservation(t, fixture, 2);
+      assertTargetSlotOwnerObservation(t, fixture, 3);
       t.equal(fixture.slotCalls.at(-1).cachedOperationIds.length, 0);
-      t.equal(fixture.persistedRows.size, 2, 'the refused third operation is not persisted');
+      t.equal(fixture.persistedRows.size, 3, 'the refused third operation is not persisted');
     } finally {
       await fixture.close();
     }
@@ -193,17 +193,17 @@ test('createOperation refuses a third target-slot occupant from two hidden owner
 test('createOperation still refuses a third cache-visible target-slot occupant',
   async (t) => {
     const fixture = await createTargetSlotAuthorityFixture({
-      heldCount: 2, publishHeldRows: true,
+      heldCount: 3, publishHeldRows: true,
     });
     try {
       await t.rejects(fixture.createContender(), {
         rebalanceSkipReason: REBALANCER_SKIP_REASON.BUDGET_EXCEEDED,
         reasonCode: TARGET_SLOT_REFUSAL_REASON,
-        limit: 2,
+        limit: 3,
       });
-      assertTargetSlotOwnerObservation(t, fixture, 2);
-      t.equal(fixture.slotCalls.at(-1).cachedOperationIds.length, 2);
-      t.equal(fixture.persistedRows.size, 2);
+      assertTargetSlotOwnerObservation(t, fixture, 3);
+      t.equal(fixture.slotCalls.at(-1).cachedOperationIds.length, 3);
+      t.equal(fixture.persistedRows.size, 3);
     } finally {
       await fixture.close();
     }
@@ -212,7 +212,7 @@ test('createOperation still refuses a third cache-visible target-slot occupant',
 test('completeOperation terminal publication releases a target slot for the refused create',
   async (t) => {
     const fixture = await createTargetSlotAuthorityFixture({
-      heldCount: 2, publishHeldRows: true,
+      heldCount: 3, publishHeldRows: true,
     });
     const completedOperationIds = [];
     fixture.coordinator.on(REBALANCE_COORDINATOR_EVENT.OPERATION_COMPLETED,
@@ -235,14 +235,14 @@ test('completeOperation terminal publication releases a target slot for the refu
       'the published cache row is the actual terminal repository row');
 
       const created = await fixture.createContender();
-      assertTargetSlotOwnerObservation(t, fixture, 1);
-      t.equal(fixture.slotCalls.at(-1).decision.occupiedCount, 1,
+      assertTargetSlotOwnerObservation(t, fixture, 2);
+      t.equal(fixture.slotCalls.at(-1).decision.occupiedCount, 2,
         'only the other live occupant retains capacity');
-      t.equal(fixture.persistedRows.size, 3, 'the previously refused operation now persists');
+      t.equal(fixture.persistedRows.size, 4, 'the previously refused operation now persists');
       t.ok(fixture.persistedRows.has(created.operationId));
       const replay = await fixture.createContender();
       t.equal(replay.operationId, created.operationId, 'repeating this intent reuses its owner row');
-      t.equal(fixture.persistedRows.size, 3, 'the replay creates no duplicate operation');
+      t.equal(fixture.persistedRows.size, 4, 'the replay creates no duplicate operation');
     } finally {
       await fixture.close();
     }

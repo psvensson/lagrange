@@ -1,5 +1,5 @@
-import {createCoordinatorSqlStore, createMockCache} from './test-helpers.js';
-import {applyOperationRowUpdate} from './test-helpers.js';
+import {createCoordinatorSqlStore, createMockCache, applyOperationRowUpdate} from './test-helpers.js';
+import {buildFirstCreateGrantFixture} from './operation-outcome-fixture.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {VirtualTimeSource} from '../../src/time/time-source.js';
 export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
@@ -92,9 +92,18 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
 
   // This interaction records the dispatched request and returns the owner's
   // initiated answer through the canonical delivery envelope.
-  const initiatedRouter = (deliveries) => ({
+  const initiatedRouter = (deliveries, operationRow, onCreateAccepted) => ({
     async deliver(target, payload, options) {
       deliveries.push({target, payload, options});
+      if (payload?.type === 'CREATE_REPLICA') {
+        const {rowColumns} = buildFirstCreateGrantFixture(payload, {
+          targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+        });
+        if (operationRow) {
+          Object.assign(operationRow, rowColumns);
+        }
+        await onCreateAccepted?.(payload, rowColumns);
+      }
       return buildDeliveryEnvelope({acknowledged: true}, {
         status: TEST_DELIVERY_STATUS_INITIATED,
       });
@@ -186,7 +195,7 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
           };
         },
       },
-      messageRouter: initiatedRouter(deliveries),
+      messageRouter: initiatedRouter(deliveries, operationRow),
       tablePolicyService: {
         async getPolicyForPartition() {
           return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};
@@ -682,7 +691,7 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
           };
         },
       },
-      messageRouter: initiatedRouter(deliveries),
+      messageRouter: initiatedRouter(deliveries, operationRow),
       tablePolicyService: {
         async getPolicyForPartition() {
           return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};
@@ -858,7 +867,7 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
           };
         },
       },
-      messageRouter: initiatedRouter(deliveries),
+      messageRouter: initiatedRouter(deliveries, operationRow),
       tablePolicyService: {
         async getPolicyForPartition() {
           return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};
@@ -1055,7 +1064,7 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
           };
         },
       },
-      messageRouter: initiatedRouter(deliveries),
+      messageRouter: initiatedRouter(deliveries, operationRow),
       tablePolicyService: {
         async getPolicyForPartition() {
           return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};
@@ -1108,12 +1117,20 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
       const deliveries = [];
       let updateCount = 0;
       const nowMs = Date.now();
-      const operationRow = buildPendingOperationRow({
-        operationId: TEST_SQL_PRIORITY_TIMEOUT_OPERATION_ID,
-        partitionId: TEST_LOCAL_OWNER_PARTITION_ID,
-        replicaId: TEST_LOCAL_OWNER_REPLICA_ID,
-        nowMs,
-      });
+      const operationRow = {
+        ...buildPendingOperationRow({
+          operationId: TEST_SQL_PRIORITY_TIMEOUT_OPERATION_ID,
+          partitionId: TEST_LOCAL_OWNER_PARTITION_ID,
+          replicaId: TEST_LOCAL_OWNER_REPLICA_ID,
+          nowMs,
+        }),
+        ...buildFirstCreateGrantFixture({
+          operationId: TEST_SQL_PRIORITY_TIMEOUT_OPERATION_ID,
+          replicaId: TEST_LOCAL_OWNER_REPLICA_ID,
+          targetNodeId: TEST_TARGET_NODE_ID,
+          updatedAt: nowMs,
+        }).rowColumns,
+      };
       const serviceRow = {
         service_id: TEST_LOCAL_OWNER_REPLICA_ID,
         service_type: TEST_ENTITY_TYPE_PARTITION,
@@ -1204,7 +1221,7 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
             };
           },
         },
-        messageRouter: initiatedRouter(deliveries),
+        messageRouter: initiatedRouter(deliveries, operationRow),
         tablePolicyService: {
           async getPolicyForPartition() {
             return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};
@@ -1339,7 +1356,18 @@ export function registerPriorityRecoverySqlDispatchTimeoutReentryTestCases({
           };
         },
       },
-      messageRouter: initiatedRouter(deliveries),
+      messageRouter: initiatedRouter(
+        deliveries,
+        operationRow,
+        async (payload, rowColumns) => {
+          ledger.store?.submitMutation({
+            operation: 'update',
+            tableName: 'replica_operations',
+            whereClause: {operation_id: payload.operationId},
+            data: rowColumns,
+          });
+        },
+      ),
       tablePolicyService: {
         async getPolicyForPartition() {
           return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};

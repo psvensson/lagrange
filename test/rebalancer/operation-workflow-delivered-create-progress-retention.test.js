@@ -463,9 +463,13 @@ test('CREATE delivery receipts bind the live target boot and exact granted attem
     return deliver();
   };
   const sends = [];
+  const target = TARGET_NODE_ID + '/service/replica-handler';
   const run = (routine = true) => deliverAdmittedOperationEffect(owner, operation,
-    TARGET_NODE_ID + '/service/replica-handler', request, TARGET_NODE_ID, null, null, routine,
-    (evidence) => sends.push(evidence));
+    target, request, TARGET_NODE_ID, null, null, routine,
+    (evidence) => {
+      sends.push(evidence);
+      return owner.deliverReplicaOperationRequest(operation, target, request, TARGET_NODE_ID);
+    });
   try {
     const first = await run();
     t.equal((await run()).delivery, first.delivery);

@@ -10,6 +10,7 @@ import {REPLICA_OPERATION_UPDATE_DISPOSITION} from '../../src/rebalancer/replica
 import {OperationType, ReplicaStatus} from '../../src/rebalancer/replica-status.js';
 import {createReplaceWitness} from './replace-witness-fixture.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 import {
   createCoordinatorSqlStore,
   createMockCache,
@@ -31,6 +32,7 @@ function createCriticalReplaceCreateReplay({
   const SOURCE_REPLICA_ID = `${PARTITION_ID}-r1`;
   const deliveries = [];
   let createDispatchCount = 0;
+  let coordinator = null;
   const messageRouter = {
     async deliver(target, payload) {
       const witnessAnswer = witness?.deliveryFor(payload);
@@ -39,6 +41,11 @@ function createCriticalReplaceCreateReplay({
       if (payload?.type ===
           ReplicaOperationMessageType.CREATE_REPLICA) {
         createDispatchCount += 1;
+        if (createDispatchCount === 1) {
+          await grantFirstCreateAdmissionFixture(coordinator, payload, {
+            targetNodeId: TARGET_NODE_ID,
+          });
+        }
         return buildDeliveryEnvelope({acknowledged: true}, {
           status: createDispatchCount === 1 ?
             ReplicaOperationResponseStatus.INITIATED :
@@ -52,7 +59,7 @@ function createCriticalReplaceCreateReplay({
     isOutboundQueueAvailable: () => true,
   };
 
-  const coordinator = makeCoordinator({
+  coordinator = makeCoordinator({
     nodeId: TARGET_NODE_ID,
     enableTimeouts: false,
     replaceWitness: !witness,

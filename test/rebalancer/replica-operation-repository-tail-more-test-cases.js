@@ -111,7 +111,12 @@ export function registerReplicaOperationRepositoryTailMoreTests({
         },
       });
 
-      const op = repo.rowToOperation(makeRow());
+      const op = repo.rowToOperation(
+        makeRow({
+          status: 'syncing',
+          workflow_step: WORKFLOW_STEP.SYNCING,
+        }),
+      );
 
       try {
         await repo.persistOperationUpdate(op);
@@ -1163,6 +1168,7 @@ export function registerReplicaOperationRepositoryTailMoreTests({
 
   test('coordinator.queryOperationById delegates to repository', async (t) => {
     const coordinator = createTestCoordinator();
+    coordinator.isPlacementAdmissionManagedEntityType = () => false;
     try {
       const move = {
         // This test isolates the coordinator-to-repository read facade. Use a

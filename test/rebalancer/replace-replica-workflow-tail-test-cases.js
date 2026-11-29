@@ -1,5 +1,6 @@
 import {OPERATION_RECONCILE_OUTCOME} from '../../src/rebalancer/operation-workflow-reconcile-outcome.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {buildFirstCreateGrantFixture} from './operation-outcome-fixture.js';
 import {registerReplaceReplicaWorkflowTailMoreTests} from './replace-replica-workflow-tail-more-test-cases.js';
 import {
   installActualReplicaObservationResolver,
@@ -837,6 +838,12 @@ export async function registerReplaceReplicaWorkflowTailTests({
         error_message: null,
         entity_type: TEST_PARTITION_ENTITY_TYPE,
         entity_id: TEST_PARTITION_ID,
+        ...buildFirstCreateGrantFixture({
+          operationId: TEST_OPERATION_ID,
+          replicaId: TEST_TARGET_REPLICA_ID,
+          targetNodeId: TEST_TARGET_NODE_ID,
+          updatedAt: nowMs,
+        }).rowColumns,
         steps_history: JSON.stringify([
           {
             step: WORKFLOW_STEP.PENDING,
@@ -976,6 +983,12 @@ export async function registerReplaceReplicaWorkflowTailTests({
         error_message: null,
         entity_type: TEST_PARTITION_ENTITY_TYPE,
         entity_id: TEST_PARTITION_ID,
+        ...buildFirstCreateGrantFixture({
+          operationId: TEST_OPERATION_ID,
+          replicaId: TEST_TARGET_REPLICA_ID,
+          targetNodeId: TEST_TARGET_NODE_ID,
+          updatedAt: nowMs,
+        }).rowColumns,
         steps_history: JSON.stringify([
           {
             step: WORKFLOW_STEP.PENDING,
@@ -1141,6 +1154,12 @@ export async function registerReplaceReplicaWorkflowTailTests({
         error_message: null,
         entity_type: TEST_PARTITION_ENTITY_TYPE,
         entity_id: TEST_PARTITION_ID,
+        ...buildFirstCreateGrantFixture({
+          operationId: TEST_OPERATION_ID,
+          replicaId: TEST_TARGET_REPLICA_ID,
+          targetNodeId: TEST_TARGET_NODE_ID,
+          updatedAt: nowMs,
+        }).rowColumns,
         steps_history: JSON.stringify([
           {
             step: WORKFLOW_STEP.PENDING,
@@ -1268,6 +1287,12 @@ export async function registerReplaceReplicaWorkflowTailTests({
         error_message: null,
         entity_type: TEST_PARTITION_ENTITY_TYPE,
         entity_id: TEST_PARTITION_ID,
+        ...buildFirstCreateGrantFixture({
+          operationId: TEST_OPERATION_ID,
+          replicaId: TEST_TARGET_REPLICA_ID,
+          targetNodeId: TEST_TARGET_NODE_ID,
+          updatedAt: nowMs,
+        }).rowColumns,
         steps_history: JSON.stringify([
           {
             step: WORKFLOW_STEP.PENDING,

@@ -40,7 +40,10 @@ import {RebalanceCoordinator} from
   '../../src/rebalancer/rebalance-coordinator.js';
 import {repairOperationRowForGateRepairedReservation} from
   '../../src/rebalancer/operation-workflow-gate-operation-row-repair.js';
+import {installRetainedPlacementRepairFixture} from
+  './operation-outcome-fixture.js';
 import {
+  buildMockPolicyAuthorityWitness,
   createFixtureSystemMutationPort,
   createMockControlPlaneReadinessService,
   createMockTransactionCoordinator,
@@ -62,12 +65,20 @@ const MEMBERSHIP_LANE_INDEX =
 const GROUP_ID = 'mg-foundation';
 const MEMBERSHIP_LANE_KEY = `message-group:${GROUP_ID}`;
 
-function executeSql(database, sql, params = []) {
+function executeSql(database, sql, params = [], options = {}) {
   try {
     const statement = database.prepare(sql);
     if (statement.reader) {
       const rows = statement.all(...params);
-      return {success: true, rows, affectedRows: rows.length};
+      return {
+        success: true,
+        rows,
+        affectedRows: rows.length,
+        rowSetComplete: true,
+        readAuthorityWitness: buildMockPolicyAuthorityWitness(
+          'replica_operations-p1',
+        ),
+      };
     }
     const result = statement.run(...params);
     return {
@@ -96,7 +107,7 @@ function createSqlGateway(database, options = {}) {
       failNextInsertResult = null;
       return result;
     }
-    const result = executeSql(database, sql, params);
+    const result = executeSql(database, sql, params, options);
     if (
       loseNextInsertAnswer &&
       result.success === true &&
@@ -115,9 +126,9 @@ function createSqlGateway(database, options = {}) {
     executeQuery: execute,
     submitMutation: createFixtureSystemMutationPort(execute),
     readAuthoritativeRows: async (_table, sql, params = []) =>
-      executeSql(database, sql, params),
+      executeSql(database, sql, params, options),
     readRows: async (_table, sql, params = []) =>
-      executeSql(database, sql, params),
+      executeSql(database, sql, params, options),
   };
 }
 
@@ -139,7 +150,7 @@ function createRepository(database, options = {}) {
 }
 
 function createCoordinator(database, nodeId) {
-  const gateway = createSqlGateway(database);
+  const gateway = createSqlGateway(database, {nodeId});
   const coordinator = new RebalanceCoordinator({
     nodeId,
     systemTableCache: {
@@ -161,6 +172,7 @@ function createCoordinator(database, nodeId) {
     enableTimeouts: false,
   });
   coordinator.initialize();
+  installRetainedPlacementRepairFixture(coordinator);
   return coordinator;
 }
 

@@ -80,7 +80,7 @@ function assignRetainedPlacementRepairMethods(Repository) {
       if (attempt && !isDeepStrictEqual(attempt.operation, operation) &&
           attempt.decision.state === RUN.IDLE && attempt.awaitingCallers === 0 &&
           attempt.operation?.createdAt === operation?.createdAt) {
-        this.clearRetainedRepairTimer(attempt);
+        this.cancelRetainedRepairContinuation(attempt);
         attempt = null;
         this.retainedPlacementRepairs.delete(operation.operationId);
       }
@@ -532,8 +532,7 @@ function assignRetainedPlacementRepairMethods(Repository) {
         const operation = this.rowToOperation(row);
         const exact = operation.createdAt === attempt.operation.createdAt &&
           (this.isReplicaOperationUpdateSatisfied(attempt.operation, operation) ||
-            this.isOperationProgressAheadOrEqual?.(operation.workflowStep,
-              attempt.operation.workflowStep) === true);
+            this.isAppliedReplicaOperationWriteVisible(attempt.operation, operation));
         return {state: exact ? DECISION.EXACT : DECISION.CHANGED, operation,
           observedTerm: authority.witness.term};
       }

@@ -176,13 +176,32 @@ test('run-26 root cause: ACK-swallowed wake + read-starved op row — the ' +
   const coordinator = createCoordinatorFixture(t, {deliveries});
   const operation = buildRemoteOwnedLedgerSelfMove();
 
-  // The op row lives in the moving ledger partition: authoritative and
-  // visibility reads see nothing (and report no deferred outcome) — the
-  // run-26 'No row found for CDC update' starvation.
+  // The op row lives in the moving ledger partition: the first verification
+  // read is starved while the ledger is mid-move (retaining the follow-up
+  // timer instead of self-cancelling), and re-wakes once the authoritative
+  // read answers.
   coordinator.workflowOwner.repository.queryAuthoritativeOperationById =
     async () => null;
   coordinator.workflowOwner.repository.getOperationByIdVisibilityObservation =
     async () => null;
+  let followUpReads = 0;
+  coordinator.workflowOwner.repository
+    .queryAuthoritativeOperationVisibilityObservation = async () => {
+      followUpReads += 1;
+      if (followUpReads === 1) {
+        return {
+          operation: null,
+          deferredOutcome: {
+            reasonCode: 'authoritative_operation_read_deferred',
+            retryAfterMs: 250,
+          },
+        };
+      }
+      return {
+        operation: {...operation, completedAt: null},
+        deferredOutcome: null,
+      };
+    };
 
   const armed =
     await coordinator.workflowOwner.armCoordinatorCreatedOperation(operation);

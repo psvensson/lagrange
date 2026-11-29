@@ -1,4 +1,4 @@
-import {workflowFixtureHistory} from './operation-outcome-fixture.js';
+import {buildFirstCreateGrantFixture, workflowFixtureHistory} from './operation-outcome-fixture.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
   registerCase,
@@ -252,8 +252,7 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
             return [cacheVisibleOperationRow].filter(predicate);
           },
         },
-        cdcIntegrationService: {
-        },
+        cdcIntegrationService: {},
         controlPlaneReadinessService: {
           getNodeReadinessSync(nodeId) {
             return {
@@ -269,23 +268,23 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
-            return buildDeliveryEnvelope({acknowledged: true}, {
-              status: TEST_DELIVERY_STATUS_INITIATED,
-            });
+            const row = payload?.type === 'CREATE_REPLICA' &&
+              operationRows.get(payload.operationId);
+            if (row) {
+              const targetNodeId = options?.targetNodeId || TEST_TARGET_NODE_ID;
+              Object.assign(row, buildFirstCreateGrantFixture(payload, {targetNodeId}).rowColumns);
+            }
+            return buildDeliveryEnvelope({acknowledged: true},
+              {status: TEST_DELIVERY_STATUS_INITIATED});
           },
         },
-        tablePolicyService: {
-          async getPolicyForPartition() {
-            return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};
-          },
-        },
+        tablePolicyService: {async getPolicyForPartition() {
+          return {targetReplicaCount: 3, minReplicaCount: TEST_MIN_REPLICA_COUNT};
+        }},
         enableTimeouts: false,
       });
-
-      const pendingTimeoutMs = coordinator.getTimeoutForStep(
-        WORKFLOW_STEP.PENDING,
-        {partitionId: TEST_AUTHORITATIVE_ONLY_PARTITION_ID},
-      );
+      const pendingTimeoutMs = coordinator.getTimeoutForStep(WORKFLOW_STEP.PENDING,
+        {partitionId: TEST_AUTHORITATIVE_ONLY_PARTITION_ID});
       authoritativeOnlyOperationRow.created_at =
     nowMs - pendingTimeoutMs - TEST_TIMEOUT_OVERRUN_MS;
       authoritativeOnlyOperationRow.updated_at =

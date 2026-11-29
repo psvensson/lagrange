@@ -6,6 +6,7 @@ import {REPLICA_OPERATIONS_SCHEMA} from
 import {ControlPlaneSystemTableGateway} from
   '../../src/control-plane/control-plane-system-table-gateway.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {buildOperationUpdateOutcome} from
   '../../src/rebalancer/replica-operation-update-outcome.js';
@@ -393,6 +394,7 @@ test('createOperation defers retryable participant-pressure failures and ' +
     service_id: 'partition-pressure-retry-test-r2',
     replica_id: 'partition-pressure-retry-test-r2',
     service_type: 'message_group',
+    group_id: 'partition-pressure-retry-test',
     partition_id: 'partition-pressure-retry-test',
     node_id: 'node-peer',
     status: 'active',
@@ -403,13 +405,21 @@ test('createOperation defers retryable participant-pressure failures and ' +
     const readAuthorityWitness = buildMockPolicyAuthorityWitness(
       `${tableName}-p1`,
     );
-    if (tableName === 'replica_operations' &&
-        String(sql).includes('WHERE operation_id = ?')) {
-      const row = operationRows.get(params[0]) || null;
+    if (tableName === 'replica_operations') {
+      if (String(sql).includes('WHERE operation_id = ?')) {
+        const row = operationRows.get(params[0]) || null;
+        return {
+          success: true,
+          rows: row ? [{...row}] : [],
+          affectedRows: row ? 1 : 0,
+          rowSetComplete: true,
+          readAuthorityWitness,
+        };
+      }
+      const result = await operationRows.executeQuery(sql, params);
       return {
-        success: true,
-        rows: row ? [{...row}] : [],
-        affectedRows: row ? 1 : 0,
+        ...result,
+        affectedRows: result.rows?.length ?? 0,
         rowSetComplete: true,
         readAuthorityWitness,
       };
@@ -488,6 +498,7 @@ test('createOperation defers retryable participant-pressure failures and ' +
     messageRouter: {
       async deliver(target, payload, options) {
         deliveries.push({target, payload, options});
+        await grantFirstCreateAdmissionFixture(coordinator, payload);
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
       },
     },
@@ -697,6 +708,7 @@ test('dispatchOperation defers priority claim misses when durable ' +
     messageRouter: {
       async deliver(target, payload, options) {
         deliveries.push({target, payload, options});
+        await grantFirstCreateAdmissionFixture(coordinator, payload);
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
       },
     },
@@ -1179,6 +1191,7 @@ async (t) => {
     messageRouter: {
       async deliver(target, payload, options) {
         deliveries.push({target, payload, options});
+        await grantFirstCreateAdmissionFixture(coordinator, payload);
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
       },
     },

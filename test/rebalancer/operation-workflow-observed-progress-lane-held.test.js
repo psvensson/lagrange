@@ -11,6 +11,7 @@ import {
   CONTROL_PLANE_MUTATION_OPERATION,
 } from '../../src/control-plane/control-plane-system-table-gateway.js';
 import {withNodeReadinessService} from '../helpers/readiness-service-fixture.js';
+import {buildFirstCreateGrantFixture} from './operation-outcome-fixture.js';
 
 const TEST_OPERATION_ID = 'op-observed-progress-lane-held';
 const TEST_DISPATCH_WAKE_OPERATION_ID = 'op-observed-dispatch-wake-creating';
@@ -94,6 +95,7 @@ function buildTransactionCoordinator() {
 }
 
 function buildSendingOperationRow(operationId, nowMs) {
+  const updatedAt = nowMs - TEST_UPDATED_AT_LAG_MS;
   return {
     operation_id: operationId,
     type: OperationType.REPLACE,
@@ -104,18 +106,24 @@ function buildSendingOperationRow(operationId, nowMs) {
     status: ReplicaStatus.PENDING,
     workflow_step: WORKFLOW_STEP.SENDING,
     created_at: nowMs - TEST_CREATED_AT_LAG_MS,
-    updated_at: nowMs - TEST_UPDATED_AT_LAG_MS,
+    updated_at: updatedAt,
     completed_at: TEST_EMPTY_VALUE,
     error_message: TEST_EMPTY_VALUE,
     entity_type: TEST_ENTITY_TYPE_PARTITION,
     entity_id: TEST_PARTITION_ID,
+    ...buildFirstCreateGrantFixture({
+      operationId,
+      replicaId: TEST_REPLICA_ID,
+      targetNodeId: TEST_TARGET_NODE_ID,
+      updatedAt,
+    }).rowColumns,
     steps_history: JSON.stringify([{
       step: WORKFLOW_STEP.PENDING,
       timestamp: nowMs - TEST_CREATED_AT_LAG_MS,
       sourceReplicaId: TEST_SOURCE_REPLICA_ID,
     }, {
       step: WORKFLOW_STEP.SENDING,
-      timestamp: nowMs - TEST_UPDATED_AT_LAG_MS,
+      timestamp: updatedAt,
     }]),
   };
 }

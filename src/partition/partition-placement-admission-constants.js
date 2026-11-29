@@ -23,6 +23,7 @@ const RETAINED_PLACEMENT_ATTEMPT = Symbol('retainedPlacementAttempt');
 const PLACEMENT_ADMISSION_ERROR = Object.freeze({
   ORIGIN: 'placement_admission_origin_refused',
   BYTES: 'placement_admission_bytes_invalid',
+  EXPLICIT_REPLICA: 'placement_explicit_replica_refused',
   REMOVE_INTENT_UNSCOPED: 'placement_remove_intent_unscoped',
   TARGET: 'placement_admission_target_invalid',
   OWNER_UNAVAILABLE: 'placement_repair_owner_unavailable',

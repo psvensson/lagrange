@@ -1,9 +1,18 @@
 // Fixture projections consume the production result builders. They do not
 // replace repository authority in persistence or reconstruction witnesses.
 import {TABLES, WORKFLOW_STEP} from '../../src/constants/index.js';
+import {CREATE_ADMISSION_STATE} from '../../src/node/replica-create-admission-state.js';
+import {canonicalRetainedPlacementRepair} from
+  '../../src/partition/partition-placement-retained-repair.js';
+import {
+  buildReplicaCreateAdmissionToken, buildReplicaCreateAttemptToken,
+} from '../../src/rebalancer/replica-create-admission-token.js';
 import {
   getWorkflowSteps, isTerminalStep, ReplicaStatus, WORKFLOW_STEP_TO_STATUS,
 } from '../../src/rebalancer/replica-operation-progress.js';
+import {PLACEMENT_STATEMENT_VALIDITY} from
+  '../../src/rebalancer/replica-placement-owner-admission-statement.js';
+import {PLACEMENT_OUTCOME} from '../../src/rebalancer/replica-placement-owner-constants.js';
 import {createOperationAt} from '../../src/rebalancer/replica-status.js';
 import {normalizeRebalancerEntityIdentity} from '../../src/rebalancer/rebalancer-entity-identity.js';
 import {buildOperationUpdateOutcome} from '../../src/rebalancer/replica-operation-update-outcome.js';
@@ -120,14 +129,215 @@ function buildTerminalOperationFixtureOutcome(operation, {
   }));
 }
 
+function pickDefined(...candidates) {
+  return candidates.find((candidate) => candidate !== undefined && candidate !== null);
+}
+
+function buildFirstCreateGrantFixture(operationOrRequest = {}, options = {}) {
+  const operationId = pickDefined(
+    operationOrRequest.operationId,
+    operationOrRequest.operation_id,
+  );
+  const replicaId = pickDefined(
+    operationOrRequest.replicaId,
+    operationOrRequest.replica_id,
+  );
+  const targetNodeId = pickDefined(
+    options.targetNodeId,
+    operationOrRequest.targetNodeId,
+    operationOrRequest.target_node_id,
+    operationOrRequest.nodeId,
+  );
+  const workflowUpdatedAt = pickDefined(
+    options.workflowUpdatedAt,
+    operationOrRequest.createAdmissionWorkflowUpdatedAt,
+    operationOrRequest.create_admission_workflow_updated_at,
+    operationOrRequest.updatedAt,
+    operationOrRequest.updated_at,
+  );
+  const admissionToken = pickDefined(
+    operationOrRequest.createAdmissionToken,
+    operationOrRequest.create_admission_token,
+  ) || buildReplicaCreateAdmissionToken({
+    operationId,
+    replicaId,
+    targetNodeId,
+    workflowUpdatedAt,
+  });
+  const attemptSeq = pickDefined(
+    operationOrRequest.createAdmissionAttemptSeq,
+    operationOrRequest.create_admission_attempt_seq,
+    1,
+  );
+  const attemptToken = pickDefined(
+    operationOrRequest.createAdmissionAttemptToken,
+    operationOrRequest.create_admission_attempt_token,
+  ) || buildReplicaCreateAttemptToken(admissionToken, attemptSeq);
+  const replicaCreatedAt = pickDefined(
+    options.replicaCreatedAt,
+    operationOrRequest.createAdmissionReplicaCreatedAt,
+    operationOrRequest.create_admission_replica_created_at,
+    workflowUpdatedAt,
+  );
+  const ownerIncarnation = pickDefined(
+    options.ownerIncarnation,
+    operationOrRequest.createAdmissionOwnerIncarnation,
+    operationOrRequest.create_admission_owner_incarnation,
+    1,
+  );
+  const state = options.state || CREATE_ADMISSION_STATE.ADMITTED;
+  const operationFields = {
+    createAdmissionState: state,
+    createAdmissionToken: admissionToken,
+    createAdmissionReplicaCreatedAt: replicaCreatedAt,
+    createAdmissionAttemptToken: attemptToken,
+    createAdmissionAttemptSeq: attemptSeq,
+    createAdmissionWorkflowUpdatedAt: workflowUpdatedAt,
+    createAdmissionOwnerIncarnation: ownerIncarnation,
+  };
+  const rowColumns = {
+    create_admission_state: state,
+    create_admission_token: admissionToken,
+    create_admission_replica_created_at: replicaCreatedAt,
+    create_admission_attempt_token: attemptToken,
+    create_admission_attempt_seq: attemptSeq,
+    create_admission_workflow_updated_at: workflowUpdatedAt,
+    create_admission_owner_incarnation: ownerIncarnation,
+  };
+  return {operationId, operationFields, rowColumns};
+}
+
+async function persistCreateGrantFixtureRow(ownerOrCoordinator, repository, grant) {
+  if (!grant.operationId) return;
+  const gateway = repository?.controlPlaneSystemTableGateway ||
+    ownerOrCoordinator?.controlPlaneSystemTableGateway;
+  if (typeof gateway?.submitMutation === 'function') {
+    await gateway.submitMutation({
+      operation: 'update',
+      tableName: TABLES.REPLICA_OPERATIONS,
+      whereClause: {operation_id: grant.operationId},
+      data: grant.rowColumns,
+    });
+    return;
+  }
+  const cdc = ownerOrCoordinator?.cdcIntegrationService;
+  if (typeof cdc?.updateSystemTableRow === 'function') {
+    await cdc.updateSystemTableRow(
+      TABLES.REPLICA_OPERATIONS,
+      {operation_id: grant.operationId},
+      grant.rowColumns,
+    );
+  }
+}
+
+function updateCachedCreateGrantFixtureRow(cache, grant) {
+  if (!grant.operationId) return;
+  const currentCached = cache?.get?.(TABLES.REPLICA_OPERATIONS, grant.operationId);
+  if (!currentCached) return;
+  if (typeof cache.set === 'function') {
+    cache.set(TABLES.REPLICA_OPERATIONS, grant.operationId, {
+      ...currentCached,
+      ...grant.rowColumns,
+    });
+  } else {
+    Object.assign(currentCached, grant.rowColumns);
+  }
+}
+
+function applyCreateGrantFixtureToOperation(operationOrRequest, grant, options) {
+  if (
+    options.mutateOperation !== false &&
+    operationOrRequest &&
+    typeof operationOrRequest === 'object' &&
+    Object.hasOwn(operationOrRequest, 'workflowStep')
+  ) {
+    Object.assign(operationOrRequest, grant.operationFields);
+  }
+}
+
+async function grantFirstCreateAdmissionFixture(
+  ownerOrCoordinator,
+  operationOrRequest,
+  options = {},
+) {
+  const repository = ownerOrCoordinator?.repository || ownerOrCoordinator;
+  const cache = ownerOrCoordinator?.systemTableCache || repository?.systemTableCache;
+  const operationId = pickDefined(
+    operationOrRequest?.operationId,
+    operationOrRequest?.operation_id,
+  );
+  const cachedRow = operationId ? cache?.get?.(TABLES.REPLICA_OPERATIONS, operationId) : null;
+  const grant = buildFirstCreateGrantFixture(
+    {...cachedRow, ...operationOrRequest},
+    options,
+  );
+  applyCreateGrantFixtureToOperation(operationOrRequest, grant, options);
+  await persistCreateGrantFixtureRow(ownerOrCoordinator, repository, grant);
+  updateCachedCreateGrantFixtureRow(cache, grant);
+  return grant;
+}
+
+function installRetainedPlacementRepairFixture(
+  coordinator,
+  {
+    nodeId = 'test-node-1',
+    replicaId = 'replica_operations-p1-r1',
+  } = {},
+) {
+  const repository = coordinator?.repository || coordinator;
+  const owner = Object.freeze({nodeId, replicaId});
+  repository.resolveRetainedPlacementRepairRoute = () => ({
+    state: 'local',
+    nodeId,
+    replicaId,
+  });
+  repository.prepareRetainedPlacementRepair = async (operation) => {
+    const canonical = canonicalRetainedPlacementRepair({operation});
+    if (canonical.validity !== PLACEMENT_STATEMENT_VALIDITY.VALID) {
+      return {state: 'unavailable', reason: 'retained_identity_changed'};
+    }
+    return {
+      state: 'prepared',
+      owner,
+      body: canonical.statement,
+    };
+  };
+  repository.repairRetainedPlacement = async ({entryId, body}) => {
+    const row = buildCanonicalReplicaOperationRow(
+      body.operation,
+      body.operation.ownerLeaseExpiresAt ?? null,
+    );
+    await repository.controlPlaneSystemTableGateway.submitMutation({
+      operation: 'insert',
+      tableName: TABLES.REPLICA_OPERATIONS,
+      row,
+    });
+    return {
+      success: true,
+      committed: true,
+      entryId,
+      partitionId: 'replica_operations-p1',
+      logIndex: 1,
+      term: 1,
+      placementResult: {
+        outcome: PLACEMENT_OUTCOME.ADMITTED,
+        operationIds: [body.operation.operationId],
+      },
+    };
+  };
+}
+
 export {
   advanceOperationFixture,
   buildCommittedOperationFixture,
   buildCreatedOperationFixture,
+  buildFirstCreateGrantFixture,
   buildTerminalOperationFixtureOutcome,
   completeServicesFixtureRead,
   expectedOperationWakeRow,
+  grantFirstCreateAdmissionFixture,
   installCommittedOperationMutationFixture,
+  installRetainedPlacementRepairFixture,
   installServicesAuthorityFixture,
   readBackOperationFixture,
   workflowFixtureHistory,

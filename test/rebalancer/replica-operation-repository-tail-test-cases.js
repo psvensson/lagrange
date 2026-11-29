@@ -720,10 +720,14 @@ export function registerReplicaOperationRepositoryTailTests({
   test(
     'persistOperationUpdate uses canonical gateway mutation ingress when ' + 'available',
     async (t) => {
+      const syncingRow = makeRow({
+        status: 'syncing',
+        workflow_step: WORKFLOW_STEP.SYNCING,
+      });
       const gatewayMutations = [];
       const repo = createTestRepository({
         controlPlaneSystemTableGateway: {
-          readRows: async () => ({success: true, rows: [makeRow()]}),
+          readRows: async () => ({success: true, rows: [syncingRow]}),
           submitMutation: async ({tableName, whereClause, data}, options = {}) => {
             gatewayMutations.push({tableName, whereClause, data, options});
             return {success: true, affectedRows: 1};
@@ -731,7 +735,7 @@ export function registerReplicaOperationRepositoryTailTests({
         },
       });
 
-      const op = repo.rowToOperation(makeRow());
+      const op = repo.rowToOperation(syncingRow);
       const outcome = await repo.persistOperationUpdate(op);
 
       t.equal(outcome.disposition, REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED,
@@ -745,7 +749,7 @@ export function registerReplicaOperationRepositoryTailTests({
       );
       t.equal(
         gatewayMutations[0].data.workflow_step,
-        WORKFLOW_STEP.CREATING,
+        WORKFLOW_STEP.SYNCING,
         'should pass the workflow fields through the canonical mutation ingress',
       );
       t.equal(
@@ -774,10 +778,14 @@ export function registerReplicaOperationRepositoryTailTests({
   test(
     'persistOperationUpdate observes exact replay for raw query replies without a change count',
     async (t) => {
+      const syncingRow = makeRow({
+        status: 'syncing',
+        workflow_step: WORKFLOW_STEP.SYNCING,
+      });
       const executedQueries = [];
       const repo = createTestRepository({
         controlPlaneSystemTableGateway: {
-          readRows: async () => ({success: true, rows: [makeRow()]}),
+          readRows: async () => ({success: true, rows: [syncingRow]}),
           executeQuery: async (sql, params, options = {}) => {
             executedQueries.push({sql, params, options});
             return {success: true};
@@ -785,7 +793,7 @@ export function registerReplicaOperationRepositoryTailTests({
         },
       });
 
-      const op = repo.rowToOperation(makeRow());
+      const op = repo.rowToOperation(syncingRow);
       const outcome = await repo.persistOperationUpdate(op);
       t.equal(outcome.disposition, REPLICA_OPERATION_UPDATE_DISPOSITION.IDEMPOTENT_REPLAY,
         'a matching read without a mutation count proves replay, not a new commit');
@@ -851,6 +859,10 @@ export function registerReplicaOperationRepositoryTailTests({
   );
 
   test('persistOperationUpdate forwards the enclosing timeout budget', async (t) => {
+    const syncingRow = makeRow({
+      status: 'syncing',
+      workflow_step: WORKFLOW_STEP.SYNCING,
+    });
     const executedQueries = [];
     const timeoutBudget = {
       configuredBudgetMs: 1000,
@@ -860,7 +872,7 @@ export function registerReplicaOperationRepositoryTailTests({
     };
     const repo = createTestRepository({
       controlPlaneSystemTableGateway: {
-        readRows: async () => ({success: true, rows: [makeRow()]}),
+        readRows: async () => ({success: true, rows: [syncingRow]}),
         executeQuery: async (_sql, _params, options = {}) => {
           executedQueries.push(options);
           return {success: true};
@@ -868,7 +880,7 @@ export function registerReplicaOperationRepositoryTailTests({
       },
     });
 
-    const op = repo.rowToOperation(makeRow());
+    const op = repo.rowToOperation(syncingRow);
     const outcome = await repo.persistOperationUpdate(op, {timeoutBudget});
     t.equal(outcome.disposition, REPLICA_OPERATION_UPDATE_DISPOSITION.IDEMPOTENT_REPLAY,
       'a count-free reply does not establish a new commit');

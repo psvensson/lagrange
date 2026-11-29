@@ -1,4 +1,5 @@
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {buildFirstCreateGrantFixture} from './operation-outcome-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {WORKFLOW_STEP} from '../../src/constants/index.js';
 import {RebalanceCoordinator} from
@@ -9,6 +10,7 @@ import {
 import {DurableWorkflowCoordinator} from
   '../../src/workflow/durable-workflow-coordinator.js';
 import {
+  buildMockPolicyAuthorityWitness,
   createMockControlPlaneReadinessService,
   createMockTransactionCoordinator,
   createObservationOnlyMutationPort,
@@ -69,9 +71,23 @@ function createCoordinator(operation, deliveries) {
   const durable = operationToRow(operation);
   const executeQuery = async (sql) => {
     if (sql.includes('WHERE operation_id')) {
-      return {success: true, rows: [{...durable}]};
+      return {
+        success: true,
+        rows: [{...durable}],
+        rowSetComplete: true,
+        readAuthorityWitness: buildMockPolicyAuthorityWitness(
+          'replica_operations-p1',
+        ),
+      };
     }
-    return {success: true, rows: []};
+    return {
+      success: true,
+      rows: [],
+      rowSetComplete: true,
+      readAuthorityWitness: buildMockPolicyAuthorityWitness(
+        'replica_operations-p1',
+      ),
+    };
   };
   const coordinator = new RebalanceCoordinator({
     nodeId: TEST_NODE_ID,
@@ -81,8 +97,12 @@ function createCoordinator(operation, deliveries) {
       getPolicyForPartition: async () => ({targetReplicaCount: 3, minReplicaCount: 1}),
     },
     messageRouter: {
-      async deliver() {
+      async deliver(_target, request) {
         deliveries.push(TEST_OPERATION_ID);
+        Object.assign(
+          durable,
+          buildFirstCreateGrantFixture({...durable, ...request}).rowColumns,
+        );
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
       },
     },
@@ -105,7 +125,10 @@ function createCoordinator(operation, deliveries) {
   });
   coordinator.initialize();
   coordinator.repository.confirmReplicaOperationPersistence =
-    async (projectedOperation) => ({operation: projectedOperation});
+    async (projectedOperation) => ({
+      confirmationState: 'confirmed',
+      operation: projectedOperation,
+    });
   return {coordinator, durable};
 }
 

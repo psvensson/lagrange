@@ -22,7 +22,7 @@ import {
 const SOURCE_NODE_ID = '0001';
 const TARGET_NODE_ID = '0002';
 const THIRD_NODE_ID = '0003';
-const HELD_PARTITION_IDS = ['tables-p1', 'indices-p1'];
+const HELD_PARTITION_IDS = ['tables-p1', 'indices-p1', 'services-p1'];
 const CONTENDER_PARTITION_ID = 'config-p1';
 const READY_LEASE_MS = 600_000;
 const NODE_SCOPED_INCOMPLETE_PREDICATE =
@@ -149,6 +149,7 @@ async function createTargetSlotAuthorityFixture({heldCount, publishHeldRows = fa
     storageAdmissionService: createAllowAllStorageAdmissionService(),
     enableTimeouts: false,
   });
+  coordinator.isPlacementAdmissionManagedEntityType = () => false;
   const database = new Database(':memory:');
   const readCalls = [];
   const slotCalls = [];
@@ -201,7 +202,6 @@ async function createTargetSlotAuthorityFixture({heldCount, publishHeldRows = fa
         entityId: CONTENDER_PARTITION_ID,
         partitionId: CONTENDER_PARTITION_ID,
         nodeId: TARGET_NODE_ID,
-        replicaId: `${CONTENDER_PARTITION_ID}-r2`,
         enforceConcurrentOperationBudget: true,
       }),
     };

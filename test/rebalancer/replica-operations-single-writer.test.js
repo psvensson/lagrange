@@ -63,6 +63,7 @@ import {
   createMockControlPlaneReadinessService,
   createMockTransactionCoordinator,
 } from './test-helpers.js';
+import {buildFirstCreateGrantFixture} from './operation-outcome-fixture.js';
 
 const TEST_NODE_ID = 'node-single-writer';
 const TEST_OPERATION_ID = 'op-sw-1';
@@ -212,7 +213,7 @@ function createTestCoordinator(options = {}) {
   });
   coordinator.initialize();
 
-  return {coordinator, emitter, persisted};
+  return {coordinator, emitter, persisted, durable};
 }
 
 // --- Executor handlers no longer have updateOperationStep ---
@@ -519,14 +520,18 @@ async (t) => {
     dispatchStartedResolve = resolve;
   });
 
-  const {coordinator, persisted} = createTestCoordinator({
+  const {coordinator, persisted, durable} = createTestCoordinator({
     operation,
     messageRouter: {
-      async deliver() {
+      async deliver(_target, request) {
         dispatchStartedResolve();
         await new Promise((resolve) => {
           releaseDispatch = resolve;
         });
+        Object.assign(
+          durable,
+          buildFirstCreateGrantFixture(request, {targetNodeId: operation.targetNodeId}).rowColumns,
+        );
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
       },
     },
@@ -571,11 +576,17 @@ test('dispatchOperation uses critical router priority for replica work',
     });
     const deliverCalls = [];
 
-    const {coordinator} = createTestCoordinator({
+    const {coordinator, durable} = createTestCoordinator({
       operation,
       messageRouter: {
         async deliver(target, request, options) {
           deliverCalls.push({target, request, options});
+          Object.assign(
+            durable,
+            buildFirstCreateGrantFixture(request, {
+              targetNodeId: operation.targetNodeId,
+            }).rowColumns,
+          );
           return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
         },
       },

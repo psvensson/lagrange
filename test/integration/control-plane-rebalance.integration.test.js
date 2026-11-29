@@ -14,6 +14,7 @@ import {ClusterReadinessSignal} from '../../src/rebalancer/cluster-readiness-sig
 import {SYSTEM_TABLE_NAME} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {ReplicaOperationResponseStatus} from
   '../../src/rebalancer/replica-operation-constants.js';
+import {grantFirstCreateAdmissionFixture} from '../rebalancer/operation-outcome-fixture.js';
 import {NodeService} from '../../src/node/node-service.js';
 import {NodeStatus} from '../../src/rebalancer/unified-rebalancer.js';
 import {CDCPipelineReadinessGate} from '../../src/cdc/cdc-pipeline-readiness-gate.js';
@@ -132,6 +133,11 @@ test('Control plane dispatch integration', async (t) => {
             correlationId,
           },
         });
+        await grantFirstCreateAdmissionFixture(
+          {cdcIntegrationService, systemTableCache},
+          payload,
+          {targetNodeId},
+        );
         return {
           queueWaitMs: 0,
           result: {
@@ -254,7 +260,6 @@ test('Control plane dispatch integration', async (t) => {
         type: 'ADD',
         partitionId,
         nodeId: targetNodeId,
-        replicaId: `replica-${targetNodeId}-${partitionId}`,
       });
 
       t.ok(operation, 'should create operation');
