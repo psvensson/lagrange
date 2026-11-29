@@ -65,7 +65,7 @@ const MEMBERSHIP_LANE_INDEX =
 const GROUP_ID = 'mg-foundation';
 const MEMBERSHIP_LANE_KEY = `message-group:${GROUP_ID}`;
 
-function executeSql(database, sql, params = [], options = {}) {
+function executeSql(database, sql, params = [], _options = {}) {
   try {
     const statement = database.prepare(sql);
     if (statement.reader) {

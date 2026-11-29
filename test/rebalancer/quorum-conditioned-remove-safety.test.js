@@ -57,8 +57,8 @@ function createTestCoordinator(options = {}) {
     const replicaId = isReplace ?
       await coordinator.allocateCanonicalReplicaId({
         partitionId,
-        entityType: move.entityType || 'partition',
-        entityId: move.entityId || partitionId,
+        entityType,
+        entityId,
         excludeReplicaIds: sourceReplicaId ? [sourceReplicaId] : [],
       }) :
       move.replicaId || null;
@@ -76,8 +76,8 @@ function createTestCoordinator(options = {}) {
       replicaId,
       sourceReplicaId,
     });
-    operation.entityType = move.entityType || 'partition';
-    operation.entityId = move.entityId || partitionId;
+    operation.entityType = entityType;
+    operation.entityId = entityId;
     await coordinator.repository.persistNewOperation(operation);
     return operation;
   };

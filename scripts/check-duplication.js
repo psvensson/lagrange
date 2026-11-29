@@ -305,8 +305,8 @@ const RATCHET_TARGETS = [
     // on the checker hint.
     // 2026-11-25: tightened 606/21632 -> 594/21048 after extracting shared
     // recovery-tail and bootstrap-plan fixtures.
-    baselineCloneGroupCount: 590,
-    baselineDuplicatedLineCount: 20948,
+    baselineCloneGroupCount: 588,
+    baselineDuplicatedLineCount: 20880,
     reportOutputDirectory: 'test-output/analysis/jscpd-test',
     strictEligible: false,
   },

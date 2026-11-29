@@ -472,10 +472,7 @@ test(
       deferElection: true,
       systemTableCache,
       cdcIntegrationService: {
-        executeAuthoritativeSystemTableRead: async () => ({
-          success: true,
-          rows: [{}],
-        }),
+        executeAuthoritativeSystemTableRead: async () => ({success: true, rows: [{}]}),
         updateSystemTableRow: async () => ({changes: 1}),
       },
     }, consensusPort);
@@ -649,12 +646,8 @@ test('PartitionService - leader mutation helper guards owner writes with observe
       cdcIntegrationService: {
         executeAuthoritativeSystemTableRead: async () => ({
           success: true,
-          rows: [{
-            [COLUMN.PARTITION_ID]: 'guarded-partition-1',
-            [COLUMN.TABLE_ID]: 'guarded_table',
-            [COLUMN.LEADER_NODE_ID]: 'node-1',
-            [COLUMN.UPDATED_AT]: 77,
-          }],
+          rows: [{[COLUMN.PARTITION_ID]: 'guarded-partition-1', [COLUMN.TABLE_ID]: 'guarded_table',
+            [COLUMN.LEADER_NODE_ID]: 'node-1', [COLUMN.UPDATED_AT]: 77}],
         }),
         updateSystemTableRow: async (_tableName, whereClause) => {
           capturedWhereClause = whereClause;
@@ -693,10 +686,7 @@ test('PartitionService - flushes services role update when local services leader
       systemTableCache: new SystemTableCache(),
       cdcIntegrationService: {
         canWriteSystemTableLocally: (tableName) => tableName === SYSTEM_TABLE_NAME.SERVICES,
-        executeAuthoritativeSystemTableRead: async () => ({
-          success: true,
-          rows: [{}],
-        }),
+        executeAuthoritativeSystemTableRead: async () => ({success: true, rows: [{}]}),
         updateSystemTableRow: async (tableName, whereClause, data) => {
           updates.push({tableName, whereClause, data});
           return {success: true};
@@ -746,10 +736,7 @@ test('PartitionService - flushes partition leader update when local partitions l
       cdcIntegrationService: {
         canWriteSystemTableLocally: (tableName) =>
           tableName === SYSTEM_TABLE_NAME.PARTITIONS,
-        executeAuthoritativeSystemTableRead: async () => ({
-          success: true,
-          rows: [{}],
-        }),
+        executeAuthoritativeSystemTableRead: async () => ({success: true, rows: [{}]}),
         updateSystemTableRow: async (tableName, whereClause, data) => {
           updates.push({tableName, whereClause, data});
           return {success: true};

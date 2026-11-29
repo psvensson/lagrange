@@ -10,12 +10,10 @@ import {
   WORKFLOW_CLAIM_RESULT,
 } from '../workflow/workflow-constants.js';
 import {
-  RECORD_CHANGE_OUTCOME,
-} from './managed-workflow-record-store.js';
-import {
   PARTITION_TRANSITION_METADATA_FIELD,
 } from './partition-constants.js';
 
+const RECORD_CHANGE_SUPERSEDED = 'SUPERSEDED';
 const WORKFLOW_RECORD_NOT_HELD = 'Workflow record not held by this owner ' +
   'at apply time; the irreversible step is refused for ';
 
@@ -124,7 +122,7 @@ async function renewWorkflowOwnershipCore(
           claim.result || WORKFLOW_CLAIM_RESULT.UNKNOWN,
         )})`,
       ),
-      {superseded: claim.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED},
+      {superseded: claim.outcome === RECORD_CHANGE_SUPERSEDED},
     );
   }
   return {

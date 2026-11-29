@@ -56,15 +56,13 @@ function recordSelectionAtStamp(branch, invocation, topology, selected) {
 }
 
 function selectedPropagationServiceAtStamp(delivery, branch, topology) {
-  const getService = branch.original.getCDCPropagationService;
-  if (typeof getService !== 'function') return topology.source;
   const invocation = delivery.activeCdcInvocation;
   const {owner, source, observedPlan} = topology;
   const planHeld = owner.propagationPlansAtStamp?.get(source)?.plan === observedPlan;
   if (hasCurrentSelectionStamp(branch, invocation, topology, planHeld)) {
     return branch.selectedService;
   }
-  const selected = getService.call(branch.original);
+  const selected = branch.original.getCDCPropagationService();
   if (planHeld) {
     recordSelectionAtStamp(branch, invocation, topology, selected);
   }
