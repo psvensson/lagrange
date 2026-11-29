@@ -1483,19 +1483,11 @@ function summarizeStrategyTransactionTelemetry(completedTrials) {
 }
 
 export {
-  COMMIT_SUB_PHASE_KEYS,
-  METADATA_PERSIST_PURPOSES,
-  TRANSACTION_OPERATION_KINDS,
-  TRANSACTION_TELEMETRY_ADMIN_PATH,
-  TRANSACTION_TELEMETRY_ADMIN_PORT,
-  TRANSACTION_TELEMETRY_NODE_STATE,
-  TRANSACTION_TELEMETRY_STATUS,
-  aggregateStrategyExecutionLatencyByKind,
-  buildTransactionTelemetryUrl,
-  createTransactionTelemetryCollectors,
-  deriveExecutionLatencyByKind,
-  joinClientRequestsToServerTelemetry,
-  summarizeStrategyTransactionTelemetry,
-  summarizeTrialTransactionTelemetry,
-  validateTransactionTelemetryObservation,
+  COMMIT_SUB_PHASE_KEYS, METADATA_PERSIST_PURPOSES, TRANSACTION_OPERATION_KINDS,
+  TRANSACTION_TELEMETRY_ADMIN_PATH, TRANSACTION_TELEMETRY_ADMIN_PORT,
+  TRANSACTION_TELEMETRY_NODE_STATE, TRANSACTION_TELEMETRY_STATUS,
+  aggregateStrategyExecutionLatencyByKind, buildTransactionTelemetryUrl,
+  createTransactionTelemetryCollectors, deriveExecutionLatencyByKind,
+  joinClientRequestsToServerTelemetry, summarizeStrategyTransactionTelemetry,
+  summarizeTrialTransactionTelemetry, validateTransactionTelemetryObservation,
 };
