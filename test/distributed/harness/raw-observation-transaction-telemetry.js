@@ -55,12 +55,10 @@ const COMMIT_SUB_PHASE_NAMES = Object.freeze([
 
 const COMMIT_UNATTRIBUTED_KEY = 'commitUnattributedMs';
 const COMMIT_SUB_PHASE_KEYS = Object.freeze([...COMMIT_SUB_PHASE_NAMES, COMMIT_UNATTRIBUTED_KEY]);
-
 const METADATA_PERSIST_PURPOSES = Object.freeze([
   'registration', 'participantAdmission', 'statementOutcome',
   'manifestFreeze', 'preparing', 'decisionAndCommitting', 'settlement',
 ]);
-
 const CANONICAL_OLTP_KINDS = Object.freeze([
   'new_order', 'payment', 'order_status', 'delivery', 'stock_level',
 ]);
@@ -471,15 +469,24 @@ async function fetchOnePostWindowPage(base, url, {fetchHttpJson, signal, timeout
   }
 }
 
+async function attachOptionalResourceDiagnostics(nodeResult, collectServiceDiagnostics, opts) {
+  if (!collectServiceDiagnostics) return nodeResult;
+  const resourceDiagnostics = await fetchNodeResourceDiagnostics(
+    nodeResult.address, nodeResult.nodeId, opts,
+  );
+  return resourceDiagnostics ? {...nodeResult, resourceDiagnostics} : nodeResult;
+}
+
 async function collectPostWindowNodeTelemetry(role, index, preNode, {
   fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics = false,
 }) {
   const address = roleAddressOf(role);
   const base = {nodeId: preNode?.nodeId || fallbackNodeIdOf(role, index), address};
+  const diagOpts = {fetchHttpJson, port, signal, timeoutMs};
   if (preNode?.state === TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE) {
-    return buildUnansweredNodeResult({
+    return attachOptionalResourceDiagnostics(buildUnansweredNodeResult({
       ...base, state: TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE, httpStatus: HTTP_NOT_FOUND,
-    }, preNode, 0);
+    }, preNode, 0), collectServiceDiagnostics, diagOpts);
   }
   let cursor = initialPostWindowCursor(preNode);
   const pages = [];
@@ -487,17 +494,16 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
     const url = buildTransactionTelemetryUrl(address, {...cursor, port});
     const classified = await fetchOnePostWindowPage(base, url, {fetchHttpJson, signal, timeoutMs});
     if (classified.state !== TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) {
-      return buildUnansweredNodeResult(classified, preNode, pages.length);
+      return attachOptionalResourceDiagnostics(
+        buildUnansweredNodeResult(classified, preNode, pages.length),
+        collectServiceDiagnostics, diagOpts,
+      );
     }
     arrayPush(pages, classified.answer);
     cursor = nextCursorFromPage(cursor, classified.answer);
   }
   const answered = buildAnsweredNodeTelemetryResult({base, preNode, pages});
-  const resourceDiagnostics = collectServiceDiagnostics ?
-    await fetchNodeResourceDiagnostics(address, answered.nodeId, {
-      fetchHttpJson, port, signal, timeoutMs,
-    }) : null;
-  return resourceDiagnostics ? {...answered, resourceDiagnostics} : answered;
+  return attachOptionalResourceDiagnostics(answered, collectServiceDiagnostics, diagOpts);
 }
 
 function summarizeNodeResultForRecord(node) {

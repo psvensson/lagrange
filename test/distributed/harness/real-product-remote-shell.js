@@ -59,8 +59,8 @@ const EXIT_MARKER = '__exit_code=';
 // A campaign container runs only from an image already on the host: a run
 // never pulls (owner decision D1, 2026-11-14); placing images is provisioning.
 const NEVER_PULL = '--pull=never';
-const HTTP_TIMEOUT_SECONDS = 10;
-const HTTP_MAX_FILESIZE_BYTES = 1024 * 1024;
+const HTTP_TIMEOUT_SECONDS = 30;
+const HTTP_MAX_FILESIZE_BYTES = 16 * 1024 * 1024;
 const HTTP_BODY_SNIPPET_MAX_CHARS = 512;
 const SSH_TRANSPORT_GRACE_MS = 2000;
 const DEFAULT_LOGS_TIMEOUT_MS = 10000;
