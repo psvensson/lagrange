@@ -1,4 +1,7 @@
-import {commitRemoveSafetyStep} from './quorum-conditioned-remove-safety-tail-fixture-builders.js';
+import {
+  buildInitiatedDeliveryEnvelope,
+  commitRemoveSafetyStep,
+} from './quorum-conditioned-remove-safety-tail-fixture-builders.js';
 import {OPERATION_RECONCILE_OUTCOME} from
   '../../src/rebalancer/operation-workflow-reconcile-outcome.js';
 import {createMockPolicyService} from './test-helpers.js';
@@ -53,9 +56,9 @@ export function registerQuorumConditionedRemoveSafetyDeferredDispatchTests({
         nodeId: 'node-d',
         enableTimeouts: false,
         messageRouter: {
-          deliver: async () => {
+          deliver: async (_target, payload, options) => {
             deliveries.push('deliver');
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,
@@ -315,9 +318,9 @@ export function registerQuorumConditionedRemoveSafetyDeferredDispatchTests({
         nodeId: 'node-d',
         enableTimeouts: false,
         messageRouter: {
-          deliver: async () => {
+          deliver: async (_target, payload, options) => {
             deliveries.push('deliver');
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,

@@ -125,7 +125,7 @@ function hasInFlightAddForNode(
     });
     return true;
   }
-  if (planner.isSystemPartitionEntity() && globalSystemAddNodes.has(nodeId)) {
+  if (globalSystemAddNodes.has(nodeId) && planner.isSystemPartitionEntity()) {
     planner.logger.debug(REBALANCER_LOG_MSG.SKIP_ADD_TRANSITIONAL, {
       entityId: planner.entityId, nodeId, globalSystemTargetOccupancy: true,
     });

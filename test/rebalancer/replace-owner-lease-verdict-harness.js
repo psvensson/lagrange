@@ -162,6 +162,8 @@ function buildLeaseVerdictOperationRow(options) {
     step: WORKFLOW_STEP.PENDING,
     timestamp: createdAt,
     sourceReplicaId: LEASE_VERDICT_REPLICA.SOURCE,
+    ...(type === OperationType.GROWTH_PROMOTE ?
+      {promoteReplicaIds: [LEASE_VERDICT_REPLICA.TARGET]} : {}),
   }];
   if (step !== WORKFLOW_STEP.PENDING) {
     history.push({step, timestamp: stepEnteredAtMs});
@@ -171,6 +173,8 @@ function buildLeaseVerdictOperationRow(options) {
     type,
     partition_id: LEASE_VERDICT_PARTITION_ID,
     replica_id: LEASE_VERDICT_REPLICA.TARGET,
+    source_replica_id: type === OperationType.REPLACE ?
+      LEASE_VERDICT_REPLICA.SOURCE : null,
     source_node_id: LEASE_VERDICT_NODE.SOURCE,
     target_node_id: LEASE_VERDICT_NODE.TARGET,
     status: WORKFLOW_STEP_TO_STATUS[step] ?? ReplicaStatus[step],

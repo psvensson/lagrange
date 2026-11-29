@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import {WORKFLOW_STEP} from '../../src/constants/workflow.js';
 import {WORKFLOW_STEP_TO_STATUS} from '../../src/rebalancer/replica-status.js';
 import {REPLICA_OPERATION_UPDATE_DISPOSITION} from
   '../../src/rebalancer/replica-operation-update-disposition.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 import {createMockPolicyService} from './test-helpers.js';
 /**
  * Shared fixture builders for the quorum-conditioned remove-safety tail
@@ -63,15 +65,24 @@ export function createPublishedPlanningReadinessService({
   };
 }
 
+export function buildInitiatedDeliveryEnvelope(payload, options) {
+  return buildDeliveryEnvelope({acknowledged: true}, {
+    status: 'initiated',
+    operationId: payload?.operationId,
+    replicaId: payload?.replicaId,
+    nodeId: options?.targetNodeId,
+  });
+}
+
 /**
  * Builds a message router that records every delivery into `deliveries` and
- * answers with `respond(payload)`.
+ * answers with `respond(payload, options)`.
  */
 export function createRecordingReplicaMessageRouter({deliveries, respond}) {
   return {
     deliver: async (target, payload, options) => {
       deliveries.push({target, payload, options});
-      return respond(payload);
+      return respond(payload, options);
     },
     getConnectionState: () => 'connected',
     pingNode: async () => true,
@@ -150,7 +161,7 @@ export async function runReplacementElectionNudgeScenario(context, t, {
     enableTimeouts: false,
     messageRouter: createRecordingReplicaMessageRouter({
       deliveries,
-      respond: () => buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'}),
+      respond: (payload, options) => buildInitiatedDeliveryEnvelope(payload, options),
     }),
     readinessFixture: {callbacks: createPublishedPlanningReadinessService({
       publicationStatus: TEST_PUBLICATION_STATUS_PUBLISHED,
@@ -230,8 +241,13 @@ export async function commitRemoveSafetyStep(coordinator, operation, step, repli
   const requested = {...operation, replicaId, workflowStep: step,
     status: WORKFLOW_STEP_TO_STATUS[step], updatedAt: timestamp,
     stepsHistory: [...operation.stepsHistory, {step, timestamp}]};
-  const outcome = await coordinator.repository.persistOperationUpdate(requested,
-    {expectedWorkflowStep: operation.workflowStep});
+  if (step === WORKFLOW_STEP.CREATING) {
+    await grantFirstCreateAdmissionFixture(coordinator, requested);
+  }
+  const outcome = await coordinator.repository.persistOperationUpdate(requested, {
+    expectedWorkflowStep: operation.workflowStep,
+    allowDeferredClaimExpectedStep: step === WORKFLOW_STEP.CREATING,
+  });
   assert.equal(outcome.disposition, REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED);
   const durable = await coordinator.repository.queryReplicaOperationPersistenceAuthorityOperation(
     requested);

@@ -1,4 +1,7 @@
-import {commitRemoveSafetyStep} from './quorum-conditioned-remove-safety-tail-fixture-builders.js';
+import {
+  buildInitiatedDeliveryEnvelope,
+  commitRemoveSafetyStep,
+} from './quorum-conditioned-remove-safety-tail-fixture-builders.js';
 /**
  * RebalanceCoordinator critical REMOVE safety checks.
  */
@@ -26,6 +29,7 @@ import {
   ReplicaOperationResponseStatus,
 } from '../../src/rebalancer/replica-operation-constants.js';
 import {
+  buildMockPolicyAuthorityWitness,
   createMockPolicyService,
   createObservationOnlyMutationPort,
   createTestCoordinator as createBaseTestCoordinator,
@@ -39,6 +43,15 @@ function createTestCoordinator(options = {}) {
   const coordinator = createBaseTestCoordinator(options);
   coordinator.createOperation = async (move) => {
     const partitionId = move.partitionId ?? move.entityId;
+    const entityType = move.entityType || 'partition';
+    const entityId = move.entityId || partitionId;
+    await coordinator.ensureEntityAddLikeCreateLaneAvailable({
+      move,
+      normalizedMoveType: move.type,
+      entityType,
+      entityId,
+      partitionId,
+    });
     const isReplace = move.type === OperationType.REPLACE;
     const sourceReplicaId = isReplace ? move.replicaId || null : null;
     const replicaId = isReplace ?
@@ -137,18 +150,7 @@ function installAuthoritativeServicesRead(coordinator, rowsProvider) {
         success: true,
         source: 'owner_rpc_lane',
         rowSetComplete: true,
-        readAuthorityWitness: {
-          state: 'observed',
-          partitionId: 'services-p1',
-          servingNodeId: 'node-a',
-          servingReplicaId: 'services-p1-r1',
-          role: 'leader',
-          leaderNodeId: 'node-a',
-          term: 1,
-          commitIndex: 1,
-          appliedIndex: 1,
-          observedAtMs: Date.now(),
-        },
+        readAuthorityWitness: buildMockPolicyAuthorityWitness('services-p1'),
         rows: Array.isArray(rows) ?
           rows.map((row) => ({...row})) :
           [],
@@ -641,9 +643,9 @@ test('RebalanceCoordinator - defers REPLACE remove until replacement is voter-re
       nodeId: 'node-d',
       enableTimeouts: false,
       messageRouter: {
-        deliver: async () => {
+        deliver: async (_target, payload, options) => {
           deliveries.push('deliver');
-          return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+          return buildInitiatedDeliveryEnvelope(payload, options);
         },
         getConnectionState: () => 'connected',
         pingNode: async () => true,
@@ -754,9 +756,9 @@ test('RebalanceCoordinator - defers over-replicated REMOVE until quorum is voter
       nodeId: 'node-d',
       enableTimeouts: false,
       messageRouter: {
-        deliver: async () => {
+        deliver: async (_target, payload, options) => {
           deliveries.push('deliver');
-          return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+          return buildInitiatedDeliveryEnvelope(payload, options);
         },
         getConnectionState: () => 'connected',
         pingNode: async () => true,
@@ -1007,9 +1009,9 @@ test('RebalanceCoordinator - dispatches priority REPLACE source removal while ex
       nodeId: TARGET_NODE_ID,
       enableTimeouts: false,
       messageRouter: {
-        deliver: async () => {
+        deliver: async (_target, payload, options) => {
           deliveries.push('deliver');
-          return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+          return buildInitiatedDeliveryEnvelope(payload, options);
         },
         getConnectionState: () => 'connected',
         pingNode: async () => true,

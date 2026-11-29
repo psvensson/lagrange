@@ -481,6 +481,7 @@ async function runReentryCell(cell) {
       operation,
     );
     owner.schedulePriorityRecoveryTargetProgressReentry(snapshot, [operation]);
+    await new Promise((resolve) => setImmediate(resolve));
     return {action, woken: wakes.length > 0, builderWoke};
   } finally {
     await coordinator.shutdown();
