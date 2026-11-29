@@ -158,3 +158,18 @@ export {
   evaluateWorkloadRepresentativeness,
   validateCertificationBar,
 } from './public-path-scale-failure-certification.js';
+
+export {
+  REQUEST_CALL_BRIDGE_DEFAULT_MAX_CONCURRENT_CALLS,
+  REQUEST_CALL_BRIDGE_DEFAULT_MAX_FANOUT_CONCURRENCY,
+  REQUEST_CALL_BRIDGE_FANOUT_BINDING_NAME,
+  REQUEST_CALL_BRIDGE_TRACE_STATUS,
+  createRequestCellCallBridge,
+} from './request-cell-call-bridge.js';
+
+export {
+  SCENARIO_B_RISK_CALL_BINDINGS,
+  SCENARIO_B_RISK_SERVICE_NAMES,
+  compileScenarioBRiskDecisionService,
+  createScenarioBCompiledServiceHarness,
+} from './scenario-b-risk-decision-service.js';
