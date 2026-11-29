@@ -47,7 +47,8 @@ function buildComparativeLandingPage(matrix) {
       'This page lists every comparative claim the benchmark pages have advertised, one cell ' +
         'per configuration and scenario. A cell shows the admission status the evidence ' +
         'supports and the reason codes behind it; a number appears only for a cell admitted ' +
-        'from retained observations.',
+        'from retained observations. Separately labelled research tables report experimental ' +
+        'summaries that are not admitted comparative evidence.',
       'Scenario definitions and the Scenario A semantic gate are contracts, not results: see ' +
         'the related pages below.',
     ],

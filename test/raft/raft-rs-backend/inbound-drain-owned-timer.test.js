@@ -33,6 +33,154 @@ function observedClock(clock = new VirtualTimeSource({startMs: 1000})) {
   return {clock, issued, cleared};
 }
 
+function observeHostTimeouts(context) {
+  const originalSet = RealTimeSource.prototype.setTimeout;
+  const originalClear = RealTimeSource.prototype.clearTimeout;
+  const issued = [];
+  const cleared = [];
+  context.mock.method(RealTimeSource.prototype, 'setTimeout', function(callback, ms, ...args) {
+    const record = {handle: null, ms, fired: false};
+    record.handle = originalSet.call(this, (...values) => {
+      record.fired = true;
+      callback(...values);
+    }, ms, ...args);
+    issued.push(record);
+    return record.handle;
+  });
+  context.mock.method(RealTimeSource.prototype, 'clearTimeout', function(handle) {
+    cleared.push(handle);
+    return originalClear.call(this, handle);
+  });
+  return {issued, cleared};
+}
+
+function freshNativeInboundGroup({partitionId, timeSource}) {
+  const replicaIds = ['host-clock-r1', 'host-clock-r2', 'host-clock-r3'];
+  const options = {partitionId, replicaIds};
+  if (timeSource) options.substrateFor = () => ({timeSource});
+  const cluster = new PartitionNodeCluster(options);
+  const recipient = cluster.replica(replicaIds[1]);
+  const status = recipient.node.readStatus();
+  const sender = cluster.node(replicaIds[0]).readStatus();
+  assert.equal(status.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+  assert.equal(sender.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+  const envelope = coreTrappingAppend({dbFile: recipient.dbFile,
+    groupId: partitionId, status, from: sender.peerId,
+    term: String(Math.max(1, sender.term, status.term))});
+  setCoreFaultInjector(null);
+  return {cluster, recipient, envelope};
+}
+
+async function withNativeInboundGroups(configurations, body) {
+  const groups = [];
+  try {
+    for (const configuration of configurations) {
+      groups.push(freshNativeInboundGroup(configuration));
+    }
+    await body(groups);
+  } finally {
+    setCoreFaultInjector(null);
+    setActualCoreEntryObserver(null);
+    for (const {cluster} of groups) cluster.dispose();
+  }
+}
+
+function admitNativeEnvelopes(groups) {
+  for (const {recipient, envelope} of groups) {
+    const accepted = turnChainValue(recipient.node.step(envelope));
+    assert.notEqual(typeof accepted?.then, 'function');
+    assert.equal(accepted.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    assert.equal(accepted.reason, 'inbound-enqueued');
+  }
+}
+
+function observeNativeSteps(expectedCount) {
+  const steps = [];
+  let finish;
+  const finished = new Promise((resolve) => {
+    finish = resolve;
+  });
+  setActualCoreEntryObserver((event) => {
+    if (event.operation !== 'step') return;
+    steps.push(event.groupId);
+    if (steps.length === expectedCount) finish();
+  });
+  return {steps, finished};
+}
+
+test('default production ports share a host wake and closing one group preserves sibling delivery',
+  {timeout: 10000}, async (context) => withNativeInboundGroups([
+    {partitionId: 'default-host-closed'},
+    {partitionId: 'default-host-live-a'},
+    {partitionId: 'default-host-live-b'},
+  ], async (groups) => {
+    const host = observeHostTimeouts(context);
+    const observed = observeNativeSteps(2);
+    admitNativeEnvelopes(groups);
+    const drains = host.issued.filter((record) => record.ms === 0);
+    assert.equal(drains.length, 1,
+      'default production ports coalesce distinct groups on one real host timer');
+    assert.equal(drains[0].handle.hasRef(), true,
+      'accepted work keeps the actual platform timer referenced');
+    assert.deepEqual(observed.steps, [], 'admission does not step the core inline');
+    assert.equal(groups[0].recipient.node.close().outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    assert.equal(host.cleared.length, 0,
+      'closing one group cannot cancel the siblings\' retained wake');
+    await observed.finished;
+    assert.deepEqual(observed.steps, ['default-host-live-a', 'default-host-live-b'],
+      'the actual host callback steps each live group once and never the closed group');
+    assert.equal(drains[0].fired, true);
+  }));
+
+test('final default-port close cancels the exact shared host timer before any native step',
+  {timeout: 10000}, async (context) => withNativeInboundGroups([
+    {partitionId: 'default-cancel-a'},
+    {partitionId: 'default-cancel-b'},
+  ], async (groups) => {
+    const host = observeHostTimeouts(context);
+    const observed = observeNativeSteps(2);
+    admitNativeEnvelopes(groups);
+    const drains = host.issued.filter((record) => record.ms === 0);
+    assert.equal(drains.length, 1, 'one host timer owns both admitted group wakes');
+    for (const {recipient} of groups) {
+      assert.equal(recipient.node.close().outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    }
+    assert.deepEqual(host.cleared, [drains[0].handle],
+      'the final member cancels the original platform handle exactly once');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(drains[0].fired, false);
+    assert.deepEqual(observed.steps, [], 'no retired opening enters the native core');
+    assert.equal(host.issued.length, 1, 'closed groups acquire no successor wake');
+  }));
+
+test('explicit node clocks remain isolated from each other and the default host clock',
+  {timeout: 10000}, async (context) => {
+    const first = observedClock();
+    const second = observedClock();
+    await withNativeInboundGroups([
+      {partitionId: 'explicit-host-a', timeSource: first.clock},
+      {partitionId: 'explicit-host-b', timeSource: second.clock},
+      {partitionId: 'default-host-isolated'},
+    ], async (groups) => {
+      const host = observeHostTimeouts(context);
+      const observed = observeNativeSteps(3);
+      admitNativeEnvelopes(groups);
+      assert.equal(first.clock.pendingTimerCount(), 1);
+      assert.equal(second.clock.pendingTimerCount(), 1);
+      assert.equal(host.issued.filter((record) => record.ms === 0).length, 1);
+      first.clock.advance(0);
+      assert.deepEqual(observed.steps, ['explicit-host-a']);
+      assert.equal(first.clock.pendingTimerCount(), 0);
+      assert.equal(second.clock.pendingTimerCount(), 1);
+      second.clock.advance(0);
+      assert.deepEqual(observed.steps, ['explicit-host-a', 'explicit-host-b']);
+      assert.equal(second.clock.pendingTimerCount(), 0);
+      await observed.finished;
+      assert.deepEqual(observed.steps,
+        ['explicit-host-a', 'explicit-host-b', 'default-host-isolated']);
+    });
+  });
+
 async function withAcceptedFollower(partitionId, body, createClock = observedClock) {
   const replicaIds = ['timer-r1', 'timer-r2', 'timer-r3'];
   const clocks = new Map(replicaIds.map((id) => [id, createClock()]));
