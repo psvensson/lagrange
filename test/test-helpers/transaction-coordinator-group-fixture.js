@@ -194,6 +194,26 @@ function createCoordinatorGateway(store, hold) {
   return gateway;
 }
 
+function installPreparedParticipantHoldHook(engine, hold) {
+  if (typeof hold?.beforeMutation !== 'function') return;
+  const persistParticipantRow =
+    engine.persistDistributedTransactionParticipantRow.bind(engine);
+  engine.persistDistributedTransactionParticipantRow = async (record) => {
+    if (record?.status === 'PREPARED') {
+      await hold.beforeMutation({
+        tableName: TABLES.SQL_TRANSACTION_PARTICIPANTS,
+        row: {
+          participant_id: record.participantId,
+          transaction_id: record.transactionId,
+          partition_id: record.partitionId,
+          status: record.status,
+        },
+      });
+    }
+    return persistParticipantRow(record);
+  };
+}
+
 /**
  * Form the group and run `body` with the fixture's context.
  * @param {string} name - Names the partition (and its table).
@@ -289,24 +309,7 @@ async function withTransactionGroup(name, body) {
             ...(options.localReplicas ?? [])])} : {}),
         ...(options.nowFn ? {nowFn: options.nowFn} : {})});
       engine.coordinatorStore = gateway;
-      if (typeof options.hold?.beforeMutation === 'function') {
-        const persistParticipantRow =
-          engine.persistDistributedTransactionParticipantRow.bind(engine);
-        engine.persistDistributedTransactionParticipantRow = async (record) => {
-          if (record?.status === 'PREPARED') {
-            await options.hold.beforeMutation({
-              tableName: TABLES.SQL_TRANSACTION_PARTICIPANTS,
-              row: {
-                participant_id: record.participantId,
-                transaction_id: record.transactionId,
-                partition_id: record.partitionId,
-                status: record.status,
-              },
-            });
-          }
-          return persistParticipantRow(record);
-        };
-      }
+      installPreparedParticipantHoldHook(engine, options.hold);
       engines.push(engine);
       return engine;
     },

@@ -909,7 +909,6 @@
   "src/rebalancer/replica-operation-repository-read-methods.js::Async method 'queryAuthoritativeOperationVisibilityObservation'#1": 52,
   "src/rebalancer/replica-operation-repository-read-methods.js::Async method 'queryExistingInFlightOperation'#1": 17,
   "src/rebalancer/replica-operation-repository-read-methods.js::Method 'buildReplicaOperationReadParticipationFailure'#1": 14,
-  "src/rebalancer/replica-operation-repository-retained-placement-repair.js::Async method 'submitRetainedPlacementRepairAttempt'#1": 13,
   "src/rebalancer/replica-operation-repository-row-methods.js::Function 'decodeReplicaOperationRow'#1": 20,
   "src/rebalancer/replica-operation-repository-row-methods.js::Method 'resolveOperationOwnerNodeId'#1": 28,
   "src/rebalancer/replica-operation-repository-visibility-methods.js::Method 'buildOperationVisibilityObservation'#1": 13,
