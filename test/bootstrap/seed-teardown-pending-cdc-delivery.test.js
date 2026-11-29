@@ -138,8 +138,11 @@ test('the seed teardown completes when the latency topology stops inside a ' +
   await resumeFixtureParticipantAdmission(partition);
   const sourceMessageGroup = createDurableSourceMessageGroupService(SOURCE_GROUP_ID);
   await partition.subscribeToCDCWithHandshake(
-    (events, deliveryContext) => bridge.propagatePartitionCDCEvent(
-      sourceMessageGroup, events, deliveryContext),
+    Object.assign(
+      (events, deliveryContext) => bridge.propagatePartitionCDCEvent(
+        sourceMessageGroup, events, deliveryContext),
+      {getCDCPropagationService: () => sourceMessageGroup},
+    ),
     {subscriberId: 'seed-hydration'});
   const handler = new ReplicaHandler({
     nodeId: NODE_ID,

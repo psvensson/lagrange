@@ -103,6 +103,7 @@ const DRIVE_STATE_IN_A_LEADING_LANE = Object.freeze({
   [DRIVE.SHUTDOWN]: false,
   [DRIVE.NO_SUBSCRIBERS]: false,
   [DRIVE.NO_LEDGER]: false,
+  [DRIVE.NOT_RECORDED]: false,
 });
 // Flush states, by the same rule: the driver commits every proposed
 // CDC_DELIVERED, so a refused, unknown or unproposable flush is a failure.

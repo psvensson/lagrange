@@ -392,11 +392,11 @@ function assignRetainedPlacementRepairMethods(Repository) {
       if (binding.state === BINDING.REMOTE) {
         this.recordRetainedRepairCustody(attempt, answer, binding);
       }
-      const committed = isCommittedRepairAnswer(answer, attempt);
-      if (!committed && attempt.custody.state === CUSTODY.DELEGATED) return false;
-      if (answer.committed === true && !committed) return this.retainUnknownRepairOutcome(attempt);
-      if (!committed) {
-        return this.retainUncommittedRepairAnswer(attempt, answer, releaseSequence, binding);
+      if (!isCommittedRepairAnswer(answer, attempt)) {
+        if (attempt.custody.state === CUSTODY.DELEGATED) return false;
+        return answer.committed === true ?
+          this.retainUnknownRepairOutcome(attempt) :
+          this.retainUncommittedRepairAnswer(attempt, answer, releaseSequence, binding);
       }
       attempt.minimumLedgerIndex = Math.max(attempt.minimumLedgerIndex, answer.logIndex);
       attempt.minimumLedgerTerm = Math.max(attempt.minimumLedgerTerm, answer.term);
@@ -531,8 +531,7 @@ function assignRetainedPlacementRepairMethods(Repository) {
       if (row) {
         const operation = this.rowToOperation(row);
         const exact = operation.createdAt === attempt.operation.createdAt &&
-          (this.isReplicaOperationUpdateSatisfied(attempt.operation, operation) ||
-            this.isAppliedReplicaOperationWriteVisible(attempt.operation, operation));
+          this.isReplicaOperationUpdateSatisfied(attempt.operation, operation);
         return {state: exact ? DECISION.EXACT : DECISION.CHANGED, operation,
           observedTerm: authority.witness.term};
       }

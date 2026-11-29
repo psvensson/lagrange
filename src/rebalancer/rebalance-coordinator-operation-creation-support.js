@@ -609,26 +609,18 @@ const operationCreationSupportMethods = {
       }
       copyLimits = await this.resolveAdaptiveCopyLimitsForMove(placementMove, partitionId);
     };
-    const buildFreshStatement = () => {
-      const statement = buildPlacementAdmissionStatement(
-        {partitionId, placementClass, repair: Boolean(move.repair), move: placementMove},
-        {
-          sourceNodeId: resolvedSourceNodeId,
-          repairWaitingSourceNodeIds: new Set(),
-          formationLatchEpoch,
-          membershipPublicationEpoch: move.membershipPublicationEpoch ?? null,
-          positions: move?.positions || {},
-          kSrc: copyLimits.kSrc,
-          kTgt: copyLimits.kTgt,
-        },
-      );
-      return move.deferDispatchUntilBootstrapTopology === true ?
-        Object.freeze({
-          ...statement,
-          dispatchHold: OPERATION_METADATA_KEY.BOOTSTRAP_TOPOLOGY_DISPATCH_DEFERRED,
-        }) :
-        statement;
-    };
+    const buildFreshStatement = () => buildPlacementAdmissionStatement(
+      {partitionId, placementClass, repair: Boolean(move.repair), move: placementMove},
+      {
+        sourceNodeId: resolvedSourceNodeId,
+        repairWaitingSourceNodeIds: new Set(),
+        formationLatchEpoch,
+        membershipPublicationEpoch: move.membershipPublicationEpoch ?? null,
+        positions: move?.positions || {},
+        kSrc: copyLimits.kSrc,
+        kTgt: copyLimits.kTgt,
+      },
+    );
     return this.commitSingleCreatedPlacementOperation(
       context, null, resolvePartitionPlacementIntentKey(context),
       {prepareFreshPlacement, buildFreshStatement},

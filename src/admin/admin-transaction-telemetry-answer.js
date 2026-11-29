@@ -137,12 +137,14 @@ function parseTransactionTelemetryCursor(query = {}) {
   const raw = query?.[PARAM.SINCE_SEQUENCE];
   const sinceSequence = raw === undefined ? 0 : parseCursorInteger(raw);
   if (!Number.isSafeInteger(sinceSequence)) return null;
-  if (sinceSequence === 0) return {sinceSequence, bootIncarnation: 0, telemetryEpoch: 0};
+  if (sinceSequence === 0) return {sinceSequence, bootIncarnation: null, telemetryEpoch: null};
   const bootIncarnation = parseCursorInteger(query[PARAM.BOOT_INCARNATION]);
   const telemetryEpoch = parseCursorInteger(query[PARAM.TELEMETRY_EPOCH]);
-  return Number.isSafeInteger(bootIncarnation) && bootIncarnation > 0 &&
-    Number.isSafeInteger(telemetryEpoch) && telemetryEpoch > 0 ?
-    {sinceSequence, bootIncarnation, telemetryEpoch} : null;
+  if (!Number.isSafeInteger(bootIncarnation) || bootIncarnation <= 0 ||
+      !Number.isSafeInteger(telemetryEpoch) || telemetryEpoch <= 0) {
+    return null;
+  }
+  return {sinceSequence, bootIncarnation, telemetryEpoch};
 }
 
 // A cursor above 0 read in another window would page an unrelated ring; one

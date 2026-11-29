@@ -98,6 +98,8 @@ function unmappedCodesOf(vocabularies) {
 const PINNED_DEFINITE_ANSWERS = Object.freeze(new Map([
   [PLACEMENT_ADMISSION_ERROR.ORIGIN, 'a command from another origin is never this owner\'s'],
   [PLACEMENT_ADMISSION_ERROR.BYTES, 'invalid or colliding bytes never become valid by waiting'],
+  [PLACEMENT_ADMISSION_ERROR.EXPLICIT_REPLICA,
+    'an explicit physical replica id on ADD/REPLACE is never admissible'],
   [PLACEMENT_ADMISSION_ERROR.TARGET, 'a command for another table never becomes this table\'s'],
   [PLACEMENT_ADMISSION_ERROR.REMOVE_INTENT_UNSCOPED, 'an unscoped REMOVE stays unscoped'],
   [PLACEMENT_ADMISSION_ERROR.RESULT, 'a settled record whose result is unreadable stays so'],
