@@ -124,15 +124,40 @@ function connectionOf(run, deployment) {
     {endpoint, credentials: access};
 }
 
+function researchTelemetryNodesOf(manifest, deployment, setupFailure) {
+  if (setupFailure || manifest?.plan?.profileClass !== BENCHMARK_PROFILE_CLASS.RESEARCH) {
+    return {telemetryNodes: [], telemetryNodeAddresses: []};
+  }
+  const roles = arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node');
+  const telemetryNodes = [];
+  const telemetryNodeAddresses = [];
+  roles.forEach((r, idx) => {
+    const address = r?.address ?? r?.host ?? '';
+    if (typeof address !== 'string' || address === '') return;
+    const nodeId = r?.nodeId ?? r?.name ?? r?.containerId ?? (address || `node-${idx + 1}`);
+    telemetryNodes.push({nodeId, address});
+    if (!arrayIncludes(telemetryNodeAddresses, address)) {
+      telemetryNodeAddresses.push(address);
+    }
+  });
+  return {telemetryNodes, telemetryNodeAddresses};
+}
+
 /**
  * The B1 request for one manifest run against one deployment. A run whose
  * deployment never became ready carries the deployer's setup failure and no
  * connection: B1 records it unopened.
  */
 function workloadRequestOf({run, manifest, deployment, evidenceDir, setupFailure = null}) {
+  const {telemetryNodes, telemetryNodeAddresses} = researchTelemetryNodesOf(
+    manifest,
+    deployment,
+    setupFailure,
+  );
   return {targetId: run.targetId, system: run.system, scenario: run.scenario,
     subkind: run.workloadSubkind,
     ...(setupFailure ? {setupFailure} : {connection: connectionOf(run, deployment)}),
+    ...(telemetryNodes.length > 0 ? {telemetryNodes, telemetryNodeAddresses} : {}),
     plan: {offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
       orderIndex: run.orderIndex,
       sweepPlanSha256: manifest.plan.sweepPlanDigest ?
@@ -576,6 +601,8 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
       placement,
       loadGenerator: await recordedLoadGenerator({describeLoadGenerator, clientHost,
         productHosts, generator: record.loadGenerator}),
+      ...(record.windowAlignedTelemetry ?
+        {windowAlignedTelemetry: record.windowAlignedTelemetry} : {}),
       cleanup: record.cleanup,
       events: [],
       failure: outcome.failure ?? null,

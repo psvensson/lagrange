@@ -133,6 +133,9 @@ async function executeBenchmarkWorkload(request = {}) {
     drivers: request.drivers,
     runtime: request.runtime,
     evidenceDir: request.evidenceDir,
+    ...(Array.isArray(request.telemetryNodes) ? {telemetryNodes: request.telemetryNodes} : {}),
+    ...(Array.isArray(request.telemetryNodeAddresses) ?
+      {telemetryNodeAddresses: request.telemetryNodeAddresses} : {}),
   });
   return Object.freeze({
     ...base,
@@ -141,6 +144,8 @@ async function executeBenchmarkWorkload(request = {}) {
     plan: run.plan,
     deployment: run.deployment,
     observations: run.observations,
+    ...(run.windowAlignedTelemetry ?
+      {windowAlignedTelemetry: run.windowAlignedTelemetry} : {}),
     correctness: run.correctness,
     cleanup: run.cleanup,
   });

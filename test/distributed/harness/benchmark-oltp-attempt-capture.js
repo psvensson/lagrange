@@ -92,6 +92,8 @@ function createAttemptTrace() {
     productAnsweredError: false,
     endpoint: null,
     serverConnectionId: null,
+    sessionId: null,
+    transactionId: null,
   };
 }
 
@@ -168,6 +170,9 @@ async function traceStatement(connection, sql, send) {
   trace.connections.add(connection);
   trace.endpoint = connection.endpoint;
   trace.serverConnectionId = connection.serverConnectionId;
+  if (connection.serverSessionId && !trace.sessionId) {
+    trace.sessionId = connection.serverSessionId;
+  }
   const word = controlWord(sql);
   if (word === TRANSACTION_CONTROL.COMMIT) trace.commitSent = true;
   const statement = {sql: String(sql), status: STATEMENT_STATUS.PENDING};
@@ -178,6 +183,12 @@ async function traceStatement(connection, sql, send) {
   const settle = (status) => {
     entry[END_INDEX] = performance.now();
     entry[STATUS_INDEX] = status;
+    if (connection.serverSessionId && !trace.sessionId) {
+      trace.sessionId = connection.serverSessionId;
+    }
+    if (connection.currentTransactionId && !trace.transactionId) {
+      trace.transactionId = connection.currentTransactionId;
+    }
   };
   try {
     const result = await send();
@@ -229,6 +240,8 @@ function createLifecycle(registry, family, open, closeInner, destroyInner) {
     inTransaction: false,
     endpoint: null,
     serverConnectionId: null,
+    serverSessionId: null,
+    currentTransactionId: null,
     async ensureOpen(word) {
       if (connection.inner && !connection.destroyed) return;
       if (connection.destroyed && word !== TRANSACTION_CONTROL.BEGIN) {
@@ -247,6 +260,8 @@ function createLifecycle(registry, family, open, closeInner, destroyInner) {
       if (connection.destroyed || !connection.inner) return;
       connection.destroyed = true;
       connection.inTransaction = false;
+      connection.serverSessionId = null;
+      connection.currentTransactionId = null;
       registry.destroyed += 1;
       destroyInner(connection.inner, registry);
       connection.inner = null;
@@ -276,12 +291,35 @@ function destroyPgInner(inner, registry) {
   Promise.resolve(inner.end()).catch((error) => recordDestroyFailure(registry, error));
 }
 
+function handlePgParameterStatus(target, msg) {
+  const name = msg?.parameterName;
+  const value = typeof msg?.parameterValue === 'string' && msg.parameterValue !== '' ?
+    msg.parameterValue : null;
+  const trace = attemptStorage.getStore();
+  if (name === 'lagrange.session_id') {
+    target.serverSessionId = value;
+    if (trace && value) trace.sessionId = value;
+  } else if (name === 'lagrange.transaction_id') {
+    target.currentTransactionId = value;
+    if (trace) trace.transactionId = value || trace.transactionId;
+  }
+}
+
+function attachPgParameterStatusListener(inner, target) {
+  const conn = inner?.connection;
+  if (!conn || typeof conn.on !== 'function' || conn.lagrangeParamListenerAttached) return;
+  conn.lagrangeParamListenerAttached = true;
+  conn.on('parameterStatus', (msg) => handlePgParameterStatus(target, msg));
+}
+
 // pg-protocol clients (Lagrange public PG wire, PostgreSQL).
 function createTrackedPgClientFactory(baseFactory, registry) {
   return (options) => {
     const connection = createLifecycle(registry, WIRE_FAMILY.PGWIRE, async (target) => {
       const inner = baseFactory(options);
+      attachPgParameterStatusListener(inner, target);
       await inner.connect();
+      attachPgParameterStatusListener(inner, target);
       target.inner = inner;
       target.endpoint = endpointLabel(options);
       target.serverConnectionId = Number.isInteger(inner.processID) ? inner.processID : null;
@@ -294,6 +332,7 @@ function createTrackedPgClientFactory(baseFactory, registry) {
         const word = controlWord(sql);
         return (await traceStatement(connection, sql, async () => {
           await connection.ensureOpen(word);
+          if (word === TRANSACTION_CONTROL.BEGIN) connection.currentTransactionId = null;
           const result = await connection.inner.query(sql, parameters);
           connection.track(word);
           return {raw: result, value: result};
@@ -366,6 +405,8 @@ function attemptEvidenceOf(trace) {
   return Object.freeze({
     endpoint: trace.endpoint,
     serverConnectionId: trace.serverConnectionId,
+    sessionId: trace.sessionId ?? null,
+    transactionId: trace.transactionId ?? null,
     commitSent: trace.commitSent,
     productAnsweredError: trace.productAnsweredError,
     statements: Object.freeze(arrayMap(trace.statements, (statement) =>

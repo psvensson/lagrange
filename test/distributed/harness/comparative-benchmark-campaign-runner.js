@@ -581,12 +581,14 @@ async function attachResearchTransactionTelemetry({
   deadlineAtMs,
 }) {
   if (!research || typeof deps.collectTransactionTelemetryWindow !== 'function') return;
+  const windowAlignedTelemetry = attempt?.workload?.windowAlignedTelemetry ?? null;
   const transactionTelemetry = await withAttempt(attempt, () =>
     deps.collectTransactionTelemetryWindow({
       run,
       manifest,
       deployment,
       preWindowCursor,
+      windowAlignedTelemetry,
       signal,
       deadlineAtMs,
     }));

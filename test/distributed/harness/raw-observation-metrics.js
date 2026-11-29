@@ -10,8 +10,11 @@ import {
 } from './benchmark-operation-outcome.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
 import {
+  AGGREGATION_METHOD_MEDIAN,
+  aggregateStrategyClientStatementsAndRetries,
   aggregateStrategyExecutionLatencyByKind,
   deriveExecutionLatencyByKind,
+  summarizeClientStatementsAndRetries,
   summarizeStrategyTransactionTelemetry,
   summarizeTrialTransactionTelemetry,
 } from './raw-observation-transaction-telemetry.js';
@@ -250,12 +253,40 @@ function requestExecutionElapsedOf(request) {
   return null;
 }
 
-function deriveExecutionLatencyQuantiles(requests) {
+function requestQueueDelayOf(request) {
+  if (numberIsFinite(request?.queueDelayMs)) return request.queueDelayMs;
+  if (numberIsFinite(request?.executionStartedAtMs) && numberIsFinite(request?.intendedStartMs)) {
+    return Math.max(0, request.executionStartedAtMs - request.intendedStartMs);
+  }
+  return null;
+}
+
+function requestEndToEndLatencyOf(request) {
+  if (numberIsFinite(request?.latencyMs)) return request.latencyMs;
+  if (numberIsFinite(request?.completedAtMs) && numberIsFinite(request?.intendedStartMs)) {
+    return Math.max(0, request.completedAtMs - request.intendedStartMs);
+  }
+  return null;
+}
+
+function deriveCommittedRequestQuantiles(requests, extractor) {
   if (!arrayIsArray(requests)) return null;
   const committed = arrayFilter(requests, (r) => r?.outcome === OPERATION_OUTCOME.COMMITTED);
-  const samples = arrayFilter(arrayMap(committed, requestExecutionElapsedOf), numberIsFinite);
+  const samples = arrayFilter(arrayMap(committed, extractor), numberIsFinite);
   if (samples.length === 0) return null;
   return quantiles(summarizeOltpBaselineLatencies(samples));
+}
+
+function deriveExecutionLatencyQuantiles(requests) {
+  return deriveCommittedRequestQuantiles(requests, requestExecutionElapsedOf);
+}
+
+function deriveQueueDelayLatencyQuantiles(requests) {
+  return deriveCommittedRequestQuantiles(requests, requestQueueDelayOf);
+}
+
+function deriveEndToEndLatencyQuantiles(requests) {
+  return deriveCommittedRequestQuantiles(requests, requestEndToEndLatencyOf);
 }
 
 function accumulateAttemptTimeline(attempt, isCommitted, totals, byCatalogIndex) {
@@ -515,8 +546,10 @@ function summarizeTrialRecord(run, index, totalTrials) {
   const observations = run ? run.observations : null;
   const requests = observations ? observations[OBSERVATIONS_FIELD.REQUESTS] : null;
   const executionLatencyMs = deriveExecutionLatencyQuantiles(requests);
+  const queueDelayLatencyMs = deriveQueueDelayLatencyQuantiles(requests);
   const executionLatencyByKind = deriveExecutionLatencyByKind(requests);
   const transactionTelemetry = summarizeTrialTransactionTelemetry(observations);
+  const clientStatementAndRetrySummary = summarizeClientStatementsAndRetries(observations);
   const endToEndLatencyMs = metrics ? metrics.latencyMs : null;
   const committedPerSec = metrics ? metrics.committedPerSec : null;
   return {
@@ -529,9 +562,11 @@ function summarizeTrialRecord(run, index, totalTrials) {
     latencyMs: endToEndLatencyMs,
     endToEndLatencyMs,
     executionLatencyMs,
+    queueDelayLatencyMs,
     executionLatencyByKind,
     attemptLatencyMs: metrics ? metrics.attemptLatencyMs : null,
     statementTimeline: summarizeStatementTimeline(observations),
+    clientStatementAndRetrySummary,
     roundTrip: summarizeTrialRoundTrip(observations?.network?.roundTrip),
     ...(transactionTelemetry ? {transactionTelemetry} : {}),
   };
@@ -560,8 +595,66 @@ function summarizePlacementEpochs(trials) {
   };
 }
 
-function buildStrategyBucketSummary(strategyId, group) {
-  const completed = arrayFilter(group, (t) => t.state === COMPLETED_STATUS);
+function buildMedianQuantileSummary(quantileEntries) {
+  const valid = arrayFilter(quantileEntries, Boolean);
+  const samples = valid.reduce((sum, e) => sum + (e.samples ?? 0), 0);
+  if (samples === 0) return null;
+  return {
+    aggregationMethod: AGGREGATION_METHOD_MEDIAN,
+    samples,
+    p50: numericMedian(arrayMap(valid, (e) => e.p50)),
+    p95: numericMedian(arrayMap(valid, (e) => e.p95)),
+    p99: numericMedian(arrayMap(valid, (e) => e.p99)),
+  };
+}
+
+function collectPooledRequests(completedEntries) {
+  const pooled = [];
+  for (const entry of completedEntries) {
+    const reqs = entry.run?.observations?.[OBSERVATIONS_FIELD.REQUESTS];
+    if (!arrayIsArray(reqs)) continue;
+    for (const r of reqs) arrayPush(pooled, r);
+  }
+  return pooled;
+}
+
+function buildStrategyLatencyFields(completed, pooledRequests) {
+  const executionLatencyMs = buildMedianQuantileSummary(
+    arrayMap(completed, (t) => t.executionLatencyMs),
+  );
+  const endToEndLatencyMs = buildMedianQuantileSummary(
+    arrayMap(completed, (t) => t.endToEndLatencyMs),
+  );
+  const queueDelayLatencyMs = buildMedianQuantileSummary(
+    arrayMap(completed, (t) => t.queueDelayLatencyMs),
+  );
+  return {
+    aggregationMethod: AGGREGATION_METHOD_MEDIAN,
+    medianExecutionP50Ms: executionLatencyMs?.p50 ?? null,
+    medianExecutionP95Ms: executionLatencyMs?.p95 ?? null,
+    medianExecutionP99Ms: executionLatencyMs?.p99 ?? null,
+    executionLatencyMs,
+    executionLatencyByKind: aggregateStrategyExecutionLatencyByKind(completed),
+    medianLatencyP50Ms: endToEndLatencyMs?.p50 ?? null,
+    medianLatencyP95Ms: endToEndLatencyMs?.p95 ?? null,
+    medianLatencyP99Ms: endToEndLatencyMs?.p99 ?? null,
+    endToEndLatencyMs,
+    medianQueueDelayP50Ms: queueDelayLatencyMs?.p50 ?? null,
+    medianQueueDelayP95Ms: queueDelayLatencyMs?.p95 ?? null,
+    medianQueueDelayP99Ms: queueDelayLatencyMs?.p99 ?? null,
+    queueDelayLatencyMs,
+    pooledExecutionLatencyMs: deriveExecutionLatencyQuantiles(pooledRequests),
+    pooledEndToEndLatencyMs: deriveEndToEndLatencyQuantiles(pooledRequests),
+    pooledQueueDelayLatencyMs: deriveQueueDelayLatencyQuantiles(pooledRequests),
+    pooledExecutionLatencyByKind: deriveExecutionLatencyByKind(pooledRequests),
+  };
+}
+
+function buildStrategyBucketSummary(strategyId, groupEntries) {
+  const group = arrayMap(groupEntries, (e) => e.trial);
+  const completedEntries = arrayFilter(groupEntries, (e) => e.trial.state === COMPLETED_STATUS);
+  const completed = arrayMap(completedEntries, (e) => e.trial);
+  const pooledRequests = collectPooledRequests(completedEntries);
   const parameters = group[0]?.strategy?.parameters ?? {};
   const transactionTelemetry = summarizeStrategyTransactionTelemetry(completed);
   return {
@@ -571,34 +664,31 @@ function buildStrategyBucketSummary(strategyId, group) {
     trialCount: group.length,
     completedTrialCount: completed.length,
     meanCommittedPerSec: numericMean(arrayMap(completed, (t) => t.committedPerSec)),
-    medianExecutionP50Ms: numericMedian(arrayMap(completed, (t) => t.executionLatencyMs?.p50)),
-    medianExecutionP95Ms: numericMedian(arrayMap(completed, (t) => t.executionLatencyMs?.p95)),
-    medianExecutionP99Ms: numericMedian(arrayMap(completed, (t) => t.executionLatencyMs?.p99)),
-    executionLatencyByKind: aggregateStrategyExecutionLatencyByKind(completed),
-    medianLatencyP50Ms: numericMedian(arrayMap(completed, (t) => t.endToEndLatencyMs?.p50)),
-    medianLatencyP95Ms: numericMedian(arrayMap(completed, (t) => t.endToEndLatencyMs?.p95)),
-    medianLatencyP99Ms: numericMedian(arrayMap(completed, (t) => t.endToEndLatencyMs?.p99)),
+    ...buildStrategyLatencyFields(completed, pooledRequests),
     totalCommitted: completed.reduce((acc, t) => acc + (t.accounting?.committed ?? 0), 0),
     totalRetryableConflicts: completed.reduce(
       (acc, t) => acc + (t.accounting?.retryableConflicts ?? 0), 0),
     totalDiscardedStatementElapsedMs: round(completed.reduce(
       (acc, t) => acc + (t.statementTimeline?.discardedStatementElapsedMs ?? 0), 0)),
+    clientStatementAndRetrySummary: aggregateStrategyClientStatementsAndRetries(completed),
     ...(transactionTelemetry ? {transactionTelemetry} : {}),
   };
 }
 
-function summarizeByStrategy(trials) {
+function summarizeByStrategy(trials, runs = []) {
   const byId = new Map();
-  for (const trial of trials) {
+  for (let i = 0; i < trials.length; i += 1) {
+    const trial = trials[i];
+    const run = runs[i] ?? null;
     const id = trial.strategy?.strategyId;
     if (!id) continue;
     const list = byId.get(id) ?? [];
-    arrayPush(list, trial);
+    arrayPush(list, {trial, run});
     byId.set(id, list);
   }
   const summaries = [];
-  for (const [strategyId, group] of byId.entries()) {
-    arrayPush(summaries, buildStrategyBucketSummary(strategyId, group));
+  for (const [strategyId, groupEntries] of byId.entries()) {
+    arrayPush(summaries, buildStrategyBucketSummary(strategyId, groupEntries));
   }
   return summaries;
 }
@@ -680,7 +770,7 @@ function summarizeResearchSession(input) {
     stoppedReason: resolveStoppedReason(runs),
     trials,
     placementEpochs: summarizePlacementEpochs(trials),
-    byStrategy: summarizeByStrategy(trials),
+    byStrategy: summarizeByStrategy(trials, runs),
     drift: summarizeTrialDrift(trials),
   });
 }

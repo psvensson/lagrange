@@ -83,6 +83,10 @@ import {
   OLTP_SCENARIO_A_SEMANTIC_PROFILE,
   hashScenarioASemanticProfile,
 } from './oltp-scenario-a-semantic-profile.js';
+import {
+  captureWindowAlignedPostMeasurementDiagnostics,
+  captureWindowAlignedPreMeasurementCursor,
+} from './raw-observation-transaction-telemetry.js';
 
 const arrayEvery = Function.call.bind(Array.prototype.every);
 
@@ -375,7 +379,8 @@ function unissuedMeasurement(workloadPlan, rate, startedAtIso) {
 }
 
 async function measure(context) {
-  const {adapter, outcomeAdapter, system, workloadPlan, rate, runtime, evidence} = context;
+  const {adapter, outcomeAdapter, system, workloadPlan, rate, runtime, evidence,
+    telemetryNodes} = context;
   const warmupOps = interleaveOltpWorkerPhase(workloadPlan.workers, 'warmup');
   let warmup = null;
   if (warmupOps.length > 0) {
@@ -389,9 +394,17 @@ async function measure(context) {
     }
   }
   const before = await observeOltpStateSnapshot(() => system.snapshot(adapter));
+  const preAlignedTelemetry = await captureWindowAlignedPreMeasurementCursor(
+    telemetryNodes,
+    runtime,
+  );
   const operations = interleaveOltpWorkerPhase(workloadPlan.workers, 'measurement');
   const step = await runOpenLoopOltpStep(outcomeAdapter, operations,
     stepOptions(rate, operations, runtime, evidence));
+  const windowAlignedTelemetry = await captureWindowAlignedPostMeasurementDiagnostics(
+    preAlignedTelemetry,
+    runtime,
+  );
   const abortedInFlight = step.watchdog.fired ? outcomeAdapter.abortInFlight() : 0;
   const after = await observeOltpStateSnapshot(() => system.snapshot(adapter));
   return {
@@ -401,6 +414,7 @@ async function measure(context) {
     step,
     plannedOffered: operations.length,
     abortedInFlight,
+    ...(windowAlignedTelemetry ? {windowAlignedTelemetry} : {}),
     reconciliation: reconcileOltpFinalState(step.records, before, after,
       workloadPlan.config.scale),
   };
@@ -525,10 +539,12 @@ async function openAndMeasure(options, context) {
   // An unverified seed is never warmed up or measured: every planned request
   // stays unissued under the typed outcome.
   const verification = await verifySeed(loaded, null);
+  const telemetryNodes = options.telemetryNodes ?? options.telemetryNodeAddresses ?? null;
   const measured = verification.status === OLTP_DATASET_VERIFICATION_STATUS.VERIFIED ?
     await measure({adapter, startedAtIso,
       outcomeAdapter: createBenchmarkOutcomeAdapter(adapter, registry), system, workloadPlan,
-      rate, runtime: options.runtime || {}, evidence: {evidenceDir: options.evidenceDir}}) :
+      rate, runtime: options.runtime || {}, evidence: {evidenceDir: options.evidenceDir},
+      telemetryNodes}) :
     {status: RUN_STATUS.SEED_UNVERIFIED, setup: null, warmup: null, step: null,
       reconciliation: null, unissued: unissuedMeasurement(workloadPlan, rate, startedAtIso)};
   return {system, adapter, loaded, verification, measured,
@@ -564,6 +580,8 @@ async function executeScenarioARun(options) {
       }),
     }),
     observations: observationsOf(measured, registry, profile.profileClass, timingCalibration),
+    ...(measured.windowAlignedTelemetry ?
+      {windowAlignedTelemetry: measured.windowAlignedTelemetry} : {}),
     correctness: Object.freeze({
       semanticGate: null,
       // An unobserved snapshot leaves no final state; the reason is kept.

@@ -43,9 +43,22 @@ import {
 import {
   FAILURE_CLASS,
   OPERATION_OUTCOME,
+  buildBenchmarkAttemptRecord,
   validateBenchmarkAccounting,
 } from '../benchmark-operation-outcome.js';
+import {
+  createBenchmarkConnectionRegistry,
+  createBenchmarkOutcomeAdapter,
+  createTrackedPgClientFactory,
+} from '../benchmark-oltp-attempt-capture.js';
 import {summarizeResearchSession} from '../raw-observation-metrics.js';
+import {
+  COMMIT_SUB_PHASE_KEYS,
+  captureWindowAlignedPostMeasurementDiagnostics,
+  captureWindowAlignedPreMeasurementCursor,
+  joinClientRequestsToServerTelemetry,
+  summarizeTrialTransactionTelemetry,
+} from '../raw-observation-transaction-telemetry.js';
 import {
   CLOSURE_STATUS,
   computeRunObservationsDigest,
@@ -1289,12 +1302,13 @@ describe('warm-cluster research session loop', () => {
     const tt1 = t1.transactionTelemetry;
     assert.equal(tt1.status, 'measured');
     assert.deepEqual(tt1.joinSummary, {
-      totalServerSamples: reqCountPerTrial + 1,
-      warmupServerSamples: 1,
-      measurementServerSamples: reqCountPerTrial,
-      joinedRequests: reqCountPerTrial,
-      unmatchedRequests: 0,
-      withoutSampleCount: 1,
+      totalClientAttempts: reqCountPerTrial, exactJoinedAttempts: reqCountPerTrial,
+      ambiguousAttempts: 0, unmatchedAttempts: 0, joinedAttempts: reqCountPerTrial,
+      joinedAttemptsByOutcome: {committed: reqCountPerTrial, rolledBack: 0},
+      totalServerSamples: reqCountPerTrial + 1, warmupServerSamples: 1,
+      measurementServerSamples: reqCountPerTrial, joinedRequests: reqCountPerTrial,
+      exactJoinedRequests: reqCountPerTrial, ambiguousRequests: 0,
+      unmatchedRequests: 0, withoutSampleCount: 1,
     });
     assert.ok(tt1.observerOverhead.totalAnswerBuildMs > 0);
     assert.ok(tt1.observerOverhead.totalObservationCountDelta > 0);
@@ -1306,6 +1320,8 @@ describe('warm-cluster research session loop', () => {
       t2.transactionTelemetry.metadataPersistMsPerCommittedTx.meanTotalMs);
     assert.equal(tt1.phaseTimingsMs.COMMIT.samples, reqCountPerTrial);
     assert.equal(tt1.commitSubPhaseTimingsMs.PREPARE_FANOUT.mean, 6);
+    assert.equal(tt1.commitSubPhaseTimingsMs.PREPARE_FANOUT.meanPerCommitMs, 6);
+    assert.equal(tt1.commitSubPhaseTimingsMs.ROLLBACK_FANOUT.meanPerCommitMs, 0);
     assert.equal(t2.transactionTelemetry.commitSubPhaseTimingsMs.PREPARE_FANOUT.mean, 3);
     assert.equal(tt1.commitSubPhaseTimingsMs.commitUnattributedMs.mean, 1);
     assert.equal(tt1.byOperationKind.new_order.executionLatencyMs.p50, 50);
@@ -1319,6 +1335,158 @@ describe('warm-cluster research session loop', () => {
     assert.ok(
       strat2.transactionTelemetry.byOperationKind.new_order.commitRunMsMean <
         strat1.transactionTelemetry.byOperationKind.new_order.commitRunMsMean,
+    );
+    assert.equal(strat1.aggregationMethod, 'median-of-trial-percentiles');
+    assert.ok(strat1.queueDelayLatencyMs);
+    assert.ok(strat1.pooledExecutionLatencyMs);
+    assert.ok(strat1.pooledEndToEndLatencyMs);
+    assert.ok(strat1.pooledQueueDelayLatencyMs);
+    assert.ok(strat1.clientStatementAndRetrySummary);
+  });
+
+  it('Repairs 1-4: captures sessionId/transactionId per attempt, joins retry attempts with ' +
+    'zero heuristic mis-associations, normalizes COMMIT sub-phases, summarizes statement ' +
+    'categories, and aligns telemetry window cursor', async () => {
+    const listeners = [];
+    let queryCount = 0;
+    const registry = createBenchmarkConnectionRegistry();
+    const factory = createTrackedPgClientFactory(() => ({
+      processID: 42,
+      connection: {
+        on(ev, fn) {
+          if (ev === 'parameterStatus') listeners.push(fn);
+        },
+        stream: {destroy() {}},
+      },
+      async connect() {},
+      async query(sql) {
+        queryCount += 1;
+        if (sql === 'BEGIN') {
+          for (const fn of listeners) {
+            fn({parameterName: 'lagrange.session_id', parameterValue: 'sess-wire-1'});
+            fn({parameterName: 'lagrange.transaction_id', parameterValue: `tx-wire-${queryCount}`});
+          }
+        }
+        return {command: sql, rowCount: 1, rows: []};
+      },
+      async end() {},
+    }), registry);
+    const client = factory({host: '10.0.0.1', port: 5432});
+    const outcomeAdapter = createBenchmarkOutcomeAdapter({
+      async executeTransaction() {
+        await client.query('BEGIN');
+        await client.query('UPDATE district SET next_order_id = 2 WHERE warehouse_id = 1');
+        await client.query('COMMIT');
+        return {orderId: 2};
+      },
+    }, registry);
+    const committed = await outcomeAdapter.executeTransaction({kind: 'new_order'});
+    assert.equal(committed.attemptEvidence.sessionId, 'sess-wire-1');
+    assert.equal(committed.attemptEvidence.transactionId, 'tx-wire-1');
+    const attRec = buildBenchmarkAttemptRecord({
+      ...committed.attemptEvidence, attemptNo: 1, startedMs: 10, endedMs: 30,
+      outcome: OPERATION_OUTCOME.COMMITTED,
+    });
+    assert.equal(attRec.sessionId, 'sess-wire-1');
+    assert.equal(attRec.transactionId, 'tx-wire-1');
+
+    const catalog = [
+      'BEGIN', 'UPDATE district SET next_order_id = $1 WHERE warehouse_id = $2',
+      'SELECT quantity FROM stock WHERE warehouse_id = $1',
+      'UPDATE stock SET quantity = $1 WHERE warehouse_id = $2',
+      'UPDATE warehouse SET ytd_cents = ytd_cents + $1 WHERE id = $2', 'COMMIT', 'ROLLBACK',
+    ];
+    const samples = [
+      {completionSequence: 1, identity: {sessionId: 's-1', transactionId: 'tx-A1'},
+        startedAtMonotonicMs: 100, outcome: 'COMMITTED', writeStatementCount: 2,
+        readStatementCount: 1, accounting: {totalMs: 40}, operations: [{
+          kind: 'COMMIT', runMs: 10, commitUnattributedMs: 1,
+          subPhases: [{phase: 'FREEZE', ms: 3}, {phase: 'COMMIT_FANOUT', ms: 6}],
+        }]},
+      {completionSequence: 2, identity: {sessionId: 's-1', transactionId: 'tx-B1'},
+        startedAtMonotonicMs: 150, outcome: 'ROLLED_BACK', writeStatementCount: 1,
+        readStatementCount: 0, accounting: {totalMs: 12},
+        operations: [{kind: 'ROLLBACK', runMs: 2}]},
+      {completionSequence: 3, identity: {sessionId: 's-1', transactionId: 'tx-B2'},
+        startedAtMonotonicMs: 170, outcome: 'COMMITTED', writeStatementCount: 1,
+        readStatementCount: 0, accounting: {totalMs: 20}, operations: [{
+          kind: 'COMMIT', runMs: 6, commitUnattributedMs: 1,
+          subPhases: [{phase: 'FREEZE', ms: 5}],
+        }]},
+    ];
+    const buildCounterexampleObs = (withTxId) => ({
+      statementCatalog: catalog,
+      transactionTelemetry: {status: 'measured', samples, withoutSample: [], nodes: []},
+      requests: [
+        {opId: 'measurement:1:1', operationKind: 'new_order', outcome: OPERATION_OUTCOME.COMMITTED,
+          executionElapsedMs: 40, attempts: [{
+            attemptNo: 1, startedMs: 100, endedMs: 140, outcome: OPERATION_OUTCOME.COMMITTED,
+            ...(withTxId ? {transactionId: 'tx-A1', sessionId: 's-1'} : {}),
+            timeline: [[0, 100, 101, 'ok'], [1, 101, 115, 'ok'], [2, 115, 125, 'ok'],
+              [3, 125, 130, 'ok'], [5, 130, 140, 'ok']],
+          }]},
+        {opId: 'measurement:1:2', operationKind: 'payment', outcome: OPERATION_OUTCOME.COMMITTED,
+          executionElapsedMs: 35, attempts: [
+            {attemptNo: 1, startedMs: 150, endedMs: 162,
+              outcome: OPERATION_OUTCOME.SERIALIZATION_CONFLICT, sqlstate: '40001',
+              ...(withTxId ? {transactionId: 'tx-B1', sessionId: 's-1'} : {}),
+              timeline: [[0, 150, 151, 'ok'], [4, 151, 160, 'error'], [6, 160, 162, 'ok']]},
+            {attemptNo: 2, startedMs: 170, endedMs: 185, outcome: OPERATION_OUTCOME.COMMITTED,
+              ...(withTxId ? {transactionId: 'tx-B2', sessionId: 's-1'} : {}),
+              timeline: [[0, 170, 171, 'ok'], [4, 171, 179, 'ok'], [5, 179, 185, 'ok']]},
+          ]},
+      ],
+    });
+
+    const exactObs = buildCounterexampleObs(true);
+    const exactJoined = joinClientRequestsToServerTelemetry(exactObs);
+    assert.equal(exactJoined.joinSummary.totalClientAttempts, 3);
+    assert.equal(exactJoined.joinSummary.exactJoinedAttempts, 3);
+    assert.equal(exactJoined.joinSummary.ambiguousAttempts, 0);
+    assert.equal(exactJoined.joinSummary.joinedRequests, 2);
+    assert.deepEqual(
+      exactJoined.joinSummary.joinedAttemptsByOutcome, {committed: 2, rolledBack: 1},
+    );
+    assert.deepEqual(
+      arrayMap(exactJoined.joinedPairs,
+        (p) => [p.candidate.attemptKey, p.sample.identity.transactionId]),
+      [['measurement:1:1#1', 'tx-A1'], ['measurement:1:2#1', 'tx-B1'],
+        ['measurement:1:2#2', 'tx-B2']],
+    );
+    const exactSummary = summarizeTrialTransactionTelemetry(exactObs);
+    assert.equal(exactSummary.byOperationKind.payment.rolledBackAttemptsCount, 1);
+    assert.equal(exactSummary.byOperationKind.payment.rolledBackServerTotalMsMean, 12);
+    assert.equal(exactSummary.commitSubPhaseTimingsMs.COMMIT_FANOUT.whenEntered.mean, 6);
+    assert.equal(exactSummary.commitSubPhaseTimingsMs.COMMIT_FANOUT.meanPerCommitMs, 3);
+    const sumPerCommit = COMMIT_SUB_PHASE_KEYS.reduce(
+      (s, k) => s + (exactSummary.commitSubPhaseTimingsMs[k].meanPerCommitMs ?? 0), 0);
+    assert.equal(Number(sumPerCommit.toFixed(3)), exactSummary.phaseTimingsMs.COMMIT.runMs.mean);
+
+    const unannotatedJoined = joinClientRequestsToServerTelemetry(buildCounterexampleObs(false));
+    assert.equal(unannotatedJoined.joinSummary.exactJoinedAttempts, 0);
+    assert.equal(unannotatedJoined.joinSummary.ambiguousAttempts, 3);
+    assert.equal(unannotatedJoined.joinedPairs.length, 0);
+
+    const alignedPre = await captureWindowAlignedPreMeasurementCursor(['10.0.0.1'], {
+      fetchTelemetryHttpJson: async ({url}) => url.includes('/services') ?
+        {status: 200, json: {diagnostics: {resources: {
+          latest: {process: {sampleIntervalMs: 5}},
+        }}}} :
+        {status: 200, json: {nodeId: 'node-1', bootIncarnation: 1, sections: {
+          coordinator: {telemetryEpoch: 1, samples: {lastCompletionSequence: 42}},
+          delivery: {telemetryEpoch: 1},
+        }}},
+    });
+    const alignedWindow = await captureWindowAlignedPostMeasurementDiagnostics(alignedPre, {
+      fetchTelemetryHttpJson: async () => ({status: 200, json: {diagnostics: {resources: {
+        latest: {sampleId: 9, process: {sampleIntervalMs: 82800, eventLoopDelayMs: 4.5,
+          eventLoopUtilizationPercent: 61.2, mainThreadCpuPercent: 58.1}},
+      }}}}),
+    });
+    assert.equal(alignedWindow.preMeasurementNodes[0].sinceSequence, 42);
+    assert.equal(
+      alignedWindow.postMeasurementResourceDiagnostics['10.0.0.1'].sampleIntervalMs,
+      82800,
     );
   });
 });

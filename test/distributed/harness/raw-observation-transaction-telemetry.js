@@ -8,12 +8,29 @@
  * and post-window pages are collected right after the workload window, paging
  * forward while `samples.moreFollows === true`.
  */
-import {OPERATION_OUTCOME} from './benchmark-operation-outcome.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
+import {
+  AGGREGATION_METHOD_MEDIAN,
+  CANONICAL_OLTP_KINDS,
+  COMMITTED_SERVER_OUTCOME,
+  JOIN_STATE,
+  ROLLED_BACK_SERVER_OUTCOME,
+  STATEMENT_CATEGORIES,
+  aggregateStrategyClientStatementsAndRetries,
+  aggregateStrategyExecutionLatencyByKind,
+  buildClientJoinCandidates,
+  deriveExecutionLatencyByKind,
+  doesSampleMatchOperationKind,
+  isCompatibleAttemptSample,
+  joinClientRequestsToServerTelemetry,
+  orderedOperationKindsPresent,
+  requestExecutionElapsedOf,
+  summarizeClientStatementsAndRetries,
+} from './raw-observation-transaction-telemetry-join.js';
 import {
   DateConstructor, MapConstructor, arrayFilter, arrayFind, arrayIncludes, arrayIsArray,
   arrayMap, arrayPush, dateNow, dateToISOString, mapGet, mapSet, numberIsFinite,
-  numberIsSafeInteger, objectKeys, stringStartsWith, stringToLowerCase, stringTrim,
+  numberIsSafeInteger, objectKeys,
 } from './real-product-captured-intrinsics.js';
 
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
@@ -28,8 +45,10 @@ const HTTP_NOT_FOUND = 404;
 const MAX_TELEMETRY_PAGES = 128;
 const METRIC_DIGITS = 3;
 const QUANTILES = Object.freeze(['p50', 'p95', 'p99']);
-const COMMITTED_SERVER_OUTCOME = 'COMMITTED';
-const ROLLED_BACK_SERVER_OUTCOME = 'ROLLED_BACK';
+const DEFAULT_WINDOW_TELEMETRY_TIMEOUT_MS = 5000;
+const METADATA_SUBMISSIONS_UNIT = 'coordinator-metadata-submissions-per-committed-tx';
+const METADATA_PERSIST_MS_UNIT = 'coordinator-metadata-persist-ms-per-committed-tx';
+const METADATA_SCOPE = 'committed-coordinator-transactions';
 
 const TRANSACTION_TELEMETRY_STATUS = Object.freeze({
   MEASURED: 'measured', UNAVAILABLE: 'unavailable',
@@ -58,9 +77,6 @@ const COMMIT_SUB_PHASE_KEYS = Object.freeze([...COMMIT_SUB_PHASE_NAMES, COMMIT_U
 const METADATA_PERSIST_PURPOSES = Object.freeze([
   'registration', 'participantAdmission', 'statementOutcome',
   'manifestFreeze', 'preparing', 'decisionAndCommitting', 'settlement',
-]);
-const CANONICAL_OLTP_KINDS = Object.freeze([
-  'new_order', 'payment', 'order_status', 'delivery', 'stock_level',
 ]);
 
 function round(value, digits = METRIC_DIGITS) {
@@ -282,6 +298,114 @@ async function capturePreWindowNodeCursor(role, index, {
   return extractAnsweredPreWindowCursor(classified, address);
 }
 
+function normalizeTelemetryNodeRoles(telemetryNodes) {
+  if (!arrayIsArray(telemetryNodes) || telemetryNodes.length === 0) return [];
+  const roles = [];
+  for (let i = 0; i < telemetryNodes.length; i += 1) {
+    const entry = telemetryNodes[i];
+    if (typeof entry === 'string' && entry !== '') {
+      arrayPush(roles, {role: LAGRANGE_NODE_ROLE, address: entry, nodeId: `node-${i + 1}`});
+    } else if (entry && typeof entry === 'object') {
+      const address = roleAddressOf(entry);
+      if (address) {
+        arrayPush(roles, {
+          role: LAGRANGE_NODE_ROLE,
+          address,
+          nodeId: fallbackNodeIdOf(entry, i),
+        });
+      }
+    }
+  }
+  return roles;
+}
+
+async function defaultLocalFetchHttpJson({
+  url,
+  timeoutMs = DEFAULT_WINDOW_TELEMETRY_TIMEOUT_MS,
+}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {signal: controller.signal});
+    let json = null;
+    try {
+      json = await res.json();
+    } catch {
+      json = null;
+    }
+    return {status: res.status, json};
+  } catch (error) {
+    return {
+      status: null,
+      json: null,
+      timedOut: controller.signal.aborted,
+      error: String(error?.message || error),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function captureWindowAlignedPreMeasurementCursor(telemetryNodes, runtime = {}) {
+  const roles = normalizeTelemetryNodeRoles(telemetryNodes);
+  if (roles.length === 0) return null;
+  const fetchHttpJson = typeof runtime?.fetchTelemetryHttpJson === 'function' ?
+    runtime.fetchTelemetryHttpJson : defaultLocalFetchHttpJson;
+  const clock = typeof runtime?.telemetryNow === 'function' ? runtime.telemetryNow : dateNow;
+  const port = runtime?.telemetryPort ?? TRANSACTION_TELEMETRY_ADMIN_PORT;
+  const timeoutMs = runtime?.telemetryTimeoutMs ?? DEFAULT_WINDOW_TELEMETRY_TIMEOUT_MS;
+  const startedAtMs = clock();
+  const preMeasurementNodes = await Promise.all(
+    arrayMap(roles, (role, index) => capturePreWindowNodeCursor(role, index, {
+      fetchHttpJson, port, timeoutMs, collectServiceDiagnostics: true,
+    })),
+  );
+  const preWindowCaptureElapsedMs = round(Math.max(0, clock() - startedAtMs)) ?? 0;
+  return {
+    capturedAt: isoFromClock(clock),
+    preWindowCaptureElapsedMs,
+    roles,
+    preMeasurementNodes,
+  };
+}
+
+async function captureWindowAlignedPostMeasurementDiagnostics(preAligned, runtime = {}) {
+  if (!preAligned || !arrayIsArray(preAligned.roles) || preAligned.roles.length === 0) {
+    return null;
+  }
+  const fetchHttpJson = typeof runtime?.fetchTelemetryHttpJson === 'function' ?
+    runtime.fetchTelemetryHttpJson : defaultLocalFetchHttpJson;
+  const port = runtime?.telemetryPort ?? TRANSACTION_TELEMETRY_ADMIN_PORT;
+  const timeoutMs = runtime?.telemetryTimeoutMs ?? DEFAULT_WINDOW_TELEMETRY_TIMEOUT_MS;
+  const postEntries = await Promise.all(
+    arrayMap(preAligned.roles, async (role, index) => {
+      const preNode = preAligned.preMeasurementNodes?.[index];
+      const nodeId = preNode?.nodeId || fallbackNodeIdOf(role, index);
+      const address = roleAddressOf(role);
+      const resourceDiagnostics = await fetchNodeResourceDiagnostics(address, nodeId, {
+        fetchHttpJson, port, timeoutMs,
+      });
+      return {nodeId, address, resourceDiagnostics};
+    }),
+  );
+  const postMeasurementResourceDiagnostics = {};
+  for (const entry of postEntries) {
+    if (!entry.resourceDiagnostics) continue;
+    if (entry.address) {
+      postMeasurementResourceDiagnostics[entry.address] = entry.resourceDiagnostics;
+    }
+    if (entry.nodeId) {
+      postMeasurementResourceDiagnostics[entry.nodeId] = entry.resourceDiagnostics;
+    }
+  }
+  return {
+    capturedAt: preAligned.capturedAt,
+    preWindowCaptureElapsedMs: preAligned.preWindowCaptureElapsedMs,
+    preMeasurementNodes: preAligned.preMeasurementNodes,
+    postMeasurementResourceDiagnostics,
+  };
+}
+
 function subtractObservationEntry(postObs, preObs) {
   if (!postObs || typeof postObs !== 'object') return {count: 0};
   const preCount = numberIsFinite(preObs?.count) ? preObs.count : 0;
@@ -469,7 +593,19 @@ async function fetchOnePostWindowPage(base, url, {fetchHttpJson, signal, timeout
   }
 }
 
-async function attachOptionalResourceDiagnostics(nodeResult, collectServiceDiagnostics, opts) {
+function lookupWindowAlignedNodeDiagnostics(nodeResult, alignedDiagMap) {
+  if (!alignedDiagMap || typeof alignedDiagMap !== 'object') return null;
+  return alignedDiagMap[nodeResult.address] ?? alignedDiagMap[nodeResult.nodeId] ?? null;
+}
+
+async function attachOptionalResourceDiagnostics(
+  nodeResult,
+  collectServiceDiagnostics,
+  opts,
+  alignedDiagMap = null,
+) {
+  const preCaptured = lookupWindowAlignedNodeDiagnostics(nodeResult, alignedDiagMap);
+  if (preCaptured) return {...nodeResult, resourceDiagnostics: preCaptured};
   if (!collectServiceDiagnostics) return nodeResult;
   const resourceDiagnostics = await fetchNodeResourceDiagnostics(
     nodeResult.address, nodeResult.nodeId, opts,
@@ -478,7 +614,12 @@ async function attachOptionalResourceDiagnostics(nodeResult, collectServiceDiagn
 }
 
 async function collectPostWindowNodeTelemetry(role, index, preNode, {
-  fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics = false,
+  fetchHttpJson,
+  port,
+  signal,
+  timeoutMs,
+  collectServiceDiagnostics = false,
+  alignedDiagMap = null,
 }) {
   const address = roleAddressOf(role);
   const base = {nodeId: preNode?.nodeId || fallbackNodeIdOf(role, index), address};
@@ -486,7 +627,7 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
   if (preNode?.state === TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE) {
     return attachOptionalResourceDiagnostics(buildUnansweredNodeResult({
       ...base, state: TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE, httpStatus: HTTP_NOT_FOUND,
-    }, preNode, 0), collectServiceDiagnostics, diagOpts);
+    }, preNode, 0), collectServiceDiagnostics, diagOpts, alignedDiagMap);
   }
   let cursor = initialPostWindowCursor(preNode);
   const pages = [];
@@ -496,14 +637,16 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
     if (classified.state !== TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) {
       return attachOptionalResourceDiagnostics(
         buildUnansweredNodeResult(classified, preNode, pages.length),
-        collectServiceDiagnostics, diagOpts,
+        collectServiceDiagnostics, diagOpts, alignedDiagMap,
       );
     }
     arrayPush(pages, classified.answer);
     cursor = nextCursorFromPage(cursor, classified.answer);
   }
   const answered = buildAnsweredNodeTelemetryResult({base, preNode, pages});
-  return attachOptionalResourceDiagnostics(answered, collectServiceDiagnostics, diagOpts);
+  return attachOptionalResourceDiagnostics(
+    answered, collectServiceDiagnostics, diagOpts, alignedDiagMap,
+  );
 }
 
 function summarizeNodeResultForRecord(node) {
@@ -557,6 +700,19 @@ function findPreNodeForRole(preWindowCursor, role, index) {
   return arrayFind(preNodes, (n) => n?.address === address) ?? preNodes[index] ?? null;
 }
 
+function resolveEffectivePreWindowCursor(preWindowCursor, windowAlignedTelemetry) {
+  const alignedNodes = windowAlignedTelemetry?.preMeasurementNodes;
+  if (arrayIsArray(alignedNodes) && alignedNodes.length > 0) {
+    return {
+      capturedAt: windowAlignedTelemetry.capturedAt ?? preWindowCursor?.capturedAt ?? null,
+      preWindowCaptureElapsedMs: windowAlignedTelemetry.preWindowCaptureElapsedMs ??
+        preWindowCursor?.preWindowCaptureElapsedMs ?? 0,
+      nodes: alignedNodes,
+    };
+  }
+  return preWindowCursor;
+}
+
 function createTransactionTelemetryCollectors({
   fetchHttpJson,
   now = dateNow,
@@ -577,21 +733,31 @@ function createTransactionTelemetryCollectors({
   }
 
   async function collectTransactionTelemetryWindow({
-    deployment, preWindowCursor = null, signal, timeoutMs,
+    deployment,
+    preWindowCursor = null,
+    windowAlignedTelemetry = null,
+    signal,
+    timeoutMs,
   } = {}) {
+    const effectiveCursor = resolveEffectivePreWindowCursor(
+      preWindowCursor,
+      windowAlignedTelemetry,
+    );
+    const alignedDiagMap = windowAlignedTelemetry?.postMeasurementResourceDiagnostics ??
+      preWindowCursor?.postMeasurementResourceDiagnostics ?? null;
     const roles = lagrangeNodeRolesOf(deployment);
     const startedAtMs = clock();
     const nodeResults = await Promise.all(
       arrayMap(roles, (role, index) => {
-        const preNode = findPreNodeForRole(preWindowCursor, role, index);
+        const preNode = findPreNodeForRole(effectiveCursor, role, index);
         return collectPostWindowNodeTelemetry(role, index, preNode, {
-          fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics,
+          fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics, alignedDiagMap,
         });
       }),
     );
     const collectionElapsedMs = round(Math.max(0, clock() - startedAtMs)) ?? 0;
     return aggregateCollectedNodeTelemetry(nodeResults, {
-      preWindowCaptureElapsedMs: preWindowCursor?.preWindowCaptureElapsedMs ?? 0,
+      preWindowCaptureElapsedMs: effectiveCursor?.preWindowCaptureElapsedMs ?? 0,
       collectionElapsedMs,
     });
   }
@@ -640,384 +806,6 @@ function validateTransactionTelemetryObservation(
   }
 }
 
-function requestExecutionElapsedOf(request) {
-  if (numberIsFinite(request?.executionElapsedMs)) return request.executionElapsedMs;
-  const attempts = request?.attempts;
-  if (!arrayIsArray(attempts) || attempts.length === 0) return null;
-  const last = attempts[attempts.length - 1];
-  if (numberIsFinite(last?.startedMs) && numberIsFinite(last?.endedMs)) {
-    return Math.max(0, last.endedMs - last.startedMs);
-  }
-  return null;
-}
-
-function orderedOperationKindsPresent(kindsSet) {
-  const ordered = [];
-  for (const canonical of CANONICAL_OLTP_KINDS) {
-    if (kindsSet.has(canonical)) arrayPush(ordered, canonical);
-  }
-  for (const kind of kindsSet) {
-    if (!arrayIncludes(ordered, kind)) arrayPush(ordered, kind);
-  }
-  return ordered;
-}
-
-function deriveExecutionLatencyByKind(requests) {
-  if (!arrayIsArray(requests)) return null;
-  const byKind = new MapConstructor();
-  const kindsSet = new Set();
-  for (const req of requests) {
-    const kind = req?.operationKind;
-    if (typeof kind !== 'string' || kind === '') continue;
-    kindsSet.add(kind);
-    if (req?.outcome !== OPERATION_OUTCOME.COMMITTED) continue;
-    const elapsed = requestExecutionElapsedOf(req);
-    if (!numberIsFinite(elapsed)) continue;
-    const list = mapGet(byKind, kind) ?? [];
-    arrayPush(list, elapsed);
-    mapSet(byKind, kind, list);
-  }
-  const out = {};
-  for (const kind of orderedOperationKindsPresent(kindsSet)) {
-    out[kind] = quantiles3(mapGet(byKind, kind) ?? []);
-  }
-  return out;
-}
-
-function classifySqlStatementVerb(sql) {
-  if (typeof sql !== 'string') return 'OTHER';
-  const word = stringToLowerCase(stringTrim(sql));
-  if (stringStartsWith(word, 'select')) return 'READ';
-  if (stringStartsWith(word, 'insert') ||
-      stringStartsWith(word, 'update') ||
-      stringStartsWith(word, 'delete')) {
-    return 'WRITE';
-  }
-  return 'CONTROL';
-}
-
-function hasExplicitStatementCounts(attempt) {
-  return Boolean(
-    attempt &&
-    numberIsFinite(attempt.writeStatementCount) &&
-    numberIsFinite(attempt.readStatementCount),
-  );
-}
-
-function countAttemptTimelineStatements(attempt, catalog) {
-  if (hasExplicitStatementCounts(attempt)) {
-    return {
-      writeCount: attempt.writeStatementCount,
-      readCount: attempt.readStatementCount,
-      hasCounts: true,
-    };
-  }
-  const timeline = attempt ? attempt.timeline : null;
-  if (!arrayIsArray(timeline) || !arrayIsArray(catalog) || catalog.length === 0) {
-    return {writeCount: null, readCount: null, hasCounts: false};
-  }
-  let writeCount = 0;
-  let readCount = 0;
-  for (const entry of timeline) {
-    const kind = classifySqlStatementVerb(catalog[entry[0]]);
-    if (kind === 'WRITE') writeCount += 1;
-    else if (kind === 'READ') readCount += 1;
-  }
-  return {writeCount, readCount, hasCounts: writeCount + readCount > 0};
-}
-
-function nonEmptyStringOrNull(value) {
-  return typeof value === 'string' && value !== '' ? value : null;
-}
-
-function resolveClientSessionKey(req, attempt) {
-  const sessionId = nonEmptyStringOrNull(attempt.sessionId || req.sessionId);
-  if (sessionId) return `session:${sessionId}`;
-  const connId = attempt.serverConnectionId ?? req.serverConnectionId;
-  if (connId !== undefined && connId !== null) return `conn:${connId}`;
-  if (req.workerId !== undefined && req.workerId !== null) return `worker:${req.workerId}`;
-  return 'session:default';
-}
-
-function isIssuedRequestWithAttempts(req) {
-  if (!req || req.outcome === OPERATION_OUTCOME.UNISSUED) return false;
-  return arrayIsArray(req.attempts) && req.attempts.length > 0;
-}
-
-function resolveCandidateStartedMs(req, lastAttempt) {
-  if (numberIsFinite(lastAttempt.startedMs)) return lastAttempt.startedMs;
-  if (numberIsFinite(req.executionStartedAtMs)) return req.executionStartedAtMs;
-  return req.intendedStartMs ?? 0;
-}
-
-function buildSingleJoinCandidate(req, catalog) {
-  const attempts = req.attempts;
-  const lastAttempt = attempts[attempts.length - 1];
-  const counts = countAttemptTimelineStatements(lastAttempt, catalog);
-  const outcome = lastAttempt.outcome || req.outcome;
-  const expectedOutcome = outcome === OPERATION_OUTCOME.COMMITTED ?
-    COMMITTED_SERVER_OUTCOME : ROLLED_BACK_SERVER_OUTCOME;
-  return {
-    request: req,
-    attempt: lastAttempt,
-    attemptCount: attempts.length,
-    transactionId: nonEmptyStringOrNull(lastAttempt.transactionId || req.transactionId),
-    sessionId: nonEmptyStringOrNull(lastAttempt.sessionId || req.sessionId),
-    sessionGroupKey: resolveClientSessionKey(req, lastAttempt),
-    operationKind: req.operationKind || null,
-    expectedOutcome,
-    writeCount: counts.writeCount,
-    readCount: counts.readCount,
-    hasCounts: counts.hasCounts,
-    startedMs: resolveCandidateStartedMs(req, lastAttempt),
-    executionElapsedMs: requestExecutionElapsedOf(req),
-  };
-}
-
-function buildClientJoinCandidates(requests, catalog) {
-  if (!arrayIsArray(requests)) return [];
-  const candidates = [];
-  for (const req of requests) {
-    if (isIssuedRequestWithAttempts(req)) {
-      arrayPush(candidates, buildSingleJoinCandidate(req, catalog));
-    }
-  }
-  return candidates;
-}
-
-function compareServerSamplesOrder(a, b) {
-  const startDiff = (a?.startedAtMonotonicMs ?? 0) - (b?.startedAtMonotonicMs ?? 0);
-  if (startDiff !== 0) return startDiff;
-  return (a?.completionSequence ?? 0) - (b?.completionSequence ?? 0);
-}
-
-function matchesHeuristicKindCounts(operationKind, w, r) {
-  if (operationKind === 'payment') return w === 4 && r === 0;
-  if (operationKind === 'new_order') return w >= 10 && r >= 5;
-  if (operationKind === 'order_status' || operationKind === 'stock_level') {
-    return w === 0 && r >= 1;
-  }
-  return false;
-}
-
-function doesSampleMatchOperationKind(candidate, sample) {
-  const w = sample ? sample.writeStatementCount : null;
-  const r = sample ? sample.readStatementCount : null;
-  if (!numberIsFinite(w) || !numberIsFinite(r)) return false;
-  if (candidate.hasCounts) {
-    return candidate.writeCount === w && candidate.readCount === r;
-  }
-  return matchesHeuristicKindCounts(candidate.operationKind, w, r);
-}
-
-function scoreCandidateSamplePair(candidate, sample) {
-  let score = 1;
-  if (sample?.outcome === candidate.expectedOutcome) score += 4;
-  if (doesSampleMatchOperationKind(candidate, sample)) score += 4;
-  return score;
-}
-
-function alignGroupToTrailingSamples(candidates, sampleIndices, sortedSamples) {
-  const m = candidates.length;
-  const n = sampleIndices.length;
-  if (m === 0 || n === 0) return [];
-  const offset = n > m ? n - m : 0;
-  const count = Math.min(m, n);
-  const pairs = [];
-  for (let i = 0; i < count; i += 1) {
-    const cand = candidates[i];
-    const sampleIdx = sampleIndices[offset + i];
-    arrayPush(pairs, {cand, sampleIdx, sample: sortedSamples[sampleIdx]});
-  }
-  return pairs;
-}
-
-function matchByDirectTransactionId(candidates, sortedSamples, usedSamples, joinedByOpId) {
-  const byTxId = new MapConstructor();
-  sortedSamples.forEach((sample, idx) => {
-    const txId = sample?.identity?.transactionId;
-    if (typeof txId === 'string' && txId !== '' && mapGet(byTxId, txId) === undefined) {
-      mapSet(byTxId, txId, idx);
-    }
-  });
-  for (const cand of candidates) {
-    if (!cand.transactionId) continue;
-    const sampleIdx = mapGet(byTxId, cand.transactionId);
-    if (sampleIdx !== undefined && !usedSamples.has(sampleIdx)) {
-      usedSamples.add(sampleIdx);
-      mapSet(joinedByOpId, cand.request.opId, sortedSamples[sampleIdx]);
-    }
-  }
-}
-
-function groupUnmatchedCandidates(candidates, joinedByOpId) {
-  const groups = new MapConstructor();
-  for (const cand of candidates) {
-    if (mapGet(joinedByOpId, cand.request.opId) !== undefined) continue;
-    const list = mapGet(groups, cand.sessionGroupKey) ?? [];
-    arrayPush(list, cand);
-    mapSet(groups, cand.sessionGroupKey, list);
-  }
-  for (const list of groups.values()) {
-    arraySort(list, (a, b) => a.startedMs - b.startedMs);
-  }
-  return groups;
-}
-
-function groupUnmatchedSamplesBySession(sortedSamples, usedSamples) {
-  const groups = new MapConstructor();
-  sortedSamples.forEach((sample, idx) => {
-    if (usedSamples.has(idx)) return;
-    const sessionId = sample?.identity?.sessionId || 'default';
-    const list = mapGet(groups, sessionId) ?? [];
-    arrayPush(list, idx);
-    mapSet(groups, sessionId, list);
-  });
-  return groups;
-}
-
-function scoreGroupAlignment(candList, sampleIdxList, sortedSamples, exactSessionMatch) {
-  const pairs = alignGroupToTrailingSamples(candList, sampleIdxList, sortedSamples);
-  let score = exactSessionMatch ? 1000 : 0;
-  if (sampleIdxList.length >= candList.length) score += 20;
-  for (const pair of pairs) {
-    score += scoreCandidateSamplePair(pair.cand, pair.sample);
-  }
-  return {score, pairs};
-}
-
-function matchBySessionGroups(candidates, sortedSamples, usedSamples, joinedByOpId) {
-  const clientGroups = groupUnmatchedCandidates(candidates, joinedByOpId);
-  const serverGroups = groupUnmatchedSamplesBySession(sortedSamples, usedSamples);
-  if (clientGroups.size === 0 || serverGroups.size === 0) return;
-  const pairings = [];
-  for (const [clientKey, candList] of clientGroups.entries()) {
-    for (const [serverSessionId, sampleIdxList] of serverGroups.entries()) {
-      const exact = clientKey === `session:${serverSessionId}`;
-      const evaluated = scoreGroupAlignment(candList, sampleIdxList, sortedSamples, exact);
-      arrayPush(pairings, {clientKey, serverSessionId, ...evaluated});
-    }
-  }
-  arraySort(pairings, (a, b) => b.score - a.score);
-  const assignedClient = new Set();
-  const assignedServer = new Set();
-  for (const pairing of pairings) {
-    if (assignedClient.has(pairing.clientKey) || assignedServer.has(pairing.serverSessionId)) {
-      continue;
-    }
-    assignedClient.add(pairing.clientKey);
-    assignedServer.add(pairing.serverSessionId);
-    for (const {cand, sampleIdx, sample} of pairing.pairs) {
-      usedSamples.add(sampleIdx);
-      mapSet(joinedByOpId, cand.request.opId, sample);
-    }
-  }
-}
-
-function matchRemainingInGlobalOrder(candidates, sortedSamples, usedSamples, joinedByOpId) {
-  const remainingCands = arrayFilter(
-    candidates,
-    (c) => mapGet(joinedByOpId, c.request.opId) === undefined,
-  );
-  if (remainingCands.length === 0) return;
-  arraySort(remainingCands, (a, b) => a.startedMs - b.startedMs);
-  const remainingSampleIndices = [];
-  sortedSamples.forEach((_s, idx) => {
-    if (!usedSamples.has(idx)) arrayPush(remainingSampleIndices, idx);
-  });
-  for (const {cand, sampleIdx, sample} of alignGroupToTrailingSamples(
-    remainingCands,
-    remainingSampleIndices,
-    sortedSamples,
-  )) {
-    usedSamples.add(sampleIdx);
-    mapSet(joinedByOpId, cand.request.opId, sample);
-  }
-}
-
-function countWarmupAttemptsFromObservations(observations) {
-  const records = observations?.warmup?.records;
-  if (!arrayIsArray(records)) return 0;
-  let total = 0;
-  for (const rec of records) {
-    const attemptsLen = arrayIsArray(rec?.attempts) && rec.attempts.length > 0 ?
-      rec.attempts.length : 1;
-    total += attemptsLen;
-  }
-  return total;
-}
-
-function partitionWarmupAndMeasurementSamples(
-  sortedSamples,
-  usedSamples,
-  candidates,
-  observations,
-) {
-  const totalServerSamples = sortedSamples.length;
-  let totalClientMeasurementAttempts = 0;
-  for (const cand of candidates) totalClientMeasurementAttempts += cand.attemptCount;
-  const excessSamples = Math.max(0, totalServerSamples - totalClientMeasurementAttempts);
-  const recordedWarmup = countWarmupAttemptsFromObservations(observations);
-  const targetWarmupCount = recordedWarmup > 0 ?
-    Math.min(recordedWarmup, excessSamples) : excessSamples;
-  const measurementSamples = [];
-  let warmupServerSamples = 0;
-  sortedSamples.forEach((sample, idx) => {
-    if (!usedSamples.has(idx) && warmupServerSamples < targetWarmupCount) {
-      warmupServerSamples += 1;
-    } else {
-      arrayPush(measurementSamples, sample);
-    }
-  });
-  return {
-    totalServerSamples,
-    warmupServerSamples,
-    measurementServerSamples: measurementSamples.length,
-    measurementSamples,
-  };
-}
-
-function joinClientRequestsToServerTelemetry(observations) {
-  const txTelemetry = observations?.transactionTelemetry;
-  const rawSamples = arrayIsArray(txTelemetry?.samples) ? txTelemetry.samples : [];
-  const sortedSamples = [...rawSamples];
-  arraySort(sortedSamples, compareServerSamplesOrder);
-  const catalog = observations?.statementCatalog ?? [];
-  const candidates = buildClientJoinCandidates(observations?.requests, catalog);
-  const usedSamples = new Set();
-  const joinedByOpId = new MapConstructor();
-
-  matchByDirectTransactionId(candidates, sortedSamples, usedSamples, joinedByOpId);
-  matchBySessionGroups(candidates, sortedSamples, usedSamples, joinedByOpId);
-  matchRemainingInGlobalOrder(candidates, sortedSamples, usedSamples, joinedByOpId);
-
-  const partitioned = partitionWarmupAndMeasurementSamples(
-    sortedSamples,
-    usedSamples,
-    candidates,
-    observations,
-  );
-  const joinedPairs = [];
-  for (const cand of candidates) {
-    const sample = mapGet(joinedByOpId, cand.request.opId);
-    if (sample) arrayPush(joinedPairs, {candidate: cand, request: cand.request, sample});
-  }
-  const withoutSampleCount = arrayIsArray(txTelemetry?.withoutSample) ?
-    txTelemetry.withoutSample.length : 0;
-  return {
-    joinSummary: {
-      totalServerSamples: partitioned.totalServerSamples,
-      warmupServerSamples: partitioned.warmupServerSamples,
-      measurementServerSamples: partitioned.measurementServerSamples,
-      joinedRequests: joinedPairs.length,
-      unmatchedRequests: Math.max(0, candidates.length - joinedPairs.length),
-      withoutSampleCount,
-    },
-    measurementSamples: partitioned.measurementSamples,
-    joinedPairs,
-  };
-}
-
 function sumPurposeMap(purposeMap) {
   if (!purposeMap || typeof purposeMap !== 'object') return null;
   let total = 0;
@@ -1051,6 +839,9 @@ function summarizeMetadataSubmissions(committedSamples) {
     byPurposeMean[purpose] = numericMean(byPurposeLists[purpose]);
   }
   return {
+    samples: stats.samples,
+    unit: METADATA_SUBMISSIONS_UNIT,
+    scope: METADATA_SCOPE,
     mean: stats.mean,
     p50: stats.p50,
     p95: stats.p95,
@@ -1076,6 +867,9 @@ function summarizeMetadataPersistMs(committedSamples) {
     byPurposeMeanMs[purpose] = numericMean(byPurposeLists[purpose]);
   }
   return {
+    samples: totals.length,
+    unit: METADATA_PERSIST_MS_UNIT,
+    scope: METADATA_SCOPE,
     meanTotalMs: numericMean(totals),
     byPurposeMeanMs,
   };
@@ -1113,30 +907,51 @@ function summarizePhaseTimings(measurementSamples) {
   return out;
 }
 
-function recordCommitOpSubPhases(op, valuesByPhase) {
-  if (!op || op.kind !== 'COMMIT') return;
+function recordCommitOpSubPhases(op, valuesByPhase, sumByPhase) {
+  if (!op || op.kind !== 'COMMIT') return false;
   for (const sub of op.subPhases || []) {
     const bucket = valuesByPhase[sub.phase];
     if (bucket && numberIsFinite(sub.ms)) {
       arrayPush(bucket, sub.ms);
+      sumByPhase[sub.phase] += sub.ms;
     }
   }
   if (numberIsFinite(op.commitUnattributedMs)) {
     arrayPush(valuesByPhase[COMMIT_UNATTRIBUTED_KEY], op.commitUnattributedMs);
+    sumByPhase[COMMIT_UNATTRIBUTED_KEY] += op.commitUnattributedMs;
   }
+  return true;
 }
 
 function summarizeCommitSubPhases(measurementSamples) {
   const valuesByPhase = {};
-  for (const key of COMMIT_SUB_PHASE_KEYS) valuesByPhase[key] = [];
+  const sumByPhase = {};
+  let totalCommitSamples = 0;
+  for (const key of COMMIT_SUB_PHASE_KEYS) {
+    valuesByPhase[key] = [];
+    sumByPhase[key] = 0;
+  }
   for (const sample of measurementSamples) {
     for (const op of sample.operations || []) {
-      recordCommitOpSubPhases(op, valuesByPhase);
+      if (recordCommitOpSubPhases(op, valuesByPhase, sumByPhase)) {
+        totalCommitSamples += 1;
+      }
     }
   }
   const out = {};
   for (const key of COMMIT_SUB_PHASE_KEYS) {
-    out[key] = statsMeanP50P95(valuesByPhase[key]);
+    const whenEntered = statsMeanP50P95(valuesByPhase[key]);
+    const meanPerCommitMs = totalCommitSamples > 0 ?
+      round(sumByPhase[key] / totalCommitSamples) : null;
+    out[key] = {
+      samples: whenEntered.samples,
+      totalCommitSamples,
+      meanPerCommitMs,
+      mean: whenEntered.mean,
+      p50: whenEntered.p50,
+      p95: whenEntered.p95,
+      whenEntered,
+    };
   }
   return out;
 }
@@ -1152,8 +967,8 @@ function pushIfFinite(list, value) {
   if (value !== null && numberIsFinite(value)) arrayPush(list, value);
 }
 
-function isCommittedJoinedPair(request, sample) {
-  return request.outcome === OPERATION_OUTCOME.COMMITTED ||
+function isCommittedJoinedPair(candidate, sample) {
+  return candidate.expectedOutcome === COMMITTED_SERVER_OUTCOME &&
     sample.outcome === COMMITTED_SERVER_OUTCOME;
 }
 
@@ -1163,18 +978,30 @@ function buildSingleKindJoinedTelemetrySummary(pairsForKind) {
   const submissionsSamples = [];
   const persistMsSamples = [];
   const commitRunSamples = [];
-  for (const {candidate, request, sample} of pairsForKind) {
-    if (!isCommittedJoinedPair(request, sample)) continue;
-    pushIfFinite(clientExecSamples, candidate.executionElapsedMs);
-    pushIfFinite(serverTotalSamples, sample.accounting ? sample.accounting.totalMs : null);
-    pushIfFinite(submissionsSamples, sumPurposeMap(sample.metadata?.submissionCountByPurpose));
-    pushIfFinite(persistMsSamples, sumPurposeMap(sample.metadata?.persistMsByPurpose));
-    pushIfFinite(commitRunSamples, extractSampleCommitRunMs(sample));
+  const rolledBackServerTotalSamples = [];
+  let rolledBackAttemptsCount = 0;
+
+  for (const {candidate, sample} of pairsForKind) {
+    if (isCommittedJoinedPair(candidate, sample)) {
+      pushIfFinite(clientExecSamples, candidate.executionElapsedMs);
+      pushIfFinite(serverTotalSamples, sample.accounting ? sample.accounting.totalMs : null);
+      pushIfFinite(submissionsSamples, sumPurposeMap(sample.metadata?.submissionCountByPurpose));
+      pushIfFinite(persistMsSamples, sumPurposeMap(sample.metadata?.persistMsByPurpose));
+      pushIfFinite(commitRunSamples, extractSampleCommitRunMs(sample));
+    } else if (sample?.outcome === ROLLED_BACK_SERVER_OUTCOME) {
+      rolledBackAttemptsCount += 1;
+      pushIfFinite(
+        rolledBackServerTotalSamples,
+        sample.accounting ? sample.accounting.totalMs : null,
+      );
+    }
   }
   const totalMsStats = statsMeanP50P95(serverTotalSamples);
   return {
     joinedCount: pairsForKind.length,
     samples: clientExecSamples.length,
+    rolledBackAttemptsCount,
+    rolledBackServerTotalMsMean: numericMean(rolledBackServerTotalSamples),
     executionLatencyMs: quantiles3(clientExecSamples),
     totalMs: totalMsStats,
     serverTotalMs: totalMsStats,
@@ -1238,6 +1065,7 @@ function summarizeTrialResourceDiagnostics(nodes) {
   const c = coordinator.resourceDiagnostics;
   return {
     coordinatorNodeId: coordinator.nodeId,
+    coordinatorSampleIntervalMs: c.sampleIntervalMs ?? null,
     coordinatorEventLoopDelayMs: c.eventLoopDelayMs,
     coordinatorEventLoopUtilizationPercent: c.eventLoopUtilizationPercent,
     coordinatorMainThreadCpuPercent: c.mainThreadCpuPercent,
@@ -1283,26 +1111,6 @@ function summarizeTrialTransactionTelemetry(observations) {
   };
 }
 
-function aggregateStrategyExecutionLatencyByKind(completedTrials) {
-  const kindsSet = new Set();
-  for (const trial of completedTrials) {
-    for (const kind of objectKeys(trial?.executionLatencyByKind ?? {})) kindsSet.add(kind);
-  }
-  const out = {};
-  for (const kind of orderedOperationKindsPresent(kindsSet)) {
-    const entries = arrayFilter(
-      arrayMap(completedTrials, (t) => t?.executionLatencyByKind?.[kind]), Boolean);
-    const totalSamples = entries.reduce((sum, e) => sum + (e.samples ?? 0), 0);
-    out[kind] = totalSamples === 0 ? null : {
-      samples: totalSamples,
-      p50: numericMedian(arrayMap(entries, (e) => e.p50)),
-      p95: numericMedian(arrayMap(entries, (e) => e.p95)),
-      p99: numericMedian(arrayMap(entries, (e) => e.p99)),
-    };
-  }
-  return out;
-}
-
 function aggregateStatEntries(entries) {
   const samples = entries.reduce((sum, e) => sum + (e.samples ?? 0), 0);
   return {
@@ -1336,7 +1144,31 @@ function aggregateStrategyCommitSubPhases(measuredTelemetries) {
   for (const key of COMMIT_SUB_PHASE_KEYS) {
     const entries = arrayFilter(
       arrayMap(measuredTelemetries, (t) => t.commitSubPhaseTimingsMs?.[key]), Boolean);
-    out[key] = aggregateStatEntries(entries);
+    const whenEnteredEntries = arrayFilter(
+      arrayMap(entries, (e) => e.whenEntered ?? e), Boolean);
+    const whenEntered = aggregateStatEntries(whenEnteredEntries);
+    const totalCommitSamples = entries.reduce(
+      (sum, e) => sum + (e.totalCommitSamples ?? 0), 0);
+    let weightedSumMs = 0;
+    let hasWeighted = false;
+    for (const e of entries) {
+      if (numberIsFinite(e.meanPerCommitMs) && numberIsFinite(e.totalCommitSamples)) {
+        weightedSumMs += e.meanPerCommitMs * e.totalCommitSamples;
+        hasWeighted = true;
+      }
+    }
+    const meanPerCommitMs = hasWeighted && totalCommitSamples > 0 ?
+      round(weightedSumMs / totalCommitSamples) :
+      numericMean(arrayMap(entries, (e) => e.meanPerCommitMs));
+    out[key] = {
+      samples: whenEntered.samples,
+      totalCommitSamples,
+      meanPerCommitMs,
+      mean: whenEntered.mean,
+      p50: whenEntered.p50,
+      p95: whenEntered.p95,
+      whenEntered,
+    };
   }
   return out;
 }
@@ -1352,12 +1184,17 @@ function aggregateStrategyByOperationKind(measuredTelemetries) {
       arrayMap(measuredTelemetries, (t) => t.byOperationKind?.[kind]), Boolean);
     const joinedCount = entries.reduce((sum, e) => sum + (e.joinedCount ?? 0), 0);
     const samples = entries.reduce((sum, e) => sum + (e.samples ?? 0), 0);
+    const rolledBackAttemptsCount = entries.reduce(
+      (sum, e) => sum + (e.rolledBackAttemptsCount ?? 0), 0);
     const execEntries = arrayFilter(arrayMap(entries, (e) => e.executionLatencyMs), Boolean);
     const totalEntries = arrayFilter(arrayMap(entries, (e) => e.totalMs), Boolean);
     const totalMsSummary = {...aggregateStatEntries(totalEntries), samples};
     out[kind] = {
       joinedCount,
       samples,
+      rolledBackAttemptsCount,
+      rolledBackServerTotalMsMean: numericMean(
+        arrayMap(entries, (e) => e.rolledBackServerTotalMsMean)),
       executionLatencyMs: samples > 0 ? {
         samples,
         p50: numericMedian(arrayMap(execEntries, (e) => e.p50)),
@@ -1389,12 +1226,18 @@ function aggregateStrategyMetadataSummaries(measuredTelemetries) {
   }
   return {
     metadataSubmissionsPerCommittedTx: {
+      samples: subEntries.reduce((sum, e) => sum + (e.samples ?? 0), 0),
+      unit: METADATA_SUBMISSIONS_UNIT,
+      scope: METADATA_SCOPE,
       mean: numericMean(arrayMap(subEntries, (e) => e.mean)),
       p50: numericMedian(arrayMap(subEntries, (e) => e.p50)),
       p95: numericMedian(arrayMap(subEntries, (e) => e.p95)),
       byPurposeMean,
     },
     metadataPersistMsPerCommittedTx: {
+      samples: persistEntries.reduce((sum, e) => sum + (e.samples ?? 0), 0),
+      unit: METADATA_PERSIST_MS_UNIT,
+      scope: METADATA_SCOPE,
       meanTotalMs: numericMean(arrayMap(persistEntries, (e) => e.meanTotalMs)),
       byPurposeMeanMs,
     },
@@ -1404,11 +1247,23 @@ function aggregateStrategyMetadataSummaries(measuredTelemetries) {
 function sumJoinSummaries(telemetries) {
   const sumField = (field) =>
     telemetries.reduce((sum, t) => sum + (t.joinSummary?.[field] ?? 0), 0);
+  const committed = telemetries.reduce(
+    (sum, t) => sum + (t.joinSummary?.joinedAttemptsByOutcome?.committed ?? 0), 0);
+  const rolledBack = telemetries.reduce(
+    (sum, t) => sum + (t.joinSummary?.joinedAttemptsByOutcome?.rolledBack ?? 0), 0);
   return {
+    totalClientAttempts: sumField('totalClientAttempts'),
+    exactJoinedAttempts: sumField('exactJoinedAttempts'),
+    ambiguousAttempts: sumField('ambiguousAttempts'),
+    unmatchedAttempts: sumField('unmatchedAttempts'),
+    joinedAttempts: sumField('joinedAttempts'),
+    joinedAttemptsByOutcome: {committed, rolledBack},
     totalServerSamples: sumField('totalServerSamples'),
     warmupServerSamples: sumField('warmupServerSamples'),
     measurementServerSamples: sumField('measurementServerSamples'),
     joinedRequests: sumField('joinedRequests'),
+    exactJoinedRequests: sumField('exactJoinedRequests'),
+    ambiguousRequests: sumField('ambiguousRequests'),
     unmatchedRequests: sumField('unmatchedRequests'),
     withoutSampleCount: sumField('withoutSampleCount'),
   };
@@ -1483,11 +1338,34 @@ function summarizeStrategyTransactionTelemetry(completedTrials) {
 }
 
 export {
-  COMMIT_SUB_PHASE_KEYS, METADATA_PERSIST_PURPOSES, TRANSACTION_OPERATION_KINDS,
-  TRANSACTION_TELEMETRY_ADMIN_PATH, TRANSACTION_TELEMETRY_ADMIN_PORT,
-  TRANSACTION_TELEMETRY_NODE_STATE, TRANSACTION_TELEMETRY_STATUS,
-  aggregateStrategyExecutionLatencyByKind, buildTransactionTelemetryUrl,
-  createTransactionTelemetryCollectors, deriveExecutionLatencyByKind,
-  joinClientRequestsToServerTelemetry, summarizeStrategyTransactionTelemetry,
-  summarizeTrialTransactionTelemetry, validateTransactionTelemetryObservation,
+  AGGREGATION_METHOD_MEDIAN,
+  CANONICAL_OLTP_KINDS,
+  COMMIT_SUB_PHASE_KEYS,
+  COMMITTED_SERVER_OUTCOME,
+  JOIN_STATE,
+  METADATA_PERSIST_PURPOSES,
+  ROLLED_BACK_SERVER_OUTCOME,
+  STATEMENT_CATEGORIES,
+  TRANSACTION_OPERATION_KINDS,
+  TRANSACTION_TELEMETRY_ADMIN_PATH,
+  TRANSACTION_TELEMETRY_ADMIN_PORT,
+  TRANSACTION_TELEMETRY_NODE_STATE,
+  TRANSACTION_TELEMETRY_STATUS,
+  aggregateStrategyClientStatementsAndRetries,
+  aggregateStrategyExecutionLatencyByKind,
+  buildClientJoinCandidates,
+  buildTransactionTelemetryUrl,
+  captureWindowAlignedPostMeasurementDiagnostics,
+  captureWindowAlignedPreMeasurementCursor,
+  createTransactionTelemetryCollectors,
+  deriveExecutionLatencyByKind,
+  doesSampleMatchOperationKind,
+  isCompatibleAttemptSample,
+  joinClientRequestsToServerTelemetry,
+  requestExecutionElapsedOf,
+  summarizeClientStatementsAndRetries,
+  summarizeCommitSubPhases,
+  summarizeStrategyTransactionTelemetry,
+  summarizeTrialTransactionTelemetry,
+  validateTransactionTelemetryObservation,
 };

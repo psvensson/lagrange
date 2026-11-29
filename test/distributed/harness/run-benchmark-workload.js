@@ -29,14 +29,26 @@ const stringSplit = Function.call.bind(String.prototype.split);
 const stringTrim = Function.call.bind(String.prototype.trim);
 
 const EXIT = Object.freeze({OK: 0, HARNESS_ERROR: 1, REFUSED: 2});
-const FLAG = Object.freeze({MANIFEST: '--manifest', OUT: '--out'});
+const FLAG = Object.freeze({
+  MANIFEST: '--manifest',
+  OUT: '--out',
+  TELEMETRY_NODES: '--telemetry-nodes',
+});
 const REFUSED_RECORD_KIND = 'benchmark-dispatch-refused';
+
+function parseTelemetryNodes(raw) {
+  if (typeof raw !== 'string' || stringTrim(raw) === '') return [];
+  return arrayFilter(
+    stringSplit(raw, ',').map((part) => stringTrim(part)),
+    (part) => part !== '',
+  );
+}
 
 function parseArgs(argv) {
   const args = {};
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
-    if (flag !== FLAG.MANIFEST && flag !== FLAG.OUT) {
+    if (flag !== FLAG.MANIFEST && flag !== FLAG.OUT && flag !== FLAG.TELEMETRY_NODES) {
       throw new Error(`unknown argument ${flag}`);
     }
     const value = argv[index + 1];
@@ -88,6 +100,14 @@ function loadGeneratorIdentity() {
 async function main(argv) {
   const args = parseArgs(argv);
   const request = JSON.parse(await readFile(args[FLAG.MANIFEST], 'utf8'));
+  const cliTelemetryNodes = parseTelemetryNodes(
+    args[FLAG.TELEMETRY_NODES] ?? process.env.LAG_BENCH_TELEMETRY_NODES ?? '',
+  );
+  if (cliTelemetryNodes.length > 0 &&
+      !Array.isArray(request.telemetryNodes) &&
+      !Array.isArray(request.telemetryNodeAddresses)) {
+    request.telemetryNodeAddresses = cliTelemetryNodes;
+  }
   const loadGenerator = loadGeneratorIdentity();
   let record;
   let exitCode = EXIT.OK;

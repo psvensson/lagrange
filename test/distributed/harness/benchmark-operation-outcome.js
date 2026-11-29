@@ -220,6 +220,10 @@ function buildBenchmarkAttemptRecord(options) {
     ...(options.closedByWatchdog ? {closedByWatchdog: true} : {}),
     endpoint: options.endpoint ?? null,
     serverConnectionId: options.serverConnectionId ?? null,
+    ...(typeof options.sessionId === 'string' && options.sessionId !== '' ?
+      {sessionId: options.sessionId} : {}),
+    ...(typeof options.transactionId === 'string' && options.transactionId !== '' ?
+      {transactionId: options.transactionId} : {}),
     commitSent: options.commitSent === true,
     statements,
     timeline: Array.isArray(options.timeline) ? options.timeline : [],
