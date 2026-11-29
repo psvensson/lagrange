@@ -1,0 +1,3168 @@
+{
+  "campaignId": "bench-gcp-po1-20261129",
+  "substrate": {
+    "kind": "gcp-same-zone",
+    "evidenceUse": "final-verification",
+    "declaredHostIdentity": "observed",
+    "interNodePath": "vpc-same-zone",
+    "hosts": [
+      {
+        "hostId": "10.128.0.33",
+        "ip": "10.128.0.33",
+        "bootId": "dd491296-7d07-481b-9bed-352565259e76",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.128.0.42",
+        "ip": "10.128.0.42",
+        "bootId": "54134247-a32b-47cd-ac43-35811db30800",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.128.0.37",
+        "ip": "10.128.0.37",
+        "bootId": "896bc99e-7211-454e-b086-e4c3b2137cfe",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      }
+    ],
+    "loadGenerator": {
+      "hostId": "10.128.0.43"
+    },
+    "nodeHostMap": [
+      {
+        "nodeIndex": 0,
+        "hostId": "10.128.0.33",
+        "declaredHostId": "lagrange-bench-1.us-central1-a.c.something-2e584.internal",
+        "machineHostName": "lagrange-bench-1.us-central1-a.c.something-2e584.internal",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 1,
+        "hostId": "10.128.0.42",
+        "declaredHostId": "lagrange-bench-2.us-central1-a.c.something-2e584.internal",
+        "machineHostName": "lagrange-bench-2.us-central1-a.c.something-2e584.internal",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 2,
+        "hostId": "10.128.0.37",
+        "declaredHostId": "lagrange-bench-3.us-central1-a.c.something-2e584.internal",
+        "machineHostName": "lagrange-bench-3.us-central1-a.c.something-2e584.internal",
+        "declaredHostIdentity": "observed"
+      }
+    ],
+    "declaredHostCount": 3,
+    "storage": {
+      "root": "/var/tmp/lagrange-bench",
+      "kind": "bind"
+    },
+    "note": "final verification: same-zone cloud hosts"
+  },
+  "product": {
+    "declaredCommit": "8ab28309d5f222c70e18107f5ccb41d68bc7f7df",
+    "sourceFingerprintExpected": "da2b77cb35e42a2d",
+    "harnessCommit": "b6a284ac7ba2c2d359cacf7b648b01cd05a73555"
+  },
+  "deploymentGroups": [
+    "bench-gcp-po1-20261129-lagrange-g001"
+  ],
+  "trialCount": 3,
+  "completedTrialCount": 3,
+  "stoppedReason": null,
+  "trials": [
+    {
+      "runId": "bench-gcp-po1-20261129-r001",
+      "deploymentGroup": "bench-gcp-po1-20261129-lagrange-g001",
+      "trialIndex": 1,
+      "trialCount": 3,
+      "freshDeployment": true,
+      "placementEpoch": 1,
+      "state": "completed",
+      "failureCode": null,
+      "closureStatus": "kept",
+      "resetMethod": "truncated-and-reloaded",
+      "seedVerified": true,
+      "finalStateStatus": "reconciled",
+      "strategy": {
+        "applied": true,
+        "strategyId": "baseline",
+        "parameters": {},
+        "transitionKind": "fresh-deployment",
+        "activatedAt": "2026-11-29T09:55:01.311Z"
+      },
+      "settle": {
+        "settledAt": "2026-11-29T09:55:02.566Z",
+        "trialIndex": 1,
+        "previousTrialAccounted": true,
+        "identityVerified": true,
+        "productQuiescence": {
+          "status": "quiescent",
+          "activeTransactions": 0,
+          "authority": "non-authoritative",
+          "source": "sql_transactions"
+        },
+        "strategy": {
+          "applied": true,
+          "strategyId": "baseline",
+          "parameters": {},
+          "transitionKind": "fresh-deployment",
+          "activatedAt": "2026-11-29T09:55:01.311Z"
+        }
+      },
+      "committedPerSec": 1.402,
+      "phaseSpansSec": {
+        "formationReadyMs": 294309,
+        "windowMs": 69172.001,
+        "drainMs": 69172.000868,
+        "drainOverrunMs": 49172.001,
+        "warmupSec": 6.98,
+        "totalScenarioSec": 861.52,
+        "semanticGateTotalSec": 321.57,
+        "postVerifySec": 166.75
+      },
+      "accounting": {
+        "offered": 100,
+        "issued": 100,
+        "unissued": 0,
+        "committed": 97,
+        "aborted": 0,
+        "unresolved": 0,
+        "ambiguousCommits": 0,
+        "totalAttempts": 140,
+        "retryableConflicts": 43,
+        "conflictExhausted": 3,
+        "transportFailures": 0,
+        "committedPerSec": 1.402
+      },
+      "latencyMs": {
+        "samples": 97,
+        "p50": 27290.32,
+        "p95": 48601.474,
+        "p99": 49685.98
+      },
+      "endToEndLatencyMs": {
+        "samples": 97,
+        "p50": 27290.32,
+        "p95": 48601.474,
+        "p99": 49685.98
+      },
+      "executionLatencyMs": {
+        "samples": 97,
+        "p50": 904.439,
+        "p95": 3874.759,
+        "p99": 4475.973
+      },
+      "queueDelayLatencyMs": {
+        "samples": 97,
+        "p50": 26769.997,
+        "p95": 48079.474,
+        "p99": 49286.005
+      },
+      "executionLatencyByKind": {
+        "new_order": {
+          "samples": 49,
+          "p50": 1779.73,
+          "p95": 4044.74,
+          "p99": 4475.973
+        },
+        "payment": {
+          "samples": 35,
+          "p50": 481.817,
+          "p95": 1789.054,
+          "p99": 2461.463
+        },
+        "order_status": {
+          "samples": 3,
+          "p50": 274.778,
+          "p95": 362.004,
+          "p99": 362.004
+        },
+        "delivery": {
+          "samples": 5,
+          "p50": 775.198,
+          "p95": 1631.793,
+          "p99": 1631.793
+        },
+        "stock_level": {
+          "samples": 5,
+          "p50": 239.227,
+          "p95": 471.745,
+          "p99": 471.745
+        }
+      },
+      "attemptLatencyMs": {
+        "samples": 100,
+        "p50": 27290.32,
+        "p95": 48479.453,
+        "p99": 49372.001
+      },
+      "statementTimeline": {
+        "statementCount": 3142,
+        "committedStatementCount": 2729,
+        "discardedStatementCount": 413,
+        "totalStatementElapsedMs": 132534.205,
+        "committedStatementElapsedMs": 94351.301,
+        "discardedStatementElapsedMs": 38182.904,
+        "bySql": [
+          {
+            "sql": "BEGIN",
+            "count": 140,
+            "totalElapsedMs": 6854.165
+          },
+          {
+            "sql": "UPDATE warehouse SET ytd_cents = ytd_cents + $1 WHERE id = $2",
+            "count": 35,
+            "totalElapsedMs": 1972.065
+          },
+          {
+            "sql": "UPDATE district SET ytd_cents = ytd_cents + $1 WHERE warehouse_id = $2 AND district_id = $3",
+            "count": 35,
+            "totalElapsedMs": 4240.775
+          },
+          {
+            "sql": "UPDATE customer SET balance_cents = balance_cents - $1, ytd_payment_cents = ytd_payment_cents + $2, payment_count = payment_count + 1 WHERE warehouse_id = $3 AND district_id = $4 AND customer_id = $5",
+            "count": 35,
+            "totalElapsedMs": 509.338
+          },
+          {
+            "sql": "INSERT INTO history (phase, worker_id, sequence_id, customer_warehouse_id, customer_district_id, customer_id, home_warehouse_id, home_district_id, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            "count": 35,
+            "totalElapsedMs": 2003.553
+          },
+          {
+            "sql": "COMMIT",
+            "count": 97,
+            "totalElapsedMs": 34113.047
+          },
+          {
+            "sql": "SELECT next_order_id FROM district WHERE warehouse_id = $1 AND district_id = $2",
+            "count": 96,
+            "totalElapsedMs": 1233.046
+          },
+          {
+            "sql": "SELECT COUNT(DISTINCT ol.item_id) AS low_stock FROM order_line AS ol JOIN stock AS s ON s.warehouse_id = $1 AND s.item_id = ol.item_id WHERE ol.warehouse_id = $2 AND ol.district_id = $3 AND ol.order_id >= $4 AND ol.order_id < $5 AND s.quantity < $6",
+            "count": 5,
+            "totalElapsedMs": 589.427
+          },
+          {
+            "sql": "UPDATE district SET next_order_id = $1 WHERE warehouse_id = $2 AND district_id = $3",
+            "count": 91,
+            "totalElapsedMs": 15713.606
+          },
+          {
+            "sql": "INSERT INTO orders (warehouse_id, district_id, order_id, customer_id, carrier_id, line_count, all_local) VALUES ($1, $2, $3, $4, NULL, $5, $6)",
+            "count": 58,
+            "totalElapsedMs": 2073.972
+          },
+          {
+            "sql": "INSERT INTO new_order (warehouse_id, district_id, order_id) VALUES ($1, $2, $3)",
+            "count": 58,
+            "totalElapsedMs": 1094.555
+          },
+          {
+            "sql": "SELECT price_cents FROM item WHERE item_id = $1",
+            "count": 589,
+            "totalElapsedMs": 11103.002
+          },
+          {
+            "sql": "SELECT quantity FROM stock WHERE warehouse_id = $1 AND item_id = $2",
+            "count": 589,
+            "totalElapsedMs": 14828.885
+          },
+          {
+            "sql": "UPDATE stock SET quantity = $1, ytd_quantity = ytd_quantity + $2, order_count = order_count + 1, remote_count = remote_count + $3 WHERE warehouse_id = $4 AND item_id = $5",
+            "count": 589,
+            "totalElapsedMs": 15614.881
+          },
+          {
+            "sql": "INSERT INTO order_line (warehouse_id, district_id, order_id, line_number, item_id, supply_warehouse_id, quantity, amount_cents, delivered) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)",
+            "count": 580,
+            "totalElapsedMs": 6950.171
+          },
+          {
+            "sql": "ROLLBACK",
+            "count": 43,
+            "totalElapsedMs": 11250.308
+          },
+          {
+            "sql": "SELECT order_id FROM new_order WHERE warehouse_id = $1 AND district_id = $2 ORDER BY order_id ASC LIMIT 1",
+            "count": 11,
+            "totalElapsedMs": 269.736
+          },
+          {
+            "sql": "DELETE FROM new_order WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 9,
+            "totalElapsedMs": 217.535
+          },
+          {
+            "sql": "SELECT customer_id FROM orders WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 9,
+            "totalElapsedMs": 159.702
+          },
+          {
+            "sql": "UPDATE orders SET carrier_id = $1 WHERE warehouse_id = $2 AND district_id = $3 AND order_id = $4",
+            "count": 9,
+            "totalElapsedMs": 280.295
+          },
+          {
+            "sql": "SELECT amount_cents FROM order_line WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3 ORDER BY line_number",
+            "count": 9,
+            "totalElapsedMs": 125.174
+          },
+          {
+            "sql": "UPDATE order_line SET delivered = 1 WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 9,
+            "totalElapsedMs": 1189.887
+          },
+          {
+            "sql": "UPDATE customer SET balance_cents = balance_cents + $1, delivery_count = delivery_count + 1 WHERE warehouse_id = $2 AND district_id = $3 AND customer_id = $4",
+            "count": 8,
+            "totalElapsedMs": 102.017
+          },
+          {
+            "sql": "SELECT order_id, carrier_id FROM orders WHERE warehouse_id = $1 AND district_id = $2 AND customer_id = $3 ORDER BY order_id DESC LIMIT 1",
+            "count": 3,
+            "totalElapsedMs": 45.062
+          }
+        ]
+      },
+      "clientStatementAndRetrySummary": {
+        "total": {
+          "count": 3142,
+          "statementCount": 3142,
+          "elapsedMs": 132534.205
+        },
+        "committedAttempts": {
+          "count": 2729,
+          "statementCount": 2729,
+          "elapsedMs": 94351.301
+        },
+        "discardedAttempts": {
+          "count": 413,
+          "statementCount": 413,
+          "elapsedMs": 38182.904
+        },
+        "discardedShare": 0.288,
+        "discardedElapsedPerCommittedTxMs": 393.638,
+        "byCategory": {
+          "COMMIT": {
+            "count": 97,
+            "elapsedMs": 34113.047,
+            "shareOfTotalElapsed": 0.257,
+            "meanMs": 351.681
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 91,
+            "elapsedMs": 15713.606,
+            "shareOfTotalElapsed": 0.119,
+            "meanMs": 172.677
+          },
+          "stockSelectAndUpdate": {
+            "count": 1178,
+            "elapsedMs": 30443.765,
+            "shareOfTotalElapsed": 0.23,
+            "meanMs": 25.844
+          },
+          "BEGIN": {
+            "count": 140,
+            "elapsedMs": 6854.165,
+            "shareOfTotalElapsed": 0.052,
+            "meanMs": 48.958
+          },
+          "ROLLBACK": {
+            "count": 43,
+            "elapsedMs": 11250.308,
+            "shareOfTotalElapsed": 0.085,
+            "meanMs": 261.635
+          },
+          "other": {
+            "count": 1593,
+            "elapsedMs": 34159.314,
+            "shareOfTotalElapsed": 0.258,
+            "meanMs": 21.443
+          }
+        },
+        "COMMIT": {
+          "count": 97,
+          "elapsedMs": 34113.047,
+          "shareOfTotalElapsed": 0.257,
+          "meanMs": 351.681
+        },
+        "districtNextOrderIdUpdate": {
+          "count": 91,
+          "elapsedMs": 15713.606,
+          "shareOfTotalElapsed": 0.119,
+          "meanMs": 172.677
+        },
+        "stockSelectAndUpdate": {
+          "count": 1178,
+          "elapsedMs": 30443.765,
+          "shareOfTotalElapsed": 0.23,
+          "meanMs": 25.844
+        },
+        "BEGIN": {
+          "count": 140,
+          "elapsedMs": 6854.165,
+          "shareOfTotalElapsed": 0.052,
+          "meanMs": 48.958
+        },
+        "ROLLBACK": {
+          "count": 43,
+          "elapsedMs": 11250.308,
+          "shareOfTotalElapsed": 0.085,
+          "meanMs": 261.635
+        },
+        "other": {
+          "count": 1593,
+          "elapsedMs": 34159.314,
+          "shareOfTotalElapsed": 0.258,
+          "meanMs": 21.443
+        }
+      },
+      "roundTrip": {
+        "atDeployment": {
+          "pairCount": 7,
+          "medianAvgMs": 0.251,
+          "maxAvgMs": 0.296,
+          "maxLossPercent": 0
+        },
+        "before": {
+          "pairCount": 7,
+          "medianAvgMs": 0.238,
+          "maxAvgMs": 0.307,
+          "maxLossPercent": 0
+        },
+        "after": {
+          "pairCount": 7,
+          "medianAvgMs": 0.247,
+          "maxAvgMs": 0.31,
+          "maxLossPercent": 0
+        }
+      },
+      "transactionTelemetry": {
+        "status": "measured",
+        "observerOverhead": {
+          "preWindowCaptureElapsedMs": 55,
+          "collectionElapsedMs": 653,
+          "totalAnswerBuildMs": 45.955,
+          "totalObservationCountDelta": 33797,
+          "meanObservationsPerSample": 97.736
+        },
+        "joinSummary": {
+          "totalClientAttempts": 140,
+          "exactJoinedAttempts": 140,
+          "ambiguousAttempts": 0,
+          "unmatchedAttempts": 0,
+          "joinedAttempts": 140,
+          "joinedAttemptsByOutcome": {
+            "committed": 97,
+            "rolledBack": 43
+          },
+          "totalServerSamples": 140,
+          "warmupServerSamples": 0,
+          "measurementServerSamples": 140,
+          "joinedRequests": 100,
+          "exactJoinedRequests": 100,
+          "ambiguousRequests": 0,
+          "unmatchedRequests": 0,
+          "withoutSampleCount": 54
+        },
+        "metadataSubmissionsPerCommittedTx": {
+          "samples": 97,
+          "unit": "coordinator-metadata-submissions-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "mean": 9.979,
+          "p50": 11,
+          "p95": 12,
+          "byPurposeMean": {
+            "registration": 1,
+            "participantAdmission": 0,
+            "statementOutcome": 0.969,
+            "manifestFreeze": 1,
+            "preparing": 0.918,
+            "decisionAndCommitting": 1,
+            "settlement": 5.093
+          }
+        },
+        "metadataPersistMsPerCommittedTx": {
+          "samples": 97,
+          "unit": "coordinator-metadata-persist-ms-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "meanTotalMs": 510.69,
+          "byPurposeMeanMs": {
+            "registration": 37.597,
+            "participantAdmission": 0,
+            "statementOutcome": 31.255,
+            "manifestFreeze": 35.86,
+            "preparing": 23.504,
+            "decisionAndCommitting": 24.521,
+            "settlement": 357.954
+          }
+        },
+        "phaseTimingsMs": {
+          "BEGIN": {
+            "samples": 140,
+            "waitBehindOtherWorkMs": {
+              "samples": 140,
+              "mean": 0.008,
+              "p50": 0.007,
+              "p95": 0.013
+            },
+            "runMs": {
+              "samples": 140,
+              "mean": 36.284,
+              "p50": 24.25,
+              "p95": 93.66
+            }
+          },
+          "WRITE": {
+            "samples": 1541,
+            "waitBehindOtherWorkMs": {
+              "samples": 1541,
+              "mean": 0.007,
+              "p50": 0.007,
+              "p95": 0.01
+            },
+            "runMs": {
+              "samples": 1541,
+              "mean": 23.654,
+              "p50": 3.117,
+              "p95": 72.562
+            }
+          },
+          "READ": {
+            "samples": 1311,
+            "waitBehindOtherWorkMs": {
+              "samples": 1311,
+              "mean": 0.008,
+              "p50": 0.007,
+              "p95": 0.011
+            },
+            "runMs": {
+              "samples": 1311,
+              "mean": 13.456,
+              "p50": 5.674,
+              "p95": 53.61
+            }
+          },
+          "COMMIT": {
+            "samples": 97,
+            "waitBehindOtherWorkMs": {
+              "samples": 97,
+              "mean": 0.007,
+              "p50": 0.006,
+              "p95": 0.011
+            },
+            "runMs": {
+              "samples": 97,
+              "mean": 341.088,
+              "p50": 305.175,
+              "p95": 623.982
+            }
+          },
+          "ROLLBACK": {
+            "samples": 42,
+            "waitBehindOtherWorkMs": {
+              "samples": 42,
+              "mean": 0.008,
+              "p50": 0.008,
+              "p95": 0.011
+            },
+            "runMs": {
+              "samples": 42,
+              "mean": 254.855,
+              "p50": 210.394,
+              "p95": 502.917
+            }
+          }
+        },
+        "commitSubPhaseTimingsMs": {
+          "FREEZE": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 36.168,
+            "mean": 36.168,
+            "p50": 30.823,
+            "p95": 75.601,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 36.168,
+              "p50": 30.823,
+              "p95": 75.601
+            }
+          },
+          "PREPARE_FANOUT": {
+            "samples": 89,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 63.113,
+            "mean": 68.786,
+            "p50": 51.659,
+            "p95": 168.182,
+            "whenEntered": {
+              "samples": 89,
+              "mean": 68.786,
+              "p50": 51.659,
+              "p95": 168.182
+            }
+          },
+          "PREPARED_STATUS": {
+            "samples": 89,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 23.57,
+            "mean": 25.689,
+            "p50": 19.083,
+            "p95": 64.147,
+            "whenEntered": {
+              "samples": 89,
+              "mean": 25.689,
+              "p50": 19.083,
+              "p95": 64.147
+            }
+          },
+          "DECISION": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 24.537,
+            "mean": 24.537,
+            "p50": 17.245,
+            "p95": 69.015,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 24.537,
+              "p50": 17.245,
+              "p95": 69.015
+            }
+          },
+          "COMMIT_FANOUT": {
+            "samples": 89,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 149.508,
+            "mean": 162.947,
+            "p50": 132.122,
+            "p95": 326.233,
+            "whenEntered": {
+              "samples": 89,
+              "mean": 162.947,
+              "p50": 132.122,
+              "p95": 326.233
+            }
+          },
+          "ROLLBACK_FANOUT": {
+            "samples": 0,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 0,
+            "mean": null,
+            "p50": null,
+            "p95": null,
+            "whenEntered": {
+              "samples": 0,
+              "mean": null,
+              "p50": null,
+              "p95": null
+            }
+          },
+          "SETTLEMENT": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 44.071,
+            "mean": 44.071,
+            "p50": 35.328,
+            "p95": 118.655,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 44.071,
+              "p50": 35.328,
+              "p95": 118.655
+            }
+          },
+          "commitUnattributedMs": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 0.121,
+            "mean": 0.121,
+            "p50": 0.115,
+            "p95": 0.181,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 0.121,
+              "p50": 0.115,
+              "p95": 0.181
+            }
+          }
+        },
+        "byOperationKind": {
+          "new_order": {
+            "joinedCount": 91,
+            "samples": 49,
+            "rolledBackAttemptsCount": 42,
+            "rolledBackServerTotalMsMean": 879.679,
+            "executionLatencyMs": {
+              "samples": 49,
+              "p50": 1779.73,
+              "p95": 4044.74,
+              "p99": 4475.973
+            },
+            "totalMs": {
+              "samples": 49,
+              "mean": 1318.126,
+              "p50": 1207.99,
+              "p95": 2011.041
+            },
+            "serverTotalMs": {
+              "samples": 49,
+              "mean": 1318.126,
+              "p50": 1207.99,
+              "p95": 2011.041
+            },
+            "metadataSubmissionsMean": 11.102,
+            "metadataPersistTotalMsMean": 587.505,
+            "commitRunMsMean": 371.31
+          },
+          "payment": {
+            "joinedCount": 35,
+            "samples": 35,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 35,
+              "p50": 481.817,
+              "p95": 1789.054,
+              "p99": 2461.463
+            },
+            "totalMs": {
+              "samples": 35,
+              "mean": 649.137,
+              "p50": 472.925,
+              "p95": 1714.447
+            },
+            "serverTotalMs": {
+              "samples": 35,
+              "mean": 649.137,
+              "p50": 472.925,
+              "p95": 1714.447
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 496.365,
+            "commitRunMsMean": 350.457
+          },
+          "order_status": {
+            "joinedCount": 3,
+            "samples": 3,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 3,
+              "p50": 274.778,
+              "p95": 362.004,
+              "p99": 362.004
+            },
+            "totalMs": {
+              "samples": 3,
+              "mean": 225.369,
+              "p50": 265.878,
+              "p95": 331.458
+            },
+            "serverTotalMs": {
+              "samples": 3,
+              "mean": 225.369,
+              "p50": 265.878,
+              "p95": 331.458
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 174.009,
+            "commitRunMsMean": 106.056
+          },
+          "delivery": {
+            "joinedCount": 6,
+            "samples": 5,
+            "rolledBackAttemptsCount": 1,
+            "rolledBackServerTotalMsMean": 754.288,
+            "executionLatencyMs": {
+              "samples": 5,
+              "p50": 775.198,
+              "p95": 1631.793,
+              "p99": 1631.793
+            },
+            "totalMs": {
+              "samples": 5,
+              "mean": 795.706,
+              "p50": 614.208,
+              "p95": 1624.997
+            },
+            "serverTotalMs": {
+              "samples": 5,
+              "mean": 795.706,
+              "p50": 614.208,
+              "p95": 1624.997
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 485.387,
+            "commitRunMsMean": 384.608
+          },
+          "stock_level": {
+            "joinedCount": 5,
+            "samples": 5,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 5,
+              "p50": 239.227,
+              "p95": 471.745,
+              "p99": 471.745
+            },
+            "totalMs": {
+              "samples": 5,
+              "mean": 245.615,
+              "p50": 217.629,
+              "p95": 460.454
+            },
+            "serverTotalMs": {
+              "samples": 5,
+              "mean": 245.615,
+              "p50": 217.629,
+              "p95": 460.454
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 85.502,
+            "commitRunMsMean": 76.834
+          }
+        },
+        "resourceDiagnostics": {
+          "coordinatorNodeId": "00000000-0000-4000-8000-000000000003",
+          "coordinatorSampleIntervalMs": 69203.587,
+          "coordinatorEventLoopDelayMs": 8.84,
+          "coordinatorEventLoopUtilizationPercent": 94.75,
+          "coordinatorMainThreadCpuPercent": 83.95,
+          "coordinatorWriteBytesDelta": 217337856,
+          "clusterMeanEventLoopDelayMs": 6.39,
+          "clusterMeanEventLoopUtilizationPercent": 81.647,
+          "nodes": [
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000001",
+              "sampleCount": 0,
+              "sampleId": 3,
+              "sampleIntervalMs": 69202.88,
+              "eventLoopDelayMs": 3.11,
+              "eventLoopUtilizationPercent": 70.29,
+              "mainThreadCpuPercent": 60.66,
+              "processCpuCores": 0.698,
+              "hostCpuUtilizationPercent": 17.681,
+              "writeBytesDelta": 214941696,
+              "writeBytesPerSec": 3106004.1
+            },
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000002",
+              "sampleCount": 0,
+              "sampleId": 3,
+              "sampleIntervalMs": 69203.137,
+              "eventLoopDelayMs": 7.22,
+              "eventLoopUtilizationPercent": 79.9,
+              "mainThreadCpuPercent": 70.79,
+              "processCpuCores": 0.851,
+              "hostCpuUtilizationPercent": 21.592,
+              "writeBytesDelta": 218005504,
+              "writeBytesPerSec": 3150231.98
+            },
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000003",
+              "sampleCount": 140,
+              "sampleId": 3,
+              "sampleIntervalMs": 69203.587,
+              "eventLoopDelayMs": 8.84,
+              "eventLoopUtilizationPercent": 94.75,
+              "mainThreadCpuPercent": 83.95,
+              "processCpuCores": 0.997,
+              "hostCpuUtilizationPercent": 27.205,
+              "writeBytesDelta": 217337856,
+              "writeBytesPerSec": 3140538.93
+            }
+          ]
+        }
+      }
+    },
+    {
+      "runId": "bench-gcp-po1-20261129-r002",
+      "deploymentGroup": "bench-gcp-po1-20261129-lagrange-g001",
+      "trialIndex": 2,
+      "trialCount": 3,
+      "freshDeployment": false,
+      "placementEpoch": 1,
+      "state": "completed",
+      "failureCode": null,
+      "closureStatus": "kept",
+      "resetMethod": "truncated-and-reloaded",
+      "seedVerified": true,
+      "finalStateStatus": "reconciled",
+      "strategy": {
+        "applied": true,
+        "strategyId": "baseline",
+        "parameters": {},
+        "transitionKind": "retained-process",
+        "activatedAt": "2026-11-29T10:01:28.886Z"
+      },
+      "settle": {
+        "settledAt": "2026-11-29T10:01:30.157Z",
+        "trialIndex": 2,
+        "previousTrialAccounted": true,
+        "identityVerified": true,
+        "productQuiescence": {
+          "status": "quiescent",
+          "activeTransactions": 0,
+          "authority": "non-authoritative",
+          "source": "sql_transactions"
+        },
+        "strategy": {
+          "applied": true,
+          "strategyId": "baseline",
+          "parameters": {},
+          "transitionKind": "retained-process",
+          "activatedAt": "2026-11-29T10:01:28.886Z"
+        }
+      },
+      "committedPerSec": 1.002,
+      "phaseSpansSec": {
+        "formationReadyMs": 294309,
+        "windowMs": 96823.369,
+        "drainMs": 96823.368885,
+        "drainOverrunMs": 76823.369,
+        "warmupSec": 5.82,
+        "totalScenarioSec": 414.47,
+        "semanticGateTotalSec": 708.61,
+        "postVerifySec": 167.76
+      },
+      "accounting": {
+        "offered": 100,
+        "issued": 100,
+        "unissued": 0,
+        "committed": 97,
+        "aborted": 0,
+        "unresolved": 0,
+        "ambiguousCommits": 0,
+        "totalAttempts": 141,
+        "retryableConflicts": 44,
+        "conflictExhausted": 3,
+        "transportFailures": 0,
+        "committedPerSec": 1.002
+      },
+      "latencyMs": {
+        "samples": 97,
+        "p50": 32104.744,
+        "p95": 74927.545,
+        "p99": 77023.369
+      },
+      "endToEndLatencyMs": {
+        "samples": 97,
+        "p50": 32104.744,
+        "p95": 74927.545,
+        "p99": 77023.369
+      },
+      "executionLatencyMs": {
+        "samples": 97,
+        "p50": 1405.393,
+        "p95": 5407.992,
+        "p99": 8079.988
+      },
+      "queueDelayLatencyMs": {
+        "samples": 97,
+        "p50": 31260.952,
+        "p95": 73930.109,
+        "p99": 76587.615
+      },
+      "executionLatencyByKind": {
+        "new_order": {
+          "samples": 49,
+          "p50": 1865.65,
+          "p95": 6692.352,
+          "p99": 8079.988
+        },
+        "payment": {
+          "samples": 35,
+          "p50": 866.853,
+          "p95": 1805.271,
+          "p99": 3693.34
+        },
+        "order_status": {
+          "samples": 3,
+          "p50": 112.027,
+          "p95": 137.484,
+          "p99": 137.484
+        },
+        "delivery": {
+          "samples": 5,
+          "p50": 1159.047,
+          "p95": 2298.199,
+          "p99": 2298.199
+        },
+        "stock_level": {
+          "samples": 5,
+          "p50": 217.567,
+          "p95": 435.754,
+          "p99": 435.754
+        }
+      },
+      "attemptLatencyMs": {
+        "samples": 100,
+        "p50": 32104.744,
+        "p95": 74330.087,
+        "p99": 76987.573
+      },
+      "statementTimeline": {
+        "statementCount": 3151,
+        "committedStatementCount": 2705,
+        "discardedStatementCount": 446,
+        "totalStatementElapsedMs": 182191.063,
+        "committedStatementElapsedMs": 124218.485,
+        "discardedStatementElapsedMs": 57972.578,
+        "bySql": [
+          {
+            "sql": "BEGIN",
+            "count": 141,
+            "totalElapsedMs": 10089.39
+          },
+          {
+            "sql": "UPDATE warehouse SET ytd_cents = ytd_cents + $1 WHERE id = $2",
+            "count": 35,
+            "totalElapsedMs": 3253.552
+          },
+          {
+            "sql": "UPDATE district SET ytd_cents = ytd_cents + $1 WHERE warehouse_id = $2 AND district_id = $3",
+            "count": 35,
+            "totalElapsedMs": 8262.984
+          },
+          {
+            "sql": "UPDATE customer SET balance_cents = balance_cents - $1, ytd_payment_cents = ytd_payment_cents + $2, payment_count = payment_count + 1 WHERE warehouse_id = $3 AND district_id = $4 AND customer_id = $5",
+            "count": 35,
+            "totalElapsedMs": 844.648
+          },
+          {
+            "sql": "INSERT INTO history (phase, worker_id, sequence_id, customer_warehouse_id, customer_district_id, customer_id, home_warehouse_id, home_district_id, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            "count": 35,
+            "totalElapsedMs": 2796.625
+          },
+          {
+            "sql": "COMMIT",
+            "count": 97,
+            "totalElapsedMs": 45096.775
+          },
+          {
+            "sql": "SELECT next_order_id FROM district WHERE warehouse_id = $1 AND district_id = $2",
+            "count": 96,
+            "totalElapsedMs": 2122.914
+          },
+          {
+            "sql": "SELECT COUNT(DISTINCT ol.item_id) AS low_stock FROM order_line AS ol JOIN stock AS s ON s.warehouse_id = $1 AND s.item_id = ol.item_id WHERE ol.warehouse_id = $2 AND ol.district_id = $3 AND ol.order_id >= $4 AND ol.order_id < $5 AND s.quantity < $6",
+            "count": 5,
+            "totalElapsedMs": 594.752
+          },
+          {
+            "sql": "UPDATE district SET next_order_id = $1 WHERE warehouse_id = $2 AND district_id = $3",
+            "count": 91,
+            "totalElapsedMs": 24975.581
+          },
+          {
+            "sql": "INSERT INTO orders (warehouse_id, district_id, order_id, customer_id, carrier_id, line_count, all_local) VALUES ($1, $2, $3, $4, NULL, $5, $6)",
+            "count": 59,
+            "totalElapsedMs": 3204.711
+          },
+          {
+            "sql": "INSERT INTO new_order (warehouse_id, district_id, order_id) VALUES ($1, $2, $3)",
+            "count": 59,
+            "totalElapsedMs": 1433.495
+          },
+          {
+            "sql": "SELECT price_cents FROM item WHERE item_id = $1",
+            "count": 589,
+            "totalElapsedMs": 14486.884
+          },
+          {
+            "sql": "SELECT quantity FROM stock WHERE warehouse_id = $1 AND item_id = $2",
+            "count": 589,
+            "totalElapsedMs": 17012.093
+          },
+          {
+            "sql": "UPDATE stock SET quantity = $1, ytd_quantity = ytd_quantity + $2, order_count = order_count + 1, remote_count = remote_count + $3 WHERE warehouse_id = $4 AND item_id = $5",
+            "count": 589,
+            "totalElapsedMs": 18115.201
+          },
+          {
+            "sql": "INSERT INTO order_line (warehouse_id, district_id, order_id, line_number, item_id, supply_warehouse_id, quantity, amount_cents, delivered) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)",
+            "count": 579,
+            "totalElapsedMs": 9261.548
+          },
+          {
+            "sql": "ROLLBACK",
+            "count": 44,
+            "totalElapsedMs": 16919.926
+          },
+          {
+            "sql": "SELECT order_id FROM new_order WHERE warehouse_id = $1 AND district_id = $2 ORDER BY order_id ASC LIMIT 1",
+            "count": 12,
+            "totalElapsedMs": 332.493
+          },
+          {
+            "sql": "DELETE FROM new_order WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 10,
+            "totalElapsedMs": 422.701
+          },
+          {
+            "sql": "SELECT customer_id FROM orders WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 10,
+            "totalElapsedMs": 257.615
+          },
+          {
+            "sql": "UPDATE orders SET carrier_id = $1 WHERE warehouse_id = $2 AND district_id = $3 AND order_id = $4",
+            "count": 10,
+            "totalElapsedMs": 676.203
+          },
+          {
+            "sql": "SELECT amount_cents FROM order_line WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3 ORDER BY line_number",
+            "count": 10,
+            "totalElapsedMs": 237.734
+          },
+          {
+            "sql": "UPDATE order_line SET delivered = 1 WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 10,
+            "totalElapsedMs": 1459.023
+          },
+          {
+            "sql": "UPDATE customer SET balance_cents = balance_cents + $1, delivery_count = delivery_count + 1 WHERE warehouse_id = $2 AND district_id = $3 AND customer_id = $4",
+            "count": 8,
+            "totalElapsedMs": 304.294
+          },
+          {
+            "sql": "SELECT order_id, carrier_id FROM orders WHERE warehouse_id = $1 AND district_id = $2 AND customer_id = $3 ORDER BY order_id DESC LIMIT 1",
+            "count": 3,
+            "totalElapsedMs": 29.923
+          }
+        ]
+      },
+      "clientStatementAndRetrySummary": {
+        "total": {
+          "count": 3151,
+          "statementCount": 3151,
+          "elapsedMs": 182191.063
+        },
+        "committedAttempts": {
+          "count": 2705,
+          "statementCount": 2705,
+          "elapsedMs": 124218.485
+        },
+        "discardedAttempts": {
+          "count": 446,
+          "statementCount": 446,
+          "elapsedMs": 57972.578
+        },
+        "discardedShare": 0.318,
+        "discardedElapsedPerCommittedTxMs": 597.655,
+        "byCategory": {
+          "COMMIT": {
+            "count": 97,
+            "elapsedMs": 45096.775,
+            "shareOfTotalElapsed": 0.248,
+            "meanMs": 464.915
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 91,
+            "elapsedMs": 24975.581,
+            "shareOfTotalElapsed": 0.137,
+            "meanMs": 274.457
+          },
+          "stockSelectAndUpdate": {
+            "count": 1178,
+            "elapsedMs": 35127.294,
+            "shareOfTotalElapsed": 0.193,
+            "meanMs": 29.819
+          },
+          "BEGIN": {
+            "count": 141,
+            "elapsedMs": 10089.39,
+            "shareOfTotalElapsed": 0.055,
+            "meanMs": 71.556
+          },
+          "ROLLBACK": {
+            "count": 44,
+            "elapsedMs": 16919.926,
+            "shareOfTotalElapsed": 0.093,
+            "meanMs": 384.544
+          },
+          "other": {
+            "count": 1600,
+            "elapsedMs": 49982.098,
+            "shareOfTotalElapsed": 0.274,
+            "meanMs": 31.239
+          }
+        },
+        "COMMIT": {
+          "count": 97,
+          "elapsedMs": 45096.775,
+          "shareOfTotalElapsed": 0.248,
+          "meanMs": 464.915
+        },
+        "districtNextOrderIdUpdate": {
+          "count": 91,
+          "elapsedMs": 24975.581,
+          "shareOfTotalElapsed": 0.137,
+          "meanMs": 274.457
+        },
+        "stockSelectAndUpdate": {
+          "count": 1178,
+          "elapsedMs": 35127.294,
+          "shareOfTotalElapsed": 0.193,
+          "meanMs": 29.819
+        },
+        "BEGIN": {
+          "count": 141,
+          "elapsedMs": 10089.39,
+          "shareOfTotalElapsed": 0.055,
+          "meanMs": 71.556
+        },
+        "ROLLBACK": {
+          "count": 44,
+          "elapsedMs": 16919.926,
+          "shareOfTotalElapsed": 0.093,
+          "meanMs": 384.544
+        },
+        "other": {
+          "count": 1600,
+          "elapsedMs": 49982.098,
+          "shareOfTotalElapsed": 0.274,
+          "meanMs": 31.239
+        }
+      },
+      "roundTrip": {
+        "atDeployment": {
+          "pairCount": 7,
+          "medianAvgMs": 0.251,
+          "maxAvgMs": 0.296,
+          "maxLossPercent": 0
+        },
+        "before": {
+          "pairCount": 7,
+          "medianAvgMs": 0.245,
+          "maxAvgMs": 0.318,
+          "maxLossPercent": 0
+        },
+        "after": {
+          "pairCount": 7,
+          "medianAvgMs": 0.264,
+          "maxAvgMs": 0.324,
+          "maxLossPercent": 0
+        }
+      },
+      "transactionTelemetry": {
+        "status": "measured",
+        "observerOverhead": {
+          "preWindowCaptureElapsedMs": 147,
+          "collectionElapsedMs": 666,
+          "totalAnswerBuildMs": 80.64,
+          "totalObservationCountDelta": 35205,
+          "meanObservationsPerSample": 97.461
+        },
+        "joinSummary": {
+          "totalClientAttempts": 141,
+          "exactJoinedAttempts": 141,
+          "ambiguousAttempts": 0,
+          "unmatchedAttempts": 0,
+          "joinedAttempts": 141,
+          "joinedAttemptsByOutcome": {
+            "committed": 97,
+            "rolledBack": 44
+          },
+          "totalServerSamples": 141,
+          "warmupServerSamples": 0,
+          "measurementServerSamples": 141,
+          "joinedRequests": 100,
+          "exactJoinedRequests": 100,
+          "ambiguousRequests": 0,
+          "unmatchedRequests": 0,
+          "withoutSampleCount": 66
+        },
+        "metadataSubmissionsPerCommittedTx": {
+          "samples": 97,
+          "unit": "coordinator-metadata-submissions-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "mean": 9.969,
+          "p50": 11,
+          "p95": 11,
+          "byPurposeMean": {
+            "registration": 1,
+            "participantAdmission": 0,
+            "statementOutcome": 0.959,
+            "manifestFreeze": 1,
+            "preparing": 0.918,
+            "decisionAndCommitting": 1,
+            "settlement": 5.093
+          }
+        },
+        "metadataPersistMsPerCommittedTx": {
+          "samples": 97,
+          "unit": "coordinator-metadata-persist-ms-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "meanTotalMs": 649.961,
+          "byPurposeMeanMs": {
+            "registration": 48.098,
+            "participantAdmission": 0,
+            "statementOutcome": 52.86,
+            "manifestFreeze": 55.567,
+            "preparing": 34.134,
+            "decisionAndCommitting": 31.066,
+            "settlement": 428.236
+          }
+        },
+        "phaseTimingsMs": {
+          "BEGIN": {
+            "samples": 141,
+            "waitBehindOtherWorkMs": {
+              "samples": 141,
+              "mean": 0.01,
+              "p50": 0.007,
+              "p95": 0.025
+            },
+            "runMs": {
+              "samples": 141,
+              "mean": 51.27,
+              "p50": 33.357,
+              "p95": 146.323
+            }
+          },
+          "WRITE": {
+            "samples": 1547,
+            "waitBehindOtherWorkMs": {
+              "samples": 1547,
+              "mean": 0.007,
+              "p50": 0.006,
+              "p95": 0.013
+            },
+            "runMs": {
+              "samples": 1547,
+              "mean": 33.596,
+              "p50": 3.893,
+              "p95": 91.828
+            }
+          },
+          "READ": {
+            "samples": 1314,
+            "waitBehindOtherWorkMs": {
+              "samples": 1314,
+              "mean": 0.008,
+              "p50": 0.007,
+              "p95": 0.013
+            },
+            "runMs": {
+              "samples": 1314,
+              "mean": 15.129,
+              "p50": 6.811,
+              "p95": 59.162
+            }
+          },
+          "COMMIT": {
+            "samples": 97,
+            "waitBehindOtherWorkMs": {
+              "samples": 97,
+              "mean": 0.007,
+              "p50": 0.007,
+              "p95": 0.013
+            },
+            "runMs": {
+              "samples": 97,
+              "mean": 452.175,
+              "p50": 438.316,
+              "p95": 826.672
+            }
+          },
+          "ROLLBACK": {
+            "samples": 43,
+            "waitBehindOtherWorkMs": {
+              "samples": 43,
+              "mean": 0.011,
+              "p50": 0.009,
+              "p95": 0.016
+            },
+            "runMs": {
+              "samples": 43,
+              "mean": 366.339,
+              "p50": 282.06,
+              "p95": 952.113
+            }
+          }
+        },
+        "commitSubPhaseTimingsMs": {
+          "FREEZE": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 55.989,
+            "mean": 55.989,
+            "p50": 36.567,
+            "p95": 130.792,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 55.989,
+              "p50": 36.567,
+              "p95": 130.792
+            }
+          },
+          "PREPARE_FANOUT": {
+            "samples": 89,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 92.355,
+            "mean": 100.656,
+            "p50": 80.353,
+            "p95": 202.393,
+            "whenEntered": {
+              "samples": 89,
+              "mean": 100.656,
+              "p50": 80.353,
+              "p95": 202.393
+            }
+          },
+          "PREPARED_STATUS": {
+            "samples": 89,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 34.22,
+            "mean": 37.296,
+            "p50": 28.317,
+            "p95": 94.683,
+            "whenEntered": {
+              "samples": 89,
+              "mean": 37.296,
+              "p50": 28.317,
+              "p95": 94.683
+            }
+          },
+          "DECISION": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 31.089,
+            "mean": 31.089,
+            "p50": 25.547,
+            "p95": 79.571,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 31.089,
+              "p50": 25.547,
+              "p95": 79.571
+            }
+          },
+          "COMMIT_FANOUT": {
+            "samples": 89,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 179.413,
+            "mean": 195.541,
+            "p50": 164.015,
+            "p95": 384.887,
+            "whenEntered": {
+              "samples": 89,
+              "mean": 195.541,
+              "p50": 164.015,
+              "p95": 384.887
+            }
+          },
+          "ROLLBACK_FANOUT": {
+            "samples": 0,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 0,
+            "mean": null,
+            "p50": null,
+            "p95": null,
+            "whenEntered": {
+              "samples": 0,
+              "mean": null,
+              "p50": null,
+              "p95": null
+            }
+          },
+          "SETTLEMENT": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 58.953,
+            "mean": 58.953,
+            "p50": 48.365,
+            "p95": 140.809,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 58.953,
+              "p50": 48.365,
+              "p95": 140.809
+            }
+          },
+          "commitUnattributedMs": {
+            "samples": 97,
+            "totalCommitSamples": 97,
+            "meanPerCommitMs": 0.157,
+            "mean": 0.157,
+            "p50": 0.145,
+            "p95": 0.286,
+            "whenEntered": {
+              "samples": 97,
+              "mean": 0.157,
+              "p50": 0.145,
+              "p95": 0.286
+            }
+          }
+        },
+        "byOperationKind": {
+          "new_order": {
+            "joinedCount": 91,
+            "samples": 49,
+            "rolledBackAttemptsCount": 42,
+            "rolledBackServerTotalMsMean": 1308.716,
+            "executionLatencyMs": {
+              "samples": 49,
+              "p50": 1865.65,
+              "p95": 6692.352,
+              "p99": 8079.988
+            },
+            "totalMs": {
+              "samples": 49,
+              "mean": 1688.901,
+              "p50": 1656.038,
+              "p95": 2857.419
+            },
+            "serverTotalMs": {
+              "samples": 49,
+              "mean": 1688.901,
+              "p50": 1656.038,
+              "p95": 2857.419
+            },
+            "metadataSubmissionsMean": 11.082,
+            "metadataPersistTotalMsMean": 761.23,
+            "commitRunMsMean": 517.008
+          },
+          "payment": {
+            "joinedCount": 35,
+            "samples": 35,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 35,
+              "p50": 866.853,
+              "p95": 1805.271,
+              "p99": 3693.34
+            },
+            "totalMs": {
+              "samples": 35,
+              "mean": 958.322,
+              "p50": 812.608,
+              "p95": 1777.041
+            },
+            "serverTotalMs": {
+              "samples": 35,
+              "mean": 958.322,
+              "p50": 812.608,
+              "p95": 1777.041
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 621.33,
+            "commitRunMsMean": 457.218
+          },
+          "order_status": {
+            "joinedCount": 3,
+            "samples": 3,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 3,
+              "p50": 112.027,
+              "p95": 137.484,
+              "p99": 137.484
+            },
+            "totalMs": {
+              "samples": 3,
+              "mean": 101.469,
+              "p50": 109.118,
+              "p95": 126.364
+            },
+            "serverTotalMs": {
+              "samples": 3,
+              "mean": 101.469,
+              "p50": 109.118,
+              "p95": 126.364
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 83.19,
+            "commitRunMsMean": 55.119
+          },
+          "delivery": {
+            "joinedCount": 7,
+            "samples": 5,
+            "rolledBackAttemptsCount": 2,
+            "rolledBackServerTotalMsMean": 1036.385,
+            "executionLatencyMs": {
+              "samples": 5,
+              "p50": 1159.047,
+              "p95": 2298.199,
+              "p99": 2298.199
+            },
+            "totalMs": {
+              "samples": 5,
+              "mean": 914.147,
+              "p50": 746.691,
+              "p95": 2197.622
+            },
+            "serverTotalMs": {
+              "samples": 5,
+              "mean": 914.147,
+              "p50": 746.691,
+              "p95": 2197.622
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 668.701,
+            "commitRunMsMean": 403.134
+          },
+          "stock_level": {
+            "joinedCount": 5,
+            "samples": 5,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 5,
+              "p50": 217.567,
+              "p95": 435.754,
+              "p99": 435.754
+            },
+            "totalMs": {
+              "samples": 5,
+              "mean": 242.86,
+              "p50": 200.866,
+              "p95": 411.934
+            },
+            "serverTotalMs": {
+              "samples": 5,
+              "mean": 242.86,
+              "p50": 200.866,
+              "p95": 411.934
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 81.271,
+            "commitRunMsMean": 68.789
+          }
+        },
+        "resourceDiagnostics": {
+          "coordinatorNodeId": "00000000-0000-4000-8000-000000000003",
+          "coordinatorSampleIntervalMs": 96852.129,
+          "coordinatorEventLoopDelayMs": 15.93,
+          "coordinatorEventLoopUtilizationPercent": 97.79,
+          "coordinatorMainThreadCpuPercent": 84.09,
+          "coordinatorWriteBytesDelta": 239214592,
+          "clusterMeanEventLoopDelayMs": 7.843,
+          "clusterMeanEventLoopUtilizationPercent": 77.23,
+          "nodes": [
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000001",
+              "sampleCount": 0,
+              "sampleId": 6,
+              "sampleIntervalMs": 96953.978,
+              "eventLoopDelayMs": 2.31,
+              "eventLoopUtilizationPercent": 62.03,
+              "mainThreadCpuPercent": 54.34,
+              "processCpuCores": 0.808,
+              "hostCpuUtilizationPercent": 20.273,
+              "writeBytesDelta": 240279552,
+              "writeBytesPerSec": 2478284.05
+            },
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000002",
+              "sampleCount": 0,
+              "sampleId": 6,
+              "sampleIntervalMs": 96954.727,
+              "eventLoopDelayMs": 5.29,
+              "eventLoopUtilizationPercent": 71.87,
+              "mainThreadCpuPercent": 63.6,
+              "processCpuCores": 1.061,
+              "hostCpuUtilizationPercent": 26.773,
+              "writeBytesDelta": 236244992,
+              "writeBytesPerSec": 2436645.78
+            },
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000003",
+              "sampleCount": 141,
+              "sampleId": 6,
+              "sampleIntervalMs": 96852.129,
+              "eventLoopDelayMs": 15.93,
+              "eventLoopUtilizationPercent": 97.79,
+              "mainThreadCpuPercent": 84.09,
+              "processCpuCores": 1.431,
+              "hostCpuUtilizationPercent": 37.917,
+              "writeBytesDelta": 239214592,
+              "writeBytesPerSec": 2469898.32
+            }
+          ]
+        }
+      }
+    },
+    {
+      "runId": "bench-gcp-po1-20261129-r003",
+      "deploymentGroup": "bench-gcp-po1-20261129-lagrange-g001",
+      "trialIndex": 3,
+      "trialCount": 3,
+      "freshDeployment": false,
+      "placementEpoch": 1,
+      "state": "completed",
+      "failureCode": null,
+      "closureStatus": "complete",
+      "resetMethod": "truncated-and-reloaded",
+      "seedVerified": true,
+      "finalStateStatus": "reconciled",
+      "strategy": {
+        "applied": true,
+        "strategyId": "baseline",
+        "parameters": {},
+        "transitionKind": "retained-process",
+        "activatedAt": "2026-11-29T10:08:23.447Z"
+      },
+      "settle": {
+        "settledAt": "2026-11-29T10:08:24.766Z",
+        "trialIndex": 3,
+        "previousTrialAccounted": true,
+        "identityVerified": true,
+        "productQuiescence": {
+          "status": "quiescent",
+          "activeTransactions": 0,
+          "authority": "non-authoritative",
+          "source": "sql_transactions"
+        },
+        "strategy": {
+          "applied": true,
+          "strategyId": "baseline",
+          "parameters": {},
+          "transitionKind": "retained-process",
+          "activatedAt": "2026-11-29T10:08:23.447Z"
+        }
+      },
+      "committedPerSec": 1.29,
+      "phaseSpansSec": {
+        "formationReadyMs": 294309,
+        "windowMs": 76759.159,
+        "drainMs": 76759.159289,
+        "drainOverrunMs": 56759.159,
+        "warmupSec": 7.21,
+        "totalScenarioSec": 407.41,
+        "semanticGateTotalSec": 1123.4,
+        "postVerifySec": 179.14
+      },
+      "accounting": {
+        "offered": 100,
+        "issued": 100,
+        "unissued": 0,
+        "committed": 99,
+        "aborted": 0,
+        "unresolved": 0,
+        "ambiguousCommits": 0,
+        "totalAttempts": 143,
+        "retryableConflicts": 44,
+        "conflictExhausted": 1,
+        "transportFailures": 0,
+        "committedPerSec": 1.29
+      },
+      "latencyMs": {
+        "samples": 99,
+        "p50": 27088.493,
+        "p95": 54790.087,
+        "p99": 57159.159
+      },
+      "endToEndLatencyMs": {
+        "samples": 99,
+        "p50": 27088.493,
+        "p95": 54790.087,
+        "p99": 57159.159
+      },
+      "executionLatencyMs": {
+        "samples": 99,
+        "p50": 1047.472,
+        "p95": 4093.546,
+        "p99": 5024.36
+      },
+      "queueDelayLatencyMs": {
+        "samples": 99,
+        "p50": 25988.254,
+        "p95": 53050.241,
+        "p99": 56409.859
+      },
+      "executionLatencyByKind": {
+        "new_order": {
+          "samples": 51,
+          "p50": 2167.068,
+          "p95": 4313.413,
+          "p99": 5024.36
+        },
+        "payment": {
+          "samples": 35,
+          "p50": 732.523,
+          "p95": 1494.205,
+          "p99": 1522.406
+        },
+        "order_status": {
+          "samples": 3,
+          "p50": 156.925,
+          "p95": 167.247,
+          "p99": 167.247
+        },
+        "delivery": {
+          "samples": 5,
+          "p50": 716.91,
+          "p95": 1686.401,
+          "p99": 1686.401
+        },
+        "stock_level": {
+          "samples": 5,
+          "p50": 317.565,
+          "p95": 470.574,
+          "p99": 470.574
+        }
+      },
+      "attemptLatencyMs": {
+        "samples": 100,
+        "p50": 26441,
+        "p95": 54473.161,
+        "p99": 56809.841
+      },
+      "statementTimeline": {
+        "statementCount": 3244,
+        "committedStatementCount": 2813,
+        "discardedStatementCount": 431,
+        "totalStatementElapsedMs": 150978.453,
+        "committedStatementElapsedMs": 107387.587,
+        "discardedStatementElapsedMs": 43590.866,
+        "bySql": [
+          {
+            "sql": "BEGIN",
+            "count": 143,
+            "totalElapsedMs": 8048.383
+          },
+          {
+            "sql": "UPDATE warehouse SET ytd_cents = ytd_cents + $1 WHERE id = $2",
+            "count": 35,
+            "totalElapsedMs": 3128.125
+          },
+          {
+            "sql": "UPDATE district SET ytd_cents = ytd_cents + $1 WHERE warehouse_id = $2 AND district_id = $3",
+            "count": 35,
+            "totalElapsedMs": 2976.587
+          },
+          {
+            "sql": "UPDATE customer SET balance_cents = balance_cents - $1, ytd_payment_cents = ytd_payment_cents + $2, payment_count = payment_count + 1 WHERE warehouse_id = $3 AND district_id = $4 AND customer_id = $5",
+            "count": 35,
+            "totalElapsedMs": 720.815
+          },
+          {
+            "sql": "INSERT INTO history (phase, worker_id, sequence_id, customer_warehouse_id, customer_district_id, customer_id, home_warehouse_id, home_district_id, amount_cents) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            "count": 35,
+            "totalElapsedMs": 2378.693
+          },
+          {
+            "sql": "COMMIT",
+            "count": 99,
+            "totalElapsedMs": 41220.388
+          },
+          {
+            "sql": "SELECT next_order_id FROM district WHERE warehouse_id = $1 AND district_id = $2",
+            "count": 99,
+            "totalElapsedMs": 1575.74
+          },
+          {
+            "sql": "SELECT COUNT(DISTINCT ol.item_id) AS low_stock FROM order_line AS ol JOIN stock AS s ON s.warehouse_id = $1 AND s.item_id = ol.item_id WHERE ol.warehouse_id = $2 AND ol.district_id = $3 AND ol.order_id >= $4 AND ol.order_id < $5 AND s.quantity < $6",
+            "count": 5,
+            "totalElapsedMs": 727.146
+          },
+          {
+            "sql": "UPDATE district SET next_order_id = $1 WHERE warehouse_id = $2 AND district_id = $3",
+            "count": 94,
+            "totalElapsedMs": 18837.949
+          },
+          {
+            "sql": "INSERT INTO orders (warehouse_id, district_id, order_id, customer_id, carrier_id, line_count, all_local) VALUES ($1, $2, $3, $4, NULL, $5, $6)",
+            "count": 62,
+            "totalElapsedMs": 2849.35
+          },
+          {
+            "sql": "INSERT INTO new_order (warehouse_id, district_id, order_id) VALUES ($1, $2, $3)",
+            "count": 62,
+            "totalElapsedMs": 1255.823
+          },
+          {
+            "sql": "SELECT price_cents FROM item WHERE item_id = $1",
+            "count": 610,
+            "totalElapsedMs": 12051.853
+          },
+          {
+            "sql": "SELECT quantity FROM stock WHERE warehouse_id = $1 AND item_id = $2",
+            "count": 610,
+            "totalElapsedMs": 14511.443
+          },
+          {
+            "sql": "UPDATE stock SET quantity = $1, ytd_quantity = ytd_quantity + $2, order_count = order_count + 1, remote_count = remote_count + $3 WHERE warehouse_id = $4 AND item_id = $5",
+            "count": 610,
+            "totalElapsedMs": 17429.01
+          },
+          {
+            "sql": "INSERT INTO order_line (warehouse_id, district_id, order_id, line_number, item_id, supply_warehouse_id, quantity, amount_cents, delivered) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)",
+            "count": 599,
+            "totalElapsedMs": 7859.946
+          },
+          {
+            "sql": "ROLLBACK",
+            "count": 44,
+            "totalElapsedMs": 13140.903
+          },
+          {
+            "sql": "SELECT order_id FROM new_order WHERE warehouse_id = $1 AND district_id = $2 ORDER BY order_id ASC LIMIT 1",
+            "count": 11,
+            "totalElapsedMs": 175.552
+          },
+          {
+            "sql": "DELETE FROM new_order WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 9,
+            "totalElapsedMs": 135.61
+          },
+          {
+            "sql": "SELECT customer_id FROM orders WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 9,
+            "totalElapsedMs": 151.978
+          },
+          {
+            "sql": "UPDATE orders SET carrier_id = $1 WHERE warehouse_id = $2 AND district_id = $3 AND order_id = $4",
+            "count": 9,
+            "totalElapsedMs": 448.544
+          },
+          {
+            "sql": "SELECT amount_cents FROM order_line WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3 ORDER BY line_number",
+            "count": 9,
+            "totalElapsedMs": 272.673
+          },
+          {
+            "sql": "UPDATE order_line SET delivered = 1 WHERE warehouse_id = $1 AND district_id = $2 AND order_id = $3",
+            "count": 9,
+            "totalElapsedMs": 902.343
+          },
+          {
+            "sql": "UPDATE customer SET balance_cents = balance_cents + $1, delivery_count = delivery_count + 1 WHERE warehouse_id = $2 AND district_id = $3 AND customer_id = $4",
+            "count": 8,
+            "totalElapsedMs": 131.973
+          },
+          {
+            "sql": "SELECT order_id, carrier_id FROM orders WHERE warehouse_id = $1 AND district_id = $2 AND customer_id = $3 ORDER BY order_id DESC LIMIT 1",
+            "count": 3,
+            "totalElapsedMs": 47.624
+          }
+        ]
+      },
+      "clientStatementAndRetrySummary": {
+        "total": {
+          "count": 3244,
+          "statementCount": 3244,
+          "elapsedMs": 150978.453
+        },
+        "committedAttempts": {
+          "count": 2813,
+          "statementCount": 2813,
+          "elapsedMs": 107387.587
+        },
+        "discardedAttempts": {
+          "count": 431,
+          "statementCount": 431,
+          "elapsedMs": 43590.866
+        },
+        "discardedShare": 0.289,
+        "discardedElapsedPerCommittedTxMs": 440.312,
+        "byCategory": {
+          "COMMIT": {
+            "count": 99,
+            "elapsedMs": 41220.388,
+            "shareOfTotalElapsed": 0.273,
+            "meanMs": 416.368
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 94,
+            "elapsedMs": 18837.949,
+            "shareOfTotalElapsed": 0.125,
+            "meanMs": 200.404
+          },
+          "stockSelectAndUpdate": {
+            "count": 1220,
+            "elapsedMs": 31940.453,
+            "shareOfTotalElapsed": 0.212,
+            "meanMs": 26.181
+          },
+          "BEGIN": {
+            "count": 143,
+            "elapsedMs": 8048.383,
+            "shareOfTotalElapsed": 0.053,
+            "meanMs": 56.282
+          },
+          "ROLLBACK": {
+            "count": 44,
+            "elapsedMs": 13140.903,
+            "shareOfTotalElapsed": 0.087,
+            "meanMs": 298.657
+          },
+          "other": {
+            "count": 1644,
+            "elapsedMs": 37790.376,
+            "shareOfTotalElapsed": 0.25,
+            "meanMs": 22.987
+          }
+        },
+        "COMMIT": {
+          "count": 99,
+          "elapsedMs": 41220.388,
+          "shareOfTotalElapsed": 0.273,
+          "meanMs": 416.368
+        },
+        "districtNextOrderIdUpdate": {
+          "count": 94,
+          "elapsedMs": 18837.949,
+          "shareOfTotalElapsed": 0.125,
+          "meanMs": 200.404
+        },
+        "stockSelectAndUpdate": {
+          "count": 1220,
+          "elapsedMs": 31940.453,
+          "shareOfTotalElapsed": 0.212,
+          "meanMs": 26.181
+        },
+        "BEGIN": {
+          "count": 143,
+          "elapsedMs": 8048.383,
+          "shareOfTotalElapsed": 0.053,
+          "meanMs": 56.282
+        },
+        "ROLLBACK": {
+          "count": 44,
+          "elapsedMs": 13140.903,
+          "shareOfTotalElapsed": 0.087,
+          "meanMs": 298.657
+        },
+        "other": {
+          "count": 1644,
+          "elapsedMs": 37790.376,
+          "shareOfTotalElapsed": 0.25,
+          "meanMs": 22.987
+        }
+      },
+      "roundTrip": {
+        "atDeployment": {
+          "pairCount": 7,
+          "medianAvgMs": 0.251,
+          "maxAvgMs": 0.296,
+          "maxLossPercent": 0
+        },
+        "before": {
+          "pairCount": 7,
+          "medianAvgMs": 0.274,
+          "maxAvgMs": 0.326,
+          "maxLossPercent": 0
+        },
+        "after": {
+          "pairCount": 7,
+          "medianAvgMs": 0.235,
+          "maxAvgMs": 0.324,
+          "maxLossPercent": 0
+        }
+      },
+      "transactionTelemetry": {
+        "status": "measured",
+        "observerOverhead": {
+          "preWindowCaptureElapsedMs": 180,
+          "collectionElapsedMs": 766,
+          "totalAnswerBuildMs": 105.926,
+          "totalObservationCountDelta": 35697,
+          "meanObservationsPerSample": 98.594
+        },
+        "joinSummary": {
+          "totalClientAttempts": 143,
+          "exactJoinedAttempts": 143,
+          "ambiguousAttempts": 0,
+          "unmatchedAttempts": 0,
+          "joinedAttempts": 143,
+          "joinedAttemptsByOutcome": {
+            "committed": 99,
+            "rolledBack": 44
+          },
+          "totalServerSamples": 143,
+          "warmupServerSamples": 0,
+          "measurementServerSamples": 143,
+          "joinedRequests": 100,
+          "exactJoinedRequests": 100,
+          "ambiguousRequests": 0,
+          "unmatchedRequests": 0,
+          "withoutSampleCount": 72
+        },
+        "metadataSubmissionsPerCommittedTx": {
+          "samples": 99,
+          "unit": "coordinator-metadata-submissions-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "mean": 10,
+          "p50": 11,
+          "p95": 12,
+          "byPurposeMean": {
+            "registration": 1,
+            "participantAdmission": 0,
+            "statementOutcome": 0.97,
+            "manifestFreeze": 1,
+            "preparing": 0.919,
+            "decisionAndCommitting": 1,
+            "settlement": 5.111
+          }
+        },
+        "metadataPersistMsPerCommittedTx": {
+          "samples": 99,
+          "unit": "coordinator-metadata-persist-ms-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "meanTotalMs": 598.467,
+          "byPurposeMeanMs": {
+            "registration": 44.468,
+            "participantAdmission": 0,
+            "statementOutcome": 44.138,
+            "manifestFreeze": 48.824,
+            "preparing": 26.281,
+            "decisionAndCommitting": 25.809,
+            "settlement": 408.947
+          }
+        },
+        "phaseTimingsMs": {
+          "BEGIN": {
+            "samples": 143,
+            "waitBehindOtherWorkMs": {
+              "samples": 143,
+              "mean": 0.007,
+              "p50": 0.006,
+              "p95": 0.013
+            },
+            "runMs": {
+              "samples": 143,
+              "mean": 40.903,
+              "p50": 28.672,
+              "p95": 93.778
+            }
+          },
+          "WRITE": {
+            "samples": 1592,
+            "waitBehindOtherWorkMs": {
+              "samples": 1592,
+              "mean": 0.006,
+              "p50": 0.006,
+              "p95": 0.009
+            },
+            "runMs": {
+              "samples": 1592,
+              "mean": 25.794,
+              "p50": 3.12,
+              "p95": 88.417
+            }
+          },
+          "READ": {
+            "samples": 1356,
+            "waitBehindOtherWorkMs": {
+              "samples": 1356,
+              "mean": 0.006,
+              "p50": 0.005,
+              "p95": 0.01
+            },
+            "runMs": {
+              "samples": 1356,
+              "mean": 13.055,
+              "p50": 5.57,
+              "p95": 51.136
+            }
+          },
+          "COMMIT": {
+            "samples": 99,
+            "waitBehindOtherWorkMs": {
+              "samples": 99,
+              "mean": 0.006,
+              "p50": 0.005,
+              "p95": 0.01
+            },
+            "runMs": {
+              "samples": 99,
+              "mean": 406.001,
+              "p50": 420.079,
+              "p95": 744.215
+            }
+          },
+          "ROLLBACK": {
+            "samples": 43,
+            "waitBehindOtherWorkMs": {
+              "samples": 43,
+              "mean": 0.008,
+              "p50": 0.007,
+              "p95": 0.01
+            },
+            "runMs": {
+              "samples": 43,
+              "mean": 289.005,
+              "p50": 275.761,
+              "p95": 476.088
+            }
+          }
+        },
+        "commitSubPhaseTimingsMs": {
+          "FREEZE": {
+            "samples": 99,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 49.166,
+            "mean": 49.166,
+            "p50": 35.419,
+            "p95": 123.49,
+            "whenEntered": {
+              "samples": 99,
+              "mean": 49.166,
+              "p50": 35.419,
+              "p95": 123.49
+            }
+          },
+          "PREPARE_FANOUT": {
+            "samples": 91,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 88.941,
+            "mean": 96.76,
+            "p50": 64.941,
+            "p95": 238.781,
+            "whenEntered": {
+              "samples": 91,
+              "mean": 96.76,
+              "p50": 64.941,
+              "p95": 238.781
+            }
+          },
+          "PREPARED_STATUS": {
+            "samples": 91,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 26.35,
+            "mean": 28.666,
+            "p50": 22.14,
+            "p95": 67.416,
+            "whenEntered": {
+              "samples": 91,
+              "mean": 28.666,
+              "p50": 22.14,
+              "p95": 67.416
+            }
+          },
+          "DECISION": {
+            "samples": 99,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 25.825,
+            "mean": 25.825,
+            "p50": 21.65,
+            "p95": 59.328,
+            "whenEntered": {
+              "samples": 99,
+              "mean": 25.825,
+              "p50": 21.65,
+              "p95": 59.328
+            }
+          },
+          "COMMIT_FANOUT": {
+            "samples": 91,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 167.999,
+            "mean": 182.768,
+            "p50": 169.07,
+            "p95": 360.361,
+            "whenEntered": {
+              "samples": 91,
+              "mean": 182.768,
+              "p50": 169.07,
+              "p95": 360.361
+            }
+          },
+          "ROLLBACK_FANOUT": {
+            "samples": 0,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 0,
+            "mean": null,
+            "p50": null,
+            "p95": null,
+            "whenEntered": {
+              "samples": 0,
+              "mean": null,
+              "p50": null,
+              "p95": null
+            }
+          },
+          "SETTLEMENT": {
+            "samples": 99,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 47.6,
+            "mean": 47.6,
+            "p50": 36.731,
+            "p95": 111.201,
+            "whenEntered": {
+              "samples": 99,
+              "mean": 47.6,
+              "p50": 36.731,
+              "p95": 111.201
+            }
+          },
+          "commitUnattributedMs": {
+            "samples": 99,
+            "totalCommitSamples": 99,
+            "meanPerCommitMs": 0.12,
+            "mean": 0.12,
+            "p50": 0.116,
+            "p95": 0.159,
+            "whenEntered": {
+              "samples": 99,
+              "mean": 0.12,
+              "p50": 0.116,
+              "p95": 0.159
+            }
+          }
+        },
+        "byOperationKind": {
+          "new_order": {
+            "joinedCount": 94,
+            "samples": 51,
+            "rolledBackAttemptsCount": 43,
+            "rolledBackServerTotalMsMean": 977.864,
+            "executionLatencyMs": {
+              "samples": 51,
+              "p50": 2167.068,
+              "p95": 4313.413,
+              "p99": 5024.36
+            },
+            "totalMs": {
+              "samples": 51,
+              "mean": 1464.883,
+              "p50": 1324.713,
+              "p95": 2471.507
+            },
+            "serverTotalMs": {
+              "samples": 51,
+              "mean": 1464.883,
+              "p50": 1324.713,
+              "p95": 2471.507
+            },
+            "metadataSubmissionsMean": 11.098,
+            "metadataPersistTotalMsMean": 688.62,
+            "commitRunMsMean": 455.919
+          },
+          "payment": {
+            "joinedCount": 35,
+            "samples": 35,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 35,
+              "p50": 732.523,
+              "p95": 1494.205,
+              "p99": 1522.406
+            },
+            "totalMs": {
+              "samples": 35,
+              "mean": 739.804,
+              "p50": 710.31,
+              "p95": 1489.963
+            },
+            "serverTotalMs": {
+              "samples": 35,
+              "mean": 739.804,
+              "p50": 710.31,
+              "p95": 1489.963
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 590.163,
+            "commitRunMsMean": 417.833
+          },
+          "order_status": {
+            "joinedCount": 3,
+            "samples": 3,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 3,
+              "p50": 156.925,
+              "p95": 167.247,
+              "p99": 167.247
+            },
+            "totalMs": {
+              "samples": 3,
+              "mean": 147.689,
+              "p50": 147.905,
+              "p95": 155.064
+            },
+            "serverTotalMs": {
+              "samples": 3,
+              "mean": 147.689,
+              "p50": 147.905,
+              "p95": 155.064
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 105.322,
+            "commitRunMsMean": 72.889
+          },
+          "delivery": {
+            "joinedCount": 6,
+            "samples": 5,
+            "rolledBackAttemptsCount": 1,
+            "rolledBackServerTotalMsMean": 965.441,
+            "executionLatencyMs": {
+              "samples": 5,
+              "p50": 716.91,
+              "p95": 1686.401,
+              "p99": 1686.401
+            },
+            "totalMs": {
+              "samples": 5,
+              "mean": 681.455,
+              "p50": 705.221,
+              "p95": 768.306
+            },
+            "serverTotalMs": {
+              "samples": 5,
+              "mean": 681.455,
+              "p50": 705.221,
+              "p95": 768.306
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 508.008,
+            "commitRunMsMean": 345.19
+          },
+          "stock_level": {
+            "joinedCount": 5,
+            "samples": 5,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 5,
+              "p50": 317.565,
+              "p95": 470.574,
+              "p99": 470.574
+            },
+            "totalMs": {
+              "samples": 5,
+              "mean": 306.693,
+              "p50": 306.823,
+              "p95": 460.951
+            },
+            "serverTotalMs": {
+              "samples": 5,
+              "mean": 306.693,
+              "p50": 306.823,
+              "p95": 460.951
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 123.388,
+            "commitRunMsMean": 74.685
+          }
+        },
+        "resourceDiagnostics": {
+          "coordinatorNodeId": "00000000-0000-4000-8000-000000000003",
+          "coordinatorSampleIntervalMs": 76821.057,
+          "coordinatorEventLoopDelayMs": 11.47,
+          "coordinatorEventLoopUtilizationPercent": 96.02,
+          "coordinatorMainThreadCpuPercent": 80.85,
+          "coordinatorWriteBytesDelta": 252887040,
+          "clusterMeanEventLoopDelayMs": 6.95,
+          "clusterMeanEventLoopUtilizationPercent": 80.02,
+          "nodes": [
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000001",
+              "sampleCount": 0,
+              "sampleId": 9,
+              "sampleIntervalMs": 76920.584,
+              "eventLoopDelayMs": 2.77,
+              "eventLoopUtilizationPercent": 66.44,
+              "mainThreadCpuPercent": 55.87,
+              "processCpuCores": 0.886,
+              "hostCpuUtilizationPercent": 22.473,
+              "writeBytesDelta": 251191296,
+              "writeBytesPerSec": 3265575.02
+            },
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000002",
+              "sampleCount": 0,
+              "sampleId": 9,
+              "sampleIntervalMs": 76987.246,
+              "eventLoopDelayMs": 6.61,
+              "eventLoopUtilizationPercent": 77.6,
+              "mainThreadCpuPercent": 66.41,
+              "processCpuCores": 1.189,
+              "hostCpuUtilizationPercent": 30.154,
+              "writeBytesDelta": 246763520,
+              "writeBytesPerSec": 3205262.19
+            },
+            {
+              "nodeId": "00000000-0000-4000-8000-000000000003",
+              "sampleCount": 143,
+              "sampleId": 9,
+              "sampleIntervalMs": 76821.057,
+              "eventLoopDelayMs": 11.47,
+              "eventLoopUtilizationPercent": 96.02,
+              "mainThreadCpuPercent": 80.85,
+              "processCpuCores": 1.427,
+              "hostCpuUtilizationPercent": 38.137,
+              "writeBytesDelta": 252887040,
+              "writeBytesPerSec": 3291899.87
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "placementEpochs": {
+    "initialEpoch": 1,
+    "finalEpoch": 1,
+    "epochCount": 1,
+    "transitions": []
+  },
+  "byStrategy": [
+    {
+      "strategyId": "baseline",
+      "parameters": {},
+      "trialIndices": [
+        1,
+        2,
+        3
+      ],
+      "trialCount": 3,
+      "completedTrialCount": 3,
+      "meanCommittedPerSec": 1.231,
+      "aggregationMethod": "median-of-trial-percentiles",
+      "medianExecutionP50Ms": 1047.472,
+      "medianExecutionP95Ms": 4093.546,
+      "medianExecutionP99Ms": 5024.36,
+      "executionLatencyMs": {
+        "aggregationMethod": "median-of-trial-percentiles",
+        "samples": 293,
+        "p50": 1047.472,
+        "p95": 4093.546,
+        "p99": 5024.36
+      },
+      "executionLatencyByKind": {
+        "new_order": {
+          "aggregationMethod": "median-of-trial-percentiles",
+          "samples": 149,
+          "p50": 1865.65,
+          "p95": 4313.413,
+          "p99": 5024.36
+        },
+        "payment": {
+          "aggregationMethod": "median-of-trial-percentiles",
+          "samples": 105,
+          "p50": 732.523,
+          "p95": 1789.054,
+          "p99": 2461.463
+        },
+        "order_status": {
+          "aggregationMethod": "median-of-trial-percentiles",
+          "samples": 9,
+          "p50": 156.925,
+          "p95": 167.247,
+          "p99": 167.247
+        },
+        "delivery": {
+          "aggregationMethod": "median-of-trial-percentiles",
+          "samples": 15,
+          "p50": 775.198,
+          "p95": 1686.401,
+          "p99": 1686.401
+        },
+        "stock_level": {
+          "aggregationMethod": "median-of-trial-percentiles",
+          "samples": 15,
+          "p50": 239.227,
+          "p95": 470.574,
+          "p99": 470.574
+        }
+      },
+      "medianLatencyP50Ms": 27290.32,
+      "medianLatencyP95Ms": 54790.087,
+      "medianLatencyP99Ms": 57159.159,
+      "endToEndLatencyMs": {
+        "aggregationMethod": "median-of-trial-percentiles",
+        "samples": 293,
+        "p50": 27290.32,
+        "p95": 54790.087,
+        "p99": 57159.159
+      },
+      "medianQueueDelayP50Ms": 26769.997,
+      "medianQueueDelayP95Ms": 53050.241,
+      "medianQueueDelayP99Ms": 56409.859,
+      "queueDelayLatencyMs": {
+        "aggregationMethod": "median-of-trial-percentiles",
+        "samples": 293,
+        "p50": 26769.997,
+        "p95": 53050.241,
+        "p99": 56409.859
+      },
+      "pooledExecutionLatencyMs": {
+        "samples": 293,
+        "p50": 1070.416,
+        "p95": 4044.74,
+        "p99": 6692.352
+      },
+      "pooledEndToEndLatencyMs": {
+        "samples": 293,
+        "p50": 27925.35,
+        "p95": 62552.052,
+        "p99": 75928.129
+      },
+      "pooledQueueDelayLatencyMs": {
+        "samples": 293,
+        "p50": 26804.159,
+        "p95": 61833.07,
+        "p99": 75432.911
+      },
+      "pooledExecutionLatencyByKind": {
+        "new_order": {
+          "samples": 149,
+          "p50": 1865.65,
+          "p95": 4627.085,
+          "p99": 6888.779
+        },
+        "payment": {
+          "samples": 105,
+          "p50": 696.855,
+          "p95": 1718.73,
+          "p99": 2461.463
+        },
+        "order_status": {
+          "samples": 9,
+          "p50": 146.606,
+          "p95": 362.004,
+          "p99": 362.004
+        },
+        "delivery": {
+          "samples": 15,
+          "p50": 775.198,
+          "p95": 2298.199,
+          "p99": 2298.199
+        },
+        "stock_level": {
+          "samples": 15,
+          "p50": 239.692,
+          "p95": 471.745,
+          "p99": 471.745
+        }
+      },
+      "totalCommitted": 293,
+      "totalRetryableConflicts": 131,
+      "totalDiscardedStatementElapsedMs": 139746.348,
+      "clientStatementAndRetrySummary": {
+        "total": {
+          "count": 9537,
+          "statementCount": 9537,
+          "elapsedMs": 465703.721
+        },
+        "committedAttempts": {
+          "count": 8247,
+          "statementCount": 8247,
+          "elapsedMs": 325957.373
+        },
+        "discardedAttempts": {
+          "count": 1290,
+          "statementCount": 1290,
+          "elapsedMs": 139746.348
+        },
+        "discardedShare": 0.3,
+        "discardedElapsedPerCommittedTxMs": 476.95,
+        "byCategory": {
+          "COMMIT": {
+            "count": 293,
+            "elapsedMs": 120430.21,
+            "shareOfTotalElapsed": 0.259,
+            "meanMs": 411.025
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 276,
+            "elapsedMs": 59527.136,
+            "shareOfTotalElapsed": 0.128,
+            "meanMs": 215.678
+          },
+          "stockSelectAndUpdate": {
+            "count": 3576,
+            "elapsedMs": 97511.512,
+            "shareOfTotalElapsed": 0.209,
+            "meanMs": 27.268
+          },
+          "BEGIN": {
+            "count": 424,
+            "elapsedMs": 24991.938,
+            "shareOfTotalElapsed": 0.054,
+            "meanMs": 58.943
+          },
+          "ROLLBACK": {
+            "count": 131,
+            "elapsedMs": 41311.137,
+            "shareOfTotalElapsed": 0.089,
+            "meanMs": 315.352
+          },
+          "other": {
+            "count": 4837,
+            "elapsedMs": 121931.788,
+            "shareOfTotalElapsed": 0.262,
+            "meanMs": 25.208
+          }
+        },
+        "COMMIT": {
+          "count": 293,
+          "elapsedMs": 120430.21,
+          "shareOfTotalElapsed": 0.259,
+          "meanMs": 411.025
+        },
+        "districtNextOrderIdUpdate": {
+          "count": 276,
+          "elapsedMs": 59527.136,
+          "shareOfTotalElapsed": 0.128,
+          "meanMs": 215.678
+        },
+        "stockSelectAndUpdate": {
+          "count": 3576,
+          "elapsedMs": 97511.512,
+          "shareOfTotalElapsed": 0.209,
+          "meanMs": 27.268
+        },
+        "BEGIN": {
+          "count": 424,
+          "elapsedMs": 24991.938,
+          "shareOfTotalElapsed": 0.054,
+          "meanMs": 58.943
+        },
+        "ROLLBACK": {
+          "count": 131,
+          "elapsedMs": 41311.137,
+          "shareOfTotalElapsed": 0.089,
+          "meanMs": 315.352
+        },
+        "other": {
+          "count": 4837,
+          "elapsedMs": 121931.788,
+          "shareOfTotalElapsed": 0.262,
+          "meanMs": 25.208
+        }
+      },
+      "transactionTelemetry": {
+        "status": "measured",
+        "observerOverhead": {
+          "preWindowCaptureElapsedMs": 127.333,
+          "collectionElapsedMs": 695,
+          "totalAnswerBuildMs": 77.507,
+          "totalObservationCountDelta": 104699,
+          "meanObservationsPerSample": 97.93
+        },
+        "joinSummary": {
+          "totalClientAttempts": 424,
+          "exactJoinedAttempts": 424,
+          "ambiguousAttempts": 0,
+          "unmatchedAttempts": 0,
+          "joinedAttempts": 424,
+          "joinedAttemptsByOutcome": {
+            "committed": 293,
+            "rolledBack": 131
+          },
+          "totalServerSamples": 424,
+          "warmupServerSamples": 0,
+          "measurementServerSamples": 424,
+          "joinedRequests": 300,
+          "exactJoinedRequests": 300,
+          "ambiguousRequests": 0,
+          "unmatchedRequests": 0,
+          "withoutSampleCount": 192
+        },
+        "metadataSubmissionsPerCommittedTx": {
+          "samples": 293,
+          "unit": "coordinator-metadata-submissions-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "mean": 9.983,
+          "p50": 11,
+          "p95": 12,
+          "byPurposeMean": {
+            "registration": 1,
+            "participantAdmission": 0,
+            "statementOutcome": 0.966,
+            "manifestFreeze": 1,
+            "preparing": 0.918,
+            "decisionAndCommitting": 1,
+            "settlement": 5.099
+          }
+        },
+        "metadataPersistMsPerCommittedTx": {
+          "samples": 293,
+          "unit": "coordinator-metadata-persist-ms-per-committed-tx",
+          "scope": "committed-coordinator-transactions",
+          "meanTotalMs": 586.373,
+          "byPurposeMeanMs": {
+            "registration": 43.388,
+            "participantAdmission": 0,
+            "statementOutcome": 42.751,
+            "manifestFreeze": 46.75,
+            "preparing": 27.973,
+            "decisionAndCommitting": 27.132,
+            "settlement": 398.379
+          }
+        },
+        "phaseTimingsMs": {
+          "BEGIN": {
+            "samples": 424,
+            "waitBehindOtherWorkMs": {
+              "samples": 424,
+              "mean": 0.008,
+              "p50": 0.007,
+              "p95": 0.013
+            },
+            "runMs": {
+              "samples": 424,
+              "mean": 42.819,
+              "p50": 28.672,
+              "p95": 93.778
+            }
+          },
+          "WRITE": {
+            "samples": 4680,
+            "waitBehindOtherWorkMs": {
+              "samples": 4680,
+              "mean": 0.007,
+              "p50": 0.006,
+              "p95": 0.01
+            },
+            "runMs": {
+              "samples": 4680,
+              "mean": 27.681,
+              "p50": 3.12,
+              "p95": 88.417
+            }
+          },
+          "READ": {
+            "samples": 3981,
+            "waitBehindOtherWorkMs": {
+              "samples": 3981,
+              "mean": 0.007,
+              "p50": 0.007,
+              "p95": 0.011
+            },
+            "runMs": {
+              "samples": 3981,
+              "mean": 13.88,
+              "p50": 5.674,
+              "p95": 53.61
+            }
+          },
+          "COMMIT": {
+            "samples": 293,
+            "waitBehindOtherWorkMs": {
+              "samples": 293,
+              "mean": 0.007,
+              "p50": 0.006,
+              "p95": 0.011
+            },
+            "runMs": {
+              "samples": 293,
+              "mean": 399.755,
+              "p50": 420.079,
+              "p95": 744.215
+            }
+          },
+          "ROLLBACK": {
+            "samples": 128,
+            "waitBehindOtherWorkMs": {
+              "samples": 128,
+              "mean": 0.009,
+              "p50": 0.008,
+              "p95": 0.011
+            },
+            "runMs": {
+              "samples": 128,
+              "mean": 303.4,
+              "p50": 275.761,
+              "p95": 502.917
+            }
+          }
+        },
+        "commitSubPhaseTimingsMs": {
+          "FREEZE": {
+            "samples": 293,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 47.122,
+            "mean": 47.108,
+            "p50": 35.419,
+            "p95": 123.49,
+            "whenEntered": {
+              "samples": 293,
+              "mean": 47.108,
+              "p50": 35.419,
+              "p95": 123.49
+            }
+          },
+          "PREPARE_FANOUT": {
+            "samples": 269,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 81.521,
+            "mean": 88.734,
+            "p50": 64.941,
+            "p95": 202.393,
+            "whenEntered": {
+              "samples": 269,
+              "mean": 88.734,
+              "p50": 64.941,
+              "p95": 202.393
+            }
+          },
+          "PREPARED_STATUS": {
+            "samples": 269,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 28.035,
+            "mean": 30.55,
+            "p50": 22.14,
+            "p95": 67.416,
+            "whenEntered": {
+              "samples": 269,
+              "mean": 30.55,
+              "p50": 22.14,
+              "p95": 67.416
+            }
+          },
+          "DECISION": {
+            "samples": 293,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 27.141,
+            "mean": 27.15,
+            "p50": 21.65,
+            "p95": 69.015,
+            "whenEntered": {
+              "samples": 293,
+              "mean": 27.15,
+              "p50": 21.65,
+              "p95": 69.015
+            }
+          },
+          "COMMIT_FANOUT": {
+            "samples": 269,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 165.656,
+            "mean": 180.419,
+            "p50": 164.015,
+            "p95": 360.361,
+            "whenEntered": {
+              "samples": 269,
+              "mean": 180.419,
+              "p50": 164.015,
+              "p95": 360.361
+            }
+          },
+          "ROLLBACK_FANOUT": {
+            "samples": 0,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 0,
+            "mean": null,
+            "p50": null,
+            "p95": null,
+            "whenEntered": {
+              "samples": 0,
+              "mean": null,
+              "p50": null,
+              "p95": null
+            }
+          },
+          "SETTLEMENT": {
+            "samples": 293,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 50.19,
+            "mean": 50.208,
+            "p50": 36.731,
+            "p95": 118.655,
+            "whenEntered": {
+              "samples": 293,
+              "mean": 50.208,
+              "p50": 36.731,
+              "p95": 118.655
+            }
+          },
+          "commitUnattributedMs": {
+            "samples": 293,
+            "totalCommitSamples": 293,
+            "meanPerCommitMs": 0.133,
+            "mean": 0.133,
+            "p50": 0.116,
+            "p95": 0.181,
+            "whenEntered": {
+              "samples": 293,
+              "mean": 0.133,
+              "p50": 0.116,
+              "p95": 0.181
+            }
+          }
+        },
+        "byOperationKind": {
+          "new_order": {
+            "joinedCount": 276,
+            "samples": 149,
+            "rolledBackAttemptsCount": 127,
+            "rolledBackServerTotalMsMean": 1055.42,
+            "executionLatencyMs": {
+              "samples": 149,
+              "p50": 1865.65,
+              "p95": 4313.413,
+              "p99": 5024.36
+            },
+            "totalMs": {
+              "samples": 149,
+              "mean": 1490.637,
+              "p50": 1324.713,
+              "p95": 2471.507
+            },
+            "serverTotalMs": {
+              "samples": 149,
+              "mean": 1490.637,
+              "p50": 1324.713,
+              "p95": 2471.507
+            },
+            "metadataSubmissionsMean": 11.094,
+            "metadataPersistTotalMsMean": 679.118,
+            "commitRunMsMean": 448.079
+          },
+          "payment": {
+            "joinedCount": 105,
+            "samples": 105,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 105,
+              "p50": 732.523,
+              "p95": 1789.054,
+              "p99": 2461.463
+            },
+            "totalMs": {
+              "samples": 105,
+              "mean": 782.421,
+              "p50": 710.31,
+              "p95": 1714.447
+            },
+            "serverTotalMs": {
+              "samples": 105,
+              "mean": 782.421,
+              "p50": 710.31,
+              "p95": 1714.447
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 569.286,
+            "commitRunMsMean": 408.503
+          },
+          "order_status": {
+            "joinedCount": 9,
+            "samples": 9,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 9,
+              "p50": 156.925,
+              "p95": 167.247,
+              "p99": 167.247
+            },
+            "totalMs": {
+              "samples": 9,
+              "mean": 158.176,
+              "p50": 147.905,
+              "p95": 155.064
+            },
+            "serverTotalMs": {
+              "samples": 9,
+              "mean": 158.176,
+              "p50": 147.905,
+              "p95": 155.064
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 120.84,
+            "commitRunMsMean": 78.021
+          },
+          "delivery": {
+            "joinedCount": 19,
+            "samples": 15,
+            "rolledBackAttemptsCount": 4,
+            "rolledBackServerTotalMsMean": 918.705,
+            "executionLatencyMs": {
+              "samples": 15,
+              "p50": 775.198,
+              "p95": 1686.401,
+              "p99": 1686.401
+            },
+            "totalMs": {
+              "samples": 15,
+              "mean": 797.103,
+              "p50": 705.221,
+              "p95": 1624.997
+            },
+            "serverTotalMs": {
+              "samples": 15,
+              "mean": 797.103,
+              "p50": 705.221,
+              "p95": 1624.997
+            },
+            "metadataSubmissionsMean": 10,
+            "metadataPersistTotalMsMean": 554.032,
+            "commitRunMsMean": 377.644
+          },
+          "stock_level": {
+            "joinedCount": 15,
+            "samples": 15,
+            "rolledBackAttemptsCount": 0,
+            "rolledBackServerTotalMsMean": null,
+            "executionLatencyMs": {
+              "samples": 15,
+              "p50": 239.227,
+              "p95": 470.574,
+              "p99": 470.574
+            },
+            "totalMs": {
+              "samples": 15,
+              "mean": 265.056,
+              "p50": 217.629,
+              "p95": 460.454
+            },
+            "serverTotalMs": {
+              "samples": 15,
+              "mean": 265.056,
+              "p50": 217.629,
+              "p95": 460.454
+            },
+            "metadataSubmissionsMean": 3,
+            "metadataPersistTotalMsMean": 96.72,
+            "commitRunMsMean": 73.436
+          }
+        },
+        "resourceDiagnostics": {
+          "coordinatorEventLoopDelayMs": {
+            "mean": 12.08,
+            "p50": 11.47
+          },
+          "coordinatorEventLoopUtilizationPercent": {
+            "mean": 96.187,
+            "p50": 96.02
+          },
+          "coordinatorMainThreadCpuPercent": {
+            "mean": 82.963,
+            "p50": 83.95
+          },
+          "coordinatorWriteBytesDeltaMean": 236479829.333,
+          "clusterMeanEventLoopDelayMs": 7.061,
+          "clusterMeanEventLoopUtilizationPercent": 79.632
+        }
+      }
+    }
+  ],
+  "drift": {
+    "firstTrialIndex": 1,
+    "lastTrialIndex": 3,
+    "firstRunId": "bench-gcp-po1-20261129-r001",
+    "lastRunId": "bench-gcp-po1-20261129-r003",
+    "sameStrategy": true,
+    "samePlacementEpoch": true,
+    "committedPerSecDelta": -0.112,
+    "committedPerSecRatio": 0.92,
+    "executionP50DeltaMs": 143.033,
+    "executionP95DeltaMs": 218.787,
+    "latencyP50DeltaMs": -201.827,
+    "latencyP95DeltaMs": 6188.613,
+    "statementElapsedDeltaMs": 18444.248
+  }
+}
