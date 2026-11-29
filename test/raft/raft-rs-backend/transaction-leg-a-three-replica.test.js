@@ -153,10 +153,13 @@ async () => {
     const staged = await stage(engine, ctx, 'a1', [['a1-1', 'one'],
       ['a1-2', 'two']]);
     track(engine.executeQuery('COMMIT', [], {sessionId: 'a1'}));
-    const decisionHeld = (await within(hold.reached, HOLD_WAIT_MS)) !== null;
+    const decisionMutation = await within(hold.reached, HOLD_WAIT_MS);
+    const decisionHeld = decisionMutation !== null;
     await ctx.settle();
     const replicas = replicaViewOf(ctx, staged.transactionId, ['a1-1', 'a1-2']);
     const retained = storeParticipantOf(ctx, staged.participantId);
+    const decisionParticipants = decisionMutation?.data?.decision_text ?
+      JSON.parse(decisionMutation.data.decision_text).participants : [];
     return {
       staged: staged.staged,
       decisionHeld,
@@ -167,11 +170,10 @@ async () => {
         replica.preparedDigest)),
       distinctPreparePositions: distinct(replicas.map((replica) =>
         `${replica.prepareIndex}/${replica.prepareTerm}`)),
-      retainedBeforeDecision: retained !== null &&
-        retained.status === PREPARED &&
-        retained.preparedDigest === replicas[0].preparedDigest &&
-        retained.prepareIndex === replicas[0].prepareIndex &&
-        retained.prepareTerm === replicas[0].prepareTerm,
+      retainedBeforeDecision: retained === null &&
+        decisionParticipants.length === 1 &&
+        decisionParticipants[0][0] === staged.participantId &&
+        decisionParticipants[0][1] === replicas[0].preparedDigest,
       decisionRecorded: storeRowOf(ctx, staged.transactionId)?.decision ??
         null,
       visibleRows: replicas.map((replica) => replica.rows.length),
@@ -195,8 +197,7 @@ test('TX1 A2: after a leader change following PREPARE the new leader ' +
   'applies the COMMIT and the rows appear exactly once on every replica',
 {timeout: TEST_TIMEOUT_MS}, async () => {
   const facts = await withTransactionGroup('tx1-a2', async (ctx) => {
-    const hold = createPersistenceHold(
-      statusWriteOf(TRANSACTION_STATUS.PREPARED));
+    const hold = createPersistenceHold(isDecisionWrite);
     const engine = ctx.createCoordinator({hold});
     const staged = await stage(engine, ctx, 'a2', [['a2-1', 'one'],
       ['a2-2', 'two']]);
@@ -293,8 +294,11 @@ test('TX1 A3: a replica restarted after PREPARE reaches the decided ' +
 // (the decision it recorded, or a reversing record built the same way).
 function decisionRequestOf(ctx, staged, sessionId, record) {
   const evidence = storeParticipantOf(ctx, staged.participantId);
+  const decisionParticipants = typeof record?.decisionText === 'string' ?
+    new Map(JSON.parse(record.decisionText).participants) : new Map();
   return {...identityOf(staged, sessionId), decision: record?.decision,
-    preparedDigest: evidence?.preparedDigest ?? null,
+    preparedDigest: evidence?.preparedDigest ??
+      decisionParticipants.get(staged.participantId) ?? null,
     decisionText: record?.decisionText, decisionDigest: record?.decisionDigest};
 }
 
@@ -437,7 +441,8 @@ test('TX1 A5: a crash and restart after the PREPARE commit, after the ' +
     // One suspended engine per simulated crash point; a new engine reads
     // the gateway double's retained rows. A real follower replica is also
     // stopped across the second recovery and restarted after it.
-    const crashAt = async (sessionId, ids, predicate, {replicaDown} = {}) => {
+    const crashAt = async (sessionId, ids, predicate,
+      {replicaDown, recoverOffsetMs = 0} = {}) => {
       const hold = createPersistenceHold(predicate);
       const crashed = ctx.createCoordinator({hold});
       const staged = await stage(crashed, ctx, sessionId,
@@ -447,7 +452,9 @@ test('TX1 A5: a crash and restart after the PREPARE commit, after the ' +
       await ctx.settle();
       const downIndex = replicaDown ? followerIndexOf(ctx) : null;
       const restart = replicaDown ? await ctx.stopReplica(downIndex) : null;
-      const recovering = ctx.createCoordinator({recoverRows: true});
+      const recovering = ctx.createCoordinator({recoverRows: true,
+        ...(recoverOffsetMs > 0 ?
+          {nowFn: () => Date.now() + recoverOffsetMs} : {})});
       const replay = await recovering.activateDistributedTransactionRecovery();
       await ctx.settle();
       const whileDown = replicaDown ?
@@ -471,7 +478,7 @@ test('TX1 A5: a crash and restart after the PREPARE commit, after the ' +
     };
     return {
       afterPrepare: await crashAt('a5-p', ['a5-p1'],
-        statusWriteOf(TRANSACTION_STATUS.PREPARED)),
+        isDecisionWrite, {recoverOffsetMs: PAST_BUDGET_MS}),
       afterDecision: await crashAt('a5-d', ['a5-d1'],
         statusWriteOf(TRANSACTION_STATUS.COMMITTING), {replicaDown: true}),
       duringFanout: await crashAt('a5-f', ['a5-f1'],
@@ -481,9 +488,9 @@ test('TX1 A5: a crash and restart after the PREPARE commit, after the ' +
   assert.deepEqual(facts, {
     afterPrepare: {stopped: true, whileDown: null, crashedAnswered: false,
       recovered: true,
-      decision: 'COMMIT', status: COMMITTED,
-      states: [COMMITTED, COMMITTED, COMMITTED],
-      rows: [['a5-p1'], ['a5-p1'], ['a5-p1']]},
+      decision: 'ROLLBACK', status: ROLLED_BACK,
+      states: [ROLLED_BACK, ROLLED_BACK, ROLLED_BACK],
+      rows: [[], [], []]},
     afterDecision: {stopped: true, whileDown: PREPARED,
       crashedAnswered: false, recovered: true,
       decision: 'COMMIT', status: COMMITTED,

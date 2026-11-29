@@ -56,6 +56,10 @@ import {
 } from './sql-query-engine-test-support.js';
 import {createTransactionPersistenceGateway} from
   '../test-helpers/transaction-persistence-gateway.js';
+import {
+  coordinatorReplicaOf,
+  hostedCoordinatorReplicasOf,
+} from '../test-helpers/coordinator-table-replica-fixture.js';
 import {answerParticipantTransactionRequest} from
   '../test-helpers/participant-protocol-double.js';
 import {createCanonicalSystemCache} from
@@ -1222,10 +1226,11 @@ test('SQLQueryEngine - recovers and replays distributed transactions from system
       return originalGetAll(type);
     };
 
-    // The durable rows behind the cache snapshot: recovery records the
+    // The durable rows behind the local coordinator replica: recovery records the
     // transaction's decision insert-once on its own row before any fanout
     // (TX1 seam C), so its engine persists transaction state.
     const gateway = createTransactionPersistenceGateway();
+    t.after(() => gateway.db.close());
     transactionRows.forEach((row) => gateway.seed(TABLES.SQL_TRANSACTIONS, row));
     participantRows.forEach((row) =>
       gateway.seed(TABLES.SQL_TRANSACTION_PARTICIPANTS, row));
@@ -1234,6 +1239,9 @@ test('SQLQueryEngine - recovers and replays distributed transactions from system
       systemCache: cache,
       messageRouter: createMockMessageRouter(),
       controlPlaneSystemTableGateway: gateway,
+      cdcIntegrationService: hostedCoordinatorReplicasOf([
+        coordinatorReplicaOf(gateway.db, {leads: true}),
+      ]),
     });
 
     const replay = await engine.waitForDistributedTransactionRecoveryReplay();
@@ -1251,6 +1259,13 @@ test('SQLQueryEngine - startup recovery invokes coordinator replay hook once',
       transaction_id: 'tx-recovery-hook-1',
       session_id: 'recovery-hook-session',
       status: 'PREPARING',
+      transaction_epoch: 1,
+      timeout_deadline: 5,
+      transaction_mode: TRANSACTION_MODE.EXPLICIT,
+      participant_set_state: PARTICIPANT_SET_STATE.FROZEN,
+      participant_set_text: '[["tx-recovery-hook-1:p1","p1"]]',
+      commit_mode: COMMIT_MODE.TWO_PHASE_COMMIT,
+      frozen_participant_count: 1,
       created_at: 1,
       updated_at: 2,
     }];
@@ -1277,12 +1292,26 @@ test('SQLQueryEngine - startup recovery invokes coordinator replay hook once',
       return originalGetAll(type);
     };
 
+    const gateway = createTransactionPersistenceGateway();
+    t.after(() => gateway.db.close());
+    transactionRows.forEach((row) => gateway.seed(TABLES.SQL_TRANSACTIONS, row));
+    participantRows.forEach((row) =>
+      gateway.seed(TABLES.SQL_TRANSACTION_PARTICIPANTS, row));
+
     const capturedRecoverPayloads = [];
     let replayCalls = 0;
+    let engine = null;
     const transactionCoordinator = {
       transactionsBySession: new Map(),
+      now: () => 10,
       recoverFromSystemTables(payload) {
         capturedRecoverPayloads.push(payload);
+      },
+      async startRecoverySweep() {
+        await Promise.resolve();
+        this.recoverFromSystemTables(
+          engine.loadDistributedTransactionRecoveryState(),
+        );
       },
       async resumeRecoveredTransactions() {
         replayCalls += 1;
@@ -1295,17 +1324,21 @@ test('SQLQueryEngine - startup recovery invokes coordinator replay hook once',
       },
     };
 
-    const engine = new SQLQueryEngine({
+    engine = new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       systemCache: cache,
       messageRouter: createMockMessageRouter(),
+      controlPlaneSystemTableGateway: gateway,
+      cdcIntegrationService: hostedCoordinatorReplicasOf([
+        coordinatorReplicaOf(gateway.db, {leads: true}),
+      ]),
       transactionCoordinator,
     });
 
     const replay = await engine.waitForDistributedTransactionRecoveryReplay();
     t.equal(capturedRecoverPayloads.length, 1);
     t.equal(capturedRecoverPayloads[0].transactions.length, 1);
-    t.equal(capturedRecoverPayloads[0].participants.length, 1);
+    t.equal(capturedRecoverPayloads[0].participants.length, 0);
     t.equal(replayCalls, 1);
     t.equal(replay.totalRecovered, 1);
     t.equal(replay.resumed, 1);

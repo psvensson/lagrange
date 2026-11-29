@@ -39,7 +39,7 @@ function diskRows() {
   const participants = physicalRows(participantRequests);
   assert.equal(transactions.length, 1);
   assert.equal(transactions[0].transaction_id, transactionId);
-  assert.equal(participants.length, 2);
+  assert.equal(participants.length, 0);
   return {transaction: transactions[0], participants};
 }
 const durable = diskRows();
@@ -117,14 +117,18 @@ assert.equal(decisionWrites, 0);
 assert.equal(tx.decision?.decision, 'COMMIT');
 assert.equal(tx.frozenParticipantCount, 2);
 assert.ok(coordinator.recoveredTransactionIds.has(transactionId));
+const manifestPairs = JSON.parse(durable.transaction.participant_set_text);
+const decisionDigests = new Map(
+  JSON.parse(durable.transaction.decision_text).participants,
+);
 assert.deepEqual(fanouts.map((request) => request.partitionId).sort(),
-  durable.participants.map((participant) => participant.partition_id).sort());
+  manifestPairs.map(([, partitionId]) => partitionId).sort());
 for (const request of fanouts) {
-  const participant = durable.participants.find((row) =>
-    row.partition_id === request.partitionId);
+  const [participantId] = manifestPairs.find(([, partitionId]) =>
+    partitionId === request.partitionId);
   assert.equal(request.transactionId, transactionId);
-  assert.equal(request.participantId, participant.participant_id);
-  assert.equal(request.preparedDigest, participant.prepared_digest);
+  assert.equal(request.participantId, participantId);
+  assert.equal(request.preparedDigest, decisionDigests.get(participantId));
   assert.equal(request.decisionDigest, durable.transaction.decision_digest);
   assert.equal(request.decisionText, durable.transaction.decision_text);
   assert.equal(request.decision, 'COMMIT');

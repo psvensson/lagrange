@@ -69,7 +69,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 329,
+      promiseCreations: 333,
       asyncHookCreations: 0,
       metricsTags: [],
       // The decision trace of the last answer that carries one, without timestamps.
@@ -110,7 +110,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 280,
+      promiseCreations: 282,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -139,7 +139,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 337,
+      promiseCreations: 341,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -169,7 +169,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 363,
+      promiseCreations: 367,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -189,7 +189,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 125,
+      promiseCreations: 127,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,

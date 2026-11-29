@@ -289,6 +289,24 @@ async function withTransactionGroup(name, body) {
             ...(options.localReplicas ?? [])])} : {}),
         ...(options.nowFn ? {nowFn: options.nowFn} : {})});
       engine.coordinatorStore = gateway;
+      if (typeof options.hold?.beforeMutation === 'function') {
+        const persistParticipantRow =
+          engine.persistDistributedTransactionParticipantRow.bind(engine);
+        engine.persistDistributedTransactionParticipantRow = async (record) => {
+          if (record?.status === 'PREPARED') {
+            await options.hold.beforeMutation({
+              tableName: TABLES.SQL_TRANSACTION_PARTICIPANTS,
+              row: {
+                participant_id: record.participantId,
+                transaction_id: record.transactionId,
+                partition_id: record.partitionId,
+                status: record.status,
+              },
+            });
+          }
+          return persistParticipantRow(record);
+        };
+      }
       engines.push(engine);
       return engine;
     },
