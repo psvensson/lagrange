@@ -100,6 +100,9 @@ test('T7: the BOOTSTRAP purpose (leader only, never joint, identities ' +
     // The remote read's handler: a hosted partition replica answers the
     // bootstrap read (or the retirement read) of its group.
     'src/node/replica-handler-committed-membership-methods.js',
+    // Autonomous permanent member-loss recovery: the leader reads its own
+    // committed bootstrap membership to materialize a recovery learner.
+    'src/node/replica-handler-membership-recovery.js',
   ]);
 });
 
@@ -107,6 +110,9 @@ test('T7: no reader outside src/raft takes membership from a status ' +
   'confState; the remaining mentions carry the MEMBERSHIP_CHANGED wake-up ' +
   'as data', () => {
   assert.deepEqual(filesMatching(/\bconfState\b/u, {outsideRaft: true}), [
+    // Permanent member-loss recovery reads the partition's own SQLite
+    // durable record confState (never a status confState).
+    'src/partition/partition-membership-recovery-store.js',
     // The port's MEMBERSHIP_CHANGED relayed as the partition's event.
     'src/partition/partition-service-raft-lifecycle-wiring.js',
     // The REPLACE owner's wake de-duplication key: a wake-up, never an
@@ -126,6 +132,9 @@ test('T7: the stamp origins - the leader\'s COMMITTED answer at creation, ' +
     // group leader's COMMITTED answer, re-validated by the target, and the
     // learner and the acknowledging leader are judged on committed answers.
     'src/message-group/message-group-learner-join.js',
+    // Autonomous permanent member-loss recovery: the leader produces the
+    // COMMITTED stamp to materialize its recovery learner.
+    'src/node/replica-handler-membership-recovery.js',
     // FreshMG 6.C C2: that acknowledgement moved to the promotion-progress
     // owner, shared by the join and the promotion selection; it validates the
     // leader's committed answer, never produces a stamp.
@@ -224,9 +233,12 @@ test('T7: the stamp is carried, never re-derived: the set of files that ' +
     'src/node/replica-handler-create-admission-methods.js',
     'src/node/replica-handler-create-methods.js',
     'src/node/replica-handler-committed-membership-methods.js',
+    'src/node/replica-handler-membership-recovery-decision.js',
+    'src/node/replica-handler-membership-recovery.js',
     'src/node/replica-handler-runtime-metadata-methods.js',
     'src/partition/partition-service-core-base.js',
     'src/partition/partition-service-raft-init-base.js',
+    'src/partition/partition-service-table-bootstrap.js',
     // A target not yet admitted asks the leader its stamp names (quest
     // peer-and-leader-address-from-committed-configuration, C4): it reads
     // the stamp it carries, never re-derives it.
@@ -343,6 +355,11 @@ const PARTITION_CONSTRUCTION_SITES = Object.freeze({
   // The replica handler's create: the stamp it validated on arrival.
   'src/node/replica-handler-create-methods.js': [
     /this\.createPartitionService\(\{[\s\S]{0,900}?bootstrapMembership: context\.bootstrapMembership,/u,
+  ],
+  // Autonomous permanent member-loss recovery learner materialization: the
+  // leader's COMMITTED stamp validated on arrival by the target handler.
+  'src/node/replica-handler-membership-recovery-decision.js': [
+    /handler\.createPartitionService\(\{[\s\S]{0,600}?bootstrapMembership: stamp,/u,
   ],
   // A snapshot install's replacement: the durable-record bootstrap of the
   // shared replacement options builder (asserted below).

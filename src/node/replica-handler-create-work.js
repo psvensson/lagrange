@@ -1,7 +1,7 @@
 // Process-local CREATE custody. Durable admission remains the authority for
 // which operation and physical worker may use this tracked incarnation.
-import {performance} from 'node:perf_hooks';
 import {CREATE_ADMISSION_ERROR_CODE} from './replica-create-admission-owner.js';
+import {readParticipantReleaseDiagnosticClock} from './participant-release-diagnostic-observation.js';
 import {isSupersededAdmissionError} from './replica-create-admission-retained-recovery.js';
 import {
   awaitBoundedReplicaAdmission, hasDecidedCreateReadiness, learnerAdmissionWaitError,
@@ -73,17 +73,17 @@ function traceCreateWorker(handler, request, boundary, outcome, error = null, el
 }
 
 async function measureCreateStage(handler, request, stage, observe) {
-  const start = performance.now();
+  const start = readParticipantReleaseDiagnosticClock();
   traceCreateWorker(handler, request, stage, WORKER_OUTCOME.STARTED);
   try {
     const result = await observe();
     traceCreateWorker(handler, request, stage,
       result === false ? WORKER_OUTCOME.REFUSED : WORKER_OUTCOME.SETTLED,
-      null, performance.now() - start);
+      null, readParticipantReleaseDiagnosticClock() - start);
     return result;
   } catch (error) {
     traceCreateWorker(handler, request, stage, WORKER_OUTCOME.ERROR, error,
-      performance.now() - start);
+      readParticipantReleaseDiagnosticClock() - start);
     throw error;
   }
 }

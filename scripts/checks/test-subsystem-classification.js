@@ -228,7 +228,8 @@ function stripTrailingSeparators(candidate) {
 // the census only as a call or array argument, or through a joined call.
 function isRepositoryLiteral(literal) {
   if (arrayIncludes(OBSERVATION_REPOSITORY_FILES, literal)) return true;
-  const segments = stringSplit(literal, POSIX_SEPARATOR);
+  const segments = stringSplit(
+    stripTrailingSeparators(literal), POSIX_SEPARATOR);
   return segments.length > 1 &&
     arrayIncludes(OBSERVATION_REPOSITORY_ROOTS, segments[0]);
 }

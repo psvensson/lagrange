@@ -220,17 +220,21 @@ async function reconstructedCapture(f, marker) {
 
 async function guardedRemainder(f) {
   let previousOperation = null;
+  let armTrap = false;
   let trapped = false;
   installObservers(f, (operation) => {
     const preceding = previousOperation;
     previousOperation = operation;
-    if (trapped || operation !== 'status' || preceding !== 'has_ready' ||
+    if (armTrap && operation === 'tick') {
+      armTrap = false;
+      trapped = true;
+      f.events.push({kind: 'host-injected-final-announcement-trap'});
+      throw new globalThis.WebAssembly.RuntimeError('intentional final Ready announcement trap');
+    }
+    if (trapped || operation !== 'has_ready' || preceding !== 'advance_apply' ||
         heartbeatSteps(f).length !== 1 || replies(f).length !== 1) return;
-    // Explicit native trap at the final announcement after h1's Ready, before
-    // the next destructive inbound removal. The observer itself stays passive.
-    trapped = true;
-    f.events.push({kind: 'host-injected-final-announcement-trap'});
-    throw new globalThis.WebAssembly.RuntimeError('intentional final Ready announcement trap');
+    armTrap = true;
+    f.cluster.node(A).tick();
   });
   f.control.capture = true;
   deliverHeartbeat(f, 1);

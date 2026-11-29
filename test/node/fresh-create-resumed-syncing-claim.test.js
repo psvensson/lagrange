@@ -177,7 +177,8 @@ function lifecyclePreconditionOf(row) {
 async function plannerMovesFor(run) {
   // The real failed-create admission and cleanup decision of the operation
   // owner, over the observation of the resulting durable FAILED row.
-  const observation = {state: 'observed', lifecycleStatus: run.row.status,
+  const observation = {state: 'observed', source: 'authoritative',
+    lifecycleStatus: run.row.status,
     lifecyclePrecondition: lifecyclePreconditionOf(run.row)};
   const owner = {repository: {getActualReplicaObservation: async () => observation}};
   const operation = {operationId: run.operationId, type: OperationType.ADD,

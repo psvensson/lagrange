@@ -1,12 +1,11 @@
 // One client for the release lifecycle route. Node hints select where to
 // ask; only the answering consensus owner can name the current leader.
-import {performance} from 'node:perf_hooks';
 import {AddressManager} from '../address/address-manager.js';
 import {deliveryTransportOf, deliveryAnswerOf, classifyThrownDeliveryError, isDeliveredTransportDeliveryOutcome,
   TRANSPORT_DELIVERY_OUTCOME_REASON_CODE} from
   '../transport/transport-semantic-outcome.js';
 import {participantReleaseClockMeasured, participantReleaseSafeClockInteger, releaseDiagnosticText, captureReleaseInspectTarget,
-  readParticipantReleaseClock, recordReleaseHop} from
+  readParticipantReleaseClock, readParticipantReleaseDiagnosticClock, recordReleaseHop} from
   './participant-release-diagnostic-observation.js';
 import {releaseAnswer} from '../partition/partition-participant-release-contract.js';
 import {PARTICIPANT_CUTOVER_BOUND as BOUND, PARTICIPANT_CUTOVER_OUTCOME as OUTCOME,
@@ -131,7 +130,7 @@ async function askParticipantRelease(owner, nodeId, request, trace) {
     return releaseAnswer(OUTCOME.UNAVAILABLE, request,
       {missingFact: MISSING_FACT.RELEASE_DEADLINE, owner: nodeId});
   }
-  const start = trace ? performance.now() : null;
+  const start = trace ? readParticipantReleaseDiagnosticClock() : null;
   try {
     const delivery = await owner.messageRouter.deliver(
       `${nodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
@@ -142,7 +141,7 @@ async function askParticipantRelease(owner, nodeId, request, trace) {
     if (trace) {
       const transport = deliveryTransportOf(delivery);
       recordReleaseHop(trace, request.action, {messageId: transport.messageId, nodeId,
-        elapsedMs: performance.now() - start,
+        elapsedMs: readParticipantReleaseDiagnosticClock() - start,
         outcome: releaseDiagnosticText(answer, ANSWER_FIELD.OUTCOME),
         missingFact: releaseDiagnosticText(answer, ANSWER_FIELD.MISSING_FACT),
         deliveryState: transport.deliveryState});
@@ -152,8 +151,8 @@ async function askParticipantRelease(owner, nodeId, request, trace) {
     const delivery = classifyThrownDeliveryError(error);
     if (trace) {
       recordReleaseHop(trace, request.action, {messageId: delivery.messageId ?? null,
-        nodeId, elapsedMs: performance.now() - start, deliveryState: delivery.deliveryState,
-        reasonCode: delivery.reasonCode});
+        nodeId, elapsedMs: readParticipantReleaseDiagnosticClock() - start,
+        deliveryState: delivery.deliveryState, reasonCode: delivery.reasonCode});
     }
     const reason = prepared.observation &&
       delivery.reasonCode === TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT ?

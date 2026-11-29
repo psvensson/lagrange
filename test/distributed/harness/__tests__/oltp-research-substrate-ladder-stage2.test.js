@@ -11,6 +11,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {describe, it} from 'node:test';
 
+import {execGit} from '../../../../scripts/checks/git-invocation.js';
 import {ADMISSION_REASON, admitClaim} from '../benchmark-claim-admission.js';
 import {describeBenchmarkWorkloadIdentity} from '../benchmark-scenario-a-run.js';
 import {
@@ -647,7 +648,7 @@ describe('stage 3c: the declared formation wait, the round trip at deployment, t
 
   describe('a research plan declares the product source it tests', () => {
     const COMMIT = stringTrim(
-      spawnSync('git', ['rev-parse', 'HEAD'], {cwd: REPO_ROOT, encoding: 'utf8'}).stdout,
+      String(execGit(['rev-parse', 'HEAD'], {cwd: REPO_ROOT, encoding: 'utf8'})),
     );
     const dry = (extra, profile = RESEARCH) => spawnSync(process.execPath, [CLI,
       '--execution-target', 'gcp', '--hosts', '10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.9', '--targets',

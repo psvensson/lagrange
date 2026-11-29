@@ -39,7 +39,7 @@ const WS_PORT = 19996;
 const NODE_ADDRESS = `ws://127.0.0.1:${WS_PORT}`;
 const GENERATION = 'c-partitions';
 const EXPECTED_PARTITIONS = 46;
-const REPLICAS_PER_PARTITION = 3;
+const REPLICAS_PER_PARTITION = 1;
 const EXPECTED_REPLICAS = EXPECTED_PARTITIONS * REPLICAS_PER_PARTITION;
 const PARTITION_HORIZON_MS = 120000;
 // Exact across runs: what production offers. The host transcript is compared

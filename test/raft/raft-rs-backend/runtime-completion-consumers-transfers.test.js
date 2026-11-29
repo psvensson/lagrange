@@ -179,8 +179,8 @@ test('actual D2 placement cure reports dispatch while the election is incomplete
     assert.equal(anchor.raft.readStatus().role, RAFT_ROLE.LEADER);
     const first = await applyUserTableLeaderPlacementCure(f.context);
     assert.equal(first.state, CURE.CENSUS_UNSTABLE);
-    const observer = observeConsumerDeliveries(f.transport, (_, packet) =>
-      packet?.type === MESSAGE.STEP_DOWN_REPLICA);
+    const observer = observeConsumerDeliveries(f.transport,
+      nativeMessage(f.source.partitionId, NATIVE.TIMEOUT_NOW));
     const gate = holdNativeDeliveries(f.transport,
       nativeMessage(f.source.partitionId, NATIVE.REQUEST_VOTE_RESPONSE));
     try {
@@ -188,9 +188,12 @@ test('actual D2 placement cure reports dispatch while the election is incomplete
       assert.equal(dispatched.state, CURE.DISPATCH_HANDOFF);
       assert.equal(await f.groups[1].waitFor(() => gate.records.length >= 2), true,
         'seam: actual cure-triggered election awaits both real voter replies');
-      assert.equal(observer.records.length, 2, 'actual cure dispatches its two existing legs');
-      assert.equal(deliveryAnswerOf(observer.records[0].delivery.answer)?.handoffTransfer?.outcome,
-        CORE.CORE_OK, 'source transfer was actually accepted');
+      assert.equal(observer.records.length, 1, 'actual cure dispatches one direct source transfer');
+      assert.equal(observer.records[0].address,
+        `${dispatched.target.nodeId}/partition/${dispatched.target.replicaId}`,
+        'source transfer targets the selected voter directly');
+      assert.equal(observer.records[0].delivery.answer?.transport?.deliveryState,
+        'delivered', 'source transfer was actually delivered');
       const target = f.groups[1].services.find((service) =>
         service.replicaId === dispatched.target.replicaId);
       assert.ok(target);
@@ -210,7 +213,7 @@ test('actual D2 placement cure reports dispatch while the election is incomplete
       traceConsumer(t, 'd2-fresh-spread-observation', {observed,
         status: statuses(f.groups[1].services), requests: observer.evidence()});
       assert.equal(observed.state, CURE.SPREAD_SATISFIED);
-      assert.equal(observer.records.length, 2, 'fresh spread does not dispatch another handoff');
+      assert.equal(observer.records.length, 1, 'fresh spread does not dispatch another handoff');
     } finally {
       await gate.restore();
       observer.restore();

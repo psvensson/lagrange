@@ -331,9 +331,10 @@ async function refusedMaterialization(run, materialized, superseded) {
 // Target ABSENT, source VOTER: materialize the target and admit it as a learner.
 async function admitRecoveryLearner(run) {
   const {handler, leaderService, recovery, deadlineAtMs, materializePayload} = run;
-  const stampAnswer = await leaderService.raft.readCommittedMembership({
-    purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
-  });
+  const stampAnswer = await readPartitionCommittedMembership(
+    leaderService,
+    COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
+  );
   const stamp = committedStampOfAnswer(stampAnswer);
   if (!stamp) {
     return phaseAnswer(memberLossRefusal(leaderService.partitionId,
@@ -422,9 +423,10 @@ async function retireSupersededLearner(run) {
 // retires the learner and replans.
 async function rematerializeRecoveryLearner(run) {
   const {handler, leaderService, recovery, deadlineAtMs, materializePayload} = run;
-  const stampAnswer = await leaderService.raft.readCommittedMembership({
-    purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
-  });
+  const stampAnswer = await readPartitionCommittedMembership(
+    leaderService,
+    COMMITTED_MEMBERSHIP_READ_PURPOSE.BOOTSTRAP,
+  );
   const stamp = committedStampOfAnswer(stampAnswer);
   let reMaterialized = null;
   if (stamp) {

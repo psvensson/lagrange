@@ -104,6 +104,25 @@ function roleNoOpBranchOf(reason) {
     REPLICA_HANDLER_LEADER_HANDOFF_BRANCH.SOURCE_DEMOTION_ROLE_NO_OP;
 }
 
+function requestPlacementSourceLeaderHandoff(
+  service,
+  status,
+  targetReplicaId,
+  admitExecution,
+) {
+  return turnChainValue(
+    service.requestLeadershipTransfer({
+      successor: RAFT_LEADERSHIP_TRANSFER_SUCCESSOR.SOURCE_NAMED,
+      replicaIdentity: targetReplicaId,
+      term: status.term,
+      lifecycleIncarnation: status.lifecycleIncarnation,
+      runtimeGeneration: status.runtimeGeneration,
+      configurationKey: status.configurationKey,
+      membershipGenerationIndex: status.membershipGenerationIndex,
+    }, admitExecution),
+  );
+}
+
 function assignReplicaHandlerLeaderHandoffMethods(ReplicaHandler) {
   class ReplicaHandlerLeaderHandoffMethods {
     /**
@@ -168,4 +187,5 @@ export {
   REPLICA_HANDLER_LEADER_HANDOFF_BRANCH,
   REPLICA_HANDLER_LEADER_HANDOFF_STATE,
   assignReplicaHandlerLeaderHandoffMethods,
+  requestPlacementSourceLeaderHandoff,
 };

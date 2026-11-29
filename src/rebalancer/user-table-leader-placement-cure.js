@@ -11,9 +11,10 @@ import {
 import {isVoterRaftRole} from '../raft/replica-voter-readiness.js';
 import {SERVICE_STATUS} from '../constants/service-status.js';
 import {UNIFIED_REBALANCER_SHARED} from './unified-rebalancer-shared.js';
-import {RAFT_LEADERSHIP_TRANSFER_SUCCESSOR} from '../raft/raft-operation-port-constants.js';
+import {
+  requestPlacementSourceLeaderHandoff,
+} from '../node/replica-handler-leader-handoff-methods.js';
 import {RAFT_ROLE} from '../raft/constants.js';
-import {turnChainValue} from '../raft/raft-rs-turn-answer.js';
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
 import {REBALANCE_PLANNING_GATE} from './rebalancer-planning-gate-constants.js';
 import {isTargetEligibleForHandoff} from './user-table-leader-placement-revalidation.js';
@@ -553,15 +554,12 @@ async function dispatchLeaderHandoff(rebalancer, decision, nowMs, options = {}) 
     const admitExecution = () => !isCancelled() && isRebalancerEligibleForCure(rebalancer) &&
       currentSource() === source && source.raft === port && !source.isShutdown &&
       isTargetEligibleForHandoff(rebalancer, decision, nowFn(), HANDOFF_REVALIDATION_DEPS);
-    const result = await turnChainValue(source.requestLeadershipTransfer({
-      successor: RAFT_LEADERSHIP_TRANSFER_SUCCESSOR.SOURCE_NAMED,
-      replicaIdentity: targetReplicaId,
-      term: status.term,
-      lifecycleIncarnation: status.lifecycleIncarnation,
-      runtimeGeneration: status.runtimeGeneration,
-      configurationKey: status.configurationKey,
-      membershipGenerationIndex: status.membershipGenerationIndex,
-    }, admitExecution));
+    const result = await requestPlacementSourceLeaderHandoff(
+      source,
+      status,
+      targetReplicaId,
+      admitExecution,
+    );
     rebalancer.logger.info(CURE_LOG_MSG.DISPATCHED, {...detail, term: status.term,
       outcome: result.outcome, reason: result.reason});
   } catch (error) {

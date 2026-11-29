@@ -1,8 +1,8 @@
 // Bounded observations for the existing participant-release interaction.
 // These values explain a refusal; they never decide release, drain, retry,
 // admission, recovery, or deadline policy.
-import {performance} from 'node:perf_hooks';
 import {types} from 'node:util';
+import {getSharedSyncSectionRegistry} from '../diagnostics/event-loop-gap-watchdog.js';
 import {PARTICIPANT_RELEASE_ACTION, PARTICIPANT_RELEASE_ANSWER_FIELD as ANSWER_FIELD,
   PARTICIPANT_RELEASE_SLOW_RESPONSE_LOG, PARTICIPANT_RELEASE_TRIGGER, PARTICIPANT_CUTOVER_BOUND,
   PARTICIPANT_CUTOVER_OUTCOME} from '../partition/partition-participant-transaction-cutover-constants.js';
@@ -278,6 +278,10 @@ function participantReleaseSeedBudgetObservation(start, terminal, budgetMs) {
 
 // The trace of one release interaction, created by its receiver and passed
 // explicitly to the run that records its cohort hops.
+function readParticipantReleaseDiagnosticClock() {
+  return getSharedSyncSectionRegistry().clock();
+}
+
 function createReleaseTrace(messageId) {
   return {messageId, hops: {}};
 }
@@ -297,14 +301,14 @@ async function observeReleaseReceiver(handler, envelope, request, execute) {
     PARTICIPANT_RELEASE_ACTION.INSPECT,
     PARTICIPANT_RELEASE_ACTION.RESUME,
   ].includes(action)) return execute();
-  const start = performance.now();
+  const start = readParticipantReleaseDiagnosticClock();
   const trace = createReleaseTrace(envelope.messageId ?? null);
   let answer;
   try {
     answer = await execute(trace);
     return answer;
   } finally {
-    const elapsedMs = performance.now() - start;
+    const elapsedMs = readParticipantReleaseDiagnosticClock() - start;
     if (elapsedMs >= PARTICIPANT_CUTOVER_BOUND.REQUEST_TIMEOUT_MS) {
       handler.logger?.info?.(PARTICIPANT_RELEASE_SLOW_RESPONSE_LOG, {
         partitionId: request.partitionId, sourceNodeId: envelope.sourceNodeId,
@@ -329,6 +333,7 @@ export {
   participantReleaseAttemptAgeObservation,
   participantReleaseSeedBudgetObservation,
   readParticipantReleaseClock,
+  readParticipantReleaseDiagnosticClock,
   recordReleaseHop,
   releaseDiagnosticText,
 };

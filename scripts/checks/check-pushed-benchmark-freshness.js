@@ -363,10 +363,10 @@ const TEXT = Object.freeze({
     ' without required input data/tidb-comparison/raw-observations.ndjson; refusing push\n',
   ERROR_PREFIX: '[pre-push] benchmark freshness error: ',
   UNSTAGED_HEADER:
-    'pre-commit: benchmark artifact regeneration needs data/tidb-comparison and ' +
+    '[benchmark-freshness] benchmark artifact regeneration needs data/tidb-comparison and ' +
     'docs/benchmarks to match the staged index (including benchmark generator inputs)\n',
-  UNSTAGED_ITEM_PREFIX: 'pre-commit: stage/stash or remove: ',
-  UNSTAGED_BYPASS: 'pre-commit: WIP bypass: LAGRANGE_SKIP_INVENTORY_REGEN=1 git commit\n',
+  UNSTAGED_ITEM_PREFIX: '[benchmark-freshness] stage/stash or remove: ',
+  UNSTAGED_BYPASS: '[benchmark-freshness] WIP bypass: LAGRANGE_SKIP_INVENTORY_REGEN=1 git commit\n',
 });
 
 function gitEnv() {

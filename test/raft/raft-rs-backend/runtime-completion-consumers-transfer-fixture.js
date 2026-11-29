@@ -93,6 +93,9 @@ function cureContext(service, cache) {
       return service.isShutdown;
     },
     isStabilized: () => true,
+    cdcIntegrationService: {
+      partitionServicesProvider: () => new Map([[service.replicaId, service]]),
+    },
     systemTableCache: cache, messageRouter: service.transport, logger: service.logger,
     getCurrentReplicas: () => cache.filter(TABLES.SERVICES,
       (row) => row.partition_id === service.partitionId)};
