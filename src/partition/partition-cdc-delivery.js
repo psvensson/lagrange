@@ -26,6 +26,7 @@ import {
   PARTITION_SERVICE_LOG_MSG,
   PARTITION_SERVICE_TYPE,
 } from './partition-service-constants.js';
+import {countOwedCdcObligations} from './partition-cdc-obligation-ledger.js';
 import {PARTITION_CDC_OBLIGATION_REASON} from
   './partition-cdc-obligation-constants.js';
 import {
@@ -619,6 +620,11 @@ function markReplayOnlyCdcEvent(cdcEvent) {
       bufferedEvents: this.owner.cdcEventBuffer.size(),
       bufferReplayInFlight: this.owner.cdcBufferReplayInFlight,
       bufferReplayDelayMs: this.owner.cdcBufferReplayDelayMs,
+      // Owed obligations an earlier policy left on a table that now records
+      // none: inert, never driven (DRIVE.NOT_RECORDED), reported here until
+      // their retirement owner removes them.
+      undrivenOwedObligations: isTableCdcObligationRecorded(this.owner.tableName) ||
+        !this.owner.db ? 0 : countOwedCdcObligations(this.owner.db),
       subscriptions,
     };
   }

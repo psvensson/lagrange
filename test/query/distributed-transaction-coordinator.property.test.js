@@ -21,6 +21,7 @@ import {
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
 import {createCanonicalSystemCache} from
   '../test-helpers/canonical-system-metadata-seed.js';
+import {recoveryDecisionColumns} from '../test-helpers/transaction-recovery-rows-fixture.js';
 const config = ConfigurationManager.getInstance();
 if (!config.isInitialized()) {
   config.initialize();
@@ -32,12 +33,18 @@ const prepareEvidence = Object.freeze({preparedDigest: 'property-prepared',
 const sessionIdArb = fc.stringMatching(/^[a-z0-9-]{3,24}$/);
 const partitionIdArb = fc.stringMatching(/^p-[a-z0-9-]{1,12}$/);
 
-function recoveryDecision(status, participantCount) {
+// Superseded (PO-2, D7): only a recorded COMMIT decision (COMMITTING) takes the
+// recovery COMMIT lane; an undecided PREPARED row recovers via ROLLBACK.
+function recoveryDecision(status, participantCount, transactionId = null, partitions = []) {
   const frozen = [
     TRANSACTION_STATUS.PREPARING,
     TRANSACTION_STATUS.PREPARED,
     TRANSACTION_STATUS.COMMITTING,
   ].includes(status);
+  const decidedCommit = status === TRANSACTION_STATUS.COMMITTING &&
+    typeof transactionId === 'string' ?
+    recoveryDecisionColumns(transactionId, partitions, 'COMMIT') :
+    {};
   return {
     transaction_mode: TRANSACTION_MODE.EXPLICIT,
     participant_set_state: frozen ?
@@ -47,6 +54,7 @@ function recoveryDecision(status, participantCount) {
       COMMIT_MODE.TWO_PHASE_COMMIT :
       COMMIT_MODE.NOT_SELECTED,
     frozen_participant_count: frozen ? participantCount : 0,
+    ...decidedCommit,
   };
 }
 
@@ -520,26 +528,33 @@ test(
           const participantRows = [];
           for (const [txIndex, recovered] of recoveredTransactions.entries()) {
             const transactionId = (txIndex + 1).toString(16).padStart(32, '0');
+            const partitions = Array.from(
+              {length: recovered.participantCount},
+              (_unused, index) => `p-${txIndex}-${index}`,
+            );
             transactionRows.push({
               transaction_id: transactionId,
               session_id: recovered.sessionId,
               status: recovered.status, transaction_epoch: 7, timeout_deadline: 1,
-              participant_set_text: JSON.stringify(Array.from(
-                {length: recovered.participantCount}, (_unused, index) =>
-                  [`${transactionId}:p-${txIndex}-${index}`, `p-${txIndex}-${index}`])),
+              participant_set_text: JSON.stringify(partitions.map((partitionId) =>
+                [`${transactionId}:${partitionId}`, partitionId])),
               ...recoveryDecision(
                 recovered.status,
                 recovered.participantCount,
+                transactionId,
+                partitions,
               ),
               created_at: 1,
               updated_at: 1,
             });
 
             const operationPrefix =
-              recovered.status === TRANSACTION_STATUS.PREPARED ||
               recovered.status === TRANSACTION_STATUS.COMMITTING ?
                 'commit' :
                 'rollback';
+            const seedPreparedRow =
+              recovered.status === TRANSACTION_STATUS.PREPARED ||
+              recovered.status === TRANSACTION_STATUS.COMMITTING;
             for (let participantIndex = 0;
               participantIndex < recovered.participantCount;
               participantIndex += 1) {
@@ -548,11 +563,11 @@ test(
                 participant_id: `${transactionId}:${partitionId}`,
                 transaction_id: transactionId,
                 partition_id: partitionId,
-                status: operationPrefix === 'commit' ?
+                status: seedPreparedRow ?
                   TRANSACTION_STATUS.PREPARED : TRANSACTION_STATUS.ACTIVE,
-                prepared_digest: operationPrefix === 'commit' ? prepareEvidence.preparedDigest : null,
-                prepare_index: operationPrefix === 'commit' ? prepareEvidence.prepareIndex : null,
-                prepare_term: operationPrefix === 'commit' ? prepareEvidence.prepareTerm : null,
+                prepared_digest: seedPreparedRow ? prepareEvidence.preparedDigest : null,
+                prepare_index: seedPreparedRow ? prepareEvidence.prepareIndex : null,
+                prepare_term: seedPreparedRow ? prepareEvidence.prepareTerm : null,
                 created_at: 1,
                 updated_at: 1,
               });
@@ -595,8 +610,7 @@ test(
             if (!replayResult) {
               return false;
             }
-            if (recovered.status === TRANSACTION_STATUS.PREPARED ||
-              recovered.status === TRANSACTION_STATUS.COMMITTING) {
+            if (recovered.status === TRANSACTION_STATUS.COMMITTING) {
               if (replayResult.replayPath !== QUERY_OPERATION.COMMIT ||
                 replayResult.statusAfter !== TRANSACTION_STATUS.COMMITTED) {
                 return false;
@@ -706,7 +720,9 @@ test(
           const nowMs = 10_000;
           const sessionId = 'property-16-session';
           const transactionId = 'f'.repeat(32);
-          const isCommitLane = status === TRANSACTION_STATUS.PREPARED ||
+          const sortedPartitions = [...partitionIds].sort();
+          const isCommitLane = status === TRANSACTION_STATUS.COMMITTING;
+          const seedPreparedRow = status === TRANSACTION_STATUS.PREPARED ||
             status === TRANSACTION_STATUS.COMMITTING;
           const commitCalls = [];
           const rollbackCalls = [];
@@ -718,9 +734,9 @@ test(
                   transaction_id: transactionId,
                   session_id: sessionId,
                   status, transaction_epoch: 7,
-                  participant_set_text: JSON.stringify([...partitionIds].sort().map((partitionId) =>
+                  participant_set_text: JSON.stringify(sortedPartitions.map((partitionId) =>
                     [`${transactionId}:${partitionId}`, partitionId])),
-                  ...recoveryDecision(status, partitionIds.length),
+                  ...recoveryDecision(status, partitionIds.length, transactionId, sortedPartitions),
                   timeout_deadline: nowMs - 1,
                   created_at: 1,
                   updated_at: 1,
@@ -730,10 +746,10 @@ test(
                 participant_id: `${transactionId}:${partitionId}`,
                 transaction_id: transactionId,
                 partition_id: partitionId,
-                status: isCommitLane ? TRANSACTION_STATUS.PREPARED : TRANSACTION_STATUS.ACTIVE,
-                prepared_digest: isCommitLane ? prepareEvidence.preparedDigest : null,
-                prepare_index: isCommitLane ? prepareEvidence.prepareIndex : null,
-                prepare_term: isCommitLane ? prepareEvidence.prepareTerm : null,
+                status: seedPreparedRow ? TRANSACTION_STATUS.PREPARED : TRANSACTION_STATUS.ACTIVE,
+                prepared_digest: seedPreparedRow ? prepareEvidence.preparedDigest : null,
+                prepare_index: seedPreparedRow ? prepareEvidence.prepareIndex : null,
+                prepare_term: seedPreparedRow ? prepareEvidence.prepareTerm : null,
                 created_at: 1,
                 updated_at: 1,
               })),

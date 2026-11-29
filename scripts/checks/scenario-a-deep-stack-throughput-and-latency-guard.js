@@ -44,7 +44,9 @@ import {
 } from '../../src/partition/partition-write-footprint-contract.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayMap = Function.call.bind(Array.prototype.map);
 const stringPadEnd = Function.call.bind(String.prototype.padEnd);
 const stringRepeat = Function.call.bind(String.prototype.repeat);
 
@@ -101,8 +103,13 @@ const MSG_SKIP_RETAIN =
   'already-admitted participant set must skip redundant retainParticipantSet gateway mutations';
 const MSG_SKIP_TRANSIENT =
   'persistDistributedTransactionParticipantRow must skip transient PREPARING/COMMITTING/ROLLING_BACK mutations';
+// Superseded by proof obligation PO-2 (reports/po2-design.md section 8;
+// was: "PREPARED participant evidence rows must still be persisted before
+// decision", two rows): no participant row precedes the decision, whose
+// text carries each participant's prepared digest.
 const MSG_PREPARED_PERSIST =
-  'PREPARED participant evidence rows must still be persisted before decision';
+  'no PREPARED participant row may precede the decision, whose text must ' +
+  'carry each participant prepared digest';
 const MSG_BATCH_ENTRIES =
   'RaftRsDurableStore must track batchedEntryCount across multi-entry Ready persists';
 const MSG_MULTI_ENTRY =
@@ -120,6 +127,8 @@ const NEWLINE = '\n';
 const PASS_LINE = 'scenario-a-deep-stack-throughput-and-latency-guard: PASS\n';
 const FAIL_PREFIX = 'FAIL ';
 const COLON_SPACE = ': ';
+const STR_STRING = 'string';
+const EMPTY_JSON_OBJECT = '{}';
 
 const QUIET_LOGGER = Object.freeze({
   debug() {},
@@ -324,7 +333,19 @@ async function checkWorkstream2CoordinatorConsensusReduction() {
       );
       assert.equal(
         preparedParticipantWrites.length,
-        TWO,
+        ZERO,
+        MSG_PREPARED_PERSIST,
+      );
+      const decisionWrite = arrayFind(commitMutations, (m) =>
+        typeof m.data?.decision_text === STR_STRING);
+      assert.deepEqual(
+        arrayMap(
+          JSON.parse(decisionWrite?.data?.decision_text ?? EMPTY_JSON_OBJECT)
+            .participants ?? [],
+          ([, digest]) => digest,
+        ),
+        arrayMap([PART_P1, PART_P2], (partitionId) =>
+          buildPrepareEvidence(partitionId).preparedDigest),
         MSG_PREPARED_PERSIST,
       );
     } finally {

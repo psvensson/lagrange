@@ -106,6 +106,8 @@ test('high-cardinality and service-scoped tables are non-propagated',
       TABLES.CONTEXTS,
       TABLES.CODE,
       TABLES.LIVE_QUERIES,
+      TABLES.SQL_TRANSACTIONS,
+      TABLES.SQL_TRANSACTION_PARTICIPANTS,
       TABLES.SQL_WRITE_OPERATIONS,
       TABLES.SERVICE_TIMERS,
       TABLES.MODULE_MANIFESTS,
@@ -268,13 +270,13 @@ test('user tables default to no CDC: no external CDC, no propagation, no readine
 
 // --- the recording rule (owner decision D2) ---
 
-test('a CDC obligation is recorded exactly for the 23 internally propagated system ' +
+test('a CDC obligation is recorded exactly for the 21 internally propagated system ' +
   'tables: never for a user table or a non-propagated system table', async (t) => {
   const recorded = Object.keys(SYSTEM_TABLE_CDC_POLICIES)
     .filter((tableName) => isTableCdcObligationRecorded(tableName)).sort();
   t.same(recorded, [...CDC_PROPAGATED_TABLES].sort(),
     'recorded system tables equal CDC_PROPAGATED_TABLES');
-  t.equal(recorded.length, 23, 'the 23 propagated tables keep their internal obligation');
+  t.equal(recorded.length, 21, 'the 21 propagated tables keep their internal obligation');
   for (const tableName of CDC_NON_PROPAGATED_TABLES) {
     t.equal(isTableCdcObligationRecorded(tableName), false,
       `${tableName} owes no CDC obligation`);

@@ -1099,13 +1099,13 @@ test('NodeJoiningService - CDC propagation reuses captured ingress when operatio
       service.initializeReplicaHandler();
 
       await createHostPartitionFixture(capturedCreatePartitionService, {
-        partitionId: `${TABLES.SQL_TRANSACTIONS}-p1`,
-        tableId: TABLES.SQL_TRANSACTIONS,
-        tableName: TABLES.SQL_TRANSACTIONS,
+        partitionId: `${TABLES.LATENCY_GROUPS}-p1`,
+        tableId: TABLES.LATENCY_GROUPS,
+        tableName: TABLES.LATENCY_GROUPS,
         schema: {columns: [{name: 'id', type: 'TEXT', primaryKey: true}]},
         keyRange: {start: null, end: null},
-        replicaId: `${TABLES.SQL_TRANSACTIONS}-r1`,
-        replicaIds: [`${TABLES.SQL_TRANSACTIONS}-r1`],
+        replicaId: `${TABLES.LATENCY_GROUPS}-r1`,
+        replicaIds: [`${TABLES.LATENCY_GROUPS}-r1`],
         peerAddresses: [],
         nodeId: 'test-node-join-cdc-propagation-fallback',
         isJoiningExistingGroup: true,
@@ -1114,9 +1114,9 @@ test('NodeJoiningService - CDC propagation reuses captured ingress when operatio
       service.messageGroupServices = new Map();
 
       const cdcEvent = {
-        tableName: TABLES.SQL_TRANSACTIONS,
+        tableName: TABLES.LATENCY_GROUPS,
         operation: 'UPSERT',
-        data: {transaction_id: 'tx-1'},
+        data: {group_id: 'group-1'},
       };
       await capturedSubscriber(Object.freeze([cdcEvent]));
 

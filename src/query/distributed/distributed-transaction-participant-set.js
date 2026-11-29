@@ -14,9 +14,16 @@ import {
   TRANSACTION_STATUS,
 } from './distributed-transaction-coordinator-constants.js';
 import {
-  TRANSACTION_METADATA_PERSIST_PURPOSE,
-  resolveNowMs,
+  noteMetadataMutation,
+  noteMetadataPersistElapsed,
+  noteSkippedParticipantSetMutation,
+  noteTransactionSubPhase,
 } from './distributed-transaction-telemetry.js';
+import {
+  TRANSACTION_METADATA_PERSIST_PURPOSE,
+  TRANSACTION_SUB_PHASE,
+} from '../../diagnostics/transaction-telemetry-collection.js';
+import {readTelemetryClockMs} from '../../diagnostics/telemetry-histogram.js';
 
 import {participantSetTextOf, readParticipantSet} from
   './distributed-transaction-participant-manifest.js';
@@ -143,6 +150,39 @@ function collectPromotedActiveParticipants(tx, requested) {
   return promoted;
 }
 
+function markParticipantsBegun(participants, now) {
+  for (const participant of participants) {
+    participant.status = PARTICIPANT_STATUS.ACTIVE;
+    participant.lastError = null;
+    participant.updatedAt = now;
+  }
+}
+
+function shouldPersistParticipantSetBeforePrepare(tx, options) {
+  if (options?.durableBeforePrepare === true) {
+    tx.hasDurablePrePrepareObligation = true;
+    return true;
+  }
+  return tx.hasDurablePrePrepareObligation === true;
+}
+
+function registerAdmittedParticipantEntries(tx, pairs, now) {
+  for (const [participantId, partitionId] of pairs) {
+    if (!tx.participants.has(partitionId)) {
+      tx.participants.set(partitionId, {
+        workflowId: tx.workflowId,
+        transactionId: tx.transactionId,
+        participantId,
+        participantKey: partitionId,
+        partitionId,
+        status: PARTICIPANT_STATUS.FAILED,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+}
+
 function shouldAdvanceFrozenSetToPreparing(coordinator, tx, participantCount, options) {
   if (options?.advanceToPreparing === false || tx.recoveryDiscovered === true) {
     return false;
@@ -162,29 +202,23 @@ const distributedTransactionParticipantSetMethods = {
     if (tx && drainBookkeeping !== null) {
       tx.pendingBookkeepingDrainPromise = null;
     }
-    const startedAtMs = resolveNowMs();
+    const previousText = tx.persistedParticipantSetText ?? tx.participantSetText;
+    const startedAtMs = readTelemetryClockMs();
     try {
-      this.noteMetadataMutation?.(tx, purpose);
+      noteMetadataMutation(tx, purpose);
       const persistPromise = this.persistTransactionParticipantSet(
         intended,
-        tx.participantSetText,
+        previousText,
       );
       if (drainBookkeeping !== null) {
         await settleAllOrThrow([drainBookkeeping, persistPromise]);
       } else {
         await persistPromise;
       }
-      this.noteMetadataPersistElapsed?.(
-        tx,
-        purpose,
-        Math.max(0, resolveNowMs() - startedAtMs),
-      );
+      tx.persistedParticipantSetText = intended.participantSetText;
+      noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
     } catch (error) {
-      this.noteMetadataPersistElapsed?.(
-        tx,
-        purpose,
-        Math.max(0, resolveNowMs() - startedAtMs),
-      );
+      noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
       // Another admission/freeze or a lost answer may own the row. Keep this
       // exact ID on the existing authoritative recovery path, never old bytes.
       tx.recoveryDiscovered = true;
@@ -193,35 +227,34 @@ const distributedTransactionParticipantSetMethods = {
     }
   },
 
-  async retainParticipantSet(tx, partitionIds) {
+  async retainParticipantSet(tx, partitionIds, options = {}) {
+    const persistNow = shouldPersistParticipantSetBeforePrepare(tx, options);
     const prior = readParticipantSet(tx.transactionId, tx.participantSetText);
     if (!prior) throw incompleteParticipantSet();
     const text = participantSetTextOf(tx.transactionId,
       [...prior.map((pair) => pair[1]), ...partitionIds]);
-    let pairs = prior;
     if (text === tx.participantSetText) {
-      if (tx?.telemetry) {
-        tx.telemetry.skippedParticipantSetMutations =
-          (tx.telemetry.skippedParticipantSetMutations || 0) + 1;
-      }
-    } else {
+      noteSkippedParticipantSetMutation(tx);
+    }
+    const persistedPrior = tx.persistedParticipantSetText ?? tx.participantSetText;
+    if (persistNow && text !== persistedPrior) {
       await this.persistAdmittedParticipantSet(tx, {...tx, participantSetText: text});
-      tx.participantSetText = text;
-      pairs = readParticipantSet(tx.transactionId, text);
     }
-    // An admitted identity must survive even if BEGIN or progress persistence
-    // fails. Its durable manifest precedes every possible participant request.
-    for (const [participantId, partitionId] of pairs) {
-      if (!tx.participants.has(partitionId)) {
-        tx.participants.set(partitionId, {workflowId: tx.workflowId,
-          transactionId: tx.transactionId, participantId, participantKey: partitionId,
-          partitionId, status: PARTICIPANT_STATUS.FAILED,
-          createdAt: this.now(), updatedAt: this.now()});
-      }
+    tx.participantSetText = text;
+    if (persistNow) {
+      tx.persistedParticipantSetText = text;
     }
+    const pairs = readParticipantSet(tx.transactionId, text);
+    // Under PO-1, ordinary write participants are admitted in coordinator
+    // memory and persisted once when freezeParticipantSet closes the manifest
+    // before PREPARE. Participants that acquire a durable pre-PREPARE
+    // obligation (Condition C2: locking-read reservation) persist before
+    // acquiring that obligation.
+    registerAdmittedParticipantEntries(tx, pairs, this.now());
   },
 
   async freezeParticipantSet(tx, options = {}) {
+    const freezeStartedAtMs = readTelemetryClockMs();
     const flushBufferedWriteOps =
       Array.isArray(tx.pendingWriteOperationRecords) &&
       tx.pendingWriteOperationRecords.length > 0 ?
@@ -259,6 +292,7 @@ const distributedTransactionParticipantSetMethods = {
     tx.pendingBookkeepingDrainPromise = drainBookkeepingPromise;
     await this.persistAdmittedParticipantSet(tx, {...tx, ...frozen});
     Object.assign(tx, frozen);
+    noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.FREEZE, freezeStartedAtMs);
   },
 
   async enlistParticipantsOwned(
@@ -282,8 +316,8 @@ const distributedTransactionParticipantSetMethods = {
     if (enlistmentMode === PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ) {
       return enlistReadOnlyParticipants(this, tx, sessionId, requested);
     }
-    await this.retainParticipantSet(tx, requested);
-    const activeUpserts = collectPromotedActiveParticipants(tx, requested);
+    await this.retainParticipantSet(tx, requested, options);
+    const begun = collectPromotedActiveParticipants(tx, requested);
     const newlyEnlisted = requested.filter((partitionId) =>
       tx.participants.get(partitionId)?.status !== PARTICIPANT_STATUS.ACTIVE);
     await settleAllOrThrow(newlyEnlisted.map(async (partitionId) => {
@@ -294,29 +328,22 @@ const distributedTransactionParticipantSetMethods = {
         sessionId,
         partitionId,
       );
-      activeUpserts.push(participant);
+      begun.push(participant);
     }));
-    const persistActiveParticipants = () => settleAllOrThrow(
-      activeUpserts.map((participant) =>
-        this.workflowCoordinator.upsertParticipant(tx.workflowId, {
-          ...participant, status: PARTICIPANT_STATUS.ACTIVE, lastError: null,
-          updatedAt: this.now(),
-        })),
-    );
-    if (options?.deferActivePersistence !== true) {
-      await persistActiveParticipants();
-    }
+    // The begin gate: a participant begun in this transaction is never
+    // begun again (a second BEGIN after its leader lost the session would
+    // open an empty one and drop the writes staged before). The durable
+    // manifest above is the admitted set; no participant row is written
+    // before a participant stage.
+    markParticipantsBegun(begun, this.now());
     tx.updatedAt = this.now();
     return {
       success: true,
       participants: this.getOrderedParticipantIds(tx),
       newlyEnlisted,
-      ...(options?.deferActivePersistence === true ?
-        {persistActiveParticipants} :
-        {}),
     };
   },
 };
 
-export {readParticipantSet, incompleteParticipantSet,
+export {participantSetTextOf, readParticipantSet, incompleteParticipantSet,
   distributedTransactionParticipantSetMethods};

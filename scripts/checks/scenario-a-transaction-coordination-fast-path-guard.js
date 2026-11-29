@@ -28,6 +28,16 @@ import {
   createTransactionPersistenceGateway,
 } from '../../test/test-helpers/transaction-persistence-gateway.js';
 import {
+  TRANSACTION_SUB_PHASE,
+  collectTransactionTelemetry,
+} from '../../src/diagnostics/transaction-telemetry-collection.js';
+import {createTransactionTelemetryAnswerBuilder} from
+  '../../src/admin/admin-transaction-telemetry-answer.js';
+import {
+  metadataSubmissionCountOf,
+  transactionSampleOf,
+} from '../../test/diagnostics/transaction-telemetry-sample-reader.js';
+import {
   INSERT_SQL,
   ROW,
   ROW_2,
@@ -42,6 +52,7 @@ import {
 } from '../../test/test-helpers/participant-transaction-fixture.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySlice = Function.call.bind(Array.prototype.slice);
@@ -182,8 +193,11 @@ const SELECT_SQL = `SELECT id, value FROM ${TABLE} WHERE id = ?`;
 const MEMORY_DB_PATH = ':memory:';
 const RAFT_PARTITION_ID = 'p-fast-path-1';
 
+// Superseded by quest transaction-redundant-progress-writes (was: the newly
+// enlisted participant persisted once): no participant row precedes the
+// PREPARE evidence; the manifest append is the admitted set.
 const MSG_PARTICIPANT_ONCE =
-  'newly enlisted participant must be persisted once, not duplicated';
+  'newly enlisted participant must write no participant row before PREPARE';
 const MSG_CAS_NO_READBACK =
   '1-row guarded participant-set CAS update must not require extra authoritative readback';
 const MSG_NO_PROGRESS_MUTATION =
@@ -265,8 +279,11 @@ async function checkTransactionBreakdownTracer() {
     coordinator.prepareParticipant = async (_s, partitionId) => buildPrepareResult(partitionId);
     coordinator.commitParticipant = async () => {};
 
-    assert.equal(typeof coordinator.getLastTransactionBreakdown, TYPE_FUNCTION);
-    assert.equal(typeof coordinator.getTransactionTelemetrySummary, TYPE_FUNCTION);
+    // Superseded in quest transaction-path-telemetry-export (ruling 54): the
+    // per-transaction breakdown and its summary are retired; the tracer is
+    // the transaction telemetry export and its collection function.
+    assert.equal(typeof createTransactionTelemetryAnswerBuilder, TYPE_FUNCTION);
+    assert.equal(typeof collectTransactionTelemetry, TYPE_FUNCTION);
 
     const begun = await coordinator.begin(SESSION_TRACE, {transactionId: TX_TRACE});
     assert.equal(begun.success, true);
@@ -278,18 +295,19 @@ async function checkTransactionBreakdownTracer() {
     const committed = await coordinator.commit(SESSION_TRACE);
     assert.equal(committed.success, true);
 
-    const breakdown = coordinator.getLastTransactionBreakdown(begun.transactionId);
-    assert.equal(Boolean(breakdown), true);
-    assert.equal(breakdown.transactionId, begun.transactionId);
-    assert.equal(typeof breakdown.beginMs, TYPE_NUMBER);
-    assert.equal(typeof breakdown.statementsMs, TYPE_NUMBER);
-    assert.equal(typeof breakdown.preparePhaseMs, TYPE_NUMBER);
-    assert.equal(typeof breakdown.decisionPersistMs, TYPE_NUMBER);
-    assert.equal(typeof breakdown.commitPhaseMs, TYPE_NUMBER);
-    assert.equal(typeof breakdown.totalMs, TYPE_NUMBER);
-    assert.equal(Number.isInteger(breakdown.metadataMutations), true);
-    assert.equal(Number.isInteger(breakdown.metadataReads), true);
-    assert.equal(breakdown.participantCount, ONE);
+    const sample = transactionSampleOf(engine, begun.transactionId);
+    assert.equal(sample.identity.transactionId, begun.transactionId);
+    const [beginOperation] = sample.operations;
+    const commitOperation = sample.operations[sample.operations.length - ONE];
+    const phaseMs = (phase) => arrayFind(commitOperation.subPhases,
+      (entry) => entry.phase === phase)?.ms;
+    for (const measured of [beginOperation.runMs, sample.writeStatementsMs,
+      phaseMs(TRANSACTION_SUB_PHASE.PREPARE_FANOUT), phaseMs(TRANSACTION_SUB_PHASE.DECISION),
+      phaseMs(TRANSACTION_SUB_PHASE.COMMIT_FANOUT), sample.accounting.totalMs]) {
+      assert.equal(Number.isFinite(measured), true);
+    }
+    assert.equal(Number.isInteger(metadataSubmissionCountOf(sample)), true);
+    assert.equal(sample.participantCount, ONE);
     await engine.shutdown();
   } finally {
     gateway.db.close();
@@ -329,7 +347,7 @@ async function checkPriority1BookkeepingReduction() {
       firstWriteMutations,
       (m) => m.tableName === TABLE_PARTICIPANTS,
     );
-    assert.equal(participantMutationsOnEnlist.length, ONE, MSG_PARTICIPANT_ONCE);
+    assert.equal(participantMutationsOnEnlist.length, ZERO, MSG_PARTICIPANT_ONCE);
     assert.equal(authoritativeReads - readsBeforeFirst, ZERO, MSG_CAS_NO_READBACK);
 
     const mutationsBeforeSecond = gateway.mutations.length;
@@ -387,19 +405,21 @@ async function checkPriority2ConcurrentParticipantPhases() {
 
   const order = [];
   const wfCoordinator = new DurableWorkflowCoordinator();
+  // The generic workflow is seeded with its participants at registration
+  // (DurableWorkflowCoordinator.upsertParticipant was deleted with its one
+  // production caller, quest transaction-redundant-progress-writes).
   await wfCoordinator.registerWorkflow({
     workflowId: WORKFLOW_ID_SEQ,
     ownerKey: SESSION_WORKFLOW,
     status: STATUS_PREPARING,
-  });
-  for (const key of PARTITIONS_TWO) {
-    await wfCoordinator.upsertParticipant(WORKFLOW_ID_SEQ, {
+    participants: new Map(arrayMap(PARTITIONS_TWO, (key) => [key, {
+      workflowId: WORKFLOW_ID_SEQ,
       participantId: key,
       participantKey: key,
       partitionId: key,
       status: STATUS_PREPARING,
-    });
-  }
+    }])),
+  });
   await wfCoordinator.executeParticipantStage(
     WORKFLOW_ID_SEQ,
     STATUS_PREPARING,

@@ -908,33 +908,50 @@ describe('pgwire-protocol-handler', () => {
   describe('transaction state tracking', () => {
     it('should track BEGIN/COMMIT state', async () => {
       const socket = new MockSocket();
-      const adapter = new MockAdapter({
-        execResult: {rows: []},
-      });
+      const adapter = new MockAdapter({execResult: {rows: []}});
       const handler = new PgWireProtocolHandler({
         adapter, socket, logger: silentLogger,
       });
       handler.start();
       await doStartup(handler, socket);
 
-      // BEGIN
       socket.written = [];
       socket.emit('data', buildQueryMsg('BEGIN'));
       await new Promise((r) => setImmediate(r));
-
-      let rfq = socket.findMessages(
-        PG_BACKEND_MSG.READY_FOR_QUERY,
-      );
+      let rfq = socket.findMessages(PG_BACKEND_MSG.READY_FOR_QUERY);
       assert.equal(rfq[0][5], PG_TRANSACTION_STATE.IN_TRANSACTION);
+      assert.equal(socket.findMessages(PG_BACKEND_MSG.PARAMETER_STATUS).length, 0);
 
-      // COMMIT
       socket.written = [];
       socket.emit('data', buildQueryMsg('COMMIT'));
       await new Promise((r) => setImmediate(r));
-
       rfq = socket.findMessages(PG_BACKEND_MSG.READY_FOR_QUERY);
       assert.equal(rfq[0][5], PG_TRANSACTION_STATE.IDLE);
+      handler.destroy();
+    });
 
+    it('should emit lagrange.session_id and lagrange.transaction_id on BEGIN', async () => {
+      const socket = new MockSocket();
+      const adapter = new MockAdapter({
+        execResult: {rows: [], transactionId: 'tx-corr-001'},
+      });
+      const handler = new PgWireProtocolHandler({
+        adapter, socket, logger: silentLogger,
+      });
+      handler.start();
+      await doStartup(handler, socket);
+      socket.written = [];
+      socket.emit('data', buildQueryMsg('BEGIN'));
+      await new Promise((r) => setImmediate(r));
+      const params = socket.findMessages(PG_BACKEND_MSG.PARAMETER_STATUS).map((msg) => {
+        const name = readCString(msg, 5);
+        const value = readCString(msg, name.nextOffset);
+        return [name.value, value.value];
+      });
+      assert.deepStrictEqual(params, [
+        ['lagrange.session_id', handler.getSession().sessionId],
+        ['lagrange.transaction_id', 'tx-corr-001'],
+      ]);
       handler.destroy();
     });
 
@@ -1063,15 +1080,11 @@ describe('pgwire-protocol-handler', () => {
     it('should handle Terminate message', async () => {
       const socket = new MockSocket();
       const adapter = new MockAdapter();
-      const handler = new PgWireProtocolHandler({
-        adapter, socket, logger: silentLogger,
-      });
+      const handler = new PgWireProtocolHandler({adapter, socket, logger: silentLogger});
       handler.start();
       await doStartup(handler, socket);
-
       socket.emit('data', buildTerminateMsg());
       await new Promise((r) => setImmediate(r));
-
       assert.ok(socket.ended);
       assert.equal(adapter.sessions.size, 0);
     });
@@ -1079,43 +1092,32 @@ describe('pgwire-protocol-handler', () => {
     it('should clean up on socket close', async () => {
       const socket = new MockSocket();
       const adapter = new MockAdapter();
-      const handler = new PgWireProtocolHandler({
-        adapter, socket, logger: silentLogger,
-      });
+      const handler = new PgWireProtocolHandler({adapter, socket, logger: silentLogger});
       handler.start();
       await doStartup(handler, socket);
-
       socket.emit('close');
       await new Promise((r) => setImmediate(r));
-
       assert.equal(adapter.sessions.size, 0);
     });
 
     it('should clean up on socket error', async () => {
       const socket = new MockSocket();
       const adapter = new MockAdapter();
-      const handler = new PgWireProtocolHandler({
-        adapter, socket, logger: silentLogger,
-      });
+      const handler = new PgWireProtocolHandler({adapter, socket, logger: silentLogger});
       handler.start();
       await doStartup(handler, socket);
-
       socket.emit('error', new Error('connection reset'));
       await new Promise((r) => setImmediate(r));
-
       assert.equal(adapter.sessions.size, 0);
     });
 
     it('should be idempotent on destroy', async () => {
       const socket = new MockSocket();
       const handler = new PgWireProtocolHandler({
-        adapter: new MockAdapter(),
-        socket,
-        logger: silentLogger,
+        adapter: new MockAdapter(), socket, logger: silentLogger,
       });
       handler.start();
       await doStartup(handler, socket);
-
       handler.destroy();
       handler.destroy(); // second call should not throw
     });
@@ -1125,25 +1127,16 @@ describe('pgwire-protocol-handler', () => {
     it('should send error for unknown message type', async () => {
       const socket = new MockSocket();
       const handler = new PgWireProtocolHandler({
-        adapter: new MockAdapter(),
-        socket,
-        logger: silentLogger,
+        adapter: new MockAdapter(), socket, logger: silentLogger,
       });
       handler.start();
       await doStartup(handler, socket);
       socket.written = [];
-
-      // Send unknown message type 0xFF
-      const payload = Buffer.alloc(0);
-      const msg = buildFrontendMsg(0xFF, payload);
+      const msg = buildFrontendMsg(0xFF, Buffer.alloc(0));
       socket.emit('data', msg);
       await new Promise((r) => setImmediate(r));
-
-      const errors = socket.findMessages(
-        PG_BACKEND_MSG.ERROR_RESPONSE,
-      );
+      const errors = socket.findMessages(PG_BACKEND_MSG.ERROR_RESPONSE);
       assert.equal(errors.length, 1);
-
       handler.destroy();
     });
 

@@ -30,6 +30,8 @@ import {TRANSACTION_STATUS} from
 import {createMockSystemCache} from './sql-query-engine-test-support.js';
 import {createTransactionPersistenceGateway} from
   '../test-helpers/transaction-persistence-gateway.js';
+import {coordinatorReplicaOf, hostedCoordinatorReplicasOf} from
+  '../test-helpers/coordinator-table-replica-fixture.js';
 import {answerParticipantTransactionRequest} from
   '../test-helpers/participant-protocol-double.js';
 import {transactionOutcomeAnswerOf} from
@@ -128,6 +130,9 @@ function harness(options = {}) {
     controlPlaneSystemTableGateway: gateway,
     autoStartDistributedTransactionRecovery: false,
     unrefRetryDelayTimers: true,
+    ...(options.seed ? {
+      cdcIntegrationService: hostedCoordinatorReplicasOf([
+        coordinatorReplicaOf(gateway.db, {leads: true})])} : {}),
     nowFn: () => Date.now() + clock.offsetMs});
   // Participant retries back off on the coordinator's own hook.
   engine.transactionCoordinator.sleep = async () => {};
@@ -239,12 +244,14 @@ test('TX1 protocol W-ORDER: the decision is recorded insert-once after every ' +
   const decisionAt = indexOf((entry) => decisionWrites([entry]).length === 1);
   const firstCommitAt = indexOf((entry) => entry.kind === 'deliver' &&
     entry.message.operation === QUERY_OPERATION.COMMIT);
-  const retainedAt = ['p1', 'p2'].map((partitionId) => indexOf((entry) =>
+  const preparesAt = ['p1', 'p2'].map((partitionId) => indexOf((entry) =>
+    entry.kind === 'deliver' &&
+    entry.partitionId === partitionId &&
+    entry.message.operation === QUERY_OPERATION.PREPARE));
+  const preparedRowsBeforeDecision = log.slice(0, decisionAt).filter((entry) =>
     entry.kind === 'persist' &&
     entry.tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS &&
-    entry.row?.partition_id === partitionId &&
-    entry.row?.status === TRANSACTION_STATUS.PREPARED &&
-    typeof entry.row?.prepared_digest === 'string'));
+    entry.row?.status === TRANSACTION_STATUS.PREPARED).length;
   const decision = decisionWrites(log)[0];
   const row = storeRowOf(gateway, run.transactionId);
   const prepareAnswers = Object.fromEntries(
@@ -253,12 +260,16 @@ test('TX1 protocol W-ORDER: the decision is recorded insert-once after every ' +
       answerParticipantTransactionRequest(request).preparedDigest]));
   const commits = transactionRequests(log, QUERY_OPERATION.COMMIT);
   await engine.shutdown();
+  // Superseded (PO-2): every PREPARE completes before the insert-once decision,
+  // PREPARED participant rows are elided, and the decision record carries the
+  // prepared digests before any COMMIT fan-out.
   assert.deepEqual({
     committed: run.commit.success === true,
     decisionWrites: decisionWrites(log).length,
     insertOnceGuard: decision?.whereClause ?? null,
-    retainedBeforeDecision: retainedAt.every((at) => at >= 0 &&
+    preparesBeforeDecision: preparesAt.every((at) => at >= 0 &&
       at < decisionAt),
+    preparedRowsBeforeDecision,
     decisionBeforeFanout: decisionAt >= 0 && decisionAt < firstCommitAt,
     recorded: {decision: row?.decision ?? null,
       digestOfText: typeof row?.decision_text === 'string' &&
@@ -277,14 +288,15 @@ test('TX1 protocol W-ORDER: the decision is recorded insert-once after every ' +
     insertOnceGuard: {transaction_id: run.transactionId, session_id: 'w-order',
       transaction_epoch: run.begun.transactionEpoch, participant_set_state: 'FROZEN',
       participant_set_text: row.participant_set_text, decision: null},
-    retainedBeforeDecision: true,
+    preparesBeforeDecision: true,
+    preparedRowsBeforeDecision: 0,
     decisionBeforeFanout: true,
     recorded: {decision: 'COMMIT', digestOfText: true,
       names: Object.entries(prepareAnswers).sort(([left], [right]) =>
         (left < right ? -1 : 1))},
     bindings: [1, 2].map(() => ({verified: null, recordedDigest: true,
       preparedDigest: true})),
-  }, 'seam C and E: evidence retained, then one decision, then its fanout');
+  }, 'seam C and E: evidence retained in decision record, then its fanout');
 });
 
 test('TX1 protocol W-UNKNOWN: a COMMIT answered with an unknown outcome is ' +

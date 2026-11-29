@@ -25,7 +25,6 @@ import {
 } from '../../control-plane/control-plane-error-classification.js';
 import {
   PARTICIPANT_STATUS,
-  RECOVERY_COMMIT_TRANSACTION_STATUS,
   RECOVERY_SWEEP_DEFER_BASE_MS,
   RECOVERY_SWEEP_DEFER_MAX_MS,
   RECOVERY_SWEEP_LOG_MSG,
@@ -34,17 +33,18 @@ import {
   TRANSACTION_STATUS,
   WRITE_OPERATION_STATUS,
 } from './distributed-transaction-coordinator-constants.js';
+import {TRANSACTION_OPERATION_KIND} from '../../diagnostics/transaction-telemetry-collection.js';
+import {noteTransactionRestored} from './distributed-transaction-telemetry.js';
+import {
+  reportRecoveryDiscoveryRefusal,
+  restoreDiscoveredRows,
+} from './distributed-transaction-recovery-discovery.js';
 
-const LOCAL_STR_FUNCTION = 'function';
+// The session-lane kind recovery's re-drives are measured under.
+const RECOVERY_OPERATION = TRANSACTION_OPERATION_KIND.RECOVERY;
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_TRANSACTION_EPOCH = 'transaction_epoch';
 const LOCAL_STR_TRANSACTIONEPOCH = 'transactionEpoch';
-const LOCAL_STR_PREPARED_DIGEST = 'prepared_digest';
-const LOCAL_STR_PREPAREDDIGEST = 'preparedDigest';
-const LOCAL_STR_PREPARE_INDEX = 'prepare_index';
-const LOCAL_STR_PREPAREINDEX = 'prepareIndex';
-const LOCAL_STR_PREPARE_TERM = 'prepare_term';
-const LOCAL_STR_PREPARETERM = 'prepareTerm';
 const LOCAL_STR_TIMEOUT_DEADLINE = 'timeout_deadline';
 const LOCAL_STR_TIMEOUTDEADLINE = 'timeoutDeadline';
 const RECOVERED_TRANSACTION_DECISION_EVENT = 'RECOVERY_STATE_RESTORED';
@@ -117,40 +117,25 @@ function shouldDeferRecoverySweepError(errorLike) {
   return isRetryableControlPlaneError(errorLike);
 }
 
-// The PREPARE evidence a recovered participant row retained (design 2.1,
-// seam E): its prepared digest, index and term. A row without a digest is
-// asked again under the same identity before any COMMIT decision.
-function recoveredPrepareEvidenceOf(coordinator, row) {
-  const preparedDigest = row[LOCAL_STR_PREPARED_DIGEST] ??
-    row[LOCAL_STR_PREPAREDDIGEST] ?? null;
-  const retained = typeof preparedDigest === 'string' &&
-    preparedDigest.length > 0;
-  return {
-    preparedDigest: retained ? preparedDigest : null,
-    prepareIndex: coordinator.resolveFiniteNumberField(
-      row, LOCAL_STR_PREPARE_INDEX, LOCAL_STR_PREPAREINDEX),
-    prepareTerm: coordinator.resolveFiniteNumberField(
-      row, LOCAL_STR_PREPARE_TERM, LOCAL_STR_PREPARETERM),
-    prepareEvidenceRetained: retained,
-  };
-}
-
-// Recovery's re-drive of one transaction by its recorded decision, or by
-// its status when none is recorded yet: a recorded decision is completed
-// whatever the status (a FAILED row included); PREPARED or COMMITTING
-// continues the commit protocol (prepare-first evidence, then the
-// insert-once decision, which may be a ROLLBACK the evidence requires);
-// every other undecided status rolls back.
+// Recovery's re-drive of one transaction. One recovered from rows
+// (recoveryDiscovered) is resolved by its authoritative row: a recorded
+// decision forward, an undecided one rolled back, never committed. This
+// coordinator's own live transaction past its budget completes a recorded
+// decision whatever the status (a FAILED row included); COMMITTING reads
+// and drives the recorded decision; every other undecided status
+// (PREPARED included) rolls back.
 async function redriveRecoveredTransaction(coordinator, tx) {
   if (tx.recoveryDiscovered) return redriveAuthoritativeRecovery(coordinator, tx);
-  if (!tx.decision && !RECOVERY_COMMIT_TRANSACTION_STATUS.has(tx.status)) {
-    return {path: QUERY_OPERATION.ROLLBACK,
-      result: await coordinator.runRollbackProtocol(tx)};
+  if (!tx.decision && tx.status !== TRANSACTION_STATUS.COMMITTING) {
+    const result = await coordinator.runRollbackProtocol(tx);
+    if (tx.decision?.decision === PARTICIPANT_TRANSACTION_DECISION.COMMIT) {
+      return {path: QUERY_OPERATION.COMMIT,
+        result: await coordinator.completeCommitDecision(tx)};
+    }
+    return {path: QUERY_OPERATION.ROLLBACK, result};
   }
   if (!tx.decision) {
-    const result = await coordinator.runCommitProtocol(tx, {
-      allowTimedOutCommitStatuses: true,
-    });
+    const result = await coordinator.runCommitProtocol(tx);
     if (tx.decision?.decision !== PARTICIPANT_TRANSACTION_DECISION.ROLLBACK) {
       return {path: QUERY_OPERATION.COMMIT, result};
     }
@@ -294,7 +279,7 @@ const distributedTransactionRecoveryMethods = {
       let replayPath = null;
       let skipped = false;
 
-      await this.runTransactionOperation(tx.sessionId, async () => {
+      await this.runTransactionOperation(tx.sessionId, RECOVERY_OPERATION, async () => {
         if (!tx.recoveryDiscovered && TERMINAL_TRANSACTION_STATUS.has(tx.status)) {
           skipped = true;
           protocolResult = {success: true};
@@ -364,26 +349,7 @@ const distributedTransactionRecoveryMethods = {
     }
     this.recoverySweepInFlight = true;
     try {
-      if (typeof this.loadRecoveryStateForSweep === LOCAL_STR_FUNCTION) {
-        try {
-          const payload = await this.loadRecoveryStateForSweep();
-          if (payload && typeof payload === LOCAL_STR_OBJECT) {
-            this.recoverFromSystemTables(payload);
-          }
-        } catch (error) {
-          // Fetch and validation share one discovery boundary. Its refusal
-          // stays attributable, while independently retained IDs still reach
-          // their authoritative reader. No malformed row is repaired here.
-          this.logger?.warn?.(RECOVERY_SWEEP_LOG_MSG, {
-            error: error?.message || String(error),
-            errorCode: error?.errorCode,
-            transactionId: error?.transactionId,
-            sessionId: error?.sessionId,
-            decisionDimension: error?.decisionDimension,
-            retainedTransactions: this.recoveredTransactionIds.size,
-          });
-        }
-      }
+      await this.discoverRecoveryObligations();
 
       const stuckTransactions = Array.from(
         this.workflowCoordinator.workflowsById.values(),
@@ -400,7 +366,7 @@ const distributedTransactionRecoveryMethods = {
         let sweepPath = null;
         try {
           await this.runTransactionOperation(
-            tx.sessionId,
+            tx.sessionId, RECOVERY_OPERATION,
             async () => {
               if (!tx.recoveryDiscovered && TERMINAL_TRANSACTION_STATUS.has(tx.status)) {
                 protocolResult = {success: true};
@@ -489,12 +455,35 @@ const distributedTransactionRecoveryMethods = {
   },
 
   /**
-   * Start periodic transaction recovery sweep.
+   * One discovery pass: load what the discovery source finds and restore it
+   * as recovery obligations. The activation's first pass and every sweep run
+   * it; a load that fails, or a row that cannot be restored, is reported
+   * (reportRecoveryDiscoveryRefusal) and never ends the pass for other rows.
+   * @return {Promise<void>}
+   */
+  async discoverRecoveryObligations() {
+    if (!this.loadRecoveryStateForSweep) return;
+    let payload = null;
+    try {
+      payload = await this.loadRecoveryStateForSweep();
+    } catch (error) {
+      reportRecoveryDiscoveryRefusal(this, error);
+    }
+    if (payload && typeof payload === LOCAL_STR_OBJECT) {
+      restoreDiscoveredRows(this, payload);
+    }
+  },
+
+  /**
+   * Start periodic transaction recovery sweep and run its first discovery
+   * pass.
+   * @return {Promise<void>} The first pass (resolved at once when the sweep
+   *   already runs).
    */
 
   startRecoverySweep() {
     if (this.recoverySweepTimer) {
-      return;
+      return Promise.resolve();
     }
     this.recoverySweepTimer = setInterval(() => {
       void this.runRecoverySweep().catch((error) => {
@@ -504,6 +493,8 @@ const distributedTransactionRecoveryMethods = {
       });
     }, this.recoverySweepIntervalMs);
     this.recoverySweepTimer.unref();
+    // The sweep runs from here on whatever its first discovery pass meets.
+    return this.discoverRecoveryObligations();
   },
 
   /**
@@ -724,7 +715,6 @@ const distributedTransactionRecoveryMethods = {
           partitionId,
           status: readRecoveredRowStatus(row),
           lastError: row.last_error || row.lastError || null,
-          ...recoveredPrepareEvidenceOf(this, row),
           createdAt: row.created_at || row.createdAt || this.now(),
           updatedAt: row.updated_at || row.updatedAt || this.now(),
         };
@@ -749,6 +739,7 @@ const distributedTransactionRecoveryMethods = {
       if (!tx) {
         continue;
       }
+      noteTransactionRestored(tx);
       this.recoveredTransactionIds.add(transactionId);
     }
 
@@ -781,6 +772,5 @@ const distributedTransactionRecoveryMethods = {
 
 export {
   distributedTransactionRecoveryMethods,
-  groupParticipantRowsByTransactionId,
   isSweepEligibleTransactionRow,
 };

@@ -31,6 +31,82 @@ function readAckIdentity(ack) {
  * size budget; mixed onto the prototype below.
  */
 class WorkflowParticipantAckMethods {
+  /** @private */
+  async persistStageParticipantStatesBatch(workflow, entries) {
+    if (entries.length === 0) return;
+    const attemptedStatuses = entries.map((entry) => entry.participant.status);
+    try {
+      await this.persistParticipantsBatch(entries.map((entry) => entry.participant));
+    } catch (error) {
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (workflow.participants.get(entry.participantKey) === entry.participant &&
+            entry.participant.status === attemptedStatuses[index]) {
+          entry.rollbackToTransient();
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** @private */
+  async executeBatchedParticipantStage(
+    workflow, participantKeys, transientStatus, successStatus, failureStatus,
+    operation, concurrent,
+  ) {
+    const failedParticipants = [];
+    const entries = [];
+    const transientUpdatedAt = this.now();
+    for (const participantKey of participantKeys) {
+      const currentParticipant = workflow.participants.get(participantKey);
+      if (!currentParticipant) {
+        failedParticipants.push({
+          participantId: null, participantKey,
+          error: WORKFLOW_ERROR_MSG.ENLISTED_PARTICIPANTS_MISSING,
+        });
+        continue;
+      }
+      const participant = {...currentParticipant, status: transientStatus,
+        updatedAt: transientUpdatedAt, lastError: null};
+      workflow.participants.set(participantKey, participant);
+      entries.push({
+        participantKey, participant, failure: null,
+        rollbackToTransient: () => {
+          participant.status = transientStatus;
+          participant.updatedAt = transientUpdatedAt;
+          participant.lastError = null;
+        },
+      });
+    }
+    const runOne = async (entry) => {
+      try {
+        await operation(entry.participantKey, entry.participant);
+        entry.participant.status = successStatus;
+        entry.participant.updatedAt = this.now();
+        entry.participant.lastError = null;
+      } catch (error) {
+        entry.participant.status = failureStatus;
+        entry.participant.updatedAt = this.now();
+        entry.participant.lastError = error.message;
+        entry.failure = {
+          participantId: entry.participant.participantId,
+          participantKey: entry.participantKey,
+          error: error.message,
+        };
+      }
+    };
+    if (concurrent) {
+      await Promise.all(entries.map((entry) => runOne(entry)));
+    } else {
+      for (const entry of entries) await runOne(entry);
+    }
+    for (const entry of entries) {
+      if (entry.failure) failedParticipants.push(entry.failure);
+    }
+    await this.persistStageParticipantStatesBatch(workflow, entries);
+    return failedParticipants;
+  }
+
   /**
    * Process a typed participant acknowledgement with fence validation.
    *

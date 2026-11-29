@@ -17,7 +17,6 @@ import {
 } from '../../constants/index.js';
 import {
   PARTICIPANT_RETRY_DEFAULT,
-  PARTICIPANT_STATUS,
   RECOVERY_SWEEP_DEFAULT_INTERVAL_MS,
   TRANSACTION_ID_MINT_ATTEMPTS,
   TRANSACTION_STATUS,
@@ -55,6 +54,8 @@ import {
   persistTransactionRecord,
   persistParticipants,
   persistParticipantRecord,
+  persistWorkflowParticipant,
+  persistWorkflowParticipantsBatch,
   persistWriteOperationRecord,
   persistWriteOperationRecordsBatch,
   enqueueBufferedWriteOperationRecord,
@@ -74,11 +75,11 @@ import {
 } from './distributed-transaction-identity.js';
 import {distributedTransactionStatementMethods} from
   './distributed-transaction-statement.js';
-import {
-  createTransactionTelemetry,
-  distributedTransactionTelemetryMethods,
-  resolveNowMs,
-} from './distributed-transaction-telemetry.js';
+import {createCoordinatorTelemetryStore, createTransactionTelemetry,
+  distributedTransactionTelemetryReadMethods, noteMetadataMutation,
+  noteTransactionRowMutation} from './distributed-transaction-telemetry.js';
+import {TRANSACTION_METADATA_PERSIST_PURPOSE, TRANSACTION_OPERATION_KIND} from
+  '../../diagnostics/transaction-telemetry-collection.js';
 import {admitExpectedTransaction, STATEMENT_ADMISSION} from
   '../sql-query-engine-statement-admission.js';
 
@@ -98,6 +99,8 @@ class DistributedTransactionCoordinator {
     this.rollbackParticipant = options.rollbackParticipant || (async () => {});
     this.persistTransaction = options.persistTransaction || (async () => {});
     this.persistParticipant = options.persistParticipant || (async () => {});
+    this.persistParticipantsBatch = options.persistParticipantsBatch || null;
+    this.hasBatchParticipantPersistence = Boolean(options.persistParticipantsBatch);
     this.persistWriteOperation =
       options.persistWriteOperation || (async () => {});
     this.persistWriteOperationsBatch =
@@ -163,7 +166,7 @@ class DistributedTransactionCoordinator {
         // The transaction row is inserted once, before any participant
         // work; every later write of it updates the existing row.
         persistWorkflow: async (workflow) => {
-          this.noteMetadataMutation?.(workflow);
+          noteTransactionRowMutation(workflow);
           await this.persistTransaction({
             transactionId: workflow.transactionId || workflow.workflowId,
             sessionId: workflow.sessionId || workflow.ownerKey,
@@ -180,26 +183,12 @@ class DistributedTransactionCoordinator {
           }, {insertOnce: workflow.transactionRowInserted !== true});
           workflow.transactionRowInserted = true;
         },
-        persistParticipant: async (participant) => {
-          this.noteMetadataMutation?.(
-            participant.transactionId || participant.workflowId,
-          );
-          await this.persistParticipant({
-            participantId: participant.participantId,
-            transactionId: participant.transactionId || participant.workflowId,
-            partitionId: participant.partitionId || participant.participantKey,
-            status: participant.status,
-            lastError: participant.lastError,
-            preparedDigest: participant.preparedDigest ?? null,
-            prepareIndex: participant.prepareIndex ?? null,
-            prepareTerm: participant.prepareTerm ?? null,
-            createdAt: participant.createdAt,
-            updatedAt: participant.updatedAt,
-          });
-          if (participant.status === PARTICIPANT_STATUS.PREPARED) {
-            participant.prepareEvidenceRetained = true;
-          }
-        },
+        // A participant row records a failure or a settled decision; a
+        // participant's PREPARE evidence is carried by the decision record.
+        persistParticipant: (participant) =>
+          persistWorkflowParticipant(this, participant),
+        persistParticipantsBatch: (participants) =>
+          persistWorkflowParticipantsBatch(this, participants),
         now: this.now,
       });
     this.transactionsBySession = this.workflowCoordinator.workflowsByOwnerKey;
@@ -209,8 +198,7 @@ class DistributedTransactionCoordinator {
     this.transactionOperationTailBySession = new Map();
     this.inFlightBeginsBySession = new Map();
     this.recoveredTransactionIds = new Set();
-    this.transactionBreakdownsById = new Map();
-    this.lastTransactionBreakdown = null;
+    this.transactionTelemetry = createCoordinatorTelemetryStore();
   }
 
   markInFlightBeginsClosed(sessionId) {
@@ -253,7 +241,7 @@ class DistributedTransactionCoordinator {
     }
     activeBegins.add(beginState);
     try {
-      return await this.runTransactionOperation(sessionId,
+      return await this.runTransactionOperation(sessionId, TRANSACTION_OPERATION_KIND.BEGIN,
         () => this.beginOwned(sessionId, {
           ...options,
           beginState,
@@ -398,6 +386,7 @@ class DistributedTransactionCoordinator {
       transactionMode,
       participantSetState: PARTICIPANT_SET_STATE.OPEN,
       participantSetText: JSON.stringify([]),
+      persistedParticipantSetText: JSON.stringify([]),
       commitMode: COMMIT_MODE.NOT_SELECTED,
       frozenParticipantCount: 0,
       participantSetFrozenAt: 0,
@@ -408,12 +397,11 @@ class DistributedTransactionCoordinator {
       pendingWriteOperationRecords: [],
       pendingWriteOperationBytes: 0,
       pendingWriteOperationPersists: [],
-      telemetry: createTransactionTelemetry(transactionId, sessionId),
+      telemetry: createTransactionTelemetry(this, transactionId, sessionId, transactionEpoch),
       createdAt: now,
       updatedAt: now,
     };
     await this.workflowCoordinator.registerWorkflow(tx);
-    tx.telemetry.beginMs = Math.max(0, resolveNowMs() - tx.telemetry.startedAtMs);
   }
 
   /**
@@ -422,14 +410,23 @@ class DistributedTransactionCoordinator {
    * @param {string[]} partitionIds - Target partition IDs.
    * @return {Promise<Object>} Enlistment result.
    */
-  async enlistParticipants(sessionId, partitionIds,
-    expectedTransactionId = this.transactionsBySession.get(sessionId)?.transactionId) {
+  async enlistParticipants(
+    sessionId,
+    partitionIds,
+    expectedTransactionId = this.transactionsBySession.get(sessionId)?.transactionId,
+    options = {},
+  ) {
     return this.runTransactionOperation(
-      sessionId,
+      sessionId, TRANSACTION_OPERATION_KIND.WRITE,
       () => {
         const admission = admitExpectedTransaction(this, sessionId, expectedTransactionId);
         return admission.state === STATEMENT_ADMISSION.REFUSED ? admission.failure :
-          this.enlistParticipantsOwned(sessionId, partitionIds);
+          this.enlistParticipantsOwned(
+            sessionId,
+            partitionIds,
+            undefined,
+            options,
+          );
       },
     );
   }
@@ -460,7 +457,7 @@ class DistributedTransactionCoordinator {
     tx.updatedAt = now;
 
     if (options?.deferPersistence !== true) {
-      this.noteMetadataMutation?.(tx);
+      noteMetadataMutation(tx, TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME);
       await this.persistWriteOperationRecord(tx, normalized);
     }
   }
@@ -503,7 +500,7 @@ class DistributedTransactionCoordinator {
       await this.flushPendingWriteOperationRecords(tx);
       return;
     }
-    this.noteMetadataMutation?.(tx);
+    noteMetadataMutation(tx, TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME);
     await Promise.resolve(
       this.persistWriteOperationRecord(tx, operation),
     ).catch((persistErr) => {
@@ -529,7 +526,7 @@ class DistributedTransactionCoordinator {
     const expectedTransactionId = options.expectedTransactionId ??
       this.transactionsBySession.get(sessionId)?.transactionId ?? null;
     return this.runTransactionOperation(
-      sessionId,
+      sessionId, TRANSACTION_OPERATION_KIND.COMMIT,
       () => this.commitOwned(sessionId, expectedTransactionId),
     );
   }
@@ -575,7 +572,7 @@ class DistributedTransactionCoordinator {
       options.expectedTransactionId :
       this.transactionsBySession.get(sessionId)?.transactionId ?? null;
     return this.runTransactionOperation(
-      sessionId,
+      sessionId, TRANSACTION_OPERATION_KIND.ROLLBACK,
       () => this.rollbackOwned(
         sessionId,
         hasExpectedTransactionId ?
@@ -643,8 +640,8 @@ class DistributedTransactionCoordinator {
     return this.transactionsBySession.has(sessionId);
   }
 
-  async setTransactionStatus(tx, status) {
-    return setTransactionStatus.call(this, tx, status);
+  async setTransactionStatus(tx, status, purpose) {
+    return setTransactionStatus.call(this, tx, status, purpose);
   }
 
   getRemainingTransactionBudgetMs(tx) {
@@ -782,7 +779,7 @@ Object.assign(DistributedTransactionCoordinator.prototype,
   distributedTransactionParticipantSetMethods,
   distributedTransactionStatementMethods,
   distributedTransactionDecisionProtocolMethods,
-  distributedTransactionTelemetryMethods);
+  distributedTransactionTelemetryReadMethods);
 
 export {
   DistributedTransactionCoordinator,

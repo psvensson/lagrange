@@ -203,6 +203,9 @@ test('TX1 seam S4a: recovery completes a transaction left FAILED after its COMMI
     'recovery.js:297-306 and :404-410 skip FAILED, stranding PREPARED reservations');
   });
 
+// Superseded (PO-2, D7): two recovering coordinators on an undecided PREPARED
+// row converge on the one insert-once ROLLBACK decision; on a row with a
+// recorded COMMIT decision, both complete COMMIT without writing a new decision.
 test('TX1 seam S8: two recovering coordinators driving one transaction record exactly one ' +
   'insert-once decision (seam G)', async () => {
   const decisions = new Map();
@@ -218,7 +221,7 @@ test('TX1 seam S8: two recovering coordinators driving one transaction record ex
     },
     readTransactionDecision: async () => decisionRecord,
   }));
-  const rows = recoveryRowsOf({
+  const undecidedRows = recoveryRowsOf({
     transactionId: 't-s8',
     sessionId: 's8',
     partitions: ['p1'],
@@ -226,13 +229,36 @@ test('TX1 seam S8: two recovering coordinators driving one transaction record ex
   });
   const pair = [recovering(), recovering()];
   for (const {coordinator} of pair) {
-    discoverWithAuthority(coordinator, rows);
+    discoverWithAuthority(coordinator, undecidedRows);
   }
   await Promise.all(pair.map(({coordinator}) => coordinator.resumeRecoveredTransactions()));
-  assert.deepEqual({decisions: [...decisions.entries()],
-    rollbackCalls: pair.flatMap(({calls}) => calls.rollback)},
-  {decisions: [['t-s8', 'COMMIT']], rollbackCalls: []},
-  'concurrent recovery converges on the first inserted decision (finding F-REC)');
+
+  const decidedRows = recoveryRowsOf({
+    transactionId: 't-s8-commit',
+    sessionId: 's8-commit',
+    partitions: ['p1'],
+    status: TRANSACTION_STATUS.PREPARED,
+    overrides: recoveryDecisionColumns('t-s8-commit', ['p1']),
+  });
+  const decidedPair = [recovering(), recovering()];
+  for (const {coordinator} of decidedPair) {
+    discoverWithAuthority(coordinator, decidedRows);
+  }
+  await Promise.all(decidedPair.map(({coordinator}) => coordinator.resumeRecoveredTransactions()));
+
+  assert.deepEqual({
+    decisions: [...decisions.entries()],
+    undecidedRollbacks: pair.flatMap(({calls}) => calls.rollback),
+    undecidedCommits: pair.flatMap(({calls}) => calls.commit),
+    decidedCommits: decidedPair.flatMap(({calls}) => calls.commit),
+    decidedRollbacks: decidedPair.flatMap(({calls}) => calls.rollback),
+  }, {
+    decisions: [['t-s8', 'ROLLBACK']],
+    undecidedRollbacks: ['p1', 'p1'],
+    undecidedCommits: [],
+    decidedCommits: ['p1', 'p1'],
+    decidedRollbacks: [],
+  }, 'concurrent recovery converges on the first inserted decision (finding F-REC)');
 });
 
 // --- outcomes, persistence, wire, retained answers, 1PC (seams D, S4b, A, E, F) ---
@@ -436,24 +462,44 @@ test('TX1 seam S5: every participant request carries the transaction identity (s
     'sql-query-engine.js:569-627 sends only sessionId (and an optional epoch)');
   });
 
-test('TX1 seam S6: each participant\'s PREPARE answer (digest, index, term) is retained on ' +
-  'its durable row before the COMMIT decision (seam E)', async () => {
-  const persisted = [];
-  const {coordinator} = twoParticipantCoordinator(() => ({
+// Superseded (PO-2): prepared digests are validated on PREPARE and carried in
+// the durable decision record before fan-out, never on PREPARED participant rows.
+test('TX1 seam S6: each participant\'s PREPARE answer (digest, index, term) is validated and ' +
+  'its prepared digest is recorded in the durable COMMIT decision before fan-out (seam E)', async () => {
+  const persistedParticipants = [];
+  const decisions = [];
+  const {coordinator, calls} = twoParticipantCoordinator(() => ({
     prepareParticipant: async (sessionId, partitionId) => ({success: true,
       preparedDigest: `digest-${partitionId}`, prepareIndex: 5, prepareTerm: 2}),
     persistParticipant: async (record) => {
-      persisted.push(record);
+      persistedParticipants.push(record);
+    },
+    persistTransactionDecision: async (record) => {
+      decisions.push({record, commitsDeliveredBeforeDecision: calls.commit.length});
     },
   }));
-  await coordinator.begin('s6');
+  const begun = await coordinator.begin('s6');
   await coordinator.enlistParticipants('s6', ['p1', 'p2']);
   await coordinator.commit('s6');
-  const retained = persisted.find((record) => record.partitionId === 'p1' &&
-    record.preparedDigest === 'digest-p1');
-  assert.deepEqual(pick(retained, ['preparedDigest', 'prepareIndex', 'prepareTerm']),
-    {preparedDigest: 'digest-p1', prepareIndex: 5, prepareTerm: 2},
-    'the decision text is built from retained answers');
+  const settledP1 = persistedParticipants.find((record) => record.partitionId === 'p1');
+  assert.deepEqual({
+    decisionCount: decisions.length,
+    commitsDeliveredBeforeDecision: decisions[0]?.commitsDeliveredBeforeDecision ?? null,
+    decisionParticipants: JSON.parse(decisions[0]?.record.decisionText ?? '{}').participants,
+    participantEvidenceColumns: pick(settledP1, ['preparedDigest', 'prepareIndex', 'prepareTerm']),
+  }, {
+    decisionCount: 1,
+    commitsDeliveredBeforeDecision: 0,
+    decisionParticipants: [
+      [`${begun.transactionId}:p1`, 'digest-p1'],
+      [`${begun.transactionId}:p2`, 'digest-p2'],
+    ],
+    participantEvidenceColumns: {
+      preparedDigest: null,
+      prepareIndex: null,
+      prepareTerm: null,
+    },
+  }, 'the decision text carries each participant\'s prepared digest before fan-out');
 });
 
 test('TX1 seam S7: a single-participant transaction prepares before its decision (seam F, ' +

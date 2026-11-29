@@ -23,6 +23,12 @@ import {
   reportWaitBoundSpent,
 } from '../../logging/wait-bound-spent.js';
 import {noteCommitPoint} from './distributed-transaction-commit-point.js';
+import {readTelemetryClockMs} from '../../diagnostics/telemetry-histogram.js';
+import {
+  handParticipantWritePurpose,
+  handTransactionStatusWritePurpose,
+  noteParticipantRetryBackoff,
+} from './distributed-transaction-telemetry.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const TRANSACTION_BUDGET_WAIT = Object.freeze({
@@ -70,10 +76,11 @@ function hasTimeoutFailure(failedParticipants) {
 }
 
 /**
- * Resolve prepare-stage participant keys: every participant whose PREPARE
- * evidence this coordinator has not retained (a PREPARED participant row
- * recovered without its digest is asked again under the same identity; the
- * participant answers a PREPARED row from the row).
+ * Resolve prepare-stage participant keys: every participant this
+ * coordinator does not hold PREPARED. A live participant is PREPARED here
+ * only after this coordinator validated its PREPARE answer and retained its
+ * digest; a transaction recovered from rows is never prepared (recovery
+ * rolls it back or follows its recorded decision).
  * @param {Object} tx - Transaction state.
  * @return {string[]} Participant keys.
  * @private
@@ -84,8 +91,7 @@ function getPrepareParticipantKeys(tx) {
     .filter(
       (participant) =>
         participant.status !== PARTICIPANT_STATUS.COMMITTED &&
-        !(participant.status === PARTICIPANT_STATUS.PREPARED &&
-          participant.prepareEvidenceRetained === true),
+        participant.status !== PARTICIPANT_STATUS.PREPARED,
     )
     .map((participant) => participant.partitionId)
     .sort();
@@ -281,9 +287,17 @@ function assertStageBudgetNotExceeded(owner, tx, budgetBound) {
 }
 
 const distributedTransactionProtocolMethods = {
-  async setTransactionStatus(tx, status) {
+  /**
+   * Persist the transaction's next status; the caller names the purpose of
+   * the metadata write (telemetry, B8).
+   * @param {Object} tx
+   * @param {string} status
+   * @param {string} purpose - A TRANSACTION_METADATA_PERSIST_PURPOSE.
+   */
+  async setTransactionStatus(tx, status, purpose) {
     const previousStatus = tx.status;
     const previousUpdatedAt = tx.updatedAt;
+    handTransactionStatusWritePurpose(tx, purpose);
     noteCommitPoint(tx, status);
     tx.status = status;
     tx.updatedAt = this.now();
@@ -396,6 +410,8 @@ const distributedTransactionProtocolMethods = {
    * @param {string[]} [options.participantKeys] - Participant keys.
    * @param {boolean} [options.skipBudgetEnforcement] - Skip budget timeout
    *   checks during participant operation retries.
+   * @param {string} options.persistPurpose - The purpose of the stage's
+   *   participant-row writes (telemetry, B8).
    * @return {Promise<Object[]>} Failed participant entries.
    * @private
    */
@@ -407,6 +423,7 @@ const distributedTransactionProtocolMethods = {
     operation,
     options = {},
   ) {
+    handParticipantWritePurpose(tx, options.persistPurpose);
     const stageOptions = {
       failureStatus: PARTICIPANT_STATUS.FAILED,
     };
@@ -414,7 +431,18 @@ const distributedTransactionProtocolMethods = {
       stageOptions.participantKeys = options.participantKeys;
     }
     const typedFailures = new Map();
-    const runStageForKeys = async (keysOption) =>
+    const resolvedKeys = Array.isArray(options.participantKeys) &&
+      options.participantKeys.length > 0 ?
+      options.participantKeys :
+      Array.from(tx.participants?.keys?.() || []);
+    const useConcurrentStage = resolvedKeys.length > 1 &&
+      !String(tx?.sessionId || '').startsWith(
+        SCHEMA_MIGRATION_CUTOVER_SESSION_PREFIX,
+      );
+    const batchParticipantPersistence =
+      options.batchParticipantPersistence === true &&
+      resolvedKeys.length > 1;
+    const runStageForKeys = async (keysOption, extraStageOptions = null) =>
       this.workflowCoordinator.executeParticipantStage(
         tx.workflowId,
         transientStatus,
@@ -432,21 +460,21 @@ const distributedTransactionProtocolMethods = {
             typedFailures.set(partitionId, participantFailureFieldsOf(error));
             throw error;
           }),
-        keysOption ? {...stageOptions, participantKeys: keysOption} : stageOptions,
+        {
+          ...(keysOption ? {...stageOptions, participantKeys: keysOption} : stageOptions),
+          ...(extraStageOptions || {}),
+        },
       );
-    const resolvedKeys = Array.isArray(options.participantKeys) &&
-      options.participantKeys.length > 0 ?
-      options.participantKeys :
-      Array.from(tx.participants?.keys?.() || []);
-    const useConcurrentStage = resolvedKeys.length > 1 &&
-      !String(tx?.sessionId || '').startsWith(
-        SCHEMA_MIGRATION_CUTOVER_SESSION_PREFIX,
-      );
-    const failedParticipants = useConcurrentStage ?
-      (await settleAllOrThrow(
-        resolvedKeys.map((key) => runStageForKeys([key])),
-      )).flat() :
-      await runStageForKeys(null);
+    const failedParticipants = batchParticipantPersistence ?
+      await runStageForKeys(resolvedKeys, {
+        batchParticipantPersistence: true,
+        concurrent: useConcurrentStage,
+      }) :
+      (useConcurrentStage ?
+        (await settleAllOrThrow(
+          resolvedKeys.map((key) => runStageForKeys([key])),
+        )).flat() :
+        await runStageForKeys(null));
     return failedParticipants.map((entry) => ({
       partitionId: entry.participantKey,
       error: entry.error,
@@ -518,7 +546,9 @@ const distributedTransactionProtocolMethods = {
           error: error.message,
         });
         assertStageBudgetNotExceeded(this, tx, budgetBound);
+        const backoffStartedAtMs = readTelemetryClockMs();
         await this.sleep(retryDelayMs);
+        noteParticipantRetryBackoff(this, tx, readTelemetryClockMs() - backoffStartedAtMs);
       }
     }
   },

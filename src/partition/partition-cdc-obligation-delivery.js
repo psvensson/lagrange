@@ -16,6 +16,7 @@ import {driveOutcome, flushOutcome, createCdcObligationLane, laneOf, laneIsCurre
 // registerCdcAcknowledgementProposer; until registered a flush returns a typed
 // PROPOSER_UNAVAILABLE outcome and the batch stays pending (R11).
 
+import {isTableCdcObligationRecorded} from '../cache/cdc-table-policy.js';
 import {CDC_PIPELINE_METRIC} from '../constants/cdc-lifecycle-constants.js';
 import {PARTITION_SERVICE_DEFAULT, PARTITION_SERVICE_EVENT,
   PARTITION_SERVICE_TYPE} from './partition-service-constants.js';
@@ -374,8 +375,9 @@ async function deliverShipRange(delivery, lane, range, subscribers, context) {
 function drivePrecondition(delivery, lane, reason) {
   const {owner} = delivery;
   const state = owner.isShutdown || !owner.db ? DRIVE.SHUTDOWN :
-    !laneIsCurrent(delivery, lane) ? DRIVE.NOT_LEADER :
-      owner.cdcSubscribers.size === 0 ? DRIVE.NO_SUBSCRIBERS : DRIVE_PRECONDITION_MET;
+    !isTableCdcObligationRecorded(owner.tableName) ? DRIVE.NOT_RECORDED :
+      !laneIsCurrent(delivery, lane) ? DRIVE.NOT_LEADER :
+        owner.cdcSubscribers.size === 0 ? DRIVE.NO_SUBSCRIBERS : DRIVE_PRECONDITION_MET;
   return state === DRIVE_PRECONDITION_MET ? {subscribers: [...owner.cdcSubscribers]} :
     {outcome: driveOutcome(lane, state, {reason, delivered: 0})};
 }

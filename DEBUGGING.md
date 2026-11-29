@@ -44,6 +44,18 @@ The node-local admin API exposes these maintained diagnostic endpoints:
 - `GET /api/admin/diagnostics/cdc`
 - `GET /api/admin/diagnostics/partitions`
 - `GET /api/admin/diagnostics/sql`
+- `GET /api/admin/diagnostics/transactions` - where a transaction's time goes on
+  this node: lane waits, run time per operation, COMMIT and ROLLBACK sub-phases,
+  participant requests and metadata writes by purpose, for the last 512
+  completed transactions. Read it with a cursor
+  (`?sinceSequence=N&bootIncarnation=B&telemetryEpoch=E`, N being the previous
+  answer's `samples.nextSinceSequence`) and keep reading while
+  `samples.moreFollows` is true: the whole serialized answer never exceeds
+  8 MiB (oversized identifiers and joined requests are truncated with typed
+  markers, and further samples page). A cursor from
+  before a restart answers 409. A full answer blocks the node's main thread
+  for 25 to 57 ms, so do not poll it in a tight loop. Open or in-doubt
+  transactions do not appear until they end.
 
 The node-local admin HTTP/WebSocket listener defaults to port `8081`. For
 example:

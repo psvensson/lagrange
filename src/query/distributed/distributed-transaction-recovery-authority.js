@@ -2,7 +2,8 @@
  * authority from the existing transaction row under the request FIFO. */
 import {isCanonicalTransactionEpoch, PARTICIPANT_SET_STATE} from
   '../../constants/transactions.js';
-import {readParticipantSet} from './distributed-transaction-participant-set.js';
+import {participantSetTextOf, readParticipantSet} from
+  './distributed-transaction-participant-set.js';
 import {decisionRecordOfRow, RECORDED_DECISION_STATE, isRecordedDecision} from
   './distributed-transaction-decision.js';
 import {validateRecoveredTransactionDecision} from
@@ -12,8 +13,6 @@ import {PARTICIPANT_STATUS, TRANSACTION_STATUS, TRANSACTION_DECISION_RECORDING} 
 import {PARTICIPANT_TRANSACTION_DECISION as DECISION} from
   '../../partition/partition-participant-transaction-constants.js';
 import {QUERY_OPERATION} from '../query-constants.js';
-import {completePrepareEvidenceOf} from
-  './distributed-transaction-prepare-evidence.js';
 
 const RECOVERY_AUTHORITY_LOG_MSG = Object.freeze({
   READ_UNAVAILABLE: 'Transaction authority read unavailable',
@@ -98,27 +97,41 @@ function restoredParticipants(tx, pairs, rows, terminalParticipantStatus = null)
   }
   return new Map(pairs.map(([participantId, partitionId]) => {
     const row = byId.get(participantId);
-    const evidence = completePrepareEvidenceOf({
-      preparedDigest: row?.prepared_digest,
-      prepareIndex: row?.prepare_index,
-      prepareTerm: row?.prepare_term,
-    });
-    const retained = row?.status === PARTICIPANT_STATUS.PREPARED &&
-      evidence !== null;
-    const status = terminalParticipantStatus !== null ?
-      terminalParticipantStatus :
-      (retained ? PARTICIPANT_STATUS.PREPARED : PARTICIPANT_STATUS.FAILED);
     return [partitionId, {workflowId: tx.workflowId, transactionId: tx.transactionId,
       participantId, partitionKey: partitionId, participantKey: partitionId, partitionId,
       // A progress hint never suppresses an exact decision re-drive; only a
-      // verified terminal row with all participants already terminal stays terminal.
-      status,
-      preparedDigest: retained ? evidence.preparedDigest : null,
-      prepareIndex: retained ? evidence.prepareIndex : null,
-      prepareTerm: retained ? evidence.prepareTerm : null,
-      prepareEvidenceRetained: retained,
+      // verified terminal row with all participants already terminal stays
+      // terminal. No row is PREPARE evidence: the decision record alone
+      // carries the digests a decision binds.
+      status: terminalParticipantStatus ?? PARTICIPANT_STATUS.FAILED,
       createdAt: row?.created_at ?? tx.createdAt, updatedAt: row?.updated_at ?? tx.updatedAt}];
   }));
+}
+
+function resolveEffectiveAuthorityPairs(tx, row, durablePairs, frozen) {
+  if (frozen || !(tx.participants instanceof Map) || tx.participants.size === 0) {
+    if (frozen && tx.participants instanceof Map && tx.readOnlyParticipants instanceof Map) {
+      for (const [partitionId, participant] of tx.participants.entries()) {
+        if (!durablePairs.some(([, p]) => p === partitionId) &&
+            !tx.readOnlyParticipants.has(partitionId)) {
+          tx.readOnlyParticipants.set(partitionId, {
+            ...participant,
+            readOnly: true,
+            status: PARTICIPANT_STATUS.ACTIVE,
+          });
+        }
+      }
+    }
+    return {pairs: durablePairs, participantSetText: row.participant_set_text};
+  }
+  const participantSetText = participantSetTextOf(tx.transactionId, [
+    ...durablePairs.map((pair) => pair[1]),
+    ...tx.participants.keys(),
+  ]);
+  return {
+    pairs: readParticipantSet(tx.transactionId, participantSetText),
+    participantSetText,
+  };
 }
 
 // What an AVAILABLE authoritative read establishes: the restored candidate,
@@ -131,13 +144,15 @@ function authorityCandidate(tx, payload) {
   if (row?.transaction_id !== tx.transactionId || row.session_id !== tx.sessionId ||
       !isCanonicalTransactionEpoch(row.transaction_epoch) ||
       !Number.isFinite(row.timeout_deadline) || row.timeout_deadline < 0) return refused;
-  const pairs = readParticipantSet(tx.transactionId, row.participant_set_text);
+  const durablePairs = readParticipantSet(tx.transactionId, row.participant_set_text);
   const frozen = row.participant_set_state === PARTICIPANT_SET_STATE.FROZEN;
   const record = decisionRecordOfRow(row, tx.transactionId);
-  if (!pairs || record.state === RECORDED_DECISION_STATE.INVALID ||
+  if (!durablePairs || record.state === RECORDED_DECISION_STATE.INVALID ||
       (isRecordedDecision(record) && !frozen) || (tx.decision &&
         (!isRecordedDecision(record) || tx.decision.decisionText !== record.decisionText ||
           tx.decision.decisionDigest !== record.decisionDigest))) return refused;
+  const {pairs, participantSetText} = resolveEffectiveAuthorityPairs(
+    tx, row, durablePairs, frozen);
   const terminalSettled = terminalSettledStatusOf(
     row,
     pairs,
@@ -153,7 +168,8 @@ function authorityCandidate(tx, payload) {
   if (!participants) return refused;
   const candidate = {...tx, participants, transactionEpoch: row.transaction_epoch,
     transactionMode: row.transaction_mode, timeoutDeadline: row.timeout_deadline,
-    participantSetState: row.participant_set_state, participantSetText: row.participant_set_text,
+    participantSetState: row.participant_set_state, participantSetText,
+    persistedParticipantSetText: row.participant_set_text,
     commitMode: row.commit_mode, frozenParticipantCount: row.frozen_participant_count,
     decision: isRecordedDecision(record) ? record : null, decisionReadState: record.state,
     status: terminalSettled.settled ?
@@ -197,21 +213,22 @@ async function refreshRecoveryAuthority(coordinator, tx) {
   return true;
 }
 
-function canDecideUndecidedRecovery(coordinator, tx, prepared, options) {
-  if (prepared || options?.allowLiveSessionRollback === true) {
-    return true;
-  }
-  return Boolean(coordinator.isTransactionBudgetExceeded(tx));
+// An undecided transaction is rolled back once its own live session asks for
+// it or its persisted deadline has passed; before that it is held.
+function canRollBackUndecidedRecovery(coordinator, tx, options) {
+  return options?.allowLiveSessionRollback === true ||
+    Boolean(coordinator.isTransactionBudgetExceeded(tx));
 }
 
+// Recovery never commits an undecided transaction: the PREPARE digests a
+// COMMIT binds are durable only in a decision record, which only the
+// coordinator that received every PREPARE answer writes. An undecided row is
+// rolled back (freezing it first when OPEN); a decided one is driven forward.
 async function redriveAuthoritativeRecovery(coordinator, tx, options = {}) {
   const held = () => ({path: null, result: coordinator.buildDecisionInDoubtResult(tx)});
   if (!await refreshRecoveryAuthority(coordinator, tx)) return held();
   if (!tx.decision) {
-    const prepared = tx.participantSetState === PARTICIPANT_SET_STATE.FROZEN &&
-      Array.from(tx.participants.values()).every((participant) =>
-        participant.prepareEvidenceRetained === true);
-    if (!canDecideUndecidedRecovery(coordinator, tx, prepared, options)) {
+    if (!canRollBackUndecidedRecovery(coordinator, tx, options)) {
       return held();
     }
     try {
@@ -221,8 +238,8 @@ async function redriveAuthoritativeRecovery(coordinator, tx, options = {}) {
         transactionId: tx.transactionId, error: error?.message});
       return held();
     }
-    if (await coordinator.recordTransactionDecision(tx, prepared ? DECISION.COMMIT :
-      DECISION.ROLLBACK) !== TRANSACTION_DECISION_RECORDING.RECORDED) return held();
+    if (await coordinator.recordTransactionDecision(tx, DECISION.ROLLBACK) !==
+      TRANSACTION_DECISION_RECORDING.RECORDED) return held();
   }
   const commit = tx.decision.decision === DECISION.COMMIT;
   const result = commit ? await coordinator.completeCommitDecision(tx) :

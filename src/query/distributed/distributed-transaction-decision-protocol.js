@@ -6,11 +6,13 @@
  *
  * Every coordinator-managed transaction prepares before its decision, a
  * single participant included (the ONE_PHASE_COMMIT fast path is retired).
- * Each participant's positive PREPARE evidence (prepared digest, index,
- * term) is retained on its durable participant row before the decision is
- * recorded. The decision is one insert-once record written before any
- * decision fanout; a coordinator that does not land it follows the decision
- * recorded first, and with neither it fans out nothing (in doubt).
+ * Each participant's positive PREPARE answer (prepared digest, index, term)
+ * is validated, and its prepared digest is held by this coordinator until
+ * the decision record carries it: no other durable record retains it. The
+ * decision is one insert-once record written before any decision fanout; a
+ * coordinator that does not land it follows the decision recorded first,
+ * and with neither it fans out nothing (in doubt). Only the coordinator that
+ * received every PREPARE answer can therefore record COMMIT.
  *
  * After a COMMIT decision the transaction only moves forward: no budget,
  * lost answer or participant failure rolls it back, it never becomes FAILED
@@ -47,6 +49,7 @@ import {
 } from './distributed-transaction-coordinator-constants.js';
 import {
   adoptRecordedTransactionDecision,
+  canRecordExpiredUndecidedRollback,
   participantDecisionBindingOf,
   recordTransactionDecision,
 } from './distributed-transaction-decision.js';
@@ -60,10 +63,18 @@ import {reportTransactionBudgetSpent} from
 import {completePrepareEvidenceOf} from
   './distributed-transaction-prepare-evidence.js';
 import {
-  TRANSACTION_METADATA_PERSIST_PURPOSE,
   finalizeTransactionTelemetry,
-  resolveNowMs,
+  noteMetadataMutation,
+  noteMetadataPersistElapsed,
+  noteTransactionFailure,
+  noteTransactionSubPhase,
 } from './distributed-transaction-telemetry.js';
+import {
+  TRANSACTION_FAILURE_REFUSAL,
+  TRANSACTION_METADATA_PERSIST_PURPOSE,
+  TRANSACTION_SUB_PHASE,
+} from '../../diagnostics/transaction-telemetry-collection.js';
+import {readTelemetryClockMs} from '../../diagnostics/telemetry-histogram.js';
 
 const {COMMIT, ROLLBACK} = PARTICIPANT_TRANSACTION_DECISION;
 const NO_PARTICIPANT_FAILURES = Object.freeze([]);
@@ -122,8 +133,9 @@ function applyDecisionProgressState(coordinator, tx) {
 }
 
 /**
- * Retain what a participant's PREPARE resolved with on its participant
- * record (persisted with the PREPARED status, before any decision).
+ * Retain the prepared digest a participant's validated PREPARE answer
+ * carried on its in-memory participant record: the entry the decision
+ * record will name for it.
  * @param {Object} participant - The participant record.
  * @param {*} answer - The participant's PREPARE evidence.
  */
@@ -134,8 +146,7 @@ function retainPrepareEvidence(participant, answer) {
     error.errorCode = QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE;
     throw error;
   }
-  Object.assign(participant, evidence);
-  participant.prepareEvidenceRetained = false;
+  participant.preparedDigest = evidence.preparedDigest;
 }
 
 function rolledBackCommitFailure(preparation) {
@@ -163,6 +174,29 @@ function rolledBackCommitFailure(preparation) {
       error: QUERY_ERROR_MSG.TRANSACTION_CONFLICT} :
     {errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
       error: QUERY_ERROR_MSG.DISTRIBUTED_PARTICIPANT_FAILURE};
+}
+
+// The first refusal cause a failed participant named (telemetry, D11).
+function firstRefusalCauseOf(failedParticipants) {
+  for (const entry of failedParticipants) {
+    if (typeof entry.refusalCause === 'string') return entry.refusalCause;
+  }
+  return TRANSACTION_FAILURE_REFUSAL.NOT_REFUSED;
+}
+
+// Telemetry reads what the answer will name before the rollback fan-out can
+// end the transaction; the answer's own fields stay where they are computed,
+// after the rollback. The stage recorded is the one the failure was decided
+// in: the stage a preparing drive reached, or, for a drive of a decision
+// recorded earlier (preparation null), the transaction's stage now.
+function noteRolledBackCommitFailure(tx, preparation) {
+  const prepared = preparation !== null;
+  noteTransactionFailure(tx, {
+    stage: prepared ? preparation.stage : tx.status,
+    refusalCause: prepared ? firstRefusalCauseOf(preparation.failedParticipants) :
+      TRANSACTION_FAILURE_REFUSAL.NOT_REFUSED,
+    errorCode: rolledBackCommitFailure(preparation).errorCode,
+  });
 }
 
 function commitSuccessResult(coordinator, tx) {
@@ -211,22 +245,19 @@ async function settleInDoubtRollback(coordinator, tx) {
 }
 
 async function prepareEnlistedParticipantsForDecision(coordinator, tx,
-  recovering, timedOut) {
+  timedOut) {
   if (!PREPARE_SENT_TRANSACTION_STATUS.has(tx.status)) {
-    await coordinator.setTransactionStatus(tx, TRANSACTION_STATUS.PREPARING);
+    await coordinator.setTransactionStatus(tx, TRANSACTION_STATUS.PREPARING,
+      TRANSACTION_METADATA_PERSIST_PURPOSE.PREPARING);
   }
-  const failedParticipants = await coordinator.runPrepareStage(tx,
-    {skipBudgetEnforcement: recovering});
+  const failedParticipants = await coordinator.runPrepareStage(tx);
   if (failedParticipants.length > 0) {
     return {decision: ROLLBACK, stage: TRANSACTION_STATUS.PREPARING,
       failedParticipants,
       timedOut: coordinator.hasTimeoutFailure(failedParticipants)};
   }
-  if (!recovering && coordinator.isTransactionBudgetExceeded(tx)) {
+  if (coordinator.isTransactionBudgetExceeded(tx)) {
     return timedOut();
-  }
-  if (tx.status !== TRANSACTION_STATUS.PREPARED) {
-    await coordinator.setTransactionStatus(tx, TRANSACTION_STATUS.PREPARED);
   }
   return {decision: COMMIT, stage: TRANSACTION_STATUS.PREPARED,
     failedParticipants: [], timedOut: false};
@@ -241,11 +272,8 @@ const distributedTransactionDecisionProtocolMethods = {
    * @return {Promise<string>} A TRANSACTION_DECISION_RECORDING state.
    */
   async recordTransactionDecision(tx, decision) {
-    const startedAtMs = resolveNowMs();
-    this.noteMetadataMutation?.(
-      tx,
-      TRANSACTION_METADATA_PERSIST_PURPOSE.DECISION_AND_COMMITTING,
-    );
+    const startedAtMs = readTelemetryClockMs();
+    noteMetadataMutation(tx, TRANSACTION_METADATA_PERSIST_PURPOSE.DECISION_AND_COMMITTING);
     try {
       const outcome = await recordTransactionDecision(this, tx, decision);
       if (outcome === TRANSACTION_DECISION_RECORDING.RECORDED) {
@@ -253,21 +281,16 @@ const distributedTransactionDecisionProtocolMethods = {
       }
       return outcome;
     } finally {
-      const elapsedMs = Math.max(0, resolveNowMs() - startedAtMs);
-      if (tx?.telemetry) {
-        tx.telemetry.decisionPersistMs += elapsedMs;
-      }
-      this.noteMetadataPersistElapsed?.(
-        tx,
+      noteMetadataPersistElapsed(this, tx,
         TRANSACTION_METADATA_PERSIST_PURPOSE.DECISION_AND_COMMITTING,
-        elapsedMs,
-      );
+        readTelemetryClockMs() - startedAtMs);
+      noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.DECISION, startedAtMs);
     }
   },
 
   /**
-   * Run the prepare stage over every participant whose PREPARE evidence is
-   * not retained, retaining what each answered.
+   * Run the prepare stage over every participant this coordinator does not
+   * hold PREPARED, retaining the digest each answered.
    * @param {Object} tx - Transaction state.
    * @param {Object} options - {skipBudgetEnforcement}.
    * @return {Promise<Object[]>} Failed participant entries.
@@ -277,10 +300,7 @@ const distributedTransactionDecisionProtocolMethods = {
     if (participantKeys.length === 0 && tx.participants.size > 0) {
       return [];
     }
-    const startedAtMs = resolveNowMs();
-    if (tx?.telemetry) {
-      tx.telemetry.prepareConcurrency = participantKeys.length;
-    }
+    const startedAtMs = readTelemetryClockMs();
     try {
       return await this.executeParticipantStage(
         tx,
@@ -292,12 +312,11 @@ const distributedTransactionDecisionProtocolMethods = {
         {
           participantKeys,
           skipBudgetEnforcement: options.skipBudgetEnforcement === true,
+          persistPurpose: TRANSACTION_METADATA_PERSIST_PURPOSE.PREPARING,
         },
       );
     } finally {
-      if (tx?.telemetry) {
-        tx.telemetry.preparePhaseMs += Math.max(0, resolveNowMs() - startedAtMs);
-      }
+      noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.PREPARE_FANOUT, startedAtMs);
     }
   },
 
@@ -361,26 +380,23 @@ const distributedTransactionDecisionProtocolMethods = {
    * COMMIT only when every participant's PREPARE resolved, ROLLBACK when any
    * failed or the budget is spent before the decision.
    * @param {Object} tx - Transaction state.
-   * @param {Object} options - {recovering}.
    * @return {Promise<Object>} {decision, stage, failedParticipants,
    *   timedOut}.
    */
-  async prepareForDecision(tx, options = {}) {
-    const recovering = options.recovering === true;
+  async prepareForDecision(tx) {
     const timedOut = () => {
       reportTransactionBudgetSpent(this, tx, tx.status);
       return {decision: ROLLBACK, stage: tx.status, failedParticipants: [],
         timedOut: true};
     };
-    if (!recovering && this.isTransactionBudgetExceeded(tx)) {
+    if (this.isTransactionBudgetExceeded(tx)) {
       return timedOut();
     }
     if (tx.participants.size === 0) {
       return {decision: COMMIT, stage: tx.status, failedParticipants: [],
         timedOut: false};
     }
-    return prepareEnlistedParticipantsForDecision(this, tx, recovering,
-      timedOut);
+    return prepareEnlistedParticipantsForDecision(this, tx, timedOut);
   },
 
   /**
@@ -388,12 +404,9 @@ const distributedTransactionDecisionProtocolMethods = {
    * insert-once decision, then the decision's fanout. A transaction that
    * already holds a recorded decision only drives it.
    * @param {Object} tx - Transaction state.
-   * @param {Object} [options] - {allowTimedOutCommitStatuses}: recovery's
-   *   re-drive, whose budget is already spent.
    * @return {Promise<Object>} Commit result.
    */
-  async runCommitProtocol(tx, options = {}) {
-    const recovering = options.allowTimedOutCommitStatuses === true;
+  async runCommitProtocol(tx) {
     if (!tx.decision && (tx.status === TRANSACTION_STATUS.COMMITTING ||
         tx[COMMIT_POINT_REACHED_FIELD])) {
       // COMMITTING proves a decision may exist, never what it contains.
@@ -407,7 +420,7 @@ const distributedTransactionDecisionProtocolMethods = {
     if (tx.decision) {
       return this.driveTransactionDecision(tx, null);
     }
-    const preparation = await this.prepareForDecision(tx, {recovering});
+    const preparation = await this.prepareForDecision(tx);
     if (await this.recordTransactionDecision(tx, preparation.decision) !==
         TRANSACTION_DECISION_RECORDING.RECORDED) {
       await this.releaseReadOnlyParticipants(tx);
@@ -427,6 +440,7 @@ const distributedTransactionDecisionProtocolMethods = {
     if (tx.decision.decision === COMMIT) {
       return this.completeCommitDecision(tx);
     }
+    noteRolledBackCommitFailure(tx, preparation);
     const rollback = await this.completeRollbackDecision(tx);
     const failedParticipants = preparation?.failedParticipants || [];
     return {
@@ -452,11 +466,14 @@ const distributedTransactionDecisionProtocolMethods = {
    */
   async completeCommitDecision(tx) {
     if (tx.participants.size === 0) {
+      const settlementStartedAtMs = readTelemetryClockMs();
       tx[COMMIT_POINT_REACHED_FIELD] = false;
       await this.releaseReadOnlyParticipants(tx);
       if (tx.status !== TRANSACTION_STATUS.COMMITTED) {
-        await this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTED);
+        await this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTED,
+          TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT);
       }
+      noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
       endTransaction(this, tx);
       return commitSuccessResult(this, tx);
     }
@@ -464,13 +481,11 @@ const distributedTransactionDecisionProtocolMethods = {
       tx.status !== TRANSACTION_STATUS.COMMITTING &&
       tx.status !== TRANSACTION_STATUS.COMMITTED
     ) {
-      await this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTING);
+      await this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTING,
+        TRANSACTION_METADATA_PERSIST_PURPOSE.DECISION_AND_COMMITTING);
     }
     const participantKeys = this.getCommitParticipantKeys(tx);
-    const startedAtMs = resolveNowMs();
-    if (tx?.telemetry) {
-      tx.telemetry.commitConcurrency = participantKeys.length;
-    }
+    const startedAtMs = readTelemetryClockMs();
     const failedParticipants =
       participantKeys.length === 0 && tx.participants.size > 0 ? [] :
         await this.executeParticipantStage(
@@ -481,11 +496,11 @@ const distributedTransactionDecisionProtocolMethods = {
             ...participantIdentityOf(tx, partitionId),
             ...participantDecisionBindingOf(tx, partitionId),
           }),
-          {participantKeys, skipBudgetEnforcement: true},
+          {participantKeys, skipBudgetEnforcement: true,
+            batchParticipantPersistence: true,
+            persistPurpose: TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT},
         );
-    if (tx?.telemetry) {
-      tx.telemetry.commitPhaseMs += Math.max(0, resolveNowMs() - startedAtMs);
-    }
+    noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.COMMIT_FANOUT, startedAtMs);
     if (failedParticipants.length > 0) {
       this.reportRefusedCommitDecision(tx, failedParticipants);
       await this.releaseReadOnlyParticipants(tx);
@@ -500,13 +515,14 @@ const distributedTransactionDecisionProtocolMethods = {
         commitMode: tx.commitMode,
       };
     }
+    const settlementStartedAtMs = readTelemetryClockMs();
     const pendingCommit = [this.releaseReadOnlyParticipants(tx)];
     if (tx.status !== TRANSACTION_STATUS.COMMITTED) {
-      pendingCommit.push(
-        this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTED),
-      );
+      pendingCommit.push(this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTED,
+        TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT));
     }
     await settleAllOrThrow(pendingCommit);
+    noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
     endTransaction(this, tx);
     return commitSuccessResult(this, tx);
   },
@@ -552,10 +568,13 @@ const distributedTransactionDecisionProtocolMethods = {
    */
   async runRollbackStage(tx, requestOf) {
     if (tx.participants.size === 0) {
+      const settlementStartedAtMs = readTelemetryClockMs();
       await this.releaseReadOnlyParticipants(tx);
       if (tx.status !== TRANSACTION_STATUS.ROLLED_BACK) {
-        await this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLED_BACK);
+        await this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLED_BACK,
+          TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT);
       }
+      noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
       endTransaction(this, tx);
       return {
         success: true,
@@ -571,10 +590,11 @@ const distributedTransactionDecisionProtocolMethods = {
       tx.status !== TRANSACTION_STATUS.ROLLING_BACK &&
       tx.status !== TRANSACTION_STATUS.ROLLED_BACK
     ) {
-      await this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLING_BACK);
+      await this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLING_BACK,
+        TRANSACTION_METADATA_PERSIST_PURPOSE.DECISION_AND_COMMITTING);
     }
     const rollbackParticipantKeys = this.getRollbackParticipantKeys(tx);
-    const startedAtMs = resolveNowMs();
+    const startedAtMs = readTelemetryClockMs();
     const rollbackFailures =
       rollbackParticipantKeys.length === 0 && tx.participants.size > 0 ? [] :
         await this.executeParticipantStage(
@@ -583,28 +603,31 @@ const distributedTransactionDecisionProtocolMethods = {
           PARTICIPANT_STATUS.ROLLED_BACK,
           (partitionId) => this.rollbackParticipant(tx.sessionId, partitionId,
             requestOf(partitionId)),
-          {participantKeys: rollbackParticipantKeys},
+          {participantKeys: rollbackParticipantKeys,
+            batchParticipantPersistence: true,
+            persistPurpose: TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT},
         );
+    noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.ROLLBACK_FANOUT, startedAtMs);
     if (rollbackFailures.length > 0) {
       await this.releaseReadOnlyParticipants(tx);
       if (
         tx.status !== TRANSACTION_STATUS.ROLLING_BACK &&
         tx.status !== TRANSACTION_STATUS.ROLLED_BACK
       ) {
-        await this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLING_BACK);
+        await this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLING_BACK,
+          TRANSACTION_METADATA_PERSIST_PURPOSE.DECISION_AND_COMMITTING);
       }
     } else {
+      const settlementStartedAtMs = readTelemetryClockMs();
       const pendingRollback = [this.releaseReadOnlyParticipants(tx)];
       if (tx.status !== TRANSACTION_STATUS.ROLLED_BACK) {
-        pendingRollback.push(
-          this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLED_BACK),
-        );
+        pendingRollback.push(this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLED_BACK,
+          TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT));
       }
       await settleAllOrThrow(pendingRollback);
+      noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT,
+        settlementStartedAtMs);
       endTransaction(this, tx);
-    }
-    if (tx?.telemetry) {
-      tx.telemetry.rollbackPhaseMs += Math.max(0, resolveNowMs() - startedAtMs);
     }
     return {
       success: rollbackFailures.length === 0,
@@ -637,7 +660,8 @@ const distributedTransactionDecisionProtocolMethods = {
     if (!tx.decision && (tx.status === TRANSACTION_STATUS.COMMITTING ||
         tx[COMMIT_POINT_REACHED_FIELD])) {
       if (await adoptRecordedTransactionDecision(this, tx) !==
-          TRANSACTION_DECISION_RECORDING.RECORDED) {
+          TRANSACTION_DECISION_RECORDING.RECORDED &&
+          !canRecordExpiredUndecidedRollback(this, tx)) {
         return settleInDoubtRollback(this, tx);
       }
       applyDecisionProgressState(this, tx);

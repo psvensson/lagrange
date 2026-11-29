@@ -25,34 +25,10 @@ import {
 import {
   readCacheApplyChangeChannel,
 } from '../control-plane/control-plane-readiness-collaborators.js';
-import {hostedPartitionReplicasOf} from '../cdc/cdc-hosted-replica-owner.js';
-
-function resolveEngineLocalPartitionReplicas(engine, partitionId) {
-  const seen = new Set();
-  const replicas = [];
-  const addReplica = (service) => {
-    if (!service || service.partitionId !== partitionId || seen.has(service)) {
-      return;
-    }
-    seen.add(service);
-    replicas.push(service);
-  };
-  if (engine.cdcIntegrationService) {
-    for (const service of hostedPartitionReplicasOf(
-      engine.cdcIntegrationService,
-      partitionId,
-    )) {
-      addReplica(service);
-    }
-  }
-  const provided = engine.partitionServicesProvider?.() ?? null;
-  if (provided instanceof Map) {
-    for (const service of provided.values()) {
-      addReplica(service);
-    }
-  }
-  return replicas;
-}
+import {
+  resolveEngineLocalPartitionReplicas,
+  resolveEngineLocalSystemTableReplicas,
+} from './sql-query-engine-local-replicas.js';
 
 function bindSchemaJobGsiCompletionHandler(engine) {
   const owner = engine.tableCreationService?.schemaProvisioningJobOwner;
@@ -373,6 +349,8 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
         engine.persistDistributedTransactionRow(record, persistOptions),
       persistParticipant: async (record) =>
         engine.persistDistributedTransactionParticipantRow(record),
+      persistParticipantsBatch: async (records) =>
+        engine.persistDistributedTransactionParticipantRowsBatch(records),
       persistWriteOperation: async (record) =>
         engine.persistDistributedWriteOperationRow({
           ...record,
@@ -417,12 +395,9 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
     calculateQuorumReplicaCount: (replicaCount) =>
       engine.calculateQuorumReplicaCount(replicaCount),
     partitionProvisioner: tablePartitionProvisioner,
-    schemaRecoveryLeaders: () => {
-      const cdc = engine.cdcIntegrationService;
-      const ids = cdc?.resolveSystemTablePartitionIds?.(TABLES.SCHEMA_OPERATIONS) || [];
-      return ids.flatMap((id) => resolveEngineLocalPartitionReplicas(engine, id))
-        .filter((service) => service.isLeader && service.leadershipTenure && !service.isShutdown);
-    },
+    schemaRecoveryLeaders: () =>
+      resolveEngineLocalSystemTableReplicas(engine, TABLES.SCHEMA_OPERATIONS)
+        .filter((service) => service.isLeader && service.leadershipTenure && !service.isShutdown),
   });
   bindSchemaJobGsiCompletionHandler(engine);
 
@@ -481,8 +456,8 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
   engine._wireStateProjectionWriter(engine.serviceRuntimeLifecycle);
 
   engine.activeTransactions = engine.transactionCoordinator.transactionsBySession;
-  engine.transactionStateRecovered = false;
   engine.transactionRecoveryReplayPromise = null;
+  engine.transactionRecoveryActivationReplay = null;
   engine.lastTransactionRecoveryReplayResult =
     createEmptyTransactionRecoveryReplaySummary();
   engine.distributedTransactionRecoveryActivated =

@@ -11,8 +11,9 @@
  * - The decision is recorded once: an UPDATE of the row guarded on
  *   `decision IS NULL`. A guarded write that changes no row lost to the
  *   decision recorded first, which the coordinator then reads and follows.
- * - Each participant row retains the participant's PREPARE evidence
- *   (prepared digest, index, term) before the decision.
+ * - A participant row records a participant's failure or its settled
+ *   decision. No participant row precedes the decision with PREPARE
+ *   evidence: the decision record carries each prepared digest.
  * - An engine that cannot persist transaction state refuses, typed
  *   (TRANSACTION_STATE_PERSISTENCE_UNAVAILABLE), instead of skipping the
  *   write: BEGIN fails before any participant work.
@@ -32,9 +33,15 @@ import {
   TRANSACTION_ID_COLLISION_CODE,
   TRANSACTION_STATUS,
 } from './distributed/distributed-transaction-coordinator-constants.js';
+import {TRANSACTION_METADATA_PERSIST_PURPOSE} from
+  '../diagnostics/transaction-telemetry-collection.js';
+import {readTelemetryClockMs} from '../diagnostics/telemetry-histogram.js';
 import {
-  TRANSACTION_METADATA_PERSIST_PURPOSE,
-  resolveNowMs,
+  noteElidedParticipantRowMutation,
+  noteHeldMetadataPersistElapsed,
+  noteMetadataReadback,
+  noteParticipantRowPersistElapsed,
+  noteTransactionRowPersistElapsed,
 } from './distributed/distributed-transaction-telemetry.js';
 import {
   incompleteParticipantSet,
@@ -60,8 +67,13 @@ const SQL_TRANSACTION_COALESCING_PREFIX = 'sql-transaction:';
 const SQL_TRANSACTION_PARTICIPANT_COALESCING_PREFIX =
   'sql-transaction-participant:';
 const SQL_WRITE_OPERATION_COALESCING_PREFIX = 'sql-write-operation:';
-const TRANSIENT_PARTICIPANT_STATUSES = Object.freeze(new Set([
+// Participant statuses no sql_transaction_participants row records: a
+// stage's transient status, and PREPARED, whose PREPARE evidence (the
+// prepared digest) travels only in the insert-once decision record and is
+// checked there by the participant at apply.
+const UNRECORDED_PARTICIPANT_STATUSES = Object.freeze(new Set([
   'PREPARING',
+  'PREPARED',
   'COMMITTING',
   'ROLLING_BACK',
 ]));
@@ -154,48 +166,6 @@ function matchesParticipantSetReadback(row, data) {
   );
 }
 
-function resolveTransactionRowPersistPurpose(record, options) {
-  if (options?.insertOnce === true) {
-    return TRANSACTION_METADATA_PERSIST_PURPOSE.REGISTRATION;
-  }
-  const status = record?.status;
-  if (
-    status === TRANSACTION_STATUS.PREPARING ||
-    status === TRANSACTION_STATUS.PREPARED
-  ) {
-    return TRANSACTION_METADATA_PERSIST_PURPOSE.PREPARING;
-  }
-  if (
-    status === TRANSACTION_STATUS.COMMITTING ||
-    status === TRANSACTION_STATUS.ROLLING_BACK
-  ) {
-    return TRANSACTION_METADATA_PERSIST_PURPOSE.DECISION_AND_COMMITTING;
-  }
-  if (
-    status === TRANSACTION_STATUS.COMMITTED ||
-    status === TRANSACTION_STATUS.ROLLED_BACK
-  ) {
-    return TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT;
-  }
-  return TRANSACTION_METADATA_PERSIST_PURPOSE.REGISTRATION;
-}
-
-function resolveParticipantRowPersistPurpose(record) {
-  const status = record?.status;
-  if (status === TRANSACTION_STATUS.ACTIVE) {
-    return TRANSACTION_METADATA_PERSIST_PURPOSE.PARTICIPANT_ADMISSION;
-  }
-  if (status === TRANSACTION_STATUS.PREPARED || status === TRANSACTION_STATUS.PREPARING) {
-    return TRANSACTION_METADATA_PERSIST_PURPOSE.PREPARING;
-  }
-  if (
-    status === TRANSACTION_STATUS.COMMITTED ||
-    status === TRANSACTION_STATUS.ROLLED_BACK
-  ) {
-    return TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT;
-  }
-  return TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME;
-}
 
 function resolveDecisionProgressStatus(record) {
   if (record?.decision === DECISION_COMMIT) {
@@ -244,9 +214,9 @@ function isValidParticipantSetReadbackRow(row, record, data) {
   );
 }
 
-function shouldElideTransientParticipantStatus(record) {
+function shouldElideParticipantStatus(record) {
   return (
-    TRANSIENT_PARTICIPANT_STATUSES.has(record?.status) &&
+    UNRECORDED_PARTICIPANT_STATUSES.has(record?.status) &&
     !record?.lastError
   );
 }
@@ -264,9 +234,6 @@ function buildParticipantRowPayload(participantId, transactionId, record) {
     partition_id: record.partitionId,
     status: record.status,
     last_error: record.lastError,
-    prepared_digest: record.preparedDigest ?? null,
-    prepare_index: record.prepareIndex ?? null,
-    prepare_term: record.prepareTerm ?? null,
     created_at: record.createdAt,
     updated_at: record.updatedAt,
   };
@@ -322,8 +289,7 @@ const sqlQueryEngineTransactionPersistenceMethods = {
       throw persistenceUnavailableError();
     }
     const transactionId = trimmedString(record?.transactionId);
-    const purpose = resolveTransactionRowPersistPurpose(record, options);
-    const startedAtMs = resolveNowMs();
+    const startedAtMs = readTelemetryClockMs();
     try {
       if (options.insertOnce === true) {
         await this.insertDistributedTransactionRowOnce(transactionId, record);
@@ -350,11 +316,8 @@ const sqlQueryEngineTransactionPersistenceMethods = {
         TABLES.SQL_TRANSACTIONS,
       );
     } finally {
-      this.transactionCoordinator?.noteMetadataPersistElapsed?.(
-        transactionId,
-        purpose,
-        Math.max(0, resolveNowMs() - startedAtMs),
-      );
+      noteTransactionRowPersistElapsed(this.transactionCoordinator, transactionId,
+        readTelemetryClockMs() - startedAtMs);
     }
   },
 
@@ -553,6 +516,7 @@ const sqlQueryEngineTransactionPersistenceMethods = {
     if (typeof gateway?.readAuthoritativeRows !== LOCAL_STR_FUNCTION) {
       return null;
     }
+    noteMetadataReadback(this.transactionCoordinator, trimmedString(transactionId));
     const read = await gateway.readAuthoritativeRows(
       TABLES.SQL_TRANSACTIONS,
       SQL_TRANSACTION_ROW_READ_SQL,
@@ -571,8 +535,9 @@ const sqlQueryEngineTransactionPersistenceMethods = {
   },
 
   /**
-   * Persist one distributed transaction participant row, with the PREPARE
-   * evidence the participant answered.
+   * Persist one distributed transaction participant row: a participant's
+   * failure or its settled decision. A status no row records
+   * (UNRECORDED_PARTICIPANT_STATUSES) is not written.
    * @param {Object} record - Participant persistence payload.
    * @return {Promise<void>}
    * @private
@@ -582,14 +547,13 @@ const sqlQueryEngineTransactionPersistenceMethods = {
       throw persistenceUnavailableError();
     }
     const transactionId = trimmedString(record?.transactionId);
-    if (shouldElideTransientParticipantStatus(record)) {
-      this.transactionCoordinator?.noteElidedMetadataMutation?.(transactionId);
+    if (shouldElideParticipantStatus(record)) {
+      noteElidedParticipantRowMutation(this.transactionCoordinator, transactionId);
       return;
     }
     const participantId = trimmedString(record?.participantId);
-    const purpose = resolveParticipantRowPersistPurpose(record);
     const coalescingKey = participantCoalescingKeyOf(participantId);
-    const startedAtMs = resolveNowMs();
+    const startedAtMs = readTelemetryClockMs();
     try {
       const result = await this.getControlPlaneSystemTableGateway().submitMutation({
         operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT,
@@ -604,12 +568,66 @@ const sqlQueryEngineTransactionPersistenceMethods = {
         TABLES.SQL_TRANSACTION_PARTICIPANTS,
       );
     } finally {
-      this.transactionCoordinator?.noteMetadataPersistElapsed?.(
-        transactionId,
-        purpose,
-        Math.max(0, resolveNowMs() - startedAtMs),
-      );
+      noteParticipantRowPersistElapsed(this.transactionCoordinator, transactionId,
+        readTelemetryClockMs() - startedAtMs);
     }
+  },
+
+  /**
+   * Persist a batch of distributed transaction participant rows for one
+   * transaction in a single UPSERT_BATCH mutation.
+   * @param {Object[]} records - Participant persistence payloads.
+   * @return {Promise<void>}
+   * @private
+   */
+  async persistDistributedTransactionParticipantRowsBatch(records) {
+    if (!this.canPersistDistributedTransactionState()) {
+      throw persistenceUnavailableError();
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      return;
+    }
+    const transactionId = trimmedString(records[0]?.transactionId);
+    const recordable = records.filter(
+      (record) => !shouldElideParticipantStatus(record),
+    );
+    if (recordable.length === 0) {
+      noteElidedParticipantRowMutation(this.transactionCoordinator, transactionId);
+      return;
+    }
+    if (recordable.length === 1) {
+      await this.persistDistributedTransactionParticipantRow(recordable[0]);
+      return;
+    }
+    const rows = recordable.map((record) =>
+      buildParticipantRowPayload(
+        trimmedString(record?.participantId),
+        trimmedString(record?.transactionId) || transactionId,
+        record,
+      ));
+    const coalescingKey = participantCoalescingKeyOf(transactionId);
+    const startedAtMs = readTelemetryClockMs();
+    try {
+      const result = await this.getControlPlaneSystemTableGateway().submitMutation({
+        operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT_BATCH,
+        tableName: TABLES.SQL_TRANSACTION_PARTICIPANTS,
+        rows,
+      }, this.buildDistributedTransactionMutationOptions(
+        TABLES.SQL_TRANSACTION_PARTICIPANTS,
+        {workClass: PRESSURE_WORK_CLASS.CRITICAL, coalescingKey},
+      ));
+      this.assertDistributedTransactionMutationSucceeded(
+        result,
+        TABLES.SQL_TRANSACTION_PARTICIPANTS,
+      );
+    } finally {
+      noteParticipantRowPersistElapsed(this.transactionCoordinator, transactionId,
+        readTelemetryClockMs() - startedAtMs);
+    }
+  },
+
+  async persistParticipantProgressBatch(records) {
+    return this.persistDistributedTransactionParticipantRowsBatch(records);
   },
 
   /**
@@ -629,7 +647,7 @@ const sqlQueryEngineTransactionPersistenceMethods = {
     const coalescingKey = operationId.length > 0 ?
       `${SQL_WRITE_OPERATION_COALESCING_PREFIX}${operationId}` :
       null;
-    const startedAtMs = resolveNowMs();
+    const startedAtMs = readTelemetryClockMs();
     try {
       const result = await this.getControlPlaneSystemTableGateway().submitMutation({
         operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT,
@@ -644,11 +662,9 @@ const sqlQueryEngineTransactionPersistenceMethods = {
         TABLES.SQL_WRITE_OPERATIONS,
       );
     } finally {
-      this.transactionCoordinator?.noteMetadataPersistElapsed?.(
-        transactionId,
+      noteHeldMetadataPersistElapsed(this.transactionCoordinator, transactionId,
         TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME,
-        Math.max(0, resolveNowMs() - startedAtMs),
-      );
+        readTelemetryClockMs() - startedAtMs);
     }
   },
 
@@ -680,7 +696,7 @@ const sqlQueryEngineTransactionPersistenceMethods = {
     const coalescingKey = transactionId.length > 0 ?
       `${SQL_WRITE_OPERATION_COALESCING_PREFIX}${transactionId}` :
       null;
-    const startedAtMs = resolveNowMs();
+    const startedAtMs = readTelemetryClockMs();
     try {
       const result = await this.getControlPlaneSystemTableGateway().submitMutation({
         operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT_BATCH,
@@ -695,11 +711,9 @@ const sqlQueryEngineTransactionPersistenceMethods = {
         TABLES.SQL_WRITE_OPERATIONS,
       );
     } finally {
-      this.transactionCoordinator?.noteMetadataPersistElapsed?.(
-        transactionId,
+      noteHeldMetadataPersistElapsed(this.transactionCoordinator, transactionId,
         TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME,
-        Math.max(0, resolveNowMs() - startedAtMs),
-      );
+        readTelemetryClockMs() - startedAtMs);
     }
   },
 };

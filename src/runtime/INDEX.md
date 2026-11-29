@@ -63,7 +63,7 @@ documentClass: generated
 - [pgwire-scram-authenticator.js](pgwire-scram-authenticator.js) - PostgreSQL Wire Protocol SCRAM-SHA-256, SCRAM-SHA-256-PLUS (RFC 5802 / RFC 7677 / RFC 5929 `tls-server-end-point`),... (importers: one)
 - [pgwire-session.js](pgwire-session.js) - PgWireSession - per-connection session state for PG wire protocol. (importers: few)
 - [pgwire-tls-context.js](pgwire-tls-context.js) - PG wire TLS composition-root owner. (importers: few)
-- [pgwire-transaction-outcome.js](pgwire-transaction-outcome.js) - The PG-wire session's transaction state after a FAILED statement, taken from the engine's truth (its typed error... (importers: few)
+- [pgwire-transaction-outcome.js](pgwire-transaction-outcome.js) - The PG-wire session's transaction state after a FAILED statement, taken from the engine's truth (its typed error... (importers: many)
 - [request-cell-bridge-delegate.js](request-cell-bridge-delegate.js) - Request-Cell call-bridge delegate seam for the WasmComponentDriver (extracted, call-cell-driver-invoke precedent, to... (importers: one)
 - [request-cell-component-context-owner.js](request-cell-component-context-owner.js) - No leading comment; first export: readRequestCellContexts. (importers: one)
 - [request-cell-invocation-owner.js](request-cell-invocation-owner.js) - No leading comment; first export: createRequestCellInvocationOwner. (importers: few)

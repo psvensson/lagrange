@@ -143,20 +143,40 @@ for (const shape of INVALID_RECOVERED_SHAPES) {
   });
 }
 
+// Superseded (PO-2, D7): an undecided PREPARED row is rolled back by recovery
+// after its deadline, whereas a row with a recorded COMMIT decision is
+// completed as COMMIT; in neither case does the session decide it.
 test('a valid recovered transaction is decided by recovery, never by the ' +
   'session that inherits it', async () => {
-  const rows = recoveryRows();
-  const {coordinator, mutations} = recordingCoordinator(() => rows);
-  coordinator.recoverFromSystemTables(rows);
-  const stages = await sessionStages(coordinator);
-  assert.deepEqual(mutations, [], 'the session decides nothing');
-  assertHeldInDoubt(stages);
-  const replay = await coordinator.resumeRecoveredTransactions();
-  assert.equal(replay.resumed, 1);
-  assert.equal(replay.results[0].replayPath, 'COMMIT');
-  assert.deepEqual(mutations.filter((entry) => !entry.startsWith('participant:')),
-    ['decision:COMMIT', 'COMMIT', 'transaction:COMMITTED']);
-  assert.equal(coordinator.getTransaction(SESSION_ID), null);
+  const undecidedRows = recoveryRows();
+  const undecided = recordingCoordinator(() => undecidedRows);
+  undecided.coordinator.recoverFromSystemTables(undecidedRows);
+  const undecidedStages = await sessionStages(undecided.coordinator);
+  assert.deepEqual(undecided.mutations, [], 'the session decides nothing');
+  assertHeldInDoubt(undecidedStages);
+  const undecidedReplay = await undecided.coordinator.resumeRecoveredTransactions();
+  assert.equal(undecidedReplay.resumed, 1);
+  assert.equal(undecidedReplay.results[0].replayPath, 'ROLLBACK');
+  assert.deepEqual(
+    undecided.mutations.filter((entry) => !entry.startsWith('participant:')),
+    ['decision:ROLLBACK', 'ROLLBACK', 'transaction:ROLLED_BACK'],
+  );
+  assert.equal(undecided.coordinator.getTransaction(SESSION_ID), null);
+
+  const decidedRows = recoveryRows(decisionColumns(['p1']));
+  const decided = recordingCoordinator(() => decidedRows);
+  decided.coordinator.recoverFromSystemTables(decidedRows);
+  const decidedStages = await sessionStages(decided.coordinator);
+  assert.deepEqual(decided.mutations, [], 'the session decides nothing');
+  assertHeldInDoubt(decidedStages);
+  const decidedReplay = await decided.coordinator.resumeRecoveredTransactions();
+  assert.equal(decidedReplay.resumed, 1);
+  assert.equal(decidedReplay.results[0].replayPath, 'COMMIT');
+  assert.deepEqual(
+    decided.mutations.filter((entry) => !entry.startsWith('participant:')),
+    ['transaction:COMMITTING', 'COMMIT', 'transaction:COMMITTED'],
+  );
+  assert.equal(decided.coordinator.getTransaction(SESSION_ID), null);
 });
 
 test('an authoritative row that fails the decision validator holds a valid ' +
@@ -172,15 +192,16 @@ test('an authoritative row that fails the decision validator holds a valid ' +
   assert.deepEqual(mutations, []);
 });
 
-test('a live transaction whose admission answer was lost is not frozen on ' +
+test('a live transaction whose admission or freeze answer was lost is not frozen on ' +
   'its stale set by a later COMMIT', async () => {
   const {coordinator, mutations} = recordingCoordinator();
   coordinator.persistTransactionParticipantSet = async () => {
     throw new Error('admission answer lost');
   };
   const begun = await coordinator.begin(SESSION_ID);
-  await assert.rejects(coordinator.enlistParticipants(SESSION_ID, ['p1']),
-    /admission answer lost/u);
+  await assert.rejects(coordinator.enlistParticipants(
+    SESSION_ID, ['p1'], begun.transactionId, {durableBeforePrepare: true}),
+  /admission answer lost/u);
   assert.equal(coordinator.recoveredTransactionIds.has(begun.transactionId), true,
     'the exact ID moved to the authoritative recovery path');
   mutations.length = 0;
