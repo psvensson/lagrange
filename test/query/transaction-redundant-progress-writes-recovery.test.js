@@ -37,7 +37,6 @@ import {test} from 'node:test';
 import {
   RECOVERY_ENTRY,
   isDecisionWrite,
-  isManifestFreezeWrite,
   nthParticipantDelivery,
   participantDeliveryOf,
   runBeginNotDeliveredCrashScenario,
@@ -64,18 +63,18 @@ function settledAs(decision) {
 }
 
 for (const withoutParticipantRows of [false, true]) {
-  test('restart after the manifest append and before PREPARE ' +
+  test('restart after the manifest freeze and before PREPARE ' +
     `(${withoutParticipantRows ? 'no participant row exists' :
       'participant rows as written'}): past the deadline recovery records ` +
     'one bound ROLLBACK for every manifest member', async () => {
     const facts = await runCrashScenario({tables: TWO_TABLES,
-      mutationHold: isManifestFreezeWrite, pastDeadline: true,
+      deliveryHold: participantDeliveryOf('PREPARE'), pastDeadline: true,
       withoutParticipantRows});
     assert.deepEqual({stopped: facts.stopped, writes: facts.writes,
       participantSetState: facts.atStop.participantSetState,
       decision: facts.atStop.decision,
       manifestMembers: facts.atStop.manifestMembers}, {
-      stopped: true, writes: [true, true], participantSetState: 'OPEN',
+      stopped: true, writes: [true, true], participantSetState: 'FROZEN',
       decision: null, manifestMembers: 2,
     });
     if (withoutParticipantRows) {
@@ -122,22 +121,22 @@ test('restart after the decision and before participant COMMIT: recovery ' +
   assert.deepEqual(facts.recovery, settledAs('COMMIT'));
 });
 
-test('restart after the manifest append and before the participant BEGIN ' +
-  'is delivered: past the deadline the never-begun member receives one ' +
-  'bound ROLLBACK (its tombstone)', async () => {
+test('restart before the participant BEGIN is delivered (PO-1 deferred ' +
+  'manifest admission): past the deadline recovery freezes the empty OPEN ' +
+  'set and records ROLLBACK', async () => {
   const facts = await runBeginNotDeliveredCrashScenario({tables: TWO_TABLES});
   assert.deepEqual({stopped: facts.stopped, atStop: facts.atStop,
     begins: facts.begins}, {
     stopped: true,
-    atStop: {participantSetState: 'OPEN', decision: null, manifestMembers: 1},
-    begins: [0],
+    atStop: {participantSetState: 'OPEN', decision: null, manifestMembers: 0},
+    begins: [],
   });
   assert.deepEqual(facts.recovery, {
     replay: RECOVERED_ONCE,
     decision: 'ROLLBACK',
     status: 'ROLLED_BACK',
-    participantRowStatuses: ['ROLLED_BACK'],
-    participantDecisions: [['ROLLBACK']],
+    participantRowStatuses: [],
+    participantDecisions: [],
     orphanedSessions: [],
     violations: [],
   });
@@ -148,8 +147,8 @@ test('restart after the manifest append and before the participant BEGIN ' +
 // are planted. Factories: the ordinal holds count. holdOf returns the
 // runCrashScenario hold option.
 const ACTIVE_ROW_STOPS = Object.freeze([
-  Object.freeze({name: 'after the manifest append and before PREPARE',
-    holdOf: () => ({mutationHold: isManifestFreezeWrite}),
+  Object.freeze({name: 'after the manifest freeze and before PREPARE',
+    holdOf: () => ({deliveryHold: participantDeliveryOf('PREPARE')}),
     plantedStatuses: Object.freeze(['ACTIVE', 'ACTIVE'])}),
   Object.freeze({name: 'with one participant prepared only',
     holdOf: () => ({deliveryHold: nthParticipantDelivery('PREPARE', 2)}),

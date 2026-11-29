@@ -54,6 +54,8 @@ import {
   persistTransactionRecord,
   persistParticipants,
   persistParticipantRecord,
+  persistWorkflowParticipant,
+  persistWorkflowParticipantsBatch,
   persistWriteOperationRecord,
   persistWriteOperationRecordsBatch,
   enqueueBufferedWriteOperationRecord,
@@ -74,7 +76,7 @@ import {
 import {distributedTransactionStatementMethods} from
   './distributed-transaction-statement.js';
 import {createCoordinatorTelemetryStore, createTransactionTelemetry,
-  distributedTransactionTelemetryReadMethods, noteMetadataMutation, noteParticipantRowMutation,
+  distributedTransactionTelemetryReadMethods, noteMetadataMutation,
   noteTransactionRowMutation} from './distributed-transaction-telemetry.js';
 import {TRANSACTION_METADATA_PERSIST_PURPOSE, TRANSACTION_OPERATION_KIND} from
   '../../diagnostics/transaction-telemetry-collection.js';
@@ -97,6 +99,8 @@ class DistributedTransactionCoordinator {
     this.rollbackParticipant = options.rollbackParticipant || (async () => {});
     this.persistTransaction = options.persistTransaction || (async () => {});
     this.persistParticipant = options.persistParticipant || (async () => {});
+    this.persistParticipantsBatch = options.persistParticipantsBatch || null;
+    this.hasBatchParticipantPersistence = Boolean(options.persistParticipantsBatch);
     this.persistWriteOperation =
       options.persistWriteOperation || (async () => {});
     this.persistWriteOperationsBatch =
@@ -181,18 +185,10 @@ class DistributedTransactionCoordinator {
         },
         // A participant row records a failure or a settled decision; a
         // participant's PREPARE evidence is carried by the decision record.
-        persistParticipant: async (participant) => {
-          noteParticipantRowMutation(this, participant.transactionId || participant.workflowId);
-          await this.persistParticipant({
-            participantId: participant.participantId,
-            transactionId: participant.transactionId || participant.workflowId,
-            partitionId: participant.partitionId || participant.participantKey,
-            status: participant.status,
-            lastError: participant.lastError,
-            createdAt: participant.createdAt,
-            updatedAt: participant.updatedAt,
-          });
-        },
+        persistParticipant: (participant) =>
+          persistWorkflowParticipant(this, participant),
+        persistParticipantsBatch: (participants) =>
+          persistWorkflowParticipantsBatch(this, participants),
         now: this.now,
       });
     this.transactionsBySession = this.workflowCoordinator.workflowsByOwnerKey;

@@ -149,8 +149,10 @@ function classifyCoordinatorMutation(mutation) {
     return {kind: MUTATION_KIND.WRITE_OPERATIONS, status: null};
   }
   if (tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS) {
-    return {kind: MUTATION_KIND.PARTICIPANT_ROW,
-      status: mutation.row?.status ?? null};
+    const status = mutation.row?.status ??
+      (Array.isArray(mutation.rows) && mutation.rows.length > 0 ?
+        mutation.rows[0]?.status ?? null : null);
+    return {kind: MUTATION_KIND.PARTICIPANT_ROW, status};
   }
   if (tableName !== TABLES.SQL_TRANSACTIONS) {
     return {kind: MUTATION_KIND.OTHER, status: null};
@@ -454,11 +456,19 @@ async function measureWriteTransaction({tables, finish}) {
       tables, finish);
     const result = await run.finished;
     const mutations = gateway.mutations.slice(before);
+    const sample = engine.transactionCoordinator
+      .readTransactionTelemetrySection({sinceSequence: 0})
+      .samples.entries.find(
+        (entry) => entry.identity.transactionId === run.begun.transactionId,
+      );
     return {
       begun: run.begun.success === true,
       writes: run.writes.map((write) => write.success === true),
       success: result.success === true,
       labels: mutations.map(mutationLabelOf),
+      mutations,
+      submissionCountByPurpose:
+        sample?.metadata?.submissionCountByPurpose ?? null,
       participantRowsByPartition: participantRowsByPartitionOf(mutations),
       admission: admissionFactsOf(mutations),
       timeline: [...world.timeline],
@@ -482,8 +492,12 @@ function participantRowsByPartitionOf(mutations) {
   const byPartition = {};
   for (const mutation of mutations) {
     if (mutation.tableName !== TABLES.SQL_TRANSACTION_PARTICIPANTS) continue;
-    const partitionId = mutation.row?.partition_id ?? null;
-    (byPartition[partitionId] ??= []).push(mutation.row?.status ?? null);
+    const rows = Array.isArray(mutation.rows) ? mutation.rows :
+      (mutation.row ? [mutation.row] : []);
+    for (const row of rows) {
+      const partitionId = row?.partition_id ?? null;
+      (byPartition[partitionId] ??= []).push(row?.status ?? null);
+    }
   }
   return byPartition;
 }
@@ -1372,6 +1386,7 @@ export {
   TRANSACTION_SHAPE,
   classifyCoordinatorMutation,
   commitEveryProposal,
+  createProgressWriteWorld,
   isDecisionWrite,
   isManifestFreezeWrite,
   measureBeginGate,

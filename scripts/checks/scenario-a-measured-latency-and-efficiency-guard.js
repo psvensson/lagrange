@@ -52,10 +52,10 @@ const ROW = Object.freeze({
   PROPOSALS: 'proposals-per-transaction',
 });
 const TARGET = Object.freeze({
-  NEW_ORDER_ROUNDS: 9,
-  PAYMENT_ROUNDS: 9,
-  NEW_ORDER_PROPOSALS: 22,
-  PAYMENT_PROPOSALS: 19,
+  NEW_ORDER_ROUNDS: 7,
+  PAYMENT_ROUNDS: 7,
+  NEW_ORDER_PROPOSALS: 16,
+  PAYMENT_PROPOSALS: 14,
 });
 
 async function measuredShapes() {

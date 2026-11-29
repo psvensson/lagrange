@@ -349,6 +349,8 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
         engine.persistDistributedTransactionRow(record, persistOptions),
       persistParticipant: async (record) =>
         engine.persistDistributedTransactionParticipantRow(record),
+      persistParticipantsBatch: async (records) =>
+        engine.persistDistributedTransactionParticipantRowsBatch(records),
       persistWriteOperation: async (record) =>
         engine.persistDistributedWriteOperationRow({
           ...record,

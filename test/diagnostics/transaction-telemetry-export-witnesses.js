@@ -355,7 +355,7 @@ function assertCommittedSample(contract, sample, pg, node) {
   // and the decision, so they are not phases of their own.
   const [commit] = operationsOfKind(sample, KIND.COMMIT);
   assert.deepEqual(commit.subPhases.map((phase) => phase.phase), [PHASE.FREEZE,
-    PHASE.PREPARE_FANOUT, PHASE.PREPARED_STATUS, PHASE.DECISION, PHASE.COMMIT_FANOUT,
+    PHASE.PREPARE_FANOUT, PHASE.DECISION, PHASE.COMMIT_FANOUT,
     PHASE.SETTLEMENT], 'COMMIT reports the sub-phases that ran, in order');
   assertTerminalPhasesMeasured(commit);
   assertFanoutSpansRequest(commit, PHASE.PREPARE_FANOUT,
@@ -658,6 +658,8 @@ async function witnessStatementThatEndsItsTransaction(contract) {
   const KIND = contract.TRANSACTION_OPERATION_KIND;
   return withTelemetryNode({onDeliver: answerWaitCycle}, async (node) => {
     const begun = await engineStep(node, 'BEGIN');
+    await node.engine.transactionCoordinator.enlistParticipantsOwned(
+      ENGINE_SESSION, [PARTITION_ID], undefined, {durableBeforePrepare: true});
     const written = await engineStep(node, INSERT_A);
     assert.equal(written.success === false && written.deadlockDetected === true, true,
       'precondition: the write was a wait-cycle victim');

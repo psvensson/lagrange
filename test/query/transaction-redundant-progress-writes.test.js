@@ -42,6 +42,7 @@ import {test} from 'node:test';
 import {
   BEGIN_GATE_SCENARIO,
   REAL_PARTICIPANT_SCENARIO,
+  createProgressWriteWorld,
   measureBeginGate,
   measureWriteTransaction,
   runHeldObligationScenario,
@@ -310,4 +311,115 @@ test('kept: every participant\'s PREPARE precedes the decision, no ' +
     participantDecisions: [['COMMIT'], ['COMMIT']],
     violations: [],
   });
+});
+
+test('Stage 2b + settlement batching: multi-partition COMMIT and ROLLBACK ' +
+  'omit status=PREPARED (preparing=0) and batch P participant terminal rows ' +
+  'into one UPSERT_BATCH submission (settlement=2 for P+1 -> 2)', async () => {
+  const fourTables = ['district', 'orders', 'new_order', 'stock'];
+  const threeTables = ['warehouse', 'district', 'customer'];
+  for (const tables of [fourTables, threeTables]) {
+    const commitFacts = await measureWriteTransaction({
+      tables,
+      finish: 'COMMIT',
+    });
+    assert.equal(commitFacts.success, true);
+    assert.equal(commitFacts.labels.includes('status:PREPARED'), false);
+    assert.deepEqual(commitFacts.submissionCountByPurpose, {
+      registration: 1,
+      participantAdmission: 0,
+      statementOutcome: 1,
+      manifestFreeze: 1,
+      preparing: 0,
+      decisionAndCommitting: 1,
+      settlement: 2,
+    });
+    assert.equal(commitFacts.mutations.length, 6);
+    const participantBatches = commitFacts.mutations.filter(
+      (m) => m.tableName === 'sql_transaction_participants',
+    );
+    assert.equal(participantBatches.length, 1);
+    assert.equal(participantBatches[0].operation, 'upsert_batch');
+    assert.equal(participantBatches[0].rows.length, tables.length);
+    assert.equal(commitFacts.participantRows.length, tables.length);
+    assert.equal(
+      commitFacts.participantRows.every((r) => r.status === 'COMMITTED'),
+      true,
+    );
+
+    const rollbackFacts = await measureWriteTransaction({
+      tables,
+      finish: 'ROLLBACK',
+    });
+    assert.equal(rollbackFacts.success, true);
+    assert.equal(rollbackFacts.submissionCountByPurpose.preparing, 0);
+    assert.equal(rollbackFacts.submissionCountByPurpose.settlement, 2);
+    const rbBatches = rollbackFacts.mutations.filter(
+      (m) => m.tableName === 'sql_transaction_participants',
+    );
+    assert.equal(rbBatches.length, 1);
+    assert.equal(rbBatches[0].operation, 'upsert_batch');
+    assert.equal(rbBatches[0].rows.length, tables.length);
+    assert.equal(
+      rollbackFacts.participantRows.every((r) => r.status === 'ROLLED_BACK'),
+      true,
+    );
+  }
+});
+
+test('Settlement batching partial failure: when one participant fails during ' +
+  'COMMIT_FANOUT, the single UPSERT_BATCH persists both succeeded COMMITTED ' +
+  'rows and the failed FAILED row with error metadata', async () => {
+  const tables = ['warehouse', 'district', 'customer'];
+  const world = createProgressWriteWorld({tables});
+  try {
+    const {engine, gateway} = world.createEngine();
+    const origCommit = engine.transactionCoordinator.commitParticipant.bind(
+      engine.transactionCoordinator,
+    );
+    engine.transactionCoordinator.commitParticipant = async (
+      sessionId,
+      partitionId,
+      request,
+    ) => {
+      if (partitionId === 'p2') {
+        const err = new Error('p2 commit delivery refused');
+        err.participantDisposition = 'refused';
+        err.failureCode = 'COMMIT_REFUSED';
+        throw err;
+      }
+      return origCommit(sessionId, partitionId, request);
+    };
+    const begun = await engine.executeQuery('BEGIN', [], {sessionId: 'partial-fail'});
+    for (const [idx, table] of tables.entries()) {
+      await engine.executeQuery(
+        `INSERT INTO ${table} (id, name) VALUES (?, ?)`,
+        [`k-${idx}`, 'v'],
+        {sessionId: 'partial-fail'},
+      );
+    }
+    const commitRes = await engine.executeQuery('COMMIT', [], {
+      sessionId: 'partial-fail',
+      expectedTransactionId: begun.transactionId,
+    });
+    assert.equal(commitRes.success, false);
+    assert.equal(commitRes.deferred, true);
+    const participantMutations = gateway.mutations.filter(
+      (m) => m.tableName === 'sql_transaction_participants',
+    );
+    assert.equal(participantMutations.length, 1);
+    assert.equal(participantMutations[0].operation, 'upsert_batch');
+    assert.equal(participantMutations[0].rows.length, 3);
+    const rows = world.participantRows(begun.transactionId);
+    assert.deepEqual(
+      rows.map((r) => [r.partition_id, r.status, r.last_error]),
+      [
+        ['p1', 'COMMITTED', null],
+        ['p2', 'FAILED', 'p2 commit delivery refused'],
+        ['p3', 'COMMITTED', null],
+      ],
+    );
+  } finally {
+    await world.close();
+  }
 });

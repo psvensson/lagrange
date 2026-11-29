@@ -51,7 +51,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
         ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
-        ['sql_transactions', 'update', 'PREPARED', null, null, null],
         ['sql_transactions', 'update', 'COMMITTING', null, 'COMMIT', null],
         ['sql_transaction_participants', 'upsert', 'COMMITTED', null, null, null],
         ['sql_transactions', 'update', 'COMMITTED', null, null, null],
@@ -70,7 +69,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 347,
+      promiseCreations: 329,
       asyncHookCreations: 0,
       metricsTags: [],
       // The decision trace of the last answer that carries one, without timestamps.
@@ -84,7 +83,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
         participantAdmission: 0,
         statementOutcome: 1,
         manifestFreeze: 1,
-        preparing: 1,
+        preparing: 0,
         decisionAndCommitting: 1,
         settlement: 2,
       }),
