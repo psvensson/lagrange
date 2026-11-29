@@ -20,10 +20,6 @@ export * from './hlc/index.js';
 export * from './cache/index.js';
 export * from './address/index.js';
 export * from './bootstrap/index.js';
-export {
-  generateCreateIndexSQL,
-  generateCreateTableSQL,
-} from './bootstrap/system-table-schema-sql.js';
 export * from './cdc/index.js';
 export * from './message-group/index.js';
 export * from './node/index.js';

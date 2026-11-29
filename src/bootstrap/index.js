@@ -4,6 +4,10 @@
  */
 
 export * from './system-table-schemas-constants.js';
+export {
+  generateCreateIndexSQL,
+  generateCreateTableSQL,
+} from './system-table-schema-sql.js';
 export * from './bootstrap-service.js';
 // The one boot incarnation reservation operation (not the owner's state, not
 // an incarnation source): a caller reserves this boot's incarnation over the
