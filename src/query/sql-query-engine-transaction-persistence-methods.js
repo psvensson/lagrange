@@ -574,6 +574,63 @@ const sqlQueryEngineTransactionPersistenceMethods = {
   },
 
   /**
+   * Persist a batch of distributed transaction participant rows for one
+   * transaction in a single UPSERT_BATCH mutation.
+   * @param {Object[]} records - Participant persistence payloads.
+   * @return {Promise<void>}
+   * @private
+   */
+  async persistDistributedTransactionParticipantRowsBatch(records) {
+    if (!this.canPersistDistributedTransactionState()) {
+      throw persistenceUnavailableError();
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      return;
+    }
+    const transactionId = trimmedString(records[0]?.transactionId);
+    const recordable = records.filter(
+      (record) => !shouldElideParticipantStatus(record),
+    );
+    if (recordable.length === 0) {
+      noteElidedParticipantRowMutation(this.transactionCoordinator, transactionId);
+      return;
+    }
+    if (recordable.length === 1) {
+      await this.persistDistributedTransactionParticipantRow(recordable[0]);
+      return;
+    }
+    const rows = recordable.map((record) =>
+      buildParticipantRowPayload(
+        trimmedString(record?.participantId),
+        trimmedString(record?.transactionId) || transactionId,
+        record,
+      ));
+    const coalescingKey = participantCoalescingKeyOf(transactionId);
+    const startedAtMs = readTelemetryClockMs();
+    try {
+      const result = await this.getControlPlaneSystemTableGateway().submitMutation({
+        operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT_BATCH,
+        tableName: TABLES.SQL_TRANSACTION_PARTICIPANTS,
+        rows,
+      }, this.buildDistributedTransactionMutationOptions(
+        TABLES.SQL_TRANSACTION_PARTICIPANTS,
+        {workClass: PRESSURE_WORK_CLASS.CRITICAL, coalescingKey},
+      ));
+      this.assertDistributedTransactionMutationSucceeded(
+        result,
+        TABLES.SQL_TRANSACTION_PARTICIPANTS,
+      );
+    } finally {
+      noteParticipantRowPersistElapsed(this.transactionCoordinator, transactionId,
+        readTelemetryClockMs() - startedAtMs);
+    }
+  },
+
+  async persistParticipantProgressBatch(records) {
+    return this.persistDistributedTransactionParticipantRowsBatch(records);
+  },
+
+  /**
    * Persist one distributed write operation row (bookkeeping, not decision
    * bearing: an engine that cannot persist skips it).
    * @param {Object} record - Write operation persistence payload.

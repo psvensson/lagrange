@@ -85,6 +85,10 @@ const LOCAL_STR_CURRENT_TRANSACTION_IS_ABORTED_COMMANDS = 'current transaction i
 const LOCAL_STR_UNTIL_END_OF_TRANSACTION_BLOCK = 'until end of transaction block';
 const STARTUP_PARAMETERS_OFFSET = 8;
 const PASSWORD_ENCODING = 'utf8';
+const LAGRANGE_SESSION_ID_PARAM = 'lagrange.session_id';
+const LAGRANGE_TRANSACTION_ID_PARAM = 'lagrange.transaction_id';
+const LOCAL_STR_STRING = 'string';
+const EMPTY_STRING = '';
 
 // --- Internal handler states ---
 
@@ -614,21 +618,6 @@ class PgWireProtocolHandler {
 
   // --- Shared execution ---
 
-  /**
-   * Execute a query through the adapter and send result messages.
-   *
-   * Updates the session transaction state from the statement kind the
-   * engine executed (never from the query text, so a statement the engine
-   * refused changes no state). Sends RowDescription + DataRow* +
-   * CommandComplete on success, EmptyQueryResponse when the text held no
-   * statement, or ErrorResponse on failure. A result with no taggable
-   * statement kind is answered with the PGWIRE_UNKNOWN_STATEMENT_TYPE
-   * ErrorResponse before any RowDescription or DataRow frame is written.
-   *
-   * @param {string} query - SQL query text.
-   * @param {unknown[]} params - Bind parameters.
-   * @private
-   */
   _throwIfResultFailed(result) {
     if (result?.success !== false) return;
     const message = result.error ? result.error : PG_HANDLER_ERROR.QUERY_EXECUTION_FAILED;
@@ -648,6 +637,18 @@ class PgWireProtocolHandler {
     const statementType = readExecutedStatementType(result);
     const txNotice = takeTransactionEndNotice(this._session, statementType);
     this._applyTransactionOutcome(statementType, result);
+    if (
+      statementType === AST_TYPE.BEGIN_TRANSACTION &&
+      typeof result?.transactionId === LOCAL_STR_STRING &&
+      result.transactionId !== EMPTY_STRING
+    ) {
+      await this._outputWriter.writeBuffer(
+        buildParameterStatus(LAGRANGE_SESSION_ID_PARAM, this._session.sessionId),
+      );
+      await this._outputWriter.writeBuffer(
+        buildParameterStatus(LAGRANGE_TRANSACTION_ID_PARAM, result.transactionId),
+      );
+    }
     await this._outputWriter.writeExecutionSuccess({
       result,
       executionMeta,

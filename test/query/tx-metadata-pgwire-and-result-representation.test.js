@@ -332,13 +332,12 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
   // 1. INSERT (ACTIVE, OPEN)
   // 2. UPDATE (participant admission)
   // 3. UPDATE (atomic manifest freeze + status='PREPARING')
-  // 4. UPDATE (status='PREPARED')
-  // 5. UPDATE (atomic decision='COMMIT' + status='COMMITTING')
-  // 6. UPDATE (status='COMMITTED')
+  // 4. UPDATE (atomic decision='COMMIT' + status='COMMITTING')
+  // 5. UPDATE (status='COMMITTED')
   const txMutations = harness.gateway.mutations.filter(
     (m) => m.tableName === TABLES.SQL_TRANSACTIONS,
   );
-  assert.equal(txMutations.length, 6, 'eliminated 2 serial sql_transactions round-trips');
+  assert.equal(txMutations.length, 5, 'eliminated 3 serial sql_transactions round-trips');
 
   const freezeMutation = txMutations[2];
   assert.equal(freezeMutation.data.participant_set_state, 'FROZEN');
@@ -350,7 +349,7 @@ test('§1 & §2 Witness: 1-participant 1-write explicit transaction executes ' +
     'manifest freeze atomically transitions status to PREPARING',
   );
 
-  const decisionMutation = txMutations[4];
+  const decisionMutation = txMutations[3];
   assert.equal(decisionMutation.whereClause.decision, null);
   assert.equal(decisionMutation.data.decision, 'COMMIT');
   assert.equal(

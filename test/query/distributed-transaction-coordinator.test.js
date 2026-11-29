@@ -332,7 +332,7 @@ test('DistributedTransactionCoordinator - emits persistence callbacks', async (t
   await coordinator.commit('s6');
 
   t.ok(persistedTransactions.includes(TRANSACTION_STATUS.ACTIVE));
-  t.ok(persistedTransactions.includes(TRANSACTION_STATUS.PREPARED));
+  t.equal(persistedTransactions.includes(TRANSACTION_STATUS.PREPARED), false);
   t.ok(persistedTransactions.includes(TRANSACTION_STATUS.COMMITTED));
   t.ok(persistedParticipants.some((entry) =>
     entry.partitionId === 'p1' && entry.status === 'COMMITTED'));

@@ -355,7 +355,7 @@ function assertCommittedSample(contract, sample, pg, node) {
   // and the decision, so they are not phases of their own.
   const [commit] = operationsOfKind(sample, KIND.COMMIT);
   assert.deepEqual(commit.subPhases.map((phase) => phase.phase), [PHASE.FREEZE,
-    PHASE.PREPARE_FANOUT, PHASE.PREPARED_STATUS, PHASE.DECISION, PHASE.COMMIT_FANOUT,
+    PHASE.PREPARE_FANOUT, PHASE.DECISION, PHASE.COMMIT_FANOUT,
     PHASE.SETTLEMENT], 'COMMIT reports the sub-phases that ran, in order');
   assertTerminalPhasesMeasured(commit);
   assertFanoutSpansRequest(commit, PHASE.PREPARE_FANOUT,

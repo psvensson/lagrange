@@ -38,6 +38,12 @@ class DurableWorkflowCoordinator {
     this.persistWorkflowClaim = options.persistWorkflowClaim || null;
     this.persistWorkflowTransition = options.persistWorkflowTransition || null;
     this.persistParticipant = options.persistParticipant || (async () => {});
+    this.persistParticipantsBatch = options.persistParticipantsBatch ||
+      (async (participants) => {
+        for (const participant of participants) {
+          await this.persistParticipant(participant);
+        }
+      });
     this.isTerminalWorkflow = options.isTerminalWorkflow || (() => false);
     this.onAckRejection = options.onAckRejection || null;
     // Optional explicit participant transition graph validator:
@@ -316,6 +322,12 @@ class DurableWorkflowCoordinator {
       options.participantKeys :
       Array.from(workflow.participants.keys());
     const failureStatus = options.failureStatus || 'FAILED';
+    if (options.batchParticipantPersistence === true) {
+      return this.executeBatchedParticipantStage(
+        workflow, participantKeys, transientStatus, successStatus,
+        failureStatus, operation, options.concurrent === true,
+      );
+    }
     const failedParticipants = [];
     for (const participantKey of participantKeys) {
       const currentParticipant = workflow.participants.get(participantKey);

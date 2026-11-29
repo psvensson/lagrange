@@ -159,7 +159,9 @@ function isDecisionWrite(mutation) {
 function participantWriteOf(status) {
   return (mutation) =>
     mutation.tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS &&
-    mutation.row?.status === status;
+    (mutation.row?.status === status ||
+      (Array.isArray(mutation.rows) &&
+        mutation.rows.some((row) => row?.status === status)));
 }
 
 function routingRowsOf(group, members, partitionId, leaderReplicaId) {

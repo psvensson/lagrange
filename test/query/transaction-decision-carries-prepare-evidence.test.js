@@ -64,7 +64,7 @@ async (t) => {
   assert.deepEqual({stopped: facts.stopped, clientAnswered: facts.clientAnswered,
     row: facts.atStop.row, participantState: facts.atStop.participantState}, {
     stopped: true, clientAnswered: false,
-    row: {status: 'PREPARED', decision: null, participantSetState: 'FROZEN'},
+    row: {status: 'PREPARING', decision: null, participantSetState: 'FROZEN'},
     participantState: 'PREPARED',
   });
   assert.deepEqual(facts.atStop.participantRows, [],
@@ -112,7 +112,7 @@ test('D8: the decision write is refused; the client is told the outcome is ' +
     assert.deepEqual(run.commitAnswer, {success: false,
       errorCode: 'TRANSACTION_DECISION_IN_DOUBT', commitPointReached: true});
     assert.equal(run.wire.sqlState, '08007');
-    assert.deepEqual(run.afterCommit.row, {status: 'PREPARED', decision: null,
+    assert.deepEqual(run.afterCommit.row, {status: 'PREPARING', decision: null,
       participantSetState: 'FROZEN'});
     assert.deepEqual(outcomeOf(run), ROLLED_BACK);
   }
@@ -133,10 +133,10 @@ test('D8 control: the decision write applies and its answer is lost; the ' +
   assert.deepEqual(outcomeOf(facts), COMMITTED);
 });
 
-test('D9: an expired, prepared, undecided transaction whose COMMIT was ' +
-  'answered "nothing committed" gets the same decision whichever resolver ' +
-  'acts first, the owner\'s sweep or another engine', async (t) => {
-  const fault = {target: FAULT_TARGET.PREPARED_STATUS, kind: WRITE_FAULT.REFUSED};
+test('D9: an expired, prepared, undecided transaction gets the same ' +
+  'decision whichever resolver acts first, the owner\'s sweep or another ' +
+  'engine', async (t) => {
+  const fault = {target: FAULT_TARGET.DECISION, kind: WRITE_FAULT.REFUSED};
   const ownerFirst = await runPreparedThenFaultScenario({fault, ownerSweepFirst: true});
   const otherFirst = await runPreparedThenFaultScenario({fault});
   t.diagnostic(JSON.stringify({ownerFirst, otherFirst}));

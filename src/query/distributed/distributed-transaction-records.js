@@ -7,7 +7,10 @@ import {
 import {
   TRANSACTION_METADATA_PERSIST_PURPOSE,
 } from '../../diagnostics/transaction-telemetry-collection.js';
-import {noteMetadataMutation} from './distributed-transaction-telemetry.js';
+import {
+  noteMetadataMutation,
+  noteParticipantRowMutation,
+} from './distributed-transaction-telemetry.js';
 
 const LOCAL_STR_SHA1 = 'sha1';
 const LOCAL_STR_HEX = 'hex';
@@ -295,10 +298,44 @@ function getOrderedParticipantDetails(tx) {
 }
 
 
+function buildParticipantPersistencePayload(participant) {
+  return {
+    participantId: participant.participantId,
+    transactionId: participant.transactionId || participant.workflowId,
+    partitionId: participant.partitionId || participant.participantKey,
+    status: participant.status,
+    lastError: participant.lastError,
+    createdAt: participant.createdAt,
+    updatedAt: participant.updatedAt,
+  };
+}
+
+async function persistWorkflowParticipant(coordinator, participant) {
+  const payload = buildParticipantPersistencePayload(participant);
+  noteParticipantRowMutation(coordinator, payload.transactionId);
+  await coordinator.persistParticipant(payload);
+}
+
+async function persistWorkflowParticipantsBatch(coordinator, participants) {
+  if (!Array.isArray(participants) || participants.length === 0) return;
+  const records = participants.map(buildParticipantPersistencePayload);
+  if (coordinator.hasBatchParticipantPersistence) {
+    noteParticipantRowMutation(coordinator, records[0].transactionId);
+    await coordinator.persistParticipantsBatch(records);
+    return;
+  }
+  for (const record of records) {
+    noteParticipantRowMutation(coordinator, record.transactionId);
+    await coordinator.persistParticipant(record);
+  }
+}
+
 export {
   persistTransactionRecord,
   persistParticipants,
   persistParticipantRecord,
+  persistWorkflowParticipant,
+  persistWorkflowParticipantsBatch,
   persistWriteOperationRecord,
   persistWriteOperationRecordsBatch,
   enqueueBufferedWriteOperationRecord,

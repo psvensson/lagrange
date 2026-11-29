@@ -52,10 +52,12 @@ const WRITE_FAULT = Object.freeze({
 
 // Which coordinator-table write the fault hits.
 const FAULT_TARGET = Object.freeze({
+  // The manifest freeze write before PREPARE.
+  MANIFEST_FREEZE: 'manifestFreeze',
   // The first coordinator-table write after the participant answered its
   // PREPARE, whatever the protocol writes there.
   FIRST_AFTER_PREPARE: 'firstAfterPrepare',
-  // The sql_transactions status = PREPARED write.
+  // The sql_transactions status = PREPARED write (removed in Stage 2b).
   PREPARED_STATUS: 'preparedStatus',
   // The insert-once decision write.
   DECISION: 'decision',
@@ -64,6 +66,8 @@ const FAULT_TARGET = Object.freeze({
 function isTargetWrite(target, mutation, answers) {
   const {kind, status} = classifyCoordinatorMutation(mutation);
   switch (target) {
+  case FAULT_TARGET.MANIFEST_FREEZE:
+    return kind === 'manifestFreeze';
   case FAULT_TARGET.FIRST_AFTER_PREPARE:
     return answers.some((answer) => answer.operation === QUERY_OPERATION.PREPARE &&
       answer.success === true);

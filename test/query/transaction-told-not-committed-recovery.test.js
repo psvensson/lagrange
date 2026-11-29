@@ -65,30 +65,45 @@ test('W0 control: a fault-free COMMIT commits both statements', async (t) => {
   });
 });
 
-test('W1 the first coordinator-table write after the PREPARE answer applies ' +
-  'and its answer is lost; the coordinator is gone; past the deadline ' +
-  'another engine never records COMMIT', async (t) => {
+test('W1 the first coordinator-table write after the PREPARE answer is the ' +
+  'decision write (no PREPARED participant row or PREPARED status write); ' +
+  'when it applies and its answer is lost, the coordinator reads back and ' +
+  'completes COMMIT', async (t) => {
   const facts = await runPreparedThenFaultScenario({fault: {
     target: FAULT_TARGET.FIRST_AFTER_PREPARE, kind: WRITE_FAULT.ANSWER_LOST}});
   t.diagnostic(JSON.stringify(facts));
-  assertToldNothingCommittedAndKeptTrue(facts);
-  assert.equal(facts.otherEngine.resumed, 1);
+  assert.equal(facts.injected, 'decision');
+  assert.deepEqual(facts.commitAnswer, {
+    success: true, errorCode: null, commitPointReached: null,
+  });
+  assert.equal(facts.otherEngine.totalRecovered, 0);
+  assert.deepEqual(facts.appliedRows, [...STATEMENT_IDS]);
 });
 
-test('W2 control: the same write is refused (not applied); another engine ' +
-  'rolls back', async (t) => {
+test('W2 control: when that first write after PREPARE (the decision write) ' +
+  'is refused, the client is answered in-doubt (08007) and another engine ' +
+  'rolls back after the deadline', async (t) => {
   const facts = await runPreparedThenFaultScenario({fault: {
     target: FAULT_TARGET.FIRST_AFTER_PREPARE, kind: WRITE_FAULT.REFUSED}});
   t.diagnostic(JSON.stringify(facts));
-  assertToldNothingCommittedAndKeptTrue(facts);
+  assert.equal(facts.injected, 'decision');
+  assert.deepEqual(facts.commitAnswer, {
+    success: false,
+    errorCode: 'TRANSACTION_DECISION_IN_DOUBT',
+    commitPointReached: true,
+  });
+  assert.equal(facts.wire.sqlState, '08007');
+  assert.deepEqual({final: facts.final, participant: facts.participant,
+    appliedRows: facts.appliedRows}, ROLLED_BACK);
 });
 
-test('W3 the status = PREPARED write is refused; the coordinator is gone; ' +
-  'past the deadline another engine never records COMMIT', async (t) => {
+test('W3 the manifestFreeze write before PREPARE is refused; the client is ' +
+  'told nothing was committed; past the deadline another engine never ' +
+  'records COMMIT', async (t) => {
   const facts = await runPreparedThenFaultScenario({fault: {
-    target: FAULT_TARGET.PREPARED_STATUS, kind: WRITE_FAULT.REFUSED}});
+    target: FAULT_TARGET.MANIFEST_FREEZE, kind: WRITE_FAULT.REFUSED}});
   t.diagnostic(JSON.stringify(facts));
-  assert.equal(facts.injected, 'status:PREPARED');
+  assert.equal(facts.injected, 'manifestFreeze');
   assertToldNothingCommittedAndKeptTrue(facts);
   assert.equal(facts.otherEngine.resumed, 1);
 });
@@ -96,7 +111,7 @@ test('W3 the status = PREPARED write is refused; the coordinator is gone; ' +
 test('W4 control: as W3, but the client\'s ROLLBACK reaches the coordinator ' +
   'first', async (t) => {
   const facts = await runPreparedThenFaultScenario({fault: {
-    target: FAULT_TARGET.PREPARED_STATUS, kind: WRITE_FAULT.REFUSED},
+    target: FAULT_TARGET.MANIFEST_FREEZE, kind: WRITE_FAULT.REFUSED},
   clientRollsBack: true});
   t.diagnostic(JSON.stringify(facts));
   assert.deepEqual(facts.clientRollback, {success: true, errorCode: null});
@@ -107,7 +122,7 @@ test('W4 control: as W3, but the client\'s ROLLBACK reaches the coordinator ' +
 test('W5 control: as W3, but the owner\'s own sweep runs before any other ' +
   'engine', async (t) => {
   const facts = await runPreparedThenFaultScenario({fault: {
-    target: FAULT_TARGET.PREPARED_STATUS, kind: WRITE_FAULT.REFUSED},
+    target: FAULT_TARGET.MANIFEST_FREEZE, kind: WRITE_FAULT.REFUSED},
   ownerSweepFirst: true});
   t.diagnostic(JSON.stringify(facts));
   assert.deepEqual(facts.ownerSweep, [{path: 'ROLLBACK', success: true,

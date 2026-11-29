@@ -259,13 +259,6 @@ async function prepareEnlistedParticipantsForDecision(coordinator, tx,
   if (coordinator.isTransactionBudgetExceeded(tx)) {
     return timedOut();
   }
-  if (tx.status !== TRANSACTION_STATUS.PREPARED) {
-    const phaseStartedAtMs = readTelemetryClockMs();
-    await coordinator.setTransactionStatus(tx, TRANSACTION_STATUS.PREPARED,
-      TRANSACTION_METADATA_PERSIST_PURPOSE.PREPARING);
-    noteTransactionSubPhase(coordinator, tx, TRANSACTION_SUB_PHASE.PREPARED_STATUS,
-      phaseStartedAtMs);
-  }
   return {decision: COMMIT, stage: TRANSACTION_STATUS.PREPARED,
     failedParticipants: [], timedOut: false};
 }
@@ -504,6 +497,7 @@ const distributedTransactionDecisionProtocolMethods = {
             ...participantDecisionBindingOf(tx, partitionId),
           }),
           {participantKeys, skipBudgetEnforcement: true,
+            batchParticipantPersistence: true,
             persistPurpose: TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT},
         );
     noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.COMMIT_FANOUT, startedAtMs);
@@ -610,6 +604,7 @@ const distributedTransactionDecisionProtocolMethods = {
           (partitionId) => this.rollbackParticipant(tx.sessionId, partitionId,
             requestOf(partitionId)),
           {participantKeys: rollbackParticipantKeys,
+            batchParticipantPersistence: true,
             persistPurpose: TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT},
         );
     noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.ROLLBACK_FANOUT, startedAtMs);

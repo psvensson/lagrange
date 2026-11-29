@@ -946,11 +946,12 @@ test('P2: concurrent COMMIT settles delayed sibling before throwing and reverts 
     const baseSubmit = gateway.submitMutation.bind(gateway);
     gateway.submitMutation = async (mutation, options) => {
       if (mutation.tableName === 'sql_transaction_participants' &&
-          mutation.row?.status === 'COMMITTED' &&
-          mutation.row.partition_id === 'p1' &&
+          (mutation.row?.status === 'COMMITTED' ||
+            (Array.isArray(mutation.rows) &&
+              mutation.rows.some((r) => r.status === 'COMMITTED'))) &&
           failP1CommittedOnce) {
         failP1CommittedOnce = false;
-        timeline.push('p1:persist_committed:fail');
+        timeline.push('batch:persist_committed:fail');
         p1CommittedFailed.resolve();
         throw new Error('p1 COMMITTED metadata write failed');
       }
@@ -980,7 +981,7 @@ test('P2: concurrent COMMIT settles delayed sibling before throwing and reverts 
     );
 
     const firstCommitPromise = coordinator.commit('p2-commit-settle');
-    await Promise.all([p1CommittedFailed.promise, p2CommitStarted.promise]);
+    await p2CommitStarted.promise;
 
     let retryStartedBeforeP2Settled = false;
     let p2CommitReleased = false;
@@ -999,6 +1000,7 @@ test('P2: concurrent COMMIT settles delayed sibling before throwing and reverts 
 
     p2CommitReleased = true;
     releaseP2Commit.resolve();
+    await p1CommittedFailed.promise;
     await assert.rejects(firstCommitPromise, /p1 COMMITTED metadata write failed/u);
     const retryResult = await retryCommitPromise;
     assert.equal(retryResult.success, true);
@@ -1006,14 +1008,15 @@ test('P2: concurrent COMMIT settles delayed sibling before throwing and reverts 
     assert.equal(
       timeline.filter((entry) => entry === 'p1:commit:start').length,
       2,
-      'p1 whose COMMITTED persistence failed must revert to COMMITTING and re-drive COMMITTED on retry',
+      'p1 whose batched COMMITTED persistence failed must revert to COMMITTING and re-drive COMMITTED on retry',
     );
     assert.equal(
       timeline.filter((entry) => entry === 'p2:commit:start').length,
-      1,
-      'p2 whose COMMITTED persistence succeeded must not be re-driven on retry',
+      2,
+      'p2 whose batched COMMITTED persistence failed must revert to COMMITTING and re-drive COMMITTED on retry',
     );
     assert.equal(tx.participants.get('p1').status, 'COMMITTED');
+    assert.equal(tx.participants.get('p2').status, 'COMMITTED');
     assert.equal(gateway.rows('sql_transactions')[0].status, 'COMMITTED');
     assert.equal(
       gateway.rows('sql_transaction_participants').every((row) => row.status === 'COMMITTED'),
