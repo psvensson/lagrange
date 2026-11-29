@@ -235,9 +235,9 @@ SH
 prepare_hosts() {
   local name id internal external prefix client
   while IFS=$'\t' read -r name id internal external; do
-    timeout --signal=TERM --kill-after=10s 6m ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 \
+    timeout --signal=TERM --kill-after=10s 6m ssh -n -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 \
       "$SSH_USER@$external" 'set -eu; n=0; until command -v docker >/dev/null && command -v git >/dev/null && sudo docker info >/dev/null 2>&1; do n=$((n+1)); [ "$n" -lt 60 ]; sleep 5; done; sudo usermod -aG docker bench'
-    ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$external" 'docker info >/dev/null; git --version'
+    ssh -n -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 "$SSH_USER@$external" 'set -eu; docker info >/dev/null; git --version'
   done < <(jq -r '.[] | [.name,.id,.internalIp,.externalIp] | @tsv' "$EVIDENCE/selected-hosts.json")
   prefix="$(dirname "$(dirname "$(readlink -f "$(command -v node)")")")"
   case "$prefix" in /|/usr|/usr/local|/opt) fail "unexpected broad Node runtime prefix $prefix" ;; esac
@@ -262,7 +262,7 @@ prepare_hosts() {
     while IFS=$'\t' read -r name external; do
       ssh -i "$SSH_KEY" -o BatchMode=yes "$SSH_USER@$external" docker load < "$STATE/$arm-image.tar.gz"
       # The image reference is a locally constructed alphanumeric Docker tag.
-      layers="$(ssh -i "$SSH_KEY" -o BatchMode=yes "$SSH_USER@$external" \
+      layers="$(ssh -n -i "$SSH_KEY" -o BatchMode=yes "$SSH_USER@$external" \
         "docker image inspect --format '{{json .RootFS.Layers}}' '$image'")"
       test "$(content_id "$layers")" = "$(cat "$EVIDENCE/$arm-image-content.txt")"
       printf '%s\n' "$layers" > "$EVIDENCE/$arm-$name-rootfs-layers.json"

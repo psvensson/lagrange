@@ -215,3 +215,39 @@ The pilot now builds treatment commit
 The exact final launch commit must pass the normal non-main benchmark freshness
 guard before its branch ref is created. This publication does not merge PR #240
 or modify its head.
+
+## First live attempt and SSH loop repair
+
+Actual workflow run: https://github.com/psvensson/lagrange/actions/runs/46275383803
+at launch `d17e37afa8e452fc580cd5372fe97a94a1c2a457`, 2026-11-29.
+Artifact `15315784508`, ZIP SHA-256
+`965fe9043cda5d3fdfd147ced79e47369458006a882e8fa316ae026cad2c8c6f`.
+
+Both exact images built, the six VM allocation passed its lifetime checks, and
+all selected hosts supplied trusted public host keys. Preparation then failed
+before either workload: the canonical placement owner reported
+`provisioning_docker_unreachable` for VM 2 (`10.166.0.24`) because `bench` lacked
+Docker socket permission. The preparation log contains only the VM 1 fresh-login
+Git-version confirmation. Its SSH process inherited and consumed the host-list
+loop's standard input, so the remaining Docker grants were never performed.
+
+Repair at the launcher: pass `ssh -n` for both nonstreaming host-preparation
+commands and for the image-inspection call inside the staging loop. Keep the
+explicit archive input on streaming Node and Docker transfers. Make the
+fresh-login Docker check fail before reporting Git success if Docker is unusable.
+Product commits, workload, hardware and semantic requirements remain the same.
+
+Canonical cleanup completed with exit 0; the post-cleanup instance, disk and
+firewall arrays are all empty. The retained `first-run-*` files preserve those
+facts. This attempt produced no OLTP measurements and supplies no performance
+comparison.
+
+Independent repair approval: `/root/scenario_b_readiness`, script SHA-256
+`f8dae44b480d948edddabf900f3a73b6dca6d3f82cf9fcb27708a0a1611e72dc`.
+The reviewer executed the exact extracted Bash loops with an SSH boundary that
+consumes input. Before the repair, the loops returned success after preparing
+only 1/4 hosts and staging only 1/3 hosts per arm. Afterward they visited all 4/4
+preparation hosts and all 3/3 image hosts in each arm, preserving all six Docker
+archive transfer hashes. A failing Docker probe stopped at host 2 and prevented
+Git success from masking it. This proves the Bash input boundary, not cloud or
+OLTP success; the subsequent actual workflow supplies those observations.
