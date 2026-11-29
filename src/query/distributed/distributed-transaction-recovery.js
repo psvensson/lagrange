@@ -83,6 +83,15 @@ function hasRecordedDecisionOrPostDecisionStatus(row) {
     POST_DECISION_SWEEP_TRANSACTION_STATUS.has(row?.status);
 }
 
+function hasFrozenPreparedParticipants(row, participantRows) {
+  if (row?.participant_set_state !== PARTICIPANT_SET_STATE.FROZEN ||
+      !Array.isArray(participantRows) || participantRows.length === 0) {
+    return false;
+  }
+  return participantRows.every((participant) =>
+    participant?.status === PARTICIPANT_STATUS.PREPARED);
+}
+
 function isSweepEligibleTransactionRow(row, now, participantRows = []) {
   if (!row || typeof row !== LOCAL_STR_OBJECT) {
     return true;
@@ -90,7 +99,8 @@ function isSweepEligibleTransactionRow(row, now, participantRows = []) {
   if (isFullyTerminalTransactionRow(row, participantRows)) {
     return false;
   }
-  if (hasRecordedDecisionOrPostDecisionStatus(row)) {
+  if (hasRecordedDecisionOrPostDecisionStatus(row) ||
+      hasFrozenPreparedParticipants(row, participantRows)) {
     return true;
   }
   const deadline = Number(row.timeout_deadline);

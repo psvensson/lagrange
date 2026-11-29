@@ -779,6 +779,12 @@ function sameExactMemberIds(actual, expected) {
     actual.every((replicaId, index) => replicaId === expected[index]);
 }
 
+function isMemberReleaseLeaderAligned(facts, leaderReplicaId, leaderTerm) {
+  return facts?.outcome === PARTICIPANT_CUTOVER_OUTCOME.OBSERVED &&
+    facts.leaderReplicaId === leaderReplicaId &&
+    facts.membership.term === leaderTerm;
+}
+
 /**
  * Open current participant admission on a real one- or multi-replica fixture
  * group. The production origin owner commits the origin; the caller's bounded
@@ -815,11 +821,12 @@ async function resumeFixtureParticipantGroupAdmission(services, waitFor) {
     const leaderObserved = observed.find(({generation}) =>
       generation?.replicaId === leaders[0].replicaId);
     const leaderAppliedIndex = leaderObserved?.work?.appliedIndex;
+    const leaderTerm = leaderObserved?.membership?.term;
     const ready = originFact !== null && originFact !== undefined &&
       Number.isSafeInteger(leaderAppliedIndex) &&
       observed.every((facts) => {
         const memberIds = releaseMemberIds(facts?.membership);
-        return facts?.outcome === PARTICIPANT_CUTOVER_OUTCOME.OBSERVED &&
+        return isMemberReleaseLeaderAligned(facts, leaders[0].replicaId, leaderTerm) &&
           sameExactMemberIds(memberIds, expectedMemberIds) &&
           facts.origin?.originIndex === originFact.originIndex &&
           facts.origin?.originTerm === originFact.originTerm &&
