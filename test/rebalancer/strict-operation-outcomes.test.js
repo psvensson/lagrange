@@ -1,4 +1,8 @@
-import {installCommittedOperationMutationFixture} from './operation-outcome-fixture.js';
+import {
+  grantFirstCreateAdmissionFixture,
+  installCommittedOperationMutationFixture,
+  installRetainedPlacementRepairFixture,
+} from './operation-outcome-fixture.js';
 import {readPlacementCensus} from '../../src/partition/partition-placement-admission-decision.js';
 import {buildOperationTransitionOutcome} from '../../src/rebalancer/operation-workflow-transition-outcome.js';
 import {admitReplaceTerminalRepair} from '../../src/rebalancer/operation-workflow-replace-terminal-admission.js';
@@ -110,6 +114,7 @@ function openCoordinator(file, coordinatorOptions) {
     setTimeoutFn: timers.setTimeoutFn,
     clearTimeoutFn: timers.clearTimeoutFn,
   });
+  installRetainedPlacementRepairFixture(coordinator);
   return {
     coordinator,
     database,
@@ -213,6 +218,8 @@ test('strict outcomes positive: real nonterminal update and terminal release', a
   const fixture = createFixture(t).current;
   const operation = await seedOperation(t, fixture, 'strict-positive');
   const owner = fixture.coordinator.workflowOwner;
+  await owner.updateStep(operation, WORKFLOW_STEP.SENDING);
+  await grantFirstCreateAdmissionFixture(fixture.coordinator, operation);
   const progressed = await owner.updateStep(operation, WORKFLOW_STEP.CREATING);
   t.equal(progressed, OPERATION_RECONCILE_OUTCOME.ADVANCED,
     'ordinary nonterminal update still progresses');
@@ -1369,9 +1376,9 @@ test('strict outcomes release boundary retains a real nonterminal committed tran
   const operation = await seedOperation(t, fixture, 'strict-release-nonterminal');
   const owner = fixture.coordinator.workflowOwner;
   const now = Date.now();
-  const requested = {...operation, workflowStep: WORKFLOW_STEP.CREATING,
-    status: ReplicaStatus.CREATING, updatedAt: now,
-    stepsHistory: [...operation.stepsHistory, {step: WORKFLOW_STEP.CREATING, timestamp: now}]};
+  const requested = {...operation, workflowStep: WORKFLOW_STEP.SENDING,
+    status: ReplicaStatus.PENDING, updatedAt: now,
+    stepsHistory: [...operation.stepsHistory, {step: WORKFLOW_STEP.SENDING, timestamp: now}]};
   const persisted = await owner.repository.persistOperationUpdate(requested,
     {expectedWorkflowStep: WORKFLOW_STEP.PENDING});
   const nonterminal = buildOperationTransitionOutcome(persisted,

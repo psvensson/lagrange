@@ -1,4 +1,5 @@
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {buildFirstCreateGrantFixture} from './operation-outcome-fixture.js';
 export function registerPriorityRecoveryTopologyTimeoutOwnerReentryTestCases({
   registerCase,
   dependencies,
@@ -1117,6 +1118,14 @@ export function registerPriorityRecoveryTopologyTimeoutOwnerReentryTestCases({
       messageRouter: {
         async deliver(target, payload, options) {
           deliveries.push({target, payload, options});
+          if (payload?.type === 'CREATE_REPLICA') {
+            Object.assign(
+              operationRow,
+              buildFirstCreateGrantFixture(payload, {
+                targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+              }).rowColumns,
+            );
+          }
           return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
         },
       },

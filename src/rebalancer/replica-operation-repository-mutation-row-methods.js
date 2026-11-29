@@ -130,7 +130,7 @@ function assignReplicaOperationRepositoryMutationRowMethods(
         entity_type: entityType,
         entity_id: entityId,
         membership_publication_epoch:
-          operation.membershipPublicationEpoch,
+          nullableOperationValue(operation.membershipPublicationEpoch),
         status: operation.status,
         workflow_step: operation.workflowStep,
         updated_at: operation.updatedAt,

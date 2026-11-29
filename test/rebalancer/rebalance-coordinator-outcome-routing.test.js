@@ -57,6 +57,7 @@ import {
   createMockPolicyService,
   withFixtureReplaceWitness,
 } from './test-helpers.js';
+import {buildFirstCreateGrantFixture} from './operation-outcome-fixture.js';
 
 const TEST_NODE_ID = 'node-local';
 const TEST_OPERATION_ID = 'op-outcome-1';
@@ -375,6 +376,7 @@ test('Executor outcome routing through owner-key reconcile path',
             },
           ],
         });
+        Object.assign(operation, buildFirstCreateGrantFixture(operation).operationFields);
         const {coordinator, emitter, ownerKeys} =
           createTestCoordinator({operation});
 

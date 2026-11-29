@@ -2,7 +2,10 @@
  * Tests for first-class REPLACE replica workflow.
  */
 
-import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {
+   buildDeliveryEnvelope, deliveryAnswerOf,
+} from '../../src/transport/transport-semantic-outcome.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {WORKFLOW_STEP} from '../../src/constants/index.js';
 import {
@@ -31,6 +34,23 @@ import {registerReplaceReplicaWorkflowTailTests} from './replace-replica-workflo
 function createTestCoordinator(options = {}) {
   const coordinator = createBaseTestCoordinator(options);
   coordinator.isPlacementAdmissionManagedEntityType = () => false;
+  if (typeof coordinator.messageRouter?.deliver === 'function') {
+    const originalDeliver = coordinator.messageRouter.deliver.bind(coordinator.messageRouter);
+    coordinator.messageRouter.deliver = async (target, payload, deliveryOptions) => {
+      const delivery = await originalDeliver(target, payload, deliveryOptions);
+      const status = deliveryAnswerOf(delivery)?.status;
+      if (
+        payload?.type === ReplicaOperationMessageType.CREATE_REPLICA &&
+        (status === ReplicaOperationResponseStatus.INITIATED ||
+          status === ReplicaOperationResponseStatus.IN_PROGRESS)
+      ) {
+        await grantFirstCreateAdmissionFixture(coordinator, payload, {
+          targetNodeId: deliveryOptions?.targetNodeId,
+        });
+      }
+      return delivery;
+    };
+  }
   return coordinator;
 }
 

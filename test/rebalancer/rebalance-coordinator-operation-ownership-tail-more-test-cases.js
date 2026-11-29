@@ -3,6 +3,7 @@ import {OPERATION_RECONCILE_OUTCOME} from
   '../../src/rebalancer/operation-workflow-reconcile-outcome.js';
 import {TIMEOUT_BUDGET_DEFAULT} from '../../src/control-plane/timeout-budget.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 import {
   OPERATION_TRANSITION_REASON,
 } from '../../src/rebalancer/rebalancer-constants.js';
@@ -399,6 +400,7 @@ export function registerRebalanceCoordinatorOperationOwnershipTailMoreTests({
         messageRouter: {
           async deliver(target, request) {
             deliveries.push({target, request});
+            await grantFirstCreateAdmissionFixture(fixture.coordinator, request);
             return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
           },
         },
@@ -514,6 +516,7 @@ export function registerRebalanceCoordinatorOperationOwnershipTailMoreTests({
         messageRouter: {
           async deliver(target, request) {
             deliveries.push({target, request});
+            await grantFirstCreateAdmissionFixture(fixture.coordinator, request);
             return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
           },
         },

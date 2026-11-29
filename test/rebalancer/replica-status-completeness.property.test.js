@@ -35,6 +35,9 @@ import {
   isValidStatus,
   resolveReplicaOperationSemanticPhase,
 } from '../../src/rebalancer/replica-status.js';
+import {
+  REPLICA_OPERATION_SUPERSEDED_STATUS,
+} from '../../src/rebalancer/replica-operation-progress.js';
 
 /**
  * Required status values as specified in Requirements 5.2.
@@ -118,7 +121,8 @@ test('Property: ReplicaStatus enum contains all required values', async (t) => {
     for (const step of allSteps) {
       const status = WORKFLOW_STEP_TO_STATUS[step];
       t.ok(
-        isValidStatus(status),
+        isValidStatus(status) ||
+          (step === 'SUPERSEDED' && status === REPLICA_OPERATION_SUPERSEDED_STATUS),
         `Step '${step}' should map to valid status '${status}'`,
       );
     }
@@ -349,6 +353,7 @@ test('Property: ReplicaStatus enum contains all required values', async (t) => {
           TARGET_READY: 'target_ready',
           SOURCE_RETIRING: 'source_retiring',
           SETTLED: 'settled',
+          SUPERSEDED: 'superseded',
           FAILED: 'failed',
         },
         'semantic phases should remain the shared compact lifecycle grammar',

@@ -584,7 +584,7 @@ const operationCreationSupportMethods = {
       (normalizedMoveType === OperationType.REPLACE && move.sourceReplicaId && move.replicaId);
     if (requestsPhysicalReplica) {
       throwRuntimeServicePlacementError(partitionId, null, {
-        reason: PLACEMENT_ADMISSION_ERROR.BYTES,
+        reason: PLACEMENT_ADMISSION_ERROR.EXPLICIT_REPLICA,
       });
     }
     const resolvedSourceNodeId = context.sourceNodeId ?

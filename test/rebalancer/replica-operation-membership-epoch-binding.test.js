@@ -148,8 +148,11 @@ const ENCODE_OR_SCHEMA_PASSTHROUGH = Object.freeze([
   'src/rebalancer/replica-placement-owner.js',
   // Compare the immutable epoch already bound to a decoded operation subject.
   // These fences preserve exact identity without decoding another epoch.
+  'src/partition/partition-placement-retained-repair.js',
+  'src/rebalancer/operation-workflow-create-ack-state.js',
   'src/rebalancer/operation-workflow-reentry-authority.js',
   'src/rebalancer/operation-workflow-replace-target-binding.js',
+  'src/rebalancer/replica-placement-owner-retained-repair-statement.js',
 ]);
 
 function initializeEnvironment() {

@@ -21,6 +21,7 @@ import {
 } from '../../src/rebalancer/replica-status.js';
 import {committedVoterWorld, createPlacementBoundTestCoordinator} from
   './placement-bound-coordinator-fixture.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 
 // A creation request production admits: a partition ADD names no physical
 // replica (the admission mints it); a REMOVE names a voter replica the
@@ -288,6 +289,7 @@ test('Property 2: Operation Record Completeness', async (t) => {
         'Second step should be SENDING');
 
       // Update to CREATING
+      await grantFirstCreateAdmissionFixture(coordinator, operation);
       await coordinator.updateStep(operation, 'CREATING');
       t.equal(operation.stepsHistory.length, 3,
         'History should have three entries after CREATING');

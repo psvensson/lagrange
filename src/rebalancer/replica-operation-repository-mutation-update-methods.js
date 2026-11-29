@@ -186,10 +186,13 @@ function assignReplicaOperationRepositoryMutationUpdateMethods(
         requiresPartitionCreateGrant(operation);
     }
 
-    buildCreateGrantCasFields(operation, grantRequired) {
+    buildCreateGrantCasFields(operation, grantRequired, expectedWorkflowStep, options = {}) {
       if (!grantRequired) return null;
+      const casWorkflowStep = options.allowDeferredClaimExpectedStep === true &&
+        typeof expectedWorkflowStep === 'string' && expectedWorkflowStep.length > 0 ?
+        expectedWorkflowStep : WORKFLOW_STEP.SENDING;
       return {
-        workflow_step: WORKFLOW_STEP.SENDING, completed_at: null,
+        workflow_step: casWorkflowStep, completed_at: null,
         replica_id: operation.replicaId, target_node_id: operation.targetNodeId,
         create_admission_state: operation.createAdmissionState,
         create_admission_token: operation.createAdmissionToken,
@@ -322,7 +325,12 @@ function assignReplicaOperationRepositoryMutationUpdateMethods(
             expectedWorkflowStep,
             {
               terminalTransition,
-              createGrantCasFields: this.buildCreateGrantCasFields(operation, grantRequired),
+              createGrantCasFields: this.buildCreateGrantCasFields(
+                operation,
+                grantRequired,
+                expectedWorkflowStep,
+                options,
+              ),
               requireCreateAdmissionAbsent:
                 options.requireCreateAdmissionAbsent === true,
               requireExactCreateTarget: options.requireExactCreateTarget === true,

@@ -39,6 +39,7 @@ import {
 } from './test-helpers.js';
 import {cdcCommittedWriteAnswer} from '../test-helpers/committed-write-answer.js';
 import {createSqlEngineSeam} from '../distributed/harness/sql-engine-seam.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 
 /**
  * Test-local constants for fixture identities.
@@ -189,7 +190,12 @@ test('executor-side replica creation succeeds but owner-side ' +
     messageRouter: {
       // Simulate ReplicaHandler accepting the dispatch and returning
       // INITIATED — the executor will do the work asynchronously.
-      async deliver() {
+      async deliver(_target, request) {
+        await grantFirstCreateAdmissionFixture(
+          {cdcIntegrationService: cdcService, systemTableCache: cache},
+          request,
+          {targetNodeId: FIXTURE_TARGET_NODE_ID},
+        );
         return buildDeliveryEnvelope({acknowledged: true}, {
           status: ReplicaOperationResponseStatus.INITIATED,
         });

@@ -20,6 +20,7 @@ import {
   WORKFLOW_STEP_TO_STATUS,
 } from '../../src/rebalancer/replica-status.js';
 import {createPlacementBoundTestCoordinator} from './placement-bound-coordinator-fixture.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 
 test('Property 5: ADD Workflow Step Progression', async (t) => {
   await t.test('ADD operation starts at PENDING step', async (t) => {
@@ -71,6 +72,9 @@ test('Property 5: ADD Workflow Step Progression', async (t) => {
 
       for (let i = 0; i < expectedSteps.length; i++) {
         const step = expectedSteps[i];
+        if (step === 'CREATING') {
+          await grantFirstCreateAdmissionFixture(coordinator, operation);
+        }
         await coordinator.updateStep(operation, step);
 
         t.equal(operation.workflowStep, step, `Step is ${step}`);
@@ -103,6 +107,9 @@ test('Property 5: ADD Workflow Step Progression', async (t) => {
             // Progress through steps
             const steps = ['SENDING', 'CREATING', 'SYNCING', 'ACTIVE'];
             for (const step of steps) {
+              if (step === 'CREATING') {
+                await grantFirstCreateAdmissionFixture(coordinator, operation);
+              }
               await coordinator.updateStep(operation, step);
             }
 
@@ -160,6 +167,7 @@ test('Property 5: ADD Workflow Step Progression', async (t) => {
         'SENDING maps to correct status');
 
       // CREATING should change status to creating
+      await grantFirstCreateAdmissionFixture(coordinator, operation);
       await coordinator.updateStep(operation, 'CREATING');
       t.equal(operation.status, ReplicaStatus.CREATING,
         'CREATING maps to creating status');
@@ -227,6 +235,7 @@ test('Property 5: ADD Workflow Step Progression', async (t) => {
 
       // Progress through steps
       await coordinator.updateStep(operation, 'SENDING');
+      await grantFirstCreateAdmissionFixture(coordinator, operation);
       await coordinator.updateStep(operation, 'CREATING');
 
       t.equal(stepChanges.length, 2, 'Two step changes emitted');
@@ -266,6 +275,7 @@ test('Property 5: ADD Workflow Step Progression', async (t) => {
 
       await new Promise((resolve) => setImmediate(resolve));
 
+      await grantFirstCreateAdmissionFixture(coordinator, operation);
       await coordinator.updateStep(operation, 'CREATING');
       const afterCreating = operation.updatedAt;
 

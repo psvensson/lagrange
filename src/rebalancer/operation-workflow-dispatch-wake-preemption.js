@@ -226,6 +226,14 @@ async function reconcileDispatchWakePendingTargetProgress(
   );
 
   if (state === DISPATCH_WAKE_PENDING_TARGET_PROGRESS_STATE.TARGET_PENDING) {
+    if (
+      operation?.workflowStep === WORKFLOW_STEP.PENDING &&
+      !didOperationReconcileAdvanceOrComplete(
+        await context.updateStep(operation, WORKFLOW_STEP.SENDING),
+      )
+    ) {
+      return false;
+    }
     return didOperationReconcileAdvanceOrComplete(
       await context.updateStep(operation, WORKFLOW_STEP.CREATING));
   }

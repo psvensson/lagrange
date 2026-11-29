@@ -128,6 +128,24 @@ function bindPlacementAdmission(coordinator, ledger, ownsLedger = true) {
     }));
   coordinator.registerLedgerPartitionService(ledger.leader);
   attachLedgerPlacementOwner(ledger.leader, coordinator);
+  const gateway = coordinator.controlPlaneSystemTableGateway;
+  if (typeof gateway?.readAuthoritativeRows === 'function') {
+    const baseReadAuthoritativeRows = gateway.readAuthoritativeRows.bind(gateway);
+    gateway.readAuthoritativeRows = async (tableName, ...args) => {
+      const answer = await baseReadAuthoritativeRows(tableName, ...args);
+      if (
+        tableName === SYSTEM_TABLE_NAME.REPLICA_OPERATIONS &&
+        answer?.success === true &&
+        answer.readAuthorityWitness?.servingReplicaId !== ledger.leader.replicaId
+      ) {
+        return {
+          ...answer,
+          readAuthorityWitness: ledger.leader.buildRemoteReadAuthorityWitness(false),
+        };
+      }
+      return answer;
+    };
+  }
   if (!ownsLedger) return;
   const shutdown = coordinator.shutdown.bind(coordinator);
   coordinator.shutdown = async (...args) => {

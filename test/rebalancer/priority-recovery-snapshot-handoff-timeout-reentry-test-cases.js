@@ -1,4 +1,4 @@
-import {workflowFixtureHistory} from './operation-outcome-fixture.js';
+import {buildFirstCreateGrantFixture, workflowFixtureHistory} from './operation-outcome-fixture.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
   registerCase,
@@ -269,6 +269,17 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
+            if (payload?.type === 'CREATE_REPLICA' && typeof operationRows !== 'undefined') {
+              const targetRow = operationRows.get(payload.operationId);
+              if (targetRow) {
+                Object.assign(
+                  targetRow,
+                  buildFirstCreateGrantFixture(payload, {
+                    targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+                  }).rowColumns,
+                );
+              }
+            }
             return buildDeliveryEnvelope({acknowledged: true}, {
               status: TEST_DELIVERY_STATUS_INITIATED,
             });
@@ -419,6 +430,17 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
+            if (payload?.type === 'CREATE_REPLICA' && typeof operationRows !== 'undefined') {
+              const targetRow = operationRows.get(payload.operationId);
+              if (targetRow) {
+                Object.assign(
+                  targetRow,
+                  buildFirstCreateGrantFixture(payload, {
+                    targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+                  }).rowColumns,
+                );
+              }
+            }
             return buildDeliveryEnvelope({acknowledged: true}, {
               status: TEST_DELIVERY_STATUS_INITIATED,
             });
@@ -584,6 +606,17 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
+            if (payload?.type === 'CREATE_REPLICA' && typeof operationRows !== 'undefined') {
+              const targetRow = operationRows.get(payload.operationId);
+              if (targetRow) {
+                Object.assign(
+                  targetRow,
+                  buildFirstCreateGrantFixture(payload, {
+                    targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+                  }).rowColumns,
+                );
+              }
+            }
             return buildDeliveryEnvelope({acknowledged: true}, {
               status: TEST_DELIVERY_STATUS_INITIATED,
             });
@@ -757,6 +790,17 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
+            if (payload?.type === 'CREATE_REPLICA' && typeof operationRows !== 'undefined') {
+              const targetRow = operationRows.get(payload.operationId);
+              if (targetRow) {
+                Object.assign(
+                  targetRow,
+                  buildFirstCreateGrantFixture(payload, {
+                    targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+                  }).rowColumns,
+                );
+              }
+            }
             return buildDeliveryEnvelope({acknowledged: true}, {
               status: TEST_DELIVERY_STATUS_INITIATED,
             });
@@ -1143,6 +1187,17 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
+            if (payload?.type === 'CREATE_REPLICA' && typeof operationRows !== 'undefined') {
+              const targetRow = operationRows.get(payload.operationId);
+              if (targetRow) {
+                Object.assign(
+                  targetRow,
+                  buildFirstCreateGrantFixture(payload, {
+                    targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+                  }).rowColumns,
+                );
+              }
+            }
             return buildDeliveryEnvelope({acknowledged: true}, {
               status: TEST_DELIVERY_STATUS_INITIATED,
             });
@@ -1273,6 +1328,17 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
+            if (payload?.type === 'CREATE_REPLICA' && typeof operationRows !== 'undefined') {
+              const targetRow = operationRows.get(payload.operationId);
+              if (targetRow) {
+                Object.assign(
+                  targetRow,
+                  buildFirstCreateGrantFixture(payload, {
+                    targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+                  }).rowColumns,
+                );
+              }
+            }
             return buildDeliveryEnvelope({acknowledged: true}, {
               status: TEST_DELIVERY_STATUS_INITIATED,
             });
@@ -1464,6 +1530,17 @@ export function registerPriorityRecoverySnapshotHandoffTimeoutReentryTestCases({
         messageRouter: {
           async deliver(target, payload, options) {
             deliveries.push({target, payload, options});
+            if (payload?.type === 'CREATE_REPLICA' && typeof operationRows !== 'undefined') {
+              const targetRow = operationRows.get(payload.operationId);
+              if (targetRow) {
+                Object.assign(
+                  targetRow,
+                  buildFirstCreateGrantFixture(payload, {
+                    targetNodeId: options?.targetNodeId || TEST_TARGET_NODE_ID,
+                  }).rowColumns,
+                );
+              }
+            }
             return buildDeliveryEnvelope({acknowledged: true}, {
               status: TEST_DELIVERY_STATUS_INITIATED,
             });

@@ -918,7 +918,6 @@ test('CL-017(b): zero-row update restores a missing ordinary copy through native
     operation.entityId = partitionId;
     operation.copySourceNodeId = PLACEMENT_NODE.A;
     await repository.persistNewOperation(operation);
-    await stepRetainedLedgerRow(world, operationId, WORKFLOW_STEP.CREATING);
     const sending = await stepRetainedLedgerRow(world, operationId, WORKFLOW_STEP.SENDING);
     const retained = repository.rowToOperation(sending);
     const read = leader.db.prepare('SELECT * FROM replica_operations WHERE operation_id = ?');
@@ -931,7 +930,7 @@ test('CL-017(b): zero-row update restores a missing ordinary copy through native
       t.equal(read.get(operationId), undefined, 'the ledger now has no retained row');
     };
     const repair = () => repository.persistOperationUpdate(retained, {
-      expectedWorkflowStep: WORKFLOW_STEP.CREATING,
+      expectedWorkflowStep: WORKFLOW_STEP.PENDING,
     });
     await loseCommittedRow();
     const restored = await repair();

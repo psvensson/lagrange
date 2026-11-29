@@ -18,6 +18,7 @@ import {
   committedVoterWorld,
   createPlacementBoundTestCoordinator,
 } from './placement-bound-coordinator-fixture.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 
 const PERSISTENCE_PROPERTY_DEFAULT_PARTITION_ID = 'partition';
 const PERSISTENCE_PROPERTY_DEFAULT_REPLICA_SUFFIX = 'r1';
@@ -265,6 +266,9 @@ test('Property 10: Operation Log Persistence', async (t) => {
             const operation = await coordinator.createOperation(request);
             await coordinator.updateStep(operation, 'SENDING');
             const nextStep = move.type === OperationType.REMOVE ? 'STOPPING' : 'CREATING';
+            if (nextStep === 'CREATING') {
+              await grantFirstCreateAdmissionFixture(coordinator, operation);
+            }
             await coordinator.updateStep(operation, nextStep);
 
             const persisted = persistedOperations.get(operation.operationId);

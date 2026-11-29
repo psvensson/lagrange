@@ -41,6 +41,7 @@
  * settlement, which needs a second coordinator over a shared store).
  */
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {MESSAGE_TYPE, WORKFLOW_STEP} from '../../src/constants/index.js';
 import {
@@ -207,13 +208,23 @@ async function createWorld({seed}) {
     enableTimeouts: false,
     replaceWitness: false,
     messageRouter: {
-      async deliver(_target, payload) {
+      async deliver(_target, payload, options) {
         deliveries.push(payload?.[ReplicaOperationField.TYPE] ?? null);
         const answered = witness.answer(payload);
         if (answered) {
           return deliveredReplaceWitnessResponse(answered);
         }
-        return buildDeliveryEnvelope({acknowledged: true}, {status: DELIVERY_INITIATED});
+        if (payload?.[ReplicaOperationField.TYPE] === MESSAGE_TYPE.CREATE_REPLICA) {
+          await grantFirstCreateAdmissionFixture(coordinator, payload, {
+            targetNodeId: NODE_B,
+          });
+        }
+        return buildDeliveryEnvelope({acknowledged: true}, {
+          status: DELIVERY_INITIATED,
+          operationId: payload?.[ReplicaOperationField.OPERATION_ID],
+          replicaId: payload?.[ReplicaOperationField.REPLICA_ID],
+          nodeId: options?.targetNodeId,
+        });
       },
       getConnectionState: () => 'connected',
       pingNode: async () => true,
