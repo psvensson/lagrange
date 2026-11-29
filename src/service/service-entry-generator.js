@@ -228,42 +228,12 @@ export function reduce(partials, argumentsJson) {
 `;
 }
 
-// The service-cell-v2 generic-dispatch entry: every fixed export takes
-// the bound id as its first argument (the ABI sealed by
-// wit/world.wit's service-cell-v2 world) and routes through tables keyed
-// by the explicit descriptor keys (sealed decision 1: identity never
-// comes from Function.name, path, SQL text, or array position). Unknown
-// ids are refused with a typed error, never silently routed. The
-// request handler's call() context routes by the same generated Binding
-// name derivation as the pre-v2 entry.
+// The service-cell-v2 generic-dispatch entry: fixed exports route through
+// tables keyed by explicit descriptor keys and refuse unknown ids typed.
 function entrySourceV2(moduleSpecifier) {
   return `/**
  * GENERATED component entry (lagrange service generate, service-cell-v2
- * generic-dispatch world).
- *
- * This file is the compiler's output, not a hand-authored surface: it
- * exists so the sealed service-cell-v2 world's fixed exports
- * (handle-request(handler, request), run(operation, batch, arguments),
- * reduce(operation, partials, arguments)) can be adapted onto the
- * developer's unmodified lagrange.service.js descriptor tables by
- * explicit id. It statically imports that module graph as ordinary ES
- * modules — no Function serialization, no bundling — so ComponentizeJS
- * resolves the developer's imports itself. Regenerate with \`lagrange
- * service generate\`; do not edit.
- *
- *   - handle-request: id-keyed handler dispatch; the request handler's
- *     \`call()\` routes a declared operation descriptor to the canonical
- *     \`lagrange:cell/context\` call-binding host import under the
- *     deterministically generated Binding name
- *     \`<service>--call--<kebab(operation id)>\`. An unknown handler id
- *     is refused with a typed error, never silently routed.
- *   - run/reduce: id-keyed operation dispatch, WIT rows flattened to
- *     plain records and partials JSON-encoded through the
- *     \`lagrange:cell/call-context\` emit host import. An unknown
- *     operation id is refused with a typed error.
- *
- * The name derivation here mirrors
- * src/service/service-deployment-record-generator.js.
+ * generic-dispatch world). Regenerate with \`lagrange service generate\`.
  */
 import {callBinding} from 'lagrange:cell/context';
 import {emit} from 'lagrange:cell/call-context';
@@ -296,6 +266,8 @@ const UNKNOWN_HANDLER_CODE = 'unknown_handler_id';
 const UNKNOWN_OPERATION_CODE = 'unknown_operation_id';
 const ROUTE_NOT_FOUND_CODE = 'route_not_found';
 const UNDECLARED_OPERATION_CODE = 'undeclared_operation';
+const INVALID_ARGUMENTS_CODE = 'invalid_arguments';
+const FANOUT_BINDING_SENTINEL = 'lagrange--call--fan-out';
 const CALL_BINDING_INFIX = '--call--';
 const CAMEL_TO_KEBAB_BOUNDARY = /([a-z0-9])([A-Z])/gu;
 const KEBAB_BOUNDARY_REPLACEMENT = '$1-$2';
@@ -378,6 +350,50 @@ function resolveBindingNameForOperationRef(operationRef, declaredSet) {
   return generatedCallBindingName(service.name, operationId);
 }
 
+function normalizeFanOutBranches(branches, declaredSet) {
+  if (!Array.isArray(branches) || branches.length === 0) {
+    throw createClientError(
+      INVALID_ARGUMENTS_CODE,
+      'Fan-out requires a non-empty array of branch specifications',
+    );
+  }
+  return branches.map((branch, idx) => {
+    const ref = branch?.target ?? branch?.operation ?? branch?.binding ?? branch?.name;
+    const bindingName = resolveBindingNameForOperationRef(ref, declaredSet);
+    const rawArgs = branch?.arguments !== undefined ?
+      branch.arguments :
+      (branch?.args !== undefined ? branch.args : {});
+    return {
+      argumentsJson: typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs),
+      branchId: typeof branch?.branchId === 'string' && branch.branchId.length > 0 ?
+        branch.branchId :
+        \`branch-\${idx + 1}\`,
+      deadlineMs: branch?.deadlineMs ?? null,
+      name: bindingName,
+    };
+  });
+}
+
+function decodeFanOutResponse(rawResponse, options) {
+  const parsed = JSON.parse(rawResponse);
+  const results = Array.isArray(parsed?.results) ? parsed.results : [];
+  if (parsed?.trace) {
+    Object.defineProperty(results, 'trace', {
+      configurable: false,
+      enumerable: false,
+      value: parsed.trace,
+      writable: false,
+    });
+  }
+  return options?.withTrace === true ?
+    {
+      fanOutGroupId: parsed?.fanOutGroupId ?? null,
+      results,
+      trace: parsed?.trace ?? null,
+    } :
+    results;
+}
+
 function createHandlerContext(handler) {
   const declared = new Set(handler.calls);
   return {
@@ -389,6 +405,19 @@ function createHandlerContext(handler) {
       return JSON.parse(
         callBinding(bindingName, JSON.stringify(callArguments)),
       );
+    },
+    fanOut(branches, options = {}) {
+      const normalizedBranches = normalizeFanOutBranches(branches, declared);
+      const rawResponse = callBinding(
+        FANOUT_BINDING_SENTINEL,
+        JSON.stringify({
+          __lagrangeFanOut: true,
+          branches: normalizedBranches,
+          deadlineMs: options?.deadlineMs ?? null,
+          maxConcurrency: options?.maxConcurrency ?? null,
+        }),
+      );
+      return decodeFanOutResponse(rawResponse, options);
     },
     json: jsonResponse,
   };
@@ -410,7 +439,7 @@ function createFetchEnv(envelope, abortSignal) {
   let closed = false;
   let concurrencyViolated = false;
   let inFlightCalls = 0;
-  const callOperation = async (operationRef, callArguments = {}) => {
+  const runClientHostTurn = async (executeHostCall) => {
     if (closed) {
       throw createClientError(
         REQUEST_CLIENT_CLOSED_CODE,
@@ -424,7 +453,6 @@ function createFetchEnv(envelope, abortSignal) {
         'Concurrent Lagrange client calls are not supported',
       );
     }
-    const bindingName = resolveBindingNameForOperationRef(operationRef, null);
     inFlightCalls += 1;
     try {
       for (let turn = 0; turn < CALL_SETTLE_MICROTASK_TURNS; turn += 1) {
@@ -442,13 +470,12 @@ function createFetchEnv(envelope, abortSignal) {
           'Request-scoped client is closed after handler completion',
         );
       }
-      return JSON.parse(
-        callBinding(bindingName, JSON.stringify(callArguments)),
-      );
+      return executeHostCall();
     } catch (caught) {
       if (caught?.code === REQUEST_CLIENT_CLOSED_CODE ||
           caught?.code === UNSUPPORTED_CONCURRENCY_CODE ||
-          caught?.code === UNDECLARED_OPERATION_CODE) {
+          caught?.code === UNDECLARED_OPERATION_CODE ||
+          caught?.code === INVALID_ARGUMENTS_CODE) {
         throw caught;
       }
       const payload = caught?.payload;
@@ -461,6 +488,27 @@ function createFetchEnv(envelope, abortSignal) {
     } finally {
       inFlightCalls -= 1;
     }
+  };
+  const callOperation = async (operationRef, callArguments = {}) => {
+    const bindingName = resolveBindingNameForOperationRef(operationRef, null);
+    return runClientHostTurn(() => JSON.parse(
+      callBinding(bindingName, JSON.stringify(callArguments)),
+    ));
+  };
+  const fanOutOperation = async (branches, options = {}) => {
+    const normalizedBranches = normalizeFanOutBranches(branches, null);
+    return runClientHostTurn(() => {
+      const rawResponse = callBinding(
+        FANOUT_BINDING_SENTINEL,
+        JSON.stringify({
+          __lagrangeFanOut: true,
+          branches: normalizedBranches,
+          deadlineMs: options?.deadlineMs ?? null,
+          maxConcurrency: options?.maxConcurrency ?? null,
+        }),
+      );
+      return decodeFanOutResponse(rawResponse, options);
+    });
   };
   const closeClient = (suppressUnfinishedError = false) => {
     const pending = inFlightCalls;
@@ -475,8 +523,10 @@ function createFetchEnv(envelope, abortSignal) {
   const env = Object.freeze({
     call: callOperation,
     deadlineMs: envelope.deadlineMs ?? null,
+    fanOut: fanOutOperation,
     lagrange: Object.freeze({
       call: callOperation,
+      fanOut: fanOutOperation,
     }),
     principal: envelope.principal ?? null,
     roles: Object.freeze([...(envelope.roles || [])]),

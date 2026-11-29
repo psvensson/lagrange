@@ -4,6 +4,8 @@ import {test} from 'node:test';
 
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {PartitionResolver} from '../../src/query/partition-resolver.js';
+import {createSqlRequest} from '../../src/query/sql-request.js';
+import {AST_TEMPLATE_KEY_SYMBOL} from '../../src/query/sql-parse-cache.js';
 import {
   PARTICIPANT_TRANSACTION_FAILURE_CODE,
 } from '../../src/partition/partition-participant-transaction-constants.js';
@@ -431,4 +433,226 @@ test('Review Witness 4: BEGIN retries CUTOVER_PAUSED deferral and same-connectio
   const commit2 = await coordinator.commit(sessionId);
   assert.equal(commit2.success, true);
   assert.equal(commit2.transactionId, tx2.transactionId);
+});
+
+function createDeferred() {
+  let resolve;
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return {promise, resolve};
+}
+
+test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes do not block subsequent interactive writes or MANIFEST_FREEZE/PREPARE/DECISION/COMMIT_FANOUT, and drain boundedly at terminal SETTLEMENT and shutdown', async (t) => {
+  const holdWriteOps = createDeferred();
+  const writeOpBatchStarted = createDeferred();
+  let heldBatchCount = 0;
+  const gateway = createTransactionPersistenceGateway({
+    beforeMutation: async (mutation) => {
+      if (mutation.tableName === 'sql_write_operations') {
+        heldBatchCount += 1;
+        writeOpBatchStarted.resolve();
+        await holdWriteOps.promise;
+      }
+    },
+  });
+  t.after(() => gateway.db.close());
+
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    logger: QUIET_LOGGER,
+    controlPlaneSystemTableGateway: gateway,
+    autoStartDistributedTransactionRecovery: false,
+  });
+  t.after(() => engine.shutdown());
+  const coordinator = engine.transactionCoordinator;
+
+  const events = [];
+  const commitFanoutDone = createDeferred();
+  coordinator.beginParticipant = async (_s, pid) => {
+    events.push(`begin:${pid}`);
+  };
+  coordinator.prepareParticipant = async (_s, pid) => {
+    events.push(`prepare:${pid}`);
+    return buildPrepareEvidence(pid);
+  };
+  coordinator.commitParticipant = async (_s, pid) => {
+    events.push(`commit:${pid}`);
+    commitFanoutDone.resolve();
+  };
+
+  const sessionId = 'non-blocking-bookkeeping-sess';
+  const begun = await coordinator.begin(sessionId);
+  assert.equal(begun.success, true);
+
+  // Execute 35 writes: statement 32 triggers a 32-row UPSERT_BATCH on sql_write_operations
+  // which is held by holdWriteOps.promise. Statements 33..35 must complete without waiting
+  // on holdWriteOps because in-flight batches (1) < MAX_IN_FLIGHT_TX_WRITE_OPERATION_BATCHES (4).
+  for (let i = 1; i <= 35; i += 1) {
+    const res = await coordinator.executeWriteStatement(
+      sessionId,
+      {
+        operationId: `nb-op-${i}`,
+        sql: 'UPDATE stock SET quantity = quantity - 1 WHERE item_id = ?',
+        partitionIds: ['stock-p1'],
+      },
+      async () => ({success: true, affectedRows: 1}),
+    );
+    assert.equal(res.success, true);
+  }
+  await writeOpBatchStarted.promise;
+  assert.equal(heldBatchCount, 1, 'first 32-row batch is in flight while statements 33..35 completed');
+  assert.equal(coordinator.inFlightWriteOperationPersists.size, 1);
+
+  // Start COMMIT while holdWriteOps is still held:
+  // freezeParticipantSet flushes the remaining 3 rows (second batch) and MANIFEST_FREEZE,
+  // PREPARE_FANOUT, DECISION, and COMMIT_FANOUT all proceed without waiting for sql_write_operations!
+  let commitSettled = false;
+  const commitPromise = coordinator.commit(sessionId).then((res) => {
+    commitSettled = true;
+    return res;
+  });
+
+  await commitFanoutDone.promise;
+  assert.equal(heldBatchCount, 2, 'second 3-row batch was flushed at freeze');
+  assert.deepEqual(events, ['begin:stock-p1', 'prepare:stock-p1', 'commit:stock-p1'],
+    'MANIFEST_FREEZE, PREPARE_FANOUT, DECISION, and COMMIT_FANOUT all completed while sql_write_operations was still in flight');
+  assert.equal(commitSettled, false,
+    'terminal COMMIT settlement waits for in-flight sql_write_operations batches before resolving');
+
+  holdWriteOps.resolve();
+  const committed = await commitPromise;
+  assert.equal(committed.success, true);
+  assert.equal(commitSettled, true);
+  assert.equal(coordinator.inFlightWriteOperationPersists.size, 0,
+    'all in-flight bookkeeping promises are drained and removed on completion');
+  assert.equal(gateway.rows('sql_write_operations').length, 35);
+});
+
+test('Review Witness 6 (3C): SqlParseCache shares cloneAstValue with _paramMapping and template isolation, and PG SELECT column descriptors are memoized with exact catalog schema validation and DDL invalidation', async (t) => {
+  const tableRows = [
+    {
+      table_id: 'warehouse',
+      table_name: 'warehouse',
+      primaryKey: 'id',
+      partition_key_type: 'INTEGER',
+      active_partition_version: 1,
+      schema: JSON.stringify({
+        tableName: 'warehouse',
+        primaryKey: 'id',
+        columns: [
+          {name: 'id', type: 'INTEGER', primaryKey: true},
+          {name: 'ytd_cents', type: 'INTEGER'},
+        ],
+      }),
+    },
+  ];
+  const partitionRows = [
+    {
+      partition_id: 'warehouse-p1',
+      table_id: 'warehouse',
+      table_name: 'warehouse',
+      partition_version: 1,
+      partition_key_start: null,
+      partition_key_end: null,
+      status: 'active',
+    },
+  ];
+  const cache = createMockSystemCache(tableRows, partitionRows);
+  const resolver = new PartitionResolver(cache, QUIET_LOGGER);
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache: cache,
+    partitionResolver: resolver,
+    logger: QUIET_LOGGER,
+    autoStartDistributedTransactionRecovery: false,
+  });
+  t.after(() => engine.shutdown());
+
+  const receivedParams = [];
+  engine.queryExecutor.executeSelect = async (_ast, _pids, params) => {
+    receivedParams.push([...params]);
+    return {
+      success: true,
+      rows: [{id: params[1], ytd_cents: params[0]}],
+    };
+  };
+
+  // 1. Out-of-order PostgreSQL parameters ($2, $1) test _paramMapping preservation across repeated parseCache clones:
+  const sql = 'SELECT id, ytd_cents FROM warehouse WHERE ytd_cents >= $2 AND id = $1';
+  const descReq = createSqlRequest({
+    statement: sql,
+    parameters: [],
+    tenantId: 'default',
+    sessionId: 'pg-3c-sess',
+    executionMode: 'describe',
+    dialect: 'postgresql',
+  });
+  const described = await engine.executeRequest(descReq);
+  assert.equal(described.success, true);
+  assert.deepEqual(
+    described.columns.map((c) => [c.name, c.oid]),
+    [['id', 23], ['ytd_cents', 23]],
+  );
+
+  // Verify cached AST retains _paramMapping and AST_TEMPLATE_KEY_SYMBOL:
+  const clone1 = engine.parseCache.get(sql, 'postgresql');
+  assert.equal(typeof clone1[AST_TEMPLATE_KEY_SYMBOL], 'string');
+  assert.deepEqual(clone1._paramMapping, [2, 1]);
+  clone1._paramMapping.push(999);
+  clone1.where.left.operator = '<';
+  const clone2 = engine.parseCache.get(sql, 'postgresql');
+  assert.deepEqual(clone2._paramMapping, [2, 1], 'mutating cloned AST does not corrupt cached _paramMapping');
+  assert.equal(clone2.where.left.operator, '>=', 'mutating cloned AST does not corrupt cached WHERE subtree');
+
+  // 2. Execute twice via executeRequest(SQL_STATEMENT): attachPgColumnDescriptors reuses the validated descriptor memo:
+  const execReq1 = createSqlRequest({
+    statement: sql,
+    parameters: [42, 5000],
+    tenantId: 'default',
+    sessionId: 'pg-3c-sess',
+    executionMode: 'sql_statement',
+    dialect: 'postgresql',
+  });
+  const res1 = await engine.executeRequest(execReq1);
+  assert.equal(res1.success, true);
+  assert.equal(res1.columnDescriptors, described.columns,
+    'unchanged catalog schema reuses the frozen columnDescriptors array from describeSqlRequest');
+
+  const execReq2 = createSqlRequest({
+    statement: sql,
+    parameters: [77, 9000],
+    tenantId: 'default',
+    sessionId: 'pg-3c-sess',
+    executionMode: 'sql_statement',
+    dialect: 'postgresql',
+  });
+  const res2 = await engine.executeRequest(execReq2);
+  assert.equal(res2.success, true);
+  assert.equal(res2.columnDescriptors, described.columns);
+  assert.deepEqual(receivedParams, [[5000, 42], [9000, 77]],
+    '_paramMapping reorders [$1, $2] -> [$2, $1] on every execution without double-reordering');
+
+  // 3. When catalog schema changes (e.g., ytd_cents changed from INTEGER to TEXT), memo invalidates automatically:
+  tableRows[0].schema = JSON.stringify({
+    tableName: 'warehouse',
+    primaryKey: 'id',
+    columns: [
+      {name: 'id', type: 'INTEGER', primaryKey: true},
+      {name: 'ytd_cents', type: 'TEXT'},
+    ],
+  });
+  const resAfterSchemaChange = await engine.executeRequest(execReq1);
+  assert.equal(resAfterSchemaChange.success, true);
+  assert.notEqual(resAfterSchemaChange.columnDescriptors, described.columns);
+  assert.deepEqual(
+    resAfterSchemaChange.columnDescriptors.map((c) => [c.name, c.oid]),
+    [['id', 23], ['ytd_cents', 25]],
+    'catalog schema change invalidates descriptor memo and reflects updated TEXT OID (25)',
+  );
+
+  // 4. resetPreparedStatements() clears SqlParseCache:
+  engine.resetPreparedStatements();
+  assert.equal(engine.parseCache.peekReadOnly(sql, 'postgresql'), null,
+    'resetPreparedStatements() clears SqlParseCache');
 });

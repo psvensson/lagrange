@@ -20,7 +20,7 @@ const WITHHELD_DISPATCH_LOG = Object.freeze({
   UNCONFIRMED: 'Withheld dispatch ended: the retained owner did not confirm the row',
   REDRIVE_FAILED: 'Withheld dispatch re-drive failed'});
 
-function retainWithheldDispatch(owner, operation) {
+function retainWithheldDispatch(owner, operation, options = {}) {
   const existing = owner.withheldDispatchByOperationId.get(operation.operationId);
   const wait = {
     createdAt: operation.createdAt,
@@ -29,6 +29,9 @@ function retainWithheldDispatch(owner, operation) {
     awaitingVerdict: true,
     changedRedriven: existing?.createdAt === operation.createdAt &&
       existing.changedRedriven === true,
+    routineCreateRearmWake: options.routineCreateRearmWake === true,
+    cause: options.cause,
+    dispatchWake: options.dispatchWake,
     outcome: null,
   };
   owner.withheldDispatchByOperationId.set(operation.operationId, wait);
@@ -105,6 +108,9 @@ function redriveWithheldDispatch(owner, {operationId, createdAt, verdict}) {
   case WITHHELD_DISPATCH_ANSWER.REDRIVEN:
     return {state, dispatch: owner.dispatchOperation(operationId, {
       ownerTurnPolicy: OPERATION_OWNER_TURN_POLICY.RETAIN,
+      routineCreateRearmWake: wait.routineCreateRearmWake,
+      cause: wait.cause,
+      dispatchWake: wait.dispatchWake,
     }).catch((error) => {
       owner.logger.error(WITHHELD_DISPATCH_LOG.REDRIVE_FAILED,
         {operationId, error: error?.message || String(error)});

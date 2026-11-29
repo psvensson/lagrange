@@ -405,7 +405,6 @@ class ReplicaPlacementOwner {
       readLedgerOperationRowById(this.ledgerPartitionService, operationId);
     if (row) this.seenRowSignatures.set(operationId, rowSignatureOf(row));
   }
-
   // A2: the census after an engaged ledger hold's release; null at stale.
   async submitReleaseIfCopyIdle(census, pass) {
     const held = census.find((row) => row.incomplete &&
@@ -420,7 +419,6 @@ class ReplicaPlacementOwner {
     if (!this.checkpoint(pass, CHECKPOINT.AFTER_HOLD_RELEASE)) return null;
     return readPlacementCensus(this.ledgerPartitionService.db);
   }
-
   // The fence at the admission boundary, in the synchronous turn that reaches
   // raft.propose; the tenure never travels into the command.
   proposeWithinTenure({entryId, body, pass}, propose) {
@@ -435,7 +433,6 @@ class ReplicaPlacementOwner {
     }
     return propose({entryId, body});
   }
-
   // `progress` records what is known of this proposal (handed over, answered).
   async submitPlacementAttempt(attempt, submitFn, pass, progress) {
     const {attemptKey, entryId, body} = attempt;
@@ -465,7 +462,6 @@ class ReplicaPlacementOwner {
       this.ownEntryIds.delete(entryId);
     }
   }
-
   async submitHoldRelease(operationId, pass) {
     if (!this.checkpoint(pass, CHECKPOINT.BEFORE_HOLD_RELEASE)) return null;
     const attempt = this.resolveAttempt(ENTRY_KIND_RELEASE, operationId, operationId,
@@ -478,7 +474,6 @@ class ReplicaPlacementOwner {
     return fresh === null ? answer : this.submitPlacementAttempt(fresh,
       this.releasePlacementHold, pass, createProposalProgress());
   }
-
   // A4, and A4' (a retained attempt the ledger refused is admitted afresh).
   async submitCandidateAdmission(candidate, buildStatement, pass, progress) {
     const intentKey = moveIntentKeyOf(candidate.partitionId, candidate.move);
@@ -498,13 +493,11 @@ class ReplicaPlacementOwner {
     this.checkpoint(pass, CHECKPOINT.AFTER_READMISSION);
     return freshAnswer;
   }
-
   submitAdmission(statement) {
     return this.submitCandidateAdmission({partitionId: statement.partitionId,
       move: statement.moves[0]}, () => statement,
     directSubmissionRecord(this.observation, this.custody), createProposalProgress());
   }
-
   // The custody's one leadership-start reconciliation (synchronous).
   reconcileUnresolvedAttemptsOnLeadershipStart(census, pass) {
     this.recordSeenOperationSignatures();
@@ -519,7 +512,6 @@ class ReplicaPlacementOwner {
   canAdmitRemove(candidate, pass) {
     return canAdmitRemoveUnderPass(this, candidate, pass);
   }
-
   readStorageExcludedTargets(nodeInput, nowMs) {
     const excluded = new Map();
     if (!this.storageAccountingService) return excluded;
@@ -530,7 +522,6 @@ class ReplicaPlacementOwner {
     }
     return excluded;
   }
-
   readPartitionPlacementRows() {
     const servicesByPartition = new Map();
     for (const row of this.systemTableCache.getAll(TABLES.SERVICES)) {
@@ -542,7 +533,6 @@ class ReplicaPlacementOwner {
     }
     return {partitionRows: this.systemTableCache.getAll(TABLES.PARTITIONS), servicesByPartition};
   }
-
   readPassPartitionInputs(busyPartitions, promotedByPartition, diagnostics) {
     const {partitionRows, servicesByPartition} = this.readPartitionPlacementRows();
     const inputsByPartition = new Map();
@@ -564,7 +554,6 @@ class ReplicaPlacementOwner {
     }
     return inputsByPartition;
   }
-
   evaluatePassPartition(partitionId, input, targetInputs, previousContext, retainContext) {
     const {replicationFactor, replicaRows, isBusy} = input;
     const context = previousContext ? {...previousContext, ...targetInputs} :
@@ -574,7 +563,6 @@ class ReplicaPlacementOwner {
       {partitionId, isBusy, evaluation, deficitContext: context} :
       {partitionId, isBusy, evaluation};
   }
-
   evaluatePassPartitions(inputsByPartition, nodeInput, saturatedTargetNodeIds,
     storageExcludedTargets, targetCapacityRanker = null, preliminary = null,
     retainContext = false) {
@@ -598,15 +586,25 @@ class ReplicaPlacementOwner {
     if (!COPY_MOVE_TYPES.has(candidate.move.type)) return candidate.move.targetNodeId;
     return candidate.move.copySourceNodeId;
   }
+  shouldReevaluateCopyTarget(candidate, saturatedTargets, occupancy, budgetSnapshot) {
+    if (!COPY_MOVE_TYPES.has(candidate.move.type)) return false;
+    const targetNodeId = candidate.move.targetNodeId;
+    return saturatedTargets.has(targetNodeId) ||
+      Boolean(budgetSnapshot && occupancy?.byTarget.get(targetNodeId));
+  }
   reevaluateSaturatedTarget(candidate, inputsByPartition, nodeInput, saturatedTargets,
-    storageExcludedTargets, targetCapacityRanker = null) {
-    if (!COPY_MOVE_TYPES.has(candidate.move.type) ||
-        !saturatedTargets.has(candidate.move.targetNodeId)) return candidate;
+    storageExcludedTargets, targetCapacityRanker, occupancy, budgetSnapshot) {
+    if (!this.shouldReevaluateCopyTarget(candidate, saturatedTargets, occupancy, budgetSnapshot)) {
+      return candidate;
+    }
+    const ranker = buildTargetCapacityRanker(
+      budgetSnapshot, nodeInput.eligibility.eligibleNodeIds) || targetCapacityRanker || null;
     const input = inputsByPartition.get(candidate.partitionId);
     const reevaluated = evaluatePartitionDeficit({
       partitionId: candidate.partitionId, replicationFactor: input.replicationFactor,
       replicaRows: input.replicaRows, eligibility: nodeInput.eligibility,
-      saturatedTargetNodeIds: saturatedTargets, storageExcludedTargets, targetCapacityRanker,
+      saturatedTargetNodeIds: saturatedTargets, storageExcludedTargets,
+      targetCapacityRanker: ranker,
     });
     return reevaluated.state === PLACEMENT_DEFICIT_STATE.CANDIDATE ? reevaluated.candidate : null;
   }
@@ -661,7 +659,8 @@ class ReplicaPlacementOwner {
       return null;
     }
     const candidate = this.reevaluateSaturatedTarget(rawCandidate, inputsByPartition,
-      nodeInput, saturatedTargets, storageExcludedTargets, targetCapacityRanker);
+      nodeInput, saturatedTargets, storageExcludedTargets, targetCapacityRanker,
+      occupancy, budgetSnapshot);
     if (candidate === null) {
       pass.decisionDiagnostics?.disposition(rawCandidate.partitionId,
         DISPOSITION.SATURATED_TARGET_REEVALUATION);

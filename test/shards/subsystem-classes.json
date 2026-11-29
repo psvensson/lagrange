@@ -9,26 +9,26 @@
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 232,
+    "distributed-harness": 233,
     "examples-e2e": 8,
     "pgwire-compat": 28,
     "placement-rebalance": 314,
     "query-sql": 246,
     "release-packaging": 15,
     "runtime-primitives": 24,
-    "services-runtime": 160,
+    "services-runtime": 161,
     "solver-tooling": 7,
     "storage-partition": 277,
     "storage-raft": 170,
     "test-infrastructure": 177,
     "transactions": 19,
     "transport-messaging": 123,
-    "wasm-toolchain": 74
+    "wasm-toolchain": 75
   },
-  "censusSize": 2901,
-  "digest": "fnv1a32-3fbcb391",
+  "censusSize": 2904,
+  "digest": "fnv1a32-3c0f75bf",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-e30e24be",
+  "observationDigest": "fnv1a32-ff637380",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1079,6 +1079,7 @@
     "test/distributed/harness/__tests__/scale-evidence-contract.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-certification.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-config.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-discovery.test.js": "distributed-harness",
@@ -2690,6 +2691,7 @@
     "test/service/request-cell-call-bridge.test.js": "services-runtime",
     "test/service/request-cell-http-adapter.test.js": "services-runtime",
     "test/service/retained-read-view-generation-custody.test.js": "services-runtime",
+    "test/service/scenario-b-compiled-risk-decision-journey.test.js": "services-runtime",
     "test/service/service-compiler-editor-typings.test.js": "services-runtime",
     "test/service/service-consensus-creation-intent.test.js": "services-runtime",
     "test/service/service-consensus-creation-recovery.integration.test.js": "services-runtime",
@@ -2879,6 +2881,7 @@
     "test/wasm-service/runtime-descriptor-validator.test.js": "wasm-toolchain",
     "test/wasm-service/runtime-service-replica-handle.test.js": "wasm-toolchain",
     "test/wasm-service/safety-interval.test.js": "wasm-toolchain",
+    "test/wasm-service/scenario-b-concurrent-fanout-abi.test.js": "wasm-toolchain",
     "test/wasm-service/service-cell-v2-world-abi.test.js": "wasm-toolchain",
     "test/wasm-service/service-cell-world-abi.test.js": "wasm-toolchain",
     "test/wasm-service/service-compiler-module-shape-spike.test.js": "wasm-toolchain",
@@ -8162,7 +8165,12 @@
         "test/distributed/harness/scale-evidence-contract.js",
         "test/distributed/harness/scaleout-node-rf-comparison-static-web.js",
         "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-rtt-working-set-static-web.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/harness/scenario-c-comparison-static-web.js",
         "test/distributed/harness/scenario-host-topology.js",
         "test/distributed/harness/scenario-outcome.js",
@@ -8203,7 +8211,8 @@
         "test/distributed/scenarios/scenario-a-retryable-conflict-lagrange.js",
         "test/distributed/scenarios/scenario-a-semantic-proof-journey.js",
         "test/distributed/scenarios/scenario-a-stock-level-lagrange.js",
-        "test/distributed/scenarios/scenario-a-visibility-lagrange.js"
+        "test/distributed/scenarios/scenario-a-visibility-lagrange.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data",
@@ -9198,13 +9207,19 @@
         "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/run-benchmark-workload.js",
         "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
-        "test/distributed/scenarios/scenario-a-semantic-proof-journey.js"
+        "test/distributed/scenarios/scenario-a-semantic-proof-journey.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data",
@@ -9287,13 +9302,19 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/package-lock.json",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -9338,13 +9359,19 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/package-lock.json",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -9397,12 +9424,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -9419,10 +9452,16 @@
       "files": [
         "Dockerfile",
         "package.json",
+        "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/diagnostics/source-fingerprint.js",
         "src/topology/node-host-identity.js",
-        "test/distributed/config/local.json"
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js"
+      ],
+      "directories": [
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/comparative-benchmark-runner-campaign.test.js": {
@@ -9451,12 +9490,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -9497,12 +9542,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "src"
@@ -9556,12 +9607,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -9577,9 +9634,15 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-manifest.test.js": {
       "files": [
         "Dockerfile",
+        "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/topology/node-host-identity.js",
-        "test/distributed/config/local.json"
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js"
+      ],
+      "directories": [
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/comparative-benchmark-runner-record-owner.test.js": {
@@ -9612,12 +9675,18 @@
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/raw-observation-record.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -10161,12 +10230,18 @@
         "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/run-benchmark-workload.js",
         "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison",
@@ -10636,12 +10711,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison/forensic",
@@ -10679,12 +10760,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "src"
@@ -10712,12 +10799,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "src"
@@ -10745,12 +10838,18 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "src",
@@ -10971,6 +11070,64 @@
         "LAGRANGE_SCENARIO_A_PAYMENT_EVIDENCE_PATH",
         "LAGRANGE_SCENARIO_A_STOCK_LEVEL_EVIDENCE_PATH",
         "LAGRANGE_SCENARIO_A_VISIBILITY_EVIDENCE_PATH"
+      ]
+    },
+    "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": {
+      "files": [
+        "Dockerfile",
+        "README.md",
+        "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/gcp-warm-session-measurements.json",
+        "data/tidb-comparison/history.ndjson",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/multi-system-matrix.json",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/README.md",
+        "docs/benchmarks/tidb-comparison-progress.html",
+        "docs/benchmarks/tidb-comparison-progress.md",
+        "docs/benchmarks/tidb-comparison-progress.svg",
+        "docs/benchmarks/tidb-scenario-b-comparison.svg",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-oltp-attempt-capture.js",
+        "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
+        "test/distributed/harness/benchmark-operation-outcome.js",
+        "test/distributed/harness/benchmark-scenario-a-run.js",
+        "test/distributed/harness/benchmark-workload-dispatch.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/oltp-baseline-dataset.js",
+        "test/distributed/harness/oltp-baseline-transaction-executor.js",
+        "test/distributed/harness/oltp-baseline-workload.js",
+        "test/distributed/harness/oltp-error-classification.js",
+        "test/distributed/harness/oltp-open-loop-step-owner.js",
+        "test/distributed/harness/oltp-paired-retry-owner.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
+        "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
+        "test/distributed/harness/raw-observation-campaign-specs.js",
+        "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
+        "test/distributed/reference-client/lagrange-oltp-adapter.js",
+        "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
+        "test/distributed/reference-client/oltp-state-snapshot-shared.js",
+        "test/distributed/reference-client/postgresql-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+      ],
+      "directories": [
+        "data/tidb-comparison",
+        "data/tidb-comparison/forensic",
+        "docs/benchmarks",
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/scenario-certification.test.js": {
@@ -11494,12 +11651,18 @@
         "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/run-benchmark-workload.js",
         "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/oltp-state-snapshot-shared.js",
         "test/distributed/reference-client/postgresql-oltp-adapter.js",
         "test/distributed/reference-client/tidb-oltp-adapter.js",
-        "test/distributed/reference-client/tidb-oltp-state-snapshot.js"
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
         "data/tidb-comparison",
@@ -31534,11 +31697,6 @@
         "src/constants/unified-service-lifecycle.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/service/request-binding-route-resolver.js"
-      ]
-    },
-    "test/service/request-cell-call-bridge.test.js": {
-      "files": [
-        "src/service/request-cell-call-bridge.js"
       ]
     },
     "test/service/retained-read-view-generation-custody.test.js": {

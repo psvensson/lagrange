@@ -20,8 +20,11 @@ import {
   createCallRoutingFailure,
   recordInvocationExecutionStarted,
 } from '../../src/service/call-cell-routing-contract.js';
-import {createRequestCellCallBridge} from
-  '../../src/service/request-cell-call-bridge.js';
+import {
+  REQUEST_CALL_BRIDGE_FANOUT_BINDING_NAME,
+  REQUEST_CALL_BRIDGE_TRACE_STATUS,
+  createRequestCellCallBridge,
+} from '../../src/service/request-cell-call-bridge.js';
 
 const SECURITY_CONTEXT = Object.freeze({
   principal: 'app-1',
@@ -382,3 +385,275 @@ test('bridged-call retryability is the call contract\'s retrySafe',
       t.equal(error?.retryable, retrySafe, `${label}: retryable=${retrySafe}`);
     }
   });
+
+const MERCHANT_TARGET = 'merchant-risk--call--evaluate-merchant';
+const DEVICE_TARGET = 'device-risk--call--evaluate-device';
+const RELATED_TARGET = 'related-account-risk--call--evaluate-related-account';
+
+test('3-way concurrent fan-out executes overlapping branches with barrier, ' +
+  'child identities, and bounded slot indices', async (t) => {
+  let enteredCount = 0;
+  let releaseBarrier;
+  const allEntered = new Promise((resolve) => {
+    releaseBarrier = resolve;
+  });
+  let clockMs = 1000;
+  const collaborators = makeCollaborators({
+    getOutboundCallPolicy: async () => resolvedPolicy([
+      TARGET_NAME,
+      MERCHANT_TARGET,
+      DEVICE_TARGET,
+      RELATED_TARGET,
+    ]),
+    invoke: async (request) => {
+      enteredCount += 1;
+      clockMs += 5;
+      if (enteredCount === 3) {
+        releaseBarrier();
+      }
+      await allEntered;
+      clockMs += 10;
+      return JSON.stringify({
+        childCallId: request.invocationId,
+        slotIndex: request.childCallMetadata?.slotIndex,
+        target: request.name,
+      });
+    },
+  });
+
+  const bridge = makeBridge(collaborators, {
+    maxFanOutConcurrency: 3,
+    nowProvider: () => clockMs,
+  });
+  const outcome = await bridge.invokeFanOut(makeBridgeCall({
+    branches: [
+      {
+        argumentsJson: '{"merchantId":"mer-1"}',
+        branchId: 'merchant',
+        name: MERCHANT_TARGET,
+      },
+      {
+        argumentsJson: '{"deviceId":"dev-1"}',
+        branchId: 'device',
+        name: DEVICE_TARGET,
+      },
+      {
+        argumentsJson: '{"relatedAccountId":"rel-1"}',
+        branchId: 'related-account',
+        name: RELATED_TARGET,
+      },
+    ],
+  }));
+
+  t.equal(outcome.results.length, 3, 'all 3 branch results returned');
+  t.equal(outcome.trace.maxConcurrentInFlight, 3,
+    'all 3 child branches were in flight concurrently');
+  t.equal(outcome.trace.overlappingExecutionProven, true,
+    'overlapping [startedAtMs, completedAtMs] spans proven');
+  t.same(
+    outcome.results.map((r) => r.childCallId),
+    [
+      `${OUTER_INVOCATION_ID}#call-1`,
+      `${OUTER_INVOCATION_ID}#call-2`,
+      `${OUTER_INVOCATION_ID}#call-3`,
+    ],
+    'deterministic child invocation ids allocated',
+  );
+  t.same(
+    outcome.results.map((r) => r.slotIndex),
+    [0, 1, 2],
+    'bounded concurrency slot indices 0..2 allocated',
+  );
+  bridge.completeInvocation(OUTER_INVOCATION_ID);
+  const retainedTrace = bridge.getInvocationTrace(OUTER_INVOCATION_ID);
+  t.equal(retainedTrace?.maxConcurrentObserved, 3);
+  t.equal(retainedTrace?.totalAllocatedCalls, 3);
+});
+
+test('fan-out wire envelope over bridge.invoke dispatches concurrently and ' +
+  'preserves sequential prerequisite ordering', async (t) => {
+  let clockMs = 5000;
+  const collaborators = makeCollaborators({
+    getOutboundCallPolicy: async () => resolvedPolicy([
+      TARGET_NAME,
+      MERCHANT_TARGET,
+      DEVICE_TARGET,
+      RELATED_TARGET,
+    ]),
+    invoke: async (request) => {
+      clockMs += 10;
+      await Promise.resolve();
+      clockMs += 10;
+      return JSON.stringify({
+        invocationId: request.invocationId,
+        name: request.name,
+      });
+    },
+  });
+  const bridge = makeBridge(collaborators, {
+    maxFanOutConcurrency: 3,
+    nowProvider: () => clockMs,
+  });
+
+  // Stage 1: sequential account stage (#call-1)
+  const stage1Raw = await bridge.invoke(makeBridgeCall({
+    argumentsJson: '{"accountId":"acc-4"}',
+    name: TARGET_NAME,
+  }));
+  const stage1 = JSON.parse(stage1Raw);
+  t.equal(stage1.invocationId, `${OUTER_INVOCATION_ID}#call-1`);
+
+  // Stage 2: 3-way concurrent fan-out via guest wire sentinel (#call-2..#call-4)
+  const fanOutRaw = await bridge.invoke(makeBridgeCall({
+    argumentsJson: JSON.stringify({
+      __lagrangeFanOut: true,
+      branches: [
+        {argumentsJson: '{"merchantId":"mer-4"}', name: MERCHANT_TARGET},
+        {argumentsJson: '{"deviceId":"dev-4"}', name: DEVICE_TARGET},
+        {argumentsJson: '{"relatedAccountId":"rel-4"}', name: RELATED_TARGET},
+      ],
+    }),
+    name: REQUEST_CALL_BRIDGE_FANOUT_BINDING_NAME,
+  }));
+  const fanOut = JSON.parse(fanOutRaw);
+  t.equal(fanOut.results.length, 3);
+  t.same(
+    fanOut.results.map((r) => r.invocationId),
+    [
+      `${OUTER_INVOCATION_ID}#call-2`,
+      `${OUTER_INVOCATION_ID}#call-3`,
+      `${OUTER_INVOCATION_ID}#call-4`,
+    ],
+  );
+  const fullTrace = bridge.getInvocationTrace(OUTER_INVOCATION_ID);
+  t.equal(fullTrace.branchTraces.length, 4);
+  const accountSpan = fullTrace.branchTraces[0];
+  for (const childSpan of fullTrace.branchTraces.slice(1)) {
+    t.ok(
+      accountSpan.completedAtMs <= childSpan.startedAtMs,
+      'sequential account stage completed before fan-out branch started',
+    );
+  }
+  bridge.completeInvocation(OUTER_INVOCATION_ID);
+});
+
+test('fan-out refuses undeclared target or concurrency bound excess ' +
+  'before dispatching any branch', async (t) => {
+  const collaborators = makeCollaborators({
+    getOutboundCallPolicy: async () => resolvedPolicy([
+      MERCHANT_TARGET,
+      DEVICE_TARGET,
+    ]),
+  });
+  const bridge = makeBridge(collaborators, {maxFanOutConcurrency: 3});
+
+  // 1. Third branch undeclared -> zero branches dispatched
+  const undeclaredErr = await captureRefusal(bridge.invokeFanOut(makeBridgeCall({
+    branches: [
+      {argumentsJson: '{}', name: MERCHANT_TARGET},
+      {argumentsJson: '{}', name: DEVICE_TARGET},
+      {argumentsJson: '{}', name: UNDECLARED_NAME},
+    ],
+  })));
+  t.equal(undeclaredErr?.code, HOST_CALL_ERROR_CODE.TARGET_NOT_ALLOWED);
+  t.equal(collaborators.observed.invocations.length, 0,
+    'no sibling branch is dispatched when any branch fails policy check');
+
+  // 2. Branch count > maxFanOutConcurrency -> refused before dispatch
+  const boundErr = await captureRefusal(bridge.invokeFanOut(makeBridgeCall({
+    branches: [
+      {argumentsJson: '{}', name: MERCHANT_TARGET},
+      {argumentsJson: '{}', name: DEVICE_TARGET},
+      {argumentsJson: '{}', name: MERCHANT_TARGET},
+      {argumentsJson: '{}', name: DEVICE_TARGET},
+    ],
+  })));
+  t.equal(boundErr?.code, HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
+  t.equal(collaborators.observed.invocations.length, 0,
+    'no branch is dispatched when concurrency bound is exceeded');
+});
+
+test('fan-out branch failure and per-child timeout deterministically ' +
+  'cancel and tear down in-flight siblings', async (t) => {
+  const observedSignals = [];
+  const collaborators = makeCollaborators({
+    getOutboundCallPolicy: async () => resolvedPolicy([
+      MERCHANT_TARGET,
+      DEVICE_TARGET,
+      RELATED_TARGET,
+    ]),
+    invoke: async (request) => {
+      observedSignals.push({
+        name: request.name,
+        signal: request.signal,
+      });
+      if (request.name === DEVICE_TARGET) {
+        await Promise.resolve();
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED,
+          INNER_SECRET_MESSAGE,
+        );
+      }
+      // Sibling branches wait indefinitely until cancelled by group teardown
+      return new Promise(() => {});
+    },
+  });
+  const bridge = makeBridge(collaborators, {maxFanOutConcurrency: 3});
+  const error = await captureRefusal(bridge.invokeFanOut(makeBridgeCall({
+    branches: [
+      {argumentsJson: '{}', branchId: 'merchant', name: MERCHANT_TARGET},
+      {argumentsJson: '{}', branchId: 'device', name: DEVICE_TARGET},
+      {argumentsJson: '{}', branchId: 'related', name: RELATED_TARGET},
+    ],
+  })));
+  t.equal(error?.code, HOST_CALL_ERROR_CODE.TARGET_FAILED);
+  t.equal(observedSignals.length, 3);
+  t.equal(observedSignals[0].signal?.aborted, true,
+    'sibling branch 1 signal aborted on branch 2 failure');
+  t.equal(observedSignals[2].signal?.aborted, true,
+    'sibling branch 3 signal aborted on branch 2 failure');
+
+  const trace = bridge.getInvocationTrace(OUTER_INVOCATION_ID);
+  t.equal(trace.inFlight, 0, 'all slots released after deterministic teardown');
+  const statuses = Object.fromEntries(
+    trace.branchTraces.map((b) => [b.branchId, b.status]),
+  );
+  t.same(statuses, {
+    device: REQUEST_CALL_BRIDGE_TRACE_STATUS.FAILED,
+    merchant: REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED,
+    related: REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED,
+  });
+
+  // Per-child deadline timeout tears down slower siblings
+  const timeoutBridge = makeBridge(
+    makeCollaborators({
+      getOutboundCallPolicy: async () => resolvedPolicy([
+        MERCHANT_TARGET,
+        DEVICE_TARGET,
+      ]),
+      invoke: async () => new Promise(() => {}),
+    }),
+    {maxFanOutConcurrency: 3},
+  );
+  const timeoutErr = await captureRefusal(timeoutBridge.invokeFanOut(
+    makeBridgeCall({
+      branches: [
+        {
+          argumentsJson: '{}',
+          branchId: 'slow-merchant',
+          deadlineMs: Date.now() + 2000,
+          name: MERCHANT_TARGET,
+        },
+        {
+          argumentsJson: '{}',
+          branchId: 'tight-device',
+          deadlineMs: Date.now() + 25,
+          name: DEVICE_TARGET,
+        },
+      ],
+    }, {invocationId: 'req-timeout-fanout-1'}),
+  ));
+  t.equal(timeoutErr?.code, HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED);
+  const timeoutTrace = timeoutBridge.getInvocationTrace('req-timeout-fanout-1');
+  t.equal(timeoutTrace.inFlight, 0, 'all slots torn down on branch timeout');
+});

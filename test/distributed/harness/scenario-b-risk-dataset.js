@@ -2,42 +2,85 @@ import {createHash} from 'node:crypto';
 
 const stringTrim = Function.call.bind(String.prototype.trim);
 const stringSlice = Function.call.bind(String.prototype.slice);
+const stringPadStart = Function.call.bind(String.prototype.padStart);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayMap = Function.call.bind(Array.prototype.map);
+const objectFreeze = Object.freeze;
 
 const SCENARIO_B_ID = 'tidb-distributed-risk-decision';
 
-const SCENARIO_B_DATA_PROFILE = Object.freeze({
+const SCENARIO_B_DATA_PROFILE = objectFreeze({
   SMOKE: 'smoke',
   RISK: 'risk',
   HEAVY_CORRELATION: 'heavy-correlation',
+  HEAVY_WORKING_SET: 'heavy-working-set',
 });
 
-const SCENARIO_B_GRAPH_SHAPE = Object.freeze({
+const SCENARIO_B_GRAPH_SHAPE = objectFreeze({
   LOCAL_ONLY: 'local-only',
   ONE_REMOTE_STAGE: 'one-remote-stage',
   SEQUENTIAL: 'sequential',
   FAN_OUT: 'fan-out',
 });
 
-const SCENARIO_B_GRAPH_SHAPE_LADDER = Object.freeze([
-  SCENARIO_B_GRAPH_SHAPE.LOCAL_ONLY, SCENARIO_B_GRAPH_SHAPE.ONE_REMOTE_STAGE,
-  SCENARIO_B_GRAPH_SHAPE.SEQUENTIAL, SCENARIO_B_GRAPH_SHAPE.FAN_OUT,
+const SCENARIO_B_GRAPH_SHAPE_LADDER = objectFreeze([
+  SCENARIO_B_GRAPH_SHAPE.LOCAL_ONLY,
+  SCENARIO_B_GRAPH_SHAPE.ONE_REMOTE_STAGE,
+  SCENARIO_B_GRAPH_SHAPE.SEQUENTIAL,
+  SCENARIO_B_GRAPH_SHAPE.FAN_OUT,
 ]);
 
-const PROFILES = Object.freeze({
-  [SCENARIO_B_DATA_PROFILE.SMOKE]: Object.freeze({
-    profileId: 'smoke', entityCount: 4, eventsPerAccount: 16, eventsPerMerchant: 12,
-    eventsPerDevice: 10, eventsPerRelatedAccount: 8, logicalBytesPerEventRow: 128,
+const FORBIDDEN_PRODUCT_REQUEST_FIELDS = objectFreeze([
+  'expectedGraphShape',
+  'expectedStageDigests',
+  'expectedDecision',
+  'oracleDigest',
+  'oracle',
+  'stageDigests',
+  'stages',
+]);
+
+const PROFILES = objectFreeze({
+  [SCENARIO_B_DATA_PROFILE.SMOKE]: objectFreeze({
+    profileId: 'smoke',
+    entityCount: 4,
+    eventsPerAccount: 16,
+    eventsPerMerchant: 12,
+    eventsPerDevice: 10,
+    eventsPerRelatedAccount: 8,
+    logicalBytesPerEventRow: 128,
+    payloadBytesPerEventRow: 64,
   }),
-  [SCENARIO_B_DATA_PROFILE.RISK]: Object.freeze({
-    profileId: 'risk', entityCount: 8, eventsPerAccount: 64, eventsPerMerchant: 48,
-    eventsPerDevice: 40, eventsPerRelatedAccount: 32, logicalBytesPerEventRow: 256,
+  [SCENARIO_B_DATA_PROFILE.RISK]: objectFreeze({
+    profileId: 'risk',
+    entityCount: 8,
+    eventsPerAccount: 64,
+    eventsPerMerchant: 48,
+    eventsPerDevice: 40,
+    eventsPerRelatedAccount: 32,
+    logicalBytesPerEventRow: 256,
+    payloadBytesPerEventRow: 160,
   }),
-  [SCENARIO_B_DATA_PROFILE.HEAVY_CORRELATION]: Object.freeze({
-    profileId: 'heavy-correlation', entityCount: 12, eventsPerAccount: 160,
-    eventsPerMerchant: 120, eventsPerDevice: 96, eventsPerRelatedAccount: 64,
+  [SCENARIO_B_DATA_PROFILE.HEAVY_CORRELATION]: objectFreeze({
+    profileId: 'heavy-correlation',
+    entityCount: 12,
+    eventsPerAccount: 240,
+    eventsPerMerchant: 160,
+    eventsPerDevice: 120,
+    eventsPerRelatedAccount: 80,
     logicalBytesPerEventRow: 512,
+    payloadBytesPerEventRow: 384,
+  }),
+  [SCENARIO_B_DATA_PROFILE.HEAVY_WORKING_SET]: objectFreeze({
+    profileId: 'heavy-working-set',
+    entityCount: 12,
+    eventsPerAccount: 480,
+    eventsPerMerchant: 320,
+    eventsPerDevice: 240,
+    eventsPerRelatedAccount: 160,
+    logicalBytesPerEventRow: 1024,
+    payloadBytesPerEventRow: 860,
   }),
 });
 
@@ -51,88 +94,224 @@ function getScenarioBProfileConfig(profileId = 'smoke') {
   return cfg;
 }
 
-function resolveAccountEventRisk(shapeIndex, eIdx) {
-  if (shapeIndex === 1) {
-    return {riskPoints: 100, flagged: eIdx === 0 ? 1 : 0, crossEntityAlert: 0};
+function buildDeterministicEventPayload(prefix, seed, entityIdx, eventIdx, targetBytes) {
+  const safeBytes = Math.max(32, Number(targetBytes) || 64);
+  const blockSeed = `${prefix}:${seed}:${entityIdx}:${eventIdx}:`;
+  const digestHex = createHash('sha256').update(blockSeed).digest('hex');
+  const unit = `${blockSeed}${digestHex}|`;
+  const repeatCount = Math.ceil(safeBytes / unit.length);
+  return stringSlice(unit.repeat(repeatCount), 0, safeBytes);
+}
+
+function computePayloadChecksumBps(eventPayload) {
+  let acc = 0;
+  for (let i = 0; i < eventPayload.length; i += 1) {
+    acc = (acc * 33 + eventPayload.charCodeAt(i)) % 10007;
   }
-  if (shapeIndex === 2) {
-    return {riskPoints: 120, flagged: eIdx < 2 ? 1 : 0, crossEntityAlert: 0};
-  }
-  if (shapeIndex === 3) {
-    return {riskPoints: 400, flagged: 1, crossEntityAlert: 1};
-  }
-  return {riskPoints: 5, flagged: 0, crossEntityAlert: 0};
+  return acc;
+}
+
+/**
+ * Distributes a deterministic target risk-point budget across `totalEvents`
+ * rows while incorporating each row's actual `payloadChecksum` contribution,
+ * so that:
+ * 1. Every event row's deterministic payload content contributes to the
+ *    integer/fixed-point sum (skipping rows or ignoring payload content changes
+ *    `sumRiskPoints`, `scoreBps`, and `stageDigest`).
+ * 2. Increasing `totalEvents` in larger working-set profiles never causes
+ *    cumulative `scoreBps` to cross into a different graph-shape branch.
+ */
+function distributeEventRiskPoints(targetTotalPoints, totalEvents, eventIdx, payloadChecksum) {
+  const baseShare = Math.floor(targetTotalPoints / totalEvents);
+  const remainder = targetTotalPoints % totalEvents;
+  const share = baseShare + (eventIdx < remainder ? 1 : 0);
+  // Bounded deterministic perturbation in {0, 1} from actual payload content
+  // on the first 8 rows so total stays inside the branch window.
+  const payloadBonus = eventIdx < 8 ? (payloadChecksum % 2) : 0;
+  return share + payloadBonus;
+}
+
+function resolveAccountTargetBudget(shapeIndex) {
+  // Branch rules in oracle:
+  // - local-only (0): scoreBps < 1000
+  // - one-remote-stage (1): 1000 <= scoreBps < 5000, crossEntityAlertCount === 0
+  // - sequential (2): 1000 <= scoreBps < 5000, crossEntityAlertCount === 0
+  // - fan-out (3): scoreBps >= 5000, crossEntityAlertCount > 0
+  if (shapeIndex === 1) return {targetPoints: 1600, flaggedLimit: 1, alertLimit: 0};
+  if (shapeIndex === 2) return {targetPoints: 2200, flaggedLimit: 2, alertLimit: 0};
+  if (shapeIndex === 3) return {targetPoints: 6800, flaggedLimit: 4, alertLimit: 2};
+  return {targetPoints: 240, flaggedLimit: 0, alertLimit: 0};
 }
 
 function appendAccountEvents(accountEvents, idNum, accountId, shapeIndex, cfg, seed, idx) {
-  for (let eIdx = 0; eIdx < cfg.eventsPerAccount; eIdx += 1) {
-    const {riskPoints, flagged, crossEntityAlert} = resolveAccountEventRisk(shapeIndex, eIdx);
-    accountEvents.push(Object.freeze({
+  const budget = resolveAccountTargetBudget(shapeIndex);
+  const count = cfg.eventsPerAccount;
+  let totalContentBytes = 0;
+  for (let eIdx = 0; eIdx < count; eIdx += 1) {
+    const eventPayload = buildDeterministicEventPayload(
+      'acc', seed, idx, eIdx, cfg.payloadBytesPerEventRow,
+    );
+    const payloadChecksum = computePayloadChecksumBps(eventPayload);
+    const riskPoints = distributeEventRiskPoints(
+      budget.targetPoints, count, eIdx, payloadChecksum,
+    );
+    const flagged = eIdx < budget.flaggedLimit ? 1 : 0;
+    const crossEntityAlert = eIdx < budget.alertLimit ? 1 : 0;
+    const contentBytes = Buffer.byteLength(eventPayload, 'utf8') + 64;
+    totalContentBytes += contentBytes;
+    accountEvents.push(objectFreeze({
       eventId: `ae-${idNum}-${eIdx + 1}`,
       accountId,
-      amountCents: 1000 + ((seed + idx * 31 + eIdx * 17) % 9000),
+      amountCents: 1000 + ((seed + idx * 31 + eIdx * 17 + (payloadChecksum % 97)) % 9000),
       riskPoints,
       flagged,
       crossEntityAlert,
-      byteSize: cfg.logicalBytesPerEventRow,
+      payloadChecksum,
+      eventPayload,
+      byteSize: contentBytes,
     }));
   }
+  return totalContentBytes;
 }
 
 function appendMerchantEvents(merchantEvents, idNum, merchantId, shapeIndex, cfg, seed, idx) {
+  // Merchant branch rule:
+  // - one-remote-stage (1): merchantStage.scoreBps < 2000
+  // - sequential (2) / fan-out (3): merchantStage.scoreBps >= 2000
   const isHighRisk = shapeIndex === 2 || shapeIndex === 3;
-  const merchantRisk = isHighRisk ? 200 : 10;
-  const chargeback = isHighRisk ? 1 : 0;
-  for (let eIdx = 0; eIdx < cfg.eventsPerMerchant; eIdx += 1) {
-    merchantEvents.push(Object.freeze({
+  const targetPoints = isHighRisk ? 2800 : 360;
+  const chargebackLimit = isHighRisk ? 3 : 0;
+  const count = cfg.eventsPerMerchant;
+  let totalContentBytes = 0;
+  for (let eIdx = 0; eIdx < count; eIdx += 1) {
+    const eventPayload = buildDeterministicEventPayload(
+      'mer', seed, idx, eIdx, cfg.payloadBytesPerEventRow,
+    );
+    const payloadChecksum = computePayloadChecksumBps(eventPayload);
+    const riskPoints = distributeEventRiskPoints(targetPoints, count, eIdx, payloadChecksum);
+    const chargebackFlag = eIdx < chargebackLimit ? 1 : 0;
+    const contentBytes = Buffer.byteLength(eventPayload, 'utf8') + 64;
+    totalContentBytes += contentBytes;
+    merchantEvents.push(objectFreeze({
       eventId: `me-${idNum}-${eIdx + 1}`,
       merchantId,
-      amountCents: 2000 + ((seed + idx * 19 + eIdx * 13) % 5000),
-      riskPoints: merchantRisk,
-      chargebackFlag: chargeback,
-      byteSize: cfg.logicalBytesPerEventRow,
+      amountCents: 2000 + ((seed + idx * 19 + eIdx * 13 + (payloadChecksum % 89)) % 5000),
+      riskPoints,
+      chargebackFlag,
+      payloadChecksum,
+      eventPayload,
+      byteSize: contentBytes,
     }));
   }
+  return totalContentBytes;
 }
 
-function appendDeviceEvents(deviceEvents, idNum, deviceId, shapeIndex, cfg) {
-  const devRisk = shapeIndex >= 2 ? 150 : 15;
-  const devFail = shapeIndex >= 2 ? 1 : 0;
-  for (let eIdx = 0; eIdx < cfg.eventsPerDevice; eIdx += 1) {
-    deviceEvents.push(Object.freeze({
+function appendDeviceEvents(deviceEvents, idNum, deviceId, shapeIndex, cfg, seed, idx) {
+  const isHighRisk = shapeIndex >= 2;
+  const targetPoints = isHighRisk ? 1800 : 200;
+  const failLimit = isHighRisk ? 2 : 0;
+  const count = cfg.eventsPerDevice;
+  let totalContentBytes = 0;
+  for (let eIdx = 0; eIdx < count; eIdx += 1) {
+    const eventPayload = buildDeterministicEventPayload(
+      'dev', seed, idx, eIdx, cfg.payloadBytesPerEventRow,
+    );
+    const payloadChecksum = computePayloadChecksumBps(eventPayload);
+    const riskPoints = distributeEventRiskPoints(targetPoints, count, eIdx, payloadChecksum);
+    const failedAuthCount = eIdx < failLimit ? 1 : 0;
+    const contentBytes = Buffer.byteLength(eventPayload, 'utf8') + 64;
+    totalContentBytes += contentBytes;
+    deviceEvents.push(objectFreeze({
       eventId: `de-${idNum}-${eIdx + 1}`,
       deviceId,
-      riskPoints: devRisk,
-      failedAuthCount: devFail,
-      byteSize: cfg.logicalBytesPerEventRow,
+      riskPoints,
+      failedAuthCount,
+      payloadChecksum,
+      eventPayload,
+      byteSize: contentBytes,
     }));
   }
+  return totalContentBytes;
 }
 
 function appendRelatedAccountEvents(
-  relatedAccountEvents,
-  idNum,
-  relatedAccountId,
-  shapeIndex,
-  cfg,
+  relatedAccountEvents, idNum, relatedAccountId, shapeIndex, cfg, seed, idx,
 ) {
-  const relRisk = shapeIndex === 3 ? 250 : 10;
-  const relFlag = shapeIndex === 3 ? 1 : 0;
-  for (let eIdx = 0; eIdx < cfg.eventsPerRelatedAccount; eIdx += 1) {
-    relatedAccountEvents.push(Object.freeze({
+  const isHighRisk = shapeIndex === 3;
+  const targetPoints = isHighRisk ? 2200 : 160;
+  const flagLimit = isHighRisk ? 2 : 0;
+  const count = cfg.eventsPerRelatedAccount;
+  let totalContentBytes = 0;
+  for (let eIdx = 0; eIdx < count; eIdx += 1) {
+    const eventPayload = buildDeterministicEventPayload(
+      'rel', seed, idx, eIdx, cfg.payloadBytesPerEventRow,
+    );
+    const payloadChecksum = computePayloadChecksumBps(eventPayload);
+    const riskPoints = distributeEventRiskPoints(targetPoints, count, eIdx, payloadChecksum);
+    const flagged = eIdx < flagLimit ? 1 : 0;
+    const contentBytes = Buffer.byteLength(eventPayload, 'utf8') + 64;
+    totalContentBytes += contentBytes;
+    relatedAccountEvents.push(objectFreeze({
       eventId: `re-${idNum}-${eIdx + 1}`,
       relatedAccountId,
-      riskPoints: relRisk,
-      flagged: relFlag,
-      byteSize: cfg.logicalBytesPerEventRow,
+      riskPoints,
+      flagged,
+      payloadChecksum,
+      eventPayload,
+      byteSize: contentBytes,
     }));
   }
+  return totalContentBytes;
+}
+
+function resolvePositiveIntOption(value, fallback, min = 1) {
+  return Number.isInteger(value) && value >= min ? value : fallback;
+}
+
+function resolveNonNegativeIntOption(value, fallback) {
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+function resolveNonEmptyString(primary, secondary, fallback) {
+  if (typeof primary === 'string' && primary !== '') return primary;
+  if (typeof secondary === 'string' && secondary !== '') return secondary;
+  return fallback;
+}
+
+function resolveEffectiveProfileConfig(profileId, options = {}) {
+  const base = getScenarioBProfileConfig(profileId);
+  const eventsPerAccount = resolvePositiveIntOption(
+    options.eventsPerAccount, base.eventsPerAccount,
+  );
+  const eventsPerMerchant = resolvePositiveIntOption(
+    options.eventsPerMerchant, base.eventsPerMerchant,
+  );
+  const eventsPerDevice = resolvePositiveIntOption(
+    options.eventsPerDevice, base.eventsPerDevice,
+  );
+  const eventsPerRelatedAccount = resolvePositiveIntOption(
+    options.eventsPerRelatedAccount, base.eventsPerRelatedAccount,
+  );
+  const payloadBytesPerEventRow = resolvePositiveIntOption(
+    options.payloadBytesPerEventRow, base.payloadBytesPerEventRow, 32,
+  );
+  const entityCount = resolvePositiveIntOption(options.entityCount, base.entityCount, 4);
+  return objectFreeze({
+    ...base,
+    entityCount,
+    eventsPerAccount,
+    eventsPerMerchant,
+    eventsPerDevice,
+    eventsPerRelatedAccount,
+    payloadBytesPerEventRow,
+    logicalBytesPerEventRow: payloadBytesPerEventRow + 64,
+  });
 }
 
 function generateScenarioBRiskDataset(options = {}) {
-  const profileId = options.profileId || 'smoke';
+  const profileId = options.profileId || options.profile || 'smoke';
   const seed = Number.isInteger(options.seed) ? options.seed : 20261030;
-  const cfg = getScenarioBProfileConfig(profileId);
+  const cfg = resolveEffectiveProfileConfig(profileId, options);
 
   const accounts = [];
   const accountEvents = [];
@@ -142,6 +321,7 @@ function generateScenarioBRiskDataset(options = {}) {
   const deviceEvents = [];
   const relatedAccounts = [];
   const relatedAccountEvents = [];
+  let logicalContentBytes = 0;
 
   for (let idx = 0; idx < cfg.entityCount; idx += 1) {
     const idNum = idx + 1;
@@ -152,26 +332,34 @@ function generateScenarioBRiskDataset(options = {}) {
     const deviceId = `dev-${idNum}`;
     const relatedAccountId = `rel-${idNum}`;
 
-    accounts.push(Object.freeze({accountId, relatedAccountId, expectedGraphShape}));
-    merchants.push(Object.freeze({merchantId, categoryCode: (idx + seed) % 10}));
-    devices.push(Object.freeze({deviceId, osFamily: idx % 2 === 0 ? 'linux' : 'ios'}));
-    relatedAccounts.push(Object.freeze({relatedAccountId, linkedAccountId: accountId}));
+    accounts.push(objectFreeze({accountId, relatedAccountId, expectedGraphShape}));
+    merchants.push(objectFreeze({merchantId, categoryCode: (idx + seed) % 10}));
+    devices.push(objectFreeze({deviceId, osFamily: idx % 2 === 0 ? 'linux' : 'ios'}));
+    relatedAccounts.push(objectFreeze({relatedAccountId, linkedAccountId: accountId}));
 
-    appendAccountEvents(accountEvents, idNum, accountId, shapeIndex, cfg, seed, idx);
-    appendMerchantEvents(merchantEvents, idNum, merchantId, shapeIndex, cfg, seed, idx);
-    appendDeviceEvents(deviceEvents, idNum, deviceId, shapeIndex, cfg);
-    appendRelatedAccountEvents(relatedAccountEvents, idNum, relatedAccountId, shapeIndex, cfg);
+    logicalContentBytes += appendAccountEvents(
+      accountEvents, idNum, accountId, shapeIndex, cfg, seed, idx,
+    );
+    logicalContentBytes += appendMerchantEvents(
+      merchantEvents, idNum, merchantId, shapeIndex, cfg, seed, idx,
+    );
+    logicalContentBytes += appendDeviceEvents(
+      deviceEvents, idNum, deviceId, shapeIndex, cfg, seed, idx,
+    );
+    logicalContentBytes += appendRelatedAccountEvents(
+      relatedAccountEvents, idNum, relatedAccountId, shapeIndex, cfg, seed, idx,
+    );
   }
 
-  const tables = Object.freeze({
-    accounts: Object.freeze(accounts),
-    accountEvents: Object.freeze(accountEvents),
-    merchants: Object.freeze(merchants),
-    merchantEvents: Object.freeze(merchantEvents),
-    devices: Object.freeze(devices),
-    deviceEvents: Object.freeze(deviceEvents),
-    relatedAccounts: Object.freeze(relatedAccounts),
-    relatedAccountEvents: Object.freeze(relatedAccountEvents),
+  const tables = objectFreeze({
+    accounts: objectFreeze(accounts),
+    accountEvents: objectFreeze(accountEvents),
+    merchants: objectFreeze(merchants),
+    merchantEvents: objectFreeze(merchantEvents),
+    devices: objectFreeze(devices),
+    deviceEvents: objectFreeze(deviceEvents),
+    relatedAccounts: objectFreeze(relatedAccounts),
+    relatedAccountEvents: objectFreeze(relatedAccountEvents),
   });
 
   const totalEventRows = accountEvents.length + merchantEvents.length +
@@ -179,7 +367,18 @@ function generateScenarioBRiskDataset(options = {}) {
   const totalEntityRows = accounts.length + merchants.length +
     devices.length + relatedAccounts.length;
   const totalRows = totalEntityRows + totalEventRows;
-  const totalLogicalBytes = totalEventRows * cfg.logicalBytesPerEventRow;
+  const serializedTableJsonBytes = Buffer.byteLength(JSON.stringify(tables), 'utf8');
+
+  const tableRowCounts = objectFreeze({
+    accounts: accounts.length,
+    accountEvents: accountEvents.length,
+    merchants: merchants.length,
+    merchantEvents: merchantEvents.length,
+    devices: devices.length,
+    deviceEvents: deviceEvents.length,
+    relatedAccounts: relatedAccounts.length,
+    relatedAccountEvents: relatedAccountEvents.length,
+  });
 
   const datasetSha256 = createHash('sha256').update(JSON.stringify({
     scenarioId: SCENARIO_B_ID,
@@ -188,21 +387,40 @@ function generateScenarioBRiskDataset(options = {}) {
     tables,
   })).digest('hex');
 
-  return Object.freeze({
+  return objectFreeze({
     scenarioId: SCENARIO_B_ID,
     profileId: cfg.profileId,
     seed,
     profileConfig: cfg,
     tables,
-    tableStats: Object.freeze({
-      totalEntityRows, totalEventRows, totalRows, totalLogicalBytes,
+    tableRowCounts,
+    tableStats: objectFreeze({
+      totalEntityRows,
+      totalEventRows,
+      totalRows,
+      totalLogicalBytes: logicalContentBytes,
+      logicalContentBytes,
+      serializedTableJsonBytes,
+    }),
+    dataAccounting: objectFreeze({
+      logicalContentBytes,
+      serializedTableJsonBytes,
+      verifiedLoadedData: objectFreeze({
+        status: 'unverified',
+        verifiedRowCount: null,
+        verifiedLogicalBytes: null,
+        verifiedChecksumSha256: null,
+      }),
+      physicalStorageBytes: null,
+      observedScannedBytes: null,
+      transmittedBytes: null,
     }),
     datasetSha256,
   });
 }
 
 function resolveCandidateAccounts(dataset, rawShape) {
-  if (!rawShape || rawShape === 'aggregate-mix') {
+  if (!rawShape || rawShape === 'aggregate-mix' || rawShape === 'main' || rawShape === 'smoke') {
     return dataset.tables.accounts;
   }
   if (!arrayIncludes(SCENARIO_B_GRAPH_SHAPE_LADDER, rawShape)) {
@@ -214,23 +432,155 @@ function resolveCandidateAccounts(dataset, rawShape) {
   );
 }
 
-function buildPlanRequests(candidateAccounts, requestCount) {
+/**
+ * Strips any harness-only expectation or oracle properties from a request so
+ * that product adapters and wire payloads receive ONLY decision inputs.
+ */
+function toScenarioBProductRequestPayload(request, options = {}) {
+  if (!request || typeof request !== 'object') {
+    throw new Error('Scenario B request must be an object');
+  }
+  const phase = options.phase || request.phase || 'measurement';
+  const seq = resolveNonNegativeIntOption(request.sequenceIndex, 0);
+  const workerId = resolvePositiveIntOption(
+    options.workerId, resolvePositiveIntOption(request.workerId, 1),
+  );
+  const requestId = resolveNonEmptyString(options.requestId, request.requestId, 'req-1');
+  const defaultInv = `${phase}-inv-${stringPadStart(String(seq + 1), 4, '0')}`;
+  const invocationId = resolveNonEmptyString(
+    options.invocationId, request.invocationId, defaultInv,
+  );
+  const defaultIdem = `${phase}-idem-${requestId}-${invocationId}`;
+  const idempotencyKey = resolveNonEmptyString(
+    options.idempotencyKey, request.idempotencyKey, defaultIdem,
+  );
+  return objectFreeze({
+    requestId,
+    invocationId,
+    idempotencyKey,
+    phase,
+    workerId,
+    sequenceIndex: seq,
+    accountId: request.accountId,
+    merchantId: request.merchantId,
+    deviceId: request.deviceId,
+    relatedAccountId: request.relatedAccountId,
+    amountCents: request.amountCents,
+  });
+}
+
+function assertScenarioBProductRequestClean(payload) {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Scenario B product request payload must be an object');
+  }
+  for (let i = 0; i < FORBIDDEN_PRODUCT_REQUEST_FIELDS.length; i += 1) {
+    const field = FORBIDDEN_PRODUCT_REQUEST_FIELDS[i];
+    if (Object.hasOwn(payload, field)) {
+      throw new Error(
+        `Scenario B product request payload must not contain harness expectation field "${field}"`,
+      );
+    }
+  }
+  return true;
+}
+
+function buildPlanRequests(candidateAccounts, requestCount, workers = 2) {
   const requests = [];
+  const productRequests = [];
+  const harnessExpectations = {};
   for (let i = 0; i < requestCount; i += 1) {
     const acc = candidateAccounts[i % candidateAccounts.length];
     const idNum = stringSlice(acc.accountId, 4);
-    requests.push(Object.freeze({
-      requestId: `req-${i + 1}`,
+    const requestId = `req-${i + 1}`;
+    const invocationId = `meas-inv-${stringPadStart(String(i + 1), 4, '0')}`;
+    const idempotencyKey = `meas-idem-${requestId}-${invocationId}`;
+    const workerId = (i % Math.max(1, workers)) + 1;
+    const amountCents = 1500 + ((i * 37) % 4000);
+    const productReq = toScenarioBProductRequestPayload({
+      requestId,
+      invocationId,
+      idempotencyKey,
+      phase: 'measurement',
+      workerId,
       sequenceIndex: i,
       accountId: acc.accountId,
       merchantId: `mer-${idNum}`,
       deviceId: `dev-${idNum}`,
       relatedAccountId: acc.relatedAccountId,
-      amountCents: 1500 + ((i * 37) % 4000),
+      amountCents,
+    });
+    productRequests.push(productReq);
+    harnessExpectations[requestId] = objectFreeze({
+      requestId,
+      invocationId,
+      idempotencyKey,
+      expectedGraphShape: acc.expectedGraphShape,
+    });
+    requests.push(objectFreeze({
+      ...productReq,
       expectedGraphShape: acc.expectedGraphShape,
     }));
   }
-  return requests;
+  return {
+    requests: objectFreeze(requests),
+    productRequests: objectFreeze(productRequests),
+    harnessExpectations: objectFreeze(harnessExpectations),
+  };
+}
+
+function buildWarmupRequests(candidateAccounts, warmupCount, workers = 2) {
+  const warmupRequests = [];
+  const warmupExpectations = {};
+  for (let i = 0; i < warmupCount; i += 1) {
+    const acc = candidateAccounts[i % candidateAccounts.length];
+    const idNum = stringSlice(acc.accountId, 4);
+    const requestId = `warmup-req-${i + 1}`;
+    const invocationId = `warmup-inv-${stringPadStart(String(i + 1), 4, '0')}`;
+    const idempotencyKey = `warmup-idem-${requestId}-${invocationId}`;
+    const workerId = (i % Math.max(1, workers)) + 1;
+    const amountCents = 1200 + ((i * 29) % 3500);
+    const productReq = toScenarioBProductRequestPayload({
+      requestId,
+      invocationId,
+      idempotencyKey,
+      phase: 'warmup',
+      workerId,
+      sequenceIndex: i,
+      accountId: acc.accountId,
+      merchantId: `mer-${idNum}`,
+      deviceId: `dev-${idNum}`,
+      relatedAccountId: acc.relatedAccountId,
+      amountCents,
+    });
+    warmupRequests.push(productReq);
+    warmupExpectations[requestId] = objectFreeze({
+      requestId,
+      invocationId,
+      idempotencyKey,
+      expectedGraphShape: acc.expectedGraphShape,
+    });
+  }
+  return {
+    warmupRequests: objectFreeze(warmupRequests),
+    warmupExpectations: objectFreeze(warmupExpectations),
+  };
+}
+
+function computeWorkloadPlanSha256(datasetSha256, targetGraphShape, productRequests) {
+  return createHash('sha256').update(JSON.stringify({
+    scenarioId: SCENARIO_B_ID,
+    datasetSha256,
+    targetGraphShape,
+    productRequests: arrayMap(productRequests, (r) => ({
+      requestId: r.requestId,
+      invocationId: r.invocationId,
+      accountId: r.accountId,
+      merchantId: r.merchantId,
+      deviceId: r.deviceId,
+      relatedAccountId: r.relatedAccountId,
+      amountCents: r.amountCents,
+    })),
+  })).digest('hex');
 }
 
 function buildScenarioBWorkloadPlan(options = {}) {
@@ -238,41 +588,54 @@ function buildScenarioBWorkloadPlan(options = {}) {
     throw new Error('options.dataset with datasetSha256 is required');
   }
   const dataset = options.dataset;
-  const requestCount = Number.isInteger(options.requestCount) && options.requestCount > 0 ?
-    options.requestCount :
-    8;
+  const requestCount = resolvePositiveIntOption(options.requestCount, 8);
+  const warmupCount = resolveNonNegativeIntOption(options.warmupCount, Math.min(4, requestCount));
+  const workers = resolvePositiveIntOption(options.workers, 2);
   const rawShape = typeof options.targetGraphShape === 'string' ?
-    stringTrim(options.targetGraphShape) :
-    '';
+    stringTrim(options.targetGraphShape) : '';
 
   const candidateAccounts = resolveCandidateAccounts(dataset, rawShape);
-  const requests = buildPlanRequests(candidateAccounts, requestCount);
+  const {requests, productRequests, harnessExpectations} = buildPlanRequests(
+    candidateAccounts, requestCount, workers,
+  );
+  const {warmupRequests, warmupExpectations} = buildWarmupRequests(
+    candidateAccounts, warmupCount, workers,
+  );
 
   const targetGraphShape = rawShape || 'aggregate-mix';
-  const workloadPlanSha256 = createHash('sha256').update(JSON.stringify({
-    scenarioId: SCENARIO_B_ID,
-    datasetSha256: dataset.datasetSha256,
-    targetGraphShape,
-    requests,
-  })).digest('hex');
+  const workloadPlanSha256 = computeWorkloadPlanSha256(
+    dataset.datasetSha256, targetGraphShape, productRequests,
+  );
+  const warmupPlanSha256 = warmupRequests.length === 0 ? null :
+    createHash('sha256').update(JSON.stringify(warmupRequests)).digest('hex');
 
-  return Object.freeze({
+  return objectFreeze({
     scenarioId: SCENARIO_B_ID,
     profileId: dataset.profileId,
     datasetSha256: dataset.datasetSha256,
     targetGraphShape,
+    workers,
     requestCount: requests.length,
-    requests: Object.freeze(requests),
+    warmupCount: warmupRequests.length,
+    requests,
+    productRequests,
+    warmupRequests,
+    harnessExpectations,
+    warmupExpectations,
+    warmupPlanSha256,
     workloadPlanSha256,
   });
 }
 
 export {
-  SCENARIO_B_ID,
+  FORBIDDEN_PRODUCT_REQUEST_FIELDS,
   SCENARIO_B_DATA_PROFILE,
   SCENARIO_B_GRAPH_SHAPE,
   SCENARIO_B_GRAPH_SHAPE_LADDER,
-  getScenarioBProfileConfig,
-  generateScenarioBRiskDataset,
+  SCENARIO_B_ID,
+  assertScenarioBProductRequestClean,
   buildScenarioBWorkloadPlan,
+  generateScenarioBRiskDataset,
+  getScenarioBProfileConfig,
+  toScenarioBProductRequestPayload,
 };

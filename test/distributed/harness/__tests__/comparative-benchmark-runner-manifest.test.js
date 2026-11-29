@@ -59,10 +59,18 @@ test('manifest: the smoke workload is the workload dispatch owner\'s', () => {
   assert.equal(manifest().plan.workloadProfileId, 'scenario-a-smoke-v1');
 });
 
-test('manifest: two PostgreSQL arms in one campaign are refused', () => {
+test('manifest: multiple PostgreSQL configurations run together without system collision, ' +
+  'while duplicate targetIds are refused', () => {
+  const built = buildComparativeCampaignManifest({campaignId: 'bench-m-1',
+    profile: COMPARATIVE_SMOKE_PROFILE, targets: ['pg-single-primary',
+      'pg-patroni-sync-ha-rf3']});
+  assert.equal(built.runs.length, 2);
+  assert.deepEqual(arrayMap(built.runs, (r) => r.targetId), [
+    'pg-single-primary', 'pg-patroni-sync-ha-rf3',
+  ]);
   assert.throws(() => buildComparativeCampaignManifest({campaignId: 'bench-m-1',
     profile: COMPARATIVE_SMOKE_PROFILE, targets: ['pg-single-primary',
-      'pg-patroni-sync-ha-rf3']}), /duplicates/u);
+      'pg-single-primary']}), /duplicate configuration target/u);
 });
 
 test('D12/D22: runs carry no unobserved knobs; they are all Scenario A smoke', () => {
@@ -89,7 +97,7 @@ test('manifest: frozen and digested; any change changes the digest', () => {
 
 test('manifest: an unknown target is refused', () => {
   assert.throws(() => buildComparativeCampaignManifest({campaignId: 'bench-m-1',
-    profile: COMPARATIVE_SMOKE_PROFILE, targets: ['citus-sql-service']}),
+    profile: COMPARATIVE_SMOKE_PROFILE, targets: ['unknown-comparative-target']}),
   /unknown comparative target/u);
 });
 

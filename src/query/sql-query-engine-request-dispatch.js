@@ -35,6 +35,91 @@ const STATEMENT_LOG_LIMIT = 100;
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_STRING = 'string';
+const AST_PG_DESCRIPTION_MEMO_SYMBOL = Symbol.for(
+  'lagrange.sqlParseCache.pgDescriptionMemo',
+);
+
+function readImmutableTableSchemaToken(tableInfo) {
+  if (typeof tableInfo?.schema_definition === LOCAL_STR_STRING &&
+      tableInfo.schema_definition.length > 0) {
+    return tableInfo.schema_definition;
+  }
+  if (typeof tableInfo?.schema === LOCAL_STR_STRING &&
+      tableInfo.schema.length > 0) {
+    return tableInfo.schema;
+  }
+  return null;
+}
+
+function isPgDescriptionMemoCurrent(memo, resolveTableInfo) {
+  if (!memo || !Array.isArray(memo.tableSchemaSnapshots)) {
+    return false;
+  }
+  for (let index = 0; index < memo.tableSchemaSnapshots.length; index += 1) {
+    const [tableName, expectedToken] = memo.tableSchemaSnapshots[index];
+    const currentToken = readImmutableTableSchemaToken(
+      resolveTableInfo(tableName),
+    );
+    if (currentToken === null || currentToken !== expectedToken) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resolveValidatedPostgresStatementDescription(
+  engine,
+  sql,
+  parsedAst,
+  paramTypes = [],
+  allowMemo = true,
+) {
+  const resolveTableInfo = (tableName) =>
+    engine.queryExecutor.resolveTableInfo(tableName);
+  const canMemoize =
+    allowMemo === true &&
+    parsedAst !== null &&
+    typeof parsedAst === LOCAL_STR_OBJECT &&
+    (!Array.isArray(paramTypes) || paramTypes.length === 0);
+  if (canMemoize &&
+      isPgDescriptionMemoCurrent(
+        parsedAst[AST_PG_DESCRIPTION_MEMO_SYMBOL],
+        resolveTableInfo,
+      )) {
+    return parsedAst[AST_PG_DESCRIPTION_MEMO_SYMBOL].description;
+  }
+  const tableSchemaSnapshots = [];
+  let allTablesCarryImmutableToken = canMemoize;
+  const description = describePostgresSqlStatement({
+    sql,
+    paramTypes,
+    parsedAst,
+    resolveTableSchema: (tableName) => {
+      const tableInfo = resolveTableInfo(tableName);
+      if (allTablesCarryImmutableToken) {
+        const token = readImmutableTableSchemaToken(tableInfo);
+        if (token === null) {
+          allTablesCarryImmutableToken = false;
+        } else {
+          tableSchemaSnapshots.push(Object.freeze([tableName, token]));
+        }
+      }
+      return tableInfo;
+    },
+  });
+  if (allTablesCarryImmutableToken) {
+    Object.defineProperty(parsedAst, AST_PG_DESCRIPTION_MEMO_SYMBOL, {
+      value: Object.freeze({
+        description,
+        tableSchemaSnapshots: Object.freeze(tableSchemaSnapshots),
+      }),
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return description;
+}
 
 const {
   ADAPTER_ERROR_MSG,
@@ -440,13 +525,13 @@ class SQLQueryEngineRequestDispatch extends
     }
     let descriptionResult;
     try {
-      descriptionResult = describePostgresSqlStatement({
-        sql: sqlRequest.statement,
-        paramTypes: sqlRequest.parameters,
-        parsedAst: statementCheck.ast ?? null,
-        resolveTableSchema: (tableName) =>
-          this.queryExecutor.resolveTableInfo(tableName),
-      });
+      descriptionResult = resolveValidatedPostgresStatementDescription(
+        this,
+        sqlRequest.statement,
+        statementCheck.ast ?? null,
+        sqlRequest.parameters,
+        !isExplainDistributed,
+      );
     } catch (error) {
       descriptionResult = {
         success: false,
@@ -504,12 +589,13 @@ class SQLQueryEngineRequestDispatch extends
         PARSER_DIALECT.POSTGRESQL,
       ) :
       null;
-    const description = describePostgresSqlStatement({
-      sql: sqlRequest.statement,
+    const description = resolveValidatedPostgresStatementDescription(
+      this,
+      sqlRequest.statement,
       parsedAst,
-      resolveTableSchema: (tableName) =>
-        this.queryExecutor.resolveTableInfo(tableName),
-    });
+      [],
+      executedType === QUERY_AST_TYPE.SELECT,
+    );
     return cloneResultWithMetadata(result, {
       columnDescriptors: description.columns,
     });

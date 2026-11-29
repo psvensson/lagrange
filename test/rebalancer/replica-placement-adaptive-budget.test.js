@@ -203,88 +203,61 @@ function seededServiceRows(partitionId, nodeId = 'n1') {
 
 test('Scenario 11 & 3 & 4 & 10: small operating window (2 or 3) grows under constrained demand, holds when idle, reduces on congestion, and deduplicates multiple failures from one congestion episode', () => {
   const config = normalizeWindowConfig({
-    initialLimit: 2,
-    minLimit: 1,
-    maxLimit: 5,
-    additiveIncrease: 1,
-    multiplicativeDecrease: 0.75,
-    minAdjustIntervalMs: 1_000,
-    requiredHealthySamplesAfterDecrease: 2,
+    initialLimit: 2, minLimit: 1, maxLimit: 5, additiveIncrease: 1,
+    multiplicativeDecrease: 0.75, minAdjustIntervalMs: 1_000, requiredHealthySamplesAfterDecrease: 2,
   });
-
-  // 1. At initial window = 2, healthy and constrained (occupancy=2, waiting=3) -> grows to 3:
   const step1 = decideAdaptiveResourceWindow(
-    null,
-    healthyObs(1_000),
-    {occupancy: 2, waitingDemandCount: 3, nowMs: 1_000},
-    config,
+    null, healthyObs(1_000), {occupancy: 2, waitingDemandCount: 3, nowMs: 1_000}, config,
   );
   assert.equal(step1.action, ACTION.INCREASE);
   assert.equal(step1.reason, REASON.HEALTHY_BUDGET_CONSTRAINED_DEMAND);
   assert.equal(step1.limit, 3);
 
-  // 2. Scenario 4 (Idle / unconstrained): occupancy=1 < limit=3 or waiting=0 -> holds at 3:
   const stepIdle = decideAdaptiveResourceWindow(
-    step1.nextState,
-    healthyObs(2_500),
-    {occupancy: 1, waitingDemandCount: 0, nowMs: 2_500},
-    config,
+    step1.nextState, healthyObs(2_500), {occupancy: 1, waitingDemandCount: 0, nowMs: 2_500}, config,
   );
   assert.equal(stepIdle.action, ACTION.HOLD);
   assert.equal(stepIdle.reason, REASON.WORKLOAD_IDLE_OR_UNCONSTRAINED);
   assert.equal(stepIdle.limit, 3);
 
-  // 3. Scenario 11 (Small window reduction from 3 -> 2): disk write latency congestion at t=3000:
   const stepCongested1 = decideAdaptiveResourceWindow(
     stepIdle.nextState,
     healthyObs(3_000, {writeLatencyMs: 180, congestionEpochId: 'disk-stall-1'}),
-    {occupancy: 3, waitingDemandCount: 4, nowMs: 3_000},
-    config,
+    {occupancy: 3, waitingDemandCount: 4, nowMs: 3_000}, config,
   );
   assert.equal(stepCongested1.action, ACTION.DECREASE);
   assert.equal(stepCongested1.reason, REASON.STORAGE_WRITE_LATENCY_CONGESTION);
   assert.equal(stepCongested1.limit, 2);
 
-  // 4. Scenario 10 (Several failures share one congestion cause 'disk-stall-1'):
-  // Repeated observations in the same congestion episode must NOT collapse the window to 1:
   const stepSameEpisode = decideAdaptiveResourceWindow(
     stepCongested1.nextState,
     healthyObs(3_200, {writeLatencyMs: 210, congestionEpochId: 'disk-stall-1'}),
-    {occupancy: 2, waitingDemandCount: 4, nowMs: 3_200},
-    config,
+    {occupancy: 2, waitingDemandCount: 4, nowMs: 3_200}, config,
   );
   assert.equal(stepSameEpisode.action, ACTION.HOLD);
   assert.equal(stepSameEpisode.reason, REASON.CONGESTION_EPISODE_ALREADY_APPLIED);
   assert.equal(stepSameEpisode.limit, 2);
 
-  // 5. A distinct later congestion episode at window=2 reduces from 2 -> 1:
   const stepCongested2 = decideAdaptiveResourceWindow(
     stepSameEpisode.nextState,
     healthyObs(4_500, {eventLoopDelayMs: 120, congestionEpochId: 'el-stall-2'}),
-    {occupancy: 2, waitingDemandCount: 4, nowMs: 4_500},
-    config,
+    {occupancy: 2, waitingDemandCount: 4, nowMs: 4_500}, config,
   );
   assert.equal(stepCongested2.action, ACTION.DECREASE);
   assert.equal(stepCongested2.reason, REASON.EVENT_LOOP_CONGESTION);
   assert.equal(stepCongested2.limit, 1);
 
-  // 6. Hysteresis recovery after decrease: first healthy sample holds (1 < required 2),
-  // second healthy sample after cooldown grows 1 -> 2:
   const recoverySample1 = decideAdaptiveResourceWindow(
-    stepCongested2.nextState,
-    healthyObs(5_600),
-    {occupancy: 1, waitingDemandCount: 2, nowMs: 5_600},
-    config,
+    stepCongested2.nextState, healthyObs(5_600),
+    {occupancy: 1, waitingDemandCount: 2, nowMs: 5_600}, config,
   );
   assert.equal(recoverySample1.action, ACTION.HOLD);
   assert.equal(recoverySample1.reason, REASON.RECOVERY_HYSTERESIS_HOLD);
   assert.equal(recoverySample1.limit, 1);
 
   const recoverySample2 = decideAdaptiveResourceWindow(
-    recoverySample1.nextState,
-    healthyObs(6_700),
-    {occupancy: 1, waitingDemandCount: 2, nowMs: 6_700},
-    config,
+    recoverySample1.nextState, healthyObs(6_700),
+    {occupancy: 1, waitingDemandCount: 2, nowMs: 6_700}, config,
   );
   assert.equal(recoverySample2.action, ACTION.INCREASE);
   assert.equal(recoverySample2.reason, REASON.HEALTHY_BUDGET_CONSTRAINED_DEMAND);
@@ -891,12 +864,8 @@ test('Scenario 8: leadership change with uncertain admission reconstructs occupa
       targetWindow: {initialLimit: 2, minLimit: 1, maxLimit: 6},
     });
     const owner2 = createReplicaPlacementOwner({
-      nodeId: 'n1',
-      ledgerPartitionService: ledger.service,
-      nodeAuthority,
-      systemTableCache: cache,
-      now: () => nowMs,
-      logger: ledger.service.logger,
+      nodeId: 'n1', ledgerPartitionService: ledger.service, nodeAuthority,
+      systemTableCache: cache, now: () => nowMs, logger: ledger.service.logger,
       adaptiveBudgetController: controller2,
       admitPlacement: async (payload) => {
         seenPayloads.push(payload);
@@ -904,7 +873,6 @@ test('Scenario 8: leadership change with uncertain admission reconstructs occupa
       },
       releasePlacementHold: ledger.releasePlacementHold,
     });
-
     owner2.setLeader(true);
     await owner2.awaitCurrentWorkIdle();
     assert.equal(seenPayloads.length, 2);
@@ -919,47 +887,31 @@ test('Scenario 8: leadership change with uncertain admission reconstructs occupa
 test('Review P1 (Items 1, 2, 3, 4): incomplete remote observations hold without growing, cached ResourceDiagnosticsSampler sampleId deduplicates multi-pass decrease within 1s window, fresh coordinator requests respect reduced adaptive kTgt, and TABLES.NODES heartbeat recovery wakes ReplicaPlacementOwner', async () => {
   let nowMs = NOW_MS;
   const config = normalizeWindowConfig({
-    initialLimit: 6,
-    minLimit: 1,
-    maxLimit: 8,
-    multiplicativeDecrease: 0.75,
-    minAdjustIntervalMs: 1_000,
+    initialLimit: 6, minLimit: 1, maxLimit: 8,
+    multiplicativeDecrease: 0.75, minAdjustIntervalMs: 1_000,
   });
-
-  // 1. Item 2: Missing remote pressure measurements must NOT count as healthy:
-  // An observation with only sampledAtMs, bootIncarnation, and availableMemoryBytes is INCOMPLETE and HOLDS:
   const memoryOnlyObs = {
-    sampledAtMs: nowMs,
-    bootIncarnation: 1,
-    availableMemoryBytes: 512 * 1024 * 1024,
+    sampledAtMs: nowMs, bootIncarnation: 1, availableMemoryBytes: 512 * 1024 * 1024,
   };
   const incompleteDecision = decideAdaptiveResourceWindow(
-    null,
-    memoryOnlyObs,
-    {occupancy: 6, waitingDemandCount: 4, nowMs, expectedBootIncarnation: 1},
-    config,
+    null, memoryOnlyObs,
+    {occupancy: 6, waitingDemandCount: 4, nowMs, expectedBootIncarnation: 1}, config,
   );
   assert.equal(incompleteDecision.action, ACTION.HOLD);
   assert.equal(incompleteDecision.observationState, OBS_STATE.INCOMPLETE);
   assert.equal(incompleteDecision.reason, REASON.OBSERVATION_INCOMPLETE);
   assert.equal(incompleteDecision.limit, 6);
 
-  // A fresh host-only sample cannot classify main-thread pressure.
   const remoteIncompleteHeartbeat = readRemoteHeartbeatObservation({
     resource_sample_interval_ms: 1000, host_cpu_utilization_percent: 98,
-    [COLUMN.NODE_ID]: 'n2',
-    [COLUMN.LAST_HEARTBEAT]: nowMs,
-    [COLUMN.BOOT_INCARNATION]: 1,
+    [COLUMN.NODE_ID]: 'n2', [COLUMN.LAST_HEARTBEAT]: nowMs, [COLUMN.BOOT_INCARNATION]: 1,
     telemetry_sample_id: nowMs, telemetry_sampled_at: nowMs,
-    memory_mb: 1024,
-    memory_usage_percent: 25,
+    memory_mb: 1024, memory_usage_percent: 25,
   });
   assert.equal(remoteIncompleteHeartbeat.pressureSensorsComplete, false);
   const remoteHoldDecision = decideAdaptiveResourceWindow(
-    null,
-    remoteIncompleteHeartbeat,
-    {occupancy: 6, waitingDemandCount: 4, nowMs, expectedBootIncarnation: 1},
-    config,
+    null, remoteIncompleteHeartbeat,
+    {occupancy: 6, waitingDemandCount: 4, nowMs, expectedBootIncarnation: 1}, config,
   );
   assert.equal(remoteHoldDecision.action, ACTION.HOLD);
   assert.equal(remoteHoldDecision.observationState, OBS_STATE.INCOMPLETE);
@@ -967,14 +919,10 @@ test('Review P1 (Items 1, 2, 3, 4): incomplete remote observations hold without 
   assert.equal(remoteHoldDecision.limit, 6);
 
   const remoteHealthyHeartbeat = readRemoteHeartbeatObservation({
-    [COLUMN.NODE_ID]: 'n2',
-    [COLUMN.LAST_HEARTBEAT]: nowMs,
-    [COLUMN.BOOT_INCARNATION]: 1,
+    [COLUMN.NODE_ID]: 'n2', [COLUMN.LAST_HEARTBEAT]: nowMs, [COLUMN.BOOT_INCARNATION]: 1,
     telemetry_sample_id: nowMs, telemetry_sampled_at: nowMs,
-    memory_mb: 1024,
-    memory_usage_percent: 25,
-    main_thread_cpu_percent: 20, resource_sample_interval_ms: 1000,
-    host_cpu_utilization_percent: 98,
+    memory_mb: 1024, memory_usage_percent: 25, main_thread_cpu_percent: 20,
+    resource_sample_interval_ms: 1000, host_cpu_utilization_percent: 98,
   });
   assert.equal(remoteHealthyHeartbeat.pressureSensorsComplete, true);
   assert.equal(remoteHealthyHeartbeat.mainThreadCpuPercent, 20);
@@ -982,46 +930,23 @@ test('Review P1 (Items 1, 2, 3, 4): incomplete remote observations hold without 
   assert.equal(remoteHealthyHeartbeat.congestionEpochId, nowMs);
 
   const remoteHighCpuHeartbeat = readRemoteHeartbeatObservation({
-    [COLUMN.NODE_ID]: 'n2',
-    [COLUMN.LAST_HEARTBEAT]: nowMs,
-    [COLUMN.BOOT_INCARNATION]: 1,
+    [COLUMN.NODE_ID]: 'n2', [COLUMN.LAST_HEARTBEAT]: nowMs, [COLUMN.BOOT_INCARNATION]: 1,
     telemetry_sample_id: nowMs, telemetry_sampled_at: nowMs,
-    memory_mb: 1024,
-    memory_usage_percent: 25,
-    main_thread_cpu_percent: 98, resource_sample_interval_ms: 1000,
-    host_cpu_utilization_percent: 20,
+    memory_mb: 1024, memory_usage_percent: 25, main_thread_cpu_percent: 98,
+    resource_sample_interval_ms: 1000, host_cpu_utilization_percent: 20,
   });
   const remoteCpuDecreaseDecision = decideAdaptiveResourceWindow(
-    null,
-    remoteHighCpuHeartbeat,
-    {occupancy: 6, waitingDemandCount: 4, nowMs, expectedBootIncarnation: 1},
-    config,
+    null, remoteHighCpuHeartbeat,
+    {occupancy: 6, waitingDemandCount: 4, nowMs, expectedBootIncarnation: 1}, config,
   );
   assert.equal(remoteCpuDecreaseDecision.action, ACTION.DECREASE);
   assert.equal(remoteCpuDecreaseDecision.reason, REASON.SINGLE_THREAD_CPU_QUEUE_CONGESTION);
   assert.equal(remoteCpuDecreaseDecision.limit, 4);
 
-  // 2. Item 3: 4 placement passes at different millisecond timestamps within one 1000ms
-  // ResourceDiagnosticsSampler.getSharedReport(1000) interval reduce a congested window ONLY ONCE (6 -> 4):
   const initialNodes = [
-    {
-      ...nodeRow('n1', 'h1'),
-      [COLUMN.LAST_HEARTBEAT]: nowMs,
-      memory_mb: 2048,
-      memory_usage_percent: 30,
-    },
-    {
-      ...nodeRow('n2', 'h2'),
-      [COLUMN.LAST_HEARTBEAT]: nowMs,
-      memory_mb: 2048,
-      memory_usage_percent: 98, // Hard memory constrained (< 64 MiB free)!
-    },
-    {
-      ...nodeRow('n3', 'h3'),
-      [COLUMN.LAST_HEARTBEAT]: nowMs,
-      memory_mb: 2048,
-      memory_usage_percent: 20,
-    },
+    {...nodeRow('n1', 'h1'), [COLUMN.LAST_HEARTBEAT]: nowMs, memory_mb: 2048, memory_usage_percent: 30},
+    {...nodeRow('n2', 'h2'), [COLUMN.LAST_HEARTBEAT]: nowMs, memory_mb: 2048, memory_usage_percent: 98},
+    {...nodeRow('n3', 'h3'), [COLUMN.LAST_HEARTBEAT]: nowMs, memory_mb: 2048, memory_usage_percent: 20},
   ];
   const partitions = [
     seededPartitionRow('services-p1', 'n1'),
@@ -1035,36 +960,26 @@ test('Review P1 (Items 1, 2, 3, 4): incomplete remote observations hold without 
   ];
   const cache = createSimpleSystemCache(partitions, services, initialNodes);
   const ledger = createRealSqlLedgerHarness(cache, 'n1', () => nowMs);
-
   try {
     const sampler = new ResourceDiagnosticsSampler({
-      nodeId: 'n1',
-      nowFn: () => nowMs,
+      nodeId: 'n1', nowFn: () => nowMs,
       cpuUsageFn: () => ({user: 900_000, system: 80_000}),
       cpusFn: () => [{model: 'cpu-0'}],
       eluFn: () => ({utilization: 0.96}),
       eventLoopDelayProvider: () => 140,
     });
     const readNodeObservation = createControlPlanePlacementNodeObservationReader({
-      localNodeId: 'n1',
-      resourceDiagnosticsSampler: sampler,
-      systemTableCache: cache,
+      localNodeId: 'n1', resourceDiagnosticsSampler: sampler, systemTableCache: cache,
     });
     const controller = createAdaptivePlacementBudgetController({
       readNodeObservation,
       sourceWindow: {
-        initialLimit: 6,
-        minLimit: 1,
-        maxLimit: 8,
-        multiplicativeDecrease: 0.75,
-        minAdjustIntervalMs: 500,
+        initialLimit: 6, minLimit: 1, maxLimit: 8,
+        multiplicativeDecrease: 0.75, minAdjustIntervalMs: 500,
       },
       targetWindow: {
-        initialLimit: 2,
-        minLimit: 1,
-        maxLimit: 4,
-        multiplicativeDecrease: 0.75,
-        minAdjustIntervalMs: 500,
+        initialLimit: 2, minLimit: 1, maxLimit: 4,
+        multiplicativeDecrease: 0.75, minAdjustIntervalMs: 500,
       },
     });
     const nodeInput = {
@@ -1824,4 +1739,79 @@ test('A10-1, A9-2, A9-3: multicore low normalized CPU never vetoes measured even
   const highOsFreeBytes = 512 * 1024 * 1024;
   assert.equal(readLinuxMemAvailableBytes(totalBytes, highOsFreeBytes, 'MemTotal: 8388608 kB\nMemAvailable: 16384 kB\n'), 16384 * 1024);
   assert.equal(readLinuxMemAvailableBytes(totalBytes, highOsFreeBytes, 'MemTotal: 8388608 kB\nMemAvailable: 0 kB\n'), 0);
+});
+
+test('3D formation fairness, under-occupied window protection, and single-sample growth dedup', async () => {
+  const config = normalizeWindowConfig({
+    initialLimit: 6, minLimit: 1, maxLimit: 8,
+    minAdjustIntervalMs: 1_000, requiredHealthySamplesAfterDecrease: 1,
+  });
+  const dec1 = decideAdaptiveResourceWindow(
+    null, healthyObs(1_000, {sampleId: 10, congestionEpochId: 10, eventLoopDelayMs: 140}),
+    {occupancy: 1, waitingDemandCount: 10, nowMs: 1_000}, config,
+  );
+  assert.equal(dec1.action, ACTION.DECREASE);
+  assert.equal(dec1.limit, 4);
+  const holdUnderOccupied = decideAdaptiveResourceWindow(
+    dec1.nextState, healthyObs(2_500, {sampleId: 11, congestionEpochId: 11, eventLoopDelayMs: 150}),
+    {occupancy: 1, waitingDemandCount: 10, nowMs: 2_500}, config,
+  );
+  assert.equal(holdUnderOccupied.action, ACTION.HOLD);
+  assert.equal(holdUnderOccupied.reason, REASON.CONGESTION_EPISODE_ALREADY_APPLIED);
+  assert.equal(holdUnderOccupied.limit, 4);
+
+  const incomplete200 = decideAdaptiveResourceWindow(
+    holdUnderOccupied.nextState,
+    {sampledAtMs: 4_000, sampleId: 200, bootIncarnation: 1, pressureSensorsComplete: false},
+    {occupancy: 4, waitingDemandCount: 5, nowMs: 4_000}, config,
+  );
+  assert.equal(incomplete200.reason, REASON.OBSERVATION_INCOMPLETE);
+  const grow200 = decideAdaptiveResourceWindow(
+    incomplete200.nextState, healthyObs(4_000, {sampleId: 200}),
+    {occupancy: 4, waitingDemandCount: 5, nowMs: 4_000}, config,
+  );
+  assert.equal(grow200.action, ACTION.INCREASE);
+  assert.equal(grow200.limit, 5);
+  const dupGrow200 = decideAdaptiveResourceWindow(
+    grow200.nextState, healthyObs(4_000, {sampleId: 200}),
+    {occupancy: 5, waitingDemandCount: 5, nowMs: 5_500}, config,
+  );
+  assert.equal(dupGrow200.action, ACTION.HOLD);
+  assert.equal(dupGrow200.reason, REASON.OBSERVATION_COOLDOWN_HOLD);
+  assert.equal(dupGrow200.limit, 5);
+
+  const nodes = [nodeRow('n1', 'h1'), nodeRow('n2', 'h2'), nodeRow('n3', 'h3')];
+  const cache = createSimpleSystemCache(
+    [seededPartitionRow('services-p1', 'n1'), seededPartitionRow('partitions-p1', 'n1')],
+    [...seededServiceRows('services-p1', 'n1'), ...seededServiceRows('partitions-p1', 'n1')],
+  );
+  const ledger = createRealSqlLedgerHarness(cache, 'n1', () => NOW_MS);
+  try {
+    const controller = createAdaptivePlacementBudgetController({
+      sourceWindow: {initialLimit: 2, minLimit: 1, maxLimit: 2},
+      targetWindow: {initialLimit: 2, minLimit: 1, maxLimit: 2},
+    });
+    const owner = createReplicaPlacementOwner({
+      nodeId: 'n1', ledgerPartitionService: ledger.service, systemTableCache: cache,
+      nodeAuthority: {
+        subscribe: () => () => {}, scheduleRefresh: () => {},
+        answerCommittedNodes: () => ({
+          state: 'ready', epoch: {publicationEpoch: 2}, nodeRows: nodes,
+          formation: {state: PLACEMENT_FORMATION_STATE.FORMED, latchEpoch: 2},
+        }),
+      },
+      now: () => NOW_MS, logger: ledger.service.logger,
+      admitPlacement: ledger.admitPlacement, releasePlacementHold: ledger.releasePlacementHold,
+      adaptiveBudgetController: controller,
+    });
+    owner.setLeader(true);
+    await owner.awaitCurrentWorkIdle();
+    const rows = ledger.db
+      .prepare('SELECT target_node_id FROM replica_operations ORDER BY rowid')
+      .all();
+    assert.deepEqual(new Set(rows.map((r) => r.target_node_id)), new Set(['n2', 'n3']));
+    owner.shutdown();
+  } finally {
+    ledger.db.close();
+  }
 });

@@ -5,8 +5,10 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
+const objectFreeze = Object.freeze;
+const objectKeys = Object.keys;
 
-export const SCENARIO_B_DECISION_OUTCOME = Object.freeze({
+export const SCENARIO_B_DECISION_OUTCOME = objectFreeze({
   APPROVE: 'APPROVE',
   REVIEW: 'REVIEW',
   BLOCK: 'BLOCK',
@@ -14,17 +16,25 @@ export const SCENARIO_B_DECISION_OUTCOME = Object.freeze({
 
 export const SCENARIO_B_MAX_DECISION_BYTES = 1024;
 
-const STAGE_CONFIG = Object.freeze({
-  'account': {tableName: 'accountEvents', idKey: 'accountId'},
-  'merchant': {tableName: 'merchantEvents', idKey: 'merchantId'},
-  'device': {tableName: 'deviceEvents', idKey: 'deviceId'},
-  'related-account': {tableName: 'relatedAccountEvents', idKey: 'relatedAccountId'},
+export const SCENARIO_B_STAGE_CONFIG = objectFreeze({
+  'account': objectFreeze({tableName: 'accountEvents', idKey: 'accountId'}),
+  'merchant': objectFreeze({tableName: 'merchantEvents', idKey: 'merchantId'}),
+  'device': objectFreeze({tableName: 'deviceEvents', idKey: 'deviceId'}),
+  'related-account': objectFreeze({tableName: 'relatedAccountEvents', idKey: 'relatedAccountId'}),
 });
 
-const GRAPH_SHAPES = Object.freeze(['local-only', 'one-remote-stage', 'sequential', 'fan-out']);
+const GRAPH_SHAPES = objectFreeze(['local-only', 'one-remote-stage', 'sequential', 'fan-out']);
 
 function isRowFlagged(row) {
   return (row.flagged || row.chargebackFlag || row.failedAuthCount || 0) > 0;
+}
+
+function resolveRowBytesScanned(row) {
+  if (typeof row.byteSize === 'number' && row.byteSize > 0) return row.byteSize;
+  if (typeof row.eventPayload === 'string') {
+    return Buffer.byteLength(row.eventPayload, 'utf8') + 64;
+  }
+  return 0;
 }
 
 function aggregateMatchingRows(matchingRows) {
@@ -36,7 +46,7 @@ function aggregateMatchingRows(matchingRows) {
 
   for (let i = 0; i < matchingRows.length; i += 1) {
     const r = matchingRows[i];
-    bytesScanned += (r.byteSize || 0);
+    bytesScanned += resolveRowBytesScanned(r);
     sumAmountCents += (r.amountCents || 0);
     sumRiskPoints += (r.riskPoints || 0);
     if (isRowFlagged(r)) flaggedCount += 1;
@@ -53,11 +63,50 @@ function aggregateMatchingRows(matchingRows) {
 }
 
 function getStageEvents(dataset, stageName) {
-  const config = STAGE_CONFIG[stageName];
+  const config = SCENARIO_B_STAGE_CONFIG[stageName];
   if (!config) throw new Error(`Unknown stageName: ${stageName}`);
   const events = dataset?.tables?.[config.tableName];
   if (!Array.isArray(events)) throw new Error(`Table ${config.tableName} is not an array`);
   return {config, events};
+}
+
+export function computeScenarioBStageReductionFromAggregates({
+  stageName,
+  entityId,
+  rowsScanned,
+  bytesScanned,
+  sumAmountCents,
+  sumRiskPoints,
+  flaggedCount,
+  crossEntityAlertCount,
+}) {
+  const scoreBps = sumRiskPoints + (flaggedCount * 25);
+  const emittedBytes = 64;
+  const stageDigest = createHash('sha256').update(JSON.stringify({
+    stageName,
+    entityId,
+    rowsScanned,
+    bytesScanned,
+    sumAmountCents,
+    sumRiskPoints,
+    flaggedCount,
+    crossEntityAlertCount,
+    scoreBps,
+  })).digest('hex');
+
+  return objectFreeze({
+    stageName,
+    entityId,
+    rowsScanned,
+    bytesScanned,
+    emittedBytes,
+    sumAmountCents,
+    sumRiskPoints,
+    flaggedCount,
+    crossEntityAlertCount,
+    scoreBps,
+    stageDigest,
+  });
 }
 
 export function reduceScenarioBEntityStage(dataset, stageName, entityId) {
@@ -67,66 +116,18 @@ export function reduceScenarioBEntityStage(dataset, stageName, entityId) {
     throw new Error(`No matching rows for stage "${stageName}" and entityId "${entityId}"`);
   }
 
-  const {
-    bytesScanned,
-    sumAmountCents,
-    sumRiskPoints,
-    flaggedCount,
-    crossEntityAlertCount,
-  } = aggregateMatchingRows(matchingRows);
-
-  const rowsScanned = matchingRows.length;
-  const scoreBps = sumRiskPoints + (flaggedCount * 25);
-  const emittedBytes = 64;
-
-  const stageDigest = createHash('sha256').update(JSON.stringify({
-    stageName, entityId, rowsScanned, bytesScanned, sumAmountCents,
-    sumRiskPoints, flaggedCount, crossEntityAlertCount, scoreBps,
-  })).digest('hex');
-
-  return Object.freeze({
-    stageName, entityId, rowsScanned, bytesScanned, emittedBytes,
-    sumAmountCents, sumRiskPoints, flaggedCount, crossEntityAlertCount,
-    scoreBps, stageDigest,
+  const aggregates = aggregateMatchingRows(matchingRows);
+  return computeScenarioBStageReductionFromAggregates({
+    stageName,
+    entityId,
+    rowsScanned: matchingRows.length,
+    ...aggregates,
   });
 }
 
-export function evaluateScenarioBRequestOracle(dataset, request) {
-  const accountStage = reduceScenarioBEntityStage(dataset, 'account', request.accountId);
-  let actualGraphShape;
-  let stages;
-  let sequentialRemoteRounds;
-
-  if (accountStage.scoreBps < 1000) {
-    actualGraphShape = 'local-only';
-    stages = [accountStage];
-    sequentialRemoteRounds = 0;
-  } else if (accountStage.scoreBps >= 5000 && accountStage.crossEntityAlertCount > 0) {
-    actualGraphShape = 'fan-out';
-    stages = [
-      accountStage,
-      reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId),
-      reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
-      reduceScenarioBEntityStage(dataset, 'related-account', request.relatedAccountId),
-    ];
-    sequentialRemoteRounds = 1;
-  } else {
-    const merchantStage = reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId);
-    if (merchantStage.scoreBps >= 2000) {
-      actualGraphShape = 'sequential';
-      stages = [
-        accountStage,
-        merchantStage,
-        reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
-      ];
-      sequentialRemoteRounds = 2;
-    } else {
-      actualGraphShape = 'one-remote-stage';
-      stages = [accountStage, merchantStage];
-      sequentialRemoteRounds = 1;
-    }
-  }
-
+export function buildScenarioBDecisionFromStages(requestId, actualGraphShape, stages) {
+  const sequentialRemoteRounds = actualGraphShape === 'local-only' ? 0 :
+    (actualGraphShape === 'sequential' ? 2 : 1);
   let totalScoreBps = 0;
   let totalRowsScanned = 0;
   let totalBytesScanned = 0;
@@ -144,11 +145,15 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
       SCENARIO_B_DECISION_OUTCOME.REVIEW :
       SCENARIO_B_DECISION_OUTCOME.APPROVE);
 
-  const stageDigests = Object.freeze(
+  const stageDigests = objectFreeze(
     Object.fromEntries(arrayMap(stages, (s) => [s.stageName, s.stageDigest])),
   );
   const decisionPayload = {
-    requestId: request.requestId, actualGraphShape, decision, totalScoreBps, stageDigests,
+    requestId,
+    actualGraphShape,
+    decision,
+    totalScoreBps,
+    stageDigests,
   };
   const decisionBytes = Buffer.byteLength(JSON.stringify(decisionPayload), 'utf8');
   if (decisionBytes > SCENARIO_B_MAX_DECISION_BYTES) {
@@ -156,11 +161,88 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
   }
   const oracleDigest = createHash('sha256').update(JSON.stringify(decisionPayload)).digest('hex');
 
-  return Object.freeze({
-    requestId: request.requestId, actualGraphShape, decision, totalScoreBps,
-    sequentialRemoteRounds, totalRowsScanned, totalBytesScanned, totalEmittedBytes,
-    decisionBytes, stages: Object.freeze(stages), stageDigests, oracleDigest,
+  const result = {
+    requestId,
+    actualGraphShape,
+    decision,
+    totalScoreBps,
+    sequentialRemoteRounds,
+    totalRowsScanned,
+    totalBytesScanned,
+    totalEmittedBytes,
+    decisionBytes,
+    stageDigests,
+    oracleDigest,
+  };
+  Object.defineProperty(result, 'stages', {
+    value: objectFreeze([...stages]),
+    enumerable: false,
+    configurable: false,
+    writable: false,
   });
+  return objectFreeze(result);
+}
+
+export function evaluateScenarioBRequestOracle(dataset, request) {
+  const accountStage = reduceScenarioBEntityStage(dataset, 'account', request.accountId);
+  let actualGraphShape;
+  let stages;
+
+  if (accountStage.scoreBps < 1000) {
+    actualGraphShape = 'local-only';
+    stages = [accountStage];
+  } else if (accountStage.scoreBps >= 5000 && accountStage.crossEntityAlertCount > 0) {
+    actualGraphShape = 'fan-out';
+    stages = [
+      accountStage,
+      reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId),
+      reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
+      reduceScenarioBEntityStage(dataset, 'related-account', request.relatedAccountId),
+    ];
+  } else {
+    const merchantStage = reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId);
+    if (merchantStage.scoreBps >= 2000) {
+      actualGraphShape = 'sequential';
+      stages = [
+        accountStage,
+        merchantStage,
+        reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
+      ];
+    } else {
+      actualGraphShape = 'one-remote-stage';
+      stages = [accountStage, merchantStage];
+    }
+  }
+
+  return buildScenarioBDecisionFromStages(request.requestId, actualGraphShape, stages);
+}
+
+function verifyExactStageDigests(expectedDigests, observedDigests) {
+  if (!expectedDigests || typeof expectedDigests !== 'object') {
+    throw new Error('oracleExpected.stageDigests must be an object');
+  }
+  if (!observedDigests || typeof observedDigests !== 'object') {
+    throw new Error('observedResult.stageDigests must be an object');
+  }
+  const expectedKeys = arraySort(objectKeys(expectedDigests));
+  const observedKeys = arraySort(objectKeys(observedDigests));
+  if (expectedKeys.length !== observedKeys.length) {
+    throw new Error(
+      `stageDigests stage count mismatch: expected ${expectedKeys.length}, got ${observedKeys.length}`,
+    );
+  }
+  for (let i = 0; i < expectedKeys.length; i += 1) {
+    const stageKey = expectedKeys[i];
+    if (stageKey !== observedKeys[i]) {
+      throw new Error(`stageDigests stage key mismatch: expected ${stageKey}, got ${observedKeys[i]}`);
+    }
+    if (expectedDigests[stageKey] !== observedDigests[stageKey]) {
+      throw new Error(
+        `stageDigests[${stageKey}] mismatch: expected ${expectedDigests[stageKey]}, ` +
+          `got ${observedDigests[stageKey]}`,
+      );
+    }
+  }
 }
 
 export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
@@ -177,15 +259,25 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
       throw new Error(`${key} mismatch: expected ${oracleExpected[key]}, got ${observedResult[key]}`);
     }
   }
-  if (JSON.stringify(oracleExpected.stageDigests) !== JSON.stringify(observedResult.stageDigests)) {
-    throw new Error('stageDigests mismatch');
+  verifyExactStageDigests(oracleExpected.stageDigests, observedResult.stageDigests);
+
+  // Measure actual serialized response byte length directly; never trust
+  // self-reported `decisionBytes` when a response exceeds 1 KiB.
+  const actualSerializedBytes = Buffer.byteLength(JSON.stringify(observedResult), 'utf8');
+  if (actualSerializedBytes > SCENARIO_B_MAX_DECISION_BYTES) {
+    throw new Error(
+      `Serialized response byte length (${actualSerializedBytes}) exceeds ` +
+        `1 KiB limit (${SCENARIO_B_MAX_DECISION_BYTES})`,
+    );
   }
   if (
     typeof observedResult.decisionBytes !== 'number' ||
+    observedResult.decisionBytes <= 0 ||
     observedResult.decisionBytes > SCENARIO_B_MAX_DECISION_BYTES
   ) {
     throw new Error(
-      `decisionBytes exceeds limit ${SCENARIO_B_MAX_DECISION_BYTES}: got ${observedResult.decisionBytes}`,
+      `decisionBytes exceeds limit ${SCENARIO_B_MAX_DECISION_BYTES}: ` +
+        `got ${observedResult.decisionBytes}`,
     );
   }
   return true;
@@ -205,7 +297,8 @@ function validateSummarizeOptions(observedRuns, workloadPlan) {
   }
   if (observedRuns.length !== workloadPlan.requests.length) {
     throw new Error(
-      `observedRuns count (${observedRuns.length}) does not match requests count (${workloadPlan.requests.length})`,
+      `observedRuns count (${observedRuns.length}) does not match ` +
+        `requests count (${workloadPlan.requests.length})`,
     );
   }
 }
@@ -307,7 +400,7 @@ function buildPerShapeSummary(shapeStats) {
     const stats = shapeStats[shape] || {latencies: [], totalEdgeBytes: 0, totalRounds: 0};
     const count = stats.latencies.length;
     const sorted = count > 0 ? arraySort(stats.latencies, (a, b) => a - b) : [];
-    perShape[shape] = Object.freeze({
+    perShape[shape] = objectFreeze({
       count,
       p50Ms: percentile(sorted, 50),
       p95Ms: percentile(sorted, 95),
@@ -321,8 +414,14 @@ function buildPerShapeSummary(shapeStats) {
 
 export function summarizeScenarioBSystemRun(options = {}) {
   const {
-    dataset, workloadPlan, systemId, comparatorMode, observedRuns,
-    durationMs = 1000, sloP99Ms = 100, maxErrorRate = 0.01,
+    dataset,
+    workloadPlan,
+    systemId,
+    comparatorMode,
+    observedRuns,
+    durationMs = 1000,
+    sloP99Ms = 100,
+    maxErrorRate = 0.01,
   } = options;
 
   validateSummarizeOptions(observedRuns, workloadPlan);
@@ -339,23 +438,31 @@ export function summarizeScenarioBSystemRun(options = {}) {
   const p50 = percentile(sortedLatencies, 50);
   const p95 = percentile(sortedLatencies, 95);
   const p99 = percentile(sortedLatencies, 99);
-  const latencyMs = Object.freeze({p50, p95, p99});
+  const latencyMs = objectFreeze({p50, p95, p99});
 
   const opsPerSec = Number(
     numberToFixed((observedRuns.length * 1000) / Math.max(1, durationMs), 6),
   );
   const runCount = observedRuns.length;
-  const avgRemoteEdgeBytes = runCount > 0 ?
-    totalRemoteEdgeBytes / runCount : 0;
-  const avgSequentialRemoteRounds = runCount > 0 ?
-    totalSequentialRemoteRounds / runCount : 0;
+  const avgRemoteEdgeBytes = runCount > 0 ? totalRemoteEdgeBytes / runCount : 0;
+  const avgSequentialRemoteRounds = runCount > 0 ? totalSequentialRemoteRounds / runCount : 0;
   const sloMet = p99 <= sloP99Ms;
 
   const perShape = buildPerShapeSummary(shapeStats);
 
-  return Object.freeze({
-    systemId, comparatorMode, totalDecisions: runCount, opsPerSec,
-    latencyMs, avgRemoteEdgeBytes, avgSequentialRemoteRounds, totalCoordinatorCpuMs,
-    errorRate: 0, sloP99Ms, maxErrorRate, sloMet, perShape: Object.freeze(perShape),
+  return objectFreeze({
+    systemId,
+    comparatorMode,
+    totalDecisions: runCount,
+    opsPerSec,
+    latencyMs,
+    avgRemoteEdgeBytes,
+    avgSequentialRemoteRounds,
+    totalCoordinatorCpuMs,
+    errorRate: 0,
+    sloP99Ms,
+    maxErrorRate,
+    sloMet,
+    perShape: objectFreeze(perShape),
   });
 }

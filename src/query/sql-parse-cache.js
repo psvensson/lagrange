@@ -1,4 +1,5 @@
 import {SQL_PARSE_CACHE} from './query-constants.js';
+import {cloneAstValue} from './sql-parser-ast-memo.js';
 
 const AST_TEMPLATE_KEY_SYMBOL = Symbol.for('lagrange.sqlParseCache.templateKey');
 
@@ -35,7 +36,7 @@ class SqlParseCache {
     // Move to end (most recently used)
     this.cache.delete(key);
     this.cache.set(key, entry);
-    return attachTemplateKey(this.cloneAst(entry), key);
+    return this.cloneAst(entry);
   }
 
   /**
@@ -76,9 +77,16 @@ class SqlParseCache {
    * Deep-clones an AST so callers can mutate freely.
    */
   cloneAst(ast) {
-    const cloned = structuredClone(ast);
+    const cloned = cloneAstValue(ast);
     const key = ast?.[AST_TEMPLATE_KEY_SYMBOL];
     return typeof key === 'string' ? attachTemplateKey(cloned, key) : cloned;
+  }
+
+  /**
+   * Clear all cached AST entries on DDL / schema changes.
+   */
+  clear() {
+    this.cache.clear();
   }
 }
 
