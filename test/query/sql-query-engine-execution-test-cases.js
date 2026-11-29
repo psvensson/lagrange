@@ -687,6 +687,12 @@ function registerSqlQueryEngineExecutionTestCases({
   );
 
   const createMockProbeMetadataGateway = (authoritativeQueries) => ({
+    async readRows(tableName, sql, params) {
+      return this.readAuthoritativeRows(tableName, sql, params);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows(tableName, sql, params) {
       authoritativeQueries.push({tableName, sql, params});
       if (tableName === TABLES.TABLES) {
@@ -841,7 +847,7 @@ function registerSqlQueryEngineExecutionTestCases({
       participantId: 'participant-1',
       transactionId: 'tx-1',
       partitionId: 'users-p1',
-      status: 'PREPARED',
+      status: 'COMMITTED',
       lastError: null,
       createdAt: 1,
       updatedAt: 2,

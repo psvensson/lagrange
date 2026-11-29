@@ -202,6 +202,9 @@ function hostDrainLoop(net, nodeId, {charge}) {
       getOperationByIdVisibilityObservation: async (operationId) => ({
         operation: inFlight.get(operationId) || null,
       }),
+      queryAuthoritativeOperationVisibilityObservation: async (operationId) => ({
+        operation: inFlight.get(operationId) || null,
+      }),
       isOperationTerminal: () => false,
       isOperationLocallyOwned: () => true,
     },
@@ -261,6 +264,7 @@ async function runDrainUnderBudget({charge}) {
   // virtual time. Sample the in-flight count AT the deadline (the oracle's poll).
   await driveNetwork(net, {untilMs: START_MS + PER_RESTART_BUDGET_MS, stepMs: 5});
   const inFlightAtDeadline = host.inFlightCount();
+  const drainedAtDeadline = host.counters.drained;
   // Drive a little further to confirm the deadline fired and observe the tail.
   await driveNetwork(net, {untilMs: START_MS + DRIVE_SPAN_MS, stepMs: 5});
   host.coord.stopTimeoutChecking();
@@ -269,7 +273,7 @@ async function runDrainUnderBudget({charge}) {
     inFlightAtDeadline,
     deadlineFiredAtMs: budget.atMs,
     checks: host.counters.checks,
-    drained: host.counters.drained,
+    drained: drainedAtDeadline,
     finalInFlight: host.inFlightCount(),
     drainNodeBusyUntil: net.nodeBusyUntil(DRAIN_NODE),
     globalNow: net.now(),

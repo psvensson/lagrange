@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import {RAFT_RS_TABLE} from '../raft/raft-rs-durable-store-constants.js';
-import {getPartitionDbPath} from './data-directory-manager.js';
+import {STORAGE_DEFAULT} from './storage-constants.js';
 import {sqliteConnectionState} from './sqlite-connection-state.js';
 
 const MEMORY_DB_PATH = ':memory:';
@@ -409,14 +409,13 @@ function isNonEmptyString(value) {
 
 function resolveCandidatePaths(identity, partitionId, replicaId) {
   const fromDataDir = isNonEmptyString(identity.dataDir) ?
-    normalizeCustodyDbPath(getPartitionDbPath(identity.dataDir, partitionId, replicaId)) :
+    normalizeCustodyDbPath(path.join(identity.dataDir,
+      STORAGE_DEFAULT.PARTITIONS_DIRNAME, partitionId, `${replicaId}${STORAGE_DEFAULT.DB_EXT}`)) :
     null;
   const explicit = isNonEmptyString(identity.dbPath) ?
     normalizeCustodyDbPath(identity.dbPath) :
     null;
-  if (fromDataDir && explicit && fromDataDir !== explicit) {
-    return null;
-  }
+  if (fromDataDir && explicit && fromDataDir !== explicit) return null;
   return explicit ?? fromDataDir;
 }
 

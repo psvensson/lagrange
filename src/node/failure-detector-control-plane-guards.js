@@ -26,12 +26,6 @@ function buildObservedNodeWhereClause(node) {
   if (Number.isFinite(node?.last_heartbeat)) {
     whereClause.last_heartbeat = node.last_heartbeat;
   }
-  if (Number.isFinite(node?.failed_at)) {
-    whereClause.failed_at = node.failed_at;
-  }
-  if (Number.isFinite(node?.recovered_at)) {
-    whereClause.recovered_at = node.recovered_at;
-  }
   return whereClause;
 }
 

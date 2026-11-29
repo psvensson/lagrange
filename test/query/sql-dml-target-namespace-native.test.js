@@ -30,7 +30,12 @@ function negativeStatements({table, key, field, row, deletedRow, dialect}) {
 async function seedTargets(gateway, engine) {
   for (const nodeId of [JOINER_ID, SECOND_SYSTEM_ROW]) {
     const result = await gateway.insertSystemTableRow(TABLES.NODES,
-      {...nodeRow(), node_id: nodeId, boot_incarnation: BOOT_INCARNATION}, JOIN_WRITE_OPTIONS);
+      {
+        ...nodeRow(),
+        node_id: nodeId,
+        node_address: `ws://${nodeId}:1`,
+        boot_incarnation: BOOT_INCARNATION,
+      }, JOIN_WRITE_OPTIONS);
     assert.equal(result.success, true, 'a real system row is present before the witness');
   }
   const seed = await engine.executeQuery('INSERT INTO "Logs" (id, n) VALUES (?, ?), (?, ?)',
@@ -86,7 +91,7 @@ for (const dialect of [PARSER_DIALECT.SQLITE, PARSER_DIALECT.POSTGRESQL]) {
           const [first, second] = dialect === PARSER_DIALECT.POSTGRESQL ?
             ['$1', '$2'] : ['?', '?'];
           const cases = [
-            [`INSERT INTO "global"."nodes" (node_id, node_address) VALUES (${first}, ${second})`,
+            [`INSERT INTO "global"."nodes" (node_id, node_address, cpu_cores, memory_mb, disk_gb, last_heartbeat, created_at) VALUES (${first}, ${second}, 1, 1, 1, 1, 1)`,
               ['qualified-insert', 'fixture-new']],
             [`UPDATE "global.nodes" SET node_address = ${first} WHERE node_id = ${second}`,
               ['fixture-changed', 'qualified-insert']],

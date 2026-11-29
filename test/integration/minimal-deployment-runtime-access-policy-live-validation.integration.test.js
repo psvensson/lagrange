@@ -495,6 +495,9 @@ describe('minimal deployment runtime access production path', () => {
             success: true,
           };
         },
+        hasAggregates() {
+          return false;
+        },
         markShuttingDown() {},
       };
 

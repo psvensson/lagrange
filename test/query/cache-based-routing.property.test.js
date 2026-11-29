@@ -69,6 +69,7 @@ function createMockSystemCache(tableName, partitions, services) {
     primary_key: 'id',
     partition_key: 'id',
     partition_key_type: 'TEXT',
+    active_partition_version: 1,
   }];
   const normalizedPartitions = partitions.map((partition) => {
     const leaderService = services.find((service) =>
@@ -81,6 +82,8 @@ function createMockSystemCache(tableName, partitions, services) {
       leader_node_id: partition.leader_node_id ??
         leaderService?.node_id ??
         null,
+      partition_version: partition.partition_version ?? 1,
+      state: partition.state ?? 'NORMAL',
     };
   });
   const rowsByTable = new Map([
@@ -127,12 +130,12 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
    * and NOT access partitions directly.
    */
   t.test('all queries route through message router', async (t) => {
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         tableNameArb,
         partitionIdArb,
         nodeAddressArb,
-        (tableName, partitionId, nodeAddress) => {
+        async (tableName, partitionId, nodeAddress) => {
           const {partitions, services} = buildSingleLeaderRoutingRows(
             tableName,
             partitionId,
@@ -157,7 +160,7 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
           const selectAst = new SQLParser(
             `SELECT * FROM ${tableName}`,
           ).parse();
-          executor.executeSelect(selectAst, [partitionId], []);
+          await executor.executeSelect(selectAst, [partitionId], []);
 
           const deliveries = messageRouter.getDeliveries();
           const routedThroughMessageRouter = deliveries.length > 0;
@@ -182,12 +185,12 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
    * cache to find the partition leader address and route to that leader.
    */
   t.test('queries use correct partition leader from cache', async (t) => {
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         tableNameArb,
         fc.array(partitionIdArb, {minLength: 1, maxLength: 5}),
         nodeAddressArb,
-        (tableName, partitionIds, nodeAddress) => {
+        async (tableName, partitionIds, nodeAddress) => {
           const partitions = partitionIds.map((id) => ({
             partition_id: id,
             table_name: tableName,
@@ -223,10 +226,10 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
           const insertAst = new SQLParser(
             `INSERT INTO ${tableName} (id) VALUES (1)`,
           ).parse();
-          executor.executeInsert(insertAst, partitionIds[0], []);
+          await executor.executeInsert(insertAst, partitionIds[0], []);
 
           const deliveries = messageRouter.getDeliveries();
-          const usedLeaderAddress = deliveries.every((d) => {
+          const usedLeaderAddress = deliveries.length > 0 && deliveries.every((d) => {
             const service = services.find((s) => d.address === s.address);
             return service && service.raft_role === RAFT_ROLE.LEADER;
           });
@@ -248,8 +251,8 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
    * leader to ensure consistency.
    */
   t.test('system table queries prefer leader', async (t) => {
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         fc.constantFrom(
           TABLES.NODES,
           TABLES.PARTITIONS,
@@ -260,7 +263,7 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
         ),
         partitionIdArb,
         nodeAddressArb,
-        (systemTable, partitionId, nodeAddress) => {
+        async (systemTable, partitionId, nodeAddress) => {
           const partitions = [{
             partition_id: partitionId,
             table_name: systemTable,
@@ -307,10 +310,10 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
           const selectAst = new SQLParser(
             `SELECT * FROM ${systemTable}`,
           ).parse();
-          executor.executeSelect(selectAst, [partitionId], []);
+          await executor.executeSelect(selectAst, [partitionId], []);
 
           const deliveries = messageRouter.getDeliveries();
-          const usedLeaderAddress = deliveries.every((d) => {
+          const usedLeaderAddress = deliveries.length > 0 && deliveries.every((d) => {
             const service = services.find((s) => d.address === s.address);
             return service && service.raft_role === RAFT_ROLE.LEADER;
           });
@@ -332,12 +335,12 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
    * route to its own leader address from the system cache.
    */
   t.test('multiple partitions route to correct leaders', async (t) => {
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         tableNameArb,
         fc.array(partitionIdArb, {minLength: 2, maxLength: 5}),
         fc.array(nodeAddressArb, {minLength: 2, maxLength: 5}),
-        (tableName, partitionIds, nodeAddresses) => {
+        async (tableName, partitionIds, nodeAddresses) => {
           const partitions = partitionIds.map((id) => ({
             partition_id: id,
             table_name: tableName,
@@ -373,7 +376,7 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
           const selectAst = new SQLParser(
             `SELECT * FROM ${tableName}`,
           ).parse();
-          executor.executeSelect(selectAst, partitionIds, []);
+          await executor.executeSelect(selectAst, partitionIds, []);
 
           const deliveries = messageRouter.getDeliveries();
           const correctNumberOfDeliveries = deliveries.length === partitionIds.length;
@@ -399,11 +402,11 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
    * SHALL fail with a clear error (or return empty results gracefully).
    */
   t.test('query handles missing cache data gracefully', async (t) => {
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         tableNameArb,
         partitionIdArb,
-        (tableName, partitionId) => {
+        async (tableName, partitionId) => {
           const systemCache = {
             filter: function(_table, _predicate) {
               return []; // No data in cache
@@ -420,13 +423,14 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
             systemCache,
             messageRouter,
             nodeId: 'test-node',
+            leaderRetryMaxRetries: 0,
           });
 
           // Test SELECT query with missing cache data
           const selectAst = new SQLParser(
             `SELECT * FROM ${tableName}`,
           ).parse();
-          const result = executor.executeSelect(selectAst, [partitionId], []);
+          const result = await executor.executeSelect(selectAst, [partitionId], []);
 
           // Should handle gracefully (return empty or fail clearly)
           return result !== undefined;
@@ -472,16 +476,20 @@ test('Property: SQL Engine Cache-Based Routing', async (t) => {
             nodeId: 'test-node',
           });
 
-          // Execute query
-          await engine.executeQuery(`SELECT * FROM ${tableName}`);
+          try {
+            // Execute query
+            await engine.executeQuery(`SELECT * FROM ${tableName}`);
 
-          const deliveries = messageRouter.getDeliveries();
-          const usedCache = deliveries.length > 0;
-          const usedCorrectAddress = deliveries.every(
-            (d) => d.address === `${nodeAddress}/partition/${partitionId}`,
-          );
+            const deliveries = messageRouter.getDeliveries();
+            const usedCache = deliveries.length > 0;
+            const usedCorrectAddress = deliveries.every(
+              (d) => d.address === `${nodeAddress}/partition/${partitionId}`,
+            );
 
-          return usedCache && usedCorrectAddress;
+            return usedCache && usedCorrectAddress;
+          } finally {
+            await engine.shutdown();
+          }
         },
       ),
       PROPERTY_RUN_OPTIONS,

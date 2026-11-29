@@ -355,7 +355,8 @@ function armAuthoritativeServicesOwnerRead({coordinator, serviceRows}) {
     if (
       tableName === SYSTEM_TABLE_NAME.SERVICES &&
       queryOptions?.authoritativeReadMode ===
-        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED &&
+      !queryOptions?.ownerFactFloor
     ) {
       return {
         success: true,

@@ -10,7 +10,7 @@ const SOURCE = Object.freeze({
   LIFECYCLE: 'src/query/sql-query-engine-lifecycle-and-callback-dispatch.js',
   PG_RESULT_MAPPER: 'src/runtime/pgwire-result-mapper.js',
   PG_CONSTANTS: 'src/runtime/pgwire-protocol-constants.js',
-  PROVISIONING: 'src/query/sql-query-engine-initial-partition-provisioning.js',
+  PROVISIONING: 'src/query/sql-query-engine-provisioning-admission-methods.js',
   REPLICA_OWNER:
     'src/rebalancer/rebalance-coordinator-operation-creation.js',
 });

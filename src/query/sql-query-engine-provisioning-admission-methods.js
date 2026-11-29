@@ -270,7 +270,7 @@ class SQLQueryEngineProvisioningAdmissionMethods {
 
   /**
    * Return true when the coordinator can probe provisioning admission
-   * without creating replica_operations rows.
+   * without creating replica-operation rows.
    * @return {boolean}
    * @private
    */

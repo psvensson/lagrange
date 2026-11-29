@@ -87,6 +87,7 @@ test('service_definitions carries read_locality: default, round-trip, ' +
     serviceId: SVC_ID,
     serviceName: 'read-local-svc',
     handlerFunctionId: 'fn-1',
+    runtimeKind: 'wasm_component',
   });
   t.equal(
     defaultRow[SD_COL.READ_LOCALITY],
@@ -98,6 +99,7 @@ test('service_definitions carries read_locality: default, round-trip, ' +
     serviceId: SVC_ID,
     serviceName: 'read-local-svc',
     handlerFunctionId: 'fn-1',
+    runtimeKind: 'wasm_component',
     readLocality: SERVICE_READ_LOCALITY.SAME_GROUP,
   });
   t.equal(
@@ -199,6 +201,7 @@ test('executeSelect threads the issuing service readLocality into ' +
   });
   const capturedOptions = [];
   engine.queryExecutor = {
+    hasAggregates: () => false,
     executeSelect: async (_ast, _partitionIds, _params, options) => {
       capturedOptions.push(options);
       return {success: true, results: [], rows: []};

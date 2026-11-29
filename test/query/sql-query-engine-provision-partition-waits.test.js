@@ -1086,6 +1086,12 @@ test('SQLQueryEngine & RuntimeServiceDefinitionResolution - authoritative SQL ab
   };
 
   const gateway = {
+    async readRows(tableName, sql, params, options) {
+      return this.readAuthoritativeRows(tableName, sql, params, options);
+    },
+    async submitMutation() {
+      return {success: true};
+    },
     async readAuthoritativeRows() {
       return {success: true, rows: []};
     },

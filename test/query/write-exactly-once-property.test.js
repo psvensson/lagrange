@@ -17,6 +17,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {INITIAL_PARTITION_IDS} from
+  '../../src/bootstrap/system-table-schemas-constants.js';
+import {TABLES} from '../../src/constants/index.js';
 import {createControlPlaneRuntimeBundle} from
   '../../src/control-plane/control-plane-runtime-bundle.js';
 import {
@@ -29,7 +32,6 @@ import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
   NODE_ID,
-  USER_TABLE,
   sleep,
   trapCore,
   waitFor,
@@ -54,10 +56,16 @@ const FAULTS = Object.freeze(['none', 'drop', 'duplicate', 'lost',
   'outlasting-partition']);
 const OUTLAST_MS = WRITE_BUDGET_MS + 300;
 const NAME_SCOPE = 'property';
-const INSERT_SQL = `INSERT INTO ${USER_TABLE} (node_id, value) VALUES (?, ?)`;
-const CAS_SQL = `UPDATE ${USER_TABLE} SET value = ? WHERE node_id = ? ` +
-  'AND value = ?';
-const DELETE_SQL = `DELETE FROM ${USER_TABLE} WHERE node_id = ?`;
+const PROPERTY_TABLE = TABLES.CONFIG;
+const PROPERTY_PARTITION_ID = INITIAL_PARTITION_IDS[PROPERTY_TABLE];
+const INSERT_SQL = `INSERT INTO ${PROPERTY_TABLE} ` +
+  '(config_key, config_value, value_type, default_value, created_at) ' +
+  'VALUES (?, ?, \'string\', \'0\', 1)';
+const CAS_SQL = `UPDATE ${PROPERTY_TABLE} SET config_value = ? ` +
+  'WHERE config_key = ? AND config_value = ?';
+const DELETE_SQL = `DELETE FROM ${PROPERTY_TABLE} WHERE config_key = ?`;
+const SELECT_SQL =
+  `SELECT config_key, config_value FROM ${PROPERTY_TABLE} ORDER BY config_key`;
 
 function lcg(seed) {
   let state = seed >>> 0;
@@ -233,8 +241,8 @@ async function runLogicalWrite(write, {engine, gateway, index, seed,
 for (const seed of SEEDS) {
   test(`exactly-once property, seed ${seed}: ${WRITES_PER_SEED} logical ` +
     'writes under random faults', {timeout: TEST_TIMEOUT_MS}, async () => {
-    const partitionId = `xo-prop-${seed}`;
-    await withGroupSurface({partitionId, table: USER_TABLE,
+    const partitionId = PROPERTY_PARTITION_ID;
+    await withGroupSurface({partitionId, table: PROPERTY_TABLE,
       tempPrefix: TEMP_PREFIX}, async (group) => {
       const {engine, services, rowsEverywhere, blocked} = group;
       engine.queryExecutor.queryTimeoutMs = WRITE_BUDGET_MS;
@@ -270,15 +278,14 @@ for (const seed of SEEDS) {
       blocked.clear();
       const expected = [...model.entries()].sort()
         .map(([key, value]) => `${key}=${value}`).join();
-      const converged = await waitFor(() => rowsEverywhere(
-        `SELECT node_id, value FROM ${USER_TABLE} ORDER BY node_id`)
-        .every((rows) => rows.map((row) => `${row.node_id}=${row.value}`)
-          .join() === expected));
+      const converged = await waitFor(() => rowsEverywhere(SELECT_SQL)
+        .every((rows) => rows.map((row) =>
+          `${row.config_key}=${row.config_value}`).join() === expected));
       console.log(`property seed ${seed}: ${JSON.stringify(tally)}`);
       assert.deepEqual(violations, [], 'every answer keeps the contract');
       assert.ok(converged, 'every replica holds exactly-once state ' +
         `(expected ${expected}; got ${JSON.stringify(rowsEverywhere(
-          `SELECT node_id, value FROM ${USER_TABLE} ORDER BY node_id`))})`);
+          SELECT_SQL))})`);
     });
   });
 }

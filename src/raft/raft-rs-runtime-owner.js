@@ -2143,7 +2143,7 @@ function createRuntimeDispatcher(request) {
     const refused = runtimeRecoveryOutcome(request);
     throw Object.assign(new Error(refused.reason), {consensus: refused});
   }
-  const store = new RaftRsDurableStore(request.database);
+  const store = new RaftRsDurableStore(request.database, {clock: request.timers});
   const group = {
     key: nextGroupKey++,
     groupId: request.groupId,

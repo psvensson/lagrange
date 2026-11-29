@@ -50,6 +50,7 @@ import {
 } from './raft-rs-snapshot-witness.js';
 
 const DEFAULT_MAX_JOURNAL_ENTRIES = 256;
+const DEFAULT_SYNC_CLOCK = Object.freeze({now: () => performance.now()});
 const PAYLOAD_ENCODING = 'base64';
 const STORE_CONNECTION_PROPERTY = 'db';
 // The log table and the applied-state table.
@@ -278,6 +279,7 @@ class RaftRsDurableStore {
       Number.isInteger(options?.maxJournalEntries) && options.maxJournalEntries >= 0 ?
         options.maxJournalEntries :
         DEFAULT_MAX_JOURNAL_ENTRIES;
+    this.clock = options?.clock ?? DEFAULT_SYNC_CLOCK;
     this.journal = [];
     this.journalWriteCount = 0;
     this.ownTransactionDepth = 0;
@@ -399,11 +401,9 @@ class RaftRsDurableStore {
   }
 
   recordSyncedTransactionOutcome(startMs, committed) {
-    const elapsedMs = Math.max(0, performance.now() - startMs);
+    const elapsedMs = Math.max(0, this.clock.now() - startMs);
     this.totalSyncMs += elapsedMs;
-    if (elapsedMs > this.maxSyncMs) {
-      this.maxSyncMs = elapsedMs;
-    }
+    if (elapsedMs > this.maxSyncMs) this.maxSyncMs = elapsedMs;
     if (committed) {
       this.syncCommitCount += 1;
     } else {
@@ -424,7 +424,7 @@ class RaftRsDurableStore {
     this.admitWrite();
     this.ownTransactionDepth += 1;
     const synced = durability === RAFT_RS_COMMIT_DURABILITY.SYNCED;
-    const startMs = synced ? performance.now() : 0;
+    const startMs = synced ? this.clock.now() : 0;
     let committed = false;
     try {
       const result = synced ? commitDurably(this.db, work) : this.db.transaction(work)();

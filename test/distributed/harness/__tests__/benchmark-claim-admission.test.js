@@ -2,12 +2,13 @@
 // real publication path (raw store -> admission -> matrix -> renderers), the
 // append-only invalidation ledger and the offline recomputation check.
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
+
+import {execGit} from '../../../../scripts/checks/git-invocation.js';
 
 import {
   ADMISSION_REASON,
@@ -1388,7 +1389,7 @@ function collectImportedProducerFilesFromRoots() {
 }
 
 function gitInTempRepo(repoDir, args) {
-  return stringTrim(String(execFileSync('git', args, {cwd: repoDir, encoding: 'utf8'})));
+  return stringTrim(String(execGit(args, {cwd: repoDir, encoding: 'utf8'})));
 }
 
 describe('Finding 6: canonical benchmark producer dependency set and snapshot-fenced hooks', () => {

@@ -191,13 +191,17 @@ function isDenseDataArray(value) {
   return true;
 }
 
-function appendOwnArrayValue(value, item) {
-  objectDefineProperty(value, value.length, {
+function setOwnArrayValue(value, index, item) {
+  objectDefineProperty(value, index, {
     configurable: true,
     enumerable: true,
     writable: true,
     value: item,
   });
+}
+
+function appendOwnArrayValue(value, item) {
+  setOwnArrayValue(value, value.length, item);
 }
 
 function copyArrayByIndex(value, mapper = (item) => item) {
@@ -258,23 +262,23 @@ function readOwnRecordPropertyValue(value, key) {
 }
 
 function readOwnRecordValues(value, keys) {
-  const values = new Array(keys.length);
+  const values = [];
   for (let index = 0; index < keys.length; index += 1) {
-    values[index] = readOwnRecordPropertyValue(value, keys[index]);
+    appendOwnArrayValue(values, readOwnRecordPropertyValue(value, keys[index]));
   }
   return values;
 }
 
 function sortEntryIndices(keys) {
-  const order = new Array(keys.length);
+  const order = [];
   for (let index = 0; index < keys.length; index += 1) {
     let pos = index;
     const key = keys[index];
     while (pos > 0 && keys[order[pos - 1]] > key) {
-      order[pos] = order[pos - 1];
+      setOwnArrayValue(order, pos, order[pos - 1]);
       pos -= 1;
     }
-    order[pos] = index;
+    setOwnArrayValue(order, pos, index);
   }
   return order;
 }
@@ -299,7 +303,7 @@ function readDenseArrayValues(value) {
         !objectHasOwn(descriptor, DATA_PROPERTY.VALUE)) {
       throw new CanonicalJsonDataError();
     }
-    items[+key] = descriptor.value;
+    setOwnArrayValue(items, +key, descriptor.value);
   }
   return items;
 }

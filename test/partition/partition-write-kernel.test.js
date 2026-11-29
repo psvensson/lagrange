@@ -197,6 +197,7 @@ test('partition write kernel separates commit/apply from replayable side effects
         emitCdcEntry: null,
         splitReplicationEntry: {
           type: 'UPDATE',
+          mutationKind: 'UPDATE',
           sql: 'UPDATE test_table SET value = ? WHERE id = ?',
           params: ['b', 'r1'],
           changes: 1,

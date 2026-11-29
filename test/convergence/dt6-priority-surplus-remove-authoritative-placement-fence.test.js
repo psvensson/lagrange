@@ -176,10 +176,16 @@ async function runRemove(overrides = {}) {
         return {
           success: true,
           source: 'owner_rpc_lane',
+          rowSetComplete: true,
           rows: [...operationRows],
         };
       }
-      return {success: true, source: 'owner_rpc_lane', rows: []};
+      return {
+        success: true,
+        source: 'owner_rpc_lane',
+        rowSetComplete: true,
+        rows: [],
+      };
     },
     async readRows(tableName, sql, params = [], options = {}) {
       return this.readAuthoritativeRows(tableName, sql, params, options);
@@ -216,6 +222,7 @@ async function runRemove(overrides = {}) {
       getPolicyForPartition: async () => targetPolicy,
     }),
   });
+  coordinator.isPlacementAdmissionManagedEntityType = () => false;
   coordinator.queryShutdownIncompleteOperations = async () => [];
   coordinator.createOperationRecordInternal = async ({move}) => {
     mutations.push({operation: 'persist-intent', move: {...move}});
@@ -410,6 +417,7 @@ t.test('ADD and REPLACE do not enter the destructive placement fence',
       nodeId: 'node-1',
       cacheData: cacheData(),
     });
+    coordinator.isPlacementAdmissionManagedEntityType = () => false;
     coordinator.queryShutdownIncompleteOperations = async () => [];
     coordinator.getAuthoritativeEntityServiceRowsObservation = async () => {
       ownerReadCount += 1;

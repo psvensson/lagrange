@@ -47,6 +47,20 @@ const columnArbitrary = fc.record({
   unique: fc.boolean(),
 });
 
+function createTestTableCreationService() {
+  return new TableCreationService({
+    systemCache: {find: () => null},
+    cdcIntegrationService: {
+      async executeAuthoritativeSystemTableRead() {
+        return {success: true, rows: []};
+      },
+      async insertSystemTableRow() {
+        return {success: true};
+      },
+    },
+  });
+}
+
 beforeEach(() => {
   ConfigurationManager.resetInstance();
   LoggingService.resetInstance();
@@ -101,8 +115,9 @@ test('Property 42: Single-column PRIMARY KEY becomes partition key', async (t) =
           ifNotExists: false,
         };
 
-        const service = new TableCreationService();
+        const service = createTestTableCreationService();
         const result = await service.executeCreateTableProvisioning(ast);
+        await service.shutdown();
 
         // Verify partition key equals PRIMARY KEY
         if (!result.success) {
@@ -157,8 +172,9 @@ test('Property 42: Composite PRIMARY KEY becomes partition key', async (t) => {
           ifNotExists: false,
         };
 
-        const service = new TableCreationService();
+        const service = createTestTableCreationService();
         const result = await service.executeCreateTableProvisioning(ast);
+        await service.shutdown();
 
         // Verify partition key equals comma-separated PRIMARY KEY columns
         if (!result.success) {

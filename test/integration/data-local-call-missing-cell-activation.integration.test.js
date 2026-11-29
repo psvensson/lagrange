@@ -290,6 +290,7 @@ function createSharedMessageRouter(partitionStores, systemTableCache) {
 
 function seedTableRouting(cache, tableName, entries, options = {}) {
   cache.applySystemTableChange(TABLES.TABLES, CDC_OPERATION.UPSERT, {
+    active_partition_version: 1,
     primary_key: options.primaryKey || 'id',
     table_id: tableName,
     table_name: tableName,
@@ -300,6 +301,8 @@ function seedTableRouting(cache, tableName, entries, options = {}) {
       partition_id: partitionId,
       partition_key_end: range?.end ?? null,
       partition_key_start: range?.start ?? null,
+      partition_version: 1,
+      state: 'NORMAL',
       table_name: tableName,
     });
     cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPSERT, {

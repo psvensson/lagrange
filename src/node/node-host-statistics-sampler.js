@@ -147,7 +147,7 @@ function buildNodeStatsSnapshot(runtime, {nowMs, hostStats, poolStats}) {
     nodeAddress: runtime.nodeAddress,
     status: runtime.status,
     uptime: nowMs - runtime.startTime,
-    timestamp: sampledAtMs,
+    timestamp: nowMs,
     sampledAtMs,
     ...(Number.isSafeInteger(hostStats?.sampleId) ?
       {sampleId: hostStats.sampleId} :

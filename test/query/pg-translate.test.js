@@ -65,6 +65,7 @@ describe('translateTypeCast', () => {
       type: PG_EXPR_TYPE.CAST,
       expression: {type: EXPR_TYPE.COLUMN_REF, table: null, column: 'age'},
       targetType: 'INTEGER',
+      pgTargetType: 'integer',
       affinity: 'INTEGER',
     });
   });

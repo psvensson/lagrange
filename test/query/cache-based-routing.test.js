@@ -29,6 +29,7 @@ function createMockSystemCache(partitionIds) {
     primary_key: 'id',
     partition_key: 'id',
     partition_key_type: 'TEXT',
+    active_partition_version: 1,
   }];
 
   const partitions = partitionIds.map((id) => ({
@@ -38,6 +39,8 @@ function createMockSystemCache(partitionIds) {
     leader_node_id: 'node1',
     start_key: '',
     end_key: '',
+    partition_version: 1,
+    state: 'NORMAL',
   }));
 
   const services = partitionIds.map((id) => ({

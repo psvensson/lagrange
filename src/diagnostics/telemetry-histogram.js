@@ -9,6 +9,7 @@
  * resets, so concurrent readers never disturb one another.
  */
 import {performance} from 'node:perf_hooks';
+import {getSharedSyncSectionRegistry} from './event-loop-gap-watchdog.js';
 
 // 2^k microseconds for k = 4..25 (16 us to 33.55 s), then one overflow
 // bucket: CPU work, WAL fsync and network round trips fall in separate
@@ -74,7 +75,7 @@ function isValidBoundedTelemetryIdentifier(value, container) {
  * @return {number} Milliseconds since the process time origin.
  */
 function readTelemetryClockMs() {
-  return performance.now();
+  return getSharedSyncSectionRegistry().clock();
 }
 
 /**

@@ -731,9 +731,10 @@ const operationCreationSupportMethods = {
     });
     const outcome = buildOperationTransitionOutcome(persistResult,
       {repository: this.repository, requestedOperation: released});
-    if (!outcome.committed && persistResult?.persisted !== true) {
+    if (!outcome.committed) {
       return buildBootstrapTopologyHoldReleaseOutcome(
-        false, await this.repository.queryAuthoritativeOperationById(operationId),
+        false,
+        outcome.operation || await this.repository.queryAuthoritativeOperationById(operationId),
       );
     }
     return buildBootstrapTopologyHoldReleaseOutcome(true, outcome.operation || released);

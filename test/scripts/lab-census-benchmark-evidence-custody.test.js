@@ -278,6 +278,9 @@ test('R5 admitClaim and checkSemanticGate award only executed and passed semanti
     const campaignId = 'camp-r5';
     const header = buildFixtureHeader({campaignId, targetIds: ['lagrange']});
     const run = buildFixtureRun({campaignId, targetId: 'lagrange', subkind: 'main'});
+    const canonicalGate = JSON.parse(JSON.stringify(run.correctness.semanticGate));
+    const paymentCase = canonicalGate.cases.find((c) => c.caseId === 'payment');
+    const durabilityCase = canonicalGate.cases.find((c) => c.caseId === 'durability');
 
     // Gate with unexecuted case:
     const unexecutedGate = {
@@ -285,34 +288,12 @@ test('R5 admitClaim and checkSemanticGate award only executed and passed semanti
       passed: ['isolation:paymentCommit', 'isolation:atomicCommitRequired'],
       failed: [],
       missing: [],
-      binding: {
-        campaignId,
-        containerId: run.deployment.endpoint.containerId,
-        imageId: run.identity.products[0].imageId,
-        endpoint: `${run.deployment.endpoint.host}:${run.deployment.endpoint.port}`,
-      },
+      binding: canonicalGate.binding,
       cases: [
+        paymentCase,
         {
-          caseId: 'payment',
-          proofIds: ['isolation:paymentCommit'],
-          status: 'passed',
-          binding: {
-            campaignId,
-            containerId: run.deployment.endpoint.containerId,
-            imageId: run.identity.products[0].imageId,
-            endpoint: `${run.deployment.endpoint.host}:${run.deployment.endpoint.port}`,
-          },
-        },
-        {
-          caseId: 'durability',
-          proofIds: ['isolation:atomicCommitRequired'],
+          ...durabilityCase,
           status: 'not-executed',
-          binding: {
-            campaignId,
-            containerId: run.deployment.endpoint.containerId,
-            imageId: run.identity.products[0].imageId,
-            endpoint: `${run.deployment.endpoint.host}:${run.deployment.endpoint.port}`,
-          },
         },
       ],
     };
@@ -332,19 +313,11 @@ test('R5 admitClaim and checkSemanticGate award only executed and passed semanti
     const missingRestartGate = {
       ...unexecutedGate,
       cases: [
+        paymentCase,
         {
-          caseId: 'payment',
-          proofIds: ['isolation:paymentCommit'],
-          status: 'passed',
-          binding: unexecutedGate.binding,
-        },
-        {
-          caseId: 'durability',
-          proofIds: ['isolation:atomicCommitRequired'],
-          status: 'passed',
+          ...durabilityCase,
           // missing restart/faultEvidence!
           faultEvidence: null,
-          binding: unexecutedGate.binding,
         },
       ],
     };
@@ -367,27 +340,19 @@ test('R5 admitClaim and checkSemanticGate award only executed and passed semanti
       invalidations: [],
     });
     assert.notEqual(rejectedAdmission.status, CLAIM_CELL_STATUS.VALID_OBSERVED);
-    assert.deepEqual(rejectedAdmission.evidence.semanticProofIds, ['isolation:paymentCommit']);
-    assert.ok(!rejectedAdmission.evidence.semanticProofIds.includes('isolation:atomicCommitRequired'),
-      'proof ID for durability lacking restart evidence must not be awarded');
+    assert.deepEqual(
+      rejectedAdmission.evidence.semanticProofIds,
+      [...paymentCase.proofIds].sort(),
+    );
+    for (const durabilityProofId of durabilityCase.proofIds) {
+      assert.ok(
+        !rejectedAdmission.evidence.semanticProofIds.includes(durabilityProofId),
+        'proof ID for durability lacking restart evidence must not be awarded',
+      );
+    }
 
-    // Valid gate with executed passed case awards proof IDs upon admission:
-    const validGate = {
-      status: OLTP_SCENARIO_A_SEMANTIC_GATE_STATUS.PASSED,
-      passed: ['isolation:paymentCommit'],
-      failed: [],
-      missing: [],
-      binding: unexecutedGate.binding,
-      cases: [
-        {
-          caseId: 'payment',
-          proofIds: ['isolation:paymentCommit'],
-          status: 'passed',
-          binding: unexecutedGate.binding,
-        },
-      ],
-    };
-    run.correctness.semanticGate = validGate;
+    // Valid gate with executed passed cases awards proof IDs upon admission:
+    run.correctness.semanticGate = canonicalGate;
     sealFixtureRun(run, {keepFinalState: true});
     assert.deepEqual(checkSemanticGate(run), []);
     const admitted = admitClaim({
@@ -397,7 +362,13 @@ test('R5 admitClaim and checkSemanticGate award only executed and passed semanti
       retainedReferences: [],
       invalidations: [],
     });
-    assert.deepEqual(admitted.evidence.semanticProofIds, ['isolation:paymentCommit']);
+    assert.deepEqual(
+      admitted.evidence.semanticProofIds,
+      [...canonicalGate.passed].sort(),
+    );
+    for (const durabilityProofId of durabilityCase.proofIds) {
+      assert.ok(admitted.evidence.semanticProofIds.includes(durabilityProofId));
+    }
   });
 
 test('R6 gateBindingHolds strictly enforces deployment identity across all proof cases refusing cross-deployment evidence',

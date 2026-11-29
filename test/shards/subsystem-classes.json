@@ -28,7 +28,7 @@
   "censusSize": 2899,
   "digest": "fnv1a32-411b932a",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-95383ca2",
+  "observationDigest": "fnv1a32-4c1e993f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2948,8 +2948,7 @@
       "directories": [
         "data",
         "solve/quests",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ]
     },
     "test/address/address-manager-peer-location-authority.test.js": {
@@ -4727,7 +4726,6 @@
       ],
       "directories": [
         "scripts/checks",
-        "solve",
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/quests",
@@ -4978,11 +4976,7 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ],
       "directories": [
-        "architecture",
-        "examples",
         "scripts",
-        "solve",
-        "src",
         "test",
         "test/distributed"
       ]
@@ -7788,8 +7782,7 @@
       "directories": [
         "data",
         "solve/quests",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ]
     },
     "test/diagnostics/budget-timeout-accounting.test.js": {
@@ -8173,7 +8166,6 @@
         "data/tidb-comparison",
         "data/tidb-comparison/forensic",
         "docs/benchmarks",
-        "scripts",
         "src",
         "test",
         "test/distributed",
@@ -9176,7 +9168,6 @@
         "data/tidb-comparison/forensic",
         "docs/benchmarks",
         "scripts/checks",
-        "solve",
         "src",
         "test/distributed/harness"
       ],
@@ -10162,9 +10153,7 @@
         "architecture/models/traces",
         "docs/specs/decision-tables",
         "scripts",
-        "scripts/checks",
-        "src",
-        "test"
+        "scripts/checks"
       ],
       "env": [
         "ALLOY_BIN"
@@ -12029,7 +12018,6 @@
         "test/wasm-service/fixtures/call-cell-world/guest.js"
       ],
       "directories": [
-        "src",
         "wit"
       ]
     },
@@ -12411,23 +12399,15 @@
         "wit/world.wit"
       ],
       "directories": [
-        ".github",
         ".github/workflows",
-        "architecture",
-        "data",
-        "docs",
         "scripts",
         "scripts/checks",
         "scripts/solve",
-        "solve",
         "solve/epics",
         "solve/quests",
-        "src",
         "src/test-helpers",
-        "test",
         "test/distributed/harness",
-        "test/manifests",
-        "wit"
+        "test/manifests"
       ]
     },
     "test/integration/leader-metadata-validation.integration.test.js": {
@@ -12970,7 +12950,6 @@
         "test/wasm-service/fixtures/call-cell-world/guest.js"
       ],
       "directories": [
-        "src",
         "wit"
       ]
     },
@@ -12993,7 +12972,6 @@
         "test/wasm-service/fixtures/call-cell-world/guest.js"
       ],
       "directories": [
-        "src",
         "wit"
       ]
     },
@@ -13072,7 +13050,6 @@
         "test/wasm-service/fixtures/call-cell-world/guest.js"
       ],
       "directories": [
-        "src",
         "wit"
       ]
     },
@@ -18775,7 +18752,6 @@
     "test/query/decision-authority-and-ratchet-models.property.test.js": {
       "directories": [
         "scripts",
-        "src",
         "test"
       ]
     },
@@ -18899,8 +18875,8 @@
         "src/admin/admin-websocket-api-shared.js",
         "src/query/schema-provisioning-job-owner.js",
         "src/query/schema-provisioning-job-repository.js",
-        "src/query/sql-query-engine-initial-partition-provisioning.js",
         "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
+        "src/query/sql-query-engine-provisioning-admission-methods.js",
         "src/query/table-creation-service-durable-job.js",
         "src/rebalancer/rebalance-coordinator-operation-creation.js",
         "src/runtime/pgwire-protocol-constants.js",
@@ -20849,8 +20825,11 @@
         "src/node/replica-handler-create-admission-methods.js",
         "src/node/replica-handler-create-methods.js",
         "src/node/replica-handler-membership-methods.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/node/replica-handler-membership-recovery.js",
         "src/node/replica-handler-runtime-metadata-methods.js",
         "src/node/replica-removal-consensus-exit.js",
+        "src/partition/partition-membership-recovery-store.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-placement-admission-decision.js",
         "src/partition/partition-placement-founder-proof.js",
@@ -20860,6 +20839,7 @@
         "src/partition/partition-service-raft-init-base.js",
         "src/partition/partition-service-raft-lifecycle-wiring.js",
         "src/partition/partition-service-raft-membership-administration.js",
+        "src/partition/partition-service-table-bootstrap.js",
         "src/query/sql-query-engine-initial-partition-provisioning.js",
         "src/raft/learner-catch-up-acknowledgement.js",
         "src/raft/raft-committed-membership-constants.js",
@@ -22222,9 +22202,6 @@
         "test/test-helpers/participant-release-delivery-trace.js",
         "test/test-helpers/participant-transaction-fixture.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
-      ],
-      "directories": [
-        "src"
       ]
     },
     "test/raft/raft-rs-backend/stampless-opening-refusal.test.js": {
@@ -23505,9 +23482,7 @@
         "test/wasm-service/time-binding-compilation.test.js"
       ],
       "directories": [
-        "scripts",
-        "scripts/checks",
-        "test"
+        "scripts/checks"
       ]
     },
     "test/rebalancer/growth-promote-authoritative-completion-and-progress.test.js": {
@@ -25120,8 +25095,7 @@
       "directories": [
         "scripts",
         "src",
-        "src/rebalancer",
-        "test"
+        "src/rebalancer"
       ]
     },
     "test/rebalancer/replace-real-group-d2.test.js": {
@@ -26296,9 +26270,7 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ],
       "directories": [
-        "scripts",
-        "scripts/checks",
-        "test"
+        "scripts/checks"
       ]
     },
     "test/rebalancer/runtime-service-target-claim.test.js": {
@@ -27441,9 +27413,7 @@
         "test/service/installable-service-artifact-resolver.test.js"
       ],
       "directories": [
-        "scripts",
-        "scripts/checks",
-        "test"
+        "scripts/checks"
       ]
     },
     "test/runtime/movielens-affinity-demo-wiring.test.js": {
@@ -27883,13 +27853,9 @@
       "directories": [
         "scripts",
         "scripts/checks",
-        "solve",
         "solve/changes/evidence-relocation",
         "solve/epics",
-        "solve/quests",
-        "src",
-        "test",
-        "wit"
+        "solve/quests"
       ],
       "env": [
         "LAGRANGE_PROBE"
@@ -27995,7 +27961,6 @@
         "scripts",
         "scripts/agent-tooling",
         "scripts/checks",
-        "solve",
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/epics/raft-rs-full-cutover",
@@ -28094,8 +28059,7 @@
         "data/releases",
         "scripts/checks",
         "solve/epics",
-        "solve/quests",
-        "test"
+        "solve/quests"
       ]
     },
     "test/scripts/benchmark-artifact-hooks.test.js": {
@@ -28345,9 +28309,7 @@
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases",
-        "solve",
-        "test"
+        "data/releases"
       ]
     },
     "test/scripts/certification-verdict.test.js": {
@@ -28662,7 +28624,6 @@
         "scripts",
         "scripts/checks",
         "src",
-        "test",
         "test/distributed/harness"
       ]
     },
@@ -28696,15 +28657,13 @@
         "src/cdc",
         "src/control-plane",
         "src/query",
-        "src/rebalancer",
-        "test"
+        "src/rebalancer"
       ]
     },
     "test/scripts/check-guideline-constant-names.test.js": {
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/check-guideline-decision-boundaries.test.js": {
@@ -28727,8 +28686,7 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/check-guideline-deferred-outcomes.test.js": {
@@ -28741,8 +28699,7 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/check-guideline-literals.test.js": {
@@ -28751,8 +28708,7 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ],
       "env": [
         "DELAY"
@@ -28793,8 +28749,7 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/check-operation-progress-authority.test.js": {
@@ -28828,7 +28783,6 @@
       "directories": [
         "scripts",
         "src",
-        "test",
         "test/scripts"
       ]
     },
@@ -28890,16 +28844,12 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/check-solve-binary-guard.test.js": {
       "files": [
         "solve/quests/rolling-restart-core-stability/log.ndjson"
-      ],
-      "directories": [
-        "solve"
       ]
     },
     "test/scripts/check-staged-constant-names.test.js": {
@@ -28909,8 +28859,7 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/check-subsystem.test.js": {
@@ -29039,15 +28988,13 @@
       "directories": [
         "scripts",
         "scripts/checks",
-        "solve",
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/epics/raft-rs-full-cutover",
         "solve/quests",
         "src",
         "src/test-helpers",
-        "test",
-        "wit"
+        "test"
       ],
       "env": [
         "LAGRANGE_PROBE"
@@ -29178,7 +29125,6 @@
         "docs/steering/generated",
         "scripts/checks",
         "scripts/solve",
-        "solve",
         "solve/changes",
         "solve/changes/evidence-relocation",
         "solve/epics",
@@ -29250,7 +29196,6 @@
         "scripts",
         "scripts/checks",
         "scripts/solve",
-        "solve",
         "solve/changes",
         "solve/changes/evidence-relocation",
         "solve/epics",
@@ -29317,8 +29262,7 @@
       ],
       "directories": [
         "src",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ],
       "env": [
         "LAGRANGE_AFFINITY_DEMO_STOP_DEADLINE_MS",
@@ -29356,8 +29300,7 @@
       "directories": [
         "scripts",
         "scripts/solve",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/generate-source-owner-index.test.js": {
@@ -29366,8 +29309,7 @@
         "src/INDEX.md"
       ],
       "directories": [
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ]
     },
     "test/scripts/git-invocation-owner.test.js": {
@@ -29389,8 +29331,7 @@
       "directories": [
         "data",
         "solve/quests",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ]
     },
     "test/scripts/historical-record-exemptions.test.js": {
@@ -29407,9 +29348,6 @@
         "src/cli/service-wasm-scaffold.js"
       ],
       "directories": [
-        "architecture",
-        "docs",
-        "examples",
         "scripts/checks",
         "solve/changes",
         "solve/epics",
@@ -29457,7 +29395,6 @@
         "scripts/lab",
         "solve/epics/raft-rs-full-cutover",
         "src",
-        "test",
         "test/distributed/scenarios"
       ],
       "env": [
@@ -29476,8 +29413,6 @@
       "directories": [
         "scripts",
         "scripts/checks",
-        "src",
-        "test",
         "test/scripts"
       ]
     },
@@ -29504,8 +29439,7 @@
         "src",
         "src/test-helpers",
         "test",
-        "test/shards",
-        "wit"
+        "test/shards"
       ]
     },
     "test/scripts/impact-proof-cone-followed-file-races.test.js": {
@@ -29586,13 +29520,11 @@
       "directories": [
         "scripts",
         "scripts/checks",
-        "solve",
         "solve/epics",
         "solve/quests",
         "src",
         "src/test-helpers",
-        "test",
-        "wit"
+        "test"
       ]
     },
     "test/scripts/import-graph-repository-boundary.test.js": {
@@ -29747,7 +29679,6 @@
         "solve/epics/raft-rs-full-cutover",
         "solve/quests",
         "src/test-helpers",
-        "test",
         "test/distributed/scenarios"
       ],
       "env": [
@@ -29777,8 +29708,7 @@
       "directories": [
         "data",
         "solve/quests",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ],
       "env": [
         "APPDATA",
@@ -29834,8 +29764,7 @@
         ".githooks",
         "data",
         "solve/quests",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ],
       "env": [
         "APPDATA",
@@ -29911,7 +29840,6 @@
     "test/scripts/metric-ratchet-identity-and-completeness.test.js": {
       "directories": [
         "scripts",
-        "src",
         "test"
       ]
     },
@@ -30057,13 +29985,7 @@
         "scripts/checks/no-legacy-consensus-reference-audit.js"
       ],
       "directories": [
-        "architecture",
-        "examples",
-        "scripts",
-        "solve",
-        "src",
         "src/raft",
-        "test",
         "test/distributed"
       ]
     },
@@ -30078,11 +30000,7 @@
         "scripts/checks/no-legacy-consensus-reference-ratchet.js"
       ],
       "directories": [
-        "architecture",
-        "examples",
         "scripts",
-        "solve",
-        "src",
         "test",
         "test/distributed"
       ]
@@ -30096,9 +30014,7 @@
         "src/public-api.js"
       ],
       "directories": [
-        "data",
-        "src",
-        "wit"
+        "data"
       ],
       "env": [
         "LAGRANGE_PROBE"
@@ -30142,8 +30058,7 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/participant-release-completion-owner.test.js": {
@@ -30162,8 +30077,7 @@
       ],
       "directories": [
         "scripts",
-        "src",
-        "test"
+        "src"
       ]
     },
     "test/scripts/partition-write-phase-field-producer-census.test.js": {
@@ -30180,6 +30094,7 @@
         "package.json",
         "scripts/check-circular-dependencies.js",
         "scripts/check-unused-exports.js",
+        "scripts/checks/check-pushed-benchmark-freshness.js",
         "scripts/checks/git-process-environment.js",
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/checks/wait-for-thermal-headroom.js"
@@ -30236,9 +30151,7 @@
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases",
-        "solve",
-        "test"
+        "data/releases"
       ]
     },
     "test/scripts/proof-checkout-preparation.test.js": {
@@ -30271,8 +30184,7 @@
         "scripts/checks",
         "src",
         "src/test-helpers",
-        "test",
-        "wit"
+        "test"
       ]
     },
     "test/scripts/proof-receipt-execution-report.test.js": {
@@ -30288,7 +30200,6 @@
       ],
       "directories": [
         "data/releases",
-        "solve",
         "test"
       ]
     },
@@ -30314,8 +30225,7 @@
       ],
       "directories": [
         "data",
-        "data/releases",
-        "test"
+        "data/releases"
       ]
     },
     "test/scripts/publish-head.test.js": {
@@ -30336,9 +30246,7 @@
       "directories": [
         ".githooks",
         "data",
-        "data/releases",
-        "solve",
-        "test"
+        "data/releases"
       ]
     },
     "test/scripts/push-gate-change-proof.test.js": {
@@ -30397,11 +30305,9 @@
         "data",
         "data/releases",
         "scripts",
-        "solve",
         "solve/quests",
         "src",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ],
       "env": [
         "APPDATA",
@@ -30433,11 +30339,6 @@
         "solve/quests"
       ]
     },
-    "test/scripts/release-content-digest.test.js": {
-      "directories": [
-        "solve"
-      ]
-    },
     "test/scripts/release-notes.test.js": {
       "files": [
         "CHANGELOG.md",
@@ -30453,10 +30354,6 @@
         "scripts/npm-runtime-process.js",
         "scripts/npm-runtime-smoke-consumer.js",
         "src/public-api.js"
-      ],
-      "directories": [
-        "src",
-        "wit"
       ]
     },
     "test/scripts/release-preflight.test.js": {
@@ -30471,9 +30368,7 @@
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases",
-        "solve",
-        "test"
+        "data/releases"
       ]
     },
     "test/scripts/release-proof-identity.test.js": {
@@ -30486,9 +30381,7 @@
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases",
-        "solve",
-        "test"
+        "data/releases"
       ]
     },
     "test/scripts/release-publication-receipt.test.js": {
@@ -30525,7 +30418,6 @@
       ],
       "directories": [
         "scripts/checks",
-        "src",
         "src/control-plane",
         "src/diagnostics",
         "src/rebalancer"
@@ -30578,7 +30470,6 @@
         "docs/steering/generated",
         "scripts",
         "scripts/checks",
-        "solve",
         "solve/epics",
         "solve/quests",
         "src",
@@ -30784,7 +30675,6 @@
         "data",
         "solve/quests",
         "src/test-helpers",
-        "test",
         "test/shards"
       ],
       "env": [
@@ -30811,8 +30701,7 @@
       "directories": [
         "data",
         "solve/quests",
-        "src/test-helpers",
-        "test"
+        "src/test-helpers"
       ],
       "env": [
         "APPDATA",
@@ -30868,7 +30757,6 @@
         "docs/steering/generated",
         "scripts/checks",
         "scripts/solve",
-        "solve",
         "solve/changes",
         "solve/epics",
         "solve/epics/raft-rs-full-cutover",
@@ -30993,9 +30881,6 @@
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js"
       ],
-      "directories": [
-        "test"
-      ],
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
@@ -31039,9 +30924,6 @@
         "test/bootstrap/fresh-join-via-non-seed-node.integration.test.js",
         "test/packaging/sea-bundle-smoke.test.js",
         "test/shards/primary-classes.json"
-      ],
-      "directories": [
-        "test"
       ]
     },
     "test/scripts/test-resource-classification.test.js": {
@@ -31062,7 +30944,6 @@
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "test",
         "test/bootstrap",
         "test/integration"
       ]
@@ -31078,8 +30959,7 @@
         "data",
         "scripts",
         "solve",
-        "solve/quests",
-        "test"
+        "solve/quests"
       ]
     },
     "test/scripts/test-subsystem-repository-index.test.js": {
@@ -31089,8 +30969,7 @@
       ],
       "directories": [
         "data",
-        "solve/quests",
-        "test"
+        "solve/quests"
       ],
       "env": [
         "GIT_COMMON_DIR",
@@ -31643,11 +31522,9 @@
         "test/shards/subsystem-classes.json"
       ],
       "directories": [
-        ".githooks",
         "docs",
         "scripts",
         "scripts/checks",
-        "solve",
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/epics/raft-rs-full-cutover",
@@ -31667,7 +31544,6 @@
     "test/solve/evidence-store.test.js": {
       "directories": [
         "scripts/checks",
-        "solve",
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/quests"
@@ -31706,7 +31582,6 @@
       "directories": [
         "scripts",
         "scripts/checks",
-        "solve",
         "solve/epics",
         "solve/quests",
         "src",
@@ -31725,7 +31600,6 @@
       ],
       "directories": [
         "scripts/checks",
-        "solve",
         "solve/changes",
         "solve/epics",
         "solve/epics/solve-v2",
@@ -31763,8 +31637,7 @@
       "directories": [
         "scripts/checks",
         "solve/epics",
-        "solve/quests",
-        "src"
+        "solve/quests"
       ]
     },
     "test/solve/store.test.js": {

@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import {after, test} from 'node:test';
 
 import {PARSER_DIALECT} from '../../../src/query/pg/pg-compat-constants.js';
+import {encodeTypedParams} from '../../../src/query/sql-value-codec.js';
 import {openOracleCluster, runOracle} from './cluster.js';
 import {compareOutcomes, describeDivergence} from './normalize.js';
 import {fixtureRows} from './schema.js';
@@ -175,9 +176,9 @@ test('WP2/WP7 differential oracle D2: multi-parameter JOIN pushdown, emitted pla
       assert.equal(actual.rows.length, 2);
       for (const msg of delivered) {
         if (msg.replicaId.startsWith('t-')) {
-          assert.deepEqual(msg.params, [1, 2]);
+          assert.deepEqual(msg.params, encodeTypedParams([1n, 2n]).cells);
         } else if (msg.replicaId.startsWith('u-')) {
-          assert.deepEqual(msg.params.slice(0, 2), [1, 3]);
+          assert.deepEqual(msg.params.slice(0, 2), encodeTypedParams([1n, 3n]).cells);
         }
       }
     });

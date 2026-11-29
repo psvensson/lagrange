@@ -24,8 +24,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ALLOWLIST as BINARY_GUARD_ALLOWLIST} from './check-solve-binary-guard.js';
+import {RELOCATION} from '../solve/evidence-store.js';
 import {verifyMigrationCorpus} from '../solve/migrate-v1.js';
-import {isQuestLogPath} from '../solve/store.js';
+import {QUESTS_DIR} from '../solve/schema.js';
+import {
+  isQuestLogPath, listQuestIds, questState, readLog,
+} from '../solve/store.js';
 import {closedQuestShapeOffences} from './check-closed-quest-shape.js';
 import {
   alwaysLoadClosure, declaredRules, steeringCorpusLines,
@@ -41,12 +45,16 @@ const arrayFlatMap = Function.call.bind(Array.prototype.flatMap);
 const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
 const stringSplit = Function.call.bind(String.prototype.split);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringPadEnd = Function.call.bind(String.prototype.padEnd);
 const stringPadStart = Function.call.bind(String.prototype.padStart);
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '../..',
 );
+const PATH_SEPARATOR = '/';
+const QUESTS_PREFIX = `${QUESTS_DIR}${PATH_SEPARATOR}`;
+const RELOCATION_PREFIX = `${RELOCATION.RECORDS_DIR}${PATH_SEPARATOR}`;
 const TEXT_ENCODING = 'utf8';
 const ARGV_OFFSET = 2;
 const JSON_FLAG = '--json';
@@ -163,9 +171,25 @@ function trackedBytes(tracked) {
 // migrated files. Everything else is live solver state and carries the
 // budget. A file placed under a quest directory is not history; only the
 // canonical log is.
+function closedQuestPrefixes() {
+  return arrayMap(
+    arrayFilter(listQuestIds(REPO_ROOT), (id) =>
+      questState(readLog(REPO_ROOT, id)).terminal),
+    (id) => `${QUESTS_PREFIX}${id}${PATH_SEPARATOR}`);
+}
+
+function isHistoricalSolvePath(file, closedPrefixes) {
+  return isQuestLogPath(file) ||
+    stringStartsWith(file, RELOCATION_PREFIX) ||
+    arraySome(closedPrefixes, (prefix) => stringStartsWith(file, prefix));
+}
+
 function classifySolveFootprint(tracked) {
-  const history = arrayFilter(tracked, isQuestLogPath);
-  const active = arrayFilter(tracked, (file) => !isQuestLogPath(file));
+  const closedPrefixes = closedQuestPrefixes();
+  const history = arrayFilter(tracked,
+    (file) => isHistoricalSolvePath(file, closedPrefixes));
+  const active = arrayFilter(tracked,
+    (file) => !isHistoricalSolvePath(file, closedPrefixes));
   return {
     total: trackedBytes(tracked),
     history: trackedBytes(history),

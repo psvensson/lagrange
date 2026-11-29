@@ -15,6 +15,9 @@ import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
 import {waitForCondition} from '../partition/partition-service-test-support.js';
 import {buildCommittedCdcOutcome} from '../../src/cdc/cdc-delivery-outcome.js';
 import {
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
+import {
   resumeFixtureParticipantGroupAdmission,
 } from '../test-helpers/participant-transaction-fixture.js';
 
@@ -71,6 +74,9 @@ function createMockCDCService() {
     insertedRows,
     updatedRows,
     deletedRows,
+    async executeAuthoritativeSystemTableRead() {
+      return {success: true, rows: [], rowSetComplete: true};
+    },
     async awaitProjectionAt(position) {
       return {outcome: 'reached', position};
     },
@@ -153,6 +159,13 @@ test('End-to-end SQL workflow integration tests', async (t) => {
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       systemCache: cache,
       cdcIntegrationService: cdcService,
+      tablePartitionProvisioner: async ({replicaCount = 1}) => ({
+        requestedReplicaCount: replicaCount,
+        resolvedReplicaCount: replicaCount,
+        minimumRoutableReplicaCount: 1,
+        routableReplicaCount: replicaCount,
+        committedReplicaCount: replicaCount,
+      }),
     });
 
     const result = await engine.executeQuery(`
@@ -190,6 +203,13 @@ test('End-to-end SQL workflow integration tests', async (t) => {
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       systemCache: cache,
       cdcIntegrationService: cdcService,
+      tablePartitionProvisioner: async ({replicaCount = 1}) => ({
+        requestedReplicaCount: replicaCount,
+        resolvedReplicaCount: replicaCount,
+        minimumRoutableReplicaCount: 1,
+        routableReplicaCount: replicaCount,
+        committedReplicaCount: replicaCount,
+      }),
     });
 
     const result = await engine.executeQuery(`
@@ -316,14 +336,7 @@ test('End-to-end SQL workflow integration tests', async (t) => {
   t.test('CDC - generates events for data changes', async (t) => {
     const partition = createTestPartition({
       tableName: 'nodes',
-      schema: {
-        columns: [
-          {name: 'node_id', type: 'INTEGER', primaryKey: true},
-          {name: 'name', type: 'TEXT', notNull: true},
-          {name: 'email', type: 'TEXT'},
-          {name: 'age', type: 'INTEGER'},
-        ],
-      },
+      schema: getSchemaByTableName('nodes'),
     });
     await initializeReleasedPartition(partition);
 
@@ -338,13 +351,22 @@ test('End-to-end SQL workflow integration tests', async (t) => {
       });
 
       // Insert
-      await partition.insertData('nodes', {node_id: 1, name: 'Alice', email: 'a@b.com', age: 30});
+      await partition.insertData('nodes', {
+        node_id: 'node-1',
+        node_address: '127.0.0.1:9000',
+        cpu_cores: 4,
+        memory_mb: 1024,
+        disk_gb: 10,
+        status: 'ACTIVE',
+        last_heartbeat: 1,
+        created_at: 1,
+      });
 
       // Update
-      await partition.updateData('nodes', {node_id: 1}, {age: 31});
+      await partition.updateData('nodes', {node_id: 'node-1'}, {last_heartbeat: 2});
 
       // Delete
-      await partition.deleteData('nodes', {node_id: 1});
+      await partition.deleteData('nodes', {node_id: 'node-1'});
 
       await waitForCondition(() => cdcEvents.length === 3, PARTICIPANT_RELEASE_BUDGET_MS);
 
