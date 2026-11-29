@@ -51,16 +51,9 @@ import {
   withCommitPoint,
 } from './distributed-transaction-commit-point.js';
 import {
-  persistTransactionRecord,
-  persistParticipants,
-  persistParticipantRecord,
+  distributedTransactionRecordMethods,
   persistWorkflowParticipant,
   persistWorkflowParticipantsBatch,
-  persistWriteOperationRecord,
-  persistWriteOperationRecordsBatch,
-  enqueueBufferedWriteOperationRecord,
-  flushPendingWriteOperationRecords,
-  createTransactionId,
   createParticipantId,
   createWritePayloadHash,
   parseJsonArrayField,
@@ -197,6 +190,7 @@ class DistributedTransactionCoordinator {
     this.endedTransactions = createEndedTransactionRecords();
     this.transactionOperationTailBySession = new Map();
     this.inFlightBeginsBySession = new Map();
+    this.inFlightWriteOperationPersists = new Set();
     this.recoveredTransactionIds = new Set();
     this.transactionTelemetry = createCoordinatorTelemetryStore();
   }
@@ -497,11 +491,12 @@ class DistributedTransactionCoordinator {
     if (Array.isArray(tx.pendingWriteOperationRecords) &&
         tx.pendingWriteOperationRecords.length > 0) {
       this.enqueueBufferedWriteOperationRecord(tx, operation);
-      await this.flushPendingWriteOperationRecords(tx);
+      this.schedulePendingWriteOperationFlush(tx);
+      await this.awaitPendingTransactionRecordWork(tx);
       return;
     }
     noteMetadataMutation(tx, TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME);
-    await Promise.resolve(
+    const singlePersistPromise = Promise.resolve(
       this.persistWriteOperationRecord(tx, operation),
     ).catch((persistErr) => {
       this.logger?.warn?.(QUERY_LOG_MSG.DISTRIBUTED_TX_METADATA_PERSIST_WARN, {
@@ -510,6 +505,8 @@ class DistributedTransactionCoordinator {
         error: persistErr?.message || String(persistErr),
       });
     });
+    this.enqueueDeferredWriteOperationPersist(tx, singlePersistPromise);
+    await this.awaitPendingTransactionRecordWork(tx);
   }
 
 
@@ -551,7 +548,10 @@ class DistributedTransactionCoordinator {
       await this.freezeParticipantSet(tx);
       return withCommitPoint(await this.runCommitProtocol(tx), tx);
     } catch (error) {
-      await this.releaseReadOnlyParticipants(tx);
+      await Promise.allSettled([
+        this.releaseReadOnlyParticipants(tx),
+        this.awaitPendingTransactionRecordWork(tx),
+      ]);
       throw stampThrownCommitPoint(error, tx);
     }
   }
@@ -607,7 +607,12 @@ class DistributedTransactionCoordinator {
       }
       return this.recoveryObligationStageRefusal(tx, QUERY_OPERATION.ROLLBACK);
     }
-    return this.runRollbackProtocol(tx);
+    try {
+      return await this.runRollbackProtocol(tx);
+    } catch (error) {
+      await this.awaitPendingTransactionRecordWork(tx);
+      throw error;
+    }
   }
 
   getTransaction(sessionId) {
@@ -702,38 +707,6 @@ class DistributedTransactionCoordinator {
     return calculateParticipantRetryDelay.call(this, attempt);
   }
 
-  async persistTransactionRecord(tx) {
-    return persistTransactionRecord.call(this, tx);
-  }
-
-  async persistParticipants(tx, partitionIds) {
-    return persistParticipants.call(this, tx, partitionIds);
-  }
-
-  async persistParticipantRecord(tx, participant) {
-    return persistParticipantRecord.call(this, tx, participant);
-  }
-
-  async persistWriteOperationRecord(tx, operation) {
-    return persistWriteOperationRecord.call(this, tx, operation);
-  }
-
-  async persistWriteOperationRecordsBatch(tx, operations) {
-    return persistWriteOperationRecordsBatch.call(this, tx, operations);
-  }
-
-  enqueueBufferedWriteOperationRecord(tx, operation) {
-    return enqueueBufferedWriteOperationRecord.call(this, tx, operation);
-  }
-
-  flushPendingWriteOperationRecords(tx) {
-    return flushPendingWriteOperationRecords.call(this, tx);
-  }
-
-  createTransactionId(sessionId) {
-    return createTransactionId.call(this, sessionId);
-  }
-
   createParticipantId(transactionId, partitionId) {
     return createParticipantId.call(this, transactionId, partitionId);
   }
@@ -775,6 +748,7 @@ class DistributedTransactionCoordinator {
 
 // The recovery and decision protocol owners act on the coordinator itself.
 Object.assign(DistributedTransactionCoordinator.prototype,
+  distributedTransactionRecordMethods,
   distributedTransactionRecoveryMethods,
   distributedTransactionParticipantSetMethods,
   distributedTransactionStatementMethods,

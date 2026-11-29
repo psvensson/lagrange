@@ -17,8 +17,18 @@ const LOCAL_STR_HEX = 'hex';
 const LOCAL_STR_STRING = 'string';
 const MAX_BUFFERED_WRITE_OPERATION_ROWS = 32;
 const MAX_BUFFERED_WRITE_OPERATION_BYTES = 65536;
+const MAX_IN_FLIGHT_TX_WRITE_OPERATION_BATCHES = 4;
+const MAX_IN_FLIGHT_COORDINATOR_WRITE_OPERATION_BATCHES = 256;
 const BASE_WRITE_OPERATION_ROW_BYTES = 160;
 const PER_PARTITION_ID_ESTIMATE_BYTES = 32;
+
+function removeTrackedPromise(list, target) {
+  if (!Array.isArray(list)) return;
+  const idx = list.indexOf(target);
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  }
+}
 
 function estimateWriteOperationRowBytes(operation) {
   const opIdBytes = typeof operation?.operationId === LOCAL_STR_STRING ?
@@ -178,6 +188,104 @@ const distributedTransactionRecordMethods = {
     });
   },
 
+  trackInFlightWriteOperationPersist(persistPromise) {
+    if (!persistPromise) {
+      return Promise.resolve();
+    }
+    if (!(this.inFlightWriteOperationPersists instanceof Set)) {
+      this.inFlightWriteOperationPersists = new Set();
+    }
+    let tracked = null;
+    tracked = Promise.resolve(persistPromise)
+      .catch(() => {})
+      .finally(() => {
+        this.inFlightWriteOperationPersists.delete(tracked);
+      });
+    this.inFlightWriteOperationPersists.add(tracked);
+    return tracked;
+  },
+
+  enqueueDeferredWriteOperationPersist(tx, persistPromise) {
+    if (!tx || !persistPromise) {
+      return;
+    }
+    if (!Array.isArray(tx.pendingWriteOperationPersists)) {
+      tx.pendingWriteOperationPersists = [];
+    }
+    let tracked = null;
+    const baseTracked = this.trackInFlightWriteOperationPersist(persistPromise);
+    tracked = baseTracked.finally(() => {
+      removeTrackedPromise(tx.pendingWriteOperationPersists, tracked);
+    });
+    tx.pendingWriteOperationPersists.push(tracked);
+  },
+
+  schedulePendingWriteOperationFlush(tx) {
+    if (!tx || !Array.isArray(tx.pendingWriteOperationRecords) ||
+        tx.pendingWriteOperationRecords.length === 0) {
+      return;
+    }
+    this.enqueueDeferredWriteOperationPersist(
+      tx,
+      this.flushPendingWriteOperationRecords(tx),
+    );
+  },
+
+  applyWriteOperationPersistBackpressure(tx) {
+    const txInFlight = Array.isArray(tx?.pendingWriteOperationPersists) ?
+      tx.pendingWriteOperationPersists :
+      [];
+    if (txInFlight.length >= MAX_IN_FLIGHT_TX_WRITE_OPERATION_BATCHES) {
+      return txInFlight[0] ?? null;
+    }
+    const coordInFlight = this.inFlightWriteOperationPersists;
+    if (coordInFlight instanceof Set &&
+        coordInFlight.size >= MAX_IN_FLIGHT_COORDINATOR_WRITE_OPERATION_BATCHES) {
+      return coordInFlight.values().next().value ?? null;
+    }
+    return null;
+  },
+
+  async awaitPendingTransactionRecordWork(tx) {
+    if (!tx) return;
+    this.schedulePendingWriteOperationFlush(tx);
+    while (
+      (Array.isArray(tx.pendingWriteOperationPersists) &&
+        tx.pendingWriteOperationPersists.length > 0) ||
+      tx.pendingBookkeepingDrainPromise
+    ) {
+      const pending = Array.isArray(tx.pendingWriteOperationPersists) ?
+        tx.pendingWriteOperationPersists.splice(0) :
+        [];
+      if (tx.pendingBookkeepingDrainPromise) {
+        pending.push(tx.pendingBookkeepingDrainPromise);
+        tx.pendingBookkeepingDrainPromise = null;
+      }
+      await Promise.allSettled(pending);
+      this.schedulePendingWriteOperationFlush(tx);
+    }
+  },
+
+  async awaitAllPendingTransactionRecordWork() {
+    const workflows = this.workflowCoordinator?.workflowsById;
+    if (workflows instanceof Map) {
+      for (const tx of workflows.values()) {
+        this.schedulePendingWriteOperationFlush(tx);
+      }
+    }
+    if (this.transactionsBySession instanceof Map) {
+      for (const tx of this.transactionsBySession.values()) {
+        this.schedulePendingWriteOperationFlush(tx);
+      }
+    }
+    while (
+      this.inFlightWriteOperationPersists instanceof Set &&
+      this.inFlightWriteOperationPersists.size > 0
+    ) {
+      await Promise.allSettled(Array.from(this.inFlightWriteOperationPersists));
+    }
+  },
+
   /**
    * Mint a transaction identity: 128 random bits, with no node, boot
    * incarnation, sequence, session or clock component (TX1 design 2.1, seam
@@ -201,6 +309,12 @@ const {
   persistWriteOperationRecordsBatch,
   enqueueBufferedWriteOperationRecord,
   flushPendingWriteOperationRecords,
+  trackInFlightWriteOperationPersist,
+  enqueueDeferredWriteOperationPersist,
+  schedulePendingWriteOperationFlush,
+  applyWriteOperationPersistBackpressure,
+  awaitPendingTransactionRecordWork,
+  awaitAllPendingTransactionRecordWork,
   createTransactionId,
 } = distributedTransactionRecordMethods;
 
@@ -331,6 +445,7 @@ async function persistWorkflowParticipantsBatch(coordinator, participants) {
 }
 
 export {
+  distributedTransactionRecordMethods,
   persistTransactionRecord,
   persistParticipants,
   persistParticipantRecord,
@@ -340,6 +455,12 @@ export {
   persistWriteOperationRecordsBatch,
   enqueueBufferedWriteOperationRecord,
   flushPendingWriteOperationRecords,
+  trackInFlightWriteOperationPersist,
+  enqueueDeferredWriteOperationPersist,
+  schedulePendingWriteOperationFlush,
+  applyWriteOperationPersistBackpressure,
+  awaitPendingTransactionRecordWork,
+  awaitAllPendingTransactionRecordWork,
   createTransactionId,
   createParticipantId,
   createWritePayloadHash,

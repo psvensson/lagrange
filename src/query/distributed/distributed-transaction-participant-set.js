@@ -198,27 +198,19 @@ const distributedTransactionParticipantSetMethods = {
     const purpose = intended?.participantSetState === PARTICIPANT_SET_STATE.FROZEN ?
       TRANSACTION_METADATA_PERSIST_PURPOSE.MANIFEST_FREEZE :
       TRANSACTION_METADATA_PERSIST_PURPOSE.PARTICIPANT_ADMISSION;
-    const drainBookkeeping = tx?.pendingBookkeepingDrainPromise ?? null;
-    if (tx && drainBookkeeping !== null) {
-      tx.pendingBookkeepingDrainPromise = null;
-    }
     const previousText = tx.persistedParticipantSetText ?? tx.participantSetText;
     const startedAtMs = readTelemetryClockMs();
     try {
       noteMetadataMutation(tx, purpose);
-      const persistPromise = this.persistTransactionParticipantSet(
+      await this.persistTransactionParticipantSet(
         intended,
         previousText,
       );
-      if (drainBookkeeping !== null) {
-        await settleAllOrThrow([drainBookkeeping, persistPromise]);
-      } else {
-        await persistPromise;
-      }
       tx.persistedParticipantSetText = intended.participantSetText;
       noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
     } catch (error) {
       noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
+      await this.awaitPendingTransactionRecordWork(tx);
       // Another admission/freeze or a lost answer may own the row. Keep this
       // exact ID on the existing authoritative recovery path, never old bytes.
       tx.recoveryDiscovered = true;
@@ -255,28 +247,14 @@ const distributedTransactionParticipantSetMethods = {
 
   async freezeParticipantSet(tx, options = {}) {
     const freezeStartedAtMs = readTelemetryClockMs();
-    const flushBufferedWriteOps =
-      Array.isArray(tx.pendingWriteOperationRecords) &&
-      tx.pendingWriteOperationRecords.length > 0 ?
-        this.flushPendingWriteOperationRecords(tx) :
-        Promise.resolve();
-    const pendingPersists =
-      Array.isArray(tx.pendingWriteOperationPersists) &&
-      tx.pendingWriteOperationPersists.length > 0 ?
-        tx.pendingWriteOperationPersists.splice(0) :
-        [];
-    const drainBookkeepingPromise = settleAllOrThrow([
-      flushBufferedWriteOps,
-      ...pendingPersists,
-    ]);
+    this.schedulePendingWriteOperationFlush(tx);
     const pairs = readParticipantSet(tx.transactionId, tx.participantSetText);
     if (!pairs || pairs.length !== tx.participants.size ||
         pairs.some((pair) => !tx.participants.has(pair[1]))) {
-      await drainBookkeepingPromise;
+      await this.awaitPendingTransactionRecordWork(tx);
       throw incompleteParticipantSet();
     }
     if (tx.participantSetState === PARTICIPANT_SET_STATE.FROZEN) {
-      await drainBookkeepingPromise;
       return;
     }
     const decidedAt = this.now();
@@ -288,8 +266,6 @@ const distributedTransactionParticipantSetMethods = {
     const frozen = shouldAdvanceFrozenSetToPreparing(this, tx, pairs.length, options) ?
       {...baseFrozen, status: TRANSACTION_STATUS.PREPARING, updatedAt: decidedAt} :
       baseFrozen;
-    drainBookkeepingPromise.catch(() => {});
-    tx.pendingBookkeepingDrainPromise = drainBookkeepingPromise;
     await this.persistAdmittedParticipantSet(tx, {...tx, ...frozen});
     Object.assign(tx, frozen);
     noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.FREEZE, freezeStartedAtMs);
