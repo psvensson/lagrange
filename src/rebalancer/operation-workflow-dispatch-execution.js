@@ -38,6 +38,8 @@ const {
   isCoordinatorOwnedOperationType,
 } = OPERATION_WORKFLOW_OWNER_SHARED;
 
+const DISPATCH_RETRY_BOUNDARY = 'dispatch_retry';
+
 class OperationWorkflowDispatchExecution extends OperationWorkflowTransitionPersistence {
   /**
    * Dispatch-time side of the ledger self-move interlock
@@ -466,7 +468,7 @@ class OperationWorkflowDispatchExecution extends OperationWorkflowTransitionPers
       cause: options.cause,
       dispatchWake: options.dispatchWake,
       routineCreateRearmWake: options.routineCreateRearmWake === true &&
-        options.boundary !== 'dispatch_retry' &&
+        options.boundary !== DISPATCH_RETRY_BOUNDARY &&
         options.boundary !== OPERATION_WORKFLOW_OWNER_LITERAL.EXECUTE_RECONCILE,
     };
     const replaceRemoveDispatchPhase =

@@ -6,16 +6,34 @@
  * and the invalidation ledger). Loaded on demand so a missing owner is an
  * explicit typed unavailability (R11), never a second record shape.
  */
+import fs from 'node:fs';
+import path from 'node:path';
+import {ADMISSION_REASON} from './benchmark-claim-admission.js';
+import {
+  DEFAULT_INVALIDATIONS_PATH,
+  appendInvalidationEntries,
+  readInvalidationLedger,
+} from './benchmark-invalidation-ledger.js';
+import {writeResearchSessionSummary} from './comparative-benchmark-campaign-runner.js';
+import {EXIT_CODES} from './constants.js';
+import {
+  DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH,
+  readRawObservationSources,
+} from './raw-observation-store.js';
 import {
   arrayFilter,
   arrayIncludes,
+  arrayIsArray,
   arrayMap,
+  arrayPush,
   arraySome,
 } from './real-product-captured-intrinsics.js';
 import {deploymentFailure} from './real-product-deployment-contract.js';
 import {errorText} from './real-product-remote-shell.js';
+import {SCENARIO_OUTCOME} from './scenario-outcome.js';
 
 const RECORD_OWNER_UNAVAILABLE = 'record_owner_unavailable';
+const stringPadStart = Function.call.bind(String.prototype.padStart);
 const OWNER_MODULES = Object.freeze({
   record: './raw-observation-record.js',
   admission: './benchmark-claim-admission.js',
@@ -70,4 +88,150 @@ function hasRunForClaim(runs, claim) {
     run.scenario === claim.scenario && run.subkind === claim.subkind);
 }
 
-export {loadRawObservationRecordOwner};
+const RESEARCH_PROFILE = 'research';
+const NOT_ADMISSIBLE_STATUS = 'not-admissible';
+const RESEARCH_NOT_ADMISSIBLE = 'research: not admissible, published store refused';
+const RESEARCH_PRODUCT_NOTE = '; a run whose product commit differs from the harness commit ' +
+  'is research only';
+const RECORDED_BY_RUNNER = 'run-comparative-benchmarks';
+const ALL_RECEIPTS = 'all';
+const INV_PREFIX = 'inv-';
+const ZERO_PAD = '0';
+const INV_ID_PAD = 4;
+
+function researchAdmissionNote(manifest) {
+  return manifest.plan.product ?
+    `${RESEARCH_NOT_ADMISSIBLE}${RESEARCH_PRODUCT_NOTE}` : RESEARCH_NOT_ADMISSIBLE;
+}
+
+function campaignExitCode(runExitCode, outcome) {
+  if (runExitCode !== EXIT_CODES.SUCCESS) return runExitCode;
+  if (outcome === SCENARIO_OUTCOME.PASSED) return EXIT_CODES.SUCCESS;
+  return outcome === SCENARIO_OUTCOME.REFUSED ? EXIT_CODES.REFUSED : EXIT_CODES.FAILURE;
+}
+
+function finalizePreparedCampaignSummary({
+  rootDir, summary, manifest, opts, recordOwner, substrate,
+}) {
+  const {header: _header, records: _records, ...rest} = summary;
+  if (manifest.plan.profileClass === RESEARCH_PROFILE) {
+    const {sessionSummary, sessionSummaryPath} = writeResearchSessionSummary({
+      rootDir,
+      rawObservationsPath: opts.rawObservationsPath,
+      header: summary.header,
+      records: summary.records,
+      writeFileSync: fs.writeFileSync,
+      mkdirSync: fs.mkdirSync,
+    });
+    return {
+      ...rest,
+      admission: {status: NOT_ADMISSIBLE_STATUS, note: researchAdmissionNote(manifest)},
+      substrate: {
+        kind: substrate.kind,
+        evidenceUse: substrate.evidenceUse,
+        declaredHostIdentity: substrate.declaredHostIdentity,
+        note: substrate.note,
+      },
+      sessionSummary,
+      sessionSummaryPath,
+      exitCode: summary.exitCode,
+    };
+  }
+  const admitted = recordOwner.campaignOutcome({
+    header: summary.header,
+    runs: summary.records,
+    file: opts.rawObservationsPath,
+    rootDir,
+    manifest,
+  });
+  return {
+    ...rest,
+    admission: admitted,
+    exitCode: campaignExitCode(summary.exitCode, admitted.outcome),
+  };
+}
+
+function shouldRegenerateCanonicalBenchmarkArtifacts(rootDir, opts, summary) {
+  return arrayIsArray(summary?.attempted) && summary.attempted.length > 0 &&
+    path.resolve(rootDir, opts.rawObservationsPath) ===
+      path.resolve(rootDir, DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH);
+}
+
+function isRunCoveredByLedger(entry, gitCommit, ledger) {
+  return arraySome(ledger, (inv) =>
+    inv.scope.file === entry.file &&
+    (inv.scope.campaignGitCommit === null || inv.scope.campaignGitCommit === gitCommit) &&
+    (inv.scope.receiptIds === ALL_RECEIPTS ||
+      arrayIncludes(inv.scope.receiptIds, entry.run?.runId)));
+}
+
+function collectCoveredRunIds(raw, ledger) {
+  const coveredRunIds = new Set();
+  for (const entry of raw.runs) {
+    const header = raw.campaignHeaders.get(entry.run?.campaignId);
+    const gitCommit = header?.harness?.gitCommit ?? null;
+    if (isRunCoveredByLedger(entry, gitCommit, ledger)) coveredRunIds.add(entry.run.runId);
+  }
+  return coveredRunIds;
+}
+
+function collectRunsToSupersede(raw, currentCampaignId, newClaimPairs, coveredRunIds) {
+  const toSupersedeByCommit = new Map();
+  for (const entry of raw.runs) {
+    const run = entry.run;
+    if (!run || run.campaignId === currentCampaignId || coveredRunIds.has(run.runId)) continue;
+    if (!newClaimPairs.has(`${run.targetId}/${run.subkind}`)) continue;
+    const header = raw.campaignHeaders.get(run.campaignId);
+    const gitCommit = header?.harness?.gitCommit ?? null;
+    const list = toSupersedeByCommit.get(gitCommit) || [];
+    arrayPush(list, run.runId);
+    toSupersedeByCommit.set(gitCommit, list);
+  }
+  return toSupersedeByCommit;
+}
+
+function formatInvId(num) {
+  return `${INV_PREFIX}${stringPadStart(String(num), INV_ID_PAD, ZERO_PAD)}`;
+}
+
+function supersedePriorCampaignRuns(rootDir, currentCampaignId) {
+  const raw = readRawObservationSources(rootDir);
+  const ledger = readInvalidationLedger(rootDir);
+  const newRuns = arrayFilter(raw.runs, (e) => e.run?.campaignId === currentCampaignId);
+  if (newRuns.length === 0) return;
+  const newClaimPairs = new Set(arrayMap(newRuns, (e) => `${e.run.targetId}/${e.run.subkind}`));
+  const coveredRunIds = collectCoveredRunIds(raw, ledger);
+  const toSupersedeByCommit = collectRunsToSupersede(
+    raw, currentCampaignId, newClaimPairs, coveredRunIds);
+  if (toSupersedeByCommit.size === 0) return;
+  let nextNum = ledger.length + 1;
+  const existingIds = new Set(arrayMap(ledger, (e) => e.id));
+  const entries = [];
+  for (const [gitCommit, runIds] of toSupersedeByCommit.entries()) {
+    while (existingIds.has(formatInvId(nextNum))) nextNum += 1;
+    const id = formatInvId(nextNum);
+    existingIds.add(id);
+    arrayPush(entries, {
+      id,
+      recordedAt: new Date().toISOString(),
+      scope: {
+        file: DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH,
+        campaignGitCommit: gitCommit,
+        receiptIds: runIds,
+      },
+      reasons: [ADMISSION_REASON.DUPLICATE_CLAIM],
+      defectIds: [],
+      note: `Superseded by newer campaign ${currentCampaignId} measuring the same target claim(s).`,
+      recordedBy: RECORDED_BY_RUNNER,
+    });
+  }
+  appendInvalidationEntries(path.resolve(rootDir, DEFAULT_INVALIDATIONS_PATH), entries);
+}
+
+export {
+  finalizePreparedCampaignSummary,
+  loadRawObservationRecordOwner,
+  researchAdmissionNote,
+  shouldRegenerateCanonicalBenchmarkArtifacts,
+  supersedePriorCampaignRuns,
+};

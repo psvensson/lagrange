@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-25T10:44:29.741Z",
+  "generatedAt": "2026-11-29T12:32:59.292Z",
   "rawViolationCount": 614,
   "violations": [
     {
@@ -1544,7 +1544,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-readiness-node-service-rows.js",
-      "line": 465,
+      "line": 452,
       "column": 17,
       "functionName": "isRecentHeartbeat",
       "kind": "row_field_alias_reads",
@@ -1616,7 +1616,7 @@
     },
     {
       "filePath": "src/control-plane/heartbeat-service-reporter-visibility-methods.js",
-      "line": 46,
+      "line": 47,
       "column": 4,
       "functionName": "heartbeatReadyLeaseIsCleared",
       "kind": "row_field_alias_reads",
@@ -1625,7 +1625,7 @@
     },
     {
       "filePath": "src/control-plane/heartbeat-service-reporter-visibility-methods.js",
-      "line": 60,
+      "line": 61,
       "column": 4,
       "functionName": "reporterHeartbeatRowMatches",
       "kind": "row_field_alias_reads",
@@ -1634,7 +1634,7 @@
     },
     {
       "filePath": "src/control-plane/membership-publication-coordinator-reads.js",
-      "line": 599,
+      "line": 608,
       "column": 6,
       "functionName": "acknowledgeMembershipPublicationForNode",
       "kind": "row_field_alias_reads",
@@ -1661,7 +1661,7 @@
     },
     {
       "filePath": "src/control-plane/node-liveness-semantic-projection-owner.js",
-      "line": 301,
+      "line": 321,
       "column": 24,
       "functionName": "getNodeLivenessProjections",
       "kind": "row_field_alias_reads",
@@ -1859,7 +1859,7 @@
     },
     {
       "filePath": "src/control-plane/readiness-planning-table-impact-classification.js",
-      "line": 85,
+      "line": 99,
       "column": 20,
       "functionName": "readNodeId",
       "kind": "row_field_alias_reads",
@@ -1868,7 +1868,7 @@
     },
     {
       "filePath": "src/control-plane/readiness-planning-table-impact-classification.js",
-      "line": 86,
+      "line": 100,
       "column": 4,
       "functionName": "readNodeId",
       "kind": "row_field_alias_reads",
@@ -1877,7 +1877,7 @@
     },
     {
       "filePath": "src/control-plane/readiness-planning-table-impact-classification.js",
-      "line": 202,
+      "line": 216,
       "column": 6,
       "functionName": "canReuseOrdinaryTopologyProjection",
       "kind": "row_field_alias_reads",
@@ -1886,7 +1886,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-direct-wakeup.js",
-      "line": 57,
+      "line": 101,
       "column": 11,
       "functionName": "resolveReplicaOperationOwnerNodeId",
       "kind": "row_field_alias_reads",
@@ -1895,7 +1895,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-direct-wakeup.js",
-      "line": 77,
+      "line": 121,
       "column": 6,
       "functionName": "buildDirectDispatchWakeupDeliveryOptions",
       "kind": "row_field_alias_reads",
@@ -2480,7 +2480,7 @@
     },
     {
       "filePath": "src/index-management/index-service-global-methods.js",
-      "line": 53,
+      "line": 56,
       "column": 9,
       "functionName": "resolveGlobalIndexTableName",
       "kind": "row_field_alias_reads",
@@ -2489,7 +2489,7 @@
     },
     {
       "filePath": "src/index-management/index-service-global-methods.js",
-      "line": 57,
+      "line": 60,
       "column": 9,
       "functionName": "resolveGlobalIndexColumns",
       "kind": "row_field_alias_reads",
@@ -2498,7 +2498,7 @@
     },
     {
       "filePath": "src/index-management/index-service-global-methods.js",
-      "line": 513,
+      "line": 549,
       "column": 22,
       "functionName": "_catalogToMetadata",
       "kind": "row_field_alias_reads",
@@ -2507,7 +2507,7 @@
     },
     {
       "filePath": "src/index-management/index-service-global-methods.js",
-      "line": 514,
+      "line": 550,
       "column": 22,
       "functionName": "_catalogToMetadata",
       "kind": "row_field_alias_reads",
@@ -2516,7 +2516,7 @@
     },
     {
       "filePath": "src/index-management/index-service-global-methods.js",
-      "line": 516,
+      "line": 552,
       "column": 15,
       "functionName": "_catalogToMetadata",
       "kind": "row_field_alias_reads",
@@ -2525,7 +2525,7 @@
     },
     {
       "filePath": "src/index-management/index-service-global-methods.js",
-      "line": 526,
+      "line": 562,
       "column": 17,
       "functionName": "_catalogToMetadata",
       "kind": "row_field_alias_reads",
@@ -2570,7 +2570,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 243,
+      "line": 260,
       "column": 11,
       "functionName": "resolveTableIdFromEngine",
       "kind": "row_field_alias_reads",
@@ -2579,7 +2579,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 248,
+      "line": 265,
       "column": 11,
       "functionName": "resolveTableIdFromCache",
       "kind": "row_field_alias_reads",
@@ -2588,7 +2588,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 315,
+      "line": 332,
       "column": 23,
       "functionName": "validateIndexCreation",
       "kind": "row_field_alias_reads",
@@ -2597,7 +2597,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 329,
+      "line": 346,
       "column": 18,
       "functionName": "normalizeCreateIndexOptions",
       "kind": "row_field_alias_reads",
@@ -2606,7 +2606,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 335,
+      "line": 352,
       "column": 32,
       "functionName": "normalizeCreateIndexOptions",
       "kind": "row_field_alias_reads",
@@ -2615,7 +2615,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 529,
+      "line": 571,
       "column": 18,
       "functionName": "parseDropIndexObject",
       "kind": "row_field_alias_reads",
@@ -2624,7 +2624,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 530,
+      "line": 572,
       "column": 29,
       "functionName": "parseDropIndexObject",
       "kind": "row_field_alias_reads",
@@ -2633,7 +2633,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 539,
+      "line": 581,
       "column": 31,
       "functionName": "parseDropIndexPositional",
       "kind": "row_field_alias_reads",
@@ -2642,7 +2642,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 706,
+      "line": 731,
       "column": 21,
       "functionName": "getIndicesForTable",
       "kind": "row_field_alias_reads",
@@ -2768,7 +2768,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-metadata-methods.js",
-      "line": 339,
+      "line": 344,
       "column": 22,
       "functionName": "normalizeBootstrapTableMetadata",
       "kind": "row_field_alias_reads",
@@ -2777,7 +2777,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-metadata-methods.js",
-      "line": 369,
+      "line": 374,
       "column": 8,
       "functionName": "normalizeBootstrapPartitionMetadata",
       "kind": "row_field_alias_reads",
@@ -2786,7 +2786,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-metadata-methods.js",
-      "line": 370,
+      "line": 375,
       "column": 22,
       "functionName": "normalizeBootstrapPartitionMetadata",
       "kind": "row_field_alias_reads",
@@ -2948,7 +2948,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-dissolution-methods.js",
-      "line": 110,
+      "line": 124,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -2957,7 +2957,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-dissolution-methods.js",
-      "line": 113,
+      "line": 127,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -2966,7 +2966,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
-      "line": 121,
+      "line": 126,
       "column": 22,
       "functionName": "resolveSplitAdmissionTableContext",
       "kind": "row_field_alias_reads",
@@ -2975,7 +2975,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
-      "line": 122,
+      "line": 127,
       "column": 20,
       "functionName": "resolveSplitAdmissionTableContext",
       "kind": "row_field_alias_reads",
@@ -2993,7 +2993,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 438,
+      "line": 460,
       "column": 6,
       "functionName": "resolveChildPartitionMetadataRow",
       "kind": "row_field_alias_reads",
@@ -3002,7 +3002,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 468,
+      "line": 490,
       "column": 6,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3011,7 +3011,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 473,
+      "line": 495,
       "column": 6,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3020,7 +3020,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 478,
+      "line": 500,
       "column": 6,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3029,7 +3029,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 483,
+      "line": 505,
       "column": 6,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3038,7 +3038,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 488,
+      "line": 510,
       "column": 6,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3047,7 +3047,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 493,
+      "line": 515,
       "column": 6,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3056,7 +3056,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 498,
+      "line": 520,
       "column": 6,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3065,7 +3065,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
-      "line": 511,
+      "line": 533,
       "column": 16,
       "functionName": "assertExistingChildPartitionMetadataMatches",
       "kind": "row_field_alias_reads",
@@ -3146,7 +3146,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 207,
+      "line": 206,
       "column": 6,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3155,7 +3155,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 459,
+      "line": 458,
       "column": 12,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3164,7 +3164,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 520,
+      "line": 521,
       "column": 8,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3173,7 +3173,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-store.js",
-      "line": 256,
+      "line": 180,
       "column": 35,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3263,7 +3263,7 @@
     },
     {
       "filePath": "src/partition/partition-service-remote-query-methods.js",
-      "line": 564,
+      "line": 589,
       "column": 6,
       "functionName": "resolveLocalActivePartitionVersion",
       "kind": "row_field_alias_reads",
@@ -3272,7 +3272,7 @@
     },
     {
       "filePath": "src/partition/partition-service-write-metrics-base.js",
-      "line": 424,
+      "line": 463,
       "column": 6,
       "functionName": "resolveWriteMetricCorrelation",
       "kind": "row_field_alias_reads",
@@ -3281,7 +3281,7 @@
     },
     {
       "filePath": "src/partition/partition-service-write-metrics-base.js",
-      "line": 427,
+      "line": 466,
       "column": 6,
       "functionName": "resolveWriteMetricCorrelation",
       "kind": "row_field_alias_reads",
@@ -3290,7 +3290,7 @@
     },
     {
       "filePath": "src/partition/partition-service-write-metrics-base.js",
-      "line": 431,
+      "line": 470,
       "column": 8,
       "functionName": "resolveWriteMetricCorrelation",
       "kind": "row_field_alias_reads",
@@ -3434,7 +3434,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-query-planner.js",
-      "line": 434,
+      "line": 457,
       "column": 36,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3461,7 +3461,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 231,
+      "line": 226,
       "column": 30,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3470,7 +3470,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 244,
+      "line": 239,
       "column": 30,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3479,7 +3479,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 608,
+      "line": 609,
       "column": 12,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3488,7 +3488,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 608,
+      "line": 609,
       "column": 58,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3497,7 +3497,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 643,
+      "line": 644,
       "column": 22,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3506,25 +3506,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 645,
-      "column": 26,
-      "functionName": "loadWorkflow",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/distributed/distributed-transaction-recovery.js",
       "line": 646,
-      "column": 30,
-      "functionName": "loadWorkflow",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 657,
       "column": 26,
       "functionName": "loadWorkflow",
       "kind": "row_field_alias_reads",
@@ -3533,7 +3515,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 693,
+      "line": 647,
       "column": 30,
       "functionName": "loadWorkflow",
       "kind": "row_field_alias_reads",
@@ -3542,7 +3524,25 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 696,
+      "line": 658,
+      "column": 26,
+      "functionName": "loadWorkflow",
+      "kind": "row_field_alias_reads",
+      "reason": "one field read in two spellings; decode the row once in one row decoder",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/query/distributed/distributed-transaction-recovery.js",
+      "line": 694,
+      "column": 30,
+      "functionName": "loadWorkflow",
+      "kind": "row_field_alias_reads",
+      "reason": "one field read in two spellings; decode the row once in one row decoder",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/query/distributed/distributed-transaction-recovery.js",
+      "line": 697,
       "column": 21,
       "functionName": "loadWorkflow",
       "kind": "row_field_alias_reads",
@@ -3551,7 +3551,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 701,
+      "line": 702,
       "column": 30,
       "functionName": "loadParticipant",
       "kind": "row_field_alias_reads",
@@ -3560,7 +3560,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 702,
+      "line": 703,
       "column": 28,
       "functionName": "loadParticipant",
       "kind": "row_field_alias_reads",
@@ -3569,7 +3569,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 710,
+      "line": 711,
       "column": 12,
       "functionName": "loadParticipant",
       "kind": "row_field_alias_reads",
@@ -3578,7 +3578,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 716,
+      "line": 717,
       "column": 21,
       "functionName": "loadParticipant",
       "kind": "row_field_alias_reads",
@@ -3614,7 +3614,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 746,
+      "line": 747,
       "column": 28,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3623,7 +3623,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 755,
+      "line": 756,
       "column": 21,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3632,7 +3632,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 756,
+      "line": 757,
       "column": 23,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3641,7 +3641,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 758,
+      "line": 759,
       "column": 10,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3650,7 +3650,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 760,
+      "line": 761,
       "column": 24,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3659,7 +3659,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 761,
+      "line": 762,
       "column": 21,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
@@ -3668,17 +3668,8 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-recovery.js",
-      "line": 763,
-      "column": 20,
-      "functionName": "recoverFromSystemTables",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/distributed/distributed-transaction-recovery.js",
       "line": 764,
-      "column": 19,
+      "column": 20,
       "functionName": "recoverFromSystemTables",
       "kind": "row_field_alias_reads",
       "reason": "one field read in two spellings; decode the row once in one row decoder",
@@ -3703,6 +3694,15 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
+      "filePath": "src/query/distributed/distributed-transaction-recovery.js",
+      "line": 767,
+      "column": 19,
+      "functionName": "recoverFromSystemTables",
+      "kind": "row_field_alias_reads",
+      "reason": "one field read in two spellings; decode the row once in one row decoder",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
       "filePath": "src/query/distributed/distributed-write-constraint-helpers.js",
       "line": 358,
       "column": 16,
@@ -3713,7 +3713,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-write-coordinator.js",
-      "line": 544,
+      "line": 550,
       "column": 24,
       "functionName": "routeRowToSinglePartitionOrThrow",
       "kind": "row_field_alias_reads",
@@ -3785,7 +3785,7 @@
     },
     {
       "filePath": "src/query/query-executor-base.js",
-      "line": 342,
+      "line": 338,
       "column": 18,
       "functionName": "prioritizeSessionPartitionAddress",
       "kind": "row_field_alias_reads",
@@ -3794,7 +3794,7 @@
     },
     {
       "filePath": "src/query/query-executor-base.js",
-      "line": 345,
+      "line": 341,
       "column": 12,
       "functionName": "prioritizeSessionPartitionAddress",
       "kind": "row_field_alias_reads",
@@ -4244,7 +4244,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-write-execution.js",
-      "line": 668,
+      "line": 677,
       "column": 10,
       "functionName": "runOwnedWriteAttempt",
       "kind": "row_field_alias_reads",
@@ -4280,7 +4280,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 395,
+      "line": 413,
       "column": 30,
       "functionName": "isLeaderRemovalCandidate",
       "kind": "row_field_alias_reads",
@@ -4289,7 +4289,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 515,
+      "line": 523,
       "column": 14,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",

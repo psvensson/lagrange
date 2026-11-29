@@ -20,7 +20,14 @@ import {deriveAdmittedMeasurementsFromRawObservations} from './raw-observation-s
 const arrayMap = Function.call.bind(Array.prototype.map);
 
 const DEFAULT_MULTI_SYSTEM_MATRIX_PATH = 'data/tidb-comparison/multi-system-matrix.json';
+const DEFAULT_GCP_WARM_SESSIONS_PATH = 'data/tidb-comparison/gcp-warm-session-measurements.json';
 const MULTI_SYSTEM_MATRIX_SCHEMA = 'lagrange-multi-system-comparative-matrix/v2';
+const UTF8 = 'utf8';
+
+function readOptionalGcpWarmSessions(rootDir) {
+  const filePath = path.resolve(rootDir, DEFAULT_GCP_WARM_SESSIONS_PATH);
+  return fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, UTF8)) : null;
+}
 
 const SCENARIOS = Object.freeze(arrayMap([
   ['tidb-oltp-baseline', 'Scenario A: Contended OLTP Baseline',
@@ -45,7 +52,8 @@ function buildMultiSystemComparativeMatrix(options = {}) {
   const cellsByKey = new Map(arrayMap(admitted.cells, (cell) => [cell.claimKey, cell]));
   const manifest = buildCoverageManifest();
   const history = parseComparisonHistoryNdjson(fs.readFileSync(
-    path.resolve(rootDir, DEFAULT_COMPARISON_HISTORY_NDJSON_PATH), 'utf8'));
+    path.resolve(rootDir, DEFAULT_COMPARISON_HISTORY_NDJSON_PATH), UTF8));
+  const gcpWarmSessions = readOptionalGcpWarmSessions(rootDir);
   return {
     schema: MULTI_SYSTEM_MATRIX_SCHEMA,
     coverageManifestId: manifest.manifestId,
@@ -53,6 +61,7 @@ function buildMultiSystemComparativeMatrix(options = {}) {
     statusVocabulary: Object.values(CLAIM_CELL_STATUS),
     sources: admitted.sources,
     withdrawal: summarizeBenchmarkWithdrawal(history, readInvalidationLedger(rootDir)),
+    ...(gcpWarmSessions ? {gcpWarmSessions} : {}),
     scenarios: SCENARIOS,
     targets: arrayMap(manifest.targets, (t) => ({
       targetId: t.targetId,

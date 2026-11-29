@@ -1,11 +1,22 @@
 // Read immutable local Git blobs without changing the checkout or inspecting the image.
+import fs from 'node:fs';
+import path from 'node:path';
 import {execGit} from '../../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../../scripts/checks/git-process-environment.js';
+import {measureCheckoutSourceFingerprint} from '../../../src/diagnostics/runtime-content-fingerprint.js';
 import {computeContentRecordsFingerprint, FINGERPRINT_HEX_LENGTH} from
   '../../../src/diagnostics/source-fingerprint.js';
 import {
-  arrayFilter, arrayIncludes, arrayMap, bufferIndexOf, stringSplit, stringTrim,
+  COMPARATIVE_RESEARCH_PROFILE,
+  researchProfileWithFormationWait,
+  researchProfileWithSession,
+} from './comparative-benchmark-campaign-manifest.js';
+import {SUBSTRATE_KIND} from './raw-observation-research-fields.js';
+import {
+  arrayFilter, arrayIncludes, arrayJoin, arrayMap, arraySome, bufferIndexOf, stringSplit,
+  stringTrim,
 } from './real-product-captured-intrinsics.js';
+import {COMPARATIVE_TARGET} from './real-product-cluster-deployers.js';
 import {deploymentFailure, DEPLOYMENT_FAILURE} from './real-product-deployment-contract.js';
 
 export function localRevisionSourceFingerprint(root, revision) {
@@ -44,5 +55,204 @@ export function localRevisionSourceFingerprint(root, revision) {
   } catch (error) {
     throw deploymentFailure(DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED,
       'cannot verify requested image revision source', {revision, reason: error.message});
+  }
+}
+
+const FULL_COMMIT_PATTERN = /^[0-9a-f]{40}$/u;
+const PRODUCT_COMMIT_ABSENT = 'product_commit_absent';
+
+/**
+ * What a research plan declares about the product source it tests, read from the commit's
+ * tree through the one fingerprint function above: the expected source fingerprint and the
+ * package version of that commit. An absent commit is a typed refusal.
+ * @param {string} root the repository holding the commit
+ * @param {string} commit a full 40-hex commit id
+ * @return {{declaredCommit: string, sourceFingerprintExpected: string, version: string}}
+ */
+export function productCommitProvenance(root, commit) {
+  const git = {cwd: root, env: gitProcessEnvironment()};
+  const fingerprint = FULL_COMMIT_PATTERN.test(commit) ?
+    localRevisionSourceFingerprint(root, commit) : null;
+  if (!fingerprint) {
+    throw deploymentFailure(PRODUCT_COMMIT_ABSENT,
+      `the product commit ${commit} is not a commit of the load generator repository`, {commit});
+  }
+  const version = JSON.parse(execGit(['show', `${commit}:package.json`], git).toString()).version;
+  return {declaredCommit: commit, sourceFingerprintExpected: fingerprint, version};
+}
+
+const SEMVER_IMAGE_TAG_PATTERN = /:(\d+\.\d+\.\d+)$/u;
+const SOURCE_FINGERPRINT_PATTERN = /^(?:sha256:[0-9a-f]{4,64}|[0-9a-f]{16,64})$/u;
+const PACKAGE_JSON = 'package.json';
+const UTF8 = 'utf8';
+
+function verifyRequestedRevisionFingerprint(repoRoot, opts, lagrangeSrcFingerprint) {
+  if (!opts.lagrangeRevision) return;
+  const revisionFingerprint = localRevisionSourceFingerprint(repoRoot, opts.lagrangeRevision);
+  const mismatch = revisionFingerprint ?
+    revisionFingerprint !== lagrangeSrcFingerprint : !opts.lagrangeSrcFingerprint;
+  if (!mismatch) return;
+  throw deploymentFailure(DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED,
+    revisionFingerprint ? 'requested image revision contradicts expected source fingerprint' :
+      'external image revision requires an explicit source fingerprint',
+    {revision: opts.lagrangeRevision, revisionFingerprint, lagrangeSrcFingerprint});
+}
+
+function resolveExpectedLagrangeVersion(repoRoot, opts) {
+  if (opts.lagrangeVersion) return opts.lagrangeVersion;
+  const tagMatch = SEMVER_IMAGE_TAG_PATTERN.exec(String(opts.lagrangeImage || ''));
+  if (tagMatch) return tagMatch[1];
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, PACKAGE_JSON), UTF8));
+  return pkg.version || null;
+}
+
+export async function resolveCheckoutLagrangeProvenance(repoRoot, opts, manifest, product) {
+  if (product) {
+    return {lagrangeVersion: product.version,
+      lagrangeSrcFingerprint: product.sourceFingerprintExpected,
+      productCommit: product.declaredCommit};
+  }
+  if (!arrayIncludes(manifest.targets, COMPARATIVE_TARGET.LAGRANGE)) {
+    return {lagrangeVersion: opts.lagrangeVersion || null,
+      lagrangeSrcFingerprint: opts.lagrangeSrcFingerprint || null};
+  }
+  const lagrangeVersion = resolveExpectedLagrangeVersion(repoRoot, opts);
+  const lagrangeSrcFingerprint = opts.lagrangeSrcFingerprint ||
+    await measureCheckoutSourceFingerprint(repoRoot);
+  if (!lagrangeVersion || !SOURCE_FINGERPRINT_PATTERN.test(String(lagrangeSrcFingerprint || ''))) {
+    throw deploymentFailure(
+      DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED,
+      'Lagrange campaign requires verified checkout version and source fingerprint provenance',
+      {lagrangeVersion, lagrangeSrcFingerprint},
+    );
+  }
+  verifyRequestedRevisionFingerprint(repoRoot, opts, lagrangeSrcFingerprint);
+  return {lagrangeVersion, lagrangeSrcFingerprint};
+}
+
+export class UsageError extends Error {}
+
+const RESEARCH_PROFILE = 'research';
+const GCP_TARGET = 'gcp';
+const COMMA = ',';
+const EMPTY = '';
+const VM_FLAGS = Object.freeze([
+  ['--vm-image-family', 'vmImageFamily'],
+  ['--vm-image-project', 'vmImageProject'],
+  ['--vm-boot-disk-size', 'vmBootDiskSize'],
+  ['--vm-boot-disk-type', 'vmBootDiskType'],
+  ['--vm-firewall-allow', 'vmFirewallAllow'],
+]);
+
+function parseCommaList(text) {
+  return arrayFilter(arrayMap(stringSplit(String(text || EMPTY), COMMA),
+    (part) => stringTrim(part)), Boolean);
+}
+
+function parseOptionalNumberFlag(raw) {
+  if (raw === EMPTY || raw === null || raw === undefined) return undefined;
+  const trimmed = stringTrim(String(raw));
+  return trimmed === EMPTY ? Number.NaN : Number(trimmed);
+}
+
+function hasResearchSessionOrLoadFlags(opts) {
+  return arraySome([
+    opts.trialsRaw,
+    opts.strategiesRaw,
+    opts.offeredRateRaw,
+    opts.workersRaw,
+    opts.measuredOperationsRaw,
+    opts.measurementOpsPerWorkerRaw,
+    opts.warmupOpsPerWorkerRaw,
+  ], (val) => val !== EMPTY && val !== undefined);
+}
+
+function applyFormationWaitCliFlag(opts) {
+  if (opts.formationWaitRaw === EMPTY) return;
+  try {
+    opts.profileOverride = researchProfileWithFormationWait(Number(opts.formationWaitRaw));
+  } catch (error) {
+    throw new UsageError(`--formation-wait-seconds: ${error.message}`);
+  }
+}
+
+function applyResearchSessionCliFlags(opts) {
+  applyFormationWaitCliFlag(opts);
+  if (!hasResearchSessionOrLoadFlags(opts)) return;
+  const strategies = opts.strategiesRaw !== EMPTY ? parseCommaList(opts.strategiesRaw) : undefined;
+  if (opts.strategiesRaw !== EMPTY && strategies.length === 0) {
+    throw new UsageError('--strategies: requires at least one strategy identifier');
+  }
+  try {
+    opts.profileOverride = researchProfileWithSession(
+      opts.profileOverride ?? COMPARATIVE_RESEARCH_PROFILE,
+      {
+        trials: parseOptionalNumberFlag(opts.trialsRaw),
+        strategies,
+        offeredRatePerSec: parseOptionalNumberFlag(opts.offeredRateRaw),
+        workers: parseOptionalNumberFlag(opts.workersRaw),
+        measuredOperations: parseOptionalNumberFlag(opts.measuredOperationsRaw),
+        measurementOperationsPerWorker: parseOptionalNumberFlag(opts.measurementOpsPerWorkerRaw),
+        warmupOperationsPerWorker: parseOptionalNumberFlag(opts.warmupOpsPerWorkerRaw),
+      },
+    );
+  } catch (error) {
+    throw new UsageError(`research session/load options: ${error.message}`);
+  }
+}
+
+function hasResearchOnlyFlags(opts) {
+  return Boolean(opts.substrate || opts.singleHostName || opts.formationWaitRaw ||
+    opts.productCommit || hasResearchSessionOrLoadFlags(opts));
+}
+
+function assertNoConflictingProductExpectations(opts) {
+  if (opts.productCommit && (opts.lagrangeVersion || opts.lagrangeRevision ||
+      opts.lagrangeSrcFingerprint)) {
+    throw new UsageError('--product-commit is the one source of the expected version, revision ' +
+      'and source fingerprint: not with --lagrange-version, --lagrange-revision or ' +
+      '--lagrange-src-fingerprint');
+  }
+}
+
+export function validateSubstrateOptions(opts) {
+  if (opts.profile !== RESEARCH_PROFILE) {
+    if (hasResearchOnlyFlags(opts)) {
+      throw new UsageError('--substrate, --single-host, --formation-wait-seconds, ' +
+        '--product-commit, --trials and --strategies are only for --profile research');
+    }
+    return;
+  }
+  assertNoConflictingProductExpectations(opts);
+  const gcp = opts.executionTarget === GCP_TARGET;
+  const rung = opts.substrate || (gcp ? SUBSTRATE_KIND.GCP : SUBSTRATE_KIND.MULTI_HOST);
+  const allowed = gcp ? [SUBSTRATE_KIND.GCP] : [SUBSTRATE_KIND.MULTI_HOST,
+    SUBSTRATE_KIND.SINGLE_HOST];
+  if (!arrayIncludes(allowed, rung)) {
+    throw new UsageError(`--substrate ${rung} is not a substrate of --execution-target ` +
+      `${opts.executionTarget} (${arrayJoin(allowed, ', ')})`);
+  }
+  if ((rung === SUBSTRATE_KIND.SINGLE_HOST) !== Boolean(opts.singleHostName)) {
+    throw new UsageError('--single-host <name> goes with --substrate lab-single-host, and only ' +
+      'with it');
+  }
+  opts.substrate = rung;
+  applyResearchSessionCliFlags(opts);
+}
+
+export function validateProvisionOptions(opts) {
+  if (opts.executionTarget !== GCP_TARGET) {
+    throw new UsageError('--provision is only for --execution-target gcp (lab hosts are ' +
+      'provisioned through the lab controller)');
+  }
+  if (opts.dryRun) throw new UsageError('--provision and --dry-run are separate invocations');
+  const missing = arrayMap(arrayFilter(VM_FLAGS, ([, key]) => !opts[key]), ([flag]) => flag);
+  if (missing.length > 0) {
+    throw new UsageError(`--provision needs ${arrayJoin(missing, ', ')} (how the hosts were ` +
+      'created, as the create step printed), recorded for every host');
+  }
+  if (!path.isAbsolute(opts.clientCheckout)) {
+    throw new UsageError('--provision needs --client-checkout <absolute path> on the load ' +
+      'generator');
   }
 }

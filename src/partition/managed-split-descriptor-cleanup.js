@@ -15,6 +15,7 @@ const PRE_CUTOVER_SPLIT_STATES = new Set([
 const DESCRIPTOR_CLEANUP_PENDING = 'split-descriptor-cleanup-pending';
 const SPLIT_FAILURE_PENDING = 'split-source-failure-pending';
 const INVALID_CLEANUP_RECORD = 'split-descriptor-cleanup-record-invalid';
+const FINALIZE_CHILD_ACTION = 'finalizeChild';
 
 function invalidCleanupRecord(workflowId) {
   return Object.assign(new Error(`Invalid split descriptor cleanup record for ${workflowId}`),
@@ -47,7 +48,7 @@ function sameSourceFailure(left, right) {
 }
 
 function childIntent(tableId, workflowId, workflowAttempt, partitionId) {
-  return {action: 'finalizeChild', tableId, workflowId, workflowAttempt, partitionId};
+  return {action: FINALIZE_CHILD_ACTION, tableId, workflowId, workflowAttempt, partitionId};
 }
 
 function terminalSubjects(metadata, tableId) {
@@ -115,7 +116,8 @@ function splitCleanupRefusal(state, metadata, tableId) {
   if (!metadata?.sourcePartitionId) return null;
   if (state !== STATE.FAILED) return metadata.splitSourceFailure ? SPLIT_FAILURE_PENDING : null;
   const {pendingChildren, pendingSiblings} = cleanupRecord(metadata, tableId);
-  return pendingChildren.length || pendingSiblings.length ? DESCRIPTOR_CLEANUP_PENDING : null;
+  const hasPending = pendingChildren.length > 0 || pendingSiblings.length > 0;
+  return hasPending ? DESCRIPTOR_CLEANUP_PENDING : null;
 }
 
 // Applied to every record change entering FAILED, including execution errors

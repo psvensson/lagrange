@@ -33,6 +33,7 @@ import {formationWaitingReasonOf, orderPlacementCandidates} from
 
 const COPY_MOVE_TYPES = Object.freeze(new Set([OperationType.ADD, OperationType.REPLACE]));
 const TARGET_CAPACITY_SCORE_WEIGHT = 1_000;
+const ZERO_BUDGET_CAPACITY_SCORE = -1;
 const PERCENT_DIVISOR = 100;
 const BYTES_PER_MIB = 1024 * 1024;
 const ROLE_SOURCE = 'source';
@@ -41,6 +42,17 @@ const HARD_MEMORY_REASON = 'HARD_MEMORY_LIMIT_REACHED';
 const PLACEMENT_OWNER_UNAVAILABLE_REASON = 'placement_owner_unavailable';
 const TELEMETRY_SAMPLED_AT_COLUMN = 'telemetry_sampled_at';
 const TELEMETRY_SAMPLE_ID_COLUMN = 'telemetry_sample_id';
+const DIAGNOSTIC_DISPOSITION = Object.freeze({
+  FORMATION_WAIT: 'formation_wait',
+  ADMISSION_UNEXAMINED: 'admission_unexamined',
+  SUBMITTED: 'submitted',
+  CAPACITY_ALLOWED: 'capacity_allowed',
+  CAPACITY_DENIED: 'capacity_denied',
+});
+const COPY_CHECK_KIND = Object.freeze({
+  REPAIR: 'repair',
+  ORDINARY: 'ordinary',
+});
 
 function buildTargetCapacityRanker(budgetSnapshot, eligibleNodeIds = []) {
   if (!budgetSnapshot) return null;
@@ -346,7 +358,7 @@ function buildPassBudgetSnapshot({
     },
     targetRemainingCapacityScore(nodeId) {
       const budget = this.targetBudgetOf(nodeId);
-      if (budget <= 0) return -1;
+      if (budget <= 0) return ZERO_BUDGET_CAPACITY_SCORE;
       const occ = occupancy?.byTarget?.get(nodeId) ?? 0;
       return Math.max(0, budget - occ) / budget;
     },
@@ -605,8 +617,8 @@ const SAMPLE_FIELDS = Object.freeze([
 const MAX_DIAGNOSTIC_PARTITIONS = 128;
 
 function evaluationDispositionOf(evaluation, formationReason) {
-  if (formationReason) return 'formation_wait';
-  return evaluation.candidate ? 'admission_unexamined' : evaluation.state;
+  if (formationReason) return DIAGNOSTIC_DISPOSITION.FORMATION_WAIT;
+  return evaluation.candidate ? DIAGNOSTIC_DISPOSITION.ADMISSION_UNEXAMINED : evaluation.state;
 }
 
 function evaluationReasonOf(waiting, formationReason) {
@@ -667,7 +679,9 @@ function createPlacementDecisionDiagnostics(pass, evaluatedAtMs) {
     },
     recordProposal(entryId, body, move) {
       const partition = partitions[body.partitionId];
-      if (partition) Object.assign(partition, {disposition: 'submitted', entryId});
+      if (partition) {
+        Object.assign(partition, {disposition: DIAGNOSTIC_DISPOSITION.SUBMITTED, entryId});
+      }
       snapshot.lastCopyProposal = {
         entryId, partitionId: body.partitionId, placementClass: body.placementClass,
         repair: body.repair, sourceNodeId: move.copySourceNodeId, targetNodeId: move.targetNodeId,
@@ -695,12 +709,14 @@ function createPlacementDecisionDiagnostics(pass, evaluatedAtMs) {
       if (partition) {
         Object.assign(partition, {
           copyCheck: check, sourceNodeId: check.sourceNodeId, targetNodeId: check.targetNodeId,
-          disposition: check.allowed ? 'capacity_allowed' : 'capacity_denied',
+          disposition: check.allowed ?
+            DIAGNOSTIC_DISPOSITION.CAPACITY_ALLOWED :
+            DIAGNOSTIC_DISPOSITION.CAPACITY_DENIED,
         });
       }
       const checks = node(check.sourceNodeId).copyChecks;
       const byRepair = checks[check.placementClass] ??= Object.create(null);
-      byRepair[check.repair ? 'repair' : 'ordinary'] = check;
+      byRepair[check.repair ? COPY_CHECK_KIND.REPAIR : COPY_CHECK_KIND.ORDINARY] = check;
     },
   };
 }

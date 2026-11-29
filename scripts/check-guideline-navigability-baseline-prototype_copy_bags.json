@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-25T10:44:29.740Z",
+  "generatedAt": "2026-11-29T12:32:59.290Z",
   "rawViolationCount": 59,
   "violations": [
     {
@@ -122,7 +122,7 @@
     },
     {
       "filePath": "src/node/replica-handler-create-admission-methods.js",
-      "line": 719,
+      "line": 720,
       "column": 27,
       "functionName": "assignReplicaHandlerCreateAdmissionMethods",
       "kind": "prototype_copy_bags",
@@ -131,7 +131,7 @@
     },
     {
       "filePath": "src/node/replica-handler-create-methods.js",
-      "line": 721,
+      "line": 744,
       "column": 27,
       "functionName": "assignReplicaHandlerCreateMethods",
       "kind": "prototype_copy_bags",
@@ -176,7 +176,7 @@
     },
     {
       "filePath": "src/node/replica-handler-lifecycle-methods.js",
-      "line": 202,
+      "line": 208,
       "column": 27,
       "functionName": "assignReplicaHandlerLifecycleMethods",
       "kind": "prototype_copy_bags",
@@ -185,7 +185,7 @@
     },
     {
       "filePath": "src/node/replica-handler-membership-methods.js",
-      "line": 484,
+      "line": 539,
       "column": 27,
       "functionName": "assignReplicaHandlerMembershipMethods",
       "kind": "prototype_copy_bags",
@@ -221,7 +221,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-metadata-methods.js",
-      "line": 558,
+      "line": 563,
       "column": 27,
       "functionName": "assignReplicaHandlerRuntimeMetadataMethods",
       "kind": "prototype_copy_bags",
@@ -311,7 +311,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-methods.js",
-      "line": 723,
+      "line": 719,
       "column": 25,
       "functionName": "createPartitionServiceMergeReplicationMethods",
       "kind": "prototype_copy_bags",
@@ -329,7 +329,7 @@
     },
     {
       "filePath": "src/partition/partition-service-metadata-delivery-methods.js",
-      "line": 605,
+      "line": 619,
       "column": 4,
       "functionName": "createPartitionServiceMetadataDeliveryMethods",
       "kind": "prototype_copy_bags",
@@ -347,7 +347,7 @@
     },
     {
       "filePath": "src/partition/partition-service-source-replication-start-methods.js",
-      "line": 433,
+      "line": 503,
       "column": 21,
       "functionName": "createPartitionServiceSourceReplicationStartMethods",
       "kind": "prototype_copy_bags",
@@ -356,7 +356,7 @@
     },
     {
       "filePath": "src/partition/partition-service-split-mirror-queue-methods.js",
-      "line": 296,
+      "line": 359,
       "column": 25,
       "functionName": "createPartitionServiceSplitMirrorQueueMethods",
       "kind": "prototype_copy_bags",
@@ -482,7 +482,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-mutation-update-methods.js",
-      "line": 676,
+      "line": 717,
       "column": 24,
       "functionName": "assignReplicaOperationRepositoryMutationUpdateMethods",
       "kind": "prototype_copy_bags",
@@ -527,7 +527,7 @@
     },
     {
       "filePath": "src/workflow/durable-workflow-coordinator.js",
-      "line": 735,
+      "line": 722,
       "column": 25,
       "functionName": "<anonymous>",
       "kind": "prototype_copy_bags",

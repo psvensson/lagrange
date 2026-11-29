@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-25T10:44:29.750Z",
-  "rawViolationCount": 353,
+  "generatedAt": "2026-11-29T12:32:59.336Z",
+  "rawViolationCount": 352,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-diagnostic-loss-accounting.js",
@@ -446,7 +446,7 @@
     },
     {
       "filePath": "src/bootstrap/seed-retained-partition-effects.js",
-      "line": 186,
+      "line": 187,
       "column": 4,
       "functionName": "obligationEventMatches",
       "kind": "catch_returns_default",
@@ -455,7 +455,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/control-plane-setup.js",
-      "line": 464,
+      "line": 477,
       "column": 10,
       "functionName": "getMembers",
       "kind": "catch_returns_default",
@@ -464,7 +464,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/control-plane-setup.js",
-      "line": 538,
+      "line": 552,
       "column": 10,
       "functionName": "isNodeLifecycleReady",
       "kind": "catch_returns_default",
@@ -743,7 +743,7 @@
     },
     {
       "filePath": "src/control-plane/heartbeat-service-reporter-visibility-methods.js",
-      "line": 423,
+      "line": 425,
       "column": 6,
       "functionName": "verifyReporterHeartbeatVisibility",
       "kind": "catch_returns_default",
@@ -860,7 +860,7 @@
     },
     {
       "filePath": "src/control-plane/owners/node-registration-incarnation-write.js",
-      "line": 397,
+      "line": 398,
       "column": 4,
       "functionName": "attempt",
       "kind": "catch_returns_default",
@@ -1004,7 +1004,7 @@
     },
     {
       "filePath": "src/control-plane/readiness-planning-table-impact-classification.js",
-      "line": 113,
+      "line": 127,
       "column": 4,
       "functionName": "readSourceRowKey",
       "kind": "catch_returns_default",
@@ -1013,7 +1013,7 @@
     },
     {
       "filePath": "src/control-plane/readiness-planning-table-impact-classification.js",
-      "line": 143,
+      "line": 157,
       "column": 4,
       "functionName": "readNormalizedEndpointNodeId",
       "kind": "catch_returns_default",
@@ -1022,7 +1022,7 @@
     },
     {
       "filePath": "src/control-plane/readiness-planning-table-impact-classification.js",
-      "line": 151,
+      "line": 165,
       "column": 4,
       "functionName": "readNormalizedServiceNodeId",
       "kind": "catch_returns_default",
@@ -1031,7 +1031,7 @@
     },
     {
       "filePath": "src/control-plane/readiness-planning-table-impact-classification.js",
-      "line": 384,
+      "line": 394,
       "column": 4,
       "functionName": "copySourceRowsSnapshot",
       "kind": "catch_returns_default",
@@ -1049,7 +1049,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-direct-wakeup.js",
-      "line": 157,
+      "line": 192,
       "column": 6,
       "functionName": "sendDirectDispatchWakeup",
       "kind": "catch_returns_default",
@@ -1121,7 +1121,7 @@
     },
     {
       "filePath": "src/diagnostics/resource-diagnostics-sampler.js",
-      "line": 504,
+      "line": 651,
       "column": 6,
       "functionName": "readProcessWriteBytes",
       "kind": "catch_returns_default",
@@ -1256,7 +1256,7 @@
     },
     {
       "filePath": "src/message-group/message-group-learner-join.js",
-      "line": 131,
+      "line": 134,
       "column": 4,
       "functionName": "recordedLearnerStampOf",
       "kind": "catch_returns_default",
@@ -1265,7 +1265,7 @@
     },
     {
       "filePath": "src/message-group/message-group-learner-join.js",
-      "line": 325,
+      "line": 328,
       "column": 4,
       "functionName": "observeLeader",
       "kind": "catch_returns_default",
@@ -1319,7 +1319,7 @@
     },
     {
       "filePath": "src/node/message-group-service-handler-create-admission.js",
-      "line": 158,
+      "line": 156,
       "column": 4,
       "functionName": "fencedWorkerIsCurrent",
       "kind": "catch_returns_default",
@@ -1337,7 +1337,7 @@
     },
     {
       "filePath": "src/node/participant-release-client.js",
-      "line": 29,
+      "line": 30,
       "column": 4,
       "functionName": "releaseNodeOfAddress",
       "kind": "catch_returns_default",
@@ -1373,7 +1373,7 @@
     },
     {
       "filePath": "src/node/replica-handler-learner-retirement-authority.js",
-      "line": 133,
+      "line": 135,
       "column": 4,
       "functionName": "handOffAbsentLearnerCleanup",
       "kind": "catch_returns_default",
@@ -1418,7 +1418,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-metadata-methods.js",
-      "line": 291,
+      "line": 296,
       "column": 8,
       "functionName": "hydrateMetadataFromAuthority",
       "kind": "catch_returns_default",
@@ -1490,7 +1490,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-store.js",
-      "line": 273,
+      "line": 197,
       "column": 6,
       "functionName": "authoritativeRecordOf",
       "kind": "catch_returns_default",
@@ -1499,7 +1499,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-store.js",
-      "line": 287,
+      "line": 211,
       "column": 4,
       "functionName": "authoritativeRecordOf",
       "kind": "catch_returns_default",
@@ -1508,7 +1508,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-store.js",
-      "line": 489,
+      "line": 382,
       "column": 4,
       "functionName": "compareAndSwap",
       "kind": "catch_returns_default",
@@ -1535,7 +1535,7 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-bytes.js",
-      "line": 124,
+      "line": 139,
       "column": 4,
       "functionName": "parsedJsonOf",
       "kind": "catch_returns_default",
@@ -1571,7 +1571,7 @@
     },
     {
       "filePath": "src/partition/partition-service-cdc-stream-base.js",
-      "line": 674,
+      "line": 684,
       "column": 6,
       "functionName": "calculatePartitionSize",
       "kind": "catch_returns_default",
@@ -1580,7 +1580,7 @@
     },
     {
       "filePath": "src/partition/partition-service-entry-apply-base.js",
-      "line": 331,
+      "line": 511,
       "column": 6,
       "functionName": "handleTransactionMessage",
       "kind": "catch_returns_default",
@@ -1607,7 +1607,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 103,
+      "line": 105,
       "column": 6,
       "functionName": "resolveCurrentTermSafe",
       "kind": "catch_returns_default",
@@ -1643,7 +1643,7 @@
     },
     {
       "filePath": "src/partition/partition-snapshot-cadence.js",
-      "line": 506,
+      "line": 523,
       "column": 4,
       "functionName": "evaluatePartitionSnapshotCadence",
       "kind": "catch_returns_default",
@@ -1670,7 +1670,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 305,
+      "line": 275,
       "column": 6,
       "functionName": "beginOwned",
       "kind": "catch_returns_default",
@@ -1679,7 +1679,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 356,
+      "line": 326,
       "column": 8,
       "functionName": "registerUniqueTransaction",
       "kind": "catch_returns_default",
@@ -1688,7 +1688,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-decision.js",
-      "line": 120,
+      "line": 123,
       "column": 4,
       "functionName": "readRecordedDecision",
       "kind": "catch_returns_default",
@@ -1706,7 +1706,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-records.js",
-      "line": 141,
+      "line": 252,
       "column": 4,
       "functionName": "parseJsonArrayField",
       "kind": "catch_returns_default",
@@ -1715,7 +1715,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-write-coordinator.js",
-      "line": 489,
+      "line": 506,
       "column": 6,
       "functionName": "executePartitionStatement",
       "kind": "catch_returns_default",
@@ -1769,7 +1769,7 @@
     },
     {
       "filePath": "src/query/query-executor-write-retry-routing.js",
-      "line": 325,
+      "line": 342,
       "column": 14,
       "functionName": "<anonymous>",
       "kind": "catch_returns_default",
@@ -1778,7 +1778,7 @@
     },
     {
       "filePath": "src/query/query-executor-write-retry-routing.js",
-      "line": 398,
+      "line": 415,
       "column": 6,
       "functionName": "refreshRoutingMetadataOverlay",
       "kind": "catch_returns_default",
@@ -1832,7 +1832,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 520,
+      "line": 526,
       "column": 6,
       "functionName": "maybeAwaitPartitionRoutingRepair",
       "kind": "catch_returns_default",
@@ -1841,7 +1841,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 530,
+      "line": 536,
       "column": 6,
       "functionName": "maybeAwaitPartitionRoutingRepair",
       "kind": "catch_returns_default",
@@ -1850,8 +1850,8 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 260,
-      "column": 6,
+      "line": 278,
+      "column": 8,
       "functionName": "checkPlanRequestStatement",
       "kind": "catch_returns_default",
       "reason": "catch that returns a default; surface a typed refusal instead",
@@ -1859,7 +1859,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-statement-execution.js",
-      "line": 314,
+      "line": 313,
       "column": 6,
       "functionName": "executeQuery",
       "kind": "catch_returns_default",
@@ -1868,7 +1868,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-statement-execution.js",
-      "line": 587,
+      "line": 586,
       "column": 6,
       "functionName": "executeExplainDistributed",
       "kind": "catch_returns_default",
@@ -1930,15 +1930,6 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
-      "filePath": "src/raft/raft-rs-group-membership-admission.js",
-      "line": 421,
-      "column": 4,
-      "functionName": "liveDelivery",
-      "kind": "catch_returns_default",
-      "reason": "catch that returns a default; surface a typed refusal instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
       "filePath": "src/raft/raft-rs-membership-transition.js",
       "line": 75,
       "column": 4,
@@ -1958,7 +1949,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 215,
+      "line": 212,
       "column": 4,
       "functionName": "readOpeningRecord",
       "kind": "catch_returns_default",
@@ -1967,7 +1958,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 460,
+      "line": 457,
       "column": 4,
       "functionName": "persistInitialBootstrapState",
       "kind": "catch_returns_default",
@@ -1976,7 +1967,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1110,
+      "line": 1107,
       "column": 4,
       "functionName": "resolveEntryConfStateOrFailure",
       "kind": "catch_returns_default",
@@ -1985,7 +1976,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1295,
+      "line": 1292,
       "column": 4,
       "functionName": "processReadyCycle",
       "kind": "catch_returns_default",
@@ -1994,7 +1985,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1364,
+      "line": 1361,
       "column": 4,
       "functionName": "semanticLeaderIdentity",
       "kind": "catch_returns_default",
@@ -2003,7 +1994,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-snapshot-witness.js",
-      "line": 76,
+      "line": 93,
       "column": 4,
       "functionName": "decodeSnapshotWitnessMaxHlc",
       "kind": "catch_returns_default",
@@ -2012,7 +2003,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-snapshot-witness.js",
-      "line": 193,
+      "line": 210,
       "column": 4,
       "functionName": "extractLogRowHlc",
       "kind": "catch_returns_default",
@@ -2039,7 +2030,7 @@
     },
     {
       "filePath": "src/raft/snapshot-checkpoint-format.js",
-      "line": 110,
+      "line": 111,
       "column": 4,
       "functionName": "validPeerReservations",
       "kind": "catch_returns_default",
@@ -2066,7 +2057,7 @@
     },
     {
       "filePath": "src/raft/snapshot-checkpoint-store.js",
-      "line": 272,
+      "line": 277,
       "column": 4,
       "functionName": "readDescriptorFile",
       "kind": "catch_returns_default",
@@ -2255,7 +2246,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-replace-terminal-admission.js",
-      "line": 393,
+      "line": 398,
       "column": 4,
       "functionName": "deliverClaimFailedCreateCleanup",
       "kind": "catch_returns_default",
@@ -2327,7 +2318,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-operation-creation-support.js",
-      "line": 720,
+      "line": 765,
       "column": 6,
       "functionName": "runCoordinatorCreatedOperationProgressStep",
       "kind": "catch_returns_default",
@@ -2489,7 +2480,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-mutation-update-methods.js",
-      "line": 456,
+      "line": 497,
       "column": 8,
       "functionName": "touchOperationOwnerLease",
       "kind": "catch_returns_default",
@@ -2714,7 +2705,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-protocol-handler.js",
-      "line": 435,
+      "line": 439,
       "column": 6,
       "functionName": "_completeAuthentication",
       "kind": "catch_returns_default",
@@ -3173,7 +3164,7 @@
     },
     {
       "filePath": "src/workflow/reconcile-queue-retry-ownership.js",
-      "line": 246,
+      "line": 247,
       "column": 4,
       "functionName": "scheduleRetryDrain",
       "kind": "catch_returns_default",

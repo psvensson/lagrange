@@ -2,7 +2,7 @@
 // target's proof of physical worker custody and the current durable grant.
 import {CREATE_ADMISSION_STATE} from '../node/replica-create-admission-state.js';
 import {replicaCreateInstallAuthoritiesEqual} from '../node/replica-create-admission-evidence.js';
-import {UNIFIED_SERVICE_TYPE, WORKFLOW_STEP} from '../constants/index.js';
+import {TABLES, UNIFIED_SERVICE_TYPE, WORKFLOW_STEP} from '../constants/index.js';
 import {ReplicaOperationMessageType, ReplicaOperationResponseStatus} from
   './replica-operation-constants.js';
 import {deliveryAnswerOf, deliveryTransportOf, isDeliveredTransportDeliveryOutcome} from
@@ -15,8 +15,8 @@ function clearAcknowledgedCreateInFlight(owner, operationId) {
 function currentBoot(owner, targetNodeId) {
   const cache = owner.repository?.systemTableCache;
   if (!cache || !targetNodeId) return null;
-  const nodeBoot = cache.get('nodes', targetNodeId)?.boot_incarnation;
-  const endpointBoot = cache.get('node_endpoints', `ep-${targetNodeId}-ws`)?.boot_incarnation;
+  const nodeBoot = cache.get(TABLES.NODES, targetNodeId)?.boot_incarnation;
+  const endpointBoot = cache.get(TABLES.NODE_ENDPOINTS, `ep-${targetNodeId}-ws`)?.boot_incarnation;
   return Number.isSafeInteger(nodeBoot) && nodeBoot > 0 && nodeBoot === endpointBoot ? nodeBoot :
     null;
 }

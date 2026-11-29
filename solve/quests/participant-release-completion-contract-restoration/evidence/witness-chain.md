@@ -18,7 +18,7 @@ read in the quest records, or run).
 | `cf9e88ee7` / `54dd2d7ce` (Q6 envelope cutover, 2026-10-25/27) | `60376f321ee69cfc…` / `66f3e2651` | no digest recorded (`router-envelope-q6-stage3b` names the commit only) | not run |
 | `d38fef56e` (2026-11-02) | `65e0ece1c857db50…` / `c8159ebad` | rejected attempt of `fresh-create-release-authority-from-committed-operation` | not run |
 | `fa3c87e58` "corrective attempt 1b" (2026-11-02) | `f1833dd97017fe15…` / `8ccfc509b` | `fresh-create-release-authority-from-committed-operation`: approved verification of `fa3c87e58` and its `evidence/receipt.json`. This is the form approved under the R09 supersession recorded in the sealed quest's log (line 20). | **6/7**. Case 7 expects 3 outcome reads; `src` reads 2 since `b0dd82398` |
-| `3c0b6f2e6` "Assert one completion policy observation of each release reply" (2026-11-20), unchanged up to `3343a640a` | `ce286513f49c9135…` / `7bddce5e8` | **no binding record**: no receipt, seal or verification names the commit, the SHA256 or the blob. One finding names the commit by its four-character prefix: `solve/quests/fresh-formation-user-table-routability/log.ndjson:141` (see below) | **7/7** (restored form) |
+| `3c0b6f2e6` "Assert one completion policy observation of each release reply" (2026-11-20), unchanged up to `3343a640a` | `ce286513f49c9135…` / `7bddce5e8` | **no binding record**: no receipt, seal or verification names the commit, the SHA256 or the blob. One finding names the commit by its four-character prefix: `solve/quests/fresh-formation-user-table-routability/log.ndjson` (entry 141, see below) | **7/7** (restored form) |
 | `3ed2d6969` (2026-11-26) up to `ab347e962` | `404cbd1fbc104535…` / `7d8a05870` | no record. Adds `trace` assertions (lines 70, 78-82, 89-90) | **1/7**: `Cannot read properties of undefined (reading 'count')` (red on main since `b14641752`) |
 
 ## Two changes recorded only by a finding
@@ -27,7 +27,7 @@ Correction (stage 2e; an earlier draft of this file said no quest log or
 record names either commit, which was wrong). Both commits are named, by
 their four-character prefixes `b0dd` and `3c0b`, in one finding (`type`
 finding, `kind` evidence) of another quest:
-`solve/quests/fresh-formation-user-table-routability/log.ndjson:141`,
+`solve/quests/fresh-formation-user-table-routability/log.ndjson` (entry 141),
 2026-11-20T22:59:14.517Z: "CREATE custody eight-file run b0dd: 6/8, 568
 assertions. 3c0b corrects the superseded third-read expectation through a
 changing outcome getter and exact failure/no-delivery-repeat control. ..."

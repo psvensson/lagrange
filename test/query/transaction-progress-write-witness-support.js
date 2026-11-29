@@ -778,24 +778,6 @@ function isDecisionWrite(mutation) {
   return classifyCoordinatorMutation(mutation).kind === MUTATION_KIND.DECISION;
 }
 
-/**
- * The n-th participant-row write recording a status (1-based).
- * @param {string} status - The participant row status.
- * @param {number} ordinal - Which one.
- * @return {Function} The predicate.
- */
-function nthParticipantRowWrite(status, ordinal) {
-  let seen = 0;
-  return (mutation) => {
-    const {kind, status: written} = classifyCoordinatorMutation(mutation);
-    if (kind !== MUTATION_KIND.PARTICIPANT_ROW || written !== status) {
-      return false;
-    }
-    seen += 1;
-    return seen === ordinal;
-  };
-}
-
 function participantDeliveryOf(operation) {
   return (message) => message.operation === operation;
 }
@@ -1394,7 +1376,6 @@ export {
   measureWriteTransaction,
   mutationLabelOf,
   nthParticipantDelivery,
-  nthParticipantRowWrite,
   onRealParticipant,
   participantDeliveryOf,
   runBeginNotDeliveredCrashScenario,

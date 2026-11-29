@@ -6,14 +6,37 @@
  * pulled or streamed by a run - the running containers' image ids are the
  * identity, D18); and the machine identity of the load generator's host.
  */
+import {
+  DECLARED_HOST_IDENTITY,
+  EVIDENCE_USE,
+  EVIDENCE_USE_NOTE,
+  INTER_NODE_PATH,
+  NODE_COUNT,
+  SUBSTRATE_KIND,
+  buildSubstrateDescriptor,
+} from './raw-observation-research-fields.js';
+import {researchReadinessBudget} from './comparative-benchmark-campaign-manifest.js';
+import {
+  createProductQuiescenceObserver,
+  createTransactionTelemetryCollectors,
+} from './comparative-benchmark-campaign-runner.js';
+import {collectContainerLogs} from './real-product-campaign-cleanup.js';
+import {planLagrangeNodePlacement} from './real-product-deployer-lagrange.js';
+import {
+  measureRoundTripMatrix,
+  nodeNamespaceShell,
+} from './real-product-network-impairment.js';
+import {createPsqlQueryReader} from './real-product-sql-clients.js';
 import {SCENARIO_REFUSAL} from './scenario-host-topology.js';
 import {
   arrayFilter,
+  arrayFind,
   arrayEvery,
   arrayIsArray,
   jsonParse,
   arrayIncludes,
   arrayMap,
+  arrayPush,
   stringSplit,
   stringTrim,
 } from './real-product-captured-intrinsics.js';
@@ -30,7 +53,7 @@ import {
   TIKV_IMAGE_DEFAULT,
 } from './real-product-cluster-deployers.js';
 import {SQL_CLIENT_IMAGE, TIDB_SQL_CLIENT_IMAGE} from './real-product-deployment-contract.js';
-import {execWithStatus, shellWord} from './real-product-remote-shell.js';
+import {execWithStatus, httpFromHost, shellWord} from './real-product-remote-shell.js';
 
 const FIELD_SEPARATOR = '|';
 const HOST_FACTS_COMMAND = 'echo "$(hostname)|$(cat /proc/sys/kernel/random/boot_id)|' +
@@ -55,10 +78,11 @@ function numericFact(host, name, text) {
 
 /**
  * @param {{hosts: Array<{ip: string, name?: string}>, sshRun: Function,
- *   opts: Object}} input
+ *   opts: Object, substrate?: string}} input; the first-look substrate
+ *   (lab-single-host) is the one case that accepts the same machine more than once
  * @return {Promise<Array<Object>>} one entry per host, in order
  */
-async function collectHostFacts({hosts, sshRun, opts}) {
+async function collectHostFacts({hosts, sshRun, opts, substrate = null}) {
   const facts = [];
   for (const host of hosts) {
     const [hostname, bootId, cpus, memGb, primaryIface] = stringSplit(
@@ -67,11 +91,42 @@ async function collectHostFacts({hosts, sshRun, opts}) {
       cpus: numericFact(host, 'cpus', cpus), memGb: numericFact(host, 'memGb', memGb),
       primaryIface: primaryIface || null});
   }
-  if (new Set(arrayMap(facts, (fact) => fact.bootId)).size !== facts.length) {
+  const machines = new Set(arrayMap(facts, (fact) => fact.bootId)).size;
+  // The first look runs every node and the load generator on one machine.
+  if (substrate === SUBSTRATE_KIND.SINGLE_HOST) {
+    if (machines !== 1) {
+      throw deploymentFailure(SCENARIO_REFUSAL.INSUFFICIENT_HOST_TOPOLOGY,
+        'the single-host substrate names more than one machine', {facts});
+    }
+    return facts;
+  }
+  if (machines !== facts.length) {
     throw deploymentFailure(SCENARIO_REFUSAL.INSUFFICIENT_HOST_TOPOLOGY,
       'two campaign hosts are the same machine (equal boot ids)', {facts});
   }
   return facts;
+}
+
+const LINK_TYPE = Object.freeze({WIFI: 'wifi', WIRED: 'wired', UNKNOWN: 'unknown'});
+
+/**
+ * The observed link type of each host's primary interface (wifi when the
+ * interface has a wireless directory), for the substrate descriptor.
+ * @param {{facts: Array<Object>, sshRun: Function, opts: Object}} input
+ * @return {Promise<Array<string>>} one link type per fact, in order
+ */
+async function observeLinkTypes({facts, sshRun, opts}) {
+  const types = [];
+  for (const fact of facts) {
+    if (!fact.primaryIface) {
+      arrayPush(types, LINK_TYPE.UNKNOWN);
+      continue;
+    }
+    const probe = `[ -e /sys/class/net/${fact.primaryIface}/wireless ] && ` +
+      `echo ${LINK_TYPE.WIFI} || echo ${LINK_TYPE.WIRED}`;
+    arrayPush(types, stringTrim(String(await sshRun(fact.ip, opts, probe))));
+  }
+  return types;
 }
 
 /**
@@ -132,7 +187,8 @@ async function ensureProductImages({hosts, role, images, sshRun, opts}) {
 
 const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/u;
 const CONFIG_BLOB = /^(?:blobs\/sha256\/([0-9a-f]{64})|([0-9a-f]{64})\.json)$/u;
-const IMAGE_FIELDS = 'docker image inspect --format \'{{.Id}}|{{json .RepoDigests}}|{{json .RootFS.Layers}}\'';
+const IMAGE_FIELDS = 'docker image inspect --format ' +
+  '\'{{.Id}}|{{json .RepoDigests}}|{{json .RootFS.Layers}}\'';
 
 function refuseImage(host, reason, detail) {
   throw deploymentFailure(DEPLOYMENT_FAILURE.IMAGE_UNAVAILABLE,
@@ -272,10 +328,160 @@ function describeLoadGenerator({host, hostFacts}) {
     bootId: hostFacts?.bootId ?? null};
 }
 
+const DATA_ROLE = 'data';
+const CLIENT_ROLE = 'client';
+const LAGRANGE_NODE_ROLE = 'lagrange-node';
+const BIND_STORAGE_KIND = 'bind';
+const RUNG_USE = Object.freeze({
+  [SUBSTRATE_KIND.SINGLE_HOST]: EVIDENCE_USE.FIRST_LOOK,
+  [SUBSTRATE_KIND.MULTI_HOST]: EVIDENCE_USE.WORKING,
+  [SUBSTRATE_KIND.GCP]: EVIDENCE_USE.FINAL,
+});
+
+function interNodePathOf(substrate) {
+  if (substrate === SUBSTRATE_KIND.SINGLE_HOST) return INTER_NODE_PATH.BRIDGE;
+  return substrate === SUBSTRATE_KIND.GCP ? INTER_NODE_PATH.VPC : INTER_NODE_PATH.LAN;
+}
+
+async function describeSubstrate({opts, hosts, facts, sshRun}) {
+  const single = opts.substrate === SUBSTRATE_KIND.SINGLE_HOST;
+  const dataFacts = arrayFilter(facts, (_fact, index) => hosts[index].role === DATA_ROLE);
+  const clientFact = arrayFind(facts, (_fact, index) => hosts[index].role === CLIENT_ROLE);
+  const linkTypes = await observeLinkTypes({facts: dataFacts, sshRun, opts});
+  const placed = single ? Array.from({length: NODE_COUNT}, () => dataFacts[0]) : dataFacts;
+  const plan = planLagrangeNodePlacement({
+    hosts: arrayMap(placed, (fact) => fact.ip),
+    substrate: opts.substrate,
+    campaignId: opts.campaignId,
+  });
+  return buildSubstrateDescriptor({
+    kind: opts.substrate,
+    interNodePath: interNodePathOf(opts.substrate),
+    hosts: arrayMap(dataFacts, (fact, index) => ({
+      hostId: fact.hostId, ip: fact.ip, bootId: fact.bootId, cpus: fact.cpus,
+      memGb: fact.memGb, primaryIface: fact.primaryIface, linkType: linkTypes[index],
+    })),
+    loadGeneratorHostId: clientFact.hostId,
+    nodeHostMap: arrayMap(placed, (fact, nodeIndex) => ({
+      nodeIndex, hostId: fact.hostId,
+      declaredHostId: plan.nodes[nodeIndex].declaredHostId ?? fact.hostname,
+      machineHostName: fact.hostname, declaredHostIdentity: plan.declaredHostIdentity,
+    })),
+    declaredHostCount: plan.declaredHostCount,
+    storage: {root: opts.storageRoot, kind: BIND_STORAGE_KIND},
+  });
+}
+
+function roundTripMeasurer({opts, manifest, sshRun, client, parallel = false}) {
+  const single = opts.substrate === SUBSTRATE_KIND.SINGLE_HOST;
+  return async ({deployment}) => {
+    const nodes = arrayFilter(deployment.roles, (role) => role.role === LAGRANGE_NODE_ROLE);
+    const roleOf = new Map(arrayMap(nodes, (role) => [role.address, role]));
+    return measureRoundTripMatrix({
+      dataHosts: arrayMap(nodes, (role) => role.address),
+      loadGenerator: client.ip,
+      endpointHost: deployment.endpoint.host,
+      sshRun,
+      opts,
+      parallel,
+      shellOf: single ? (address) => nodeNamespaceShell({
+        campaignId: manifest.campaignId,
+        image: POSTGRES_IMAGE_DEFAULT,
+        host: roleOf.get(address).host,
+        containerId: roleOf.get(address).containerId,
+      }) : () => null,
+    });
+  };
+}
+
+function buildPreparedDeployOpts({opts, manifest, pinned, controllerIp}) {
+  return {
+    executionTarget: opts.executionTarget,
+    lagrangeImage: opts.lagrangeImage,
+    lagrangeImageDigest: opts.lagrangeImageDigest || null,
+    storageRoot: opts.storageRoot || null,
+    lagrangeVersion: opts.lagrangeVersion,
+    lagrangeRevision: opts.lagrangeRevision || null,
+    productCommit: opts.productCommit || null,
+    lagrangeImageContent: opts.lagrangeImageContent || null,
+    lagrangeSrcFingerprint: opts.lagrangeSrcFingerprint,
+    lagrangeImageByHost: pinned ? Object.fromEntries(arrayMap(Object.entries(pinned),
+      ([ip, entry]) => [ip, entry.runRef])) : null,
+    substrate: opts.substrate || null,
+    ...(manifest.plan.formationWaitSeconds === undefined ? {} :
+      {readiness: researchReadinessBudget(manifest.plan.formationWaitSeconds)}),
+    proofClientIps: controllerIp ? [controllerIp] : [],
+  };
+}
+
+function buildResearchSubstrateDeps({substrate, roundTrip, atDeployment, sshRun, opts, client,
+  manifest, evidenceDir}) {
+  if (!substrate) return {};
+  const telemetryCollectors = createTransactionTelemetryCollectors({
+    fetchHttpJson: ({url, signal, timeoutMs}) =>
+      httpFromHost({sshRun, opts, from: client.ip, url, signal, timeoutMs}),
+    now: Date.now,
+    collectServiceDiagnostics: true,
+  });
+  return {
+    measureRoundTrip: roundTrip,
+    deploymentRoundTrip: (run) => atDeployment.get(run.runId) ?? null,
+    ...telemetryCollectors,
+    observeProductQuiescence: createProductQuiescenceObserver({
+      createQueryReader: (deployment) => createPsqlQueryReader({
+        sshRun,
+        opts,
+        from: client.ip,
+        campaignId: manifest.campaignId,
+        endpoint: deployment.endpoint,
+        connection: deployment.access.connection,
+      }),
+    }),
+    collectNodeLogs: async ({run, deployment}) => ({nodeLogs: await collectContainerLogs({
+      containers: arrayFilter(deployment?.roles ?? [], (role) => role.role === LAGRANGE_NODE_ROLE),
+      runId: run.runId,
+      evidenceDir,
+      sshRun,
+      opts,
+    })}),
+  };
+}
+
+function recordPendingStorageSubdir(pendingStorageByHost, hosts, subDir) {
+  if (!subDir) return;
+  for (const hostIp of hosts) {
+    let set = pendingStorageByHost.get(hostIp);
+    if (!set) {
+      set = new Set();
+      pendingStorageByHost.set(hostIp, set);
+    }
+    set.add(subDir);
+  }
+}
+
+function dryRunSubstrate(opts, hosts) {
+  const use = RUNG_USE[opts.substrate];
+  return {
+    kind: opts.substrate,
+    evidenceUse: use,
+    note: EVIDENCE_USE_NOTE[use],
+    declaredHostIdentity: opts.substrate === SUBSTRATE_KIND.SINGLE_HOST ?
+      DECLARED_HOST_IDENTITY.SYNTHETIC : DECLARED_HOST_IDENTITY.OBSERVED,
+    hostRoles: arrayMap(hosts, ({name, ip, role}) => ({name, ip, role})),
+  };
+}
+
 export {
+  buildPreparedDeployOpts,
+  buildResearchSubstrateDeps,
+  buildSubstrateDescriptor,
   campaignImagesByRole,
   collectHostFacts,
   describeLoadGenerator,
+  describeSubstrate,
+  dryRunSubstrate,
   ensureProductImages,
+  recordPendingStorageSubdir,
   resolvePinnedImage,
+  roundTripMeasurer,
 };

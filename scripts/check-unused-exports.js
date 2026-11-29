@@ -28,7 +28,7 @@ import {printRatchetTighteningHint} from './metric-check-helpers.js';
 // checker hint after consuming countSqlParameterPlaceholders and
 // extractUpdateWhereColumns in parameterized CDC extraction and de-exporting
 // PUBLICATION_RECOVERY_TERMINAL_PUBLICATION_STATUSES.
-const BASELINE_UNUSED_EXPORT_COUNT = 1297;
+const BASELINE_UNUSED_EXPORT_COUNT = 1292;
 const EXIT_FAILURE = 1;
 const ZERO_COUNT = 0;
 const JSON_INDENT = 2;

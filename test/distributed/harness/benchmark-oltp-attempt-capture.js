@@ -5,6 +5,7 @@
 // transaction ended unresolved or on a transport failure is destroyed and is
 // never reused; the next transaction on that worker opens a fresh one.
 import {AsyncLocalStorage} from 'node:async_hooks';
+import {performance} from 'node:perf_hooks';
 
 import {
   FAILURE_CLASS,
@@ -18,6 +19,9 @@ import {
 } from './oltp-error-classification.js';
 
 const arrayMap = Function.call.bind(Array.prototype.map);
+const arrayPush = Function.call.bind(Array.prototype.push);
+const mapGet = Function.call.bind(Map.prototype.get);
+const mapSet = Function.call.bind(Map.prototype.set);
 const stringToUpperCase = Function.call.bind(String.prototype.toUpperCase);
 const stringTrim = Function.call.bind(String.prototype.trim);
 
@@ -40,6 +44,9 @@ const DESTROYING_FAILURE_CLASSES = Object.freeze(new Set([
 
 const attemptStorage = new AsyncLocalStorage();
 
+const END_INDEX = 2;
+const STATUS_INDEX = 3;
+
 const WIRE_FAMILY = Object.freeze({PGWIRE: 'pgwire', MYSQL: 'mysql'});
 // The product's acknowledgement of one statement as the client received it.
 // A receipt is recorded, never read as a durability witness (ledger D30):
@@ -61,15 +68,32 @@ const COLUMN_ENCODING = Object.freeze({
 const CANONICAL_DECIMAL_TEXT = /^-?(0|[1-9][0-9]*)$/u;
 const STATEMENT_VERB = /^\s*([A-Za-z]+)/u;
 
+// The catalog index of a statement text within the run: the distinct SQL texts
+// of the run, each once, in order of first use.
+function catalogIndexOf(registry, sql) {
+  const known = mapGet(registry.statementIndex, sql);
+  if (known !== undefined) return known;
+  const index = registry.statementCatalog.length;
+  arrayPush(registry.statementCatalog, sql);
+  mapSet(registry.statementIndex, sql, index);
+  return index;
+}
+
 function createAttemptTrace() {
   return {
     statements: [],
+    // [catalogIndex, startedMs, endedMs, status] per statement, on the clock of
+    // the open-loop step owner (performance.now()), so every entry lies inside
+    // its attempt's interval.
+    timeline: [],
     connections: new Set(),
     commitSent: false,
     commitAcknowledged: false,
     productAnsweredError: false,
     endpoint: null,
     serverConnectionId: null,
+    sessionId: null,
+    transactionId: null,
   };
 }
 
@@ -146,12 +170,29 @@ async function traceStatement(connection, sql, send) {
   trace.connections.add(connection);
   trace.endpoint = connection.endpoint;
   trace.serverConnectionId = connection.serverConnectionId;
+  if (connection.serverSessionId && !trace.sessionId) {
+    trace.sessionId = connection.serverSessionId;
+  }
   const word = controlWord(sql);
   if (word === TRANSACTION_CONTROL.COMMIT) trace.commitSent = true;
   const statement = {sql: String(sql), status: STATEMENT_STATUS.PENDING};
   trace.statements.push(statement);
+  const entry = [catalogIndexOf(connection.registry, statement.sql), performance.now(), null,
+    STATEMENT_STATUS.PENDING];
+  arrayPush(trace.timeline, entry);
+  const settle = (status) => {
+    entry[END_INDEX] = performance.now();
+    entry[STATUS_INDEX] = status;
+    if (connection.serverSessionId && !trace.sessionId) {
+      trace.sessionId = connection.serverSessionId;
+    }
+    if (connection.currentTransactionId && !trace.transactionId) {
+      trace.transactionId = connection.currentTransactionId;
+    }
+  };
   try {
     const result = await send();
+    settle(STATEMENT_STATUS.OK);
     statement.status = STATEMENT_STATUS.OK;
     statement.affectedRows = affectedRowsOfResult(result.raw);
     statement.rows = rowsOfResult(result.raw);
@@ -160,6 +201,7 @@ async function traceStatement(connection, sql, send) {
     if (word === TRANSACTION_CONTROL.COMMIT) trace.commitAcknowledged = true;
     return result;
   } catch (error) {
+    settle(STATEMENT_STATUS.ERROR);
     statement.status = STATEMENT_STATUS.ERROR;
     statement.sqlState = resolveOltpErrorSqlState(error);
     statement.code = typeof error?.code === 'string' ? error.code : null;
@@ -177,6 +219,10 @@ function createConnectionRegistry() {
   return {
     connections: new Set(),
     inFlight: new Set(),
+    // The run's distinct statement texts and their index; every attempt's
+    // timeline entries point into the catalog.
+    statementCatalog: [],
+    statementIndex: new Map(),
     destroyed: 0,
     // A destroyed connection whose close also failed: kept, never swallowed.
     destroyFailures: [],
@@ -188,11 +234,14 @@ function createConnectionRegistry() {
 function createLifecycle(registry, family, open, closeInner, destroyInner) {
   const connection = {
     family,
+    registry,
     inner: null,
     destroyed: false,
     inTransaction: false,
     endpoint: null,
     serverConnectionId: null,
+    serverSessionId: null,
+    currentTransactionId: null,
     async ensureOpen(word) {
       if (connection.inner && !connection.destroyed) return;
       if (connection.destroyed && word !== TRANSACTION_CONTROL.BEGIN) {
@@ -211,6 +260,8 @@ function createLifecycle(registry, family, open, closeInner, destroyInner) {
       if (connection.destroyed || !connection.inner) return;
       connection.destroyed = true;
       connection.inTransaction = false;
+      connection.serverSessionId = null;
+      connection.currentTransactionId = null;
       registry.destroyed += 1;
       destroyInner(connection.inner, registry);
       connection.inner = null;
@@ -240,12 +291,35 @@ function destroyPgInner(inner, registry) {
   Promise.resolve(inner.end()).catch((error) => recordDestroyFailure(registry, error));
 }
 
+function handlePgParameterStatus(target, msg) {
+  const name = msg?.parameterName;
+  const value = typeof msg?.parameterValue === 'string' && msg.parameterValue !== '' ?
+    msg.parameterValue : null;
+  const trace = attemptStorage.getStore();
+  if (name === 'lagrange.session_id') {
+    target.serverSessionId = value;
+    if (trace && value) trace.sessionId = value;
+  } else if (name === 'lagrange.transaction_id') {
+    target.currentTransactionId = value;
+    if (trace) trace.transactionId = value || trace.transactionId;
+  }
+}
+
+function attachPgParameterStatusListener(inner, target) {
+  const conn = inner?.connection;
+  if (!conn || typeof conn.on !== 'function' || conn.lagrangeParamListenerAttached) return;
+  conn.lagrangeParamListenerAttached = true;
+  conn.on('parameterStatus', (msg) => handlePgParameterStatus(target, msg));
+}
+
 // pg-protocol clients (Lagrange public PG wire, PostgreSQL).
 function createTrackedPgClientFactory(baseFactory, registry) {
   return (options) => {
     const connection = createLifecycle(registry, WIRE_FAMILY.PGWIRE, async (target) => {
       const inner = baseFactory(options);
+      attachPgParameterStatusListener(inner, target);
       await inner.connect();
+      attachPgParameterStatusListener(inner, target);
       target.inner = inner;
       target.endpoint = endpointLabel(options);
       target.serverConnectionId = Number.isInteger(inner.processID) ? inner.processID : null;
@@ -258,6 +332,7 @@ function createTrackedPgClientFactory(baseFactory, registry) {
         const word = controlWord(sql);
         return (await traceStatement(connection, sql, async () => {
           await connection.ensureOpen(word);
+          if (word === TRANSACTION_CONTROL.BEGIN) connection.currentTransactionId = null;
           const result = await connection.inner.query(sql, parameters);
           connection.track(word);
           return {raw: result, value: result};
@@ -330,10 +405,13 @@ function attemptEvidenceOf(trace) {
   return Object.freeze({
     endpoint: trace.endpoint,
     serverConnectionId: trace.serverConnectionId,
+    sessionId: trace.sessionId ?? null,
+    transactionId: trace.transactionId ?? null,
     commitSent: trace.commitSent,
     productAnsweredError: trace.productAnsweredError,
     statements: Object.freeze(arrayMap(trace.statements, (statement) =>
       Object.freeze({...statement}))),
+    timeline: Object.freeze(arrayMap(trace.timeline, (entry) => Object.freeze([...entry]))),
   });
 }
 
@@ -384,7 +462,93 @@ function createBenchmarkOutcomeAdapter(adapter, registry) {
   });
 }
 
+const CALIBRATION_STATEMENTS = 10000;
+const CALIBRATION_SQL = 'SELECT 1';
+const CALIBRATION_ENDPOINT = Object.freeze({host: 'calibration', port: 0});
+const CALIBRATION_BOUND = 0.001;
+const P99 = 0.99;
+const CLOCK_PROBES = 1000;
+
+function immediatePgClient() {
+  return {async connect() {}, async query() {
+    return {rows: [], rowCount: 0, command: CALIBRATION_SQL};
+  }, async end() {}};
+}
+
+function smallestClockStepMs() {
+  let smallest = Infinity;
+  let previous = performance.now();
+  for (let probe = 0; probe < CLOCK_PROBES; probe += 1) {
+    const now = performance.now();
+    if (now > previous && now - previous < smallest) smallest = now - previous;
+    previous = now;
+  }
+  return smallest;
+}
+
+/**
+ * The measured cost of the statement timeline: traced statements against an
+ * in-process client that answers immediately, set against the same calls
+ * untraced. A trial reports `statements x meanCost / summed statement time`
+ * against `boundShare`; there is no untraced variant of a real run.
+ * @param {{statements?: number}} options
+ * @return {Promise<Object>} {statements, clockResolutionMs, meanCostMs, p99CallMs, boundShare}
+ */
+async function measureStatementTraceCalibration({statements = CALIBRATION_STATEMENTS} = {}) {
+  const registry = createConnectionRegistry();
+  const client = createTrackedPgClientFactory(immediatePgClient, registry)(CALIBRATION_ENDPOINT);
+  const bare = immediatePgClient();
+  const trace = createAttemptTrace();
+  const calls = [];
+  let tracedMs = 0;
+  await attemptStorage.run(trace, async () => {
+    for (let index = 0; index < statements; index += 1) {
+      const startedMs = performance.now();
+      await client.query(CALIBRATION_SQL);
+      const callMs = performance.now() - startedMs;
+      tracedMs += callMs;
+      arrayPush(calls, callMs);
+    }
+  });
+  const untracedStartedMs = performance.now();
+  for (let index = 0; index < statements; index += 1) await bare.query(CALIBRATION_SQL);
+  const untracedMs = performance.now() - untracedStartedMs;
+  const sorted = [...calls].sort((left, right) => left - right);
+  return Object.freeze({
+    statements,
+    clockResolutionMs: smallestClockStepMs(),
+    meanCostMs: Math.max(0, tracedMs - untracedMs) / statements,
+    p99CallMs: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * P99))],
+    boundShare: CALIBRATION_BOUND,
+  });
+}
+
+/**
+ * The share of the summed statement time the timeline capture itself cost:
+ * calibrated mean cost per traced statement times the traced statements, over
+ * the summed statement time. null where no statement completed.
+ * @param {Array<Object>} requests the run's request records
+ * @param {number} meanCostMs the calibrated mean cost per traced statement
+ * @return {{tracedStatements: number, summedStatementMs: number, share: (number|null)}}
+ */
+function statementTraceOverhead(requests, meanCostMs) {
+  let tracedStatements = 0;
+  let summedStatementMs = 0;
+  for (const request of requests) {
+    for (const attempt of request.attempts) {
+      for (const [, startedMs, endedMs] of attempt.timeline) {
+        tracedStatements += 1;
+        if (endedMs !== null) summedStatementMs += endedMs - startedMs;
+      }
+    }
+  }
+  return Object.freeze({tracedStatements, summedStatementMs,
+    share: summedStatementMs > 0 ? (meanCostMs * tracedStatements) / summedStatementMs : null});
+}
+
 export {
+  measureStatementTraceCalibration,
+  statementTraceOverhead,
   createBenchmarkOutcomeAdapter,
   createConnectionRegistry as createBenchmarkConnectionRegistry,
   createTrackedMysqlConnectionFactory,

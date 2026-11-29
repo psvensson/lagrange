@@ -49,10 +49,15 @@ import {PLACEMENT_TERM_START, createTenureCustody, isTermStartApplied, requestLe
   tenureFenceRefusal} from './replica-placement-owner-tenure.js';
 
 const PLACEMENT_RESYNC_INTERVAL_MS = 60_000;
-const ENTRY_KIND_RELEASE = 'release';
-const ENTRY_KIND_ADMIT = 'admit';
-const CACHE_OP_DELETE = 'DELETE';
+const ENTRY_KIND_RELEASE = 'release'; const ENTRY_KIND_ADMIT = 'admit';
+const CACHE_OP_DELETE = 'DELETE'; const CACHE_OP_UPDATE = 'UPDATE';
 const SIGNATURE_SEPARATOR = ':';
+const DISPOSITION = Object.freeze({
+  EXCLUDED_STATUS: 'excluded_status', EVALUATION_UNEXAMINED: 'evaluation_unexamined',
+  REFUSED: 'refused', TENURE_ENDED: 'tenure_ended', UNCONFIRMED: 'unconfirmed',
+  UNCERTAIN: 'uncertain', PARTITION_BUSY: 'partition_busy',
+  SATURATED_TARGET_REEVALUATION: 'saturated_target_reevaluation', REMOVE_DENIED: 'remove_denied',
+});
 const SKIPPED_PARTITION_STATUSES = Object.freeze(new Set(['splitting', 'merging']));
 const LOG_PASS_FAILED = 'Replica placement pass failed; its triggers wait for the next wake';
 const LOG_CANDIDATE_FAILED = 'Replica placement candidate failed; the pass goes on';
@@ -137,19 +142,12 @@ class ReplicaPlacementOwner {
     // The two submitters, fenced at the boundary: {entryId, body, pass}.
     this.admitPlacement = (request) => this.proposeWithinTenure(request, admit);
     this.releasePlacementHold = (request) => this.proposeWithinTenure(request, release);
-    this.custody = null;
-    this.activeCustodies = new Set();
-    this.leadershipStartDrive = null;
-    this.observation = createPlacementObservation();
-    this.pendingTriggers = new Set();
-    this.unsubscribers = [];
-    this.resyncHandle = null;
-    this.uncertainEntryIds = new Map();
+    this.custody = null; this.activeCustodies = new Set(); this.leadershipStartDrive = null;
+    this.observation = createPlacementObservation(); this.pendingTriggers = new Set();
+    this.unsubscribers = []; this.resyncHandle = null; this.uncertainEntryIds = new Map();
     this.blockedAttempts = createBlockedPlacementAttempts(this.logger);
-    this.ownEntryIds = new Set();
-    this.seenRowSignatures = new Map();
-    this.placementResyncAdmissions = 0;
-    this.lastPassSnapshot = null;
+    this.ownEntryIds = new Set(); this.seenRowSignatures = new Map();
+    this.placementResyncAdmissions = 0; this.lastPassSnapshot = null;
     this.lastPlacementDecision = null;
     this.adaptiveBudgetController = options.adaptiveBudgetController ||
       createAdaptivePlacementBudgetController(options.adaptiveBudgetOptions || {});
@@ -302,7 +300,7 @@ class ReplicaPlacementOwner {
   handleCacheChange(tableName, row, op = null) {
     if (!this.isLeader) return;
     const directTrigger = CACHE_TABLE_TRIGGER[tableName];
-    if (directTrigger) return void this.notify(directTrigger, op === 'UPDATE' ? row : null);
+    if (directTrigger) return void this.notify(directTrigger, op === CACHE_OP_UPDATE ? row : null);
     if (tableName === TABLES.NODES && row && op !== CACHE_OP_DELETE) {
       this.adaptiveBudgetController?.observeNodeRow(row[COLUMN.NODE_ID], row, this.now());
     } else if (tableName === TABLES.REPLICA_OPERATIONS &&
@@ -554,12 +552,12 @@ class ReplicaPlacementOwner {
       const status = readLowerStateField(partitionRow[COLUMN.STATUS]);
       if (!partitionId) continue;
       if (SKIPPED_PARTITION_STATUSES.has(status)) {
-        diagnostics?.observePartition(partitionId, 'excluded_status', null);
-        diagnostics?.disposition(partitionId, 'excluded_status', status);
+        diagnostics?.observePartition(partitionId, DISPOSITION.EXCLUDED_STATUS, null);
+        diagnostics?.disposition(partitionId, DISPOSITION.EXCLUDED_STATUS, status);
         continue;
       }
       const isBusy = busyPartitions.has(partitionId);
-      diagnostics?.observePartition(partitionId, 'evaluation_unexamined', isBusy);
+      diagnostics?.observePartition(partitionId, DISPOSITION.EVALUATION_UNEXAMINED, isBusy);
       const {replicationFactor} = resolveDesiredReplicationFactor(partitionRow);
       const replicaRows = buildPartitionReplicaRows(servicesByPartition.get(partitionId) || [],
         partitionRow[COLUMN.LEADER_NODE_ID], isBusy, promotedByPartition.get(partitionId));
@@ -636,14 +634,14 @@ class ReplicaPlacementOwner {
     return resolveOwnerMoveCopyLimits(this, move, nowMs);
   }
   unsettledCandidateDispositionOf(answer) {
-    if (answer?.failureCode) return 'refused';
-    return answer?.tenureFence ? 'tenure_ended' : 'unconfirmed';
+    if (answer?.failureCode) return DISPOSITION.REFUSED;
+    return answer?.tenureFence ? DISPOSITION.TENURE_ENDED : DISPOSITION.UNCONFIRMED;
   }
   recordCandidateAnswerDisposition(pass, partitionId, answer, result) {
-    const disposition = isWriteOutcomeUnknown(answer) ? 'uncertain' :
+    const disposition = isWriteOutcomeUnknown(answer) ? DISPOSITION.UNCERTAIN :
       result?.outcome ?? this.unsettledCandidateDispositionOf(answer);
-    pass.decisionDiagnostics?.disposition(
-      partitionId, disposition, result?.reason ?? answer?.failureCode ?? null);
+    const reason = result ? (result.reason ?? null) : (answer?.failureCode ?? null);
+    pass.decisionDiagnostics?.disposition(partitionId, disposition, reason);
   }
   isAdmittedCandidateAnswer(pass, result) {
     return this.isPassCurrent(pass) && result?.outcome === PLACEMENT_OUTCOME.ADMITTED;
@@ -660,25 +658,26 @@ class ReplicaPlacementOwner {
       busyPartitions, occupancy, saturatedTargets, storageExcludedTargets,
       budgetSnapshot, targetCapacityRanker, pass} = context;
     if (busyPartitions.has(rawCandidate.partitionId)) {
-      pass.decisionDiagnostics?.disposition(rawCandidate.partitionId, 'partition_busy');
+      pass.decisionDiagnostics?.disposition(rawCandidate.partitionId, DISPOSITION.PARTITION_BUSY);
       return null;
     }
     const candidate = this.reevaluateSaturatedTarget(rawCandidate, inputsByPartition,
       nodeInput, saturatedTargets, storageExcludedTargets, targetCapacityRanker);
     if (candidate === null) {
-      pass.decisionDiagnostics?.disposition(rawCandidate.partitionId, 'saturated_target_reevaluation');
+      pass.decisionDiagnostics?.disposition(rawCandidate.partitionId,
+        DISPOSITION.SATURATED_TARGET_REEVALUATION);
       return null;
     }
     recordCapacityCheck(pass);
     if (!(await this.isCandidateAdmissibleNow(candidate, repairWaitingSourceNodeIds,
       occupancy, pass, budgetSnapshot))) {
       if (!COPY_MOVE_TYPES.has(candidate.move.type)) {
-        pass.decisionDiagnostics?.disposition(candidate.partitionId, 'remove_denied');
+        pass.decisionDiagnostics?.disposition(candidate.partitionId, DISPOSITION.REMOVE_DENIED);
       }
       return null;
     }
     if (!this.checkpoint(pass, CHECKPOINT.AFTER_ADMISSIBILITY)) {
-      pass.decisionDiagnostics?.disposition(candidate.partitionId, 'tenure_ended');
+      pass.decisionDiagnostics?.disposition(candidate.partitionId, DISPOSITION.TENURE_ENDED);
       return null;
     }
     const {kSrc, kTgt} = this.copyAdmissionLimitsOf(candidate, budgetSnapshot);

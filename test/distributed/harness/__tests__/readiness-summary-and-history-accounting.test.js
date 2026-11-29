@@ -453,7 +453,7 @@ describe('readiness summary and canonical history outcome accounting', () => {
       const readyNode = await nodeReady(ctx, host);
       assert.ok(readyNode.timeToReadyMs > 0);
     }
-    const readyMembership = await membershipReady(ctx, hosts[0], 3);
+    const readyMembership = await membershipReady(ctx, hosts[0], 3, 3);
     assert.ok(readyMembership.timeToReadyMs > 0);
     const query = createSystemTableQueryStub(now);
     const readySystemTables = await clusterReady(

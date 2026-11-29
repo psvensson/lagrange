@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2871,
+    "ordinary": 2873,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2897,
-  "digest": "fnv1a32-95067e50",
+  "censusSize": 2899,
+  "digest": "fnv1a32-174462c6",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -992,6 +992,7 @@
     "test/distributed/harness/__tests__/node-client.test.js": "ordinary",
     "test/distributed/harness/__tests__/node-handle-control-snapshot-fallback.test.js": "ordinary",
     "test/distributed/harness/__tests__/node-join-under-load-scenario.test.js": "ordinary",
+    "test/distributed/harness/__tests__/oltp-research-substrate-ladder-stage2.test.js": "ordinary",
     "test/distributed/harness/__tests__/oracle-blindness-classification.test.js": "ordinary",
     "test/distributed/harness/__tests__/owner-interaction-model.test.js": "ordinary",
     "test/distributed/harness/__tests__/partition-kill-heal-under-load-scenario.test.js": "ordinary",
@@ -1091,6 +1092,7 @@
     "test/distributed/harness/__tests__/validation-matrix.test.js": "ordinary",
     "test/distributed/harness/__tests__/virtual-network.test.js": "ordinary",
     "test/distributed/harness/__tests__/wait-for-state.test.js": "ordinary",
+    "test/distributed/harness/__tests__/warm-cluster-research-session.test.js": "ordinary",
     "test/distributed/harness/__tests__/write-ack-visibility-scenario.test.js": "ordinary",
     "test/distributed/harness/convergence-progress-token.test.js": "ordinary",
     "test/distributed/harness/rolling-restart-acknowledged-write-durability-visibility.test.js": "ordinary",

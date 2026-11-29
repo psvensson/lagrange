@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-25T10:44:29.751Z",
-  "rawViolationCount": 38,
+  "generatedAt": "2026-11-29T12:32:59.338Z",
+  "rawViolationCount": 37,
   "violations": [
     {
       "filePath": "src/admin/admin-websocket-api-composition.js",
@@ -176,16 +176,7 @@
     },
     {
       "filePath": "src/node/participant-release-diagnostic-observation.js",
-      "line": 261,
-      "column": 2,
-      "functionName": "<anonymous>",
-      "kind": "alias_exports",
-      "reason": "alias export; import the original name directly",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/managed-workflow-record-store.js",
-      "line": 774,
+      "line": 327,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",
@@ -203,7 +194,7 @@
     },
     {
       "filePath": "src/partition/partition-cdc-obligation-ledger.js",
-      "line": 673,
+      "line": 679,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",

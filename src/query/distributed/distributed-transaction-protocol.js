@@ -172,6 +172,35 @@ function isParticipantCommitMiss(stage, error) {
  * @private
  */
 
+function resolveParticipantStageKeys(tx, options) {
+  return Array.isArray(options.participantKeys) && options.participantKeys.length > 0 ?
+    options.participantKeys :
+    Array.from(tx.participants?.keys?.() || []);
+}
+
+function shouldUseConcurrentParticipantStage(tx, resolvedKeys) {
+  return resolvedKeys.length > 1 &&
+    !String(tx?.sessionId || '').startsWith(SCHEMA_MIGRATION_CUTOVER_SESSION_PREFIX);
+}
+
+async function dispatchStageExecution(
+  runStageForKeys,
+  resolvedKeys,
+  useConcurrentStage,
+  batchParticipantPersistence,
+) {
+  if (batchParticipantPersistence) {
+    return runStageForKeys(resolvedKeys, {
+      batchParticipantPersistence: true,
+      concurrent: useConcurrentStage,
+    });
+  }
+  if (!useConcurrentStage) return runStageForKeys(null);
+  return (await settleAllOrThrow(
+    resolvedKeys.map((key) => runStageForKeys([key])),
+  )).flat();
+}
+
 function countParticipantStatuses(owner, tx) {
   const counts = {};
   for (const participant of owner.getOrderedParticipantDetails(tx)) {
@@ -431,14 +460,8 @@ const distributedTransactionProtocolMethods = {
       stageOptions.participantKeys = options.participantKeys;
     }
     const typedFailures = new Map();
-    const resolvedKeys = Array.isArray(options.participantKeys) &&
-      options.participantKeys.length > 0 ?
-      options.participantKeys :
-      Array.from(tx.participants?.keys?.() || []);
-    const useConcurrentStage = resolvedKeys.length > 1 &&
-      !String(tx?.sessionId || '').startsWith(
-        SCHEMA_MIGRATION_CUTOVER_SESSION_PREFIX,
-      );
+    const resolvedKeys = resolveParticipantStageKeys(tx, options);
+    const useConcurrentStage = shouldUseConcurrentParticipantStage(tx, resolvedKeys);
     const batchParticipantPersistence =
       options.batchParticipantPersistence === true &&
       resolvedKeys.length > 1;
@@ -465,16 +488,12 @@ const distributedTransactionProtocolMethods = {
           ...(extraStageOptions || {}),
         },
       );
-    const failedParticipants = batchParticipantPersistence ?
-      await runStageForKeys(resolvedKeys, {
-        batchParticipantPersistence: true,
-        concurrent: useConcurrentStage,
-      }) :
-      (useConcurrentStage ?
-        (await settleAllOrThrow(
-          resolvedKeys.map((key) => runStageForKeys([key])),
-        )).flat() :
-        await runStageForKeys(null));
+    const failedParticipants = await dispatchStageExecution(
+      runStageForKeys,
+      resolvedKeys,
+      useConcurrentStage,
+      batchParticipantPersistence,
+    );
     return failedParticipants.map((entry) => ({
       partitionId: entry.participantKey,
       error: entry.error,

@@ -205,6 +205,20 @@ function safeCount(value, label) {
   return value;
 }
 
+function nonEmptyStringProp(key, value) {
+  return typeof value === 'string' && value !== '' ? {[key]: value} : {};
+}
+
+function optionalAttemptFields(options) {
+  return {
+    ...(options.closedByWatchdog ? {closedByWatchdog: true} : {}),
+    endpoint: options.endpoint ?? null,
+    serverConnectionId: options.serverConnectionId ?? null,
+    ...nonEmptyStringProp('sessionId', options.sessionId),
+    ...nonEmptyStringProp('transactionId', options.transactionId),
+  };
+}
+
 // One physical attempt as retained in the logical request record.
 function buildBenchmarkAttemptRecord(options) {
   const statements = Array.isArray(options.statements) ? options.statements : [];
@@ -217,11 +231,10 @@ function buildBenchmarkAttemptRecord(options) {
     sqlstate: options.sqlState ?? null,
     errorCode: options.code ?? null,
     message: options.message ?? null,
-    ...(options.closedByWatchdog ? {closedByWatchdog: true} : {}),
-    endpoint: options.endpoint ?? null,
-    serverConnectionId: options.serverConnectionId ?? null,
+    ...optionalAttemptFields(options),
     commitSent: options.commitSent === true,
     statements,
+    timeline: Array.isArray(options.timeline) ? options.timeline : [],
   };
   return Object.freeze({
     ...attempt,

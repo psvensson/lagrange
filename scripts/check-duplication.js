@@ -108,7 +108,7 @@ const RATCHET_TARGETS = [
     // imported the one latest-membership-publication-row resolver.
     // 2026-11-25: tightened 35/1109 -> 32/1028 on the checker's hint.
     baselineCloneGroupCount: 32,
-    baselineDuplicatedLineCount: 1028,
+    baselineDuplicatedLineCount: 1025,
     strictEligible: true,
   },
   {
@@ -305,8 +305,8 @@ const RATCHET_TARGETS = [
     // on the checker hint.
     // 2026-11-25: tightened 606/21632 -> 594/21048 after extracting shared
     // recovery-tail and bootstrap-plan fixtures.
-    baselineCloneGroupCount: 594,
-    baselineDuplicatedLineCount: 21048,
+    baselineCloneGroupCount: 590,
+    baselineDuplicatedLineCount: 20948,
     reportOutputDirectory: 'test-output/analysis/jscpd-test',
     strictEligible: false,
   },

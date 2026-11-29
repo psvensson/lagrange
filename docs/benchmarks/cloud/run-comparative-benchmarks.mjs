@@ -32,32 +32,37 @@ import {fileURLToPath} from 'node:url';
 import {EXIT_CODES} from '../../../test/distributed/harness/constants.js';
 import {
   DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH,
-  readRawObservationSources,
 } from '../../../test/distributed/harness/raw-observation-store.js';
-import {
-  ADMISSION_REASON,
-} from '../../../test/distributed/harness/benchmark-claim-admission.js';
-import {
-  DEFAULT_INVALIDATIONS_PATH,
-  appendInvalidationEntries,
-  readInvalidationLedger,
-} from '../../../test/distributed/harness/benchmark-invalidation-ledger.js';
 import {
   regenerateAllBenchmarkArtifactsFromAdmitted,
 } from '../../../test/distributed/harness/raw-observation-campaign-specs.js';
 import {
   COMPARATIVE_CAPACITY_PROFILE,
+  COMPARATIVE_RESEARCH_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
   buildComparativeCampaignManifest,
+  researchProfileWithProduct,
 } from '../../../test/distributed/harness/comparative-benchmark-campaign-manifest.js';
-import {runComparativeCampaign} from
-  '../../../test/distributed/harness/comparative-benchmark-campaign-runner.js';
 import {
+  beginDeploymentRoundTrip,
+  campaignEvidenceDirOf,
+  createCampaignRecordWriter,
+  createTrialStrategyApplicator,
+  isStrategyFailure,
+  runComparativeCampaign,
+} from '../../../test/distributed/harness/comparative-benchmark-campaign-runner.js';
+import {
+  buildPreparedDeployOpts,
+  buildResearchSubstrateDeps,
   campaignImagesByRole,
   collectHostFacts,
   describeLoadGenerator,
+  describeSubstrate,
+  dryRunSubstrate,
   ensureProductImages,
+  recordPendingStorageSubdir,
   resolvePinnedImage,
+  roundTripMeasurer,
 } from '../../../test/distributed/harness/comparative-benchmark-host-preparation.js';
 import {
   THERMAL_GATE,
@@ -68,6 +73,7 @@ import {
   readLabHolderRecords,
   releaseLabBenchmarkHosts,
   selectLabBenchmarkHosts,
+  selectSingleLabBenchmarkHost,
 } from '../../../test/distributed/harness/comparative-benchmark-lab-hosts.js';
 import {
   createRemoteWorkloadRunner,
@@ -81,7 +87,11 @@ import {
   readReferenceClientLock,
 } from '../../../test/distributed/harness/comparative-benchmark-provisioning.js';
 import {
+  finalizePreparedCampaignSummary,
   loadRawObservationRecordOwner,
+  researchAdmissionNote,
+  shouldRegenerateCanonicalBenchmarkArtifacts,
+  supersedePriorCampaignRuns,
 } from '../../../test/distributed/harness/comparative-benchmark-record-owner.js';
 import {
   composeCampaignHarnessIdentity,
@@ -92,7 +102,6 @@ import {
 import {
   runScenarioASemanticProofJourney,
 } from '../../../test/distributed/scenarios/scenario-a-semantic-proof-journey.js';
-import {SCENARIO_OUTCOME} from '../../../test/distributed/harness/scenario-outcome.js';
 import {
   COMPARATIVE_TARGET,
   LAGRANGE_IMAGE_DEFAULT,
@@ -100,6 +109,10 @@ import {
   deployComparativeTarget,
   teardownCampaignDeployment,
 } from '../../../test/distributed/harness/real-product-cluster-deployers.js';
+import {
+  NODE_COUNT,
+  SUBSTRATE_KIND,
+} from '../../../test/distributed/harness/raw-observation-research-fields.js';
 import {
   DEFAULT_INSPECT_TIMEOUT_MS,
   DEPLOYMENT_FAILURE,
@@ -117,9 +130,13 @@ import {
 import {
   observeProductsAfterWindow,
 } from '../../../test/distributed/harness/real-product-identity.js';
-import {measureCheckoutSourceFingerprint} from '../../../src/diagnostics/runtime-content-fingerprint.js';
-import {localRevisionSourceFingerprint} from
-  '../../../test/distributed/harness/comparative-benchmark-revision-source.js';
+import {
+  UsageError,
+  productCommitProvenance,
+  resolveCheckoutLagrangeProvenance,
+  validateProvisionOptions,
+  validateSubstrateOptions,
+} from '../../../test/distributed/harness/comparative-benchmark-revision-source.js';
 import {GIT_OUTPUT_BOUND, execGit} from '../../../scripts/checks/git-invocation.js';
 import {discoverFleet, fleetRequirement} from '../../../scripts/lab/probe.js';
 import {loadState, selectNodesByRole} from '../../../scripts/lab/state.js';
@@ -127,7 +144,8 @@ import {loadState, selectNodesByRole} from '../../../scripts/lab/state.js';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const TARGET = Object.freeze({LAB: 'lab', GCP: 'gcp'});
 const PROFILES = Object.freeze({smoke: COMPARATIVE_SMOKE_PROFILE,
-  capacity: COMPARATIVE_CAPACITY_PROFILE});
+  capacity: COMPARATIVE_CAPACITY_PROFILE, research: COMPARATIVE_RESEARCH_PROFILE});
+const RESEARCH_PROFILE = 'research';
 // The smoke targets of stream A's coverage manifest.
 const DEFAULT_TARGETS = Object.freeze([COMPARATIVE_TARGET.LAGRANGE,
   COMPARATIVE_TARGET.TIDB_TIKV, COMPARATIVE_TARGET.PG_SINGLE_PRIMARY]);
@@ -163,8 +181,43 @@ Options:
                                 client's npm cache, verify them, and exit (no campaign)
   --targets <a,b,...>           ${Object.values(COMPARATIVE_TARGET).join(', ')}
                                 (default: ${DEFAULT_TARGETS.join(',')})
-  --profile <smoke|capacity>    smoke (default): one run per arm, not a comparison;
-                                capacity: the counter-balanced paired sweep
+  --profile <smoke|capacity|research>
+                                smoke (default): one run per arm, not a comparison;
+                                capacity: the counter-balanced paired sweep;
+                                research: one run per target on a fresh deployment,
+                                never admissible, never in the published store;
+                                needs --storage-root and a passed semantic gate
+  --substrate <kind>            research only, lab: lab-multi-host (default; three
+                                separate lab hosts, one node each, the load generator
+                                on a fourth machine) or lab-single-host (a first look:
+                                three nodes on one lab host on a campaign Docker
+                                bridge, the load generator on that host; needs
+                                --single-host). --execution-target gcp is gcp-same-zone.
+  --single-host <name>          with --substrate lab-single-host: the registered lab host
+  --formation-wait-seconds <n>  research only: the formation readiness deadline of the plan, in
+                                whole seconds, 1 to 1800 (default: the shared comparative
+                                deadline); recorded in the manifest and each run
+  --trials <n>                  research only: consecutive trials on one retained deployment
+                                group (integer >= 1, default: 1)
+  --strategies <id1,id2,...>    research only: comma-separated runtime strategy identifiers
+                                applied across trials in the retained deployment group
+  --offered-rate-per-sec <n>,   research only: open-loop offered rate per second (> 0)
+  --offered-rate <n>
+  --workers <n>,                research only: concurrent OLTP client workers (integer >= 1)
+  --concurrency <n>
+  --measured-operations <n>,    research only: total measured operations across workers
+  --sample-size <n>             (must be divisible by workers; mutually exclusive with
+                                --measurement-operations-per-worker)
+  --measurement-operations-per-worker <n>
+                                research only: measured operations per worker (integer >= 1)
+  --warmup-operations-per-worker <n>
+                                research only: warmup operations per worker (integer >= 0)
+  --product-commit <sha>        research only: the full 40-hex commit of the product source
+                                the image under test was built from (default: the harness
+                                checkout); its source fingerprint and version become the
+                                expectation, the booted fingerprint must still match it
+                                exactly; refused with --lagrange-version, --lagrange-revision
+                                and --lagrange-src-fingerprint
   --campaign-id <id>            Campaign id (default: generated)
   --storage-root <path>         Host directory for product data volumes; without it
                                 data lives in the container layer (smoke only)
@@ -177,7 +230,9 @@ Options:
   --lagrange-version <v>        Product version the image must report (needed for a digest)
   --lagrange-revision <sha>     org.opencontainers.image.revision the image must carry
   --raw-observations <path>     Append-only record store
-                                (default: ${DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH})
+                                (default: ${DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH};
+                                research: test-output/research-sessions/<campaign-id>/
+                                raw-observations.ndjson)
   --output <path>               Campaign summary JSON
   --lock-wait-minutes <n>       Bounded wait for each lab host lock (default: 30)
   --dry-run                     Print the manifest and the hosts it would lock (lab: the
@@ -187,18 +242,21 @@ Options:
   --help                        Show this help
 `;
 
-class UsageError extends Error {}
-
 const LOAD_GENERATOR_FLAG = '--load-generator';
-// How the GCP hosts were created; --provision records them for every host.
-const VM_FLAGS = Object.freeze([['--vm-image-family', 'vmImageFamily'],
-  ['--vm-image-project', 'vmImageProject'], ['--vm-boot-disk-size', 'vmBootDiskSize'],
-  ['--vm-boot-disk-type', 'vmBootDiskType'], ['--vm-firewall-allow', 'vmFirewallAllow']]);
 
 const VALUE_FLAGS = Object.freeze({
   '--execution-target': 'executionTarget', '--hosts': 'hostsRaw',
   '--ssh-hosts': 'sshHostsRaw', '--ssh-user': 'sshUser', '--ssh-key': 'sshKey',
-  '--targets': 'targetsRaw', '--profile': 'profile', '--campaign-id': 'campaignId',
+  '--targets': 'targetsRaw', '--profile': 'profile', '--substrate': 'substrate',
+  '--single-host': 'singleHostName', '--product-commit': 'productCommit',
+  '--formation-wait-seconds': 'formationWaitRaw', '--trials': 'trialsRaw',
+  '--strategies': 'strategiesRaw',
+  '--offered-rate-per-sec': 'offeredRateRaw', '--offered-rate': 'offeredRateRaw',
+  '--workers': 'workersRaw', '--concurrency': 'workersRaw',
+  '--measured-operations': 'measuredOperationsRaw', '--sample-size': 'measuredOperationsRaw',
+  '--measurement-operations-per-worker': 'measurementOpsPerWorkerRaw',
+  '--warmup-operations-per-worker': 'warmupOpsPerWorkerRaw',
+  '--campaign-id': 'campaignId',
   '--storage-root': 'storageRoot', '--lagrange-image': 'lagrangeImage',
   '--raw-observations': 'rawObservationsPath', '--output': 'outputPath',
   '--lock-wait-minutes': 'lockWaitMinutes', '--client-checkout': 'clientCheckout',
@@ -243,24 +301,15 @@ function validateCliOptions(opts) {
       JSON.stringify(opts.loadGeneratorName));
   }
   if (!PROFILES[opts.profile]) throw new UsageError(`unknown profile ${opts.profile}`);
+  validateSubstrateOptions(opts);
+  if (opts.profile === RESEARCH_PROFILE && opts.targetsRaw !== COMPARATIVE_TARGET.LAGRANGE) {
+    throw new UsageError('--profile research measures one product: --targets lagrange');
+  }
+  if (opts.profile === RESEARCH_PROFILE && !opts.storageRoot) {
+    throw new UsageError('--profile research needs --storage-root: the durability proof of the ' +
+      'semantic gate needs storage that survives its container');
+  }
   if (opts.provision) validateProvisionOptions(opts);
-}
-
-function validateProvisionOptions(opts) {
-  if (opts.executionTarget !== TARGET.GCP) {
-    throw new UsageError('--provision is only for --execution-target gcp (lab hosts are ' +
-      'provisioned through the lab controller)');
-  }
-  if (opts.dryRun) throw new UsageError('--provision and --dry-run are separate invocations');
-  const missing = VM_FLAGS.filter(([, key]) => !opts[key]).map(([flag]) => flag);
-  if (missing.length > 0) {
-    throw new UsageError(`--provision needs ${missing.join(', ')} (how the hosts were created, ` +
-      'as the create step printed), recorded for every host');
-  }
-  if (!path.isAbsolute(opts.clientCheckout)) {
-    throw new UsageError('--provision needs --client-checkout <absolute path> on the load ' +
-      'generator');
-  }
 }
 
 // Two explicit load generators are ambiguous operator intent, never "the last one".
@@ -274,11 +323,15 @@ function parseCliArgs(argv, env) {
   rejectRepeatedLoadGenerator(argv);
   const opts = {executionTarget: env.EXECUTION_TARGET || TARGET.LAB, hostsRaw: '',
     sshHostsRaw: '', sshUser: env.SSH_USER || '', sshKey: env.SSH_KEY || '',
-    targetsRaw: DEFAULT_TARGETS.join(','), profile: 'smoke', campaignId: '',
+    targetsRaw: '', profile: 'smoke', campaignId: '',
     storageRoot: '', lagrangeImage: LAGRANGE_IMAGE_DEFAULT,
-    rawObservationsPath: DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH, outputPath: '',
+    rawObservationsPath: '', outputPath: '',
     lockWaitMinutes: String(DEFAULT_LOCK_WAIT_MINUTES), clientCheckout: '', clientNode: 'node',
-    loadGeneratorName: null, dryRun: false, provision: false, help: false};
+    loadGeneratorName: null, substrate: '', singleHostName: '', formationWaitRaw: '',
+    trialsRaw: '', strategiesRaw: '', offeredRateRaw: '', workersRaw: '',
+    measuredOperationsRaw: '', measurementOpsPerWorkerRaw: '', warmupOpsPerWorkerRaw: '',
+    productCommit: '', dryRun: false, provision: false,
+    help: false};
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (BOOLEAN_FLAGS[arg]) opts[BOOLEAN_FLAGS[arg]] = true;
@@ -287,8 +340,13 @@ function parseCliArgs(argv, env) {
       index += 1;
     } else throw new UsageError(`unknown or incomplete option ${arg}`);
   }
+  opts.targetsRaw = opts.targetsRaw || (opts.profile === RESEARCH_PROFILE ?
+    COMPARATIVE_TARGET.LAGRANGE : DEFAULT_TARGETS.join(','));
   validateCliOptions(opts);
   opts.campaignId = opts.campaignId || generatedCampaignId();
+  opts.rawObservationsPath = opts.rawObservationsPath || (opts.profile === RESEARCH_PROFILE ?
+    `test-output/research-sessions/${opts.campaignId}/raw-observations.ndjson` :
+    DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH);
   opts.targets = list(opts.targetsRaw);
   opts.outputPath = opts.outputPath ||
     `test-output/cloud-benchmarks/comparative-campaign-${opts.campaignId}.json`;
@@ -334,17 +392,12 @@ function harnessIdentity(manifest) {
     checkoutDirty: git(['status', '--porcelain']) !== '', systems: manifest.plan.systems});
 }
 
-function appendRecords(file, records) {
-  fs.mkdirSync(path.dirname(file), {recursive: true});
-  fs.appendFileSync(file, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`);
-}
-
 async function runCampaign({opts, manifest, hosts, physicalExtras}) {
   if (manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
     opts.lagrangeImage = resolveLagrangeContainerImage(opts);
   }
   const sshRun = createSshRun(hosts, opts);
-  const facts = await collectHostFacts({hosts, sshRun, opts});
+  const facts = await collectHostFacts({hosts, sshRun, opts, substrate: opts.substrate});
   const physicalHosts = facts.map((fact, index) => ({...fact, name: hosts[index].name,
     role: hosts[index].role, ...(physicalExtras[hosts[index].name] || {})}));
   const pinned = opts.lagrangeImageContent ? await resolvePinnedImage({
@@ -381,67 +434,31 @@ async function runCampaign({opts, manifest, hosts, physicalExtras}) {
   return {...summary, closure: {loadGeneratorWorktree: await loadGenerator.release()}};
 }
 
-function recordPendingStorageSubdir(pendingStorageByHost, hosts, subDir) {
-  if (!subDir) return;
-  for (const hostIp of hosts) {
-    let set = pendingStorageByHost.get(hostIp);
-    if (!set) {
-      set = new Set();
-      pendingStorageByHost.set(hostIp, set);
-    }
-    set.add(subDir);
-  }
-}
-
-const SEMVER_IMAGE_TAG_PATTERN = /:(\d+\.\d+\.\d+)$/u;
-const SOURCE_FINGERPRINT_PATTERN = /^(?:sha256:[0-9a-f]{4,64}|[0-9a-f]{16,64})$/u;
-
-async function resolveCheckoutLagrangeProvenance(opts, manifest) {
-  if (!manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
-    return {lagrangeVersion: opts.lagrangeVersion || null,
-      lagrangeSrcFingerprint: opts.lagrangeSrcFingerprint || null};
-  }
-  const tagMatch = SEMVER_IMAGE_TAG_PATTERN.exec(String(opts.lagrangeImage || ''));
-  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
-  const lagrangeVersion = opts.lagrangeVersion || (tagMatch ? tagMatch[1] : pkg.version) || null;
-  const lagrangeSrcFingerprint = opts.lagrangeSrcFingerprint ||
-    await measureCheckoutSourceFingerprint(REPO_ROOT);
-  if (!lagrangeVersion || !SOURCE_FINGERPRINT_PATTERN.test(String(lagrangeSrcFingerprint || ''))) {
-    throw deploymentFailure(
-      DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED,
-      'Lagrange campaign requires verified checkout version and source fingerprint provenance',
-      {lagrangeVersion, lagrangeSrcFingerprint},
-    );
-  }
-  if (opts.lagrangeRevision) {
-    const revisionFingerprint = localRevisionSourceFingerprint(REPO_ROOT, opts.lagrangeRevision);
-    if (revisionFingerprint ? revisionFingerprint !== lagrangeSrcFingerprint :
-      !opts.lagrangeSrcFingerprint) {
-      throw deploymentFailure(DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED,
-        revisionFingerprint ? 'requested image revision contradicts expected source fingerprint' :
-          'external image revision requires an explicit source fingerprint',
-        {revision: opts.lagrangeRevision, revisionFingerprint, lagrangeSrcFingerprint});
-    }
-  }
-  return {lagrangeVersion, lagrangeSrcFingerprint};
-}
-
 async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physicalHosts,
   pinned, recordOwner, client, harness, loadGeneratorHost}) {
   const dataIps = hosts.filter((host) => host.role === 'data').map((host) => host.ip);
+  const single = opts.substrate === SUBSTRATE_KIND.SINGLE_HOST;
+  // The first look places all three nodes on its one host.
+  const nodeIps = single ? Array.from({length: NODE_COUNT}, () => dataIps[0]) : dataIps;
+  const substrate = manifest.plan.profileClass === RESEARCH_PROFILE ?
+    await describeSubstrate({opts, hosts, facts, sshRun}) : null;
   // The semantic proof journey runs here, on the controller; PostgreSQL admits
   // the controller's address (as the data host sees it) next to the load generator.
   const controllerIp = (await sshRun(dataIps[0], opts, 'echo "${SSH_CLIENT%% *}"')).trim();
-  const deployOpts = {executionTarget: opts.executionTarget,
-    lagrangeImage: opts.lagrangeImage, lagrangeImageDigest: opts.lagrangeImageDigest || null,
-    storageRoot: opts.storageRoot || null,
-    lagrangeVersion: opts.lagrangeVersion,
-    lagrangeRevision: opts.lagrangeRevision || null,
-    lagrangeImageContent: opts.lagrangeImageContent || null,
-    lagrangeSrcFingerprint: opts.lagrangeSrcFingerprint,
-    lagrangeImageByHost: pinned ? Object.fromEntries(Object.entries(pinned).map(
-      ([ip, entry]) => [ip, entry.runRef])) : null,
-    proofClientIps: controllerIp ? [controllerIp] : []};
+  const deployOpts = buildPreparedDeployOpts({opts, manifest, pinned, controllerIp});
+  const evidenceDir = campaignEvidenceDirOf({rootDir: REPO_ROOT,
+    profileClass: manifest.plan.profileClass, rawObservationsPath: opts.rawObservationsPath,
+    campaignId: manifest.campaignId});
+  // What the network looked like right after the containers started, kept per run even if
+  // the formation then fails (the seed node stands for the endpoint, which is not yet bound).
+  const atDeployment = new Map();
+  const roundTrip = substrate ? roundTripMeasurer({opts, manifest, sshRun, client}) : null;
+  const roundTripBesideFormation = substrate ?
+    roundTripMeasurer({opts, manifest, sshRun, client, parallel: true}) : null;
+  const measureAtDeployment = (run, roles) => beginDeploymentRoundTrip(atDeployment, run.runId,
+    () => roundTripBesideFormation({deployment: {roles, endpoint: {host: roles[0].address}}}));
+  const recordWriter = createCampaignRecordWriter({rootDir: REPO_ROOT,
+    file: opts.rawObservationsPath, profileClass: manifest.plan.profileClass});
   let deploymentSeq = 0;
   const pendingStorageByHost = new Map();
   const deployArm = (run, {signal = null, deadlineAtMs = null} = {}) => {
@@ -454,7 +471,7 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
       ...(subDir ? {storageRoot: `${opts.storageRoot}/${subDir}`} : {}),
     });
     return deployComparativeTarget(run.targetId, {
-      hosts: dataIps,
+      hosts: nodeIps,
       clientIp: client.ip,
       sshRun,
       opts: cleanOpts,
@@ -462,11 +479,13 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
       deadlineAtMs,
       campaignId: manifest.campaignId,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      ...(substrate ? {onNodesStarted: ({roles}) => measureAtDeployment(run, roles)} : {}),
     });
   };
   const teardown = async () => teardownCampaignDeployment({
     hosts: hosts.map((host) => host.ip),
     campaignId: manifest.campaignId,
+    campaignNetwork: single,
     storageRoot: opts.storageRoot,
     pendingStorageByHost,
     sshRun,
@@ -510,9 +529,12 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
         host: loadGeneratorHost,
         harnessCommit: harness.gitCommit,
         campaignId: manifest.campaignId,
+        // The retained statement files of every run come into the campaign evidence.
+        campaignEvidenceDir: evidenceDir,
       });
       return createWorkloadRunExecutor({
         clientHost: client.ip,
+        colocationAllowed: single,
         runWorkload: (request, run, callOpts = {}) => remoteRunner(request, run, callOpts),
         evidenceDirOf: (run) =>
           `test-output/bench/${manifest.campaignId}/${run.runId}/evidence`,
@@ -528,9 +550,19 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
       products: deployment.identity.products,
       timeoutMs: DEFAULT_INSPECT_TIMEOUT_MS,
     }),
+    applyTrialStrategy: createTrialStrategyApplicator({now: Date.now}),
+    ...(opts.executionTarget === TARGET.LAB ? {
+      checkThermalHeadroom: () => checkLabThermalHeadroom({
+        hosts: distinctHosts(hosts),
+        sshRun,
+        opts,
+      }),
+    } : {}),
     teardownRun: teardown,
-    appendRecords: (records) => appendRecords(
-      path.resolve(REPO_ROOT, opts.rawObservationsPath), records),
+    appendRecords: (records) => recordWriter.appendRecords(records),
+    ...buildResearchSubstrateDeps({
+      substrate, roundTrip, atDeployment, sshRun, opts, client, manifest, evidenceDir,
+    }),
   };
   // A signal stops issuing new runs; the run in flight finishes its teardown.
   const stop = () => {
@@ -540,24 +572,17 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
   process.once('SIGTERM', stop);
   try {
     const summary = await runComparativeCampaign({manifest,
-      header: {executionTarget: opts.executionTarget, physicalHosts, harness}, deps});
-    const admitted = recordOwner.campaignOutcome({header: summary.header,
-      runs: summary.records, file: opts.rawObservationsPath, rootDir: REPO_ROOT, manifest});
-    const {header: _header, records: _records, ...rest} = summary;
-    return {...rest, admission: admitted, exitCode: campaignExitCode(summary.exitCode,
-      admitted.outcome)};
+      header: {executionTarget: opts.executionTarget, physicalHosts, harness,
+        ...(substrate ? {substrate} : {}),
+        ...(manifest.plan.product ? {product: {...manifest.plan.product,
+          harnessCommit: harness.gitCommit}} : {})}, deps});
+    return finalizePreparedCampaignSummary({
+      rootDir: REPO_ROOT, summary, manifest, opts, recordOwner, substrate,
+    });
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }
-}
-
-// A run failure keeps its exit code; otherwise the admitted cells decide: an
-// all-non-valid campaign never exits as passed.
-function campaignExitCode(runExitCode, outcome) {
-  if (runExitCode !== EXIT_CODES.SUCCESS) return runExitCode;
-  if (outcome === SCENARIO_OUTCOME.PASSED) return EXIT_CODES.SUCCESS;
-  return outcome === SCENARIO_OUTCOME.REFUSED ? EXIT_CODES.REFUSED : EXIT_CODES.FAILURE;
 }
 
 // The explicit GCP provisioning step: what the campaign with these options will
@@ -582,23 +607,40 @@ async function provisionGcpHosts({opts, manifest, dataHostCount}) {
       sshCommand: ['ssh', ...sshOptions(opts)]})});
 }
 
+// The lab hosts a campaign runs on: the named single host (as data host and as
+// load generator) for the first look, the usual selection otherwise.
+function selectCampaignLabHosts({opts, state, fleet, dataHostCount, requirement,
+  loadGeneratorRequirement}) {
+  return opts.substrate === SUBSTRATE_KIND.SINGLE_HOST ?
+    selectSingleLabBenchmarkHost({state, fleet, hostName: opts.singleHostName,
+      nodeMinimum: requirement.nodeMinimum, loadGeneratorRequirement}) :
+    selectLabBenchmarkHosts({state, fleet, dataHostCount, nodeMinimum: requirement.nodeMinimum,
+      loadGeneratorRequirement, loadGeneratorName: opts.loadGeneratorName});
+}
+
+// One entry per machine: the first look names its host twice (data and load generator).
+function distinctHosts(hosts) {
+  return hosts.filter((host, index) => hosts.findIndex((one) => one.name === host.name) === index);
+}
+
 async function runLabCampaign({opts, manifest, dataHostCount}) {
   const state = await loadState({allowMissing: false});
   const {requirement, fleet} = await discoverLabFleet(state);
   // Measured now, from the tree the load generator will check out; recorded
   // with the load generator in the campaign header.
   const loadGeneratorRequirement = measureLoadGeneratorRequirement(REPO_ROOT);
-  const hosts = selectLabBenchmarkHosts({state, fleet, dataHostCount,
-    nodeMinimum: requirement.nodeMinimum, loadGeneratorRequirement,
-    loadGeneratorName: opts.loadGeneratorName});
+  const hosts = selectCampaignLabHosts({opts, state, fleet, dataHostCount, requirement,
+    loadGeneratorRequirement});
   const budgetMs = manifest.campaignBudgetMinutes * MS_PER_MINUTE;
-  const sessions = await holdLabBenchmarkHosts({hosts, campaignId: manifest.campaignId,
+  const sessions = await holdLabBenchmarkHosts({hosts: distinctHosts(hosts),
+    campaignId: manifest.campaignId,
     waitMs: Number(opts.lockWaitMinutes) * MS_PER_MINUTE, expectedMs: budgetMs});
   try {
     const sshRun = createSshRun(hosts, opts);
-    const thermal = await checkLabThermalHeadroom({hosts, sshRun, opts});
-    const holders = await readLabHolderRecords({hosts, sshRun, opts});
-    const extras = Object.fromEntries(hosts.map((host) => [host.name,
+    const held = distinctHosts(hosts);
+    const thermal = await checkLabThermalHeadroom({hosts: held, sshRun, opts});
+    const holders = await readLabHolderRecords({hosts: held, sshRun, opts});
+    const extras = Object.fromEntries(held.map((host) => [host.name,
       {lab: {holder: holders[host.name], thermal: thermal[host.name],
         ...(host.role === 'client' ? {loadGeneratorDiskRequirement: loadGeneratorRequirement} :
           {})}}]));
@@ -625,15 +667,19 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
     const {requirement, fleet} = opts.fromRecordedFacts ?
       {requirement: fleetRequirement(REPO_ROOT), fleet: null} : await discoverLabFleet(state);
     loadGeneratorRequirement = measureLoadGeneratorRequirement(REPO_ROOT);
-    hosts = selectLabBenchmarkHosts({state, fleet, dataHostCount,
-      nodeMinimum: requirement.nodeMinimum, loadGeneratorRequirement,
-      loadGeneratorName: opts.loadGeneratorName});
+    hosts = selectCampaignLabHosts({opts, state, fleet, dataHostCount, requirement,
+      loadGeneratorRequirement});
   } else {
     hosts = gcpHosts(opts, dataHostCount);
   }
+  const research = manifest.plan.profileClass === RESEARCH_PROFILE;
   return {schema: PLAN_SCHEMA, executionTarget: opts.executionTarget,
     campaignId: manifest.campaignId, manifestDigest: manifest.manifestDigest,
     rawObservationsPath: opts.rawObservationsPath,
+    ...(research ? {admission: {status: 'not-admissible', note: researchAdmissionNote(manifest)},
+      storageRoot: opts.storageRoot, substrate: dryRunSubstrate(opts, hosts),
+      formationWaitSeconds: manifest.plan.formationWaitSeconds,
+      ...(manifest.plan.product ? {product: manifest.plan.product} : {})} : {}),
     hostSource: lab ? `registered lab inventory (${opts.fromRecordedFacts ?
       'recorded facts' : 'facts discovered now'})` :
       '--hosts (no infrastructure is created)',
@@ -645,75 +691,22 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
     manifest};
 }
 
-function shouldRegenerateCanonicalBenchmarkArtifacts(opts, summary) {
-  return Array.isArray(summary?.attempted) && summary.attempted.length > 0 &&
-    path.resolve(REPO_ROOT, opts.rawObservationsPath) ===
-      path.resolve(REPO_ROOT, DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH);
-}
-
-const INV_ID_PAD = 4;
-
-function supersedePriorCampaignRuns(rootDir, currentCampaignId) {
-  const raw = readRawObservationSources(rootDir);
-  const ledger = readInvalidationLedger(rootDir);
-  const newRuns = raw.runs.filter((e) => e.run?.campaignId === currentCampaignId);
-  if (newRuns.length === 0) return;
-  const newClaimPairs = new Set(newRuns.map((e) => `${e.run.targetId}/${e.run.subkind}`));
-  const coveredRunIds = new Set();
-  for (const entry of raw.runs) {
-    const header = raw.campaignHeaders.get(entry.run?.campaignId);
-    const gitCommit = header?.harness?.gitCommit ?? null;
-    const isCovered = ledger.some((inv) =>
-      inv.scope.file === entry.file &&
-      (inv.scope.campaignGitCommit === null || inv.scope.campaignGitCommit === gitCommit) &&
-      (inv.scope.receiptIds === 'all' || inv.scope.receiptIds.includes(entry.run?.runId)));
-    if (isCovered) coveredRunIds.add(entry.run.runId);
-  }
-  const toSupersedeByCommit = new Map();
-  for (const entry of raw.runs) {
-    const run = entry.run;
-    if (!run || run.campaignId === currentCampaignId || coveredRunIds.has(run.runId)) continue;
-    if (!newClaimPairs.has(`${run.targetId}/${run.subkind}`)) continue;
-    const header = raw.campaignHeaders.get(run.campaignId);
-    const gitCommit = header?.harness?.gitCommit ?? null;
-    const list = toSupersedeByCommit.get(gitCommit) || [];
-    list.push(run.runId);
-    toSupersedeByCommit.set(gitCommit, list);
-  }
-  if (toSupersedeByCommit.size === 0) return;
-  let nextNum = ledger.length + 1;
-  const existingIds = new Set(ledger.map((e) => e.id));
-  const entries = [];
-  for (const [gitCommit, runIds] of toSupersedeByCommit.entries()) {
-    while (existingIds.has(`inv-${String(nextNum).padStart(INV_ID_PAD, '0')}`)) nextNum += 1;
-    const id = `inv-${String(nextNum).padStart(INV_ID_PAD, '0')}`;
-    existingIds.add(id);
-    entries.push({
-      id,
-      recordedAt: new Date().toISOString(),
-      scope: {
-        file: DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH,
-        campaignGitCommit: gitCommit,
-        receiptIds: runIds,
-      },
-      reasons: [ADMISSION_REASON.DUPLICATE_CLAIM],
-      defectIds: [],
-      note: `Superseded by newer campaign ${currentCampaignId} measuring the same target claim(s).`,
-      recordedBy: 'run-comparative-benchmarks',
-    });
-  }
-  appendInvalidationEntries(path.resolve(rootDir, DEFAULT_INVALIDATIONS_PATH), entries);
-}
-
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2), process.env);
   if (opts.help) {
     process.stdout.write(USAGE);
     return;
   }
+  // The declared product commit is read from the repository before any host is touched.
+  const product = opts.productCommit ?
+    productCommitProvenance(REPO_ROOT, opts.productCommit) : null;
   const manifest = buildComparativeCampaignManifest({campaignId: opts.campaignId,
-    profile: PROFILES[opts.profile], targets: opts.targets});
-  Object.assign(opts, await resolveCheckoutLagrangeProvenance(opts, manifest));
+    profile: product ? researchProfileWithProduct(opts.profileOverride ?? PROFILES[opts.profile],
+      product) : opts.profileOverride ?? PROFILES[opts.profile], targets: opts.targets});
+  // The store refusal of a research campaign is met before any host is touched.
+  createCampaignRecordWriter({rootDir: REPO_ROOT, file: opts.rawObservationsPath,
+    profileClass: manifest.plan.profileClass});
+  Object.assign(opts, await resolveCheckoutLagrangeProvenance(REPO_ROOT, opts, manifest, product));
   const dataHostCount = dataHostCountOf(manifest.targets);
   if (opts.dryRun) {
     const plan = await dryRunPlan({opts, manifest, dataHostCount});
@@ -734,11 +727,15 @@ async function main() {
   fs.writeFileSync(output, `${JSON.stringify({schema: SUMMARY_SCHEMA,
     executionTarget: opts.executionTarget, rawObservationsPath: opts.rawObservationsPath,
     ...summary}, null, 2)}\n`);
-  if (shouldRegenerateCanonicalBenchmarkArtifacts(opts, summary)) {
+  if (shouldRegenerateCanonicalBenchmarkArtifacts(REPO_ROOT, opts, summary)) {
     supersedePriorCampaignRuns(REPO_ROOT, summary.campaignId);
     await regenerateAllBenchmarkArtifactsFromAdmitted(REPO_ROOT);
     process.stdout.write('[bench] regenerated comparative benchmark artifacts in ' +
       'data/tidb-comparison and docs/benchmarks\n');
+  }
+  if (summary.substrate) {
+    process.stdout.write(`[bench] ${summary.substrate.kind} (host identities ` +
+      `${summary.substrate.declaredHostIdentity}): ${summary.substrate.note}\n`);
   }
   process.stdout.write(`[bench] campaign ${summary.campaignId}: ${summary.attempted.length} ` +
     `runs attempted, summary ${opts.outputPath}\n`);
@@ -746,7 +743,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  const codeLabel = isDeploymentFailure(error) ? error.code : 'error';
+  const codeLabel = isDeploymentFailure(error) || isStrategyFailure(error) ? error.code : 'error';
   process.stderr.write(`${error instanceof UsageError ? '' : `${codeLabel}: `}` +
     `${error.message}\n`);
   if (error.loadGeneratorWorktree) {

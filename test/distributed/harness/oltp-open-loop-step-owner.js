@@ -250,7 +250,14 @@ function summarizeIntervalDecomposition(records) {
 function requestBindingOf(attempts) {
   if (attempts.length === ZERO) return {endpoint: null, serverConnectionId: null};
   const last = attempts[attempts.length - ONE];
-  return {endpoint: last.endpoint, serverConnectionId: last.serverConnectionId};
+  return {
+    endpoint: last.endpoint,
+    serverConnectionId: last.serverConnectionId,
+    ...(typeof last.sessionId === 'string' && last.sessionId !== '' ?
+      {sessionId: last.sessionId} : {}),
+    ...(typeof last.transactionId === 'string' && last.transactionId !== '' ?
+      {transactionId: last.transactionId} : {}),
+  };
 }
 
 function freezeRequestRecord(state, disposition, evidenceOptions, closedAtMs = null) {

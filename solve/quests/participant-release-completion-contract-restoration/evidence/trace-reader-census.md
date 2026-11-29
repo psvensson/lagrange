@@ -87,7 +87,7 @@ control-phase term. VERIFIED.
   This plan needs both traces. At ab347e962 it can no longer be executed as
   retained: its sender half (`releaseHops.release.last/slowest`) has been
   unfed since `b14641752`, and the patch targets
-  `src/node/participant-release-hop-observation.js`, which `d4fd72d5b`
+  `participant-release-hop-observation.js`, which `d4fd72d5b`
   removed (log line 224). VERIFIED. Whether the owner still intends to run
   it is not recorded. NOT KNOWN.
 

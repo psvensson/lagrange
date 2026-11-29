@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-25T10:44:29.740Z",
+  "generatedAt": "2026-11-29T12:32:59.289Z",
   "rawViolationCount": 77,
   "violations": [
     {
@@ -50,7 +50,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-write-identity.js",
-      "line": 108,
+      "line": 106,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -203,7 +203,7 @@
     },
     {
       "filePath": "src/node/node-host-statistics-sampler.js",
-      "line": 3,
+      "line": 6,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -239,7 +239,7 @@
     },
     {
       "filePath": "src/node/replica-create-admission-owner.js",
-      "line": 67,
+      "line": 61,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -266,7 +266,7 @@
     },
     {
       "filePath": "src/node/replica-handler-participant-cutover.js",
-      "line": 37,
+      "line": 36,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -275,7 +275,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 587,
+      "line": 594,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -338,24 +338,6 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-session.js",
-      "line": 35,
-      "column": 6,
-      "functionName": "<anonymous>",
-      "kind": "identity_keyed_module_state",
-      "reason": "module-scope identity-keyed state; hold it in an owner-held field instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/partition-participant-transaction-session.js",
-      "line": 38,
-      "column": 6,
-      "functionName": "<anonymous>",
-      "kind": "identity_keyed_module_state",
-      "reason": "module-scope identity-keyed state; hold it in an owner-held field instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/partition-participant-transaction-session.js",
       "line": 39,
       "column": 6,
       "functionName": "<anonymous>",
@@ -365,7 +347,7 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-session.js",
-      "line": 40,
+      "line": 42,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -374,7 +356,25 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-session.js",
-      "line": 41,
+      "line": 43,
+      "column": 6,
+      "functionName": "<anonymous>",
+      "kind": "identity_keyed_module_state",
+      "reason": "module-scope identity-keyed state; hold it in an owner-held field instead",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/partition/partition-participant-transaction-session.js",
+      "line": 44,
+      "column": 6,
+      "functionName": "<anonymous>",
+      "kind": "identity_keyed_module_state",
+      "reason": "module-scope identity-keyed state; hold it in an owner-held field instead",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/partition/partition-participant-transaction-session.js",
+      "line": 45,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -383,7 +383,7 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-staging.js",
-      "line": 105,
+      "line": 108,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -401,7 +401,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-write-commit.js",
-      "line": 188,
+      "line": 193,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -410,7 +410,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-write-commit.js",
-      "line": 189,
+      "line": 194,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -518,7 +518,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 123,
+      "line": 120,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -572,7 +572,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-replace-owner-wake.js",
-      "line": 96,
+      "line": 97,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",

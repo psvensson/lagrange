@@ -72,7 +72,7 @@ unexecuted diagnostic overlay that joins on these records:
 That overlay could not run as retained even before this repair. Its sender
 half (`releaseHops.release.last/slowest`) has had no producer since
 `b14641752`. Its patch (`evidence/bench-review-owed-three-1929/selected-release-timing.patch`)
-targets `src/node/participant-release-hop-observation.js`, which `d4fd72d5b`
+targets `participant-release-hop-observation.js`, which `d4fd72d5b`
 removed. The retained records and findings of that quest (log lines 104 and
 111, and 20 `releaseHops` records in three evidence files) are history and
 are not affected.

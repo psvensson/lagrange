@@ -90,18 +90,19 @@ async function driverSourceIdentity() {
  * @return {Promise<object>} dispatch, identity, plan, deployment,
  *   observations, correctness, cleanup
  */
-async function executeBenchmarkWorkload(request = {}) {
-  const dispatch = resolveBenchmarkDispatch(request);
-  if (dispatch.status === BENCHMARK_DISPATCH_STATUS.EXECUTED &&
-      (!request.plan || typeof request.plan !== 'object')) {
+function assertExecutedRequestPrerequisites(dispatch, request) {
+  if (dispatch.status !== BENCHMARK_DISPATCH_STATUS.EXECUTED) return;
+  if (!request.plan || typeof request.plan !== 'object') {
     throw new Error('benchmark run requires a plan');
   }
-  // Response evidence over the inline bound is retained as files: an
-  // executed run names where.
-  if (dispatch.status === BENCHMARK_DISPATCH_STATUS.EXECUTED &&
-      (typeof request.evidenceDir !== 'string' || request.evidenceDir === '')) {
+  if (typeof request.evidenceDir !== 'string' || request.evidenceDir === '') {
     throw new Error('benchmark run requires evidenceDir');
   }
+}
+
+async function executeBenchmarkWorkload(request = {}) {
+  const dispatch = resolveBenchmarkDispatch(request);
+  assertExecutedRequestPrerequisites(dispatch, request);
   const harness = await driverSourceIdentity();
   const base = {
     recordKind: RECORD_KIND,
@@ -133,6 +134,9 @@ async function executeBenchmarkWorkload(request = {}) {
     drivers: request.drivers,
     runtime: request.runtime,
     evidenceDir: request.evidenceDir,
+    ...(Array.isArray(request.telemetryNodes) ? {telemetryNodes: request.telemetryNodes} : {}),
+    ...(Array.isArray(request.telemetryNodeAddresses) ?
+      {telemetryNodeAddresses: request.telemetryNodeAddresses} : {}),
   });
   return Object.freeze({
     ...base,
@@ -141,6 +145,8 @@ async function executeBenchmarkWorkload(request = {}) {
     plan: run.plan,
     deployment: run.deployment,
     observations: run.observations,
+    ...(run.windowAlignedTelemetry ?
+      {windowAlignedTelemetry: run.windowAlignedTelemetry} : {}),
     correctness: run.correctness,
     cleanup: run.cleanup,
   });

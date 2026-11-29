@@ -10,6 +10,7 @@ import {CLAIM_CELL_STATUS} from './benchmark-claim-admission.js';
 import {escapeXml, formatNum, renderStatusGridSvg} from './comparative-landing-svg-renderer.js';
 
 const arrayFind = Function.call.bind(Array.prototype.find);
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const stringReplace = Function.call.bind(String.prototype.replace);
@@ -133,31 +134,40 @@ const PART_SPEED_HEADERS = Object.freeze([
   'Part 11: Measured Workload (100 txns) (s)',
 ]);
 
+const GCP_WARM_SESSION_HEADERS = Object.freeze([
+  'Lagrange 0.4.2 Configuration & Revision (5-Node GCP Cluster)',
+  'Workload Profile',
+  'Mean Committed Throughput (tx/s)',
+  'Mean Workload Drain (s)',
+  'New-Order Exec p50 / p95 (ms)',
+  'Payment Exec p50 / p95 (ms)',
+  'Delivery Exec p50 (ms)',
+  'Open-Loop Queue Delay p50 (ms)',
+  'New-Order Coord Submissions / Tx',
+  'New-Order Coord Persist Sum (ms)',
+  'New-Order COMMIT Wall Time (ms)',
+  'Attempt Telemetry Join',
+]);
+
+const LAGRANGE_TARGET_ID = 'lagrange';
+
 function fmtSec(value, digits = 2) {
   return typeof value === 'number' ? `${formatNum(value, digits)} s` : '-';
 }
 
-function resolveObservedTargetLabel(target, cell) {
-  const reportedVersion = cell?.metrics?.observedIdentity?.reportedVersion;
-  if (typeof reportedVersion !== 'string' || !/^\d+\.\d+\.\d+$/u.test(reportedVersion)) {
-    return target.label;
-  }
-  return stringReplace(target.label, /^(Lagrange\s+)\d+\.\d+\.\d+/u, `$1${reportedVersion}`);
+function fmtMsPair(p50, p95) {
+  return `${formatNum(p50, 1)} / ${formatNum(p95, 1)} ms`;
 }
 
-function buildPhaseSpeedRow(target, claimKey) {
-  const cell = target.claims[claimKey];
-  if (!cell) throw new Error(`${target.label}/${claimKey}: no admission cell`);
-  const label = resolveObservedTargetLabel(target, cell);
-  const t = cell.metrics?.runs?.[0]?.timingsSec;
+function buildPhaseSpeedRowFromTimings(label, status, t) {
   if (!t) {
     return {
-      status: cell.status,
+      status,
       values: [label, '-', '-', '-', '-', '-', '-', '-', '-'],
     };
   }
   return {
-    status: cell.status,
+    status,
     values: [
       label,
       fmtSec(t.totalScenarioSec),
@@ -172,20 +182,16 @@ function buildPhaseSpeedRow(target, claimKey) {
   };
 }
 
-function buildPartSpeedRow(target, claimKey) {
-  const cell = target.claims[claimKey];
-  if (!cell) throw new Error(`${target.label}/${claimKey}: no admission cell`);
-  const label = resolveObservedTargetLabel(target, cell);
-  const t = cell.metrics?.runs?.[0]?.timingsSec;
+function buildPartSpeedRowFromTimings(label, status, t) {
   const p = t?.partsSec;
   if (!t || !p) {
     return {
-      status: cell.status,
+      status,
       values: [label, '-', '-', '-', '-', '-', '-', '-', '-', '-', '-', '-'],
     };
   }
   return {
-    status: cell.status,
+    status,
     values: [
       label,
       fmtSec(p.case1NewOrderAndVisibilityResetSec),
@@ -203,24 +209,94 @@ function buildPartSpeedRow(target, claimKey) {
   };
 }
 
+function resolveObservedTargetLabel(target, cell) {
+  const reportedVersion = cell?.metrics?.observedIdentity?.reportedVersion;
+  if (typeof reportedVersion !== 'string' || !/^\d+\.\d+\.\d+$/u.test(reportedVersion)) {
+    return target.label;
+  }
+  return stringReplace(target.label, /^(Lagrange\s+)\d+\.\d+\.\d+/u, `$1${reportedVersion}`);
+}
+
+function buildPhaseSpeedRow(target, claimKey) {
+  const cell = target.claims[claimKey];
+  if (!cell) throw new Error(`${target.label}/${claimKey}: no admission cell`);
+  const label = resolveObservedTargetLabel(target, cell);
+  return buildPhaseSpeedRowFromTimings(label, cell.status, cell.metrics?.runs?.[0]?.timingsSec);
+}
+
+function buildPartSpeedRow(target, claimKey) {
+  const cell = target.claims[claimKey];
+  if (!cell) throw new Error(`${target.label}/${claimKey}: no admission cell`);
+  const label = resolveObservedTargetLabel(target, cell);
+  return buildPartSpeedRowFromTimings(label, cell.status, cell.metrics?.runs?.[0]?.timingsSec);
+}
+
+function buildGcpWarmSessionRow(s) {
+  const joined = s.exactJoinedAttempts !== null && s.totalClientAttempts !== null ?
+    `${s.exactJoinedAttempts}/${s.totalClientAttempts}` : '-';
+  return {
+    status: CLAIM_CELL_STATUS.VALID_OBSERVED,
+    values: [
+      s.label,
+      s.profileLabel,
+      `${formatNum(s.meanCommittedPerSec, 3)} tx/s`,
+      fmtSec(s.meanWorkloadDrainSec),
+      fmtMsPair(s.newOrderExecP50Ms, s.newOrderExecP95Ms),
+      fmtMsPair(s.paymentExecP50Ms, s.paymentExecP95Ms),
+      `${formatNum(s.deliveryExecP50Ms, 1)} ms`,
+      `${formatNum(s.queueDelayP50Ms, 1)} ms`,
+      formatNum(s.newOrderCoordSubmissions, 2),
+      `${formatNum(s.newOrderCoordPersistMs, 1)} ms`,
+      `${formatNum(s.newOrderCommitRunMs, 1)} ms`,
+      joined,
+    ],
+  };
+}
+
 function buildMeasurementBreakdownTable(matrix, {heading, targetIds, claimKey}) {
   const targets = arrayMap(targetIds, (id) => arrayFind(matrix.targets, (t) => t.targetId === id));
-  return [
+  const gcpLatest = arrayIncludes(targetIds, LAGRANGE_TARGET_ID) ?
+    matrix.gcpWarmSessions?.latestGcpTrial1 ?? null : null;
+  const gcpSessions = arrayIncludes(targetIds, LAGRANGE_TARGET_ID) ?
+    matrix.gcpWarmSessions?.sessions ?? null : null;
+  const phaseRows = [
+    ...(gcpLatest ? [buildPhaseSpeedRowFromTimings(
+      gcpLatest.label, CLAIM_CELL_STATUS.VALID_OBSERVED, gcpLatest.timingsSec)] : []),
+    ...arrayMap(targets, (t) => buildPhaseSpeedRow(t, claimKey)),
+  ];
+  const partRows = [
+    ...(gcpLatest ? [buildPartSpeedRowFromTimings(
+      gcpLatest.label, CLAIM_CELL_STATUS.VALID_OBSERVED, gcpLatest.timingsSec)] : []),
+    ...arrayMap(targets, (t) => buildPartSpeedRow(t, claimKey)),
+  ];
+  const tables = [
     {
       heading: `${heading} - End-to-End & Phase Execution Speed (seconds)`,
       description: 'Wall-clock seconds taken by each system to complete the entire Scenario A ' +
         'journey and each major execution phase (lower is faster).',
       headers: PHASE_SPEED_HEADERS,
-      rows: arrayMap(targets, (t) => buildPhaseSpeedRow(t, claimKey)),
+      rows: phaseRows,
     },
     {
       heading: `${heading} - Per-Part Scenario A Time Breakdown (seconds)`,
       description: 'Observed seconds taken by each system on each individual part of Scenario A ' +
         '(Parts 1-9 semantic workload cases, Part 10 warmup, and Part 11 measured workload).',
       headers: PART_SPEED_HEADERS,
-      rows: arrayMap(targets, (t) => buildPartSpeedRow(t, claimKey)),
+      rows: partRows,
     },
   ];
+  if (Array.isArray(gcpSessions) && gcpSessions.length > 0) {
+    tables.push({
+      heading: `${heading} - Lagrange 0.4.2 GCP Warm-Cluster OLTP Progression & Factorial Attribution`,
+      description: 'Controlled 5-node GCP warm-cluster measurements for Lagrange 0.4.2 on ' +
+        'Scenario A across the 4-arm factorial optimization stack (ACTIVE-row removal, Lever 1 ' +
+        'coordinator CDC stop, PO-2 prepare-evidence in decision, PO-1 deferred participant ' +
+        'admission, and COMMIT bookkeeping reduction) plus low-queue service-time runs.',
+      headers: GCP_WARM_SESSION_HEADERS,
+      rows: arrayMap(gcpSessions, buildGcpWarmSessionRow),
+    });
+  }
+  return tables;
 }
 
 function renderOneBreakdownTableMarkdown(table) {
