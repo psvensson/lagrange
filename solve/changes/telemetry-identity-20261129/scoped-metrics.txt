@@ -1,0 +1,13 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> lagrange-server@0.4.2 test:metrics:scoped
+> node scripts/check-scoped-ratchets.js test/distributed/harness/raw-observation-transaction-telemetry-join.js test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js
+
+
+Cyclomatic complexity
+Scoped complexity ratchet: 0 violation(s) in 2 target(s) (threshold: 12).
+Saved complexity report to test-output/analysis/complexity-scoped.json.
+
+Cognitive complexity
+Scoped cognitive complexity ratchet: 0 violation(s) in 2 target(s) (threshold: 20).
+Saved cognitive complexity report to test-output/analysis/cognitive-complexity-scoped.json.

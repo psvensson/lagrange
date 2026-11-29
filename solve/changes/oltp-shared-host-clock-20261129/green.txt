@@ -1,0 +1,13 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> lagrange-server@0.4.2 test:file
+> node scripts/run-classified-test-files.js test/raft/raft-rs-backend/inbound-drain-owned-timer.test.js test/raft/raft-rs-node-inbound-drain-scaling.integration.test.js
+
+# test-files planned=2
+classified lane ordinary: 1 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+ok test/raft/raft-rs-backend/inbound-drain-owned-timer.test.js (10 assertions, 1055ms)
+# test-files total=1 pass=1 fail=0 assertions=10
+classified lane exclusive: 1 file(s), jobs=1
+ok test/raft/raft-rs-node-inbound-drain-scaling.integration.test.js (1 assertions, 2138ms)
+# test-files total=1 pass=1 fail=0 assertions=1

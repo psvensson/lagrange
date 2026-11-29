@@ -1,0 +1,76 @@
+✖ a scalar research summary never grants valid-observed admission (1.963145ms)
+✖ admitted phase tables retain only their admission cells (1.363391ms)
+✖ research numbers retain explicit provenance and recorded topology labels (0.428942ms)
+✔ absence of research leaves ordinary comparison rendering unchanged (0.452837ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 1
+ℹ fail 3
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 642.459315
+
+✖ failing tests:
+
+test at test/distributed/harness/__tests__/comparative-research-publication.test.js:34:1
+✖ a scalar research summary never grants valid-observed admission (1.963145ms)
+  AssertionError [ERR_ASSERTION]: Comparative measurements - End-to-End & Phase Execution Speed (seconds): no admitted evidence exists in this fixture
+      at TestContext.<anonymous> (file:///workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/comparative-research-publication.test.js:38:14)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'valid-observed',
+    expected: 'valid-observed',
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/distributed/harness/__tests__/comparative-research-publication.test.js:44:1
+✖ admitted phase tables retain only their admission cells (1.363391ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+  +   'Lagrange research (3 nodes, revision abc123)',
+      'Lagrange (3 nodes)'
+    ]
+  
+      at TestContext.<anonymous> (file:///workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/comparative-research-publication.test.js:47:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 'Lagrange research (3 nodes, revision abc123)', 'Lagrange (3 nodes)' ],
+    expected: [ 'Lagrange (3 nodes)' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test/distributed/harness/__tests__/comparative-research-publication.test.js:52:1
+✖ research numbers retain explicit provenance and recorded topology labels (0.428942ms)
+  AssertionError [ERR_ASSERTION]: separate research phases, parts and warm sessions
+  
+  1 !== 3
+  
+      at TestContext.<anonymous> (file:///workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/comparative-research-publication.test.js:55:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 3,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

@@ -307,8 +307,17 @@ function doesRolledBackSampleMatchCandidate(candidate, sample) {
   return matchesRolledBackHeuristicKindCounts(candidate.operationKind, w, r);
 }
 
+function hasConflictingIdentity(candidate, sample) {
+  return arraySome(['transactionId', 'sessionId'], (key) => {
+    const expected = candidate[key];
+    const observed = nonEmptyStringOrNull(sample.identity?.[key]);
+    return expected !== null && observed !== null && expected !== observed;
+  });
+}
+
 function isCompatibleAttemptSample(candidate, sample) {
   if (!candidate || !sample) return false;
+  if (hasConflictingIdentity(candidate, sample)) return false;
   if (sample.outcome !== candidate.expectedOutcome) return false;
   if (candidate.expectedOutcome === COMMITTED_SERVER_OUTCOME) {
     return doesSampleMatchOperationKind(candidate, sample);

@@ -1,4 +1,4 @@
-import {resolveTimeSource} from '../time/time-source.js';
+import {RealTimeSource, resolveTimeSource} from '../time/time-source.js';
 import {
   runRaftApplySlice,
   runRaftProtocolActivity,
@@ -110,6 +110,9 @@ const TIMING_TURN_REASON = Object.freeze({
   UNAVAILABLE: 'configure-tick-unavailable',
   REFUSED: 'turn-refused',
 });
+// Default ports share the process clock identity, so the inbound-drain owner
+// can coalesce their wakes. Explicit node clocks keep their own identity.
+const HOST_TIME_SOURCE = new RealTimeSource();
 
 function isRecordObject(value) {
   return value !== null && typeof value === 'object';
@@ -506,8 +509,9 @@ function createRaftRsOperationPort(request) {
   // The host's acknowledgement of the opening's prior-existence fact: absent,
   // or the promise of that write (RAFT_OPERATION_PORT_REQUEST).
   const identityRecordPending = identityRecorded !== undefined;
-  const timers = resolveTimeSource(
-    request[RAFT_OPERATION_PORT_REQUEST.SUBSTRATE] || {});
+  const timers = resolveTimeSource({
+    timeSource: request[RAFT_OPERATION_PORT_REQUEST.SUBSTRATE]?.timeSource ?? HOST_TIME_SOURCE,
+  });
   let tickIntervalMs = tickIntervalOf(timing);
   let closed = false;
   const lifecycleIncarnation = lifecycle.incarnation;

@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2873,
+    "ordinary": 2875,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2899,
-  "digest": "fnv1a32-174462c6",
+  "censusSize": 2901,
+  "digest": "fnv1a32-3c371765",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -952,6 +952,7 @@
     "test/distributed/harness/__tests__/comparative-efficiency-movielens-grouped-reduce.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-efficiency-negative-controls.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-efficiency-request-enrichment.test.js": "ordinary",
+    "test/distributed/harness/__tests__/comparative-research-publication.test.js": "ordinary",
     "test/distributed/harness/__tests__/config-parser.test.js": "ordinary",
     "test/distributed/harness/__tests__/consistency-evaluator.test.js": "ordinary",
     "test/distributed/harness/__tests__/constants.test.js": "ordinary",
@@ -1029,6 +1030,7 @@
     "test/distributed/harness/__tests__/publication-convergence-claim.test.js": "ordinary",
     "test/distributed/harness/__tests__/publication-evidence-open-membership.test.js": "ordinary",
     "test/distributed/harness/__tests__/publication-evidence-replay.test.js": "ordinary",
+    "test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js": "ordinary",
     "test/distributed/harness/__tests__/readiness-summary-and-history-accounting.test.js": "ordinary",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-cleanup.test.js": "ordinary",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-dataset.test.js": "ordinary",

@@ -135,7 +135,7 @@ const PART_SPEED_HEADERS = Object.freeze([
 ]);
 
 const GCP_WARM_SESSION_HEADERS = Object.freeze([
-  'Lagrange 0.4.2 Configuration & Revision (5-Node GCP Cluster)',
+  'Configuration & Recorded Revision',
   'Workload Profile',
   'Mean Committed Throughput (tx/s)',
   'Mean Workload Drain (s)',
@@ -150,6 +150,11 @@ const GCP_WARM_SESSION_HEADERS = Object.freeze([
 ]);
 
 const LAGRANGE_TARGET_ID = 'lagrange';
+const RESEARCH_ROW_STATUS = 'research-only';
+const RESEARCH_DESCRIPTION = 'Reported GCP research summaries; not admitted comparative ' +
+  'evidence. Source: data/tidb-comparison/gcp-warm-session-measurements.json. ' +
+  'These scalar summaries have not passed raw-run claim admission; configuration and ' +
+  'revision labels are preserved from the source.';
 
 function fmtSec(value, digits = 2) {
   return typeof value === 'number' ? `${formatNum(value, digits)} s` : '-';
@@ -235,7 +240,7 @@ function buildGcpWarmSessionRow(s) {
   const joined = s.exactJoinedAttempts !== null && s.totalClientAttempts !== null ?
     `${s.exactJoinedAttempts}/${s.totalClientAttempts}` : '-';
   return {
-    status: CLAIM_CELL_STATUS.VALID_OBSERVED,
+    status: RESEARCH_ROW_STATUS,
     values: [
       s.label,
       s.profileLabel,
@@ -253,50 +258,56 @@ function buildGcpWarmSessionRow(s) {
   };
 }
 
+function buildResearchBreakdownTables(summary) {
+  if (!summary) return [];
+  const tables = [];
+  const latest = summary.latestGcpTrial1;
+  if (latest) {
+    tables.push({
+      heading: 'GCP research - End-to-End & Phase Execution Speed (seconds)',
+      description: RESEARCH_DESCRIPTION,
+      headers: PHASE_SPEED_HEADERS,
+      rows: [buildPhaseSpeedRowFromTimings(
+        latest.label, RESEARCH_ROW_STATUS, latest.timingsSec)],
+    }, {
+      heading: 'GCP research - Per-Part Scenario A Time Breakdown (seconds)',
+      description: RESEARCH_DESCRIPTION,
+      headers: PART_SPEED_HEADERS,
+      rows: [buildPartSpeedRowFromTimings(
+        latest.label, RESEARCH_ROW_STATUS, latest.timingsSec)],
+    });
+  }
+  if (Array.isArray(summary.sessions) && summary.sessions.length > 0) {
+    tables.push({
+      heading: 'GCP research - Warm-Cluster OLTP Progression & Factorial Attribution',
+      description: RESEARCH_DESCRIPTION,
+      headers: GCP_WARM_SESSION_HEADERS,
+      rows: arrayMap(summary.sessions, buildGcpWarmSessionRow),
+    });
+  }
+  return tables;
+}
+
 function buildMeasurementBreakdownTable(matrix, {heading, targetIds, claimKey}) {
   const targets = arrayMap(targetIds, (id) => arrayFind(matrix.targets, (t) => t.targetId === id));
-  const gcpLatest = arrayIncludes(targetIds, LAGRANGE_TARGET_ID) ?
-    matrix.gcpWarmSessions?.latestGcpTrial1 ?? null : null;
-  const gcpSessions = arrayIncludes(targetIds, LAGRANGE_TARGET_ID) ?
-    matrix.gcpWarmSessions?.sessions ?? null : null;
-  const phaseRows = [
-    ...(gcpLatest ? [buildPhaseSpeedRowFromTimings(
-      gcpLatest.label, CLAIM_CELL_STATUS.VALID_OBSERVED, gcpLatest.timingsSec)] : []),
-    ...arrayMap(targets, (t) => buildPhaseSpeedRow(t, claimKey)),
-  ];
-  const partRows = [
-    ...(gcpLatest ? [buildPartSpeedRowFromTimings(
-      gcpLatest.label, CLAIM_CELL_STATUS.VALID_OBSERVED, gcpLatest.timingsSec)] : []),
-    ...arrayMap(targets, (t) => buildPartSpeedRow(t, claimKey)),
-  ];
-  const tables = [
+  const research = arrayIncludes(targetIds, LAGRANGE_TARGET_ID) ? matrix.gcpWarmSessions : null;
+  return [
     {
       heading: `${heading} - End-to-End & Phase Execution Speed (seconds)`,
       description: 'Wall-clock seconds taken by each system to complete the entire Scenario A ' +
         'journey and each major execution phase (lower is faster).',
       headers: PHASE_SPEED_HEADERS,
-      rows: phaseRows,
+      rows: arrayMap(targets, (t) => buildPhaseSpeedRow(t, claimKey)),
     },
     {
       heading: `${heading} - Per-Part Scenario A Time Breakdown (seconds)`,
       description: 'Observed seconds taken by each system on each individual part of Scenario A ' +
         '(Parts 1-9 semantic workload cases, Part 10 warmup, and Part 11 measured workload).',
       headers: PART_SPEED_HEADERS,
-      rows: partRows,
+      rows: arrayMap(targets, (t) => buildPartSpeedRow(t, claimKey)),
     },
+    ...buildResearchBreakdownTables(research),
   ];
-  if (Array.isArray(gcpSessions) && gcpSessions.length > 0) {
-    tables.push({
-      heading: `${heading} - Lagrange 0.4.2 GCP Warm-Cluster OLTP Progression & Factorial Attribution`,
-      description: 'Controlled 5-node GCP warm-cluster measurements for Lagrange 0.4.2 on ' +
-        'Scenario A across the 4-arm factorial optimization stack (ACTIVE-row removal, Lever 1 ' +
-        'coordinator CDC stop, PO-2 prepare-evidence in decision, PO-1 deferred participant ' +
-        'admission, and COMMIT bookkeeping reduction) plus low-queue service-time runs.',
-      headers: GCP_WARM_SESSION_HEADERS,
-      rows: arrayMap(gcpSessions, buildGcpWarmSessionRow),
-    });
-  }
-  return tables;
 }
 
 function renderOneBreakdownTableMarkdown(table) {

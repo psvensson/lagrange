@@ -1,0 +1,148 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> lagrange-server@0.4.2 test:file
+> node scripts/run-classified-test-files.js test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js
+
+# test-files planned=1
+classified lane ordinary: 1 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+not ok test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js (8 assertions, 1029ms)
+# TAP assertions failed; test process exited 1
+TAP version 13
+# Subtest: joinClientRequestsToServerTelemetry: same session cannot replace a known transaction with another transaction
+not ok 1 - joinClientRequestsToServerTelemetry: same session cannot replace a known transaction with another transaction
+  ---
+  duration_ms: 10.631832
+  type: 'test'
+  location: '/workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:98:3'
+  failureType: 'testCodeFailure'
+  error: |-
+    an explicitly contradictory identity must not be joined by any later route
+    
+    1 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:100:12)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.start (node:internal/test_runner/test:1262:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17)
+  ...
+# Subtest: joinClientRequestsToServerTelemetry: direct transaction match cannot override a conflicting known session
+not ok 2 - joinClientRequestsToServerTelemetry: direct transaction match cannot override a conflicting known session
+  ---
+  duration_ms: 2.089169
+  type: 'test'
+  location: '/workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:98:3'
+  failureType: 'testCodeFailure'
+  error: |-
+    an explicitly contradictory identity must not be joined by any later route
+    
+    1 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:100:12)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+  ...
+# Subtest: joinClientRequestsToServerTelemetry: session-group alignment cannot override a conflicting known session
+not ok 3 - joinClientRequestsToServerTelemetry: session-group alignment cannot override a conflicting known session
+  ---
+  duration_ms: 2.15775
+  type: 'test'
+  location: '/workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:98:3'
+  failureType: 'testCodeFailure'
+  error: |-
+    an explicitly contradictory identity must not be joined by any later route
+    
+    1 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:100:12)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: joinClientRequestsToServerTelemetry: connection-group alignment cannot override a conflicting known transaction
+not ok 4 - joinClientRequestsToServerTelemetry: connection-group alignment cannot override a conflicting known transaction
+  ---
+  duration_ms: 1.863667
+  type: 'test'
+  location: '/workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:98:3'
+  failureType: 'testCodeFailure'
+  error: |-
+    an explicitly contradictory identity must not be joined by any later route
+    
+    1 !== 0
+    
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 0
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///workspace/scratch/e7ef5860e49e/lagrange-oltp-continuation/test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js:100:12)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+    Test.run (node:internal/test_runner/test:1467:12)
+    async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
+  ...
+# Subtest: joinClientRequestsToServerTelemetry: matching explicit identities retain their sample
+ok 5 - joinClientRequestsToServerTelemetry: matching explicit identities retain their sample
+  ---
+  duration_ms: 2.333248
+  type: 'test'
+  ...
+# Subtest: joinClientRequestsToServerTelemetry: existing matching remains when client identity fields are absent (both)
+ok 6 - joinClientRequestsToServerTelemetry: existing matching remains when client identity fields are absent (both)
+  ---
+  duration_ms: 1.983463
+  type: 'test'
+  ...
+# Subtest: joinClientRequestsToServerTelemetry: existing matching remains when client identity fields are absent (sessionId)
+ok 7 - joinClientRequestsToServerTelemetry: existing matching remains when client identity fields are absent (sessionId)
+  ---
+  duration_ms: 1.413724
+  type: 'test'
+  ...
+# Subtest: joinClientRequestsToServerTelemetry: existing matching remains when client identity fields are absent (transactionId)
+ok 8 - joinClientRequestsToServerTelemetry: existing matching remains when client identity fields are absent (transactionId)
+  ---
+  duration_ms: 0.752479
+  type: 'test'
+  ...
+1..8
+# tests 8
+# suites 0
+# pass 4
+# fail 4
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 50.199722
+# time=1029ms
+# test-files total=1 pass=0 fail=1 assertions=8

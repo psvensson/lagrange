@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 230,
+    "distributed-harness": 232,
     "examples-e2e": 8,
     "pgwire-compat": 28,
     "placement-rebalance": 314,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 74
   },
-  "censusSize": 2899,
-  "digest": "fnv1a32-411b932a",
+  "censusSize": 2901,
+  "digest": "fnv1a32-3fbcb391",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-95383ca2",
+  "observationDigest": "fnv1a32-7f51f75e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -972,6 +972,7 @@
     "test/distributed/harness/__tests__/comparative-efficiency-movielens-grouped-reduce.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/comparative-efficiency-negative-controls.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/comparative-efficiency-request-enrichment.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/comparative-research-publication.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/config-parser.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/consistency-evaluator.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/constants.test.js": "distributed-harness",
@@ -1049,6 +1050,7 @@
     "test/distributed/harness/__tests__/publication-convergence-claim.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/publication-evidence-open-membership.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/publication-evidence-replay.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/readiness-summary-and-history-accounting.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-cleanup.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-dataset.test.js": "distributed-harness",
@@ -9675,6 +9677,19 @@
         "test/distributed/harness/benchmark-capacity-heterogeneous-observation.js"
       ]
     },
+    "test/distributed/harness/__tests__/comparative-research-publication.test.js": {
+      "files": [
+        "Dockerfile",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js"
+      ],
+      "directories": [
+        "src"
+      ]
+    },
     "test/distributed/harness/__tests__/config-parser.test.js": {
       "files": [
         "Dockerfile",
@@ -10408,6 +10423,40 @@
         "src/control-plane/control-plane-publication-merge.js",
         "src/control-plane/membership-publication-coordinator.js",
         "src/control-plane/priority-recovery-snapshot.js"
+      ]
+    },
+    "test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js": {
+      "files": [
+        "Dockerfile",
+        "README.md",
+        "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/gcp-warm-session-measurements.json",
+        "data/tidb-comparison/history.ndjson",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/multi-system-matrix.json",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/README.md",
+        "docs/benchmarks/tidb-comparison-progress.html",
+        "docs/benchmarks/tidb-comparison-progress.md",
+        "docs/benchmarks/tidb-comparison-progress.svg",
+        "docs/benchmarks/tidb-scenario-b-comparison.svg",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/admin-transaction-telemetry-answer.js",
+        "src/admin/static/playback-viewer.html",
+        "src/diagnostics/transaction-telemetry-collection.js",
+        "src/query/query-executor-delivery-telemetry.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/raw-observation-campaign-specs.js",
+        "test/distributed/harness/scaleout-series-experiments.js"
+      ],
+      "directories": [
+        "data/tidb-comparison",
+        "data/tidb-comparison/forensic",
+        "docs/benchmarks",
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/readiness-summary-and-history-accounting.test.js": {

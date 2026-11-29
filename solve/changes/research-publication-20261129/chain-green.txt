@@ -1,0 +1,38 @@
+▶ comparative benchmark chain acceptance: operation outcomes
+  ✔ J1 every response unresolved: product-failure with counts, never a number (2165.199075ms)
+  ✔ J2 data path broken: transport failure, no substitute request (311.455933ms)
+  ✔ J3 product error envelope: product_error, never committed (1136.719341ms)
+  ✔ J4 wrong value, missing row, zero affected rows: correctness_failure (1593.953642ms)
+  ✔ J5 lost commit answer: ambiguous_commit retained, effect at most once (2597.121808ms)
+  ✔ J15 product removed mid-run: no successful completion (380.703373ms)
+  ✔ malformed numbers, duplicate ids, inconsistent counts, missing fields are refused (6028.347922ms)
+✔ comparative benchmark chain acceptance: operation outcomes (14215.741949ms)
+▶ comparative benchmark chain acceptance: gates, readiness, action claims and dispatch
+  ✔ J6 every semantic probe fails or throws: gate failed/incomplete, never valid capacity (2633.098685ms)
+  ✔ J7 readiness never reached: readiness_exhausted record, product-failure, no observation (958.872129ms)
+  ✔ J11 partition/movement/RTT/recovery claims without their action record: not-measured (2330.752983ms)
+  ✔ J14 every target x scenario x subkind dispatches its family or a typed refusal (3065.906283ms)
+✔ comparative benchmark chain acceptance: gates, readiness, action claims and dispatch (8989.963996ms)
+▶ comparative benchmark chain acceptance: identity, evidence and publication verification
+  ✔ J8 wrong image, digest, version, comparator-as-candidate, dead or unbound container (11269.892344ms)
+  ✔ J9 raw evidence missing, corrupt, wrong digest or substituted configuration (6391.700887ms)
+  ✔ J10 counts, elapsed, quantiles, bytes or final state edited after recording (4111.002202ms)
+  ✔ J12 a genuine Lagrange loss and a failing arm stay visible (8072.915191ms)
+  ✔ J13 edited page, foreign campaign or profile mixed in: publication verification fails (3847.13443ms)
+  ✔ a 100-op smoke run cannot publish p99 or throughput (1964.830235ms)
+  ✔ a campaign of non-valid cells never reports as passed (1575.545027ms)
+  ✔ static census of the benchmark chain sources (120.218304ms)
+  ✔ no generated page names a path into development records (12.364344ms)
+  ✔ the withdrawal notice states the ledger and history facts it rests on (13.730669ms)
+✔ comparative benchmark chain acceptance: identity, evidence and publication verification (37381.406006ms)
+▶ comparative benchmark chain acceptance: fixture containment
+  ✔ no fixture output was written under data/ or docs/benchmarks of the repository (19.224235ms)
+✔ comparative benchmark chain acceptance: fixture containment (19.622111ms)
+ℹ tests 22
+ℹ suites 4
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 61487.879027
