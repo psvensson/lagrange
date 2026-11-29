@@ -1,8 +1,10 @@
+const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayPush = Function.call.bind(Array.prototype.push);
 const arraySort = Function.call.bind(Array.prototype.sort);
+const stringIncludes = Function.call.bind(String.prototype.includes);
 const objectValues = Object.values;
 
 export const SCENARIO_B_TOPOLOGY_PROFILE = Object.freeze({
@@ -365,5 +367,215 @@ export function evaluateScenarioBLatencyGroupDecisionCost(options = {}) {
     crossIslandBytesTransferred: cost.crossIslandBytesTransferred,
     estimatedNetworkDelayMs: cost.estimatedNetworkDelayMs,
     compactFinalDecisionBytes: params.decisionPayloadBytes,
+  });
+}
+
+function resolveHostIface(hostMetaByIp, host) {
+  const meta = hostMetaByIp instanceof Map ? hostMetaByIp.get(host) : hostMetaByIp?.[host];
+  const iface = meta?.primaryIface;
+  if (typeof iface !== 'string' || iface === '') {
+    throw new Error(`No primary interface recorded for host ${host}`);
+  }
+  return iface;
+}
+
+export async function restoreScenarioBLatencyGroupImpairment({
+  hosts,
+  hostMetaByIp,
+  sshRun,
+  opts = {},
+}) {
+  const uniqueHosts = [...new Set(hosts || [])];
+  const outcomes = [];
+  for (let i = 0; i < uniqueHosts.length; i += 1) {
+    const host = uniqueHosts[i];
+    const iface = resolveHostIface(hostMetaByIp, host);
+    await sshRun(host, opts, `sudo -n tc qdisc del dev ${iface} root`);
+    const qdisc = String(await sshRun(host, opts, `tc qdisc show dev ${iface}`));
+    const removed = !stringIncludes(qdisc, 'netem');
+    arrayPush(outcomes, Object.freeze({host, iface, removed, qdisc}));
+  }
+  return Object.freeze({
+    restored: arrayEvery(outcomes, (o) => o.removed),
+    hosts: Object.freeze(outcomes),
+  });
+}
+
+function collectDistinctTopologyHosts(nodes, hostByNodeId) {
+  const hosts = [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const nodeId = nodes[i].nodeId;
+    const host = hostByNodeId instanceof Map ?
+      hostByNodeId.get(nodeId) : hostByNodeId?.[nodeId];
+    if (typeof host === 'string' && host !== '' && !arrayIncludes(hosts, host)) {
+      arrayPush(hosts, host);
+    }
+  }
+  return hosts;
+}
+
+async function applyNetemOnSingleHost({host, hostMetaByIp, sshRun, opts, oneWayDelayMs}) {
+  const iface = resolveHostIface(hostMetaByIp, host);
+  await sshRun(
+    host,
+    opts,
+    `sudo -n tc qdisc replace dev ${iface} root netem delay ${oneWayDelayMs}ms`,
+  );
+  const qdisc = String(await sshRun(host, opts, `tc qdisc show dev ${iface}`));
+  if (!stringIncludes(qdisc, 'netem')) {
+    throw new Error(`tc qdisc show on ${host} (${iface}) did not confirm netem: ${qdisc}`);
+  }
+  return Object.freeze({host, iface, oneWayDelayMs, qdisc});
+}
+
+export async function applyScenarioBLatencyGroupImpairment({
+  topology,
+  hostByNodeId,
+  hostMetaByIp,
+  sshRun,
+  opts = {},
+}) {
+  if (!topology || typeof topology !== 'object') {
+    throw new TypeError('topology is required');
+  }
+  const hosts = collectDistinctTopologyHosts(topology.nodes || [], hostByNodeId);
+  const oneWayDelayMs = Number(topology.interGroupOneWayDelayMs || 0);
+  if (oneWayDelayMs <= 0 || hosts.length < 2) {
+    return Object.freeze({
+      applied: false,
+      oneWayDelayMs: 0,
+      hosts: Object.freeze(hosts),
+      verified: Object.freeze([]),
+    });
+  }
+  const verified = [];
+  try {
+    for (let i = 0; i < hosts.length; i += 1) {
+      arrayPush(
+        verified,
+        await applyNetemOnSingleHost({
+          host: hosts[i],
+          hostMetaByIp,
+          sshRun,
+          opts,
+          oneWayDelayMs,
+        }),
+      );
+    }
+    return Object.freeze({
+      applied: true,
+      oneWayDelayMs,
+      rttMs: topology.interIslandRttMs,
+      hosts: Object.freeze(hosts),
+      verified: Object.freeze(verified),
+    });
+  } catch (error) {
+    await restoreScenarioBLatencyGroupImpairment({hosts, hostMetaByIp, sshRun, opts});
+    throw error;
+  }
+}
+
+function computeEdgeCounterDelta(afterEntry, prevEntry) {
+  const deltaPackets = Math.max(
+    0, Number(afterEntry.packets || 0) - Number(prevEntry?.packets || 0),
+  );
+  const deltaBytes = Math.max(0, Number(afterEntry.bytes || 0) - Number(prevEntry?.bytes || 0));
+  return {deltaPackets, deltaBytes};
+}
+
+export function diffScenarioBEdgeCountersIntoWindow(
+  windowState,
+  beforeCounters = [],
+  afterCounters = [],
+) {
+  const beforeByEdge = new Map();
+  for (let i = 0; i < beforeCounters.length; i += 1) {
+    const b = beforeCounters[i];
+    beforeByEdge.set(`${b.fromNodeId}->${b.toNodeId}`, b);
+  }
+  const recorded = [];
+  for (let i = 0; i < afterCounters.length; i += 1) {
+    const a = afterCounters[i];
+    const prev = beforeByEdge.get(`${a.fromNodeId}->${a.toNodeId}`);
+    const {deltaPackets, deltaBytes} = computeEdgeCounterDelta(a, prev);
+    if (deltaBytes > 0 || deltaPackets > 0) {
+      arrayPush(
+        recorded,
+        recordScenarioBShapedEdgeTransfer(windowState, {
+          fromNodeId: a.fromNodeId,
+          toNodeId: a.toNodeId,
+          packets: deltaPackets,
+          bytes: deltaBytes,
+          phase: a.phase || 'stage-rpc',
+        }),
+      );
+    }
+  }
+  return Object.freeze(recorded);
+}
+
+export async function withScenarioBLatencyGroupImpairment(options, runUnderImpairment) {
+  const {
+    topology,
+    hostByNodeId,
+    hostMetaByIp,
+    sshRun,
+    opts = {},
+    readEdgeCounters = null,
+    windowId = 'scenario-b-impaired-window',
+  } = options;
+  const impairment = await applyScenarioBLatencyGroupImpairment({
+    topology,
+    hostByNodeId,
+    hostMetaByIp,
+    sshRun,
+    opts,
+  });
+  const windowState = createScenarioBEdgeAccountingWindow({
+    topology,
+    windowId,
+    startedAtMs: 0,
+  });
+  let restoration = null;
+  let primaryError = null;
+  let runOutcome = null;
+  let edgeSummary = null;
+  try {
+    const beforeCounters = typeof readEdgeCounters === 'function' ?
+      await readEdgeCounters() : [];
+    const startNs = process.hrtime.bigint();
+    runOutcome = await runUnderImpairment({impairment, windowState});
+    const durationMs = Math.max(1, Number(process.hrtime.bigint() - startNs) / 1e6);
+    const afterCounters = typeof readEdgeCounters === 'function' ?
+      await readEdgeCounters() : [];
+    diffScenarioBEdgeCountersIntoWindow(windowState, beforeCounters, afterCounters);
+    const completedRequests = Number(runOutcome?.completedRequests ?? 1);
+    edgeSummary = closeScenarioBEdgeAccountingWindow(windowState, {
+      endedAtMs: durationMs,
+      completedRequests,
+    });
+  } catch (err) {
+    primaryError = err;
+  } finally {
+    if (impairment.applied) {
+      restoration = await restoreScenarioBLatencyGroupImpairment({
+        hosts: impairment.hosts,
+        hostMetaByIp,
+        sshRun,
+        opts,
+      });
+    } else {
+      restoration = Object.freeze({restored: true, hosts: Object.freeze([])});
+    }
+  }
+  if (primaryError) {
+    primaryError.restoration = restoration;
+    throw primaryError;
+  }
+  return Object.freeze({
+    impairment,
+    restoration,
+    edgeSummary,
+    runOutcome,
   });
 }

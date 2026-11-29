@@ -5,28 +5,34 @@
 // the raw observation record v2 (chain-design.md) plus the harness identity,
 // plan identity and dataset verification. It emits no phase spans or byte
 // counters it did not measure: only client-observed request boundaries.
-//
-// The generated, base64-evaluated bench_* script that lived here is deleted
-// (defect ledger D01-D03, D06, D07, D09, D11, D24): it counted timeouts and
-// error envelopes as completions, substituted GET /health for the data path,
-// ran a non-canonical workload per arm and fabricated phases and bytes.
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 
 import {
   BENCHMARK_DISPATCH_STATUS,
+  BENCHMARK_OPERATION_FAMILY,
   resolveBenchmarkDispatch,
 } from './benchmark-workload-dispatch.js';
 import {
   executeScenarioARun,
 } from './benchmark-scenario-a-run.js';
+import {
+  executeScenarioBRun,
+} from './scenario-b-run.js';
 
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayMap = Function.call.bind(Array.prototype.map);
 
 const RECORD_KIND = 'benchmark-workload-run';
 const SHA256 = 'sha256';
 const HEX = 'hex';
+
+const SCENARIO_B_FAMILIES = Object.freeze([
+  BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RISK_DECISION,
+  BENCHMARK_OPERATION_FAMILY.SCENARIO_B_SMOKE,
+  BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RESEARCH,
+]);
 
 // The sources this driver executes, hashed into driverSourceSha256.
 const DRIVER_SOURCES = Object.freeze([
@@ -34,6 +40,12 @@ const DRIVER_SOURCES = Object.freeze([
   './run-benchmark-workload.js',
   './benchmark-workload-dispatch.js',
   './benchmark-scenario-a-run.js',
+  './scenario-b-run.js',
+  './scenario-b-configuration-registry.js',
+  './scenario-b-workload-adapters.js',
+  './scenario-b-risk-dataset.js',
+  './scenario-b-risk-oracle.js',
+  '../scenarios/tidb-scenario-b-decision-journey.js',
   './benchmark-operation-outcome.js',
   './benchmark-oltp-attempt-capture.js',
   './benchmark-oltp-state-reconciliation.js',
@@ -72,24 +84,6 @@ async function driverSourceIdentity() {
   });
 }
 
-/**
- * Execute one benchmark run.
- *
- * @param {object} request
- * @param {string} request.targetId     campaign target label (recorded only)
- * @param {string} request.system       'lagrange' | 'tidb-tikv' | 'postgresql'
- * @param {string} request.scenario     'scenarioA' | 'scenarioB' | 'scenarioC'
- * @param {string} request.subkind      Scenario A: 'main' | 'smoke'
- * @param {object} request.connection   lagrange: {endpoint, credentials} or
- *   {cluster, admission}; postgresql: {endpoint, credentials};
- *   tidb-tikv: {endpoint, databaseName}
- * @param {object} request.plan         {offeredRatePerSec, repetition?,
- *   orderIndex?, sweepPlanSha256?, workload? (Scenario A main only)}
- * @param {string} request.evidenceDir retains response evidence over the
- *   inline bound (required for an executed run)
- * @return {Promise<object>} dispatch, identity, plan, deployment,
- *   observations, correctness, cleanup
- */
 function assertExecutedRequestPrerequisites(dispatch, request) {
   if (dispatch.status !== BENCHMARK_DISPATCH_STATUS.EXECUTED) return;
   if (!request.plan || typeof request.plan !== 'object') {
@@ -124,9 +118,7 @@ async function executeBenchmarkWorkload(request = {}) {
       correctness: null,
     });
   }
-  // A run whose deployment never became ready names the deployer's setup
-  // failure instead of a connection: it is recorded unopened.
-  const run = await executeScenarioARun({
+  const runInput = {
     dispatch,
     ...(Object.hasOwn(request, 'setupFailure') ? {setupFailure: request.setupFailure} :
       {connection: request.connection}),
@@ -137,7 +129,10 @@ async function executeBenchmarkWorkload(request = {}) {
     ...(Array.isArray(request.telemetryNodes) ? {telemetryNodes: request.telemetryNodes} : {}),
     ...(Array.isArray(request.telemetryNodeAddresses) ?
       {telemetryNodeAddresses: request.telemetryNodeAddresses} : {}),
-  });
+  };
+  const run = arrayIncludes(SCENARIO_B_FAMILIES, dispatch.family) ?
+    await executeScenarioBRun(runInput) :
+    await executeScenarioARun(runInput);
   return Object.freeze({
     ...base,
     identity: Object.freeze({harness: Object.freeze({...harness,

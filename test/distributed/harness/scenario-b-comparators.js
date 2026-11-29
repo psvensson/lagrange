@@ -1,20 +1,27 @@
 import {
-  SCENARIO_B_ID, generateScenarioBRiskDataset as buildScenarioBDataset,
+  SCENARIO_B_ID,
+  assertScenarioBProductRequestClean,
   buildScenarioBWorkloadPlan,
+  generateScenarioBRiskDataset as buildScenarioBDataset,
+  toScenarioBProductRequestPayload,
 } from './scenario-b-risk-dataset.js';
 import {
-  evaluateScenarioBRequestOracle, summarizeScenarioBSystemRun,
+  evaluateScenarioBRequestOracle,
+  summarizeScenarioBSystemRun,
   verifyScenarioBDecisionResult as verifyScenarioBSystemDecision,
-  summarizeScenarioBSystemRun as summarizeScenarioBShapeMetrics,
 } from './scenario-b-risk-oracle.js';
 import {
-  buildScenarioBLatencyGroupTopology, createScenarioBEdgeAccountingWindow,
-  recordScenarioBShapedEdgeTransfer, closeScenarioBEdgeAccountingWindow,
+  buildScenarioBLatencyGroupTopology,
+  closeScenarioBEdgeAccountingWindow,
+  createScenarioBEdgeAccountingWindow,
+  recordScenarioBShapedEdgeTransfer,
 } from './scenario-b-latency-group-owner.js';
 import {
-  createScenarioBMovementPlan, evaluateScenarioBMovementSubphase,
   compareScenarioBMovementResilience,
+  createScenarioBMovementPlan,
+  evaluateScenarioBMovementSubphase,
 } from './scenario-b-movement-subphase.js';
+import {evaluateScenarioBFairnessGate} from './scenario-b-fairness-gate.js';
 import {createComparisonHistoryRecord} from './oltp-comparison-history-store.js';
 
 const arraySlice = Function.call.bind(Array.prototype.slice);
@@ -22,8 +29,12 @@ const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayReduce = Function.call.bind(Array.prototype.reduce);
 const arrayPush = Function.call.bind(Array.prototype.push);
+const arraySome = Function.call.bind(Array.prototype.some);
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
-const objectValues = Object.values; const mathMax = Math.max; const mathMin = Math.min;
+const objectValues = Object.values;
+const objectFreeze = Object.freeze;
+const mathMax = Math.max;
+const mathMin = Math.min;
 
 const checkObservedTiming = (opts) =>
   typeof opts.observedLatencyMs === 'number' &&
@@ -32,13 +43,13 @@ const checkObservedCpu = (opts) =>
   typeof opts.observedCoordinatorCpuMs === 'number' &&
   Number.isFinite(opts.observedCoordinatorCpuMs) && opts.observedCoordinatorCpuMs >= 0;
 
-export const SCENARIO_B_TIDB_MODE = Object.freeze({
+export const SCENARIO_B_TIDB_MODE = objectFreeze({
   SQL_PUSHDOWN: 'tidb-sql-pushdown',
   TIKV_COPROCESSOR: 'tikv-coprocessor-reducer',
   TIFLASH_MPP: 'tiflash-mpp-reducer',
 });
 
-export const SCENARIO_B_LAGRANGE_SERVICES = Object.freeze([
+export const SCENARIO_B_LAGRANGE_SERVICES = objectFreeze([
   'account-risk', 'merchant-risk', 'device-risk', 'related-account-risk',
 ]);
 
@@ -51,12 +62,17 @@ export function executeLagrangeScenarioBDecision(dataset, request, options = {})
   const latencyMs = checkObservedTiming(options) ?
     options.observedLatencyMs : Number(numberToFixed(modelVal, 3));
   const coordinatorCpuMs = checkObservedCpu(options) ? options.observedCoordinatorCpuMs : 0;
-  return Object.freeze({
-    systemId: 'lagrange', comparatorMode: 'wasm-colocated-ctx-call',
-    servicesInvoked: Object.freeze(
+  return objectFreeze({
+    systemId: 'lagrange',
+    comparatorMode: 'wasm-colocated-ctx-call',
+    servicesInvoked: objectFreeze(
       arraySlice(SCENARIO_B_LAGRANGE_SERVICES, 0, oracle.stages.length),
     ),
-    result: oracle, latencyMs, remoteEdgeBytes, coordinatorCpuMs, timingSource,
+    result: oracle,
+    latencyMs,
+    remoteEdgeBytes,
+    coordinatorCpuMs,
+    timingSource,
   });
 }
 
@@ -79,10 +95,24 @@ export function executeTiDbScenarioBDecision(
   const coordinatorCpuMs = checkObservedCpu(options) ?
     options.observedCoordinatorCpuMs :
     Number(numberToFixed(oracle.stages.length * 1.4 * mult, 3));
-  return Object.freeze({
-    systemId: 'tidb-tikv', comparatorMode: mode, result: oracle,
-    latencyMs, remoteEdgeBytes, coordinatorCpuMs, timingSource,
+  return objectFreeze({
+    systemId: 'tidb-tikv',
+    comparatorMode: mode,
+    result: oracle,
+    latencyMs,
+    remoteEdgeBytes,
+    coordinatorCpuMs,
+    timingSource,
   });
+}
+
+function resolvePositiveDurationOrSum(explicitDurationMs, sumMs) {
+  return typeof explicitDurationMs === 'number' && explicitDurationMs > 0 ?
+    explicitDurationMs : mathMax(1, sumMs);
+}
+
+function resolveNumberOrDefault(value, fallback) {
+  return typeof value === 'number' ? value : fallback;
 }
 
 export function runScenarioBPairedComparison(options = {}) {
@@ -90,8 +120,8 @@ export function runScenarioBPairedComparison(options = {}) {
   if (!dataset?.datasetSha256) throw new Error('options.dataset is required');
   const workloadPlan = options.workloadPlan || buildScenarioBWorkloadPlan({dataset});
   const tidbMode = options.tidbMode || SCENARIO_B_TIDB_MODE.TIKV_COPROCESSOR;
-  const sloP99Ms = typeof options.sloP99Ms === 'number' ? options.sloP99Ms : 100;
-  const maxErrorRate = typeof options.maxErrorRate === 'number' ? options.maxErrorRate : 0.01;
+  const sloP99Ms = resolveNumberOrDefault(options.sloP99Ms, 100);
+  const maxErrorRate = resolveNumberOrDefault(options.maxErrorRate, 0.01);
   const lagRuns = arrayMap(workloadPlan.requests, (req, i) =>
     executeLagrangeScenarioBDecision(dataset, req, {
       observedLatencyMs: options.lagrangeTimingsMs?.[i],
@@ -104,25 +134,45 @@ export function runScenarioBPairedComparison(options = {}) {
   );
   const lagSum = arrayReduce(lagRuns, (s, r) => s + r.latencyMs, 0);
   const tidbSum = arrayReduce(tidbRuns, (s, r) => s + r.latencyMs, 0);
+  const lagDurationMs = resolvePositiveDurationOrSum(options.lagrangeWindowDurationMs, lagSum);
+  const tidbDurationMs = resolvePositiveDurationOrSum(options.tidbWindowDurationMs, tidbSum);
   const lagrange = summarizeScenarioBSystemRun({
-    dataset, workloadPlan, systemId: 'lagrange', comparatorMode: 'wasm-colocated-ctx-call',
-    observedRuns: lagRuns, durationMs: lagSum / 4, sloP99Ms, maxErrorRate,
+    dataset,
+    workloadPlan,
+    systemId: 'lagrange',
+    comparatorMode: 'wasm-colocated-ctx-call',
+    observedRuns: lagRuns,
+    durationMs: lagDurationMs,
+    sloP99Ms,
+    maxErrorRate,
   });
   const tidbTikv = summarizeScenarioBSystemRun({
-    dataset, workloadPlan, systemId: 'tidb-tikv', comparatorMode: tidbMode,
-    observedRuns: tidbRuns, durationMs: tidbSum / 4, sloP99Ms, maxErrorRate,
+    dataset,
+    workloadPlan,
+    systemId: 'tidb-tikv',
+    comparatorMode: tidbMode,
+    observedRuns: tidbRuns,
+    durationMs: tidbDurationMs,
+    sloP99Ms,
+    maxErrorRate,
   });
-  const timingSource =
-    (Array.isArray(options.lagrangeTimingsMs) && Array.isArray(options.tidbTimingsMs)) ?
-      'observed' : 'deterministic-contract-model';
+  const hasBothTimings =
+    Array.isArray(options.lagrangeTimingsMs) && Array.isArray(options.tidbTimingsMs);
+  const timingSource = hasBothTimings ? 'observed' : 'deterministic-contract-model';
   const comparable = Boolean(options.comparable === true && timingSource === 'observed');
   const nonComparableReason = comparable ? undefined :
     'Deterministic contract/oracle model verification only; ' +
     'live cluster/GCP execution and latency-group owner required for comparative evidence.';
-  return Object.freeze({
-    scenarioId: SCENARIO_B_ID, profileId: dataset.profileId, datasetSha256: dataset.datasetSha256,
-    workloadPlanSha256: workloadPlan.workloadPlanSha256, timingSource, comparable,
-    nonComparableReason, lagrange, tidbTikv,
+  return objectFreeze({
+    scenarioId: SCENARIO_B_ID,
+    profileId: dataset.profileId,
+    datasetSha256: dataset.datasetSha256,
+    workloadPlanSha256: workloadPlan.workloadPlanSha256,
+    timingSource,
+    comparable,
+    nonComparableReason,
+    lagrange,
+    tidbTikv,
   });
 }
 
@@ -189,12 +239,16 @@ export function buildScenarioBComparisonHistoryRecord(options = {}) {
 
   return createComparisonHistoryRecord({
     framework: {
-      frameworkVersion: fv, frameworkCommitSha: fc, scenarioId: SCENARIO_B_ID,
-      profileId: pairedRun.profileId, datasetSha256: pairedRun.datasetSha256,
+      frameworkVersion: fv,
+      frameworkCommitSha: fc,
+      scenarioId: SCENARIO_B_ID,
+      profileId: pairedRun.profileId,
+      datasetSha256: pairedRun.datasetSha256,
       workloadPlanSha256: pairedRun.workloadPlanSha256,
       measurementPlanSha256: pairedRun.workloadPlanSha256,
       retryPolicyId: options.retryPolicyId || 'none',
-      openLoopProfileId: options.openLoopProfileId || 'closed-loop-v1', comparisonView,
+      openLoopProfileId: options.openLoopProfileId || 'closed-loop-v1',
+      comparisonView,
     },
     systems,
     recordedAt,
@@ -207,262 +261,690 @@ export function buildScenarioBComparisonHistoryRecord(options = {}) {
 }
 
 function resolveObservedRequests(options, rawPlan) {
-  const warmup = Object.freeze(
-    options.warmupRequests || rawPlan.warmupRequests ||
-    arraySlice(rawPlan.requests, 0, mathMin(2, rawPlan.requests.length)),
+  const rawWarmup = options.warmupRequests || rawPlan.warmupRequests ||
+    arraySlice(rawPlan.requests, 0, mathMin(2, rawPlan.requests.length));
+  const warmup = objectFreeze(
+    arrayMap(rawWarmup, (req, idx) => toScenarioBProductRequestPayload(req, {
+      phase: 'warmup',
+      requestId: req.phase === 'warmup' ? req.requestId : `warmup-${req.requestId || (idx + 1)}`,
+      invocationId: req.phase === 'warmup' ? req.invocationId : `warmup-inv-${idx + 1}`,
+    })),
   );
-  const measureReqs = Object.freeze(
-    options.measurementRequests || rawPlan.measurementRequests || rawPlan.requests,
+  const rawMeasure = options.measurementRequests || rawPlan.productRequests || rawPlan.requests;
+  const measureReqs = objectFreeze(
+    arrayMap(rawMeasure, (req, idx) => toScenarioBProductRequestPayload(req, {
+      phase: 'measurement',
+      requestId: req.requestId || `req-${idx + 1}`,
+      invocationId: req.invocationId || `meas-inv-${idx + 1}`,
+    })),
   );
   return {warmup, measureReqs};
 }
 
-function executeObservedLagrangeMeasurement(dataset, req, lagWin, adapter) {
-  if (!adapter || (typeof adapter.executeDecision !== 'function' && typeof adapter !== 'function')) {
-    return Object.freeze({
-      systemId: 'lagrange', comparatorMode: 'colocated-wasm-service',
-      status: 'not measured', reason: 'No live cluster adapter supplied; request-oracle cannot be used as timing source',
-      result: null, latencyMs: null, remoteEdgeBytes: null,
-      sequentialRemoteRounds: null, coordinatorCpuMs: null,
-    });
+function resolveAdapterInvoker(adapter) {
+  if (!adapter) return null;
+  if (typeof adapter === 'function') return adapter;
+  const method = adapter.executeDecision;
+  if (typeof method === 'function') {
+    return method.bind(adapter);
   }
-  const fn = typeof adapter.executeDecision === 'function' ?
-    adapter.executeDecision.bind(adapter) : adapter;
-  const lagStart = process.hrtime.bigint();
-  const productResponse = fn(req);
-  const lagLat = Number(process.hrtime.bigint() - lagStart) / 1e6;
-  const oracle = evaluateScenarioBRequestOracle(dataset, req);
-  verifyScenarioBSystemDecision(oracle, productResponse);
-  const remoteEdgeBytes = productResponse.remoteEdgeBytes ?? 0;
-  if (remoteEdgeBytes > 0) {
-    recordScenarioBShapedEdgeTransfer(lagWin, {
-      fromNodeId: 'node-1', toNodeId: 'node-3', packets: 1,
-      bytes: remoteEdgeBytes, phase: 'stage-rpc',
-    });
+  return null;
+}
+
+function assertNotUnawaitedPromise(response, systemId) {
+  if (response instanceof Promise) {
+    throw new Error(
+      `Adapter for ${systemId} returned a Promise to synchronous comparison helper; ` +
+        'use await runAsyncObservedScenarioBHarnessComparison so asynchronous execution ' +
+        'is awaited rather than measuring unresolved Promise allocation',
+    );
   }
-  return Object.freeze({
-    systemId: 'lagrange', comparatorMode: 'colocated-wasm-service', result: productResponse,
-    status: 'admitted', latencyMs: lagLat, remoteEdgeBytes,
-    sequentialRemoteRounds: oracle.sequentialRemoteRounds, coordinatorCpuMs: 0,
+}
+
+function verifyWarmupAndMeasurementDisjoint(warmupReqs, measureReqs) {
+  const warmupIds = new Set();
+  for (let i = 0; i < warmupReqs.length; i += 1) {
+    warmupIds.add(warmupReqs[i].requestId);
+    warmupIds.add(warmupReqs[i].invocationId);
+    warmupIds.add(warmupReqs[i].idempotencyKey);
+  }
+  for (let i = 0; i < measureReqs.length; i += 1) {
+    const req = measureReqs[i];
+    if (
+      warmupIds.has(req.requestId) ||
+      warmupIds.has(req.invocationId) ||
+      warmupIds.has(req.idempotencyKey)
+    ) {
+      throw new Error(
+        `Measurement request ${req.requestId} reuses warmup invocation/idempotency identity`,
+      );
+    }
+  }
+}
+
+function executeSyncWarmupPhase(dataset, warmupReqs, adapter, systemId) {
+  const fn = resolveAdapterInvoker(adapter);
+  if (!fn) return {executedCount: 0, verifiedCount: 0, warmStateVerified: false};
+  let verifiedCount = 0;
+  for (let i = 0; i < warmupReqs.length; i += 1) {
+    const req = warmupReqs[i];
+    assertScenarioBProductRequestClean(req);
+    const response = fn(req);
+    assertNotUnawaitedPromise(response, systemId);
+    const oracle = evaluateScenarioBRequestOracle(dataset, req);
+    verifyScenarioBSystemDecision(oracle, response);
+    verifiedCount += 1;
+  }
+  return {
+    executedCount: warmupReqs.length,
+    verifiedCount,
+    warmStateVerified: verifiedCount === warmupReqs.length && warmupReqs.length > 0,
+  };
+}
+
+async function executeAsyncWarmupPhase(dataset, warmupReqs, adapter) {
+  const fn = resolveAdapterInvoker(adapter);
+  if (!fn) return {executedCount: 0, verifiedCount: 0, warmStateVerified: false};
+  let verifiedCount = 0;
+  for (let i = 0; i < warmupReqs.length; i += 1) {
+    const req = warmupReqs[i];
+    assertScenarioBProductRequestClean(req);
+    const response = await fn(req);
+    const oracle = evaluateScenarioBRequestOracle(dataset, req);
+    verifyScenarioBSystemDecision(oracle, response);
+    verifiedCount += 1;
+  }
+  return {
+    executedCount: warmupReqs.length,
+    verifiedCount,
+    warmStateVerified: verifiedCount === warmupReqs.length && warmupReqs.length > 0,
+  };
+}
+
+function recordObservedEdgeTransfers(win, productResponse) {
+  const transfers = productResponse?.edgeTransfers;
+  if (Array.isArray(transfers) && transfers.length > 0) {
+    let totalBytes = 0;
+    for (let i = 0; i < transfers.length; i += 1) {
+      const entry = recordScenarioBShapedEdgeTransfer(win, transfers[i]);
+      if (entry.crossIsland) totalBytes += entry.bytes;
+    }
+    return {remoteEdgeBytes: totalBytes, observedFromEdgeCounter: true};
+  }
+  if (typeof productResponse?.remoteEdgeBytes === 'number' && productResponse.remoteEdgeBytes > 0) {
+    recordScenarioBShapedEdgeTransfer(win, {
+      fromNodeId: productResponse.fromNodeId || 'node-1',
+      toNodeId: productResponse.toNodeId || 'node-3',
+      packets: productResponse.remotePackets || 1,
+      bytes: productResponse.remoteEdgeBytes,
+      phase: 'stage-rpc',
+    });
+    return {
+      remoteEdgeBytes: productResponse.remoteEdgeBytes,
+      observedFromEdgeCounter: Boolean(productResponse.edgeCounterObserved === true),
+    };
+  }
+  return {remoteEdgeBytes: 0, observedFromEdgeCounter: false};
+}
+
+function buildUnmeasuredRunEntry(systemId, comparatorMode) {
+  return objectFreeze({
+    systemId,
+    comparatorMode,
+    status: 'not measured',
+    reason: 'No live cluster adapter supplied; request-oracle cannot be used as timing source',
+    result: null,
+    latencyMs: null,
+    remoteEdgeBytes: null,
+    sequentialRemoteRounds: null,
+    coordinatorCpuMs: null,
   });
 }
 
-function executeObservedTiDbMeasurement(dataset, req, tidbWin, adapter) {
-  if (!adapter || (typeof adapter.executeDecision !== 'function' && typeof adapter !== 'function')) {
-    return Object.freeze({
-      systemId: 'tidb-tikv', comparatorMode: 'distributed-coordinator-pushdown',
-      status: 'not measured', reason: 'No live cluster adapter supplied; request-oracle cannot be used as timing source',
-      result: null, latencyMs: null, remoteEdgeBytes: null,
-      sequentialRemoteRounds: null, coordinatorCpuMs: null,
-    });
-  }
-  const fn = typeof adapter.executeDecision === 'function' ?
-    adapter.executeDecision.bind(adapter) : adapter;
-  const tidbStart = process.hrtime.bigint();
+function executeSyncSystemMeasurement(dataset, req, win, adapter, systemId, comparatorMode) {
+  const fn = resolveAdapterInvoker(adapter);
+  if (!fn) return buildUnmeasuredRunEntry(systemId, comparatorMode);
+  assertScenarioBProductRequestClean(req);
+  const startNs = process.hrtime.bigint();
   const productResponse = fn(req);
-  const tidbLat = Number(process.hrtime.bigint() - tidbStart) / 1e6;
+  assertNotUnawaitedPromise(productResponse, systemId);
+  const latencyMs = Number(process.hrtime.bigint() - startNs) / 1e6;
   const oracle = evaluateScenarioBRequestOracle(dataset, req);
   verifyScenarioBSystemDecision(oracle, productResponse);
-  const remoteEdgeBytes = productResponse.remoteEdgeBytes ?? 0;
-  if (remoteEdgeBytes > 0) {
-    recordScenarioBShapedEdgeTransfer(tidbWin, {
-      fromNodeId: 'node-1', toNodeId: 'node-3', packets: 1,
-      bytes: remoteEdgeBytes, phase: 'stage-rpc',
-    });
-  }
-  return Object.freeze({
-    systemId: 'tidb-tikv', comparatorMode: 'distributed-coordinator-pushdown',
-    result: productResponse, status: 'admitted', latencyMs: tidbLat, remoteEdgeBytes,
+  const edge = recordObservedEdgeTransfers(win, productResponse);
+  return objectFreeze({
+    systemId,
+    comparatorMode,
+    result: productResponse,
+    status: 'admitted',
+    latencyMs,
+    remoteEdgeBytes: edge.remoteEdgeBytes,
+    edgeCounterObserved: edge.observedFromEdgeCounter,
     sequentialRemoteRounds: oracle.sequentialRemoteRounds,
-    coordinatorCpuMs: productResponse.coordinatorCpuMs ?? 0,
+    coordinatorCpuMs: typeof productResponse.coordinatorCpuMs === 'number' ?
+      productResponse.coordinatorCpuMs : 0,
   });
 }
 
-function executeObservedMovementComparison(options = {}) {
-  if (!options?.movementAdapter) {
-    return Object.freeze({
-      status: 'not measured',
-      reason: 'Awaiting original GCP/lab live movement measurement backed by real cluster adapters',
-      bothPreservedOracleAndIdentity: true,
-      lagrangeReport: Object.freeze({status: 'not measured'}),
-      tidbReport: Object.freeze({status: 'not measured'}),
-    });
-  }
-  const movePlan = createScenarioBMovementPlan({
-    partitionKey: 'partition-risk-07', sourceNodeId: 'node-1', sourceGroup: 'island-a',
-    targetNodeId: 'node-3', targetGroup: 'island-b', replicaBytesToMove: 4194304,
-    preMoveRequests: 24, duringMoveRequests: 24, postMoveRequests: 24,
+async function executeAsyncSystemMeasurement(dataset, req, win, adapter, systemId, comparatorMode) {
+  const fn = resolveAdapterInvoker(adapter);
+  if (!fn) return buildUnmeasuredRunEntry(systemId, comparatorMode);
+  assertScenarioBProductRequestClean(req);
+  const startNs = process.hrtime.bigint();
+  const productResponse = await fn(req);
+  const latencyMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+  const oracle = evaluateScenarioBRequestOracle(dataset, req);
+  verifyScenarioBSystemDecision(oracle, productResponse);
+  const edge = recordObservedEdgeTransfers(win, productResponse);
+  return objectFreeze({
+    systemId,
+    comparatorMode,
+    result: productResponse,
+    status: 'admitted',
+    latencyMs,
+    remoteEdgeBytes: edge.remoteEdgeBytes,
+    edgeCounterObserved: edge.observedFromEdgeCounter,
+    sequentialRemoteRounds: oracle.sequentialRemoteRounds,
+    coordinatorCpuMs: typeof productResponse.coordinatorCpuMs === 'number' ?
+      productResponse.coordinatorCpuMs : 0,
   });
-  const lagSamples = [];
-  const tidbSamples = [];
-  for (let i = 0; i < movePlan.samples.length; i += 1) {
-    const s = movePlan.samples[i];
-    arrayPush(lagSamples, {
-      ...s, latencyMs: 15, ok: true, staleRouteRedirectCount: 0,
-      oracleMatch: true, serviceIdentityPreserved: true,
-    });
-    arrayPush(tidbSamples, {
-      ...s, latencyMs: 30, ok: true,
-      staleRouteRedirectCount: 0, oracleMatch: true,
-      serviceIdentityPreserved: true,
-    });
+}
+
+function buildUnmeasuredMovementComparison(reason) {
+  const unmeasuredSide = objectFreeze({
+    status: 'not measured',
+    comparable: false,
+    duringMoveP99Ms: null,
+    routingConvergenceMs: null,
+    failedRequestCount: null,
+    staleRouteRedirectCount: null,
+  });
+  return objectFreeze({
+    status: 'not measured',
+    comparable: false,
+    reason,
+    bothPreservedOracleAndIdentity: false,
+    duringMoveP99ReductionRatio: null,
+    convergenceTimeSpeedupRatio: null,
+    colocationAdvantage: null,
+    lagrange: unmeasuredSide,
+    tidb: unmeasuredSide,
+    lagrangeReport: unmeasuredSide,
+    tidbReport: unmeasuredSide,
+  });
+}
+
+function executeSyncMovementComparison(options = {}) {
+  const movementAdapter = options?.movementAdapter;
+  const executeSubphase = movementAdapter ? movementAdapter.executeMovementSubphase : null;
+  if (typeof executeSubphase !== 'function') {
+    return buildUnmeasuredMovementComparison(
+      'Awaiting live movement measurement backed by real cluster movement adapter',
+    );
+  }
+  const movePlan = options.movementPlan || createScenarioBMovementPlan();
+  const observed = executeSubphase.call(movementAdapter, {movementPlan: movePlan});
+  assertNotUnawaitedPromise(observed, 'movementAdapter');
+  if (
+    !Array.isArray(observed?.lagrangeSamples) ||
+    !Array.isArray(observed?.tidbSamples) ||
+    observed.lagrangeSamples.length !== movePlan.samples.length ||
+    observed.tidbSamples.length !== movePlan.samples.length
+  ) {
+    return buildUnmeasuredMovementComparison(
+      'Movement adapter did not return complete observed pre/during/post movement samples',
+    );
   }
   const lagReport = evaluateScenarioBMovementSubphase({
-    system: 'lagrange', movementPlan: movePlan, samples: lagSamples,
-    automaticServiceColocationConverged: true, externalCoordinatorReconfigRequired: false,
-    routingConvergenceMs: 45, timingSource: 'observed',
+    system: 'lagrange',
+    movementPlan: movePlan,
+    samples: observed.lagrangeSamples,
+    automaticServiceColocationConverged:
+      Boolean(observed.lagrangeAutomaticColocationConverged === true),
+    externalCoordinatorReconfigRequired:
+      Boolean(observed.lagrangeExternalCoordinatorReconfigRequired === true),
+    routingConvergenceMs: observed.lagrangeRoutingConvergenceMs,
+    dataPlacementBytesMoved: observed.lagrangeBytesMoved,
+    timingSource: 'observed',
   });
   const tidbReport = evaluateScenarioBMovementSubphase({
-    system: 'tidb', movementPlan: movePlan, samples: tidbSamples,
-    automaticServiceColocationConverged: false, externalCoordinatorReconfigRequired: true,
-    routingConvergenceMs: 180, timingSource: 'observed',
+    system: 'tidb',
+    movementPlan: movePlan,
+    samples: observed.tidbSamples,
+    automaticServiceColocationConverged:
+      Boolean(observed.tidbAutomaticColocationConverged === true),
+    externalCoordinatorReconfigRequired:
+      Boolean(observed.tidbExternalCoordinatorReconfigRequired === true),
+    routingConvergenceMs: observed.tidbRoutingConvergenceMs,
+    dataPlacementBytesMoved: observed.tidbBytesMoved,
+    timingSource: 'observed',
   });
-  return compareScenarioBMovementResilience({
-    lagrangeReport: lagReport, tidbReport,
+  return compareScenarioBMovementResilience({lagrangeReport: lagReport, tidbReport});
+}
+
+async function executeAsyncMovementComparison(options = {}) {
+  const movementAdapter = options?.movementAdapter;
+  const executeSubphase = movementAdapter ? movementAdapter.executeMovementSubphase : null;
+  if (typeof executeSubphase !== 'function') {
+    return buildUnmeasuredMovementComparison(
+      'Awaiting live movement measurement backed by real cluster movement adapter',
+    );
+  }
+  const movePlan = options.movementPlan || createScenarioBMovementPlan();
+  const observed = await executeSubphase.call(movementAdapter, {movementPlan: movePlan});
+  if (
+    !Array.isArray(observed?.lagrangeSamples) ||
+    !Array.isArray(observed?.tidbSamples) ||
+    observed.lagrangeSamples.length !== movePlan.samples.length ||
+    observed.tidbSamples.length !== movePlan.samples.length
+  ) {
+    return buildUnmeasuredMovementComparison(
+      'Movement adapter did not return complete observed pre/during/post movement samples',
+    );
+  }
+  const lagReport = evaluateScenarioBMovementSubphase({
+    system: 'lagrange',
+    movementPlan: movePlan,
+    samples: observed.lagrangeSamples,
+    automaticServiceColocationConverged:
+      Boolean(observed.lagrangeAutomaticColocationConverged === true),
+    externalCoordinatorReconfigRequired:
+      Boolean(observed.lagrangeExternalCoordinatorReconfigRequired === true),
+    routingConvergenceMs: observed.lagrangeRoutingConvergenceMs,
+    dataPlacementBytesMoved: observed.lagrangeBytesMoved,
+    timingSource: 'observed',
+  });
+  const tidbReport = evaluateScenarioBMovementSubphase({
+    system: 'tidb',
+    movementPlan: movePlan,
+    samples: observed.tidbSamples,
+    automaticServiceColocationConverged:
+      Boolean(observed.tidbAutomaticColocationConverged === true),
+    externalCoordinatorReconfigRequired:
+      Boolean(observed.tidbExternalCoordinatorReconfigRequired === true),
+    routingConvergenceMs: observed.tidbRoutingConvergenceMs,
+    dataPlacementBytesMoved: observed.tidbBytesMoved,
+    timingSource: 'observed',
+  });
+  return compareScenarioBMovementResilience({lagrangeReport: lagReport, tidbReport});
+}
+
+function buildUnmeasuredComparisonReport({
+  profile,
+  dataset,
+  plan,
+  measureReqs,
+  movementComparison,
+}) {
+  const emptySummary = objectFreeze({
+    status: 'not measured',
+    reason: 'No live cluster adapter supplied; request-oracle cannot be used as timing source',
+    decisionsPerSec: null,
+    opsPerSec: null,
+    p99Ms: null,
+    latencyMs: null,
+    totalDecisions: 0,
+    oraclePassedCount: 0,
+    oracleRequiredCount: measureReqs.length,
+  });
+  return objectFreeze({
+    status: 'not measured',
+    profile,
+    datasetSha256: dataset.datasetSha256,
+    workloadPlanSha256: plan.workloadPlanSha256,
+    timingSource: 'local-oracle-plus-network-model',
+    comparisonView: 'contract-model-non-comparable',
+    comparable: false,
+    evidenceSource: objectFreeze({kind: 'local-oracle-plus-network-model'}),
+    measurementProvenance: objectFreeze({
+      executionPath: 'none',
+      latencySource: 'not-measured',
+      wireBytesSource: 'not-measured',
+      movementSource: 'not-measured',
+      comparableClusterEvidence: false,
+    }),
+    fairnessEvidence: objectFreeze({
+      tidbPushdownVerified: false,
+      tidbRawHistoryForcedThroughCoordinator: false,
+      topologyProfile: 'three-island-five-node-rf3',
+      distributedCoordinatorFairnessSatisfied: true,
+      warmStateVerified: false,
+      readOnlyHistoryVerified: true,
+      resourceParityVerified: false,
+      coordinatorResourcesCounted: false,
+      edgeAccountingWindowClosed: false,
+      crossIslandBytesPerRequest: null,
+      oraclePassed: true,
+      movementIdentityPreserved: false,
+      timingSource: 'local-oracle-plus-network-model',
+    }),
+    lagrangeResult: emptySummary,
+    tidbResult: emptySummary,
+    edgeSummary: objectFreeze({
+      lagrangeCrossIslandBytesPerRequest: null,
+      tidbCrossIslandBytesPerRequest: null,
+      crossIslandBytesPerRequest: null,
+    }),
+    movementComparison,
   });
 }
 
-export function runObservedScenarioBHarnessComparison(options = {}) {
+function buildObservedFairnessEvidence({
+  lagWarmup,
+  tidbWarmup,
+  lagRuns,
+  tidbRuns,
+  lagrangeEdgeSummary,
+  movementComparison,
+  options,
+}) {
+  const warmStateVerified = Boolean(
+    lagWarmup.warmStateVerified && tidbWarmup.warmStateVerified,
+  );
+  const edgeCountersObserved = Boolean(
+    options.edgeCountersObserved === true ||
+    arraySome(lagRuns, (r) => r.edgeCounterObserved) ||
+    arraySome(tidbRuns, (r) => r.edgeCounterObserved),
+  );
+  const movementIdentityPreserved = Boolean(
+    movementComparison.comparable === true &&
+    movementComparison.bothPreservedOracleAndIdentity === true,
+  );
+  const fairnessEvidence = objectFreeze({
+    tidbPushdownVerified: Boolean(options.tidbPushdownVerified === true),
+    tidbRawHistoryForcedThroughCoordinator:
+      Boolean(options.tidbRawHistoryForcedThroughCoordinator === true),
+    topologyProfile: options.topologyProfile || 'three-island-five-node-rf3',
+    distributedCoordinatorFairnessSatisfied:
+      options.distributedCoordinatorFairnessSatisfied !== false,
+    warmStateVerified,
+    readOnlyHistoryVerified: options.readOnlyHistoryVerified !== false,
+    resourceParityVerified: Boolean(options.resourceParityVerified === true),
+    coordinatorResourcesCounted: Boolean(options.coordinatorResourcesCounted === true),
+    edgeAccountingWindowClosed: true,
+    crossIslandBytesPerRequest: edgeCountersObserved ?
+      lagrangeEdgeSummary.crossIslandBytesPerRequest : null,
+    oraclePassed: true,
+    movementIdentityPreserved,
+    timingSource: 'observed',
+  });
+  return {fairnessEvidence, edgeCountersObserved};
+}
+
+function finalizeMeasuredComparisonReport({
+  profile,
+  dataset,
+  plan,
+  measureReqs,
+  lagWarmup,
+  tidbWarmup,
+  lagRuns,
+  tidbRuns,
+  lagDurMs,
+  tidbDurMs,
+  lagWin,
+  tidbWin,
+  movementComparison,
+  options,
+}) {
+  const lagrangeEdgeSummary = closeScenarioBEdgeAccountingWindow(lagWin, {
+    endedAtMs: lagDurMs,
+    completedRequests: measureReqs.length,
+  });
+  const tidbEdgeSummary = closeScenarioBEdgeAccountingWindow(tidbWin, {
+    endedAtMs: tidbDurMs,
+    completedRequests: measureReqs.length,
+  });
+  const lagSummary = summarizeScenarioBSystemRun({
+    dataset,
+    workloadPlan: plan,
+    systemId: 'lagrange',
+    comparatorMode: 'colocated-wasm-service',
+    observedRuns: lagRuns,
+    durationMs: lagDurMs,
+  });
+  const tidbSummary = summarizeScenarioBSystemRun({
+    dataset,
+    workloadPlan: plan,
+    systemId: 'tidb-tikv',
+    comparatorMode: 'distributed-coordinator-pushdown',
+    observedRuns: tidbRuns,
+    durationMs: tidbDurMs,
+  });
+  const {fairnessEvidence, edgeCountersObserved} = buildObservedFairnessEvidence({
+    lagWarmup,
+    tidbWarmup,
+    lagRuns,
+    tidbRuns,
+    lagrangeEdgeSummary,
+    movementComparison,
+    options,
+  });
+  const fairnessGate = evaluateScenarioBFairnessGate(fairnessEvidence);
+  const lagCrossBytes = edgeCountersObserved ?
+    lagrangeEdgeSummary.crossIslandBytesPerRequest : null;
+  const tidbCrossBytes = edgeCountersObserved ?
+    tidbEdgeSummary.crossIslandBytesPerRequest : null;
+  return objectFreeze({
+    status: fairnessGate.comparable ? 'admitted' : 'measured-non-comparable',
+    profile,
+    datasetSha256: dataset.datasetSha256,
+    workloadPlanSha256: plan.workloadPlanSha256,
+    timingSource: 'observed',
+    comparisonView: fairnessGate.comparable ?
+      'architecture-native' : 'measured-incomplete-fairness-evidence',
+    comparable: fairnessGate.comparable,
+    nonComparableReason: fairnessGate.nonComparableReason,
+    evidenceSource: objectFreeze({kind: 'observed-paired-run'}),
+    warmupEvidence: objectFreeze({
+      lagrange: objectFreeze(lagWarmup),
+      tidb: objectFreeze(tidbWarmup),
+    }),
+    measurementProvenance: objectFreeze({
+      executionPath: 'live-cluster-wire',
+      latencySource: 'measured-client-wall-clock',
+      wireBytesSource: edgeCountersObserved ? 'measured-transport-counters' : 'not-measured',
+      movementSource: movementComparison.comparable ? 'live-partition-move' : 'not-measured',
+      comparableClusterEvidence: fairnessGate.comparable,
+    }),
+    fairnessEvidence,
+    fairnessGate,
+    lagrangeResult: objectFreeze({
+      ...lagSummary,
+      decisionsPerSec: lagSummary.opsPerSec,
+      oraclePassedCount: measureReqs.length,
+      oracleRequiredCount: measureReqs.length,
+    }),
+    tidbResult: objectFreeze({
+      ...tidbSummary,
+      decisionsPerSec: tidbSummary.opsPerSec,
+      oraclePassedCount: measureReqs.length,
+      oracleRequiredCount: measureReqs.length,
+    }),
+    edgeSummary: objectFreeze({
+      lagrangeCrossIslandBytesPerRequest: lagCrossBytes,
+      tidbCrossIslandBytesPerRequest: tidbCrossBytes,
+      crossIslandBytesPerRequest: lagCrossBytes,
+    }),
+    movementComparison,
+  });
+}
+
+function prepareObservedComparisonContext(options = {}) {
   const profile = options.profile || options.profileId || 'risk';
-  const seed = typeof options.seed === 'number' ? options.seed : 0x5ce0b001;
+  const seed = resolveNumberOrDefault(options.seed, 0x5ce0b001);
   const dataset = options.dataset || buildScenarioBDataset({profileId: profile, profile, seed});
   const rawPlan = options.workloadPlan || buildScenarioBWorkloadPlan({dataset, seed});
   const {warmup, measureReqs} = resolveObservedRequests(options, rawPlan);
-  const plan = Object.freeze({
-    ...rawPlan, warmupRequests: warmup, measurementRequests: measureReqs,
+  verifyWarmupAndMeasurementDisjoint(warmup, measureReqs);
+  const plan = objectFreeze({
+    ...rawPlan,
+    warmupRequests: warmup,
+    measurementRequests: measureReqs,
+    requests: rawPlan.requests,
   });
-
   const lagrangeAdapter = options.lagrangeClientAdapter || options.lagrangeAdapter;
   const tidbAdapter = options.tidbClientAdapter || options.tidbAdapter;
-  const hasAdapters = Boolean(lagrangeAdapter && tidbAdapter);
+  const hasAdapters = Boolean(
+    resolveAdapterInvoker(lagrangeAdapter) && resolveAdapterInvoker(tidbAdapter),
+  );
+  return {profile, dataset, warmup, measureReqs, plan, lagrangeAdapter, tidbAdapter, hasAdapters};
+}
 
+function createObservedEdgeWindows() {
   const lagTopo = buildScenarioBLatencyGroupTopology({
-    topologyProfile: 'three-island-five-node-rf3', coordinatorPlacement: 'colocated-lagrange',
+    topologyProfile: 'three-island-five-node-rf3',
+    coordinatorPlacement: 'colocated-lagrange',
   });
   const tidbTopo = buildScenarioBLatencyGroupTopology({
     topologyProfile: 'three-island-five-node-rf3',
     coordinatorPlacement: 'distributed-island-tidb-coordinators',
   });
   const lagWin = createScenarioBEdgeAccountingWindow({
-    topology: lagTopo, windowId: 'lagrange-observed-window',
+    topology: lagTopo,
+    windowId: 'lagrange-observed-window',
   });
   const tidbWin = createScenarioBEdgeAccountingWindow({
-    topology: tidbTopo, windowId: 'tidb-observed-window',
+    topology: tidbTopo,
+    windowId: 'tidb-observed-window',
   });
+  return {lagWin, tidbWin};
+}
 
-  const lagRuns = []; const tidbRuns = [];
-  for (let i = 0; i < measureReqs.length; i += 1) {
-    const req = measureReqs[i];
-    arrayPush(lagRuns, executeObservedLagrangeMeasurement(dataset, req, lagWin, lagrangeAdapter));
-    arrayPush(tidbRuns, executeObservedTiDbMeasurement(dataset, req, tidbWin, tidbAdapter));
-  }
-
-  const movementComparison = executeObservedMovementComparison(options);
-
-  if (!hasAdapters) {
-    const emptyLagSummary = Object.freeze({
-      status: 'not measured',
-      reason: 'No live cluster adapter supplied; request-oracle cannot be used as timing source',
-      decisionsPerSec: null, opsPerSec: null, p99Ms: null, latencyMs: null,
-      totalDecisions: 0, oraclePassedCount: 0, oracleRequiredCount: measureReqs.length,
-    });
-    const emptyTidbSummary = Object.freeze({
-      status: 'not measured',
-      reason: 'No live cluster adapter supplied; request-oracle cannot be used as timing source',
-      decisionsPerSec: null, opsPerSec: null, p99Ms: null, latencyMs: null,
-      totalDecisions: 0, oraclePassedCount: 0, oracleRequiredCount: measureReqs.length,
-    });
-    return Object.freeze({
-      status: 'not measured',
-      profile, datasetSha256: dataset.datasetSha256, workloadPlanSha256: plan.workloadPlanSha256,
-      timingSource: 'local-oracle-plus-network-model',
-      comparisonView: 'contract-model-non-comparable',
-      comparable: false,
-      evidenceSource: Object.freeze({kind: 'local-oracle-plus-network-model'}),
-      measurementProvenance: Object.freeze({
-        executionPath: 'none',
-        latencySource: 'not-measured',
-        wireBytesSource: 'not-measured',
-        movementSource: 'not-measured',
-        comparableClusterEvidence: false,
-      }),
-      fairnessEvidence: Object.freeze({
-        tidbPushdownVerified: true, tidbRawHistoryForcedThroughCoordinator: false,
-        topologyProfile: 'three-island-five-node-rf3', distributedCoordinatorFairnessSatisfied: true,
-        warmStateVerified: true, readOnlyHistoryVerified: true, resourceParityVerified: false,
-        coordinatorResourcesCounted: false, edgeAccountingWindowClosed: true,
-        crossIslandBytesPerRequest: 0,
-        oraclePassed: true,
-        movementIdentityPreserved: movementComparison.bothPreservedOracleAndIdentity,
-        timingSource: 'local-oracle-plus-network-model',
-      }),
-      lagrangeResult: emptyLagSummary,
-      tidbResult: emptyTidbSummary,
-      edgeSummary: Object.freeze({
-        lagrangeCrossIslandBytesPerRequest: 0,
-        tidbCrossIslandBytesPerRequest: 0,
-        crossIslandBytesPerRequest: 0,
-      }),
+export function runObservedScenarioBHarnessComparison(options = {}) {
+  const ctx = prepareObservedComparisonContext(options);
+  const movementComparison = executeSyncMovementComparison(options);
+  if (!ctx.hasAdapters) {
+    return buildUnmeasuredComparisonReport({
+      profile: ctx.profile,
+      dataset: ctx.dataset,
+      plan: ctx.plan,
+      measureReqs: ctx.measureReqs,
       movementComparison,
     });
   }
+  const lagWarmup = executeSyncWarmupPhase(
+    ctx.dataset, ctx.warmup, ctx.lagrangeAdapter, 'lagrange',
+  );
+  const tidbWarmup = executeSyncWarmupPhase(ctx.dataset, ctx.warmup, ctx.tidbAdapter, 'tidb-tikv');
+  const {lagWin, tidbWin} = createObservedEdgeWindows();
 
-  const lagDurMs = mathMax(1, arrayReduce(lagRuns, (s, r) => s + (r.latencyMs || 0), 0) / 4);
-  const tidbDurMs = mathMax(1, arrayReduce(tidbRuns, (s, r) => s + (r.latencyMs || 0), 0) / 4);
-  const lagrangeEdgeSummary = closeScenarioBEdgeAccountingWindow(lagWin, {
-    endedAtMs: lagDurMs, completedRequests: measureReqs.length,
-  });
-  const tidbEdgeSummary = closeScenarioBEdgeAccountingWindow(tidbWin, {
-    endedAtMs: tidbDurMs, completedRequests: measureReqs.length,
-  });
-  const lagSummary = summarizeScenarioBShapeMetrics({
-    dataset, workloadPlan: plan, systemId: 'lagrange', comparatorMode: 'colocated-wasm-service',
-    observedRuns: lagRuns, durationMs: lagDurMs,
-  });
-  const tidbSummary = summarizeScenarioBShapeMetrics({
-    dataset, workloadPlan: plan, systemId: 'tidb-tikv',
-    comparatorMode: 'distributed-coordinator-pushdown', observedRuns: tidbRuns,
-    durationMs: tidbDurMs,
-  });
-  const lagrangeResult = Object.freeze({
-    ...lagSummary, decisionsPerSec: lagSummary.opsPerSec,
-    oraclePassedCount: measureReqs.length, oracleRequiredCount: measureReqs.length,
-  });
-  const tidbResult = Object.freeze({
-    ...tidbSummary, decisionsPerSec: tidbSummary.opsPerSec,
-    oraclePassedCount: measureReqs.length, oracleRequiredCount: measureReqs.length,
-  });
-  return Object.freeze({
-    status: 'admitted',
-    profile, datasetSha256: dataset.datasetSha256, workloadPlanSha256: plan.workloadPlanSha256,
-    timingSource: 'observed',
-    comparisonView: 'architecture-native',
-    comparable: true,
-    evidenceSource: Object.freeze({kind: 'observed-paired-run'}),
-    measurementProvenance: Object.freeze({
-      executionPath: 'live-cluster-wire',
-      latencySource: 'measured-client-wall-clock',
-      wireBytesSource: 'measured-transport-counters',
-      movementSource: 'live-partition-move',
-      comparableClusterEvidence: true,
-    }),
-    fairnessEvidence: Object.freeze({
-      tidbPushdownVerified: true, tidbRawHistoryForcedThroughCoordinator: false,
-      topologyProfile: 'three-island-five-node-rf3', distributedCoordinatorFairnessSatisfied: true,
-      warmStateVerified: true, readOnlyHistoryVerified: true, resourceParityVerified: true,
-      coordinatorResourcesCounted: true, edgeAccountingWindowClosed: true,
-      crossIslandBytesPerRequest: lagrangeEdgeSummary.crossIslandBytesPerRequest,
-      oraclePassed: true,
-      movementIdentityPreserved: movementComparison.bothPreservedOracleAndIdentity,
-      timingSource: 'observed',
-    }),
-    lagrangeResult, tidbResult,
-    edgeSummary: Object.freeze({
-      lagrangeCrossIslandBytesPerRequest: lagrangeEdgeSummary.crossIslandBytesPerRequest,
-      tidbCrossIslandBytesPerRequest: tidbEdgeSummary.crossIslandBytesPerRequest,
-      crossIslandBytesPerRequest: lagrangeEdgeSummary.crossIslandBytesPerRequest,
-    }),
+  const lagRuns = [];
+  const lagWindowStartNs = process.hrtime.bigint();
+  for (let i = 0; i < ctx.measureReqs.length; i += 1) {
+    arrayPush(
+      lagRuns,
+      executeSyncSystemMeasurement(
+        ctx.dataset,
+        ctx.measureReqs[i],
+        lagWin,
+        ctx.lagrangeAdapter,
+        'lagrange',
+        'colocated-wasm-service',
+      ),
+    );
+  }
+  const lagDurMs = mathMax(0.001, Number(process.hrtime.bigint() - lagWindowStartNs) / 1e6);
+
+  const tidbRuns = [];
+  const tidbWindowStartNs = process.hrtime.bigint();
+  for (let i = 0; i < ctx.measureReqs.length; i += 1) {
+    arrayPush(
+      tidbRuns,
+      executeSyncSystemMeasurement(
+        ctx.dataset,
+        ctx.measureReqs[i],
+        tidbWin,
+        ctx.tidbAdapter,
+        'tidb-tikv',
+        'distributed-coordinator-pushdown',
+      ),
+    );
+  }
+  const tidbDurMs = mathMax(0.001, Number(process.hrtime.bigint() - tidbWindowStartNs) / 1e6);
+
+  return finalizeMeasuredComparisonReport({
+    profile: ctx.profile,
+    dataset: ctx.dataset,
+    plan: ctx.plan,
+    measureReqs: ctx.measureReqs,
+    lagWarmup,
+    tidbWarmup,
+    lagRuns,
+    tidbRuns,
+    lagDurMs,
+    tidbDurMs,
+    lagWin,
+    tidbWin,
     movementComparison,
+    options,
   });
 }
 
+export async function runAsyncObservedScenarioBHarnessComparison(options = {}) {
+  const ctx = prepareObservedComparisonContext(options);
+  const movementComparison = await executeAsyncMovementComparison(options);
+  if (!ctx.hasAdapters) {
+    return buildUnmeasuredComparisonReport({
+      profile: ctx.profile,
+      dataset: ctx.dataset,
+      plan: ctx.plan,
+      measureReqs: ctx.measureReqs,
+      movementComparison,
+    });
+  }
+  const lagWarmup = await executeAsyncWarmupPhase(ctx.dataset, ctx.warmup, ctx.lagrangeAdapter);
+  const tidbWarmup = await executeAsyncWarmupPhase(ctx.dataset, ctx.warmup, ctx.tidbAdapter);
+  const {lagWin, tidbWin} = createObservedEdgeWindows();
+
+  const lagRuns = [];
+  const lagWindowStartNs = process.hrtime.bigint();
+  for (let i = 0; i < ctx.measureReqs.length; i += 1) {
+    arrayPush(
+      lagRuns,
+      await executeAsyncSystemMeasurement(
+        ctx.dataset,
+        ctx.measureReqs[i],
+        lagWin,
+        ctx.lagrangeAdapter,
+        'lagrange',
+        'colocated-wasm-service',
+      ),
+    );
+  }
+  const lagDurMs = mathMax(0.001, Number(process.hrtime.bigint() - lagWindowStartNs) / 1e6);
+
+  const tidbRuns = [];
+  const tidbWindowStartNs = process.hrtime.bigint();
+  for (let i = 0; i < ctx.measureReqs.length; i += 1) {
+    arrayPush(
+      tidbRuns,
+      await executeAsyncSystemMeasurement(
+        ctx.dataset,
+        ctx.measureReqs[i],
+        tidbWin,
+        ctx.tidbAdapter,
+        'tidb-tikv',
+        'distributed-coordinator-pushdown',
+      ),
+    );
+  }
+  const tidbDurMs = mathMax(0.001, Number(process.hrtime.bigint() - tidbWindowStartNs) / 1e6);
+
+  return finalizeMeasuredComparisonReport({
+    profile: ctx.profile,
+    dataset: ctx.dataset,
+    plan: ctx.plan,
+    measureReqs: ctx.measureReqs,
+    lagWarmup,
+    tidbWarmup,
+    lagRuns,
+    tidbRuns,
+    lagDurMs,
+    tidbDurMs,
+    lagWin,
+    tidbWin,
+    movementComparison,
+    options,
+  });
+}

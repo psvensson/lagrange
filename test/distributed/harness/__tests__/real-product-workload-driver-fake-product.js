@@ -269,7 +269,7 @@ function applyFault(state, fault, statementId, result, dialect) {
 
 const SNAPSHOT_PATTERN = /^SELECT ([a-z_, ]+) FROM ([a-z_]+) ORDER BY ([a-z_, ]+)$/u;
 const COUNT_PATTERN = /^SELECT COUNT\(\*\) AS row_count FROM ([a-z_]+)$/u;
-const INSERT_BATCH_PATTERN = /^INSERT INTO ([a-z_]+) \(([a-z_,]+)\) VALUES /u;
+const INSERT_BATCH_PATTERN = /^INSERT INTO ([a-z_]+) \(([a-z_, ]+)\) VALUES /u;
 
 function snapshotRows(state, sql) {
   const [, columnText, table, orderText] = SNAPSHOT_PATTERN.exec(sql);
@@ -292,7 +292,7 @@ function snapshotRows(state, sql) {
 
 function loadBatch(state, sql, parameters) {
   const [, table, columnText] = INSERT_BATCH_PATTERN.exec(sql);
-  const columns = stringSplit(columnText, ',');
+  const columns = arrayMap(stringSplit(columnText, ','), (c) => stringTrim(c));
   for (let offset = 0; offset < parameters.length; offset += columns.length) {
     rowsOf(state, table).push(Object.fromEntries(arrayMap(columns,
       (column, index) => [column, parameters[offset + index]])));
@@ -412,8 +412,120 @@ function handleTableMaintenance(state, sql) {
   return null;
 }
 
+function aggregateScenarioBTableRows(state, table, idCol, entityId, flagCol) {
+  const matching = arrayFilter(rowsOf(state, table), (r) => r[idCol] === entityId);
+  let bytesScanned = 0;
+  let sumAmountCents = 0;
+  let sumRiskPoints = 0;
+  let flaggedCount = 0;
+  let crossEntityAlertCount = 0;
+  for (const r of matching) {
+    bytesScanned += Number(r.byte_size || 0);
+    sumAmountCents += Number(r.amount_cents || 0);
+    sumRiskPoints += Number(r.risk_points || 0);
+    if (Number(r[flagCol] || 0) > 0) flaggedCount += 1;
+    if (Number(r.cross_entity_alert || 0) > 0) crossEntityAlertCount += 1;
+  }
+  return {
+    rows_scanned: matching.length,
+    bytes_scanned: bytesScanned,
+    sum_amount_cents: sumAmountCents,
+    sum_risk_points: sumRiskPoints,
+    flagged_count: flaggedCount,
+    cross_entity_alert_count: crossEntityAlertCount,
+  };
+}
+
+function toPlpgsqlStageObject(stageName, entityId, agg) {
+  return {
+    stageName,
+    entityId,
+    rowsScanned: agg.rows_scanned,
+    bytesScanned: agg.bytes_scanned,
+    sumAmountCents: agg.sum_amount_cents,
+    sumRiskPoints: agg.sum_risk_points,
+    flaggedCount: agg.flagged_count,
+    crossEntityAlertCount: agg.cross_entity_alert_count,
+  };
+}
+
+function handleScenarioBPlpgsqlInvoke(state, rawSql, parameters) {
+  state.statements.push(rawSql);
+  const [reqId, accId, merId, devId, relId] = parameters;
+  const acc = aggregateScenarioBTableRows(state, 'account_events', 'account_id', accId, 'flagged');
+  const accScore = acc.sum_risk_points + acc.flagged_count * 25;
+  const stages = [toPlpgsqlStageObject('account', accId, acc)];
+  let actualGraphShape;
+  if (accScore < 1000) {
+    actualGraphShape = 'local-only';
+  } else if (accScore >= 5000 && acc.cross_entity_alert_count > 0) {
+    actualGraphShape = 'fan-out';
+    const mer = aggregateScenarioBTableRows(
+      state, 'merchant_events', 'merchant_id', merId, 'chargeback_flag',
+    );
+    const dev = aggregateScenarioBTableRows(
+      state, 'device_events', 'device_id', devId, 'failed_auth_count',
+    );
+    const rel = aggregateScenarioBTableRows(
+      state, 'related_account_events', 'related_account_id', relId, 'flagged',
+    );
+    stages.push(
+      toPlpgsqlStageObject('merchant', merId, mer),
+      toPlpgsqlStageObject('device', devId, dev),
+      toPlpgsqlStageObject('related-account', relId, rel),
+    );
+  } else {
+    const mer = aggregateScenarioBTableRows(
+      state, 'merchant_events', 'merchant_id', merId, 'chargeback_flag',
+    );
+    stages.push(toPlpgsqlStageObject('merchant', merId, mer));
+    const merScore = mer.sum_risk_points + mer.flagged_count * 25;
+    if (merScore >= 2000) {
+      actualGraphShape = 'sequential';
+      const dev = aggregateScenarioBTableRows(
+        state, 'device_events', 'device_id', devId, 'failed_auth_count',
+      );
+      stages.push(toPlpgsqlStageObject('device', devId, dev));
+    } else {
+      actualGraphShape = 'one-remote-stage';
+    }
+  }
+  return {
+    rows: [{decision_json: {requestId: reqId, actualGraphShape, stages}}],
+    rowCount: 1,
+  };
+}
+
+const SCENARIO_B_PUSHDOWN_TABLES = Object.freeze({
+  account_events: ['account_id', 'flagged'],
+  merchant_events: ['merchant_id', 'chargeback_flag'],
+  device_events: ['device_id', 'failed_auth_count'],
+  related_account_events: ['related_account_id', 'flagged'],
+});
+
+function handleScenarioBStatement(state, normalized, rawSql, parameters) {
+  if (/^CREATE OR REPLACE FUNCTION scenario_b_evaluate_risk_decision/u.test(normalized) ||
+      /^SELECT create_distributed_(?:table|function)\(/u.test(normalized)) {
+    return {rows: [], rowCount: 0};
+  }
+  if (/^SELECT scenario_b_evaluate_risk_decision\(/u.test(normalized)) {
+    return handleScenarioBPlpgsqlInvoke(state, rawSql, parameters);
+  }
+  const pushdown = /FROM (account_events|merchant_events|device_events|related_account_events) WHERE ([a-z_]+) = \?$/u
+    .exec(normalized);
+  if (pushdown) {
+    state.statements.push(rawSql);
+    const [idCol, flagCol] = SCENARIO_B_PUSHDOWN_TABLES[pushdown[1]];
+    const agg = aggregateScenarioBTableRows(state, pushdown[1], idCol, parameters[0], flagCol);
+    return {rows: [agg], rowCount: 1};
+  }
+  return null;
+}
+
 // Statements outside the canonical set: schema, load, snapshot, admin.
-function administrative(state, sql, parameters) {
+function administrative(state, sql, parameters, rawSql = sql) {
+  const scenarioBResult = handleScenarioBStatement(state, sql, rawSql, parameters);
+  if (scenarioBResult) return scenarioBResult;
   if (SNAPSHOT_PATTERN.test(sql)) return {rows: snapshotRows(state, sql)};
   const count = COUNT_PATTERN.exec(sql);
   if (count) return countTable(state, count[1]);
@@ -510,7 +622,8 @@ function createSession(state, fault, dialect, responseDelayMs) {
       const normalized = normalizeSql(sql);
       const statementId = STATEMENT_BY_SQL.get(normalized);
       if (!statementId) {
-        return renderIntegers(administrative(state, normalized, parameters), fault, state.armed);
+        return renderIntegers(administrative(state, normalized, parameters, sql),
+          fault, state.armed);
       }
       state.statements.push(sql);
       const result = HANDLERS[statementId](state, session.tx, parameters);

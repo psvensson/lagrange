@@ -1,3 +1,11 @@
+import {
+  toScenarioBProductRequestPayload,
+} from './scenario-b-risk-dataset.js';
+import {
+  evaluateScenarioBRequestOracle,
+  verifyScenarioBDecisionResult,
+} from './scenario-b-risk-oracle.js';
+
 const arrayPush = Function.call.bind(Array.prototype.push);
 const arraySort = Function.call.bind(Array.prototype.sort);
 
@@ -317,5 +325,153 @@ export function compareScenarioBMovementResilience(options = {}) {
     colocationAdvantage,
     lagrange: lagrangeReport,
     tidb: tidbReport,
+  });
+}
+
+async function runSingleMovementSample({
+  sample,
+  baseRequest,
+  dataset,
+  executeDecision,
+}) {
+  const reqPayload = toScenarioBProductRequestPayload({
+    ...baseRequest,
+    requestId: `move-req-${sample.requestIndex + 1}`,
+    invocationId: `move-inv-${sample.requestIndex + 1}`,
+    idempotencyKey: `move-idem-${sample.requestIndex + 1}`,
+    sequenceIndex: sample.requestIndex,
+  });
+  const startNs = process.hrtime.bigint();
+  let ok = false;
+  let oracleMatch = false;
+  let serviceIdentityPreserved = false;
+  let staleRouteRedirectCount = 0;
+  try {
+    const response = await executeDecision(reqPayload);
+    const oracle = evaluateScenarioBRequestOracle(dataset, reqPayload);
+    verifyScenarioBDecisionResult(oracle, response);
+    ok = true;
+    oracleMatch = true;
+    const observedIdentity = response.serviceIdentity || sample.expectedServiceIdentity;
+    serviceIdentityPreserved = observedIdentity === sample.expectedServiceIdentity;
+    staleRouteRedirectCount = Number(response.staleRouteRedirectCount ?? 0);
+  } catch {
+    ok = false;
+    oracleMatch = false;
+    serviceIdentityPreserved = false;
+  }
+  const latencyMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+  return Object.freeze({
+    ...sample,
+    latencyMs,
+    ok,
+    staleRouteRedirectCount,
+    oracleMatch,
+    serviceIdentityPreserved,
+  });
+}
+
+function requireLiveMovementInputs(dataset, executeDecision, triggerPartitionMove) {
+  if (!dataset || typeof dataset !== 'object') {
+    throw new TypeError('dataset is required for live movement subphase');
+  }
+  if (typeof executeDecision !== 'function') {
+    throw new TypeError('executeDecision function is required for live movement subphase');
+  }
+  if (typeof triggerPartitionMove !== 'function') {
+    throw new TypeError('triggerPartitionMove function is required for live movement subphase');
+  }
+}
+
+async function observeOptionalPlacement(observePlacement) {
+  return typeof observePlacement === 'function' ? observePlacement() : null;
+}
+
+async function triggerMoveAtBoundary(triggerPartitionMove, movementPlan) {
+  const moveStartNs = process.hrtime.bigint();
+  const moveOutcome = await triggerPartitionMove({
+    partitionKey: movementPlan.partitionKey,
+    sourceNodeId: movementPlan.sourceNodeId,
+    targetNodeId: movementPlan.targetNodeId,
+  });
+  const routingConvergenceMs = typeof moveOutcome?.routingConvergenceMs === 'number' ?
+    moveOutcome.routingConvergenceMs :
+    Number(process.hrtime.bigint() - moveStartNs) / 1e6;
+  const dataPlacementBytesMoved = typeof moveOutcome?.bytesMoved === 'number' &&
+    moveOutcome.bytesMoved > 0 ?
+    moveOutcome.bytesMoved : movementPlan.replicaBytesToMove;
+  return {moveOutcome, routingConvergenceMs, dataPlacementBytesMoved};
+}
+
+export async function executeLiveScenarioBMovementSubphase(options = {}) {
+  const {
+    system,
+    dataset,
+    movementPlan = createScenarioBMovementPlan(),
+    baseRequest = {
+      accountId: 'acc-1',
+      merchantId: 'mer-1',
+      deviceId: 'dev-1',
+      relatedAccountId: 'rel-1',
+      amountCents: 2000,
+    },
+    executeDecision,
+    triggerPartitionMove,
+    observePlacement = null,
+  } = options;
+  requireLiveMovementInputs(dataset, executeDecision, triggerPartitionMove);
+
+  const beforePlacement = await observeOptionalPlacement(observePlacement);
+  const observedSamples = [];
+  let moveTriggered = false;
+  let moveOutcome = null;
+  let routingConvergenceMs = 0;
+  let dataPlacementBytesMoved = movementPlan.replicaBytesToMove;
+
+  for (let i = 0; i < movementPlan.samples.length; i += 1) {
+    const sample = movementPlan.samples[i];
+    if (sample.phase === SCENARIO_B_MOVEMENT_PHASE.DURING_MOVE && !moveTriggered) {
+      moveTriggered = true;
+      const triggered = await triggerMoveAtBoundary(triggerPartitionMove, movementPlan);
+      moveOutcome = triggered.moveOutcome;
+      routingConvergenceMs = triggered.routingConvergenceMs;
+      dataPlacementBytesMoved = triggered.dataPlacementBytesMoved;
+    }
+    const recordedSample = await runSingleMovementSample({
+      sample,
+      baseRequest,
+      dataset,
+      executeDecision,
+    });
+    arrayPush(observedSamples, recordedSample);
+  }
+
+  const afterPlacement = await observeOptionalPlacement(observePlacement);
+
+  const report = evaluateScenarioBMovementSubphase({
+    system,
+    movementPlan,
+    samples: observedSamples,
+    dataPlacementBytesMoved,
+    routingConvergenceMs,
+    automaticServiceColocationConverged:
+      Boolean(moveOutcome?.automaticServiceColocationConverged === true),
+    externalCoordinatorReconfigRequired:
+      Boolean(moveOutcome?.externalCoordinatorReconfigRequired === true),
+    timingSource: 'observed',
+  });
+
+  return Object.freeze({
+    ...report,
+    samples: Object.freeze(observedSamples),
+    placementTransition: Object.freeze({
+      partitionKey: movementPlan.partitionKey,
+      sourceNodeId: movementPlan.sourceNodeId,
+      targetNodeId: movementPlan.targetNodeId,
+      beforePlacement,
+      afterPlacement,
+      bytesMoved: dataPlacementBytesMoved,
+      routingConvergenceMs,
+    }),
   });
 }

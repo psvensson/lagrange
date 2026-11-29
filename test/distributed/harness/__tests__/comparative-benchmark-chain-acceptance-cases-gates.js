@@ -305,13 +305,21 @@ function assertDispatch(claim, {output, product, refusal}) {
       output.plan.operationSliceDigest, `${label}: the planned slice was executed`);
     return;
   }
-  assert.deepEqual(product.state.statements, [], `${label}: no substitute statement`);
   if (claim.scenario === 'scenarioB') {
-    assert.equal(output.dispatch.status, claim.targetId === LAGRANGE ?
-      BENCHMARK_DISPATCH_STATUS.BLOCKED : BENCHMARK_DISPATCH_STATUS.UNSUPPORTED, label);
-    assert.equal(output.dispatch.family, BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RISK_DECISION);
-    assert.equal(output.observations, null, label);
-  } else if (claim.scenario === 'scenarioC') {
+    if (claim.subkind === 'phase-breakdown') {
+      assert.equal(output.dispatch.status, BENCHMARK_DISPATCH_STATUS.UNSUPPORTED, label);
+      assert.equal(output.observations, null, label);
+    } else {
+      assert.equal(refusal, null, `${label}: ${refusal?.message}`);
+      assert.equal(output.dispatch.status, BENCHMARK_DISPATCH_STATUS.EXECUTED, label);
+      assert.equal(output.dispatch.family, BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RISK_DECISION);
+      assert.equal(output.observations.executedOperationsDigest,
+        output.plan.operationSliceDigest, `${label}: the planned slice was executed`);
+    }
+    return;
+  }
+  assert.deepEqual(product.state.statements, [], `${label}: no substitute statement`);
+  if (claim.scenario === 'scenarioC') {
     assert.equal(output.dispatch.status, BENCHMARK_DISPATCH_STATUS.UNSUPPORTED, label);
     assert.equal(output.dispatch.family,
       BENCHMARK_OPERATION_FAMILY.SCENARIO_C_STREAMING_FEATURE);

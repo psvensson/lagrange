@@ -1,13 +1,15 @@
 /**
  * The frozen manifest a comparative-benchmark campaign runs from, written and
  * digested BEFORE any run: targets x scenario x subkind x offered rate x
- * repetition in the counter-balanced order of the paired sweep owner
- * (oltp-paired-sweep-plan.js), with every dataset/plan/profile digest taken
- * from the canonical owners (never a label hash, D15), the warm-up and the
- * SLO. Runs carry only those plan variables: claims without execution
- * (Scenario B/C, scale-out, partition, movement, RTT, recovery, backfill) are
- * declared by stream A's coverage manifest (comparative-coverage-manifest.js)
- * as not-measured/blocked cells, never as knobs on a run (D12, D22).
+ * repetition in the counter-balanced order of the paired sweep owner, with
+ * every dataset/plan/profile digest taken from the canonical owners (never a
+ * label hash, D15), the warm-up and the SLO.
+ *
+ * Separates exact configuration identity (`targetId` / `configurationId`) from
+ * engine/system family (`system` / `engineFamily`) and `executionMode` through
+ * `scenario-b-configuration-registry.js`, so multi-configuration campaigns
+ * (e.g. all 4 PostgreSQL deployments or all 14 configurations) run without
+ * colliding on engine family.
  */
 import {createHash} from 'node:crypto';
 
@@ -37,6 +39,7 @@ import {
   buildScenarioAPairedSweepPlan,
 } from './oltp-paired-sweep-plan.js';
 import {
+  arrayEvery,
   arrayIncludes,
   arrayIsArray,
   arrayMap,
@@ -45,15 +48,27 @@ import {
   stringPadStart,
   stringTrim,
 } from './real-product-captured-intrinsics.js';
+
+const arraySlice = Function.call.bind(Array.prototype.slice);
 import {COMPARATIVE_TARGET} from './real-product-cluster-deployers.js';
 import {
   DEFAULT_READINESS,
   RUN_CLASS,
   requireCampaignId,
 } from './real-product-deployment-contract.js';
+import {
+  getScenarioBConfiguration,
+  isKnownScenarioBTargetId,
+} from './scenario-b-configuration-registry.js';
+import {
+  SCENARIO_B_SEMANTIC_PROFILE,
+  SCENARIO_B_SEMANTIC_PROFILE_DIGEST,
+  describeScenarioBWorkloadIdentity,
+} from './scenario-b-run.js';
 
 const MANIFEST_SCHEMA = 'lagrange-comparative-campaign-manifest/v1';
 const SCENARIO_A = 'scenarioA';
+const SCENARIO_B = 'scenarioB';
 const RUN_ORDINAL_WIDTH = 3;
 
 const SMOKE_WORKLOAD_PROFILE =
@@ -62,8 +77,14 @@ const CAPACITY_WORKLOAD_PROFILE =
   BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_A_OLTP];
 const RESEARCH_WORKLOAD_PROFILE =
   BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_A_RESEARCH];
+const SCENARIO_B_SMOKE_WORKLOAD_PROFILE =
+  BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_B_SMOKE];
+const SCENARIO_B_CAPACITY_WORKLOAD_PROFILE =
+  BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RISK_DECISION];
+
 const PLAN_KIND = Object.freeze({SMOKE: 'smoke', CAPACITY: 'capacity', RESEARCH: 'research'});
 const SMOKE_EXECUTION_ORDER = 'recorded-not-counterbalanced';
+const COUNTERBALANCED_EXECUTION_ORDER = 'alternate-rate-direction-and-rotate-configuration-order';
 const STRATEGY_TRANSITION_KIND = Object.freeze({
   FRESH_DEPLOYMENT: 'fresh-deployment',
   RETAINED_PROCESS: 'retained-process',
@@ -71,20 +92,16 @@ const STRATEGY_TRANSITION_KIND = Object.freeze({
 const GROUP_ORDINAL_PREFIX = 'g';
 const MIN_TRIALS = 1;
 
-// A smoke campaign is not a comparison: one run per arm at one offered rate,
-// in the recorded order of its targets (not counter-balanced), no sweep plan.
 const COMPARATIVE_SMOKE_PROFILE = Object.freeze({
   id: 'comparative-smoke-v2',
   supersedes: 'comparative-smoke-v1',
   supersededBecause: 'v1 ran the capacity sweep shape (36 fresh deployments) for a smoke',
   kind: PLAN_KIND.SMOKE,
+  scenario: SCENARIO_A,
   comparable: false,
   runClass: RUN_CLASS.SMOKE,
   profileClass: BENCHMARK_PROFILE_CLASS.SMOKE,
   offeredRatePerSec: 5,
-  // The smoke claim of stream A's coverage manifest (scenarioA/smoke, smoke
-  // targets lagrange, tidb-tikv, pg-single-primary) and the workload
-  // dispatch's smoke family share the subkind; the dispatch owns the workload.
   subkind: 'smoke',
   workloadSubkind: 'smoke',
   workloadProfileId: SMOKE_WORKLOAD_PROFILE.id,
@@ -93,12 +110,6 @@ const COMPARATIVE_SMOKE_PROFILE = Object.freeze({
   workload: SMOKE_WORKLOAD_PROFILE.workload,
 });
 
-// A research campaign measures one product on one substrate: one run per
-// target at one offered rate, one fresh deployment per run, never comparable,
-// never admissible and never published (the admission reason and the store
-// refusal). The workload is the smoke configuration, frozen in the plan.
-// A research run's formation time is a measurement, not a gate: the plan declares the
-// wait. The default is the shared comparative deadline; the bound keeps a campaign finite.
 const MS_PER_SECOND = 1000;
 const DEFAULT_FORMATION_WAIT_SECONDS = DEFAULT_READINESS.formationDeadlineMs / MS_PER_SECOND;
 const MAX_FORMATION_WAIT_SECONDS = 1800;
@@ -106,6 +117,7 @@ const MAX_FORMATION_WAIT_SECONDS = 1800;
 const COMPARATIVE_RESEARCH_PROFILE = Object.freeze({
   id: 'comparative-research-v1',
   kind: PLAN_KIND.RESEARCH,
+  scenario: SCENARIO_A,
   comparable: false,
   runClass: RUN_CLASS.PUBLISHABLE,
   profileClass: BENCHMARK_PROFILE_CLASS.RESEARCH,
@@ -119,11 +131,10 @@ const COMPARATIVE_RESEARCH_PROFILE = Object.freeze({
   workload: SMOKE_WORKLOAD_PROFILE.workload,
 });
 
-// A capacity campaign compares: the v2 paired sweep (counter-balanced system
-// order and rate direction, balanced repetitions) over the capacity family.
 const COMPARATIVE_CAPACITY_PROFILE = Object.freeze({
   id: 'comparative-capacity-v1',
   kind: PLAN_KIND.CAPACITY,
+  scenario: SCENARIO_A,
   comparable: true,
   runClass: RUN_CLASS.PUBLISHABLE,
   profileClass: 'capacity',
@@ -139,11 +150,57 @@ const COMPARATIVE_CAPACITY_PROFILE = Object.freeze({
   }),
 });
 
-/**
- * The research profile with a declared formation wait, or a refusal.
- * @param {number} seconds whole seconds, 1 to MAX_FORMATION_WAIT_SECONDS
- * @return {Object} the frozen profile
- */
+const COMPARATIVE_SCENARIO_B_SMOKE_PROFILE = Object.freeze({
+  id: 'comparative-scenario-b-smoke-v1',
+  kind: PLAN_KIND.SMOKE,
+  scenario: SCENARIO_B,
+  comparable: false,
+  runClass: RUN_CLASS.SMOKE,
+  profileClass: BENCHMARK_PROFILE_CLASS.SMOKE,
+  offeredRatePerSec: 10,
+  subkind: 'smoke',
+  workloadSubkind: 'smoke',
+  workloadProfileId: SCENARIO_B_SMOKE_WORKLOAD_PROFILE.id,
+  campaignBudgetMinutes: 60,
+  slo: Object.freeze({p99Ms: 100, maxErrorRate: 0.01}),
+  workload: SCENARIO_B_SMOKE_WORKLOAD_PROFILE.workload,
+});
+
+const COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE = Object.freeze({
+  id: 'comparative-scenario-b-capacity-v1',
+  kind: PLAN_KIND.CAPACITY,
+  scenario: SCENARIO_B,
+  comparable: true,
+  runClass: RUN_CLASS.PUBLISHABLE,
+  profileClass: BENCHMARK_PROFILE_CLASS.CAPACITY,
+  subkind: 'fan-out',
+  workloadSubkind: 'fan-out',
+  workloadProfileId: SCENARIO_B_CAPACITY_WORKLOAD_PROFILE.id,
+  campaignBudgetMinutes: 240,
+  slo: Object.freeze({p99Ms: 100, maxErrorRate: 0.01}),
+  workload: Object.freeze({
+    ...SCENARIO_B_CAPACITY_WORKLOAD_PROFILE.workload,
+    targetGraphShape: 'fan-out',
+  }),
+  sweep: Object.freeze({
+    comparisonView: COMPARISON_VIEW.ARCHITECTURE_NATIVE,
+    offeredRatesPerSec: Object.freeze([20, 50]),
+  }),
+});
+
+function scenarioBProfileForShape(shape, baseProfile = COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE) {
+  return Object.freeze({
+    ...baseProfile,
+    id: `${baseProfile.id}-${shape}`,
+    subkind: shape,
+    workloadSubkind: shape,
+    workload: Object.freeze({
+      ...baseProfile.workload,
+      targetGraphShape: shape,
+    }),
+  });
+}
+
 function researchProfileWithFormationWait(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_FORMATION_WAIT_SECONDS) {
     throw new Error('the formation wait is whole seconds from 1 to ' +
@@ -152,15 +209,11 @@ function researchProfileWithFormationWait(seconds) {
   return Object.freeze({...COMPARATIVE_RESEARCH_PROFILE, formationWaitSeconds: seconds});
 }
 
-/**
- * A research profile that declares the product source it tests (the plan then carries it).
- * @param {Object} profile a research profile
- * @param {{declaredCommit: string, sourceFingerprintExpected: string}} product
- * @return {Object} the frozen profile
- */
 function researchProfileWithProduct(profile, {declaredCommit, sourceFingerprintExpected}) {
-  return Object.freeze({...profile, product: Object.freeze({declaredCommit,
-    sourceFingerprintExpected})});
+  return Object.freeze({
+    ...profile,
+    product: Object.freeze({declaredCommit, sourceFingerprintExpected}),
+  });
 }
 
 function normalizeStrategyParameters(strategyId, rawParams) {
@@ -312,13 +365,6 @@ function normalizeResearchSessionOptions(
   };
 }
 
-/**
- * A research profile configured for a multi-trial warm-cluster experiment session
- * or custom research load controls.
- * @param {Object} profileOrOptions a research profile or session options
- * @param {Object} [maybeOptions]
- * @return {Object} the frozen profile
- */
 function researchProfileWithSession(profileOrOptions, maybeOptions) {
   const hasProfile = Boolean(profileOrOptions && typeof profileOrOptions === 'object' &&
     profileOrOptions.kind === PLAN_KIND.RESEARCH);
@@ -335,18 +381,15 @@ function researchProfileWithSession(profileOrOptions, maybeOptions) {
   });
 }
 
-/**
- * The readiness budget a plan's formation wait gives the one readiness owner: the
- * wall-clock deadline of the formation and as many attempts as the deadline holds at
- * the shared poll interval (so a single stage may use the whole wait).
- * @param {number} seconds the plan's formationWaitSeconds
- * @return {{formationDeadlineMs: number, attempts: number}}
- */
 function researchReadinessBudget(seconds) {
   const formationDeadlineMs = seconds * MS_PER_SECOND;
-  return {formationDeadlineMs,
-    attempts: Math.max(DEFAULT_READINESS.attempts,
-      Math.ceil(formationDeadlineMs / DEFAULT_READINESS.intervalMs))};
+  return {
+    formationDeadlineMs,
+    attempts: Math.max(
+      DEFAULT_READINESS.attempts,
+      Math.ceil(formationDeadlineMs / DEFAULT_READINESS.intervalMs),
+    ),
+  };
 }
 
 function canonicalJson(value) {
@@ -379,43 +422,84 @@ function requireTargets(targets) {
   if (!Array.isArray(targets) || targets.length === 0) {
     throw new Error('a comparative campaign needs at least one target');
   }
+  const seen = new Set();
   for (const target of targets) {
-    if (!arrayIncludes(known, target)) throw new Error(`unknown comparative target ${target}`);
+    if (!arrayIncludes(known, target) && !isKnownScenarioBTargetId(target)) {
+      throw new Error(`unknown comparative target ${target}`);
+    }
+    if (seen.has(target)) {
+      throw new Error(`comparative campaign contains duplicate configuration target ${target}`);
+    }
+    seen.add(target);
   }
-  return [...new Set(targets)];
+  return [...targets];
 }
 
-// The comparison system each target's arm runs (the sweep owner's and the
-// workload dispatch's vocabulary). Two PostgreSQL arms in one campaign would
-// be one system twice; the sweep owner refuses that.
-const SYSTEM_OF_TARGET = Object.freeze({
-  [COMPARATIVE_TARGET.LAGRANGE]: OLTP_PAIRED_SWEEP_SYSTEM.LAGRANGE,
-  [COMPARATIVE_TARGET.TIDB_TIKV]: OLTP_PAIRED_SWEEP_SYSTEM.TIDB_TIKV,
-  [COMPARATIVE_TARGET.PG_SINGLE_PRIMARY]: OLTP_PAIRED_SWEEP_SYSTEM.POSTGRESQL,
-  [COMPARATIVE_TARGET.PG_SYNC_STANDBY_HA]: OLTP_PAIRED_SWEEP_SYSTEM.POSTGRESQL,
-});
-
-// Every system leads equally often and both rate directions are equally
-// represented (the sweep owner's rule): the smallest such repetition count.
-function minimumRepetitions(systemCount) {
-  return systemCount % 2 === 0 ? systemCount : systemCount * 2;
+function systemOfTarget(targetId) {
+  return getScenarioBConfiguration(targetId).systemId;
 }
 
-// The digests of the canonical owners, without a sweep plan (smoke).
-function smokePlanOf(profile, systems) {
+function minimumRepetitions(count) {
+  return count % 2 === 0 ? count : count * 2;
+}
+
+function resolveScenarioOfProfile(profile) {
+  return profile?.scenario === SCENARIO_B ? SCENARIO_B : SCENARIO_A;
+}
+
+function resolvePlanDigestsAndWorkload(profile, scenario) {
+  if (scenario === SCENARIO_B) {
+    const identity = describeScenarioBWorkloadIdentity(profile.workload, profile.workloadSubkind);
+    return {
+      datasetDigest: sha(identity.datasetDigest),
+      workloadPlanDigest: sha(identity.workloadPlanDigest),
+      measurementPlanDigest: sha(identity.measurementPlanDigest),
+      semanticProfileId: SCENARIO_B_SEMANTIC_PROFILE.id,
+      semanticProfileDigest: sha(SCENARIO_B_SEMANTIC_PROFILE_DIGEST),
+      effectiveWorkload: identity.workload,
+    };
+  }
   const workloadPlan = buildOltpBaselinePlan(profile.workload);
   return {
-    sweepProfileId: null, sweepPlanDigest: null, executionOrder: SMOKE_EXECUTION_ORDER,
     datasetDigest: sha(hashOltpBaselineDataset(buildOltpBaselineDataset(profile.workload))),
     workloadPlanDigest: benchmarkCanonicalDigest(workloadPlan),
     measurementPlanDigest: sha(hashOltpBaselineMeasurementPlan(workloadPlan)),
     semanticProfileId: OLTP_SCENARIO_A_SEMANTIC_PROFILE.id,
     semanticProfileDigest: sha(hashScenarioASemanticProfile()),
-    openLoopProfileId: OLTP_OPEN_LOOP_PROFILE.id, retryPolicyId: OLTP_PAIRED_RETRY_POLICY.id,
-    workloadProfileId: profile.workloadProfileId, systems, profileClass: profile.profileClass,
-    slo: profile.slo, workload: profile.workload,
-    warmup: {operationsPerWorker: profile.workload.warmupOperationsPerWorker,
-      beforeMeasurement: true},
+    effectiveWorkload: profile.workload,
+  };
+}
+
+function smokePlanOf(profile, systems) {
+  const scenario = resolveScenarioOfProfile(profile);
+  const {
+    datasetDigest,
+    workloadPlanDigest,
+    measurementPlanDigest,
+    semanticProfileId,
+    semanticProfileDigest,
+    effectiveWorkload,
+  } = resolvePlanDigestsAndWorkload(profile, scenario);
+  return {
+    sweepProfileId: null,
+    sweepPlanDigest: null,
+    executionOrder: SMOKE_EXECUTION_ORDER,
+    datasetDigest,
+    workloadPlanDigest,
+    measurementPlanDigest,
+    semanticProfileId,
+    semanticProfileDigest,
+    openLoopProfileId: OLTP_OPEN_LOOP_PROFILE.id,
+    retryPolicyId: OLTP_PAIRED_RETRY_POLICY.id,
+    workloadProfileId: profile.workloadProfileId,
+    systems,
+    profileClass: profile.profileClass,
+    slo: profile.slo,
+    workload: effectiveWorkload,
+    warmup: {
+      operationsPerWorker: effectiveWorkload.warmupOperationsPerWorker,
+      beforeMeasurement: true,
+    },
     ...(profile.formationWaitSeconds === undefined ? {} :
       {formationWaitSeconds: profile.formationWaitSeconds}),
     ...(profile.product === undefined ? {} : {product: profile.product}),
@@ -423,12 +507,21 @@ function smokePlanOf(profile, systems) {
 }
 
 function runOf({campaignId, profile, targetId, offeredRatePerSec, repetition, orderIndex}) {
-  return {runId: `${campaignId}-r${stringPadStart(String(orderIndex + 1),
-    RUN_ORDINAL_WIDTH, '0')}`,
-  claimKey: `${targetId}/${SCENARIO_A}/${profile.subkind}/${offeredRatePerSec}/${repetition}`,
-  targetId, system: SYSTEM_OF_TARGET[targetId], scenario: SCENARIO_A,
-  subkind: profile.subkind, workloadSubkind: profile.workloadSubkind,
-  offeredRatePerSec, repetition, orderIndex, freshDeployment: true};
+  const scenario = resolveScenarioOfProfile(profile);
+  const cfg = getScenarioBConfiguration(targetId);
+  return {
+    runId: `${campaignId}-r${stringPadStart(String(orderIndex + 1), RUN_ORDINAL_WIDTH, '0')}`,
+    claimKey: `${targetId}/${scenario}/${profile.subkind}/${offeredRatePerSec}/${repetition}`,
+    targetId,
+    system: cfg.systemId,
+    scenario,
+    subkind: profile.subkind,
+    workloadSubkind: profile.workloadSubkind,
+    offeredRatePerSec,
+    repetition,
+    orderIndex,
+    freshDeployment: true,
+  };
 }
 
 function appendResearchTargetRuns({runs, campaignId, profile, targetId, groupIndex}) {
@@ -440,15 +533,27 @@ function appendResearchTargetRuns({runs, campaignId, profile, targetId, groupInd
   const trialCount = session.trials ?? (strategies ? strategies.length : MIN_TRIALS);
   const isSession = trialCount > MIN_TRIALS || strategies !== null;
   if (!isSession) {
-    runs.push(runOf({campaignId, profile, targetId, repetition: MIN_TRIALS,
-      offeredRatePerSec: profile.offeredRatePerSec, orderIndex: runs.length}));
+    runs.push(runOf({
+      campaignId,
+      profile,
+      targetId,
+      repetition: MIN_TRIALS,
+      offeredRatePerSec: profile.offeredRatePerSec,
+      orderIndex: runs.length,
+    }));
     return;
   }
   const groupOrdinal = stringPadStart(String(groupIndex + 1), RUN_ORDINAL_WIDTH, '0');
   const deploymentGroup = `${campaignId}-${targetId}-${GROUP_ORDINAL_PREFIX}${groupOrdinal}`;
   for (let trialIndex = MIN_TRIALS; trialIndex <= trialCount; trialIndex += 1) {
-    const base = runOf({campaignId, profile, targetId, repetition: trialIndex,
-      offeredRatePerSec: profile.offeredRatePerSec, orderIndex: runs.length});
+    const base = runOf({
+      campaignId,
+      profile,
+      targetId,
+      repetition: trialIndex,
+      offeredRatePerSec: profile.offeredRatePerSec,
+      orderIndex: runs.length,
+    });
     const strategyEntry = strategies ?
       strategies[(trialIndex - 1) % strategies.length] : null;
     const transitionKind = trialIndex === MIN_TRIALS ?
@@ -489,9 +594,116 @@ function planOf(sweep, profile) {
     profileClass: profile.profileClass,
     slo: identity.slo,
     workload: profile.workload,
-    warmup: {operationsPerWorker: profile.workload.warmupOperationsPerWorker,
-      beforeMeasurement: sweep.profile.warmupBeforeMeasurement},
+    warmup: {
+      operationsPerWorker: profile.workload.warmupOperationsPerWorker,
+      beforeMeasurement: sweep.profile.warmupBeforeMeasurement,
+    },
   };
+}
+
+function rotateOrder(items, repetitionIndex) {
+  const shift = repetitionIndex % items.length;
+  return [...arraySlice(items, shift), ...arraySlice(items, 0, shift)];
+}
+
+function rateDirectionOrder(rates, repetitionIndex) {
+  if (repetitionIndex % 2 === 0) return [...rates];
+  const reversed = [];
+  for (let i = rates.length - 1; i >= 0; i -= 1) {
+    reversed.push(rates[i]);
+  }
+  return reversed;
+}
+
+function buildMultiConfigurationCapacityPlanAndRuns({campaignId, profile, selected, systems}) {
+  const scenario = resolveScenarioOfProfile(profile);
+  const repetitions = minimumRepetitions(selected.length);
+  const rates = [...(profile.sweep?.offeredRatesPerSec || [5, 10])];
+  const comparisonView = profile.sweep?.comparisonView || COMPARISON_VIEW.ARCHITECTURE_NATIVE;
+  const runs = [];
+
+  for (let repIdx = 0; repIdx < repetitions; repIdx += 1) {
+    const orderedRates = rateDirectionOrder(rates, repIdx);
+    const orderedTargets = rotateOrder(selected, repIdx);
+    for (const offeredRatePerSec of orderedRates) {
+      for (const targetId of orderedTargets) {
+        runs.push(runOf({
+          campaignId,
+          profile,
+          targetId,
+          repetition: repIdx + 1,
+          offeredRatePerSec,
+          orderIndex: runs.length,
+        }));
+      }
+    }
+  }
+
+  const {
+    datasetDigest,
+    workloadPlanDigest,
+    measurementPlanDigest,
+    semanticProfileId,
+    semanticProfileDigest,
+    effectiveWorkload,
+  } = resolvePlanDigestsAndWorkload(profile, scenario);
+
+  const sweepProfileId = scenario === SCENARIO_B ?
+    'scenario-b-multi-config-paired-sweep-v1' :
+    'scenario-a-multi-config-paired-sweep-v1';
+  const sweepIdentity = {
+    profileId: sweepProfileId,
+    configurations: selected,
+    systems,
+    comparisonView,
+    offeredRatesPerSec: rates,
+    repetitions,
+    slo: profile.slo,
+    datasetDigest,
+    workloadPlanDigest,
+    measurementPlanDigest,
+    semanticProfileId,
+    semanticProfileDigest,
+    openLoopProfileId: OLTP_OPEN_LOOP_PROFILE.id,
+    retryPolicyId: OLTP_PAIRED_RETRY_POLICY.id,
+  };
+  const sweepPlanDigest = sha(
+    createHash('sha256').update(canonicalJson(sweepIdentity)).digest('hex'),
+  );
+
+  const plan = {
+    sweepProfileId,
+    sweepPlanDigest,
+    executionOrder: COUNTERBALANCED_EXECUTION_ORDER,
+    datasetDigest,
+    workloadPlanDigest,
+    measurementPlanDigest,
+    semanticProfileId,
+    semanticProfileDigest,
+    openLoopProfileId: OLTP_OPEN_LOOP_PROFILE.id,
+    retryPolicyId: OLTP_PAIRED_RETRY_POLICY.id,
+    comparisonView,
+    workloadProfileId: profile.workloadProfileId,
+    systems,
+    configurations: selected,
+    profileClass: profile.profileClass,
+    slo: profile.slo,
+    workload: effectiveWorkload,
+    warmup: {
+      operationsPerWorker: effectiveWorkload.warmupOperationsPerWorker,
+      beforeMeasurement: true,
+    },
+  };
+  return {plan, runs};
+}
+
+function canUseLegacyScenarioASweep(profile, selected, systems) {
+  const scenario = resolveScenarioOfProfile(profile);
+  if (scenario !== SCENARIO_A) return false;
+  if (selected.length < 2) return false;
+  if (new Set(systems).size !== systems.length) return false;
+  const knownSweepSystems = Object.values(OLTP_PAIRED_SWEEP_SYSTEM);
+  return arrayEvery(systems, (s) => arrayIncludes(knownSweepSystems, s));
 }
 
 /**
@@ -501,16 +713,19 @@ function planOf(sweep, profile) {
 function buildComparativeCampaignManifest({campaignId, profile, targets}) {
   requireCampaignId(campaignId);
   const selected = requireTargets(targets);
-  const systems = arrayMap(selected, (target) => SYSTEM_OF_TARGET[target]);
-  if (new Set(systems).size !== systems.length) {
-    throw new Error('Scenario A campaign compared systems contain duplicates');
-  }
+  const systems = arrayMap(selected, systemOfTarget);
   const runs = [];
   let plan;
   if (profile.kind === PLAN_KIND.SMOKE) {
     for (const targetId of selected) {
-      runs.push(runOf({campaignId, profile, targetId, repetition: 1,
-        offeredRatePerSec: profile.offeredRatePerSec, orderIndex: runs.length}));
+      runs.push(runOf({
+        campaignId,
+        profile,
+        targetId,
+        repetition: 1,
+        offeredRatePerSec: profile.offeredRatePerSec,
+        orderIndex: runs.length,
+      }));
     }
     plan = smokePlanOf(profile, systems);
   } else if (profile.kind === PLAN_KIND.RESEARCH) {
@@ -518,28 +733,57 @@ function buildComparativeCampaignManifest({campaignId, profile, targets}) {
       appendResearchTargetRuns({runs, campaignId, profile, targetId, groupIndex});
     });
     plan = smokePlanOf(profile, systems);
-  } else {
-    const sweep = buildScenarioAPairedSweepPlan({...profile.sweep, slo: profile.slo,
-      workload: profile.workload, systems, repetitions: minimumRepetitions(systems.length)});
-    const targetOf = new Map(arrayMap(selected, (target) => [SYSTEM_OF_TARGET[target],
-      target]));
+  } else if (canUseLegacyScenarioASweep(profile, selected, systems)) {
+    const sweep = buildScenarioAPairedSweepPlan({
+      ...profile.sweep,
+      slo: profile.slo,
+      workload: profile.workload,
+      systems,
+      repetitions: minimumRepetitions(systems.length),
+    });
+    const targetOf = new Map(arrayMap(selected, (target) => [systemOfTarget(target), target]));
     for (const pair of sweep.pairs) {
       for (const targetId of arrayMap(pair.systemOrder, (system) => targetOf.get(system))) {
-        runs.push(runOf({campaignId, profile, targetId, repetition: pair.repetition,
-          offeredRatePerSec: pair.offeredRatePerSec, orderIndex: runs.length}));
+        runs.push(runOf({
+          campaignId,
+          profile,
+          targetId,
+          repetition: pair.repetition,
+          offeredRatePerSec: pair.offeredRatePerSec,
+          orderIndex: runs.length,
+        }));
       }
     }
     plan = planOf(sweep, profile);
+  } else {
+    const built = buildMultiConfigurationCapacityPlanAndRuns({
+      campaignId,
+      profile,
+      selected,
+      systems,
+    });
+    runs.push(...built.runs);
+    plan = built.plan;
   }
-  const body = {schema: MANIFEST_SCHEMA, campaignId, profileId: profile.id,
-    comparable: profile.comparable, runClass: profile.runClass,
-    campaignBudgetMinutes: profile.campaignBudgetMinutes, targets: selected, plan, runs};
+  const body = {
+    schema: MANIFEST_SCHEMA,
+    campaignId,
+    profileId: profile.id,
+    comparable: profile.comparable,
+    runClass: profile.runClass,
+    campaignBudgetMinutes: profile.campaignBudgetMinutes,
+    targets: selected,
+    plan,
+    runs,
+  };
   return deepFreeze({...body, manifestDigest: digestCampaignManifest(body)});
 }
 
 export {
   COMPARATIVE_CAPACITY_PROFILE,
   COMPARATIVE_RESEARCH_PROFILE,
+  COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
+  COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
   STRATEGY_TRANSITION_KIND,
   buildComparativeCampaignManifest,
@@ -549,4 +793,5 @@ export {
   researchProfileWithProduct,
   researchProfileWithSession,
   researchReadinessBudget,
+  scenarioBProfileForShape,
 };

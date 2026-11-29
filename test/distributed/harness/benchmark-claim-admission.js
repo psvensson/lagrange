@@ -1,12 +1,10 @@
 // Claim-specific admission (design note
 // solve/quests/comparative-benchmark-evidence-repair/evidence/chain-design.md).
-//
-// Input: one advertised claim + the v2 run records + the campaign headers + the
-// retained forensic (v1) records + the invalidation ledger. Output: one cell whose
-// status is one of CLAIM_CELL_STATUS, with typed reasons, evidence pointers and
-// metrics only for valid-observed and product-failure. Forensic records are never
-// admitted; they only explain why a previously published value is withdrawn.
 import {COMPARATIVE_PARITY_STATUS} from './comparative-efficiency-evidence-contract.js';
+import {
+  SCENARIO_B_ADMISSION_REASON,
+  checkScenarioB,
+} from './scenario-b-claim-admission.js';
 import {resolveOltpBaselineConfig} from './oltp-baseline-workload.js';
 import {OLTP_OPEN_LOOP_PROFILE} from './oltp-open-loop-step-owner.js';
 import {OLTP_PAIRED_RETRY_POLICIES} from './oltp-paired-retry-owner.js';
@@ -108,11 +106,15 @@ const CLAIM_KIND = Object.freeze({
 });
 
 // Claim kinds whose observation and admission path exist today.
-const ADMISSIBLE_CLAIM_KINDS = Object.freeze([CLAIM_KIND.THROUGHPUT]);
+const ADMISSIBLE_CLAIM_KINDS = Object.freeze([
+  CLAIM_KIND.THROUGHPUT,
+  CLAIM_KIND.DECISION_THROUGHPUT,
+]);
 
 // One reason vocabulary for admission cells and invalidation-ledger entries. A
 // missing witness is named by its own reason code.
 const ADMISSION_REASON = Object.freeze({
+  ...SCENARIO_B_ADMISSION_REASON,
   NO_OBSERVATION: 'no-observation',
   FORENSIC_RECORD: 'forensic-record-not-admissible',
   CLAIM_KIND_NOT_OBSERVED: 'claim-kind-observation-missing',
@@ -258,8 +260,6 @@ function unique(values) {
   return [...new Set(values)].sort();
 }
 
-// ---- forensic records and the invalidation ledger ----
-
 function invalidationsCovering(entry, invalidations) {
   return arrayFilter(invalidations, (inv) => {
     const scope = inv.scope;
@@ -303,10 +303,6 @@ function forensicEvidence(claim, retainedReferences, invalidations) {
   return {pointers, reasons, defectIds};
 }
 
-// ---- v2 run checks ----
-
-// Image ids the header pins for more than one product family: a comparator arm
-// that runs the candidate's image (or the reverse) is not a comparison.
 // Content pinned for two product families: a candidate image is a comparator's.
 function sharedContentIdentities(pins) {
   const families = new Map();
@@ -1134,6 +1130,9 @@ function checkRun(entry, claim, context) {
   }
   if (run.scenario !== claim.scenario) reasons.push(ADMISSION_REASON.WRONG_DISPATCH_FAMILY);
   if (claim.scenario === BENCHMARK_SCENARIO.A) reasons.push(...checkScenarioA(run));
+  if (claim.scenario === BENCHMARK_SCENARIO.B) {
+    reasons.push(...checkScenarioB(run, claim, ADMISSION_REASON));
+  }
   reasons.push(...checkDeployment(run, claim));
   return reasons;
 }

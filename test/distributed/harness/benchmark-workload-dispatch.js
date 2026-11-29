@@ -5,6 +5,13 @@
 import {
   OLTP_SCENARIO_A_SYSTEM,
 } from './oltp-scenario-a-comparison-systems.js';
+import {
+  SCENARIO_B_GRAPH_SHAPE_LADDER,
+} from './scenario-b-risk-dataset.js';
+import {
+  isKnownScenarioBEngineSystem,
+  isKnownScenarioBTargetId,
+} from './scenario-b-configuration-registry.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
@@ -14,6 +21,8 @@ const FAMILY = Object.freeze({
   SCENARIO_A_SMOKE: 'scenario-a-smoke',
   SCENARIO_A_RESEARCH: 'scenario-a-research',
   SCENARIO_B_RISK_DECISION: 'scenario-b-risk-decision',
+  SCENARIO_B_SMOKE: 'scenario-b-smoke',
+  SCENARIO_B_RESEARCH: 'scenario-b-research',
   SCENARIO_C_STREAMING_FEATURE: 'scenario-c-streaming-feature',
 });
 
@@ -28,23 +37,39 @@ const DISPATCH_REFUSED_CODE = 'BENCHMARK_DISPATCH_REFUSED';
 const NON_EXECUTION_REASON = Object.freeze({
   LAGRANGE_RISK_SERVICE_MISSING: 'missing-compiled-risk-decision-service-journey',
   RISK_COMPARATOR_JOURNEY_MISSING: 'comparator-risk-decision-journey-not-implemented',
+  PHASE_BREAKDOWN_NOT_WORKLOAD: 'phase-breakdown-requires-observed-spans',
   STREAMING_INGESTION_MISSING: 'event-ingestion-and-freshness-contract-not-implemented',
 });
 
-// The publication class of a profile: a smoke profile is published as
-// smoke and never as Scenario A capacity.
 const PUBLICATION = Object.freeze({
   SMOKE: 'smoke',
   SCENARIO_A: 'scenario-a',
+  SCENARIO_B: 'scenario-b',
   RESEARCH: 'research',
 });
 
-// The profile class admission reads: a smoke profile never carries a
-// capacity metric; a research profile is never admissible and never published.
 const PROFILE_CLASS = Object.freeze({
   SMOKE: 'smoke',
   CAPACITY: 'capacity',
   RESEARCH: 'research',
+});
+
+const DEFAULT_SCENARIO_B_SMOKE_WORKLOAD = Object.freeze({
+  profileId: 'smoke',
+  seed: 20261030,
+  workers: 2,
+  warmupOperationsPerWorker: 2,
+  measurementOperationsPerWorker: 8,
+  targetGraphShape: 'aggregate-mix',
+});
+
+const DEFAULT_SCENARIO_B_CAPACITY_WORKLOAD = Object.freeze({
+  profileId: 'risk',
+  seed: 20261030,
+  workers: 2,
+  warmupOperationsPerWorker: 4,
+  measurementOperationsPerWorker: 50,
+  targetGraphShape: 'aggregate-mix',
 });
 
 const WORKLOAD_PROFILE = Object.freeze({
@@ -78,6 +103,27 @@ const WORKLOAD_PROFILE = Object.freeze({
     ownsWorkload: false,
     workload: null,
   }),
+  [FAMILY.SCENARIO_B_SMOKE]: Object.freeze({
+    id: 'scenario-b-smoke-v1',
+    publication: PUBLICATION.SMOKE,
+    profileClass: PROFILE_CLASS.SMOKE,
+    ownsWorkload: true,
+    workload: DEFAULT_SCENARIO_B_SMOKE_WORKLOAD,
+  }),
+  [FAMILY.SCENARIO_B_RESEARCH]: Object.freeze({
+    id: 'scenario-b-research-v1',
+    publication: PUBLICATION.RESEARCH,
+    profileClass: PROFILE_CLASS.RESEARCH,
+    ownsWorkload: false,
+    workload: null,
+  }),
+  [FAMILY.SCENARIO_B_RISK_DECISION]: Object.freeze({
+    id: 'scenario-b-risk-decision-v1',
+    publication: PUBLICATION.SCENARIO_B,
+    profileClass: PROFILE_CLASS.CAPACITY,
+    ownsWorkload: false,
+    workload: DEFAULT_SCENARIO_B_CAPACITY_WORKLOAD,
+  }),
 });
 
 const SCENARIO = Object.freeze({
@@ -85,11 +131,27 @@ const SCENARIO = Object.freeze({
   B: 'scenarioB',
   C: 'scenarioC',
 });
+
 const SCENARIO_A_SUBKIND = Object.freeze({
   MAIN: 'main',
   SMOKE: 'smoke',
   RESEARCH: 'research',
 });
+
+const EXECUTABLE_SCENARIO_B_SUBKINDS = Object.freeze([
+  ...SCENARIO_B_GRAPH_SHAPE_LADDER,
+  'aggregate-mix',
+  'main',
+  'smoke',
+  'research',
+  'heavy-working-set',
+  'rtt-0.2ms',
+  'rtt-2ms',
+  'rtt-10ms',
+  'rtt-30ms',
+  'move-during',
+  'move-post',
+]);
 
 const SYSTEMS = Object.freeze(Object.values(OLTP_SCENARIO_A_SYSTEM));
 
@@ -101,11 +163,11 @@ function refuse(message, details) {
   return error;
 }
 
-function requireSystem(system, details) {
-  if (!arrayIncludes(SYSTEMS, system)) {
-    throw refuse(`benchmark dispatch does not know system ${system}`, details);
-  }
-  return system;
+function requireSystem(system, targetId, details) {
+  if (arrayIncludes(SYSTEMS, system)) return system;
+  if (isKnownScenarioBEngineSystem(system)) return system;
+  if (isKnownScenarioBTargetId(targetId)) return system || targetId;
+  throw refuse(`benchmark dispatch does not know system ${system}`, details);
 }
 
 const SCENARIO_A_FAMILY_BY_SUBKIND = Object.freeze({
@@ -123,6 +185,8 @@ function familyOf(scenario, subkind, details) {
     return SCENARIO_A_FAMILY_BY_SUBKIND[subkind];
   }
   if (scenario === SCENARIO.B && hasNonEmptySubkind(subkind)) {
+    if (subkind === SCENARIO_A_SUBKIND.SMOKE) return FAMILY.SCENARIO_B_SMOKE;
+    if (subkind === SCENARIO_A_SUBKIND.RESEARCH) return FAMILY.SCENARIO_B_RESEARCH;
     return FAMILY.SCENARIO_B_RISK_DECISION;
   }
   if (scenario === SCENARIO.C && hasNonEmptySubkind(subkind)) {
@@ -134,29 +198,53 @@ function familyOf(scenario, subkind, details) {
   );
 }
 
-function nonExecution(family, system) {
-  if (family === FAMILY.SCENARIO_B_RISK_DECISION) {
-    return system === OLTP_SCENARIO_A_SYSTEM.LAGRANGE ?
-      {status: DISPATCH_STATUS.BLOCKED,
-        reason: NON_EXECUTION_REASON.LAGRANGE_RISK_SERVICE_MISSING} :
-      {status: DISPATCH_STATUS.UNSUPPORTED,
-        reason: NON_EXECUTION_REASON.RISK_COMPARATOR_JOURNEY_MISSING};
+function isLagrangeSystem(system, targetId) {
+  return system === OLTP_SCENARIO_A_SYSTEM.LAGRANGE ||
+    stringStartsWith(String(targetId || ''), 'lagrange');
+}
+
+function nonExecution(family, system, targetId, subkind) {
+  if (
+    family === FAMILY.SCENARIO_B_RISK_DECISION ||
+    family === FAMILY.SCENARIO_B_SMOKE ||
+    family === FAMILY.SCENARIO_B_RESEARCH
+  ) {
+    if (subkind === 'phase-breakdown') {
+      return {
+        status: DISPATCH_STATUS.UNSUPPORTED,
+        reason: NON_EXECUTION_REASON.PHASE_BREAKDOWN_NOT_WORKLOAD,
+      };
+    }
+    if (!arrayIncludes(EXECUTABLE_SCENARIO_B_SUBKINDS, subkind)) {
+      return isLagrangeSystem(system, targetId) ?
+        {
+          status: DISPATCH_STATUS.BLOCKED,
+          reason: NON_EXECUTION_REASON.LAGRANGE_RISK_SERVICE_MISSING,
+        } :
+        {
+          status: DISPATCH_STATUS.UNSUPPORTED,
+          reason: NON_EXECUTION_REASON.RISK_COMPARATOR_JOURNEY_MISSING,
+        };
+    }
+    return null;
   }
   if (family === FAMILY.SCENARIO_C_STREAMING_FEATURE) {
-    return {status: DISPATCH_STATUS.UNSUPPORTED,
-      reason: NON_EXECUTION_REASON.STREAMING_INGESTION_MISSING};
+    return {
+      status: DISPATCH_STATUS.UNSUPPORTED,
+      reason: NON_EXECUTION_REASON.STREAMING_INGESTION_MISSING,
+    };
   }
   return null;
 }
 
 function resolveBenchmarkDispatch({targetId, system, scenario, subkind}) {
   const details = {targetId, system, scenario, subkind};
-  requireSystem(system, details);
+  const resolvedSystem = requireSystem(system, targetId, details);
   const family = familyOf(scenario, subkind, details);
-  const blocked = nonExecution(family, system);
+  const blocked = nonExecution(family, resolvedSystem, targetId, subkind);
   return Object.freeze({
     targetId,
-    system,
+    system: resolvedSystem,
     scenario,
     subkind,
     family,
@@ -167,16 +255,21 @@ function resolveBenchmarkDispatch({targetId, system, scenario, subkind}) {
 }
 
 /**
- * The named workload profile a Scenario A (scenario, subkind) runs, for a
- * reader that holds a run record (admission): the same family resolution as
- * the dispatch, without a system. A family without an executed profile and an
- * unknown family are typed refusals.
+ * The named workload profile a (scenario, subkind) runs, for a reader that
+ * holds a run record (admission): the same family resolution as the dispatch,
+ * without a system. A family without an executed profile and an unknown family
+ * are typed refusals.
  * @param {{scenario: string, subkind: string}} claim
  * @return {Object} the workload profile
  */
 function resolveBenchmarkWorkloadProfile({scenario, subkind}) {
   const details = {scenario, subkind};
-  const profile = WORKLOAD_PROFILE[familyOf(scenario, subkind, details)];
+  const family = familyOf(scenario, subkind, details);
+  if (scenario === SCENARIO.B && !arrayIncludes(EXECUTABLE_SCENARIO_B_SUBKINDS, subkind)) {
+    throw refuse(`benchmark family of ${scenario}/${subkind} executes no workload profile`,
+      details);
+  }
+  const profile = WORKLOAD_PROFILE[family];
   if (!profile) {
     throw refuse(`benchmark family of ${scenario}/${subkind} executes no workload profile`,
       details);
@@ -190,10 +283,14 @@ function isBenchmarkDispatchRefusal(error) {
 }
 
 export {
+  DEFAULT_SCENARIO_B_CAPACITY_WORKLOAD,
+  DEFAULT_SCENARIO_B_SMOKE_WORKLOAD,
   DISPATCH_REFUSED_CODE as BENCHMARK_DISPATCH_REFUSED_CODE,
   DISPATCH_STATUS as BENCHMARK_DISPATCH_STATUS,
+  EXECUTABLE_SCENARIO_B_SUBKINDS,
   FAMILY as BENCHMARK_OPERATION_FAMILY,
   PROFILE_CLASS as BENCHMARK_PROFILE_CLASS,
+  PUBLICATION as BENCHMARK_PUBLICATION_CLASS,
   WORKLOAD_PROFILE as BENCHMARK_WORKLOAD_PROFILE,
   isBenchmarkDispatchRefusal,
   resolveBenchmarkDispatch,
