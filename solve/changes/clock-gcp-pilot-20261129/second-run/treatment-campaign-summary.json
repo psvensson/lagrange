@@ -1,0 +1,270 @@
+{
+  "schema": "lagrange-comparative-campaign-summary/v1",
+  "executionTarget": "gcp",
+  "rawObservationsPath": "/mnt/ciwork/_temp/clock-gcp-46276784992-1/evidence/treatment/raw-observations.ndjson",
+  "campaignId": "clock-gcp-46276784992-1-treatment",
+  "manifestDigest": "sha256:abf928fbef8d4a82441f20af9fe1a671e9999a54c4c17c4158837fde0a7b1bc8",
+  "attempted": [
+    {
+      "runId": "clock-gcp-46276784992-1-treatment-r001",
+      "claimKey": "lagrange/scenarioA/research/5/1",
+      "targetId": "lagrange",
+      "state": "failed",
+      "failureCode": "readiness_exhausted",
+      "closureComplete": true
+    }
+  ],
+  "exitCode": 1,
+  "admission": {
+    "status": "not-admissible",
+    "note": "research: not admissible, published store refused; a run whose product commit differs from the harness commit is research only"
+  },
+  "substrate": {
+    "kind": "gcp-same-zone",
+    "evidenceUse": "final-verification",
+    "declaredHostIdentity": "observed",
+    "note": "final verification: same-zone cloud hosts"
+  },
+  "sessionSummary": {
+    "campaignId": "clock-gcp-46276784992-1-treatment",
+    "substrate": {
+      "kind": "gcp-same-zone",
+      "evidenceUse": "final-verification",
+      "declaredHostIdentity": "observed",
+      "interNodePath": "vpc-same-zone",
+      "hosts": [
+        {
+          "hostId": "10.166.0.26",
+          "ip": "10.166.0.26",
+          "bootId": "521b96df-bec7-44a5-8ead-7d2905e81c61",
+          "cpus": 4,
+          "memGb": 15.6,
+          "primaryIface": "ens4",
+          "linkType": "wired"
+        },
+        {
+          "hostId": "10.166.0.22",
+          "ip": "10.166.0.22",
+          "bootId": "4e76cd2c-9dad-449e-bdcf-b962f52baf3e",
+          "cpus": 4,
+          "memGb": 15.6,
+          "primaryIface": "ens4",
+          "linkType": "wired"
+        },
+        {
+          "hostId": "10.166.0.17",
+          "ip": "10.166.0.17",
+          "bootId": "2981e0f0-be7c-4569-8d9b-77a0c4509f5c",
+          "cpus": 4,
+          "memGb": 15.6,
+          "primaryIface": "ens4",
+          "linkType": "wired"
+        }
+      ],
+      "loadGenerator": {
+        "hostId": "10.166.0.18"
+      },
+      "nodeHostMap": [
+        {
+          "nodeIndex": 0,
+          "hostId": "10.166.0.26",
+          "declaredHostId": "clock-gcp-46276784992-1-1",
+          "machineHostName": "clock-gcp-46276784992-1-1",
+          "declaredHostIdentity": "observed"
+        },
+        {
+          "nodeIndex": 1,
+          "hostId": "10.166.0.22",
+          "declaredHostId": "clock-gcp-46276784992-1-2",
+          "machineHostName": "clock-gcp-46276784992-1-2",
+          "declaredHostIdentity": "observed"
+        },
+        {
+          "nodeIndex": 2,
+          "hostId": "10.166.0.17",
+          "declaredHostId": "clock-gcp-46276784992-1-3",
+          "machineHostName": "clock-gcp-46276784992-1-3",
+          "declaredHostIdentity": "observed"
+        }
+      ],
+      "declaredHostCount": 3,
+      "storage": {
+        "root": "/var/tmp/lagrange-clock-benchmark",
+        "kind": "bind"
+      },
+      "note": "final verification: same-zone cloud hosts"
+    },
+    "product": {
+      "declaredCommit": "795c1ce1ad33d9a707fdbab9ebd87849b69d554a",
+      "sourceFingerprintExpected": "92653394f2fc2a5a",
+      "harnessCommit": "a0387f21927be35a6681723623071335d76980bb"
+    },
+    "deploymentGroups": [],
+    "trialCount": 1,
+    "completedTrialCount": 0,
+    "stoppedReason": null,
+    "trials": [
+      {
+        "runId": "clock-gcp-46276784992-1-treatment-r001",
+        "deploymentGroup": null,
+        "trialIndex": 1,
+        "trialCount": 1,
+        "freshDeployment": true,
+        "placementEpoch": 1,
+        "state": "failed",
+        "failureCode": "readiness_exhausted",
+        "closureStatus": "complete",
+        "resetMethod": null,
+        "seedVerified": false,
+        "finalStateStatus": null,
+        "strategy": null,
+        "settle": null,
+        "committedPerSec": null,
+        "phaseSpansSec": {
+          "formationReadyMs": null,
+          "windowMs": null,
+          "drainMs": null,
+          "drainOverrunMs": null,
+          "warmupSec": null,
+          "totalScenarioSec": 43.94,
+          "semanticGateTotalSec": null,
+          "postVerifySec": null
+        },
+        "accounting": null,
+        "latencyMs": null,
+        "endToEndLatencyMs": null,
+        "executionLatencyMs": null,
+        "queueDelayLatencyMs": null,
+        "executionLatencyByKind": null,
+        "attemptLatencyMs": null,
+        "statementTimeline": {
+          "statementCount": 0,
+          "committedStatementCount": 0,
+          "discardedStatementCount": 0,
+          "totalStatementElapsedMs": 0,
+          "committedStatementElapsedMs": 0,
+          "discardedStatementElapsedMs": 0,
+          "bySql": []
+        },
+        "clientStatementAndRetrySummary": {
+          "total": {
+            "count": 0,
+            "statementCount": 0,
+            "elapsedMs": 0
+          },
+          "committedAttempts": {
+            "count": 0,
+            "statementCount": 0,
+            "elapsedMs": 0
+          },
+          "discardedAttempts": {
+            "count": 0,
+            "statementCount": 0,
+            "elapsedMs": 0
+          },
+          "discardedShare": 0,
+          "discardedElapsedPerCommittedTxMs": null,
+          "byCategory": {
+            "COMMIT": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": null,
+              "meanMs": null
+            },
+            "districtNextOrderIdUpdate": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": null,
+              "meanMs": null
+            },
+            "stockSelectAndUpdate": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": null,
+              "meanMs": null
+            },
+            "BEGIN": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": null,
+              "meanMs": null
+            },
+            "ROLLBACK": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": null,
+              "meanMs": null
+            },
+            "other": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": null,
+              "meanMs": null
+            }
+          },
+          "COMMIT": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "stockSelectAndUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "BEGIN": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "ROLLBACK": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "other": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          }
+        },
+        "roundTrip": {
+          "atDeployment": {
+            "pairCount": 7,
+            "medianAvgMs": 0.329,
+            "maxAvgMs": 0.404,
+            "maxLossPercent": 0
+          },
+          "before": null,
+          "after": null
+        }
+      }
+    ],
+    "placementEpochs": {
+      "initialEpoch": 1,
+      "finalEpoch": 1,
+      "epochCount": 1,
+      "transitions": []
+    },
+    "byStrategy": [],
+    "drift": null
+  },
+  "sessionSummaryPath": "../../_temp/clock-gcp-46276784992-1/evidence/treatment/research-session-summary.json",
+  "closure": {
+    "loadGeneratorWorktree": {
+      "status": "complete",
+      "error": null
+    }
+  }
+}
