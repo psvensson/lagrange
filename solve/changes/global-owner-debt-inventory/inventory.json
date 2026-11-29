@@ -7,7 +7,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "2acaa80605a19fbc75043cbfc355c19f77d96e48d2ddeb91ad1eb4d5ba1bfb9b"
+        "sha256": "20a6beaf9c246e2cabd413bfbea1920fb18e422c12c0761553ea3ab6e983e58e"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
@@ -24,7 +24,7 @@
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4073978,
-        "sha256": "69c6686516ca4c2596e32c7d5211d3f3621f6eb58b2cfeb01904ff96d54d0a70"
+        "sha256": "c7a55202490f2546d10fb8ddf6b356320bfcf65ece1baef72c38e3b11e7d91bf"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "9c69fa3342f5145cccf4184b300bb19fc8e17cc2df653d3c7c9d9d0b18b1a261"
+        "sha256": "f4fb7887a3c1c353e312c61097039378dc60ad5df1184a6c67309d68284f8b29"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "ad5573e6089fe0a6d3a82725f60aa7cb0951f2c0b46d3928186558b89fd07983"
+        "sha256": "65f1263b973ae2d5e9e52376f2953af3d612c08a943dfa650889378676fb7a20"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "59f6a0ce6359612626532ffad2fa361168abb749d2a87158af8e08561f9bfa4f"
+    "inputDigest": "800b0a43d48aba651ab88f6b4cb1c5e2a3bbe680cbe882dc9ea0e2f75989de84"
   },
   "reconciliation": {
     "complexity": {
@@ -73,11 +73,11 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "2acaa80605a19fbc75043cbfc355c19f77d96e48d2ddeb91ad1eb4d5ba1bfb9b"
+        "sha256": "20a6beaf9c246e2cabd413bfbea1920fb18e422c12c0761553ea3ab6e983e58e"
       },
-      "declaredCount": 1581,
-      "observedCount": 1581,
-      "assignedCount": 1581
+      "declaredCount": 1580,
+      "observedCount": 1580,
+      "assignedCount": 1580
     },
     "cognitive": {
       "identity": {
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "9c69fa3342f5145cccf4184b300bb19fc8e17cc2df653d3c7c9d9d0b18b1a261"
+          "sha256": "f4fb7887a3c1c353e312c61097039378dc60ad5df1184a6c67309d68284f8b29"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "ad5573e6089fe0a6d3a82725f60aa7cb0951f2c0b46d3928186558b89fd07983"
+          "sha256": "65f1263b973ae2d5e9e52376f2953af3d612c08a943dfa650889378676fb7a20"
         },
         "cloneGroups": 588,
         "duplicatedLines": 20880,
@@ -174,34 +174,34 @@
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4073978,
-        "sha256": "69c6686516ca4c2596e32c7d5211d3f3621f6eb58b2cfeb01904ff96d54d0a70"
+        "sha256": "c7a55202490f2546d10fb8ddf6b356320bfcf65ece1baef72c38e3b11e7d91bf"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "7777ed7f1b0ff06ae376aff69a08e8ab58305371b6e5c1d07790352e9496e0cf",
+      "sourceDigest": "a96f15703512b14b8496d7884587b5859058bbb59ca951af1a3cb0273ecc38df",
       "moduleCount": 6686,
       "edgeCount": 41716,
       "unresolvedCount": 40
     }
   },
   "assignment": {
-    "sourceSignalCount": 2240,
-    "assignedSignalCount": 2240,
-    "uniqueAssignmentCount": 2240,
-    "digest": "4367ea35b283184b224267f6631aade4b8d6b825f9a7533705adf05dc0d46252"
+    "sourceSignalCount": 2239,
+    "assignedSignalCount": 2239,
+    "uniqueAssignmentCount": 2239,
+    "digest": "d3df61dc3cbb8edb98a81f1630d888c75222e9f2925217f89c99e742c441ddc6"
   },
   "signalCounts": {
     "cognitive": 141,
-    "complexity": 1581,
+    "complexity": 1580,
     "duplication": 438,
     "fileSize": 40,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1230,
+    "filesWithDebt": 1229,
     "rankedBoundaryCount": 109,
     "semanticBoundaryCount": 19,
     "fallbackBoundaryCount": 90,
@@ -2704,31 +2704,6 @@
       ]
     },
     {
-      "key": "area:test/test-helpers",
-      "owner": null,
-      "boundary": "test/test-helpers",
-      "classification": "test-owner-area",
-      "ownerAreas": [
-        "test/test-helpers"
-      ],
-      "fileCount": 2,
-      "signalCount": 2,
-      "complexity": 1,
-      "cognitive": 0,
-      "oversizedFiles": 0,
-      "duplicatedLines": 150,
-      "cloneTouches": 2,
-      "cycleGroups": 0,
-      "lintExclusions": 0,
-      "importIn": 4,
-      "importOut": 20,
-      "score": 19,
-      "topPaths": [
-        "test/test-helpers/replica-dispatch-72d-history.js",
-        "test/test-helpers/transaction-coordinator-group-fixture.js"
-      ]
-    },
-    {
       "key": "area:test/service",
       "owner": null,
       "boundary": "test/service",
@@ -2803,6 +2778,30 @@
       "score": 16,
       "topPaths": [
         "scripts/partition-class-owner-parameter-flow.js"
+      ]
+    },
+    {
+      "key": "area:test/test-helpers",
+      "owner": null,
+      "boundary": "test/test-helpers",
+      "classification": "test-owner-area",
+      "ownerAreas": [
+        "test/test-helpers"
+      ],
+      "fileCount": 1,
+      "signalCount": 1,
+      "complexity": 0,
+      "cognitive": 0,
+      "oversizedFiles": 0,
+      "duplicatedLines": 150,
+      "cloneTouches": 2,
+      "cycleGroups": 0,
+      "lintExclusions": 0,
+      "importIn": 1,
+      "importOut": 0,
+      "score": 15,
+      "topPaths": [
+        "test/test-helpers/replica-dispatch-72d-history.js"
       ]
     },
     {

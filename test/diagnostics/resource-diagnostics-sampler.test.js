@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {effectiveCpuCores} from '../../src/diagnostics/resource-cpu-capacity.js';
+import {effectiveCpuCores, hostCpus} from '../../src/diagnostics/resource-cpu-capacity.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
@@ -402,5 +402,23 @@ test('readLinuxMemAvailableBytes reads meminfo as text, not as a Buffer', (t) =>
     fs.readFileSync = original;
   }
   t.same(reads, [['/proc/meminfo', 'utf8']]);
+  t.end();
+});
+
+test('hostCpus reads /proc/stat CPU ticks on Linux without sysfs cpufreq stall', (t) => {
+  if (process.platform !== 'linux') return t.end();
+  const stat = [
+    'cpu  100 10 20 800 5 0 3 0 0 0',
+    'cpu0 60 4 12 400 2 0 1 0 0 0',
+    'cpu1 40 6 8 400 3 0 2 0 0 0',
+  ].join('\n');
+  const cpus = hostCpus(
+    {cpus: () => t.fail('must not call os.cpus() on Linux')},
+    () => stat,
+  );
+  t.same(cpus, [
+    {times: {user: 600, nice: 40, sys: 120, idle: 4000, irq: 0}},
+    {times: {user: 400, nice: 60, sys: 80, idle: 4000, irq: 0}},
+  ]);
   t.end();
 });

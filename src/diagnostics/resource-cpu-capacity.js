@@ -9,6 +9,8 @@ const CGROUP_PATH_SEPARATOR = '/';
 const CGROUP_RELATIVE_PREFIX = '.';
 const PROC_SELF_CGROUP_PATH = '/proc/self/cgroup';
 const PROC_SELF_STATUS_PATH = '/proc/self/status';
+const PROC_STAT_PATH = '/proc/stat';
+const PROC_STAT_CPU_LINE_PATTERN = /^cpu\d+\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+\s+(\d+)/gmu;
 const CGROUP_V2_MEMBERSHIP_PREFIX = '0::/';
 const CGROUP_CPU_MAX_FILE = 'cpu.max';
 const CGROUP_CONTROLLERS_FILE = 'cgroup.controllers';
@@ -116,6 +118,24 @@ export function effectiveCpuCores(read = fs.readFileSync) {
   } catch (error) {
     return refusalFromError(error);
   }
+}
+
+export function hostCpus(osSource, read = fs.readFileSync) {
+  if (process.platform !== CGROUP_PLATFORM) return osSource.cpus();
+  const cpus = [];
+  const stat = read(PROC_STAT_PATH, FILE_TEXT.ENCODING_UTF8);
+  for (const match of stat.matchAll(PROC_STAT_CPU_LINE_PATTERN)) {
+    cpus.push({
+      times: {
+        user: Number(match[NUM.ONE]) * NUM.TEN,
+        nice: Number(match[NUM.TWO]) * NUM.TEN,
+        sys: Number(match[NUM.THREE]) * NUM.TEN,
+        idle: Number(match[NUM.FOUR]) * NUM.TEN,
+        irq: Number(match[NUM.FIVE]) * NUM.TEN,
+      },
+    });
+  }
+  return cpus;
 }
 
 export function hostTicks(cpus) {

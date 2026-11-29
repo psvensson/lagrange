@@ -1,4 +1,4 @@
-import {hostBusyPercent, hostTicks} from '../diagnostics/resource-cpu-capacity.js';
+import {hostBusyPercent, hostCpus, hostTicks} from '../diagnostics/resource-cpu-capacity.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import {FILE_TEXT, NUM, STRING} from '../constants/index.js';
@@ -85,7 +85,7 @@ function sampleNodeHostStatistics(source, clock, nowMs, maxAgeMs) {
     return cached;
   }
 
-  const cpus = source.cpus();
+  const cpus = source === os ? hostCpus(source) : source.cpus();
   const totalMemory = source.totalmem();
   const freeMemory = resolveAvailableHostMemoryBytes(source, totalMemory);
   const usedMemory = totalMemory - freeMemory;

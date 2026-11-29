@@ -6,7 +6,7 @@
  */
 
 import {isMainThread} from 'node:worker_threads';
-import {effectiveCpuCores, hostBusyPercent, hostTicks} from './resource-cpu-capacity.js';
+import {effectiveCpuCores, hostBusyPercent, hostCpus, hostTicks} from './resource-cpu-capacity.js';
 import {resourceSampleFields} from './placement-resource-sample.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -160,7 +160,7 @@ class ResourceDiagnosticsSampler {
     this.nowFn = options.nowFn ?? defaultNowMs;
     this.intervalClock = options.nowFn ?? (() => performance.now());
     this.cpuUsageFn = options.cpuUsageFn ?? (() => process.cpuUsage());
-    this.cpusFn = options.cpusFn ?? (() => os.cpus());
+    this.cpusFn = options.cpusFn ?? (() => hostCpus(os));
     this.cpuCapacityFn = options.cpuCapacityFn ?? effectiveCpuCores;
     this.threadCpuUsageFn = options.threadCpuUsageFn ??
       (() => isMainThread ? process.threadCpuUsage?.() : null);
