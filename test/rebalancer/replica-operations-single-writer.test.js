@@ -583,7 +583,9 @@ test('dispatchOperation uses critical router priority for replica work',
           deliverCalls.push({target, request, options});
           Object.assign(
             durable,
-            buildFirstCreateGrantFixture(request, {targetNodeId: operation.targetNodeId}).rowColumns,
+            buildFirstCreateGrantFixture(request, {
+              targetNodeId: operation.targetNodeId,
+            }).rowColumns,
           );
           return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
         },

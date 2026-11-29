@@ -129,40 +129,62 @@ function buildTerminalOperationFixtureOutcome(operation, {
   }));
 }
 
+function pickDefined(...candidates) {
+  return candidates.find((candidate) => candidate !== undefined && candidate !== null);
+}
+
 function buildFirstCreateGrantFixture(operationOrRequest = {}, options = {}) {
-  const operationId = operationOrRequest.operationId || operationOrRequest.operation_id;
-  const replicaId = operationOrRequest.replicaId || operationOrRequest.replica_id;
-  const targetNodeId = options.targetNodeId ||
-    operationOrRequest.targetNodeId ||
-    operationOrRequest.target_node_id ||
-    operationOrRequest.nodeId;
-  const workflowUpdatedAt = options.workflowUpdatedAt ??
-    operationOrRequest.createAdmissionWorkflowUpdatedAt ??
-    operationOrRequest.create_admission_workflow_updated_at ??
-    operationOrRequest.updatedAt ??
-    operationOrRequest.updated_at;
-  const admissionToken = operationOrRequest.createAdmissionToken ||
-    operationOrRequest.create_admission_token ||
-    buildReplicaCreateAdmissionToken({
-      operationId,
-      replicaId,
-      targetNodeId,
-      workflowUpdatedAt,
-    });
-  const attemptSeq = operationOrRequest.createAdmissionAttemptSeq ??
-    operationOrRequest.create_admission_attempt_seq ??
-    1;
-  const attemptToken = operationOrRequest.createAdmissionAttemptToken ||
-    operationOrRequest.create_admission_attempt_token ||
-    buildReplicaCreateAttemptToken(admissionToken, attemptSeq);
-  const replicaCreatedAt = options.replicaCreatedAt ??
-    operationOrRequest.createAdmissionReplicaCreatedAt ??
-    operationOrRequest.create_admission_replica_created_at ??
-    workflowUpdatedAt;
-  const ownerIncarnation = options.ownerIncarnation ??
-    operationOrRequest.createAdmissionOwnerIncarnation ??
-    operationOrRequest.create_admission_owner_incarnation ??
-    1;
+  const operationId = pickDefined(
+    operationOrRequest.operationId,
+    operationOrRequest.operation_id,
+  );
+  const replicaId = pickDefined(
+    operationOrRequest.replicaId,
+    operationOrRequest.replica_id,
+  );
+  const targetNodeId = pickDefined(
+    options.targetNodeId,
+    operationOrRequest.targetNodeId,
+    operationOrRequest.target_node_id,
+    operationOrRequest.nodeId,
+  );
+  const workflowUpdatedAt = pickDefined(
+    options.workflowUpdatedAt,
+    operationOrRequest.createAdmissionWorkflowUpdatedAt,
+    operationOrRequest.create_admission_workflow_updated_at,
+    operationOrRequest.updatedAt,
+    operationOrRequest.updated_at,
+  );
+  const admissionToken = pickDefined(
+    operationOrRequest.createAdmissionToken,
+    operationOrRequest.create_admission_token,
+  ) || buildReplicaCreateAdmissionToken({
+    operationId,
+    replicaId,
+    targetNodeId,
+    workflowUpdatedAt,
+  });
+  const attemptSeq = pickDefined(
+    operationOrRequest.createAdmissionAttemptSeq,
+    operationOrRequest.create_admission_attempt_seq,
+    1,
+  );
+  const attemptToken = pickDefined(
+    operationOrRequest.createAdmissionAttemptToken,
+    operationOrRequest.create_admission_attempt_token,
+  ) || buildReplicaCreateAttemptToken(admissionToken, attemptSeq);
+  const replicaCreatedAt = pickDefined(
+    options.replicaCreatedAt,
+    operationOrRequest.createAdmissionReplicaCreatedAt,
+    operationOrRequest.create_admission_replica_created_at,
+    workflowUpdatedAt,
+  );
+  const ownerIncarnation = pickDefined(
+    options.ownerIncarnation,
+    operationOrRequest.createAdmissionOwnerIncarnation,
+    operationOrRequest.create_admission_owner_incarnation,
+    1,
+  );
   const state = options.state || CREATE_ADMISSION_STATE.ADMITTED;
   const operationFields = {
     createAdmissionState: state,
@@ -185,19 +207,44 @@ function buildFirstCreateGrantFixture(operationOrRequest = {}, options = {}) {
   return {operationId, operationFields, rowColumns};
 }
 
-async function grantFirstCreateAdmissionFixture(
-  ownerOrCoordinator,
-  operationOrRequest,
-  options = {},
-) {
-  const repository = ownerOrCoordinator?.repository || ownerOrCoordinator;
-  const cache = ownerOrCoordinator?.systemTableCache || repository?.systemTableCache;
-  const operationId = operationOrRequest?.operationId || operationOrRequest?.operation_id;
-  const cachedRow = operationId ? cache?.get?.(TABLES.REPLICA_OPERATIONS, operationId) : null;
-  const grant = buildFirstCreateGrantFixture(
-    {...cachedRow, ...operationOrRequest},
-    options,
-  );
+async function persistCreateGrantFixtureRow(ownerOrCoordinator, repository, grant) {
+  if (!grant.operationId) return;
+  const gateway = repository?.controlPlaneSystemTableGateway ||
+    ownerOrCoordinator?.controlPlaneSystemTableGateway;
+  if (typeof gateway?.submitMutation === 'function') {
+    await gateway.submitMutation({
+      operation: 'update',
+      tableName: TABLES.REPLICA_OPERATIONS,
+      whereClause: {operation_id: grant.operationId},
+      data: grant.rowColumns,
+    });
+    return;
+  }
+  const cdc = ownerOrCoordinator?.cdcIntegrationService;
+  if (typeof cdc?.updateSystemTableRow === 'function') {
+    await cdc.updateSystemTableRow(
+      TABLES.REPLICA_OPERATIONS,
+      {operation_id: grant.operationId},
+      grant.rowColumns,
+    );
+  }
+}
+
+function updateCachedCreateGrantFixtureRow(cache, grant) {
+  if (!grant.operationId) return;
+  const currentCached = cache?.get?.(TABLES.REPLICA_OPERATIONS, grant.operationId);
+  if (!currentCached) return;
+  if (typeof cache.set === 'function') {
+    cache.set(TABLES.REPLICA_OPERATIONS, grant.operationId, {
+      ...currentCached,
+      ...grant.rowColumns,
+    });
+  } else {
+    Object.assign(currentCached, grant.rowColumns);
+  }
+}
+
+function applyCreateGrantFixtureToOperation(operationOrRequest, grant, options) {
   if (
     options.mutateOperation !== false &&
     operationOrRequest &&
@@ -206,38 +253,27 @@ async function grantFirstCreateAdmissionFixture(
   ) {
     Object.assign(operationOrRequest, grant.operationFields);
   }
-  const gateway = repository?.controlPlaneSystemTableGateway ||
-    ownerOrCoordinator?.controlPlaneSystemTableGateway;
-  if (typeof gateway?.submitMutation === 'function' && grant.operationId) {
-    await gateway.submitMutation({
-      operation: 'update',
-      tableName: TABLES.REPLICA_OPERATIONS,
-      whereClause: {operation_id: grant.operationId},
-      data: grant.rowColumns,
-    });
-  } else if (
-    typeof ownerOrCoordinator?.cdcIntegrationService?.updateSystemTableRow === 'function' &&
-    grant.operationId
-  ) {
-    await ownerOrCoordinator.cdcIntegrationService.updateSystemTableRow(
-      TABLES.REPLICA_OPERATIONS,
-      {operation_id: grant.operationId},
-      grant.rowColumns,
-    );
-  }
-  const currentCached = grant.operationId ?
-    cache?.get?.(TABLES.REPLICA_OPERATIONS, grant.operationId) :
-    null;
-  if (currentCached) {
-    if (typeof cache.set === 'function') {
-      cache.set(TABLES.REPLICA_OPERATIONS, grant.operationId, {
-        ...currentCached,
-        ...grant.rowColumns,
-      });
-    } else {
-      Object.assign(currentCached, grant.rowColumns);
-    }
-  }
+}
+
+async function grantFirstCreateAdmissionFixture(
+  ownerOrCoordinator,
+  operationOrRequest,
+  options = {},
+) {
+  const repository = ownerOrCoordinator?.repository || ownerOrCoordinator;
+  const cache = ownerOrCoordinator?.systemTableCache || repository?.systemTableCache;
+  const operationId = pickDefined(
+    operationOrRequest?.operationId,
+    operationOrRequest?.operation_id,
+  );
+  const cachedRow = operationId ? cache?.get?.(TABLES.REPLICA_OPERATIONS, operationId) : null;
+  const grant = buildFirstCreateGrantFixture(
+    {...cachedRow, ...operationOrRequest},
+    options,
+  );
+  applyCreateGrantFixtureToOperation(operationOrRequest, grant, options);
+  await persistCreateGrantFixtureRow(ownerOrCoordinator, repository, grant);
+  updateCachedCreateGrantFixtureRow(cache, grant);
   return grant;
 }
 

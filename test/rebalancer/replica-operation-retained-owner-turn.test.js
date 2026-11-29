@@ -99,7 +99,10 @@ function createCoordinator(operation, deliveries) {
     messageRouter: {
       async deliver(_target, request) {
         deliveries.push(TEST_OPERATION_ID);
-        Object.assign(durable, buildFirstCreateGrantFixture(request));
+        Object.assign(
+          durable,
+          buildFirstCreateGrantFixture({...durable, ...request}).rowColumns,
+        );
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
       },
     },

@@ -28,7 +28,11 @@ import {
   OperationType,
   ReplicaStatus,
 } from '../../src/rebalancer/replica-status.js';
-import {createMockCache} from './test-helpers.js';
+import {
+  buildMockPolicyAuthorityWitness,
+  createMockCache,
+  createMockControlPlaneSystemTableGateway,
+} from './test-helpers.js';
 
 const TEST_PARTITION_ID = 'sql_transactions-p1';
 const TEST_OPERATION_ID = 'target-sync-active-progress-operation';
@@ -66,6 +70,7 @@ const TEST_ASSERT_SOURCE_REMOVAL_REENTRY =
   'source-removal owner advance progress should enter observed progress';
 
 function buildOperation(overrides = {}) {
+  const workflowStep = overrides.workflowStep || WORKFLOW_STEP.SYNCING;
   return Object.freeze({
     operationId: TEST_OPERATION_ID,
     type: OperationType.REPLACE,
@@ -76,9 +81,17 @@ function buildOperation(overrides = {}) {
     sourceNodeId: TEST_SOURCE_NODE_ID,
     targetNodeId: TEST_OBSERVER_NODE_ID,
     status: ReplicaStatus.SYNCING,
-    workflowStep: WORKFLOW_STEP.SYNCING,
+    workflowStep,
     createdAt: TEST_CREATED_AT_MS,
     updatedAt: TEST_UPDATED_AT_MS,
+    completedAt: null,
+    errorMessage: null,
+    stepsHistory: Object.freeze([
+      Object.freeze({
+        step: workflowStep,
+        timestamp: TEST_UPDATED_AT_MS,
+      }),
+    ]),
     targetVisibilityState:
       PRIORITY_RECOVERY_TARGET_VISIBILITY_STATE.ACTIVE_OPERATIONAL,
     targetServiceTerminalState:
@@ -88,6 +101,7 @@ function buildOperation(overrides = {}) {
 }
 
 function buildOperationRow(overrides = {}) {
+  const workflowStep = overrides.workflow_step || WORKFLOW_STEP.SYNCING;
   return Object.freeze({
     operation_id: TEST_OPERATION_ID,
     type: OperationType.REPLACE,
@@ -98,9 +112,17 @@ function buildOperationRow(overrides = {}) {
     source_node_id: TEST_SOURCE_NODE_ID,
     target_node_id: TEST_OBSERVER_NODE_ID,
     status: ReplicaStatus.SYNCING,
-    workflow_step: WORKFLOW_STEP.SYNCING,
+    workflow_step: workflowStep,
     created_at: TEST_CREATED_AT_MS,
     updated_at: TEST_UPDATED_AT_MS,
+    completed_at: null,
+    error_message: null,
+    steps_history: JSON.stringify([
+      {
+        step: workflowStep,
+        timestamp: TEST_UPDATED_AT_MS,
+      },
+    ]),
     ...overrides,
   });
 }
@@ -200,24 +222,41 @@ function buildSqlQueryEngine(operationRow) {
   return {
     async executeQuery(sql) {
       if (String(sql).includes(TEST_REPLICA_OPERATIONS_TABLE)) {
-        return {success: true, rows: [operationRow], affectedRows: 1};
+        return {
+          success: true,
+          rows: [operationRow],
+          affectedRows: 1,
+          rowSetComplete: true,
+          readAuthorityWitness: buildMockPolicyAuthorityWitness(
+            'replica_operations-p1',
+          ),
+        };
       }
       if (String(sql).includes(TEST_SERVICES_TABLE)) {
         return {
           success: true,
           rows: TEST_EMPTY_ROWS,
           affectedRows: 0,
+          rowSetComplete: true,
         };
       }
-      return {success: true, rows: TEST_EMPTY_ROWS, affectedRows: 0};
+      return {
+        success: true,
+        rows: TEST_EMPTY_ROWS,
+        affectedRows: 0,
+        rowSetComplete: true,
+      };
     },
   };
 }
 
 function createCoordinator(deliveries, deferredTimers, operationRow) {
+  const sqlQueryEngine = buildSqlQueryEngine(operationRow);
   return new RebalanceCoordinator({
     nodeId: TEST_OBSERVER_NODE_ID,
-    sqlQueryEngine: buildSqlQueryEngine(operationRow),
+    sqlQueryEngine,
+    controlPlaneSystemTableGateway:
+      createMockControlPlaneSystemTableGateway(sqlQueryEngine),
     transactionCoordinator: {
       async begin() {
         return {success: true};

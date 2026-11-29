@@ -41,6 +41,23 @@ const PRIORITY_DISPATCH_TRANSITION_MUTATION_BUDGET_MS =
 const PRIORITY_DEFERRED_CLAIM_EXPECTED_STEP_FIELD =
   'priorityDeferredClaimExpectedStep';
 
+function readDeferredClaimProjection(operation, durableOperation) {
+  const deferredClaimStep = operation[PRIORITY_DEFERRED_CLAIM_EXPECTED_STEP_FIELD];
+  const preserveDeferredClaim = typeof deferredClaimStep === 'string' &&
+    deferredClaimStep.length > 0 &&
+    operation.workflowStep === WORKFLOW_STEP.SENDING &&
+    durableOperation.workflowStep === deferredClaimStep &&
+    durableOperation.completedAt === null;
+  if (!preserveDeferredClaim) return null;
+  return {
+    workflowStep: operation.workflowStep,
+    status: operation.status,
+    updatedAt: operation.updatedAt,
+    stepsHistory: structuredClone(operation.stepsHistory),
+    [PRIORITY_DEFERRED_CLAIM_EXPECTED_STEP_FIELD]: deferredClaimStep,
+  };
+}
+
 class OperationWorkflowTransitionOrchestration
   extends OperationWorkflowOwnerExecutionLane {
   /**
@@ -147,22 +164,16 @@ class OperationWorkflowTransitionOrchestration
         operation.workflowStep === WORKFLOW_STEP.PENDING &&
         observation.operation.workflowStep === WORKFLOW_STEP.PENDING &&
         observation.operation.completedAt === null ? operation.replicaId : null;
-      const deferredClaimStep = operation[PRIORITY_DEFERRED_CLAIM_EXPECTED_STEP_FIELD];
-      const preserveDeferredClaim = typeof deferredClaimStep === 'string' &&
-        deferredClaimStep.length > 0 &&
-        operation.workflowStep === WORKFLOW_STEP.SENDING &&
-        observation.operation.workflowStep === deferredClaimStep &&
-        observation.operation.completedAt === null;
-      const deferredClaimProjection = preserveDeferredClaim ? {
-        workflowStep: operation.workflowStep,
-        status: operation.status,
-        updatedAt: operation.updatedAt,
-        stepsHistory: structuredClone(operation.stepsHistory),
-        [PRIORITY_DEFERRED_CLAIM_EXPECTED_STEP_FIELD]: deferredClaimStep,
-      } : null;
-      Object.assign(operation, structuredClone(observation.operation));
+      const deferredClaimProjection = readDeferredClaimProjection(
+        operation,
+        observation.operation,
+      );
+      Object.assign(
+        operation,
+        structuredClone(observation.operation),
+        deferredClaimProjection,
+      );
       if (pendingReplicaBinding) operation.replicaId = pendingReplicaBinding;
-      if (deferredClaimProjection) Object.assign(operation, deferredClaimProjection);
     }
     if (!observation.outcome) return null;
     // Reconstruct the disposable mirror only after repository proof. This

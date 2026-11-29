@@ -262,6 +262,18 @@ function resolveExecutorOutcomeRemoteOwnerHandoffMode(
   return COORDINATOR_CREATED_REMOTE_HANDOFF_MODE.NONE;
 }
 
+function resolveHandoffOperationStartedAtMs(operation) {
+  for (const candidate of [
+    operation?.createdAt,
+    operation?.createdAtMs,
+    operation?.updatedAt,
+    operation?.updatedAtMs,
+  ]) {
+    if (Number.isFinite(candidate)) return candidate;
+  }
+  return null;
+}
+
 function buildCoordinatorCreatedRemoteHandoffTimeoutDecision(
   owner,
   operation,
@@ -280,15 +292,7 @@ function buildCoordinatorCreatedRemoteHandoffTimeoutDecision(
       targetOutcomeHandoff
     ) &&
     owner.isOperationStepTimedOut(operation, now);
-  const operationStartedAtMs = Number.isFinite(operation?.createdAt) ?
-    operation.createdAt :
-    Number.isFinite(operation?.createdAtMs) ?
-      operation.createdAtMs :
-      Number.isFinite(operation?.updatedAt) ?
-        operation.updatedAt :
-        Number.isFinite(operation?.updatedAtMs) ?
-          operation.updatedAtMs :
-          null;
+  const operationStartedAtMs = resolveHandoffOperationStartedAtMs(operation);
   // The dispatch-pending re-entry snapshot can carry no observed step
   // (STATE_ABSENT). Its budget decision is taken as for a not-yet-dispatched
   // (PENDING) operation: a step nobody observed never ends the budget grace.
@@ -367,6 +371,45 @@ function resolveCoordinatorCreatedHandoffDiagnosticDestination(
   });
 }
 
+function shouldStopScheduledHandoffFollowUp(
+  owner,
+  operationId,
+  boundedOperation,
+  options,
+) {
+  const degenerateSnapshot =
+    resolveHandoffOperationStartedAtMs(boundedOperation) === null;
+  const handoffTimeoutDecision =
+    owner.buildCoordinatorCreatedRemoteHandoffTimeoutDecision(
+      boundedOperation,
+      owner.resolveTimeoutCheckNowMs(),
+      options,
+    );
+  if (!degenerateSnapshot && !handoffTimeoutDecision.shouldStop) {
+    return false;
+  }
+  logCoordinatorHandoffRetryStopped(
+    owner,
+    boundedOperation,
+    {
+      operationId,
+      partitionId: boundedOperation?.partitionId || null,
+      ...resolveCoordinatorCreatedHandoffDiagnosticDestination(
+        owner,
+        boundedOperation,
+        options,
+      ).logFields,
+      workflowStep: handoffTimeoutDecision.workflowStep,
+      degenerateSnapshot,
+      operationBudgetDeadlineMs:
+        handoffTimeoutDecision.operationBudgetDeadlineMs,
+    },
+    handoffTimeoutDecision.shouldStop === true,
+  );
+  owner.clearCreatedOperationHandoffRetry(operationId);
+  return true;
+}
+
 function scheduleCoordinatorCreatedRemoteHandoffFollowUp(
   owner,
   operation,
@@ -423,31 +466,14 @@ function scheduleCoordinatorCreatedRemoteHandoffFollowUp(
           owner.clearCreatedOperationHandoffRetry(operationId);
           return false;
         }
-        const handoffTimeoutDecision =
-          owner.buildCoordinatorCreatedRemoteHandoffTimeoutDecision(
-            boundedOperation,
-            owner.resolveTimeoutCheckNowMs(),
-            options,
-          );
-        if (handoffTimeoutDecision.shouldStop) {
-          logCoordinatorHandoffRetryStopped(
+        if (
+          shouldStopScheduledHandoffFollowUp(
             owner,
+            operationId,
             boundedOperation,
-            {
-              operationId,
-              partitionId: boundedOperation?.partitionId || null,
-              ...resolveCoordinatorCreatedHandoffDiagnosticDestination(
-                owner,
-                boundedOperation,
-                options,
-              ).logFields,
-              workflowStep: handoffTimeoutDecision.workflowStep,
-              operationBudgetDeadlineMs:
-                handoffTimeoutDecision.operationBudgetDeadlineMs,
-            },
-            true,
-          );
-          owner.clearCreatedOperationHandoffRetry(operationId);
+            options,
+          )
+        ) {
           return false;
         }
         if (deferredOutcome) {

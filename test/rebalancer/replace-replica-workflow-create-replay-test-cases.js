@@ -32,6 +32,7 @@ function createCriticalReplaceCreateReplay({
   const SOURCE_REPLICA_ID = `${PARTITION_ID}-r1`;
   const deliveries = [];
   let createDispatchCount = 0;
+  let coordinator = null;
   const messageRouter = {
     async deliver(target, payload) {
       const witnessAnswer = witness?.deliveryFor(payload);
@@ -58,7 +59,7 @@ function createCriticalReplaceCreateReplay({
     isOutboundQueueAvailable: () => true,
   };
 
-  const coordinator = makeCoordinator({
+  coordinator = makeCoordinator({
     nodeId: TARGET_NODE_ID,
     enableTimeouts: false,
     replaceWitness: !witness,

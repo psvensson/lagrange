@@ -3,7 +3,7 @@
  */
 
 import {
-   buildDeliveryEnvelope, deliveryAnswerOf,
+  buildDeliveryEnvelope, deliveryAnswerOf,
 } from '../../src/transport/transport-semantic-outcome.js';
 import {grantFirstCreateAdmissionFixture} from './operation-outcome-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';

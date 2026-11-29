@@ -17,10 +17,8 @@
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {test} from '../../src/test-helpers/tap.js';
-import {buildCanonicalReplicaOperationRow} from
-  '../../src/rebalancer/replica-operation-repository-mutation-row-methods.js';
-import {RebalanceCoordinator} from
-  '../../src/rebalancer/rebalance-coordinator.js';
+import {buildCanonicalReplicaOperationRow} from '../../src/rebalancer/replica-operation-repository-mutation-row-methods.js';
+import {RebalanceCoordinator} from '../../src/rebalancer/rebalance-coordinator.js';
 import {
   ExecutorOutcomeEmitter,
   OUTCOME_EVENT_NAME,

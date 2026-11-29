@@ -174,6 +174,20 @@ async function reconcileDispatchWakeOperationProgress(context, operation) {
   );
 }
 
+async function advancePendingWakeToCreating(context, operation) {
+  if (
+    operation?.workflowStep === WORKFLOW_STEP.PENDING &&
+    !didOperationReconcileAdvanceOrComplete(
+      await context.updateStep(operation, WORKFLOW_STEP.SENDING),
+    )
+  ) {
+    return false;
+  }
+  return didOperationReconcileAdvanceOrComplete(
+    await context.updateStep(operation, WORKFLOW_STEP.CREATING),
+  );
+}
+
 /**
  * PENDING dispatch wakes with target evidence need only persist the target
  * progress transition for create-phase operations. A target `pending` row
@@ -226,16 +240,7 @@ async function reconcileDispatchWakePendingTargetProgress(
   );
 
   if (state === DISPATCH_WAKE_PENDING_TARGET_PROGRESS_STATE.TARGET_PENDING) {
-    if (
-      operation?.workflowStep === WORKFLOW_STEP.PENDING &&
-      !didOperationReconcileAdvanceOrComplete(
-        await context.updateStep(operation, WORKFLOW_STEP.SENDING),
-      )
-    ) {
-      return false;
-    }
-    return didOperationReconcileAdvanceOrComplete(
-      await context.updateStep(operation, WORKFLOW_STEP.CREATING));
+    return advancePendingWakeToCreating(context, operation);
   }
   if (state === DISPATCH_WAKE_PENDING_TARGET_PROGRESS_STATE.TARGET_SYNCING) {
     return didOperationReconcileAdvanceOrComplete(
