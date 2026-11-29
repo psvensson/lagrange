@@ -13,7 +13,7 @@ import {REBALANCE_COORDINATOR_SHARED} from './rebalance-coordinator-shared.js';
 import {indexCommittedNodeRows} from '../control-plane/committed-node-rows.js';
 import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-owner.js';
 import {isVoterRaftRole} from '../raft/replica-voter-readiness.js';
-import {COLUMN} from '../constants/index.js';
+import {COLUMN, TABLES} from '../constants/index.js';
 import {LEDGER_PARTITION_ID} from '../partition/partition-placement-admission-decision.js';
 import {
   PLACEMENT_REPAIR_PREPARE_TYPE, PLACEMENT_REPAIR_TYPE, PLACEMENT_ADMISSION_ERROR,
@@ -609,18 +609,24 @@ const operationCreationSupportMethods = {
       }
       copyLimits = await this.resolveAdaptiveCopyLimitsForMove(placementMove, partitionId);
     };
-    const buildFreshStatement = () => buildPlacementAdmissionStatement(
-      {partitionId, placementClass, repair: Boolean(move.repair), move: placementMove},
-      {
-        sourceNodeId: resolvedSourceNodeId,
-        repairWaitingSourceNodeIds: new Set(),
-        formationLatchEpoch,
-        membershipPublicationEpoch: move.membershipPublicationEpoch ?? null,
-        positions: move?.positions || {},
-        kSrc: copyLimits.kSrc,
-        kTgt: copyLimits.kTgt,
-      },
-    );
+    const buildFreshStatement = () => {
+      const statement = buildPlacementAdmissionStatement(
+        {partitionId, placementClass, repair: Boolean(move.repair), move: placementMove},
+        {
+          sourceNodeId: resolvedSourceNodeId,
+          repairWaitingSourceNodeIds: new Set(),
+          formationLatchEpoch,
+          membershipPublicationEpoch: move.membershipPublicationEpoch ?? null,
+          positions: move?.positions || {},
+          kSrc: copyLimits.kSrc,
+          kTgt: copyLimits.kTgt,
+        },
+      );
+      return move.deferDispatchUntilBootstrapTopology === true &&
+        this.systemTableCache?.get(TABLES.PARTITIONS, partitionId) != null ?
+        {...statement, dispatchHold: OPERATION_METADATA_KEY.BOOTSTRAP_TOPOLOGY_DISPATCH_DEFERRED} :
+        statement;
+    };
     return this.commitSingleCreatedPlacementOperation(
       context, null, resolvePartitionPlacementIntentKey(context),
       {prepareFreshPlacement, buildFreshStatement},
