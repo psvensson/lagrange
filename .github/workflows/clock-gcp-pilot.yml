@@ -1,0 +1,110 @@
+name: clock-gcp-pilot
+
+on:
+  push:
+    branches:
+      - bench/clock-gcp-20261129
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clock-gcp-pilot
+  cancel-in-progress: false
+
+jobs:
+  wake-runner:
+    if: github.repository == 'psvensson/lagrange' && github.event_name == 'push' && github.ref == 'refs/heads/bench/clock-gcp-20261129'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Authenticate runner starter with existing WIF
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/759391918025/locations/global/workloadIdentityPools/github/providers/github-actions
+          service_account: github-release-starter@something-2e584.iam.gserviceaccount.com
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Start existing controller when necessary
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(gcloud compute instances describe lagrange-ci-runner --project=something-2e584 --zone=europe-north1-a --format='value(status)')"
+          printf 'Controller status: %s\n' "$status"
+          if [ "$status" != RUNNING ]; then
+            gcloud compute instances start lagrange-ci-runner --project=something-2e584 --zone=europe-north1-a --quiet
+          fi
+
+  measure:
+    if: github.repository == 'psvensson/lagrange' && github.event_name == 'push' && github.ref == 'refs/heads/bench/clock-gcp-20261129'
+    needs: wake-runner
+    runs-on: [self-hosted, gcp]
+    timeout-minutes: 110
+    env:
+      LAGRANGE_AUTHORIZE_CLOUD_PROJECT: something-2e584
+    steps:
+      - name: Start pilot time budget and evidence directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'PILOT_STARTED_EPOCH=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/clock-gcp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence"
+      - name: Checkout exact harness head
+        timeout-minutes: 5
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - name: Set up complete Node 22 runtime
+        timeout-minutes: 5
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Build exact images and prepare one bounded allocation
+        id: prepare
+        timeout-minutes: 22
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal=INT --kill-after=60s 20m bash .github/scripts/clock-gcp-pilot.sh prepare 2>&1 | tee "$RUNNER_TEMP/clock-gcp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence/prepare.log"
+      - name: Measure newly built control
+        id: control
+        if: steps.prepare.outcome == 'success'
+        timeout-minutes: 38
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/clock-gcp-pilot.sh control 2>&1 | tee "$RUNNER_TEMP/clock-gcp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence/control.log"
+      - name: Measure treatment after verified control closure
+        id: treatment
+        if: always() && steps.prepare.outcome == 'success'
+        timeout-minutes: 38
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash .github/scripts/clock-gcp-pilot.sh treatment 2>&1 | tee "$RUNNER_TEMP/clock-gcp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence/treatment.log"
+      - name: Tear down owned VMs and verify disks and firewall absent
+        if: always()
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .github/scripts/clock-gcp-pilot.sh ]; then
+            timeout --signal=TERM --kill-after=20s 11m bash .github/scripts/clock-gcp-pilot.sh cleanup 2>&1 | tee "$RUNNER_TEMP/clock-gcp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence/cleanup.log"
+          else
+            printf 'No pilot checkout: allocation preparation could not run.\n' > "$RUNNER_TEMP/clock-gcp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/evidence/cleanup.log"
+          fi
+      - name: Preserve raw pilot evidence including failures
+        if: always()
+        timeout-minutes: 3
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clock-gcp-pilot-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/clock-gcp-${{ github.run_id }}-${{ github.run_attempt }}/evidence/
+          if-no-files-found: error
+          retention-days: 14

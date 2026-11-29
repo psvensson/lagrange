@@ -1,0 +1,130 @@
+{
+  "schema": "lagrange-comparative-campaign-plan/v3",
+  "executionTarget": "gcp",
+  "campaignId": "clock-placement-options-dry-run",
+  "manifestDigest": "sha256:f09967e31ddb4f71f96e37a7713fc7a4b6dea35d0187a56ac6243eb07cf53cc6",
+  "rawObservationsPath": "test-output/research-sessions/clock-placement-options-dry-run/raw-observations.ndjson",
+  "admission": {
+    "status": "not-admissible",
+    "note": "research: not admissible, published store refused"
+  },
+  "storageRoot": "/var/tmp/lagrange-clock-benchmark",
+  "substrate": {
+    "kind": "gcp-same-zone",
+    "evidenceUse": "final-verification",
+    "note": "final verification: same-zone cloud hosts",
+    "declaredHostIdentity": "observed",
+    "hostRoles": [
+      {
+        "name": "192.0.2.1",
+        "ip": "192.0.2.1",
+        "role": "data"
+      },
+      {
+        "name": "192.0.2.2",
+        "ip": "192.0.2.2",
+        "role": "data"
+      },
+      {
+        "name": "192.0.2.3",
+        "ip": "192.0.2.3",
+        "role": "data"
+      },
+      {
+        "name": "192.0.2.6",
+        "ip": "192.0.2.6",
+        "role": "client"
+      }
+    ]
+  },
+  "formationWaitSeconds": 240,
+  "hostSource": "--hosts (no infrastructure is created)",
+  "hosts": [
+    {
+      "ip": "192.0.2.1",
+      "sshTarget": "bench@192.0.2.1",
+      "role": "data"
+    },
+    {
+      "ip": "192.0.2.2",
+      "sshTarget": "bench@192.0.2.2",
+      "role": "data"
+    },
+    {
+      "ip": "192.0.2.3",
+      "sshTarget": "bench@192.0.2.3",
+      "role": "data"
+    },
+    {
+      "ip": "192.0.2.6",
+      "sshTarget": "bench@192.0.2.6",
+      "role": "client"
+    }
+  ],
+  "wouldLock": [],
+  "thermalGate": null,
+  "loadGeneratorRequirement": null,
+  "manifest": {
+    "schema": "lagrange-comparative-campaign-manifest/v1",
+    "campaignId": "clock-placement-options-dry-run",
+    "profileId": "comparative-research-v1",
+    "comparable": false,
+    "runClass": "publishable",
+    "campaignBudgetMinutes": 120,
+    "targets": [
+      "lagrange"
+    ],
+    "plan": {
+      "sweepProfileId": null,
+      "sweepPlanDigest": null,
+      "executionOrder": "recorded-not-counterbalanced",
+      "datasetDigest": "sha256:95a4381c932e2f74d1e3808dab05206b446f9b62c315df78966ebc5d1d6b4c83",
+      "workloadPlanDigest": "sha256:9f3576072d1883165ccb152810ea09a35dae043c3b9b61a8e7f65e11c53f0f60",
+      "measurementPlanDigest": "sha256:99f0800fc906c3b3f662ed720f0a554020e455b86505ede941fd551fce749492",
+      "semanticProfileId": "scenario-a-semantic-v2",
+      "semanticProfileDigest": "sha256:2062639f3bc903789f581664dbb7b0e90d72199fc2edc5c446fec092bb6d789b",
+      "openLoopProfileId": "scenario-a-open-loop-v2",
+      "retryPolicyId": "scenario-a-retry-v2",
+      "workloadProfileId": "scenario-a-research-v1",
+      "systems": [
+        "lagrange"
+      ],
+      "profileClass": "research",
+      "slo": {
+        "p99Ms": 2000,
+        "maxErrorRate": 0.05
+      },
+      "workload": {
+        "seed": 1592614637,
+        "workers": 2,
+        "warmupOperationsPerWorker": 5,
+        "measurementOperationsPerWorker": 50,
+        "warehouseCount": 1,
+        "districtsPerWarehouse": 2,
+        "customersPerDistrict": 30,
+        "itemCount": 200
+      },
+      "warmup": {
+        "operationsPerWorker": 5,
+        "beforeMeasurement": true
+      },
+      "formationWaitSeconds": 240
+    },
+    "runs": [
+      {
+        "runId": "clock-placement-options-dry-run-r001",
+        "claimKey": "lagrange/scenarioA/research/5/1",
+        "targetId": "lagrange",
+        "system": "lagrange",
+        "scenario": "scenarioA",
+        "subkind": "research",
+        "workloadSubkind": "research",
+        "offeredRatePerSec": 5,
+        "repetition": 1,
+        "orderIndex": 0,
+        "freshDeployment": true
+      }
+    ],
+    "manifestDigest": "sha256:f09967e31ddb4f71f96e37a7713fc7a4b6dea35d0187a56ac6243eb07cf53cc6"
+  }
+}

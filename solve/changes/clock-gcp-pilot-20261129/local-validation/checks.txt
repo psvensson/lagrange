@@ -1,0 +1,8 @@
+control CLI dry-run: exit 0
+treatment CLI dry-run: exit 0
+Bootstrap placement option dry-run (no provisioning): exit 0
+Canonical provision-options guard: exit 0; Canonical provision-option guard passed.
+Bash syntax: exit 0
+YAML shape: parsed; exact push branch/repository guards, fixed concurrency and full action hashes verified.
+Plan parity: workload, data, measurement and semantic digests equal; one trial, 600s formation each.
+Scope: local source/option checks only. Documentation-only TEST-NET addresses and synthetic image-content pins never contacted/deployed. No GCP call, build, provision or workload executed.
