@@ -17,6 +17,9 @@ import {
   CDC_PIPELINE_METRIC,
   CDC_EVENT_BUFFER_CAPACITY,
 } from '../../src/constants/cdc-lifecycle-constants.js';
+import {
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
 
 beforeEach(() => {
@@ -43,6 +46,7 @@ test('CDC observability - warning log when no subscribers and buffer full',
       tableId: 'nodes',
       tableName: 'nodes',
       replicaId: 'obs-test-r1',
+      schema: getSchemaByTableName('nodes'),
       cdcPipelineMetrics: metrics,
     }));
 

@@ -34,7 +34,7 @@ const PARTITION_MEMBERSHIP_RECOVERY_ERROR = Object.freeze({
   'TARGET_INVALID': 'membership_recovery_target_invalid',
   'TARGET_CATCHUP_INCOMPLETE': 'membership_recovery_target_catchup_incomplete',
   'INTENT_CONFLICT': 'membership_recovery_intent_conflict',
-  'RETIRED_MEMBER_FENCED': ERRORS.MEMBERSHIP_RECOVERY_RETIRED_MEMBER_FENCED,
+  'RETIRED_MEMBER_FENCED': ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED,
 });
 
 const PARTITION_MEMBERSHIP_RECOVERY_DEFAULT = Object.freeze({

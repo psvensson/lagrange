@@ -41,7 +41,7 @@ test(
     const propagatedEvents = [];
 
     // Mock propagatePartitionCDCEvent to capture calls
-    service.seedCacheHydrationPhase.propagatePartitionCDCEvent =
+    service.seedRuntimeBridgeOwner.propagatePartitionCDCEvent =
       async (_messageGroup, events) => {
         propagatedEvents.push(...events);
       };
@@ -216,7 +216,7 @@ test(
     let capturedCdcSubscriber = null;
     let repairSelectionCalls = 0;
 
-    service.seedCacheHydrationPhase.propagatePartitionCDCEvent =
+    service.seedRuntimeBridgeOwner.propagatePartitionCDCEvent =
       async (_messageGroup, events) => {
         propagatedEvents.push(...events);
       };
@@ -307,7 +307,7 @@ test(
     let capturedCdcSubscriber = null;
     let repairSelectionCalls = 0;
 
-    service.seedCacheHydrationPhase.propagatePartitionCDCEvent =
+    service.seedRuntimeBridgeOwner.propagatePartitionCDCEvent =
       async (messageGroup, events) => {
         for (const cdcEvent of events) propagatedEvents.push({messageGroup, cdcEvent});
       };

@@ -88,10 +88,7 @@ async function deliverAdmittedOperationEffect(
   let receipt = false;
   try {
     const delivery = await deliverCreateWithReceipt(
-      owner, operation, dispatchNodeId, request, routineCreateWake, (createReceipt) => {
-        onSend(createReceipt);
-        return owner.deliverReplicaOperationRequest(operation, target, request, dispatchNodeId);
-      });
+      owner, operation, dispatchNodeId, request, routineCreateWake, onSend);
     if (claim && isDeliveredTransportDeliveryOutcome(deliveryTransportOf(delivery))) {
       const reply = deliveryAnswerOf(delivery);
       if (isRemoveDispatchReceipt(reply) && !(reply.success === false &&

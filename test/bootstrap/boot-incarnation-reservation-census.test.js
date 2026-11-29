@@ -78,17 +78,11 @@ const CLASSIFIED_SITES = Object.freeze({
     {count: 1, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
   'src/transport/message-router-connection-close-reconnect.js#literal_zero':
     {count: 1, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
-  'src/transport/message-router-connection-lifecycle-methods.js#else_zero':
-    {count: 1, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
   'src/transport/message-router-connection-lifecycle-methods.js#literal_zero':
-    {count: 3, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
-  'src/transport/message-router-reconnect-behaviors.js#else_zero':
     {count: 2, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
-  'src/transport/message-router-reconnect-behaviors.js#literal_zero':
-    {count: 2, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
-  'src/transport/message-router-server-lifecycle.js#else_zero':
+  'src/transport/message-router-connection-record.js#else_zero':
     {count: 1, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
-  'src/transport/message-router-server-lifecycle.js#literal_zero':
+  'src/transport/message-router-connection-record.js#literal_zero':
     {count: 1, siteClass: SITE_CLASS.REMOTE_PEER_OBSERVATION},
   // nodes
   'src/bootstrap/system-table-core-schema-definitions.js#schema_default_zero':

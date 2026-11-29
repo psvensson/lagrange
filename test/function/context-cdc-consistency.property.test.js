@@ -49,17 +49,13 @@ function createMockCDCService(caches) {
     updateSystemTableRow: async (tableName, where, data) => {
       // Merge where clause with data for cache update
       const updateData = {...where, ...data};
-      // Ensure id is set for cache compatibility
-      if (where.context_id && !updateData.id) {
-        updateData.id = where.context_id;
-      }
       for (const cache of caches) {
         cache.applySystemTableChange(tableName, CDC_OPERATIONS.UPDATE, updateData);
       }
       return {success: true, changes: 1};
     },
     deleteSystemTableRow: async (tableName, where) => {
-      const deleteData = {id: where.context_id || where.id};
+      const deleteData = {context_id: where.context_id};
       for (const cache of caches) {
         cache.applySystemTableChange(tableName, CDC_OPERATIONS.DELETE, deleteData);
       }

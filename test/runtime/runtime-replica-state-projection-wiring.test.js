@@ -81,6 +81,23 @@ function buildHarness() {
   const writes = [];
   let rowExists = false;
   const controlPlaneSystemTableGateway = {
+    readRows: async () => ({rows: [], outcome: 'owner_local_non_propagated'}),
+    submitMutation: async (mutation = {}) => {
+      const {operation, tableName, row, data, whereClause} = mutation;
+      if (operation === 'INSERT') {
+        return controlPlaneSystemTableGateway.insertSystemTableRow(tableName, row || data);
+      }
+      if (operation === 'UPDATE') {
+        return controlPlaneSystemTableGateway.updateSystemTableRow(tableName, whereClause, data);
+      }
+      if (operation === 'UPSERT') {
+        return controlPlaneSystemTableGateway.upsertSystemTableRow(tableName, row || data);
+      }
+      if (operation === 'DELETE') {
+        return controlPlaneSystemTableGateway.deleteSystemTableRow(tableName, whereClause);
+      }
+      return {success: true};
+    },
     updateSystemTableRow: async (tableName, whereClause, data) => {
       writes.push({kind: 'update', tableName, whereClause, data});
       return {

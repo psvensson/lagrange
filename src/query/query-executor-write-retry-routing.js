@@ -26,11 +26,11 @@ const {
 
 // A write refused because its target member is fenced for removal or retired.
 function isRemovalFencedWriteFailure(failure) {
-  return failure?.failureCode === ERRORS.MEMBERSHIP_RECOVERY_RETIRED_MEMBER_FENCED ||
+  return failure?.failureCode === ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED ||
     (typeof failure?.error === QUERY_EXECUTOR_LITERAL.STRING_STRING &&
       (failure.error.includes(ERRORS.SERVING_ADMISSION_FENCED_FOR_REMOVAL) ||
         failure.error.includes(
-          ERRORS.MEMBERSHIP_RECOVERY_RETIRED_MEMBER_FENCED,
+          ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED,
         )));
 }
 

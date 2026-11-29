@@ -107,7 +107,7 @@ function readOptionalDiagnosticsReport(component) {
 }
 
 function readOptionalCdcSubscriptionStatus(owner) {
-  return typeof owner?.getCdcSubscriptionStatus === 'function' ?
+  return owner?.getCdcSubscriptionStatus ?
     owner.getCdcSubscriptionStatus() :
     null;
 }

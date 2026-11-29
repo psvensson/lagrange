@@ -108,6 +108,9 @@ function startPublicationOwner(cache) {
     logger: QUIET_LOGGER,
     now: () => NOW_MS,
     resolveIsControlPlanePublicationsWriteLeader: () => true,
+    cdcIntegrationService: {
+      canWriteSystemTableLocally: () => true,
+    },
     controlPlanePublicationsOwner: {
       async listPublicationsFromCache() {
         return cache.getAll(TABLES.CONTROL_PLANE_PUBLICATIONS) || [];
@@ -709,6 +712,7 @@ const NOT_READERS = Object.freeze({
   'src/control-plane/membership-publication-readiness-repair.js': 'producer',
   'src/control-plane/membership-publication-row-helpers.js': 'producer',
   'src/control-plane/membership-publication-target-selection.js': 'producer',
+  'src/control-plane/membership-publication-write-intent.js': 'producer',
   // Evidence built from the owner's snapshot or planning projection: it
   // carries the list on, it does not decide what a row means.
   'src/admin/admin-control-snapshot.js': 'projection of the owner',

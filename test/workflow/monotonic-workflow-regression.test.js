@@ -15,6 +15,10 @@ import {
 import {RebalanceCoordinator} from
   '../../src/rebalancer/rebalance-coordinator.js';
 import {
+  buildReplicaCreateAdmissionToken,
+  buildReplicaCreateAttemptToken,
+} from '../../src/rebalancer/replica-create-admission-token.js';
+import {
   OPERATION_TRANSITION_REASON,
 } from '../../src/rebalancer/rebalancer-constants.js';
 import {CONTROL_PLANE_MUTATION_OPERATION} from
@@ -388,6 +392,22 @@ test('RebalanceCoordinator - updateStep records only forward ' +
     ];
 
     for (const step of forwardSteps) {
+      if (step === WORKFLOW_STEP.CREATING) {
+        const admissionToken = buildReplicaCreateAdmissionToken(operation);
+        Object.assign(operation, {
+          createAdmissionState: 'ADMITTED',
+          createAdmissionToken: admissionToken,
+          createAdmissionReplicaCreatedAt: operation.updatedAt,
+          createAdmissionAttemptToken: buildReplicaCreateAttemptToken(
+            admissionToken,
+            1,
+          ),
+          createAdmissionAttemptSeq: 1,
+          createAdmissionWorkflowUpdatedAt: operation.updatedAt,
+          createAdmissionOwnerIncarnation: 1,
+        });
+        seedOperation(operation);
+      }
       await coordinator.updateStep(operation, step);
     }
 

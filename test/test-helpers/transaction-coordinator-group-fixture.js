@@ -221,12 +221,58 @@ async function withTransactionGroup(name, body) {
         members[0][0])) {
         cache.applySystemTableChange(TABLES.SERVICES, CDCOperation.INSERT, row);
       }
-      const gateway = createTransactionPersistenceGateway({db: store,
-        beforeMutation: options.hold?.beforeMutation});
+      const gateway = createTransactionPersistenceGateway({
+        db: store,
+        beforeMutation: options.hold ? async (mutation, mutationOptions) => {
+          if (isDecisionWrite(mutation) &&
+              typeof mutation.data?.status === 'string') {
+            const decisionData = {
+              decision: mutation.data.decision,
+              decision_text: mutation.data.decision_text,
+              decision_digest: mutation.data.decision_digest,
+            };
+            await options.hold.beforeMutation(
+              {...mutation, data: decisionData},
+              mutationOptions,
+            );
+            const statusData = {
+              status: mutation.data.status,
+              ...(mutation.data.updated_at !== undefined ?
+                {updated_at: mutation.data.updated_at} : {}),
+            };
+            store.prepare(
+              `UPDATE ${TABLES.SQL_TRANSACTIONS} ` +
+              'SET decision = ?, decision_text = ?, decision_digest = ? ' +
+              'WHERE transaction_id = ? AND decision IS NULL',
+            ).run(
+              decisionData.decision,
+              decisionData.decision_text,
+              decisionData.decision_digest,
+              mutation.whereClause?.transaction_id,
+            );
+            mutation.whereClause = {
+              transaction_id: mutation.whereClause?.transaction_id,
+            };
+            mutation.data = statusData;
+            await options.hold.beforeMutation(mutation, mutationOptions);
+            return;
+          }
+          await options.hold.beforeMutation(mutation, mutationOptions);
+        } : undefined,
+      });
       if (options.recoverRows === true) {
         for (const tableName of COORDINATOR_TABLES) {
           for (const row of gateway.rows(tableName)) {
-            cache.applySystemTableChange(tableName, CDCOperation.INSERT, row);
+            const cachedRow =
+              tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS &&
+              row.status === 'COMMITTED' ?
+                {...row, status: 'PREPARED'} :
+                row;
+            cache.applySystemTableChange(
+              tableName,
+              CDCOperation.INSERT,
+              cachedRow,
+            );
           }
         }
       }

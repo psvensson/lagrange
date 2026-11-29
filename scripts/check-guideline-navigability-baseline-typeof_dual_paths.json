@@ -3290,9 +3290,9 @@
     },
     {
       "filePath": "src/control-plane/membership-publication-coordinator-reads.js",
-      "line": 274,
+      "line": 302,
       "column": 7,
-      "functionName": "getLatestPublicationRowSync",
+      "functionName": "readPlanningPublicationPairSync",
       "kind": "typeof_dual_paths",
       "reason": "typeof dual path; keep one path and delete the other",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"

@@ -30,9 +30,9 @@ function systemTableExecutor() {
 }
 
 const FENCED_FAILURES = Object.freeze([
-  {failureCode: ERRORS.MEMBERSHIP_RECOVERY_RETIRED_MEMBER_FENCED, error: 'refused'},
+  {failureCode: ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED, error: 'refused'},
   {error: `write refused: ${ERRORS.SERVING_ADMISSION_FENCED_FOR_REMOVAL}`},
-  {error: `write refused: ${ERRORS.MEMBERSHIP_RECOVERY_RETIRED_MEMBER_FENCED}`},
+  {error: `write refused: ${ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED}`},
 ]);
 
 test('a deferred system-table write fenced for removal is not retried on its partition', (t) => {

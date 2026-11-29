@@ -4,7 +4,6 @@ import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {SYSTEM_TABLE_NAME} from
   '../bootstrap/system-table-schemas-constants.js';
 import {
-  isLocalPartitionServiceUsable,
   resolveLocalPartitionServicesForPartition,
 } from '../cdc/cdc-integration-service-local-system-table-routing.js';
 import {QUERY_RESULT_BUDGET_ERROR_CODE} from
@@ -276,12 +275,20 @@ function assertPartitionFenceCurrent(handler, payload) {
 // the typed batch here — raw shard rows never cross the network. Bounded
 // by the dispatched batchRowBound through the partition read budget and
 // again through toCellBatch; every refusal is typed and invoked=false.
+function isCallCellLocalPartitionServiceUsable(partitionService) {
+  return Boolean(
+    partitionService &&
+    partitionService.initialized !== false &&
+    partitionService.executeQuery,
+  );
+}
+
 function resolveUsableLocalPartitionService(handler, partitionId) {
   const services = handler.partitionServicesProvider?.() || null;
   const localServices =
     resolveLocalPartitionServicesForPartition(services, partitionId);
   const partitionService = (localServices || [])
-    .find((candidate) => isLocalPartitionServiceUsable(candidate));
+    .find((candidate) => isCallCellLocalPartitionServiceUsable(candidate));
   if (!partitionService) {
     throw new CallCellRoutingError(
       CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,

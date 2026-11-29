@@ -81,6 +81,7 @@ function createDiscoveryCache() {
   });
   cache.applySystemTableChange(TABLES.SERVICES, 'INSERT', {
     id: 'service-benchmark-events-node-1',
+    service_id: 'service-benchmark-events-node-1',
     service_type: 'partition',
     partition_id: 'partition-benchmark-events-1',
     node_id: 'node-1',
@@ -90,6 +91,7 @@ function createDiscoveryCache() {
   });
   cache.applySystemTableChange(TABLES.SERVICES, 'INSERT', {
     id: 'service-benchmark-events-node-2',
+    service_id: 'service-benchmark-events-node-2',
     service_type: 'partition',
     partition_id: 'partition-benchmark-events-1',
     node_id: 'node-2',

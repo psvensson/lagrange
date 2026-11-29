@@ -19,6 +19,10 @@ import {
   ReplicaStatus,
   isTerminalStep,
 } from '../../src/rebalancer/replica-status.js';
+import {
+  buildReplicaCreateAdmissionToken,
+  buildReplicaCreateAttemptToken,
+} from '../../src/rebalancer/replica-create-admission-token.js';
 import {committedVoterWorld, createPlacementBoundTimeoutTestCoordinator} from
   './placement-bound-coordinator-fixture.js';
 import {TIMEOUT_BUDGET_DEFAULT} from '../../src/control-plane/timeout-budget.js';
@@ -108,7 +112,31 @@ test('Property 7: Timeout Triggers Failure', async (t) => {
         nodeId: 'test-node',
       });
 
-      // Move to CREATING
+      // Move to SENDING, grant target create admission, then move to CREATING
+      await coordinator.updateStep(operation, 'SENDING');
+      const admissionToken = buildReplicaCreateAdmissionToken(operation);
+      const attemptToken = buildReplicaCreateAttemptToken(admissionToken, 1);
+      Object.assign(operation, {
+        createAdmissionState: 'ADMITTED',
+        createAdmissionToken: admissionToken,
+        createAdmissionReplicaCreatedAt: operation.updatedAt,
+        createAdmissionAttemptToken: attemptToken,
+        createAdmissionAttemptSeq: 1,
+        createAdmissionWorkflowUpdatedAt: operation.updatedAt,
+        createAdmissionOwnerIncarnation: 1,
+      });
+      const tracked = getTrackedOperation(operation.operationId);
+      if (tracked) {
+        Object.assign(tracked, {
+          create_admission_state: 'ADMITTED',
+          create_admission_token: admissionToken,
+          create_admission_replica_created_at: operation.updatedAt,
+          create_admission_attempt_token: attemptToken,
+          create_admission_attempt_seq: 1,
+          create_admission_workflow_updated_at: operation.updatedAt,
+          create_admission_owner_incarnation: 1,
+        });
+      }
       await coordinator.updateStep(operation, 'CREATING');
       t.equal(operation.workflowStep, 'CREATING', 'Step is CREATING');
 

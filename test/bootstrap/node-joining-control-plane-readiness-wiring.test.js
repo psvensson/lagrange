@@ -127,6 +127,7 @@ test('NodeJoiningService wires readiness and topology owner onto early ' +
 
   const joiningService = new NodeJoiningService({
     nodeId: NODE_1,
+    hostId: 'host-1',
     bootIncarnation: TEST_BOOT_INCARNATION,
     nodeAddress: '127.0.0.1:9001',
     seedNodeAddress: '127.0.0.1:9002',

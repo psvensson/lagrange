@@ -37,6 +37,9 @@ function ownerContext(nodeId, reconcile) {
           null,
       find: () => null,
     },
+    cdcIntegrationService: {
+      canWriteSystemTableLocally: () => true,
+    },
     assertSingleMembershipPartition: () => {},
     now: () => 1,
     reconcileActiveGateMembershipPublication: reconcile,

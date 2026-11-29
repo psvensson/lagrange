@@ -16,14 +16,25 @@ import {LoggingService} from '../../src/logging/logging-service.js';
 import {
   CDC_CONFIRMATION_ERROR_TYPE,
 } from '../../src/constants/cdc-lifecycle-constants.js';
+import {
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
 
-const SCHEMA = {
-  columns: [
-    {name: 'node_id', type: 'TEXT', primaryKey: true},
-    {name: 'status', type: 'TEXT'},
-  ],
-};
+const SCHEMA = getSchemaByTableName('nodes');
+
+function buildNodeRow(nodeId, status = 'ACTIVE') {
+  return {
+    node_id: nodeId,
+    node_address: `${nodeId}:9000`,
+    cpu_cores: 4,
+    memory_mb: 1024,
+    disk_gb: 10,
+    status,
+    last_heartbeat: 1,
+    created_at: 1,
+  };
+}
 
 const SHORT_TIMEOUT_MS = 100;
 
@@ -95,7 +106,7 @@ test('CDC wiring — insertData attaches cdcConfirmation that resolves',
 
     const result = await partition.insertData(
       'nodes',
-      {node_id: 'n1', status: 'ACTIVE'},
+      buildNodeRow('n1', 'ACTIVE'),
       {awaitCDCConfirmation: true},
     );
 
@@ -103,8 +114,7 @@ test('CDC wiring — insertData attaches cdcConfirmation that resolves',
       'cdcConfirmation is a Promise');
 
     cache.fire('nodes', 'INSERT', {
-      node_id: 'n1',
-      status: 'ACTIVE',
+      ...buildNodeRow('n1', 'ACTIVE'),
       updated_at_hlc: result.originHlc,
     });
     await result.cdcConfirmation;
@@ -120,7 +130,7 @@ test('CDC wiring — updateData attaches cdcConfirmation that resolves',
     const cache = createCacheStub();
     const {partition, tracker} = await createWiredPartition(cache);
 
-    await partition.insertData('nodes', {node_id: 'n2', status: 'INIT'});
+    await partition.insertData('nodes', buildNodeRow('n2', 'INIT'));
 
     const result = await partition.updateData(
       'nodes',
@@ -152,7 +162,7 @@ test('CDC wiring — upsertData attaches cdcConfirmation that resolves',
 
     const result = await partition.upsertData(
       'nodes',
-      {node_id: 'n3', status: 'READY'},
+      buildNodeRow('n3', 'READY'),
       {awaitCDCConfirmation: true},
     );
 
@@ -160,8 +170,7 @@ test('CDC wiring — upsertData attaches cdcConfirmation that resolves',
       'cdcConfirmation is a Promise');
 
     cache.fire('nodes', 'UPSERT', {
-      node_id: 'n3',
-      status: 'READY',
+      ...buildNodeRow('n3', 'READY'),
       updated_at_hlc: result.originHlc,
     });
     await result.cdcConfirmation;
@@ -177,7 +186,7 @@ test('CDC wiring — deleteData attaches cdcConfirmation that resolves',
     const cache = createCacheStub();
     const {partition, tracker} = await createWiredPartition(cache);
 
-    await partition.insertData('nodes', {node_id: 'n4', status: 'ACTIVE'});
+    await partition.insertData('nodes', buildNodeRow('n4', 'ACTIVE'));
 
     const result = await partition.deleteData(
       'nodes',
@@ -209,7 +218,7 @@ test('CDC wiring — no cdcConfirmation without awaitCDCConfirmation flag',
 
     const result = await partition.insertData(
       'nodes',
-      {node_id: 'n5', status: 'ACTIVE'},
+      buildNodeRow('n5', 'ACTIVE'),
     );
 
     t.equal(result.cdcConfirmation, undefined,
@@ -227,7 +236,7 @@ test('CDC wiring — shutdown rejects pending wired confirmations',
 
     const result = await partition.insertData(
       'nodes',
-      {node_id: 'n6', status: 'ACTIVE'},
+      buildNodeRow('n6', 'ACTIVE'),
       {awaitCDCConfirmation: true},
     );
 
@@ -253,13 +262,13 @@ test('CDC wiring — two concurrent writes to the same key both retain and resol
 
     const r1 = await partition.insertData(
       'nodes',
-      {node_id: 'dup-1', status: 'INIT'},
+      buildNodeRow('dup-1', 'INIT'),
       {awaitCDCConfirmation: true},
     );
 
     const r2 = await partition.upsertData(
       'nodes',
-      {node_id: 'dup-1', status: 'ACTIVE'},
+      buildNodeRow('dup-1', 'ACTIVE'),
       {awaitCDCConfirmation: true},
     );
 
@@ -267,15 +276,13 @@ test('CDC wiring — two concurrent writes to the same key both retain and resol
     t.ok(r2.cdcConfirmation instanceof Promise);
 
     cache.fire('nodes', 'INSERT', {
-      node_id: 'dup-1',
-      status: 'INIT',
+      ...buildNodeRow('dup-1', 'INIT'),
       updated_at_hlc: r1.originHlc,
     });
     await r1.cdcConfirmation;
 
     cache.fire('nodes', 'UPSERT', {
-      node_id: 'dup-1',
-      status: 'ACTIVE',
+      ...buildNodeRow('dup-1', 'ACTIVE'),
       updated_at_hlc: r2.originHlc,
     });
     await r2.cdcConfirmation;
@@ -292,7 +299,7 @@ test('CDC wiring — rejects events missing causal HLC and resolves when CDC eve
 
     const r1 = await partition.insertData(
       'nodes',
-      {node_id: 'causal-1', status: 'INIT'},
+      buildNodeRow('causal-1', 'INIT'),
       {awaitCDCConfirmation: true},
     );
 
@@ -302,13 +309,12 @@ test('CDC wiring — rejects events missing causal HLC and resolves when CDC eve
     });
 
     // Event without updated_at_hlc must not satisfy wired causal confirmation
-    cache.fire('nodes', 'INSERT', {node_id: 'causal-1', status: 'INIT'});
+    cache.fire('nodes', 'INSERT', buildNodeRow('causal-1', 'INIT'));
     await Promise.resolve();
     t.equal(r1Resolved, false, 'event without updated_at_hlc must not resolve wired confirmation');
 
     cache.fire('nodes', 'INSERT', {
-      node_id: 'causal-1',
-      status: 'INIT',
+      ...buildNodeRow('causal-1', 'INIT'),
       updated_at_hlc: r1.originHlc,
     });
     await r1.cdcConfirmation;

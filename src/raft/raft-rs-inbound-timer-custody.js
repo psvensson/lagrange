@@ -10,6 +10,120 @@ const TIMER_SLOT = Object.freeze({
   RECOVERY: 'recoveryTimer',
   RESUME: 'runtimeResumeTimer',
 });
+const SHARED_CLOCK_DRAINS = [];
+
+function getSharedClockDrain(source) {
+  for (let i = 0; i < SHARED_CLOCK_DRAINS.length; i += 1) {
+    const existing = SHARED_CLOCK_DRAINS[i];
+    if (existing.source === source) return existing;
+  }
+  const clockDrain = {
+    source,
+    handle: null,
+    active: false,
+    drainingPass: false,
+    queue: [],
+    members: new Map(),
+  };
+  SHARED_CLOCK_DRAINS.push(clockDrain);
+  return clockDrain;
+}
+
+function releaseSharedClockDrainIfIdle(clockDrain) {
+  if (clockDrain.active || clockDrain.drainingPass ||
+      clockDrain.members.size > 0) {
+    return;
+  }
+  const index = SHARED_CLOCK_DRAINS.indexOf(clockDrain);
+  if (index !== -1) SHARED_CLOCK_DRAINS.splice(index, 1);
+}
+
+function runSharedClockDrainPass(clockDrain) {
+  clockDrain.active = false;
+  clockDrain.handle = null;
+  const batch = clockDrain.queue.splice(0);
+  clockDrain.drainingPass = true;
+  try {
+    for (const record of batch) {
+      if (!record.active || record.group[TIMER_SLOT.INBOUND] !== record) {
+        continue;
+      }
+      record.active = false;
+      clockDrain.members.delete(record.group);
+      record.group[TIMER_SLOT.INBOUND] = null;
+      record.onWake();
+    }
+  } finally {
+    clockDrain.drainingPass = false;
+  }
+  ensureSharedClockTimerArmed(clockDrain);
+  releaseSharedClockDrainIfIdle(clockDrain);
+}
+
+function ensureSharedClockTimerArmed(clockDrain) {
+  if (clockDrain.active || clockDrain.drainingPass ||
+      clockDrain.members.size === 0) {
+    return;
+  }
+  clockDrain.active = true;
+  try {
+    const handle = clockDrain.source.setTimeout(() => {
+      if (!clockDrain.active) return;
+      runSharedClockDrainPass(clockDrain);
+    }, 0);
+    clockDrain.handle = handle;
+    if (!clockDrain.active) clockDrain.source.clearTimeout(handle);
+  } catch (error) {
+    clockDrain.active = false;
+    clockDrain.handle = null;
+    throw error;
+  }
+}
+
+function armSharedInboundDrainTimer(group, onWake) {
+  const clockDrain = getSharedClockDrain(group.timers);
+  const record = {
+    group,
+    source: group.timers,
+    shared: true,
+    active: true,
+    onWake,
+    clockDrain,
+  };
+  group[TIMER_SLOT.INBOUND] = record;
+  clockDrain.members.set(group, record);
+  clockDrain.queue.push(record);
+  try {
+    ensureSharedClockTimerArmed(clockDrain);
+  } catch (error) {
+    record.active = false;
+    clockDrain.members.delete(group);
+    if (group[TIMER_SLOT.INBOUND] === record) group[TIMER_SLOT.INBOUND] = null;
+    releaseSharedClockDrainIfIdle(clockDrain);
+    throw error;
+  }
+}
+
+function cancelSharedInboundDrainTimer(group, record) {
+  const {clockDrain} = record;
+  let cleanupError = null;
+  record.active = false;
+  clockDrain.members.delete(group);
+  if (group[TIMER_SLOT.INBOUND] === record) group[TIMER_SLOT.INBOUND] = null;
+  if (clockDrain.members.size === 0 && clockDrain.active) {
+    const {handle} = clockDrain;
+    clockDrain.active = false;
+    clockDrain.handle = null;
+    clockDrain.queue.length = 0;
+    try {
+      if (handle !== null) clockDrain.source.clearTimeout(handle);
+    } catch (error) {
+      cleanupError = error;
+    }
+  }
+  releaseSharedClockDrainIfIdle(clockDrain);
+  return cleanupError;
+}
 
 function armGroupTimer(group, slot, delayMs, onWake) {
   const record = {source: group.timers, handle: null, active: true};
@@ -52,11 +166,18 @@ function armOwnedInboundDrainTimer(group, delayMs, onWake) {
   if (group.inboundDrainTimer !== null) {
     throw new Error(ADMITTED_INBOUND_TIMER_ALREADY_OWNED);
   }
-  armGroupTimer(group, TIMER_SLOT.INBOUND, delayMs, onWake);
+  if (Number(delayMs) > 0) {
+    armGroupTimer(group, TIMER_SLOT.INBOUND, delayMs, onWake);
+    return;
+  }
+  armSharedInboundDrainTimer(group, onWake);
 }
 
 function cancelOwnedInboundDrainTimer(group) {
-  const cleanupError = cancelGroupTimer(group, TIMER_SLOT.INBOUND);
+  const record = group[TIMER_SLOT.INBOUND];
+  const cleanupError = record?.shared === true ?
+    cancelSharedInboundDrainTimer(group, record) :
+    cancelGroupTimer(group, TIMER_SLOT.INBOUND);
   group.inboundDrainScheduled = false;
   return cleanupError;
 }

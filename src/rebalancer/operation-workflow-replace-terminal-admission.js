@@ -138,7 +138,11 @@ function buildElapsedOperationFailureGuard(operation) {
   // the CREATE owns the next effect. Promotion and removal have distinct owners.
   const replaceBuildingTarget = isPartitionReplace(operation) &&
     !isReplaceExemptFromTimeBudget(operation) && !isReplacePromotionInLog(operation);
-  const preAdmissionCreate = operation?.createAdmissionState == null &&
+  const senderCreateStep =
+    operation?.workflowStep === WORKFLOW_STEP.PENDING ||
+    operation?.workflowStep === WORKFLOW_STEP.SENDING;
+  const preAdmissionCreate =
+    (operation?.createAdmissionState == null || senderCreateStep) &&
     (isPartitionAdd(operation) || replaceBuildingTarget);
   return {
     ...(preAdmissionCreate ? ELAPSED_CREATE_FAILURE_GUARD : {}),

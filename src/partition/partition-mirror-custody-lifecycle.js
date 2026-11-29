@@ -21,7 +21,6 @@ function terminalGrantForSource(row, partitionId) {
   return family ? {metadata, grants, family} : null;
 }
 
-const pending = new WeakMap();
 const LOG_MIRROR_RELEASE_AWAITING_REDELIVERY = 'Source mirror release awaiting redelivery';
 
 function mirrorWorkflowOwnerOf(service, family) {
@@ -42,7 +41,7 @@ async function releaseTerminalGrant(service, pin, family) {
   const row = await authoritativeRecordOf(owner, service.tableId);
   const grant = terminalGrantForSource(row, service.partitionId);
   if (row?.table_id !== service.tableId || grant?.family !== family) return;
-  const fence = pin?.workflowFenceToken ?? grant.grants[0].fence;
+  const fence = pin ? pin.workflowFenceToken : grant.grants[0].fence;
   const metadata = {...grant.metadata, workflowFenceToken: fence, family};
   if (isGrantOutsideCustody(grant, fence, pin, metadata)) return;
   const receipt = await releaseSourceMirrorRetentionCustody(service, metadata, {
@@ -59,13 +58,17 @@ function projectedTableRowOf(service) {
 }
 
 export async function reconcileFailedMirrorCustody(service) {
-  if (pending.has(service)) return pending.get(service);
+  if (service.pendingFailedMirrorCustodyReconcile) {
+    return service.pendingFailedMirrorCustodyReconcile;
+  }
   const pin = readDurableMirrorRetentionCustodyIn(service.db);
   const row = projectedTableRowOf(service);
-  const family = pin?.family ?? terminalGrantForSource(row, service.partitionId)?.family;
+  const family = pin ? pin.family : terminalGrantForSource(row, service.partitionId)?.family;
   if (!family) return;
-  const work = releaseTerminalGrant(service, pin, family).finally(() => pending.delete(service));
-  pending.set(service, work);
+  const work = releaseTerminalGrant(service, pin, family).finally(() => {
+    service.pendingFailedMirrorCustodyReconcile = null;
+  });
+  service.pendingFailedMirrorCustodyReconcile = work;
   return work;
 }
 
@@ -90,7 +93,10 @@ function isLiveCustodyUnworked(service, metadata) {
 // A terminal row is held by the record owner until all grants have a durable
 // release acknowledgement. Its projection is only a wake hint.
 export function redriveFailedMirrorRelease(service) {
-  if (!service.isLeader || service.isShutdown || pending.has(service)) return;
+  if (!service.isLeader || service.isShutdown ||
+      service.pendingFailedMirrorCustodyReconcile) {
+    return;
+  }
   const row = projectedTableRowOf(service);
   if (!terminalGrantForSource(row, service.partitionId)) {
     const transition = parseTablePartitionTransition(row);

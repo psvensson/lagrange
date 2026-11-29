@@ -13,17 +13,20 @@ import {
   ADJUST_DIRECTION,
   ReplicaStatus,
 } from '../../src/rebalancer/replica-status.js';
+import {
+  REPLICA_OPERATION_SUPERSEDED_STATUS,
+} from '../../src/rebalancer/replica-operation-progress.js';
 
 test('TERMINAL_STATUSES contains exactly the expected values', async (t) => {
-  await t.test('contains exactly three entries', async (t) => {
+  await t.test('contains exactly four entries', async (t) => {
     t.equal(
       TERMINAL_STATUSES.length,
-      3,
-      'TERMINAL_STATUSES should have exactly 3 entries',
+      4,
+      'TERMINAL_STATUSES should have exactly 4 entries',
     );
   });
 
-  await t.test('contains active, removed, and failed', async (t) => {
+  await t.test('contains active, removed, superseded, and failed', async (t) => {
     t.ok(
       TERMINAL_STATUSES.includes(ReplicaStatus.ACTIVE),
       'TERMINAL_STATUSES should include active',
@@ -31,6 +34,10 @@ test('TERMINAL_STATUSES contains exactly the expected values', async (t) => {
     t.ok(
       TERMINAL_STATUSES.includes(ReplicaStatus.REMOVED),
       'TERMINAL_STATUSES should include removed',
+    );
+    t.ok(
+      TERMINAL_STATUSES.includes(REPLICA_OPERATION_SUPERSEDED_STATUS),
+      'TERMINAL_STATUSES should include superseded',
     );
     t.ok(
       TERMINAL_STATUSES.includes(ReplicaStatus.FAILED),
@@ -41,8 +48,8 @@ test('TERMINAL_STATUSES contains exactly the expected values', async (t) => {
   await t.test('values match the raw string literals', async (t) => {
     t.same(
       TERMINAL_STATUSES,
-      ['active', 'removed', 'failed'],
-      'TERMINAL_STATUSES should be [active, removed, failed]',
+      ['active', 'removed', 'superseded', 'failed'],
+      'TERMINAL_STATUSES should be [active, removed, superseded, failed]',
     );
   });
 

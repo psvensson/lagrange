@@ -28,7 +28,7 @@
   "censusSize": 2884,
   "digest": "fnv1a32-ded95cbc",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8e8e4346",
+  "observationDigest": "fnv1a32-305aa5c1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -3243,7 +3243,8 @@
     },
     "test/admin/cache-dump-completeness.property.test.js": {
       "files": [
-        "src/admin/admin-websocket-api.js"
+        "src/admin/admin-websocket-api.js",
+        "src/cache/system-cache-key-descriptor.js"
       ]
     },
     "test/admin/completed-placement-autonomous-progress.test.js": {
@@ -6119,6 +6120,7 @@
         "src/control-plane/membership-publication-readiness-repair.js",
         "src/control-plane/membership-publication-row-helpers.js",
         "src/control-plane/membership-publication-target-selection.js",
+        "src/control-plane/membership-publication-write-intent.js",
         "src/control-plane/node-trust-state.js",
         "src/control-plane/priority-recovery-dispatch-snapshot.js",
         "src/control-plane/priority-recovery-observation-snapshot.js",
@@ -28233,6 +28235,7 @@
         "src/rebalancer/operation-workflow-dispatch-response-reconcile.js",
         "src/rebalancer/operation-workflow-observed-progress-retention.js",
         "src/rebalancer/operation-workflow-owner-retry-registry.js",
+        "src/rebalancer/operation-workflow-placement-learner-retirement.js",
         "src/rebalancer/operation-workflow-recovery-status-reconcile.js",
         "src/rebalancer/operation-workflow-replace-terminal-admission.js",
         "src/rebalancer/operation-workflow-terminal-transition-repair.js",

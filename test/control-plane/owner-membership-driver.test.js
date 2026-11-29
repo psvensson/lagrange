@@ -98,6 +98,9 @@ t.test('drive: leader passes the gate and reads the planning snapshot', async (t
   const ctx = {
     nodeId: 'seed',
     systemTableCache: leaderCache('seed'),
+    cdcIntegrationService: {
+      canWriteSystemTableLocally: () => true,
+    },
     readPublicationPlanningSnapshot: async () => {
       planningCalls += 1; return null;
     },
@@ -127,6 +130,9 @@ function ackCompletionCtx({
   const ctx = {
     nodeId: 'seed',
     systemTableCache: leaderCache('seed'),
+    cdcIntegrationService: {
+      canWriteSystemTableLocally: () => true,
+    },
     assertSingleMembershipPartition: () => {},
     now: () => 1,
     reconcileActiveGateMembershipPublication: async () => {

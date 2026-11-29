@@ -297,7 +297,7 @@ class MembershipPublicationCoordinatorReads {
     return selectLatestMembershipPublicationRows(publicationRows).latestPublicationRow;
   }
 
-  readPlanningPublicationPairSync(options) {
+  readPlanningPublicationPairSync(options = {}) {
     const rows = Array.isArray(options.publicationRows) ? options.publicationRows :
       typeof this.systemTableCache?.getAll === 'function' ?
         this.systemTableCache.getAll(TABLES.CONTROL_PLANE_PUBLICATIONS) || [] : [];
@@ -305,13 +305,7 @@ class MembershipPublicationCoordinatorReads {
   }
 
   getLatestPublicationRowSync(options = {}) {
-    const preloadedRows = Array.isArray(options.publicationRows) ? options.publicationRows : null;
-    const publicationRows =
-      preloadedRows ||
-      (typeof this.systemTableCache?.getAll === 'function' ?
-        this.systemTableCache.getAll(TABLES.CONTROL_PLANE_PUBLICATIONS) || [] :
-        []);
-    return selectLatestMembershipPublicationRows(publicationRows).latestPublicationRow;
+    return this.readPlanningPublicationPairSync(options).latestPublicationRow;
   }
 
   async getLatestClusterPublication(options = {}) {

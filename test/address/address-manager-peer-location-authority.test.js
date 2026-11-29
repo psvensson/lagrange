@@ -97,9 +97,9 @@ const ADMISSION_BUDGET_MS = 5000;
 // into it, proposed through the operation port.
 const PARTITION_TABLE = 'services';
 const PARTITION_SCHEMA = Object.freeze({
-  columns: [{name: 'id', type: 'INTEGER', primaryKey: true}],
+  columns: [{name: 'service_id', type: 'INTEGER', primaryKey: true}],
 });
-const PREFIX_INSERT_SQL = `INSERT INTO ${PARTITION_TABLE} (id) VALUES (?)`;
+const PREFIX_INSERT_SQL = `INSERT INTO ${PARTITION_TABLE} (service_id) VALUES (?)`;
 
 function initializeProcess() {
   ConfigurationManager.resetInstance();

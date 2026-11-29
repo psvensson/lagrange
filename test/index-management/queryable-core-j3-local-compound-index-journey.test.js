@@ -144,6 +144,16 @@ function createTestSystemGateway(initialTables = [], initialPartitions = []) {
       }
       return {success: true};
     },
+    async submitMutation(mutation = {}) {
+      const {operation, tableName, row, data, whereClause} = mutation;
+      if (operation === 'INSERT' || operation === 'UPSERT') {
+        return this.insertSystemTableRow(tableName, row || data || {});
+      }
+      if (operation === 'DELETE') {
+        return this.deleteSystemTableRow(tableName, whereClause || {});
+      }
+      return {success: true};
+    },
     resolveCdcIntegrationService() {
       return {};
     },

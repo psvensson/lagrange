@@ -110,10 +110,15 @@ const NO_PROJECTION_NEEDED = Object.freeze({
   // write is conditional on row_version; the cached reads are a fallback
   // lookup and startup recovery, where a stale projection row can only
   // produce a typed conflict (accepted: false), never a lost update.
-  'query/schema-provisioning-job-repository.js:SCHEMA_OPERATIONS':
-    'own-row keep (rowsByJobId) with row_version-conditional writes; ' +
-    'cached reads are fallback lookup and recovery, bounded to a typed ' +
-    'conflict',
+  // Site 8: permanent member loss recovery SERVICES publication tracks its
+  // own completion per decisionId in leaderService.persistedCompletedRecoveryDecisionIds
+  // after verifying committed membership authority; the cached SERVICES read
+  // in needsCompletedRecoveryPublication is a later-pass reconciliation check
+  // that re-publishes if the projection still carries the retired source or
+  // lacks the active target.
+  'node/replica-handler-membership-recovery-publication.js:SERVICES':
+    'own completion tracked in persistedCompletedRecoveryDecisionIds; cached ' +
+    'SERVICES read is a later-pass reconciliation check for missing/stale projection',
   // Site 7: a census false positive by spelling - the write is the join
   // delegate's pass-through upsert(tableName, row), the read is a record
   // count over the hydrated tables for one log line (observation only).

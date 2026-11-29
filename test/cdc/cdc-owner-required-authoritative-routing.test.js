@@ -126,7 +126,22 @@ function makeReadCalls(partition = null) {
       localCount += 1;
       localEntered.resolve();
       await localReleased.promise;
-      return partition ? partition.executeQuery(sql, params) : {success: true, rows: [LOCAL_ROW]};
+      return partition ? partition.executeQuery(sql, params) : {
+        success: true,
+        rows: [LOCAL_ROW],
+        rowSetComplete: true,
+        readAuthorityWitness: {
+          state: 'observed',
+          partitionId: PARTITION,
+          servingNodeId: CALLER,
+          servingReplicaId: `${PARTITION}-r1`,
+          role: 'leader',
+          term: 1,
+          appliedIndex: 1,
+          commitIndex: 1,
+          observedAtMs: 1,
+        },
+      };
     },
   };
 }

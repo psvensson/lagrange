@@ -290,7 +290,7 @@ test('dev and embedded harnesses declare this machine', () => {
     /hostId: nodeOptions\.hostId \?\? hostname\(\)/u);
   assert.match(read('scripts/build-executables.sh'),
     /NODE_HOST_ID="\$\(hostname\)" "\$DIST_DIR\/lagrange" --dry-run/u);
-  assert.match(read('scripts/release-npm-package.js'), /NODE_HOST_ID: hostname\(\)/u);
+  assert.match(read('scripts/release-npm-package.js'), /NODE_HOST_ID: DRY_RUN_HOST_ID/u);
   const {spec} = generateClusterSpec({profile: PROFILE.SCENARIO_A_DEV_FORMATION,
     memberCount: 3, basePort: 21000});
   for (const member of spec.members) {

@@ -113,15 +113,17 @@ async function createCreationSqliteFixture(t, options = {}) {
     cdc.initialize();
     cdc.logger = QUIET;
     cdcOwners.push(cdc);
-    const gateway = new ControlPlaneSystemTableGateway({nodeId: writer,
-      cdcIntegrationService: cdc, sqlQueryEngine: engine});
-    // Component-only read seam: neither a fabricated CAS winner nor native
-    // leader/read-index evidence. Production mutation methods remain untouched.
-    gateway.readAuthoritativeRows = async (_table, sql, params = []) => {
+    const readAuthoritativeComponentRows = async (_table, sql, params = []) => {
       const fault = readFaults.get(writer);
       if (fault) throw fault;
       return engine.executeQuery(sql, params);
     };
+    cdc.executeAuthoritativeSystemTableRead = readAuthoritativeComponentRows;
+    const gateway = new ControlPlaneSystemTableGateway({nodeId: writer,
+      cdcIntegrationService: cdc, sqlQueryEngine: engine});
+    // Component-only read seam: neither a fabricated CAS winner nor native
+    // leader/read-index evidence. Production mutation methods remain untouched.
+    gateway.readAuthoritativeRows = readAuthoritativeComponentRows;
     const owners = createSystemMetadataOwners({controlPlaneSystemTableGateway: gateway});
     return {definitions: owners.serviceDefinitionsOwner,
       catalog: owners.serviceInstallCatalogOwner, gateway, cdc,

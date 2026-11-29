@@ -78,7 +78,7 @@ function shouldRequireCanonicalLeader(executionOptions) {
 
 function isParticipantStagingWriteDelivery(forRead, executionOptions) {
   return !forRead && Boolean(executionOptions?.transactionIdentity) &&
-    typeof executionOptions?.buildRequest !== 'function';
+    !executionOptions?.buildRequest;
 }
 
 function isLeaderPinnedPartitionDelivery(forRead, executionOptions) {
@@ -660,9 +660,14 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               ),
             };
           } catch (error) {
+            const errorMessage =
+              typeof error?.message === 'string' &&
+              error.message.length > 0 ?
+                error.message :
+                ERRORS.QUERY_FAILED;
             if (pendingWrite) {
               pendingWrite = false;
-              if (!this.isNoHandlerFailure(error?.message || ERRORS.QUERY_FAILED)) {
+              if (!this.isNoHandlerFailure(errorMessage)) {
                 unknownOutcome.observeLostAnswer(error);
               }
             }
@@ -670,11 +675,6 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             if (error?.code === DEADLINE_EXPIRED_COMPLETION_CODE) {
               return buildDeadlineSpentFailureResult();
             }
-            const errorMessage =
-              typeof error?.message === 'string' &&
-              error.message.length > 0 ?
-                error.message :
-                ERRORS.QUERY_FAILED;
             if (unknownOutcome.observeAnswer(null) === UNKNOWN_OUTCOME_DECISION.UNRESOLVABLE) {
               recordCandidateFailure(errorMessage, error, serviceInfo?.nodeId, address);
               return buildLastFailureResult();

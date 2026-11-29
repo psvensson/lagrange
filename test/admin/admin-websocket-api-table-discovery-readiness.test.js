@@ -135,6 +135,7 @@ test(
     });
     cache.applySystemTableChange(TABLES.SERVICES, 'UPDATE', {
       id: 'service-benchmark-events-node-1',
+      service_id: 'service-benchmark-events-node-1',
       service_type: 'partition',
       partition_id: 'partition-benchmark-events-1',
       node_id: 'node-1',
@@ -219,6 +220,7 @@ test(
     });
     cache.applySystemTableChange(TABLES.SERVICES, 'UPDATE', {
       id: 'service-benchmark-events-node-1',
+      service_id: 'service-benchmark-events-node-1',
       service_type: 'partition',
       partition_id: 'partition-benchmark-events-1',
       node_id: 'node-1',
@@ -228,6 +230,7 @@ test(
     });
     cache.applySystemTableChange(TABLES.SERVICES, 'UPDATE', {
       id: 'service-benchmark-events-node-2',
+      service_id: 'service-benchmark-events-node-2',
       service_type: 'partition',
       partition_id: 'partition-benchmark-events-1',
       node_id: 'node-2',

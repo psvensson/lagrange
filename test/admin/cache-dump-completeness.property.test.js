@@ -14,6 +14,8 @@ import fc from 'fast-check';
 import {AdminWebSocketAPI, MessageType} from
   '../../src/admin/admin-websocket-api.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {getSystemCachePrimaryKeyField} from
+  '../../src/cache/system-cache-key-descriptor.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {createInProcWebSocketPair} from '../../src/test-helpers/inproc-ws.js';
@@ -36,25 +38,41 @@ afterEach(() => {
 });
 
 /**
- * Generate random records for a system table.
+ * Generate random records for a specific system table keyed by its canonical primary key.
+ * @param {string} tableName - System table name.
+ * @return {fc.Arbitrary<Object>}
  */
-const recordArbitrary = fc.record({
-  id: fc.uuid(),
-  name: fc.string({minLength: 1, maxLength: 30}),
-  status: fc.constantFrom('active', 'inactive', 'pending'),
-});
+function createTableRecordArbitrary(tableName) {
+  const primaryKeyField = getSystemCachePrimaryKeyField(tableName);
+  return fc.record({
+    [primaryKeyField]: fc.uuid(),
+    name: fc.string({minLength: 1, maxLength: 30}),
+    status: fc.constantFrom('active', 'inactive', 'pending'),
+  });
+}
+
+function createTableRecordArrayArbitrary(tableName) {
+  const primaryKeyField = getSystemCachePrimaryKeyField(tableName);
+  return fc.uniqueArray(createTableRecordArbitrary(tableName), {
+    minLength: 0,
+    maxLength: 5,
+    selector: (record) => record[primaryKeyField],
+  });
+}
 
 /**
- * Generate random cache state with records for each system table.
+ * Generate non-empty random cache state with records for each system table.
  */
 const cacheStateArbitrary = fc.record({
-  nodes: fc.array(recordArbitrary, {minLength: 0, maxLength: 5}),
-  services: fc.array(recordArbitrary, {minLength: 0, maxLength: 5}),
-  partitions: fc.array(recordArbitrary, {minLength: 0, maxLength: 5}),
-  tables: fc.array(recordArbitrary, {minLength: 0, maxLength: 5}),
-  message_groups: fc.array(recordArbitrary, {minLength: 0, maxLength: 5}),
-  indices: fc.array(recordArbitrary, {minLength: 0, maxLength: 5}),
-});
+  nodes: createTableRecordArrayArbitrary('nodes'),
+  services: createTableRecordArrayArbitrary('services'),
+  partitions: createTableRecordArrayArbitrary('partitions'),
+  tables: createTableRecordArrayArbitrary('tables'),
+  message_groups: createTableRecordArrayArbitrary('message_groups'),
+  indices: createTableRecordArrayArbitrary('indices'),
+}).filter((state) =>
+  SYSTEM_TABLES.some((tableName) => state[tableName].length > 0),
+);
 
 /**
  * Connect to AdminWebSocketAPI in-process and wait for first message.
@@ -179,6 +197,7 @@ test('Property 5: Cache dump data matches cache contents', async (t) => {
 
           // Verify data matches for each table
           for (const tableName of SYSTEM_TABLES) {
+            const primaryKeyField = getSystemCachePrimaryKeyField(tableName);
             const expectedRecords = cacheState[tableName] || [];
             const actualRecords = message.data[tableName] || [];
 
@@ -188,7 +207,9 @@ test('Property 5: Cache dump data matches cache contents', async (t) => {
 
             // Verify each record exists in the dump
             for (const expected of expectedRecords) {
-              const found = actualRecords.some((r) => r.id === expected.id);
+              const found = actualRecords.some(
+                (r) => r[primaryKeyField] === expected[primaryKeyField],
+              );
               if (!found) {
                 return false;
               }

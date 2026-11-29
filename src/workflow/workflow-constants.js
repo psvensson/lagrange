@@ -176,7 +176,8 @@ function hasAdvancedCheckpointField(currVal, nextVal) {
   if (Number.isSafeInteger(nextVal)) {
     return !Number.isSafeInteger(currVal) || nextVal > currVal;
   }
-  return nextVal !== undefined && nextVal !== null && nextVal !== currVal;
+  return (currVal === undefined || currVal === null) &&
+    nextVal !== undefined && nextVal !== null;
 }
 
 function hasAdvancedParticipantCheckpoint(current, next) {
@@ -194,7 +195,7 @@ function mergeParticipantCheckpoint(current, next) {
     const currVal = merged[field];
     if (Number.isSafeInteger(currVal) && Number.isSafeInteger(nextVal)) {
       merged[field] = Math.max(currVal, nextVal);
-    } else if (nextVal !== undefined) {
+    } else if ((currVal === undefined || currVal === null) && nextVal !== undefined) {
       merged[field] = nextVal;
     }
   }

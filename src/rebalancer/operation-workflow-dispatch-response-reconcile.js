@@ -91,6 +91,8 @@ const REFUSED_CREATE_DISPATCH_AUTHORITY = Object.freeze({
   action: CREATE_DISPATCH_AUTHORITY_ACTION.REFUSE, operation: null,
 });
 
+const LOG_LEVEL = Object.freeze({INFO: 'info', DEBUG: 'debug'});
+
 // Preserve first-send visibility for each workflow step. Also surface the first
 // actual CREATE resend, even when it happens before the durable step changes.
 function logSendOperationAttempt(owner, operation, payload) {
@@ -107,7 +109,7 @@ function logSendOperationAttempt(owner, operation, payload) {
   const isCreate = payload.type === ReplicaOperationMessageType.CREATE_REPLICA;
   const firstRepeatCreate = isCreate && record.createSends === 1;
   if (isCreate && record.createSends < 2) record.createSends += 1;
-  const level = firstAttemptForStep || firstRepeatCreate ? 'info' : 'debug';
+  const level = firstAttemptForStep || firstRepeatCreate ? LOG_LEVEL.INFO : LOG_LEVEL.DEBUG;
   owner.logger[level](REBALANCE_COORDINATOR_LOG_MSG.SEND_OPERATION, {
     ...payload, workflowStep, firstAttemptForStep, firstRepeatCreate,
   });
@@ -115,7 +117,8 @@ function logSendOperationAttempt(owner, operation, payload) {
 }
 
 function resolveCreateDispatchErrorCode(error, answer) {
-  return error?.errorCode ?? error?.code ?? answer?.errorCode ?? null;
+  if (error?.errorCode) return error.errorCode;
+  return error?.code ? error.code : (answer?.errorCode ?? null);
 }
 
 function buildCreateDispatchTransportFields(transport, error, answer) {
@@ -129,17 +132,13 @@ function buildCreateDispatchTransportFields(transport, error, answer) {
 
 function logCreateDispatchOutcome(owner, identity, transport, answer, error) {
   if (!identity) return;
-  try {
-    owner.logger.info(REBALANCE_COORDINATOR_LOG_MSG.CREATE_DISPATCH_OUTCOME, {
-      ...identity,
-      ...buildCreateDispatchTransportFields(transport, error, answer),
-      answerStatus: readStateField(answer?.status),
-      answerReason: answer?.reason ?? null,
-      answerSuccess: answer?.success ?? null,
-    });
-  } catch {
-    // A diagnostic sink cannot settle delivery or displace the original error.
-  }
+  owner.logger.info(REBALANCE_COORDINATOR_LOG_MSG.CREATE_DISPATCH_OUTCOME, {
+    ...identity,
+    ...buildCreateDispatchTransportFields(transport, error, answer),
+    answerStatus: readStateField(answer?.status),
+    answerReason: answer?.reason ?? null,
+    answerSuccess: answer?.success ?? null,
+  });
 }
 
 function isCreateDispatchPhase(operation, replaceRemoveDispatchPhase) {
@@ -707,6 +706,7 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
               targetNodeId: dispatchNodeId, attemptToken: createReceipt.attemptToken,
             };
           }
+          return this.deliverReplicaOperationRequest(operation, target, request, dispatchNodeId);
         });
       if (wait) return wait;
       transport = deliveryTransportOf(delivery);

@@ -156,11 +156,13 @@ function replacementSelectionOf(eligibleNodes, activeReplace) {
       };
     }
   }
-  return eligibleNodes[0] ? {
-    targetNodeId: eligibleNodes[0].nodeId,
-    targetNodeBootIncarnation: eligibleNodes[0].bootIncarnation,
+  const first = eligibleNodes[0];
+  if (!first) return null;
+  return {
+    targetNodeId: first.nodeId,
+    targetNodeBootIncarnation: first.bootIncarnation,
     targetReplicaId: null,
-  } : null;
+  };
 }
 
 function selectEligibleReplacementTargetNode(
@@ -351,9 +353,9 @@ function existingTargetLearnerReplicaId(membership, targetSelection) {
 
 function recoveryDecisionIds(leaderService, membership, sourceReplicaId, targetSelection,
   unfinished) {
+  const targetBoot = targetSelection.targetNodeBootIncarnation;
   const supersessionSuffix = isNonEmptyString(unfinished?.decisionId) ?
-    `:targetBoot=${targetSelection.targetNodeBootIncarnation}:` +
-    `supersedes=${unfinished.decisionId}` :
+    `:targetBoot=${targetBoot}:supersedes=${unfinished.decisionId}` :
     '';
   const digest = sha256Hex(
     `${leaderService.partitionId}:${membership.configurationKey}:` +

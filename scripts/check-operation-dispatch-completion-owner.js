@@ -21,6 +21,8 @@ const CLEANUP_RELEASE_PATH =
   'src/rebalancer/operation-workflow-terminal-transition-repair.js';
 const CLEANUP_CLAIM_PATH =
   'src/rebalancer/operation-workflow-replace-terminal-admission.js';
+const LEARNER_RETIREMENT_PATH =
+  'src/rebalancer/operation-workflow-placement-learner-retirement.js';
 const OWNER_REGISTRY_PATH =
   'src/rebalancer/operation-workflow-owner-retry-registry.js';
 const OBSERVED_RETENTION_PATH =
@@ -32,7 +34,8 @@ const TRANSITION_PERSISTENCE_PATH =
 const CANONICAL_DISPATCH_FUNCTION = 'executeOperationInternal';
 const CLEANUP_RELEASE_FUNCTION = 'deliverFailedCreateCleanupRelease';
 const CLEANUP_CLAIM_FUNCTION = 'deliverClaimFailedCreateCleanup';
-const EXPECTED_DELIVERY_SINK_COUNT = 3;
+const LEARNER_RETIREMENT_FUNCTION = 'reachMembershipOwner';
+const EXPECTED_DELIVERY_SINK_COUNT = 4;
 const AST_MEMBER_EXPRESSION = 'MemberExpression';
 const AST_IDENTIFIER = 'Identifier';
 const REPLICA_MESSAGE_TYPE_ENUM = 'ReplicaOperationMessageType';
@@ -66,6 +69,11 @@ const REQUIRED_TERMINAL_CLEAR_FUNCTIONS = Object.freeze(
 // clearing retry ownership is a consequence of a proven terminal, never a
 // precondition of attempting one.
 const TERMINAL_CLEAR_HELPER_FUNCTION = 'clearTerminalOperationRetryState';
+const TERMINAL_RELEASE_HELPER_FUNCTIONS = Object.freeze(new Set([
+  TERMINAL_CLEAR_HELPER_FUNCTION,
+  'releaseDurableTerminalOperation',
+  'persistTerminalOperation',
+]));
 const STRONG_TERMINAL_CLEAR_CALL = 'clearObservedProgressRetry';
 const CLEANUP_RELEASE_REMOVE_LITERAL =
   'ReplicaOperationMessageType.REMOVE_REPLICA';
@@ -111,7 +119,7 @@ function recordTerminalRetentionCleanupSite(site, terminalCleanup) {
     return;
   }
   if (
-    callName === TERMINAL_CLEAR_HELPER_FUNCTION &&
+    TERMINAL_RELEASE_HELPER_FUNCTIONS.has(callName) &&
     REQUIRED_TERMINAL_CLEAR_FUNCTIONS.has(enclosingFunction)
   ) {
     terminalCleanup.helperCallers.add(enclosingFunction);
@@ -220,6 +228,18 @@ function recordCleanupDeliveryMember(node, messageTypes, requestFields) {
   }
 }
 
+const ANONYMOUS_FUNCTION_NAME = '<anonymous>';
+
+function getNearestNamedEnclosingFunction(ancestors) {
+  for (let index = ancestors.length; index > 0; index -= 1) {
+    const name = getEnclosingFunctionName(ancestors.slice(0, index));
+    if (name && name !== ANONYMOUS_FUNCTION_NAME) {
+      return name;
+    }
+  }
+  return getEnclosingFunctionName(ancestors);
+}
+
 function collectFileSites(filePath, source) {
   const calls = [];
   const retiredNames = [];
@@ -240,7 +260,7 @@ function collectFileSites(filePath, source) {
 
   const ast = parseSourceFile(source);
   walkAst(ast, (node, _parent, ancestors) => {
-    const enclosingFunction = getEnclosingFunctionName(ancestors);
+    const enclosingFunction = getNearestNamedEnclosingFunction(ancestors);
     const callName = getCallName(node);
     if (callName) {
       calls.push({
@@ -451,10 +471,15 @@ function recordDeliverySinkViolations(sites, sourceByPath, violations) {
     site.filePath === CLEANUP_CLAIM_PATH &&
     site.functionName === CLEANUP_CLAIM_FUNCTION,
   );
+  const learnerRetirementDelivery = deliveryCalls.find((site) =>
+    site.filePath === LEARNER_RETIREMENT_PATH &&
+    site.functionName === LEARNER_RETIREMENT_FUNCTION,
+  );
   if (deliveryCalls.length !== EXPECTED_DELIVERY_SINK_COUNT ||
       !canonicalDelivery ||
       !cleanupReleaseDelivery ||
-      !cleanupClaimDelivery) {
+      !cleanupClaimDelivery ||
+      !learnerRetirementDelivery) {
     violations.push({
       kind: CREATE_DELIVERY_SINK_CENSUS_KIND,
       detail: `${CREATE_DELIVERY_SINK_CENSUS_DETAIL}, found ` +

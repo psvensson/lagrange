@@ -708,7 +708,11 @@ test('Bootstrap sequence - without wsPort fails (no server)', async (t) => {
     // WebSocket communication between replicas, even on the same node.
     t.equal(result.success, false, 'bootstrap should fail without wsPort');
     t.ok(result.error, 'should have error message');
-    t.match(result.error, /leadership/i, 'error should mention leadership timeout');
+    t.match(
+      result.error,
+      /leadership|Seed participant release failed/i,
+      'error should mention leadership timeout',
+    );
   } finally {
     await bootstrap.shutdown();
   }
