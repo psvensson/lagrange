@@ -14,7 +14,8 @@ import {
   acknowledgeMirrorCustodyRelease,
   applyRecordChange,
 } from '../../src/partition/managed-workflow-record-store.js';
-import {MIRROR_CUSTODY_FORMAT} from '../../src/partition/partition-mirror-custody-codec.js';
+import {MIRROR_CUSTODY_FORMAT} from
+  '../../src/partition/partition-committed-statement-outcome-constants.js';
 
 const TABLE = 'tbl-orders';
 const SOURCE = 'orders-p1';

@@ -138,6 +138,17 @@ const KIND = Object.freeze({
       // came between its row write and its first create.
       targetProvisioning: {[partitionId]: 'dispatched',
         [`${partitionId}-other-child`]: 'none'},
+      workflowAttempt: 1,
+      splitIssuedChildren: [partitionId, `${partitionId}-other-child`],
+      splitIssuedSiblings: [],
+      splitDescriptorCleanup: {
+        tableId: TABLE_ID,
+        workflowAttempt: 1,
+        decisionFence: FENCE,
+        pendingChildren: [partitionId, `${partitionId}-other-child`],
+        pendingSiblings: [],
+        receipts: [],
+      },
     },
     family: 'split',
     drive: (owner, workflow) =>
@@ -313,6 +324,7 @@ function forgedRemove(world, evidenceOverrides = {}) {
       workflowId: WORKFLOW_ID,
       fenceToken: FENCE,
       tableId: TABLE_ID,
+      ...(evidenceOverrides.kind === 'split-aborted-child' ? {attempt: 1} : {}),
       ...evidenceOverrides,
     },
   };

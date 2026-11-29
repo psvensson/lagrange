@@ -98,11 +98,28 @@ function splitWorld(options = {}) {
     groupRetirementScheduler: {setTimeout: () => null, clearTimeout() {}},
     ...options});
   const seen = observeTeardown(built.workflow, 'deletePartitionMetadata');
+  built.workflow.finalizeAbortedSplitChild = async (wf, partitionId) => {
+    seen.deletes.push(partitionId);
+    return {
+      success: true,
+      committed: true,
+      logIndex: 1,
+      term: 1,
+      splitDescriptorReceipt: {
+        action: 'finalizeChild',
+        tableId: wf.tableId,
+        workflowId: wf.workflowId,
+        workflowAttempt: wf.metadata.workflowAttempt,
+        partitionId,
+        disposition: 'deleted',
+      },
+    };
+  };
   return {...built, lines, seen};
 }
 
 async function executeSplitToAbort(t, world) {
-  await world.workflow.execute({partitionId: 'users-p1', tableName: 'users'})
+  await world.workflow.execute('users-p1')
     .then(() => t.fail('the split must abort'), () => {});
   const row = world.durableRow;
   t.equal(row.partition_transition_state, PARTITION_TRANSITION_STATE.FAILED,

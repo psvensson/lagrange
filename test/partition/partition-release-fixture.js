@@ -93,6 +93,7 @@ async function attachPartitionReleaseOwners(services, {directory, budgetMs}) {
   try {
     await control.initialize();
     host(control);
+    control.startElection();
     await turnChainValue(control.raft.campaign());
     assert.equal(control.raft.readStatus().role, RAFT_ROLE.LEADER);
   } catch (error) {

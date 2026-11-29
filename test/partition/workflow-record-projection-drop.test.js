@@ -30,6 +30,7 @@ import {
   createDefaultPartitionInfos,
 } from './managed-merge-workflow-test-helpers.js';
 import {
+  openDescriptorRecordStore,
   openRecordStore,
   openView,
   parsePartitionTransition,
@@ -61,8 +62,8 @@ function common(store, view, clock) {
 
 const FAMILY = {
   split: {
-    store: () => openRecordStore({partitions: [{partition_id: SOURCE},
-      {partition_id: 'users-p3'}]}),
+    store: (t) => openDescriptorRecordStore(t, {partitions: [
+      {partition_id: SOURCE}, {partition_id: 'users-p3'}]}),
     build: (store, view, clock) => buildWorkflow({
       ...common(store, view, clock), parsePartitionTransition,
       topologyAdapter: null}).workflow,
@@ -93,9 +94,9 @@ const FAMILY = {
 };
 
 // One healthy lifecycle; `drop` drops the projection before every step.
-async function lifecycle(family, drop) {
+async function lifecycle(t, family, drop) {
   const spec = FAMILY[family];
-  const store = spec.store();
+  const store = await spec.store(t);
   const view = openView(store);
   const clock = {now: 1000};
   const workflow = spec.build(store, view, clock);
@@ -132,8 +133,8 @@ async function lifecycle(family, drop) {
 for (const family of Object.keys(FAMILY)) {
   test(`${family}: dropping the in-memory projection before every step ` +
     'changes no write', async (t) => {
-    const kept = await lifecycle(family, false);
-    const dropped = await lifecycle(family, true);
+    const kept = await lifecycle(t, family, false);
+    const dropped = await lifecycle(t, family, true);
     t.ok(dropped.dropped >= 1, `setup: the projection was dropped ${
       dropped.dropped} times while it was held`);
     t.equal(kept.final.partition_transition_state, null,

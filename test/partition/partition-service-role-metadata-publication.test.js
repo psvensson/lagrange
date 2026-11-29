@@ -25,6 +25,7 @@ import {
 import {
   SYSTEM_TABLE_NAME,
   INITIAL_PARTITION_IDS,
+  getSchemaByTableName,
 } from '../../src/bootstrap/system-table-schemas-constants.js';
 import {
   LIFECYCLE_PHASE,
@@ -145,6 +146,10 @@ test('PartitionService - leader activation dedupes same-term flaps and cancels o
 test('PartitionService - publishes leader state as follower metadata in services table', async (t) => {
   const updates = [];
   const mockCdcIntegrationService = {
+    executeAuthoritativeSystemTableRead: async () => ({
+      success: true,
+      rows: [{}],
+    }),
     updateSystemTableRow: async (tableName, whereClause, data, options) => {
       updates.push({tableName, whereClause, data, options});
       return {success: true};
@@ -223,13 +228,28 @@ test('PartitionService - publishes leader state as follower metadata in services
 
 test('PartitionService - publishes candidate role as follower metadata', async (t) => {
   const updates = [];
+  const systemTableCache = new SystemTableCache();
   const mockCdcIntegrationService = {
+    executeAuthoritativeSystemTableRead: async (tableName) => ({
+      success: true,
+      rows: tableName === SYSTEM_TABLE_NAME.SERVICES ?
+        [systemTableCache.get(TABLES.SERVICES, 'replica-1')].filter(Boolean) :
+        [],
+    }),
     updateSystemTableRow: async (tableName, whereClause, data, options) => {
       updates.push({tableName, whereClause, data, options});
+      if (tableName === SYSTEM_TABLE_NAME.SERVICES && whereClause?.service_id) {
+        const existing = systemTableCache.get(TABLES.SERVICES, whereClause.service_id);
+        if (existing) {
+          systemTableCache.applySystemTableChange(TABLES.SERVICES, CDCOperation.UPDATE, {
+            ...existing,
+            ...data,
+          });
+        }
+      }
       return {success: true};
     },
   };
-  const systemTableCache = new SystemTableCache();
   const servicesPartitionId = INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.SERVICES];
   systemTableCache.applySystemTableChange(TABLES.PARTITIONS, CDCOperation.INSERT, {
     [COLUMN.PARTITION_ID]: servicesPartitionId,
@@ -271,6 +291,7 @@ test('PartitionService - publishes candidate role as follower metadata', async (
   }));
 
   await partition.initialize();
+  await new Promise((resolve) => setImmediate(resolve));
   updates.length = 0;
 
   partition.queueRoleUpdate(RaftRole.CANDIDATE);
@@ -305,6 +326,10 @@ test('PartitionService - retries raft role persistence after cache visibility fa
     const mockCdcIntegrationService = {
       canWriteSystemTableLocally: (tableName) =>
         tableName === SYSTEM_TABLE_NAME.SERVICES,
+      executeAuthoritativeSystemTableRead: async () => ({
+        success: true,
+        rows: [{}],
+      }),
       updateSystemTableRow: async (tableName, whereClause, data, options) => {
         updates.push({tableName, whereClause, data, options});
         const roleUpdateCount = updates.filter(
@@ -442,6 +467,12 @@ test(
     });
 
     const mockCdcIntegrationService = {
+      executeAuthoritativeSystemTableRead: async (tableName) => ({
+        success: true,
+        rows: tableName === SYSTEM_TABLE_NAME.SERVICES ?
+          [systemTableCache.get(TABLES.SERVICES, 'replica-3')].filter(Boolean) :
+          [],
+      }),
       updateSystemTableRow: async (tableName, whereClause, data, options) => {
         updates.push({tableName, whereClause, data, options});
         if (updates.length === 1) {
@@ -550,6 +581,10 @@ test('PartitionService - persists initial follower role for multi-replica startu
   async (t) => {
     const updates = [];
     const mockCdcIntegrationService = {
+      executeAuthoritativeSystemTableRead: async () => ({
+        success: true,
+        rows: [{}],
+      }),
       updateSystemTableRow: async (tableName, whereClause, data) => {
         updates.push({tableName, whereClause, data});
         return {success: true};
@@ -617,6 +652,10 @@ test(
     const readinessState = createTrafficReadinessState();
     const mockCdcIntegrationService = {
       canWriteSystemTableLocally: (tableName) => tableName === SYSTEM_TABLE_NAME.SERVICES,
+      executeAuthoritativeSystemTableRead: async () => ({
+        success: true,
+        rows: [{}],
+      }),
       updateSystemTableRow: async (tableName, whereClause, data) => {
         updates.push({tableName, whereClause, data});
         return {success: true};
@@ -924,6 +963,10 @@ test('PartitionService - post-handoff leader publication reads the remote ' +
 test('PartitionService - keeps control-plane metadata publication critical', async (t) => {
   const updates = [];
   const mockCdcIntegrationService = {
+    executeAuthoritativeSystemTableRead: async () => ({
+      success: true,
+      rows: [{}],
+    }),
     updateSystemTableRow: async (tableName, whereClause, data, options) => {
       updates.push({tableName, whereClause, data, options});
       return {success: true};
@@ -966,6 +1009,7 @@ test('PartitionService - keeps control-plane metadata publication critical', asy
     partitionId: INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.NODES],
     tableId: SYSTEM_TABLE_NAME.NODES,
     tableName: SYSTEM_TABLE_NAME.NODES,
+    schema: getSchemaByTableName(SYSTEM_TABLE_NAME.NODES),
     replicaId: 'nodes-p1-r1',
     replicaIds: ['nodes-p1-r1'],
     nodeId: 'seed-node',
@@ -1013,6 +1057,10 @@ test('PartitionService - retries leader node persistence after cache visibility 
   async (t) => {
     const updates = [];
     const mockCdcIntegrationService = {
+      executeAuthoritativeSystemTableRead: async () => ({
+        success: true,
+        rows: [{}],
+      }),
       updateSystemTableRow: async (tableName, whereClause, data, options) => {
         // The leader's own size_bytes writes no longer wait on the
         // projection's partition row (census site 7), so only the

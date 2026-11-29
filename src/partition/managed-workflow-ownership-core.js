@@ -10,6 +10,9 @@ import {
   WORKFLOW_CLAIM_RESULT,
 } from '../workflow/workflow-constants.js';
 import {
+  RECORD_CHANGE_OUTCOME,
+} from './managed-workflow-record-store.js';
+import {
   PARTITION_TRANSITION_METADATA_FIELD,
 } from './partition-constants.js';
 
@@ -114,11 +117,14 @@ async function renewWorkflowOwnershipCore(
     renew: true, attempt,
   });
   if (claim.accepted !== true) {
-    throw new Error(
-      ownershipLostMessage +
-      ` (${workflowId}: ${String(
-        claim.result || WORKFLOW_CLAIM_RESULT.UNKNOWN,
-      )})`,
+    throw Object.assign(
+      new Error(
+        ownershipLostMessage +
+        ` (${workflowId}: ${String(
+          claim.result || WORKFLOW_CLAIM_RESULT.UNKNOWN,
+        )})`,
+      ),
+      {superseded: claim.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED},
     );
   }
   return {

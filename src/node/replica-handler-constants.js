@@ -219,7 +219,6 @@ const REPLICA_HANDLER_CREATE_WORKER_BOUNDARY = Object.freeze({
   REVALIDATE: 'revalidate',
   POST_REVALIDATION: 'post_revalidation',
   CREATE_REPLICA_ASYNC: 'createReplicaAsync',
-  VOTER_READINESS: 'voter_readiness',
   PARTICIPANT_RELEASE: 'participant_release',
   ACTIVATION_WORKER_REVALIDATION: 'activation_worker_revalidation',
   CLAIM: 'claim',

@@ -755,6 +755,9 @@ test('W-B6-5: a core failure (the shared WASM instance trapped) still ' +
     }
     assert.equal(trapped.outcome, RAFT_OPERATION_OUTCOME.CORE_FATAL,
       `setup: the core trapped (${JSON.stringify(trapped)})`);
+    assert.equal([victim, sibling].every(({partition}) =>
+      participantCutoverPauseOf(partition) !== null), true,
+    'the replaced runtime invalidates both old release grants');
 
     // The runtime owner's scheduled replacement restores every group once -
     // the sibling, a sole voter, campaigns once (readStatus() observes without driving).
@@ -771,9 +774,6 @@ test('W-B6-5: a core failure (the shared WASM instance trapped) still ' +
       victim.partition.raft.readStatus();
       sibling.partition.raft.readStatus();
     }
-    assert.equal([victim, sibling].every(({partition}) =>
-      participantCutoverPauseOf(partition) !== null), true,
-    'the replaced runtime invalidates both old release grants');
     assert.equal(await waitForCondition(() => [victim, sibling]
       .every(({partition}) => participantCutoverPauseOf(partition) === null),
     GROUP_BUDGET_MS), true,

@@ -584,6 +584,9 @@ async function driveHealthySplit() {
         events.push({delete: whereClause.partition_id});
         return {success: true, affectedRows: 1};
       },
+      async executeAuthoritativeSystemTableRead() {
+        return {success: true, rows: [tableRow]};
+      },
     },
     logger: createRecordingLogger(events),
   });

@@ -10,7 +10,9 @@ import {PARTITIONS_SCHEMA, getInitialPartitionId} from
   '../../src/bootstrap/system-table-schemas-constants.js';
 import {generateCreateIndexSQL, generateCreateTableSQL} from
   '../../src/bootstrap/system-table-schema-sql.js';
-import {PARTITIONS_SCHEMA_UNSUPPORTED, createPartitionServiceTable} from
+import {PARTITIONS_SCHEMA_UNSUPPORTED} from
+  '../../src/bootstrap/system-table-schema-shared-constants.js';
+import {createPartitionServiceTable} from
   '../../src/partition/partition-service-table-bootstrap.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 

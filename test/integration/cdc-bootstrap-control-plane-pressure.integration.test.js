@@ -11,8 +11,10 @@ import {
   RaftRole,
 } from '../../src/message-group/message-group-service.js';
 import {PartitionService} from '../../src/partition/partition-service.js';
-import {SYSTEM_TABLE_NAME} from
-  '../../src/bootstrap/system-table-schemas-constants.js';
+import {
+  SYSTEM_TABLE_NAME,
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {CDC_OPERATION} from '../../src/constants/cdc.js';
 import {TABLES} from '../../src/constants/index.js';
 import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
@@ -66,6 +68,7 @@ function createReplayTestPartition(nodeId) {
     partitionId: 'cdc-pressure-p1',
     tableId: 'cdc_pressure_nodes',
     tableName: SYSTEM_TABLE_NAME.NODES,
+    schema: getSchemaByTableName(SYSTEM_TABLE_NAME.NODES),
     replicaId: 'cdc-pressure-p1-r1',
     replicaIds: ['cdc-pressure-p1-r1'],
     nodeId,

@@ -639,9 +639,8 @@ function assignReplicaHandlerCreateMethods(ReplicaHandler) {
             // SYNCING owns the attached runtime. The caller's budget bounds
             // observation, while the service owns and drives the same request.
             if (!work.admissionReady) {
-              await measureCreateStage(this, work, WORKER_BOUNDARY.VOTER_READINESS, () =>
-                waitForMaterializedCreateReadiness(
-                  this, work, request, deadlineAtMs, isJoiningExistingGroup));
+              await waitForMaterializedCreateReadiness(
+                this, work, request, deadlineAtMs, isJoiningExistingGroup);
             }
             // The named release operation owns a committed origin even when
             // this caller cannot observe its reply. Only a current, timely

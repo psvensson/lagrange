@@ -76,7 +76,7 @@ test('H-B a null target epoch is a malformed record, never epoch 0',
         replicaId: member, reason: 'split_aborted_child_teardown',
         groupRetirement: {reason: GROUP_RETIRED,
           kind: 'split-aborted-child', workflowId: WORKFLOW_ID,
-          fenceToken: FENCE, tableId: TABLE_ID}});
+          attempt: 1, fenceToken: FENCE, tableId: TABLE_ID}});
     t.equal(answer.groupRetirementRefusal,
       'group-retirement-record-malformed', 'refused typed: malformed');
     t.same(world.exitsOf(member), [], 'nothing retired');

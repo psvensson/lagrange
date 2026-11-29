@@ -41,6 +41,7 @@ import {
 } from '../../src/partition/partition-service-constants.js';
 import {
   SYSTEM_TABLE_NAME,
+  getSchemaByTableName,
 } from '../../src/bootstrap/system-table-schemas-constants.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
 
@@ -134,6 +135,7 @@ function createTestPartition() {
     partitionId: TEST_PARTITION_ID,
     tableId: TEST_TABLE_ID,
     tableName: TEST_TABLE_NAME,
+    schema: getSchemaByTableName(TEST_TABLE_NAME),
     replicaId: TEST_REPLICA_ID,
     replicaIds: [TEST_REPLICA_ID],
     nodeId: TEST_NODE_ID,

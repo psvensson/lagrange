@@ -487,6 +487,7 @@ const TOPOLOGY_AND_SOURCE_INPUTS = [
     kind: KIND.NOT_CURRENT, mutate: (f) => {
       // A replacement service object with equal group text is not the owner.
       f.selected = createDurableSourceMessageGroupService(SOURCE_GROUP);
+      writeRow(f, TABLES.SERVICES, targetServiceRow(SOURCE_GROUP, SOURCE_NODE));
     }},
   {id: 'config.propagation-mode', reads: 'cdc-group-propagation-service.js:221-242; ' +
     'cdc-group-propagation-durable-plan.js:15-18', kind: KIND.NOT_CURRENT,

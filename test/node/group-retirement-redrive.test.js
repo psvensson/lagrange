@@ -218,10 +218,14 @@ test('W4c an ownership change: the old fence is refused typed, the new ' +
   // on the record). The new owner opened below is the world's second.
   const newFence = FENCE + 1;
   const claimed = world.tablesRows.get(TABLE_ID);
+  const claimedMeta = JSON.parse(claimed.partition_transition_metadata);
   world.setTablesRow({...claimed, partition_transition_metadata:
-    JSON.stringify({...JSON.parse(claimed.partition_transition_metadata),
+    JSON.stringify({...claimedMeta,
       workflowFenceToken: newFence, workflowOwnerId: 'owner-2',
-      workflowLeaseExpiresAt: 60001})});
+      workflowLeaseExpiresAt: 60001,
+      participants: {...claimedMeta.participants,
+        [SOURCE_KEY]: {...claimedMeta.participants?.[SOURCE_KEY],
+          fenceToken: newFence}}})});
   world.dropDeliveryTo.delete(away);
   // The old owner's event-driven re-drive still carries the old fence.
   world.emitNodeRow(readyNodeRow(`${away}-node`));

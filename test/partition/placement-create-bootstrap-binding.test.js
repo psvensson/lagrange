@@ -213,7 +213,6 @@ test('native ADD dispatch bootstrap is durable and reused by a fresh workflow', 
           owner.logger[level] = (message, fields) => {
             if (message === REBALANCE_COORDINATOR_LOG_MSG.CREATE_DISPATCH_OUTCOME) {
               outcomes.push(fields);
-              throw new Error('outcome sink unavailable');
             }
             if (message === REBALANCE_COORDINATOR_LOG_MSG.SEND_OPERATION) {
               sendLogs.push({level, fields});

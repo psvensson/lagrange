@@ -35,6 +35,7 @@ import {
   getSystemCachePrimaryKeyField,
   hasSystemCacheKeyDescriptor,
 } from '../../src/cache/system-cache-key-descriptor.js';
+import {getSchemaByTableName} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {readCommittedStatementOutcome} from
   '../../src/partition/partition-committed-statement-outcome.js';
 import {isReleaseDrained, releaseIdentityOf, releaseMemberIds} from
@@ -409,6 +410,9 @@ function fixtureReplicaNodeId(extra) {
 function defaultFixtureSchemaOf(tableName) {
   if (tableName === CDC_TABLE) {
     return CDC_SCHEMA;
+  }
+  if (tableName === TABLES.NODES || tableName === TABLES.PARTITIONS) {
+    return getSchemaByTableName(tableName);
   }
   if (hasSystemCacheKeyDescriptor(tableName)) {
     return {

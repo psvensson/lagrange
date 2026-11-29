@@ -25,6 +25,7 @@ import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
   SYSTEM_TABLE_NAME,
   INITIAL_PARTITION_IDS,
+  getSchemaByTableName,
 } from '../../src/bootstrap/system-table-schemas-constants.js';
 import {
   PARTITION_SERVICE_EVENT,
@@ -170,6 +171,7 @@ function createChildPartition(cdcIntegrationService, systemTableCache) {
     partitionId: CHILD_PARTITION_ID,
     tableId: CHILD_TABLE_ID,
     tableName: CHILD_TABLE_NAME,
+    schema: getSchemaByTableName(CHILD_TABLE_NAME),
     replicaId: CHILD_REPLICA_ID,
     replicaIds: [CHILD_REPLICA_ID],
     nodeId: CHILD_NODE_ID,
@@ -329,6 +331,7 @@ test('leader_node_id write is not issued without cdcIntegrationService',
       partitionId: CHILD_PARTITION_ID,
       tableId: CHILD_TABLE_ID,
       tableName: CHILD_TABLE_NAME,
+      schema: getSchemaByTableName(CHILD_TABLE_NAME),
       replicaId: CHILD_REPLICA_ID,
       replicaIds: [CHILD_REPLICA_ID],
       nodeId: CHILD_NODE_ID,

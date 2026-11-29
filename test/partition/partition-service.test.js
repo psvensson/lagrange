@@ -255,7 +255,7 @@ test('PartitionService - initializes with in-memory database', async (t) => {
   await partition.shutdown();
 });
 
-test('PartitionService - repairs legacy sql_transactions replicas by adding transaction columns',
+test('PartitionService - does not mutate legacy sql_transactions schemas in place during initialization',
   async (t) => {
     const LEGACY_SQL_TRANSACTIONS_SCHEMA = {
       tableName: SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
@@ -316,18 +316,11 @@ test('PartitionService - repairs legacy sql_transactions replicas by adding tran
         .all()
         .map((column) => column.name);
 
-      t.ok(
-        columns.includes('transaction_epoch'),
-        'legacy sql_transactions replicas should add the transaction_epoch column during initialization',
+      t.same(
+        columns,
+        ['transaction_id', 'session_id', 'status', 'created_at', 'updated_at'],
+        'initialization must not perform in-place legacy column migrations on sql_transactions',
       );
-      t.ok(
-        columns.includes('timeout_deadline'),
-        'legacy sql_transactions replicas should add the timeout_deadline column during initialization',
-      );
-      t.ok(columns.includes('transaction_mode'));
-      t.ok(columns.includes('participant_set_state'));
-      t.ok(columns.includes('commit_mode'));
-      t.ok(columns.includes('frozen_participant_count'));
     } finally {
       await repairedPartition.shutdown();
       fs.rmSync(tempDir, {recursive: true, force: true});
@@ -479,6 +472,10 @@ test(
       deferElection: true,
       systemTableCache,
       cdcIntegrationService: {
+        executeAuthoritativeSystemTableRead: async () => ({
+          success: true,
+          rows: [{}],
+        }),
         updateSystemTableRow: async () => ({changes: 1}),
       },
     }, consensusPort);
@@ -650,6 +647,15 @@ test('PartitionService - leader mutation helper guards owner writes with observe
       suppressLifecycleLogs: true,
       systemTableCache,
       cdcIntegrationService: {
+        executeAuthoritativeSystemTableRead: async () => ({
+          success: true,
+          rows: [{
+            [COLUMN.PARTITION_ID]: 'guarded-partition-1',
+            [COLUMN.TABLE_ID]: 'guarded_table',
+            [COLUMN.LEADER_NODE_ID]: 'node-1',
+            [COLUMN.UPDATED_AT]: 77,
+          }],
+        }),
         updateSystemTableRow: async (_tableName, whereClause) => {
           capturedWhereClause = whereClause;
           return {success: true};
@@ -687,6 +693,10 @@ test('PartitionService - flushes services role update when local services leader
       systemTableCache: new SystemTableCache(),
       cdcIntegrationService: {
         canWriteSystemTableLocally: (tableName) => tableName === SYSTEM_TABLE_NAME.SERVICES,
+        executeAuthoritativeSystemTableRead: async () => ({
+          success: true,
+          rows: [{}],
+        }),
         updateSystemTableRow: async (tableName, whereClause, data) => {
           updates.push({tableName, whereClause, data});
           return {success: true};
@@ -736,6 +746,10 @@ test('PartitionService - flushes partition leader update when local partitions l
       cdcIntegrationService: {
         canWriteSystemTableLocally: (tableName) =>
           tableName === SYSTEM_TABLE_NAME.PARTITIONS,
+        executeAuthoritativeSystemTableRead: async () => ({
+          success: true,
+          rows: [{}],
+        }),
         updateSystemTableRow: async (tableName, whereClause, data) => {
           updates.push({tableName, whereClause, data});
           return {success: true};
@@ -867,6 +881,7 @@ test('PartitionService - repeated local reads reuse one database statement',
     const preparedSql = [];
     const executedParams = [];
     const db = {
+      open: true,
       prepare(sql) {
         preparedSql.push(sql);
         return {
@@ -894,8 +909,8 @@ test('PartitionService - repeated local reads reuse one database statement',
 
     t.same(
       preparedSql,
-      [byNodeSql, allNodesSql, byNodeSql],
-      'the database owns only its most recently prepared local read',
+      [byNodeSql, allNodesSql],
+      'the database reuses its bounded prepared local read statements across queries',
     );
     t.same(
       executedParams,

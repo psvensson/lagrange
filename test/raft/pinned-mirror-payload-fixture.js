@@ -2,8 +2,8 @@
 // hostile producer's rewrite of a stored table definition: shared by the
 // payload validation witnesses, the checkpoint creator's and the transfer
 // receiver's.
-import {MIRROR_CUSTODY_FORMAT} from '../../src/partition/partition-mirror-custody-codec.js';
 import {
+  MIRROR_CUSTODY_FORMAT,
   MIRROR_RETENTION_BARRIER_ENTRY_KEY, MIRROR_RETENTION_BARRIER_KIND,
 } from '../../src/partition/partition-committed-statement-outcome-constants.js';
 import {

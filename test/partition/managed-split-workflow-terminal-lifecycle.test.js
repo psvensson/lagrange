@@ -1,7 +1,7 @@
 import {registerFromRecordAsRead} from './workflow-record-test-support.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {
-  openRecordStore,
+  openDescriptorRecordStore,
   openView,
   parsePartitionTransition,
   readAuthoritativelyFrom,
@@ -34,8 +34,7 @@ async (t) => {
     {partition_id: 'users-p-right', partition_version: 2, state: 'NORMAL'},
     {partition_id: 'users-p3', partition_version: 1, state: 'NORMAL'},
   ];
-  const store = openRecordStore({partitions: partitionRows});
-  t.teardown(() => store.db.close());
+  const store = await openDescriptorRecordStore(t, {partitions: partitionRows});
   const cdc = store.cdcFor('terminal-lifecycle');
   const update = cdc.updateSystemTableRow.bind(cdc);
   cdc.updateSystemTableRow = async (tableName, whereClause, data, options) => {
@@ -229,8 +228,8 @@ async (t) => {
 // lands, the terminal clear runs and SPLIT_COMPLETED fires exactly once.
 test('split terminal lifecycle recovered from the durable row between ' +
   'every acknowledgement reaches its terminal clear', async (t) => {
-  const store = openRecordStore({partitions: [{partition_id: 'users-p1'},
-    {partition_id: 'users-p3'}]});
+  const store = await openDescriptorRecordStore(t, {partitions: [
+    {partition_id: 'users-p1'}, {partition_id: 'users-p3'}]});
   const view = openView(store);
   const completions = [];
   const {workflow} = buildWorkflow({cdcIntegrationService: store.cdcFor('A'),
@@ -278,8 +277,8 @@ test('split terminal lifecycle recovered from the durable row between ' +
 // dispatched", no terminal clear, the step stays re-drivable.
 test('split dissolution: a refused SOURCE_DISSOLVED acknowledgement fails ' +
   'typed and loud, never treated as done', async (t) => {
-  const store = openRecordStore({partitions: [{partition_id: 'users-p1'},
-    {partition_id: 'users-p3'}]});
+  const store = await openDescriptorRecordStore(t, {partitions: [
+    {partition_id: 'users-p1'}, {partition_id: 'users-p3'}]});
   const view = openView(store);
   const lines = [];
   const sink = (level) => (message, fields) =>

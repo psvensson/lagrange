@@ -203,7 +203,7 @@ async function exerciseSplitChildAdmission(t, mode) {
             partitionId: row.partition_id,
           });
         }
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
       async upsertSystemTableRow(tableName, row) {
         if (tableName === TABLES.PARTITIONS) {
@@ -212,7 +212,7 @@ async function exerciseSplitChildAdmission(t, mode) {
             partitionId: row.partition_id,
           });
         }
-        return {success: true};
+        return {success: true, affectedRows: 1};
       },
     },
   });
@@ -357,6 +357,9 @@ async function exerciseExplicitChildCreation(t, replyLost) {
   ];
 
   const cache = {
+    find(type, predicate) {
+      return this.filter(type, predicate)[0] || null;
+    },
     filter(type, predicate) {
       if (type === TABLES.NODES) {
         return nodes.filter(predicate);
@@ -496,6 +499,9 @@ test('SQLQueryEngine - provisionInitialTablePartition reuses explicit child ' +
   ];
 
   const cache = {
+    find(type, predicate) {
+      return this.filter(type, predicate)[0] || null;
+    },
     filter(type, predicate) {
       if (type === TABLES.NODES) {
         return nodes.filter(predicate);
@@ -668,6 +674,9 @@ test('SQLQueryEngine - provisionInitialTablePartition fails when the full ' +
         row.table_id === key || row.table_name === key,
       ) || null;
     },
+    find(type, predicate) {
+      return this.filter(type, predicate)[0] || null;
+    },
     filter(type, predicate) {
       if (type === TABLES.NODES) {
         return nodes.filter(predicate);
@@ -819,6 +828,9 @@ test('SQLQueryEngine - provisionInitialTablePartition defers active service ' +
       }
       return null;
     },
+    find(type, predicate) {
+      return this.filter(type, predicate)[0] || null;
+    },
     filter(type, predicate) {
       if (type === TABLES.NODES) {
         return nodes.filter(predicate);
@@ -942,6 +954,9 @@ test('SQLQueryEngine - provisionInitialTablePartition starts replica metadata ' 
       return tables.find((row) =>
         row.table_id === key || row.table_name === key,
       ) || null;
+    },
+    find(type, predicate) {
+      return this.filter(type, predicate)[0] || null;
     },
     filter(type, predicate) {
       if (type === TABLES.NODES) {
@@ -1081,6 +1096,9 @@ test('SQLQueryEngine - provisionInitialTablePartition can stop waiting once ' +
       return tables.find((row) =>
         row.table_id === key || row.table_name === key,
       ) || null;
+    },
+    find(type, predicate) {
+      return this.filter(type, predicate)[0] || null;
     },
     filter(type, predicate) {
       if (type === TABLES.NODES) {
@@ -1226,6 +1244,9 @@ test('SQLQueryEngine - provisionInitialTablePartition tolerates one failed ' +
       return tables.find((row) =>
         row.table_id === key || row.table_name === key,
       ) || null;
+    },
+    find(type, predicate) {
+      return this.filter(type, predicate)[0] || null;
     },
     filter(type, predicate) {
       if (type === TABLES.NODES) {

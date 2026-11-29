@@ -38,6 +38,7 @@ import {
 } from '../../src/partition/merge-ack-constants.js';
 import {buildWorkflow} from './managed-split-workflow-test-helpers.js';
 import {
+  openDescriptorRecordStore,
   openRecordStore,
   openView,
   parsePartitionTransition,
@@ -438,7 +439,16 @@ test('a stopped split replays the same durable checkpoint when the final child r
   await resumeFixtureParticipantAdmission(source);
   await resumeFixtureParticipantAdmission(target);
   const {workflow, store, metadata} = await registerRealStartAuthorization(source,
-    'split', plan, {children: plan.targetPartitionIds.map((partitionId) => ({partition_id: partitionId, partition_version: 2}))});
+    'split', plan, {
+      recordStore: await openDescriptorRecordStore(t, {partitions: [
+        {partition_id: SOURCE},
+        {partition_id: 'users-p2'},
+        ...plan.targetPartitionIds.map((partitionId) => ({
+          partition_id: partitionId,
+          partition_version: 2,
+        })),
+      ]}),
+    });
   const project = () => source.systemTableCache.applySystemTableChange(
     'tables', 'UPDATE', store.tablesRow());
   project();

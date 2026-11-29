@@ -205,6 +205,30 @@ function omitTarget(f) {
   f.projection.updateService(TARGET_SERVICE, {[COLUMN.STATUS]: SERVICE_STATUS.STOPPED});
 }
 
+function buildLaneInsertCommand(tableName, partitionId, id) {
+  const entryId = `${partitionId}-${id}`;
+  if (tableName === TABLES.NODES) {
+    const command = committedQueryOf(entryId,
+      'INSERT INTO nodes (node_id, node_address, cpu_cores, memory_mb, disk_gb, ' +
+      'last_heartbeat, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    command.params = [id, `${id}:9000`, 4, 1024, 10, 1, 1];
+    return command;
+  }
+  if (tableName === TABLES.PARTITIONS) {
+    const command = committedQueryOf(entryId,
+      'INSERT INTO partitions (partition_id, table_id, created_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?)');
+    command.params = [id, `table-${id}`, 1, 1];
+    return command;
+  }
+  const pkField = getSystemCachePrimaryKeyField(tableName);
+  const valueField = tableName === TABLE ? 'representative_node_id' : 'value';
+  const command = committedQueryOf(entryId,
+    `INSERT INTO ${tableName} (${pkField}, ${valueField}) VALUES (?, ?)`);
+  command.params = [id, `value-${id}`];
+  return command;
+}
+
 // One source lane over the shared topology owner: a partition leader of
 // `tableName` with its one propagation subscriber, and `rows` committed and
 // owed before it leads (so no recipient callback runs during setup). Its
@@ -233,11 +257,7 @@ async function startSourceLane(f, {tableName, partitionId, rows}) {
       PARTITION_CDC_OBLIGATION_REASON.DELIVERY_RETRY),
     diagnostics: () => leader.cdcDelivery.getCdcObligationDiagnostics(),
     addRow: (id) => {
-      const pkField = getSystemCachePrimaryKeyField(tableName);
-      const valueField = tableName === TABLE ? 'representative_node_id' : 'value';
-      const command = committedQueryOf(`${partitionId}-${id}`,
-        `INSERT INTO ${tableName} (${pkField}, ${valueField}) VALUES (?, ?)`);
-      command.params = [id, `value-${id}`];
+      const command = buildLaneInsertCommand(tableName, partitionId, id);
       command.timestamp = new HLCTimestamp(1000, 0, `lane-${partitionId}`).toString();
       assert.equal(applyCommitted(leader, command), null);
     }};

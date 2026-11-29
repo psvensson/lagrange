@@ -19,7 +19,9 @@ function subscriberBinding(delivery, wrapper) {
   const original = delivery.getCDCSubscriberSource(wrapper);
   const subscription = delivery.owner.cdcSubscriberStates?.get(original);
   return {wrapper, original, subscription, epoch: subscription?.subscriptionEpoch,
-    coverage: emptyCdcCoverage(), topology: null};
+    coverage: emptyCdcCoverage(), topology: null,
+    selectionInvocation: null, selectionPlan: null, selectionSourceRole: undefined,
+    selectionSourceLeader: undefined, selectedService: null};
 }
 
 function subscriberBindingCurrent(delivery, branch) {
@@ -29,15 +31,54 @@ function subscriberBindingCurrent(delivery, branch) {
     branch.subscription?.subscriptionEpoch === branch.epoch;
 }
 
-function topologyBindingCurrent(branch, binding) {
+function hasCurrentSelectionStamp(branch, invocation, topology, planHeld) {
+  const {source, observedPlan} = topology;
+  return planHeld &&
+    branch.selectionInvocation === invocation &&
+    branch.selectionPlan === observedPlan &&
+    branch.selectionSourceRole === source.role &&
+    branch.selectionSourceLeader === source.isLeader;
+}
+
+function recordSelectionAtStamp(branch, invocation, topology, selected) {
+  const {owner, source, observedPlan} = topology;
+  if (owner.propagationPlansAtStamp?.get(source)?.plan === observedPlan) {
+    branch.selectionInvocation = invocation;
+    branch.selectionPlan = observedPlan;
+    branch.selectionSourceRole = source.role;
+    branch.selectionSourceLeader = source.isLeader;
+    branch.selectedService = selected;
+    return;
+  }
+  branch.selectionInvocation = null;
+  branch.selectionPlan = null;
+  branch.selectedService = null;
+}
+
+function selectedPropagationServiceAtStamp(delivery, branch, topology) {
+  const getService = branch.original.getCDCPropagationService;
+  if (typeof getService !== 'function') return topology.source;
+  const invocation = delivery.activeCdcInvocation;
+  const {owner, source, observedPlan} = topology;
+  const planHeld = owner.propagationPlansAtStamp?.get(source)?.plan === observedPlan;
+  if (hasCurrentSelectionStamp(branch, invocation, topology, planHeld)) {
+    return branch.selectedService;
+  }
+  const selected = getService.call(branch.original);
+  if (planHeld) {
+    recordSelectionAtStamp(branch, invocation, topology, selected);
+  }
+  return selected;
+}
+
+function topologyBindingCurrent(delivery, branch, binding) {
   const topology = branch.topology;
   if (topology === null) return true;
   if (!cdcPropagationProgressCurrent(topology)) return false;
   if (cdcPropagationCoverage(topology, binding) === CDC_COVERAGE_STATE.UNCOVERED) {
     branch.coverage = emptyCdcCoverage();
   }
-  return typeof branch.original.getCDCPropagationService !== 'function' ||
-    branch.original.getCDCPropagationService() === topology.source;
+  return selectedPropagationServiceAtStamp(delivery, branch, topology) === topology.source;
 }
 
 function cdcProgressCurrent(delivery, lane, cell) {
@@ -46,7 +87,7 @@ function cdcProgressCurrent(delivery, lane, cell) {
     delivery.owner.leadershipTenure === lane.tenure &&
     delivery.owner.cdcSubscribers.size === cell.branches.length &&
     cell.branches.every((branch) => subscriberBindingCurrent(delivery, branch) &&
-      topologyBindingCurrent(branch, cell.binding));
+      topologyBindingCurrent(delivery, branch, cell.binding));
 }
 
 function resolveObligationNumber(primary, fallback, defaultValue) {

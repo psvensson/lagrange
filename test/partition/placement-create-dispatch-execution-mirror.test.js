@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {ControlPlaneSystemTableGateway} from
-  '../../src/control-plane/control-plane-system-table-gateway.js';
+import {
+  CONTROL_PLANE_MUTATION_OPERATION, ControlPlaneSystemTableGateway,
+} from '../../src/control-plane/control-plane-system-table-gateway.js';
+import {ReplicaCreateAdmissionOwner} from '../../src/node/replica-create-admission-owner.js';
 import {SYSTEM_TABLE_NAME} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {WORKFLOW_STEP} from '../../src/constants/workflow.js';
 import {readCommittedStatementOutcome} from
@@ -132,6 +134,34 @@ async function withPlacementExecution(measure, {duringCreate, ledgerRoute} = {})
       }),
     });
     const owner = coordinator.workflowOwner;
+    let nextTargetClaim = 0;
+    const target = new ReplicaCreateAdmissionOwner({
+      nodeId: NODE.B,
+      ownerIncarnation: 1,
+      gateway: {
+        async readAuthoritativeRows(table, sql, params) {
+          const rows = table === SYSTEM_TABLE_NAME.NODES ?
+            [{node_id: NODE.B, boot_incarnation: 1}] :
+            leader.db.prepare(sql).all(...params);
+          return {success: true, rows};
+        },
+        async updateSystemTableRow(tableName, whereClause, data) {
+          const {sql, params} = planner.buildSqlMutationPlan({
+            operation: CONTROL_PLANE_MUTATION_OPERATION.UPDATE,
+            tableName,
+            whereClause,
+            data,
+          });
+          const affectedRows = committedUpdate(
+            leader,
+            `execution-mirror:target-claim:${++nextTargetClaim}`,
+            sql,
+            params,
+          );
+          return {success: true, partitionResult: {affectedRows}};
+        },
+      },
+    });
     owner.messageRouter = {
       async deliver(address, request) {
         if (request.type === ReplicaOperationMessageType.READ_COMMITTED_MEMBERSHIP) {
@@ -143,7 +173,17 @@ async function withPlacementExecution(measure, {duringCreate, ledgerRoute} = {})
         assert.equal(request.type, ReplicaOperationMessageType.CREATE_REPLICA);
         const [sending] = ledgerRows(leader);
         deliveries.push({address, request, sending});
-        duringCreate?.(leader, sending);
+        if (duringCreate) {
+          duringCreate(leader, sending);
+        } else {
+          await target.claim({
+            ...request,
+            admissionToken: request.createAdmissionToken,
+            workflowUpdatedAt: request.createAdmissionWorkflowUpdatedAt,
+            attemptToken: request.createAdmissionAttemptToken,
+            attemptSeq: request.createAdmissionAttemptSeq,
+          });
+        }
         return buildDeliveryEnvelope({acknowledged: true},
           {status: ReplicaOperationResponseStatus.INITIATED});
       },

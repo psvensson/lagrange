@@ -18,7 +18,8 @@ import {
   PARTITION_MEMBERSHIP_RECOVERY_ERROR as ERROR,
   PARTITION_MEMBERSHIP_RECOVERY_SQL as RECOVERY_SQL,
 } from '../../src/partition/partition-membership-recovery-constants.js';
-import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from '../../src/partition/partition-write-kernel.js';
+import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from
+  '../../src/partition/partition-service-constants.js';
 import {RAFT_RS_PEER_IDENTITY_SQL} from '../../src/raft/raft-rs-peer-identity-constants.js';
 import {deriveRaftRsPeerId} from '../../src/raft/raft-rs-peer-identity.js';
 import {registerPeerIdentityReservationOwner} from
