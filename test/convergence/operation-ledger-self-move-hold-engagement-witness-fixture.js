@@ -1,6 +1,7 @@
 import {injectOperationLedgerReadPressure} from './operation-ledger-read-pressure-fixture.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {VirtualTimeSource} from '../../src/time/time-source.js';
+import {CREATE_ADMISSION_STATE} from '../../src/node/replica-create-admission-state.js';
 import {OperationType} from '../../src/rebalancer/replica-status.js';
 import {WORKFLOW_STEP} from '../../src/constants/workflow.js';
 import {MESSAGE_TYPE} from '../../src/constants/messages.js';
@@ -162,8 +163,24 @@ const PUBLICATION_STATUS_PUBLISHED = 'PUBLISHED';
 const INITIAL_PUBLICATION_EPOCH = 1;
 const INITIAL_TOPOLOGY_EPOCH = 1;
 const INITIAL_SNAPSHOT_VERSION = 1;
+const INITIAL_OWNER_INCARNATION = 1;
 const MOVE_REASON_SPREAD = 'spread_replicas';
 const MOVE_REASON_SURPLUS = 'surplus_replica';
+
+function recordModelledCreateAdmissionGrant(row, request, nowMs) {
+  if (!row || row.completed_at !== null) {
+    return;
+  }
+  row.create_admission_state = CREATE_ADMISSION_STATE.ADMITTED;
+  row.create_admission_token = request.createAdmissionToken;
+  row.create_admission_replica_created_at = nowMs;
+  row.create_admission_attempt_token = request.createAdmissionAttemptToken;
+  row.create_admission_previous_attempt_token = null;
+  row.create_admission_attempt_seq = request.createAdmissionAttemptSeq;
+  row.create_admission_workflow_updated_at =
+    request.createAdmissionWorkflowUpdatedAt;
+  row.create_admission_owner_incarnation = INITIAL_OWNER_INCARNATION;
+}
 
 // Scenario instants and run-cited latencies (see header).
 const DEPENDENTS_PLANNED_AT_MS = 3_500;
@@ -1125,6 +1142,11 @@ async function runSelfMovePlannedBeforeAddsScenario(
               },
             });
           }
+          recordModelledCreateAdmissionGrant(
+            rowOf(operationId),
+            request,
+            timeSource.now(),
+          );
           resolve(buildDeliveryEnvelope({acknowledged: true}, {
             status: ReplicaOperationResponseStatus.INITIATED,
           }));
@@ -1255,6 +1277,11 @@ async function runSelfMovePlannedBeforeAddsScenario(
             });
           }, SELF_MOVE_TERMINAL_AFTER_ACTIVE_MS);
         }, SELF_MOVE_ACTIVE_AFTER_ACK_MS);
+        recordModelledCreateAdmissionGrant(
+          rowOf(operationId),
+          request,
+          timeSource.now(),
+        );
         resolve(buildDeliveryEnvelope({acknowledged: true}, {
           status: ReplicaOperationResponseStatus.INITIATED,
         }));

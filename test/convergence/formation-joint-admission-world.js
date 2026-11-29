@@ -197,7 +197,9 @@ const REPLICA_HANDLER_SERVICE = 'replica-handler';
 const REPLICA_DISPATCH_SERVICE = 'replica-dispatch';
 const LEARNER_SERVICE = Object.freeze({getRole: () => RAFT_ROLE.LEARNER});
 const HANDOFF_PUBLICATION_KIND = 'formation_release_handoff';
+const MEMBERSHIP_PUBLICATION_KIND = 'cluster_membership';
 const PUBLICATION_KIND_COLUMN = 'publication_kind';
+const PUBLICATION_KIND_FIELD = 'publicationKind';
 const PUBLICATION_ID_COLUMN = 'publication_id';
 const PUBLICATIONS_PARTITION_ID =
   INITIAL_PARTITION_IDS[CONTROL_PLANE_PUBLICATIONS_SCHEMA.tableName];
@@ -764,6 +766,9 @@ function createReplicaRuntime(cache, now, reportExecutorOutcome) {
     if (!row) {
       return {status: ReplicaOperationResponseStatus.NOT_FOUND};
     }
+    if (removals.has(replicaId)) {
+      return {status: ReplicaOperationResponseStatus.IN_PROGRESS};
+    }
     cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPDATE, {
       ...row,
       [COLUMN.STATUS]: ReplicaStatus.REMOVING,
@@ -1011,6 +1016,8 @@ function expireStoppedNodeLease(nodeId, {cache, time, clock}) {
 // every priority partition, each polled by the round driver. A scenario that
 // measures placement as production composes it hands in its own mount.
 function mountPriorityPartitionPlanners({seedHosts}) {
+  seedHosts.rebalanceCoordinator.isPlacementAdmissionManagedEntityType =
+    () => false;
   return new Map(PRIORITY_TABLE_IDS.map((tableId) =>
     [INITIAL_PARTITION_IDS[tableId],
       createPriorityPartitionRebalancer(seedHosts, tableId)]));
@@ -1042,6 +1049,12 @@ function createFormationWorld({
     scheduleCacheChangeNotification: (callback) =>
       clock.setTimeout(callback, DUE_NOW_DELAY_MS),
   });
+  const baseApplySystemTableChange = cache.applySystemTableChange.bind(cache);
+  cache.applySystemTableChange = (tableName, operation, data, options = {}) =>
+    baseApplySystemTableChange(tableName, operation, data, {
+      authoritativeObservedAtMs: clock.now(),
+      ...options,
+    });
   const publicationsPartitionService =
     createSimulatedPublicationsPartitionService({
       cache,
@@ -1156,6 +1169,21 @@ function createFormationWorld({
       clearTimeoutFn: (handle) => clock.clearTimeout(handle),
     });
     dispatchService.initialize();
+    const buildAdvancementOptions =
+      dispatchService.buildReadyNodePublicationAdvancementOptions.bind(
+        dispatchService,
+      );
+    dispatchService.buildReadyNodePublicationAdvancementOptions = (
+      publicationRow,
+    ) => {
+      const kind =
+        publicationRow?.[PUBLICATION_KIND_COLUMN] ??
+        publicationRow?.[PUBLICATION_KIND_FIELD] ??
+        null;
+      return kind && kind !== MEMBERSHIP_PUBLICATION_KIND ?
+        buildAdvancementOptions(null) :
+        buildAdvancementOptions(publicationRow);
+    };
     dispatchServiceByNodeId.set(nodeId, dispatchService);
     installStoredHandoffRows(hosts);
     hosts.membershipPublicationService.publicationsPartitionService =

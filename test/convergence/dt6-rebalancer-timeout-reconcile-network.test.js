@@ -97,6 +97,7 @@ function hostReconcileLoop(net, nodeId, {operation, terminal}) {
         operations: [operation],
       }),
       getOperationByIdVisibilityObservation: async () => ({operation}),
+      queryAuthoritativeOperationVisibilityObservation: async () => ({operation}),
       isOperationTerminal: () => terminal === true,
       isOperationLocallyOwned: () => true,
     },
