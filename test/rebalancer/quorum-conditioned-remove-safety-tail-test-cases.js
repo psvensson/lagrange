@@ -1,4 +1,7 @@
-import {commitRemoveSafetyStep} from './quorum-conditioned-remove-safety-tail-fixture-builders.js';
+import {
+  buildInitiatedDeliveryEnvelope,
+  commitRemoveSafetyStep,
+} from './quorum-conditioned-remove-safety-tail-fixture-builders.js';
 import {createMockPolicyService} from './test-helpers.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {readinessServiceFake} from '../helpers/readiness-service-fixture.js';
@@ -41,9 +44,9 @@ export function registerQuorumConditionedRemoveSafetyTailTests({
         nodeId: 'node-d',
         enableTimeouts: false,
         messageRouter: {
-          deliver: async () => {
+          deliver: async (_target, payload, options) => {
             deliveries.push('deliver');
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,
@@ -188,7 +191,7 @@ export function registerQuorumConditionedRemoveSafetyTailTests({
         messageRouter: {
           deliver: async (target, payload, options) => {
             deliveries.push({target, payload, options});
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,
@@ -374,7 +377,7 @@ export function registerQuorumConditionedRemoveSafetyTailTests({
         messageRouter: {
           deliver: async (target, payload, options) => {
             deliveries.push({target, payload, options});
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,
@@ -583,7 +586,7 @@ export function registerQuorumConditionedRemoveSafetyTailTests({
         messageRouter: {
           deliver: async (target, payload, options) => {
             deliveries.push({target, payload, options});
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,
@@ -779,7 +782,7 @@ export function registerQuorumConditionedRemoveSafetyTailTests({
         messageRouter: {
           deliver: async (target, payload, options) => {
             deliveries.push({target, payload, options});
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,
@@ -936,7 +939,7 @@ export function registerQuorumConditionedRemoveSafetyTailTests({
         messageRouter: {
           deliver: async (target, payload, options) => {
             deliveries.push({target, payload, options});
-            return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+            return buildInitiatedDeliveryEnvelope(payload, options);
           },
           getConnectionState: () => 'connected',
           pingNode: async () => true,

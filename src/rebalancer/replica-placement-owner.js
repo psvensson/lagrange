@@ -230,6 +230,7 @@ class ReplicaPlacementOwner {
     if (this.custody === null) return;
     this.custody = null;
     this.lastPlacementDecision = null;
+    this.ownEntryIds.clear();
     this.detachListeners();
     this.pendingTriggers.clear();
   }
@@ -249,9 +250,7 @@ class ReplicaPlacementOwner {
       if (entryId && this.ownEntryIds.has(entryId)) return;
       this.notify(PLACEMENT_TRIGGER.LEDGER_COMMIT);
     };
-    const onWriteReleased = () => {
-      if (this.ownEntryIds.size === 0) this.notify(PLACEMENT_TRIGGER.WRITE_PATH_RELEASED);
-    };
+    const onWriteReleased = () => this.notify(PLACEMENT_TRIGGER.WRITE_PATH_RELEASED);
     ledger.on(PARTITION_SERVICE_EVENT.ENTRY_COMMITTED, onCommitted);
     ledger.on(PARTITION_SERVICE_EVENT.WRITE_PATH_RELEASED, onWriteReleased);
     this.unsubscribers.push(() => {

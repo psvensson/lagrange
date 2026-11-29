@@ -13,6 +13,7 @@ import {
   createCoordinatorSqlStore,
   createTestCoordinator,
 } from './test-helpers.js';
+import {engineCommittedWriteAnswer} from '../test-helpers/committed-write-answer.js';
 
 const REPLACE = 'REPLACE';
 const PENDING = 'PENDING';
@@ -335,14 +336,15 @@ function createCommittedCreationFixture(t, {hideCensus = false} = {}) {
   let readMode = 'normal';
   let insertCount = 0;
   const sqlQueryEngine = {
-    async executeQuery(sql, params) {
+    async executeQuery(sql, params, options) {
       if (/^INSERT(?: OR IGNORE)? INTO replica_operations\s/iu.test(sql)) {
         insertCount++;
         await beforeInsert?.();
       }
       const result = ledger.execute(sql, params);
-      return Number.isSafeInteger(result.changes) ?
-        {...result, affectedRows: result.changes} : result;
+      return result.success && Number.isSafeInteger(result.changes) ?
+        engineCommittedWriteAnswer(sql, params, options, {changes: result.changes}) :
+        result;
     },
     queryExecutor: {
       async executeOnPartition(partitionId, sql, params) {

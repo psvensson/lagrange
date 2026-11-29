@@ -65,6 +65,7 @@ function buildContext({rows, minReplicaCount}) {
       isReplaceRemovePhase: () => false,
       isReplaceRemoveDispatchPhase: () => false,
       getRequiredOperationsByEntity: async () => [],
+      getRequiredRemoveArbitrationCompetitors: async () => [],
       isOperationTerminal: () => false,
       getReplaceSourceReplicaId: () => null,
       getReplaceTargetReplicaId: () => null,

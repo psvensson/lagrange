@@ -222,6 +222,8 @@ function inertSqlEngine() {
 
 function inertCdcIntegration() {
   return {registerTableChangeCallback: () => {}, unregisterTableChangeCallback: () => {},
+    executeAuthoritativeSystemTableRead: async () =>
+      ({success: true, rows: [], rowSetComplete: true}),
     sqlQueryEngine: inertSqlEngine()};
 }
 
