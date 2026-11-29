@@ -189,7 +189,8 @@ async function settleGroupLeader(group, service) {
   assert.equal(await group.waitFor(() => {
     const status = service.raft.readStatus();
     return status.role === RAFT_ROLE.LEADER && service.role === RAFT_ROLE.LEADER &&
-      status.confChangePending === false && hasAppliedItsCommit(service);
+      status.confChangePending === false && status.currentTermApplied === true &&
+      hasAppliedItsCommit(service);
   }), true, 'setup: the leader has applied its election log and everything it committed');
 }
 
