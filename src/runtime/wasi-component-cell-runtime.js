@@ -14,9 +14,15 @@ import {
 import {
   CELL_EMIT_BUFFER_META_SLOTS,
   DEFAULT_CELL_EMIT_BUFFER_BYTES as CELL_EMIT_BUFFER_BYTES,
-  WasiComponentCellPressureTracker, clearCellBusy, isCellBusyWithinDeadline,
-  markCellBusy, normalizeCallInvokeOptions, prepareCallEmitPayload,
+  WasiComponentCellPressureTracker,
+  normalizeCallInvokeOptions, prepareCallEmitPayload,
 } from './wasi-component-cell-pressure-tracker.js';
+import {
+  abortUnreadyEntryOnStop, acquirePoolSlotSync, buildPoolWitness,
+  checkPoolHealth, clearSlotIdleTimer,
+  handlePoolSlotFault, handlePoolWorkerFailure, releasePoolSlot,
+  removePoolSlot, startCellSlotPool, terminatePoolEntry,
+} from './wasi-component-cell-slot-pool.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
   WASI_COMPONENT_CELL_ERROR_CODE, WASI_COMPONENT_CELL_ERROR_MESSAGE,
@@ -98,20 +104,6 @@ function budgetFailure(field, actual, limit) {
   );
 }
 
-function invocationWallBudget(state, options) {
-  const configuredBudgetMs = state.cell.budgets.wall_time_ms;
-  const configuredDeadlineMs = Date.now() + configuredBudgetMs;
-  const deadlineMs =
-    Number.isFinite(options.deadlineMs) ?
-      Math.min(configuredDeadlineMs, options.deadlineMs) :
-      configuredDeadlineMs;
-  return Object.freeze({
-    configuredBudgetMs,
-    deadlineMs,
-    startedAtMs: deadlineMs - configuredBudgetMs,
-  });
-}
-
 // Attach the per-invocation host-call channel (descriptor in the invoke
 // payload + async responder on this thread) when an authorized binding
 // call delegate is present. Mode restriction: call-mode Cells never get
@@ -174,6 +166,7 @@ class WasiComponentCellRuntime {
     this.serviceGenerations = new Map();
     this.nextGeneration = 1;
     this.nextMessageId = 1;
+    this.poolOptions = options;
     this.workerPath = options.workerPath || resolveCellWorkerPath();
     this.pressureTracker = new WasiComponentCellPressureTracker(options);
     this.derivations = new WasiComponentDerivationOwner();
@@ -260,7 +253,11 @@ class WasiComponentCellRuntime {
     };
   }
 
-  spawnCellWorker(cell, derivedFiles) {
+  spawnPoolSlotWorker(pool) {
+    return this.spawnCellWorker(pool.cell, pool.derivedFiles, pool);
+  }
+
+  spawnCellWorker(cell, derivedFiles, pool = null) {
     const worker = new Worker(this.workerPath, {
       workerData: this.workerDataForCell(cell, derivedFiles),
     });
@@ -273,20 +270,30 @@ class WasiComponentCellRuntime {
       componentInvocationCount: 0,
       generation: `request-cell-generation-${this.nextGeneration}`,
       hostCallResponder: HOST_CALL_RESPONDER_RETIRED,
+      idleTimer: null,
       pending: new Map(),
+      pool,
       ready: false,
       readySettled: false,
+      terminated: false,
       worker,
     };
     this.nextGeneration += 1;
-    this.cells.set(cell.serviceId, state);
+    if (!pool) {
+      this.cells.set(cell.serviceId, state);
+    }
     worker.on(CELL_WORKER_EVENT.MESSAGE, (msg) => this.onMessage(state, msg));
     worker.on(
       CELL_WORKER_EVENT.ERROR,
       (err) => this.onWorkerFailure(state, err),
     );
     worker.on(CELL_WORKER_EVENT.EXIT, (code) => {
-      if (this.cells.get(cell.serviceId) !== state) return;
+      if (
+        state.terminated === true ||
+        (!state.pool && this.cells.get(cell.serviceId) !== state)
+      ) {
+        return;
+      }
       this.onWorkerFailure(
         state,
         new Error(`Component worker exited with code ${code}`),
@@ -310,12 +317,9 @@ class WasiComponentCellRuntime {
       throw derivation.error;
     }
     this.assertCurrentServiceGeneration(cell.serviceId, startGeneration);
-    const state = this.spawnCellWorker(cell, derivation.files);
-    await this.waitForReady(state);
-    if (!this.isCurrentServiceGeneration(cell.serviceId, startGeneration)) {
-      await this.terminateCellState(state);
-      throw stoppedCellError();
-    }
+    await startCellSlotPool(
+      this, cell, derivation.files, startGeneration, stoppedCellError,
+    );
   }
 
   onMessage(state, message) {
@@ -366,6 +370,7 @@ class WasiComponentCellRuntime {
   }
 
   onWorkerFailure(state, error) {
+    clearSlotIdleTimer(state);
     state.ready = false;
     state.readyReject?.(new WasiComponentCellError(
       WASI_COMPONENT_CELL_ERROR_CODE.START_FAILED,
@@ -381,9 +386,7 @@ class WasiComponentCellRuntime {
       ));
     }
     state.pending.clear();
-    if (this.cells.get(state.cell.serviceId) === state) {
-      this.cells.delete(state.cell.serviceId);
-    }
+    handlePoolWorkerFailure(this, state);
   }
 
   waitForReady(state) {
@@ -455,55 +458,25 @@ class WasiComponentCellRuntime {
   }
 
   async health(serviceId) {
-    const state = this.cells.get(serviceId);
-    if (!state?.ready) return false;
-    if (state.busy === true) {
-      if (isCellBusyWithinDeadline(state)) return true;
-      await this._stop(serviceId);
-      return false;
-    }
-    try {
-      const result = await this.send(
-        state, CELL_MESSAGE.PING, {}, HEALTH_TIMEOUT_MS,
-      );
-      return result.type === CELL_MESSAGE.PONG;
-    } catch {
-      await this._stop(serviceId);
-      return false;
-    }
+    return checkPoolHealth(
+      this,
+      serviceId,
+      async (slot) => {
+        const result = await this.send(
+          slot, CELL_MESSAGE.PING, {}, HEALTH_TIMEOUT_MS,
+        );
+        return result.type === CELL_MESSAGE.PONG;
+      },
+    );
   }
 
   witness(serviceId) {
-    const state = this.cells.get(serviceId);
-    if (!state?.ready) return null;
-    return Object.freeze({
-      componentInvocationCount: state.componentInvocationCount,
-      generation: state.generation,
-      serviceId,
-    });
+    return buildPoolWitness(this, serviceId);
   }
 
-  requireInvocationState(serviceId) {
-    const state = this.cells.get(serviceId);
-    if (!state?.ready) {
-      throw new WasiComponentCellError(
-        WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
-        WASI_COMPONENT_CELL_ERROR_MESSAGE.NOT_READY,
-      );
-    }
-    if (state.busy) {
-      throw new WasiComponentCellError(
-        WASI_COMPONENT_CELL_ERROR_CODE.CONCURRENT_INVOCATION,
-        WASI_COMPONENT_CELL_ERROR_MESSAGE.ALREADY_INVOKING,
-      );
-    }
-    return state;
-  }
-
-  async requireInputBudget(serviceId, state, args) {
+  async requireInputBudget(_serviceId, state, args) {
     const inputBytes = encodedBytes(args);
     if (inputBytes <= state.cell.budgets.input_bytes) return;
-    await this.stop(serviceId);
     throw budgetFailure(
       CELL_BUDGET_FIELD.INPUT_BYTES, inputBytes, state.cell.budgets.input_bytes,
     );
@@ -558,6 +531,7 @@ class WasiComponentCellRuntime {
         `Runtime aggregate emit buffer bytes exceeded (${actual} > ${limit})`,
         {preserveReplicaState: true},
       ),
+      state,
     );
     const initialCpu = await state.worker.cpuUsage();
     if (typeof options.beforeComponentInvoke === 'function') {
@@ -588,6 +562,9 @@ class WasiComponentCellRuntime {
         releaseInvocationHostCall(state);
       }
       state.componentInvocationCount += 1;
+      if (state.pool) {
+        state.pool.componentInvocationCount += 1;
+      }
       await this.assertCpuBudget(
         state, initialCpu, state.cell.budgets.cpu_time_ms,
       );
@@ -644,9 +621,12 @@ class WasiComponentCellRuntime {
     serviceId, args, readContexts, writeEffects,
     cancelOperation = () => {}, options = {},
   ) {
-    const state = this.requireInvocationState(serviceId);
-    const wallBudget = invocationWallBudget(state, options);
-    markCellBusy(state, wallBudget.deadlineMs);
+    const acquisition = acquirePoolSlotSync(
+      this, serviceId, cancelOperation, options,
+    );
+    const {pool, slot: state, wallBudget} = acquisition.pending ?
+      await acquisition.promise :
+      acquisition;
     try {
       await this.requireInputBudget(serviceId, state, args);
       const tableReads = await this.readInvocationContexts(
@@ -665,12 +645,13 @@ class WasiComponentCellRuntime {
         result.value;
     } catch (error) {
       if (error?.preserveReplicaState !== true) {
-        cancelOperation(error.message);
-        await this.stop(serviceId);
+        await handlePoolSlotFault(
+          this, serviceId, pool, state, error, cancelOperation,
+        );
       }
       throw error;
     } finally {
-      clearCellBusy(state);
+      releasePoolSlot(this, pool, state, releaseInvocationHostCall);
     }
   }
 
@@ -755,13 +736,7 @@ class WasiComponentCellRuntime {
   stop(serviceId) {
     this.advanceServiceGeneration(serviceId);
     this.derivations.release(serviceId);
-    const state = this.cells.get(serviceId);
-    if (state && state.readySettled === false) {
-      this.cells.delete(serviceId);
-      state.ready = false;
-      state.readyReject?.(stoppedCellError());
-      void state.worker.terminate();
-    }
+    abortUnreadyEntryOnStop(this, serviceId, stoppedCellError);
     return this.scheduleOperation(
       serviceId, CELL_OPERATION_TYPE.STOP, () => this._stop(serviceId),
     );
@@ -777,7 +752,14 @@ class WasiComponentCellRuntime {
   }
 
   async terminateCellState(state) {
-    if (this.cells.get(state.cell.serviceId) === state) {
+    if (!state) return;
+    state.terminated = true;
+    clearSlotIdleTimer(state);
+    releaseInvocationHostCall(state);
+    delete state.reusableEmitBuffer;
+    if (state.pool) {
+      removePoolSlot(state.pool, state);
+    } else if (this.cells.get(state.cell.serviceId) === state) {
       this.cells.delete(state.cell.serviceId);
     }
     state.ready = false;
@@ -790,9 +772,9 @@ class WasiComponentCellRuntime {
   }
 
   async _stop(serviceId) {
-    const state = this.cells.get(serviceId);
-    if (!state) return;
-    await this.terminateCellState(state);
+    const entry = this.cells.get(serviceId);
+    if (!entry) return;
+    await terminatePoolEntry(this, entry);
   }
 }
 

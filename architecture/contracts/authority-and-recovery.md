@@ -127,6 +127,22 @@ governed by their owners. Reuse must preserve that distinction. If the applicabl
 contract requires fresh evidence, changing that requirement needs an explicit
 contract revision and its affected proof; memoization cannot silently supersede it.
 
+**Routine observability must never accidentally become part of the replicated
+database workload.** Per-query wire authentication and authorization checks,
+successful service message dispatches, statement conflict re-attempts, and
+participant prepare/staging conflict refusals are operational diagnostics
+(`debug` or `logConsoleOnly`) or sampled in-memory telemetry (`metrics.*` with
+`persistMetricsLogs: false`), never default-persisted `info` or `warn` entries
+written into the Raft-replicated `logs` system table (`logs-p1`). Every
+replicated operation in a distributed transaction must be classified by
+purpose: **Required for correctness** (participant `PREPARE` and `DECISION`
+Raft entries; coordinator frozen participant manifest and atomic decision),
+**Required for recovery** (durable transaction registration, batched
+`sql_write_operations` idempotency records, and terminal participant/transaction
+settlement), **Required for observability** (explicitly requested operator
+diagnostic markers or durable security failure records only), or **Redundant**
+(forbidden on hot execution paths).
+
 ### Recovery must not depend on the condition it restores
 
 Name the minimal facts required for each recovery action. Their acquisition
@@ -294,7 +310,10 @@ After discarding volatile workflow/progress state and reconstructing from
 durable facts, permissions must not widen, terminal actions must not
 resurrect, and outstanding obligations must not disappear. Diagnostic counts
 and scheduling order need not be identical. Do not add a durable ledger just
-to persist another explanation of an existing ledger.
+to persist another explanation of an existing ledger. Keep operational
+diagnostics (`debug`, `logConsoleOnly`) and sampled telemetry (`metrics.*` with
+`persistMetricsLogs: false`) strictly separate from replicated system-table
+mutations so routine observability never amplifies Raft consensus writes.
 
 ## Replacement and settlement
 

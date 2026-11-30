@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T07:03:42.821Z",
+  "generatedAt": "2026-11-30T16:25:22.374Z",
   "rawViolationCount": 1609,
   "violations": [
     {
@@ -6980,7 +6980,7 @@
     },
     {
       "filePath": "src/node/replica-handler-release-recovery.js",
-      "line": 117,
+      "line": 118,
       "column": 20,
       "functionName": "statusReportOf",
       "kind": "two_source_fallback_reads",
@@ -6989,7 +6989,7 @@
     },
     {
       "filePath": "src/node/replica-handler-release-recovery.js",
-      "line": 118,
+      "line": 119,
       "column": 22,
       "functionName": "statusReportOf",
       "kind": "two_source_fallback_reads",
@@ -8546,7 +8546,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 228,
+      "line": 233,
       "column": 34,
       "functionName": "begin",
       "kind": "two_source_fallback_reads",
@@ -8555,7 +8555,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 341,
+      "line": 346,
       "column": 17,
       "functionName": "registerUniqueTransaction",
       "kind": "two_source_fallback_reads",
@@ -8564,7 +8564,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 342,
+      "line": 347,
       "column": 21,
       "functionName": "registerUniqueTransaction",
       "kind": "two_source_fallback_reads",
@@ -8573,7 +8573,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 437,
+      "line": 442,
       "column": 21,
       "functionName": "recordWriteOperation",
       "kind": "two_source_fallback_reads",
@@ -8582,7 +8582,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 523,
+      "line": 528,
       "column": 34,
       "functionName": "commit",
       "kind": "two_source_fallback_reads",
@@ -8834,7 +8834,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 156,
+      "line": 157,
       "column": 38,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8843,7 +8843,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 563,
+      "line": 557,
       "column": 16,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8852,7 +8852,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 587,
+      "line": 581,
       "column": 33,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -9725,7 +9725,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 295,
+      "line": 296,
       "column": 23,
       "functionName": "coreCallFailure",
       "kind": "two_source_fallback_reads",
@@ -9734,7 +9734,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 538,
+      "line": 539,
       "column": 12,
       "functionName": "runtimeRecoveryOutcome",
       "kind": "two_source_fallback_reads",
@@ -9743,7 +9743,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 784,
+      "line": 785,
       "column": 29,
       "functionName": "triggerAnswerAfterReplacement",
       "kind": "two_source_fallback_reads",
@@ -9752,7 +9752,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 854,
+      "line": 855,
       "column": 27,
       "functionName": "settleReconstruction",
       "kind": "two_source_fallback_reads",
@@ -12263,7 +12263,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 298,
+      "line": 309,
       "column": 11,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -12272,7 +12272,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 426,
+      "line": 454,
       "column": 6,
       "functionName": "start",
       "kind": "two_source_fallback_reads",
@@ -12452,7 +12452,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 341,
+      "line": 345,
       "column": 8,
       "functionName": "onMessage",
       "kind": "two_source_fallback_reads",
@@ -12461,7 +12461,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 343,
+      "line": 347,
       "column": 8,
       "functionName": "onMessage",
       "kind": "two_source_fallback_reads",
@@ -12470,7 +12470,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 358,
+      "line": 362,
       "column": 8,
       "functionName": "onOperationMessage",
       "kind": "two_source_fallback_reads",
@@ -12479,7 +12479,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 360,
+      "line": 364,
       "column": 8,
       "functionName": "onOperationMessage",
       "kind": "two_source_fallback_reads",
@@ -12668,7 +12668,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 402,
+      "line": 401,
       "column": 6,
       "functionName": "_isPagedOperation",
       "kind": "two_source_fallback_reads",
@@ -12677,7 +12677,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 414,
+      "line": 413,
       "column": 16,
       "functionName": "_resolvePagedExecutionLimits",
       "kind": "two_source_fallback_reads",
@@ -12686,7 +12686,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 415,
+      "line": 414,
       "column": 21,
       "functionName": "_resolvePagedExecutionLimits",
       "kind": "two_source_fallback_reads",
@@ -12695,8 +12695,17 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 416,
+      "line": 415,
       "column": 20,
+      "functionName": "_resolvePagedExecutionLimits",
+      "kind": "two_source_fallback_reads",
+      "reason": "one fact read from two sources; read the one authority for that fact",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/service/call-cell-invoker.js",
+      "line": 416,
+      "column": 21,
       "functionName": "_resolvePagedExecutionLimits",
       "kind": "two_source_fallback_reads",
       "reason": "one fact read from two sources; read the one authority for that fact",
@@ -12713,16 +12722,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 418,
-      "column": 21,
-      "functionName": "_resolvePagedExecutionLimits",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/service/call-cell-invoker.js",
-      "line": 420,
+      "line": 419,
       "column": 8,
       "functionName": "_resolvePagedExecutionLimits",
       "kind": "two_source_fallback_reads",
@@ -12731,7 +12731,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 483,
+      "line": 482,
       "column": 22,
       "functionName": "_runShardSlot",
       "kind": "two_source_fallback_reads",

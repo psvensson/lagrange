@@ -38,6 +38,8 @@ const SHARD_ADMISSION_STOP = Object.freeze({
 });
 
 const SHARD_POOL_ARGUMENT_MESSAGE = Object.freeze({
+  KEY_LIMIT_REQUIRED:
+    'runBoundedShardDispatch requires a positive integer maxInFlightPerKey',
   LIMIT_REQUIRED:
     'runBoundedShardDispatch requires a positive integer limit',
   RUN_SLOT_REQUIRED:
@@ -46,16 +48,22 @@ const SHARD_POOL_ARGUMENT_MESSAGE = Object.freeze({
     'runBoundedShardDispatch requires a slots array',
 });
 
+const DEFAULT_MAX_IN_FLIGHT_PER_KEY = 1;
+
 // Slots without an admission key are unconstrained; the sentinel keeps
 // the key-exclusion set free of them without encoding state as null.
 const UNCONSTRAINED_ADMISSION_KEY = Symbol('unconstrained-admission-key');
 
-function assertPoolArguments({slots, limit, runSlot}) {
+function assertPoolArguments({slots, limit, maxInFlightPerKey, runSlot}) {
   if (!Array.isArray(slots)) {
     throw new TypeError(SHARD_POOL_ARGUMENT_MESSAGE.SLOTS_REQUIRED);
   }
   if (!Number.isSafeInteger(limit) || limit <= 0) {
     throw new TypeError(SHARD_POOL_ARGUMENT_MESSAGE.LIMIT_REQUIRED);
+  }
+  if (maxInFlightPerKey !== undefined &&
+      (!Number.isSafeInteger(maxInFlightPerKey) || maxInFlightPerKey <= 0)) {
+    throw new TypeError(SHARD_POOL_ARGUMENT_MESSAGE.KEY_LIMIT_REQUIRED);
   }
   if (typeof runSlot !== 'function') {
     throw new TypeError(SHARD_POOL_ARGUMENT_MESSAGE.RUN_SLOT_REQUIRED);
@@ -92,6 +100,8 @@ function resolveAdmissionKey(admissionKeyOf, slot, index) {
 async function runBoundedShardDispatch(options) {
   assertPoolArguments(options);
   const {slots, limit, runSlot} = options;
+  const maxInFlightPerKey =
+    options.maxInFlightPerKey ?? DEFAULT_MAX_IN_FLIGHT_PER_KEY;
   const now = typeof options.nowProvider === 'function' ?
     options.nowProvider :
     Date.now;
@@ -103,9 +113,30 @@ async function runBoundedShardDispatch(options) {
   const settled = [];
   const pendingIndexes = slots.map((_, index) => index);
   const inFlight = new Map();
-  const inFlightKeys = new Set();
+  const inFlightKeyCounts = new Map();
   let peakConcurrent = 0;
   let admissionStop = SHARD_ADMISSION_STOP.NONE;
+
+  function canAdmitSlot(slotIndex) {
+    const key = admissionKeys[slotIndex];
+    if (key === UNCONSTRAINED_ADMISSION_KEY) return true;
+    return (inFlightKeyCounts.get(key) ?? 0) < maxInFlightPerKey;
+  }
+
+  function incrementKeyInFlight(key) {
+    if (key === UNCONSTRAINED_ADMISSION_KEY) return;
+    inFlightKeyCounts.set(key, (inFlightKeyCounts.get(key) ?? 0) + 1);
+  }
+
+  function decrementKeyInFlight(key) {
+    if (key === UNCONSTRAINED_ADMISSION_KEY) return;
+    const remaining = (inFlightKeyCounts.get(key) ?? 1) - 1;
+    if (remaining <= 0) {
+      inFlightKeyCounts.delete(key);
+    } else {
+      inFlightKeyCounts.set(key, remaining);
+    }
+  }
 
   function admitNext() {
     while (admissionStop === SHARD_ADMISSION_STOP.NONE &&
@@ -115,18 +146,14 @@ async function runBoundedShardDispatch(options) {
         return;
       }
       // Prefer slot order, but never head-of-line block: the lowest
-      // pending slot whose admission key is idle starts now.
-      const pendingPosition = pendingIndexes.findIndex((slotIndex) =>
-        admissionKeys[slotIndex] === UNCONSTRAINED_ADMISSION_KEY ||
-        !inFlightKeys.has(admissionKeys[slotIndex]));
+      // pending slot whose admission key has available capacity starts now.
+      const pendingPosition = pendingIndexes.findIndex(canAdmitSlot);
       if (pendingPosition === -1) {
         return;
       }
       const [index] = pendingIndexes.splice(pendingPosition, 1);
       const key = admissionKeys[index];
-      if (key !== UNCONSTRAINED_ADMISSION_KEY) {
-        inFlightKeys.add(key);
-      }
+      incrementKeyInFlight(key);
       const task = Promise.resolve()
         .then(() => runSlot(slots[index], index))
         .then(
@@ -144,9 +171,7 @@ async function runBoundedShardDispatch(options) {
       [...inFlight.values()].map((entry) => entry.task));
     const entry = inFlight.get(record.index);
     inFlight.delete(record.index);
-    if (entry.key !== UNCONSTRAINED_ADMISSION_KEY) {
-      inFlightKeys.delete(entry.key);
-    }
+    decrementKeyInFlight(entry.key);
     settled.push(record);
     if (record.status === SHARD_TASK_STATUS.REJECTED) {
       admissionStop = SHARD_ADMISSION_STOP.FAILURE;

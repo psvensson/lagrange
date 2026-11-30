@@ -630,7 +630,7 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
         {...conflictFields, bound: reattempt});
       return this.settleOwnedWriteResult(statement, writeTransaction, outcome);
     }
-    this.logger.info(QUERY_LOG_MSG.STATEMENT_CONFLICT_RETRY, conflictFields);
+    this.logger.debug(QUERY_LOG_MSG.STATEMENT_CONFLICT_RETRY, conflictFields);
     return this.runOwnedWriteStatementAttempt(statement, attempt + 1,
       firstState);
   }

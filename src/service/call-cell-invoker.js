@@ -125,12 +125,8 @@ const CALL_INVOKER_RECLAIM_SWEEP_FAILED_LOG =
   'call-cell coordination reclaim sweep failed (hygiene only; the live ' +
   'invocation proceeds)';
 // Bounded shard-run parallelism: policy-owned, never caller-selected.
-// Independent partition-local runs proceed concurrently up to this
-// limit through the call-shard dispatch pool; admission is slot-ordered
-// and stops on the first failure or when the shared invocation deadline
-// passes (started work always settles, and the complete-set gate keeps
-// anything partial invisible).
 const CALL_INVOKER_MAX_CONCURRENT_SHARD_RUNS_DEFAULT = 8;
+const CALL_INVOKER_MAX_CONCURRENT_SHARD_RUNS_PER_HOST_DEFAULT = 1;
 const CALL_INVOKER_TELEMETRY_LOG = 'call-cell invocation telemetry';
 const CALL_INVOKER_TELEMETRY_NO_FAILURE = 'none';
 const CALL_INVOKER_TELEMETRY_UNTYPED_FAILURE = 'untyped';
@@ -257,6 +253,9 @@ class CallCellInvoker {
     this._maxConcurrentShardRuns = positiveIntegerOption(
       options.maxConcurrentShardRuns,
       CALL_INVOKER_MAX_CONCURRENT_SHARD_RUNS_DEFAULT);
+    this._maxConcurrentShardRunsPerHost = positiveIntegerOption(
+      options.maxConcurrentShardRunsPerHost,
+      CALL_INVOKER_MAX_CONCURRENT_SHARD_RUNS_PER_HOST_DEFAULT);
     // Optional invocation-level telemetry sink; the record is also logged
     // at debug so locality and concurrency stay observable by default.
     this._onInvocationTelemetry =
@@ -676,6 +675,7 @@ class CallCellInvoker {
         slotRequest.shard.hostTopology?.hostNodeId,
       deadlineMs,
       limit: this._maxConcurrentShardRuns,
+      maxInFlightPerKey: this._maxConcurrentShardRunsPerHost,
       runSlot: (slotRequest) =>
         this._runShardSlot(slotRequest, telemetry, executionEvidence),
       slots: batches.map((shard, slotIndex) => ({

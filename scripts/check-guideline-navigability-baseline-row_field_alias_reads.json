@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T07:03:42.813Z",
+  "generatedAt": "2026-11-30T16:25:22.326Z",
   "rawViolationCount": 614,
   "violations": [
     {
@@ -3263,7 +3263,7 @@
     },
     {
       "filePath": "src/partition/partition-service-remote-query-methods.js",
-      "line": 589,
+      "line": 595,
       "column": 6,
       "functionName": "resolveLocalActivePartitionVersion",
       "kind": "row_field_alias_reads",

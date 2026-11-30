@@ -1,27 +1,7 @@
 /**
  * Scenario B (`DECISION_THROUGHPUT`) semantic validation for claim admission.
- *
- * Rejects:
- * - Any model or local-oracle answer without real product execution
- * - Any fake-product (`createFakeOltpProduct`) or fixture-identity run
- * - Unawaited asynchronous calls / unresolved Promises
- * - Wrong intermediate stage digests or final decision mismatch against the
- *   independent oracle
- * - Serial execution falsely labelled as concurrent fan-out (requires 3
- *   temporally overlapping downstream stageSpans across 3 distinct connection
- *   slots when slotIndex is present)
- * - Missing compiled WASI risk service artifact/manifest digests or invoked
- *   services on targets requiring compiled service installation
- * - Responses whose actual serialized byte length exceeds 1024 bytes (1 KiB),
- *   regardless of self-reported `decisionBytes`
- * - Missing preload data (table rows, observed storage checksum, or Valkey
- *   feature cache preload checksum)
- * - Replayed or vacuous warmup invocation / idempotency identities in
- *   measurement
- * - Claimed remote edge traffic or live movement without observed execution
- *   evidence
- * - Missing terminal requests or mutated read-only history tables
  */
+import {createHash} from 'node:crypto';
 import {serializeJsonData} from '../../../src/utils/canonical-json-data.js';
 import {
   OLTP_DATASET_VERIFICATION_STATUS,
@@ -40,17 +20,17 @@ import {
   arrayEvery,
   arrayFilter,
   arrayIncludes,
+  arrayMap,
   arraySome,
   objectFreeze,
   objectKeys,
 } from './real-product-captured-intrinsics.js';
 import {
+  SCENARIO_B_TARGET_ID,
   getScenarioBConfiguration,
   isKnownScenarioBTargetId,
 } from './scenario-b-configuration-registry.js';
-import {
-  SCENARIO_B_GRAPH_SHAPE_LADDER,
-} from './scenario-b-risk-dataset.js';
+import {SCENARIO_B_GRAPH_SHAPE_LADDER} from './scenario-b-risk-dataset.js';
 import {
   SCENARIO_B_MAX_DECISION_BYTES,
   evaluateScenarioBRequestOracle,
@@ -68,9 +48,26 @@ import {
 
 const arraySort = Function.call.bind(Array.prototype.sort);
 const SHA256_PREFIXED_PATTERN = /^sha256:[0-9a-f]{64}$/u;
+const CONTAINER_ID_64_HEX_PATTERN = /^[0-9a-f]{64}$/u;
+const SYNTHETIC_SLOT_CONTAINER_SUFFIX_PATTERN = /0{5,}\d+$/u;
+const FIXTURE_HOST_ID_PATTERN = /^lab-host-\d+$/u;
+const FIXTURE_BOOT_ID_PATTERN = /^boot-\d+$/u;
 const FIXTURE_IMAGE_REF_PATTERN = /^example\/.*:fixture$/u;
-const FIXTURE_REPORTED_VERSION_PATTERN = /^0\.0\.0-fixture-/u;
-const FAKE_DRIVER_PROVENANCE = 'fake-oltp-product-fixture';
+const FIXTURE_REPO_DIGEST_PATTERN = /^example\//u;
+const FIXTURE_REPORTED_VERSION_PATTERN = /^(?:0\.0\.0-fixture-|1\.0\.0-observed-)/u;
+const COMPARATOR_IMAGE_TOKEN_PATTERN =
+  /(?:^|\/|:|-)(?:postgres|postgresql|redis|valkey|tidb|tikv|pd|citus|yugabyte|yugabytedb|ignite)(?:$|\/|:|-|\d)/iu;
+const COMPARATOR_VERSION_TOKEN_PATTERN =
+  /\b(?:PostgreSQL|Redis|Valkey|TiDB|TiKV|Citus|YugabyteDB|Ignite)\b/iu;
+const FIXTURE_GIT_COMMIT = 'a'.repeat(40);
+const FIXTURE_DRIVER_SOURCE_SHA = 'b'.repeat(64);
+const FIXTURE_MANIFEST_DIGEST = `sha256:${'c'.repeat(64)}`;
+
+const EMULATED_DRIVER_PROVENANCES = objectFreeze([
+  'fake-oltp-product-fixture',
+  'sqlite-in-memory-contract-double',
+  'in-process-compiled-service-harness',
+]);
 
 const SCENARIO_B_ADMISSION_REASON = objectFreeze({
   NO_PRODUCT_EXECUTION_OBSERVED: 'no-product-execution-observed',
@@ -84,6 +81,10 @@ const SCENARIO_B_ADMISSION_REASON = objectFreeze({
   UNOBSERVED_REMOTE_TRAFFIC_OR_MOVEMENT: 'unobserved-remote-traffic-or-movement',
   MISSING_TERMINAL_REQUESTS: 'missing-terminal-requests',
 });
+
+function sha256Hex(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
 
 function isCanonical(value, expected) {
   return serializeJsonData(value, {sortKeys: true}) ===
@@ -190,26 +191,77 @@ function isModelOrOracleWithoutExecution(run) {
   return execPath === 'none' || execPath === 'contract-model';
 }
 
+function isFixtureDigestForTarget(product, targetId) {
+  const candidates = [String(targetId || ''), 'lagrange'];
+  return arraySome(candidates, (t) => {
+    const imgDigest = `sha256:${sha256Hex(`image:${t}`)}`;
+    const contentDigest = `sha256:${sha256Hex(`content:${t}`)}`;
+    return product?.imageId === imgDigest || product?.contentIdentity === contentDigest;
+  });
+}
+
+function isProductEntryFixtureFlagged(p, targetId) {
+  if (!p || p.emulated === true || p.fixture === true) return true;
+  if (FIXTURE_IMAGE_REF_PATTERN.test(String(p.imageRef || ''))) return true;
+  if (FIXTURE_REPO_DIGEST_PATTERN.test(String(p.repoDigest || ''))) return true;
+  if (FIXTURE_REPORTED_VERSION_PATTERN.test(String(p.reportedVersion || ''))) return true;
+  return isFixtureDigestForTarget(p, targetId);
+}
+
 function hasFixtureProductIdentity(run) {
   const products = [
     ...(run.identity?.products || []),
     ...(run.identity?.productsAfterWindow || []),
   ];
+  return arraySome(products, (p) => isProductEntryFixtureFlagged(p, run.targetId));
+}
+
+function hasFixtureHarnessOrHostIdentity(run) {
+  const harness = run.identity?.harness;
+  if (harness?.gitCommit === FIXTURE_GIT_COMMIT ||
+      harness?.driverSourceSha256 === FIXTURE_DRIVER_SOURCE_SHA ||
+      run.plan?.manifestDigest === FIXTURE_MANIFEST_DIGEST) {
+    return true;
+  }
+  const hosts = run.deployment?.hosts || [];
   return arraySome(
-    products,
-    (p) =>
-      FIXTURE_IMAGE_REF_PATTERN.test(String(p?.imageRef || '')) ||
-      FIXTURE_REPORTED_VERSION_PATTERN.test(String(p?.reportedVersion || '')) ||
-      p?.emulated === true ||
-      p?.fixture === true,
+    hosts,
+    (h) =>
+      FIXTURE_HOST_ID_PATTERN.test(String(h?.hostId || '')) ||
+      FIXTURE_BOOT_ID_PATTERN.test(String(h?.bootId || '')),
   );
+}
+
+function isInvalidSingleContainerId(entry) {
+  const cid = String(entry?.containerId || '');
+  return !CONTAINER_ID_64_HEX_PATTERN.test(cid) ||
+    SYNTHETIC_SLOT_CONTAINER_SUFFIX_PATTERN.test(cid);
+}
+
+function hasDuplicateValues(items) {
+  return new Set(items).size !== items.length;
+}
+
+function hasInvalidOrSyntheticContainerIds(run) {
+  const roles = run.deployment?.roles || [];
+  const products = run.identity?.products || [];
+  const afterProducts = run.identity?.productsAfterWindow || [];
+  const allEntries = [...roles, ...products, ...afterProducts];
+  if (allEntries.length === 0 || arraySome(allEntries, isInvalidSingleContainerId)) {
+    return true;
+  }
+  const roleCids = arrayMap(roles, (r) => r.containerId);
+  const productCids = arrayMap(products, (p) => p.containerId);
+  if (hasDuplicateValues(roleCids) || hasDuplicateValues(productCids)) return true;
+  return hasDuplicateValues(arrayMap(productCids, (cid) => String(cid).slice(0, 48)));
 }
 
 function isEmulatedProvenanceObject(obj) {
   if (!obj) return false;
   return Boolean(
     obj.emulatedProduct === true ||
-    obj.driverProvenance === FAKE_DRIVER_PROVENANCE ||
+    arrayIncludes(EMULATED_DRIVER_PROVENANCES, obj.driverProvenance) ||
+    obj.harnessSubstrate === 'compiled-runtime-integration-benchmark' ||
     obj.executionPath === 'emulated-product-fixture',
   );
 }
@@ -226,13 +278,93 @@ function hasFakeDriverOrEmulatedFlag(run) {
 }
 
 function checkEmulatedOrFixtureProduct(run, baseReasons) {
-  if (hasFixtureProductIdentity(run) || hasFakeDriverOrEmulatedFlag(run)) {
-    return [
+  const reasons = [];
+  const hasFixtureHarnessOrHost = hasFixtureHarnessOrHostIdentity(run);
+  const hasBadContainers = hasInvalidOrSyntheticContainerIds(run);
+  const hasFixtureProd = hasFixtureProductIdentity(run);
+  const hasEmulatedDriver = hasFakeDriverOrEmulatedFlag(run);
+
+  if (hasFixtureHarnessOrHost || hasBadContainers || hasFixtureProd || hasEmulatedDriver) {
+    reasons.push(
       baseReasons.EMULATED_PRODUCT,
       SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED,
-    ];
+    );
   }
-  return [];
+  if (hasFixtureHarnessOrHost) reasons.push(baseReasons.HARNESS_MISMATCH);
+  if (hasBadContainers || hasFixtureProd) reasons.push(baseReasons.PRODUCT_IDENTITY_MISMATCH);
+  return reasons;
+}
+
+function isPostgresRoleMismatched(role, verText) {
+  return (role === 'postgres-primary' || role === 'postgres-standby') &&
+    !/PostgreSQL/iu.test(verText);
+}
+
+function isValkeyRoleMismatched(role, imgText, verText) {
+  return role === 'valkey-cache' &&
+    (!/(?:valkey|redis)/iu.test(`${imgText} ${verText}`) || /PostgreSQL/iu.test(verText));
+}
+
+function isLagrangeComparatorImage(imgText, verText) {
+  return COMPARATOR_IMAGE_TOKEN_PATTERN.test(imgText) ||
+    COMPARATOR_VERSION_TOKEN_PATTERN.test(verText);
+}
+
+function productImageAndVersionText(product) {
+  return {
+    role: String(product?.role || ''),
+    imgText: `${product?.imageRef || ''} ${product?.repoDigest || ''}`,
+    verText: String(product?.reportedVersion || ''),
+  };
+}
+
+function checkProductRoleEngineAlignment(product, baseReasons, reasons) {
+  const {role, imgText, verText} = productImageAndVersionText(product);
+  if (role === 'lagrange-node') {
+    if (isLagrangeComparatorImage(imgText, verText)) {
+      reasons.push(
+        baseReasons.CANDIDATE_IMAGE_IS_COMPARATOR_IMAGE,
+        baseReasons.PRODUCT_IDENTITY_MISMATCH,
+      );
+    }
+    return;
+  }
+  if (isPostgresRoleMismatched(role, verText) ||
+      isValkeyRoleMismatched(role, imgText, verText)) {
+    reasons.push(baseReasons.PRODUCT_IDENTITY_MISMATCH);
+  }
+}
+
+function hasRequiredRoleCounts(requiredContainerRoles, deploymentRoles, products) {
+  return arrayEvery(requiredContainerRoles, (reqRole) => {
+    const depCount = arrayFilter(deploymentRoles, (r) => r.role === reqRole.role).length;
+    const prodCount = arrayFilter(products, (p) => p.role === reqRole.role).length;
+    return depCount === reqRole.count && prodCount === reqRole.count;
+  });
+}
+
+function checkRoleAndEngineConsistency(run, config, baseReasons) {
+  if (!config) return [];
+  const reasons = [];
+  const mandatoryRoles = config.resourceAccounting?.mandatoryRoles || [];
+  const allowedRoleNames = new Set(arrayMap(mandatoryRoles, (r) => r.role));
+  const requiredContainerRoles = arrayFilter(
+    mandatoryRoles,
+    (r) => r.role !== 'app-risk-coordinator',
+  );
+  const deploymentRoles = run.deployment?.roles || [];
+  const products = run.identity?.products || [];
+
+  if (!hasRequiredRoleCounts(requiredContainerRoles, deploymentRoles, products)) {
+    reasons.push(baseReasons.PRODUCT_IDENTITY_MISMATCH, baseReasons.TOPOLOGY_MISMATCH);
+  }
+  if (arraySome([...deploymentRoles, ...products], (r) => !allowedRoleNames.has(r.role))) {
+    reasons.push(baseReasons.PRODUCT_IDENTITY_MISMATCH);
+  }
+  for (const product of products) {
+    checkProductRoleEngineAlignment(product, baseReasons, reasons);
+  }
+  return reasons;
 }
 
 function observedTableRowsMatchDataset(observedRows, dataset) {
@@ -241,6 +373,21 @@ function observedTableRowsMatchDataset(observedRows, dataset) {
     const expectedCount = dataset.tables[dsKey].length;
     return observedRows[sqlTable] === expectedCount && observedRows[sqlTable] > 0;
   });
+}
+
+function isAsyncCdcVerificationValid(verification, dataset, targetId) {
+  if (targetId !== SCENARIO_B_TARGET_ID.PG_VALKEY_ASYNC_STREAM) return true;
+  return (
+    verification.cdcSlotPlugin === 'test_decoding' &&
+    typeof verification.cdcDecodedChanges === 'number' &&
+    verification.cdcDecodedChanges >= dataset.tableStats.totalEventRows &&
+    verification.cdcDecodedChanges > 0 &&
+    typeof verification.cdcStartLsn === 'string' &&
+    verification.cdcStartLsn.length > 0 &&
+    typeof verification.cdcEndLsn === 'string' &&
+    verification.cdcEndLsn.length > 0 &&
+    verification.cdcStartLsn !== verification.cdcEndLsn
+  );
 }
 
 function isDatasetVerificationReadbackValid(verification, expectedVer, requiresValkey) {
@@ -263,26 +410,22 @@ function isPreloadDataComplete(run, dataset, expectedVer, config) {
   if (!verification) return false;
   if (run.correctness?.scenarioBVerification?.preloadVerified !== true) return false;
   if (!observedTableRowsMatchDataset(verification.observedTableRows, dataset)) return false;
+  if (!isAsyncCdcVerificationValid(verification, dataset, run.targetId)) return false;
   const requiresValkey = Boolean(config?.adapters?.requiresCachePreloadVerification);
   return isDatasetVerificationReadbackValid(verification, expectedVer, requiresValkey);
 }
 
 function checkPreloadData(run, dataset, expectedVer, config) {
-  if (!isPreloadDataComplete(run, dataset, expectedVer, config)) {
-    return [SCENARIO_B_ADMISSION_REASON.PRELOAD_DATA_MISSING];
-  }
-  return [];
+  return isPreloadDataComplete(run, dataset, expectedVer, config) ?
+    [] : [SCENARIO_B_ADMISSION_REASON.PRELOAD_DATA_MISSING];
 }
 
 function snapshotChecksumMatchesExpected(snapshot, expectedVer, requiresValkey) {
   if (!snapshot || typeof snapshot !== 'object') return false;
   if (snapshot.checksumSource !== 'observed-storage-readback') return false;
   if (snapshot.logicalChecksum !== expectedVer.expectedLogicalChecksum) return false;
-  if (requiresValkey &&
-      snapshot.valkeyLogicalChecksum !== expectedVer.expectedValkeyLogicalChecksum) {
-    return false;
-  }
-  return true;
+  return !requiresValkey ||
+    snapshot.valkeyLogicalChecksum === expectedVer.expectedValkeyLogicalChecksum;
 }
 
 function isReconciledFinalStateValid(finalState, expectedVer, requiresValkey) {
@@ -298,14 +441,10 @@ function isReconciledFinalStateValid(finalState, expectedVer, requiresValkey) {
 
 function checkReadOnlyHistoryFinalState(run, expectedVer, config, baseReasons) {
   const finalState = run.correctness?.finalState ?? null;
-  if (!finalState) {
-    return [baseReasons.FINAL_STATE_MISSING];
-  }
+  if (!finalState) return [baseReasons.FINAL_STATE_MISSING];
   const requiresValkey = Boolean(config?.adapters?.requiresCachePreloadVerification);
-  if (!isReconciledFinalStateValid(finalState, expectedVer, requiresValkey)) {
-    return [baseReasons.FINAL_STATE_UNRECONCILED];
-  }
-  return [];
+  return isReconciledFinalStateValid(finalState, expectedVer, requiresValkey) ?
+    [] : [baseReasons.FINAL_STATE_UNRECONCILED];
 }
 
 function checkPreloadAndReadOnlyHistory(run, identity, config, baseReasons) {
@@ -331,12 +470,8 @@ function addRecordIdentities(set, rec) {
 function collectWarmupIdentities(warmup) {
   const ids = new Set();
   if (!warmup || typeof warmup !== 'object') return ids;
-  for (const id of warmup.warmupInvocationIds || []) {
-    addNonEmptyString(ids, id);
-  }
-  for (const rec of warmup.records || []) {
-    addRecordIdentities(ids, rec);
-  }
+  for (const id of warmup.warmupInvocationIds || []) addNonEmptyString(ids, id);
+  for (const rec of warmup.records || []) addRecordIdentities(ids, rec);
   return ids;
 }
 
@@ -361,10 +496,8 @@ function checkWarmupIdentityIsolation(run) {
     return [SCENARIO_B_ADMISSION_REASON.WARMUP_IDENTITY_REPLAYED];
   }
   const requests = run.observations?.requests || [];
-  if (arraySome(requests, (req) => requestOverlapsWarmupIds(req, warmupIds))) {
-    return [SCENARIO_B_ADMISSION_REASON.WARMUP_IDENTITY_REPLAYED];
-  }
-  return [];
+  return arraySome(requests, (req) => requestOverlapsWarmupIds(req, warmupIds)) ?
+    [SCENARIO_B_ADMISSION_REASON.WARMUP_IDENTITY_REPLAYED] : [];
 }
 
 function stageDigestsExactMatch(expectedDigests, observedDigests) {
@@ -448,18 +581,14 @@ function checkCompiledServiceEffectProvenance(effect, config, expectedStageCount
 }
 
 function hasPositiveStatementCount(effect) {
-  return (
-    typeof effect.executedProductStatementsCount === 'number' &&
+  return typeof effect.executedProductStatementsCount === 'number' &&
     Number.isFinite(effect.executedProductStatementsCount) &&
-    effect.executedProductStatementsCount > 0
-  );
+    effect.executedProductStatementsCount > 0;
 }
 
 function isModelTimingSource(timingSource) {
-  return (
-    timingSource === 'deterministic-contract-model' ||
-    timingSource === 'local-oracle-plus-network-model'
-  );
+  return timingSource === 'deterministic-contract-model' ||
+    timingSource === 'local-oracle-plus-network-model';
 }
 
 function checkEffectPromiseAndOrigin(req, effect, reasons, baseReasons) {
@@ -483,23 +612,14 @@ function checkEffectPromiseAndOrigin(req, effect, reasons, baseReasons) {
 }
 
 function checkEffectExecutionProvenance({
-  req,
-  effect,
-  config,
-  expectedStageCount,
-  reasons,
-  baseReasons,
+  req, effect, config, expectedStageCount, reasons, baseReasons,
 }) {
   checkEffectPromiseAndOrigin(req, effect, reasons, baseReasons);
   if (!config || effect.executionMode !== config.executionMode) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED);
   }
   checkCompiledServiceEffectProvenance(
-    effect,
-    config,
-    expectedStageCount,
-    reasons,
-    baseReasons,
+    effect, config, expectedStageCount, reasons, baseReasons,
   );
   if (!hasPositiveStatementCount(effect)) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED);
@@ -518,13 +638,7 @@ function effectDecisionMatchesOracle(effect, expectedOracle, shapeFilter) {
 }
 
 function validateCommittedDecisionRequest({
-  req,
-  plannedOp,
-  dataset,
-  config,
-  claim,
-  reasons,
-  baseReasons,
+  req, plannedOp, dataset, config, claim, reasons, baseReasons,
 }) {
   const effect = req.effectSummary;
   if (!Array.isArray(req.attempts) || req.attempts.length === 0 ||
@@ -535,12 +649,7 @@ function validateCommittedDecisionRequest({
   const expectedOracle = evaluateScenarioBRequestOracle(dataset, plannedOp);
   const expectedStageCount = objectKeys(expectedOracle.stageDigests).length;
   checkEffectExecutionProvenance({
-    req,
-    effect,
-    config,
-    expectedStageCount,
-    reasons,
-    baseReasons,
+    req, effect, config, expectedStageCount, reasons, baseReasons,
   });
   if (!stageDigestsExactMatch(expectedOracle.stageDigests, effect.stageDigests)) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.SCENARIO_B_STAGE_DIGEST_MISMATCH);
@@ -618,13 +727,8 @@ function checkScenarioBRequests(run, identity, config, claim, baseReasons) {
     }
     if (req.outcome === OPERATION_OUTCOME.COMMITTED) {
       validateCommittedDecisionRequest({
-        req,
-        plannedOp: plannedOps[i],
-        dataset: identity.dataset,
-        config,
-        claim,
-        reasons,
-        baseReasons,
+        req, plannedOp: plannedOps[i], dataset: identity.dataset,
+        config, claim, reasons, baseReasons,
       });
     }
   }
@@ -642,6 +746,7 @@ function checkScenarioB(run, claim, baseReasons) {
   reasons.push(...checkEmulatedOrFixtureProduct(run, baseReasons));
   const {identity, config, reasons: planReasons} = checkScenarioBWorkloadAndPlan(run, baseReasons);
   reasons.push(...planReasons);
+  if (config) reasons.push(...checkRoleAndEngineConsistency(run, config, baseReasons));
   if (!identity) return reasons;
 
   if (run.observations.runStatus === BENCHMARK_RUN_STATUS.COMPLETED) {

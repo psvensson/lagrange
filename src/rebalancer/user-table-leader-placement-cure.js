@@ -22,6 +22,7 @@ import {isTargetEligibleForHandoff} from './user-table-leader-placement-revalida
 const {
   COLUMN,
   EntityType,
+  OperationType,
   STATE,
   SYSTEM_TABLE_NAME,
   TERMINAL_STATUSES,
@@ -124,6 +125,9 @@ function evaluateUserTableLeaderPlacementCure(evidence) {
   const shedIndex = coLocated.indexOf(evidence.partitionId) - CURE_LITERAL.ONE;
   if (shedIndex < CURE_LITERAL.ZERO) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.ANCHOR_RETAINED);
+  }
+  if (evidence.hasInFlightReplicaOperation === true) {
+    return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET);
   }
   if (fingerprint !== evidence.previousCensusFingerprint) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.CENSUS_UNSTABLE);
@@ -330,8 +334,12 @@ function isNonTerminalReplicaOperationRow(row, nowMs) {
     !TERMINAL_STATUSES.includes(normalized.status);
 }
 
-function collectInFlightReplicaOperationPartitionIds(systemTableCache, nowMs) {
+function collectInFlightReplicaOperationState(systemTableCache, nowMs) {
   const partitionIds = new Set();
+  let hasInFlightAddOperation = false;
+  if (!systemTableCache) {
+    return {hasInFlightAddOperation, partitionIds};
+  }
   const rows = systemTableCache.filter(
     SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
     (row) => isNonTerminalReplicaOperationRow(row, nowMs),
@@ -340,21 +348,25 @@ function collectInFlightReplicaOperationPartitionIds(systemTableCache, nowMs) {
     const normalized = normalizeReplicaOperationRecord(row, {nowMs});
     if (normalized.partitionId) partitionIds.add(normalized.partitionId);
     if (normalized.entityId) partitionIds.add(normalized.entityId);
+    if (normalized.type === OperationType.ADD) hasInFlightAddOperation = true;
   }
-  return partitionIds;
+  return {hasInFlightAddOperation, partitionIds};
 }
 
 function collectSettledTablePartitions(rebalancer, tableId) {
   return [...collectSettledPartitionsWhere(
-    rebalancer,
-    (row) => resolvePartitionTableId({partitionRow: row}) === tableId,
+    rebalancer, (row) => resolvePartitionTableId({partitionRow: row}) === tableId,
   ).values()];
 }
 
-function collectEligibleVoterHostsForPartitionIds(
-  systemTableCache,
-  partitionIds,
-) {
+function isProvisionedReplicaService(service) {
+  return Boolean(
+    service.nodeId && service.status !== SERVICE_STATUS.REMOVED &&
+      service.status !== SERVICE_STATUS.FAILED,
+  );
+}
+
+function collectEligibleVoterHostsForPartitionIds(systemTableCache, partitionIds) {
   const hosts = new Set();
   for (const partitionId of partitionIds) {
     for (const row of readPartitionServiceRows(systemTableCache, partitionId)) {
@@ -362,6 +374,39 @@ function collectEligibleVoterHostsForPartitionIds(
     }
   }
   return hosts;
+}
+
+function collectSystemVoterAndProvisioningCensus(systemTableCache, indexState) {
+  const hosts = new Set();
+  const provisionedCountByPartitionId = new Map();
+  for (const partitionId of indexState.systemPartitionIds) {
+    const provisionedHosts = new Set();
+    for (const row of readPartitionServiceRows(systemTableCache, partitionId)) {
+      addActiveVoterHost(row, hosts);
+      const service = normalizeServiceRow(row);
+      if (isProvisionedReplicaService(service)) {
+        provisionedHosts.add(service.nodeId);
+      }
+    }
+    provisionedCountByPartitionId.set(partitionId, provisionedHosts.size);
+  }
+  let hasUnprovisionedSystemCohortPartition = false;
+  if (hosts.size >= MIN_SETTLED_PARTITION_COUNT) {
+    for (const partitionId of indexState.settledSystemPartitionsById.keys()) {
+      if (partitionId === META_ANCHOR_PARTITION_ID) continue;
+      const row = indexState.partitionRowsById.get(partitionId);
+      const {replicationFactor} = resolveDesiredReplicationFactor(row);
+      if (replicationFactor <= CURE_LITERAL.ZERO) continue;
+      const requiredHosts = Math.min(replicationFactor, hosts.size);
+      const provisionedCount =
+        provisionedCountByPartitionId.get(partitionId) ?? CURE_LITERAL.ZERO;
+      if (provisionedCount < requiredHosts) {
+        hasUnprovisionedSystemCohortPartition = true;
+        break;
+      }
+    }
+  }
+  return {hasUnprovisionedSystemCohortPartition, systemEligibleVoterHosts: hosts};
 }
 
 function collectEligibleVoterHosts(rebalancer, settledPartitions) {
@@ -410,12 +455,21 @@ function buildSharedLeaderPlacementPassCensus(owner, nowMs = Date.now()) {
   for (const row of partitionRows) {
     indexPartitionRowForPassCensus(row, indexState);
   }
-  const inFlightReplicaOperationPartitionIds =
-    collectInFlightReplicaOperationPartitionIds(systemTableCache, nowMs);
-  const systemEligibleVoterHosts = collectEligibleVoterHostsForPartitionIds(
-    systemTableCache,
-    indexState.systemPartitionIds,
-  );
+  const {
+    hasInFlightAddOperation,
+    partitionIds: inFlightReplicaOperationPartitionIds,
+  } = collectInFlightReplicaOperationState(systemTableCache, nowMs);
+  const {hasUnprovisionedSystemCohortPartition, systemEligibleVoterHosts} =
+    collectSystemVoterAndProvisioningCensus(systemTableCache, indexState);
+  if (hasInFlightAddOperation) {
+    for (const partitionId of indexState.partitionRowsById.keys()) {
+      inFlightReplicaOperationPartitionIds.add(partitionId);
+    }
+  } else if (hasUnprovisionedSystemCohortPartition) {
+    for (const partitionId of indexState.settledSystemPartitionsById.keys()) {
+      inFlightReplicaOperationPartitionIds.add(partitionId);
+    }
+  }
   return {
     inFlightReplicaOperationPartitionIds,
     partitionRowsById: indexState.partitionRowsById,
@@ -612,10 +666,28 @@ function evaluateSystemCohortCureForRebalancer(
   });
 }
 
-function evaluateUserTableCureForRebalancer(rebalancer, tableId, cureState, nowMs) {
+function evaluateUserTableCureForRebalancer(
+  rebalancer,
+  tableId,
+  cureState,
+  nowMs,
+  sharedPassCensus = null,
+) {
   const settledPartitions = collectSettledTablePartitions(rebalancer, tableId);
+  const eligibleVoterHosts = collectEligibleVoterHosts(rebalancer, settledPartitions);
+  const inFlightState = sharedPassCensus ?
+    {
+      hasInFlightAddOperation: false,
+      partitionIds: sharedPassCensus.inFlightReplicaOperationPartitionIds,
+    } :
+    collectInFlightReplicaOperationState(rebalancer.systemTableCache, nowMs);
+  const hasInFlightReplicaOperation =
+    inFlightState.hasInFlightAddOperation ||
+    inFlightState.partitionIds.has(rebalancer.entityId) ||
+    settledPartitions.some((entry) => inFlightState.partitionIds.has(entry.partitionId));
   return evaluateUserTableLeaderPlacementCure({
-    eligibleVoterHosts: collectEligibleVoterHosts(rebalancer, settledPartitions),
+    eligibleVoterHosts,
+    hasInFlightReplicaOperation,
     lastDispatchAtMs: cureState.lastDispatchAtMs,
     nodeId: rebalancer.nodeId,
     nowMs,
@@ -674,7 +746,9 @@ function evaluateRebalancerLeaderPlacementCurePass(rebalancer, options = {}) {
     evaluateSystemCohortCureForRebalancer(
       rebalancer, partitionRow, cureState, nowMs, sharedPassCensus,
     ) :
-    evaluateUserTableCureForRebalancer(rebalancer, tableId, cureState, nowMs);
+    evaluateUserTableCureForRebalancer(
+      rebalancer, tableId, cureState, nowMs, sharedPassCensus,
+    );
   recordAndLogCureEvaluation(rebalancer, cureState, decision);
   return decision;
 }

@@ -208,10 +208,13 @@ function buildHarnessDecisionMetadata({
     compiledServiceManifestDigest: registration.manifestDigest,
     compiledServicePackageId: registration.packageId,
     concurrencyMode,
+    driverProvenance: 'in-process-compiled-service-harness',
+    emulatedProduct: true,
     executedProductStatementsCount,
     executionMode: 'colocated-compute-service',
     fanOutConcurrent,
     fanOutMaxInFlight,
+    harnessSubstrate: 'compiled-runtime-integration-benchmark',
     manifestDigest: registration.manifestDigest,
     nodeId: 'node-risk-1',
     outerInvocationId,
@@ -312,10 +315,7 @@ async function startWarmReplicaPool(runtime, compiled, requestServiceId, workerP
 
 async function createScenarioBCompiledServiceHarness(options = {}) {
   const dataset = options.dataset;
-  const defaultExecuteStageSql = typeof options.executeStageSql === 'function' ?
-    options.executeStageSql :
-    null;
-  if ((!dataset || !dataset.tables) && !defaultExecuteStageSql) {
+  if (!dataset || !dataset.tables) {
     throw new Error('createScenarioBCompiledServiceHarness requires options.dataset');
   }
   const shardCount = Number.isSafeInteger(options.shardCount) && options.shardCount > 0 ?
@@ -335,12 +335,8 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
 
   const compiled = options.compiledService ||
     await compileScenarioBRiskDecisionService(options);
-  const tempRoot = dataset && dataset.tables ?
-    await fs.mkdtemp(path.join(os.tmpdir(), 'lagrange-scenario-b-shards-')) :
-    null;
-  const shardDbs = tempRoot ?
-    seedPartitionedDatasetShards(tempRoot, dataset, shardCount) :
-    [];
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lagrange-scenario-b-shards-'));
+  const shardDbs = seedPartitionedDatasetShards(tempRoot, dataset, shardCount);
   const shardPartitionServices = createShardPartitionServices(shardDbs);
   const readViewManager = createShardReadViewManager();
   const runtime = new WasiComponentCellRuntime();
@@ -380,11 +376,9 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
           callRuntime: runtime,
           callServiceId: serviceIdForPoolSlot(descriptor.callServiceId, poolSlotIndex),
           descriptor,
-          executeStageSql: decisionCtx?.executeStageSql ?? defaultExecuteStageSql,
           invocationId: callRequest.invocationId,
           pageRowBound,
           readViewManager,
-          shardCount,
           shardPartitionServices,
           slotIndex,
           stageBarrierDelayMs: descriptor.stageName === 'account' ? 0 : stageBarrierDelayMs,
@@ -517,7 +511,7 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
       executionMetadata: {enumerable: false, value: executionMetadata},
       executionProvenance: {enumerable: false, value: executionProvenance},
       observedLatencyMs: {enumerable: false, value: observedLatencyMs},
-      remoteEdgeBytes: {enumerable: false, value: Math.max(0, (stageExecutions.length - 1) * 64)},
+      remoteEdgeBytes: {enumerable: false, value: null},
     });
     return Object.freeze(decisionResult);
   }
@@ -525,8 +519,6 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   async function executeDecision(request, callOptions = {}) {
     const poolSlotIndex = await slotPool.acquire();
     const decisionCtx = {
-      executeStageSql: typeof callOptions.executeStageSql === 'function' ?
-        callOptions.executeStageSql : defaultExecuteStageSql,
       outerInvocationId: null,
       poolSlotIndex,
     };
@@ -548,7 +540,6 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   async function checkHealth() {
     const poolSlotIndex = await slotPool.acquire();
     const decisionCtx = {
-      executeStageSql: defaultExecuteStageSql,
       outerInvocationId: null,
       poolSlotIndex,
     };

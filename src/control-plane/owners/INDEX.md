@@ -17,7 +17,7 @@ documentClass: generated
 - [endpoint-metadata-owner-base.js](endpoint-metadata-owner-base.js) - No leading comment; first export: EndpointMetadataOwnerBase. (importers: few)
 - [index.js](index.js) - No leading comment; first export: SystemMetadataOwnerBase. (importers: hub)
 - [log-diagnostic-marker-contract.js](log-diagnostic-marker-contract.js) - No leading comment; first export: LOG_MARKER_ERROR_CODE. (importers: many)
-- [logs-owner.js](logs-owner.js) - No leading comment; first export: LogsOwner. (importers: few)
+- [logs-owner.js](logs-owner.js) - No leading comment; first export: LogsOwner. (importers: many)
 - [membership-publication-runtime-owner.js](membership-publication-runtime-owner.js) - The joiner's NODES registration at this boot's exact incarnation: birth or one CAS over an older incarnation, never... (importers: many)
 - [message-groups-owner.js](message-groups-owner.js) - No leading comment; first export: MessageGroupsOwner. (importers: few)
 - [node-endpoints-owner.js](node-endpoints-owner.js) - No leading comment; first export: NodeEndpointsOwner. (importers: few)

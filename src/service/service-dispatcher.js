@@ -367,7 +367,7 @@ class ServiceDispatcher {
         DISPATCH_METRIC_STATUS.SUCCESS,
         durationMs,
       );
-      this._logger.info(DISPATCHER_LOG.DISPATCH_SUCCESS, {
+      this._logger.debug(DISPATCHER_LOG.DISPATCH_SUCCESS, {
         ...this._buildLogContext(validatedEnvelope, authorizedContext),
         targetAddress: target.targetAddress,
         targetNodeId: target.targetNodeId || null,

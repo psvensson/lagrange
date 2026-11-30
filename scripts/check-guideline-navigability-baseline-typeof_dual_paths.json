@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T07:03:42.851Z",
+  "generatedAt": "2026-11-30T16:25:22.397Z",
   "rawViolationCount": 914,
   "violations": [
     {
@@ -3848,7 +3848,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 150,
+      "line": 170,
       "column": 6,
       "functionName": "retryPendingDispatchesForReadyNode",
       "kind": "typeof_dual_paths",
@@ -3857,7 +3857,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 293,
+      "line": 313,
       "column": 8,
       "functionName": "reconcileOperationDispatch",
       "kind": "typeof_dual_paths",
@@ -3866,7 +3866,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 423,
+      "line": 443,
       "column": 6,
       "functionName": "enqueueLocalReadyNodeDispatchRetry",
       "kind": "typeof_dual_paths",
@@ -5306,7 +5306,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 112,
+      "line": 117,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5315,7 +5315,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 116,
+      "line": 121,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5324,7 +5324,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 147,
+      "line": 152,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5972,7 +5972,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 2302,
+      "line": 2298,
       "column": 28,
       "functionName": "setActualCoreEntryObserver",
       "kind": "typeof_dual_paths",
@@ -5981,7 +5981,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 2306,
+      "line": 2302,
       "column": 31,
       "functionName": "setNativeInboundStageObserver",
       "kind": "typeof_dual_paths",
@@ -5990,7 +5990,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 2315,
+      "line": 2311,
       "column": 22,
       "functionName": "setCoreFaultInjector",
       "kind": "typeof_dual_paths",
@@ -7574,7 +7574,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 417,
+      "line": 445,
       "column": 4,
       "functionName": "start",
       "kind": "typeof_dual_paths",
@@ -7583,7 +7583,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 427,
+      "line": 455,
       "column": 4,
       "functionName": "start",
       "kind": "typeof_dual_paths",
@@ -7637,7 +7637,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-pressure-tracker.js",
-      "line": 50,
+      "line": 86,
       "column": 2,
       "functionName": "countBusyCells",
       "kind": "typeof_dual_paths",
@@ -7646,7 +7646,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-pressure-tracker.js",
-      "line": 118,
+      "line": 174,
       "column": 4,
       "functionName": "releaseEmitBuffer",
       "kind": "typeof_dual_paths",
@@ -7700,7 +7700,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 235,
+      "line": 231,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -7709,7 +7709,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 263,
+      "line": 262,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -7727,7 +7727,7 @@
     },
     {
       "filePath": "src/service/call-shard-dispatch-pool.js",
-      "line": 66,
+      "line": 74,
       "column": 2,
       "functionName": "resolveAdmissionKey",
       "kind": "typeof_dual_paths",
@@ -7736,7 +7736,7 @@
     },
     {
       "filePath": "src/service/call-shard-dispatch-pool.js",
-      "line": 95,
+      "line": 105,
       "column": 14,
       "functionName": "runBoundedShardDispatch",
       "kind": "typeof_dual_paths",
