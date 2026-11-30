@@ -45,6 +45,7 @@ authorizes:
   - solve/quests
   - solve/specs
   - solve/epics
+  - solve/changes
   - package.json
 ---
 
