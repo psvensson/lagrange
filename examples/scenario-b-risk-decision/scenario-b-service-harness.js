@@ -173,6 +173,20 @@ function registerAccountRiskRequestBinding(cache, compiled) {
   return {definitionRow, manifestDigest, packageId, replicaId};
 }
 
+const EXTERNAL_ROW_NUMERIC_KEYS = Object.freeze([
+  'amount_cents', 'risk_points', 'flagged', 'cross_entity_alert',
+  'chargeback_flag', 'failed_auth_count', 'payload_checksum', 'byte_size',
+]);
+
+function normalizeExternalStageRow(row) {
+  if (!row || typeof row !== 'object') return row;
+  const out = {...row};
+  for (const key of EXTERNAL_ROW_NUMERIC_KEYS) {
+    if (out[key] !== undefined && out[key] !== null) out[key] = Number(out[key]);
+  }
+  return out;
+}
+
 async function executeExternalSqlPagedStage({
   callContextBag,
   callRuntime,
@@ -197,7 +211,7 @@ async function executeExternalSqlPagedStage({
   }
   const shardBuckets = Array.from({length: shardCount}, () => []);
   for (let i = 0; i < rawRows.length; i += 1) {
-    shardBuckets[i % shardCount].push(rawRows[i]);
+    shardBuckets[i % shardCount].push(normalizeExternalStageRow(rawRows[i]));
   }
   let pagesReadTotal = 0;
   for (let s = 0; s < shardCount; s += 1) {
@@ -743,32 +757,24 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
 
   async function executeWorkloadPlan(workloadPlan) {
     const results = [];
-    for (const req of workloadPlan.requests) {
-      results.push(await executeDecision(req));
-    }
+    for (const req of workloadPlan.requests) results.push(await executeDecision(req));
     return Object.freeze(results);
   }
 
   async function checkHealth() {
     const reply = createMockHttpReply();
     const rawText = await httpAdapter.handle({
-      headers: {},
-      method: 'GET',
-      url: 'http://localhost/risk/health',
+      headers: {}, method: 'GET', url: 'http://localhost/risk/health',
     }, reply);
     return Object.freeze({body: JSON.parse(rawText), status: reply.getStatusCode()});
   }
 
   function getDeploymentMetadata() {
     return Object.freeze({
-      artifactDigest: compiled.artifactDigest,
-      callBindings: SCENARIO_B_RISK_CALL_BINDINGS,
-      manifestDigest: registration.manifestDigest,
-      packageId: registration.packageId,
-      packages: compiled.packages,
-      serviceNames: SCENARIO_B_RISK_SERVICE_NAMES,
-      shardCount,
-      version: SERVICE_VERSION,
+      artifactDigest: compiled.artifactDigest, callBindings: SCENARIO_B_RISK_CALL_BINDINGS,
+      manifestDigest: registration.manifestDigest, packageId: registration.packageId,
+      packages: compiled.packages, serviceNames: SCENARIO_B_RISK_SERVICE_NAMES,
+      shardCount, version: SERVICE_VERSION,
     });
   }
 

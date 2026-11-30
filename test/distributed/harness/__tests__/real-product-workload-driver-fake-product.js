@@ -664,13 +664,13 @@ function stampFakeDriverProvenance(target) {
   Object.defineProperties(target, {
     driverProvenance: {
       configurable: false,
-      enumerable: true,
+      enumerable: false,
       value: FAKE_PRODUCT_PROVENANCE,
       writable: false,
     },
     isFakeProductDriver: {
       configurable: false,
-      enumerable: true,
+      enumerable: false,
       value: true,
       writable: false,
     },
@@ -824,10 +824,10 @@ function createFakeOltpProduct(fault = FAULT.NONE, options = {}) {
     let handle = null;
     return stampFakeDriverProvenance({
       processID: null,
-      connection: {stream: {destroy() {
+      connection: stampFakeDriverProvenance({stream: {destroy() {
         state.destroyed += 1;
         if (handle) handle.breakSession();
-      }}},
+      }}}),
       async connect() {
         connect();
         handle = createSession(state, fault, 'pg', responseDelayMs);
@@ -835,8 +835,11 @@ function createFakeOltpProduct(fault = FAULT.NONE, options = {}) {
       },
       async query(sql, parameters) {
         const result = await handle.run(sql, parameters);
-        return {rowCount: result.rows.length, ...result,
-          command: stringToUpperCase(STATEMENT_VERB.exec(sql)[1])};
+        return stampFakeDriverProvenance({
+          rowCount: result.rows.length,
+          ...result,
+          command: stringToUpperCase(STATEMENT_VERB.exec(sql)[1]),
+        });
       },
       async end() {},
     });
@@ -848,7 +851,8 @@ function createFakeOltpProduct(fault = FAULT.NONE, options = {}) {
     const answer = async (sql, parameters) => {
       const result = await handle.run(sql, parameters);
       return stringStartsWith(stringToUpperCase(stringTrim(sql)), 'SELECT') ?
-        [result.rows, []] : [{affectedRows: result.rowCount}, []];
+        stampFakeDriverProvenance([result.rows, []]) :
+        stampFakeDriverProvenance([stampFakeDriverProvenance({affectedRows: result.rowCount}), []]);
     };
     return stampFakeDriverProvenance({
       threadId: handle.session.serverConnectionId,

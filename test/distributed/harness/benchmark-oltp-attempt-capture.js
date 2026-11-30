@@ -189,11 +189,46 @@ function isCommitLikeExchange(word, family) {
   return word === TRANSACTION_CONTROL.COMMIT || family === WIRE_FAMILY.VALKEY_RESP;
 }
 
+function extractDriverProv(source) {
+  if (!source) return null;
+  if (source.isFakeProductDriver === true) return 'fake-oltp-product-fixture';
+  return typeof source.driverProvenance === 'string' ? source.driverProvenance : null;
+}
+
+function recordDriverProvenance(registry, factory, inner = null) {
+  const prov = extractDriverProv(inner) || extractDriverProv(inner?.connection) ||
+    extractDriverProv(factory);
+  if (!prov) return;
+  if (prov === 'fake-oltp-product-fixture') {
+    registry.emulatedProduct = true;
+  }
+  registry.driverProvenance = prov;
+}
+
+function extractRawResultProv(result) {
+  return extractDriverProv(result?.value) || extractDriverProv(result?.raw);
+}
+
+function recordRawResultProvenance(connection, result) {
+  const rawProv = extractRawResultProv(result);
+  if (!rawProv) return;
+  recordDriverProvenance(connection.registry, null, {
+    isFakeProductDriver: rawProv === 'fake-oltp-product-fixture',
+    driverProvenance: rawProv,
+  });
+  connection.emulatedProduct = connection.registry.emulatedProduct;
+  connection.driverProvenance = connection.registry.driverProvenance;
+}
+
 // One statement's exchange, appended to the attempt that sent it. Statements
 // sent outside an attempt (dataset load, snapshots) are not traced.
 async function traceStatement(connection, sql, send) {
   const trace = attemptStorage.getStore();
-  if (!trace) return send();
+  if (!trace) {
+    const untraced = await send();
+    recordRawResultProvenance(connection, untraced);
+    return untraced;
+  }
   trace.connections.add(connection);
   trace.endpoint = connection.endpoint;
   trace.serverConnectionId = connection.serverConnectionId;
@@ -212,6 +247,7 @@ async function traceStatement(connection, sql, send) {
   };
   try {
     const result = await send();
+    recordRawResultProvenance(connection, result);
     settle(STATEMENT_STATUS.OK);
     statement.status = STATEMENT_STATUS.OK;
     statement.affectedRows = affectedRowsOfResult(result.raw);
@@ -242,31 +278,13 @@ function createConnectionRegistry() {
   return {
     connections: new Set(),
     inFlight: new Set(),
-    // The run's distinct statement texts and their index; every attempt's
-    // timeline entries point into the catalog.
     statementCatalog: [],
     statementIndex: new Map(),
     destroyed: 0,
-    // A destroyed connection whose close also failed: kept, never swallowed.
     destroyFailures: [],
     emulatedProduct: false,
     driverProvenance: null,
   };
-}
-
-function extractDriverProv(source) {
-  if (!source) return null;
-  if (source.isFakeProductDriver === true) return 'fake-oltp-product-fixture';
-  return typeof source.driverProvenance === 'string' ? source.driverProvenance : null;
-}
-
-function recordDriverProvenance(registry, factory, inner = null) {
-  const prov = extractDriverProv(inner) || extractDriverProv(factory);
-  if (!prov) return;
-  if (prov === 'fake-oltp-product-fixture') {
-    registry.emulatedProduct = true;
-  }
-  registry.driverProvenance = prov;
 }
 
 // The connection lifecycle shared by both wire families: a destroyed

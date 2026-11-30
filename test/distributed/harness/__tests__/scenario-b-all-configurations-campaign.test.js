@@ -23,6 +23,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {before, describe, it} from 'node:test';
 
+import Database from 'better-sqlite3';
+
 import {
   compileScenarioBRiskDecisionService,
   createScenarioBCompiledServiceHarness,
@@ -89,9 +91,11 @@ import {
 } from '../scenario-b-risk-dataset.js';
 import {
   SCENARIO_B_MAX_DECISION_BYTES,
+  computeScenarioBStageReductionFromAggregates,
   evaluateScenarioBRequestOracle,
   verifyScenarioBDecisionResult,
 } from '../scenario-b-risk-oracle.js';
+import {SCENARIO_B_STAGE_PUSHDOWN_SQL} from '../../scenarios/tidb-scenario-b-decision-journey.js';
 import {
   createScenarioBTargetAdapter,
   readObservedDatasetSnapshot,
@@ -111,9 +115,16 @@ const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const arrayMap = Function.call.bind(Array.prototype.map);
+const arrayPush = Function.call.bind(Array.prototype.push);
+const arraySlice = Function.call.bind(Array.prototype.slice);
 const arraySort = Function.call.bind(Array.prototype.sort);
+const regexpExec = Function.call.bind(RegExp.prototype.exec);
+const regexpTest = Function.call.bind(RegExp.prototype.test);
 const stringIncludes = Function.call.bind(String.prototype.includes);
 const stringPadStart = Function.call.bind(String.prototype.padStart);
+const stringReplace = Function.call.bind(String.prototype.replace);
+const stringToUpperCase = Function.call.bind(String.prototype.toUpperCase);
+const stringTrim = Function.call.bind(String.prototype.trim);
 
 const ENDPOINT = Object.freeze({host: '10.0.0.1', port: 5432});
 const CREDENTIALS = Object.freeze({user: 'bench', password: 'bench', database: 'bench'});
@@ -137,47 +148,184 @@ const FAST_SCENARIO_B_WORKLOAD = Object.freeze({
   targetGraphShape: 'aggregate-mix',
 });
 
-function wrapObservedPgClientFactory(baseFactory, queryDelayMs = 0) {
-  return (options) => {
-    const inner = baseFactory(options);
-    return {
-      processID: inner.processID,
-      connection: inner.connection,
-      connect: () => inner.connect(),
-      async query(sql, params) {
-        if (queryDelayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
-        }
-        return inner.query(sql, params);
-      },
-      end: () => inner.end(),
-    };
+function bindPgPlaceholdersToSqlite(sql, parameters = []) {
+  const boundValues = [];
+  const sqliteSql = stringReplace(String(sql), /\$(\d+)/gu, (_match, idxText) => {
+    const idx = Number(idxText) - 1;
+    arrayPush(boundValues, parameters[idx]);
+    return '?';
+  });
+  const finalParams = boundValues.length > 0 ? boundValues : parameters;
+  return {sqliteSql, finalParams};
+}
+
+function reduceStageFromSqliteDb(db, stageName, entityId) {
+  const row = db.prepare(SCENARIO_B_STAGE_PUSHDOWN_SQL[stageName].mysql).get(entityId) || {};
+  return computeScenarioBStageReductionFromAggregates({
+    stageName,
+    entityId,
+    rowsScanned: Number(row.rows_scanned ?? 0),
+    bytesScanned: Number(row.bytes_scanned ?? 0),
+    sumAmountCents: Number(row.sum_amount_cents ?? 0),
+    sumRiskPoints: Number(row.sum_risk_points ?? 0),
+    flaggedCount: Number(row.flagged_count ?? 0),
+    crossEntityAlertCount: Number(row.cross_entity_alert_count ?? 0),
+  });
+}
+
+function evaluateSqliteStoredDecisionFunction(db, parameters = []) {
+  const [requestId, accountId, merchantId, deviceId, relatedAccountId] = parameters;
+  const accountStage = reduceStageFromSqliteDb(db, 'account', accountId);
+  let actualGraphShape;
+  let stages;
+  if (accountStage.scoreBps < 1000) {
+    actualGraphShape = 'local-only';
+    stages = [accountStage];
+  } else if (accountStage.scoreBps >= 5000 && accountStage.crossEntityAlertCount > 0) {
+    actualGraphShape = 'fan-out';
+    stages = [
+      accountStage,
+      reduceStageFromSqliteDb(db, 'merchant', merchantId),
+      reduceStageFromSqliteDb(db, 'device', deviceId),
+      reduceStageFromSqliteDb(db, 'related-account', relatedAccountId),
+    ];
+  } else {
+    const merchantStage = reduceStageFromSqliteDb(db, 'merchant', merchantId);
+    if (merchantStage.scoreBps >= 2000) {
+      actualGraphShape = 'sequential';
+      stages = [accountStage, merchantStage, reduceStageFromSqliteDb(db, 'device', deviceId)];
+    } else {
+      actualGraphShape = 'one-remote-stage';
+      stages = [accountStage, merchantStage];
+    }
+  }
+  return {
+    rows: [{decision_json: JSON.stringify({requestId, actualGraphShape, stages})}],
+    rowCount: 1,
+    command: 'SELECT',
   };
 }
 
-function wrapObservedMysqlConnectionFactory(baseFactory, queryDelayMs = 0) {
-  return async (options) => {
-    const inner = await baseFactory(options);
+function executeSqliteSpecialQuery(db, trimmed, upper, parameters) {
+  if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
+    return {rows: [], rowCount: 0, command: upper};
+  }
+  if (regexpTest(/^SELECT\s+create_distributed_(?:table|function)/iu, trimmed)) {
+    return {rows: [{create_distributed_table: ''}], rowCount: 1, command: 'SELECT'};
+  }
+  if (regexpTest(/^CREATE\s+OR\s+REPLACE\s+FUNCTION/iu, trimmed)) {
+    return {rows: [], rowCount: 0, command: 'CREATE'};
+  }
+  if (regexpTest(/pg_current_wal_lsn\(\)/iu, trimmed)) {
+    return {rows: [{lsn: '0/16B3748'}], rowCount: 1, command: 'SELECT'};
+  }
+  if (regexpTest(/scenario_b_evaluate_risk_decision/iu, trimmed)) {
+    return evaluateSqliteStoredDecisionFunction(db, parameters);
+  }
+  if (regexpTest(/pg_total_relation_size|information_schema\.tables/iu, trimmed)) {
+    const pageCount = Number(db.pragma('page_count', {simple: true}) || 1);
+    const pageSize = Number(db.pragma('page_size', {simple: true}) || 4096);
+    const totalBytes = pageCount * pageSize;
     return {
-      threadId: inner.threadId,
-      beginTransaction: () => inner.beginTransaction(),
-      commit: () => inner.commit(),
-      rollback: () => inner.rollback(),
-      async execute(sql, params) {
-        if (queryDelayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
-        }
-        return inner.execute(sql, params);
-      },
-      async query(sql, params) {
-        if (queryDelayMs > 0) {
-          await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
-        }
-        return inner.query(sql, params);
-      },
-      end: () => inner.end(),
-      destroy: () => inner.destroy(),
+      rows: [{physical_bytes: totalBytes, total_bytes: totalBytes}],
+      rowCount: 1,
+      command: 'SELECT',
     };
+  }
+  return null;
+}
+
+function runSqliteStatement(db, sql, parameters = []) {
+  const trimmed = stringTrim(String(sql));
+  const verbMatch = regexpExec(/^([A-Za-z]+)/u, trimmed);
+  const upperVerb = verbMatch ? stringToUpperCase(verbMatch[1]) : 'SELECT';
+  const special = executeSqliteSpecialQuery(db, trimmed, upperVerb, parameters);
+  if (special) return special;
+  const {sqliteSql, finalParams} = bindPgPlaceholdersToSqlite(trimmed, parameters);
+  const stmt = db.prepare(sqliteSql);
+  if (stmt.reader) {
+    const rows = stmt.all(...finalParams);
+    return {rows, rowCount: rows.length, command: upperVerb};
+  }
+  const info = stmt.run(...finalParams);
+  return {rows: [], rowCount: Number(info.changes || 0), command: upperVerb};
+}
+
+function createRealSqliteScenarioBProduct({queryDelayMs = 0} = {}) {
+  const db = new Database(':memory:');
+  let nextConnId = 100;
+  const waitDelay = async () => {
+    if (queryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
+    }
+  };
+  const createPgClient = () => {
+    nextConnId += 1;
+    const pid = nextConnId;
+    return {
+      processID: pid,
+      connection: {stream: {destroy() {}}},
+      async connect() {},
+      async query(sql, params) {
+        await waitDelay();
+        return runSqliteStatement(db, sql, params);
+      },
+      async end() {},
+    };
+  };
+  const createMysqlConnection = async () => {
+    nextConnId += 1;
+    const tid = nextConnId;
+    const answer = async (sql, params) => {
+      await waitDelay();
+      const res = runSqliteStatement(db, sql, params);
+      return res.command === 'SELECT' ? [res.rows, []] : [{affectedRows: res.rowCount}, []];
+    };
+    return {
+      threadId: tid,
+      beginTransaction: async () => ({}),
+      commit: async () => ({}),
+      rollback: async () => ({}),
+      execute: answer,
+      query: answer,
+      async end() {},
+      destroy() {},
+    };
+  };
+  return {
+    db,
+    createPgClient,
+    createMysqlConnection,
+    close() {
+      db.close();
+    },
+  };
+}
+
+function createStrippedFakeProductWrapper(fakeProduct) {
+  return {
+    createPgClient: (options) => {
+      const inner = fakeProduct.createPgClient(options);
+      return {
+        processID: inner.processID,
+        connect: () => inner.connect(),
+        query: (sql, params) => inner.query(sql, params),
+        end: () => inner.end(),
+      };
+    },
+    createMysqlConnection: async (options) => {
+      const inner = await fakeProduct.createMysqlConnection(options);
+      return {
+        threadId: inner.threadId,
+        beginTransaction: () => inner.beginTransaction(),
+        commit: () => inner.commit(),
+        rollback: () => inner.rollback(),
+        execute: (sql, params) => inner.execute(sql, params),
+        query: (sql, params) => inner.query(sql, params),
+        end: () => inner.end(),
+        destroy: () => inner.destroy(),
+      };
+    },
   };
 }
 
@@ -215,23 +363,28 @@ async function createTargetHarnessResources({
   return {svcHarness, valkeyServer};
 }
 
-function buildTargetDrivers({product, svcHarness, useFakeProduct, queryDelayMs}) {
+function buildTargetDrivers({
+  fakeProduct,
+  sqliteProduct,
+  svcHarness,
+  useFakeProduct,
+  useWrappedFakeProduct,
+}) {
   const serviceInvoker = svcHarness ?
     (req, callOpts) => svcHarness.executeDecision(req, callOpts) :
     undefined;
-  if (useFakeProduct) {
+  if (useWrappedFakeProduct) {
+    const wrapped = createStrippedFakeProductWrapper(fakeProduct);
     return {
-      createPgClient: product.createPgClient,
-      createMysqlConnection: product.createMysqlConnection,
+      createPgClient: wrapped.createPgClient,
+      createMysqlConnection: wrapped.createMysqlConnection,
       ...(serviceInvoker ? {serviceInvoker} : {}),
     };
   }
+  const activeProduct = useFakeProduct ? fakeProduct : sqliteProduct;
   return {
-    createPgClient: wrapObservedPgClientFactory(product.createPgClient, queryDelayMs),
-    createMysqlConnection: wrapObservedMysqlConnectionFactory(
-      product.createMysqlConnection,
-      queryDelayMs,
-    ),
+    createPgClient: activeProduct.createPgClient,
+    createMysqlConnection: activeProduct.createMysqlConnection,
     ...(serviceInvoker ? {serviceInvoker} : {}),
   };
 }
@@ -268,9 +421,12 @@ function finalizeScenarioBComposedRun({
   return sealed;
 }
 
-async function shutdownTargetHarnessResources(svcHarness, valkeyServer, evidenceDir) {
+async function shutdownTargetHarnessResources(
+  svcHarness, valkeyServer, sqliteProduct, evidenceDir,
+) {
   if (svcHarness) await svcHarness.shutdown();
   if (valkeyServer) await valkeyServer.close();
+  if (sqliteProduct) sqliteProduct.close();
   fs.rmSync(evidenceDir, {recursive: true, force: true});
 }
 
@@ -295,19 +451,39 @@ function buildScenarioBPlanForTarget(offeredRatePerSec, repetition, isSmoke, eff
   };
 }
 
-async function runScenarioBDriverForTarget({
-  targetId,
-  subkind = 'fan-out',
-  repetition = 1,
-  offeredRatePerSec = 2000,
-  workload = FAST_SCENARIO_B_WORKLOAD,
-  useFakeProduct = false,
-  omitServiceInvoker = false,
-  omitValkeyEndpoint = false,
-  queryDelayMs = 1,
-}) {
+function normalizeDriverRunOptions(options = {}) {
+  return {
+    targetId: options.targetId,
+    subkind: options.subkind ?? 'fan-out',
+    repetition: options.repetition ?? 1,
+    offeredRatePerSec: options.offeredRatePerSec ?? 2000,
+    workload: options.workload ?? FAST_SCENARIO_B_WORKLOAD,
+    useFakeProduct: Boolean(options.useFakeProduct),
+    useWrappedFakeProduct: Boolean(options.useWrappedFakeProduct),
+    omitServiceInvoker: Boolean(options.omitServiceInvoker),
+    omitValkeyEndpoint: Boolean(options.omitValkeyEndpoint),
+    queryDelayMs: options.queryDelayMs ?? 1,
+  };
+}
+
+async function runScenarioBDriverForTarget(rawOptions = {}) {
+  const {
+    targetId,
+    subkind,
+    repetition,
+    offeredRatePerSec,
+    workload,
+    useFakeProduct,
+    useWrappedFakeProduct,
+    omitServiceInvoker,
+    omitValkeyEndpoint,
+    queryDelayMs,
+  } = normalizeDriverRunOptions(rawOptions);
   const cfg = getScenarioBConfiguration(targetId);
-  const product = createFakeOltpProduct(FAKE_PRODUCT_FAULT.NONE);
+  const fakeProduct = createFakeOltpProduct(FAKE_PRODUCT_FAULT.NONE);
+  const sqliteProduct = (useFakeProduct || useWrappedFakeProduct) ?
+    null :
+    createRealSqliteScenarioBProduct({queryDelayMs});
   const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scen-b-test-ev-'));
   const isSmoke = subkind === 'smoke';
   const effectiveWorkload = isSmoke ? workload : {...workload, targetGraphShape: subkind};
@@ -319,7 +495,13 @@ async function runScenarioBDriverForTarget({
     queryDelayMs,
   });
   try {
-    const drivers = buildTargetDrivers({product, svcHarness, useFakeProduct, queryDelayMs});
+    const drivers = buildTargetDrivers({
+      fakeProduct,
+      sqliteProduct,
+      svcHarness,
+      useFakeProduct,
+      useWrappedFakeProduct,
+    });
     const output = await executeBenchmarkWorkload({
       targetId,
       system: cfg.systemId,
@@ -338,9 +520,9 @@ async function runScenarioBDriverForTarget({
       repetition,
       useFakeProduct,
     });
-    return {run: sealed, output, product};
+    return {run: sealed, output, product: fakeProduct};
   } finally {
-    await shutdownTargetHarnessResources(svcHarness, valkeyServer, evidenceDir);
+    await shutdownTargetHarnessResources(svcHarness, valkeyServer, sqliteProduct, evidenceDir);
   }
 }
 
@@ -687,7 +869,10 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
         executeSql: async (sql, params) => {
           const rows = (await pgClient.query(sql, params)).rows;
           if (stringIncludes(sql, 'FROM account_events')) {
-            return [{...rows[0], risk_points: Number(rows[0].risk_points) + 77}, ...rows.slice(1)];
+            return [
+              {...rows[0], risk_points: Number(rows[0].risk_points) + 77},
+              ...arraySlice(rows, 1),
+            ];
           }
           return rows;
         },
@@ -743,6 +928,35 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     assert.equal(fakeCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
     assert.ok(arrayIncludes(fakeCell.reasons, ADMISSION_REASON.EMULATED_PRODUCT));
     assert.ok(arrayIncludes(fakeCell.reasons, ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED));
+
+    // Even when createFakeOltpProduct is wrapped in an outer object that strips top-level
+    // isFakeProductDriver and product identity is replaced, query-result provenance still taints it
+    const wrappedFake1 = (await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY,
+      subkind: 'fan-out',
+      repetition: 1,
+      workload: SUFFICIENT_SCENARIO_B_WORKLOAD,
+      useWrappedFakeProduct: true,
+    })).run;
+    const wrappedFake2 = (await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY,
+      subkind: 'fan-out',
+      repetition: 2,
+      workload: SUFFICIENT_SCENARIO_B_WORKLOAD,
+      useWrappedFakeProduct: true,
+    })).run;
+    const wrappedHeader = buildScenarioBHeaderForRuns([wrappedFake1, wrappedFake2]);
+    const wrappedClaim = buildScenarioBClaim(SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY, 'fan-out', 1);
+    const wrappedCell = evaluateBenchmarkClaimAdmission({
+      claim: wrappedClaim,
+      runs: [{file: 'raw.ndjson', run: wrappedFake1}, {file: 'raw.ndjson', run: wrappedFake2}],
+      campaignHeaders: new Map([[wrappedHeader.campaignId, wrappedHeader]]),
+      retainedReferences: [],
+      invalidations: [],
+    });
+    assert.equal(wrappedCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.ok(arrayIncludes(wrappedCell.reasons, ADMISSION_REASON.EMULATED_PRODUCT));
+    assert.ok(arrayIncludes(wrappedCell.reasons, ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED));
 
     // Full sufficient paired run (2 repetitions x 100 committed decisions) with real compiled WASM service admitted as VALID_OBSERVED
     const r1 = (await runScenarioBDriverForTarget({
