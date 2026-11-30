@@ -1,0 +1,41 @@
+{
+  "id": "matrix-dry-run",
+  "command": [
+    "node",
+    "scripts/run-distributed-matrix.js",
+    "--target",
+    "local",
+    "--profile",
+    "canonical",
+    "--dry-run"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "source": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "changedFilesAtStart": [
+    "docs/development/agpl-feature-map.md",
+    "docs/development/capabilities-documentation.md",
+    "docs/development/documentation-lifecycle.md",
+    "docs/development/home-lab.md",
+    "docs/development/product-roadmap.md",
+    "examples/README.md",
+    "examples/call-binding-account-summary/README.md",
+    "examples/js-request-binding-deployment/README.md",
+    "examples/lab-cluster-smoke/README.md",
+    "examples/request-binding-deployment/README.md",
+    "examples/service-portability/README.md",
+    "src/cli/COMMAND_REFERENCE.md",
+    "src/cli/README.md",
+    "src/cli/USER_GUIDE.md",
+    "test/distributed/README.local.md",
+    "test/distributed/operational-ground-truth.md",
+    "test/guidelines/fixtures.md"
+  ],
+  "environment": {
+    "LAGRANGE_PLACEMENT": "local"
+  },
+  "startedAt": "2026-11-30T08:16:25.889809+00:00",
+  "seconds": 0.505,
+  "exitCode": 0,
+  "status": "passed",
+  "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow/matrix-dry-run.log"
+}

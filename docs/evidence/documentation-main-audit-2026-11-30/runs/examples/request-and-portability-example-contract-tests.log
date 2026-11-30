@@ -1,0 +1,23 @@
+▶ dockerized pg client compatibility example contract
+  ✔ builds one ordinary pg application image without its server key (5.624317ms)
+  ✔ documents a bounded compatibility claim and one-command live proof (3.83698ms)
+✔ dockerized pg client compatibility example contract (10.758618ms)
+▶ JavaScript request Binding example contract
+  ✔ commits JavaScript source, a WIT world, and a ComponentizeJS build (6.734952ms)
+  ✔ disables every engine capability except the cell context (1.295068ms)
+  ✔ pins one immutable request Binding and declares table authority (1.477462ms)
+  ✔ documents and checks the ledger and denied paths (4.218733ms)
+✔ JavaScript request Binding example contract (15.307091ms)
+▶ minimal deployment request Binding example contract
+  ✔ commits component source and a reproducible source-to-OCI build (12.445654ms)
+  ✔ pins one immutable request Binding and declares table authority (1.937734ms)
+  ✔ documents and checks the live matched, denied, and unmatched paths (2.599599ms)
+✔ minimal deployment request Binding example contract (18.229801ms)
+ℹ tests 9
+ℹ suites 3
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 619.641716

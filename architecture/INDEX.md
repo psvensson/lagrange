@@ -59,14 +59,25 @@ The latter two do not replace the distributed call path's leader-local execution
 Cluster health and diagnostic status must be interpreted within the context of consensus
 quorum envelopes rather than raw node counts:
 
-- **Health Probes**: `/livez` verifies process liveness; `/startupz` checks bootstrap schema
-  and worker initialization; `/readyz` confirms quorum consensus readiness for queries.
-- **Write-Health States**:
-  - `healthy`: All partition Raft groups maintain active majorities and quorum reserve.
-  - `background_backlog_contained`: Non-critical background telemetry, heartbeat replication,
-    or CDC backlog is contained, while critical consensus writes proceed normally.
-  - `critical_write_unhealthy`: A required consensus quorum is lost or impaired; writes
-    fail closed rather than accepting uncommitted changes on an isolated partition.
+- **Health Probes**: `/livez` verifies process liveness; `/startupz` reports the
+  one-time startup handoff; `/readyz` evaluates this node's current traffic
+  dependencies, including priority control-plane recovery. A successful probe
+  does not certify every application's partition quorum or desired replica count.
+  [Bootstrap readiness probes](../docs/bootstrap-readiness-probes.md) defines the
+  separate join-intake and membership-publication boundaries.
+- **Write-Health States**: `src/bootstrap/control-plane-write-health-owner.js`
+  derives these from heartbeat-publication failures, publication mode, and
+  control-plane pressure; they are not a census of every partition's Raft group.
+  - `healthy`: Consecutive publication failures are below the configured
+    threshold (three by default).
+  - `background_backlog_contained`: A steady heartbeat publication has reached
+    the failure threshold, background work is contained, and the control-plane
+    pressure owner is not backpressured. This is a soft readiness dependency.
+  - `recovery_write_deferred`: Recovery-mode publication has reached the
+    threshold without control-plane backpressure; this is also a soft dependency.
+  - `critical_write_unhealthy`: The remaining threshold-exceeded cases are a
+    hard readiness dependency. The state alone does not identify quorum loss as
+    the cause; use its failure stage/reason and the affected owner's diagnostics.
 - **Interpreting Status**: In a three-voter group (RF = 3), a majority of two voters commits
   writes. A single offline node preserves full quorum health; conversely, a raw node presence
   ratio does not guarantee health if Raft leader elections are unresolved.

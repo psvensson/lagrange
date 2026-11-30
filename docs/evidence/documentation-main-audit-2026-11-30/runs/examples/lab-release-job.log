@@ -1,0 +1,246 @@
+{
+  "driver": "process-cluster",
+  "timeoutSeconds": 850,
+  "source": null,
+  "spec": {
+    "protocol": "lab3-process-cluster/v1",
+    "nodeCount": 3,
+    "queueWindowSeconds": 300,
+    "startWindowSeconds": 120,
+    "maxRunSeconds": 660,
+    "stopGraceSeconds": 10,
+    "completionMode": "observer-exit",
+    "setup": {
+      "argv": [
+        "/bin/sh",
+        "-c",
+        "set -eu\nSRC=\"${LAB3_SOURCE_DIR:-$(pwd)}\"\nif [ ! -e \"$SRC/node_modules\" ]; then\n  for cand in /mnt/data/peter/projects/lagrange/node_modules /home/peter/projects/lagrange/node_modules /home/peter/projects/lagrange-main/node_modules; do\n    if [ -d \"$cand\" ]; then\n      ln -s \"$cand\" \"$SRC/node_modules\"\n      break\n    fi\n  done\n  if [ ! -e \"$SRC/node_modules\" ]; then\n    (cd \"$SRC\" && npm ci --omit=dev --no-audit --no-fund)\n  fi\nfi\nfor item in src examples scripts test vendor package.json node_modules; do\n  if [ -e \"$SRC/$item\" ]; then\n    [ -e \"$item\" ] || ln -s \"$SRC/$item\" \"$item\"\n  fi\ndone\nfor m in node-1 node-2 node-3; do\n  mkdir -p \"../member-data/$m/member-data\"\n  for item in src examples scripts test vendor package.json node_modules; do\n    if [ -e \"$SRC/$item\" ]; then\n      [ -e \"../member-data/$m/$item\" ] || ln -s \"$SRC/$item\" \"../member-data/$m/$item\"\n    fi\n  done\ndone"
+      ],
+      "env": {
+        "PATH": "/home/peter/.nvm/versions/node/v22.23.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "cwd": "run",
+      "timeoutSeconds": 30
+    },
+    "members": [
+      {
+        "name": "node-1",
+        "argv": [
+          "/bin/sh",
+          "-c",
+          "set -eu; NODE_HOST_ID=\"$(hostname)\"; export NODE_HOST_ID; exec \"$@\"",
+          "lagrange-member",
+          "node",
+          "src/sea-entry.js",
+          "--data-dir",
+          "member-data"
+        ],
+        "env": {
+          "PATH": "/home/peter/.nvm/versions/node/v22.23.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_ADDRESS": "127.0.0.1:18080",
+          "REST_API_PORT": "18080",
+          "ADMIN_WS_PORT": "18081",
+          "TRANSPORT_WS_PORT": "18082",
+          "ADMIN_WS_HOST": "127.0.0.1",
+          "TRANSPORT_WS_HOST": "127.0.0.1",
+          "DATA_DIR": "member-data",
+          "MESSAGE_GROUP_REPLICA_COUNT": "3",
+          "PARTITION_DEFAULT_REPLICA_COUNT": "3",
+          "LOG_LEVEL": "info"
+        },
+        "cwd": "member-data",
+        "ports": [
+          {
+            "name": "rest",
+            "address": "0.0.0.0",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18080
+          },
+          {
+            "name": "admin",
+            "address": "127.0.0.1",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18081
+          },
+          {
+            "name": "transport",
+            "address": "127.0.0.1",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18082
+          }
+        ]
+      },
+      {
+        "name": "node-2",
+        "argv": [
+          "/bin/sh",
+          "-c",
+          "set -eu; NODE_HOST_ID=\"$(hostname)\"; export NODE_HOST_ID; exec \"$@\"",
+          "lagrange-member",
+          "node",
+          "examples/lab-cluster-smoke/wait-seed.js",
+          "--seed-livez-url",
+          "http://127.0.0.1:18080/livez",
+          "--",
+          "node",
+          "src/sea-entry.js",
+          "--data-dir",
+          "member-data",
+          "--seed",
+          "127.0.0.1:18080"
+        ],
+        "env": {
+          "PATH": "/home/peter/.nvm/versions/node/v22.23.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_ADDRESS": "127.0.0.1:18084",
+          "REST_API_PORT": "18084",
+          "ADMIN_WS_PORT": "18085",
+          "TRANSPORT_WS_PORT": "18086",
+          "ADMIN_WS_HOST": "127.0.0.1",
+          "TRANSPORT_WS_HOST": "127.0.0.1",
+          "DATA_DIR": "member-data",
+          "MESSAGE_GROUP_REPLICA_COUNT": "3",
+          "PARTITION_DEFAULT_REPLICA_COUNT": "3",
+          "LOG_LEVEL": "info"
+        },
+        "cwd": "member-data",
+        "ports": [
+          {
+            "name": "rest",
+            "address": "0.0.0.0",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18084
+          },
+          {
+            "name": "admin",
+            "address": "127.0.0.1",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18085
+          },
+          {
+            "name": "transport",
+            "address": "127.0.0.1",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18086
+          }
+        ]
+      },
+      {
+        "name": "node-3",
+        "argv": [
+          "/bin/sh",
+          "-c",
+          "set -eu; NODE_HOST_ID=\"$(hostname)\"; export NODE_HOST_ID; exec \"$@\"",
+          "lagrange-member",
+          "node",
+          "examples/lab-cluster-smoke/wait-seed.js",
+          "--seed-livez-url",
+          "http://127.0.0.1:18080/livez",
+          "--",
+          "node",
+          "src/sea-entry.js",
+          "--data-dir",
+          "member-data",
+          "--seed",
+          "127.0.0.1:18080"
+        ],
+        "env": {
+          "PATH": "/home/peter/.nvm/versions/node/v22.23.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "NODE_ADDRESS": "127.0.0.1:18088",
+          "REST_API_PORT": "18088",
+          "ADMIN_WS_PORT": "18089",
+          "TRANSPORT_WS_PORT": "18090",
+          "ADMIN_WS_HOST": "127.0.0.1",
+          "TRANSPORT_WS_HOST": "127.0.0.1",
+          "DATA_DIR": "member-data",
+          "MESSAGE_GROUP_REPLICA_COUNT": "3",
+          "PARTITION_DEFAULT_REPLICA_COUNT": "3",
+          "LOG_LEVEL": "info"
+        },
+        "cwd": "member-data",
+        "ports": [
+          {
+            "name": "rest",
+            "address": "0.0.0.0",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18088
+          },
+          {
+            "name": "admin",
+            "address": "127.0.0.1",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18089
+          },
+          {
+            "name": "transport",
+            "address": "127.0.0.1",
+            "connectAddress": "127.0.0.1",
+            "protocol": "tcp",
+            "port": 18090
+          }
+        ]
+      }
+    ],
+    "auxiliaryPorts": [],
+    "observer": {
+      "argv": [
+        "node",
+        "examples/lab-cluster-smoke/observe-cluster.js",
+        "--members-json",
+        "[{\"name\":\"node-1\",\"restPort\":18080,\"adminWsPort\":18081,\"transportWsPort\":18082},{\"name\":\"node-2\",\"restPort\":18084,\"adminWsPort\":18085,\"transportWsPort\":18086},{\"name\":\"node-3\",\"restPort\":18088,\"adminWsPort\":18089,\"transportWsPort\":18090}]",
+        "--window-ms",
+        "10000",
+        "--min-samples",
+        "6",
+        "--cadence-ms",
+        "2000",
+        "--max-inter-sample-gap-ms",
+        "3000",
+        "--overall-timeout-ms",
+        "600000"
+      ],
+      "env": {
+        "PATH": "/home/peter/.nvm/versions/node/v22.23.2/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      },
+      "cwd": "run",
+      "timeoutSeconds": 630
+    }
+  },
+  "fixtureMetadata": {
+    "profile": "release-0.2.6-smoke",
+    "sut": {
+      "name": "lagrange-server",
+      "version": "0.2.6",
+      "gitHead": "a1e26f6de84433a3913c2ef855d1b787e926d7eb",
+      "tarballSha256": "742393020d9229215b1381a0f426ca7c45a19da04df7cd6202a63c73dbddfa74",
+      "tarballBytes": 4650101,
+      "tarballSha1": "72a2545f9f683605dd7970b2869e5bf92ccb43ab",
+      "tarballSha512": "+5xWivXPdkJt0KXW/0cjAn8q3fPSzD8z6IvMFiaFm5ZgrYIJXBMt6/QOWosjNvbDysEErfMmkwG7Fw53MPb2dw=="
+    },
+    "scenarioAGateFacts": null,
+    "sourceExecutionModel": "staged-source-tree-with-shared-or-installed-node-modules",
+    "tarballInstalledByFixture": false,
+    "allowWildcardRestBind": true,
+    "logicalNodes": 3,
+    "physicalHosts": 1,
+    "failureDomains": 1,
+    "enablePg": false,
+    "pgPort": null,
+    "oltpComparison": false,
+    "pgConfig": null,
+    "stabilityWindow": {
+      "windowMs": 10000,
+      "minSamples": 6,
+      "cadenceMs": 2000,
+      "maxInterSampleGapMs": 3000,
+      "overallTimeoutMs": 600000
+    }
+  }
+}

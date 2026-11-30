@@ -7,21 +7,28 @@ PostgreSQL deployed as real product containers on real hosts and driven by the c
 workload from a separate load-generator host. The runner is
 [`cloud/run-comparative-benchmarks.mjs`](cloud/run-comparative-benchmarks.mjs).
 
-The current profile is a named **smoke** profile (`comparative-smoke-v1`): a small canonical
-dataset, two offered rates, two counter-balanced repetitions. It produces raw observation
-records for admission; it makes no capacity claim. Scenario B, Scenario C, scale-out, partition
-sweeps, live movement, RTT sweeps, recovery and backfill are recorded in the campaign manifest as
-`not-measured` (Scenario B for Lagrange as `blocked`) until their execution exists.
+The default is the named **smoke** profile `comparative-smoke-v2`: a small canonical
+dataset and one run per selected arm at 5 offered operations per second, in recorded target
+order. It produces raw observation records for admission with `comparable: false` and makes no
+capacity claim. `--profile capacity` selects `comparative-capacity-v1`, whose paired sweep uses
+5 and 10 offered operations per second with a repetition count that balances all selected
+systems. These definitions come from the
+[campaign manifest owner](../../test/distributed/harness/comparative-benchmark-campaign-manifest.js).
+Unexecuted Scenario B, Scenario C, scale-out, partition-sweep, live-movement, RTT, recovery and
+backfill claims retain their non-numeric admission status in the
+[coverage publication](README.md); they are not extra runs in the Scenario A campaign manifest.
 
 ---
 
 ## 1. What a campaign does
 
-1. Builds a **frozen manifest** (targets x scenario x subkind x offered rate x repetition, in the
-   counter-balanced order of the paired sweep owner, with the dataset, workload, measurement,
-   semantic-profile and sweep digests from their canonical owners) and digests it before any run.
-2. Selects the hosts: 3 data hosts (one failure domain per replica) and 1 load-generator host
-   that is never a product host.
+1. Builds and digests a **frozen manifest** before any run. It binds the selected targets,
+   Scenario A subkind, rates, repetitions, and canonical dataset, workload, measurement and
+   semantic-profile digests. Capacity runs also bind the paired sweep digest and its
+   counter-balanced execution order; smoke runs have no paired sweep digest.
+2. Selects the hosts required by the selected arms: the default arm set needs 3 data hosts
+   (one failure domain per replica) and 1 load-generator host that is never a product host.
+   A campaign selecting only `pg-single-primary` needs one data host and one load generator.
 3. For every run: deploys a fresh product arm; waits for readiness by the product's own contract
    (Lagrange `/readyz`, membership facts, partition leaders and a healthy public PostgreSQL wire
    listener; TiDB 3 Up stores and table placement; PostgreSQL `pg_isready`, streaming standbys
@@ -29,8 +36,9 @@ sweeps, live movement, RTT sweeps, recovery and backfill are recorded in the cam
    reads product identity from the running containers (`docker inspect` of each container, image
    id, repo digest, entrypoint, mounts) and the product's version report; binds the client
    endpoint to the container that owns its listening socket; runs the Scenario A semantic proof
-   journey against the arm (Lagrange and PostgreSQL; each proof case on a fresh Lagrange
-   formation, the durability case restarting exactly the endpoint container), with its
+   journey against the arm (Lagrange, PostgreSQL or TiDB), resetting the dataset between cases
+   on the deployed arm. The durability case restarts an eligible data-bearing replica and
+   checks its storage continuity and readiness, with its
    evidence under `test-output/bench/<campaignId>/<runId>/`; runs the canonical workload with
    the load-generator CLI (`test/distributed/harness/run-benchmark-workload.js`) from the load
    generator's own checkout, which must be at the campaign's commit, which
@@ -207,7 +215,9 @@ node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp
 node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp \
   --hosts "$HOSTS" --ssh-hosts "$SSH_HOSTS" --ssh-user "$SSH_USER"
 ```
-The first three `--hosts` addresses are the data hosts and the last is the load generator.
+For the default targets, the first three `--hosts` addresses are the data hosts and the last
+is the load generator. The data-host count follows the selected arms; unused addresses between
+the required data hosts and the last address are not deployed by the campaign.
 A live GCP run also needs the `--client-checkout` and `--client-node` you placed with.
 
 ### Step 4 - Tear down
@@ -240,6 +250,8 @@ node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --help
 `--targets` selects arms (`lagrange`, `tidb-tikv`, `pg-single-primary`, `pg-patroni-sync-ha-rf3`;
 default `lagrange,tidb-tikv,pg-single-primary`). The PostgreSQL HA arm is a primary with two
 synchronous streaming standbys; clients connect to the primary directly and no HA manager runs.
+Choose at most one PostgreSQL arm per campaign: both map to the `postgresql` comparison identity,
+so selecting both is refused as a duplicate system.
 
 ### Research runs and the substrate ladder
 

@@ -34,6 +34,8 @@ development or steering owner.
 
 Capability entries record the live production status rather than file presence:
 for example, `messageGroupLogCompaction` remains `"unsupported"` even though
-partition snapshot compaction (`SN1`) is active on `raft-rs`, and OCI
-`managedExecution` remains `"unsupported"` even though descriptor and scaffold
-modules exist.
+partition snapshot compaction (`SN1`) is active on `raft-rs`. OCI records
+`managedExecution: "descriptor_and_in_memory_lifecycle_scaffold"`,
+`externalInstall: "unsupported"`, and `realContainerActivation: false` in
+`docs/service-portability-capabilities.json`; a scaffold is not managed
+container execution.

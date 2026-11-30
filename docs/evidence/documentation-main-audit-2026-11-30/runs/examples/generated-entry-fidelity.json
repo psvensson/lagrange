@@ -1,0 +1,8 @@
+{
+  "checkedInFile": "examples/call-binding-account-summary/generated-entry.js",
+  "emittedFile": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/current-generated-entry.js",
+  "normalization": "Only AUTHORING_DESCRIPTOR_KIND module specifier is normalized; source logic remains byte-exact.",
+  "equal": false,
+  "emittedBytes": 6673,
+  "checkedInBytes": 6286
+}

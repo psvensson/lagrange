@@ -1,0 +1,1 @@
+{"handlers":{"fetch":{"binding":"movie-ranking--request--fetch"}},"operations":{"rankMovies":{"binding":"movie-ranking--call--rank-movies"}},"package_id_placeholder":"service-package-0000000000000000000000000000000000000000000000000000000000000000"}

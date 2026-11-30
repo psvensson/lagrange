@@ -1,0 +1,10 @@
+# test-files planned=4
+classified lane ordinary: 3 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+ok test/scripts/check-current-capabilities.test.js (6 assertions, 736ms)
+ok test/service/external-service-manifest.test.js (15 assertions, 810ms)
+ok test/control-plane/deployment-binding-owner.test.js (17 assertions, 1256ms)
+# test-files total=3 pass=3 fail=0 assertions=38
+classified lane external-toolchain: 1 file(s), jobs=1
+ok test/service/h2-hono-source-ir-deployment-cutover.test.js (6 assertions, 25173ms)
+# test-files total=1 pass=1 fail=0 assertions=6

@@ -89,6 +89,13 @@ its `run()` must read on the partition leader's host. See
 [Call Bindings: partition-host routing](#call-bindings-partition-host-routing)
 below rather than applying SQL replica preferences to that path.
 
+The follower-eligible read branch below applies to ordinary autocommit reads.
+An explicit transaction and a read carrying `requireLeader`, strict route
+currency, or a leader-required authority contract use the leader-pinned path
+and its receiver-side term/role checks. `same_group` preference does not relax
+those requirements (`src/query/query-executor-partition-delivery.js` and
+`src/query/query-executor-partition-routing-candidates.js`).
+
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%
 flowchart TD

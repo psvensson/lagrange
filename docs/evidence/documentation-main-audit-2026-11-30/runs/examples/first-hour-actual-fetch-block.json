@@ -1,0 +1,14 @@
+{
+  "name": "first-hour-actual-fetch-block",
+  "command": [
+    "bash",
+    "/workspace/scratch/3d321dfebebc/audit-evidence/examples/first-hour-fetch-extracted.sh"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/hono-tutorial",
+  "startedUnix": 1796027973.1145926,
+  "timeoutSeconds": 60,
+  "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+  "exitCode": 0,
+  "durationSeconds": 0.116,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/first-hour-actual-fetch-block.log"
+}

@@ -1,0 +1,14 @@
+{
+  "name": "document-operation-oracles",
+  "command": [
+    "node",
+    "/workspace/scratch/3d321dfebebc/audit-evidence/examples/document-operation-oracles.mjs"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "startedUnix": 1796028199.2930357,
+  "timeoutSeconds": 60,
+  "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+  "exitCode": 0,
+  "durationSeconds": 0.215,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/document-operation-oracles.log"
+}

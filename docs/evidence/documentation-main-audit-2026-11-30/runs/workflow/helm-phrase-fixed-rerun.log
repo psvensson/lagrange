@@ -1,0 +1,10 @@
+
+> lagrange-server@0.4.2 test:file
+> node scripts/run-classified-test-files.js test/helm/lagrange-node-admin-default-deny.test.js
+
+# test-files planned=1
+classified lane ordinary: 1 file(s), jobs=2
+thermal: unmeasurable (no sensors)
+ok test/helm/lagrange-node-admin-default-deny.test.js (10 assertions, 2657ms)
+# test-files total=1 pass=1 fail=0 assertions=10
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.

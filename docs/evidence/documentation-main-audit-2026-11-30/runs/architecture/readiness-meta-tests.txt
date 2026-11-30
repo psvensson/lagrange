@@ -1,0 +1,13 @@
+# test-files planned=7
+classified lane ordinary: 5 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+ok test/admin/admin-meta-command-handlers.test.js (32 assertions, 437ms)
+ok test/admin/admin-meta-delegator.test.js (9 assertions, 530ms)
+ok test/wasm-service/meta-service-router.test.js (19 assertions, 556ms)
+ok test/control-plane/startup-authority-snapshot.test.js (61 assertions, 1770ms)
+ok test/partition/partition-service-learner-promotion-wake.test.js (42 assertions, 2668ms)
+# test-files total=5 pass=5 fail=0 assertions=163
+classified lane bootstrap: 2 file(s), jobs=2
+ok test/bootstrap/owners/bootstrap-readiness-lifecycle-source.test.js (69 assertions, 1591ms)
+ok test/bootstrap/bootstrap-api-readiness-gating.test.js (119 assertions, 2852ms)
+# test-files total=2 pass=2 fail=0 assertions=188

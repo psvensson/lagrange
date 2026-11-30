@@ -39,7 +39,7 @@ back to the SQL layer. The execution plan makes the placement visible as
 
 The shared principle is reducing intermediate data movement. Lagrange exposes
 an explicitly authored service operation: its partition function can apply
-application filtering, scoring, or validation and emit bounded numeric
+application filtering, scoring, or validation and emit bounded finite-JSON
 partials. Those functions are deployed as WASM component code.
 
 **Where the analogy stops:** this is not a claim that Lagrange has TiDB's SQL
@@ -47,9 +47,11 @@ coverage, optimizer, transaction guarantees, or operating maturity. It is also
 not a claim that storage-side computation is new. Evaluate whether exposing
 that mechanism as one service is useful for a particular application.
 
-In the current Lagrange [selector contract](native-programming-model.md#the-data-selector),
-per-call arguments affect `run()`, not SQL planning. The account-summary example
-therefore does not automatically prune partitions by `accountId`.
+In the current Lagrange [selector contract](native-programming-model.md#selectors-and-input),
+declared typed parameters can bind values in the fixed selector. Arguments that
+are not declared selector parameters affect `run()` without narrowing SQL. The
+older account-summary example uses that latter form and does not automatically
+prune partitions by `accountId`.
 
 ## Durable Objects: colocating code and state
 
@@ -89,7 +91,7 @@ for training and batch data. That is a broader application contract than a
 storage-and-execution mechanism.
 
 A question worth testing is whether one expensive request-time feature
-calculation could operate on bounded local rows and return small numeric
+calculation could operate on bounded local rows and return small bounded
 partials. This is a proposed workload, not a Hopsworks integration or a shipped
 feature-store capability. Keep the current fixed-selector, input-bound, and
 independent-read limits visible when evaluating it.

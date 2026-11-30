@@ -27,17 +27,18 @@ Add current bounds to any estimate:
 
 - a distributed operation has one literal single-table selector fixed at
   deployment;
-- the public path does not stream or page an oversized shard batch;
+- ordinary `run()` does not page an oversized batch; larger scans require an explicit bounded paged accumulator;
 - the default shard row bound is 4,096, with additional byte and deadline
   bounds;
-- partials are finite numbers with shard-disjoint keys;
+- partials are bounded canonical finite JSON with semantic group keys and separate delivery identities;
 - the default emit budget is 64 and the merged partial cap is 1,024;
 - shard dispatch allows up to eight concurrent runs, but shards routed to
   the same component instance serialize; and
 - shard reads do not form one global snapshot.
 
-An estimate that assumes unbounded input, structured partials, or per-call selector
-narrowing is not an estimate for the current product.
+An estimate that assumes unbounded input is not an estimate for the current product.
+Structured partials and declared typed selector parameters exist, but the selected
+schema, byte bounds, accumulator, and partition-pruning behavior must be measured.
 
 ## Measure the existing path first
 
@@ -134,9 +135,10 @@ Example worksheet:
 The arithmetic ratio is a screening signal. It is not a speedup ratio. Both paths
 still read, compute, queue, and merge.
 
-The current public partial contract accepts finite numbers per key. A candidate
-like the candidate-record worksheet above must fit that contract. It cannot
-assume arbitrary 128-byte structured partials.
+The current partial contract admits bounded structured records. Measure the
+canonical encoded size of a candidate like the worksheet above, including key,
+schema, and transport overhead; 128 bytes is an illustrative input, not an
+observed default.
 
 ## Calculate an end-to-end result
 
@@ -223,13 +225,18 @@ product-wide promise.
 
 ## Evidence status
 
-The current repository contains:
+The repository retains these harnesses and local tests; their presence alone
+does not certify a current-main public run:
 
-- a single-node, two-partition code-first WASM functional proof;
+- a single-node, two-partition code-first WASM demo intended as a functional
+  proof, whose full current-main execution was blocked by the audit host's
+  network-interface restriction;
 - multi-node integration tests for host-local row reads and bounded shard
   dispatch; and
 - a multi-process MovieLens comparison whose service phase runs a code-first
-  WASI call Binding across a local three-node cluster.
+  WASI call Binding across a local five-node cluster. That demo currently has
+  a reproduced top-N candidate-budget correctness defect. Its execution on the
+  audit host was also blocked by unavailable Docker.
 
 It does not yet contain a multi-node, public code-first WASM benchmark
 compared against a controlled conventional deployment. Treat performance

@@ -1,0 +1,35 @@
+{
+  "reviewer": "/root (independent of /root/architecture_audit)",
+  "base": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "ruleSetRevision": 5,
+  "route": "bounded direct repair of documentation/source consistency guard, unchanged product runtime",
+  "decision": "APPROVED",
+  "scope": [
+    "scripts/check-current-capabilities.js",
+    "test/scripts/check-current-capabilities.test.js",
+    "test/service/h6-successor-contract-and-evidence-cutover.test.js"
+  ],
+  "rationale": [
+    "The former guard required the phrase column named id after PartitionResolver was changed to declared-key resolution. Corrected documentation made the old guard red; baseline checks had accepted stale prose.",
+    "Actual PartitionResolver.getPartitionKeyColumns delegates to resolveDeclaredPrimaryKeyColumns; compareKeys delegates to compareRoutingKeys. The repaired check reads the actual source owner as well as documented owner names and retains the no-global-secondary-index bound.",
+    "Four negative controls reject stale id-only prose, missing typed comparison prose, a hard-coded id source regression, and a lexical-comparison source regression. No threshold or acceptance predicate was relaxed to turn a product failure green.",
+    "The H6 reference assertion now requires the actual helper error code legacy_artifact_abi_unsupported. The separate acceptance-receipt vocabulary and valid/invalid receipt fixtures remain unchanged.",
+    "Current production construction omits requireSuccessorArtifact. A forced guard test is not evidence that default production rejects old descriptors; docs and retained composition probe reflect this.",
+    "Final ESLint single-quote normalization in a negative-control string preserves the exact runtime string value; no test meaning changed."
+  ],
+  "evidence": [
+    "runs/root/feature-tests.log",
+    "runs/root/capability-h6-final.log",
+    "runs/root/h6-error-code-doc-red.log",
+    "runs/architecture/final-h6-capability-tests.txt"
+  ],
+  "limits": [
+    "This is source/guard repair acceptance, not product release or public-cluster qualification.",
+    "The consistency guard matches named source delegation; independent resolver behavior suites supply behavior evidence."
+  ],
+  "reviewedSha256": {
+    "scripts/check-current-capabilities.js": "96ba76625001963a6fcd88c46f6308fd77724c754e239acded0379e5c84cc53e",
+    "test/scripts/check-current-capabilities.test.js": "e36883cd08774b66971365671105ea95d4af69dad7e9709d4d06127a5780a797",
+    "test/service/h6-successor-contract-and-evidence-cutover.test.js": "610afedb765cb827172c60e9af244c462df9b54dbfdeed6b11f3e5af4b0f776d"
+  }
+}

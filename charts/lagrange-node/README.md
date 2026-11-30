@@ -3,12 +3,15 @@
 Deploys a Lagrange cluster: **1 seed node + N joiners** (default N=2 -> a
 3-node cluster). Experimental alpha software under active development.
 
-- **Published Release**: `0.3.3` (latest tagged release on Docker Hub)
-- **Active Development**: `0.4.0` (source on `main`)
+- **Chart and default image version**: `0.4.2`, from `Chart.yaml`
+- **Source package version**: `0.4.2`, from the repository `package.json`
+
+These checked-in versions do not establish which image tags are currently
+available in a registry. Select and verify the intended image before deploying.
 
 ```sh
 helm install lagrange charts/lagrange-node \
-  --set image.tag=0.3.3 --set joiners.replicas=2
+  --set joiners.replicas=2
 ```
 
 The default `image.repository` (`docker.io/psvensson/lagrange`) is the
@@ -72,49 +75,67 @@ For the complete guide on Kubernetes deployment and cloud benchmark automation, 
 | `admin.websocketPort` / `node.wsPort` | derived | Optional individual admin/transport WS overrides |
 | `node.maxOldSpaceSizeMb` | `1536` | V8 heap cap; keep under the memory limit |
 | `admin.websocketHost` / `admin.allowInsecureExternalBind` | `127.0.0.1` / `false` | Fixed pod-local admin posture; insecure overrides fail rendering |
-| `node.extraEnv` | `[]` | Extra env (e.g. `PGUSER`, `PGPASSWORD`, see `src/config/config-constants.js`); `NODE_HOST_ID` and the listener/admin names are reserved |
+| `node.extraEnv` | `[]` | Extra env (server credentials use `PGWIRE_AUTH_USER`, `PGWIRE_AUTH_PASSWORD`, and `PGWIRE_AUTH_DATABASE`); `NODE_HOST_ID` and the listener/admin names are reserved |
 | `persistence.size` | `10Gi` | Per-pod volume |
 | `resources` | 1 CPU / 2Gi | Per-pod resources |
 
 ## Deploying Services to the Cluster
 
-Lagrange services compile to WebAssembly components and deploy by registered immutable
-identity over authenticated PostgreSQL wire. Because deployment consumes sealed bytes
-from the replicated `ArtifactPayloadStore`, **no container volume mounts, shared NFS
-volumes, or custom Kubernetes CRDs are required**.
+The chart creates REST and transport Services. It does **not** start or expose
+PostgreSQL wire automatically: `templates/service.yaml` publishes only the REST
+port. A command forwarding `5432` from that Service cannot work.
 
-1. Port-forward the REST and PostgreSQL services:
-   ```sh
-   kubectl port-forward svc/lagrange-lagrange-node 8080:8080 5432:5432
-   ```
+First provision server credentials through `node.extraEnv` (prefer Kubernetes
+Secret references) using `PGWIRE_AUTH_USER`, `PGWIRE_AUTH_PASSWORD`, and
+`PGWIRE_AUTH_DATABASE`. The client variables `PGUSER` and `PGPASSWORD` do not
+configure the server. Activate `sys-postgres-wire` through its scale owner,
+wait for a healthy `service_endpoints` row, and identify the pod and actual port
+hosting that listener. The activation and discovery contract is described in
+[Service Deployment Guide](../../docs/service-deployment-guide.md).
 
-2. Configure environment credentials:
-   ```sh
-   export PGHOST=127.0.0.1
-   export PGPORT=5432
-   export PGUSER=postgres
-   export PGPASSWORD=lagrange-dev-password
-   ```
+REST can be forwarded from the chart's Service:
 
-3. Build, publish, and deploy:
-   ```sh
-   # Build the component locally
-   npm run build
+```sh
+kubectl port-forward svc/lagrange-lagrange-node 8080:8080
+```
 
-   # Publish bytecode to the cluster ArtifactPayloadStore
-   npx lagrange service publish .
+In a separate terminal, forward the **observed** listener pod and port (replace
+the shell variables with values from service discovery):
 
-   # Deploy by registered immutable identity
-   npx lagrange service deploy --package-id <package-id> --idempotency-key deploy-k8s-v1
-   ```
+```sh
+kubectl port-forward "pod/$PGWIRE_POD" "15432:$PGWIRE_PORT"
+```
 
-4. Invoke your endpoint over HTTP:
-   ```sh
-   curl -fsS -u postgres:lagrange-dev-password \
-     -H 'content-type: application/json' \
-     -d '{"accountId": 101}' \
-     http://127.0.0.1:8080/amounts/summary
-   ```
+Use matching client credentials and the actual database, then generate, build,
+publish, and deploy the service from its project directory:
+
+```sh
+export PGHOST=127.0.0.1
+export PGPORT=15432
+export PGUSER="$LAGRANGE_DATABASE_USER"
+export PGPASSWORD="$LAGRANGE_DATABASE_PASSWORD"
+export PGDATABASE="$LAGRANGE_DATABASE_NAME"
+
+npx lagrange service generate .
+npx lagrange service build "$PWD"
+npx lagrange service publish .
+npx lagrange service deploy . --idempotency-key deploy-k8s-v1
+```
+
+`publish` transfers component bytes and writes a registration receipt. `deploy`
+consumes the project directory's receipt or an explicit receipt JSON path; the
+CLI has no `--package-id` option. Use an absolute project path for `build`:
+the current bundler rejects `service build .` because its working directory
+must be absolute. Fetch/Hono declarations generate
+`service-cell-v2` exports and schema-v3 Bindings; the older handler and request
+fixtures use an earlier ABI that remains accepted by the default composition.
+See the [example boundaries](../../examples/README.md#source-shapes-and-execution-requirements).
+The Fetch/Hono source shape is documented in the
+[JavaScript service reference](../../docs/reference/javascript-service-reference.md).
+
+Once installation and Binding readiness succeed, invoke the route declared by
+that service through the REST forward. Artifact payloads are replicated by the
+runtime; deployment does not require shared component-file mounts.
 
 ## Operational Considerations and Caveats
 
@@ -123,7 +144,8 @@ volumes, or custom Kubernetes CRDs are required**.
   port 8081; use REST health and readiness endpoints (`/livez`, `/readyz`) for orchestration.
 - **Rolling-restart convergence:** Rolling restarts converge via Raft voter consensus;
   see the repository `CHANGELOG.md` Known limitations before operating in high-churn environments.
-- **Scaling:** Scaling `joiners.replicas` up adds nodes to the cluster; scale-down drains
-  require consensus quorum rebalancing.
+- **Scaling:** Scaling `joiners.replicas` up adds nodes to the cluster. The
+  chart does not implement a drain controller or pre-stop membership handoff;
+  reducing replicas is not proof that quorum-safe data movement completed.
 - **Seed StatefulSet:** The seed StatefulSet is a single replica by design. Fresh joiners
   need it up to bootstrap; already-joined nodes maintain their peer mesh.

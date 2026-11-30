@@ -1,0 +1,10 @@
+# test-files planned=4
+classified lane ordinary: 3 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+ok test/control-plane/node-lifecycle-publication.test.js (117 assertions, 1510ms)
+ok test/config/configuration-manager.test.js (94 assertions, 2055ms)
+ok test/query/service-lifecycle-sql-control-surface.test.js (21 assertions, 2773ms)
+# test-files total=3 pass=3 fail=0 assertions=232
+classified lane external-toolchain: 1 file(s), jobs=1
+ok test/service/q2-call-selector-typed-parameter-narrowing.test.js (4 assertions, 29583ms)
+# test-files total=1 pass=1 fail=0 assertions=4

@@ -1,0 +1,1 @@
+{"status":"PASS","assertions":8,"claims":["package parsing/formatting","valid literal digest and tag-only refusal","original placeholder digest rejected","OCI formatter returns result object","registry refusals lack auditInfo"]}

@@ -9,10 +9,12 @@ land on is [rebalancing](process-rebalancing.md).
 
 ## The unit of replication
 
-Every partition is a Raft consensus group. Current placement policy uses odd
-replica counts (three by default, with its minimum floor from
-`POLICY_DEFAULT.MIN_REPLICA_COUNT`) so an added voter improves failure tolerance
-instead of only raising the write quorum. Consensus runs through the semantic
+Every partition is a Raft consensus group. Application partition creation
+defaults to three replicas. The configuration admits one or an integer of at
+least three; table policy has its own minimum/maximum safety constraints, and
+the persisted partition target is authoritative. Odd voter counts offer the
+usual Raft quorum efficiency, but the source does not impose an odd-only
+partition-target contract. Consensus runs through the semantic
 Raft operation port backed by the vendored raft-rs/WASM runtime
 ([`partition-service-core-base.js`](../src/partition/partition-service-core-base.js));
 there is no alternate consensus backend selection or provider injection. Each
@@ -292,9 +294,12 @@ trigger an election while it catches up.
 
 ### Stage 4 — Promoted; group healthy again
 
-Promotion requires a **current leader's progress proof** after the initial
-time-based scheduling delay (30 s; 5 s for priority control-plane partitions,
-re-polled every second) and local voter-count safety checks. The partition
+Promotion requires a **current leader's progress proof** and local voter-count
+safety checks. The initial check and deferred rechecks use
+`learnerCatchUpCheckIntervalMs` (one second by default). Visibility of the
+learner's own service row or an advance of the published membership epoch can
+wake the same single-flight check immediately. There is no fixed 30-second
+or priority-only 5-second promotion wait in this path. The partition
 requests that proof from its discovered leader, and the leader grants it only
 when the learner's match index reaches the safe promotion index, derived from
 the committed index, for the current term and membership epoch.
@@ -307,9 +312,13 @@ does not authorize promotion. The implementation owners are
 `src/partition/partition-service-learner-promotion-methods.js` and
 `src/raft/learner-promotion-progress.js`.
 
-Learner mode is not universal either: replicas created during fresh bootstrap,
-or when no viable leader row is visible, start as voters and skip the learner
-phase entirely.
+The validated bootstrap membership stamp determines the creation mode. A
+`GENESIS` stamp names founders for a new group; a `COMMITTED` stamp joins the
+existing group as a learner. A missing leader row does not authorize new voter
+membership. `resolveStampedBootstrapMembership` in
+`src/node/replica-handler-committed-membership-methods.js` owns that decision;
+an existing durable native record remains authoritative when restoring a
+replica.
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%
@@ -381,7 +390,9 @@ The operation lifecycle itself is owned by `RebalanceCoordinator`; see
 
 ## What this means when you build on it
 
-- **Replica count is a durability/latency trade, and it must stay odd.**
+- **Replica count is a durability/latency trade.** Use the declared partition
+  target and the committed voter configuration for their separate purposes;
+  an odd voter count offers efficient majority quorums.
 - **A write is acknowledged after majority commit,** so a minority partition
   cannot accept writes — intended behaviour, not something to route around.
 - **Do not build a second notification channel.** A component that needs to know

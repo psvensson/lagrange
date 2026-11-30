@@ -1,0 +1,13 @@
+system-contract-check: ok
+Checked files: 11
+- architecture/contracts/active-gate-convergence.md
+- architecture/contracts/authority-and-recovery.md
+- architecture/contracts/core-system-logic.md
+- architecture/contracts/message-group-committed-learner-origin.md
+- architecture/contracts/message-group-learner-delivery-lifetime.md
+- architecture/contracts/message-group-learner-outcome-recording.md
+- architecture/contracts/message-group-learner-promotion.md
+- architecture/contracts/message-group-registered-learner-read.md
+- architecture/contracts/quest-lifecycle.md
+- architecture/contracts/readiness-handoff-liveness.md
+- architecture/contracts/rolling-restart-rebalancer-handoff.md

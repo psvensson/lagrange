@@ -29,7 +29,9 @@ The feature is wired through `LatencyTopologySetup` and has single owners:
 4. `LatencyTreeService` - derived in-memory routing order from topology tables
 5. `CDCGroupPropagationService` - grouped fanout orchestration
 
-Final CDC apply remains owned by `MessageGroupService.applyCDCEvent`.
+Final CDC apply remains with the message-group owner. The durable propagation
+wave submits the ordered event vector through `MessageGroupService.applyCDCBatch`;
+single-event forwarding also has an `applyCDCEvent` entry.
 
 ## Metadata Tables
 
@@ -66,17 +68,15 @@ Invalid values fail validation at startup/config apply time.
 3. Enable `latency.propagationMode = grouped` after topology metadata is
    stable and coordinators are routable.
 
-Rollback is immediate by setting `latency.propagationMode = safe`.
+Setting `latency.propagationMode = safe` changes the mode observed when the
+propagation owner next builds a plan; it does not revoke an already captured
+wave or declare its outstanding targets complete.
 
 ## Diagnostics
 
-Admin meta actions:
-
-1. `listLatencyGroups`
-2. `listInterGroupLatencies`
-3. `getCacheDump` (includes topology tables)
-
-Equivalent SQL checks:
+The current local admin service dispatcher exposes `executeQuery` and
+`getCacheDump`. The cache dump includes the topology tables. Run the following
+ordinary SQL through the admin query surface to inspect their rows:
 
 ```sql
 SELECT * FROM latency_groups ORDER BY group_id;
@@ -85,6 +85,11 @@ SELECT node_id, latency_group_id, latency_assignment_state, last_latency_check_a
 FROM nodes
 ORDER BY node_id;
 ```
+
+`listLatencyGroups` and `listInterGroupLatencies` exist as internal SQL builders
+in `src/admin/admin-meta-command-handlers.js`; they are not registered operations
+in the current `ADMIN_SERVICE_ENVELOPE_HANDLER` dispatcher in
+`src/admin/admin-websocket-api-base.js`.
 
 Bootstrap diagnostics:
 
@@ -102,5 +107,9 @@ that event and logs/records a fallback reason. Typical reasons:
 3. coordinator address unavailable in `services`
 4. message router unavailable
 
-Correctness is preserved because safe mode still delegates to the canonical CDC
-apply owner path.
+Both modes use the canonical durable CDC apply path. A fallback label does not
+prove completion: a missing router/address, failed delivery, or missing required
+receipt leaves the target uncovered and returns a typed unknown or backpressure
+outcome. The source owner retains that delivery obligation. See
+`src/topology/cdc-group-propagation-durable-delivery.js` and
+`src/topology/cdc-group-propagation-durable-plan.js`.

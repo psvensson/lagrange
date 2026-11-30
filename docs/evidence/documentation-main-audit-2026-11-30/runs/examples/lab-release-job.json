@@ -1,0 +1,20 @@
+{
+  "name": "lab-release-job",
+  "command": [
+    "node",
+    "examples/lab-cluster-smoke/build-lab-job.js",
+    "--profile",
+    "release-0.2.6-smoke",
+    "--nodes",
+    "3",
+    "--allow-wildcard-rest-bind",
+    "--pretty"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026582.4489603,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 0.128,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-release-job.log"
+}

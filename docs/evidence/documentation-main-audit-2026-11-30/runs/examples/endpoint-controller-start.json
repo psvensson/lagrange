@@ -1,0 +1,20 @@
+{
+  "name": "endpoint-controller-start",
+  "command": [
+    "npm",
+    "run",
+    "start:endpoint-sync"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {
+    "ENDPOINT_SYNC_ADMIN_STREAM_URL": "ws://my-node:8081/api/admin/stream",
+    "ENDPOINT_SYNC_TARGET_NAMESPACE": "endpoint-sync",
+    "ENDPOINT_SYNC_LEASE_NAMESPACE": "endpoint-sync"
+  },
+  "startedUnix": 1796026462.3553836,
+  "timeoutSeconds": 120,
+  "outcome": "audit-timeout",
+  "exitCode": -15,
+  "durationSeconds": 120.079,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-controller-start.log"
+}

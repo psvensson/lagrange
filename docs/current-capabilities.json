@@ -137,8 +137,8 @@
     "generalProductionSupport": "unsupported"
   },
   "evidence": {
-    "publicCodeFirstDemo": "single_node_two_partition_functional_proof",
-    "multiNodeDataLocalComparison": "three_node_local_code_first_call_binding",
+    "publicCodeFirstDemo": "Single-node, two-partition harness retained; current-main live audit blocked by network-interface restrictions",
+    "multiNodeDataLocalComparison": "Five local Lagrange node processes with three service replicas; top-N candidate-budget correctness defect reproduced; live audit blocked by Docker",
     "sqliteSnapshotLiveRebuild": "active_raft_rs_compaction_and_catchup_suites",
     "publicPathScaleBenchmark": "not_available"
   },
@@ -146,17 +146,17 @@
     {
       "id": "partition-key-resolution",
       "area": "Query routing",
-      "summary": "Production partition narrowing effectively requires a key column named id; other predicates may scatter to every partition."
+      "summary": "Partition routing resolves declared partition-key columns and schema types. Usable predicates may narrow the selected partitions; unsupported predicates or predicates on other columns may scatter."
     },
     {
       "id": "partition-key-comparison",
       "area": "Query routing",
-      "summary": "Unified UTF-8 byte-order (BINARY) key comparison across split keys and routing keys ensures consistent placement and query routing, failing closed on unsupported mixed-type key comparisons."
+      "summary": "Partition routing and split boundaries share typed key comparison: numbers compare numerically, text uses UTF-8 byte order, and binary/composite keys use the corresponding structural comparison. Unsupported mixed-type comparisons fail closed."
     },
     {
       "id": "secondary-indexes",
       "area": "Indexes",
-      "summary": "Partition-local B-tree secondary indexes (CREATE INDEX / DROP INDEX) are created and maintained per partition SQLite database via IndexService to accelerate local partition scans, while global secondary indexes across partitions are unsupported and secondary indexes do not narrow cross-partition routing (queries without id still scatter)."
+      "summary": "Partition-local B-tree secondary indexes (CREATE INDEX / DROP INDEX) are created and maintained per partition SQLite database via IndexService. Global secondary indexes are unsupported; secondary indexes accelerate local scans but do not independently narrow cross-partition routing."
     },
     {
       "id": "sql-write-outcome-unknown",
@@ -271,7 +271,7 @@
     {
       "id": "external-cdc-user-tables",
       "area": "Streaming & CDC",
-      "summary": "Live-query subscriptions over Admin WebSocket are active, while external CDC consumption on user tables (subscribeTable, subscribeTables, and CDCManager user-table streaming) remains disabled and unsupported in the initial stable core (CDC_EVENT_STREAM_DISABLED, Decision D2); internal replicated projection and message-group CDC obligations operate through the internal durable occurrence ledger. Evidenced in docs/migration.md, architecture/postgres-wire.md, and src/cdc/cdc-integration-service.js."
+      "summary": "Live-query subscriptions over Admin WebSocket are implemented. The retired subscribeTable / subscribeTables consumer methods and CDC_EVENT_STREAM_DISABLED error are not current public APIs. Internal replicated projection and message-group CDC obligations use their durable occurrence ledger; no general external CDC connector is claimed."
     },
     {
       "id": "node-transport-security",
@@ -307,6 +307,16 @@
       "id": "public-transaction-unknown-outcome",
       "area": "Transactions",
       "summary": "Public PostgreSQL-wire callers have no general idempotency-key/retry contract. A timeout or lost reply can leave COMMIT outcome unknown; do not infer rollback or retry an ambiguous mutation blindly."
+    },
+    {
+      "id": "service-authoring-entrypoints",
+      "area": "Service authoring",
+      "summary": "The Fetch/Hono scaffold is selected explicitly with service init --framework hono and emits service-cell-v2. The default CLI scaffold and several checked-in demos still use the older handlers descriptor contract. Production currently accepts both: requireSuccessorArtifact is an opt-in guard that production startup does not enable. The Hono scaffold host test exercises an unused older handler, so it does not verify the Fetch application."
+    },
+    {
+      "id": "service-build-relative-path",
+      "area": "Service tooling",
+      "summary": "service build currently needs an absolute project path, for example service build \"$PWD\". The relative path in the generated npm build script reaches esbuild as a non-absolute working directory and is rejected. Generation and actual component builds with absolute paths passed the source audit."
     }
   ]
 }

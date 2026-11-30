@@ -1,6 +1,6 @@
 # TiDB/Lagrange paired benchmark owner - implementation sequence item 10
 
-Status: required next step after the Lagrange OLTP adapter
+Status: acceptance contract for the paired owner; executable profile identities are recorded below
 
 This document is the acceptance contract for item 10 of
 `tidb-reference-scenarios.md`: the open-loop paired comparison owner.
@@ -13,17 +13,25 @@ and durable success.
 
 ## Scenario A semantic-equivalence gate
 
-The first Scenario A paired owner must explicitly account for the current
-transaction-model difference discovered while implementing the Lagrange OLTP
-adapter:
+The Scenario A paired owner must explicitly account for the transaction and
+adapter modes used by each run:
 
 - the TiDB SQL form uses ordinary transactional locking statements such as
   `SELECT ... FOR UPDATE` where appropriate;
-- Lagrange currently provides epoch-based snapshot isolation with
-  read-your-own-writes and first-committer-wins write-conflict detection at
-  prepare;
-- the current Lagrange PostgreSQL SELECT AST does not retain `FOR UPDATE` as a
-  distinct locking semantic.
+- the Lagrange adapter's default `snapshot-write-conflict` mode strips the
+  canonical workload's `FOR UPDATE` suffixes and records that translation; it
+  relies on snapshot visibility and write-conflict detection;
+- current Lagrange source also parses and executes a constrained native
+  `SELECT ... FOR UPDATE` path, requiring an explicit transaction and the supported
+  query shape. The adapter can select `native-for-update`, but that mode's name
+  alone is not proof that a run met the locking contract.
+
+The executable owners are the
+[adapter and its translation audit](../../test/distributed/reference-client/lagrange-oltp-adapter.js),
+[locking-read grammar](../../src/query/sql-locking-read-grammar.js), and
+[locking-read execution](../../src/query/sql-locking-read-execution.js). The earlier
+absence of a locking AST was a historical implementation constraint, not the
+current parser boundary.
 
 The benchmark must therefore compare required externally observable semantics,
 not claim identical locking mechanisms.
@@ -75,10 +83,12 @@ The shared outcome vocabulary is `committed`, `serialization_conflict`, and
 class. Ambiguous commit, disconnect before an unambiguous commit acknowledgement,
 and transport timeout are terminal failures.
 
-Profile v1 has no benchmark-injected per-request deadline. Requests are allowed to
-drain and the SLO is applied to the resulting latency distribution rather than
-turning an individual slow request into a timeout. Adding a request deadline is a
-semantic change and requires a new semantic-profile identity.
+Neither registered semantic profile has a benchmark-injected per-request deadline.
+The SLO is applied to the resulting latency distribution rather than turning an
+individual slow request into a timeout. The run-level watchdog in the open-loop
+owner can stop issuing and retain unresolved requests; that is separate from a
+per-request deadline. Adding a request deadline is a semantic change and requires
+a new semantic-profile identity.
 
 The profile also owns success invariants for every canonical transaction family:
 new-order, payment, order-status, delivery, and stock-level. These invariants are
@@ -103,7 +113,7 @@ The paired owner must:
 - fail closed on an unclassified conflict or ambiguous commit;
 - prevent a retry policy change after results are observed.
 
-### Preregistered Scenario A retry profile v1
+### Preregistered Scenario A retry profiles
 
 The paired Scenario A retry policy is fixed by
 `test/distributed/harness/oltp-paired-retry-owner.js`. The current policy is
@@ -122,7 +132,6 @@ one PostgreSQL `new_order` that ended with a terminal `40P01`) stay published
 under v1; the campaign manifest pins v2 from attempt r9 on. Both policies
 share:
 
-- policy identity: `scenario-a-retry-v2` (current);
 - at most three retries after the first attempt;
 - deterministic backoff: 5 ms, 10 ms, then 20 ms;
 - the request clock starts at the intended open-loop issue time and is never
@@ -141,10 +150,12 @@ The offered-load scheduler and request-clock accounting belong to
 `test/distributed/harness/oltp-open-loop-step-owner.js`. They are shared by both
 systems and sit above the database adapters and the retry owner.
 
-### Preregistered Scenario A open-loop profile v1
+### Preregistered Scenario A open-loop profiles
 
-The first open-loop profile has identity `scenario-a-open-loop-v1` and fixes the
-following semantics:
+The current open-loop profile is `scenario-a-open-loop-v2`. It supersedes
+`scenario-a-open-loop-v1` by consuming typed attempt outcomes and retaining
+`unissued` and `unresolved` accounting when a run-level watchdog stops the run.
+The owner fixes the following semantics:
 
 - issue times are generated from a fixed-rate schedule before results are known;
 - an operation's intended issue time is never delayed to wait for a prior
@@ -157,9 +168,9 @@ following semantics:
 - request latency starts at the intended issue time, so scheduler lag, worker
   queueing, database execution, retry attempts, and retry backoff all remain in
   the same request-clock sample;
-- headline `latency` summarizes successful/committed requests only;
-  `attemptLatency` separately summarizes every attempted request so failures
-  cannot disappear from the evidence;
+- headline `latency` summarizes committed requests only;
+  `attemptLatency` separately summarizes completed issued requests, including
+  failures; unresolved and unissued requests remain explicit accounting states;
 - a failed request remains an explicit failed record and cannot improve the
   success count or headline latency sample;
 - the scheduled step window covers one full issue interval per offered request;
@@ -169,6 +180,8 @@ following semantics:
   request completed before the nominal step end;
 - any drain beyond the scheduled issue window is recorded explicitly as
   `drainOverrunMs`;
+- a run-level watchdog stops issuing within its bound and still produces a
+  summary, retaining work that was not issued or did not resolve;
 - a scheduler implementation that returns before an intended issue time fails
   closed rather than issuing early.
 
@@ -183,14 +196,18 @@ The counter-balanced sweep plan belongs to
 workload, dataset, semantic, retry, open-loop, and topology-view owners; it must
 not invent parallel definitions of those concerns.
 
-### Preregistered Scenario A paired sweep profile v1
+### Preregistered Scenario A paired sweep profiles
 
-The first sweep-planning profile has identity `scenario-a-paired-sweep-v1`.
-Every plan must explicitly preregister:
+The current executable planner has identity `scenario-a-paired-sweep-v2`. It supersedes
+the two-system `scenario-a-paired-sweep-v1` by accepting the compared systems explicitly
+and rotating their recorded order. The registered comparison identities are `tidb-tikv`,
+`lagrange`, and `postgresql`; a plan selects at least two distinct systems.
+Every current plan must explicitly preregister:
 
 - architecture-native or matched-total-budget comparison view;
 - a strictly increasing offered-rate curve with at least two points;
-- an even number of paired repetitions, at least two;
+- paired repetitions in a positive multiple of `lcm(number of systems, 2)`
+  (at least two for two systems, six for three systems);
 - p99 latency SLO and maximum allowed error rate; and
 - the canonical OLTP workload options.
 
@@ -202,11 +219,15 @@ correctness semantics inside the immutable sweep identity.
 
 Counter-balancing is deterministic:
 
-- odd-numbered repetitions traverse offered rates upward and run TiDB/TiKV first
-  within each rate pair;
-- even-numbered repetitions traverse rates downward and run Lagrange first;
-- with an even repetition count, every offered rate therefore has each system
-  first equally often.
+- odd-numbered repetitions traverse offered rates upward;
+- even-numbered repetitions traverse rates downward;
+- each repetition rotates the caller's recorded system order by one position;
+- the required repetition count gives each system the first position equally
+  often and balances both rate directions.
+
+The original v1 planner used TiDB/TiKV first on odd repetitions and Lagrange first
+on even repetitions. Retained v1 records describe that historical plan; their
+identities and evidence are not rewritten as v2 results.
 
 Every system/rate run starts from a freshly prepared copy of the same
 deterministic dataset and executes the same canonical warm-up before timed

@@ -1,0 +1,17 @@
+{
+  "name": "request-and-portability-example-contract-tests",
+  "command": [
+    "node",
+    "--test",
+    "test/examples/minimal-deployment-request-binding-example.test.js",
+    "test/examples/js-request-binding-example.test.js",
+    "test/examples/dockerized-pg-client-compatibility-example.test.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027588.8314073,
+  "timeoutSeconds": 60,
+  "exitCode": 0,
+  "durationSeconds": 0.771,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/request-and-portability-example-contract-tests.log"
+}

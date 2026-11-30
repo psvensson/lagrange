@@ -1,0 +1,31 @@
+Source oversized-file ratchet: 0/21 over 800 lines.
+Test oversized-file ratchet: 0/21 over 1500 lines.
+Per-file size comparison base: 8ad333ff95396d243c1464a3e14455f2f39435e9
+Scanned 7 JavaScript files
+Found 0 hot-path diagnostics violations
+Matched 25 inherited hot-path diagnostics baseline violations
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+Scanned 1 JavaScript files
+Found 0 new literal-guideline violations
+Matched 12 inherited literal-guideline baseline violations
+Scanned 1 JavaScript files
+Found 0 decision-boundary guideline violations
+Matched 0 inherited decision-boundary baseline violations
+Scanned 0 JavaScript files
+Found 0 ambient-intrinsic call violations
+Matched 0 inherited ambient-intrinsic baseline violations
+Scanned 0 JavaScript files
+Found 0 silent catch violations
+Matched 0 inherited silent-catch baseline violations
+Promoted to ESLint (audited there, not here): state_read_defaults, value_or_promise_then_checks
+Scanned 0 JavaScript files
+Found 0 navigability violations
+Matched 0 inherited navigability baseline violations
+Scoped complexity ratchet: 1 violation(s) in 1 target(s) (threshold: 12).
+scripts/check-current-capabilities.js:185:1 Function 'checkCurrentCapabilities' has a complexity of 35. Maximum allowed is 12.
+Saved complexity report to test-output/analysis/complexity-scoped.json.
+Public documentation is em-dash free.
+pre-commit: refreshing generated test metadata
+pre-commit: regenerating comparative benchmark artifacts from admitted observations
+benchmark history append-only: clean
+comparative-benchmark-recompute: PASS

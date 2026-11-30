@@ -1,0 +1,6 @@
+{
+  "encoding": "utf8-text-as-json",
+  "originalSha256": "e84250588f14b5ad67b81ad7082f69538bc73b23d469490793874ddf9011b667",
+  "originalBytes": 526,
+  "text": "npm warn Unknown env config \"http-proxy\". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.\n\n> lagrange-server@0.4.2 test:documentation-current-state\n> node scripts/run-documentation-current-state-scenario.js documentation-current-state-contract\n\ndocumentation-current-state-contract: PASS \u2014 1/1 guard files green (check-documentation-current-state.test.js=41/41)\nreport: test-output/reports/documentation-current-state-contract-2026-11-30T08-13-02-242Z.report.json\n"
+}

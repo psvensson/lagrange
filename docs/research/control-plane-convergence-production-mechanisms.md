@@ -1,4 +1,14 @@
+---
+audience: human
+documentClass: evidence
+---
+
 # Control-plane truth convergence: how production systems avoid the "physically healthy, authoritatively stale" failure
+
+> Historical research context from the August 2026 convergence investigation.
+> Its problem statements and external comparisons are not a current-source
+> capability declaration. Use [current owner maps](../../architecture/current-owner-maps.md)
+> and [capabilities](../current-capabilities-and-limitations.md) for current behavior.
 
 **Context.** Lagrange's failure class: physical placement is correct (raft group 3/3, leaders elected), but the *authoritative control-plane read* of membership / replica role / partition leader-ownership is stale, because control-plane rows are written and read through a single leader-funneled path (one write-leader node; non-leaders defer ~3000 times; new-replica role rows fail to persist through the funnel under load). Downstream consumers (deficit detector, planning gate, placement fence) then act on phantom state: "2<3 replicas" against a healthy 3/3 group, "missing active leader" for minutes.
 

@@ -23,6 +23,7 @@ CLI or PostgreSQL client
 The lifecycle grammar is:
 
 ```sql
+PUBLISH SERVICE ARTIFACT $1;
 INSTALL SERVICE $1;
 UPGRADE SERVICE $1;
 REMOVE SERVICE $1;
@@ -30,6 +31,7 @@ SHOW SERVICE $1;
 SHOW SERVICES;
 CONFIGURE SERVICE ACCESS $1;
 CREATE BINDING $1;
+CALL BINDING $1;
 ```
 
 Mutation payloads carry the caller's requested artifact, configuration, and
@@ -40,9 +42,18 @@ diagnostics adapter, not a fallback lifecycle transport.
 
 ## Artifact Acquisition
 
+The public install/upgrade path consumes a sealed cluster-owned payload;
+callers publish bytes through `PUBLISH SERVICE ARTIFACT $1` first, then submit
+the immutable manifest and an idempotency key. It refuses `artifact_source` and
+an artifact digest without a sealed payload. Binding a WASM artifact likewise
+requires an internalized payload. These checks are owned by
+`src/service/service-lifecycle-command-owner.js` and
+`src/control-plane/owners/deployment-binding-owner.js`.
+
 [`InstallableServiceArtifactResolver`](../src/service/installable-service-artifact-resolver.js)
-is the single verification owner for remote OCI descriptors and local OCI image
-layouts. Both sources converge on the same checks:
+remains the verification owner for OCI descriptors and payloads, including its
+internal remote/local-layout acquisition helpers. Those helpers are not a
+caller-supplied install transport. Verification converges on the same checks:
 
 1. validate the external manifest;
 2. bound and parse the selected OCI descriptor;

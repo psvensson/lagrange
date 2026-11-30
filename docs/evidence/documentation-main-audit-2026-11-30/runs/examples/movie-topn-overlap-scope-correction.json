@@ -1,0 +1,11 @@
+{
+  "probe": "movie-topn-overlap-counterexample.mjs",
+  "actualResult": "Synthetic overlapping interior groups produce the wrong ranking.",
+  "scope": "OUTSIDE THE CHECKED-IN DEMO LOADER PRECONDITION. Not a second reachable current-demo defect.",
+  "evidence": [
+    "examples/service-data-affinity/lagrange-loader.js:59-67",
+    "examples/service-data-affinity/lagrange-loader.js:198-207"
+  ],
+  "correction": "The loader sorts rows by movie_id before assigning ordinal rating_id, so contiguous rating_id partitions overlap movie aggregates only at boundaries. Looking at the primary key alone incorrectly suggested arbitrary movie placement.",
+  "validFindingRetained": "movie-topn-counterexample.mjs proves candidate-budget truncation even on one ordered shard and does not rely on interior overlap."
+}

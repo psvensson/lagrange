@@ -1,0 +1,83 @@
+Usage: node docs/benchmarks/cloud/run-comparative-benchmarks.mjs [options]
+
+Options:
+  --execution-target <lab|gcp>  Where the campaign runs (default: lab)
+                                lab: hosts from the registered lab inventory
+                                (node scripts/lab.js), locked per host
+  --load-generator <name>       lab only: the registered harness host that runs the
+                                workload; refused, never substituted, if ineligible
+                                (default: chosen after the data hosts)
+  --hosts <ip,...>              gcp only: 3 data hosts first, load generator last
+  --ssh-hosts <ip,...>          gcp only: external SSH addresses matching --hosts
+  --ssh-user <user>             gcp only: SSH user (default: $SSH_USER)
+  --ssh-key <path>              gcp only: SSH private key
+  --client-checkout <path>      gcp only: checkout on the load generator, at this commit
+  --client-node <path>          gcp only: Node >= 22 on the load generator (default: node)
+  --vm-image-family <f>, --vm-image-project <p>, --vm-boot-disk-size <s>,
+  --vm-boot-disk-type <t>, --vm-firewall-allow <rules>
+                                with --provision, all required: how the hosts were
+                                created (provision-gcp.sh prints each); recorded per host
+  --provision                   gcp only: place every image each role runs, the harness
+                                commit in --client-checkout (absolute) and the reference
+                                client's npm cache, verify them, and exit (no campaign)
+  --targets <a,b,...>           lagrange, tidb-tikv, pg-single-primary, pg-patroni-sync-ha-rf3
+                                (default: lagrange,tidb-tikv,pg-single-primary)
+  --profile <smoke|capacity|research>
+                                smoke (default): one run per arm, not a comparison;
+                                capacity: the counter-balanced paired sweep;
+                                research: one run per target on a fresh deployment,
+                                never admissible, never in the published store;
+                                needs --storage-root and a passed semantic gate
+  --substrate <kind>            research only, lab: lab-multi-host (default; three
+                                separate lab hosts, one node each, the load generator
+                                on a fourth machine) or lab-single-host (a first look:
+                                three nodes on one lab host on a campaign Docker
+                                bridge, the load generator on that host; needs
+                                --single-host). --execution-target gcp is gcp-same-zone.
+  --single-host <name>          with --substrate lab-single-host: the registered lab host
+  --formation-wait-seconds <n>  research only: the formation readiness deadline of the plan, in
+                                whole seconds, 1 to 1800 (default: the shared comparative
+                                deadline); recorded in the manifest and each run
+  --trials <n>                  research only: consecutive trials on one retained deployment
+                                group (integer >= 1, default: 1)
+  --strategies <id1,id2,...>    research only: comma-separated runtime strategy identifiers
+                                applied across trials in the retained deployment group
+  --offered-rate-per-sec <n>,   research only: open-loop offered rate per second (> 0)
+  --offered-rate <n>
+  --workers <n>,                research only: concurrent OLTP client workers (integer >= 1)
+  --concurrency <n>
+  --measured-operations <n>,    research only: total measured operations across workers
+  --sample-size <n>             (must be divisible by workers; mutually exclusive with
+                                --measurement-operations-per-worker)
+  --measurement-operations-per-worker <n>
+                                research only: measured operations per worker (integer >= 1)
+  --warmup-operations-per-worker <n>
+                                research only: warmup operations per worker (integer >= 0)
+  --product-commit <sha>        research only: the full 40-hex commit of the product source
+                                the image under test was built from (default: the harness
+                                checkout); its source fingerprint and version become the
+                                expectation, the booted fingerprint must still match it
+                                exactly; refused with --lagrange-version, --lagrange-revision
+                                and --lagrange-src-fingerprint
+  --campaign-id <id>            Campaign id (default: generated)
+  --storage-root <path>         Host directory for product data volumes; without it
+                                data lives in the container layer (smoke only)
+  --lagrange-image <ref>        Lagrange image (default: psvensson/lagrange:0.4.0);
+                                publishable runs need repo@sha256:<digest>
+  --lagrange-image-content <sha256>
+                                SHA256 of the ordered RootFS diff_ids. At least one data
+                                host must resolve --lagrange-image. Every host must hold
+                                that exact image config and match the layer digest.
+  --lagrange-version <v>        Product version the image must report (needed for a digest)
+  --lagrange-revision <sha>     org.opencontainers.image.revision the image must carry
+  --raw-observations <path>     Append-only record store
+                                (default: data/tidb-comparison/raw-observations.ndjson;
+                                research: test-output/research-sessions/<campaign-id>/
+                                raw-observations.ndjson)
+  --output <path>               Campaign summary JSON
+  --lock-wait-minutes <n>       Bounded wait for each lab host lock (default: 30)
+  --dry-run                     Print the manifest and the hosts it would lock (lab: the
+                                fleet is discovered as for a live run)
+  --from-recorded-facts         With --dry-run: plan from the inventory's recorded facts,
+                                without probing the fleet
+  --help                        Show this help

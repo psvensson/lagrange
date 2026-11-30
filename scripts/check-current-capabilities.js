@@ -37,6 +37,7 @@ const DEFAULT_REPLICA_COUNT_MISMATCH =
   'default replica count does not match partition creation configuration';
 const CHART_VALUES_PATH = 'charts/lagrange-node/values.yaml';
 const PARTITIONING_ARCHITECTURE_PATH = 'architecture/process-partitioning.md';
+const PARTITION_RESOLVER_PATH = 'src/query/partition-resolver.js';
 const REPLICATION_ARCHITECTURE_PATH = 'architecture/process-replication.md';
 const SNAPSHOT_CADENCE_PATH = 'src/partition/partition-snapshot-cadence.js';
 const PARTITION_CONSTRUCTOR_PATH = 'src/partition/partition-service-core-base.js';
@@ -57,6 +58,7 @@ const CHECKED_FILE_PATHS = Object.freeze([
   PORTABILITY_PATH,
   CHART_VALUES_PATH,
   PARTITIONING_ARCHITECTURE_PATH,
+  PARTITION_RESOLVER_PATH,
   REPLICATION_ARCHITECTURE_PATH,
   SNAPSHOT_CADENCE_PATH,
   PARTITION_CONSTRUCTOR_PATH,
@@ -90,6 +92,13 @@ const EXPECTED_STATUS = Object.freeze({
 });
 
 const AUDIT_MARKER = Object.freeze({
+  DECLARED_PARTITION_KEY_OWNER: 'resolveDeclaredPrimaryKeyColumns',
+  TYPED_ROUTING_KEY_OWNER: 'compareRoutingKeys',
+  DECLARED_PARTITION_KEY_SOURCE:
+    'return resolveDeclaredPrimaryKeyColumns(tableInfo, options);',
+  TYPED_ROUTING_KEY_SOURCE: 'return compareRoutingKeys(a, b);',
+  PARTITION_ROUTING_CONTRADICTION:
+    'partition-routing evidence no longer matches declared-key and typed-comparison owners',
   NO_GLOBAL_SECONDARY_INDEX: 'no global secondary index support',
   SECONDARY_INDEX_ID: 'secondary-indexes',
   SECONDARY_INDEX_CONTRADICTION:
@@ -246,10 +255,15 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
     'Helm probe defaults do not match the canonical capability contract');
 
   const partitioning = readText(PARTITIONING_ARCHITECTURE_PATH, root);
+  const partitionResolver = readText(PARTITION_RESOLVER_PATH, root);
   addProblem(problems,
-    partitioning.includes('column named `id`') &&
-      partitioning.includes(AUDIT_MARKER.NO_GLOBAL_SECONDARY_INDEX),
-    'partition-routing limitations lost their current architecture evidence');
+    partitioning.includes(AUDIT_MARKER.DECLARED_PARTITION_KEY_OWNER) &&
+      partitioning.includes(AUDIT_MARKER.TYPED_ROUTING_KEY_OWNER) &&
+      partitioning.includes(AUDIT_MARKER.NO_GLOBAL_SECONDARY_INDEX) &&
+      !partitioning.includes('column named `id`') &&
+      partitionResolver.includes(AUDIT_MARKER.DECLARED_PARTITION_KEY_SOURCE) &&
+      partitionResolver.includes(AUDIT_MARKER.TYPED_ROUTING_KEY_SOURCE),
+    AUDIT_MARKER.PARTITION_ROUTING_CONTRADICTION);
   addProblem(problems,
     capabilities.dataAndQueries.secondaryIndexes ===
       EXPECTED_STATUS.SECONDARY_INDEXES &&

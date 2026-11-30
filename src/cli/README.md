@@ -1,198 +1,84 @@
 # Lagrange Admin CLI
 
-A terminal-based administration tool for Lagrange, inspired by K9s for
-Kubernetes. It provides real-time visibility into cluster state through the
-CDC-synchronized local cache.
-
-The command is `lagrange-admin`.
-
-## System Requirements
-
-- **Node.js**: v22.12.0 or higher
-- **Terminal**: Any terminal emulator with ANSI color support
-- **Operating System**: Linux, macOS, or Windows (with WSL recommended)
-- **Network**: WebSocket connectivity to database nodes
+`lagrange-admin` is the terminal administration client. It reads the connected
+node's system-table cache through `/api/admin/stream` and displays CDC updates.
+These observations are diagnostic projections, not an independent authority for
+cluster readiness, committed membership, or operation completion.
 
 ## Installation
 
-### From npm (recommended)
+Use Node.js 22.12.0 or later and an ANSI-capable terminal. From this checkout:
 
-```bash
-npm install -g lagrange-server
+```sh
+npm ci
+node src/cli/bin/lagrange-admin.js --help
+node src/cli/bin/lagrange-admin.js localhost:8081
 ```
 
-### From source
-
-```bash
-# Clone the repository
-git clone <repository-url>
-cd lagrange
-
-# Install dependencies
-npm install
-
-# Link the CLI globally
-npm link
-```
+Installing the `lagrange-server` package exposes the same `lagrange-admin` bin.
+The terminal client needs access to the node's admin WebSocket listener; its
+default port is 8081. The daemon's `ADMIN_WS_PORT` setting can change that port.
 
 ## Quick Start
 
-### Connect to a Node
-
-```bash
-# Connect to a specific node
+```sh
 lagrange-admin localhost:8081
-
-# Start with address prompt
-lagrange-admin
-
-# Connect in read-only mode (SELECT queries only)
 lagrange-admin --read-only localhost:8081
+LAGRANGE_NODE_ADDRESS=localhost:8081 lagrange-admin
 ```
 
-### Basic Navigation
+With no address or `LAGRANGE_NODE_ADDRESS`, the client connects to
+`localhost:8081`. It does not prompt for an address. Supported startup options
+are `--help`/`-h`, `--version`/`-v`, and `--read-only`.
 
-Once connected, use these keys to navigate:
-
-| Key | Action |
-|-----|--------|
-| `0-9` | Switch between views (Nodes, Replicas, Tables, Services, etc.) |
-| `↑/↓` | Navigate rows |
-| `Enter` | Drill down into selected item |
-| `Escape` | Go back / Cancel |
-| `/` | Enter filter mode |
-| `:` | Enter command mode |
-| `?` | Show help |
-| `q` | Quit |
-
-### Views
+## Views
 
 | Key | View | Description |
-|-----|------|-------------|
-| `1` | Nodes | Cluster nodes with resource usage |
-| `2` | Replicas | Replica membership and role details |
-| `3` | Tables | Database tables with metadata |
-| `4` | Partitions | Table partitions and replicas |
-| `5` | Message Groups | Communication infrastructure |
-| `6` | SQL | Interactive SQL query interface |
-| `7` | Logs | System logs with filtering |
-| `8` | Config | System configuration |
+| --- | --- | --- |
+| `1` | Nodes | Observed nodes and resource information |
+| `2` | Replicas | Replica membership, role, and readiness |
+| `3` | Tables | Table metadata and partition counts |
+| `4` | Partitions | Partition ranges and replicas |
+| `5` | Message Groups | Message-group observations |
+| `6` | SQL | Administrative SQL query input and results |
+| `7` | Logs | System logs and the internal log subscription |
+| `8` | Config | Cluster configuration values |
 | `9` | Contexts | Function execution contexts |
-| `0` | Services | Running services across nodes |
+| `0` | Services | Logical services and their observed replicas |
 
-Replica-operation workflow history is available as an Operations drill-down
-from replica and partition details; it is not a numbered top-level view.
+Replica-operation history is an Operations drill-down, not a numbered view.
+Use arrows to move, `Enter` to follow a supported drill-down, `/` to filter,
+`:` for commands, `d` for details, `r` to request a fresh cache dump, `?` for
+help, and `q` to quit. In the SQL input, use **Ctrl+X** or the Execute button.
 
-## Configuration
+## Current Boundaries
 
-Configuration is loaded from `~/.lagrange-admin/config.json`:
+The live terminal entrypoint does not load `~/.lagrange-admin/config.json` or
+apply `ConfigManager` overrides. `--refresh`, `--view`, `--monochrome`, custom
+keybindings, and `LAGRANGE_REFRESH_INTERVAL` are therefore not supported CLI
+configuration. A flag's following value can instead be mistaken for the node
+address. Start with the supported options above.
 
-```json
-{
-  "refresh_interval": 2000,
-  "default_view": "nodes",
-  "color_scheme": "default",
-  "read_only_mode": false
-}
-```
+`--read-only` rejects SQL whose first word is not `SELECT` and disables the
+client's configuration and node-management mutations. It is a client-side guard,
+not a replacement for server authorization.
 
-### Environment Variables
+The terminal's SQL pane sends ordinary admin query messages. The separate
+live-query manager is used by the Logs view; its existence does not establish
+a general application-table CDC or `LIVE SELECT` workflow in this pane. See
+[Live Query Data Plane](../../architecture/live-query-data-plane.md) for the
+broader contract and proof boundary.
 
-| Variable | Description |
-|----------|-------------|
-| `LAGRANGE_NODE_ADDRESS` | Default node address to connect to |
-| `LAGRANGE_REFRESH_INTERVAL` | Refresh interval in milliseconds |
-
-### Command-Line Arguments
-
-```bash
-lagrange-admin [options] [node-address]
-
-Options:
-  -h, --help       Show help message
-  -v, --version    Show version information
-  --read-only      Enable read-only mode (SELECT queries only)
-  --monochrome     Use monochrome color scheme
-  --refresh <ms>   Set refresh interval
-  --view <name>    Start with specific view
-```
-
-## Basic Usage Examples
-
-### Filtering Data
-
-Press `/` to enter filter mode, then type your filter pattern:
-
-```
-/node-1        # Filter to items containing "node-1"
-/failed        # Show only failed items
-```
-
-### Using Commands
-
-Press `:` to enter command mode:
-
-```
-:connect localhost:8081    # Connect to different node
-:goto tables               # Switch to tables view
-:filter error              # Apply filter
-:sort status desc          # Sort by status descending
-:refresh                   # Force cache refresh
-:help                      # Show help
-:quit                      # Exit application
-```
-
-### SQL Queries
-
-In the SQL view (`6`), enter queries and press `Ctrl+Enter` to execute:
-
-```sql
-SELECT * FROM users WHERE status = 'active';
-INSERT INTO logs (message) VALUES ('test');
-```
-
-### Live Queries
-
-> **Note (`0.2.x` status):** External user-table live query / CDC event
-> streaming (`LIVE SELECT` on user tables) is disabled and unsupported in
-> `0.2.x` (`CDC_EVENT_STREAM_DISABLED`, scheduled for `0.3`). System-table cache
-> synchronization and internal logs streaming remain active.
-
-Use `LIVE SELECT` to stream real-time changes:
-
-```sql
-LIVE SELECT * FROM orders WHERE status = 'pending';
-```
-
-Live query controls:
-- `p` - Pause/Resume streaming
-- `Escape` - Cancel subscription
-
-## Troubleshooting
-
-### Connection Issues
-
-1. Verify the node address is correct and accessible
-2. Check that the node's admin API is running
-3. Ensure WebSocket connections are not blocked by firewall
-
-### Display Issues
-
-- If colors don't display correctly, try `--monochrome` mode
-- Ensure your terminal supports ANSI escape codes
-- Resize terminal if layout appears broken
-
-### Performance
-
-- Use filters to reduce displayed data
-- Pause CDC updates (`p`) when inspecting data
-- Increase refresh interval for slower connections
+`p` pauses application of incoming system-cache CDC events in this client.
+Those events are not buffered by this pause path; request a fresh cache dump
+with `r` after resuming.
 
 ## Documentation
 
-- [User Guide](./USER_GUIDE.md) - Comprehensive feature documentation
-- [Command Reference](./COMMAND_REFERENCE.md) - All commands and shortcuts
+- [User Guide](USER_GUIDE.md)
+- [Command Reference](COMMAND_REFERENCE.md)
+- [Current Capabilities And Limitations](../../docs/current-capabilities-and-limitations.md)
 
 ## License
 
-AGPL v3
+AGPL v3.

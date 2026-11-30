@@ -69,6 +69,36 @@ test('current capabilities detect drift in both raft-rs source owners', () => {
   }
 });
 
+test('current capabilities reject stale partition-routing docs and source drift', () => {
+  const driftCases = [
+    ['architecture/process-partitioning.md',
+      'resolveDeclaredPrimaryKeyColumns', 'column named `id`'],
+    ['architecture/process-partitioning.md',
+      'compareRoutingKeys', '__test_untyped_comparison__'],
+    ['src/query/partition-resolver.js',
+      'return resolveDeclaredPrimaryKeyColumns(tableInfo, options);',
+      'return [\'id\'];'],
+    ['src/query/partition-resolver.js',
+      'return compareRoutingKeys(a, b);',
+      'return String(a).localeCompare(String(b));'],
+  ];
+  for (const [relativePath, marker, replacement] of driftCases) {
+    const fixtureRoot = createFixture();
+    try {
+      const sourcePath = path.join(fixtureRoot, relativePath);
+      const source = fs.readFileSync(sourcePath, 'utf8');
+      assert.ok(source.includes(marker), `missing source marker: ${relativePath}`);
+      fs.writeFileSync(sourcePath, source.replace(marker, replacement), 'utf8');
+      const result = checkCurrentCapabilities(fixtureRoot);
+      assert.equal(result.valid, false, `${relativePath}: ${marker}`);
+      assert.match(result.problems.join('\n'),
+        /partition-routing evidence no longer matches declared-key and typed-comparison owners/u);
+    } finally {
+      fs.rmSync(fixtureRoot, {recursive: true, force: true});
+    }
+  }
+});
+
 test('generated public service status exposes one runtime-neutral API', () => {
   const document = generate();
   assert.match(

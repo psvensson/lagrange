@@ -1,0 +1,15 @@
+# test-files planned=11
+classified lane ordinary: 11 file(s), jobs=2
+thermal: unmeasurable (no sensors)
+ok test/diagnostics/transaction-telemetry-export.test.js (9 assertions, 5246ms)
+ok test/live-query/live-query-service.test.js (87 assertions, 923ms)
+ok test/index-management/index-service.test.js (98 assertions, 6291ms)
+ok test/query/locking-read-canonical-ast.test.js (157 assertions, 771ms)
+ok test/live-query/live-query-startup-wiring.test.js (12 assertions, 1267ms)
+ok test/raft/raft-rs-backend/conf-change-leader-self-removal.test.js (5 assertions, 1008ms)
+ok test/raft/raft-rs-backend/host-contract-citations.test.js (5 assertions, 314ms)
+ok test/release/version-single-source.test.js (6 assertions, 328ms)
+ok test/query/locking-read-execution-lifecycle.test.js (22 assertions, 2074ms)
+ok test/wasm-service/dependency-resolver.test.js (19 assertions, 298ms)
+ok test/wasm-service/oci-reference.test.js (28 assertions, 286ms)
+# test-files total=11 pass=11 fail=0 assertions=448

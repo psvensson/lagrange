@@ -9,7 +9,7 @@ sessions only after startup, and stops that same runtime without exiting the
 host process. The runtime handle is the only public owner that can open an
 application database; callers never provide a `SqlCore`.
 
-`src/index.js` becomes a thin daemon adapter. It alone loads `.env`, parses CLI
+`src/index.js` is a thin daemon adapter. It loads `.env`, parses CLI
 arguments, installs process listeners and the watchdog, maps startup failure to
 `process.exit`, and calls the reusable composition. The public embedded path
 never imports `src/index.js`; reusable composition never calls `process.exit` or
@@ -28,14 +28,17 @@ its own namespacing policy.
 - **EXTENDED:** the existing SQL runtime composition that mints the sole
   `SQLQueryEngine` (`src/entrypoint-runtime-admin-composition.js:325-426`) also
   mints a closure-bound application-database opener and liveness generation.
-- **EXTENDED:** the existing seed/join startup and shared shutdown choreography
-  (`src/index.js:309-408`, `519-617`) move mechanically into a reusable startup
-  owner. It returns typed outcomes plus an internal runtime handle and uses the
+- **EXTENDED:** the seed/join startup is composed by
+  `src/lagrange-runtime-startup.js`, with cleanup in
+  `src/entrypoint-runtime-shutdown-lifecycle.js`. It returns typed outcomes plus
+  an internal runtime handle and uses the
   same idempotent cleanup steps for embedded stop and daemon process signals.
-- **EXTENDED:** the side-effect-free package barrel (`src/public-api.js:1-26`)
-  exports only the public lifecycle factory, handle errors, and application
-  errors. Calling `start()` dynamically loads the reusable startup composition;
-  importing the package does not.
+- **EXTENDED:** the side-effect-free package barrel (`src/public-api.js`)
+  exports the lifecycle factory alongside the existing query, partition,
+  bootstrap, service, and other component barrels. The factory's `start()`
+  dynamically loads the reusable startup composition; importing the package
+  does not start that composition. The broad exported component surface is
+  separate from the closed application-database handle API below.
 - **NEW:** one facade owns session identity, strict input snapshots, typed error
   translation, transaction statement admission/drain, nesting refusal, and
   handle expiry. No raw SQLite or alternate planner is introduced.
@@ -71,7 +74,7 @@ node, and Raft providers are process-lifetime singletons.
 | --- | --- |
 | `SqlCore.executeQuery` (`src/query/sql-query-engine-statement-execution.js:340-472`) | Execute ordinary and transaction-control SQL with an internally owned session id. |
 | `createSqlRuntimeComposition` (`src/entrypoint-runtime-admin-composition.js:325-426`) | Bind the opener to the exact canonical engine and own its liveness generation. |
-| Seed/join startup (`src/index.js:309-408`, `519-617`) | Move into the reusable startup owner and return the runtime handle after canonical engine hydration. |
+| Seed/join startup (`src/lagrange-runtime-startup.js`) | Return the runtime handle after canonical engine hydration. |
 | Shared shutdown (`src/entrypoint-runtime-shutdown-lifecycle.js:282-383`) | Extract idempotent cleanup from the process-exiting signal wrapper so `stop()` never exits the host. |
 | Query result `{success,error,errorCode}` (`src/query/sql-query-engine-statement-execution.js:381-390`) | Translate failed results into stable public errors. |
 | Package barrel and import proof (`src/public-api.js:1-26`, `test/release/public-api-side-effect-boundary.test.js:1-19`) | Export lifecycle without daemon import/start side effects. |

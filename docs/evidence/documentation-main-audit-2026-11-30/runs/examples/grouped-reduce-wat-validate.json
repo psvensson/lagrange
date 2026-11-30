@@ -1,0 +1,15 @@
+{
+  "name": "grouped-reduce-wat-validate",
+  "command": [
+    "/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux/wasm-tools",
+    "validate",
+    "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-component.wasm"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027384.325328,
+  "timeoutSeconds": 30,
+  "exitCode": 0,
+  "durationSeconds": 0.008,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-wat-validate.log"
+}

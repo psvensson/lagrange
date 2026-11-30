@@ -1,0 +1,708 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> lagrange-server@0.4.2 start:endpoint-sync
+> node scripts/start-endpoint-sync-controller.js
+
+endpoint_sync.start {
+  namespace: 'endpoint-sync',
+  intervalMs: 5000,
+  leaderElectionEnabled: true,
+  leaseName: 'endpoint-sync-controller'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 14,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'startup',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 4,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 40,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 14,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 19,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 21,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 3,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 26,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 1,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 3,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 7,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 4,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 9,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 4,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 2,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.event.emit_failure {
+  namespace: 'endpoint-sync',
+  reason: 'ReconcileFailed',
+  error: 'request to https://kubernetes.default.svc/api/v1/namespaces/endpoint-sync/events failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.failure {
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.reconcile.summary {
+  durationMs: 22,
+  sourceRowCount: 0,
+  filteredRowCount: 0,
+  plannedExportCount: 0,
+  conflictCount: 0,
+  skippedAsFollower: false,
+  desiredServices: 0,
+  desiredEndpointSlices: 0,
+  upsertedServices: 0,
+  upsertedEndpointSlices: 0,
+  exportedEndpoints: 0,
+  deletedServices: 0,
+  deletedEndpointSlices: 0,
+  groupFailureCount: 0
+}
+endpoint_sync.run_failed {
+  trigger: 'interval',
+  namespace: 'endpoint-sync',
+  error: 'request to https://kubernetes.default.svc/apis/coordination.k8s.io/v1/namespaces/endpoint-sync/leases/endpoint-sync-controller failed, reason: getaddrinfo EAI_AGAIN kubernetes.default.svc'
+}
+endpoint_sync.stop { signal: 'SIGTERM' }

@@ -130,12 +130,33 @@ helm template endpoint-sync \
   examples/kubernetes-endpoint-sync-controller/helm/lagrange-endpoint-sync-controller
 ```
 
-## Quick start (local process)
+## Runtime prerequisites
 
-Run one controller process from this repo with in-cluster Kubernetes API auth:
+Rendering requires Helm but no cluster. Running the controller requires a
+container image you build yourself, Kubernetes API credentials, and a reachable
+admin stream. The chart's default image is a placeholder; the release pipeline
+does not publish an endpoint-sync controller image.
+
+The node chart binds admin WebSocket to `127.0.0.1` and exposes no admin
+Service. Therefore `ws://my-node:8081/api/admin/stream` from a separate controller
+Pod does not work with that default deployment. A colocated process can share
+the node's loopback network; a separate Pod needs an explicitly provisioned,
+authenticated access path. Neither sample chart creates that access path, and
+a bearer-token Secret alone does not add authentication to the node's admin
+listener. See [Security](../../docs/security.md).
+
+The controller chart also declares a metrics port, but
+`scripts/start-endpoint-sync-controller.js` does not start an HTTP metrics
+server. Enabling the chart's metrics Service does not make port 9090 serve
+metrics.
+
+## Quick start (colocated process)
+
+For a process sharing the node's network namespace **and** having in-cluster
+Kubernetes API credentials, use the node's loopback admin address:
 
 ```bash
-ENDPOINT_SYNC_ADMIN_STREAM_URL=ws://my-node:8081/api/admin/stream \
+ENDPOINT_SYNC_ADMIN_STREAM_URL=ws://127.0.0.1:8081/api/admin/stream \
 ENDPOINT_SYNC_TARGET_NAMESPACE=endpoint-sync \
 ENDPOINT_SYNC_LEASE_NAMESPACE=endpoint-sync \
 npm run start:endpoint-sync
@@ -159,12 +180,19 @@ npm run test:chart:endpoint-sync
 
 ## Install the chart
 
+This is a configuration template, not a working default connection to the node
+chart. Set the image variables to your published controller build and set
+`ENDPOINT_SYNC_ADMIN_STREAM_URL` to an access path that you have provisioned
+and tested. Only configure the token Secret when that access path validates it.
+
 ```bash
 helm upgrade --install endpoint-sync \
   examples/kubernetes-endpoint-sync-controller/helm/lagrange-endpoint-sync-controller \
   --namespace endpoint-sync \
   --create-namespace \
-  --set source.adminStreamUrl=ws://my-node:8081/api/admin/stream \
+  --set image.repository="$ENDPOINT_SYNC_IMAGE_REPOSITORY" \
+  --set image.tag="$ENDPOINT_SYNC_IMAGE_TAG" \
+  --set source.adminStreamUrl="$ENDPOINT_SYNC_ADMIN_STREAM_URL" \
   --set sync.protocolAllowList[0]=http \
   --set sync.serviceIdAllowList[0]=foo \
   --set source.auth.existingSecret.name=endpoint-sync-auth \

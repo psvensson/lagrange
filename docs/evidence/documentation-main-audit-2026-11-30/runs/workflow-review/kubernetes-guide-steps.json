@@ -1,0 +1,37 @@
+[
+  {
+    "label": "lint",
+    "command": [
+      "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64/helm",
+      "lint",
+      "charts/lagrange-node",
+      "-f",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-values.yaml"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "startedAt": "2026-11-30T08:44:08.663060+00:00",
+    "exitCode": 0,
+    "seconds": 0.167,
+    "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-lint.log"
+  },
+  {
+    "label": "render",
+    "command": [
+      "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64/helm",
+      "template",
+      "lagrange",
+      "charts/lagrange-node",
+      "-f",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-values.yaml",
+      "--set-string",
+      "image.repository=example.invalid/lagrange",
+      "--set-string",
+      "image.tag=source-8ad333ff"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "startedAt": "2026-11-30T08:44:08.830231+00:00",
+    "exitCode": 0,
+    "seconds": 0.037,
+    "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-render.log"
+  }
+]

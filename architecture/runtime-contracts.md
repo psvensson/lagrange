@@ -299,18 +299,17 @@ the `services` field-writer matrix in `architecture/control-plane.md`
 
 | Concern (table.field) | Single writer |
 | --- | --- |
-| `nodes.node_state` | `NodeLifecycleStateMachine` (owner); published via `NodeStatePublicationOwner` (NODE_STATE_UPDATE) |
+| `nodes.connection_state` and READY publication of `nodes.status` | `NodeLifecycleStateMachine` supplies local intent; `NodeStatePublicationOwner` routes it as `NODE_STATE_UPDATE`. `NodeLifecyclePublication` owns the durable CONNECTED/READY publication policy used by both routed `ReplicaDispatchService` and local heartbeat ingress. Its update writes `connection_state` and sets `status` to `active` when publishing READY. |
 | `services` replica lifecycle (`status`, `state_entered_at`, `trigger_reason`, …) | `ReplicaStateMachine` |
 | `services.raft_role` | `PartitionService` / `MessageGroupService` (distinct field owner, not the lifecycle owner) |
 | `services` identity (`service_id`, `address`, …) | service-row creation owner (`PartitionService` / `MessageGroupService`) |
 | membership publication (`control_plane_publications`) | `MembershipPublicationCoordinator` |
-| `partitions.leader_node_id`, `message_groups.leader_node_id` | the owner ROW is canonical, but no single writer component is named today — treat the row as authoritative, never reconstruct leader identity from `services.raft_role`, and assign/confirm the writer before extending this path |
+| `partitions.leader_node_id` | `PartitionService` publishes through `createLeaderNodeMutationHelper` in `src/partition/partition-service-metadata-mutation-helpers.js`, with authoritative-row compare-and-swap guards and its current leadership tenure. |
+| `message_groups.leader_node_id` | `MessageGroupService` publishes through `createLeaderNodeMutationHelper` in `src/message-group/message-group-service-metadata-publication.js`, with authoritative-row guards and leader-only publication admission. |
 
-The unnamed writer for the leader rows is a **known incomplete-owner gap**, not a
-contradiction of the one-semantic-owner-per-concern rule: the owner *row*
-exists, the owner *component* has not been cut over yet. Per that rule, this
-is recorded as an unfinished cutover here rather than papered over — assign the
-writer before extending the path.
+Both leader publishers use `AuthoritativeRowMutationHelper` and the canonical
+control-plane system-table gateway. A service/cache role observation is not an
+alternative authoritative leader row.
 
 The `services` row is the canonical example of non-overlapping field owners on one
 row: identity, lifecycle (`ReplicaStateMachine`), and `raft_role`

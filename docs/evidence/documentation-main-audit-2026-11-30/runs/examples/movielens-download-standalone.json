@@ -1,0 +1,14 @@
+{
+  "name": "movielens-download-standalone",
+  "command": [
+    "node",
+    "examples/service-data-affinity/download-movielens.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027261.6974993,
+  "timeoutSeconds": 60,
+  "exitCode": 0,
+  "durationSeconds": 0.115,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-download-standalone.log"
+}

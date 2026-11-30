@@ -1,0 +1,23 @@
+{
+  "name": "lab-release-pg-job",
+  "command": [
+    "node",
+    "examples/lab-cluster-smoke/build-lab-job.js",
+    "--profile",
+    "release-0.2.6-smoke",
+    "--nodes",
+    "3",
+    "--enable-pg",
+    "--pg-port",
+    "15432",
+    "--allow-wildcard-rest-bind",
+    "--pretty"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026582.5775018,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 0.114,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-release-pg-job.log"
+}

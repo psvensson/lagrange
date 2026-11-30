@@ -1,0 +1,19 @@
+{
+  "id": "documentation-current-after",
+  "command": [
+    "npm",
+    "run",
+    "audit:documentation-current"
+  ],
+  "source": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "environment": {
+    "LAGRANGE_PLACEMENT": "local",
+    "LAGRANGE_LANE_JOBS_CAP": "2",
+    "extraPath": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64"
+  },
+  "startedAt": "2026-11-30T08:27:42.276728+00:00",
+  "seconds": 0.873,
+  "exitCode": 1,
+  "status": "failed",
+  "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow/documentation-current-after.log"
+}

@@ -163,8 +163,8 @@ product.
 
 | Evidence | Current state |
 | --- | --- |
-| Code-first public service demo | Single-node, two-partition functional proof |
-| Multi-node data-local comparison | Three-node local cluster on the code-first WASI call-Binding path |
+| Code-first public service demo | Single-node, two-partition harness retained; current-main live audit blocked by network-interface restrictions |
+| Multi-node data-local comparison | Five local Lagrange node processes with three service replicas; top-N candidate-budget correctness defect reproduced; live audit blocked by Docker |
 | Historical SQLite snapshot live rebuild | Active raft-rs snapshot compaction and lagging-follower catch-up suites |
 | Public-path scale benchmark | Not available |
 
@@ -176,9 +176,9 @@ turning evidence into a product claim.
 
 | Area | Limitation |
 | --- | --- |
-| Query routing | Production partition narrowing effectively requires a key column named id; other predicates may scatter to every partition. |
-| Query routing | Unified UTF-8 byte-order (BINARY) key comparison across split keys and routing keys ensures consistent placement and query routing, failing closed on unsupported mixed-type key comparisons. |
-| Indexes | Partition-local B-tree secondary indexes (CREATE INDEX / DROP INDEX) are created and maintained per partition SQLite database via IndexService to accelerate local partition scans, while global secondary indexes across partitions are unsupported and secondary indexes do not narrow cross-partition routing (queries without id still scatter). |
+| Query routing | Partition routing resolves declared partition-key columns and schema types. Usable predicates may narrow the selected partitions; unsupported predicates or predicates on other columns may scatter. |
+| Query routing | Partition routing and split boundaries share typed key comparison: numbers compare numerically, text uses UTF-8 byte order, and binary/composite keys use the corresponding structural comparison. Unsupported mixed-type comparisons fail closed. |
+| Indexes | Partition-local B-tree secondary indexes (CREATE INDEX / DROP INDEX) are created and maintained per partition SQLite database via IndexService. Global secondary indexes are unsupported; secondary indexes accelerate local scans but do not independently narrow cross-partition routing. |
 | SQL writes | A SQL write whose proposal reached consensus but whose outcome the serving replica cannot confirm is re-delivered under its own entry identity (backing off to 2 s) until the statement deadline, or query.timeoutMs (30 s) when the caller passed none, and then fails typed as partition_write_outcome_unknown; it may have applied. Re-issuing it is safe only under the same idempotency key, which the PostgreSQL wire and embedded application database surfaces do not yet accept. |
 | Replication | SQLite-backed message-group raft-rs logs still grow without bounded compaction and recover by full replay; they do not yet use the partition snapshot compaction lifecycle. |
 | Replication | Learner promotion waits for an initial scheduling delay and then requires a current-leader match-index progress proof against the safe promotion index before voting. |
@@ -201,7 +201,7 @@ turning evidence into a product claim.
 | Security | Internal cluster HTTP ingress on /cluster/state, /bootstrap, and /register-service enforces HTTP authentication when credentials are configured, while /livez, /startupz, and /readyz remain probe-accessible. |
 | SQL | INSERT ... ON CONFLICT DO NOTHING is supported (translating to INSERT OR IGNORE) and skips conflicting rows as PostgreSQL does. INSERT ... ON CONFLICT DO UPDATE is refused before mutation with SQLSTATE 0A000 (UNSUPPORTED_SQL_FEATURE); use ON CONFLICT DO NOTHING or a separate UPDATE statement. |
 | Transactions | SELECT ... FOR UPDATE is parsed and bound to authoritative participant enlistment and reservation execution with fail-fast 55P03 conflict refusal. Full cross-node conflict, terminal release and restart qualification remains unverified under architecture/postgres-locking-reads.md; qualification must prove every conflicting write consumer through public clients and replicated participant state. Local reservation bookkeeping does not establish distributed exclusion. Serializable isolation and waiting lock queues are not provided. |
-| Streaming & CDC | Live-query subscriptions over Admin WebSocket are active, while external CDC consumption on user tables (subscribeTable, subscribeTables, and CDCManager user-table streaming) remains disabled and unsupported in the initial stable core (CDC_EVENT_STREAM_DISABLED, Decision D2); internal replicated projection and message-group CDC obligations operate through the internal durable occurrence ledger. Evidenced in docs/migration.md, architecture/postgres-wire.md, and src/cdc/cdc-integration-service.js. |
+| Streaming & CDC | Live-query subscriptions over Admin WebSocket are implemented. The retired subscribeTable / subscribeTables consumer methods and CDC_EVENT_STREAM_DISABLED error are not current public APIs. Internal replicated projection and message-group CDC obligations use their durable occurrence ledger; no general external CDC connector is claimed. |
 | Security | Node-to-node transport is plain WebSocket without cryptographic peer authentication; deploy it only on a trusted private network. |
 | Operations | Backup/restore/PITR and a supported rolling-upgrade contract are not available on 0.x. docs/support-envelope.json declares the version pair, boundaries, topology and rollback policy. Physical execution evidence for that policy is unavailable. The upgrade and recovery policy described in docs/operations-readiness.md requires actual artifacts and original physical drill outputs before support is qualified. |
 | Operations | A cluster is founded at one cluster format revision, written by the seed into its original allocation. A node joins, and a seed reopens its founding, only at the build's revision: an absent or different revision is refused (OUTSIDE_SUPPORT_ENVELOPE at join admission, on both sides, and for management release transitions and rollbacks; ORIGINAL_ALLOCATION_FOUNDING_LAYOUT_UNSUPPORTED at seed restart). In-place upgrade and downgrade across a revision are unsupported; such a cluster is re-founded on empty data directories. |
@@ -209,6 +209,8 @@ turning evidence into a product claim.
 | Replication | Automatic partition checkpoint cadence (10,000 entries or 256 MiB pending log bytes), proof-gated _raft_rs_log compaction, and lagging-follower snapshot catch-up are active for file-backed SQLite user partitions on raft-rs. Control-plane system partitions and message groups remain excluded from snapshot compaction, and partition snapshots are internal replica repair rather than a user backup/PITR product or published RPO/RTO SLA. |
 | PostgreSQL compatibility | SQL INSERT and UPDATE expression evaluation supports safe string literal escaping, dollar-quoted strings, arithmetic, type casts, and functions, while unsupported AST nodes fail closed with SQLSTATE 0A000 before mutation. |
 | Transactions | Public PostgreSQL-wire callers have no general idempotency-key/retry contract. A timeout or lost reply can leave COMMIT outcome unknown; do not infer rollback or retry an ambiguous mutation blindly. |
+| Service authoring | The Fetch/Hono scaffold is selected explicitly with service init --framework hono and emits service-cell-v2. The default CLI scaffold and several checked-in demos still use the older handlers descriptor contract. Production currently accepts both: requireSuccessorArtifact is an opt-in guard that production startup does not enable. The Hono scaffold host test exercises an unused older handler, so it does not verify the Fetch application. |
+| Service tooling | service build currently needs an absolute project path, for example service build "$PWD". The relative path in the generated npm build script reaches esbuild as a non-absolute working directory and is rejected. Generation and actual component builds with absolute paths passed the source audit. |
 
 Continue with [security](security.md), [operations readiness](operations-readiness.md),
 [execution semantics](execution-semantics.md), and the

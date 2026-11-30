@@ -1,0 +1,6 @@
+{
+  "status": "absent",
+  "root": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "profileDigest": "f4f4f102ee19c07a5470414a59d02f91de4230d47b10302ac1e5fc23123c8960",
+  "execution": "configuration state only; live support requires retained client evidence"
+}

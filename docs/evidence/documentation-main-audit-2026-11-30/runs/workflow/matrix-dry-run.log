@@ -1,0 +1,77 @@
+[1/25] local/canonical admin-query-smoke (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "admin-query-smoke" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/01--local-three-node--admin-query-smoke.report.json"
+  -> DRY
+[2/25] local/canonical fresh-formation-user-table-routability (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "fresh-formation-user-table-routability" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/02--local-three-node--fresh-formation-user-table-routability.report.json"
+  -> DRY
+[3/25] local/canonical network-partition-split-brain (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "network-partition-split-brain" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/03--local-three-node--network-partition-split-brain.report.json"
+  -> DRY
+[4/25] local/canonical node-failure-rebalance (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "node-failure-rebalance" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/04--local-three-node--node-failure-rebalance.report.json"
+  -> DRY
+[5/25] local/canonical public-path-multinode-baseline (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "public-path-multinode-baseline" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/05--local-three-node--public-path-multinode-baseline.report.json"
+  -> DRY
+[6/25] local/canonical public-seam-durability (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "public-seam-durability" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/06--local-three-node--public-seam-durability.report.json"
+  -> DRY
+[7/25] local/canonical rolling-restart (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "rolling-restart" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/07--local-three-node--rolling-restart.report.json"
+  -> DRY
+[8/25] local/canonical three-node-seed-rebalance (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "three-node-seed-rebalance" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/08--local-three-node--three-node-seed-rebalance.report.json"
+  -> DRY
+[9/25] local/canonical user-table-leader-placement-spread (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "user-table-leader-placement-spread" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/09--local-three-node--user-table-leader-placement-spread.report.json"
+  -> DRY
+[10/25] local/canonical wasm-service-failover (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "wasm-service-failover" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/10--local-three-node--wasm-service-failover.report.json"
+  -> DRY
+[11/25] local/canonical write-ack-visibility (local-three-node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-three-node.json" "--scenario" "write-ack-visibility" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/11--local-three-node--write-ack-visibility.report.json"
+  -> DRY
+[12/25] local/canonical node-join-under-load (local.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local.json" "--scenario" "node-join-under-load" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/12--local--node-join-under-load.report.json"
+  -> DRY
+[13/25] local/canonical partition-kill-heal-under-load (local.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local.json" "--scenario" "partition-kill-heal-under-load" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/13--local--partition-kill-heal-under-load.report.json"
+  -> DRY
+[14/25] local/canonical rolling-restart (local.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local.json" "--scenario" "rolling-restart" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/14--local--rolling-restart.report.json"
+  -> DRY
+[15/25] local/canonical seed-restart-under-load (local.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local.json" "--scenario" "seed-restart-under-load" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/15--local--seed-restart-under-load.report.json"
+  -> DRY
+[16/25] local/canonical slow-follower-under-load (local.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local.json" "--scenario" "slow-follower-under-load" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/16--local--slow-follower-under-load.report.json"
+  -> DRY
+[17/25] local/canonical sustained-write-throughput (local.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local.json" "--scenario" "sustained-write-throughput" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/17--local--sustained-write-throughput.report.json"
+  -> DRY
+[18/25] local/canonical postgres-baseline-comparison (local-benchmark-5node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-benchmark-5node.json" "--scenario" "postgres-baseline-comparison" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/18--local-benchmark-5node--postgres-baseline-comparison.report.json"
+  -> DRY
+[19/25] local/canonical diag-admin-discovery (local-benchmark-7node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-benchmark-7node.json" "--scenario" "diag-admin-discovery" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/19--local-benchmark-7node--diag-admin-discovery.report.json"
+  -> DRY
+[20/25] local/canonical seven-node-load-during-partitioning (local-benchmark-7node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-benchmark-7node.json" "--scenario" "seven-node-load-during-partitioning" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/20--local-benchmark-7node--seven-node-load-during-partitioning.report.json"
+  -> DRY
+[21/25] local/canonical seven-node-read-write-load-distribution (local-benchmark-7node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-benchmark-7node.json" "--scenario" "seven-node-read-write-load-distribution" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/21--local-benchmark-7node--seven-node-read-write-load-distribution.report.json"
+  -> DRY
+[22/25] local/canonical seven-node-read-write-load-transaction-recovery (local-benchmark-7node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-benchmark-7node.json" "--scenario" "seven-node-read-write-load-transaction-recovery" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/22--local-benchmark-7node--seven-node-read-write-load-transaction-recovery.report.json"
+  -> DRY
+[23/25] local/canonical seven-node-table-partition-distribution (local-benchmark-7node.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-benchmark-7node.json" "--scenario" "seven-node-table-partition-distribution" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/23--local-benchmark-7node--seven-node-table-partition-distribution.report.json"
+  -> DRY
+[24/25] local/canonical seven-node-postgres-baseline-partition-split (local-benchmark-7node-partition-split.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-benchmark-7node-partition-split.json" "--scenario" "seven-node-postgres-baseline-partition-split" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/24--local-benchmark-7node-partition-split--seven-node-postgres-baseline-partition-split.report.json"
+  -> DRY
+[25/25] local/canonical partition-merge-under-load (local-partition-merge.json)
+/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin/node "test/distributed/run.js" "--config" "test/distributed/config/local-partition-merge.json" "--scenario" "partition-merge-under-load" "--output" "test-output/reports/distributed-matrix/local/canonical/2026-11-30T08-16-26-378Z/25--local-partition-merge--partition-merge-under-load.report.json"
+  -> DRY
+Distributed matrix: 25 passed, 0 failed, 0 refused (not run), 25 total
+Distributed matrix: NOT certification evidence: certification is a `certified: true` verdict from a `--certify <sha>` distributed harness run (test/distributed/harness/scenario-certification.js)

@@ -5,231 +5,183 @@ documentClass: current
 
 # JavaScript Service Reference
 
-This is the canonical reference for authoring Lagrange services in JavaScript.
-Lagrange services execute data-heavy operations near data as compiled WebAssembly
-(WASI) components.
+The supported service artifact uses a standard Fetch entry, optionally implemented
+with Hono, and the `service-cell-v2` component contract. The guest-safe descriptors
+are exported from `lagrange-server/authoring` and vendored by the explicit Hono
+scaffold:
 
-## Authoring Primitives
+```bash
+lagrange service init my-service --framework hono
+cd my-service
+npm install
+```
 
-Lagrange provides a guest-safe authoring library in `src/authoring/` (exposed via the
-`lagrange-server/authoring` package subpath and vendored into `authoring/` in
-scaffolded projects). All descriptors are declarative, cycle-safe, and frozen.
+The default scaffold emits the older `handlers` / `http.get` / `http.post`
+descriptor contract, still accepted by production. Its handler receives a
+normalized body object and synchronous `call` / `json` helpers. That request shape
+differs from the Fetch API documented below. The successor-only rejection guard
+is optional and is not enabled by current production startup. An embedding that
+enables `requireSuccessorArtifact` gets the error code `legacy_artifact_abi_unsupported` from
+`assertSuccessorServiceArtifact`; the lifecycle owner reports
+`LEGACY_ARTIFACT_ABI_UNSUPPORTED`. That opt-in refusal is not the default.
 
-### `defineService(definition)`
-
-Root descriptor factory for defining a service. Supports the standard Fetch/Hono
-application boundary (`fetch(request, context)`) as well as route handler tables:
+## `defineService(definition)`
 
 ```js
 import {Hono} from 'hono';
-import {defineService} from 'lagrange-server/authoring';
+import {defineService} from './authoring/index.js';
 
 const app = new Hono();
-app.post('/amounts/summary', async (c) => {
-  const {accountId} = await c.req.json();
-  const result = await c.env.lagrange.call(summarizeAmounts, {accountId});
-  return c.json(result);
-});
+app.get('/health', (c) => c.json({ok: true}));
 
 export default defineService({
   name: 'my-service',
   version: '0.1.0',
-  operations: {
-    summarizeAmounts,
-  },
-  fetch(request, context) {
-    return app.fetch(request, context);
-  },
+  operations: {},
+  fetch: app.fetch,
 });
 ```
 
-- `name` (*string*): Kebab-case service name (`/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/u`).
-- `version` (*string*): Semantic version string (e.g. `'0.1.0'`).
-- `operations` (*Record<string, DistributedOperation>*): Map of named distributed operations (may be empty `{}` for HTTP-only services on `service-cell-v2`).
-- `fetch(request, context)` (*Function*): Standard Fetch entry returning `Response | Promise<Response>`, receiving `context.lagrange.call(operation, args)` (exposed in Hono as `c.env.lagrange.call`), `context.principal`, `context.tenantId`, `context.deadlineMs`, and `context.signal`.
-- `mount` (*{host?: string, pathPrefix?: string}*): Optional service ingress mount (defaults to `pathPrefix: '/'`).
-- `handlers` (*Record<string, RequestHandler>*): Map of named HTTP route handlers.
+| Field | Meaning |
+| --- | --- |
+| `name` | Service name; deployment validates the kebab-case name grammar |
+| `version` | Version string validated by the manifest contract |
+| `operations` | Object keyed by explicit operation IDs; zero, one, or multiple operations |
+| `fetch(request, context)` | Fetch entry returning `Response` or `Promise<Response>` |
+| `mount` | Optional host/path-prefix declaration; defaults to `*` and `/` |
+| `dependencies` | Optional list of canonical outbound call Binding names |
 
-Service and operation identities derive strictly from explicit object keys, never from `Function.name`. Pre-successor single-operation `service-cell` artifacts are refused in successor mode with `legacy_artifact_rebuild_required` via `assertSuccessorServiceArtifact`.
+A Fetch definition cannot also declare `handlers`. Explicit operation keys own
+identity, never `Function.name`. The compiler emits one request Binding for the
+Fetch mount and call Bindings for declared operations.
 
-### `distributed({statement, run, reduce})`
+## Request-scoped client
 
-Defines a data-local distributed operation.
+A Fetch application's environment exposes `context.lagrange.call(operation, args)`;
+in Hono use `c.env.lagrange.call`. Await its result:
 
 ```js
-import {distributed} from './authoring/distributed-operation.js';
-import {sql} from './authoring/sql-template.js';
+const summary = await c.env.lagrange.call(summarizeAmounts, {accountId: 101});
+return c.json(summary);
+```
+
+`Request`, `Response`, `Headers`, and promise-based Fetch application code are part
+of this boundary. It is incorrect to require every promise to resolve synchronously.
+The application receives server-derived principal/tenant context, its deadline,
+and cancellation signal. Declared operations/dependencies and durable access policy
+restrict outbound calls. A caller cannot supply platform identity in arguments.
+
+The request owner permits bounded sequential child calls, with one outstanding
+child at a time. Concurrent child calls and grandchildren are refused. Invocation
+cancellation and waiter detachment do not prove rollback of committed effects.
+
+## `distributed(options)`
+
+```js
+import {distributed, sql} from './authoring/index.js';
 
 const summarizeAmounts = distributed({
-  statement: sql`SELECT id, account_id, amount_cents FROM account_activity`,
-  run: summarizeRun,
-  reduce: summarizeReduce,
+  statement: sql`SELECT id, amount_cents FROM account_activity WHERE account_id = $1`,
+  parameters: [{name: 'accountId', type: 'integer'}],
+  partialSchema: {type: 'number'},
+  run(rows, _args, {emit}) {
+    emit('total', rows.reduce((sum, row) => sum + Number(row.amount_cents), 0));
+    return {scanned: rows.length};
+  },
+  reduce(partials) {
+    return {totalCents: partials.reduce((sum, [, value]) => sum + value, 0)};
+  },
 });
 ```
 
-- `statement` (*SqlStatement*): SQL query descriptor created with `sql`.
-- `run(rows, args, context)` (*Function*): Partition-local function executed on each partition leader host.
-  - `rows` (*readonly object[]*): Shard batch of table rows matching `statement`.
-  - `args` (*Record<string, unknown> | null*): Arguments passed from `context.call()`.
-  - `context.emit(key, partial)` (*Function*): Host function emitting a partial reduction metric.
-  - Returns execution metadata (e.g. `{matched: number, scanned: number}`).
-- `reduce(partials, args)` (*Function*): Reducer function combining all emitted partials.
-  - `partials` (*readonly [string, unknown][]*): Array of `[key, value]` pairs collected across shards.
-  - `args` (*Record<string, unknown> | null*): Arguments passed from `context.call()`.
-  - Returns the final combined result object.
+- `statement` is a literal single-table `SELECT` descriptor.
+- `parameters` declares typed selector slots corresponding to `$1..$N`; canonical
+  types include `integer`, `number`, `text`, and `boolean`, with declared nullability
+  and bounds. Use `parameters`, not the rejected `params` option.
+- `partialSchema` declares the partial-value shape. Use `partialSchema`, not
+  the rejected `partial` option.
+- `run(rows, args, {emit})` receives a bounded local batch on the partition leader's
+  host. Its return value is local bookkeeping; reduction consumes emitted values.
+- `reduce(partials, args)` receives complete, deterministically ordered pairs of
+  semantic group key and value, then returns the final result.
 
-### `http.get(path, route)` / `http.post(path, route)`
+Repeated group keys are admitted. For example, `total` emitted by two shards
+produces two contributions; the reducer sums them explicitly. Delivery identity
+separately handles transport duplicate detection.
 
-Defines an HTTP route handler descriptor.
+## Literal SQL and typed parameters
 
-```js
-import {http} from './authoring/request-handler.js';
+The `sql` tag freezes literal statement text. JavaScript interpolation throws
+`AuthoringError`. Typed invocation parameters bind values in that fixed SQL; they
+never substitute identifiers or arbitrary SQL. Joins and multiple statements are
+outside the distributed selector contract. A usable predicate on the declared
+partition key may narrow routing; an unrelated filter can still scatter.
 
-const amountSummary = http.post('/amounts/summary', {
-  calls: [summarizeAmounts],
-  handle: (request, context) => handleAmountSummary(request, context, summarizeAmounts),
-});
+## Bounded paging
+
+Ordinary `run()` receives one bounded batch, 4,096 rows by default. It is not
+silently invoked once for every page. An oversized ordinary batch is refused.
+
+For larger inputs declare an accumulator using `init(args)`,
+`step(state, rows, args)`, `finish(state, args, context)`, `stateSchema`, `pageKey`,
+and the paging bounds supported by its generated Binding. Use `stateSchema`, not
+`state`. The runtime retains bounded accumulator progress over a pinned shard read
+view. `finish` produces final shard contributions; it must not assume unlimited
+state or input. See [execution semantics](../execution-semantics.md).
+
+## Finite JSON and limits
+
+The codec owner is `src/service/call-canonical-partial-codec.js`. Values may be
+finite numbers, strings, booleans, null, dense arrays, and plain records conforming
+to the declared schema. Non-finite numbers, cycles, accessors, functions, proxies,
+and unsupported object shapes are rejected.
+
+| Codec bound | Default |
+| --- | ---: |
+| Array length | 1,024 |
+| Encoded contribution bytes | 65,536 |
+| Nesting depth | 16 |
+| Group-key bytes | 1,024 |
+| Record fields | 128 |
+| String bytes | 16,384 |
+
+The ordinary emit bound is 64 per shard invocation and the coordinator's default
+partial-entry cap is 1,024. Paging, input, output, memory, deadline, and cumulative
+byte bounds remain separate. Use the owner's typed error code, not invented
+`CALL_*_BUDGET_EXCEEDED` names; codec refusals include `partial_byte_overflow`,
+`partial_depth_overflow`, and `invalid_partial_value`.
+
+## Guest boundary
+
+The build owner disables ambient randomness, stdio, clocks, host HTTP, and the
+fetch-event engine feature. A standard Fetch application entry does not grant
+outbound networking or Node.js APIs. Bundling rejects `node:*` imports and the
+server root package `lagrange-server`; import the guest-safe authoring subpath.
+
+A component instance serializes execution. Shards on different instances may
+execute concurrently within the invocation's bounded pool. This is not a promise
+of one global snapshot or exactly-once guest side effects.
+
+## Generated files and deployment
+
+`generate` writes `generated-entry.js` and `runtime-types.d.ts` at the project root,
+plus deployment records under `.lagrange/deployment/`. `build` produces
+`.lagrange/component.wasm` and `dist/component.wasm`. `publish` prints JSON and
+writes `.lagrange/publish-receipt.json`.
+
+```bash
+lagrange service generate .
+lagrange service build "$PWD"
+lagrange service publish .
+lagrange service deploy .lagrange/publish-receipt.json --idempotency-key deploy-v1
+lagrange service inspect my-service
 ```
 
-- `path` (*string*): Route pathname (e.g. `'/amounts/summary'`).
-- `route.calls` (*readonly DistributedOperation[]*): Allowlist of distributed operation descriptors this handler is authorized to invoke. Calling an undeclared operation fails closed.
-- `route.handle(request, context)` (*Function*): Request handler function.
-  - `request` (*ServiceRequest*): Inbound request envelope.
-  - `context` (*HandlerContext*): Collaborator context providing `call` and `json`.
+The CLI accepts a project or receipt file, not `--package-id`. Generation, build,
+installation intent, achieved readiness, and a successful public invocation are
+separate checks. The generated Hono scaffold's host test still exercises an unused
+legacy handler; test the authored Fetch entry and the deployed endpoint explicitly.
 
-### `sql` Template Tag
-
-Creates a frozen SQL statement descriptor.
-
-```js
-import {sql} from './authoring/sql-template.js';
-
-const statement = sql`SELECT id, account_id, amount_cents FROM account_activity`;
-```
-
-- **No string interpolation allowed:** Calling `sql` with interpolations (e.g. `sql`SELECT * FROM t WHERE id = ${id}``) throws an `AuthoringError` immediately.
-- Statement text is fixed at compilation and validated during deployment record generation. Dynamic filtering belongs inside `run()` or explicit call parameters.
-
-## Request and Response Model
-
-### `ServiceRequest`
-
-Inbound HTTP requests are normalized by the ingress adapter into a frozen `ServiceRequest` object:
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `method` | `string` | Uppercase HTTP method (`'GET'` or `'POST'`). |
-| `path` | `string` | Request pathname (e.g. `'/amounts/summary'`). |
-| `headers` | `Readonly<Record<string, string>>` | Normalized forwarded headers (`accept`, `content-type`). |
-| `query` | `Readonly<Record<string, string>>` | Parsed URL query parameters. |
-| `body` | `Record<string, unknown> \| null` | Parsed JSON request body object, or `null` if no body was provided. |
-
-*Security invariant:* Client authority headers (such as `x-principal`, `x-service-id`, `x-tenant-id`) are forbidden at public ingress and rejected with a typed routing failure before dispatch.
-
-### `context.json(value, status = 200)`
-
-Constructs an HTTP response envelope:
-
-```js
-return context.json({accountId, totalCents}, 200);
-```
-
-Returns `{body: string, status: number}` with `body` formatted as a JSON string and `status` set to the provided HTTP status code.
-
-### `context.call(operation, args)`
-
-Invokes a declared distributed operation:
-
-```js
-const summary = context.call(summarizeAmounts, {accountId: 101});
-```
-
-- `operation`: The operation handle declared in the route handler's `calls` allowlist.
-- `args` (*Record<string, unknown> | null*): Serializable argument object passed to `run()` and `reduce()`.
-- Dispatches synchronously through the host `lagrange:cell/context` bridge (`callBinding`).
-- Calling an undeclared operation is rejected before dispatch.
-
-## Execution Model
-
-Lagrange compiles JavaScript services into WebAssembly (WASI) components using ComponentizeJS.
-
-- **Synchronous Execution:** Service handlers, `run()`, and `reduce()` execute synchronously inside the guest WebAssembly runtime.
-- **No Background Event Loop:** There are no background threads, microtask queue scheduling across host turns, or asynchronous timers (`setTimeout`, `setInterval`). Promises used within the guest must resolve synchronously.
-- **Host Bridges:**
-  - `lagrange:cell/context`: Host capability enabling synchronous `callBinding` invocations.
-  - `lagrange:cell/call-context`: Host capability enabling synchronous `emit` partial reporting.
-
-## SQL Selectors and Partition Input Bounds
-
-- **Single-Table Literal Queries with Typed Narrowing:** The statement declared on a distributed operation must be a single-table `SELECT` with optional typed positional parameter predicates (`$1..$N`). Joins and multi-statement scripts are not supported in data-local operations.
-- **Paged Shard Execution:** Each partition shard evaluates the selector locally in bounded pages of **4,096 rows** under an explicit per-shard row and byte cap (`maxShardRows`, `maxShardBytes`), invoking `run()` per page and merging shard-local contributions deterministically before returning to the coordinator.
-- **Partition-Local Execution:** For each selected partition, `run()` executes on the node holding the leader replica for that partition, reading from that node's local storage engine.
-
-## Partial Emission and Coordination Rules
-
-Partials are intermediate structured or numeric values emitted by `run()` across partition shards and merged by `reduce()`:
-
-1. **Bounded Canonical Finite-JSON v1 (`lagrange.partial.v1`):** Every emitted partial value must be a finite number or a bounded canonical JSON object, array, string, boolean, or null conforming to the declared `partialSchema` (`maxSerializedBytes`, `maxDepth`, `maxObjectKeys`, `maxArrayLength`). Emitting `NaN`, `Infinity`, functions, symbols, or values violating `partialSchema` fails closed with a typed coordination error.
-2. **Per-Shard Emission Bound:** At most **64** `emit()` calls are permitted per partition shard page, bounded by the per-shard and total partial byte caps.
-3. **Total Partial Bound:** The coordinator accepts at most **1,024** total partials across all shards for a single distributed invocation.
-4. **Semantic Group Keys with Distinct Delivery Identities:** Multiple partition shards may emit the same semantic group key (such as `'all'` or a category key); each emission carries a distinct `(partitionId, shardBatchIndex, emitIndex)` delivery identity, and the coordinator sorts contributions deterministically before invoking `reduce()`.
-   - *Example:* Emit by semantic group key or shard key:
-     ```js
-     emit('orders', { count: rows.length, revenueCents: totalCents });
-     ```
-
-## Unsupported Behaviors and Fail-Closed Guarantees
-
-The following capabilities are deliberately unsupported in the guest sandbox and fail closed:
-
-| Capability | Behavior | Failure Outcome |
-| --- | --- | --- |
-| Outbound Network (`fetch`, TCP/UDP) | Sockets and global networking APIs are absent from the WASI sandbox. | Runtime exception; sandbox traps. |
-| Dynamic Code (`eval`, `new Function`) | Disabled in component sandbox. | Immediate compilation or runtime error. |
-| Non-Finite or Schema-Violating Partials | `emit(key, NaN)`, `emit(key, Infinity)`, or payloads violating `partialSchema` bounds. | Typed coordination failure (`CALL_PARTIAL_SCHEMA_VIOLATION`). |
-| Exceeded Shard or Partial Budgets | Input rows, pages, or emitted partial bytes exceeding configured caps. | Typed refusal (`CALL_SHARD_BUDGET_EXCEEDED` / `CALL_PARTIAL_BUDGET_EXCEEDED`). |
-| Undeclared Outbound Calls | Calling an operation not listed in route `calls`. | Pre-dispatch policy rejection (`POLICY_VIOLATION`). |
-| Interpolated SQL Statements | `sql`SELECT * FROM t WHERE id = ${id}``. | Immediate `AuthoringError` during service loading. |
-
-## Project Structure and File Responsibilities
-
-A standard service project generated with `lagrange service init <name>` has the following structure:
-
-```text
-my-service/
-├── authoring/                     <- Vendored guest-safe authoring library
-├── lagrange.service.js            <- Developer-edited: service and route declarations
-├── package.json                   <- Developer-edited: npm scripts and metadata
-├── src/
-│   └── handler.js                 <- Developer-edited: endpoint logic (host unit-testable)
-├── test/
-│   └── handler.test.js            <- Developer-edited: host unit tests with mock context
-└── .lagrange/                     <- Compiler-generated build artifacts
-    ├── component.wasm             <- Compiled WebAssembly component
-    ├── entry.js                   <- Generated component entrypoint
-    ├── runtime-types.d.ts         <- Generated TypeScript declarations
-    └── deployment/
-        ├── access-policy.json     <- Outbound call permissions
-        ├── bindings.json          <- Request and call binding declarations
-        └── manifest.json          <- OCI service manifest
-```
-
-### Edit and Commit Responsibilities
-
-- **Developer-Authored Files:**
-  - `lagrange.service.js`: Define operations, SQL statements, and HTTP endpoints.
-  - Handler file (`src/` directory, e.g. `handler.js`): Write business logic, data filtering, and response formation.
-  - Unit test file (`test/` directory, e.g. `handler.test.js`): Write unit tests using plain JavaScript objects for mock `call` and `json` contexts.
-  - Commit these files to version control.
-- **Compiler-Generated Files (`.lagrange/`):**
-  - Generated by `npm run build` (`lagrange service generate . && lagrange service build .`).
-  - Contains build output, WASM bytecode, and deterministic lifecycle records.
-  - **Never edit files in `.lagrange/` manually.** Any manual edits will be overwritten on the next build.
-  - Add `.lagrange/` to `.gitignore` or treat as build artifacts.
-
-## See Also
-
-- [First Hour With Lagrange](../tutorials/first-hour.md)
-- [The Lagrange Native Programming Model](../native-programming-model.md)
-- [Execution Semantics](../execution-semantics.md)
-- [The Lagrange System Model](../../architecture/system-model.md)
+See the [first-hour tutorial](../tutorials/first-hour.md),
+[complete programming example](../native-programming-model.md), and
+[deployment guide](../service-deployment-guide.md).

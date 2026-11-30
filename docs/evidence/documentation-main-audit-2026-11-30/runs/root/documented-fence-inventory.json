@@ -1,0 +1,3290 @@
+{
+  "scope": "All maintained Markdown outside solve, handover and evidence roots; fences may be fragments or parameterized commands",
+  "counts": {
+    "PASS": 195,
+    "REVIEW_FRAGMENT_OR_ERROR": 10,
+    "not a shell/JavaScript standalone syntax check": 157
+  },
+  "files": 79,
+  "fences": [
+    {
+      "path": "DEBUGGING.md",
+      "line": 63,
+      "language": "bash",
+      "sha256": "ead05796fa44ac3fb847760b1ffdfc3879d822071fbc11eb09f21d31ccce8adc",
+      "firstLine": "curl -sS http://127.0.0.1:8081/api/admin/diagnostics/partitions | jq",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "DEBUGGING.md",
+      "line": 98,
+      "language": "bash",
+      "sha256": "e431352cd7de8ecc9f59f944e8728d814447da683da362447d20e8414803d7db",
+      "firstLine": "npm run analyze:topology-convergence -- <report-or-bundle>",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "bash: line 1: syntax error near unexpected token `newline'\nbash: line 1: `npm run analyze:topology-convergence -- <report-or-bundle>'\n",
+      "reviewDisposition": "Parameterized command template: angle-bracket placeholders must be replaced; not directly executable verbatim."
+    },
+    {
+      "path": "DEBUGGING.md",
+      "line": 111,
+      "language": "bash",
+      "sha256": "9879e20bfff0eca0bc99016628601b64d82df1ace668a0817d44560e86840afa",
+      "firstLine": "npm run commands",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "DEBUGGING.md",
+      "line": 117,
+      "language": "bash",
+      "sha256": "ba556f8c9ea09b53787e3a4b77657ae003adc0c1a3659d49056d063d7b5eac71",
+      "firstLine": "npm run test:file -- test/path/to/focused.test.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 9,
+      "language": "text",
+      "sha256": "c86f9889d31fcf839032722c14fd138fc1f2bea3be7b7e481891336afed02afa",
+      "firstLine": "                 Lagrange cluster",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "README.md",
+      "line": 84,
+      "language": "bash",
+      "sha256": "a0b7166b5b5e904fb57db7cbbf6ef8769c491018de1bf3d88a0f380f129c4e5b",
+      "firstLine": "npm init -y",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 95,
+      "language": "bash",
+      "sha256": "fae6c1d188a7e5594fdfd76edf5adc284e013b048d0a5ae004bedf9ec6971d53",
+      "firstLine": "PARTITION_DEFAULT_REPLICA_COUNT=1 NODE_HOST_ID=demo-host ./node_modules/.bin/lagrange --data-dir ./single-node-data",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 101,
+      "language": "bash",
+      "sha256": "45d92e2ef2ff9c37a96f7d4eb3efd6a7c6bd5b1b086e804feb9bdecceeddd7b9",
+      "firstLine": "curl -fsS http://127.0.0.1:8080/readyz",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 107,
+      "language": "js",
+      "sha256": "4968315ced86b85927d41c25386ae0dd8798077b88d6689c076b2583a0310a5e",
+      "firstLine": "const socket = (() => {",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 122,
+      "language": "js",
+      "sha256": "f26f006fa17512ae28a50aa4db80e8d9c56f6cea94229bb7fa4ef41006df02cc",
+      "firstLine": "query('CREATE TABLE npm_smoke (id INTEGER PRIMARY KEY, value TEXT)');",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 136,
+      "language": "bash",
+      "sha256": "8edcd453de5792b4bc5fcfb9fd47f437772eb89559939a63cc6d8adaa4c9438e",
+      "firstLine": "git clone https://github.com/psvensson/lagrange",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 156,
+      "language": "bash",
+      "sha256": "ce388e58398801596c4bae3c4b76077af6839660d8695b0be3aeae22c61e7048",
+      "firstLine": "npx lagrange service init my-service --framework hono",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "README.md",
+      "line": 173,
+      "language": "bash",
+      "sha256": "57f44911368ae8053dfaa1cedfebaaea31cee38ce4471d9ff621fac59430e78c",
+      "firstLine": "# 1. Publish into the replicated ArtifactPayloadStore (prints JSON and saves a receipt)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "RELEASE.md",
+      "line": 128,
+      "language": "sh",
+      "sha256": "41fede62b8cc9d3e7b51f0744aa4f1191246ad1811d344a5379454584b7ed1c1",
+      "firstLine": "npm dist-tag add lagrange-server@<version> next",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "RELEASE.md",
+      "line": 160,
+      "language": "text",
+      "sha256": "8b1b9749d775b0d495b6a8164d0f451ecdd5004ba76af2b7ae40631cacbc572e",
+      "firstLine": "(release-full-v1, <exact 40-character commit SHA>)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "RELEASE.md",
+      "line": 166,
+      "language": "text",
+      "sha256": "58e41c3893bb71121e4238c2fbfb24b906b6211b7eaed1dbff5fff942567e7a9",
+      "firstLine": "refs/lagrange-proofs/release-full-v1/<sha>",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "RELEASE.md",
+      "line": 177,
+      "language": "sh",
+      "sha256": "a2479ead2d5045f91657f69131918efa5824859936ccd127a163bdb112a07e58",
+      "firstLine": "node scripts/proof-authority.js check release-full-v1 <sha>",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "bash: line 1: syntax error near unexpected token `newline'\nbash: line 1: `node scripts/proof-authority.js check release-full-v1 <sha>'\n",
+      "reviewDisposition": "Parameterized command template: angle-bracket placeholders must be replaced; not directly executable verbatim."
+    },
+    {
+      "path": "architecture.md",
+      "line": 7,
+      "language": "text",
+      "sha256": "4262342b298a8f9448333a439ffbe1aa9cd2d833174524b8cd796003000f88a8",
+      "firstLine": "customer-facing service",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/INDEX.md",
+      "line": 8,
+      "language": "mermaid",
+      "sha256": "a1eb7a7ca328dcd9972d78ca976befc51ca9962934b3701df3b37b464f840789",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/application-database-sessions.md",
+      "line": 51,
+      "language": "js",
+      "sha256": "2d7a0c5a4e98e89e7d453ad7c00057ff81e69b7163aea018ec13b556ed13a7af",
+      "firstLine": "const runtime = createEmbeddedLagrange({configuration});",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "architecture/bootstrap.md",
+      "line": 34,
+      "language": "",
+      "sha256": "8831b1513643c9c2241184ff1a929b7014d71248e9c2ae2a4a78ddd84cb48f0f",
+      "firstLine": "node/process startup -> reserveBootIncarnation(dataDir) -> incarnation G",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/bootstrap.md",
+      "line": 63,
+      "language": "",
+      "sha256": "6e9a5d4d67b7b39e1d328ddcf3747437fca7ccccce7fd38c369811e4291ab4a7",
+      "firstLine": "Phase 1: Infrastructure",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/bootstrap.md",
+      "line": 104,
+      "language": "",
+      "sha256": "f0e5a04510fae341944d0a52143bbd633c51e799517c048d0deaa1b6cbc48ec9",
+      "firstLine": "1. HTTP Bootstrap Request -> Contact seed node via /bootstrap endpoint",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/bootstrap.md",
+      "line": 144,
+      "language": "",
+      "sha256": "b6162d08a6a5ccbf8a8f1e1f09f2287697b8760717157ed96949f3fad1035c2a",
+      "firstLine": "Client SQL Query (any entrypoint)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/bootstrap.md",
+      "line": 217,
+      "language": "",
+      "sha256": "eccb894a1fc494d7de9b4c2433294b1a043f6de1b0e1bfb1e3cf6555362dc845",
+      "firstLine": "Write Operation (INSERT/UPDATE/DELETE)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/images-distributed-public-seam.md",
+      "line": 15,
+      "language": "text",
+      "sha256": "e508b65c6f04545b7e0eb8378a2684b810a72c5f486f2466154cd37c77c894b4",
+      "firstLine": "semantic object identity            (application concern)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/lagrange-service-manifest.md",
+      "line": 79,
+      "language": "json",
+      "sha256": "363cdd3e741c96c7b7b70e0168ce04a7fbd7cdb756c8a72aca76578483d67798",
+      "firstLine": "{",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/lagrange-service-registry.md",
+      "line": 14,
+      "language": "text",
+      "sha256": "26006b1409653ee96dea33c1b89865d7c5aa2a56d63bc0070783743318b5f581",
+      "firstLine": "CLI or PostgreSQL client",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/lagrange-service-registry.md",
+      "line": 25,
+      "language": "sql",
+      "sha256": "72623848f2c2c0129669795051486a861fa3ad5c1dfff3af2177e647d8a319b1",
+      "firstLine": "PUBLISH SERVICE ARTIFACT $1;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/live-query-data-plane.md",
+      "line": 29,
+      "language": "text",
+      "sha256": "31af5dc02d003eca675c0fc331afe7a1b153aa85a9e7d0f4693788a833b42bd9",
+      "firstLine": "committed table mutation",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/live-query-data-plane.md",
+      "line": 76,
+      "language": "js",
+      "sha256": "23d12a436b7d7d20ed4fc7829e2b9274b476ba066809a72b9d72b8d8f65cf8c9",
+      "firstLine": "const live = database.liveQuery(sql, params);",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "architecture/live-query-data-plane.md",
+      "line": 131,
+      "language": "text",
+      "sha256": "c2cf189bfa0848028bb07bc6b4dc4c0acdee81568b4d8d7c23ca6956f462f7ed",
+      "firstLine": "consumer A --+",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/minimal-deployment-surface.md",
+      "line": 66,
+      "language": "text",
+      "sha256": "1ba3c65bac8d6842e564a5df43aa44b5147a95a0d952e257f793ee252fa88819",
+      "firstLine": "on <source> run <package-id>@<manifest-digest>#<export>",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/models/README.md",
+      "line": 33,
+      "language": "sh",
+      "sha256": "b3de903066cc708c642a5d3191e406e08f5b840f5c6f5e0eefb4b0d01e05bb9b",
+      "firstLine": "npm run model:contracts",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "architecture/models/alloy/README.md",
+      "line": 17,
+      "language": "sh",
+      "sha256": "b3485a7a82cf84c3f2066bf6fe8d21a54768ec3525548f838dfde8520d0a43f9",
+      "firstLine": "npm run model:alloy",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "architecture/native-oci-call-cells.md",
+      "line": 21,
+      "language": "python",
+      "sha256": "c81682cf27535c206c328a2f53e30b5afda6044a461c217873b4364af074fa40",
+      "firstLine": "@lagrange.distributed(statement=\"SELECT id, features FROM observations\")",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/native-oci-call-cells.md",
+      "line": 97,
+      "language": "text",
+      "sha256": "a553e5d366c84819b2bdfca47632664f946e0a83a7771954b9390a44e867fac4",
+      "firstLine": "CALL BINDING / existing call bridge",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/native-oci-call-cells.md",
+      "line": 126,
+      "language": "text",
+      "sha256": "144510999b83d9f76604bf60f9b8a3c163fc1ceb9a94b36f1c7b41373f231af3",
+      "firstLine": "managed OCI handler",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/native-oci-call-cells.md",
+      "line": 192,
+      "language": "text",
+      "sha256": "42bcd8e58ddd07586c939f151e11b78c9fea30697410b2053d91363d99f00990",
+      "firstLine": "managed OCI process",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/postgres-wire.md",
+      "line": 16,
+      "language": "",
+      "sha256": "3a44dbb78e8963df4b081c2a5aca15cd63776798c33729866bb53f99e9073d81",
+      "firstLine": "PG Client (psql, pg driver, ORM)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/postgres-wire.md",
+      "line": 97,
+      "language": "json",
+      "sha256": "808c6c3a2e1970acf4c33c7c6e81e6352b21e72da8b9d49bbfd6c4f996e95c5b",
+      "firstLine": "{",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 14,
+      "language": "mermaid",
+      "sha256": "72b447b0cb38a3bae7c1d8feec6c3abde248bf98ec6809b8f323abd5a36f75b2",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 56,
+      "language": "mermaid",
+      "sha256": "e2e1ad41f8fdc677bd92af0b9f2bcee6045ded5ccce3954157e7f211432258d8",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 72,
+      "language": "mermaid",
+      "sha256": "070bb79ebf22c7709b5ce901fc624f29276713c722df8babb12ccfee7c8c7bc6",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 86,
+      "language": "mermaid",
+      "sha256": "4594264341fe71baa577a37cbed3cb89a076de6667cfc459479db0aad58e5cc7",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 102,
+      "language": "mermaid",
+      "sha256": "abe36b148a619247c7a3548cd0a27f786342849284353e4eca356db1b833f4e5",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 121,
+      "language": "mermaid",
+      "sha256": "87a4ef8bd269045dacf3c6293766b435a6959c1dddb92f4be34d4b3cfb23a096",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 162,
+      "language": "mermaid",
+      "sha256": "fe22203bae06e584ae61797c81b8c5c7b5cfd26ab63b1e41ff8c7fb227bac7fc",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "line": 216,
+      "language": "mermaid",
+      "sha256": "23ecb4880b2a8f810b6f32c7d8639510f7a756841346a856234f804514d8a6d4",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 32,
+      "language": "mermaid",
+      "sha256": "8b224f5a8acf7894a42323d2d9886318f5f8c42a2776065cf0f18d14f74a8d91",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 82,
+      "language": "mermaid",
+      "sha256": "2f33b71ffe2e30499eaf9316a6006d37b034f879bdd130ef5fee8c78e2531d64",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 215,
+      "language": "mermaid",
+      "sha256": "f1fafa1db2188820dced6c00ba9f9978f91d9f287c74167abc15515cbbf22d24",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 231,
+      "language": "mermaid",
+      "sha256": "001012097d8389cfcc1508f521b933ab5cbc625a7275b519ec85c73c4a4e3183",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 248,
+      "language": "mermaid",
+      "sha256": "b3524a364959ab395d37fbafafa5f27a63014cac08abc7d65e6adbfc46e82951",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 271,
+      "language": "mermaid",
+      "sha256": "2a2ba8b8b0368b5d51c131aa14f08c1e215bdaf834a0436966d5d69164f20b27",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 300,
+      "language": "mermaid",
+      "sha256": "0eee7721c9acd7aac4940c7a1f0743d4dd1f521f20036a1f2e9c85fc247e6554",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "line": 320,
+      "language": "mermaid",
+      "sha256": "dddb556b70b511f316f083577fe8da7288c6d91927491e5dfffd5ec284a832ef",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 17,
+      "language": "mermaid",
+      "sha256": "09927f6932d0e9cdfce58570ee0f22bffed8761dc278d6227b75625168a5df73",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 66,
+      "language": "mermaid",
+      "sha256": "b56b2f2be8a303199e308893a57c09d4e36f728b590b503ffae490f1b920031a",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 112,
+      "language": "mermaid",
+      "sha256": "e8f3fae14dbd0f18812f404698350e838b373d6ed458d36eb0c7b0ef5042b4f9",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 160,
+      "language": "mermaid",
+      "sha256": "348cd0f30a206bd5f914dca1938ff301aa0373f1d41ff522ec8b58718f0fb1fd",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 176,
+      "language": "mermaid",
+      "sha256": "9f44c00b4b0c7e1d49a67e47c24b24b2e07b0f28eefe09258efc8be4cb490eff",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 196,
+      "language": "mermaid",
+      "sha256": "0fb4cd79e892022b6d36d8c5c216eebaee55a022e0c9c404d797199b1ce5ac03",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 212,
+      "language": "mermaid",
+      "sha256": "aed1133a6d2478beed84c04717f80698bbcede03b8305f91dbfa742fca0ff234",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "line": 255,
+      "language": "text",
+      "sha256": "7f2b142591890504e02f11b44020084b3a977b63b83203629c620b73d5d955ba",
+      "firstLine": "availableMoves = min(maxConcurrentMoves, max(0, effectiveBudget \u2212 inFlightCount \u2212 reservedPriorityRecoverySlots))",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "line": 143,
+      "language": "mermaid",
+      "sha256": "4100b39327c43594030fb5c4a92a64c72dca7b9b5ad7e547bd29ac1a2362416e",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','actorBkg':'#dbeafe','actorBorder':'#1e40af','actorTextColor':'#0b2545','signalColor':'#334155','signalTextColor':'#0f172a','noteBkgColor':'#fef3c7','noteBorderColor':'#b45309','noteTextColor':'#451a03'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "line": 212,
+      "language": "mermaid",
+      "sha256": "0852fcfcc5e5afea2a9f8edcf32fd46efc2099b245fc4ecb22a17fe02df3ff8f",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "line": 241,
+      "language": "mermaid",
+      "sha256": "0d69a3b730d630e5f31ae7c0228553d3ed248ec02a363b2e573c6adf80f32300",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "line": 256,
+      "language": "mermaid",
+      "sha256": "714737a8f1d6a87e86f2e8a39c3765880e5aec44753dfa80cf66ff6de33c1796",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "line": 277,
+      "language": "mermaid",
+      "sha256": "dd4bab8b6850dfe8b7834ac34e31bee57180285a9221a84a947d9a17ce0b60ac",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "line": 323,
+      "language": "mermaid",
+      "sha256": "d6f2fd8585b17491861fb669b63adad7d2ccf1feba5b8a81705f6ba34fbd78b5",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "line": 344,
+      "language": "mermaid",
+      "sha256": "5c92effeab8c6333596c4ae951eff094a7dcf85c5560b5a2dc941c27c1a0d353",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-request-routing.md",
+      "line": 14,
+      "language": "mermaid",
+      "sha256": "8d3d54f322f2c0709047a7580cb7547e5fa6f531e1e855db4444dae96308bf90",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-request-routing.md",
+      "line": 68,
+      "language": "mermaid",
+      "sha256": "0dd9f851f22427ef8b9b1f66665809473647aaab4d8913728bd8bdc2cf25ee96",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-request-routing.md",
+      "line": 99,
+      "language": "mermaid",
+      "sha256": "ad72731c47aaaad545cd51633e217404c7f8d9e1a188afad362750633367e9d1",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-request-routing.md",
+      "line": 148,
+      "language": "mermaid",
+      "sha256": "7e4ff9bae2b78ca4e531254658009a7e1dc866429f34bb10ea1169004b858b69",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','actorBkg':'#dbeafe','actorBorder':'#1e40af','actorTextColor':'#0b2545','signalColor':'#334155','signalTextColor':'#0f172a','noteBkgColor':'#fef3c7','noteBorderColor':'#b45309','noteTextColor':'#451a03'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/process-request-routing.md",
+      "line": 195,
+      "language": "mermaid",
+      "sha256": "6d6cb5d3df1df0adeb065c0048f2603b7153677e4e0f61ee55702f43e44d92c1",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/rebalance.md",
+      "line": 18,
+      "language": "",
+      "sha256": "c7e7dcb2046c1f9d667b061f4fe006436a8343865332002734916a4570f0a34e",
+      "firstLine": "{nodeId}/{entityType}/{entityId}",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/rebalance.md",
+      "line": 233,
+      "language": "",
+      "sha256": "050d94f506e2b69e6035031084050a03eb4402b4387cacfc0bc372371c7d9d2c",
+      "firstLine": "Storage-Increasing Operation (ADD/REPLACE/SPLIT)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/rebalance.md",
+      "line": 314,
+      "language": "",
+      "sha256": "52fd58963806092cf4b8418bf2667625f4336276d6187540e07b7ecaa2e124b2",
+      "firstLine": "New Node joins",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/runtime-components.md",
+      "line": 15,
+      "language": "",
+      "sha256": "2c533228d9258a63aee734bd406ff096336c858bdc246fda809bd5ab5fd5e65a",
+      "firstLine": "\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/runtime-components.md",
+      "line": 104,
+      "language": "",
+      "sha256": "0d155f0b39002953dc6864d83fdc101a6142a6aaf43bf6a458d266f9d15bdfa3",
+      "firstLine": "Client (debug headers)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/service-control-transport.md",
+      "line": 34,
+      "language": "sql",
+      "sha256": "72623848f2c2c0129669795051486a861fa3ad5c1dfff3af2177e647d8a319b1",
+      "firstLine": "PUBLISH SERVICE ARTIFACT $1;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/service-control-transport.md",
+      "line": 62,
+      "language": "text",
+      "sha256": "e12728fcf119fe95ca68b13421e09725b90e2dc75b641a20028e9102ea61dabd",
+      "firstLine": "CLI or PostgreSQL client",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 24,
+      "language": "mermaid",
+      "sha256": "d06fe42066510b97ea331286110ed826ae14787425e262d64b7e40835d148ddf",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 105,
+      "language": "mermaid",
+      "sha256": "8c0c1c416b9ea47e0d5f8397b0a3785b3e3e661e8e71b870d70e32454914012b",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 145,
+      "language": "mermaid",
+      "sha256": "92eeeaab078c394ace9e35dc56d8f6788b0947fb0a3f978f1c064cb91dd1343f",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 190,
+      "language": "mermaid",
+      "sha256": "c4be4e2f4c0af00bdddf0c695815c20304aab763324049bb34a4a0e71d16c4b0",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 243,
+      "language": "mermaid",
+      "sha256": "6f4010ffc0ed1d04d777b7a67de6f88b56092fab7cbe6d4827dcbd1d8be8fb98",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 278,
+      "language": "mermaid",
+      "sha256": "ffec69d3bdabe7d3da887d982ccf553e35c90a1d6dc275c27be897b48622d09a",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 312,
+      "language": "mermaid",
+      "sha256": "80a8e0b93c8a189afd0d3ebff63e89454562048f738a2b759579bee7780661c0",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 365,
+      "language": "mermaid",
+      "sha256": "bfd9333c6df7f67daef6dfd940a09b774d9f735e3926c7df3749ffaa02e83442",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "architecture/system-model.md",
+      "line": 412,
+      "language": "mermaid",
+      "sha256": "136756d4a9bdd27e9033e263b190da2ac651ab22e15fde3a636d2987cece13c0",
+      "firstLine": "%%{init: {'theme':'base','darkMode':false,'themeVariables':{'background':'#ffffff','clusterBkg':'#ffffff','clusterBorder':'#94a3b8','edgeLabelBackground':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "charts/lagrange-node/README.md",
+      "line": 12,
+      "language": "sh",
+      "sha256": "9c6c37ceb0b9ac7dcfe49badb02d2879d744fb2a5380747be275a1170e4c8fed",
+      "firstLine": "helm install lagrange charts/lagrange-node \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "charts/lagrange-node/README.md",
+      "line": 98,
+      "language": "sh",
+      "sha256": "10847b3d1c86a4bbee239b33c3849cd30160552c352257dbef35f1f877eb97e4",
+      "firstLine": "kubectl port-forward svc/lagrange-lagrange-node 8080:8080",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "charts/lagrange-node/README.md",
+      "line": 105,
+      "language": "sh",
+      "sha256": "a78ee5e6233a377d14688c1aaddfcf5f476774b9358ee456d35e1d3e91b61a7f",
+      "firstLine": "kubectl port-forward \"pod/$PGWIRE_POD\" \"15432:$PGWIRE_PORT\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "charts/lagrange-node/README.md",
+      "line": 112,
+      "language": "sh",
+      "sha256": "6d66cb282ce0fda7805db0cacf1af98127d9e4a0d18ad662b2fc8d05754b1356",
+      "firstLine": "export PGHOST=127.0.0.1",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+      "line": 24,
+      "language": "bash",
+      "sha256": "76e1c8b28471b2773177a2450bda9698937e0544d8906361bf97e7fa63d343d0",
+      "firstLine": "watch -n 5 \"curl -sS http://127.0.0.1:8081/api/admin/diagnostics/services | jq '{",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+      "line": 44,
+      "language": "bash",
+      "sha256": "b7e32cbafaf9697af6215599af3e19aca839d4cf9bf96bd58fbf8ede46e954e5",
+      "firstLine": "cfg() {",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+      "line": 58,
+      "language": "bash",
+      "sha256": "8c5cf0c5890f50064bc611c49301c4cea5c999783dc84a22c28a4ec24b54356f",
+      "firstLine": "cfg logging.persistMetricsLogs true",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+      "line": 65,
+      "language": "bash",
+      "sha256": "82a512c76296e1d48b37a38a23a82980065e308a653bd03d92cf3fce633aaaa5",
+      "firstLine": "cfg logging.persistMetricsLogs false",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+      "line": 77,
+      "language": "bash",
+      "sha256": "c4a4cd8835bce609273012b2503d65cfc247fc7961d6590f439ec55ee0cbb013",
+      "firstLine": "cfg raft.adaptiveTimingSampleIntervalMs 5000",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+      "line": 104,
+      "language": "sql",
+      "sha256": "36ee0bbbf6fab59caeb4a7e16629b5adc4c59ff3a46c72bfb93dcbaebdc0f5b6",
+      "firstLine": "SELECT config_key, config_value, updated_by, updated_at",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+      "line": 121,
+      "language": "bash",
+      "sha256": "6912919c931fefe6f92bb3932aee687694580a00a53f27744aab6f409b9b1ca1",
+      "firstLine": "cfg raft.adaptiveTimingEnabled false",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 77,
+      "language": "sh",
+      "sha256": "a8e46edf81ce99d393dbd9ea87adbf8d2aea569a85617820c8f05bdf0e5dc343",
+      "firstLine": "node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --dry-run",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 84,
+      "language": "sh",
+      "sha256": "8c62680f50e25b59b1eabbe96cd49f32d6fa830a1e8db66ebc4340968456bcc8",
+      "firstLine": "node docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 98,
+      "language": "sh",
+      "sha256": "03a18eca4f9d8eb97fad78134760b312b4a8b055f0f209a01928d14f5f8c9040",
+      "firstLine": "printf %s \"$(docker image inspect --format '{{json .RootFS.Layers}}' psvensson/lagrange@sha256:c0fcc0d3df37e3b1c4760edea289ac5fb9ad9fd745e489b0f1b44b4e31da46fb)\" | sha256sum",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 132,
+      "language": "sh",
+      "sha256": "aa2acd3b3cbb5de5ce1d9f83f5a6921899fe7f030817a7b5d5bc895e4a35e0d7",
+      "firstLine": "export PROJECT_ID=\"your-gcp-project-id\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 186,
+      "language": "sh",
+      "sha256": "a5c056a4adf79c0562dd589c97fa65ebcf675db469185b55f60d232b79a6be0b",
+      "firstLine": "./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout /home/$SSH_USER/lagrange \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "bash: line 2: syntax error near unexpected token `newline'\nbash: line 2: `  --client-node /path/to/node --lagrange-image psvensson/lagrange@sha256:<digest>'\n",
+      "reviewDisposition": "Parameterized command template: angle-bracket placeholders must be replaced; not directly executable verbatim."
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 211,
+      "language": "sh",
+      "sha256": "8476758e1f297d433376efdd7c39d12b80196fa1329ded0af04611358848a919",
+      "firstLine": "node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 224,
+      "language": "sh",
+      "sha256": "9b84fd398aef99f5afe1b0fe9b0f7d50ff7fc677c693dda21632f04b73f610d7",
+      "firstLine": "./docs/benchmarks/cloud/provision-gcp.sh --teardown",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 247,
+      "language": "sh",
+      "sha256": "2cae33bb657b9661f1e9bfb98a01879c0879748dbdaf9f61e72a403556dfbf2c",
+      "firstLine": "node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --help",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/cloud-reproduction-guide.md",
+      "line": 310,
+      "language": "sh",
+      "sha256": "78516da5db4e283e79286bb16d3fb1619c389e6d44629b35a593141a8718d523",
+      "firstLine": "npm ci",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/benchmarks/tidb-reference-scenarios.md",
+      "line": 139,
+      "language": "text",
+      "sha256": "73a5509e139180fd189a9e299ebe55bac3dc62095c0aee3be8c74cd139c1e24a",
+      "firstLine": "100 requests/s",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/benchmarks/tidb-reference-scenarios.md",
+      "line": 364,
+      "language": "text",
+      "sha256": "9421ec189c1f8d7d71122ecc3a3293618b6a4f286ba3aa22ae51c37854169d6b",
+      "firstLine": "locate data",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/benchmarks/tidb-reference-scenarios.md",
+      "line": 468,
+      "language": "text",
+      "sha256": "74dfcd85f7aa7a01caa9cc7d55e38e0422d6e18d5c8eb226e6738c349293ea53",
+      "firstLine": "TiKV local reducers + distributed external application tier",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/benchmarks/tidb-reference-scenarios.md",
+      "line": 645,
+      "language": "mermaid",
+      "sha256": "cdda1f6ee66e7fba2719a834138e8e96931796f76321a10b2899bcc5a61759ad",
+      "firstLine": "flowchart LR",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/benchmarks/tidb-reference-scenarios.md",
+      "line": 660,
+      "language": "mermaid",
+      "sha256": "f19664049941a9e4a4e99cfbffe371aec3ea7387c97ea920f8fe8b389fc10f33",
+      "firstLine": "flowchart LR",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/benchmarks/tidb-reference-scenarios.md",
+      "line": 675,
+      "language": "mermaid",
+      "sha256": "ff5c5480540fd5da642b831ef68b53ddb9faeff15a8aab703c96b43f5032135e",
+      "firstLine": "flowchart LR",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/bootstrap-readiness-probes.md",
+      "line": 76,
+      "language": "yaml",
+      "sha256": "d0190cefb2fca2ba6ebe7b13e7e9e462f7c5f1cbdd1195689d2c2e08dce55def",
+      "firstLine": "startupProbe:",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 18,
+      "language": "",
+      "sha256": "ec59111c1066a60e5075a153117e952c8bcc7e045ceb1af43656fbe77d82fcd5",
+      "firstLine": "acme:image-resize@1.0.0",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 39,
+      "language": "javascript",
+      "sha256": "f1fafcc87ba636bd99c8502249661364483d5cb41b2da507056de2298b96b21a",
+      "firstLine": "// Success",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "[stdin]:2\n{ valid: true, namespace: 'acme', name: 'resize', version: '1.0.0' }\n                        ^\n\nSyntaxError: Unexpected token ':'\n    at checkSyntax (node:internal/main/check_syntax:84:5)\n    at node:internal/main/check_syntax:45:5\n    at Socket.<anonymous> (node:internal/process/execution:205:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:1783:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v24.22.3\n",
+      "reviewDisposition": "Illustrative return-value or record shape, not a standalone JavaScript program."
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 93,
+      "language": "javascript",
+      "sha256": "be43f9277424d264879253b07f33d0046d3f3ebd59360012ae2f5ad0ede41353",
+      "firstLine": "// Success",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "[stdin]:4\n  registryUrl: 'https://registry.example.com',\n             ^\n\nSyntaxError: Unexpected token ':'\n    at checkSyntax (node:internal/main/check_syntax:84:5)\n    at node:internal/main/check_syntax:45:5\n    at Socket.<anonymous> (node:internal/process/execution:205:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:1783:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v24.22.3\n",
+      "reviewDisposition": "Illustrative return-value or record shape, not a standalone JavaScript program."
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 137,
+      "language": "",
+      "sha256": "d7c94cd26a5026a29de0afff3001529df738d1b7d9d281bc73ca7e41ca38869a",
+      "firstLine": "registry.io/namespace/name:tag",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 162,
+      "language": "javascript",
+      "sha256": "46117398adda7bb1b5682d4f340628e85eb07f0d8fb1f5dc34585f847253b158",
+      "firstLine": "// Pinned - accepted for activation",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 214,
+      "language": "javascript",
+      "sha256": "be01d08e212704c715f9d0a41ee2b18a0e08af7540ebaf67d14ca2cfec414110",
+      "firstLine": "{",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "[stdin]:3\n  targetModuleNamespace: 'acme',\n                       ^\n\nSyntaxError: Unexpected token ':'\n    at checkSyntax (node:internal/main/check_syntax:84:5)\n    at node:internal/main/check_syntax:45:5\n    at Socket.<anonymous> (node:internal/process/execution:205:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:1783:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v24.22.3\n",
+      "reviewDisposition": "Illustrative return-value or record shape, not a standalone JavaScript program."
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 233,
+      "language": "javascript",
+      "sha256": "c72f13c8c1f83689281b2768ca5a2c4bb0fe12afc8d87f43d1a2f65cdac224c0",
+      "firstLine": "const {valid, lock, errors} = createDependencyLock(",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "line": 252,
+      "language": "javascript",
+      "sha256": "ce504b907d6eff400d678b7d64b4d32abbd34381fc9a8e6574066fbebb066738",
+      "firstLine": "const result = validateLockConsistency(existingLock, newDeps);",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/convergence-donewhen-metric.md",
+      "line": 45,
+      "language": "text",
+      "sha256": "a9e46e15fa857d3de4a6665cd051da639fa719c0f36bbda3a00cc96490bce326",
+      "firstLine": "T(nodeCount) = qTarget ^ nodeCount",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/convergence-donewhen-metric.md",
+      "line": 133,
+      "language": "sh",
+      "sha256": "24d81ab577ece7ed2a940262ca26fde713e30e723bd9528036cbf019bde91746",
+      "firstLine": "node scripts/calibrate-machine.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/deterministic-directed-testing-plan.md",
+      "line": 106,
+      "language": "sh",
+      "sha256": "d349a0b3e2379ea279afac96982fbacfb8ec84b011ffb6d4797df396965ee1ad",
+      "firstLine": "npm run repro -- --list",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/deterministic-repro-tier.md",
+      "line": 53,
+      "language": "sh",
+      "sha256": "64df556679baf08a4edf83184955d93ad0b2db15c7f314aa4b9f7e0c6937cc63",
+      "firstLine": "npm run repro -- CL-038     # resolve + run through the canonical test-file runner",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/agent-tooling.md",
+      "line": 31,
+      "language": "sh",
+      "sha256": "4fc74d4b973d61b0e8d30e2e412629da70d4c9cc3b10537f052928ad3e947eae",
+      "firstLine": "node scripts/agent-tooling/cli.js setup",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/agent-tooling.md",
+      "line": 91,
+      "language": "sh",
+      "sha256": "074ed34be69af64cfa99ccf50ae1c2aeab4f01b976b7f8048b88f8addc61388a",
+      "firstLine": "node scripts/quest-evidence/quest-agent-tooling.js setup-proof candidate -- node scripts/agent-tooling/cli.js setup",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/agent-tooling.md",
+      "line": 128,
+      "language": "sh",
+      "sha256": "15e14c19886ec852b77fc6d14b94af91af2eed44deec2bf0841a38c59466e0a6",
+      "firstLine": "uv tool run --from git+https://github.com/oraios/serena@6e5c3776d4e67befaab7c290bc29b0279c98d1ed python scripts/quest-evidence/quest-agent-tooling-lifecycle.py \"$PWD/test-output/agent-tooling/lifecycle-<unique-attempt>\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/capabilities-documentation.md",
+      "line": 18,
+      "language": "sh",
+      "sha256": "abe0a52e257b9400cbca6725f265bea6fb11f64526579731ff337524854dacdf",
+      "firstLine": "npm run docs:capabilities:generate",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/capabilities-documentation.md",
+      "line": 26,
+      "language": "sh",
+      "sha256": "b3b20e944407009bf6fbea53d502c84f962e7896285657082d469c876ed16338",
+      "firstLine": "npm run audit:current-capabilities",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/code-style.md",
+      "line": 249,
+      "language": "javascript",
+      "sha256": "2a2d49fb036efbd5b75369b02bb9b65dfcad2369aa2ec9990c0410c2458eb03b",
+      "firstLine": "// Good: Single quotes, 2-space indent, semicolons",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "[stdin]:8\nconst example = \"value\"\n      ^\n\nSyntaxError: Identifier 'example' has already been declared\n    at checkSyntax (node:internal/main/check_syntax:84:5)\n    at node:internal/main/check_syntax:45:5\n    at Socket.<anonymous> (node:internal/process/execution:205:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:1783:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v24.22.3\n",
+      "reviewDisposition": "Deliberate good/bad comparison in one fence; alternatives are not one program."
+    },
+    {
+      "path": "docs/development/durable-proof-receipts.md",
+      "line": 38,
+      "language": "text",
+      "sha256": "c4667db8b98dac189c80197da9b56987adc01d025d92997a9f7d2424b180b885",
+      "firstLine": "refs/lagrange-proofs/<proof-id>/<40-character-commit-sha>",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 26,
+      "language": "bash",
+      "sha256": "b03e613cf1381b8f0183b012f92815f200624ced208a4cda91fa9695e2f8321e",
+      "firstLine": "node scripts/lab.js help",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 168,
+      "language": "bash",
+      "sha256": "30aa2a330fcb0cd76a290fbab6b10a2cd2314e6fa5c1c12a17ab1fa7a672d31f",
+      "firstLine": "node scripts/lab.js init",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 175,
+      "language": "bash",
+      "sha256": "31142e34bd6829d12dd9a431df1bc35c31ac3b018a18213f6c098c99a2c43098",
+      "firstLine": "node scripts/lab.js node add main-linux \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 203,
+      "language": "bash",
+      "sha256": "114352760f3bee3ced912215a896f958ebd427ceaef39bd32ba230048630041e",
+      "firstLine": "node scripts/lab.js list",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 209,
+      "language": "bash",
+      "sha256": "4b0806db3b2d07dd9783efe8c2ac34950506601aa6a70d1f1afc3edeb9f582b6",
+      "firstLine": "node scripts/lab.js node probe macbook",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 215,
+      "language": "bash",
+      "sha256": "e7b23dfc640c993e670724c5f6ff3044bbaeb08c10e0a5c40e3a45a1f87f567f",
+      "firstLine": "node scripts/lab.js doctor",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 230,
+      "language": "bash",
+      "sha256": "f4b7557151625ede1f76350bceba50147193e973870c7bf857745b9b5fe054e2",
+      "firstLine": "node scripts/lab.js provision --copy small-linux",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 245,
+      "language": "bash",
+      "sha256": "68bccaa83d9fcd89cbc0964b1f11ae004a171f4ff6b951bba0c1c16c803d7f38",
+      "firstLine": "node scripts/lab.js fleet",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 266,
+      "language": "json",
+      "sha256": "3f6712ec2675bca3c828e9542edf3dd0cb05462de21767ff5ab329f8c7064b9d",
+      "firstLine": "{\"project\":\"lagrange\",\"agent\":\"claude:SESSION\",\"controller\":\"workstation\",\"purpose\":\"test:ordinary\",\"sha\":\"COMMIT\",\"startedAt\":\"2026-09-23T10:00:00Z\",\"expectedMinutes\":12,\"pid\":4242}",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 281,
+      "language": "sh",
+      "sha256": "3c1645812406247a5d73a5f9a9d1a5a89f8fb3a6a0539c0953374ccdb724ada6",
+      "firstLine": "mkdir -p \"${LAB_LOCK_DIR:=$HOME/.lab}\" && exec 9>\"$LAB_LOCK_DIR/machine.lock\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 332,
+      "language": "bash",
+      "sha256": "6ddb6f51c5522fed24ebe5f2e5160e454456de096461ae642190d479b3123662",
+      "firstLine": "node scripts/lab.js runner labels macbook",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 340,
+      "language": "bash",
+      "sha256": "173969603e9fcc241b59cc494a189bcd552716080189faef3686c14bbb4b1500",
+      "firstLine": "node scripts/lab.js runner configure macbook \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 351,
+      "language": "bash",
+      "sha256": "223f57da5390f785df150e3dd3c72275c60930cd85e252d394bef627a7b2418a",
+      "firstLine": "node scripts/lab.js runner configure main-linux \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 379,
+      "language": "yaml",
+      "sha256": "4ab61e99ab7e30b1453de98a4e9a04556d9c2e386838eef5b655c774940c459e",
+      "firstLine": "name: lagrange-home-lab",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 431,
+      "language": "bash",
+      "sha256": "837f9650ca3ea10b9d1332fc2e2e7085a3a2280b614fd0bf9736e92698daa007",
+      "firstLine": "node scripts/lab.js test changed",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 456,
+      "language": "bash",
+      "sha256": "adfc36e078ee0020238583eb8fd7078dff024ce3b563ef4c544f5e5a9c69057d",
+      "firstLine": "node scripts/lab.js test changed --lane all --sha HEAD --base-sha <commit>",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "bash: line 1: syntax error near unexpected token `newline'\nbash: line 1: `node scripts/lab.js test changed --lane all --sha HEAD --base-sha <commit>'\n",
+      "reviewDisposition": "Parameterized command template: angle-bracket placeholders must be replaced; not directly executable verbatim."
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 514,
+      "language": "bash",
+      "sha256": "89b80e58934e0149729a69ae8956939a6d6368bed26ffff883e2a5d2c96bc5e4",
+      "firstLine": "# Existing single-machine Docker path.",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 532,
+      "language": "bash",
+      "sha256": "cd16c834b4eafb012be9d9f5815f745507a9b5da535637eac17fd1a1cf3fc8be",
+      "firstLine": "node scripts/run-distributed-matrix.js --target lab --profile topology \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 574,
+      "language": "bash",
+      "sha256": "b0e0489565e75c4ee0d54564b1c24792778b13e302d3d21e001ce773127aa827",
+      "firstLine": "node scripts/lab.js harness run rolling-restart \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 583,
+      "language": "bash",
+      "sha256": "f51d206b3bb3bf3f56b65f9a99ab8833beb7c47eedc2ba838a02301087749a47",
+      "firstLine": "node scripts/lab.js harness run rolling-restart \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 592,
+      "language": "bash",
+      "sha256": "2b952c2af83b1d48ad578021b7d9c24c6095de65256b159da9c0d3079ca01a49",
+      "firstLine": "node scripts/lab.js harness run \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 600,
+      "language": "bash",
+      "sha256": "ca4f0b429ccc5cd9d1276250fe6ba4f1b3529d90d59dd841ea434b320e315907",
+      "firstLine": "node scripts/lab.js harness run node-join-under-load \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 638,
+      "language": "bash",
+      "sha256": "eb5b4f5fd3f93a0fbaed7bfd3a66ebacdfe30d3d1f53c9d40dc4ecfe7e79f401",
+      "firstLine": "node scripts/lab.js harness run public-path-multinode-baseline \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 749,
+      "language": "bash",
+      "sha256": "9cc8d5e58bef068f673c6fd7385ffa3ef0fa6d1bf9727dbb15a893c11295aa70",
+      "firstLine": "node scripts/lab.js k3s init-server main-linux",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 755,
+      "language": "bash",
+      "sha256": "f43ee57c8b8d10175aa62380499d3bb43a26282e7beaf7cb9c9dacd30c08b5be",
+      "firstLine": "node scripts/lab.js k3s init-server main-linux --version vX.Y.Z+k3sN",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 762,
+      "language": "bash",
+      "sha256": "2294716f3087089497167a97e3d9f1884ee480ad706ab766a6fb9d084f0fc0e4",
+      "firstLine": "node scripts/lab.js k3s join small-linux --server main-linux",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 768,
+      "language": "bash",
+      "sha256": "e4bd718ef95af48554b0d7b72c8622cf73416134094b16e418419977331b1079",
+      "firstLine": "node scripts/lab.js k3s status --server main-linux",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 774,
+      "language": "bash",
+      "sha256": "71a110f1786369d19229f00832591b359ab8a96f2380a4a92b46826a0671a037",
+      "firstLine": "node scripts/lab.js k3s labels --server main-linux",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/home-lab.md",
+      "line": 780,
+      "language": "bash",
+      "sha256": "78c7e0d5b69af348fb61dc2969476b5a755909fd6912b82f2d18cb46fe5b04c1",
+      "firstLine": "node scripts/lab.js k3s cordon small-linux --server main-linux",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/roadmap-policy.md",
+      "line": 261,
+      "language": "sh",
+      "sha256": "efd9a2fc3fe9776d36b276c0fb82ba3e31e3c0128eb3439a787f99243bdce4b1",
+      "firstLine": "npm run audit:rule-set",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/solver-runbook.md",
+      "line": 25,
+      "language": "sh",
+      "sha256": "5bea589d2bd1e646b9c2b9dea2856fb25190bef7c6375a3a19314ce9f0829109",
+      "firstLine": "quest_id='<quest-id>'",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/solver-runbook.md",
+      "line": 38,
+      "language": "sh",
+      "sha256": "157b33e86e17d1ee6f1fcffa8757a21dfecbe7081674e36ee2acf47280455a67",
+      "firstLine": "node scripts/solve.js note --id \"$quest_id\" --attempt '<change and measurement>'",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/solver-runbook.md",
+      "line": 46,
+      "language": "sh",
+      "sha256": "f634b7e32f044e28a4869dfb13c68f2f93cc7937840a395a24c4e08868a00a5c",
+      "firstLine": "node scripts/solve.js note --id \"$quest_id\" --verification '<review and evidence>' \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/solver-runbook.md",
+      "line": 209,
+      "language": "sh",
+      "sha256": "9e4e2d4bdacd8546c43bc3acdeebc2a03c840cb630025d1fd2cd796a2216b41e",
+      "firstLine": "npm run publish",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/solver-runbook.md",
+      "line": 224,
+      "language": "sh",
+      "sha256": "682137e0e2adeee6e0123952e0684984960fc8fd24452e234ad1424ddcebc4cf",
+      "firstLine": "npm run publish -- --fixes-red <origin-main-sha> --reason \"<why this fixes red>\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/solver-runbook.md",
+      "line": 428,
+      "language": "sh",
+      "sha256": "48d006ebe4f9bd9c331a89bcec02035b1deacd42fb8eedb5e65a6943050d2c8f",
+      "firstLine": "git clone --filter=blob:none git@github.com:psvensson/lagrange.git",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/development/solver-runbook.md",
+      "line": 447,
+      "language": "sh",
+      "sha256": "4e6defaf05d6ac0e9fc3a5f4bc5e1ecc6dd2a910e51ded5b6fcb4c2e88a1b62c",
+      "firstLine": "node scripts/solve.js evidence relocate --id <quest> --paths-file <list> \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/distributed-playback-viewer.md",
+      "line": 33,
+      "language": "bash",
+      "sha256": "fec22a11806dc9a34e86b5ae4033e87ec5ac337d339e1fd74dfd7ddc23b05f91",
+      "firstLine": "npx serve .",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/distributed-playback-viewer.md",
+      "line": 49,
+      "language": "text",
+      "sha256": "af4d25b3bb04523e11e43a6032f53e7ce8f09c3f09f442105506904333397ada",
+      "firstLine": "http://localhost:3000/src/admin/static/playback-viewer.html?manifest=/test-output/<scenario>/playback-manifest.json",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/distributed-systems-primer.md",
+      "line": 33,
+      "language": "text",
+      "sha256": "1a89bb274de14c20ee5c3625673166fe5889f41a9e1c8f4f37e07933c2a6af0a",
+      "firstLine": "orders-p1: [unbounded, m)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/distributed-systems-primer.md",
+      "line": 54,
+      "language": "text",
+      "sha256": "f2399cc4ea02bf88826bdf75b97c2d5fac2c2e09963eb4ff40cb773e496b2679",
+      "firstLine": "orders-p1",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/distributed-systems-primer.md",
+      "line": 107,
+      "language": "text",
+      "sha256": "58b74ed48f9bffa677339eb8490eefe09c0b2a6ab47b8b7e6e548abb6c8255fd",
+      "firstLine": "durable owner row \u2192 committed write \u2192 CDC \u2192 each node's cache",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/distributed-systems-primer.md",
+      "line": 123,
+      "language": "text",
+      "sha256": "9e1d9d4ce4775712b66325e6f432049e71262348080d51ede54e911dff35d335",
+      "firstLine": "Binding: \u201crun export X for request source Y\u201d",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/dockerhub-overview.md",
+      "line": 62,
+      "language": "bash",
+      "sha256": "b8dae0e7fa9c6b9c884684fb8d24969fb2c10058eb71506113d8b96318639a1f",
+      "firstLine": "docker run --rm \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/dockerhub-overview.md",
+      "line": 86,
+      "language": "bash",
+      "sha256": "fc4022f32a90a0a86754b73ec93d19b489bcf20b8a08d1042ea32ff8fcb51a75",
+      "firstLine": "git clone https://github.com/psvensson/lagrange && cd lagrange",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/dockerhub-overview.md",
+      "line": 98,
+      "language": "bash",
+      "sha256": "f3044bcd94a5c7270e30d164970c43499b1582f182bdb7a9b9c17147c086a2b1",
+      "firstLine": "docker network create lagrange-net",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/dockerhub-overview.md",
+      "line": 169,
+      "language": "bash",
+      "sha256": "b4a01b2cf3c600f6ad2ad9dcfb6055c7b4c15644e0f0b571e6c42d018d3f8f16",
+      "firstLine": "docker run -d -v lagrange-data:/data \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/dockerhub-overview.md",
+      "line": 194,
+      "language": "bash",
+      "sha256": "07a09083b50d2fb7ee834c76ceeef443d314425b81408c777ba875a150c71558",
+      "firstLine": "docker run ... psvensson/lagrange:latest --max-old-space-size=3072 src/index.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/evaluate.md",
+      "line": 32,
+      "language": "text",
+      "sha256": "a2d0595294a1eb97d312219a39c37b85123531c55ba46c9afc2c82e009b37661",
+      "firstLine": "one endpoint request",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/evaluate.md",
+      "line": 46,
+      "language": "text",
+      "sha256": "e9c70ba4b3f12f28f7cc606200366deea397508f2a9f593f0edc64f3d43998b0",
+      "firstLine": "data scanned or transformed >> result returned",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/execution-semantics.md",
+      "line": 34,
+      "language": "text",
+      "sha256": "3c93fd561a6051a0b77d82f376b9f7e85b9abc59f3f5abe90ba7de391620ed19",
+      "firstLine": "request or CALL BINDING",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 27,
+      "language": "text",
+      "sha256": "8f790013d057b6ed46db83e61773d9c707ffa6eb9cd0b0fa1cc8a7fb34b7d2a9",
+      "firstLine": "database nodes",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 38,
+      "language": "text",
+      "sha256": "609ed0f8e3b8dff30e21d0c499bd28c57f05faa54d77b7f289c03e37e45b8702",
+      "firstLine": "replicated storage floor",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 80,
+      "language": "text",
+      "sha256": "b11130f1b7349a342fa6d3e745be4be0c56ab9ce278d40269ad7be474509cf64",
+      "firstLine": "required Lagrange fleet",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 139,
+      "language": "text",
+      "sha256": "aad993f1b990a03b4e27fa0165859220d8dbfa2af358358395c0f26a366b19c7",
+      "firstLine": "3 database VMs",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 149,
+      "language": "text",
+      "sha256": "db6445134cfa26d7259e2ffb854680b30cd73602b500c20d3f3e3cdbbc3b870e",
+      "firstLine": "5 larger Lagrange nodes",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 157,
+      "language": "text",
+      "sha256": "fff457fc481cd04b88813a9f7014df7721a4f98130f2c1a0d2b90de651c5d0bc",
+      "firstLine": "original: 6 \u00d7 1.0 cost units = 6.0",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 173,
+      "language": "text",
+      "sha256": "d7de7aa028559971e3ea88221ca9642ac78ea70bd732bf01c4b0955933938ddc",
+      "firstLine": "6 database VMs",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 190,
+      "language": "text",
+      "sha256": "f628fb0193cb895dac85f28b53fb6a1ef9b3eb4e0da9cdd9ff9b0104e8926814",
+      "firstLine": "14\u201317 combined nodes",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 203,
+      "language": "text",
+      "sha256": "9828f817dd8a0db4d5cff4e92a2e2533b42c80e8bac86118afbd7f1af310532f",
+      "firstLine": "10\u201313 combined nodes",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 220,
+      "language": "text",
+      "sha256": "283b68db987529866818677cdb74044b9a6b954a0bd71c0ca29dd4f269e13d77",
+      "firstLine": "existing monthly compute cost",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/infrastructure-cost-estimation.md",
+      "line": 234,
+      "language": "text",
+      "sha256": "4fb7740940c1697cfe6e4240a063b9af98c982fd369365008eb51e67b4268a6c",
+      "firstLine": "existing:",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 30,
+      "language": "bash",
+      "sha256": "c3a406b479fec74feae4b1e45f8d4746fb5993023955d7095b084391350d4e7b",
+      "firstLine": "npm ci",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 41,
+      "language": "bash",
+      "sha256": "bc2fffa874308d5e7930526c9e3a0d71b62bda851bdc20af75b2ae4e3d29624a",
+      "firstLine": "kubectl create secret generic lagrange-pgwire \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 50,
+      "language": "yaml",
+      "sha256": "b7560e313d052f4faea54599456a3c0cb0ad5c9d93f7c66ddbc63f2ee21bebed",
+      "firstLine": "joiners:",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 83,
+      "language": "bash",
+      "sha256": "753597fe9f9525b5fcc44194a3e689b84bc608411c43e556766b460f6753aa72",
+      "firstLine": ": \"${LAGRANGE_IMAGE_REPOSITORY:?Set the tested image repository}\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 97,
+      "language": "bash",
+      "sha256": "f796cb614d78e6d7d24c11ae54d380f2dabd1649e003951d9690bd98f2b1546b",
+      "firstLine": "kubectl get pods -l app.kubernetes.io/name=lagrange-node -o wide",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 104,
+      "language": "bash",
+      "sha256": "d52207647de5cd424e28ae199f8d48ae99d6543b39fbbb553bd93138f3e0f4c2",
+      "firstLine": "curl -fsS http://127.0.0.1:8080/livez",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 119,
+      "language": "bash",
+      "sha256": "ebdf2c41fafc42a9101462de84b7d40d9c5a3aa26f38e67da4d03777603f390a",
+      "firstLine": "kubectl port-forward pod/lagrange-lagrange-node-seed-0 8081:8081",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 125,
+      "language": "bash",
+      "sha256": "b7affe18040049d2c2ca9deca28796a3bc1dcf85ba59c364a8c08a293930cc9f",
+      "firstLine": "curl -fsS -X POST \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 138,
+      "language": "bash",
+      "sha256": "bb77158594aa16a9d48d0090fc465fcc4a72722543880dfb5c37bcf23564b286",
+      "firstLine": "node \"$LAGRANGE_SOURCE/src/cli/bin/lagrange-admin.js\" localhost:8081",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 145,
+      "language": "sql",
+      "sha256": "4b0bd04f77ba1d36fba1c84b3e4e6191d845260d770b62a0fe84e7daf09d2707",
+      "firstLine": "SELECT * FROM service_endpoints WHERE protocol = 'postgresql';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 152,
+      "language": "sql",
+      "sha256": "80d522d780b01778e7a4eb32b671a3cd6d136b41b63f6168d7938fbd93ceaab3",
+      "firstLine": "SELECT node_id, node_address FROM nodes;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 160,
+      "language": "bash",
+      "sha256": "13ca2f2589f67ea61456e336863df1f8e7657ef62af10d5721055e9226feca27",
+      "firstLine": ": \"${PGWIRE_POD:?Set the observed PostgreSQL-wire pod}\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 168,
+      "language": "bash",
+      "sha256": "beb22f707144d8e6da486e9805894fed1865932b1ce6ef14305c8f69b78d5b0e",
+      "firstLine": "export PGHOST=127.0.0.1",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 186,
+      "language": "bash",
+      "sha256": "35bc5704886ac7f930688d5a546aecdbae9f97933cf8b1762f9fe6569b7c2487",
+      "firstLine": "node \"$LAGRANGE_SOURCE/src/sea-entry.js\" service generate .",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 202,
+      "language": "bash",
+      "sha256": "0e2c3408f354a6f15f4bb333d886b6041f4a3ba87109d5f690b10626e740e43f",
+      "firstLine": "curl -fsS -u \"$PGUSER:$PGPASSWORD\" \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 225,
+      "language": "json",
+      "sha256": "41c39a799763c7ff2c052b5e8b82af38476b2c0844ec190d3738d2cc425f5f54",
+      "firstLine": "{",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 247,
+      "language": "bash",
+      "sha256": "f89e71c1ff27aa710a6efde34740aa1ddedc4c26ac735bfa15f438031a44ffb3",
+      "firstLine": "node scripts/run-distributed-matrix.js \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 268,
+      "language": "bash",
+      "sha256": "148c1c93757263603aa5c44350f08cafc7a543bcd7366673a9b4c612252444d5",
+      "firstLine": "node test/distributed/run.js \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 280,
+      "language": "bash",
+      "sha256": "62cef8cc5b9466d582211229997215d94e1d9dddcec516aabe45186b6d712387",
+      "firstLine": "node test/distributed/run.js \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 297,
+      "language": "bash",
+      "sha256": "3795f7a0a7465c17838dc42ad673d40ea1ce7c06088207eac63f2a9f715163d6",
+      "firstLine": "npm run demo:movielens",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "line": 312,
+      "language": "bash",
+      "sha256": "1137123fd9cadb772cf36f16ddef814c00cabbd7da65f536f73413df59cd1767",
+      "firstLine": "node scripts/summarize-harness-runs.js --report-dir test-output/reports",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/latency-topology-operations.md",
+      "line": 86,
+      "language": "sql",
+      "sha256": "0d2651264c61b38502d5bbd77efd5306ac0060c941560c0571a92ab294ec4c07",
+      "firstLine": "SELECT * FROM latency_groups ORDER BY group_id;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/migration.md",
+      "line": 71,
+      "language": "text",
+      "sha256": "1c7355f452c87423c0a57d21fb4ec5902189bcac32a652b800fe8636a08707aa",
+      "firstLine": "existing API service",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/native-programming-model.md",
+      "line": 12,
+      "language": "bash",
+      "sha256": "5c3bdbe6f93f6b07d7ef5f4a0768e17a1130fee64aeacbdc76b4ccb348769646",
+      "firstLine": "lagrange service init account-summary --framework hono",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/native-programming-model.md",
+      "line": 38,
+      "language": "js",
+      "sha256": "6d16baa19141afba9800da96511876268a3b3c560cf8a305a8214dfbe1051a0c",
+      "firstLine": "import {Hono} from 'hono';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "line": 9,
+      "language": "text",
+      "sha256": "e9c70ba4b3f12f28f7cc606200366deea397508f2a9f593f0edc64f3d43998b0",
+      "firstLine": "data scanned or transformed >> result returned",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "line": 71,
+      "language": "text",
+      "sha256": "b4fdff722b449c627c3672c2bad4235a4a5f136ea03e88073592f615296524ae",
+      "firstLine": "hops and latency groups before",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "line": 93,
+      "language": "text",
+      "sha256": "9eb6cb375341edc5ca05223f4ef3392d7955a1871b2265bf66009c3d8644de1c",
+      "firstLine": "sequential latency removed",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "line": 107,
+      "language": "text",
+      "sha256": "c5fb9b5bbd497795935d2389a69078169f7b955a173c30893c43921be283b4be",
+      "firstLine": "baseline transfer",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "line": 115,
+      "language": "text",
+      "sha256": "a876f0a15cd5201627b4a1a1814059e8661b0aba75da692eb663ce29de19dd87",
+      "firstLine": "approximate partial transfer",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "line": 189,
+      "language": "text",
+      "sha256": "d6518be898ddde211b8465196ce84984c972b125f483ec3d9bde121e2fc33573",
+      "firstLine": "monthly GB",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "line": 199,
+      "language": "text",
+      "sha256": "651b6b8e5b3c66c940ea2c8752982adc4208907087939e5395b680f9057ee38b",
+      "firstLine": "monthly network cost",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/reference/javascript-service-reference.md",
+      "line": 13,
+      "language": "bash",
+      "sha256": "e7d1abe4c965450958f8cf6b9c839aec695c92924280f94a47fb55a90066f497",
+      "firstLine": "lagrange service init my-service --framework hono",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/reference/javascript-service-reference.md",
+      "line": 30,
+      "language": "js",
+      "sha256": "e6423d1a8ec910b42b1fb8219156cd4d6b2585bb0c06eca26f1d817ed0df854f",
+      "firstLine": "import {Hono} from 'hono';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/reference/javascript-service-reference.md",
+      "line": 63,
+      "language": "js",
+      "sha256": "c79db867b0625a2d225aa8259b2e6d533bfd916d2c53ba87b446c21d7598df2f",
+      "firstLine": "const summary = await c.env.lagrange.call(summarizeAmounts, {accountId: 101});",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "[stdin]:2\nreturn c.json(summary);\n^^^^^^\n\nSyntaxError: Illegal return statement\n    at checkSyntax (node:internal/main/check_syntax:84:5)\n    at node:internal/main/check_syntax:45:5\n    at Socket.<anonymous> (node:internal/process/execution:205:5)\n    at Socket.emit (node:events:526:24)\n    at endReadableNT (node:internal/streams/readable:1783:12)\n    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)\n\nNode.js v24.22.3\n",
+      "reviewDisposition": "Handler-body fragment; return belongs within the documented Fetch/Hono handler."
+    },
+    {
+      "path": "docs/reference/javascript-service-reference.md",
+      "line": 80,
+      "language": "js",
+      "sha256": "b4da4b8624e4b4922ea6b3f3481a52bac18dbcbd449dbd9e3bba78670f805b33",
+      "firstLine": "import {distributed, sql} from './authoring/index.js';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/reference/javascript-service-reference.md",
+      "line": 172,
+      "language": "bash",
+      "sha256": "0e0f12db37bd6205159bd8e62c8520eeecf71c0141df11f408167de51be66704",
+      "firstLine": "lagrange service generate .",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/runtime-resource-diagnostics.md",
+      "line": 42,
+      "language": "bash",
+      "sha256": "6c593268b067882d68c3dfe7452dfcd423bd6c2bd4ad406c7674076722d0b7f0",
+      "firstLine": "watch -n 5 \"curl -sS http://127.0.0.1:8081/api/admin/diagnostics/services | jq '.diagnostics.resources'\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/security.md",
+      "line": 15,
+      "language": "text",
+      "sha256": "2c6677609f8f29ebdc831e7e47b524964eec8407736a9a1496e77354137753fd",
+      "firstLine": "untrusted clients",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 18,
+      "language": "bash",
+      "sha256": "33e70cb95289c455108e718b55c5618ac2d5ab9aae35f9efd38d832675b2bb93",
+      "firstLine": "lagrange service init account-summary --framework hono",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 37,
+      "language": "bash",
+      "sha256": "24caeec69634edf19eb0b45c7df25ce38c682edaf2a118ad3e24c60853d2b873",
+      "firstLine": "lagrange service generate .",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 61,
+      "language": "bash",
+      "sha256": "cb2554577a261e9057533258833d1627835b639514aeaf79ba18013485662bc1",
+      "firstLine": "lagrange service publish .",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 75,
+      "language": "bash",
+      "sha256": "1d5c0067797f58ba447b23159e046e8a58ee814e09512eb078f0214dd697de70",
+      "firstLine": "lagrange service deploy . --idempotency-key deploy-v1",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 81,
+      "language": "bash",
+      "sha256": "9ecb16cbcf1d8ee5406c9059924b223497b773b69f121591c30c5ad85b56f7e4",
+      "firstLine": "lagrange service deploy ./publish-receipt.json --idempotency-key deploy-v1",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 92,
+      "language": "sql",
+      "sha256": "bce94c8d7a5b570e988ee3ec3c1a8de7d954937f98321f963a6c88d552cbed04",
+      "firstLine": "INSTALL SERVICE $1;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 104,
+      "language": "bash",
+      "sha256": "7a86d6ccca20a40f7920f65b56e699d455cf2c738aee8743742213c9587b8bfc",
+      "firstLine": "lagrange service inspect account-summary",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 117,
+      "language": "bash",
+      "sha256": "93b66f942b554b7e3d6f7e1024aac8099afa6dd6dd9a08b86cb9b8649b006dec",
+      "firstLine": "curl -fsS -u \"$PGUSER:$PGPASSWORD\" \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 126,
+      "language": "bash",
+      "sha256": "b622adbbc7aadfee1d6a985b11b07be4bf2809fd6d2a94b6cd1eba3df0b758ed",
+      "firstLine": "lagrange service call account-summary--call--summarize-amounts \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "line": 142,
+      "language": "bash",
+      "sha256": "73cfe1ec257286c854718194968c0ffbe0280ee8a8f68bc374217af61b56d14f",
+      "firstLine": "lagrange service remove account-summary --idempotency-key remove-v1",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/storage-capacity-operations.md",
+      "line": 57,
+      "language": "sql",
+      "sha256": "3e5350a9c481127029246a39c7cbce9334bcf38c2a3aa8f0f8bc6b98dfe72beb",
+      "firstLine": "SELECT node_id, storage_budget_bytes, storage_budget_source",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/storage-capacity-operations.md",
+      "line": 68,
+      "language": "sql",
+      "sha256": "becb08308ad7d03ef0de93e6c7c64da20eea2d5938039e24b46c4e2e39a69809",
+      "firstLine": "SELECT reservation_id, operation_id, target_node_id,",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 25,
+      "language": "bash",
+      "sha256": "505faf9ab6df702135c36bc46037b39bf5c8da47bf0c839fb16f3470d5ef8a74",
+      "firstLine": "git clone https://github.com/psvensson/lagrange",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 42,
+      "language": "bash",
+      "sha256": "7dff265872657554357de0fed663d8a7cbaa76118be18d23c95b581c7a074f79",
+      "firstLine": "export PGWIRE_AUTH_USER=postgres",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 61,
+      "language": "bash",
+      "sha256": "866a0504a4fda38285fb947bb8ad818914c1432d37d0c92d6e6cd76639ecbe7a",
+      "firstLine": "export LAGRANGE_SOURCE=\"$PWD\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 76,
+      "language": "bash",
+      "sha256": "d52207647de5cd424e28ae199f8d48ae99d6543b39fbbb553bd93138f3e0f4c2",
+      "firstLine": "curl -fsS http://127.0.0.1:8080/livez",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 91,
+      "language": "bash",
+      "sha256": "b7affe18040049d2c2ca9deca28796a3bc1dcf85ba59c364a8c08a293930cc9f",
+      "firstLine": "curl -fsS -X POST \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 103,
+      "language": "bash",
+      "sha256": "5f2876569f4223a51234ec5b0db55a42423b1b323aa1a51518c46587cb32cc66",
+      "firstLine": "node --input-type=module <<'JS'",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 125,
+      "language": "bash",
+      "sha256": "748fa2d9eee3dad9ec463dfa2f37a86283628b877243561900ea4f3459929cd4",
+      "firstLine": "node --input-type=module <<'JS'",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 154,
+      "language": "bash",
+      "sha256": "4d55c2c137f6a4308997b737e07eae90df00d284df2edbd4b1c51dfedea1aacd",
+      "firstLine": "node \"$LAGRANGE_SOURCE/src/sea-entry.js\" service init my-service --framework hono",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 173,
+      "language": "bash",
+      "sha256": "2a3a2fbccb2a3f5af60e1069cd8662d2e523d921ac01178ee8df6d750cc40b9e",
+      "firstLine": "node --input-type=module <<'JS'",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 200,
+      "language": "bash",
+      "sha256": "f923ab8b0272fe586a3927ea1359293035b9a3d8e3339cd4a495ae57c5003612",
+      "firstLine": "node \"$LAGRANGE_SOURCE/src/sea-entry.js\" service generate .",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 228,
+      "language": "bash",
+      "sha256": "7231e118b6294de8576edbb76db5d0b7f6bfa0d4a8db6e59c935b2b8776d80f0",
+      "firstLine": "curl -fsS -u \"$PGUSER:$PGPASSWORD\" \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "line": 258,
+      "language": "bash",
+      "sha256": "b9b2e12a9536d6f6bf38dca276ce755e07c5921d57f05027602767bfb14f91f3",
+      "firstLine": "printf '%s\\n' \"$LAGRANGE_DATA_DIR\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/rewrite-a-hot-path.md",
+      "line": 18,
+      "language": "sql",
+      "sha256": "5e291f4a909ed528fb83f197501ad8acf3f315230f78720296a8b3aa46b4541d",
+      "firstLine": "SELECT movie_id,",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/tutorials/rewrite-a-hot-path.md",
+      "line": 52,
+      "language": "js",
+      "sha256": "d02d297a2d0942fc0c994f2d31ef30c079b670d263a6e7968f66d37374186634",
+      "firstLine": "import {Hono} from 'hono';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/rewrite-a-hot-path.md",
+      "line": 145,
+      "language": "bash",
+      "sha256": "25e339555166f810e42676518413cacb9836b4aa67aa682dd28e96aab241ae65",
+      "firstLine": "lagrange service generate .",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/rewrite-a-hot-path.md",
+      "line": 156,
+      "language": "bash",
+      "sha256": "c99e8e2ca5772d187a034617890a2f44b15da4bd23b51bcc70a5ad41cb04ecd3",
+      "firstLine": "curl -fsS -u \"$PGUSER:$PGPASSWORD\" \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/tutorials/rewrite-a-hot-path.md",
+      "line": 165,
+      "language": "bash",
+      "sha256": "74ae16833fddc6d5415a6cb1aa66c4b9f2ea0ed669dbc61f0c97b0bd7528a061",
+      "firstLine": "lagrange service call movie-ranking--call--rank-movies \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "docs/vocabulary.md",
+      "line": 35,
+      "language": "text",
+      "sha256": "123e8a220d7294d4bf98454045e48ac3f723f839f04e796b4442d36cd3f1147f",
+      "firstLine": "Table",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "docs/vocabulary.md",
+      "line": 57,
+      "language": "text",
+      "sha256": "c0cad95e3a4d66274896cbc45671ee0ed480848f693f721b8928e420792072ff",
+      "firstLine": "Artifact (immutable installed code)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/README.md",
+      "line": 59,
+      "language": "mermaid",
+      "sha256": "2e8a927569359fa3686f1b6549f4ab257bf39c44b0cb68690e8224adc458ed67",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/README.md",
+      "line": 90,
+      "language": "mermaid",
+      "sha256": "3ff1019a7e53451a6dafc4a958b2308b539c7f2ec8a95de927856d3f15edafaf",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/README.md",
+      "line": 151,
+      "language": "mermaid",
+      "sha256": "7b243f0dc15642b2ca4d3fdf9482c5f85cac7d20e3c86e040c55b5f0ca052b7e",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/README.md",
+      "line": 211,
+      "language": "js",
+      "sha256": "ef5052768cc33b9981a997eae1a0881bb99ac7a8c8c1797a3481faade48ef18e",
+      "firstLine": "import {read, write} from 'lagrange:cell/context';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/call-binding-account-summary/README.md",
+      "line": 16,
+      "language": "text",
+      "sha256": "4c4c5cff576a4540d6d89fad096179030af78af2ce3bc59ec74ce79363132d9e",
+      "firstLine": "POST /accounts/summary",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/call-binding-account-summary/README.md",
+      "line": 65,
+      "language": "js",
+      "sha256": "693b9e05b807b71dd41da4ec78bc88a5bbd1081f78bf4ca103d098cb06212d7c",
+      "firstLine": "import {defineService} from '../../src/authoring/define-service.js';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/call-binding-account-summary/README.md",
+      "line": 105,
+      "language": "bash",
+      "sha256": "d57e9357561b92709f100d885bf230a942a76c0154ae19dd29b04196548f8198",
+      "firstLine": "npm install",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/call-binding-account-summary/README.md",
+      "line": 127,
+      "language": "text",
+      "sha256": "82d6c311511b791ad4e80c604a762d1e3b444bfa0b18da864540c30146234f1a",
+      "firstLine": "POST /accounts/summary",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/call-binding-account-summary/README.md",
+      "line": 137,
+      "language": "json",
+      "sha256": "ff29e9943e912d3de3f255c252dac5e579792d9b56876070c352a52cd595c771",
+      "firstLine": "{",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/call-binding-account-summary/README.md",
+      "line": 158,
+      "language": "text",
+      "sha256": "8c8cca0ff84417902ee501cfaa3f23d97ef86963a215c41183a3c270523b200f",
+      "firstLine": "request Cell",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/call-binding-account-summary/README.md",
+      "line": 172,
+      "language": "json",
+      "sha256": "330ca5cc0e00a99f91e89e332423b5f4c7a97379dffd7cfe49fd0f013d06d79f",
+      "firstLine": "{",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/js-request-binding-deployment/README.md",
+      "line": 69,
+      "language": "mermaid",
+      "sha256": "872f13af7af56ab3b9fd578aa9778428d49676aa893df42315e2f72103984728",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/js-request-binding-deployment/README.md",
+      "line": 95,
+      "language": "js",
+      "sha256": "cc4d757ee3a1d26d7e14cc0bb28e42f095537f41d71e015b0863fa73c7a73df8",
+      "firstLine": "import {read, write} from 'lagrange:cell/context';",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/js-request-binding-deployment/README.md",
+      "line": 122,
+      "language": "sh",
+      "sha256": "eaefb7994907649ad46c995a7e403b1f08f7710e9215f5d2b5bce253cd2a5d60",
+      "firstLine": "node examples/js-request-binding-deployment/run-js-request-binding-deployment.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/js-request-binding-deployment/README.md",
+      "line": 141,
+      "language": "mermaid",
+      "sha256": "c2283a68cb038bafeb7ddc76cc03eeda1ff3047392142bbc591f280bb432ad3e",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/js-request-binding-deployment/README.md",
+      "line": 178,
+      "language": "sql",
+      "sha256": "f0cfeb0890dc78087f3471052eeb8fabde95d6a5f59d6f8aa5d649640b39205b",
+      "firstLine": "PUBLISH SERVICE ARTIFACT $1;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/kubernetes-endpoint-sync-controller/README.md",
+      "line": 28,
+      "language": "mermaid",
+      "sha256": "bdce2e08e113b3ccdcf654b691c2c7ec7b13b5c2941ee64b58375bd0d0e27bec",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/kubernetes-endpoint-sync-controller/README.md",
+      "line": 128,
+      "language": "bash",
+      "sha256": "3309dd40f44978716ad84e4b0f24b1bd8a5637a5472780017f360f688a153045",
+      "firstLine": "helm template endpoint-sync \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/kubernetes-endpoint-sync-controller/README.md",
+      "line": 158,
+      "language": "bash",
+      "sha256": "af0355cf4161718e46ec196124ae9ac96e4d03cbdb4ff21d385e671c1e0881d8",
+      "firstLine": "ENDPOINT_SYNC_ADMIN_STREAM_URL=ws://127.0.0.1:8081/api/admin/stream \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/kubernetes-endpoint-sync-controller/README.md",
+      "line": 177,
+      "language": "bash",
+      "sha256": "ec15a31f71306e535af1c57d9562e89f6c80b98e824e9463186c4af486155053",
+      "firstLine": "npm run test:chart:endpoint-sync",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/kubernetes-endpoint-sync-controller/README.md",
+      "line": 188,
+      "language": "bash",
+      "sha256": "99a0e063a741de908c82b34e3852f4186defa6a4c2183e2c996912877e1cf7ff",
+      "firstLine": "helm upgrade --install endpoint-sync \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/kubernetes-endpoint-sync-controller/helm/lagrange-endpoint-sync-controller/README.md",
+      "line": 10,
+      "language": "bash",
+      "sha256": "5c7c92211dccf02d34f4fa7629aaacc8847cabb60a9c3b7121009f738374c849",
+      "firstLine": "node scripts/start-endpoint-sync-controller.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/kubernetes-endpoint-sync-controller/helm/lagrange-endpoint-sync-controller/README.md",
+      "line": 43,
+      "language": "bash",
+      "sha256": "0a00e237857ec5ac273578f257d4a4997101dbefe13a2bf59b504248f04c5a71",
+      "firstLine": "kubectl -n endpoint-sync create secret generic endpoint-sync-auth \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/lab-cluster-smoke/README.md",
+      "line": 97,
+      "language": "bash",
+      "sha256": "7fb2ec9db4434ae30f0ac628464756641532173a0b71fbe455e1b0be603f3a45",
+      "firstLine": "node examples/lab-cluster-smoke/build-lab-job.js \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/lab-cluster-smoke/README.md",
+      "line": 107,
+      "language": "bash",
+      "sha256": "823948aa36573849cb4b6b2c61de83a4400c774d7cf6bf3960b184081cc598fd",
+      "firstLine": "node examples/lab-cluster-smoke/build-lab-job.js \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/lab-cluster-smoke/README.md",
+      "line": 119,
+      "language": "bash",
+      "sha256": "d50cec1d80f3ce28b1ac80af7afe054e3e481f948ea83e6b3896a384fd65dbb5",
+      "firstLine": "node examples/lab-cluster-smoke/build-lab-job.js \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/request-binding-deployment/README.md",
+      "line": 80,
+      "language": "mermaid",
+      "sha256": "11bd6ef6af1ae3312c31061d5d9ed067a45e60bca4f791241ba93fb4ccec8ea7",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/request-binding-deployment/README.md",
+      "line": 115,
+      "language": "sh",
+      "sha256": "c882d778a430eeb3a598873def8fdb0e162106b0f962101ceed205eca454e1ac",
+      "firstLine": "node examples/request-binding-deployment/run-request-binding-deployment.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/request-binding-deployment/README.md",
+      "line": 143,
+      "language": "sql",
+      "sha256": "f0cfeb0890dc78087f3471052eeb8fabde95d6a5f59d6f8aa5d649640b39205b",
+      "firstLine": "PUBLISH SERVICE ARTIFACT $1;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 105,
+      "language": "mermaid",
+      "sha256": "2bb31c32bc52746a45654a68debcd84a96ada6493292c66b04c3be8c27125f2a",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 123,
+      "language": "mermaid",
+      "sha256": "8425f4af5e6b5ad511df52fb9960e3ae8098a430796ee39e4badf713d0b9f5ce",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 154,
+      "language": "text",
+      "sha256": "8adf7f2f3c7c779671db2cb234599831a63a332d3f39ee31c508c65239bdfc6f",
+      "firstLine": "bayesianMean = (average \u00d7 count + priorMean \u00d7 priorWeight)",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 253,
+      "language": "mermaid",
+      "sha256": "f8f3bb7b3119cfe602c31273d187c1c45649b271d43359aefea4f994e7d73998",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 281,
+      "language": "sql",
+      "sha256": "ff99f39ddbc58836cdb6e35a7602bcdd810e89b92c01574e297a3a79a09b9dcc",
+      "firstLine": "SELECT node_id, latency_group_id FROM nodes;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 306,
+      "language": "sh",
+      "sha256": "3795f7a0a7465c17838dc42ad673d40ea1ce7c06088207eac63f2a9f715163d6",
+      "firstLine": "npm run demo:movielens",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 325,
+      "language": "sh",
+      "sha256": "99dd5f10be7b9f588b5d1ff22387bc79bd3e41210846b094c6af2c36d9677ef1",
+      "firstLine": "node examples/service-data-affinity/download-movielens.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "examples/service-data-affinity/README.md",
+      "line": 405,
+      "language": "text",
+      "sha256": "50ce41d2021b2e71111d49f9838c3a52ce73e2181dff196b6348f3eb259fc452",
+      "firstLine": "data/examples/service-data-affinity-demo-archive/",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-portability/README.md",
+      "line": 33,
+      "language": "mermaid",
+      "sha256": "cd85a52b3ce6524ee2bc52cdc16a5a71ba838c8340b5847018c5b5f95a311717",
+      "firstLine": "%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "examples/service-portability/README.md",
+      "line": 78,
+      "language": "sh",
+      "sha256": "0e25c23cf6bae1391819a3bbb21c7ae6d507a3bb13ad00a3a8ea54f252c3fb7d",
+      "firstLine": "node examples/service-portability/run-database-portability.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/cli/COMMAND_REFERENCE.md",
+      "line": 10,
+      "language": "sh",
+      "sha256": "d2b44ac6f885fe65e5f2889df9b1ea345a0ab99452ca5cfb6a82077e074f4c3a",
+      "firstLine": "lagrange-admin [--read-only] [node-address]",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/cli/COMMAND_REFERENCE.md",
+      "line": 27,
+      "language": "sh",
+      "sha256": "06997f7e54e026e8a25512be3be9b49e443dba1e98520b795192ed4aef84fb73",
+      "firstLine": "lagrange-admin localhost:8081",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/cli/COMMAND_REFERENCE.md",
+      "line": 120,
+      "language": "text",
+      "sha256": "73e9b42145c0b83381730292eaff8f09d89149c01b91a57a01aa8bec8cf9e875",
+      "firstLine": ":goto tables",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "src/cli/README.md",
+      "line": 12,
+      "language": "sh",
+      "sha256": "499eba7c808e7c5f56d583a00f92fe644efbdf064880c96851b6a73b5618f993",
+      "firstLine": "npm ci",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/cli/README.md",
+      "line": 24,
+      "language": "sh",
+      "sha256": "e01371b1eb4e52a4cf3ad0e77b69ad71144d3b032892db05ca59f3c63cbca875",
+      "firstLine": "lagrange-admin localhost:8081",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/cli/USER_GUIDE.md",
+      "line": 9,
+      "language": "sh",
+      "sha256": "e01371b1eb4e52a4cf3ad0e77b69ad71144d3b032892db05ca59f3c63cbca875",
+      "firstLine": "lagrange-admin localhost:8081",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/cli/USER_GUIDE.md",
+      "line": 68,
+      "language": "text",
+      "sha256": "d169a9afe49b3a4c593581ebef428a33ca00e38d2a957edb4d970e53ac5cb4a6",
+      "firstLine": ":goto tables",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "src/cli/USER_GUIDE.md",
+      "line": 88,
+      "language": "sql",
+      "sha256": "c9cc8d36859bc97903c2357ae22dae9ee81360b8d6406f281a46cbc7e69ccf41",
+      "firstLine": "SELECT table_id, table_name FROM tables;",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "src/constants/README.md",
+      "line": 38,
+      "language": "javascript",
+      "sha256": "aaa94da8eca9e78af23c1ab0bbc6b7853d0199dbaf90a288ad7fd045a1121b63",
+      "firstLine": "typeof value === 'string'",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/constants/README.md",
+      "line": 53,
+      "language": "javascript",
+      "sha256": "d8211dae1257b56552db49d8c14b4b594d18a539e9240a8fa4bbd1f8b56da2ca",
+      "firstLine": "const RAFT_ROLE = Object.freeze({",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/constants/README.md",
+      "line": 65,
+      "language": "javascript",
+      "sha256": "99873f1b46acafa25210f6eb3a32e9055c937c6280982d7b5d8f8538baec4cfd",
+      "firstLine": "const PARTITION_ERROR = Object.freeze({",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "src/constants/README.md",
+      "line": 77,
+      "language": "javascript",
+      "sha256": "7b365ee344c58d779058320d275672230394a68bb68dc715f892bd7c19ca3c10",
+      "firstLine": "// Avoid: creates two names for one concept.",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/README.local.md",
+      "line": 35,
+      "language": "bash",
+      "sha256": "e62be851c54f901960f3ddeefc4db18fbc7984cf886b9070eb064b04d8f479fc",
+      "firstLine": "(",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/README.local.md",
+      "line": 72,
+      "language": "bash",
+      "sha256": "b753ce83c81f7b1417c21bcc6bc7eaf680f3a341d93755efab0df88a07630292",
+      "firstLine": "npm run test:file -- test/scripts/check-file-size-thresholds.test.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 20,
+      "language": "bash",
+      "sha256": "d77641fc75a8670b29d685aa3dfd441b51e45b1c04f122872ff1cf9898ada760",
+      "firstLine": "node test/distributed/run.js --config <config-path> [--scenario <scenario-name>] [--output <report-path>] [--verbose]",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 32,
+      "language": "bash",
+      "sha256": "d7e23b75e872417f1e34d73c1e1e5a3ab59534f421b09747d2426d1a493be6e0",
+      "firstLine": "npm run start:test-dashboard",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 69,
+      "language": "bash",
+      "sha256": "fa466fef01cee3efdaafddcc1fa7eeabc0b1bd8c4d5fa91d5f00db833d93e85b",
+      "firstLine": "npm run analyze:distributed-failure -- --report test-output/reports/<report>.report.json",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 159,
+      "language": "bash",
+      "sha256": "bd1da8dde919ffe5450a85646ce92a0a05c387f8a53b25fd41d1cdeb9d8d031f",
+      "firstLine": "node test/distributed/harness/__tests__/boundary-transition-scenarios.test.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 180,
+      "language": "bash",
+      "sha256": "6d166f1fd969017aea34aa7c042e023b8e20938c744c95f936b0b02d0b025532",
+      "firstLine": "npm run guard:scenario-policy:file",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 186,
+      "language": "bash",
+      "sha256": "aecd4df877607d97b19027ddeb60d1a1db0d5407e5f27a940f4ce7c8a5d5a610",
+      "firstLine": "node test/distributed/run.js --config test/distributed/config/local-three-node.json --verbose",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 206,
+      "language": "bash",
+      "sha256": "f7297ba04ff17ec4f6bf41d0067e6e3efa4381d63ceeb55480d4c0c03f646043",
+      "firstLine": "node test/distributed/run.js --config test/distributed/config/local-three-node.json --no-fast-local --verbose",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 212,
+      "language": "bash",
+      "sha256": "de4ea9c0da90ed148f36e6995e15e950baa95be6235108ff0ec31e6573d0eb61",
+      "firstLine": "node test/distributed/run.js --config test/distributed/config/local-three-node.json --fast-local --verbose",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 219,
+      "language": "bash",
+      "sha256": "4b1732c7d268a2a901be1a7dc4dc1933bed71c7cd8779feab7e3bc762fce225b",
+      "firstLine": "npm run distributed:stop-containers",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 225,
+      "language": "bash",
+      "sha256": "3b461c1803480dd4be49f3d68b61d51ece2e573524da850801d93f69e8e46c91",
+      "firstLine": "npm run distributed:stop-containers -- --dry-run",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 232,
+      "language": "bash",
+      "sha256": "6ce28491ad83f57ecb29b5fbf006e76cec015966dcf3d0c75a4f7f8235a38d5c",
+      "firstLine": "npm run distributed:stop-containers -- --containers-only",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 396,
+      "language": "bash",
+      "sha256": "6a388c7777e4d93e7dc766960dfcbb5d10c11769ba9ef8af7a0b154db17ebf29",
+      "firstLine": "node scripts/solve.js note --id <quest> --kind evidence --finding \"certification-run scenario=<s> sha=<sha> start=<run start> outcome=<certified|not-certified|refused|interrupted|unverifiable> manifest=<digest|none (no manifest: interrupted)>\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 430,
+      "language": "bash",
+      "sha256": "9aa26eb43805a7881a5043283185f40c60cabcddd959372991ddffcb81ceb06c",
+      "firstLine": "node scripts/lab.js harness keep-evidence test-output/certification/<sha>/<run start>",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "REVIEW_FRAGMENT_OR_ERROR",
+      "syntaxDiagnostic": "bash: line 1: syntax error near unexpected token `newline'\nbash: line 1: `node scripts/lab.js harness keep-evidence test-output/certification/<sha>/<run start>'\n",
+      "reviewDisposition": "Parameterized command template: angle-bracket placeholders must be replaced; not directly executable verbatim."
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 596,
+      "language": "bash",
+      "sha256": "390206e0493ffbb80dec70e40ece9f4a44d959905f3317cdc34d386306151111",
+      "firstLine": "npm run test:file -- \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 605,
+      "language": "bash",
+      "sha256": "48a73098e06f59a4a52abb10bfa7bf811d2a998dc6311b7df01012cdfc08d8d1",
+      "firstLine": "npm run test:file -- \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 613,
+      "language": "bash",
+      "sha256": "8dd965ed2a479690f050e48b0b3ab60414bda0235e254107b7e3edc76cee82ae",
+      "firstLine": "npm run test:file -- \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 622,
+      "language": "bash",
+      "sha256": "934603806621eb8686f87b8d6223bf608fcc692920b15f2eec7172bc84908e41",
+      "firstLine": "npm run test:file -- \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 638,
+      "language": "bash",
+      "sha256": "435c70e07391fda271380df7e9ceadf493630c33c0a67bde1a4ff63ac7bc1634",
+      "firstLine": "npm run test:file -- \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 671,
+      "language": "bash",
+      "sha256": "514f94661beeefd5db818bf1234d24e8f6cd6a5a05282220f5ca078cd9377b94",
+      "firstLine": "TS=\"$(date -u +%Y%m%dT%H%M%SZ)\"",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 696,
+      "language": "bash",
+      "sha256": "a6540a1d1a9449e14a126ef02d3f2caf3a7cb444045b7afd28e802203f96fef2",
+      "firstLine": "scripts/compare-latest-baseline-runs.sh --report-dir test-output/reports",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 703,
+      "language": "bash",
+      "sha256": "6efb288be0b4a69247135df65f89a0492d09d1e7f855b119e8c6379af28ff05f",
+      "firstLine": "npm run test-output:prune:dry",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 748,
+      "language": "bash",
+      "sha256": "a525a1e517044227f231e0978a6677ebfe7110dfeeba928c925fd2994a41b4d5",
+      "firstLine": "npm run analyze:pg-baseline -- --report test-output/reports/<report>.report.json",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 754,
+      "language": "bash",
+      "sha256": "fa466fef01cee3efdaafddcc1fa7eeabc0b1bd8c4d5fa91d5f00db833d93e85b",
+      "firstLine": "npm run analyze:distributed-failure -- --report test-output/reports/<report>.report.json",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 793,
+      "language": "bash",
+      "sha256": "c1df35de729652dae699c11b3d3c3ae11ad146d258ccc9bb2c677e6147772e1d",
+      "firstLine": "docker ps -aq --filter \"name=ddb-test-reuse-\" | xargs -r docker rm -f",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 803,
+      "language": "bash",
+      "sha256": "25488e9bfe66491a091336c44048e64492b8c1f211fb3183a5d1db424b626a60",
+      "firstLine": "bash scripts/run-all-distributed-scenarios.sh --verbose",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 816,
+      "language": "bash",
+      "sha256": "4940513aa79b3f1fa3f2840d3f72f19bd417f8d122e129f808c1642b33ee7f0a",
+      "firstLine": "bash scripts/run-all-distributed-scenarios.sh --fast-local --verbose",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 826,
+      "language": "bash",
+      "sha256": "8bc9184c665245bdd5d0167e9fd908f5b8ea073c6bc6bba2ca80cafeadee4634",
+      "firstLine": "bash scripts/rerun-failed-distributed-scenarios.sh --verbose",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 836,
+      "language": "bash",
+      "sha256": "84a7bd490c16961147d14e601518ddbd00e4aed4d3b6863fa66242a3dfd9a37f",
+      "firstLine": "# Preview which scenarios would be re-run without executing them",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 848,
+      "language": "bash",
+      "sha256": "4f01a1ffb2bef2caf92a785fe590fa17f9e1b858c257f254d88eb69157d2f1db",
+      "firstLine": "npm run test:file -- \\",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/distributed/README.local.md",
+      "line": 858,
+      "language": "bash",
+      "sha256": "ba3af9af5e8e5f56d437f13404e4794434787806a2ba1e13c093e54a3152b5df",
+      "firstLine": "npm run test:fast",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/guidelines/harness.md",
+      "line": 94,
+      "language": "javascript",
+      "sha256": "afc0580712f71853834e24356e360d0163d021372812b599ee5dc83d2d8b98e7",
+      "firstLine": "// \u274c WRONG - Real delay in test",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/integration/README.local.md",
+      "line": 37,
+      "language": "bash",
+      "sha256": "c6afaebd0abaee455d67865a909fc6e43f6032e580eba2e58e86d9c6d99c09bc",
+      "firstLine": "npm run test:file -- test/integration/node-join-convergence-slo.integration.test.js",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    },
+    {
+      "path": "test/simulation/calibration/formation-live-sim-correspondence.md",
+      "line": 28,
+      "language": "",
+      "sha256": "943f6b3f1fe6df23f06fdae6bb5ecd30d0eef1b3e2bae68236a69eac6f3c2be1",
+      "firstLine": "max callback lateness            99 ms",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "test/simulation/calibration/formation-live-sim-correspondence.md",
+      "line": 56,
+      "language": "",
+      "sha256": "a85f9eeb41ee55bd9b70763b6a7dffd99312a3c84b565dc61168e5e240a7ddcb",
+      "firstLine": "owner                     0-5s     5-10s    10-15s    15-20s    20-25s",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "test/simulation/calibration/formation-live-sim-correspondence.md",
+      "line": 116,
+      "language": "",
+      "sha256": "6b4d7228b674b6f7e58dc53e9819b436fe23857ec1dee4c8b133ccfed3d88330",
+      "firstLine": "distinct directed peer edges observed   120",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "test/simulation/calibration/formation-live-sim-correspondence.md",
+      "line": 189,
+      "language": "",
+      "sha256": "060dc24e5d58dec3098ab6a5226c3f40694100a99d1bbe6d2e54c4e4d2fdb0ca",
+      "firstLine": "cold bootstrap declaration",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "test/simulation/calibration/formation-live-sim-correspondence.md",
+      "line": 232,
+      "language": "",
+      "sha256": "e9a71c7b522b88856453a95057db2c06a9c475503cc6c9796250a54b7c187770",
+      "firstLine": "status:                     historical_live_calibration",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "not a shell/JavaScript standalone syntax check"
+    },
+    {
+      "path": "vendor/raft-rs-wasm/BUILD.md",
+      "line": 57,
+      "language": "sh",
+      "sha256": "e1fefdafb4eb9aeaf05f7a4a509a628c1b87c63da6c281d0eed39700ed173318",
+      "firstLine": "wasm-pack build --release --target nodejs",
+      "execution": "Not implied by static inventory; actual runs are recorded separately",
+      "syntax": "PASS"
+    }
+  ],
+  "manualFragmentReviewComplete": true
+}

@@ -1,0 +1,16 @@
+// Current-main counterexample at 8ad333ff95396d243c1464a3e14455f2f39435e9.
+// Exit 1 means the authored example failed its exact-top-ten claim.
+import assert from 'node:assert/strict';
+import {topnRun, topnReduce} from '../../lagrange-doc-audit/examples/service-data-affinity/lagrange.service.js';
+
+const rows = Array.from({length: 12}, (_, index) => ({
+  movie_id: index + 1,
+  rating_sum: index === 0 || index === 11 ? 100 : 500,
+  rating_count: 100,
+}));
+const partials = [];
+topnRun(rows, {}, {emit: (key, value) => partials.push([key, value])});
+const actual = topnReduce(partials).map((row) => row.movie_id);
+const expected = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+console.log(JSON.stringify({rows, emittedPairs: partials.length, expected, actual}, null, 2));
+assert.deepEqual(actual, expected, 'low-scoring boundary aggregates displaced two true winners');

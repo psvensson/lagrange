@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {AdminCLI} from '../../lagrange-doc-audit/src/cli/index.js';
+import {ConfigManager} from '../../lagrange-doc-audit/src/cli/core/config-manager.js';
+import {KeyboardHandler} from '../../lagrange-doc-audit/src/cli/core/keyboard-handler.js';
+const originalLoad = ConfigManager.prototype.load;
+let loads = 0;
+ConfigManager.prototype.load = function () { loads++; return originalLoad.call(this); };
+async function inspectStart(args) {
+  const cli = new AdminCLI();
+  let address;
+  cli.createScreen = () => { cli.screen = {render() {}}; };
+  for (const name of ['createLayout', 'registerViews', 'setupKeyboardHandling', 'setupEventHandlers', 'updateStatus']) cli[name] = () => {};
+  cli.connect = async value => { address = value; };
+  void cli.start(args);
+  await Promise.resolve();
+  return {args, address, readOnlyMode: cli.readOnlyMode};
+}
+const cases = [
+  [[], 'localhost:8081', false],
+  [['--read-only', 'localhost:8081'], 'localhost:8081', true],
+  [['--refresh', '5000', 'localhost:8081'], '5000', false],
+  [['--view', 'tables', 'localhost:8081'], 'tables', false],
+  [['--monochrome', 'localhost:8081'], 'localhost:8081', false],
+];
+const oldAddress = process.env.LAGRANGE_NODE_ADDRESS;
+delete process.env.LAGRANGE_NODE_ADDRESS;
+for (const [args, address, readOnlyMode] of cases) {
+  const result = await inspectStart(args);
+  assert.equal(result.address, address);
+  assert.equal(result.readOnlyMode, readOnlyMode);
+  console.log(JSON.stringify(result));
+}
+if (oldAddress !== undefined) process.env.LAGRANGE_NODE_ADDRESS = oldAddress;
+assert.equal(loads, 0);
+const k = new KeyboardHandler();
+assert.equal(k.handleKey({name: 's', ch: 's'}).type, 'view:sort');
+let called = false;
+const cli = new AdminCLI();
+cli.viewManager = new Proxy({}, {get() { called = true; return () => {}; }});
+cli.executeCommand('sort', ['status', 'desc']);
+assert.equal(called, false);
+console.log(JSON.stringify({configLoads: loads, sortDispatched: called, status: 'PASS', scope: 'Actual startup and command dispatch exercised with UI and connection adapters replaced; no live server was contacted.'}));

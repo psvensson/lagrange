@@ -1,0 +1,17 @@
+{
+  "name": "grouped-reduce-wat-parse",
+  "command": [
+    "/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux/wasm-tools",
+    "parse",
+    "examples/service-data-affinity/movielens-public-grouped-reduce-component.wat",
+    "-o",
+    "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-component.wasm"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027384.2919602,
+  "timeoutSeconds": 30,
+  "exitCode": 0,
+  "durationSeconds": 0.033,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-wat-parse.log"
+}

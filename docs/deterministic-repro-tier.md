@@ -18,7 +18,8 @@ The docker rolling-restart stat-gate is an expensive, non-deterministic
 integration verdict. It cannot prove that a changed branch engaged or that a
 design-class defect is absent.
 
-The **sub-second, deterministic tier** supplies that proof. The closure-grammar's
+The **focused deterministic tier** supplies a bounded witness of that mechanism;
+its duration depends on the selected test and runner. The closure-grammar's
 [reproduced-before-fix rung](../solve/specs/membership-lifecycle-placement-hard-cutover/closure-grammar.md)
 already mandates a deterministic (or recurrence-measured) repro before a record
 enters `fix_in_progress`. This document names the substrate so you author that
@@ -50,7 +51,7 @@ proven in-process with `:memory:` and durable-restart SQLite, zero docker.
 ## Run it
 
 ```sh
-npm run repro -- CL-038     # resolve + run that record's repro via tap (sub-second)
+npm run repro -- CL-038     # resolve + run through the canonical test-file runner
 npm run repro -- --list     # mapped repros
 npm run repro -- --check    # warn-only: records that should have a repro but don't
 ```

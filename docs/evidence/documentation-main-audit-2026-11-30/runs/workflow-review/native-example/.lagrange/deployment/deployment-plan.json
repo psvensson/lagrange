@@ -1,0 +1,1 @@
+{"handlers":{"fetch":{"binding":"account-summary--request--fetch"}},"operations":{"summarizeAmounts":{"binding":"account-summary--call--summarize-amounts"}},"package_id_placeholder":"service-package-0000000000000000000000000000000000000000000000000000000000000000"}

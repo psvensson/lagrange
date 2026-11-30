@@ -1,0 +1,63 @@
+{
+  "sourceTarget": "service-cell",
+  "boundary": "Pure normalizer and CLI composition; no real SQL server or deployment",
+  "observations": [
+    {
+      "surface": "owner.normalizeManifest",
+      "inputFlag": "omitted",
+      "effectiveFlag": false,
+      "outcome": "accepted"
+    },
+    {
+      "surface": "owner.normalizeManifest",
+      "inputFlag": true,
+      "effectiveFlag": true,
+      "outcome": "rejected",
+      "code": "LEGACY_ARTIFACT_ABI_UNSUPPORTED",
+      "message": "legacy service-cell v1 artifact or schema v2 binding is unsupported; regenerate and rebuild against service-cell-v2"
+    },
+    {
+      "surface": "runDeploy with recording SQL client",
+      "inputFlag": "omitted",
+      "outcome": "accepted",
+      "statements": [
+        "INSTALL SERVICE $1",
+        "CREATE BINDING $1",
+        "CREATE BINDING $1",
+        "CREATE BINDING $1",
+        "CONFIGURE SERVICE ACCESS $1",
+        "CONFIGURE SERVICE ACCESS $1"
+      ]
+    },
+    {
+      "surface": "runDeploy with recording SQL client",
+      "inputFlag": true,
+      "outcome": "rejected",
+      "code": "legacy_artifact_abi_unsupported",
+      "message": "legacy service-cell v1 artifact or schema v2 binding is unsupported; regenerate and rebuild against service-cell-v2",
+      "statements": []
+    },
+    {
+      "surface": "CLI router with recording SQL client",
+      "argv": [
+        "deploy",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/examples/legacy-composition-test-registration.json",
+        "--idempotency-key",
+        "pure-router-audit-only"
+      ],
+      "exit": 0,
+      "statements": [
+        "INSTALL SERVICE $1",
+        "CREATE BINDING $1",
+        "CREATE BINDING $1",
+        "CREATE BINDING $1",
+        "CONFIGURE SERVICE ACCESS $1",
+        "CONFIGURE SERVICE ACCESS $1"
+      ],
+      "output": [
+        "{\"bindings\":[\"account-summary--request--account-health\",\"account-summary--request--account-summary\",\"account-summary--call--summarize-account-activity\"],\"packageId\":\"service-package-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"policies\":[\"account-summary--request--account-summary\",\"account-summary--request--account-health\"],\"service\":\"account-summary\"}"
+      ],
+      "errors": []
+    }
+  ]
+}

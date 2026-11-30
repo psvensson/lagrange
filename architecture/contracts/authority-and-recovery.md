@@ -189,14 +189,32 @@ Each decision is the core's state at that instant, not the status of its last
 completed turn. The node that hosts the replica reaches the same
 receiver in process; every other node reaches it over the query transport,
 redirect-first, inside the original request's deadline, under the routing
-class the caller states. Only the published leader's replicas are asked while
-a leader is published; one with no usable service ends the read typed
-(`owner_fact_published_leader_unusable`) and asks no other replica, because
-the PARTITIONS publication carries no term (`leader_node_id`, `updated_at`
-only) against which another replica's claim to lead could be ordered (at most
-one leader per term): an honest deposed leader would answer like the leader.
-Every routable replica is asked only while no leader is published, and there
-that exposure remains until the publication carries the leader's term.
+class the caller states. Ordinary published-leader routing asks only that
+node's replicas; a published leader with no usable service ends the read typed
+(`owner_fact_published_leader_unusable`). This fail-closed behavior is preserved
+when the published leader is another node: its unavailability does not authorize
+probing other replicas.
+
+There is a narrow self-published stale-leader exception for leader-required and
+owner-fact reads. If this node is the published leader, no local replica reports
+that it currently leads, and the node can establish a positive local Raft term
+from a live replica or, when none is open, its persisted Raft state, that term
+can fence peer probes. The local term must be at least the published
+`partitions.leader_term` when that claim term is available. Candidate selection
+retains this term floor and can probe peers; a successful reply must carry a
+`readAuthorityWitness.term` at least as high as the invocation's floor, and
+must still satisfy the route-currency and request-deadline checks. A local
+replica that still reports leadership, an unavailable local term, or a local
+term below the published claim does not enable the exception. The owners are
+`src/query/query-executor-partition-routing-candidates.js` and
+`src/query/query-executor-self-leader-term-floor.js`; the production delivery
+path preserves and checks the floor. The existing regression witness is
+`test/query/self-published-leader-term-fenced-peer-probing.test.js`.
+
+Apart from this self-published exception, routing considers every routable
+replica only while no leader is published. A published term by itself is not
+permission to accept another replica's claim to lead. Both peer-selection paths
+retain the limits of the serving replica's leader-local observation.
 
 This is a leader-local read point, not a linearizable read: no quorum round
 confirms leadership when the rows are read, and the serving replica's role is
@@ -213,13 +231,14 @@ a core turn is pending: the leader's ticks queue behind the turn, so a cut-off
 leader may not step down for as long as the turn pends (up to the persistence
 admission bound, 120 s, `src/raft/raft-rs-runtime-owner-constants.js:240`).
 What protects an owner fact is the receiver's refusal unless its raft core's
-current observation is the settled leader answer, not the step-down; until the
-raft owner reports a leader unsettled while a newer-term envelope waits in its
-own inbound queue (verification B-1,
-`test/cdc/cdc-owner-fact-queued-successor-acceptance.test.js`, red until then),
-such a leader can answer for as long as its turn pends. Otherwise an owner fact
-is the leader's applied state, stale by at most the step-down bound when it
-was answered, plus the answer's transit, which the caller's deadline bounds.
+current observation is the settled leader answer, not the step-down.
+`src/raft/raft-rs-current-authority.js` now reports a leader as unsettled when
+a higher-term envelope is queued, when its required clock has a gap, or when
+ticks remain queued. The B-1 witness is
+`test/cdc/cdc-owner-fact-queued-successor-acceptance.test.js`; its historical
+red-before-fix label is not current execution evidence. These checks narrow the
+stale-leader window but do not add a quorum read round or a linearizability
+guarantee. Answer transit remains bounded by the caller's deadline.
 
 Precondition for consumers: an absence-dependent consumer (one that concludes
 from an empty result that a row does not exist) may rely only on `readOwnerFact`,

@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
+import nativeService from '../native-doc-proof/lagrange.service.js';
+import rankingService from '../hot-path-doc-proof/lagrange.service.js';
+import {
+  encodeCanonicalPartialValue,
+  decodeCanonicalPartialValue,
+} from '../../lagrange-doc-audit/src/service/call-canonical-partial-codec.js';
+
+// Subjects are imported, byte-exact Markdown declarations. The ranking oracle
+// enumerates each movie's raw rows; it does not consume emitted partials or
+// reproduce the source's two-level Map merge.
+const observations = [];
+function contributions(operation, shards, args) {
+  const partials = [];
+  const bookkeeping = [];
+  for (const rows of shards) {
+    bookkeeping.push(operation.run(rows, args, {emit(key, value) {
+      const encoded = encodeCanonicalPartialValue(value, {schema: operation.partialSchema});
+      partials.push([key, decodeCanonicalPartialValue(encoded, {schema: operation.partialSchema})]);
+    }}));
+  }
+  return {partials, bookkeeping};
+}
+
+function summaryOracle(rows, accountId) {
+  const selected = rows.filter(row => row.account_id === accountId);
+  return {
+    accountId,
+    transactions: selected.length,
+    totalCents: selected.map(row => row.amount_cents).reduce((a,b) => a+b, 0),
+  };
+}
+function checkNative(name, shards, accountId) {
+  const operation = nativeService.operations.summarizeAmounts;
+  // Emulates only the declared SQL selection, explicitly outside proof scope.
+  // No claim is made that a real SQL engine executed the typed predicate.
+  const selectedShards = shards.map(rows => rows.filter(row => row.account_id === accountId));
+  const {partials, bookkeeping} = contributions(operation, selectedShards, {accountId});
+  const actual = operation.reduce(partials, {accountId});
+  const expected = summaryOracle(shards.flat(), accountId);
+  assert.deepEqual(actual, expected, name);
+  assert.deepEqual(operation.reduce([...partials].reverse(), {accountId}), expected);
+  observations.push({service:'native', name, passed:true, actual, expected, partialCount:partials.length, bookkeeping});
+}
+checkNative('empty shards', [[],[]], 101);
+checkNative('one account across shards with another account excluded', [
+  [{id:1,account_id:101,amount_cents:1500},{id:3,account_id:202,amount_cents:4200}],
+  [],
+  [{id:2,account_id:101,amount_cents:2500},{id:4,account_id:202,amount_cents:1800}],
+],101);
+checkNative('zero and negative amounts, repeated semantic keys', [
+  [{id:1,account_id:101,amount_cents:0},{id:2,account_id:101,amount_cents:-75}],
+  [{id:3,account_id:101,amount_cents:75},{id:4,account_id:101,amount_cents:100}],
+],101);
+checkNative('no matching account', [[{id:1,account_id:202,amount_cents:999}]],101);
+
+function rankingOracle(rows, limit=10) {
+  const ids = [...new Set(rows.map(row => row.movie_id))];
+  const all = ids.map(movieId => {
+    const ratings = rows.filter(row=>row.movie_id === movieId).map(row=>row.rating);
+    const count = ratings.length;
+    const mean = ratings.reduce((sum, x)=>sum+x, 0) / count;
+    return {movieId, count, score:(mean*count+87.5)/(count+25)-0.5/Math.sqrt(count)};
+  });
+  all.sort((a,b)=>b.score-a.score || a.movieId-b.movieId);
+  return all.slice(0,limit);
+}
+function checkRanking(name, shards, limit=10, expectedFirst=null) {
+  const operation = rankingService.operations.rankMovies;
+  const {partials, bookkeeping} = contributions(operation, shards, {limit});
+  const actual = operation.reduce(partials, {limit});
+  const expected = rankingOracle(shards.flat(), limit);
+  assert.deepEqual(actual, expected, name);
+  assert.deepEqual(operation.reduce([...partials].reverse(), {limit}), expected);
+  if (expectedFirst !== null) assert.equal(actual[0].movieId, expectedFirst);
+  observations.push({service:'ranking',name,passed:true,actual,expected,partialCount:partials.length,bookkeeping});
+  return actual;
+}
+const row = (movie_id, rating, id=0) => ({id,movie_id,rating});
+checkRanking('empty and empty shards',[[],[]]);
+checkRanking('ties use ascending movie ID',[[row(3,5),row(1,5)],[row(2,5)]],10,1);
+checkRanking('groups split across shards',[
+  [row(1,5),row(2,1),row(3,3)],[],[row(1,1),row(2,5),row(3,3)],
+],10,1);
+checkRanking('skew and mixed support',[
+  [...Array.from({length:25},()=>row(1,5)),row(2,5)],
+  Array.from({length:30},()=>row(3,4)),
+]);
+checkRanking('explicit lower limit',[[row(3,5),row(1,5)],[row(2,5)]],2,1);
+const adversarialShards = [
+  [...Array.from({length:10},(_,i)=>row(i+1,5)),row(999,4)],
+  [...Array.from({length:10},(_,i)=>row(i+11,5)),row(999,4)],
+];
+for (const shard of adversarialShards) {
+  assert.equal(rankingOracle(shard).some(entry=>entry.movieId===999),false,
+    'Global winner 999 is absent from each shard local top ten');
+}
+checkRanking('global winner absent from every local top ten',adversarialShards,10,999);
+const lowBoundaryHighInterior = Array.from({length:12},(_,i)=>
+  Array.from({length:100},()=>row(i+1,i===0||i===11?1:5))).flat();
+checkRanking('old demo boundary-budget counterexample', [lowBoundaryHighInterior],10,2);
+
+const tooManyGroups = Array.from({length:1025},(_,i)=>row(i+1,5,i+1));
+let limitError;
+try { contributions(rankingService.operations.rankMovies,[tooManyGroups],{limit:10}); }
+catch (error) { limitError=error; }
+assert.ok(limitError,'1025 groups must exceed canonical partial array bound');
+observations.push({service:'ranking',name:'1025 emitted groups refused by actual partial codec',passed:true,error:{code:limitError.code,message:limitError.message},boundary:'No reducer ran after emit refusal; host composition only'});
+
+async function checkFetch(service, name, path, body, operationKey, expectedArgs, answer, expectedStatus=200) {
+  const calls=[];
+  const response=await service.fetch(new Request('http://localhost'+path,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
+  }),{lagrange:{async call(operation,args) {
+    assert.equal(operation,service.operations[operationKey]);
+    calls.push(args);
+    return answer;
+  }}});
+  assert.equal(response.status,expectedStatus,name);
+  const result=await response.json();
+  assert.deepEqual(calls,expectedStatus===200?[expectedArgs]:[]);
+  if(expectedStatus===200)assert.deepEqual(result,answer);
+  observations.push({service:'fetch',name,passed:true,status:response.status,calls,result,boundary:'Real declared Fetch route, substituted call client'});
+}
+await checkFetch(nativeService,'native valid route','/amounts/summary',{accountId:101},'summarizeAmounts',{accountId:101},{accountId:101,transactions:2,totalCents:4000});
+await checkFetch(nativeService,'native invalid account','/amounts/summary',{accountId:'101'},'summarizeAmounts',null,null,400);
+await checkFetch(rankingService,'ranking valid route','/movies/top',{limit:3},'rankMovies',{limit:3},[{movieId:999,count:2,score:3.1}]);
+for(const limit of [0,11,1.5,'3']) {
+  await checkFetch(rankingService,'ranking invalid limit '+JSON.stringify(limit),'/movies/top',{limit},'rankMovies',null,null,400);
+}
+const report={
+  proofBoundary:'Byte-exact documentation source functions and host Fetch routes with substituted call client and actual partial codec; no distributed SQL, network ingress or deployed cluster proof.',
+  sourceProjects:['native-doc-proof','hot-path-doc-proof'],
+  sourceLineEvidence:['docs/native-programming-model.md:39-85','docs/tutorials/rewrite-a-hot-path.md:53-121'],
+  total:observations.length,passed:observations.length,observations,
+};
+await writeFile(new URL('./document-operation-oracle-results.json',import.meta.url),JSON.stringify(report,null,2)+'\n');
+console.log(JSON.stringify(report,null,2));

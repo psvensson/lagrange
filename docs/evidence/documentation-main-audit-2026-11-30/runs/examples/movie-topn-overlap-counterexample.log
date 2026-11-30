@@ -1,0 +1,105 @@
+{
+  "shards": [
+    [
+      {
+        "movie_id": 1,
+        "rating_sum": 400,
+        "rating_count": 100
+      },
+      {
+        "movie_id": 2,
+        "rating_sum": 500,
+        "rating_count": 100
+      },
+      {
+        "movie_id": 3,
+        "rating_sum": 200,
+        "rating_count": 100
+      }
+    ],
+    [
+      {
+        "movie_id": 1,
+        "rating_sum": 400,
+        "rating_count": 100
+      },
+      {
+        "movie_id": 2,
+        "rating_sum": 100,
+        "rating_count": 100
+      },
+      {
+        "movie_id": 4,
+        "rating_sum": 100,
+        "rating_count": 100
+      }
+    ]
+  ],
+  "partials": [
+    [
+      "boundary:1:1_3_3",
+      100000400
+    ],
+    [
+      "boundary:3:1_3_3",
+      100000200
+    ],
+    [
+      "score:2:1_3_3",
+      4.65
+    ],
+    [
+      "boundary:1:1_4_3",
+      100000400
+    ],
+    [
+      "boundary:4:1_4_3",
+      100000100
+    ],
+    [
+      "score:2:1_4_3",
+      1.45
+    ]
+  ],
+  "expected": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "actual": [
+    1,
+    3,
+    2,
+    4
+  ],
+  "boundary": "No candidate-budget truncation: each shard emits three pairs"
+}
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: Shared interior movie score was overwritten rather than computed from merged sum/count
++ actual - expected
+
+  [
+    1,
++   3,
+    2,
+-   3,
+    4
+  ]
+
+    at file:///workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-overlap-counterexample.mjs:23:8
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: [ 1, 3, 2, 4 ],
+  expected: [ 1, 2, 3, 4 ],
+  operator: 'deepStrictEqual',
+  diff: 'simple'
+}
+
+Node.js v24.22.3

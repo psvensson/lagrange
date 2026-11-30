@@ -1,0 +1,123 @@
+{
+  "accessPolicies": [
+    {
+      "binding_name": "account-summary--request--account-summary",
+      "calls": [
+        {
+          "binding": "account-summary--call--summarize-account-activity"
+        }
+      ],
+      "schema_version": 2,
+      "tables": []
+    }
+  ],
+  "bindings": [
+    {
+      "budgets": {
+        "context_bytes": 8192,
+        "cpu_time_ms": 2000,
+        "input_bytes": 65536,
+        "memory_bytes": 134217728,
+        "output_bytes": 65536,
+        "wall_time_ms": 30000
+      },
+      "name": "account-summary--request--account-health",
+      "schema_version": 2,
+      "source": {
+        "kind": "request",
+        "method": "GET",
+        "path": "/accounts/health"
+      },
+      "target": {
+        "export_name": "handle-request",
+        "manifest_digest": "sha256:044c2dc23f2c2f11d020e2821146d64a78a2345d6aa352253c8ab78bb4c8de08",
+        "package_id": "service-package-0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "budgets": {
+        "context_bytes": 8192,
+        "cpu_time_ms": 2000,
+        "input_bytes": 65536,
+        "memory_bytes": 134217728,
+        "output_bytes": 65536,
+        "wall_time_ms": 30000
+      },
+      "name": "account-summary--request--account-summary",
+      "schema_version": 2,
+      "source": {
+        "kind": "request",
+        "method": "POST",
+        "path": "/accounts/summary"
+      },
+      "target": {
+        "export_name": "handle-request",
+        "manifest_digest": "sha256:044c2dc23f2c2f11d020e2821146d64a78a2345d6aa352253c8ab78bb4c8de08",
+        "package_id": "service-package-0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "budgets": {
+        "context_bytes": 8192,
+        "cpu_time_ms": 2000,
+        "input_bytes": 1048576,
+        "memory_bytes": 134217728,
+        "output_bytes": 65536,
+        "wall_time_ms": 30000
+      },
+      "name": "account-summary--call--summarize-account-activity",
+      "schema_version": 2,
+      "source": {
+        "kind": "call",
+        "name": "account-summary--call--summarize-account-activity",
+        "statement": "SELECT id, account_id, amount_cents, flagged FROM account_activity"
+      },
+      "target": {
+        "export_name": "run",
+        "manifest_digest": "sha256:044c2dc23f2c2f11d020e2821146d64a78a2345d6aa352253c8ab78bb4c8de08",
+        "package_id": "service-package-0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    }
+  ],
+  "deploymentPlan": {
+    "handlers": {
+      "accountHealth": {
+        "binding": "account-summary--request--account-health"
+      },
+      "accountSummary": {
+        "binding": "account-summary--request--account-summary"
+      }
+    },
+    "operations": {
+      "summarizeAccountActivity": {
+        "binding": "account-summary--call--summarize-account-activity"
+      }
+    },
+    "package_id_placeholder": "service-package-0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "manifest": {
+    "schema_version": 3,
+    "name": "account-summary",
+    "version": "1.0.0",
+    "exports": [
+      {
+        "interface": "request_v1",
+        "name": "handle-request"
+      },
+      {
+        "interface": "call_v1",
+        "name": "run"
+      }
+    ],
+    "artifact": {
+      "type": "oci",
+      "ref": "registry.example.test/account-summary:audit",
+      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "media_type": "application/wasm",
+      "size_bytes": 1
+    },
+    "runtime": {
+      "kind": "wasm_component"
+    }
+  }
+}

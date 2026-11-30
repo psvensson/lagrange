@@ -1,0 +1,797 @@
+[
+  {
+    "name": "account-summary-compiled-fixture-parity-tests",
+    "command": [
+      "node",
+      "test/examples/service-compiler-account-summary-parity.test.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027518.3715715,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 15.986,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/account-summary-compiled-fixture-parity-tests.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/account-summary-compiled-fixture-parity-tests.json",
+    "classification": "actual component execution with host fakes passed",
+    "observed": "5 cases / 12 assertions; no distributed node"
+  },
+  {
+    "name": "account-summary-example",
+    "command": [
+      "npm",
+      "run",
+      "demo:account-summary"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026591.7304409,
+    "timeoutSeconds": 180,
+    "exitCode": 1,
+    "durationSeconds": 8.98,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/account-summary-example.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/account-summary-example.json",
+    "classification": "environment-blocked after successful component build",
+    "expected": "complete HTTP/SQL deployment demonstration",
+    "observed": "fatal uv_interface_addresses system error during REST server boot"
+  },
+  {
+    "name": "affinity-demo-standalone",
+    "command": [
+      "node",
+      "examples/service-data-affinity/run-affinity-demo.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027264.3080614,
+    "timeoutSeconds": 60,
+    "outcome": "audit-timeout",
+    "exitCode": -15,
+    "durationSeconds": 60.009,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/affinity-demo-standalone.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/affinity-demo-standalone.json",
+    "classification": "environment-blocked then bounded audit timeout",
+    "observed": "seed fatal uv_interface_addresses; parent waiting at startup",
+    "nodeLog": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/affinity-demo-seed-node.log"
+  },
+  {
+    "name": "endpoint-chart-check-with-helm",
+    "command": [
+      "npm",
+      "run",
+      "test:chart:endpoint-sync"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {
+      "PATH": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64:/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+    },
+    "startedUnix": 1796026841.7067578,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 0.722,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-check-with-helm.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-check-with-helm.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "endpoint-chart-check",
+    "command": [
+      "npm",
+      "run",
+      "test:chart:endpoint-sync"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026462.1388168,
+    "timeoutSeconds": 120,
+    "exitCode": 1,
+    "durationSeconds": 0.215,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-check.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-check.json",
+    "classification": "initial missing prerequisite, later provisioned",
+    "observed": "See subsequent pinned-tool attempt, original retained"
+  },
+  {
+    "name": "endpoint-chart-template",
+    "command": [
+      "helm",
+      "template",
+      "endpoint-sync",
+      "examples/kubernetes-endpoint-sync-controller/helm/lagrange-endpoint-sync-controller"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026462.3542197,
+    "timeoutSeconds": 120,
+    "exitCode": null,
+    "outcome": "missing-command",
+    "durationSeconds": 0.001,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-template.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-template.json",
+    "classification": "initial missing prerequisite, later provisioned",
+    "observed": "See subsequent pinned-tool attempt, original retained"
+  },
+  {
+    "name": "endpoint-controller-start",
+    "command": [
+      "npm",
+      "run",
+      "start:endpoint-sync"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {
+      "ENDPOINT_SYNC_ADMIN_STREAM_URL": "ws://my-node:8081/api/admin/stream",
+      "ENDPOINT_SYNC_TARGET_NAMESPACE": "endpoint-sync",
+      "ENDPOINT_SYNC_LEASE_NAMESPACE": "endpoint-sync"
+    },
+    "startedUnix": 1796026462.3553836,
+    "timeoutSeconds": 120,
+    "outcome": "audit-timeout",
+    "exitCode": -15,
+    "durationSeconds": 120.079,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-controller-start.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-controller-start.json",
+    "classification": "environment-blocked then bounded audit timeout",
+    "observed": "Kubernetes API DNS resolution fails; no reconciliation completed"
+  },
+  {
+    "name": "example-offline-contract-tests",
+    "command": [
+      "node",
+      "--test",
+      "--test-concurrency=1",
+      "test/examples/lab-cluster-smoke.test.js",
+      "test/examples/movielens-capacity-runtime-adapters.test.js",
+      "test/examples/movielens-public-request-evidence-artifacts.test.js",
+      "test/examples/comparative-efficiency-movielens-public-request-workload.test.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027506.723297,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 4.889,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/example-offline-contract-tests.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/example-offline-contract-tests.json",
+    "classification": "isolated contract tests passed",
+    "observed": "90 tests; fixture dependencies/fakes; no cluster certification"
+  },
+  {
+    "name": "formation-probe-standalone",
+    "command": [
+      "npm",
+      "run",
+      "demo:formation-probe"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027262.1282408,
+    "timeoutSeconds": 60,
+    "exitCode": 1,
+    "durationSeconds": 2.18,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/formation-probe-standalone.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/formation-probe-standalone.json",
+    "classification": "environment-blocked",
+    "observed": "Docker socket connect EPERM; no benchmark result"
+  },
+  {
+    "name": "grouped-reduce-wat-parse",
+    "command": [
+      "/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux/wasm-tools",
+      "parse",
+      "examples/service-data-affinity/movielens-public-grouped-reduce-component.wat",
+      "-o",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-component.wasm"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027384.2919602,
+    "timeoutSeconds": 30,
+    "exitCode": 0,
+    "durationSeconds": 0.033,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-wat-parse.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-wat-parse.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "grouped-reduce-wat-validate",
+    "command": [
+      "/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux/wasm-tools",
+      "validate",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-component.wasm"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027384.325328,
+    "timeoutSeconds": 30,
+    "exitCode": 0,
+    "durationSeconds": 0.008,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-wat-validate.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/grouped-reduce-wat-validate.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "javascript-request-example",
+    "command": [
+      "node",
+      "examples/js-request-binding-deployment/run-js-request-binding-deployment.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026600.7110271,
+    "timeoutSeconds": 180,
+    "exitCode": 1,
+    "durationSeconds": 6.858,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/javascript-request-example.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/javascript-request-example.json",
+    "classification": "environment-blocked after successful component build",
+    "expected": "complete HTTP/SQL deployment demonstration",
+    "observed": "fatal uv_interface_addresses system error during REST server boot"
+  },
+  {
+    "name": "lab-release-job",
+    "command": [
+      "node",
+      "examples/lab-cluster-smoke/build-lab-job.js",
+      "--profile",
+      "release-0.2.6-smoke",
+      "--nodes",
+      "3",
+      "--allow-wildcard-rest-bind",
+      "--pretty"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026582.4489603,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 0.128,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-release-job.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-release-job.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "lab-release-pg-job",
+    "command": [
+      "node",
+      "examples/lab-cluster-smoke/build-lab-job.js",
+      "--profile",
+      "release-0.2.6-smoke",
+      "--nodes",
+      "3",
+      "--enable-pg",
+      "--pg-port",
+      "15432",
+      "--allow-wildcard-rest-bind",
+      "--pretty"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026582.5775018,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 0.114,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-release-pg-job.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-release-pg-job.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "lab-scenario-a-job",
+    "command": [
+      "node",
+      "examples/lab-cluster-smoke/build-lab-job.js",
+      "--profile",
+      "scenario-a-dev-formation",
+      "--nodes",
+      "5",
+      "--pretty"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026582.6925974,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 0.115,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-scenario-a-job.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-scenario-a-job.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "legacy-artifact-composition-corrected",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/examples/legacy-artifact-composition-probe.mjs"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027305.1984682,
+    "timeoutSeconds": 30,
+    "exitCode": 0,
+    "durationSeconds": 0.466,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/legacy-artifact-composition-corrected.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/legacy-artifact-composition-corrected.json",
+    "classification": "pure composition passed, not a live deployment",
+    "observed": "omitted gate accepts; explicit gate rejects; CLI router emits install/bind/policy to recording client"
+  },
+  {
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-counterexample.mjs"
+    ],
+    "sourceCommit": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+    "exitCode": 1,
+    "durationSeconds": 0.07903270899998915,
+    "outcome": "counterexample-demonstrated",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-counterexample.json",
+    "classification": "demonstrated source defect",
+    "expected": "exact top-ten parity",
+    "observed": "exit 1; two correct winners omitted",
+    "name": "movie-topn-counterexample"
+  },
+  {
+    "name": "movie-topn-overlap-counterexample",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-overlap-counterexample.mjs"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027634.569268,
+    "timeoutSeconds": 30,
+    "exitCode": 1,
+    "durationSeconds": 0.115,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-overlap-counterexample.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-overlap-counterexample.json",
+    "classification": "out-of-precondition synthetic probe; NOT a current-demo defect",
+    "correction": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-overlap-scope-correction.json"
+  },
+  {
+    "name": "movielens-comparison-example",
+    "command": [
+      "npm",
+      "run",
+      "demo:movielens"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026607.5691576,
+    "timeoutSeconds": 120,
+    "exitCode": 1,
+    "durationSeconds": 4.661,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-comparison-example.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-comparison-example.json",
+    "classification": "environment-blocked",
+    "observed": "Docker socket connect EPERM; no benchmark result"
+  },
+  {
+    "name": "movielens-download-standalone",
+    "command": [
+      "node",
+      "examples/service-data-affinity/download-movielens.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027261.6974993,
+    "timeoutSeconds": 60,
+    "exitCode": 0,
+    "durationSeconds": 0.115,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-download-standalone.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-download-standalone.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "movielens-grouped-reduce-real-wasm-tests",
+    "command": [
+      "node",
+      "--test",
+      "test/runtime/movielens-public-request-component-validation.test.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {
+      "PATH": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64:/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+    },
+    "startedUnix": 1796027511.6128552,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 6.758,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-grouped-reduce-real-wasm-tests.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-grouped-reduce-real-wasm-tests.json",
+    "classification": "actual WASI runtime isolated tests passed",
+    "observed": "5 tests; local component host, not integrated pgwire/HTTP deployment"
+  },
+  {
+    "name": "movielens-public-request-example",
+    "command": [
+      "node",
+      "examples/service-data-affinity/run-movielens-public-request-workload.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026612.2309232,
+    "timeoutSeconds": 120,
+    "exitCode": 1,
+    "durationSeconds": 1.681,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-public-request-example.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-public-request-example.json",
+    "classification": "environment-blocked",
+    "observed": "Docker socket connect EPERM; no benchmark result"
+  },
+  {
+    "name": "node-chart-lint",
+    "command": [
+      "helm",
+      "lint",
+      "charts/lagrange-node"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {
+      "PATH": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64:/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+    },
+    "startedUnix": 1796026842.49481,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 0.065,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/node-chart-lint.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/node-chart-lint.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "node-chart-template",
+    "command": [
+      "helm",
+      "template",
+      "lagrange",
+      "charts/lagrange-node"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {
+      "PATH": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64:/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+    },
+    "startedUnix": 1796026842.4297452,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 0.065,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/node-chart-template.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/node-chart-template.json",
+    "classification": "bounded check passed"
+  },
+  {
+    "name": "portability-docker-example",
+    "command": [
+      "node",
+      "examples/service-portability/run-database-portability.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026582.808134,
+    "timeoutSeconds": 120,
+    "exitCode": 1,
+    "durationSeconds": 0.466,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/portability-docker-example.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/portability-docker-example.json",
+    "classification": "prerequisite blocked with diagnostic defect E11",
+    "observed": "Docker CLI absent; only cleanup-failed message surfaced; no report"
+  },
+  {
+    "name": "postgres-baseline-standalone",
+    "command": [
+      "node",
+      "examples/service-data-affinity/run-postgres-baseline.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027261.8127613,
+    "timeoutSeconds": 60,
+    "exitCode": 1,
+    "durationSeconds": 0.315,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/postgres-baseline-standalone.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/postgres-baseline-standalone.json",
+    "classification": "environment-blocked",
+    "observed": "Docker socket connect EPERM; no benchmark result"
+  },
+  {
+    "name": "python-portability-offline",
+    "command": [
+      "python3",
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "examples/service-portability/python-psycopg",
+      "-p",
+      "test_*.py",
+      "-v"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026462.0230343,
+    "timeoutSeconds": 120,
+    "exitCode": 0,
+    "durationSeconds": 0.115,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/python-portability-offline.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/python-portability-offline.json",
+    "classification": "offline Python tests passed",
+    "observed": "8 tests; no database connection"
+  },
+  {
+    "name": "request-and-portability-example-contract-tests",
+    "command": [
+      "node",
+      "--test",
+      "test/examples/minimal-deployment-request-binding-example.test.js",
+      "test/examples/js-request-binding-example.test.js",
+      "test/examples/dockerized-pg-client-compatibility-example.test.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796027588.8314073,
+    "timeoutSeconds": 60,
+    "exitCode": 0,
+    "durationSeconds": 0.771,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/request-and-portability-example-contract-tests.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/request-and-portability-example-contract-tests.json",
+    "classification": "contract/documentation tests passed",
+    "observed": "9 tests; does not execute all live paths"
+  },
+  {
+    "name": "wat-request-example-with-toolchain",
+    "command": [
+      "node",
+      "examples/request-binding-deployment/run-request-binding-deployment.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {
+      "PATH": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64:/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+    },
+    "startedUnix": 1796026842.5603719,
+    "timeoutSeconds": 120,
+    "exitCode": 1,
+    "durationSeconds": 1.871,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/wat-request-example-with-toolchain.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/wat-request-example-with-toolchain.json",
+    "classification": "environment-blocked after successful component build",
+    "expected": "complete HTTP/SQL deployment demonstration",
+    "observed": "fatal uv_interface_addresses system error during REST server boot"
+  },
+  {
+    "name": "wat-request-example",
+    "command": [
+      "node",
+      "examples/request-binding-deployment/run-request-binding-deployment.js"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "environment": {},
+    "startedUnix": 1796026583.274508,
+    "timeoutSeconds": 120,
+    "exitCode": 1,
+    "durationSeconds": 1.217,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/wat-request-example.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/wat-request-example.json",
+    "classification": "initial missing prerequisite, later provisioned",
+    "observed": "See subsequent pinned-tool attempt, original retained"
+  },
+  {
+    "name": "document-operation-oracles",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/examples/document-operation-oracles.mjs"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "startedUnix": 1796028199.2930357,
+    "timeoutSeconds": 60,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 0.215,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/document-operation-oracles.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/document-operation-oracles.json",
+    "classification": "19 host/source function, actual codec and Fetch-route checks passed; no deployed cluster or distributed SQL"
+  },
+  {
+    "name": "first-hour-actual-fetch-block",
+    "command": [
+      "bash",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/examples/first-hour-fetch-extracted.sh"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/hono-tutorial",
+    "startedUnix": 1796027973.1145926,
+    "timeoutSeconds": 60,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 0.116,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/first-hour-actual-fetch-block.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/first-hour-actual-fetch-block.json",
+    "classification": "exact documented host Fetch check passed with substituted call client"
+  },
+  {
+    "name": "hot-path-doc-proof-build-absolute",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "build",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/hot-path-doc-proof"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/hot-path-doc-proof",
+    "startedUnix": 1796028060.7270825,
+    "timeoutSeconds": 120,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 3.928,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-build-absolute.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-build-absolute.json",
+    "classification": "actual build passed using absolute-path workaround; no live deployment proof"
+  },
+  {
+    "name": "hot-path-doc-proof-build",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "build",
+      "."
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/hot-path-doc-proof",
+    "startedUnix": 1796027972.6856456,
+    "timeoutSeconds": 120,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 1,
+    "durationSeconds": 0.42,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-build.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-build.json",
+    "classification": "confirmed relative-path build source defect E12"
+  },
+  {
+    "name": "hot-path-doc-proof-generate",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "generate",
+      "."
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/hot-path-doc-proof",
+    "startedUnix": 1796027972.2695096,
+    "timeoutSeconds": 60,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 0.415,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-generate.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-generate.json",
+    "classification": "actual source scaffold/generation command passed"
+  },
+  {
+    "name": "hot-path-doc-proof-init",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "init",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/hot-path-doc-proof",
+      "--framework",
+      "hono"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "startedUnix": 1796027972.101384,
+    "timeoutSeconds": 60,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 0.115,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-init.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-init.json",
+    "classification": "actual source scaffold/generation command passed"
+  },
+  {
+    "name": "native-doc-proof-build-absolute",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "build",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+    "startedUnix": 1796028054.9058802,
+    "timeoutSeconds": 120,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 5.821,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-build-absolute.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-build-absolute.json",
+    "classification": "actual build passed using absolute-path workaround; no live deployment proof"
+  },
+  {
+    "name": "native-doc-proof-build",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "build",
+      "."
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+    "startedUnix": 1796027971.7355847,
+    "timeoutSeconds": 120,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 1,
+    "durationSeconds": 0.365,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-build.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-build.json",
+    "classification": "confirmed relative-path build source defect E12"
+  },
+  {
+    "name": "native-doc-proof-generate",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "generate",
+      "."
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+    "startedUnix": 1796027971.218886,
+    "timeoutSeconds": 60,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 0.516,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-generate.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-generate.json",
+    "classification": "actual source scaffold/generation command passed"
+  },
+  {
+    "name": "native-doc-proof-init",
+    "command": [
+      "node",
+      "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+      "service",
+      "init",
+      "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+      "--framework",
+      "hono"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+    "startedUnix": 1796027970.8686194,
+    "timeoutSeconds": 60,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 0,
+    "durationSeconds": 0.165,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-init.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-init.json",
+    "classification": "actual source scaffold/generation command passed"
+  },
+  {
+    "name": "native-doc-proof-npm-build-current-cli",
+    "command": [
+      "env",
+      "PATH=/workspace/scratch/3d321dfebebc/audit-tools/current-main-bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback",
+      "npm",
+      "run",
+      "build"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+    "startedUnix": 1796028211.4843478,
+    "timeoutSeconds": 60,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 1,
+    "durationSeconds": 1.017,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-npm-build-current-cli.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-npm-build-current-cli.json",
+    "classification": "confirmed generated npm script reaches same source defect E12 with checkout CLI on PATH"
+  },
+  {
+    "name": "native-doc-proof-npm-build",
+    "command": [
+      "npm",
+      "run",
+      "build"
+    ],
+    "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+    "startedUnix": 1796028081.3075924,
+    "timeoutSeconds": 30,
+    "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+    "exitCode": 127,
+    "durationSeconds": 0.215,
+    "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-npm-build.log",
+    "recordPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-npm-build.json",
+    "classification": "initial setup blocked: CLI not on PATH; actual checkout CLI test retained separately"
+  }
+]

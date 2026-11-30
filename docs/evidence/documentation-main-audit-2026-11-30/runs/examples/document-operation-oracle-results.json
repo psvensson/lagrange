@@ -1,0 +1,646 @@
+{
+  "proofBoundary": "Byte-exact documentation source functions and host Fetch routes with substituted call client and actual partial codec; no distributed SQL, network ingress or deployed cluster proof.",
+  "sourceProjects": [
+    "native-doc-proof",
+    "hot-path-doc-proof"
+  ],
+  "sourceLineEvidence": [
+    "docs/native-programming-model.md:39-85",
+    "docs/tutorials/rewrite-a-hot-path.md:53-121"
+  ],
+  "total": 19,
+  "passed": 19,
+  "observations": [
+    {
+      "service": "native",
+      "name": "empty shards",
+      "passed": true,
+      "actual": {
+        "accountId": 101,
+        "transactions": 0,
+        "totalCents": 0
+      },
+      "expected": {
+        "accountId": 101,
+        "transactions": 0,
+        "totalCents": 0
+      },
+      "partialCount": 0,
+      "bookkeeping": [
+        {
+          "scanned": 0
+        },
+        {
+          "scanned": 0
+        }
+      ]
+    },
+    {
+      "service": "native",
+      "name": "one account across shards with another account excluded",
+      "passed": true,
+      "actual": {
+        "accountId": 101,
+        "transactions": 2,
+        "totalCents": 4000
+      },
+      "expected": {
+        "accountId": 101,
+        "transactions": 2,
+        "totalCents": 4000
+      },
+      "partialCount": 2,
+      "bookkeeping": [
+        {
+          "scanned": 1
+        },
+        {
+          "scanned": 0
+        },
+        {
+          "scanned": 1
+        }
+      ]
+    },
+    {
+      "service": "native",
+      "name": "zero and negative amounts, repeated semantic keys",
+      "passed": true,
+      "actual": {
+        "accountId": 101,
+        "transactions": 4,
+        "totalCents": 100
+      },
+      "expected": {
+        "accountId": 101,
+        "transactions": 4,
+        "totalCents": 100
+      },
+      "partialCount": 2,
+      "bookkeeping": [
+        {
+          "scanned": 2
+        },
+        {
+          "scanned": 2
+        }
+      ]
+    },
+    {
+      "service": "native",
+      "name": "no matching account",
+      "passed": true,
+      "actual": {
+        "accountId": 101,
+        "transactions": 0,
+        "totalCents": 0
+      },
+      "expected": {
+        "accountId": 101,
+        "transactions": 0,
+        "totalCents": 0
+      },
+      "partialCount": 0,
+      "bookkeeping": [
+        {
+          "scanned": 0
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "empty and empty shards",
+      "passed": true,
+      "actual": [],
+      "expected": [],
+      "partialCount": 0,
+      "bookkeeping": [
+        {
+          "scanned": 0
+        },
+        {
+          "scanned": 0
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "ties use ascending movie ID",
+      "passed": true,
+      "actual": [
+        {
+          "movieId": 1,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 3,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "expected": [
+        {
+          "movieId": 1,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 3,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "partialCount": 2,
+      "bookkeeping": [
+        {
+          "scanned": 2
+        },
+        {
+          "scanned": 1
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "groups split across shards",
+      "passed": true,
+      "actual": [
+        {
+          "movieId": 1,
+          "count": 2,
+          "score": 3.109409572369689
+        },
+        {
+          "movieId": 2,
+          "count": 2,
+          "score": 3.109409572369689
+        },
+        {
+          "movieId": 3,
+          "count": 2,
+          "score": 3.109409572369689
+        }
+      ],
+      "expected": [
+        {
+          "movieId": 1,
+          "count": 2,
+          "score": 3.109409572369689
+        },
+        {
+          "movieId": 2,
+          "count": 2,
+          "score": 3.109409572369689
+        },
+        {
+          "movieId": 3,
+          "count": 2,
+          "score": 3.109409572369689
+        }
+      ],
+      "partialCount": 2,
+      "bookkeeping": [
+        {
+          "scanned": 3
+        },
+        {
+          "scanned": 0
+        },
+        {
+          "scanned": 3
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "skew and mixed support",
+      "passed": true,
+      "actual": [
+        {
+          "movieId": 1,
+          "count": 25,
+          "score": 4.15
+        },
+        {
+          "movieId": 3,
+          "count": 30,
+          "score": 3.681440179809745
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "expected": [
+        {
+          "movieId": 1,
+          "count": 25,
+          "score": 4.15
+        },
+        {
+          "movieId": 3,
+          "count": 30,
+          "score": 3.681440179809745
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "partialCount": 2,
+      "bookkeeping": [
+        {
+          "scanned": 26
+        },
+        {
+          "scanned": 30
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "explicit lower limit",
+      "passed": true,
+      "actual": [
+        {
+          "movieId": 1,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "expected": [
+        {
+          "movieId": 1,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "partialCount": 2,
+      "bookkeeping": [
+        {
+          "scanned": 2
+        },
+        {
+          "scanned": 1
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "global winner absent from every local top ten",
+      "passed": true,
+      "actual": [
+        {
+          "movieId": 999,
+          "count": 2,
+          "score": 3.1834836464437632
+        },
+        {
+          "movieId": 1,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 3,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 4,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 5,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 6,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 7,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 8,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 9,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "expected": [
+        {
+          "movieId": 999,
+          "count": 2,
+          "score": 3.1834836464437632
+        },
+        {
+          "movieId": 1,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 2,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 3,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 4,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 5,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 6,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 7,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 8,
+          "count": 1,
+          "score": 3.0576923076923075
+        },
+        {
+          "movieId": 9,
+          "count": 1,
+          "score": 3.0576923076923075
+        }
+      ],
+      "partialCount": 2,
+      "bookkeeping": [
+        {
+          "scanned": 11
+        },
+        {
+          "scanned": 11
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "old demo boundary-budget counterexample",
+      "passed": true,
+      "actual": [
+        {
+          "movieId": 2,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 3,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 4,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 5,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 6,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 7,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 8,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 9,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 10,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 11,
+          "count": 100,
+          "score": 4.65
+        }
+      ],
+      "expected": [
+        {
+          "movieId": 2,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 3,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 4,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 5,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 6,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 7,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 8,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 9,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 10,
+          "count": 100,
+          "score": 4.65
+        },
+        {
+          "movieId": 11,
+          "count": 100,
+          "score": 4.65
+        }
+      ],
+      "partialCount": 1,
+      "bookkeeping": [
+        {
+          "scanned": 1200
+        }
+      ]
+    },
+    {
+      "service": "ranking",
+      "name": "1025 emitted groups refused by actual partial codec",
+      "passed": true,
+      "error": {
+        "code": "partial_element_count_overflow",
+        "message": "partial array exceeds maximum element count"
+      },
+      "boundary": "No reducer ran after emit refusal; host composition only"
+    },
+    {
+      "service": "fetch",
+      "name": "native valid route",
+      "passed": true,
+      "status": 200,
+      "calls": [
+        {
+          "accountId": 101
+        }
+      ],
+      "result": {
+        "accountId": 101,
+        "transactions": 2,
+        "totalCents": 4000
+      },
+      "boundary": "Real declared Fetch route, substituted call client"
+    },
+    {
+      "service": "fetch",
+      "name": "native invalid account",
+      "passed": true,
+      "status": 400,
+      "calls": [],
+      "result": {
+        "error": "invalid_account_id"
+      },
+      "boundary": "Real declared Fetch route, substituted call client"
+    },
+    {
+      "service": "fetch",
+      "name": "ranking valid route",
+      "passed": true,
+      "status": 200,
+      "calls": [
+        {
+          "limit": 3
+        }
+      ],
+      "result": [
+        {
+          "movieId": 999,
+          "count": 2,
+          "score": 3.1
+        }
+      ],
+      "boundary": "Real declared Fetch route, substituted call client"
+    },
+    {
+      "service": "fetch",
+      "name": "ranking invalid limit 0",
+      "passed": true,
+      "status": 400,
+      "calls": [],
+      "result": {
+        "error": "limit_must_be_1_to_10"
+      },
+      "boundary": "Real declared Fetch route, substituted call client"
+    },
+    {
+      "service": "fetch",
+      "name": "ranking invalid limit 11",
+      "passed": true,
+      "status": 400,
+      "calls": [],
+      "result": {
+        "error": "limit_must_be_1_to_10"
+      },
+      "boundary": "Real declared Fetch route, substituted call client"
+    },
+    {
+      "service": "fetch",
+      "name": "ranking invalid limit 1.5",
+      "passed": true,
+      "status": 400,
+      "calls": [],
+      "result": {
+        "error": "limit_must_be_1_to_10"
+      },
+      "boundary": "Real declared Fetch route, substituted call client"
+    },
+    {
+      "service": "fetch",
+      "name": "ranking invalid limit \"3\"",
+      "passed": true,
+      "status": 400,
+      "calls": [],
+      "result": {
+        "error": "limit_must_be_1_to_10"
+      },
+      "boundary": "Real declared Fetch route, substituted call client"
+    }
+  ]
+}

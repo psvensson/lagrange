@@ -31,12 +31,22 @@ the manifest's lowercase identifier grammar. The closed interface vocabulary
 is:
 
 - `request_v1`
+- `request_v2`
 - `change_v1`
 - `call_v1`
+- `call_v2`
 - `pushdown_v1`
 - `time_v1`
 - `once_v1`
 - `boot_v1`
+
+`request_v2` and `call_v2` are the generic-dispatch `service-cell-v2` interfaces.
+Binding schema v3 selects the interface plus a `handler_id`; its fixed component
+exports are `handle-request` and `run`/`reduce`. Binding schema v2 retains the
+authored export-name form and v1 interfaces. The current default lifecycle and
+CLI composition accept both. An embedder can opt into the successor-only guard
+with `requireSuccessorArtifact`; the production composition does not set that
+option. See [minimal-deployment-surface.md](minimal-deployment-surface.md).
 
 The manifest rejects a top-level `replication` field. Cell target, minimum,
 maximum, topology, capacity, failover, and data affinity are system-policy

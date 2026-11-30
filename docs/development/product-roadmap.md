@@ -36,8 +36,8 @@ No status in this roadmap substitutes for that evidence.
 
 | Version | Product outcome | Edition scope |
 | --- | --- | --- |
-| 0.4.0 | Published experimental-alpha implementation baseline | Community |
-| 0.4.1 | Bounded correctness, byte-bound, assertion and claim repairs | Community |
+| 0.4.0 | Original experimental-alpha programme baseline | Community |
+| 0.4.1 | Original allocation for bounded correctness, byte-bound, assertion and claim repairs | Community |
 | 0.5 | Standard HTTP/Hono authoring, remaining Queryable Core and practical-service journeys, measured comparisons and pilot-ready operation | Community |
 | 0.6 | Safe managed OCI activation and native Call Cells | Community |
 | 0.7 | Transport independence, NATS-only operation and effective static timing | Community |
@@ -49,11 +49,14 @@ No status in this roadmap substitutes for that evidence.
 | 2.0 | Deeper execution, optimizer, advanced artifact storage and full Scenario B | Community |
 | 2.1 | Specialized search and data-local processing services | Community search substrate; AI edition remains unclassified |
 
-The published baseline is 0.4.0 (experimental alpha). Its publication does not
-complete every former 0.4 milestone obligation. The next bounded repair release
-is 0.4.1; 0.5 carries remaining 0.3.1/0.3.2/0.4 feature, developer-journey and
-comparison acceptance alongside standard HTTP authoring and existing pilot
-qualification. Original owners and applicable evidence remain in force. The
+The checked-in package version is **0.4.2** (`package.json`, reviewed against
+main on 2026-11-30). This is a source observation, not evidence of current npm
+publication or release qualification. The table preserves the approved
+programme's original 0.4.0 baseline and 0.4.1 repair allocation without claiming
+that 0.4.1 is the next package to publish. Those labels do not complete former
+0.4 milestone obligations. Version 0.5 carries remaining 0.3.1/0.3.2/0.4 feature,
+developer-journey and comparison acceptance alongside standard HTTP authoring
+and existing pilot qualification. Original owners and applicable evidence remain in force. The
 standing major-feature
 [user-journey rule](../../test/guidelines/release-gate.md#major-feature-user-journeys)
 governs useful public outcomes; this visibility document does not certify them.

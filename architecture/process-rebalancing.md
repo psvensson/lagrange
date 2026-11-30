@@ -120,7 +120,7 @@ flowchart TD
   PR -->|"hard · exhausted"| CRIT{"Critical?"}
   CRIT -->|"yes"| HEAD["Allow within<br/>emergency headroom"]:::warn
   CRIT -->|"no"| DENY["Deny with<br/>structured reason"]:::bad
-  ALLOW --> RES["Reservation row<br/>storage_reservations, TTL-bounded"]:::data
+  ALLOW --> RES["Reservation row<br/>storage_reservations, owner-reconciled"]:::data
   ALLOWLOW --> RES
   HEAD --> RES
 
@@ -134,8 +134,10 @@ flowchart TD
 Reservations exist because the accounting has to include work that is *in
 flight*, not just bytes already on disk — otherwise several concurrent adds each
 look affordable in isolation and collectively overrun the node. Reservations are
-TTL-bounded (default 300 s) and their lifecycle is owned by
-`RebalanceCoordinator`, not by the admission service.
+assigned an expiry (300 s by default), and their lifecycle is owned by
+`RebalanceCoordinator`, not by the admission service. Expiry does not release
+capacity still owed to a live or unresolved operation: reconciliation retains
+that reservation until the operation is authoritatively terminal or absent.
 
 Two things qualify the phrase "single gate":
 
@@ -251,10 +253,10 @@ knowing by name:
 The budget available in a cycle is:
 
 ```text
-availableMoves = min(5, effectiveBudget − inFlightCount − reservedPriorityRecoverySlots)
+availableMoves = min(maxConcurrentMoves, max(0, effectiveBudget − inFlightCount − reservedPriorityRecoverySlots))
 ```
 
-with a configured budget of 10 by default and a hard-coded ×2 multiplier for
+with `maxConcurrentMoves = 5`, a configured budget of 10 by default, and a ×2 multiplier for
 critical work. "Critical" is broader than under-replication: it also covers
 message-group local-access gaps and replica concentration that spread should
 cure. When the budget is exhausted, two bypasses still force a single move

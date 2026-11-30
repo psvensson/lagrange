@@ -1,0 +1,9 @@
+{
+  "command": "npm start (original first-hour environment)",
+  "source": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "dataDirectory": "/tmp/lagrange-doc-start-e5zbh214",
+  "exitCode": 1,
+  "timeout": false,
+  "durationSeconds": 8.14,
+  "log": "first-hour-original-start.log"
+}

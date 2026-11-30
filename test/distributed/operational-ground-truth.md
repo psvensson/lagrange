@@ -183,7 +183,8 @@ are useful inputs, but must be labeled separately from measured execution.
      an engagement/precondition witness — `analyze:fix-engagement`,
      `analyze:precondition-recurrence`, a red-on-revert directed test through
      the REAL seam, or a code trace proving the live path reaches the change
-     (see solver-quests.md "Evidence And Change References").
+     (see the workflow's
+     [contract-first owner work](../../docs/steering/workflow-guidelines/solver-quests.md#contract-first-owner-work)).
 - **Repeated refutation prompts a causal reassessment.** When the same
   assumption survives several unsuccessful variants, use existing records to
   identify what was actually refuted before trying another variant. Consult

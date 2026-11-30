@@ -1,0 +1,21 @@
+
+> lagrange-server@0.4.2 test:file
+> node scripts/run-classified-test-files.js test/charts/lagrange-node-admin-default-deny.test.js
+
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:356
+    throw new Error(`unclassified or missing test file: ${file}`);
+          ^
+
+Error: unclassified or missing test file: test/charts/lagrange-node-admin-default-deny.test.js
+    at classifySingleFileLane (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:356:11)
+    at classifyFilesIntoLanes (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:380:23)
+    at planClassifiedTestFiles (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:413:17)
+    at runClassifiedTestFiles (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:535:16)
+    at Object.runLocal (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:605:7)
+    at local (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/lab/probe.js:1674:17)
+    at runPlacedTestFiles (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/lab/probe.js:1676:54)
+    at runPlacedClassifiedTestFiles (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:599:10)
+    at file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/scripts/run-classified-test-files.js:624:30
+
+Node.js v24.22.3

@@ -1,0 +1,5 @@
+{
+  "path": "/workspace/scratch/3d321dfebebc/audit-tools/current-main-bin/lagrange",
+  "content": "#!/bin/sh\nexec node /workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js \"$@\"\n",
+  "purpose": "Make current checkout CLI available to generated npm script; no npm published package substituted."
+}

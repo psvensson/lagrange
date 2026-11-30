@@ -1,0 +1,17 @@
+{
+  "command": [
+    "helm",
+    "template",
+    "lagrange-security-proof",
+    "charts/lagrange-node",
+    "--namespace",
+    "lagrange-proof"
+  ],
+  "status": null,
+  "error": {
+    "code": "ENOENT",
+    "message": "spawnSync helm ENOENT"
+  },
+  "stdout": "",
+  "stderr": ""
+}

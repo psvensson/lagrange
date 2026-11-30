@@ -1,11 +1,32 @@
 # Examples
 
-Six runnable examples, ordered story-first: the distributed call path
-leads, the service front doors follow, then the measured comparison
-study and the compatibility and operations rungs. Each directory has its
-own README with step-by-step commands, a plain-language introduction to
-the problem it addresses, and references for every concept beyond basic
-programming.
+Seven example directories cover service authoring, workload comparisons,
+client compatibility, Kubernetes endpoint projection, and lab smoke fixtures.
+Their commands have different execution requirements and proof boundaries.
+
+## Source shapes and execution requirements
+
+Current main contains both the older handler/request-component shapes used by
+these fixtures and the Fetch/Hono `service-cell-v2` authoring surface. The
+normalizer and default lifecycle composition still accept the older shape;
+the optional `requireSuccessorArtifact` check is not enabled by the production
+bootstrap or CLI router. Do not infer that these examples demonstrate the
+Fetch/Hono path merely because that path also exists in the source.
+
+| Directory | Current boundary |
+| --- | --- |
+| `call-binding-account-summary` | Handler-based `service-cell` component with two request routes and one distributed operation; one local node. |
+| `js-request-binding-deployment` | Low-level `request-cell` JavaScript component and schema-v2 Binding; one local node. |
+| `request-binding-deployment` | Same low-level request path from WAT; requires `wasm-tools`. |
+| `service-data-affinity` | Five-process comparison; the authored top-ten algorithm has a boundary-candidate correctness defect described in its README. |
+| `service-portability` | Real pgwire listener and Docker client with an injected in-memory SQLite query executor; not a distributed SQL proof. |
+| `kubernetes-endpoint-sync-controller` | Requires Helm for rendering, a separately built image, Kubernetes credentials, and reachable admin access; the node chart keeps admin loopback-only. |
+| `lab-cluster-smoke` | Job-specification fixtures with explicit old profile identities; not proof for the current main revision. |
+
+For the Fetch/Hono source shape, see the
+[JavaScript service reference](../docs/reference/javascript-service-reference.md).
+A successful source normalization, chart render, or isolated fixture test does
+not by itself establish a passing end-to-end deployment.
 
 ## How to read these examples
 
@@ -145,7 +166,7 @@ flowchart TD
 ```
 
 Deployment always goes through the Artifact / Binding / Cell surface:
-`INSTALL SERVICE` and `CREATE BINDING` statements sent over the SQL ingress.
+`PUBLISH SERVICE ARTIFACT`, `INSTALL SERVICE`, and `CREATE BINDING` statements sent over the SQL ingress.
 The design is specified in
 [`architecture/minimal-deployment-surface.md`](../architecture/minimal-deployment-surface.md)
 and the operator flow in the
@@ -163,7 +184,7 @@ recur everywhere:
 
 ### [call-binding-account-summary/](call-binding-account-summary/README.md)
 
-**Start here.** The full story on the composed service: a
+**Read the workload first.** The composed-service fixture is a
 plain-JavaScript service whose HTTP handler, partition function, and
 reducer are authored together, compiled to one WASM component, deployed
 behind a request Binding and a call Binding, and invoked with one
@@ -191,8 +212,8 @@ The service imports only:
 import {read, write} from 'lagrange:cell/context';
 ```
 
-No connection string, no node addresses, no shard awareness. **The best
-introduction to authoring request-shaped endpoints.**
+No connection string, no node addresses, no shard awareness. This is a low-level request-ABI fixture; it does not use the Fetch/Hono
+authoring surface.
 
 - **You'll need**: Node.js 22.12+ and repository dependencies; no `wasm-tools`
   binary is required.
@@ -221,9 +242,9 @@ bounded top-N reduction - and shows placement converging toward the data.
 
 Answers: **what can disappear when a hot path is rewritten for partition-local
 work and bounded reduction?** It compiles and deploys a code-first WASI `call`
-Binding (`examples/service-data-affinity/lagrange.service.js`) across a 3-node
+Binding (`examples/service-data-affinity/lagrange.service.js`) across a 5-node
 cluster and measures partition-local fanout, reduction, and affinity-driven
-Cell movement. Its honest boundary: it runs 3 local processes on one machine
+Cell movement. Its honest boundary: it runs 5 local processes on one machine
 and invokes `CALL BINDING` directly over pgwire rather than through an outer
 HTTP handler (see
 [call-binding-account-summary](call-binding-account-summary/README.md) for the
@@ -252,5 +273,11 @@ service-endpoint metadata into Kubernetes
 objects, with a [Helm](https://helm.sh/docs/) chart. For operators connecting
 a Lagrange cluster to Kubernetes-native networking.
 
-- **You'll need**: nothing for rendering the chart (`helm template`); a
-  running Lagrange node plus Kubernetes credentials for the live modes.
+- **You'll need**: Helm for rendering (`helm template`); a custom controller
+  image, Kubernetes credentials, and a reachable admin source for live modes.
+
+### [lab-cluster-smoke/](lab-cluster-smoke/README.md)
+
+Generates process-cluster job specifications and provides readiness observers.
+Its profile metadata names 0.2.6 and a specific development revision; those
+identities do not establish what source was staged or tested.

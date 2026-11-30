@@ -5,8 +5,8 @@ documentClass: compatibility
 
 # OCI Runtime Host Contract Pointer
 
-OCI container execution is an internal runtime capability and compatibility
-path. Managed long-running OCI services let existing applications keep their
+OCI container execution is an internal runtime design and compatibility
+scaffold. Its planned managed long-running services let existing applications keep their
 ordinary runtime and PostgreSQL-facing behavior while Lagrange owns lifecycle
 and placement.
 

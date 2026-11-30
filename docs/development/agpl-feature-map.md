@@ -39,10 +39,18 @@ Edition ownership and implementation-home rules live in `edition-matrix.md`.
 
 ## Version Sequence
 
-Publication and milestone acceptance follow one ordered sequence after the
-published 0.4.0 experimental-alpha baseline:
+The checked-in package version is **0.4.2** (`package.json`, reviewed against
+main on 2026-11-30). That source label does not establish package publication,
+release qualification or completion of the acceptance obligations below.
+The approved programme retains its original 0.4.0 baseline and numbered
+milestone allocations:
 
-`0.4.0 (published) -> 0.4.1 -> 0.5 -> 0.6 -> 0.7 -> 0.8 -> 0.9 -> 1.0 -> 1.1 -> 1.2 -> 2.0 -> 2.1`
+`0.4.0 (programme baseline) -> 0.4.1 (repair scope) -> 0.5 -> 0.6 -> 0.7 -> 0.8 -> 0.9 -> 1.0 -> 1.1 -> 1.2 -> 2.0 -> 2.1`
+
+The 0.4.1 allocation and stable row IDs remain the owners of their original
+scope; they are not a statement that the current source version is still
+0.4.0 or that 0.4.1 is the next package to publish. Reconcile acceptance through
+the existing capability and release-proof owners.
 
 Every planned feature has one primary version home below. Earlier capabilities
 are prerequisites reused by later milestones. Phase 0.1 and Phase 0.2 retain

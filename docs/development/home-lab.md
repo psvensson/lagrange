@@ -140,7 +140,7 @@ not redefine scenarios or pass/fail rules.
 
 On the controller machine:
 
-1. Node.js 22 or later.
+1. Node.js 22.12.0 or later, matching the `package.json` engines floor.
 2. OpenSSH client.
 3. Git.
 4. `gh` only when configuring GitHub self-hosted runners.
@@ -516,7 +516,7 @@ canonical config/scenario pair executes:
 node scripts/run-distributed-matrix.js --target local --profile canonical
 
 # Real Docker daemons on registered lab machines.
-node scripts/run-distributed-matrix.js --target lab --profile canonical \\
+node scripts/run-distributed-matrix.js --target lab --profile canonical \
   --nodes main-linux,small-linux,third-linux
 
 # GCP hosts. Scenario semantics still come from the canonical local config;
@@ -530,7 +530,7 @@ not the deterministic `test:topology-failure-gates` command, which remains a
 separate invariant-simulation proof:
 
 ```bash
-node scripts/run-distributed-matrix.js --target lab --profile topology \\
+node scripts/run-distributed-matrix.js --target lab --profile topology \
   --nodes main-linux,small-linux,third-linux
 ```
 

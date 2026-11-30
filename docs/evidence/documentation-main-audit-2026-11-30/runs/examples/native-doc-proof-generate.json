@@ -1,0 +1,17 @@
+{
+  "name": "native-doc-proof-generate",
+  "command": [
+    "node",
+    "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+    "service",
+    "generate",
+    "."
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+  "startedUnix": 1796027971.218886,
+  "timeoutSeconds": 60,
+  "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+  "exitCode": 0,
+  "durationSeconds": 0.516,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-generate.log"
+}

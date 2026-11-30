@@ -1,0 +1,1 @@
+[{"binding_name":"account-summary--request--fetch","calls":[{"binding":"account-summary--call--summarize-amounts"}],"schema_version":2,"tables":[]}]

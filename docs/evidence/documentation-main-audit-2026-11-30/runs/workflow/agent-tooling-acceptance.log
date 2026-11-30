@@ -1,0 +1,52 @@
+{
+  "results": [
+    {
+      "id": "quest-tooling-owner-and-profile",
+      "measuring": false,
+      "metric": null,
+      "reason": "tooling_evidence_invalid: wrong worktree"
+    },
+    {
+      "id": "quest-tooling-serena-navigation",
+      "measuring": false,
+      "metric": null,
+      "reason": "tooling_evidence_invalid: wrong worktree"
+    },
+    {
+      "id": "quest-tooling-systematic-investigation",
+      "measuring": false,
+      "metric": null,
+      "reason": "tooling_evidence_invalid: wrong worktree"
+    },
+    {
+      "id": "quest-tooling-review-and-evidence",
+      "measuring": false,
+      "metric": null,
+      "reason": "tooling_evidence_invalid: wrong worktree"
+    },
+    {
+      "id": "quest-tooling-verified-learning",
+      "measuring": false,
+      "metric": null,
+      "reason": "tooling_evidence_invalid: wrong worktree"
+    },
+    {
+      "id": "quest-tooling-versioned-documentation",
+      "measuring": false,
+      "metric": null,
+      "reason": "tooling_evidence_invalid: wrong worktree"
+    },
+    {
+      "id": "quest-tooling-lifecycle-and-upgrades",
+      "measuring": false,
+      "metric": null,
+      "reason": "tooling_evidence_invalid: wrong worktree"
+    },
+    {
+      "id": "quest-tooling-real-pilot-acceptance",
+      "measuring": false,
+      "metric": null,
+      "reason": "ENOENT: no such file or directory, lstat '/workspace/scratch/3d321dfebebc/lagrange-doc-audit/solve/quests/quest-tooling-real-pilot-acceptance/evidence'"
+    }
+  ]
+}

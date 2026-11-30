@@ -1,0 +1,6 @@
+{"args":[],"address":"localhost:8081","readOnlyMode":false}
+{"args":["--read-only","localhost:8081"],"address":"localhost:8081","readOnlyMode":true}
+{"args":["--refresh","5000","localhost:8081"],"address":"5000","readOnlyMode":false}
+{"args":["--view","tables","localhost:8081"],"address":"tables","readOnlyMode":false}
+{"args":["--monochrome","localhost:8081"],"address":"localhost:8081","readOnlyMode":false}
+{"configLoads":0,"sortDispatched":false,"status":"PASS","scope":"Actual startup and command dispatch exercised with UI and connection adapters replaced; no live server was contacted."}

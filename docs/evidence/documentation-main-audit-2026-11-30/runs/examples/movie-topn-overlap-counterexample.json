@@ -1,0 +1,14 @@
+{
+  "name": "movie-topn-overlap-counterexample",
+  "command": [
+    "node",
+    "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-overlap-counterexample.mjs"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027634.569268,
+  "timeoutSeconds": 30,
+  "exitCode": 1,
+  "durationSeconds": 0.115,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-overlap-counterexample.log"
+}

@@ -1,0 +1,18 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> lagrange-server@0.4.2 demo:movielens
+> node scripts/checks/wait-for-thermal-headroom.js && node examples/service-data-affinity/run-comparison.js
+
+thermal: unmeasurable (no sensors)
+Downloading MovieLens ratings to /workspace/scratch/3d321dfebebc/lagrange-doc-audit/data/examples/movielens-100k/u.data...
+Download complete (https://files.grouplens.org/datasets/movielens/ml-100k/u.data).
+[A/3] PostgreSQL grouped-SQL baseline...
+Live demo report: /workspace/scratch/3d321dfebebc/lagrange-doc-audit/test-output/reports/movielens-lagrange-service-affinity-live-2026-11-30T08-16-52-168Z.report.json
+Error: connect EPERM /var/run/docker.sock
+    at PipeConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+  errno: -1,
+  code: 'EPERM',
+  syscall: 'connect',
+  address: '/var/run/docker.sock'
+}
+Failure report: /workspace/scratch/3d321dfebebc/lagrange-doc-audit/test-output/reports/movielens-three-way-affinity-demo-live-2026-11-30T08-16-52-171Z.report.json

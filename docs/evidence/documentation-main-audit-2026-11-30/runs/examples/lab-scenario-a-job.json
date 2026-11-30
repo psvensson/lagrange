@@ -1,0 +1,19 @@
+{
+  "name": "lab-scenario-a-job",
+  "command": [
+    "node",
+    "examples/lab-cluster-smoke/build-lab-job.js",
+    "--profile",
+    "scenario-a-dev-formation",
+    "--nodes",
+    "5",
+    "--pretty"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026582.6925974,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 0.115,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/lab-scenario-a-job.log"
+}

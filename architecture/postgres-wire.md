@@ -4,7 +4,7 @@ How PostgreSQL clients (psql, drivers, ORMs) talk to the cluster: the wire
 service flow, endpoint discovery, service packaging, the active SQL
 compatibility layer, and its current limits.
 
-The key orientation point: the PostgreSQL endpoint is a replicated runtime
+The key orientation point: the PostgreSQL endpoint is a placed runtime
 service (`sys-postgres-wire`), not a boot listener — a bare node does not open
 port 5432; the listener appears only where that service is started and placed
 like any other service (see [runtime-lifecycle.md](runtime-lifecycle.md) and
@@ -165,9 +165,16 @@ claim of arbitrary ORM or complete PostgreSQL compatibility. The application is
 externally run in this milestone; managed OCI installation and supervision are
 separate lifecycle capabilities.
 
-### Admin Security and Observability
-- Auth middleware (`src/admin/admin-auth-middleware.js`) enforces
-  authn/authz at the service command layer
+### Internal Admin Security and Observability Helpers
+
+The following modules are internal command-layer helpers. Their presence does
+not add authentication to the default admin WebSocket/HTTP ingress, whose
+loopback/insecure-external-bind boundary is described above. The normal
+WebSocket query/cache path executes through an in-process dispatcher; it does
+not require placed meta-service replicas.
+
+- Auth middleware (`src/admin/admin-auth-middleware.js`) implements
+  authn/authz checks for callers that compose it
 - Quota enforcer (`src/admin/admin-quota-enforcer.js`) limits module
   size, package count, and concurrent operations
 - Audit context (`src/admin/admin-audit-context.js`) attaches tenant
@@ -187,8 +194,9 @@ WASM package/module distribution follows component-style practicalities:
 - OCI-compatible source references with digest pinning
 - Persisted dependency locks for deterministic activation and rollouts
 
-### WASM Module Manifest and Activation
-Every deployable WASM module requires a manifest declaring:
+### Internal WASM Module Manifest and Activation
+
+The legacy/internal module path uses a manifest declaring:
 
 - `module_id`, `version`, `digest` (sha256 immutable identity)
 - `run_export` — the named export serving as the callable entry function
@@ -202,7 +210,11 @@ Activation checks (in order):
 3. Capabilities are allowed by tenant/service policy (`CapabilityPolicy`)
 4. Undeclared imports or dependencies are rejected
 
-All resolution decisions are audit-logged via `ModuleAuditLogger`.
+This module contract is distinct from the external schema-v3 service manifest
+and WIT-typed Artifact/Binding/Cell path. Public service components do not
+declare `run_export` or use a 2–3-parameter legacy signature check; see
+[External Service Manifest](lagrange-service-manifest.md) and
+[Minimal Deployment Surface](minimal-deployment-surface.md).
 
 ### SQLQueryEngine (SqlCore)
 - Single SQL planner and executor for all SQL workloads

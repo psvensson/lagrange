@@ -1,339 +1,182 @@
 # The Lagrange Programming Model
 
-A Lagrange service is one source-level unit containing HTTP handlers,
-distributed operations, and reducers. The compiler turns that source into a
-WASM component plus the immutable deployment records the runtime needs.
+A service combines an HTTP application with declared data-local operations.
+The compiler builds a WASI component and generates its Artifact / Binding / Cell
+records. An operation's `run()` executes beside each selected partition leader;
+its `reduce()` combines bounded contributions.
 
-> Colocated in source. Distributed in execution.
+## Start with the current component contract
 
-## One service API
-
-Lagrange has one service programming model. WASM is the supported execution
-provider today; planned OCI execution is a provider underneath the same model,
-not a second application API.
-
-Provider choice may change packaging, isolation, and the final runtime adapter.
-It must not change Artifact / Binding / Cell semantics, handlers, distributed
-operations, `call()`, partition-local `run()`, `emit()`, reduction, routing,
-budgets, retry classification, or invocation identity. Language SDKs may be
-idiomatic, but they project this same contract.
-
-The normal developer workflow is therefore provider-neutral:
+Use the explicit Fetch/Hono scaffold:
 
 ```bash
+lagrange service init account-summary --framework hono
+cd account-summary
+npm install
 lagrange service generate .
-lagrange service build .
-lagrange service deploy . --idempotency-key <key>
+lagrange service build "$PWD"
+lagrange service publish .
+lagrange service deploy .lagrange/publish-receipt.json --idempotency-key deploy-v1
 ```
 
-Build owns provider-specific packaging. Deploy discovers the built artifact
-from the project; developers do not pass internal artifact-layout paths.
+The Fetch scaffold emits a `service-cell-v2` artifact. The CLI's default scaffold
+and several checked-in examples use the older `handlers` / `http.post` descriptor
+path, which production still accepts. A stricter successor-only guard exists but
+is not enabled by the production composition. Use `--framework hono` explicitly
+for the Fetch API and verify achieved service state after deployment. See the
+[first-hour walkthrough](tutorials/first-hour.md) for server setup and current
+execution limits.
 
-## Recommended source model
+WASM is the supported execution provider. OCI descriptors and lifecycle scaffolding
+do not establish managed container execution.
 
-A scaffolded project starts with:
+## A complete source-level example
 
-```bash
-lagrange service init account-summary
-```
-
-The project contains:
-
-```text
-account-summary/
-  lagrange.service.js       authored service definition
-  src/handler.js            ordinary unit-testable handler code
-  test/handler.test.js      host-side tests; no WASM required
-  authoring/                guest-safe descriptor helpers
-  runtime-types.d.ts        generated editor types
-  .lagrange/                generated build and deployment files
-```
-
-The four source helpers are:
-
-- `defineService({name, version, operations, handlers})`;
-- `distributed({statement, run, reduce})`;
-- `http.get(path, route)` and `http.post(path, route)`; and
-- the interpolation-free `sql` template tag.
-
-## One service
+This service uses typed SQL parameters and structured partials. It requires an
+`account_activity(id, account_id, amount_cents)` table in Lagrange.
 
 ```js
-import {defineService} from './authoring/define-service.js';
-import {distributed} from './authoring/distributed-operation.js';
-import {http} from './authoring/request-handler.js';
-import {sql} from './authoring/sql-template.js';
+import {Hono} from 'hono';
+import {defineService, distributed, sql} from './authoring/index.js';
 
-const summarizeAccountActivity = distributed({
-  statement: sql`SELECT id, account_id, amount_cents FROM account_activity`,
-  run: summarizeRun,
-  reduce: summarizeReduce,
+const summarizeAmounts = distributed({
+  statement: sql`SELECT id, account_id, amount_cents FROM account_activity WHERE account_id = $1`,
+  parameters: [{name: 'accountId', type: 'integer'}],
+  partialSchema: {
+    type: 'record',
+    fields: {
+      count: {type: 'integer'},
+      totalCents: {type: 'integer'},
+    },
+  },
+  run(rows, _args, {emit}) {
+    if (rows.length > 0) {
+      emit('amounts', {
+        count: rows.length,
+        totalCents: rows.reduce((sum, row) => sum + Number(row.amount_cents), 0),
+      });
+    }
+    return {scanned: rows.length};
+  },
+  reduce(partials, {accountId}) {
+    return partials.reduce((result, [, partial]) => ({
+      accountId,
+      transactions: result.transactions + partial.count,
+      totalCents: result.totalCents + partial.totalCents,
+    }), {accountId, transactions: 0, totalCents: 0});
+  },
+});
+
+const app = new Hono();
+app.post('/amounts/summary', async (c) => {
+  const {accountId} = await c.req.json();
+  if (!Number.isSafeInteger(accountId)) {
+    return c.json({error: 'invalid_account_id'}, 400);
+  }
+  const result = await c.env.lagrange.call(summarizeAmounts, {accountId});
+  return c.json(result);
 });
 
 export default defineService({
   name: 'account-summary',
   version: '1.0.0',
-  operations: {summarizeAccountActivity},
-  handlers: {
-    accountSummary: http.post('/accounts/summary', {
-      calls: [summarizeAccountActivity],
-      handle: handleAccountSummary,
-    }),
-  },
+  operations: {summarizeAmounts},
+  fetch: app.fetch,
 });
 ```
 
-Object keys are identities. The compiler derives durable request and call
-Binding names from `accountSummary` and `summarizeAccountActivity`. Source code
-does not contain package IDs, manifest digests, or Binding-name strings.
+Object keys identify operations. The compiler derives call Binding names and
+outbound-call policy. A Fetch service has one request Binding for its mount;
+Hono routes are handled within that application. The default mount is host `*`,
+path prefix `/`; use an explicit mount when several applications share ingress.
+A component may declare zero, one, or multiple operations.
 
-The current default target, `service-cell`, permits multiple HTTP handlers but
-requires exactly one distributed operation per component. A handler may declare
-no calls, as the example's health endpoint does; the component still needs its
-operation. The v2 interface work in the tree should not be confused with this
-default authoring path.
+## Selectors and input
 
-## HTTP handlers
+A distributed selector is literal, single-table `SELECT` text fixed at deployment.
+The `sql` tag rejects JavaScript interpolation. Declare `parameters` to bind typed
+invocation arguments to `$1..$N`; ordinary arguments do not rewrite SQL.
 
-A handler receives a normalized request and a context containing only the
-helpers it is allowed to use.
+Typed predicates can reduce the local input and may narrow partitions when the
+predicate matches the table's partition key. A filter on an unrelated column can
+still scatter. Do not equate parameterization with guaranteed single-partition
+routing.
 
-```js
-function handleAccountSummary(request, {call, json}) {
-  const accountId = request.body?.accountId ?? null;
-  const summary = call(summarizeAccountActivity, {accountId});
-  return json(summary);
-}
-```
+The ordinary `run(rows, args, {emit})` path receives a bounded local batch, with
+4,096 rows by default. An oversized batch is refused. Larger scans need an
+explicit bounded accumulator declared with `init`, `step`, `finish`, `stateSchema`,
+and its paging contract. The runtime advances that accumulator over a pinned
+shard read view; it does not repeatedly invoke an arbitrary `run()` and assume
+its results are mergeable. This is bounded paging, not an unbounded cursor.
 
-The handler can call only operations listed in its `calls` declaration. The
-compiler emits the durable outbound-call access policy from that reference. An
-absent policy or undeclared operation fails before dispatch.
+## Partials and reduction
 
-The current request ingress uses HTTP Basic authentication. The server derives
-tenant, principal, and roles from its configured credential verifier; request
-payloads cannot claim identity.
+Partial values use canonical finite JSON: numbers, strings, booleans, null,
+arrays, and plain records within codec and declared schema bounds. Cycles,
+non-finite numbers, functions, and unsupported object shapes are refused.
+The default emit bound is 64 and the coordinated partial-entry cap is 1,024.
 
-## The data selector
+Semantic group keys may repeat across shards. In the example above every shard
+emits `amounts`; the reducer receives every distinct contribution. Transport
+delivery identity is separate from that semantic key. Contributions arrive at
+reduction in deterministic order, but the application must implement its own
+sum, grouping, ranking, or merge logic.
 
-A distributed operation declares one SQL statement:
+`run()`'s return value is local bookkeeping; coordinated output leaves through
+`emit()`. A valid empty shard still completes its slot. Missing or failed work
+is not an empty contribution.
 
-```js
-statement: sql`SELECT id, account_id, amount_cents FROM account_activity`
-```
+The coordinator requires complete, fresh shard slots before reduction and
+publishes one atomic result snapshot. This is exactly-once result visibility,
+not exactly-once guest execution or a global cross-partition snapshot.
 
-Current rules:
+## HTTP and calls
 
-- it must be a literal single-table `SELECT`;
-- SQL template interpolation is rejected;
-- the selector is fixed when the operation is deployed;
-- per-call variation goes in the arguments passed to `call()`; and
-- those arguments filter or affect policy inside `run()`, not in SQL planning.
+The Fetch entry receives a standard `Request` and returns a `Response` or a
+promise of one. Hono exposes the request-scoped client as `c.env.lagrange`.
+Await `lagrange.call(operation, arguments)`; bounded sequential child calls are
+supported, with one outstanding child at a time. Concurrent child calls and
+grandchildren are not admitted by that contract.
 
-This distinction matters for scale. If the selector chooses every row in a
-large partition and `run()` filters most of them, the complete selected batch
-must still fit the shard row and byte bounds. The current public call path is
-not an unbounded streaming scan.
+The ingress authenticates HTTP Basic credentials through the configured
+PostgreSQL-wire credential verifier. Tenant and principal authority come from
+the server, not request payload fields. Declared dependencies and generated
+access policy restrict outbound calls.
 
-## Partition functions
+Cancellation belongs to the invocation. Detaching one waiter does not cancel
+shared work while other waiters remain. Cancellation cannot establish rollback
+of an effect already committed. Direct `CALL BINDING` accepts a caller idempotency
+key; ordinary SQL mutations do not gain that contract.
 
-`run(rows, arguments, context)` is dispatched for each selected partition to
-the node hosting that partition's leader replica. This is not ordinary SQL
-replica preference: the call path requires the input batch to be read locally
-on that host. Failure and retry rules are in [execution semantics](execution-semantics.md).
-A shard here is one partition's task, not a separate deployment unit.
+## Packaging and deployment
 
-```js
-function summarizeRun(rows, {accountId}, {emit}) {
-  let count = 0;
-  let totalCents = 0;
-  let shardKey = null;
+`generate` produces `generated-entry.js`, `runtime-types.d.ts`, and the records
+under `.lagrange/deployment/`. `build` emits `.lagrange/component.wasm` and an
+OCI artifact layout. OCI is packaging here, not container execution.
 
-  for (const row of rows) {
-    if (row.account_id !== accountId) continue;
-    count += 1;
-    totalCents += row.amount_cents;
-    shardKey = shardKey === null ? row.id : Math.min(shardKey, row.id);
-  }
+`publish` sends the component through the artifact-publication owner, prints JSON,
+and writes `.lagrange/publish-receipt.json`. `deploy` consumes either the project
+or that receipt through lifecycle SQL. A deployment client needs the receipt,
+credentials, and an idempotency key; the CLI does not accept `--package-id`.
 
-  if (shardKey !== null) {
-    emit(`count:${shardKey}`, count);
-    emit(`total:${shardKey}`, totalCents);
-  }
-  return {matched: count};
-}
-```
-
-The return value is per-shard bookkeeping. Coordinated output leaves through
-`emit(key, value)`.
-
-Current partial rules:
-
-- every value must be a finite number;
-- keys must be disjoint across shards;
-- duplicate keys fail the complete invocation;
-- default emit budget is 64; and
-- default coordinated partial cap is 1,024 entries.
-
-Derive the key suffix from data whose ownership is partition-local. Do not use
-a constant key such as `total`, because two shards would overlap.
-
-## Reducers
-
-`reduce(partials, arguments)` lives in the same source and component as the
-partition function.
-
-```js
-function summarizeReduce(partials, {accountId}) {
-  let transactions = 0;
-  let totalCents = 0;
-
-  for (const [key, value] of partials) {
-    if (key.startsWith('count:')) transactions += value;
-    if (key.startsWith('total:')) totalCents += value;
-  }
-
-  return {accountId, transactions, totalCents};
-}
-```
-
-The coordinator calls the reducer only after every expected shard slot is
-present, fresh, bounded, and disjoint. It publishes one atomic result snapshot.
-The guarantee is exactly-once visibility, not exactly-once execution.
-
-## Worked example
-
-Suppose the fixed selector reads these small batches, and the request supplies
-`accountId: 202`. The numbers below illustrate the two functions above; they
-are not the larger demo's fixture or a performance result.
-
-| Partition | id | account_id | amount_cents |
-| --- | ---: | ---: | ---: |
-| A | 101 | 202 | 1000 |
-| A | 102 | 202 | 2000 |
-| A | 103 | 999 | 9000 |
-| B | 201 | 202 | 500 |
-
-`run()` on A discards account 999 and emits `count:101 = 2` and
-`total:101 = 3000`. On B it emits `count:201 = 1` and `total:201 = 500`.
-The reducer receives these four pairs, not the four input rows:
-
-```json
-[["count:101", 2], ["total:101", 3000], ["count:201", 1], ["total:201", 500]]
-```
-
-It returns:
-
-```json
-{"accountId":202,"transactions":3,"totalCents":3500}
-```
-
-The key suffix is the lowest matching row ID. With unique row IDs owned by
-disjoint partitions, the suffixes cannot overlap. Emitting just `total` on both
-partitions would fail; there is no implicit sum-by-key operation.
-
-A partition with no matching rows emits nothing but must still complete its
-slot. Missing work is not equivalent to a valid empty contribution. Also note
-that all four rows were selected before filtering: passing `accountId` did not
-prune partitions or change SQL.
-
-## Generated deployment contract
-
-Run:
-
-```bash
-lagrange service generate .
-lagrange service build .
-lagrange service deploy . --idempotency-key <key>
-```
-
-`generate` normalizes the source and produces:
-
-- a generated component entry;
-- an immutable service manifest;
-- one request Binding per handler;
-- one call Binding for the distributed operation;
-- one outbound-call policy per handler that declares calls;
-- a deterministic deployment plan; and
-- editor typings.
-
-`build` componentizes the generated entry and creates the local OCI layout used
-as installation input. OCI is packaging here, not managed container execution.
-`deploy` replays the generated records through the existing authenticated
-lifecycle SQL owners. The deployed code runs as a WASI component, not a Node.js
-process; only the supplied host interfaces are available.
-
-Artifact, Binding, and Cell remain useful runtime terms:
-
-- **Artifact** - immutable component bytes plus manifest;
-- **Binding** - one invocation source, target, and budget declaration; and
-- **Cell** - a ready running instance placed by the cluster.
-
-They are compiler and runtime concepts. Most service authors should not hand
-write their JSON.
-
-## Runtime flow
-
-```text
-POST /accounts/summary
-  -> request Binding selects handler
-  -> handler calls operation descriptor
-  -> durable policy authorizes the call
-  -> fixed SELECT resolves partitions
-  -> bounded local row batch on each partition host
-  -> run() emits numeric partials
-  -> completeness gate
-  -> reduce() under one lease
-  -> one result snapshot
-  -> handler response
-```
-
-If a partition host has no ready Cell, the invocation creates a time-limited
-activation lease. Placement starts one on that host and dispatch waits within
-the caller deadline.
-
-Shard dispatch is bounded and parallel across hosts. The default is eight
-concurrent shard runs. A single component instance executes one invocation at a
-time, so shards on the same host serialize.
-
-## Failure and state rules
-
-- Treat `run()` as a pure function of rows and arguments.
-- Put coordinated output in `emit`, not in the return value.
-- Do not depend on cross-shard arrival order.
-- Do not assume all shard reads share one global timestamp.
-- Keep Cell-local memory disposable; durable state belongs in tables.
-- Design non-coordinated side effects to tolerate re-execution after ambiguous
-  failures.
-- A caller disconnect does not cancel a running distributed call.
-
-The complete contract is [Execution semantics](execution-semantics.md).
+Desired installation is distinct from achieved readiness. Use
+`lagrange service inspect <service-name>` and exercise the actual endpoint.
+Deployment success alone does not guarantee zero downtime or successful data-local
+execution.
 
 ## Choosing an operation
 
-Strong candidates:
+Good candidates examine much more data than they return and admit bounded
+partition-local work plus a correct global merge. Simple indexed SQL or a SQL
+top-N query may already return the smallest useful result. Compare those paths
+before assuming a benefit.
 
-- large input, bounded result;
-- shard-local filtering or policy;
-- counts, sums, scoring, or validation expressible with numeric partials;
-- several sequential round trips against the same partition key; and
-- application-owned fan-out and reduction.
+A local top-K algorithm is valid only when its ownership and merge assumptions
+hold. If one logical group spans partitions, merge its sufficient statistics
+before ranking; discarding local candidates prematurely can lose a global winner.
+The checked-in MovieLens harness has a documented counterexample and is not
+current proof of a general exact top-N algorithm.
 
-Weak candidates:
-
-- one cheap indexed query;
-- external API dominated work;
-- a selector that cannot fit the shard batch bound;
-- cross-partition snapshot transactions;
-- structured partials or streaming exchange; and
-- deep nested call graphs.
-
-These are workload shapes, not proof of a speedup over SQL. Selectors still
-have to fit the current single-table, fixed-statement contract. Structured
-records, sketches, and top-K lists do not fit the numeric partial interface
-without a suitable bounded encoding.
-
-The [account-summary example](../examples/call-binding-account-summary/README.md)
-is the current source-level reference. The
-[low-level service deployment guide](service-deployment-guide.md) documents the
-generated contract and lifecycle SQL.
+See [JavaScript service reference](reference/javascript-service-reference.md),
+[execution semantics](execution-semantics.md), and
+[deployment](service-deployment-guide.md).

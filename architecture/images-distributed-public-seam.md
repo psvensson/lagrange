@@ -116,16 +116,19 @@ declared statement is the data selection, and invokes it by name. Core resolves
 the selected partitions from the Binding's declared statement, requires each
 shard to run on the node hosting that partition, activates a Cell there when
 none is ready, fences stale targets, and returns one reduced result. The
-consumer supplies `{schema_version, name, arguments}` and nothing else; a
+consumer supplies `schema_version`, `name`, and optional `arguments`,
+`invocation_key`, `binding_version_id`, or `generation`; a
 payload that names a node, partition or replica is refused by the payload
 contract before any routing happens.
 
-Two current limits belong to the call owner, not to this seam:
+The current selector and invocation identity belong to the call owner:
 
-- the selector is a literal single-table `SELECT` fixed at deployment, so a
-  per-invocation key anchor is expressed today by the declared statement, not
-  by call arguments;
-- direct `CALL BINDING` accepts no caller idempotency key.
+- the selector is a declared single-table `SELECT`; an optional typed positional
+  parameter declaration maps normalized invocation arguments into that selector
+  through `src/service/call-selector-parameter-contract.js`;
+- `CALL BINDING` accepts an optional `invocation_key` and explicit Binding
+  version/generation selectors. Its replay/outcome contract must be consumed as
+  owned; the presence of a key is not a promise that guest effects execute once.
 
 ## Outcome classes for retry decisions
 
@@ -150,6 +153,10 @@ possible re-execution of guest effects. Refusals before the owner is reached
 in [Execution semantics](../docs/execution-semantics.md).
 
 ## Acceptance status
+
+The following table records the original acceptance work and its evidence
+names. It is not a fresh certification of every property on the current source
+head; the current durability boundary is stated under Certification status.
 
 | Stage | Status | Evidence |
 | --- | --- | --- |
@@ -177,7 +184,8 @@ in [Execution semantics](../docs/execution-semantics.md).
 
 ## Findings routed to their owners
 
-Recorded, not absorbed. Most have a witness or a record in the epic's tests;
+These are findings recorded by that acceptance work, not a current-status
+assertion that every issue remains reproducible. Most have a witness or a record in the epic's tests;
 the read-only cache proxy, the access-policy gap and the cluster-view half of
 the inbound-unreachable node are recorded only in this register and in the
 epic's memory notes.

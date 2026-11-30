@@ -1,0 +1,14 @@
+{
+  "name": "portability-docker-example",
+  "command": [
+    "node",
+    "examples/service-portability/run-database-portability.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026582.808134,
+  "timeoutSeconds": 120,
+  "exitCode": 1,
+  "durationSeconds": 0.466,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/portability-docker-example.log"
+}

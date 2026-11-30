@@ -26,20 +26,23 @@ This stage answers:
 - Which statements, parameter styles, transactions, and result types work?
 - Do SQL `INSERT` and `UPDATE` statements evaluate expressions correctly, escape string literals, and preserve dollar-quoted strings? Unsupported AST nodes fail closed before mutation.
 - Do `CREATE TABLE` constraints (`PRIMARY KEY`, composite `PRIMARY KEY`, `UNIQUE`, `CHECK`) enforce declared semantics per partition? Distributed `FOREIGN KEY` and `REFERENCES` declarations are explicitly refused before creation.
-- Does partition routing match table keys? Split placement and routing use unified UTF-8 byte-order (`BINARY`) key comparison across split keys and routing keys.
+- Does partition routing match table keys? Split placement and routing compare numeric keys numerically, text by UTF-8 byte order, and binary/composite keys structurally; unsupported mixed-type comparisons fail closed.
 - Which ORM or driver behavior is unsupported?
 - How does the application handle Lagrange's readiness and typed failures?
 
 The shipped
-[service-portability example](../examples/service-portability/README.md) proves
-one Node.js `pg` slice. It is not a blanket compatibility claim.
+[service-portability example](../examples/service-portability/README.md) exercises
+a Node.js `pg` protocol slice with an injected in-memory SQLite query executor.
+That fixture does not prove distributed Lagrange SQL/transaction portability.
 
 This stage does not prove the Lagrange service model or reduce data movement.
 
 ### 2. Test service deployment and request routing
 
-Build and deploy the [account-summary component](../examples/call-binding-account-summary/README.md),
-then call `GET /accounts/health`. The health handler makes no distributed call,
+Use the explicit Hono scaffold in the [first-hour tutorial](tutorials/first-hour.md),
+then call its `GET /health` service route after deployment. The older
+[account-summary component](../examples/call-binding-account-summary/README.md)
+uses the older handler-descriptor artifact path, still accepted by production. The health handler makes no distributed call,
 so you can inspect installation, authentication, and request routing separately
 from the expensive operation.
 
@@ -96,9 +99,10 @@ sketch or aggregation. Verify the complete chosen journey on the target topology
 ## Data loading
 
 There is no supported PostgreSQL-to-Lagrange migration or change data capture
-(CDC) ingestion product surface today. External CDC consumption on user tables
-(`subscribeTable`, `subscribeTables`, and user-table streaming) is disabled and
-unsupported in the initial stable core (`CDC_EVENT_STREAM_DISABLED`, Decision D2).
+(CDC) ingestion product surface today. The retired `subscribeTable` / `subscribeTables` CDC consumer methods and
+`CDC_EVENT_STREAM_DISABLED` error are not current public APIs. Admin WebSocket
+live-query subscriptions are a separate implemented surface; they do not provide
+a general external CDC ingestion or export connector.
 Internal replicated projection and message-group CDC obligations operate through
 the internal durable occurrence ledger and metadata caches; they are not an
 external database connector or subscription stream for client applications.

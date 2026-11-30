@@ -1,0 +1,59 @@
+# test-files planned=1
+classified lane ordinary: 1 file(s), jobs=2
+thermal: unmeasurable (no sensors)
+not ok test/service/h6-successor-contract-and-evidence-cutover.test.js (4 assertions, 1153ms)
+# TAP assertions failed; test process exited 1
+TAP version 13
+Created service project at /tmp/lagrange-h6-cutover-blWA5S/hono-cutover-svc
+# Subtest: H6 successor contract and evidence cutover (Section 7.2)
+    # Subtest: scaffolds a Hono Fetch service via CLI init --framework hono, reproduces typings byte-identically, and refuses legacy artifacts
+    ok 1 - scaffolds a Hono Fetch service via CLI init --framework hono, reproduces typings byte-identically, and refuses legacy artifacts
+      ---
+      duration_ms: 72.048146
+      type: 'test'
+      ...
+    # Subtest: verifies capability producer/checker, portability claims, and reference documentation consistency
+    not ok 2 - verifies capability producer/checker, portability claims, and reference documentation consistency
+      ---
+      duration_ms: 6.249764
+      type: 'test'
+      location: '/workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/service/h6-successor-contract-and-evidence-cutover.test.js:133:3'
+      failureType: 'testCodeFailure'
+      error: 'false == true'
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: true
+      actual: false
+      operator: '=='
+      stack: |-
+        TestContext.<anonymous> (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/service/h6-successor-contract-and-evidence-cutover.test.js:154:12)
+        async Test.run (node:internal/test_runner/test:1409:7)
+        async Suite.processPendingSubtests (node:internal/test_runner/test:974:7)
+      ...
+    # Subtest: validates the 6 required standard-http-service-api-acceptance receipt families and fails closed on synthetic or incomplete evidence
+    ok 3 - validates the 6 required standard-http-service-api-acceptance receipt families and fails closed on synthetic or incomplete evidence
+      ---
+      duration_ms: 0.837749
+      type: 'test'
+      ...
+    1..3
+not ok 1 - H6 successor contract and evidence cutover (Section 7.2)
+  ---
+  duration_ms: 80.466989
+  type: 'suite'
+  location: '/workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/service/h6-successor-contract-and-evidence-cutover.test.js:73:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 3
+# suites 1
+# pass 2
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 86.853659
+# time=1153ms
+# test-files total=1 pass=0 fail=1 assertions=4

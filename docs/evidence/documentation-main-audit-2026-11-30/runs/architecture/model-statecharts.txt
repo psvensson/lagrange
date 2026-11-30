@@ -1,0 +1,4 @@
+model-statecharts: ok
+Checked files: 2
+- docs/specs/statecharts/quest-lifecycle.json
+- architecture/models/statecharts/core-system-logic.json

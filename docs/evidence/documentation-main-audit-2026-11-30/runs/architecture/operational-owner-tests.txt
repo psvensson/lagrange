@@ -1,0 +1,10 @@
+# test-files planned=6
+classified lane ordinary: 6 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+ok test/admin/admin-test-run-service.test.js (66 assertions, 1405ms)
+ok test/diagnostics/resource-diagnostics-sampler.test.js (122 assertions, 1534ms)
+ok test/rebalancer/storage-capacity-metrics.test.js (70 assertions, 2029ms)
+ok test/admin/standalone-test-run-server.test.js (12 assertions, 2435ms)
+ok test/config/raft-adaptive-timing-controller.test.js (25 assertions, 888ms)
+ok test/rebalancer/node-storage-budget-service.test.js (22 assertions, 2767ms)
+# test-files total=6 pass=6 fail=0 assertions=317

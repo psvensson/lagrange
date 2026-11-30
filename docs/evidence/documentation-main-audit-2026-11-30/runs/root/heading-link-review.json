@@ -1,0 +1,17 @@
+{
+  "scope": "Current, compatibility and steering Markdown links to changed Markdown heading fragments; heuristic GitHub slug validation",
+  "checked": 48,
+  "problems": [
+    {
+      "file": "examples/call-binding-account-summary/README.md",
+      "line": 217,
+      "target": "../../docs/native-programming-model.md#worked-example"
+    }
+  ],
+  "resolution": {
+    "status": "resolved",
+    "replacementTarget": "../../docs/native-programming-model.md#a-complete-source-level-example",
+    "verification": "Current source link and exact target heading verified; original scan finding preserved.",
+    "remainingKnownIntroducedLinkProblems": 0
+  }
+}

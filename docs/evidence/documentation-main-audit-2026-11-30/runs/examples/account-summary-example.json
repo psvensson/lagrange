@@ -1,0 +1,15 @@
+{
+  "name": "account-summary-example",
+  "command": [
+    "npm",
+    "run",
+    "demo:account-summary"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026591.7304409,
+  "timeoutSeconds": 180,
+  "exitCode": 1,
+  "durationSeconds": 8.98,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/account-summary-example.log"
+}

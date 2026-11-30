@@ -1,0 +1,14 @@
+{
+  "name": "account-summary-compiled-fixture-parity-tests",
+  "command": [
+    "node",
+    "test/examples/service-compiler-account-summary-parity.test.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027518.3715715,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 15.986,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/account-summary-compiled-fixture-parity-tests.log"
+}

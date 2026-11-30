@@ -61,9 +61,8 @@ end-to-end recovery to a new address) and
 
 ## Name-first addressing (optional, recommended for dynamic-IP environments)
 
-To make an IP change fully transparent, advertise a **stable hostname** instead of
-a raw IP by setting `node.advertisedWsAddress` (config key
-`transport`/`node.advertisedWsAddress`) to a DNS/service name, e.g.
+To avoid changing the advertised address when an IP changes, advertise a
+**stable hostname** by setting `node.advertisedWsAddress` to a DNS/service name, e.g.
 `ws://node-b.svc.cluster.local:8082`.
 
 - An explicit advertised address is preserved verbatim — the routable-local-IP
@@ -75,5 +74,6 @@ a raw IP by setting `node.advertisedWsAddress` (config key
   same name is transparent (no address update needed).
 - Without an explicit `advertisedWsAddress`, a wildcard-bound node derives its
   advertised address from a routable local interface (a raw IP). That IP is still
-  recovered on change by the three mechanisms above, but names avoid the reconnect
-  churn entirely.
+  recovered on change by the three mechanisms above. A stable name avoids an
+  endpoint-row address change; a broken connection still needs to reconnect,
+  and successful recovery still depends on current DNS and reachability.

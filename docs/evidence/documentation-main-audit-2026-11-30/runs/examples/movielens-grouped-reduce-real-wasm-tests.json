@@ -1,0 +1,17 @@
+{
+  "name": "movielens-grouped-reduce-real-wasm-tests",
+  "command": [
+    "node",
+    "--test",
+    "test/runtime/movielens-public-request-component-validation.test.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {
+    "PATH": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64:/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+  },
+  "startedUnix": 1796027511.6128552,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 6.758,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-grouped-reduce-real-wasm-tests.log"
+}

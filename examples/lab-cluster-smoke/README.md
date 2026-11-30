@@ -4,6 +4,12 @@ This directory provides project-owned cluster configuration, joiner coordination
 readiness observation, and PostgreSQL wire verification fixtures for Lagrange
 cluster smoke testing in Lagrange lab (originally authored in PR #151).
 
+These are version-labelled fixture profiles, not a current-main smoke recipe.
+The `sut` metadata below is hard-coded in `cluster-config.js`; the launched
+processes come from the staged source tree. Record and check that tree's actual
+commit separately. Merely generating one of these jobs neither pins the source
+to its profile label nor verifies the profile's historical release claims.
+
 ## 1. Objective and Bounded Claims
 
 The fixtures here exercise genuine Lagrange processes formed into a single-host cluster:
@@ -36,8 +42,10 @@ Two distinct profiles are supported:
   Note that release-profile metadata alone does not install or verify a named tarball;
   the fixture executes from the staged source tree.
 - REST Bind Exposure: Released `lagrange-server@0.2.6` binds REST to `0.0.0.0` (all host interfaces)
-  while connect addresses use loopback `127.0.0.1`. The fixture requires explicit caller consent via
-  `allowWildcardRestBind: true` before generating this configuration.
+  while connect addresses use loopback `127.0.0.1`. The programmatic generator requires
+  `allowWildcardRestBind: true`. The current `build-lab-job.js` CLI sets that
+  value automatically for this profile, including when the flag is omitted;
+  the CLI therefore does not enforce an explicit-consent check.
 - Default Formation: 3 processes (`node-1`, `node-2`, `node-3`).
 
 ### Profile B: `scenario-a-dev-formation`

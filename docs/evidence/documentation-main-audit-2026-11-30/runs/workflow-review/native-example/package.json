@@ -1,0 +1,18 @@
+{
+  "name": "native-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "hono": "4.12.14"
+  },
+  "scripts": {
+    "build": "lagrange service generate . && lagrange service build .",
+    "deploy": "lagrange service deploy .",
+    "generate": "lagrange service generate .",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

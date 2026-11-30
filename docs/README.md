@@ -18,8 +18,7 @@ Use the shortest path that answers the question in front of you.
 
 ## Run the current service path
 
-- [First hour](tutorials/first-hour.md) - run the code-first account-summary
-  proof and scaffold a service
+- [First hour](tutorials/first-hour.md) - start a disposable node and scaffold the Fetch/Hono service
 - [Deploy on Kubernetes and run cloud benchmarks](kubernetes-and-cloud-benchmarks.md) -
   deploy via Helm to an existing k8s cluster, configure credentials, and run cloud comparison suites
 - [Account-summary example](../examples/call-binding-account-summary/README.md)
@@ -30,7 +29,7 @@ Use the shortest path that answers the question in front of you.
 
 ## Build a service
 
-- [Programming model](native-programming-model.md) - `defineService`, handlers,
+- [Programming model](native-programming-model.md) - `defineService`, Fetch handlers,
   distributed operations, reducers, generated deployment records, and current
   limits
 - [Execution semantics](execution-semantics.md) - retries, idempotency,
@@ -43,7 +42,7 @@ Use the shortest path that answers the question in front of you.
 ## Measure a workload
 
 - [Cloud comparison benchmarks](kubernetes-and-cloud-benchmarks.md#part-2-running-all-comparison-scenarios-in-your-own-cloud-or-lab) -
-  execute Scenario A (OLTP), B (locality), C (freshness), and MovieLens on your cloud infrastructure
+  distinguish deployment, distributed correctness scenarios, and admitted comparative campaigns
 - [Performance and network-cost measurement](performance-and-cost-estimation.md)
   - formulas and a measurement worksheet without product-wide speedup claims
 - [Infrastructure capacity measurement](infrastructure-cost-estimation.md) -
@@ -51,8 +50,8 @@ Use the shortest path that answers the question in front of you.
 - [Rewrite a hot path](tutorials/rewrite-a-hot-path.md) - a strong grouped-SQL
   baseline and the partition-function shape
 - [MovieLens comparison](../examples/service-data-affinity/README.md) -
-  correctness, transfer shape, and placement evidence; runs a code-first WASI
-  `call` Binding across a local 3-node cluster (not a multi-machine production
+  a bounded study with a documented top-N correctness defect; runs a code-first WASI
+  `call` Binding across a local five-node cluster (not a multi-machine production
   benchmark)
 - [Comparative benchmark overview](benchmarks/README.md) - admission status of every advertised comparative claim across Lagrange, TiDB/TiKV, PostgreSQL, Citus, YugabyteDB, Ignite and PostgreSQL+Valkey; earlier results are withdrawn ([HTML page](benchmarks/index.html))
 - [TiDB/TiKV and Lagrange comparison history](benchmarks/tidb-comparison-progress.md) - the append-only comparison history as forensic records with their invalidation status ([HTML page](benchmarks/tidb-comparison-progress.html))

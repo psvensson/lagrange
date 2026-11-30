@@ -1,0 +1,29 @@
+Distributed Database System v0.4.2
+
+Usage: lagrange [options]
+
+Options:
+  --version, -v    Show version number
+  --help, -h       Show this help message
+  --seed <urls>    Seed node URL(s), comma-separated, to join a cluster
+  --config <path>  Path to configuration file
+  --data-dir <path>  Base directory for partition storage
+  --dry-run        Validate configuration without starting
+
+Environment Variables:
+  NODE_ID          Override auto-generated node ID
+  NODE_HOST_ID     Required: name of the machine this node runs on
+                   (Kubernetes node name, lab host name, VM name)
+  LOG_LEVEL        Set logging level (error, warn, info, debug)
+  REST_API_PORT    REST API port (default: 8080)
+  ADMIN_WS_PORT
+                   Admin WebSocket port (default: REST_API_PORT + 1)
+  TRANSPORT_WS_PORT     Transport WebSocket port (default: REST_API_PORT + 2)
+  NODE_JOINING_RETRYABLE_FAILURE_RESUME_ATTEMPT_BUDGET_MODE
+                   limited or elapsed_only (default: limited)
+  CONTROL_PLANE_LIFECYCLE_PROBES_REQUIRED
+                   Require lifecycle probe controls (default: true)
+  CONTROL_PLANE_WORK_CLASS_SCHEDULER_REQUIRED
+                   Require work-class scheduler controls (default: true)
+  CONTROL_PLANE_DURABLE_JOIN_SESSIONS_REQUIRED
+                   Require durable join-session controls (default: true)

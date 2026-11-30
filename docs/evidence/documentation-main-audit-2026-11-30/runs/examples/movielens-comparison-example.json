@@ -1,0 +1,15 @@
+{
+  "name": "movielens-comparison-example",
+  "command": [
+    "npm",
+    "run",
+    "demo:movielens"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026607.5691576,
+  "timeoutSeconds": 120,
+  "exitCode": 1,
+  "durationSeconds": 4.661,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-comparison-example.log"
+}

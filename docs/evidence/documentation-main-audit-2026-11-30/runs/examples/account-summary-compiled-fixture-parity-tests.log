@@ -1,0 +1,36 @@
+TAP version 14
+# Subtest: the generator derives the manifest, both request Bindings, the one call Binding, and a single outbound-call policy from lagrange.service.js
+    ok 1 - the manifest declares the request and call exports
+    ok 2 - exactly one generated call Binding, named from the operation id
+    ok 3 - one generated request Binding per route
+    ok 4 - the allowlist references the generated call Binding name
+    1..4
+ok 1 - the generator derives the manifest, both request Bindings, the one call Binding, and a single outbound-call policy from lagrange.service.js # time=20.224ms
+
+# Subtest: the componentized generated entry dispatches both routes and routes call(descriptor) to the generated Binding name the policy allows
+    ok 1 - the summary body is the reduced payload the allowed Binding returned
+    ok 2 - the generated call Binding name and exact arguments reached callBinding
+    ok 3 - the second route served its static health payload
+    1..3
+ok 2 - the componentized generated entry dispatches both routes and routes call(descriptor) to the generated Binding name the policy allows # time=8725.738ms
+
+# Subtest: an undeclared outbound target is refused by the generated policy allowlist as a fail-closed 403, not by local code (admission-gating)
+    ok 1 - the undeclared name reached the host gate - it was not blocked locally
+    1..1
+ok 3 - an undeclared outbound target is refused by the generated policy allowlist as a fail-closed 403, not by local code (admission-gating) # time=3413.333ms
+
+# Subtest: run and reduce round-trip the distributed operation through the exported surface, matching the account-summary payload fields
+    ok 1 - run kept only the requested account and flattened WIT rows
+    ok 2 - the shard-keyed numeric partials reached the host emit import
+    ok 3 - reduce folded the partials into the full account-summary shape
+    1..3
+ok 4 - run and reduce round-trip the distributed operation through the exported surface, matching the account-summary payload fields # time=3269.198ms
+
+# Subtest: red-on-revert: the hand-built deployment builder is gone and no raw Binding-name literal survives in the example sources
+    ok 1 - example sources are free of the hand-built builder and raw literal
+    1..1
+ok 5 - red-on-revert: the hand-built deployment builder is gone and no raw Binding-name literal survives in the example sources # time=9.348ms
+
+1..5
+# { total: 12, pass: 12 }
+# time=15448.931ms

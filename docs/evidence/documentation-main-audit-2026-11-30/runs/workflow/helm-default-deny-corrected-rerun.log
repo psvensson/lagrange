@@ -1,0 +1,106 @@
+
+> lagrange-server@0.4.2 test:file
+> node scripts/run-classified-test-files.js test/helm/lagrange-node-admin-default-deny.test.js
+
+# test-files planned=1
+classified lane ordinary: 1 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+not ok test/helm/lagrange-node-admin-default-deny.test.js (10 assertions, 2559ms)
+# TAP assertions failed; test process exited 1
+TAP version 13
+# Subtest: lagrange-node Helm admin default deny
+    # Subtest: keeps CLI, chart, and live-proof surfaces on the listener authority
+    not ok 1 - keeps CLI, chart, and live-proof surfaces on the listener authority
+      ---
+      duration_ms: 1.505373
+      type: 'test'
+      location: '/workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/helm/lagrange-node-admin-default-deny.test.js:118:3'
+      failureType: 'testCodeFailure'
+      error: 'src/cli/USER_GUIDE.md should expose REST port + 1'
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: true
+      actual: false
+      operator: '=='
+      stack: |-
+        TestContext.<anonymous> (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/helm/lagrange-node-admin-default-deny.test.js:155:16)
+        Test.runInAsyncScope (node:async_hooks:227:14)
+        Test.run (node:internal/test_runner/test:1402:25)
+        Test.start (node:internal/test_runner/test:1262:17)
+        node:internal/test_runner/test:1903:71
+        node:internal/per_context/primordials:504:82
+        new Promise (<anonymous>)
+        new SafePromise (node:internal/per_context/primordials:478:3)
+        node:internal/per_context/primordials:504:9
+        Array.map (<anonymous>)
+      ...
+    # Subtest: renders loopback-only admin env without publishing the admin port
+    ok 2 - renders loopback-only admin env without publishing the admin port
+      ---
+      duration_ms: 137.538202
+      type: 'test'
+      ...
+    # Subtest: derives all listener ports from the REST base and honors overrides
+    ok 3 - derives all listener ports from the REST base and honors overrides
+      ---
+      duration_ms: 205.951081
+      type: 'test'
+      ...
+    # Subtest: rejects every pairwise listener-port collision
+    ok 4 - rejects every pairwise listener-port collision
+      ---
+      duration_ms: 184.834494
+      type: 'test'
+      ...
+    # Subtest: rejects out-of-range and overflowing listener ports without schema help
+    ok 5 - rejects out-of-range and overflowing listener ports without schema help
+      ---
+      duration_ms: 333.223193
+      type: 'test'
+      ...
+    # Subtest: rejects non-numeric listener values before Helm integer coercion
+    ok 6 - rejects non-numeric listener values before Helm integer coercion
+      ---
+      duration_ms: 150.942814
+      type: 'test'
+      ...
+    # Subtest: rejects the legacy insecure values even when schema checks are skipped
+    ok 7 - rejects the legacy insecure values even when schema checks are skipped
+      ---
+      duration_ms: 95.164244
+      type: 'test'
+      ...
+    # Subtest: rejects direct and extraEnv admin binding bypasses
+    ok 8 - rejects direct and extraEnv admin binding bypasses
+      ---
+      duration_ms: 728.600304
+      type: 'test'
+      ...
+    # Subtest: keeps live-proof rendering and non-measurement semantics honest
+    ok 9 - keeps live-proof rendering and non-measurement semantics honest
+      ---
+      duration_ms: 76.351224
+      type: 'test'
+      ...
+    1..9
+not ok 1 - lagrange-node Helm admin default deny
+  ---
+  duration_ms: 1916.49242
+  type: 'suite'
+  location: '/workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/helm/lagrange-node-admin-default-deny.test.js:117:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 9
+# suites 1
+# pass 8
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 1936.364587
+# time=2559ms
+# test-files total=1 pass=0 fail=1 assertions=10
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.

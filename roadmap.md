@@ -26,9 +26,10 @@ they add. Independent bounded implementation may proceed concurrently when its
 consumed contracts are defined. One writer owns each changing interaction;
 dependent changes integrate in order and publication follows one release train.
 
-The published baseline is **0.4.0 (experimental alpha)**. Publication does not
-complete every obligation previously allocated to the 0.4 milestone.
-**0.4.1 is the next bounded correctness and claim-repair release**; **0.5 owns
+The programme below retains its original **0.4.0/0.4.1 allocation labels**.
+The checked-in package is now **0.4.2 (experimental alpha)**; a source version
+alone does not prove publication or complete earlier acceptance obligations.
+**0.4.1 names the bounded correctness and claim-repair allocation**; **0.5 owns
 the remaining Queryable Core, practical service, developer-journey and measured
 comparison obligations, together with standard HTTP authoring and pilot
 qualification**. Existing acceptance owners and applicable evidence carry
@@ -59,7 +60,8 @@ ordinary public entrypoint and real production composition. Existing applicable
 evidence is reused; a bounded repair can complete while a wider feature remains
 open with a named owner. Publication alone does not complete a feature.
 
-The 12 November review keeps 0.4.1 first. Its next decision consumes the frozen
+The historical 12 November review kept the 0.4.1 allocation first. It required
+the next decision to consume the frozen
 candidate, actual formation result and remaining material findings; an elapsed
 calendar horizon cannot establish readiness. Use observed repair, review and
 integration throughput to set the 0.5 window after that evidence is available.

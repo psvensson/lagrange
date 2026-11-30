@@ -85,10 +85,11 @@ provisioning admission.
 
 ### Self-node cluster membership fast path
 
-When a node evaluates its own cluster membership (`nodeId === this.nodeId`) and
-its cached status is `active`, it is trivially healthy — the node is alive and
-executing the check. This is the strongest possible signal, stronger than any
-cache lease or transport evidence. Without this, CDC propagation delays during
+When a node evaluates its own cluster membership, the liveness projection can
+accept local execution after checking that its cached status is `active` and
+its lease is not in a denied state. This is a cluster-membership projection,
+not permission to bypass the committed lease used for `serveEligible`.
+Without this local path, CDC propagation delays during
 topology changes cause the local cache lease to expire before the heartbeat CDC
 event propagates back, leading to self-denial of load-lane admission.
 
@@ -147,8 +148,9 @@ distributed failures.
 
 Bootstrap/startup readiness consumes one shared `ControlPlaneWriteHealth` owner,
 which reuses heartbeat publication evidence plus transport pressure partitions to
-distinguish three states: `healthy`, `background_backlog_contained`, and
-`critical_write_unhealthy`. Contained observability backlog is exposed as
+distinguish four states: `healthy`, `background_backlog_contained`,
+`recovery_write_deferred`, and `critical_write_unhealthy`. Contained
+observability backlog and unpressured deferred recovery publication are exposed as
 degraded soft context, while true critical-reserve exhaustion remains a hard
 readiness blocker. This prevents background heartbeat churn from poisoning the
 same dependency used by actual control-plane write loss.

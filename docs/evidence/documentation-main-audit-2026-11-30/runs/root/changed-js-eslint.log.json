@@ -1,0 +1,6 @@
+{
+  "encoding": "utf8-text-as-json",
+  "originalSha256": "770770d85f80c61cec9644204dd3d7c5e20d60c8552377fe625d0f6ba77b3627",
+  "originalBytes": 410,
+  "text": "npm warn Unknown env config \"http-proxy\". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.\n\n/workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/scripts/check-current-capabilities.test.js\n  80:7  error  Strings must use singlequote  quotes\n\n\u2716 1 problem (1 error, 0 warnings)\n  1 error and 0 warnings potentially fixable with the `--fix` option.\n\n"
+}

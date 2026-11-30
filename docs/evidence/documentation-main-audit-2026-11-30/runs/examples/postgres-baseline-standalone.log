@@ -1,0 +1,7 @@
+Error: connect EPERM /var/run/docker.sock
+    at PipeConnectWrap.afterConnect [as oncomplete] (node:net:2083:16) {
+  errno: -1,
+  code: 'EPERM',
+  syscall: 'connect',
+  address: '/var/run/docker.sock'
+}

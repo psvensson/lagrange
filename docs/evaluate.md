@@ -67,16 +67,19 @@ application.
 
 ## Current public service path
 
-The recommended source model is code-first:
+The supported service artifact uses the Fetch/Hono boundary. Start with
+`lagrange service init <name> --framework hono` to select it explicitly. The
+default scaffold emits the older handler descriptor contract, which the current
+production composition still accepts.
 
-- `defineService()` declares the service;
-- `http.get()` and `http.post()` declare handlers;
+- `defineService({name, version, operations, fetch})` declares the service;
+- a Fetch entry or Hono routes handle HTTP requests;
 - `distributed()` declares a partition function and reducer;
-- `sql` declares the operation's literal single-table selector;
-- a handler receives `call(descriptor, arguments)` and `json(...)` helpers;
-- a partition function receives rows plus `emit(key, numericPartial)`; and
-- the compiler generates manifests, Bindings, access policy, component entry
-  code, typings, and deployment records.
+- `sql` declares a literal single-table selector, with declared typed parameters;
+- a handler awaits `context.lagrange.call(descriptor, arguments)`;
+- a partition function receives rows and `emit(groupKey, partial)`; and
+- the compiler generates the component entry, manifests, Bindings, access policy,
+  typings, and deployment records.
 
 The generated Artifact / Binding / Cell records remain the runtime contract.
 They are not the normal source-authoring interface.
@@ -86,18 +89,18 @@ They are not the normal source-authoring interface.
 | Concern | Current behavior |
 | --- | --- |
 | Selector | One literal, single-table `SELECT` fixed when the operation is deployed |
-| Per-call filtering | Arguments reach `run()`; they do not change the SQL selector |
-| Shard input | Bounded local batch; 4,096 rows by default |
-| Partials | Finite numbers keyed by strings |
-| Key overlap | The same partial key from two shards fails the invocation |
+| Per-call filtering | Declared typed arguments bind `$1..$N` in the fixed selector; ordinary arguments do not rewrite SQL |
+| Shard input | Bounded local batch; 4,096 rows by default, or an explicit bounded paged accumulator |
+| Partials | Bounded canonical finite JSON under the declared schema |
+| Key overlap | Repeated semantic keys are preserved; delivery identity prevents duplicate transport contributions |
 | Emit budget | 64 calls by default |
 | Coordinated partial cap | 1,024 entries by default |
 | Parallelism | Eight shard runs by default; runs sharing one host serialize |
-| Nested calls | One distributed call from one HTTP request |
+| Nested calls | Bounded sequential calls; one outstanding child at a time |
 | Cross-partition consistency | Independent shard reads, not one global snapshot |
 | Writes from call operations | The current call path is read-only against user tables |
-| Cancellation | Caller disconnect does not cancel in-flight work |
-| Direct-call idempotency | No caller-supplied idempotency key on direct PostgreSQL-wire calls |
+| Cancellation | Invocation-owned cancellation and waiter detachment; committed effects are not rolled back by disconnect |
+| Direct-call idempotency | `CALL BINDING` accepts an idempotency key; ordinary SQL mutation ingress does not |
 | HTTP authentication | Basic authentication using the configured PostgreSQL-wire credential tuple |
 | Node transport | Plain WebSocket on a trusted private network; no mTLS |
 | PostgreSQL compatibility | Measured subset, not arbitrary SQL or ORM compatibility |
@@ -109,14 +112,13 @@ surface. Treat the mismatch as a product requirement, not as a tuning problem.
 
 ### Public code-first service proof
 
-`npm run demo:account-summary` uses the current source model, compiles a genuine
-WASI component, generates deployment records, splits a table into two
-partitions, invokes the HTTP and direct call paths, and checks authorization and
-replay.
-
-It proves the current authoring and invocation chain. It does not prove
-multi-node throughput or large-shard behavior: both partitions run on one node
-and the dataset is deliberately small.
+`npm run demo:account-summary` is intended to compile a component, split a table
+into two partitions, and exercise HTTP, direct calls, authorization, and replay.
+Its checked-in source uses the older handler-descriptor artifact rather than
+the Fetch scaffold. A historical demo receipt is not proof that this command
+passes on current main. The [example README](../examples/call-binding-account-summary/README.md)
+records its execution requirements; the [first-hour tutorial](tutorials/first-hour.md)
+uses the explicit Fetch scaffold and distinguishes construction checks from live proof.
 
 ### Multi-node call-path tests
 
@@ -130,17 +132,13 @@ measurements, and failure drills.
 
 ### MovieLens comparison
 
-`npm run demo:movielens` compares a strong PostgreSQL grouped-query baseline,
-Lagrange distributed SQL, and shard-local policy with bounded reduction over
-100,000 ratings. It reports correctness, transfer shape, and placement evidence.
-
-The service phase compiles and deploys a code-first WASI `call` Binding
-(`examples/service-data-affinity/lagrange.service.js`) across a three-node local
-cluster and invokes `CALL BINDING $1` over authenticated PostgreSQL wire. Because
-all three node processes run on one machine and it does not include an outer
-HTTP request Binding or multi-host network benchmark, treat it as a local
-execution-shape and placement proof rather than a multi-machine production
-benchmark. It deliberately does not print a speedup ratio.
+The MovieLens harness contains grouped SQL and data-local policy workloads over
+100,000 ratings, using the older handler-descriptor component path. Its bounded
+local candidate selection needs a correctness repair:
+reserving candidate slots for boundary groups can discard globally winning interior
+movies. See the [example limits](../examples/service-data-affinity/README.md).
+It currently establishes neither a passing current-main comparison nor an exact
+general top-N algorithm. Retained earlier runs remain historical evidence.
 
 ### Replica rebuild evidence
 

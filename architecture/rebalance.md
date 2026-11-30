@@ -49,7 +49,10 @@ Entity types:
 - Replica-index-based jitter uses
   `RAFT_ELECTION_TIMING.JITTER_PER_REPLICA_MS`
   (`src/raft/constants.js`) to prevent election storms
-- Jitter >= election range width guarantees lower-indexed replicas always win first
+- The native raft-rs core randomizes within `[electionTick, 2 * electionTick)`.
+  `describeEffectiveRaftRsTiming` in `src/raft/raft-rs-runtime-tuning.js`
+  describes the actual tick-rounded timing; the requested min/max range and
+  replica jitter do not guarantee election winner order.
 
 ### Leadership
 - Single-replica groups become leader immediately
@@ -138,7 +141,10 @@ Key characteristics:
 - Timer resets on state changes
 
 ### Policies
-- Target replica count (odd numbers: 3, 5, 7)
+- Target replica count from the entity's policy; the application partition
+  creation default is 3 and its configuration admits 1 or an integer at least 3.
+  Odd voter counts are efficient for quorum tolerance, not a universal
+  validation rule for every entity's desired replica count.
 - Placement constraints (spread across nodes)
 - Resource thresholds (CPU, memory, disk)
 

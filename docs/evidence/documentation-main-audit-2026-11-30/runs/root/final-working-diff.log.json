@@ -1,0 +1,6 @@
+{
+  "encoding": "utf8-text-as-json",
+  "originalSha256": "35a01f9d26589447bb8fe39713a6950b9a90ddf91d64e9798709a9d9acff1ac9",
+  "originalBytes": 927,
+  "text": "docs/evidence/documentation-main-audit-2026-11-30/documentation-coverage.csv:21: trailing whitespace.\n+architecture/contracts/authority-and-recovery.md,current,architecture,current_explanatory_correction_preserved_contract,4510a47a1f414375ce5211a11887753d32ee2ba8fb837841de3cbe985c9c9cd5,22411,\"Reviewed contract status, current/historical scope and runtime/model bindings; machine record checker passed. Requirements and historical evidence retained. Not full distributed protocol certification.\"\r\ndocs/evidence/documentation-main-audit-2026-11-30/documentation-coverage.csv:221: trailing whitespace.\n+docs/tutorials/rewrite-a-hot-path.md,current,root,read_and_targeted_source_review,ef82d92ae9edd9149eaa69d69deefab1b07eb761843c0a881665047fbb8a73eb,6838,Read maintained claims and relevant source/configuration owners; actual execution is listed separately. Not a claim that every sentence or public distributed feature ran.\r\n"
+}

@@ -1,0 +1,14 @@
+{
+  "name": "postgres-baseline-standalone",
+  "command": [
+    "node",
+    "examples/service-data-affinity/run-postgres-baseline.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027261.8127613,
+  "timeoutSeconds": 60,
+  "exitCode": 1,
+  "durationSeconds": 0.315,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/postgres-baseline-standalone.log"
+}

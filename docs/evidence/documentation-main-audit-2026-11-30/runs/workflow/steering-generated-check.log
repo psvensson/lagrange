@@ -1,0 +1,17 @@
+
+> lagrange-server@0.4.2 steering:check
+> npm run steering:generate && git diff --quiet -- docs/steering/generated && node scripts/check-steering-freshness.js
+
+
+> lagrange-server@0.4.2 steering:generate
+> node scripts/gen-tools-index.js && node scripts/gen-solve-commands-index.js
+
+Wrote /workspace/scratch/3d321dfebebc/lagrange-doc-audit/docs/steering/generated/tools-index.md
+Wrote /workspace/scratch/3d321dfebebc/lagrange-doc-audit/docs/steering/generated/solve-commands.md
+steering freshness: 3 doc(s) edited after their last review (warn-only):
+  docs/steering/router.md (last_reviewed 2026-11-26, last commit 2026-11-29)
+  docs/steering/rules.md (last_reviewed 2026-11-26, last commit 2026-11-29)
+  docs/steering/workflow-guidelines/solver-quests.md (last_reviewed 2026-11-26, last commit 2026-11-29)
+  re-review the doc, then bump last_reviewed to the edit date.
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.

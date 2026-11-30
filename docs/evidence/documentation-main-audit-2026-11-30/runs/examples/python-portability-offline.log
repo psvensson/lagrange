@@ -1,0 +1,13 @@
+test_alternate_libpq_destinations_fail_closed (test_client.PortabilityFixtureTests.test_alternate_libpq_destinations_fail_closed) ... ok
+test_changing_host_or_port_invalidates_destructive_confirmation (test_client.PortabilityFixtureTests.test_changing_host_or_port_invalidates_destructive_confirmation) ... ok
+test_invalid_threshold_cannot_begin_transaction (test_client.PortabilityFixtureTests.test_invalid_threshold_cannot_begin_transaction) ... ok
+test_multi_host_or_socket_destination_is_refused (test_client.PortabilityFixtureTests.test_multi_host_or_socket_destination_is_refused) ... ok
+test_ordered_query_and_transaction_commit (test_client.PortabilityFixtureTests.test_ordered_query_and_transaction_commit) ... ok
+test_parity_mismatch_rolls_back (test_client.PortabilityFixtureTests.test_parity_mismatch_rolls_back) ... ok
+test_query_error_rolls_back_without_commit (test_client.PortabilityFixtureTests.test_query_error_rolls_back_without_commit) ... ok
+test_schema_reset_requires_exact_endpoint_confirmation (test_client.PortabilityFixtureTests.test_schema_reset_requires_exact_endpoint_confirmation) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.007s
+
+OK

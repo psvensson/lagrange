@@ -85,7 +85,7 @@ flowchart TD
   Q["Statement + WHERE clause"]:::ext --> K{"Usable predicate<br/>on the key column?"}
   K -->|"key = 42"| ONE["<b>One partition</b><br/>the range containing that key"]:::good
   K -->|"key IN (…) · BETWEEN · range comparisons"| FEW["<b>A few partitions</b><br/>ranges intersecting the key set"]:::good
-  K -->|"LIKE · != · NOT · any OR<br/>· no key predicate at all"| ALL["<b>Scatter-gather</b><br/>every partition of the table"]:::warn
+  K -->|"Unsupported key predicate<br/>or no usable key constraint"| ALL["<b>Scatter-gather</b><br/>every partition of the table"]:::warn
   ONE --> EX["Execute"]:::data
   FEW --> EX
   ALL --> EX
@@ -96,33 +96,39 @@ flowchart TD
   classDef ext fill:#f1f5f9,stroke:#475569,color:#0f172a
 ```
 
-This is the single most important performance fact in the system for
-application developers: **a predicate the resolver cannot use does not fail, it
-fans out.** `AND` recurses and accumulates conditions; a single `OR` anywhere
-scatters. The resolver records what it decided (predicate-shape diagnostics) so
-EXPLAIN and query telemetry can show whether a statement narrowed or scattered.
+A predicate that cannot safely narrow the partition set scatters to every
+candidate partition. `AND` combines usable key constraints; an `OR` expression
+itself is not pruned. A separate key constraint conjoined with an `OR` may still
+narrow the result safely. The resolver records the predicate shape, selected
+key columns, partition count, and whether a contradiction pruned the result to
+empty.
 
-Three limitations to know before you rely on narrowing:
+The current resolver uses the declared key and its storage type:
 
-- **Resolution keys on a column named `id` in practice.** The resolver looks for
-  key columns on the table record, but the `tables` system table stores only
-  `partition_key` — there is no primary-key column and no production caller
-  supplies key columns — so it falls back to the default `id`. A table whose
-  primary key is named anything else scatter-gathers on every statement. The
-  composite-key resolution path exists in the code but is unreachable for the
-  same reason.
-- **Range comparison is string-based.** Keys are compared with
-  `String#localeCompare`, so numeric keys stored as strings order
-  lexicographically (`"10" < "9"`).
-- **Conflicting `AND` conditions are last-writer-wins** on condition type, so
-  `pk > 10 AND pk = 5` can resolve differently from its reverse.
+- **Declared keys, including non-`id` names.**
+  `resolveDeclaredPrimaryKeyColumns` reads explicit resolver options, then
+  `tables.partition_key`, primary-key metadata, or the table schema. It does
+  not invent a default `id` key when metadata is absent. Missing key metadata
+  scatters. Complete equality predicates can use the composite-key path;
+  unsupported composite predicate shapes scatter.
+- **Typed range comparison.** `compareRoutingKeys` compares supported numeric,
+  text, binary, and composite values through the partition boundary owner.
+  Numeric keys are not ordered through string `localeCompare`. Incompatible or
+  unsupported comparison operands fail closed. Collation-sensitive predicates
+  only prune where their comparison semantics match the routing key.
+- **Constraint intersection.** Usable `AND` bounds are intersected, and a
+  contradiction such as `pk > 10 AND pk = 5` prunes to an empty partition set.
 
-`CREATE INDEX` and `DROP INDEX` build and drop partition-local SQLite indexes on
-each partition via `IndexService` to accelerate local partition scans, but there
-is no global secondary index support and secondary indexes do not narrow
-partition routing (queries filtering only on non-`id` indexed columns still
-scatter to all partitions). Taken together with the `id` limitation above, this is
-the dominant factor in query cost on a large table.
+The implementations are
+[`partition-resolver.js`](../src/query/partition-resolver.js),
+[`partition-boundary-representation.js`](../src/partition/partition-boundary-representation.js),
+[`partition-resolver-key-conditions.js`](../src/query/partition-resolver-key-conditions.js),
+and [`split-key-comparator.js`](../src/partition/split-key-comparator.js).
+
+`CREATE INDEX` and `DROP INDEX` build and drop partition-local SQLite indexes
+through `IndexService`. There is no global secondary index support: an index on
+a non-partition-key column can accelerate each selected partition's scan, but
+it does not itself narrow the partition set.
 
 ## Growing: the managed split, stage by stage
 
@@ -156,7 +162,7 @@ partition's size changes (checked every `partition.sizeUpdateIntervalMs`,
 60 s by default) and on the periodic timer, and a node whose partitions take
 no writes evaluates only every `partition.evaluationIntervalMs`. The traffic signal is therefore defined
 independently of how often evaluation runs. Queries per minute for a
-partition is **the average write rate (the local leader's CDC write
+partition is **the average write rate (the local leader's committed-write
 counter) over the most recent span of at least one
 `partition.trafficWindowMs` during which this node continuously led the
 partition**: one leadership tenure, one counter instance, no counter

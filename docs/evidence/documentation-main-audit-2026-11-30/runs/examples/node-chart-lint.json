@@ -1,0 +1,17 @@
+{
+  "name": "node-chart-lint",
+  "command": [
+    "helm",
+    "lint",
+    "charts/lagrange-node"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {
+    "PATH": "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64:/workspace/scratch/3d321dfebebc/audit-tools/wasm-tools-1.236.0-x86_64-linux:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/override:/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/node/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin:/opt/codex/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/agent/.local/bin:/opt/codex/runtimes/codex-primary-runtime/dependencies/bin/fallback"
+  },
+  "startedUnix": 1796026842.49481,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 0.065,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/node-chart-lint.log"
+}

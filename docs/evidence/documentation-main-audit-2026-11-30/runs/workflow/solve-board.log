@@ -1,0 +1,1173 @@
+{
+  "epics": [
+    {
+      "id": "apparatus-release-consolidation",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "single-metric-production"
+      ]
+    },
+    {
+      "id": "code-navigability-and-mistake-resistance",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "dead-fallback-retirement",
+        "live-dual-path-classification",
+        "partition-service-constructor-injection",
+        "source-directory-file-cap",
+        "system-table-decoded-reads-admin",
+        "system-table-decoded-reads-control-plane",
+        "system-table-decoded-reads-node",
+        "system-table-decoded-reads-partition",
+        "system-table-decoded-reads-query",
+        "system-table-decoded-reads-rebalancer",
+        "system-table-row-decoders"
+      ]
+    },
+    {
+      "id": "core-architecture-convergence",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "core-convergence-rs-raft-readiness-baseline"
+      ]
+    },
+    {
+      "id": "deterministic-cloud-gate",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "restore-deterministic-cloud-gate-hosted-gate-repeatably-green"
+      ]
+    },
+    {
+      "id": "developer-journey-and-measured-comparisons",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "gcp-bounded-vm-lifetime",
+        "transaction-path-telemetry-export"
+      ]
+    },
+    {
+      "id": "es6-owner-safety",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": []
+    },
+    {
+      "id": "formation-seed-decoupling",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "raft-rs-experimental-partition-backend"
+      ]
+    },
+    {
+      "id": "lagrange-devops-onboarding",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "newcomer-onboarding-friction"
+      ]
+    },
+    {
+      "id": "measured-storage-path",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": []
+    },
+    {
+      "id": "operation-integrity-and-reliable-formation",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "application-operating-envelope",
+        "canonical-authority-formation-acceptance",
+        "cdc-source-image-occurrence-completion",
+        "committed-node-remove-safety-wake",
+        "committed-readiness-fixture-custody",
+        "failed-create-cleanup-claim-normalization",
+        "fresh-formation-user-table-routability",
+        "gsi-completion-handoff-recovery",
+        "gsi-creation-effect-ownership",
+        "installed-application-retained-restart",
+        "locking-read-authoritative-reservations",
+        "participant-release-caller-lifetimes",
+        "participant-release-current-control-replay",
+        "partition-placement-declared-target",
+        "postgres-wire-description-contract",
+        "quest-evidence-and-candidate-binding",
+        "readiness-bulk-required-domain",
+        "readiness-direct-publication-planning-custody",
+        "readiness-self-grace-service-evidence-contract",
+        "remote-cdc-shutdown-cleanup-custody",
+        "replica-create-timeout-replay-custody",
+        "replica-operation-observation-unavailability",
+        "replica-placement-admission-owner",
+        "replica-settlement-generation-fencing",
+        "required-entity-operation-observation",
+        "retained-read-view-generation-custody",
+        "runtime-definition-create-authority",
+        "service-inspect-achieved-readiness",
+        "strict-hydration-fixture-owner-ports",
+        "strict-operation-outcomes",
+        "system-cache-reconciliation-ingress"
+      ]
+    },
+    {
+      "id": "pilot-readiness-and-public-proof",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "public-path-multinode-baseline",
+        "readonly-execution-cancellation"
+      ]
+    },
+    {
+      "id": "quest-agent-tooling-integration",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "quest-tooling-real-pilot-acceptance"
+      ]
+    },
+    {
+      "id": "raft-rs-full-cutover",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "decision-audit-dependency-construction",
+        "fresh-create-release-authority-from-committed-operation",
+        "message-group-fresh-identity-membership",
+        "origin-group-release-closed-create",
+        "participant-release-completion-owner",
+        "participant-release-permanent-refusal",
+        "replica-cleanup-host-custody",
+        "replica-opening-history",
+        "replicated-transaction-decision-and-apply",
+        "requested-partition-checkpoint-generation",
+        "retained-seed-original-handoff",
+        "rs-raft-admitted-inbound-liveness",
+        "runtime-captured-inbound-extent",
+        "runtime-ordering-completion-consumer-proof",
+        "seed-control-authority-first-divergence",
+        "seed-control-current-proof-amortization",
+        "seed-participant-release-applied-position-barrier",
+        "seed-release-once-per-partition-cohort",
+        "serve-eligibility-committed-epoch-read",
+        "snapshot-lifecycle-staging-boundary",
+        "snapshot-receiver-admission",
+        "startup-refusal-cleanup-custody",
+        "tx1-single-path-alpha",
+        "wasm-creation-genesis",
+        "wasm-writer-slots-v1",
+        "zero-liferaft-active-runtime"
+      ]
+    },
+    {
+      "id": "release-0-2-7-stabilization",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": []
+    },
+    {
+      "id": "release-0-3-queryable-core",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "coordinator-sqlite-merge"
+      ]
+    },
+    {
+      "id": "rolling-restart-certification",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "rolling-restart-representative-certification"
+      ]
+    },
+    {
+      "id": "scenario-a-measured-latency-and-efficiency",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "coordinator-row-propagation-stop",
+        "transaction-redundant-progress-writes"
+      ]
+    },
+    {
+      "id": "service-data-affinity-placement",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "movielens-parallel-reduce-result-chronology"
+      ]
+    },
+    {
+      "id": "service-portability-ladder",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": [
+        "oci-container-driver-live-activation-owner-handoff",
+        "oci-container-driver-live-activation-production-engagement"
+      ]
+    },
+    {
+      "id": "split-merge-transition-integrity",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "managed-partition-merge-live-validation",
+        "managed-split-cutover-handoff-closure"
+      ]
+    },
+    {
+      "id": "standard-http-service-api",
+      "status": "open",
+      "proof": "certification",
+      "legacy": false,
+      "quests": []
+    },
+    {
+      "id": "topology-convergence-hardening",
+      "status": "open",
+      "proof": "deterministic",
+      "legacy": false,
+      "quests": [
+        "application-write-formation-authority",
+        "ordinary-placement-ready-lease-candidate-admission",
+        "replica-projection-stale-leader-route-resync",
+        "runtime-service-affinity-observer-intent-parity"
+      ]
+    }
+  ],
+  "quests": [
+    {
+      "id": "application-operating-envelope",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 2,
+      "nextOwner": null
+    },
+    {
+      "id": "application-write-formation-authority",
+      "epic": "topology-convergence-hardening",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 11,
+      "nextOwner": null
+    },
+    {
+      "id": "canonical-authority-formation-acceptance",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "canonical-json-nested-data",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "cdc-delay-timer-cleanup",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "cdc-oversized-entry-range-scan",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "cdc-source-image-occurrence-completion",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "committed-node-remove-safety-wake",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 5,
+      "nextOwner": null
+    },
+    {
+      "id": "committed-readiness-fixture-custody",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 7,
+      "nextOwner": null
+    },
+    {
+      "id": "coordinator-row-propagation-stop",
+      "epic": "scenario-a-measured-latency-and-efficiency",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "coordinator-sqlite-merge",
+      "epic": "release-0-3-queryable-core",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "core-convergence-rs-raft-readiness-baseline",
+      "epic": "core-architecture-convergence",
+      "class": "process",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "dead-fallback-retirement",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "decision-audit-dependency-construction",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 7,
+      "nextOwner": null
+    },
+    {
+      "id": "dynamic-config-startup-owned-initialization",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "failed-create-cleanup-claim-normalization",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 3,
+      "nextOwner": null
+    },
+    {
+      "id": "fresh-create-release-authority-from-committed-operation",
+      "epic": "raft-rs-full-cutover",
+      "class": "product",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "fresh-formation-user-table-routability",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "product",
+      "status": "open",
+      "sealed": true,
+      "attempts": 38,
+      "nextOwner": null
+    },
+    {
+      "id": "gcp-bounded-vm-lifetime",
+      "epic": "developer-journey-and-measured-comparisons",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "gsi-completion-handoff-recovery",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "gsi-creation-effect-ownership",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "installed-application-retained-restart",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "live-dual-path-classification",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "locking-read-authoritative-reservations",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "managed-partition-merge-live-validation",
+      "epic": "split-merge-transition-integrity",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "managed-split-cutover-handoff-closure",
+      "epic": "split-merge-transition-integrity",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "message-group-fresh-identity-membership",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 51,
+      "nextOwner": null
+    },
+    {
+      "id": "movielens-parallel-reduce-result-chronology",
+      "epic": "service-data-affinity-placement",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 7,
+      "nextOwner": null
+    },
+    {
+      "id": "newcomer-onboarding-friction",
+      "epic": "lagrange-devops-onboarding",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "oci-container-driver-live-activation-owner-handoff",
+      "epic": "service-portability-ladder",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "oci-container-driver-live-activation-production-engagement",
+      "epic": "service-portability-ladder",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "ordinary-placement-ready-lease-candidate-admission",
+      "epic": "topology-convergence-hardening",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "origin-group-release-closed-create",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "participant-release-caller-lifetimes",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 2,
+      "nextOwner": null
+    },
+    {
+      "id": "participant-release-completion-contract-restoration",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "participant-release-completion-owner",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "participant-release-current-control-replay",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "participant-release-permanent-refusal",
+      "epic": "raft-rs-full-cutover",
+      "class": "product",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "partition-placement-declared-target",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 5,
+      "nextOwner": null
+    },
+    {
+      "id": "partition-service-constructor-injection",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "physical-scenario-a-review-repair",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 29,
+      "nextOwner": null
+    },
+    {
+      "id": "postgres-wire-description-contract",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "priority-recovery-owner-read-snapshot-await",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "public-path-multinode-baseline",
+      "epic": "pilot-readiness-and-public-proof",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "quest-evidence-and-candidate-binding",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "quest-tooling-real-pilot-acceptance",
+      "epic": "quest-agent-tooling-integration",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "raft-rs-experimental-partition-backend",
+      "epic": "formation-seed-decoupling",
+      "class": "product",
+      "status": "open",
+      "sealed": true,
+      "attempts": 5,
+      "nextOwner": null
+    },
+    {
+      "id": "readiness-bulk-required-domain",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "readiness-direct-publication-planning-custody",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "readiness-self-grace-service-evidence-contract",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "readonly-execution-cancellation",
+      "epic": "pilot-readiness-and-public-proof",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "remote-cdc-shutdown-cleanup-custody",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "replica-cleanup-host-custody",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 2,
+      "nextOwner": null
+    },
+    {
+      "id": "replica-create-timeout-replay-custody",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "product",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "replica-opening-history",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 2,
+      "nextOwner": null
+    },
+    {
+      "id": "replica-operation-observation-unavailability",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "replica-placement-admission-owner",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "product",
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "replica-projection-stale-leader-route-resync",
+      "epic": "topology-convergence-hardening",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "replica-settlement-generation-fencing",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "replicated-transaction-decision-and-apply",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 49,
+      "nextOwner": null
+    },
+    {
+      "id": "requested-partition-checkpoint-generation",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "required-entity-operation-observation",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 2,
+      "nextOwner": null
+    },
+    {
+      "id": "restore-deterministic-cloud-gate-hosted-gate-repeatably-green",
+      "epic": "deterministic-cloud-gate",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "retained-read-view-generation-custody",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "retained-seed-original-handoff",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 49,
+      "nextOwner": null
+    },
+    {
+      "id": "rolling-restart-representative-certification",
+      "epic": "rolling-restart-certification",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "rs-raft-admitted-inbound-liveness",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "runtime-captured-inbound-extent",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "runtime-definition-create-authority",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 3,
+      "nextOwner": null
+    },
+    {
+      "id": "runtime-ordering-completion-consumer-proof",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 2,
+      "nextOwner": null
+    },
+    {
+      "id": "runtime-service-affinity-observer-intent-parity",
+      "epic": "topology-convergence-hardening",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "seed-control-authority-first-divergence",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "seed-control-current-proof-amortization",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "seed-participant-release-applied-position-barrier",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "seed-release-once-per-partition-cohort",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "serve-eligibility-committed-epoch-read",
+      "epic": "raft-rs-full-cutover",
+      "class": "product",
+      "status": "open",
+      "sealed": true,
+      "attempts": 9,
+      "nextOwner": null
+    },
+    {
+      "id": "service-inspect-achieved-readiness",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "single-metric-production",
+      "epic": "apparatus-release-consolidation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "snapshot-lifecycle-staging-boundary",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 3,
+      "nextOwner": null
+    },
+    {
+      "id": "snapshot-receiver-admission",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 3,
+      "nextOwner": null
+    },
+    {
+      "id": "source-directory-file-cap",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "startup-refusal-cleanup-custody",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 4,
+      "nextOwner": null
+    },
+    {
+      "id": "strict-hydration-fixture-owner-ports",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "strict-operation-outcomes",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 12,
+      "nextOwner": null
+    },
+    {
+      "id": "system-cache-reconciliation-ingress",
+      "epic": "operation-integrity-and-reliable-formation",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "system-table-decoded-reads-admin",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "system-table-decoded-reads-control-plane",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "system-table-decoded-reads-node",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "system-table-decoded-reads-partition",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "system-table-decoded-reads-query",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "system-table-decoded-reads-rebalancer",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "system-table-row-decoders",
+      "epic": "code-navigability-and-mistake-resistance",
+      "class": null,
+      "status": "open",
+      "sealed": false,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "tap-default-machine-factor-portability",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "telemetry-unproduced-field-removal",
+      "epic": null,
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "transaction-path-telemetry-export",
+      "epic": "developer-journey-and-measured-comparisons",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "transaction-redundant-progress-writes",
+      "epic": "scenario-a-measured-latency-and-efficiency",
+      "class": null,
+      "status": "open",
+      "sealed": true,
+      "attempts": 0,
+      "nextOwner": null
+    },
+    {
+      "id": "tx1-single-path-alpha",
+      "epic": "raft-rs-full-cutover",
+      "class": "product",
+      "status": "open",
+      "sealed": true,
+      "attempts": 5,
+      "nextOwner": null
+    },
+    {
+      "id": "wasm-creation-genesis",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 17,
+      "nextOwner": null
+    },
+    {
+      "id": "wasm-writer-slots-v1",
+      "epic": "raft-rs-full-cutover",
+      "class": "fix",
+      "status": "open",
+      "sealed": true,
+      "attempts": 1,
+      "nextOwner": null
+    },
+    {
+      "id": "zero-liferaft-active-runtime",
+      "epic": "raft-rs-full-cutover",
+      "class": "product",
+      "status": "open",
+      "sealed": true,
+      "attempts": 77,
+      "nextOwner": null
+    }
+  ],
+  "counts": {
+    "epics": 81,
+    "quests": 1141
+  }
+}

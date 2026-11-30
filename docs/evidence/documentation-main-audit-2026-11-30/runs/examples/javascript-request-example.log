@@ -1,0 +1,25 @@
+node:internal/errors:543
+      throw error;
+      ^
+
+SystemError [ERR_SYSTEM_ERROR]: A system error occurred: uv_interface_addresses returned Unknown system error 1 (Unknown system error 1)
+    at Object.networkInterfaces (node:os:218:16)
+    at getAddresses (/workspace/scratch/3d321dfebebc/lagrange-doc-audit/node_modules/fastify/lib/server.js:365:29)
+    at Object.logServerAddress (/workspace/scratch/3d321dfebebc/lagrange-doc-audit/node_modules/fastify/lib/server.js:382:19)
+    at Server.listeningEventHandler (/workspace/scratch/3d321dfebebc/lagrange-doc-audit/node_modules/fastify/lib/server.js:290:32)
+    at Server.wrapper (node:events:639:12)
+    at Server.emit (node:events:526:24)
+    at emitListeningNT (node:net:2485:10)
+    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {
+  code: 'ERR_SYSTEM_ERROR',
+  info: {
+    errno: 1,
+    code: 'Unknown system error 1',
+    message: 'Unknown system error 1',
+    syscall: 'uv_interface_addresses'
+  },
+  errno: [Getter/Setter],
+  syscall: [Getter/Setter]
+}
+
+Node.js v24.22.3

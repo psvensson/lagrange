@@ -1,0 +1,584 @@
+{
+  "schemaVersion": 1,
+  "reviewer": "/root/workflow_audit",
+  "author": "/root/architecture_audit",
+  "repo": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "sourceCommit": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "reviewedAt": "2026-11-30T09:07:43.359050+00:00",
+  "scope": "Independent review of the requested 37 changed architecture/operator/CLI Markdown files; source defaults, actual production composition, operative requirements and link regressions.",
+  "independence": "Reviewer made no changes to files in this review scope. Author made the reported corrections; reviewer checked their source basis and final text.",
+  "verdict": "Approve for the bounded source-alignment review scope. All five findings are corrected and independently verified; no outstanding material issue was found in the requested changed Markdown scope.",
+  "files": [
+    {
+      "path": "architecture/INDEX.md",
+      "sha256": "cd06a68eb12284d526685b6fd18c14ee2f24bbb7b9cae40ef7e22b6c0debb8de",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/active-definitions-inventory.md",
+      "sha256": "6e7e8e628fac39a9d53f9cc0434667e6223c1c975c18ea22020bad9795725481",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/application-database-sessions.md",
+      "sha256": "8e892ff9ede63e9c7f2e7cf9e35968a62bf635373e7a1c41f52452b49d8bc875",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/bootstrap.md",
+      "sha256": "2abd3d1d43aed0fc3820b65cee599c4cff939b8cfa490bab14896ca96373dd7f",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/contracts/authority-and-recovery.md",
+      "sha256": "4510a47a1f414375ce5211a11887753d32ee2ba8fb837841de3cbe985c9c9cd5",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/control-plane.md",
+      "sha256": "3bd6b3d0df17551e526753c0625dc387bef4f66ad54e46824c6e94cd6fe83581",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/current-owner-maps.md",
+      "sha256": "895a683f4e6725327dc0a637254252a7cb4239088a3599d021e770fafec6275b",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/images-distributed-public-seam.md",
+      "sha256": "c4373a6e57e820cc9a3649626a798537997459804225243afd2f09246ffd826b",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/lagrange-service-manifest.md",
+      "sha256": "7a7409011fa639c1317948ed2f6e7be0cf4d13d8e614e74cd5ea56a53126661c",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/lagrange-service-registry.md",
+      "sha256": "b6f634941ab226414ba31fad1b69a06a8f39d66cb1837bbaf47556b000f7638f",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/minimal-deployment-surface.md",
+      "sha256": "081fc2627a081a3154e5738eb7f3e322305bbdc9415e82ebf0fb1b68ef7ef404",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/oci-runtime-host-contract.md",
+      "sha256": "e9860bb18aa944215465d01aa22d9f2453acd32b76e8efeacbf6c2f40fab3ad8",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/overview.md",
+      "sha256": "4ab8238608f183410518580f9e7bbbd2dc8e5751ca11b40430ef6ed825d4de9f",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/peer-address-resolution.md",
+      "sha256": "4a88789162cfe1daa43e706efc5d540baa1c0523f97f824ca965fdf7b2306c84",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/postgres-wire.md",
+      "sha256": "087678c66f98068a4384b516c0f7a10d008135a7a0b97f2c3a1d1188133324c6",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/process-data-affinity.md",
+      "sha256": "87b2684a71ff4e708d07daf1589e600677464b541b4e555a2366d84fc1e96608",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/process-partitioning.md",
+      "sha256": "5a3af4c2b46cff5dfdb4bc8131d34f6458f90e8eb5a03cf8106fb025f7129735",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/process-rebalancing.md",
+      "sha256": "d4ef47f0069e639f30482a3d647bb0868f9ab56a4ba9ef54d93a9562c613498c",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/process-replication.md",
+      "sha256": "9a11578c4c3abeba97466b4876744cf7a69ff8a52136c4f471dad3c618b6b800",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/process-request-routing.md",
+      "sha256": "a414332568a85ab1e0340f4c3c74d73cf446151a8ece10a3b5e43607f09f6790",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/query-runtime.md",
+      "sha256": "e5b28c8fd00d95c472bde782f5e157ca278b3609c7de9b3121c8fc2f44e5fc09",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/readiness-and-owner-contracts.md",
+      "sha256": "be54837576173626186cb0bb4c82ea7c0f07c8236e31dd501e3db412ba13af2b",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/rebalance.md",
+      "sha256": "2f02641448f453c79aa177fac72f9bebd59ff9a4d2f21cd91a47be8f59f4e787",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/runtime-components.md",
+      "sha256": "2b1259fe509e2a78fed5223cc815f75d4d65fdad2add7b4f2b134ef08f0225c2",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/runtime-contracts.md",
+      "sha256": "5bf30999e274fb263d40768f1ca43535428155b2c14c80c848be5ae1e1eb7fe7",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/runtime-lifecycle.md",
+      "sha256": "fedbe30d91683890b5b10302f52742221ea6ea755c257745c4efadfd755328c0",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/service-control-transport.md",
+      "sha256": "cc564823e65bbee82434e47349cd09ee23802c8bda05f60fac7c760867c9ff52",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "architecture/system-model.md",
+      "sha256": "e6a2866753cbcd32a9fcfa18a84b0a083ee8e09a733555c695a5151e6242c55c",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "docs/admin-api-reference.md",
+      "sha256": "bbf0da897e051094ddcb5150c7dc4fdb21e8f8b8246609b815ba3ce0d3d867e5",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "docs/admin-test-run-landing.md",
+      "sha256": "4f13a5c808350f24e560e00f0a315d97c9cc7277e319aca764e3324f08857c6e",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "docs/bootstrap-readiness-probes.md",
+      "sha256": "9b050d6723dfd162615ba244eaff8e456e7c90db4269c78959eed678f8aa0aef",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "docs/deterministic-repro-tier.md",
+      "sha256": "3dbb354a287178ad2fc145fdd98dc6a7ac6edc901fa72f0c5a49bf806e9d6059",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "docs/latency-topology-operations.md",
+      "sha256": "47d81c37c770929960535df7e242cfe9dfb87722a85d27f56bc92215d81239d6",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "docs/storage-capacity-operations.md",
+      "sha256": "e7319492983b6c7d7e6d1017b41a50536581f492b2e7f3906c389b5846b97ae8",
+      "status": "reviewed",
+      "coverage": "Changed hunks with surrounding context; targeted source and owner-contract tracing. Unchanged prose was not exhaustively re-certified."
+    },
+    {
+      "path": "src/cli/COMMAND_REFERENCE.md",
+      "sha256": "f86e9ba2b0f2a0024d3a30c3e691c279b96e1cf334935fb5f907afb463d96f34",
+      "status": "reviewed",
+      "coverage": "Full current candidate Markdown plus source tracing of changed behavior."
+    },
+    {
+      "path": "src/cli/README.md",
+      "sha256": "ed8751cdbdbe523a629241d57b7276660e9828b3b1a19e5a4bfe43fd75e4fc38",
+      "status": "reviewed",
+      "coverage": "Full current candidate Markdown plus source tracing of changed behavior."
+    },
+    {
+      "path": "src/cli/USER_GUIDE.md",
+      "sha256": "44b0edefedea041048e15c6d3f4d9ef50a795e874060fae3ab6e7146b328da3e",
+      "status": "reviewed",
+      "coverage": "Full current candidate Markdown plus source tracing of changed behavior."
+    }
+  ],
+  "findings": [
+    {
+      "id": "AIR-01",
+      "severity": "P2",
+      "title": "Use the actual durable node-state fields",
+      "document": "architecture/runtime-contracts.md",
+      "candidateIssue": "The owner matrix named nodes.node_state, which is absent from the current NODES schema.",
+      "resolution": "The matrix now names nodes.connection_state and READY publication of nodes.status; publication writes status=active on READY.",
+      "status": "resolved_verified",
+      "sourceEvidence": [
+        {
+          "path": "src/bootstrap/system-table-core-schema-definitions.js",
+          "lines": "143-162",
+          "fact": "NODES schema defines status and connection_state."
+        },
+        {
+          "path": "src/control-plane/node-lifecycle-publication.js",
+          "lines": "572-588",
+          "fact": "Publication updates connection_state and READY status."
+        }
+      ]
+    },
+    {
+      "id": "AIR-02",
+      "severity": "P2",
+      "title": "Separate internal latency SQL builders from registered admin operations",
+      "document": "docs/latency-topology-operations.md",
+      "candidateIssue": "The candidate implied latency named actions execute through the local admin dispatcher.",
+      "resolution": "The diagnostic examples now use ordinary SELECT through the query surface, and name latency actions as internal unregistered builders.",
+      "status": "resolved_verified",
+      "sourceEvidence": [
+        {
+          "path": "src/admin/admin-websocket-api-base.js",
+          "lines": "121-128,669-700",
+          "fact": "Default dispatcher registers and executes query/cache operations only."
+        },
+        {
+          "path": "src/admin/admin-meta-command-handlers.js",
+          "lines": "181-213",
+          "fact": "Latency handlers construct SQL descriptors."
+        },
+        {
+          "path": "src/admin/admin-api-adapter.js",
+          "lines": "70-71,115-128",
+          "fact": "Internal action dispatch invokes the builders; it is not the production query executor."
+        }
+      ]
+    },
+    {
+      "id": "AIR-03",
+      "severity": "P2",
+      "title": "Scope immediate readiness demotion to the applicable dependency policy",
+      "document": "architecture/system-model.md",
+      "candidateIssue": "The health-probe text said every lost hard dependency demotes readiness immediately.",
+      "resolution": "The text now scopes immediate demotion to priority recovery and describes threshold/grace behavior for other hard dependencies, including the default threshold of two evaluations.",
+      "status": "resolved_verified",
+      "sourceEvidence": [
+        {
+          "path": "src/bootstrap/owners/bootstrap-readiness-lifecycle-source.js",
+          "lines": "198-204",
+          "fact": "Priority recovery declares HARD plus IMMEDIATE."
+        },
+        {
+          "path": "src/bootstrap/lifecycle-controller.js",
+          "lines": "53-60,171-173,362-378",
+          "fact": "Default threshold is two; threshold-based hard failures permit grace before demotion."
+        }
+      ]
+    },
+    {
+      "id": "AIR-04",
+      "severity": "P2",
+      "title": "Describe the actual single reconnect attempt",
+      "document": "src/cli/USER_GUIDE.md",
+      "candidateIssue": "The guide described a repeated exponential-backoff retry loop from configuration constants, but the composed error/close path does not reschedule after a failed handshake.",
+      "resolution": "The guide now says an established connection loss schedules one automatic attempt after one second, followed by manual :connect or restart if it fails.",
+      "status": "resolved_verified",
+      "sourceEvidence": [
+        {
+          "path": "src/cli/core/connection-manager.js",
+          "lines": "174-236,319-342",
+          "fact": "A failed reconnect handshake changes state and does not schedule a second attempt. Successful connection resets attempts."
+        }
+      ]
+    },
+    {
+      "id": "AIR-05",
+      "severity": "P2",
+      "title": "Include the implemented self-published leader term-fenced peer-probe exception",
+      "document": "architecture/contracts/authority-and-recovery.md",
+      "candidateIssue": "The candidate described leader-required reads as exclusively pinned to the published leader whenever one exists, omitting the implemented narrow self-published stale-leader exception.",
+      "resolution": "Verified current text distinguishes ordinary published-leader routing from the implemented self-published local-term exception, describes positive live/persisted term eligibility and response-floor/route/deadline checks, and preserves other-node fail-closed behavior plus the leader-local/nonlinearizable limitation.",
+      "status": "resolved_verified",
+      "sourceEvidence": [
+        {
+          "path": "src/query/query-executor-partition-routing-candidates.js",
+          "lines": "176-214",
+          "fact": "Leader-required routing first checks the self-published term-floor exception and may select peer candidates."
+        },
+        {
+          "path": "src/query/query-executor-self-leader-term-floor.js",
+          "lines": "168-252",
+          "fact": "Eligibility requires self publication, no local leading replica, and a positive local/persisted term at least the published term when present; response witness terms must meet the floor."
+        },
+        {
+          "path": "src/query/query-executor-self-leader-term-floor.js",
+          "lines": "380-419,600-640",
+          "fact": "Invocation tracker maintains the floor and checks successful authority-bound deliveries, deadline and route currency."
+        },
+        {
+          "path": "src/query/query-executor-partition-delivery.js",
+          "lines": "73-78,98-105,245-282",
+          "fact": "Production partition-delivery composition carries leader-required options and installs the invocation tracker."
+        },
+        {
+          "path": "src/control-plane/control-plane-owner-fact-read.js",
+          "lines": "207-218,273-286",
+          "fact": "readOwnerFact issues a leader-required owner-RPC read with the typed floor and deadline."
+        },
+        {
+          "path": "src/query/query-executor-partition-candidate-state.js",
+          "lines": "34-46",
+          "fact": "Production candidate eligibility retains the resolution term floor through object spread."
+        },
+        {
+          "path": "test/query/self-published-leader-term-fenced-peer-probing.test.js",
+          "lines": "1-19,228-277",
+          "fact": "Existing test source declares Option A intended safety scope and composes readOwnerFact; read only, not rerun during this review."
+        }
+      ]
+    }
+  ],
+  "sourceChecks": [
+    {
+      "topic": "Runtime placement and admin production ownership",
+      "result": "supported",
+      "sourceEvidence": [
+        {
+          "path": "src/wasm-service/meta-service-factory.js",
+          "lines": "25-40,53-111",
+          "fact": "Built-in definitions ship replicaCount=0; PostgreSQL defaults loopback/trust/TLS disabled."
+        },
+        {
+          "path": "src/runtime/runtime-startup-wiring.js",
+          "lines": "90-132",
+          "fact": "Actual startup registers PostgreSQL and query-loop native modules; it does not register a running admin/meta handler."
+        },
+        {
+          "path": "src/admin/admin-websocket-api-base.js",
+          "lines": "121-128,169-170,669-700",
+          "fact": "Default live admin query/cache dispatcher is in-process."
+        }
+      ]
+    },
+    {
+      "topic": "Node lifecycle durable publication and separate local readiness",
+      "result": "supported",
+      "sourceEvidence": [
+        {
+          "path": "src/control-plane/node-lifecycle-publication.js",
+          "lines": "1-82,572-588",
+          "fact": "Durable CONNECTED/READY publication has an explicit owner and schema fields."
+        },
+        {
+          "path": "src/bootstrap/shared/node-state-publication-owner.js",
+          "lines": "1-200",
+          "fact": "Routed publication requires durable completion."
+        },
+        {
+          "path": "src/control-plane/node-liveness-semantic-projection.js",
+          "lines": "379-398",
+          "fact": "Self membership health still requires active publication and no lease denial."
+        }
+      ]
+    },
+    {
+      "topic": "Write-health classifier and priority-recovery bootstrap exception",
+      "result": "supported",
+      "sourceEvidence": [
+        {
+          "path": "src/bootstrap/control-plane-write-health-owner.js",
+          "lines": "1-230",
+          "fact": "Observed write-health classifier distinguishes deferred recovery and contained background backlog from hard critical failures."
+        },
+        {
+          "path": "src/control-plane/startup-authority-snapshot-owner.js",
+          "lines": "24-60",
+          "fact": "Join exception is restricted to REPAIR_READY with durable priority spread and the exact priority-recovery reason."
+        }
+      ]
+    },
+    {
+      "topic": "Leader metadata writers and current Raft authority observation",
+      "result": "supported_after_AIR_05",
+      "sourceEvidence": [
+        {
+          "path": "src/partition/partition-service-metadata-mutation-helpers.js",
+          "lines": "323-380",
+          "fact": "Partition leader publication uses current leadership tenure and authoritative-row CAS."
+        },
+        {
+          "path": "src/message-group/message-group-service-metadata-publication.js",
+          "lines": "307-355",
+          "fact": "Message-group leader publication uses its current leader and CAS conditions."
+        },
+        {
+          "path": "src/raft/raft-rs-current-authority.js",
+          "lines": "621-650",
+          "fact": "Higher-term queued envelopes, required clock gaps and queued ticks affect settled authority; this is not a quorum read."
+        }
+      ]
+    },
+    {
+      "topic": "Partition keys, typed boundaries and replication defaults",
+      "result": "supported",
+      "sourceEvidence": [
+        {
+          "path": "src/partition/partition-boundary-representation.js",
+          "lines": "254-282",
+          "fact": "Declared partition/primary-key resolution does not silently assume id."
+        },
+        {
+          "path": "src/query/partition-resolver.js",
+          "lines": "1-240",
+          "fact": "Partition selection composes declared key representation and typed comparison."
+        },
+        {
+          "path": "src/query/partition-resolver-key-conditions.js",
+          "lines": "1-240",
+          "fact": "Usable constraints intersect; unsupported predicates do not invent pruning."
+        },
+        {
+          "path": "src/partition/split-key-comparator.js",
+          "lines": "1-240",
+          "fact": "Typed key comparator handles numeric, text, bytes and tuple domains."
+        },
+        {
+          "path": "src/config/config-schema-constants.js",
+          "lines": "70-95",
+          "fact": "Replica count supports 1 or integer >=3; it is not constrained to odd values."
+        },
+        {
+          "path": "src/partition/partition-service-constants.js",
+          "lines": "45-57",
+          "fact": "Learner check cadence defaults to one second, distinct from promotion proof."
+        },
+        {
+          "path": "src/node/replica-handler-committed-membership-methods.js",
+          "lines": "130-160",
+          "fact": "Committed membership and genesis paths remain distinct."
+        }
+      ]
+    },
+    {
+      "topic": "Storage budget resolution, reservation ownership and rebalance bounds",
+      "result": "supported",
+      "sourceEvidence": [
+        {
+          "path": "src/rebalancer/node-storage-budget-service.js",
+          "lines": "100-206",
+          "fact": "Absolute capacity precedence, ratio validation and invalid JOINING/null-budget outcome."
+        },
+        {
+          "path": "src/bootstrap/shared/node-storage-budget-setup.js",
+          "lines": "1-180",
+          "fact": "Invalid resolution logs/returns its outcome rather than throwing solely for invalid budget."
+        },
+        {
+          "path": "src/rebalancer/rebalance-coordinator-reservation-lifecycle-methods.js",
+          "lines": "608-612",
+          "fact": "A live or unconfirmed operation retains its reservation beyond wall-clock expiry."
+        },
+        {
+          "path": "src/rebalancer/unified-rebalancer-rebalance-loop.js",
+          "lines": "432-476",
+          "fact": "Available operation budget bounds concurrent moves."
+        },
+        {
+          "path": "src/rebalancer/storage-capacity-constants.js",
+          "lines": "171-180",
+          "fact": "Documented metric keys correspond to actual dotted names."
+        }
+      ]
+    },
+    {
+      "topic": "CDC delivery and cache application boundaries",
+      "result": "supported",
+      "sourceEvidence": [
+        {
+          "path": "src/topology/cdc-group-propagation-durable-plan.js",
+          "lines": "1-85",
+          "fact": "Propagation mode and targets are captured per durable wave."
+        },
+        {
+          "path": "src/node/replica-handler-create-status-methods.js",
+          "lines": "509-522",
+          "fact": "Explicit bootstrap owner-local cache exception exists."
+        },
+        {
+          "path": "src/partition/partition-service-metadata-delivery-methods.js",
+          "lines": "60-85",
+          "fact": "Leader owner-local cache projection preserves the authoritative row version."
+        }
+      ],
+      "qualification": "The changed docs retain the requirement for explicit cache mutation ownership and acknowledge authoritative catch-up for missing events; they do not turn row merge into a delivery guarantee."
+    },
+    {
+      "topic": "CLI options, keyboard actions, read-only behavior and connection lifecycle",
+      "result": "supported_after_AIR_04",
+      "sourceEvidence": [
+        {
+          "path": "src/cli/index.js",
+          "lines": "1-220",
+          "fact": "Actual entry point parses help/version/read-only and positional/environment address defaults; it does not load a general user configuration file."
+        },
+        {
+          "path": "src/cli/core/connection-manager.js",
+          "lines": "174-236,319-342",
+          "fact": "Actual reconnect composition is reflected in corrected guide."
+        }
+      ],
+      "qualification": "Full current CLI Markdown was read; keyboard/navigation, query submission and read-only guards were traced in their source modules. No interactive terminal or live-node run was repeated."
+    }
+  ],
+  "contractReview": {
+    "status": "No additional weakening of operative acceptance or safety requirements found in the reviewed changes. AIR-05 documents the existing narrow Option A exception and preserves other-node fail-closed behavior, term-floor requirements and the non-linearizable read limitation.",
+    "details": [
+      "Owner-local cache paths are documented only where source has an explicit owner decision; durable SQL/CDC write ownership remains required.",
+      "Unknown outcomes, custody, durable completion and membership admission contracts remain distinct from best-effort observations.",
+      "Historical tests and acceptance evidence are not converted into fresh passes by prose changes.",
+      "Leader-local read limitations and the lack of a quorum/linearizability guarantee must remain explicit."
+    ]
+  },
+  "linkReview": {
+    "scopeFiles": 37,
+    "trackedMarkdownFilesScanned": 1127,
+    "inlineLocalFragmentLinksIntoScope": 27,
+    "regressions": [],
+    "limitation": "Static inline Markdown links and ATX headings only; no external URLs, HTML anchors, or reference-style links; no tests executed.",
+    "artifact": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/architecture-link-review.json"
+  },
+  "executions": [],
+  "validationPolicy": "Per root request, no tests, compilation, cluster, cloud, lab or remote execution were repeated in this final integration review. Read-only source/diff reads and a static Markdown fragment comparison were performed.",
+  "outOfScope": [
+    "Root separately owns review of scripts/check-current-capabilities.js and related tests, including H6 assertion changes.",
+    "Earlier runtime/example execution evidence belongs to parent and examples agent reports; this review does not independently certify those results.",
+    "External links, HTML anchors and reference-style Markdown links were not exercised by the fragment scan.",
+    "Source limitations such as single reconnect attempt, unstartable meta-service definitions and infrastructure-dependent feature qualification are documented boundaries, not fixes to runtime implementation."
+  ]
+}

@@ -1,0 +1,75 @@
+// Pure composition check, not a deployment or proof that a Cell ran.
+import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
+import {
+  ServiceLifecycleCommandOwner,
+  SERVICE_LIFECYCLE_DEFAULT_SIGNATURE_POLICY,
+} from '../../lagrange-doc-audit/src/service/service-lifecycle-command-owner.js';
+import {normalizeServiceSource} from '../../lagrange-doc-audit/src/service/service-source-contract.js';
+import {buildDeploymentRecords} from '../../lagrange-doc-audit/src/service/service-deployment-record-generator.js';
+import {runDeploy} from '../../lagrange-doc-audit/src/cli/service-pipeline-command.js';
+import {runServicePipelineCommand} from '../../lagrange-doc-audit/src/cli/service-pipeline-router.js';
+
+const sourcePath = new URL('../../lagrange-doc-audit/examples/call-binding-account-summary/lagrange.service.js', import.meta.url).pathname;
+const normalized = await normalizeServiceSource(sourcePath);
+assert.equal(normalized.status, 'accepted');
+const generated = buildDeploymentRecords({
+  ir: normalized.ir,
+  artifact: {digest: `sha256:${'a'.repeat(64)}`, ref: 'registry.example.test/account-summary:audit', sizeBytes: 1},
+});
+assert.equal(generated.status, 'accepted');
+const registration = generated.records;
+const observations = [];
+for (const requireSuccessorArtifact of [undefined, true]) {
+  const options = {
+    catalogOwner: {},
+    artifactResolver: {},
+    signaturePolicy: SERVICE_LIFECYCLE_DEFAULT_SIGNATURE_POLICY,
+  };
+  if (requireSuccessorArtifact !== undefined) options.requireSuccessorArtifact = requireSuccessorArtifact;
+  const owner = new ServiceLifecycleCommandOwner(options);
+  try {
+    owner.normalizeManifest({manifest: registration.manifest});
+    observations.push({surface: 'owner.normalizeManifest', inputFlag: requireSuccessorArtifact ?? 'omitted', effectiveFlag: owner.requireSuccessorArtifact, outcome: 'accepted'});
+    assert.equal(requireSuccessorArtifact, undefined);
+  } catch (error) {
+    observations.push({surface: 'owner.normalizeManifest', inputFlag: requireSuccessorArtifact ?? 'omitted', effectiveFlag: owner.requireSuccessorArtifact, outcome: 'rejected', code: error.code, message: error.message});
+    assert.equal(requireSuccessorArtifact, true);
+  }
+}
+
+function recordingDependencies() {
+  const statements = [], output = [], errors = [];
+  return {statements, output, errors, dependencies: {
+    createSqlClient: () => ({execute: async (statement) => {
+      statements.push(statement);
+      return {rows: statement.startsWith('INSTALL SERVICE') ? [{package_id: `service-package-${'a'.repeat(64)}`}] : [{action: 'ok'}]};
+    }}),
+    writeOutput: (line) => output.push(line),
+    writeError: (line) => errors.push(line),
+  }};
+}
+
+for (const requireSuccessorArtifact of [undefined, true]) {
+  const recording = recordingDependencies();
+  const options = {registration, idempotencyKey: 'pure-audit-only', ...recording.dependencies};
+  if (requireSuccessorArtifact !== undefined) options.requireSuccessorArtifact = requireSuccessorArtifact;
+  try {
+    await runDeploy(options);
+    observations.push({surface: 'runDeploy with recording SQL client', inputFlag: requireSuccessorArtifact ?? 'omitted', outcome: 'accepted', statements: recording.statements});
+    assert.equal(requireSuccessorArtifact, undefined);
+  } catch (error) {
+    observations.push({surface: 'runDeploy with recording SQL client', inputFlag: requireSuccessorArtifact ?? 'omitted', outcome: 'rejected', code: error.code, message: error.message, statements: recording.statements});
+    assert.equal(requireSuccessorArtifact, true);
+    assert.equal(recording.statements.length, 0);
+  }
+}
+
+const receiptPath = new URL('./legacy-composition-test-registration.json', import.meta.url).pathname;
+await writeFile(receiptPath, JSON.stringify(registration, null, 2) + '\n');
+const recording = recordingDependencies();
+const exit = await runServicePipelineCommand(['deploy', receiptPath, '--idempotency-key', 'pure-router-audit-only'], recording.dependencies);
+observations.push({surface: 'CLI router with recording SQL client', argv: ['deploy', receiptPath, '--idempotency-key', 'pure-router-audit-only'], exit, statements: recording.statements, output: recording.output, errors: recording.errors});
+assert.equal(exit, 0, recording.errors.join('\n'));
+assert.ok(recording.statements.includes('INSTALL SERVICE $1'));
+console.log(JSON.stringify({sourceTarget: normalized.ir.target, boundary: 'Pure normalizer and CLI composition; no real SQL server or deployment', observations}, null, 2));

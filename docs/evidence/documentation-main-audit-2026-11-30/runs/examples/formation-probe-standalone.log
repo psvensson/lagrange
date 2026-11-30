@@ -1,0 +1,14 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> lagrange-server@0.4.2 demo:formation-probe
+> node examples/service-data-affinity/run-formation-probe.js
+
+Starting 5-node Lagrange cluster in Docker...
+Ensuring image distributed-db:test is current...
+Error: Docker image build failed for tag "distributed-db:test": connect EPERM /var/run/docker.sock
+    at DockerProvider.buildImage (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/distributed/harness/docker-provider.js:355:13)
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at async ensureImageOnProvider (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/distributed/build-image.js:237:3)
+    at async buildImage (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/test/distributed/build-image.js:326:18)
+    at async startDockerCluster (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/examples/service-data-affinity/cluster-harness.js:227:3)
+    at async runFormationProbe (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/examples/service-data-affinity/run-formation-probe.js:285:25)

@@ -1,4 +1,14 @@
+---
+audience: human
+documentClass: evidence
+---
+
 # Control-plane convergence: the academic literature map
+
+> Historical research context from the August 2026 convergence investigation.
+> Its problem statements and external comparisons are not a current-source
+> capability declaration. Use [current owner maps](../../architecture/current-owner-maps.md)
+> and [capabilities](../current-capabilities-and-limitations.md) for current behavior.
 
 Research commission (2026-08-04, subagent-synthesized, citations verified against
 canonical sources): the peer-reviewed grounding for the MovieLens phantom-predicate

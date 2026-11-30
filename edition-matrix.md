@@ -27,7 +27,10 @@ outcomes in several releases; each outcome is assigned explicitly below and in
 the product planning surfaces. A release assignment does not alter edition
 ownership or authorize external commercial work in this repository.
 
-The published baseline is 0.4.0. Selected correctness, installed-product,
+The release allocations below retain their original 0.4.0/0.4.1 programme
+labels. The checked-in package is now 0.4.2; that source version alone does not
+prove publication or completion of the allocated acceptance obligations.
+Selected correctness, installed-product,
 publication and claim repairs belong to 0.4.1; remaining Queryable Core,
 practical-service/comparison and inherited stable-core acceptance belongs to
 0.5 alongside Hono and pilot qualification. Earlier unfinished implementation and acceptance obligations

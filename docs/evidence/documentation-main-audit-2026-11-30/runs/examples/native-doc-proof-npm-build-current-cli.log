@@ -1,0 +1,8 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> native-doc-proof@0.1.0 build
+> lagrange service generate . && lagrange service build .
+
+{"bindings":["account-summary--request--fetch","account-summary--call--summarize-amounts"],"entry":"generated-entry.js","handlers":["fetch"],"operations":["summarizeAmounts"],"service":"account-summary","typings":"runtime-types.d.ts","written":["generated-entry.js","runtime-types.d.ts",".lagrange/deployment/access-policy.json",".lagrange/deployment/bindings.json",".lagrange/deployment/deployment-plan.json",".lagrange/deployment/manifest.json"]}
+lagrange service build failed: guest bundle failed: Build failed with 1 error:
+error: The working directory "." is not an absolute path

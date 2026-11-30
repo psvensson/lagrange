@@ -1,0 +1,15 @@
+{
+  "name": "native-doc-proof-npm-build",
+  "command": [
+    "npm",
+    "run",
+    "build"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/native-doc-proof",
+  "startedUnix": 1796028081.3075924,
+  "timeoutSeconds": 30,
+  "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+  "exitCode": 127,
+  "durationSeconds": 0.215,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/native-doc-proof-npm-build.log"
+}

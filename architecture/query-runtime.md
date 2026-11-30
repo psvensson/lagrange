@@ -46,7 +46,7 @@ pipelines:
 - Plan objects include `reduceByKey` and `useBroadcast` in v0
 
 Nested `ctx.call` inside stage handlers is classified as bounded vs unbounded
-by `NestedCallClassifier` (`src/query/nested-call-classifier.js`).
+by `classifyNestedCall` (`src/query/nested-call-classifier.js`).
 Unbounded nested calls are rejected by default in v0 with a teachable error
 directing users to `ctx.emit(...)` + `ctx.call({kind: 'reduceByKey', ...})`.
 Classification decisions are recorded in `PlanDiagnostics` for observability.

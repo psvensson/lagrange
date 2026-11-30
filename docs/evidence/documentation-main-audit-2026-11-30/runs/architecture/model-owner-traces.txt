@@ -1,0 +1,3 @@
+model-owner-traces: ok
+Checked files: 1
+- architecture/models/traces/core-owner-trace-examples.json

@@ -20,13 +20,14 @@ operation declares the data and functions needed to answer it.
 | Distributed operation | A fixed SQL selector, a partition function, and a reducer |
 | Selector | SQL statement that determines the input rows and target partitions |
 | `run(rows, arguments, context)` | Function executed beside each selected partition |
-| `emit(key, value)` | Adds a numeric intermediate result for reduction; the return value of `run()` is only bookkeeping |
+| `emit(key, value)` | Adds a bounded canonical-JSON contribution for reduction; the return value of `run()` is only bookkeeping |
 | `reduce(partials, arguments)` | Combines the complete set of emitted partials |
-| `call(operation, arguments)` | Handler context helper that invokes a declared operation |
+| `call(operation, arguments)` | Request-scoped `lagrange.call` helper that invokes a declared operation |
 
 An operation is a descriptor, not a remote JavaScript closure. The compiler
 turns the declarations into component code and deployment records. Per-call
-arguments reach `run()`; they do not rewrite the fixed SQL selector.
+arguments reach `run()` and bind declared typed selector parameters; they do not
+rewrite the fixed SQL text.
 See the [programming model](native-programming-model.md).
 
 ## Data Hierarchy
@@ -55,14 +56,14 @@ so several shard tasks may execute on one physical machine.
 
 ```text
 Artifact (immutable installed code)
-  └─ Binding (immutable desired execution intent)
+  └─ Binding (versioned desired execution intent)
        └─ Cell (ready running instance)
 ```
 
 | Term | Meaning | Durable? | Who chooses it? |
 | --- | --- | --- | --- |
 | Artifact | Validated, digest-pinned package | Yes | User installs it |
-| Binding | Artifact export plus invocation source and budgets | Yes | User declares it |
+| Binding | Versioned Artifact target plus invocation source and budgets | Yes | User declares it |
 | Cell | Ready running instance derived from a Binding | No; replaceable | System places and repairs it |
 | Access policy | Tables, modes, and outbound call Bindings the Binding may use | Yes | User declares it |
 
@@ -93,7 +94,7 @@ managed service path executes a WASI component.
 
 | Term | Meaning in the call path |
 | --- | --- |
-| Partial | A numeric intermediate result emitted by one shard, under a key that does not overlap another shard's keys |
+| Partial | A bounded canonical-JSON contribution from one shard; semantic group keys may repeat, while delivery identities distinguish contributions |
 | Slot | One expected shard's contribution to a particular invocation |
 | Lease | Time-limited coordination ownership or activation demand; it is not a permanent placement promise |
 | Epoch | A version of partition topology; a mismatched version lets the receiver reject an obsolete target |

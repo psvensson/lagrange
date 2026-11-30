@@ -1,0 +1,10 @@
+{
+  "command": [
+    "node",
+    "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movie-topn-counterexample.mjs"
+  ],
+  "sourceCommit": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "exitCode": 1,
+  "durationSeconds": 0.07903270899998915,
+  "outcome": "counterexample-demonstrated"
+}

@@ -259,7 +259,7 @@ following contracts ensure CDC continuity across these transitions.
 #### Split Completion → Rebalance Trigger
 
 When `PartitionSplitMergeManager` emits `SPLIT_COMPLETED`, the
-composition root (`src/index.js`) triggers
+composition root (`src/entrypoint-runtime-admin-composition.js`) triggers
 `rebalancer.recordStateChange(STABILIZATION_RESET_TRIGGER.SPLIT_COMPLETED)`
 on each child partition's `UnifiedRebalancer`. This resets the
 stabilization timer so the rebalancer evaluates replica spread after
@@ -311,39 +311,24 @@ failover window (`_cdc_obligations` and `_cdc_obligation_progress`) are
 drained through the durable system-table CDC obligation lane when the
 new leader's subscriber registers.
 
-### Meta Service Management Flow
+### Management Flow
 
-```
-External Client (CI/SDK)
-          │
-          ▼
-┌─────────────────────────┐
-│  AdminApiAdapter        │
-│ (compatibility layer)   │
-└───────────┬─────────────┘
-            │
-            ├──► sys-admin-meta (AdminMetaCommandHandlers)
-            │         │
-            │         ├──► Own commands (cache/cluster/node state)
-            │         └──► Delegates WASM commands ──┐
-            │                                        │
-            └──► sys-wasm-meta (MetaCommandHandlers) ◄┘
-                        │
-                        ├──► MetaValidationPipeline
-                        │    (manifest/dependency/capability validators)
-                        │
-                        ├──► MetaWriteExecutor
-                        │    (SqlCore + CDC writes)
-                        │
-                        ├──► Service_Runtime_Lifecycle
-                        │    (prepare/start/health/stop ownership)
-                        │
-                        ├──► Runtime_Driver_Registry
-                        │    (runtime_kind -> runtime driver)
-                        │
-                        ├──► OperationLifecycle
-                        │    (wasm_operations/service operations state machine)
-                        │
-                        └──► OperationStream
-                             (async status publishing)
-```
+The live admin WebSocket path translates `query` and `refresh` messages into
+service envelopes, then its default in-process dispatcher executes SQL or reads
+the system cache. `sys-admin-meta` and `sys-wasm-meta` definitions are seeded with
+zero replicas and have no startable lifecycle modules. Their action builders
+and route-resolution helpers are internal substrate, not a replicated runtime
+hop in this path.
+
+Public service deployment uses authenticated PostgreSQL-wire lifecycle SQL.
+`PUBLISH SERVICE ARTIFACT` seals payload bytes; `INSTALL SERVICE`/`UPGRADE
+SERVICE` record catalog intent; `CONFIGURE SERVICE ACCESS` and `CREATE BINDING`
+feed their owners. Binding reconciliation derives runtime desired state, and
+placement plus `ServiceRuntimeLifecycle` activate Cells through the selected
+driver. `sys-postgres-wire` is also seeded with zero replicas and must be
+explicitly activated before it supplies that ingress.
+
+See [Service Control Transport](service-control-transport.md),
+[Runtime Components](runtime-components.md), and
+[Minimal Deployment Surface](minimal-deployment-surface.md) for the exact
+ownership and activation boundaries.

@@ -1,0 +1,68 @@
+{
+  "document": "docs/native-programming-model.md",
+  "steps": [
+    {
+      "step": "scaffold",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "init",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+        "--framework",
+        "hono"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 0.109,
+      "startedAt": "2026-11-30T08:39:41.865312+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-scaffold.log"
+    },
+    {
+      "step": "install",
+      "command": [
+        "npm",
+        "install",
+        "--offline",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 0.75,
+      "startedAt": "2026-11-30T08:39:41.975283+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-install.log"
+    },
+    {
+      "step": "generate",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "generate",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 0.313,
+      "startedAt": "2026-11-30T08:39:42.725472+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-generate.log"
+    },
+    {
+      "step": "build",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "build",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 5.611,
+      "startedAt": "2026-11-30T08:39:43.038300+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-build.log"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+[
+  {
+    "id": "source-owner-index",
+    "command": "node scripts/generate-source-owner-index.js --check",
+    "exitCode": 0,
+    "started": "2026-11-30T09:17:07.957Z",
+    "ended": "2026-11-30T09:17:08.804Z",
+    "log": "/workspace/scratch/3d321dfebebc/audit-evidence/root/final-source-owner-index.log",
+    "outcome": "Passed after canonical metadata refresh."
+  },
+  {
+    "id": "working-diff",
+    "command": "git diff --check",
+    "exitCode": 2,
+    "started": "2026-11-30T09:17:07.957Z",
+    "ended": "2026-11-30T09:17:08.576Z",
+    "log": "/workspace/scratch/3d321dfebebc/audit-evidence/root/final-working-diff.log",
+    "outcome": "Audit CSV initially used CRLF; repository whitespace check flagged its carriage returns. CSV writer changed to LF; original failed output retained."
+  },
+  {
+    "id": "staged-diff",
+    "command": "git diff --cached --check",
+    "exitCode": 2,
+    "started": "2026-11-30T09:17:07.957Z",
+    "ended": "2026-11-30T09:17:08.576Z",
+    "log": "/workspace/scratch/3d321dfebebc/audit-evidence/root/final-staged-diff.log",
+    "outcome": "Audit CSV initially used CRLF; repository whitespace check flagged its carriage returns. CSV writer changed to LF; original failed output retained."
+  }
+]

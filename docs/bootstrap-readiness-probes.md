@@ -28,18 +28,27 @@ are described in [../architecture/bootstrap.md](../architecture/bootstrap.md).
 
 ### `GET /readyz`
 
-- Meaning: cluster has formed voter quorums (published priority control-plane
-  partition spread across distinct READY nodes) and this node is safe to serve
-  client, join, and admin traffic.
+- Meaning: this node's current traffic-readiness dependencies are satisfied.
+  They include startup handoff, SQL/transport/runtime wiring, leader metadata,
+  control-plane write health, and priority control-plane recovery.
 - Success: `200` when the node's readiness dimensions are healthy enough to
   serve traffic. Operationally this means the node's own membership READY lease
-  is published from local readiness, cluster formation has published priority
-  control-plane partition spread so the control plane is `repairEligible` and
-  `serveEligible`, and no blocking readiness reason remains active.
+  is published from local readiness, the startup-authority owner accepts
+  published priority control-plane spread, and no blocking readiness reason
+  remains active. Priority-recovery failure is a hard dependency and demotes
+  readiness immediately. The owner permits the specific in-flight recovery
+  case where durable priority spread is already satisfied and the only
+  remaining serve-lane reason is `priority_recovery_active`.
 - Failure: `503` with `reasons` and optional `retryAfterMs`.
 
 Readiness is a projection over canonical owner rows, cache state, and bounded
-health evidence. It is not an alternate ownership path.
+health evidence. It is not an alternate ownership path or proof that every
+system/application partition has reached its desired replica count. The
+node's membership READY publication uses local readiness and does not wait for
+cluster-wide priority spread; that publication and `/readyz` answer different
+questions. The probe dependency is owned by
+`src/bootstrap/owners/bootstrap-readiness-lifecycle-source.js`; the recovery
+exception is owned by `src/control-plane/startup-authority-snapshot-owner.js`.
 
 ### `GET /bootstrap/ready`
 
@@ -48,6 +57,11 @@ health evidence. It is not an alternate ownership path.
   the current canonical readiness state.
 - Failure: `503` with readiness reason codes and retry guidance.
 - Notes: lightweight and side-effect free.
+
+Join intake can be ready while `/readyz` still returns `503`: the bootstrap
+join projection admits the owner-authorized local startup/repair path before
+general traffic readiness. This allows peers to join and complete formation
+without treating an incomplete cluster as ready for application traffic.
 
 ### `GET /health` (compatibility endpoint)
 

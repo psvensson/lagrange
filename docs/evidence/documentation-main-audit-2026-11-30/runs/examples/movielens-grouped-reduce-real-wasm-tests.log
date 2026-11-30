@@ -1,0 +1,15 @@
+▶ MovieLens public request component request validation
+  ✔ rejects malformed offsets before committing any table effect (5202.815554ms)
+  ✔ rejects an oversized request before component invocation (291.611228ms)
+  ✔ uses one generation for two valid disjoint operation ranges (303.566368ms)
+  ✔ admits only one invocation before any asynchronous budget work (289.417945ms)
+  ✔ enforces the worker row-index predicate before component dispatch (370.89403ms)
+✔ MovieLens public request component request validation (6471.057568ms)
+ℹ tests 5
+ℹ suites 1
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6665.2959

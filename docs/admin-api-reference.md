@@ -5,10 +5,15 @@ audience: human
 # Admin API Reference
 
 How admin commands are structured and routed. The WebSocket endpoint is an
-adapter ingress; its commands route through replicated meta-services:
+adapter ingress. In the current node composition, its query/cache service
+envelopes run through the default in-process dispatcher in
+`src/admin/admin-websocket-api-base.js` and the SQL engine. A custom dispatcher
+may be injected by an embedder.
 
-- `sys-admin-meta` - cluster/node state queries, cache dumps
-- `sys-wasm-meta` - WASM module and service lifecycle
+Bootstrap seeds `sys-admin-meta` and `sys-wasm-meta` definitions with zero
+replicas; neither has a startable lifecycle module in the current runtime. Their
+command builders and route-resolution helpers are internal substrate. The
+normal admin WebSocket path does not depend on a placed meta-service leader.
 
 Ingress defaults to `ws://<host>:8081/api/admin/stream` (REST port + 1) and can
 be overridden with `ADMIN_WS_PORT`. Dispatchable admin messages
@@ -22,17 +27,19 @@ SQL/CDC.
 Admin ingress supports the current `observe` and `enforce` enforcement modes
 from `ADMIN_ENFORCEMENT_MODE`; the configured default is `enforce`. Observe mode
 logs deprecated-path use without permitting a second mutation owner. Enforce
-mode rejects deprecated direct mutations with `BYPASS_REJECTED`. Runtime
-ownership remains with the replicated meta-services in both modes.
+mode rejects deprecated direct mutations with `BYPASS_REJECTED`. These modes
+do not activate meta-service replicas or change the SQL/CDC mutation owners.
 
 OCI runtime descriptors are recognized only when
 `oci_container_enabled` is enabled. The default is disabled, and the current
 OCI implementation is a descriptor and in-memory lifecycle scaffold rather
 than real container activation.
 
-## sys-admin-meta Actions (ADMIN_META_ACTION)
+## Internal admin action builders (ADMIN_META_ACTION)
 
-Defined in `src/admin/admin-meta-command-handlers.js`:
+Defined in `src/admin/admin-meta-command-handlers.js`. These helpers validate
+intent and return SQL or table descriptors for their caller; the names are not
+additional WebSocket message types:
 
 | Action | Handler | Purpose |
 |--------|---------|---------|
@@ -42,14 +49,18 @@ Defined in `src/admin/admin-meta-command-handlers.js`:
 | `listServices` | `handleListServices` | Query services |
 | `listNodes` | `handleListNodes` | List all nodes |
 | `listPartitions` | `handleListPartitions` | List partitions |
+| `listLatencyGroups` | `handleListLatencyGroups` | List latency groups |
+| `listInterGroupLatencies` | `handleListInterGroupLatencies` | List inter-group latencies |
 
-WASM actions received by `sys-admin-meta` are auto-delegated via
-`AdminMetaDelegator` (`src/admin/admin-meta-delegator.js`), which checks
-`WASM_DELEGATION_ACTIONS` and routes through `MetaServiceRouter` to the
-`sys-wasm-meta` leader. The `sys-wasm-meta` command surface
-(`publishModule`, `createService`, `scaleService`, ...) is internal substrate
-for embedders and diagnostics (also described in `docs/wasm-services-user-guide.md`).
-It is not the public deployment path: services are deployed and operated
+The internal `delegateToWasmMeta` helper
+(`src/admin/admin-meta-delegator.js`) recognizes `publishModule`, `getModule`,
+`listModules`, `getOperation`, and `streamOperations`. It uses
+`routeToMetaService` to resolve leader routing metadata; it does not send or
+execute the command. A missing routable leader returns
+`META_SERVICE_UNAVAILABLE`. Module/operation builders are described in
+`docs/wasm-services-user-guide.md`.
+
+Services are deployed and operated
 through the public lifecycle SQL statements (`INSTALL SERVICE`,
 `UPGRADE SERVICE`, `REMOVE SERVICE`, `SHOW SERVICE`, `SHOW SERVICES`,
 `CONFIGURE SERVICE ACCESS`, `CREATE BINDING`, `CALL BINDING`) documented in

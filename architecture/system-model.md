@@ -299,8 +299,8 @@ flowchart LR
 ```
 
 Cells are replaceable. Their capacity and placement are cluster decisions, not
-application-selected node assignments. Request Bindings are the publicly
-invocable external path today; see
+application-selected node assignments. HTTP Request Bindings and SQL
+`CALL BINDING` expose the current request and distributed-call paths; see
 [Minimal Deployment Surface](minimal-deployment-surface.md) and the
 [service deployment guide](../docs/service-deployment-guide.md).
 
@@ -398,9 +398,9 @@ operation safety.
 Internal collaborators such as `replicaContext.queryExecutor` are substrate bridge
 interfaces connecting the service runtime lifecycle (`ServiceRuntimeLifecycle`) to
 the underlying SQL query engine. They are strictly internal driver boundaries and
-must not be confused with application APIs. Application services are authored
-exclusively using the guest-safe authoring primitives (`defineService`, `distributed`,
-`http.get`/`http.post`, `sql`) documented in the
+must not be confused with application APIs. The source authoring primitives
+(`defineService`, `distributed`, `http.get`/`http.post`, `sql`) and the supported
+Fetch/Hono code-first path are documented in the
 [JavaScript Service Reference](../docs/reference/javascript-service-reference.md).
 
 ## 6. The metadata control loop
@@ -466,23 +466,33 @@ status:
 
 ### Health Probes
 
-- **Liveness (`/livez`)**: Confirms that the host process is running and its loopback HTTP listener responds.
-- **Startup (`/startupz`)**: Confirms that node bootstrap has completed, system schemas are hydrated, and local consensus state machines have initialized.
-- **Readiness (`/readyz`)**: Confirms that the node has formed or joined the cluster, acquired partition leases, and is actively serving SQL and service requests.
+- **Liveness (`/livez`)**: Reports process liveness through the bootstrap HTTP listener.
+- **Startup (`/startupz`)**: Reports completion of the one-time startup handoff, including hydration and runtime wiring.
+- **Readiness (`/readyz`)**: Reports the node's current traffic-admission dependencies: startup, SQL and query transport, runtime wiring, leader metadata, control-plane write health, and priority recovery. Demotion follows each dependency's policy: priority recovery demotes immediately, while threshold-based hard dependencies allow a grace evaluation before demotion at the default threshold of two consecutive failing evaluations when already traffic-ready. It does not prove that every application has reached its desired replica count.
+
+The node's durable READY membership publication and `/bootstrap/ready` join
+admission have separate contracts; neither is equivalent to `/readyz`. See
+[bootstrap readiness probes](../docs/bootstrap-readiness-probes.md) for the
+exact handoff and recovery conditions.
 
 ### Write-Health States
 
-The control plane write-health owner continuously computes one explicit state:
+`src/bootstrap/control-plane-write-health-owner.js` classifies observed node
+publication failures and transport pressure. Its states are:
 
-- **`healthy`**: All active partition groups possess established leaders, majority voter quorums, and replication reserves.
-- **`background_backlog_contained`**: Non-critical background telemetry, heartbeat replication, or CDC drain queues experience transient pressure, but critical state-machine commits and Raft consensus majorities remain fully functional.
-- **`critical_write_unhealthy`**: A required consensus quorum is impaired, leaderless, or partitioned; write operations fail closed immediately with typed errors rather than committing on an isolated minority.
+- **`healthy`**: Consecutive publication failures are below the failure threshold (three by default).
+- **`background_backlog_contained`**: The failure threshold is reached during steady heartbeat publication, with background backlog contained and no critical control-plane pressure.
+- **`recovery_write_deferred`**: The failure threshold is reached while publication is in recovery mode and critical control-plane pressure is absent; the outcome remains a soft recovery deferral.
+- **`critical_write_unhealthy`**: Failures at or above the threshold do not meet either soft classification, so the write-health dependency fails.
+
+These states are not an exhaustive census of every Raft group's leader,
+quorum, or replication reserve. Inspect the relevant consensus owner separately.
 
 ### Interpreting Quorum and Status Ratios
 
 Consensus health follows Raft quorum majorities rather than simple node presence:
 
-- In a cluster with replication factor 3 (`RF = 3`), any majority of two voters forms an active quorum capable of committing writes and serving linearizable reads. The loss of a single node in a 3-node or 5-node cluster does not represent an operational outage or failed release.
+- A three-voter Raft group needs two communicating voters to commit writes under a valid leader. Cluster node count alone does not show that every required group retains that majority or that serving and recovery dependencies are satisfied. Ordinary follower reads and leader-local owner-fact reads do not acquire a linearizable read guarantee merely because a quorum exists; see [request routing](process-request-routing.md) and [execution semantics](../docs/execution-semantics.md).
 - Conversely, a cluster with 100% of processes running may still be unready if network partitions, leader election deadlocks, or unapplied logs prevent quorum consensus. Diagnostic evaluation must always check partition leader status and voter quorum health rather than relying on unexplained node count ratios.
 
 ## 9. Invariants that organise the code

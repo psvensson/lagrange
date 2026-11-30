@@ -24,7 +24,7 @@ startup and readiness lifecycle is
 │           ▼                    ▼                          ▼                  │
 │  ┌──────────────────────────────────────────────────────────────────────┐   │
 │  │                        System Table Cache                             │   │
-│  │              (In-memory, updated by CDC events only)                  │   │
+│  │          (In-memory, CDC plus owned hydration/repair)                 │   │
 │  └──────────────────────────────────────────────────────────────────────┘   │
 │           │                    │                          │                  │
 │           ▼                    ▼                          ▼                  │
@@ -40,21 +40,26 @@ startup and readiness lifecycle is
 │  │ (Raft)          │  │ (Raft)          │  │                             │  │
 │  └─────────────────┘  └─────────────────┘  └─────────────────────────────┘  │
 │                                            ┌─────────────────────────────┐  │
-│                                            │ Replicated Service Groups   │  │
-│                                            │(SQLite + Raft + Runtime)    │  │
+│                                            │ Runtime-service Cells      │  │
+│                                            │ (disposable local state)   │  │
 │                                            └─────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Versioned management APIs are serviceized. Node-local admin and WASM API
-routes are compatibility adapters forwarding to:
-- `sys-wasm-meta` (WASM module/service ownership)
-- `sys-admin-meta` (broader admin surfaces, delegates WASM ownership)
-- `sys-postgres-wire` (PostgreSQL wire protocol ingress)
-All three services are provisioned during seed bootstrap.
-In the unified runtime model, these services are selected via
-`service_definitions.runtime_kind` and orchestrated through one lifecycle
-owner.
+Seed bootstrap creates definitions for `sys-wasm-meta`, `sys-admin-meta`, and
+`sys-postgres-wire`, all with `replica_count = 0`. A definition does not imply a
+running replica. The two meta definitions have no startable lifecycle module in
+the current runtime. Their command builders and routing helpers remain internal
+substrate; `routeToMetaService` returns routing metadata, not an executed command.
+
+The current admin WebSocket composition translates query/cache messages into
+service envelopes and executes them through its default in-process dispatcher
+and the SQL engine (`src/admin/admin-websocket-api-base.js`). It does not require
+a placed `sys-admin-meta` or `sys-wasm-meta` leader. Public deployment is owned by
+the lifecycle SQL path described in [minimal-deployment-surface.md](minimal-deployment-surface.md).
+PostgreSQL wire has a working runtime module, but an operator must explicitly
+activate its desired replicas. Activated runtime services select their driver
+through `service_definitions.runtime_kind` and the shared lifecycle owner.
 
 ## Key Components
 
@@ -150,9 +155,10 @@ AdminWebSocketAPI debug route adapter
 
 #### CDC apply convergence semantics (order-insensitive)
 
-CDC fan-out is point-in-time delivery with no global ordering, so the apply path
-is a convergent state CRDT — the same set of events converges to the same cache
-regardless of delivery order, drop, or duplication
+CDC fan-out is point-in-time delivery with no global ordering. For the same
+retained event set, the apply path resolves duplicate and reordered updates
+using row order and DELETE tombstones. Lost events require authoritative
+catch-up; delivery loss is not repaired by the row merge alone
 (`src/cache/system-table-cache-row-merge.js`, `src/cache/system-table-cache.js`):
 
 - **HLC-LWW compare.** `isStaleForExistingRecord` prefers each row's origin write
@@ -174,22 +180,28 @@ regardless of delivery order, drop, or duplication
 
 #### Sanctioned direct applySystemTableChange call sites
 
-Direct `applySystemTableChange` usage is constrained to the following paths:
+The current direct call sites are owned by these paths:
 
-1. `src/message-group/cdc-handler.js` (`CDCHandler.applyEvent`) -
-   canonical CDC cache-apply owner path.
-2. `src/cache/cache-hydration-service.js`
-   (`CacheHydrationService` default `cdcEventApplier`) -
-   bootstrap hydration exception while seeding cache state.
-3. `src/bootstrap/node-joining-service.js`
-   (`NodeJoiningService.hydrateSystemCacheFromSnapshots`) -
-   join-time bootstrap hydration exception before CDC subscriptions activate.
-4. `src/bootstrap/node-joining-service.js`
-   (`NodeJoiningService.registerMessageGroupService`) -
-   bootstrap timing exception: eagerly seed local services cache after seed
-   registration to avoid join-time cache races before CDC fanout arrives.
+- `src/message-group/cdc-handler.js`: canonical CDC application.
+- `src/bootstrap/bootstrap-cache-hydration-applier.js`,
+  `src/bootstrap/node-joining-cdc-subscription-and-backfill.js`, and
+  `src/bootstrap/phases/query-system-state-phase.js`: bootstrap/join hydration
+  and subscription catch-up.
+- `src/bootstrap/phases/create-message-group-phase.js`: owner-local service
+  registration hydration before fan-out reaches the joining node.
+- `src/node/replica-handler-create-status-methods.js` and
+  `src/partition/partition-service-metadata-delivery-methods.js`: owner-local
+  replica/status cache updates after the corresponding owner decision.
+- `src/cdc/cdc-integration-service-cache-visibility-authority.js` and
+  `src/control-plane/control-plane-system-table-gateway-cache-reconciliation.js`:
+  authoritative repair, committed CDC application, and complete-table
+  reconciliation through the mutation gateway.
+- `src/cache/system-table-cache-row-preview.js`: applies to a disposable copy
+  to preview a row change; it does not mutate the shared node cache.
 
-No other source file may call `applySystemTableChange` directly.
+These paths do not authorize consumers to invent cache mutations. Durable
+metadata writes remain SQL/CDC-owned; additional cache application paths need
+an explicit owner contract.
 
 ### CDCIntegrationService
 - Routes all system table writes through SQL
@@ -284,17 +296,18 @@ No other source file may call `applySystemTableChange` directly.
   remains in partitioned tables.
 
 ### WasmMetaService (`sys-wasm-meta`)
-- Built-in placed runtime service for external WASM entity management
-- Provisioned during seed bootstrap via `MetaServiceFactory`
+- Built-in definition for WASM entity management, shipped with zero replicas
+- Provisioned during seed bootstrap via `createWasmMetaDefinition`
   (`src/wasm-service/meta-service-factory.js`)
-- Lifecycle integration via `MetaServiceLifecycle`
+- Lifecycle helper functions in
   (`src/wasm-service/meta-service-lifecycle.js`)
-- Routing and availability via `MetaServiceRouter`
+- Routing metadata and availability via `routeToMetaService` and
+  `checkMetaServiceAvailability`
   (`src/wasm-service/meta-service-router.js`)
-- Command handlers (`src/wasm-service/meta-command-handlers.js`):
-  `publishModule`, `getModule`, `listModules`, `createService`,
-  `updateService`, `scaleService`, `rolloutService`, `deleteService`,
-  `getOperation`, `listOperations`
+- Module/operation builders (`src/wasm-service/meta-command-handlers.js`):
+  `handlePublishModule`, `handleGetModule`, `handleListModules`,
+  `handleGetOperation`, and `handleListOperations`. These builders are internal
+  substrate; their existence does not establish a running meta-service endpoint.
 - Validation pipeline (`src/wasm-service/meta-validation-pipeline.js`)
   reuses existing validators without duplication
 - Write executor (`src/wasm-service/meta-write-executor.js`) routes all
@@ -307,30 +320,31 @@ No other source file may call `applySystemTableChange` directly.
   path outside bootstrap exception rules
 
 ### AdminMetaService (`sys-admin-meta`)
-- Built-in replicated service for generalized admin control surfaces
-- Provisioned during seed bootstrap alongside `sys-wasm-meta`
+- Built-in definition for generalized admin control surfaces, shipped with zero
+  replicas alongside `sys-wasm-meta`
 - Command handlers (`src/admin/admin-meta-command-handlers.js`):
-  `getCacheState`, `getClusterState`, `getNodeState`,
-  `getReplicaOperations`, `getSystemLogs`, `getConfig`,
-  `publishModule`, `createService`, `updateService`,
-  `scaleService`, `rolloutService`, `deleteService`
-- WASM-owned commands delegate to `sys-wasm-meta` via
-  `AdminMetaDelegator` (`src/admin/admin-meta-delegator.js`)
-- Endpoint records built by `AdminMetaEndpointBuilder`
+  `executeQuery`, `getCacheDump`, `getNodeStatus`, `listServices`, `listNodes`,
+  `listPartitions`, `listLatencyGroups`, and `listInterGroupLatencies`. These
+  validate intent and return SQL or table descriptors for their caller.
+- `delegateToWasmMeta` (`src/admin/admin-meta-delegator.js`) returns routing
+  metadata for the `WASM_META_ACTION` set: `publishModule`, `getModule`,
+  `listModules`, `getOperation`, and `streamOperations`
+- Endpoint records built by `buildMetaServiceEndpoints`
   (`src/admin/admin-meta-endpoint-builder.js`)
-- Existing admin CLI/API entrypoints are thin adapters via
-  `AdminApiAdapter` (`src/admin/admin-api-adapter.js`)
-- Deprecation warnings for direct node-local mutation paths via
-  `AdminDeprecation` (`src/admin/admin-deprecation.js`)
+- Adapter helpers live in `src/admin/admin-api-adapter.js`; the live WebSocket
+  query/cache path uses `AdminWebSocketAPI`'s local service dispatcher
+- Deprecation warnings for direct mutation paths use
+  `src/admin/admin-deprecation.js`
 - Mutation guard (`src/admin/admin-mutation-guard.js`) rejects
   bypass attempts in `reject` mode
 - Preserves single-path mutation ownership in service handlers
 
 ### PostgresWireService (`sys-postgres-wire`)
-- Built-in replicated runtime service for PostgreSQL wire protocol
+- Built-in placed runtime service for PostgreSQL wire protocol
   ingress (`META_SERVICE_ID.POSTGRES_WIRE = 'sys-postgres-wire'`)
-- Provisioned during seed bootstrap alongside `sys-admin-meta` and
-  `sys-wasm-meta` via `MetaServiceFactory`
+- Its definition is seeded by `createPostgresWireDefinition` with zero replicas;
+  the operator activates it explicitly. The shipped runtime configuration is
+  loopback host `127.0.0.1`, `authMode = trust`, and `tlsMode = disable`
 - `service_type = runtime_service`, with runtime selection owned by
   `SQL_ENGINE_RUNTIME_KIND`, and `runtime_ref = postgres-wire-runtime`
   (`META_SERVICE_RUNTIME_REF.POSTGRES_WIRE`)

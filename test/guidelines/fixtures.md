@@ -98,8 +98,9 @@ neither tests nor production may smuggle a flag into the proof.
   flag deleted and the new behavior made the only path) or removed together with
   the functionality it gated; a flag MUST NOT linger as a production toggle,
   owned or otherwise — there is no enrolled multi-session regime. Flags
-  inherited from before this rule are recorded debt, not license (see roadmap.md
-  "Feature Flag Lifecycle" for how they are retired). Whichever way the flag
+  inherited from before this rule are recorded debt, not license (see
+  [Feature Flag Lifecycle](../../docs/development/roadmap-policy.md#feature-flag-lifecycle)
+  for how they are retired). Whichever way the flag
   resolves, the tests assert the real production behavior — bake the chosen
   behavior in first, then update the test to assert that unconditional behavior;
   a test never pins a flag either way.

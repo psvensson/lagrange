@@ -1,0 +1,125 @@
+{
+  "schema": "lagrange-comparative-campaign-plan/v3",
+  "executionTarget": "gcp",
+  "campaignId": "documentation-audit-smoke-plan",
+  "manifestDigest": "sha256:0ced94a58a3c0a23a3b4143aa5cf13594c4f2d59a21fc3d2bfbfb5ba3c6c431c",
+  "rawObservationsPath": "data/tidb-comparison/raw-observations.ndjson",
+  "hostSource": "--hosts (no infrastructure is created)",
+  "hosts": [
+    {
+      "ip": "192.0.2.1",
+      "sshTarget": "bench@192.0.2.1",
+      "role": "data"
+    },
+    {
+      "ip": "192.0.2.2",
+      "sshTarget": "bench@192.0.2.2",
+      "role": "data"
+    },
+    {
+      "ip": "192.0.2.3",
+      "sshTarget": "bench@192.0.2.3",
+      "role": "data"
+    },
+    {
+      "ip": "192.0.2.4",
+      "sshTarget": "bench@192.0.2.4",
+      "role": "client"
+    }
+  ],
+  "wouldLock": [],
+  "thermalGate": null,
+  "loadGeneratorRequirement": null,
+  "manifest": {
+    "schema": "lagrange-comparative-campaign-manifest/v1",
+    "campaignId": "documentation-audit-smoke-plan",
+    "profileId": "comparative-smoke-v2",
+    "comparable": false,
+    "runClass": "smoke",
+    "campaignBudgetMinutes": 60,
+    "targets": [
+      "lagrange",
+      "tidb-tikv",
+      "pg-single-primary"
+    ],
+    "plan": {
+      "sweepProfileId": null,
+      "sweepPlanDigest": null,
+      "executionOrder": "recorded-not-counterbalanced",
+      "datasetDigest": "sha256:95a4381c932e2f74d1e3808dab05206b446f9b62c315df78966ebc5d1d6b4c83",
+      "workloadPlanDigest": "sha256:9f3576072d1883165ccb152810ea09a35dae043c3b9b61a8e7f65e11c53f0f60",
+      "measurementPlanDigest": "sha256:99f0800fc906c3b3f662ed720f0a554020e455b86505ede941fd551fce749492",
+      "semanticProfileId": "scenario-a-semantic-v2",
+      "semanticProfileDigest": "sha256:2062639f3bc903789f581664dbb7b0e90d72199fc2edc5c446fec092bb6d789b",
+      "openLoopProfileId": "scenario-a-open-loop-v2",
+      "retryPolicyId": "scenario-a-retry-v2",
+      "workloadProfileId": "scenario-a-smoke-v1",
+      "systems": [
+        "lagrange",
+        "tidb-tikv",
+        "postgresql"
+      ],
+      "profileClass": "smoke",
+      "slo": {
+        "p99Ms": 2000,
+        "maxErrorRate": 0.05
+      },
+      "workload": {
+        "seed": 1592614637,
+        "workers": 2,
+        "warmupOperationsPerWorker": 5,
+        "measurementOperationsPerWorker": 50,
+        "warehouseCount": 1,
+        "districtsPerWarehouse": 2,
+        "customersPerDistrict": 30,
+        "itemCount": 200
+      },
+      "warmup": {
+        "operationsPerWorker": 5,
+        "beforeMeasurement": true
+      }
+    },
+    "runs": [
+      {
+        "runId": "documentation-audit-smoke-plan-r001",
+        "claimKey": "lagrange/scenarioA/smoke/5/1",
+        "targetId": "lagrange",
+        "system": "lagrange",
+        "scenario": "scenarioA",
+        "subkind": "smoke",
+        "workloadSubkind": "smoke",
+        "offeredRatePerSec": 5,
+        "repetition": 1,
+        "orderIndex": 0,
+        "freshDeployment": true
+      },
+      {
+        "runId": "documentation-audit-smoke-plan-r002",
+        "claimKey": "tidb-tikv/scenarioA/smoke/5/1",
+        "targetId": "tidb-tikv",
+        "system": "tidb-tikv",
+        "scenario": "scenarioA",
+        "subkind": "smoke",
+        "workloadSubkind": "smoke",
+        "offeredRatePerSec": 5,
+        "repetition": 1,
+        "orderIndex": 1,
+        "freshDeployment": true
+      },
+      {
+        "runId": "documentation-audit-smoke-plan-r003",
+        "claimKey": "pg-single-primary/scenarioA/smoke/5/1",
+        "targetId": "pg-single-primary",
+        "system": "postgresql",
+        "scenario": "scenarioA",
+        "subkind": "smoke",
+        "workloadSubkind": "smoke",
+        "offeredRatePerSec": 5,
+        "repetition": 1,
+        "orderIndex": 2,
+        "freshDeployment": true
+      }
+    ],
+    "manifestDigest": "sha256:0ced94a58a3c0a23a3b4143aa5cf13594c4f2d59a21fc3d2bfbfb5ba3c6c431c"
+  }
+}

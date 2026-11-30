@@ -1,0 +1,14 @@
+{
+  "name": "movielens-public-request-example",
+  "command": [
+    "node",
+    "examples/service-data-affinity/run-movielens-public-request-workload.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026612.2309232,
+  "timeoutSeconds": 120,
+  "exitCode": 1,
+  "durationSeconds": 1.681,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/movielens-public-request-example.log"
+}

@@ -29,9 +29,14 @@ Set one of the following in node configuration:
 
 If both are provided, `storageBudgetBytes` takes precedence.
 
-Invalid values (non-positive, exceeding physical disk, malformed) cause
-a startup failure with a descriptive error. Nodes without a resolved
-budget are not eligible for replica placement.
+Configuration validation rejects malformed, non-positive, or out-of-range
+values. Budget resolution additionally checks the one-MiB minimum and physical
+disk size. A resolution failure is logged and produces a `JOINING` node row
+with a null budget; it does not itself throw a startup exception. Nodes without
+a resolved budget are not eligible for replica placement.
+
+When neither setting is supplied and disk capacity is known, the startup
+resolver uses the full reported disk capacity with source `backfill`.
 
 ### Budget Persistence
 
@@ -39,7 +44,7 @@ On startup, `NodeStorageBudgetService` resolves the budget and writes
 it to the `nodes` system table:
 
 - `storage_budget_bytes` - resolved value in bytes
-- `storage_budget_source` - `absolute` or `ratio`
+- `storage_budget_source` - `absolute`, `ratio`, or `backfill`
 - `storage_budget_updated_at` - resolution timestamp
 
 ## Capacity Diagnostics
@@ -61,33 +66,42 @@ In-flight storage reservations are tracked in the
 `storage_reservations` system table:
 
 ```sql
-SELECT reservation_id, operation_id, node_id,
+SELECT reservation_id, operation_id, target_node_id,
        estimated_bytes, status, created_at, expires_at
 FROM storage_reservations
-WHERE status != 'released';
+WHERE status = 'active';
 ```
 
 ### Metrics
 
-`StorageCapacityMetrics` exposes per-node counters:
+The internal `StorageCapacityMetrics` helper builds per-node snapshots with
+these keys:
 
-- `storage_budget_bytes` - configured budget
-- `storage_used_bytes` - bytes consumed by active replicas
-- `storage_reserved_bytes` - bytes reserved by in-flight operations
-- `storage_available_bytes` - remaining allocatable bytes
-- `storage_pressure_state` - current pressure classification
-- `storage_admission_allowed_total` - admission allow count
-- `storage_admission_denied_total` - admission deny count
+- `storage.budget_bytes` - configured budget
+- `storage.used_bytes` - estimated bytes consumed by hosted replicas
+- `storage.reserved_bytes` - bytes reserved by in-flight operations
+- `storage.available_bytes` - remaining allocatable bytes
+- `storage.utilization_percent` - accounted utilization
+- `storage.pressure_state` - current pressure classification
+
+Its separate `getAdmissionMetrics()` result uses
+`storage.admission.allow_count` and `storage.admission.deny_count`. Those counts
+belong to the collector instance, not to individual nodes. These helper keys
+do not imply a published Prometheus endpoint or automatic runtime collection.
+The source owner is `src/rebalancer/storage-capacity-metrics.js`.
 
 ### Structured Logs
 
-Admission decisions are logged with reason codes:
+The storage owners emit messages such as:
 
-- `admission_allowed` - operation admitted with projected utilization
-- `admission_denied` - operation rejected with reason code and
-  projected utilization
-- `reservation_created` / `reservation_released` - lifecycle events
-- `pressure_state_changed` - node pressure transition
+- `Storage admission allowed` / `Storage admission denied`
+- `Storage reservation created` / `Storage reservation released`
+- `Storage pressure state transition`
+
+Inspect the structured decision reason as well as the message. Reasons include
+`capacity_available`, `budget_exceeded`, `hard_pressure_exceeded`,
+`insufficient_headroom`, and `no_budget_registered`; their canonical vocabulary
+is in `src/rebalancer/storage-capacity-constants.js`.
 
 ## Admission Mode Management
 
@@ -139,9 +153,11 @@ does not enforce storage safety decisions.
 - **Increase budget**: Update `node.storageBudgetBytes` and restart
   the affected node
 - **Add nodes**: Scale the cluster to distribute storage load
-- **Clear stale reservations**: Reconciliation runs periodically;
-  verify via `storage_reservations` query that expired entries are
-  cleaned up
+- **Inspect stale reservations**: Reconciliation runs periodically. An elapsed
+  `expires_at` does not release a reservation whose operation is live or whose
+  absence is unconfirmed. The owner retains it until authoritative operation
+  evidence permits release or expiry; do not delete it merely because its TTL
+  elapsed.
 - **Review pressure thresholds**: Adjust
   `rebalancer.storageSoftPressurePercent` and
   `rebalancer.storageHardPressurePercent` if defaults are too
@@ -151,10 +167,13 @@ does not enforce storage safety decisions.
 
 | State | Utilization | Effect |
 |-------|-------------|--------|
-| normal | < 70% | All operations allowed |
+| normal | < 70% | Pressure policy allows moves; admission and placement constraints still apply |
 | soft | 70–85% | Non-critical moves deprioritized |
 | hard | 85–100% | Only critical operations with headroom |
 | exhausted | >= 100% | Only critical operations with headroom |
+
+The pressure policy permits critical moves at `hard`/`exhausted`; the separate
+storage admission owner still checks projected usage and emergency headroom.
 
 ## Configuration Reference
 
@@ -164,8 +183,8 @@ All storage capacity configuration keys and their defaults:
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `node.storageBudgetBytes` | integer | Absolute budget in bytes |
-| `node.storageBudgetRatio` | float | Fraction of physical disk (0–1) |
+| `node.storageBudgetBytes` | number | Absolute bytes, floored by the resolver; minimum resolved budget is 1 MiB |
+| `node.storageBudgetRatio` | number | Fraction of physical disk from 0.01 through 1 |
 
 If both are set, `storageBudgetBytes` takes precedence.
 

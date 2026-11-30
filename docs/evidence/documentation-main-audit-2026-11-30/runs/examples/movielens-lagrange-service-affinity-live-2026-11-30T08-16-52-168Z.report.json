@@ -1,0 +1,45 @@
+{
+  "timestamp": "2026-11-30T08:16:52.168Z",
+  "scenario": "movielens-lagrange-service-affinity-live",
+  "producer": "service-data-affinity-demo",
+  "fidelity": "live",
+  "summary": {
+    "total": 1,
+    "passed": 0,
+    "failed": 1
+  },
+  "optimizationSummary": {
+    "totalPriorityItems": 1
+  },
+  "formationVerdict": null,
+  "standardSummary": {
+    "scenarios": [
+      {
+        "scenario": "movielens-lagrange-service-affinity-live",
+        "passed": false,
+        "current": {
+          "passed": false,
+          "verdict": "FAIL"
+        },
+        "detail": {
+          "formation": null,
+          "formationVerdict": null,
+          "result": null,
+          "schemaAdmission": {
+            "admitted": false,
+            "state": "not_observed"
+          },
+          "preloadAdmission": {
+            "admitted": false,
+            "state": "not_observed"
+          },
+          "hostScheduling": null,
+          "error": "connect EPERM /var/run/docker.sock",
+          "errorDetail": {
+            "message": "connect EPERM /var/run/docker.sock"
+          }
+        }
+      }
+    ]
+  }
+}

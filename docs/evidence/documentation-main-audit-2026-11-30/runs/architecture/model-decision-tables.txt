@@ -1,0 +1,13 @@
+model-decision-tables: ok
+Checked files: 11
+- docs/specs/decision-tables/leadership-authority-projection.json
+- docs/specs/decision-tables/operation-ledger-hold-engagement.json
+- docs/specs/decision-tables/operation-ledger-placement-observation.json
+- docs/specs/decision-tables/placement-cure-admission-lane.json
+- docs/specs/decision-tables/priority-recovery-mutation-admission.json
+- docs/specs/decision-tables/priority-surplus-remove-placement-fence.json
+- docs/specs/decision-tables/rebalancer-handoff-priority-recovery.json
+- docs/specs/decision-tables/replica-placement-cure-condition.json
+- docs/specs/decision-tables/steering-rule-authority-split.json
+- docs/specs/decision-tables/system-partition-classification.json
+- architecture/models/decision-tables/bounded-retry-exit-routing.json

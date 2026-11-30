@@ -2,9 +2,11 @@
 
 Status: design contract v2
 
-This document defines two permanent comparative scenarios for Lagrange against
-TiDB/TiKV. They are intended to run through the same GCP-oriented distributed
-benchmark machinery as the existing comparative evidence runs.
+This document defines the permanent Scenario A and B comparison contracts for Lagrange
+against TiDB/TiKV, and the Scenario C contract against a relational database, cache and
+application stack. They are intended to run through the common distributed benchmark
+machinery described below. The contracts define required behavior and evidence, not the
+current implementation or admission status.
 
 The scenarios deliberately answer two different questions:
 
@@ -628,6 +630,11 @@ Evaluate whether an optimized relational + in-memory cache/feature-store stack (
 5. **Cache-node restart recovery (seconds)** and **operational pipeline count**.
 
 ## Scenario setup diagrams and where time is spent (Scenario A, B, and C latency breakdown)
+
+These diagrams describe the scenario designs. Their topology, phases and proposed runtime
+mechanisms do not establish that a profile is implemented or measured. Current admitted
+observations and unmeasured or blocked claims are listed in the
+[comparative benchmark publication](README.md).
 
 ![Scenario A, B, and C Setup Topology and Phase Latency Breakdown](scenario-setup-time-breakdown.svg)
 

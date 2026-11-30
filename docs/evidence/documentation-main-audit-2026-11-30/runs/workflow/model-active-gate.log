@@ -1,0 +1,9 @@
+
+> lagrange-server@0.4.2 model:active-gate
+> node scripts/model-active-gate.js
+
+Active-gate model run complete.
+  route: converged=true residual=0 livenessHolds=true -> test-output/reports/active-gate-model-route.model.report.json
+  stall: converged=false residual=2 stallWindows=21 -> test-output/reports/active-gate-model-stall.model.report.json
+Model distinguishes converging route from oscillating stall.
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.

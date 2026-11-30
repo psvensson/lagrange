@@ -1,5 +1,30 @@
 # MovieLens: distributed SQL and data-local application policy
 
+## Current correctness limitation and source shape
+
+This service uses the handler-based `service-cell` target and schema-v2
+Bindings. Current main still admits that shape; it does not exercise the
+newer Fetch/Hono `service-cell-v2` authoring path.
+
+The authored `topnRun()` reserves up to two of its ten emission slots for
+boundary-movie aggregates, leaving only eight interior candidates. This does
+not preserve the global top ten in general: a single shard with twelve movies,
+ten high-scoring interior movies and two low-scoring boundary movies drops two
+of the correct winners. The harness requires parity, but that requirement is
+not a proof that the authored algorithm meets it. The source needs a corrected
+candidate budget and an executable boundary-case witness before this can be
+recommended as an exact top-ten implementation.
+
+The boundary-only aggregation also relies on this fixture's load order:
+`lagrange-loader.js` sorts by movie ID before assigning the ordinal `rating_id`
+primary key. Contiguous ID ranges therefore keep each movie together except at
+partition boundaries. The reducer is not a general solution for arbitrary
+partitioning in which the same movie can be an interior group on several shards.
+
+The rest of this guide describes the intended comparison and the checked-in
+configuration. It does not claim a passing current-main benchmark.
+
+
 ## The problem this example addresses
 
 Picture a familiar architecture: a database cluster holds the data, and a
@@ -25,12 +50,17 @@ ways:
 2. **Lagrange distributed grouped SQL** - the same grouped query runs across
    Lagrange partitions.
 3. **A replicated Lagrange service** - three service replicas (`SERVICE_REPLICA_COUNT = 3`)
-   apply a confidence-adjusted Bayesian ranking on disjoint movie-id shards across
-   six data partitions (`PARTITION_COUNT = 6`, `RF = 3`) on a five-node cluster (`NODE_COUNT = 5`).
-   Each replica publishes at most ten candidates; the reducer merges at most thirty candidates.
+   apply a confidence-adjusted Bayesian ranking to partition-local grouped
+   batches on a five-node cluster (`NODE_COUNT = 5`). The actual data partition
+   count is observed after splitting; the runner requires at least two
+   partitions and does not declare a fixed `PARTITION_COUNT = 6`.
+   Each selected partition run emits at most ten partial pairs, including
+   boundary aggregates. Service replica count does not set the number of shard
+   runs or the exchange bound.
 
-All three paths use the same ranking formula and return the same ordered top
-ten.
+All three paths are intended to use the same ranking formula. The comparison
+requires the same ordered top ten and rejects mismatches; the current
+authored-service defect above prevents a general correctness claim.
 
 ### Read the workload separately from the experiment
 
@@ -87,20 +117,21 @@ flowchart LR
 ```
 
 The Lagrange service changes the execution shape - the policy runs *before*
-the exchange, beside each shard, and only bounded top-ten lists cross:
+the exchange, beside each shard, and bounded score and boundary-aggregate
+partials cross:
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%
 flowchart LR
   subgraph SHA["Ratings shard A"]
-    A1["local AVG + COUNT"]:::data --> A2["local Bayesian policy"]:::svc --> A3["local top ten"]:::move
+    A1["local AVG + COUNT"]:::data --> A2["local Bayesian policy"]:::svc --> A3["bounded partials"]:::move
   end
   subgraph SHB["Ratings shard B"]
-    B1["local AVG + COUNT"]:::data --> B2["local Bayesian policy"]:::svc --> B3["local top ten"]:::move
+    B1["local AVG + COUNT"]:::data --> B2["local Bayesian policy"]:::svc --> B3["bounded partials"]:::move
   end
-  A3 -- "≤ 10 candidates" --> M["merge<br/>sees at most twenty"]:::svc
-  B3 -- "≤ 10 candidates" --> M
-  M --> OUT["final top ten"]:::ctrl
+  A3 -- "≤ 10 pairs" --> M["merge<br/>sees at most twenty"]:::svc
+  B3 -- "≤ 10 pairs" --> M
+  M --> OUT["reduced ranking"]:::ctrl
 
   classDef data fill:#dbeafe,stroke:#1e40af,color:#0b2545
   classDef svc fill:#dcfce7,stroke:#166534,color:#052e16
@@ -150,13 +181,14 @@ hot path changes.
 A conventional service would execute grouped SQL, receive every movie
 aggregate, score all candidates, sort, and keep ten.
 
-The data-local service instead gives each replica responsibility for a
-disjoint movie-id shard. Each replica:
+The data-local call selects partition-local grouped batches. Each partition run:
 
 1. executes its grouped scan;
 2. computes the Bayesian score in application code;
-3. retains only its local top ten;
-4. publishes the bounded partial under a lease; and
+3. reserves slots for boundary aggregates and keeps the remaining highest-scoring
+   interior candidates, subject to the correctness limitation above;
+4. emits bounded score and boundary-aggregate partials under the runtime
+   coordination contract; and
 5. participates in producing an atomic final snapshot.
 
 The service and runtime pieces are:
@@ -175,12 +207,14 @@ The report keeps unlike measurements separate:
 | --- | ---: | ---: |
 | PostgreSQL grouped SQL | one aggregate per movie | none |
 | Lagrange grouped SQL | one aggregate per movie | none |
-| Lagrange replicated service | shard scans remain behind service executors | at most `replicas × topN` candidates |
+| Lagrange replicated service | shard scans remain behind service executors | at most `selected partitions × topN` partial pairs in the current implementation |
 
-For this run, the topology is configured with `NODE_COUNT = 5`, `PARTITION_COUNT = 6`,
-`RF = 3`, and `SERVICE_REPLICA_COUNT = 3`. With `topN = 10`, each service replica
-evaluates its partition-local shards and emits at most ten candidates, so the
-service merge receives at most thirty (`3 × 10 = 30`) candidates across all shards.
+The runner declares `NODE_COUNT = 5` and `SERVICE_REPLICA_COUNT = 3`; it
+observes the data partition count after splitting. With `topN = 10`, each
+selected partition run emits at most ten partial pairs. Selecting `P`
+partitions therefore bounds this implementation at `P × 10` pairs, regardless
+of how the three service replicas are placed. The report derives its shard
+count from observed reduce slots; its `replicas` field is not that count.
 
 This bound matters as data grows. Let:
 
@@ -198,10 +232,12 @@ Then the relevant boundary shapes are approximately:
 | Shard-local policy and bounded reduction | at most `R × K` candidates |
 
 With MovieLens 100k, `N` is 100,000 ratings and `M` is about 1,700 movies -
-but `R × K` stays at twenty no matter how many ratings or movies exist. The
-bound grows with shard count and requested results, not with the data.
+and `R × K` is twenty only for the two-shard illustration above with
+`K = 10`. A real run must use its observed selected partition count. This is
+the current emission bound, not proof of exact top-ten correctness; boundary
+aggregates consume part of that budget.
 
-The demo verifies this shape and result parity. It does not claim that every
+The demo checks this shape and requires result parity. It does not claim that every
 workload should be rewritten or that every native function will be faster.
 
 ## Placement Is Part Of The Result
@@ -257,7 +293,7 @@ The full mechanism is documented in
 
 ## Prerequisites
 
-- Node.js 22 and `npm install`
+- Node.js 22.12 or newer and `npm install`
 - [Docker](https://docs.docker.com/), for the PostgreSQL 16 baseline
 - internet access on the first run, to download
   [MovieLens 100k](https://grouplens.org/datasets/movielens/100k/)
@@ -345,8 +381,8 @@ The remaining boundaries are explicit:
   exposing an outer HTTP `request` Binding (for a composed HTTP `request`
   Binding + `call` Binding example, see
   [call-binding-account-summary](../call-binding-account-summary/README.md));
-- all five Lagrange nodes (`NODE_COUNT = 5`) and the PostgreSQL baseline run as local processes
-  on one machine, so this is a correctness, transfer-shape, and placement
+- all five Lagrange nodes (`NODE_COUNT = 5`) run as local processes and the
+  PostgreSQL baseline runs in Docker containers on the same machine, so this is a correctness, transfer-shape, and placement
   study rather than a multi-machine production benchmark; and
 - the `pushdown` Binding kind still has no public invocation adapter, and
   concurrent invocations on a single Cell instance serialize (cross-node shard

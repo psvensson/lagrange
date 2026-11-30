@@ -6,8 +6,9 @@ audience: development
 
 A browser dashboard for starting, watching, and browsing distributed test
 runs: scenario selection, run start/stop controls, live log streaming, and
-links to reports and playback artifacts. Every cluster node serves it from the
-admin ingress (`:8081`); the artifacts it exposes are the same `test-output/`
+links to reports and playback artifacts. Each node's admin ingress serves it
+on loopback by default (`127.0.0.1:8081`); remote access requires an explicitly
+configured reachable listener or a tunnel. The artifacts it exposes are the same `test-output/`
 files described in
 [distributed-playback-viewer.md](distributed-playback-viewer.md).
 
@@ -18,8 +19,8 @@ For local development where cluster nodes are short-lived, use the standalone us
 
 ## Landing Page
 
-- `http://<node-host>:8081/`
-- `http://<node-host>:8081/ui/tests`
+- `http://127.0.0.1:8081/`
+- `http://127.0.0.1:8081/ui/tests`
 
 Standalone mode:
 

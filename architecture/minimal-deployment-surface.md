@@ -59,17 +59,19 @@ promote manifests, Bindings, or access-policy rows.
 
 ### Binding
 
-A Binding is the only durable user declaration of execution intent. Its
-canonical target stores the three-part declaration identity:
+A Binding is the durable user declaration of execution intent. Both supported
+schemas bind an installed `package_id` and the digest of its exact normalized
+manifest. Schema v2 also stores an authored `export_name`, corresponding to:
 
 ```text
 on <source> run <package-id>@<manifest-digest>#<export>
 ```
 
-OCI-digest shorthand is not part of the Binding contract. Callers provide the
-canonical three-part identity above.
+Schema v3 instead stores `interface` and `handler_id`; the runtime derives the
+fixed component export from the interface. OCI-digest shorthand is not part of
+either Binding contract.
 
-It is immutable, versioned, replicated, and carries source-typed invocation
+Each generation is immutable, versioned, replicated, and carries source-typed invocation
 configuration, budgets, and owner-derived capabilities. It carries neither
 table authorization nor Cell replica shape. The closed source vocabulary is
 `request`, `change`, `call`, `pushdown`, `time`, `once`, and `boot`; each source
@@ -77,20 +79,36 @@ has one fixed execution semantic. `call` and `pushdown` Bindings are durable
 registrations, while individual statement calls and query plans are transient
 invocations rather than Bindings.
 
-The sole Binding contract is schema v2. Its exact root is `schema_version`,
-`name`, `target`, `source`, and `budgets`; unknown fields are invalid at ingress
-and durable replay. Its source is one of these closed variants, with one fixed
-compatible Artifact interface:
+`DeploymentBindingOwner` currently accepts schema v2 and schema v3. Both have
+the exact root `schema_version`, `name`, `target`, `source`, and `budgets`;
+unknown fields are invalid at ingress and durable replay. Schema v2 accepts
+these closed source variants and interfaces:
 
 | Source | Exact source fields | Artifact interface |
 | --- | --- | --- |
-| `request` | `kind`, `method` in `DELETE|GET|PATCH|POST|PUT`, exact static `path` | `request_v1` |
+| `request` | `kind` plus either `method` in `DELETE|GET|PATCH|POST|PUT` and exact static `path`, or a mount `path_prefix`, optional `host`, and optional `method` | `request_v1` |
 | `change` | `kind`, lexical unique `operations`, lexical unique `tables` | `change_v1` |
 | `call` | `kind`, registration `name`, optional declared partition-local `statement`, optional typed selector `parameters` | `call_v1` |
 | `pushdown` | `kind`, registration `name`, optional declared partition-local `statement`, optional typed selector `parameters` | `pushdown_v1` |
 | `time` | `kind`, `interval_ms` in `1..86400000` | `time_v1` |
 | `once` | `kind` | `once_v1` |
 | `boot` | `kind` | `boot_v1` |
+
+Schema v3 supports `request` and `call` with the same source shapes, mapping
+them to `request_v2` and `call_v2`. Its target is exactly `package_id`,
+`manifest_digest`, `interface`, and `handler_id`; `export_name` is forbidden.
+The handler identifier selects the generated dispatch-table entry. The fixed
+exports are `handle-request` for requests and `run`/`reduce` for calls, with the
+handler identifier as their leading argument (`wit/world.wit`,
+`world service-cell-v2`). The default source DSL still emits schema v2 and the
+Hono/code-first path emits schema v3. The optional `requireSuccessorArtifact`
+guard is not enabled by the current production lifecycle or CLI composition;
+it must not be read as a blanket rejection of schema v2.
+
+Request mounts normalize an omitted host to `*`, match a path prefix at segment
+boundaries, and allow an omitted method or `ANY` to cover all methods. Mount and
+exact-path fields cannot be mixed. The Binding owner rejects overlapping
+request mounts across other Binding names in the same tenant.
 
 Change-source `tables` select which change events invoke the handler; they do
 not authorize handler reads or writes. Artifact capabilities are derived and
@@ -112,8 +130,8 @@ declared statement with a transient arguments JSON payload. A `call` or
 but is not invocable. Statement validity is not the Binding owner's domain;
 compilation neither parses nor executes it.
 
-The sole public invocation surface for `call` and `pushdown` Cells is the WIT
-interface `lagrange:cell/call-context`: bounded `emit` of partials under a key,
+The call-context host interface for `call` and `pushdown` Cells is
+`lagrange:cell/call-context`: bounded `emit` of partials under a key,
 `call-bounded` nested invocation of a declared export, and the `run`/`reduce`
 export pair, with guardrail failures returned as typed `deny-code` results.
 `reduce` executes on any replica of the reducing service that holds the reduce
@@ -129,11 +147,14 @@ replaces the untyped u32 probe when the catalog exists; until then undeclared
 operations fail closed with typed `deny-code`, and Binding-declared budgets and
 owner-derived Artifact capabilities remain the only authorization inputs.
 
-Schema v2 is create-only. `DeploymentBindingOwner` derives one tenant-scoped
-logical identity and immutable generation 1, stores a digest of the canonical
-Binding, and permits only byte-identical replay. Replacement and removal are
-not exposed; no mutable `active` flag, update, or delete path exists in the
-contract. Authenticated `CREATE BINDING $1` is the only Binding ingress. The
+`DeploymentBindingOwner` derives one tenant-scoped logical identity, begins at
+generation 1, and stores a digest of each canonical Binding. Repeating the
+latest identical declaration replays that generation. A changed declaration
+under the same source identity appends generation N+1; request route/mount
+identity and call registration name remain stable. Changing the source identity
+under an existing Binding name returns `binding_conflict`. Existing generations
+are not overwritten, and there is no mutable `active` flag or Binding deletion
+path. Authenticated `CREATE BINDING $1` is the Binding ingress. The
 `service_bindings` table is internally CDC-propagated declaration state that
 wakes reconciliation. Binding compilation derives desired state; it does not
 directly execute a runtime service.
@@ -180,15 +201,15 @@ modulo over that ordered set. This provides deterministic distribution for one
 ready-actual snapshot. It does not provide actor-key affinity, minimal remapping,
 or strict ownership across topology changes.
 
-The axiomatic bootstrap set is exactly the existing bootstrap-owned
-system-table/message-group partition actuals plus the built-in
-`sys-admin-meta`, `sys-wasm-meta`, and `sys-postgres-wire` runtime services.
-These provide the replicated catalog, Binding/desired-state tables, planning
-leadership, and authenticated ingress needed to reach the reconciler fixed
-point. The Cell contract adds no seed registry, no new built-in, and no
-Binding-derived user Cell to that axiomatic set. Partitions remain built-in
-services at the Cell contract layer while preserving their kind-specific
-data-plane path.
+Bootstrap creates the system-table/message-group partition actuals and seeds
+definitions for `sys-admin-meta`, `sys-wasm-meta`, and `sys-postgres-wire` with
+zero replicas. The system partitions provide the replicated catalog,
+Binding/desired-state tables, and planning leadership. The admin query/cache
+adapter runs in-process; the two meta definitions have no startable runtime
+module. PostgreSQL wire has a working runtime module but requires explicit
+operator activation for authenticated ingress. The Cell contract adds no seed
+registry, no new built-in, and no Binding-derived user Cell to that bootstrap
+set. Partitions preserve their kind-specific data-plane path.
 
 ## Selected owner map
 
@@ -207,7 +228,7 @@ data-plane path.
 | Effective replica reporting | Shared runtime-service policy projection | Reuse the placement decision in admin, CLI, and discovery views; do not snapshot generated policy output into Binding desired state. |
 | Handler context | Replicated tables and existing KV/timer primitives | Reuse; local materialization and handoff must engage the existing owners after genuine runtime execution exists, without a second state store. |
 | Request data-plane ingress | One node HTTP adapter plus canonical security-context validation | Authenticate into a server-derived context and normalize a request; do not select a target, trust client-supplied owner identity, or dispatch directly. |
-| Request Binding route resolution | `RequestBindingRouteResolver` | Resolve one tenant-scoped immutable method/path declaration to its exact Binding version and a current ready actual; fail closed on ambiguity or stale state and do not repair owner state. |
+| Request Binding route resolution | `RequestBindingRouteResolver` | Resolve one tenant-scoped method/path or host/path-prefix declaration to the selected immutable Binding generation and a current ready actual; fail closed on ambiguity or stale state and do not repair owner state. |
 | Request invocation delivery | `ServiceDispatcher`, `MessageRouter`, and the runtime invocation owner established by Cell readiness | Translate the resolved invocation into one canonical `Service_Message`, revalidate at the receiver, and require processed component-response evidence; do not add direct-local, endpoint-bypass, or acknowledged-only success paths. |
 
 `code`, `module_manifests`, direct `service_definitions` writes, stored

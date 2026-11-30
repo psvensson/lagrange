@@ -254,10 +254,11 @@ cluster-wide mode.
 
 To get a service placed near its data and reading locally:
 
-1. **Let the service issue its queries through its own identity** — use the
-   injected `replicaContext.queryExecutor` rather than any path that loses the
-   issuing service. Unattributed traffic generates no evidence, and no evidence
-   means no affinity.
+1. **Let the service issue its queries through its own identity.** Application
+   code uses its declared SQL/query capabilities. Runtime adapters preserve
+   that identity through the internal `replicaContext.queryExecutor` bridge;
+   the bridge is not an application API. Unattributed traffic generates no
+   evidence, and no evidence means no affinity.
 2. **Give the workload time.** Weights are built from published windows within a
    bounded freshness horizon; a burst shorter than a publish window may never
    appear as evidence at all.

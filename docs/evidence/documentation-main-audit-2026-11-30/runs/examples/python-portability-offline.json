@@ -1,0 +1,21 @@
+{
+  "name": "python-portability-offline",
+  "command": [
+    "python3",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "examples/service-portability/python-psycopg",
+    "-p",
+    "test_*.py",
+    "-v"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026462.0230343,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 0.115,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/python-portability-offline.log"
+}

@@ -136,11 +136,16 @@ operation.
 
 ## Enforcement
 
-`npm run audit:documentation-current` classifies every tracked documentation
-zone, checks maintained Markdown links and repository-path references, rejects
+`npm run audit:documentation-current` walks Markdown in the repository root and
+the configured `architecture/`, `charts/`, `ci/`, `docs/`, `examples/`, `models/`,
+`solve/`, `src/`, and `test/` zones. It checks maintained Markdown link targets
+and repository-path references for existence, rejects
 planning/history section roles in current documents, and rejects obsolete
 narrative directories. Generated files and immutable Solver evidence are exempt
 from reference validation; mutable formal-model evidence is not.
+The walk includes untracked Markdown in those directories. It does not cover
+every text artifact or Markdown outside those zones, validate heading fragments,
+or establish that a documented command, API or behavior matches runtime source.
 History keeps Markdown-link validation but may cite repository paths that
 existed only at the recorded point in time.
 References to declared ignored projections such as `solve/state/` are checked

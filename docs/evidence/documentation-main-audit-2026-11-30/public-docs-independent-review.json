@@ -1,0 +1,468 @@
+{
+  "schemaVersion": 1,
+  "reviewer": "/root/workflow_audit",
+  "author": "/root",
+  "sourceCommit": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "reviewedAt": "2026-11-30T08:49:51.327154+00:00",
+  "repo": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "independence": "Reviewer did not edit these candidate documentation files. Reviewer original developer/benchmark edits are outside this independent scope.",
+  "verdict": "Pass for the bounded source-alignment review scope: all six review findings resolved and verified. Live/infrastructure execution limitations remain explicit.",
+  "files": [
+    {
+      "path": "README.md",
+      "sha256": "b78eadc821bc22ea7c8fb25019f3b496c75e972a264def8a792df96eafa70fa6",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/evaluate.md",
+      "sha256": "4d0a4a1cd3fc1e23f34f48dd4c6189c24dbbe374db71c0f616da639f89a587ab",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/migration.md",
+      "sha256": "9e6009952410ec61e76cf4e21ba192c73ac807d15883ae795e297617b9ccbb0e",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/native-programming-model.md",
+      "sha256": "5f6ec694b50f158e94af0dbb019df51cf6fe5189b1141ca2bfb6ff4a0810a9fd",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/reference/javascript-service-reference.md",
+      "sha256": "6732f01b6791ce2e857e585f1e5cd16ceb0f7f3956229ef1e5ddd44ba7dfb95d",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/service-deployment-guide.md",
+      "sha256": "cfa2a1a3432ac9ec8bdf4071b80cf22d74c1a5ec0e4feda61a13cfe4eae42884",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/tutorials/first-hour.md",
+      "sha256": "211166794c4db99bb55169ca1fca786a4a1b9fd8c94cdde082b168904a0841bf",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/tutorials/rewrite-a-hot-path.md",
+      "sha256": "8da14513df482b1446455a782cec21212661615e5b0314895e8f3b7ef83b5f9d",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/performance-and-cost-estimation.md",
+      "sha256": "0b769960d55afa45ccdf99448b97c3f2300e323f5824a8b6e4e752cebd21fe72",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/related-systems.md",
+      "sha256": "4b83c73869043975e9f750b138445fbccea616e4376a0644fd3e249913bbc26c",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/operations-readiness.md",
+      "sha256": "7ac7f66eb74e7542c73c61f63336547d953f6f8a2ea839fd05c31e369f6fdd31",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/dockerhub-overview.md",
+      "sha256": "12d08cc33c3a6c1672fc1b9e0b9bb515d3698a50114f449442544cff2202d392",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/current-capabilities.json",
+      "sha256": "8fc98e8f97e95e83b9d5d97f2a0500e8b586cbce1b555bd5cc16b41c780ee9d3",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/kubernetes-and-cloud-benchmarks.md",
+      "sha256": "4389e0013458ed9dab7aa526601b3378347d09076a4513b74817398c975c43cb",
+      "coverage": "Full candidate prose/JSON read; changed behavioral claims and executable paths traced to source owners. Not exhaustive proof of every existing feature.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "efc510d5cd35d9ce5b00d87f51aec757616d7fb61403e5fe8fe87899ad102d28",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/vocabulary.md",
+      "sha256": "e90854008b1e9bbb88b51e33be4bdc7a20a29fc14029f3b93d9a7076d709a13a",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/component-distribution.md",
+      "sha256": "a63599e6ccd3972a953b4f50df0978add66ed0eb271bdf428cc8794397506735",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/security.md",
+      "sha256": "d1b88d19b72906a48df81ef73e5464982d1c7c92b70b8ccbc8b29c37f76f7dd6",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    },
+    {
+      "path": "edition-matrix.md",
+      "sha256": "3ec3c0955de5512a492353da41cd893af36736b368e5521e79cdf31f2e2a918a",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    },
+    {
+      "path": "roadmap.md",
+      "sha256": "6b5534df8d7996f0f32ea6f65b61a6462a5ecb6de36c6e90c62d22205f2780b7",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/research/control-plane-convergence-literature-map.md",
+      "sha256": "e6ec2fc8fa83067b02529a5ea71859f86d05ebe4532e8f79e3802e96b035a929",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    },
+    {
+      "path": "docs/research/control-plane-convergence-production-mechanisms.md",
+      "sha256": "bf36b10827a8644d8ebcbd6ef185d0d3d2a6a38fff4128b82efe1a685ec3af95",
+      "coverage": "Narrow independent review of changed hunks with surrounding context and source or policy owner. Historical and unchanged external research facts were not re-certified.",
+      "status": "reviewed"
+    }
+  ],
+  "findings": [
+    {
+      "id": "PR-01",
+      "severity": "P2",
+      "file": "README.md",
+      "finding": "Cloud matrix was described as running all A/B/C and MovieLens, beyond its registered scenario scope.",
+      "evidence": [
+        "test/distributed/harness/scenario-registry.js",
+        "test/distributed/harness/distributed-matrix-plan.js"
+      ],
+      "status": "resolved_verified",
+      "resolution": "README now identifies correctness/baseline matrix and separate comparison owners."
+    },
+    {
+      "id": "PR-02",
+      "severity": "P2",
+      "file": "docs/performance-and-cost-estimation.md",
+      "finding": "Evidence section stated unqualified current functional proof and MovieLens service execution despite blocked live audit and reproduced ranking counterexample.",
+      "evidence": [
+        "docs/evaluate.md",
+        "examples/service-data-affinity/README.md",
+        "audit-evidence logs held by parent/examples reviewer"
+      ],
+      "status": "resolved_verified",
+      "resolution": "Now separates retained harnesses and tests from live source proof, and names counterexample and infrastructure blockage."
+    },
+    {
+      "id": "PR-03",
+      "severity": "P1",
+      "file": "docs/dockerhub-overview.md",
+      "finding": "Docker command inherited DATA_DIR=./data in root-owned /app with USER 10001, while image only prepares writable /data. Old persistence command also mounted /app/data without establishing ownership.",
+      "evidence": [
+        "Dockerfile:4,17-18,23-35",
+        "src/config/config-definitions.js:181"
+      ],
+      "status": "resolved_verified",
+      "resolution": "All current run examples set DATA_DIR=/data; persistence mounts /data and names existing-volume UID10001 requirement."
+    },
+    {
+      "id": "PR-04",
+      "severity": "P2",
+      "file": "docs/migration.md",
+      "finding": "Migration incorrectly described all routing/split comparison as UTF-8 BINARY order.",
+      "evidence": [
+        "src/partition/split-key-comparator.js:93-145,243-280"
+      ],
+      "status": "resolved_verified",
+      "resolution": "Now describes numeric order, UTF-8 text order, binary/tuple structure, unsupported mixed-type refusal."
+    },
+    {
+      "id": "PR-05",
+      "severity": "P3",
+      "file": "docs/kubernetes-and-cloud-benchmarks.md",
+      "finding": "SQL-only placement lookup returns endpoint address127.0.0.1 and node UUID, which cannot directly be matched to kubectl pod names.",
+      "evidence": [
+        "src/runtime/pgwire-runtime-module.js:507-511",
+        "src/runtime/runtime-endpoint-writer.js:59-80",
+        "src/cli/views/nodes-view.js:103-107",
+        "charts/lagrange-node/templates/_helpers.tpl:210-214"
+      ],
+      "status": "resolved_verified",
+      "suggestion": "Add SELECT node_id, node_address FROM nodes or Nodes-view mapping before choosing PGWIRE_POD.",
+      "resolution": "Guide names loopback endpoint address, explicitly queries nodes, and maps node_address/pod DNS before choosing PGWIRE_POD."
+    },
+    {
+      "id": "PR-06",
+      "severity": "P2",
+      "file": "roadmap.md",
+      "finding": "Initial candidate turned the earlier review's next-decision evidence requirement into a historical claim that the review consumed those artifacts.",
+      "evidence": [
+        "git diff -- roadmap.md: historical 12 November paragraph",
+        "roadmap.md:63-67"
+      ],
+      "status": "resolved_verified",
+      "resolution": "Now states that the earlier review required the next decision to consume the frozen candidate, actual formation result and material findings. No acceptance evidence is asserted."
+    }
+  ],
+  "commands": [
+    {
+      "subject": "docs/native-programming-model.md",
+      "step": "scaffold",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "init",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+        "--framework",
+        "hono"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 0.109,
+      "startedAt": "2026-11-30T08:39:41.865312+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-scaffold.log"
+    },
+    {
+      "subject": "docs/native-programming-model.md",
+      "step": "install",
+      "command": [
+        "npm",
+        "install",
+        "--offline",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 0.75,
+      "startedAt": "2026-11-30T08:39:41.975283+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-install.log"
+    },
+    {
+      "subject": "docs/native-programming-model.md",
+      "step": "generate",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "generate",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 0.313,
+      "startedAt": "2026-11-30T08:39:42.725472+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-generate.log"
+    },
+    {
+      "subject": "docs/native-programming-model.md",
+      "step": "build",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "build",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example",
+      "exitCode": 0,
+      "seconds": 5.611,
+      "startedAt": "2026-11-30T08:39:43.038300+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example-build.log"
+    },
+    {
+      "subject": "docs/tutorials/rewrite-a-hot-path.md",
+      "step": "scaffold",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "init",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example",
+        "--framework",
+        "hono"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example",
+      "exitCode": 0,
+      "seconds": 0.081,
+      "startedAt": "2026-11-30T08:39:48.649082+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example-scaffold.log"
+    },
+    {
+      "subject": "docs/tutorials/rewrite-a-hot-path.md",
+      "step": "install",
+      "command": [
+        "npm",
+        "install",
+        "--offline",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example",
+      "exitCode": 0,
+      "seconds": 0.808,
+      "startedAt": "2026-11-30T08:39:48.730687+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example-install.log"
+    },
+    {
+      "subject": "docs/tutorials/rewrite-a-hot-path.md",
+      "step": "generate",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "generate",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example",
+      "exitCode": 0,
+      "seconds": 0.323,
+      "startedAt": "2026-11-30T08:39:49.538475+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example-generate.log"
+    },
+    {
+      "subject": "docs/tutorials/rewrite-a-hot-path.md",
+      "step": "build",
+      "command": [
+        "node",
+        "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+        "service",
+        "build",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example",
+      "exitCode": 0,
+      "seconds": 3.502,
+      "startedAt": "2026-11-30T08:39:49.861959+00:00",
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example-build.log"
+    },
+    {
+      "subject": "docs/kubernetes-and-cloud-benchmarks.md",
+      "label": "lint",
+      "command": [
+        "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64/helm",
+        "lint",
+        "charts/lagrange-node",
+        "-f",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-values.yaml"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+      "startedAt": "2026-11-30T08:44:08.663060+00:00",
+      "exitCode": 0,
+      "seconds": 0.167,
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-lint.log"
+    },
+    {
+      "subject": "docs/kubernetes-and-cloud-benchmarks.md",
+      "label": "render",
+      "command": [
+        "/workspace/scratch/3d321dfebebc/audit-tools/linux-amd64/helm",
+        "template",
+        "lagrange",
+        "charts/lagrange-node",
+        "-f",
+        "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-values.yaml",
+        "--set-string",
+        "image.repository=example.invalid/lagrange",
+        "--set-string",
+        "image.tag=source-8ad333ff"
+      ],
+      "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+      "startedAt": "2026-11-30T08:44:08.830231+00:00",
+      "exitCode": 0,
+      "seconds": 0.037,
+      "log": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/kubernetes-guide-render.log"
+    }
+  ],
+  "extractedSnippets": [
+    {
+      "document": "docs/native-programming-model.md",
+      "exactJsBlockMatchesBuiltProject": true,
+      "sourceSha256": "6d16baa19141afba9800da96511876268a3b3c560cf8a305a8214dfbe1051a0c",
+      "component": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/native-example/.lagrange/component.wasm"
+    },
+    {
+      "document": "docs/tutorials/rewrite-a-hot-path.md",
+      "exactJsBlockMatchesBuiltProject": true,
+      "sourceSha256": "d02d297a2d0942fc0c994f2d31ef30c079b670d263a6e7968f66d37374186634",
+      "component": "/workspace/scratch/3d321dfebebc/audit-evidence/workflow-review/ranking-example/.lagrange/component.wasm"
+    }
+  ],
+  "compositionChecks": [
+    "Production ServiceLifecycleCommandOwner construction omits requireSuccessorArtifact; default false preserved in documents (control-plane-setup.js146-157; service-lifecycle-command-owner.js475).",
+    "Lifecycle SQL statements use exact parameterized grammar in service-lifecycle-sql-contract.js, rather than invented function calls or quoted names.",
+    "CLI publish and deploy use real project/receipt shapes. Current absolute build command matches independently built extracted snippets. Relative build failure independently reproduced by parent and examples reviewer, not repeated here.",
+    "Fetch authoring schema names, canonical partial defaults, explicit accumulators, request owner and call invoker startup composition inspected.",
+    "Kubernetes YAML renders both PGWIRE credentials tuples, seed/joiner workload names and REST-only client Service. Admin loopback remains unchanged; no deployment was performed.",
+    "GCP matrix merges only docker/gcp, preserves scenario size and forces one node per host; maximum VM lifetime bound sourced from gcp-vm-lifetime owner."
+  ],
+  "limitations": [
+    "Build success is component construction only; no claim of live storage, listener, authorization, routing or end-to-end query correctness.",
+    "No Kubernetes, Docker, lab, GCP or real remote/cloud resource was created by reviewer.",
+    "Full current-main node runs were blocked by audit host network-interface restrictions (parent evidence). Docker and cloud capabilities unavailable.",
+    "Runtime example/oracle work belongs to examples reviewer; parent independently exercised feature suites. These are not duplicate claims of this reviewer execution.",
+    "Document wording describing source behavior and policy does not turn unqualified transaction, locking, upgrade or recovery requirements into accepted functionality.",
+    "Final narrow review of eight added files covered changed hunks and classification notices only, not independent recertification of every unchanged roadmap commitment or external research citation."
+  ],
+  "followupReview": {
+    "reviewedAt": "2026-11-30T08:49:51.327154+00:00",
+    "additionalFiles": [
+      "docs/README.md",
+      "docs/vocabulary.md",
+      "docs/component-distribution.md",
+      "docs/security.md",
+      "edition-matrix.md",
+      "roadmap.md",
+      "docs/research/control-plane-convergence-literature-map.md",
+      "docs/research/control-plane-convergence-production-mechanisms.md"
+    ],
+    "newCompilationOrTestRuns": false,
+    "checks": [
+      {
+        "subject": "Kubernetes placement discovery",
+        "result": "Resolved and verified against endpoint writer and node-address schema."
+      },
+      {
+        "subject": "Component distribution return values",
+        "result": "Registry refusals omit auditInfo; successful OCI format returns valid/reference object; 64-hex digest example is syntactically valid only. Source: registry-resolver.js82-152; oci-reference.js165-212."
+      },
+      {
+        "subject": "SCRAM wording",
+        "result": "Internal pgwire-scram-authenticator exists, but public pgwire-descriptor ALLOWED_AUTH_MODES contains trust/password only and pgwire-protocol-handler startup asks cleartext PasswordMessage. No public SCRAM support claimed."
+      },
+      {
+        "subject": "Binding and partial vocabulary",
+        "result": "Binding owner increments generation and uses binding-version IDs; canonical finite-JSON codec and authoring typed parameter fields match updated terms."
+      },
+      {
+        "subject": "Package and release allocation notes",
+        "result": "package.json has version0.4.2. Original allocation IDs, acceptance obligations and edition rows preserved. Source package number is not claimed as proof of publication or acceptance."
+      },
+      {
+        "subject": "Research evidence classification",
+        "result": "Both original document bodies are byte-identical after stripping only added frontmatter and historical notice; retained research is not recertified as current runtime behavior."
+      },
+      {
+        "subject": "Final MovieLens node-count correction",
+        "result": "Read current additional correction: run-affinity-demo.js100 sets NODE_COUNT5 and startup835-838 expands and awaits that count; SERVICE_REPLICA_COUNT3 is separate at204. Public docs now distinguish five processes from service-replica requests."
+      }
+    ]
+  }
+}

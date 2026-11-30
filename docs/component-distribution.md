@@ -114,7 +114,8 @@ defaultMapping)` from `src/wasm-service/registry-resolver.js`:
 }
 ```
 
-Every resolution result includes `auditInfo` for traceability.
+Successful resolutions include `auditInfo` for traceability. Refusals return
+`resolved: false` and `errors`; they do not include `auditInfo`.
 
 ### Constants
 
@@ -160,10 +161,9 @@ references are mutable and rejected for activation.
 
 ```javascript
 // Pinned - accepted for activation
-validateDigestPin(
-  'reg.io/acme/resize:1.0@sha256:abcd...64hex'
-)
-// { valid: true, digest: 'sha256:abcd...64hex' }
+const digest = 'sha256:' + 'a'.repeat(64);
+validateDigestPin(`reg.io/acme/resize:1.0@${digest}`);
+// { valid: true, digest } (syntactically valid; this does not fetch an artifact)
 
 // Tag-only - rejected for activation
 validateDigestPin('reg.io/acme/resize:1.0')
@@ -182,7 +182,8 @@ validateDigestPin('reg.io/acme/resize:1.0')
 repository, tag, digest, errors}`.
 
 `formatOciReference({registry, repository, tag, digest})`
-reconstructs the string.
+returns `{valid: true, reference}` on success, or `{valid: false, errors}`;
+it does not return the reference string directly.
 
 ### Constants
 

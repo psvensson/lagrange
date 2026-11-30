@@ -1,0 +1,238 @@
+{
+  "reviewDate": "2026-11-30T09:20:39.908509+00:00",
+  "reviewer": "/root/examples_audit",
+  "reviewedReport": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/docs/evidence/documentation-main-audit-2026-11-30/README.md",
+  "reviewedReportSha256": "d082a6b55504811099e8af76a9e757201d201fec3af1ac86da7dcaca374d5feb",
+  "sourceMainSha": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "scope": "Independent bounded review of the root-authored final report against retained reports/logs and focused unchanged source. No test commands executed and no repository files edited during this review.",
+  "independenceBoundary": "Reviewer did not author the final root report; reviewer previously authored the examples audit and its execution evidence. Counts were recomputed from retained inventories and links were checked independently. This is not a fresh universal execution audit.",
+  "verdict": "No outstanding material correction in the reviewed final-report version. One incorrect builder source-owner path was identified, reported, and corrected by the parent before final reread.",
+  "findings": [
+    {
+      "id": "IR-01",
+      "severity": "minor",
+      "status": "resolved_before_final_reread",
+      "location": "Confirmed failures / Relative service build paths / Primary owners",
+      "original": "src/runtime/js-component-builder.js did not exist; src/cli/service-project-build-input.js was not the demonstrated failing bundler path.",
+      "correctionObserved": "Owner list now names src/cli/service-pipeline-router.js, src/cli/service-pipeline-command.js, and src/service/service-component-build.js.",
+      "sourceEvidence": [
+        "src/cli/service-pipeline-router.js:167",
+        "src/service/service-component-build.js:192-206",
+        "src/service/service-component-build.js:236-260"
+      ]
+    }
+  ],
+  "checks": {
+    "baseDocumentation": {
+      "baseTrackedCount": 1215,
+      "markdown": 1127,
+      "text": 88,
+      "coverageRows": 1215,
+      "uniqueCoveragePaths": 1215,
+      "agrees": true
+    },
+    "coverageDepth": {
+      "inventoryClassifiedOnly": 809,
+      "historicalEvidenceClassifiedOnly": 145,
+      "reportExplicitlyRejectsUniversalSemanticRecertification": true,
+      "note": "Some historical handover paths have repositoryClass=current, but per-file reviewStatus remains inventory_classified_only. The report defers to per-file depth and explicitly withdraws universal verification."
+    },
+    "examplesAndCharts": {
+      "exampleFiles": 77,
+      "nodeChartFiles": 11,
+      "perFileRows": 88,
+      "commandRecords": 42,
+      "agrees": true
+    },
+    "architectureAndWorkflow": {
+      "architectureDocuments": 126,
+      "generatedIndexes": 57,
+      "additionalOperatorReferences": 13,
+      "maintainedWorkflowDocuments": 62,
+      "benchmarkDocuments": 16,
+      "historicalWorkflowMarkdown": 814,
+      "agreesWithRetainedAuditScopes": true
+    },
+    "classifiedTests": {
+      "distinctRows": 75,
+      "uniquePaths": 75,
+      "latestStatusCounts": {
+        "ok": 75
+      },
+      "latestAssertions": 2799,
+      "missingLatestLogs": [],
+      "note": "Verified aggregation and retained-log presence; no tests rerun. Standalone Python/TAP/example suites are separately described, without claiming the entire repository suite passed."
+    },
+    "fences": {
+      "fences": 362,
+      "files": 79,
+      "counts": {
+        "PASS": 195,
+        "REVIEW_FRAGMENT_OR_ERROR": 10,
+        "not a shell/JavaScript standalone syntax check": 157
+      },
+      "manualFragmentReviewComplete": true,
+      "agrees": true
+    },
+    "reportLinks": {
+      "localLinksChecked": 26,
+      "missingLocalLinks": [],
+      "inlineSourcePathsChecked": 5,
+      "missingInlineSourcePaths": []
+    },
+    "relativeBuildDefect": {
+      "confirmedAgainst": [
+        "runs/examples/native-doc-proof-build.log",
+        "runs/examples/native-doc-proof-npm-build-current-cli.log",
+        "runs/examples/native-doc-proof-build-absolute.log",
+        "runs/examples/hot-path-doc-proof-build-absolute.log"
+      ],
+      "result": "Relative path and genuine generated npm-script attempts fail at esbuild absWorkingDir; both absolute-path component builds pass. Initial missing CLI is classified separately."
+    },
+    "movieLens": {
+      "nodes": 5,
+      "serviceReplicas": 3,
+      "topologySource": [
+        "examples/service-data-affinity/run-affinity-demo.js:100",
+        "examples/service-data-affinity/run-affinity-demo.js:204"
+      ],
+      "candidateBudgetSource": [
+        "examples/service-data-affinity/lagrange.service.js:45-85",
+        "examples/service-data-affinity/lagrange.service.js:93-134"
+      ],
+      "counterexampleLog": "runs/examples/movie-topn-counterexample.log",
+      "result": "Expected IDs 2..11 versus actual 2..9,1,12 exactly match retained log; ordered single-shard counterexample is inside loader assumption; report does not claim this exact input is in downloaded dataset."
+    },
+    "retractions": {
+      "legacyGate": "Source production constructor at src/bootstrap/shared/control-plane-setup.js:150-157 omits requireSuccessorArtifact; corrected composition log proves omitted/default acceptance versus explicit gate rejection at the stated substituted boundaries. Report does not claim live deployment success.",
+      "movieOverlap": "examples/service-data-affinity/lagrange-loader.js:201-208 sorts movie ID before assigning ordinal rating_id; report correctly classifies synthetic interior overlap as outside actual loader precondition.",
+      "portability": "runs/examples/portability-docker-example.log contains only cleanup-failed message; report correctly says no failure report and separates missing Docker from any database compatibility conclusion.",
+      "componentSize": "Report distinguishes OCI manifest descriptor sizeBytes:553 from retained component-size observations."
+    },
+    "executionBoundaries": {
+      "result": "Examples audit command classifications and final live-outcome table agree. Native startup, Docker access, Kubernetes DNS, prerequisite-blocked observers, and bounded stops are not represented as live success. Host Fetch substitution, selector emulation, component fixture execution, dry planning, chart rendering, and local contract tests retain their explicit boundaries.",
+      "documentationOperationCases": 19,
+      "oraclePassed": 19,
+      "oracleEvidence": "runs/examples/document-operation-oracle-results.json"
+    }
+  },
+  "remainingLimitations": [
+    "No new execution was authorized for this quick review and none was performed.",
+    "No independent semantic recertification of inventory-only historical files was attempted.",
+    "Prior source/example execution evidence was reviewed at its documented host/fixture/environment boundary.",
+    "Independent proof-guard review remains a separate report; this review does not replace it."
+  ],
+  "finalIntegrityReview": {
+    "currentReportSha256": "d082a6b55504811099e8af76a9e757201d201fec3af1ac86da7dcaca374d5feb",
+    "reportContentConclusion": "No outstanding material inconsistency in the current report content. New final-validation link resolves; initial default-heap failure and successful 6 GiB pre-commit retry are supported by retained command records/logs. Broadened lossless-envelope note matches the packaging. Source defect, execution-boundary, coverage and retraction claims remain unchanged.",
+    "retainedIndexSnapshot": {
+      "indexedFiles": 257,
+      "uniquePaths": 257,
+      "missingFiles": 0,
+      "sha256Mismatches": 0,
+      "byteCountMismatches": 0,
+      "filesMissingFromGitIndex": 0,
+      "stagedContentHashMismatches": 0,
+      "rawLogsIndexedAndStaged": 106,
+      "encodedEnvelopes": 15,
+      "decodedOriginalHashOrByteCountMismatches": 0,
+      "nodeModulesMetadataEntries": 0
+    },
+    "coverageIntegrity": {
+      "records": 1215,
+      "candidateHashMismatches": 0,
+      "csvCRLFPairs": 0
+    },
+    "integrationActionsReportedToParent": [
+      {
+        "item": "coverage candidate hashes",
+        "status": "closed_verified",
+        "paths": [
+          "architecture/contracts/authority-and-recovery.md",
+          "docs/tutorials/rewrite-a-hot-path.md"
+        ],
+        "observation": "All 1215 candidate hashes now match current files."
+      },
+      {
+        "item": "raw execution logs",
+        "status": "closed_verified",
+        "count": 106,
+        "observation": "All indexed raw log files are staged; staged bytes match retained index hashes despite *.log ignore rule."
+      },
+      {
+        "item": "copied dependency metadata",
+        "status": "closed_verified",
+        "observation": "All eight node_modules metadata entries removed; retained index contains no node_modules paths."
+      },
+      {
+        "item": "lossless whitespace-safe packaging",
+        "status": "closed_verified",
+        "observation": "15 encoded envelopes reproduce original hashes and byte counts; coverage CSV uses LF. Staged retained contents match index."
+      },
+      {
+        "item": "refreshed independent review",
+        "status": "scratch_ready_for_parent_copy",
+        "path": "/workspace/scratch/3d321dfebebc/audit-report-independent-review.json"
+      }
+    ],
+    "finalValidationEvidence": {
+      "record": "runs/root/final-validation.json",
+      "precommitInitialExitCode": 1,
+      "precommitRetryExitCode": 0,
+      "retryCommand": "NODE_OPTIONS=--max-old-space-size=6144 bash .githooks/pre-commit",
+      "observedOriginalFailure": "V8 heap exhausted during duplicationTest inventory refresh",
+      "hookBypassClaim": "No bypass appears in either recorded command; retained successful output and record support the report.",
+      "whitespaceBoundary": "Parent will append the final successful whitespace check record after this snapshot; the existing final-validation record retains prior failed whitespace checks. No new whitespace test was run by this reviewer."
+    },
+    "reviewBoundary": "Read-only review of report, 257 retained evidence paths/hashes/byte counts/staged versions, all 1215 coverage hashes, 15 decoded envelopes and linked validation evidence. Only this requested scratch review file was updated; no tests or repository edits.",
+    "outstandingMaterialInconsistencies": []
+  },
+  "integrityReviewHistory": [
+    {
+      "previousReportSha256": "10c76a620dd50ff002de71d4e5e5fd35ff308acc93d163fcc951c4994ea66812",
+      "currentReportSha256": "821e949dc39060006d74f2fb83b5063bd76b2340ca148a67959a2c8054508cf8",
+      "changeReviewed": "Two evidence-index links added for architecture-integration-review.json and audit-report-independent-review.json; both files exist and the architecture review records five resolved/verified bounded findings.",
+      "reportContentConclusion": "No outstanding material inconsistency in the current report content. Relative-build and top-ten defects, coverage caveats, environment blockers and retractions remain correctly stated.",
+      "retainedIndexSnapshot": {
+        "indexedFiles": 250,
+        "uniquePaths": 250,
+        "missingFiles": 0,
+        "sha256Mismatches": 0,
+        "byteCountMismatches": 0,
+        "encodedEnvelopes": 7,
+        "decodedOriginalHashMismatches": 0
+      },
+      "integrationActionsReportedToParent": [
+        {
+          "item": "coverage candidate hashes",
+          "status": "refresh_pending_at_snapshot",
+          "paths": [
+            "architecture/contracts/authority-and-recovery.md",
+            "docs/tutorials/rewrite-a-hot-path.md"
+          ]
+        },
+        {
+          "item": "raw execution logs",
+          "status": "explicit_staging_pending_at_snapshot",
+          "count": 100,
+          "cause": ".gitignore:2 *.log",
+          "recommendation": "Force-add only the intended retained raw log paths before committing."
+        },
+        {
+          "item": "copied dependency metadata",
+          "status": "cleanup_pending_at_snapshot",
+          "count": 8,
+          "cause": ".gitignore:1 node_modules",
+          "paths": "runs/workflow-review/{native-example,ranking-example}/node_modules JSON package metadata",
+          "recommendation": "Exclude these partial dependency-tree metadata files from the evidence bundle and retained index rather than force-adding node_modules."
+        },
+        {
+          "item": "refreshed independent review",
+          "status": "scratch_ready_for_parent_copy",
+          "path": "/workspace/scratch/3d321dfebebc/audit-report-independent-review.json"
+        }
+      ],
+      "reviewBoundary": "Read-only verification of repository artifacts, with this explicitly requested scratch review update only. No tests or source/document edits. Final staged-bundle verification remains necessary after parent integration actions."
+    }
+  ]
+}

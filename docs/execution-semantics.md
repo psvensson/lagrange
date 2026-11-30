@@ -246,10 +246,9 @@ partitions are explicitly refused before creation.
 Partition split, replica movement, Binding replacement, and Cell replacement
 can race with planning. The runtime checks immutable digests, partition epochs,
 leader ownership, route identity, and reduce-lease ownership at several points.
-Partition range placement and split boundary evaluation use unified UTF-8
-byte-order (`BINARY`) key comparison across split keys and routing keys,
-preventing split/routing placement divergence, while mixed-type key spaces
-fail closed.
+Partition routing and split boundaries share typed key comparison: numbers
+compare numerically, text uses UTF-8 byte order, and binary/composite keys use
+their structural comparison. Unsupported mixed-type comparisons fail closed.
 
 A stale target detected before guest execution is refused with a typed failure
 and may be re-resolved within the retry budget. An uncertain outcome after

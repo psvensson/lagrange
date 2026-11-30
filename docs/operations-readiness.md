@@ -110,8 +110,8 @@ against an obsolete partition layout.
 
 Current routing limitations make key choice operationally important:
 
-- partition narrowing effectively expects a key column named `id`;
-- split boundaries and query routing use unified UTF-8 byte-order (`BINARY`) key comparison, while mixed-type key comparisons fail closed;
+- partition narrowing resolves the declared partition key and its schema type;
+- numeric keys use numeric comparison and text keys use UTF-8 byte-order (`BINARY`) comparison; unsupported mixed-type comparisons fail closed;
 - non-usable predicates scatter to all partitions; and
 - partition-local secondary indexes do not narrow cross-partition routing.
 

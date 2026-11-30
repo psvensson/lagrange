@@ -1,5 +1,14 @@
 # JavaScript service as a WASI component
 
+## Component surface
+
+This is a low-level `request-cell` fixture: it exports `run` through the
+`request` interface and creates a schema-v2 Binding. Current main still admits
+this shape; the optional successor-only check is not enabled by the production
+bootstrap. It does not exercise the newer Fetch/Hono `service-cell-v2`
+source-to-component path described in the
+[JavaScript service reference](../../docs/reference/javascript-service-reference.md).
+
 ## The problem this example addresses
 
 Lagrange runs application code inside the database cluster, sandboxed as
@@ -167,14 +176,16 @@ The deployment is identical to the WAT example - the runtime does not know or
 care that the component was produced from JavaScript:
 
 ```sql
+PUBLISH SERVICE ARTIFACT $1;
 INSTALL SERVICE $1;
 CREATE BINDING $1;
 CONFIGURE SERVICE ACCESS $1;
 ```
 
-The install payload points at the reproducible
+The runner first publishes the component bytes to the replicated artifact
+payload store. The manifest retains the digest from the reproducible
 [OCI layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md)
-built during the run. `INSTALL SERVICE` returns the immutable `package_id`;
+built during the run; installation does not mount that local directory. `INSTALL SERVICE` returns the immutable `package_id`;
 the Binding pins that value with the canonical `manifest_digest` and the `run`
 export. The access declaration grants slot 0 read/write on
 `table:global.js_request_binding_ledger`. The deployment surface is specified

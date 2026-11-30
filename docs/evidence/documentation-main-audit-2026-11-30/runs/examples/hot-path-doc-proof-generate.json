@@ -1,0 +1,17 @@
+{
+  "name": "hot-path-doc-proof-generate",
+  "command": [
+    "node",
+    "/workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/sea-entry.js",
+    "service",
+    "generate",
+    "."
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/audit-evidence/hot-path-doc-proof",
+  "startedUnix": 1796027972.2695096,
+  "timeoutSeconds": 60,
+  "proofBoundary": "local source/CLI/component composition; no cluster deployment",
+  "exitCode": 0,
+  "durationSeconds": 0.415,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/hot-path-doc-proof-generate.log"
+}

@@ -1,0 +1,7 @@
+{
+  "scopeFiles": 37,
+  "trackedMarkdownFilesScanned": 1127,
+  "inlineLocalFragmentLinksIntoScope": 27,
+  "regressions": [],
+  "limitation": "Static inline Markdown links and ATX headings only; no external URLs, HTML anchors, or reference-style links; no tests executed."
+}

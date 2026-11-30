@@ -1,0 +1,9 @@
+# test-files planned=5
+classified lane ordinary: 5 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+ok test/runtime/pgwire-descriptor.test.js (69 assertions, 1164ms)
+ok test/partition/split-key-comparator.test.js (29 assertions, 1277ms)
+ok test/partition/partition-snapshot-cadence.test.js (18 assertions, 2525ms)
+ok test/query/application-database.test.js (202 assertions, 2727ms)
+ok test/release/public-api-side-effect-boundary.test.js (8 assertions, 4333ms)
+# test-files total=5 pass=5 fail=0 assertions=326

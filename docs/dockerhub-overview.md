@@ -62,6 +62,7 @@ This command is local-host only:
 ```bash
 docker run --rm \
   -e NODE_HOST_ID="$(hostname)" \
+  -e DATA_DIR=/data \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
   -p 127.0.0.1:8080:8080 \
@@ -99,6 +100,7 @@ docker network create lagrange-net
 
 docker run -d --name seed --network lagrange-net \
   -e NODE_HOST_ID="$(hostname)" \
+  -e DATA_DIR=/data \
   -e TRANSPORT_WS_HOST=0.0.0.0 \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
@@ -108,6 +110,7 @@ docker run -d --name seed --network lagrange-net \
 
 docker run -d --name node2 --network lagrange-net \
   -e NODE_HOST_ID="$(hostname)" \
+  -e DATA_DIR=/data \
   -e TRANSPORT_WS_HOST=0.0.0.0 \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
@@ -149,25 +152,27 @@ Set via environment variables (`-e`):
 | `REST_API_PORT` | `8080` | REST base port (admin = +1; transport = +2) |
 | `ADMIN_WS_PORT` | `REST_API_PORT + 1` | Optional admin WebSocket override |
 | `TRANSPORT_WS_PORT` | `REST_API_PORT + 2` | Optional transport WebSocket override |
-| `DATA_DIR` | `./data` | Storage directory - `/app/data` inside the container |
+| `DATA_DIR` | `./data` in source | Set `/data` in the container; the image prepares that writable directory for UID 10001 |
 | `NODE_ID` | unset | Leave unset (UUID minted and persisted on first start) |
 | `LOG_LEVEL` / `LOG_PRETTY_PRINT` | `info` / `false` | Logging |
 
-Deprecated names `ADMIN_WEBSOCKET_HOST`, `ADMIN_WEBSOCKET_PORT`, and
-`NODE_WS_PORT` are still accepted (with a startup warning) when the canonical
-name is unset.
+Use the canonical listener names above. Deprecated names
+`ADMIN_WEBSOCKET_HOST`, `ADMIN_WEBSOCKET_PORT`, and `NODE_WS_PORT` are not supported.
 
 ## Persistence
 
 All state - partition storage, Raft logs, and the node's durable identity -
-lives under `DATA_DIR` (`/app/data`). Mount a volume to survive container
-replacement:
+lives under `DATA_DIR`. Set it to `/data`, the image-owned writable directory,
+and mount a volume there to survive container replacement. An existing volume
+must also be writable by UID 10001:
 
 ```bash
-docker run -d -v lagrange-data:/app/data \
+docker run -d -v lagrange-data:/data \
+  -e NODE_HOST_ID="$(hostname)" \
+  -e DATA_DIR=/data \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
-  -p 8080:8080 -p 8081:8081 -p 8082:8082 \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 -p 127.0.0.1:8082:8082 \
   psvensson/lagrange:latest
 ```
 

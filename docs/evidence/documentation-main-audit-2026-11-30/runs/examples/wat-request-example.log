@@ -1,0 +1,24 @@
+node:internal/child_process:316
+      const err = new ErrnoException(exitCode, syscall);
+                  ^
+
+Error: spawn wasm-tools ENOENT
+    at ChildProcess._handle.onexit (node:internal/child_process:316:19)
+    at onErrorNT (node:internal/child_process:554:16)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+  errno: -2,
+  code: 'ENOENT',
+  syscall: 'spawn wasm-tools',
+  path: 'wasm-tools',
+  spawnargs: [
+    'parse',
+    '/workspace/scratch/3d321dfebebc/lagrange-doc-audit/examples/request-binding-deployment/component.wat',
+    '-o',
+    '/tmp/lagrange-request-binding-example-e103n3/component.wasm'
+  ],
+  cmd: 'wasm-tools parse /workspace/scratch/3d321dfebebc/lagrange-doc-audit/examples/request-binding-deployment/component.wat -o /tmp/lagrange-request-binding-example-e103n3/component.wasm',
+  stdout: '',
+  stderr: ''
+}
+
+Node.js v24.22.3

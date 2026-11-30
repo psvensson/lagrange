@@ -1,0 +1,11 @@
+{
+  "supersedesInterpretationOf": "legacy-artifact-reproduction.log",
+  "finding": "The helper rejects legacy artifacts when explicitly called, but production bootstrap and CLI do not enable requireSuccessorArtifact. The earlier interpretation of unconditional production rejection was wrong.",
+  "evidence": [
+    "src/service/service-lifecycle-command-owner.js:475",
+    "src/service/service-lifecycle-command-owner.js:523",
+    "src/bootstrap/shared/control-plane-setup.js:150",
+    "src/cli/service-pipeline-router.js:235"
+  ],
+  "outcome": "Two source/ABI paths remain admitted; no end-to-end deployment verdict was obtained in this sandbox."
+}

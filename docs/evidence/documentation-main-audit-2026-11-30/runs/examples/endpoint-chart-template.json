@@ -1,0 +1,17 @@
+{
+  "name": "endpoint-chart-template",
+  "command": [
+    "helm",
+    "template",
+    "endpoint-sync",
+    "examples/kubernetes-endpoint-sync-controller/helm/lagrange-endpoint-sync-controller"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026462.3542197,
+  "timeoutSeconds": 120,
+  "exitCode": null,
+  "outcome": "missing-command",
+  "durationSeconds": 0.001,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-template.log"
+}

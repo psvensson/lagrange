@@ -1,0 +1,11 @@
+# test-files planned=7
+classified lane ordinary: 7 file(s), jobs=4
+thermal: unmeasurable (no sensors)
+ok test/cli/core/command-parser.test.js (94 assertions, 836ms)
+ok test/query/partition-resolver-collate-pruning.test.js (7 assertions, 861ms)
+ok test/cli/core/keyboard-handler.test.js (129 assertions, 914ms)
+ok test/wasm-service/meta-service-factory.test.js (38 assertions, 436ms)
+ok test/cli/index.test.js (44 assertions, 1383ms)
+ok test/scripts/check-cli-docs.test.js (6 assertions, 587ms)
+ok test/query/partition-resolver.test.js (69 assertions, 904ms)
+# test-files total=7 pass=7 fail=0 assertions=387

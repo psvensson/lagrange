@@ -179,7 +179,8 @@ A table MUST NOT be propagated when ALL of the following hold:
   routing, placement, or cluster-health decisions.
 
 Any new system table MUST be classified in `CDC_PROPAGATED_TABLES` or
-`CDC_NON_PROPAGATED_TABLES` in `src/cache/cache-constants.js`. Tables
+`CDC_NON_PROPAGATED_TABLES`, derived from `src/cache/cdc-table-policy.js` and
+re-exported by `src/cache/cache-constants.js`. Tables
 not in `CDC_PROPAGATED_TABLES` are excluded from cache hydration
 snapshots and CDC subscriptions by default.
 
@@ -198,22 +199,29 @@ snapshots and CDC subscriptions by default.
 | `replica_operations` | In-flight rebalancing operations | `operation_id` | PLACEMENT |
 | `node_endpoints` | Node transport endpoints | `endpoint_id` | ROUTING |
 | `service_definitions` | Service runtime definitions | `service_id` | ROUTING |
+| `service_instances` | Bound service-instance identity and projection wakes | `service_id` | ROUTING |
+| `service_bindings` | Immutable Binding generations and reconciliation wakes | `binding_version_id` | ROUTING |
 | `service_endpoints` | Replicated service endpoints | `endpoint_id` | ROUTING |
 | `debug_sessions` | Distributed debug trace session state | `session_id` | CLUSTER CONFIG |
 | `storage_reservations` | In-flight storage reservations | `reservation_id` | PLACEMENT |
+| `control_plane_publications` | Membership/publication owner records | `publication_id` | MEMBERSHIP |
 | `latency_groups` | Latency group assignments | `group_id` | TOPOLOGY |
-| `inter_group_latencies` | Inter-group RTT measurements | `source_group_id` | TOPOLOGY |
+| `inter_group_latencies` | Inter-group RTT measurements | `latency_edge_id` | TOPOLOGY |
+| `service_partition_access` | Bounded observed service/data access | `access_id` | PLACEMENT |
+| `call_activation_leases` | Temporary call-host placement requirements | `lease_id` | PLACEMENT |
 
-#### Convergence guarantee
+#### Convergence mechanism and boundary
 
-Every propagated table converges to authoritative state independent of CDC
-delivery order, drop, or duplication. The apply path is a convergent state CRDT:
-an origin write HLC carried on CDC `data` drives an HLC-LWW compare (deterministic
+For the same retained event set, an origin write HLC carried on CDC `data`
+drives an HLC-LWW compare (deterministic
 under equal-`updated_at` ties and cross-leader clock skew), DELETE tombstones fence
 a reordered DELETE-before-INSERT from resurrecting a row, and an authoritative
 catch-up anti-entropy sweep removes any row a genuinely-lost DELETE left behind.
-After a missed or late DELETE all replica caches converge to authoritative absence
-within a bounded interval. See
+The sweep runs on authoritative catch-up and owned repair paths; a periodic
+owner-rate-limited sweep for stable nodes is not implemented. A dropped event
+therefore does not have an unconditional bounded repair interval merely because
+row merging is order-insensitive. Tombstone retention is also bounded by TTL and
+size. See
 [CDC apply convergence semantics](runtime-components.md#cdc-apply-convergence-semantics-order-insensitive).
 
 #### `services` Row Ownership Matrix
@@ -261,7 +269,7 @@ Hard rules:
 |-------|---------|-------------|------------------|
 | `logs` | System logs | `log_id` | High cardinality, append-only |
 | `contexts` | Function execution contexts | `context_id` | Per-execution, transient |
-| `code` | Stored functions/procedures | `code_id` | Query on demand |
+| `code` | Stored functions/procedures | `function_id` | Query on demand |
 | `live_queries` | Active live query subscriptions | `query_id` | Per-session |
 | `service_timers` | WASM persistent timers | `timer_id` | Service-scoped |
 | `module_manifests` | WASM module metadata | composite (`namespace`, `name`, `version`) | Query on demand |
@@ -270,6 +278,18 @@ Hard rules:
 | `module_dependency_locks` | Immutable dependency locks | `lock_id` | Query on demand |
 | `wasm_operations` | Async operation journal | `operation_id` | Transient workflow state |
 | `schema_migration_partitions` | Per-partition schema migration progress | composite (`migration_id`, `partition_id`) | High-write workflow progress, owner-local |
+| `schema_operations` | Durable schema provisioning jobs | `job_id` | Owner workflow state |
+| `sql_transactions` | Transaction coordinator custody | `transaction_id` | Transaction-scoped |
+| `sql_transaction_participants` | Participant progress hints | `participant_id` | Transaction-scoped |
+| `sql_write_operations` | SQL write operation custody | `operation_id` | Operation-scoped |
+| `service_packages` | Immutable installed manifests | `package_id` | Query on demand |
+| `service_revisions` | Immutable package/config revisions | `revision_id` | Query on demand |
+| `service_installations` | Installation intent and status | `installation_id` | Query on demand |
+| `service_install_failures` | Installation failure facts | `failure_id` | Query on demand |
+| `call_cell_reduce_slots` | Call reduction coordination | `invocation_id` | Invocation-scoped |
+| `call_cell_reduce_results` | Published call results | `result_id` | Invocation-scoped |
+| `artifact_payloads` | Sealed artifact payload metadata | `payload_digest` | Artifact-scoped |
+| `artifact_payload_chunks` | Bounded artifact bytes | composite (`payload_digest`, `chunk_number`) | Artifact-scoped |
 | `debug_breakpoints` | Debug breakpoint state | `breakpoint_id` | Transient |
 | `debug_snapshots` | Debug snapshot state | `snapshot_id` | Transient |
 
@@ -311,6 +331,7 @@ All node states use the unified `NODE_STATE` enum from `src/constants/node-state
 | CONNECTING | Establishing connections |
 | DISCOVERING | Discovering cluster topology |
 | JOINING | Joining node bootstrap in progress |
+| SYNCING | Synchronizing node state |
 | READY | Node ready to serve queries |
 | ACTIVE | Node fully operational |
 | SUSPECTED | Heartbeat delayed, under suspicion |
@@ -320,13 +341,16 @@ All node states use the unified `NODE_STATE` enum from `src/constants/node-state
 | SHUTTING_DOWN | Shutdown in progress |
 | STOPPED | Fully stopped |
 
-The general `STATE` enum (`src/constants/states.js`) retains only non-node values: CONNECTED, DISCONNECTED, NORMAL.
+The general `STATE` enum (`src/constants/states.js`) carries connection-state
+values `CONNECTED`, `DISCONNECTED`, `READY`, and the general `NORMAL` value;
+node lifecycle status remains owned by `NODE_STATE`.
 
 `NodeRegistrationOwner` acquires a node's canonical `JOINING` row together
 with its `boot_incarnation`. `HeartbeatService` only observes and level-triggers
-publication: routed join/rejoin ingress and the local ordinary-join adapter both
-converge on `ReplicaDispatchService`, the sole semantic durable
-`JOINING -> ACTIVE/READY` publisher. Its mutation is an exact CAS over node id,
+publication. Local heartbeat ingress and routed `ReplicaDispatchService`
+ingress both delegate to `NodeLifecyclePublication`
+(`src/control-plane/node-lifecycle-publication.js`), the semantic owner of
+durable CONNECTED liveness and READY promotion. Its mutation is an exact CAS over node id,
 boot incarnation, source status/connection, creation identity, and the observed
 heartbeat revision. A zero-row or lost outcome is resolved by authoritative
 readback; only the exact destination is idempotent success.
@@ -371,7 +395,7 @@ A thin `ControlPlaneService` facade remains for backward compatibility, delegati
   moves
 ## Configuration
 
-Configuration is centralized in ConfigurationManager with sections:
+Configuration is centralized in ConfigurationManager, with sections including:
 - `node` - Node identity and addresses
 - `raft` - Raft consensus parameters
 - `messageGroup` - Message group settings

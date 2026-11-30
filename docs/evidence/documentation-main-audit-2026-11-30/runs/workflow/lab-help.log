@@ -1,0 +1,26 @@
+Lagrange home lab
+
+  lab init
+  lab list
+  lab node add NAME --ssh USER@HOST [--ip IP] --os linux|macos|windows --arch x64|arm64 --roles runner,harness,k3s [--labels storage=nvme,gpu=nvidia]
+  lab node probe NAME
+  lab node remove NAME
+  lab doctor
+  lab runner labels NAME
+  lab runner configure NAME --repo OWNER/PRIVATE-LAB-REPO [--service]
+  lab harness doctor [--nodes a,b,c]
+  lab harness run [SCENARIO] [--base CONFIG] [--nodes a,b,c] [--nodes-per-host N] [--certify SHA [--quest ID]] [--dry-run] [-- ...harness args]
+      (--certify SHA: a certification run - one node per distinct machine, a clean checkout at SHA; with --dry-run its pre-flight; see docs/development/home-lab.md)
+  lab harness keep-evidence RUN_DIR [--to DIR] [--quest ID]
+  lab k3s init-server NAME [--version VERSION]
+  lab k3s join NAME --server SERVER
+  lab k3s status --server SERVER
+  lab k3s labels --server SERVER
+  lab k3s cordon|uncordon NAME --server SERVER
+  lab k3s drain NAME --server SERVER
+  lab test changed|smoke|gate|postpush|all
+  lab test changed|all --lane ordinary|cpu-heavy|external-toolchain|bootstrap|exclusive|all [--on NAME] [--sha COMMIT] [--split]
+  lab test changed --lane LANE [--sha COMMIT] --base-sha COMMIT
+      (--base-sha: the commit the change cone is measured from; default the merge base with origin/main)
+  lab fleet [--json]
+  lab provision [--output FILE] [--copy NAME]

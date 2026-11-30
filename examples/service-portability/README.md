@@ -22,6 +22,14 @@ against two database endpoints:
 1. a stock PostgreSQL container; and
 2. Lagrange's production PostgreSQL wire listener.
 
+The listener uses the production runtime, authentication, TLS, and PostgreSQL
+wire protocol, but its query executor is an injected `better-sqlite3`
+in-memory database. `startLagrangeListener()` installs that executor through
+`setQueryExecutorFactory()`. Consequently this fixture checks the external
+client and listener boundary; it does not run Lagrange's distributed SQL
+engine, partition routing, replication, or durable transaction path. The SQL
+results and transactions in this particular fixture are executed by SQLite.
+
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%
 flowchart LR
@@ -58,11 +66,13 @@ The application recreates a tiny fixture table inside each `/rankings` request.
 That is a determinism device for this compatibility proof, not a recommended
 production schema pattern. It makes every stage self-contained while exercising
 DDL, parameter binding, transactions, filtering, ordering, and result decoding
-through the same unmodified `pg` client code.
+through the same unmodified `pg` client code, against the injected SQLite
+executor during the Lagrange-listener stage.
 
 ## Run it
 
-Prerequisites: Node.js 22.12 or newer and a running [Docker](https://docs.docker.com/)
+Prerequisites: Node.js 22.12 or newer, repository dependencies (`npm install`),
+and a running [Docker](https://docs.docker.com/)
 daemon. From the repository root:
 
 ```sh
@@ -85,7 +95,7 @@ The PostgreSQL slice exercised here is intentionally explicit:
 - password authentication and verified TLS on the Lagrange connection;
 - parameterized
   [extended queries](https://www.postgresql.org/docs/current/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY);
-- `BEGIN`/`COMMIT` transaction handling;
+- wire delivery of `BEGIN`/`COMMIT` to the fixture query executor;
 - portable `DROP TABLE`, `CREATE TABLE`, and multi-row `INSERT` operations; and
 - a filtered multi-row `SELECT` with deterministic ordering.
 

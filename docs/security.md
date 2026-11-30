@@ -33,7 +33,7 @@ mode.
 - External password deployments should use `require`.
 - Server key and certificate material is loaded from configured paths.
 - Clients remain responsible for CA and hostname verification.
-- SCRAM is not implemented.
+- SCRAM is not wired into the current public PostgreSQL listener.
 
 Lifecycle SQL such as `INSTALL SERVICE`, `CREATE BINDING`, and `CALL BINDING`
 uses action-specific authorization. Tenant, principal, and role identity are
@@ -159,7 +159,7 @@ requirements are implemented and tested.
 | --- | --- |
 | PostgreSQL-wire password authentication | Implemented |
 | PostgreSQL-wire TLS | Implemented |
-| SCRAM | Not implemented |
+| SCRAM | Not supported by the current public listener |
 | HTTP Basic authentication | Implemented |
 | OIDC / SSO | Not implemented as a public product surface |
 | WASM capability-limited host interface | Implemented |

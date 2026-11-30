@@ -1,0 +1,15 @@
+{
+  "name": "formation-probe-standalone",
+  "command": [
+    "npm",
+    "run",
+    "demo:formation-probe"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027262.1282408,
+  "timeoutSeconds": 60,
+  "exitCode": 1,
+  "durationSeconds": 2.18,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/formation-probe-standalone.log"
+}

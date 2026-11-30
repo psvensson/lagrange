@@ -1,0 +1,8 @@
+
+> lagrange-server@0.4.2 audit:documentation-current
+> node scripts/check-documentation-current-state.js
+
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+Found 2 documentation current-state violation(s):
+  - docs/service-deployment-guide.md:27: referenced repository path is missing: src/handler.js
+  - docs/tutorials/first-hour.md:169: referenced repository path is missing: src/handler.js

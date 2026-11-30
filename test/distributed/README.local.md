@@ -10,7 +10,7 @@ in repo-wide steering policy.
 ## Prerequisites
 
 1. Docker daemon running locally.
-2. Node.js 22+.
+2. Node.js 22.12.0 or later, matching the `package.json` engines floor.
 3. Dependencies installed with `npm ci`.
 
 ## Main Entry Point
@@ -460,8 +460,10 @@ raft-rs runtime. Certification is an external exact-SHA proof decision, not a
 runtime-provider comparison. Known binding-result finding: the
 account-summary call result carries `contributingShards` (a placement count),
 which the leak check catches, so with the binding enabled both binding steps
-FAIL on it; that is a finding for the call owner's result shape
-(CallCellInvoker), not a scenario defect. Unit test:
+FAIL on it. The field is emitted by the account-summary service reducer in
+`examples/call-binding-account-summary/lagrange.service.js` and the corresponding
+CLI scaffold in `src/cli/service-wasm-scaffold.js`; it is not injected by
+`CallCellInvoker`. Unit test:
 `test/distributed/harness/__tests__/public-seam-durability-scenario.test.js`.
 
 ### Canonical 5-node matrix
@@ -470,8 +472,9 @@ FAIL on it; that is a finding for the call owner's result shape
 2. `partition-kill-heal-under-load` (`local.json`)
 3. `rolling-restart` (`local.json`)
 4. `seed-restart-under-load` (`local.json`)
-5. `sustained-write-throughput` (`local.json`)
-6. `postgres-baseline-comparison` (`local-benchmark-5node.json`)
+5. `slow-follower-under-load` (`local.json`)
+6. `sustained-write-throughput` (`local.json`)
+7. `postgres-baseline-comparison` (`local-benchmark-5node.json`)
 
 ### Canonical 7-node matrix
 
@@ -481,6 +484,12 @@ FAIL on it; that is a finding for the call owner's result shape
 4. `seven-node-read-write-load-transaction-recovery` (`local-benchmark-7node.json`)
 5. `seven-node-table-partition-distribution` (`local-benchmark-7node.json`)
 6. `seven-node-postgres-baseline-partition-split` (`local-benchmark-7node-partition-split.json`)
+
+### Additional canonical configuration
+
+`partition-merge-under-load` runs with `local-partition-merge.json`. The complete
+matrix is owned by `test/distributed/harness/scenario-registry.js`; this entry
+also runs when the local canonical matrix is requested.
 
 ## Benchmark Tuning
 
@@ -796,7 +805,11 @@ bash scripts/run-all-distributed-scenarios.sh --verbose
 ```
 
 Reports are written to `test-output/reports/<scenario>-<timestamp>.report.json`.
-The script prints a pass/fail summary and exits with the number of failures.
+The script delegates to `scripts/run-distributed-matrix.js` and prints passed,
+failed and refused counts. Its exit status comes from
+`test/distributed/harness/scenario-outcome.js`: `1` when any scenario fails,
+otherwise `3` when any scenario is refused, otherwise `0`. Refusal means not run
+and is never a passing sample.
 
 Extra flags are forwarded to `run.js`:
 
@@ -833,7 +846,11 @@ bash scripts/rerun-failed-distributed-scenarios.sh --report-dir path/to/reports 
 Run harness unit tests:
 
 ```bash
-npx tap test/distributed/harness/__tests__/run.test.js test/distributed/harness/__tests__/config-parser.test.js test/distributed/harness/__tests__/cluster.test.js test/distributed/harness/__tests__/docker-provider.test.js
+npm run test:file -- \
+  test/distributed/harness/__tests__/run.test.js \
+  test/distributed/harness/__tests__/config-parser.test.js \
+  test/distributed/harness/__tests__/cluster.test.js \
+  test/distributed/harness/__tests__/docker-provider.test.js
 ```
 
 Run all non-integration fast tests:

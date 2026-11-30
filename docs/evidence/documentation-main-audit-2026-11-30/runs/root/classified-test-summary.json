@@ -1,0 +1,1356 @@
+{
+  "scope": "Classified runner file summaries across retained audit logs; standalone TAP/Python/snippet cases are separate",
+  "distinctFiles": 75,
+  "latestPassFiles": 75,
+  "latestPassAssertions": 2799,
+  "latestFailedFiles": [],
+  "files": [
+    {
+      "path": "test/admin/admin-meta-command-handlers.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 32,
+        "log": "architecture/readiness-meta-tests.txt",
+        "mtime": 1796026921.7844343
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 32,
+          "log": "architecture/readiness-meta-tests.txt",
+          "mtime": 1796026921.7844343
+        }
+      ]
+    },
+    {
+      "path": "test/admin/admin-meta-delegator.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 9,
+        "log": "architecture/readiness-meta-tests.txt",
+        "mtime": 1796026921.7844343
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 9,
+          "log": "architecture/readiness-meta-tests.txt",
+          "mtime": 1796026921.7844343
+        }
+      ]
+    },
+    {
+      "path": "test/admin/admin-test-run-service.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 66,
+        "log": "architecture/operational-owner-tests.txt",
+        "mtime": 1796027904.9473474
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 66,
+          "log": "architecture/operational-owner-tests.txt",
+          "mtime": 1796027904.9473474
+        }
+      ]
+    },
+    {
+      "path": "test/admin/standalone-test-run-server.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 12,
+        "log": "architecture/operational-owner-tests.txt",
+        "mtime": 1796027904.9473474
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 12,
+          "log": "architecture/operational-owner-tests.txt",
+          "mtime": 1796027904.9473474
+        }
+      ]
+    },
+    {
+      "path": "test/bootstrap/bootstrap-api-readiness-gating.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 119,
+        "log": "architecture/readiness-meta-tests.txt",
+        "mtime": 1796026921.7844343
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 119,
+          "log": "architecture/readiness-meta-tests.txt",
+          "mtime": 1796026921.7844343
+        }
+      ]
+    },
+    {
+      "path": "test/bootstrap/owners/bootstrap-readiness-lifecycle-source.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 69,
+        "log": "architecture/readiness-meta-tests.txt",
+        "mtime": 1796026921.7844343
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 69,
+          "log": "architecture/readiness-meta-tests.txt",
+          "mtime": 1796026921.7844343
+        }
+      ]
+    },
+    {
+      "path": "test/cli/core/command-parser.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 94,
+        "log": "architecture/targeted-tests.txt",
+        "mtime": 1796026370.7600875
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 94,
+          "log": "architecture/targeted-tests.txt",
+          "mtime": 1796026370.7600875
+        }
+      ]
+    },
+    {
+      "path": "test/cli/core/keyboard-handler.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 129,
+        "log": "architecture/targeted-tests.txt",
+        "mtime": 1796026370.7600875
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 129,
+          "log": "architecture/targeted-tests.txt",
+          "mtime": 1796026370.7600875
+        }
+      ]
+    },
+    {
+      "path": "test/cli/index.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 44,
+        "log": "architecture/targeted-tests.txt",
+        "mtime": 1796026370.7600875
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 44,
+          "log": "architecture/targeted-tests.txt",
+          "mtime": 1796026370.7600875
+        }
+      ]
+    },
+    {
+      "path": "test/cli/service-pipeline-command.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 12,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 12,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/config/configuration-manager.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 94,
+        "log": "architecture/ownership-lifecycle-tests.txt",
+        "mtime": 1796027643.3473866
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 94,
+          "log": "architecture/ownership-lifecycle-tests.txt",
+          "mtime": 1796027643.3473866
+        }
+      ]
+    },
+    {
+      "path": "test/config/latency-topology-ownership-guardrails.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 14,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 14,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/config/raft-adaptive-timing-controller.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 25,
+        "log": "architecture/operational-owner-tests.txt",
+        "mtime": 1796027904.9473474
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 25,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        },
+        {
+          "status": "ok",
+          "assertions": 25,
+          "log": "architecture/operational-owner-tests.txt",
+          "mtime": 1796027904.9473474
+        }
+      ]
+    },
+    {
+      "path": "test/control-plane/deployment-binding-owner.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 17,
+        "log": "architecture/capability-binding-tests.txt",
+        "mtime": 1796027217.8369143
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 17,
+          "log": "architecture/capability-binding-tests.txt",
+          "mtime": 1796027217.8369143
+        }
+      ]
+    },
+    {
+      "path": "test/control-plane/node-lifecycle-publication.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 117,
+        "log": "architecture/ownership-lifecycle-tests.txt",
+        "mtime": 1796027643.3473866
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 117,
+          "log": "architecture/ownership-lifecycle-tests.txt",
+          "mtime": 1796027643.3473866
+        }
+      ]
+    },
+    {
+      "path": "test/control-plane/startup-authority-snapshot.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 61,
+        "log": "architecture/readiness-meta-tests.txt",
+        "mtime": 1796026921.7844343
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 61,
+          "log": "architecture/readiness-meta-tests.txt",
+          "mtime": 1796026921.7844343
+        }
+      ]
+    },
+    {
+      "path": "test/diagnostics/resource-diagnostics-sampler.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 122,
+        "log": "architecture/operational-owner-tests.txt",
+        "mtime": 1796027904.9473474
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 122,
+          "log": "architecture/operational-owner-tests.txt",
+          "mtime": 1796027904.9473474
+        }
+      ]
+    },
+    {
+      "path": "test/diagnostics/transaction-telemetry-export.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 9,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 9,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/distributed/harness/__tests__/comparative-benchmark-runner-manifest.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 9,
+        "log": "workflow/benchmark-focused.log",
+        "mtime": 1796027265.46831
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 9,
+          "log": "workflow/benchmark-focused.log",
+          "mtime": 1796027265.46831
+        }
+      ]
+    },
+    {
+      "path": "test/distributed/harness/__tests__/comparative-benchmark-runner-semantic-gate.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 9,
+        "log": "workflow/benchmark-focused.log",
+        "mtime": 1796027265.46831
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 9,
+          "log": "workflow/benchmark-focused.log",
+          "mtime": 1796027265.46831
+        }
+      ]
+    },
+    {
+      "path": "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 9,
+        "log": "workflow/benchmark-focused.log",
+        "mtime": 1796027265.46831
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 9,
+          "log": "workflow/benchmark-focused.log",
+          "mtime": 1796027265.46831
+        }
+      ]
+    },
+    {
+      "path": "test/distributed/harness/__tests__/scenario-registry.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 9,
+        "log": "workflow/workflow-focused.log",
+        "mtime": 1796026598.4959621
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 9,
+          "log": "workflow/workflow-focused.log",
+          "mtime": 1796026598.4959621
+        }
+      ]
+    },
+    {
+      "path": "test/entrypoint/embedded-lagrange-input.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 24,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 24,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/helm/lagrange-node-admin-default-deny.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 10,
+        "log": "workflow/helm-phrase-fixed-rerun.log",
+        "mtime": 1796027265.7212467
+      },
+      "attempts": [
+        {
+          "status": "not ok",
+          "assertions": 10,
+          "log": "workflow/helm-default-deny-corrected-rerun.log",
+          "mtime": 1796026814.370818
+        },
+        {
+          "status": "ok",
+          "assertions": 10,
+          "log": "workflow/helm-phrase-fixed-rerun.log",
+          "mtime": 1796027265.7212467
+        }
+      ]
+    },
+    {
+      "path": "test/index-management/index-service.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 98,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 98,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/live-query/live-query-service.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 87,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 87,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/live-query/live-query-startup-wiring.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 12,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 12,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/partition/partition-service-learner-promotion-wake.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 42,
+        "log": "architecture/readiness-meta-tests.txt",
+        "mtime": 1796026921.7844343
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 42,
+          "log": "architecture/readiness-meta-tests.txt",
+          "mtime": 1796026921.7844343
+        }
+      ]
+    },
+    {
+      "path": "test/partition/partition-snapshot-cadence.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 18,
+        "log": "architecture/application-runtime-tests.txt",
+        "mtime": 1796027341.59079
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 18,
+          "log": "architecture/application-runtime-tests.txt",
+          "mtime": 1796027341.59079
+        }
+      ]
+    },
+    {
+      "path": "test/partition/split-key-comparator.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 29,
+        "log": "architecture/application-runtime-tests.txt",
+        "mtime": 1796027341.59079
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 29,
+          "log": "architecture/application-runtime-tests.txt",
+          "mtime": 1796027341.59079
+        }
+      ]
+    },
+    {
+      "path": "test/query/application-database.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 202,
+        "log": "architecture/application-runtime-tests.txt",
+        "mtime": 1796027341.59079
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 202,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        },
+        {
+          "status": "ok",
+          "assertions": 202,
+          "log": "architecture/application-runtime-tests.txt",
+          "mtime": 1796027341.59079
+        }
+      ]
+    },
+    {
+      "path": "test/query/locking-read-canonical-ast.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 157,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 157,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/query/locking-read-execution-lifecycle.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 22,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 22,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/query/partition-resolver-collate-pruning.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 7,
+        "log": "architecture/targeted-tests.txt",
+        "mtime": 1796026370.7600875
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 7,
+          "log": "architecture/targeted-tests.txt",
+          "mtime": 1796026370.7600875
+        }
+      ]
+    },
+    {
+      "path": "test/query/partition-resolver.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 69,
+        "log": "architecture/targeted-tests.txt",
+        "mtime": 1796026370.7600875
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 69,
+          "log": "architecture/targeted-tests.txt",
+          "mtime": 1796026370.7600875
+        }
+      ]
+    },
+    {
+      "path": "test/query/postgres-wire-adapter.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 66,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 66,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/query/service-lifecycle-sql-control-surface.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 21,
+        "log": "architecture/ownership-lifecycle-tests.txt",
+        "mtime": 1796027643.3473866
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 21,
+          "log": "architecture/ownership-lifecycle-tests.txt",
+          "mtime": 1796027643.3473866
+        }
+      ]
+    },
+    {
+      "path": "test/query/sql-mutation-and-constraint-stabilization.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 16,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 16,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/raft/raft-rs-backend/conf-change-leader-self-removal.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 5,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 5,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/raft/raft-rs-backend/host-contract-citations.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 5,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 5,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/raft/raft-rs-backend/partition-snapshot-compaction-catchup.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 68,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 68,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/rebalancer/node-storage-budget-service.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 22,
+        "log": "architecture/operational-owner-tests.txt",
+        "mtime": 1796027904.9473474
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 22,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        },
+        {
+          "status": "ok",
+          "assertions": 22,
+          "log": "architecture/operational-owner-tests.txt",
+          "mtime": 1796027904.9473474
+        }
+      ]
+    },
+    {
+      "path": "test/rebalancer/storage-capacity-functional.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 85,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 85,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/rebalancer/storage-capacity-metrics.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 70,
+        "log": "architecture/operational-owner-tests.txt",
+        "mtime": 1796027904.9473474
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 70,
+          "log": "architecture/operational-owner-tests.txt",
+          "mtime": 1796027904.9473474
+        }
+      ]
+    },
+    {
+      "path": "test/release/public-api-side-effect-boundary.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 8,
+        "log": "architecture/application-runtime-tests.txt",
+        "mtime": 1796027341.59079
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 8,
+          "log": "architecture/application-runtime-tests.txt",
+          "mtime": 1796027341.59079
+        }
+      ]
+    },
+    {
+      "path": "test/release/version-single-source.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 6,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/runtime/pgwire-auth-handler.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 35,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 35,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/runtime/pgwire-descriptor.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 69,
+        "log": "architecture/application-runtime-tests.txt",
+        "mtime": 1796027341.59079
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 69,
+          "log": "architecture/application-runtime-tests.txt",
+          "mtime": 1796027341.59079
+        }
+      ]
+    },
+    {
+      "path": "test/runtime/pgwire-password-authentication-cutover.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 17,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 17,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/runtime/pgwire-tls-policy-cutover.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 20,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 20,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/runtime/pgwire-transaction-outcome.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 21,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 21,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/scripts/check-cli-docs.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 6,
+        "log": "architecture/targeted-tests.txt",
+        "mtime": 1796026370.7600875
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "architecture/targeted-tests.txt",
+          "mtime": 1796026370.7600875
+        }
+      ]
+    },
+    {
+      "path": "test/scripts/check-current-capabilities.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 6,
+        "log": "architecture/final-h6-capability-tests.txt",
+        "mtime": 1796028367.7739933
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "architecture/capability-binding-tests.txt",
+          "mtime": 1796027217.8369143
+        },
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "root/capability-h6-final.log",
+          "mtime": 1796028033.133286
+        },
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "architecture/final-h6-capability-tests.txt",
+          "mtime": 1796028367.7739933
+        }
+      ]
+    },
+    {
+      "path": "test/scripts/home-lab-cli-guidelines.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 6,
+        "log": "workflow/workflow-focused.log",
+        "mtime": 1796026598.4959621
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "workflow/workflow-focused.log",
+          "mtime": 1796026598.4959621
+        }
+      ]
+    },
+    {
+      "path": "test/scripts/rule-set-revision.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 20,
+        "log": "workflow/workflow-focused.log",
+        "mtime": 1796026598.4959621
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 20,
+          "log": "workflow/workflow-focused.log",
+          "mtime": 1796026598.4959621
+        }
+      ]
+    },
+    {
+      "path": "test/scripts/steering-diet.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 13,
+        "log": "workflow/steering-diet-history-rerun.log",
+        "mtime": 1796026900.8056965
+      },
+      "attempts": [
+        {
+          "status": "not ok",
+          "assertions": 13,
+          "log": "workflow/workflow-focused.log",
+          "mtime": 1796026598.4959621
+        },
+        {
+          "status": "ok",
+          "assertions": 13,
+          "log": "workflow/steering-diet-history-rerun.log",
+          "mtime": 1796026900.8056965
+        }
+      ]
+    },
+    {
+      "path": "test/service/external-service-manifest.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 15,
+        "log": "architecture/capability-binding-tests.txt",
+        "mtime": 1796027217.8369143
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 15,
+          "log": "architecture/capability-binding-tests.txt",
+          "mtime": 1796027217.8369143
+        }
+      ]
+    },
+    {
+      "path": "test/service/h1-pinned-hono-component-proof.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 2,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 2,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/service/h2-hono-source-ir-deployment-cutover.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 6,
+        "log": "architecture/capability-binding-tests.txt",
+        "mtime": 1796027217.8369143
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        },
+        {
+          "status": "ok",
+          "assertions": 6,
+          "log": "architecture/capability-binding-tests.txt",
+          "mtime": 1796027217.8369143
+        }
+      ]
+    },
+    {
+      "path": "test/service/h3-fetch-ingress-and-scoped-client.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 13,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 13,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/service/h4-http-invocation-recovery-and-cancellation.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 11,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 11,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/service/h5-compiled-public-hono-journey.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 2,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 2,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/service/h6-successor-contract-and-evidence-cutover.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 4,
+        "log": "architecture/final-h6-capability-tests.txt",
+        "mtime": 1796028367.7739933
+      },
+      "attempts": [
+        {
+          "status": "not ok",
+          "assertions": 4,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        },
+        {
+          "status": "ok",
+          "assertions": 4,
+          "log": "root/capability-h6-final.log",
+          "mtime": 1796028033.133286
+        },
+        {
+          "status": "not ok",
+          "assertions": 4,
+          "log": "root/h6-error-code-doc-red.log",
+          "mtime": 1796028309.5171378
+        },
+        {
+          "status": "ok",
+          "assertions": 4,
+          "log": "architecture/final-h6-capability-tests.txt",
+          "mtime": 1796028367.7739933
+        }
+      ]
+    },
+    {
+      "path": "test/service/q2-call-selector-typed-parameter-narrowing.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 4,
+        "log": "architecture/ownership-lifecycle-tests.txt",
+        "mtime": 1796027643.3473866
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 4,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        },
+        {
+          "status": "ok",
+          "assertions": 4,
+          "log": "architecture/ownership-lifecycle-tests.txt",
+          "mtime": 1796027643.3473866
+        }
+      ]
+    },
+    {
+      "path": "test/service/q3-call-shard-paged-execution.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 7,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 7,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/service/q4-call-bounded-structured-partials.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 7,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 7,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/service/q5-service-cell-v2-default-multi-operation.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 68,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 68,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/solve/store.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 7,
+        "log": "workflow/workflow-focused.log",
+        "mtime": 1796026598.4959621
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 7,
+          "log": "workflow/workflow-focused.log",
+          "mtime": 1796026598.4959621
+        }
+      ]
+    },
+    {
+      "path": "test/wasm-service/dependency-lock-service.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 44,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 44,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/wasm-service/dependency-resolver.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 19,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 19,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/wasm-service/meta-service-factory.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 38,
+        "log": "architecture/targeted-tests.txt",
+        "mtime": 1796026370.7600875
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 38,
+          "log": "architecture/targeted-tests.txt",
+          "mtime": 1796026370.7600875
+        }
+      ]
+    },
+    {
+      "path": "test/wasm-service/meta-service-router.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 19,
+        "log": "architecture/readiness-meta-tests.txt",
+        "mtime": 1796026921.7844343
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 19,
+          "log": "architecture/readiness-meta-tests.txt",
+          "mtime": 1796026921.7844343
+        }
+      ]
+    },
+    {
+      "path": "test/wasm-service/oci-reference.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 28,
+        "log": "root/additional-feature-tests.log",
+        "mtime": 1796028384.894246
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 28,
+          "log": "root/additional-feature-tests.log",
+          "mtime": 1796028384.894246
+        }
+      ]
+    },
+    {
+      "path": "test/wasm-service/package-reference.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 26,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 26,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    },
+    {
+      "path": "test/wasm-service/registry-resolver.test.js",
+      "latest": {
+        "status": "ok",
+        "assertions": 36,
+        "log": "root/feature-tests.log",
+        "mtime": 1796027171.6642153
+      },
+      "attempts": [
+        {
+          "status": "ok",
+          "assertions": 36,
+          "log": "root/feature-tests.log",
+          "mtime": 1796027171.6642153
+        }
+      ]
+    }
+  ]
+}

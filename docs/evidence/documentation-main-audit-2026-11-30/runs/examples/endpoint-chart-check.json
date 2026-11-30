@@ -1,0 +1,15 @@
+{
+  "name": "endpoint-chart-check",
+  "command": [
+    "npm",
+    "run",
+    "test:chart:endpoint-sync"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026462.1388168,
+  "timeoutSeconds": 120,
+  "exitCode": 1,
+  "durationSeconds": 0.215,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/endpoint-chart-check.log"
+}

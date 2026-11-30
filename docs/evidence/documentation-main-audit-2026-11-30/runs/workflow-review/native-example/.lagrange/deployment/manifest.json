@@ -1,0 +1,25 @@
+{
+  "artifact": {
+    "digest": "sha256:e5daffd0558ac8740ef773caf77a6e8e20a5955918ab94305c6b677f4c8a3e1d",
+    "media_type": "application/wasm",
+    "ref": "placeholder.invalid/pending-build:0",
+    "size_bytes": 553,
+    "type": "oci"
+  },
+  "exports": [
+    {
+      "interface": "request_v2",
+      "name": "handle-request"
+    },
+    {
+      "interface": "call_v2",
+      "name": "run"
+    }
+  ],
+  "name": "account-summary",
+  "runtime": {
+    "kind": "wasm_component"
+  },
+  "schema_version": 3,
+  "version": "1.0.0"
+}

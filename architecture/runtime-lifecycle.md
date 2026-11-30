@@ -13,7 +13,10 @@ are catalogued in [runtime-components.md](runtime-components.md).
 
 ## Lifecycle Readiness Classification
 
-Load-ready and repair-only states are explicit:
+The lifecycle vocabulary distinguishes potentially load-ready and non-ready
+states. These labels alone do not grant traffic: serving also consumes the
+committed readiness contract, live lease, and applicable replica/leader checks
+in [readiness-and-owner-contracts.md](readiness-and-owner-contracts.md).
 
 1. Node lifecycle states `ready` and `active` are load-ready.
 2. Node lifecycle states `initializing`, `starting`, `connecting`,
@@ -176,8 +179,10 @@ and control-plane workflows.
 
 ### Current Owner Contract
 
-1. `sys-admin-meta`, `sys-wasm-meta`, and `sys-postgres-wire` are
-   replicated control-plane / ingress services.
+1. Bootstrap seeds `sys-admin-meta`, `sys-wasm-meta`, and `sys-postgres-wire`
+   definitions with zero replicas. The two meta definitions have no startable
+   lifecycle modules. Their command builders are internal substrate; the
+   default admin WebSocket dispatcher executes query/cache envelopes in-process.
 2. Node-local admin ingress defaults to REST + 1 through the shared listener
    port model and accepts the explicit `ADMIN_WS_PORT` override. It remains a
    compatibility adapter rather than a mutation owner.
@@ -186,15 +191,15 @@ and control-plane workflows.
    `Runtime_Driver_Registry`.
 4. SQL profile services select the kernel-internal provider through
    `SQL_ENGINE_RUNTIME_KIND`.
-5. `sys-postgres-wire` is a built-in replicated runtime service
-   providing PostgreSQL wire protocol ingress. Lifecycle, placement,
+5. `sys-postgres-wire` is a built-in placed runtime service
+   providing PostgreSQL wire protocol ingress after explicit activation. Lifecycle, placement,
    and endpoint ownership follow the unified runtime model. No
    standalone listener path exists.
 
 Runtime descriptors remain explicit in `service_definitions`
 (`runtime_kind`, `runtime_ref`, `runtime_config`). Adapter ingress remains
-node-local and configuration-driven, and mutation ownership remains with
-replicated meta services.
+node-local and configuration-driven. Metadata mutation ownership stays with the
+SQL/CDC and domain owners, independently of whether an ingress runs in-process.
 
 ### Runtime Kinds
 
@@ -298,29 +303,19 @@ lifecycle ownership follow the unified runtime model above.
 
 ### Runtime Control Flow
 
-```
-Client/Admin CLI
-      │
-      ▼
-Node Admin Adapter (REST + 1 by default, compatibility only)
-      │
-      ▼
-Meta Service Router
-      │
-      ▼
-Replicated Meta Service Handler (sys-admin-meta / sys-wasm-meta)
-      │
-      ▼
-Service_Runtime_Lifecycle
-      │
-      ├──► Runtime_Driver_Registry -> {kernel-internal | Wasm_Component_Driver | OCI_Container_Driver}
-      │
-      ├──► SQL/CDC mutation path + operation journal updates
-      │
-      └──► Query executor injection (start only):
-           SQLQueryEngine.setQueryExecutorFactory() -> replicaContext.queryExecutor
-           Service Cells query tables through the standard SQL execution path.
-```
+Public lifecycle SQL reaches the catalog, Binding, and access-policy owners
+through authenticated PostgreSQL wire. Binding reconciliation derives desired
+runtime state; the runtime-service rebalancer places actuals; and
+`ServiceRuntimeLifecycle` selects a driver through `RuntimeDriverRegistry`.
+The current runtime drivers are the kernel-internal provider,
+`WasmComponentDriver`, and the scaffold-only OCI driver.
+
+The lifecycle owns SQL/CDC metadata and operation-journal transitions. During
+`start()`, it obtains a service-scoped executor from the factory wired by
+`SQLQueryEngine` and injects `replicaContext.queryExecutor` plus the canonical
+SQL-request executor. Service Cells use that standard query path. The admin
+query/cache compatibility ingress has its own local service dispatcher; there
+is no placed meta-service hop in the default composition.
 
 ### Runtime Anti-Patterns (Forbidden)
 
@@ -341,10 +336,10 @@ Service_Runtime_Lifecycle
 
 The unified runtime model has one steady-state posture:
 
-1. Node-local admin and WASM entrypoints are compatibility adapters only.
-   They forward into replicated service handlers (`sys-admin-meta`,
-   `sys-wasm-meta`) and the SQL/CDC write path without owning a separate
-   mutation path.
+1. Node-local admin and internal WASM entrypoints are adapters. They consume
+   domain owners and the SQL/CDC write path without owning a separate mutation
+   algorithm. The default admin query/cache dispatcher is in-process; seeded
+   meta-service definitions are not evidence of placed handlers.
 2. Direct node-local mutation ownership paths are not reachable after
    initialization.
 3. Rollback, if required, happens by reverting the deployment or branch to a

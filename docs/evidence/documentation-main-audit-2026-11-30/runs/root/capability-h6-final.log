@@ -1,0 +1,6 @@
+# test-files planned=2
+classified lane ordinary: 2 file(s), jobs=2
+thermal: unmeasurable (no sensors)
+ok test/scripts/check-current-capabilities.test.js (6 assertions, 496ms)
+ok test/service/h6-successor-contract-and-evidence-cutover.test.js (4 assertions, 1082ms)
+# test-files total=2 pass=2 fail=0 assertions=10

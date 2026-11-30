@@ -1,0 +1,14 @@
+{
+  "name": "wat-request-example",
+  "command": [
+    "node",
+    "examples/request-binding-deployment/run-request-binding-deployment.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026583.274508,
+  "timeoutSeconds": 120,
+  "exitCode": 1,
+  "durationSeconds": 1.217,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/wat-request-example.log"
+}

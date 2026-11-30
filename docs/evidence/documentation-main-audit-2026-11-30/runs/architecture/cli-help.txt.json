@@ -1,0 +1,6 @@
+{
+  "encoding": "utf8-text-as-json",
+  "originalSha256": "530955af2ae4a4dc91bcbbc9e26539d88d603949fdae5fda8f141e8b03a8c256",
+  "originalBytes": 459,
+  "text": "\nLagrange Admin CLI - Terminal-based administration tool\n\nUsage: lagrange-admin [options] [node-address]\n\nOptions:\n  -h, --help      Show this help message\n  -v, --version   Show version information\n  --read-only     Enable read-only mode (SELECT queries only)\n\nExamples:\n  lagrange-admin                     Connect to localhost:8081\n  lagrange-admin localhost:8081      Connect to specific node\n  lagrange-admin --read-only         Start in read-only mode\n\n"
+}

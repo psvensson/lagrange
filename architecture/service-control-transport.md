@@ -32,19 +32,29 @@ role, service identity, or owner outcome is never authoritative.
 The executable grammar is parameterized and closed:
 
 ```sql
+PUBLISH SERVICE ARTIFACT $1;
 INSTALL SERVICE $1;
 UPGRADE SERVICE $1;
 REMOVE SERVICE $1;
 SHOW SERVICE $1;
 SHOW SERVICES;
+CONFIGURE SERVICE ACCESS $1;
+CREATE BINDING $1;
+CALL BINDING $1;
 ```
 
-The first four forms accept exactly one JSON object bind parameter. Install and
-upgrade require `manifest`, `artifact_source`, and `idempotency_key`, with
-optional `config`; remove requires `service_name` and `idempotency_key`; the
-single-service read requires `service_name`. Tenant, principal, roles,
-signature policy, durable identifiers, and owner outcomes are never payload
-fields. This narrow envelope keeps JSON and configuration out of SQL text while
+Every form except `SHOW SERVICES` accepts exactly one JSON object bind parameter
+(`PUBLISH ARTIFACT $1` is also accepted). Install and upgrade require `manifest`
+and `idempotency_key`, with optional `config`. They consume an already sealed
+cluster payload by the manifest's artifact digest; `artifact_source` is retired
+and is explicitly rejected. Publish supplies or checks that payload through the
+artifact-payload owner. Remove requires `service_name` and `idempotency_key`;
+the single-service read requires `service_name`.
+
+Binding, access-policy, and call payloads have their own closed schemas under
+`src/query/service-lifecycle-sql-contract.js` and their semantic owners. Tenant,
+principal, roles, signature policy, and owner outcomes are never caller
+authority. This envelope keeps JSON and configuration out of SQL text while
 allowing the SQL ingress to classify the action before parsing the payload.
 
 ## Owner route
@@ -66,7 +76,8 @@ The route preserves these boundaries:
 | Connection authentication and TLS | PG wire authentication and TLS owners |
 | Lifecycle statement grammar and command normalization | SQL ingress owner |
 | Package/revision/install/rollout intent | Cluster service catalog owner |
-| Convergence from desired to actual | Installation reconciler |
+| Installation status and removal | Installation reconciler; direct activation settles as `recorded_not_running` |
+| Binding-derived desired state and Cell placement | Binding reconciliation, `ServiceDefinitionsOwner`, and runtime-service rebalancing |
 | Running instances and endpoints | Existing service lifecycle, `services`, and `service_endpoints` owners |
 | User experience | CLI as a stateless SQL client |
 

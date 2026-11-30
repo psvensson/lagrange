@@ -1,0 +1,23 @@
+// Two valid grouped batches with distinct boundary tags and one shared interior
+// movie. Lagrange's example splits on rating_id, not movie_id (loader:59-67).
+import assert from 'node:assert/strict';
+import {topnRun, topnReduce} from '../../lagrange-doc-audit/examples/service-data-affinity/lagrange.service.js';
+import {rankMovieQuality} from '../../lagrange-doc-audit/examples/service-data-affinity/movie-ranking.js';
+
+const shards = [
+  [{movie_id: 1, rating_sum: 400, rating_count: 100}, {movie_id: 2, rating_sum: 500, rating_count: 100}, {movie_id: 3, rating_sum: 200, rating_count: 100}],
+  [{movie_id: 1, rating_sum: 400, rating_count: 100}, {movie_id: 2, rating_sum: 100, rating_count: 100}, {movie_id: 4, rating_sum: 100, rating_count: 100}],
+];
+const partials = [];
+for (const rows of shards) topnRun(rows, {}, {emit: (key, value) => partials.push([key, value])});
+const merged = new Map();
+for (const row of shards.flat()) {
+  const current = merged.get(row.movie_id) || {sum: 0, count: 0};
+  current.sum += row.rating_sum;
+  current.count += row.rating_count;
+  merged.set(row.movie_id, current);
+}
+const expected = rankMovieQuality([...merged].map(([movie_id, row]) => ({movie_id, avg_rating: row.sum / row.count, rating_count: row.count}))).map(row => row.movieId);
+const actual = topnReduce(partials).map(row => row.movie_id);
+console.log(JSON.stringify({shards, partials, expected, actual, boundary: 'No candidate-budget truncation: each shard emits three pairs'}, null, 2));
+assert.deepEqual(actual, expected, 'Shared interior movie score was overwritten rather than computed from merged sum/count');

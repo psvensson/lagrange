@@ -1,0 +1,18 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> lagrange-server@0.4.2 audit:steering-diet
+> node scripts/checks/check-steering-diet.js
+
+{
+  "rules": 27,
+  "ruleProblems": [],
+  "alwaysLoadFiles": [
+    "AGENTS.md",
+    "docs/steering/router.md",
+    "docs/steering/rules.md"
+  ],
+  "alwaysLoadLines": 358,
+  "steeringSourceLines": 719,
+  "steeringCorpusLines": 1050,
+  "unregisteredOperations": []
+}

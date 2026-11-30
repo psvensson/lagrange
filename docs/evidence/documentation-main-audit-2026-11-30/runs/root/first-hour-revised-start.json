@@ -1,0 +1,10 @@
+{
+  "source": "8ad333ff95396d243c1464a3e14455f2f39435e9",
+  "document": "docs/tutorials/first-hour.md",
+  "command": "export PGWIRE_AUTH_USER=postgres\nexport PGWIRE_AUTH_PASSWORD=lagrange-dev-password\nexport PGWIRE_AUTH_DATABASE=postgres\nexport PARTITION_DEFAULT_REPLICA_COUNT=1\nexport NODE_HOST_ID=\"$(hostname)\"\nexport REST_API_PORT=8080\nexport ADMIN_WS_PORT=8081\nexport TRANSPORT_WS_PORT=8082\nexport LAGRANGE_DATA_DIR=\"$(mktemp -d /tmp/lagrange-first-hour.XXXXXX)\"\nnode \"$LAGRANGE_SOURCE/src/sea-entry.js\" --data-dir \"$LAGRANGE_DATA_DIR\"\n",
+  "exitCode": 1,
+  "timedOut": false,
+  "seconds": 6.958,
+  "log": "first-hour-revised-start.log",
+  "status": "NOT_PASS"
+}

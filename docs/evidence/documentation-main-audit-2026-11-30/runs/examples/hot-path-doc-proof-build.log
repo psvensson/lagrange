@@ -1,0 +1,2 @@
+lagrange service build failed: guest bundle failed: Build failed with 1 error:
+error: The working directory "." is not an absolute path

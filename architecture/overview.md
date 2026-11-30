@@ -33,9 +33,10 @@ documents live under `architecture/` and are linked from the index.
 A scalable distributed database where:
 - ALL persistent information is stored in tables
 - ALL tables are implemented as partitions
-- ALL partitions are Raft consensus groups with odd-numbered replicas
-  (minimum floor from `POLICY_DEFAULT.MIN_REPLICA_COUNT` in
-  `src/policy/policy-constants.js`)
+- ALL partitions are Raft consensus groups with a persisted replica target
+  (application default 3; initial configuration admits 1 or an integer of at
+  least 3, and placement consumes that target separately from table-policy
+  safety limits)
 - ALL partitions use SQLite for storage
 - Placed `runtime_service` Cells host runtimes selected by
   `service_definitions.runtime_kind` (WASI components, native admin, PG wire);

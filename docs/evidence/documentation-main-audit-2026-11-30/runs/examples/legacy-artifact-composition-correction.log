@@ -1,0 +1,17 @@
+file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/service/service-lifecycle-command-failure.js:104
+  throw new ServiceLifecycleCommandError(code, stage, path, message, detail);
+        ^
+
+ServiceLifecycleCommandError: service lifecycle owner requires an explicit signature policy
+    at commandFailure (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/service/service-lifecycle-command-failure.js:104:9)
+    at validateSignaturePolicy (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/service/service-lifecycle-command-owner.js:141:5)
+    at new ServiceLifecycleCommandOwner (file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/src/service/service-lifecycle-command-owner.js:476:28)
+    at file:///workspace/scratch/3d321dfebebc/lagrange-doc-audit/[eval1]:9:14
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  code: 'service_lifecycle_signature_policy_invalid',
+  stage: 'command_normalization',
+  path: '/signaturePolicy',
+  detail: {}
+}
+
+Node.js v24.22.3

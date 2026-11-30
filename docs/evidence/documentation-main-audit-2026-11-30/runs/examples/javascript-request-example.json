@@ -1,0 +1,14 @@
+{
+  "name": "javascript-request-example",
+  "command": [
+    "node",
+    "examples/js-request-binding-deployment/run-js-request-binding-deployment.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796026600.7110271,
+  "timeoutSeconds": 180,
+  "exitCode": 1,
+  "durationSeconds": 6.858,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/javascript-request-example.log"
+}

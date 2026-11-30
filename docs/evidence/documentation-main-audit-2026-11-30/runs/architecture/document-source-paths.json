@@ -1,0 +1,3547 @@
+[
+  {
+    "path": "architecture/INDEX.md",
+    "lines": 181,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/bootstrap/control-plane-write-health-owner.js",
+        "document_line": 68,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/README.md",
+    "lines": 34,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/active-definitions-inventory.md",
+    "lines": 87,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/control-plane/node-lifecycle-publication.js",
+        "document_line": 19,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/lifecycle-controller.js",
+        "document_line": 19,
+        "exists": true
+      },
+      {
+        "path": "src/node/node-readiness-policy.js",
+        "document_line": 19,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/active-node-publication-snapshots.js",
+        "document_line": 20,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/active-node-projection.js",
+        "document_line": 20,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-acknowledgement.js",
+        "document_line": 20,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-candidate-derivation.js",
+        "document_line": 20,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/publication-active-gate-handoff-contract-evidence.js",
+        "document_line": 20,
+        "exists": true
+      },
+      {
+        "path": "src/diagnostics/topology-convergence-active-gate-normalizers.js",
+        "document_line": 21,
+        "exists": true
+      },
+      {
+        "path": "src/diagnostics/topology-convergence-normalizers.js",
+        "document_line": 21,
+        "exists": true
+      },
+      {
+        "path": "src/diagnostics/topology-convergence-graph.js",
+        "document_line": 21,
+        "exists": true
+      },
+      {
+        "path": "src/diagnostics/topology-convergence-edge-resolvers.js",
+        "document_line": 21,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-active-gate-reconcile.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/publication-active-gate-handoff-contract-evidence.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/diagnostics/topology-convergence-graph.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-methods.js",
+        "document_line": 47,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-cache-methods.js",
+        "document_line": 50,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner.js",
+        "document_line": 57,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner.js",
+        "document_line": 59,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-cache-methods.js",
+        "document_line": 61,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-cache-methods.js",
+        "document_line": 70,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner-evidence-advance.js",
+        "document_line": 80,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner.js",
+        "document_line": 82,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/application-database-sessions.md",
+    "lines": 280,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/index.js",
+        "document_line": 12,
+        "exists": true
+      },
+      {
+        "path": "src/index.js",
+        "document_line": 15,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-statement-execution.js",
+        "document_line": 26,
+        "exists": true
+      },
+      {
+        "path": "src/entrypoint-runtime-admin-composition.js",
+        "document_line": 29,
+        "exists": true
+      },
+      {
+        "path": "src/lagrange-runtime-startup.js",
+        "document_line": 32,
+        "exists": true
+      },
+      {
+        "path": "src/entrypoint-runtime-shutdown-lifecycle.js",
+        "document_line": 33,
+        "exists": true
+      },
+      {
+        "path": "src/public-api.js",
+        "document_line": 36,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-statement-execution.js",
+        "document_line": 75,
+        "exists": true
+      },
+      {
+        "path": "src/entrypoint-runtime-admin-composition.js",
+        "document_line": 76,
+        "exists": true
+      },
+      {
+        "path": "src/lagrange-runtime-startup.js",
+        "document_line": 77,
+        "exists": true
+      },
+      {
+        "path": "src/entrypoint-runtime-shutdown-lifecycle.js",
+        "document_line": 78,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-statement-execution.js",
+        "document_line": 79,
+        "exists": true
+      },
+      {
+        "path": "src/public-api.js",
+        "document_line": 80,
+        "exists": true
+      },
+      {
+        "path": "test/release/public-api-side-effect-boundary.test.js",
+        "document_line": 80,
+        "exists": true
+      },
+      {
+        "path": "src/query/distributed/distributed-transaction-protocol.js",
+        "document_line": 128,
+        "exists": true
+      },
+      {
+        "path": "src/query/application-database-result.js",
+        "document_line": 142,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/bootstrap.md",
+    "lines": 334,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/bootstrap/boot-incarnation-owner.js",
+        "document_line": 30,
+        "exists": true
+      },
+      {
+        "path": "src/entrypoint-runtime-admin-composition.js",
+        "document_line": 262,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/node-joining-constants.js",
+        "document_line": 293,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/active-gate-convergence.md",
+    "lines": 478,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/rebalancer/operation-workflow-owner-ports.js",
+        "document_line": 167,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-active-gate-reconcile.js",
+        "document_line": 173,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/publication-active-gate-handoff-contract-evidence.js",
+        "document_line": 179,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-authoritative-read-witness.js",
+        "document_line": 185,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-system-table-gateway-read-dispatch.js",
+        "document_line": 191,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-system-table-gateway-read-strategies.js",
+        "document_line": 197,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner.js",
+        "document_line": 203,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-publications-leadership.js",
+        "document_line": 209,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-coordinator-reconcile.js",
+        "document_line": 215,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner-evidence-advance.js",
+        "document_line": 221,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-cache-methods.js",
+        "document_line": 227,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-methods.js",
+        "document_line": 233,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery.js",
+        "document_line": 239,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-cache-methods.js",
+        "document_line": 245,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-control-snapshot-active-gate-handoff-projection.js",
+        "document_line": 251,
+        "exists": true
+      },
+      {
+        "path": "test/model/active-gate/model.js",
+        "document_line": 270,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-workflow-owner-ports.js",
+        "document_line": 368,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-active-gate-reconcile.js",
+        "document_line": 369,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/publication-active-gate-handoff-contract-evidence.js",
+        "document_line": 370,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-authoritative-read-witness.js",
+        "document_line": 371,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-publications-leadership.js",
+        "document_line": 372,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-system-table-gateway-read-dispatch.js",
+        "document_line": 373,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-system-table-gateway-read-strategies.js",
+        "document_line": 374,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-coordinator-reconcile.js",
+        "document_line": 375,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner.js",
+        "document_line": 376,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-snapshot-owner-evidence-advance.js",
+        "document_line": 377,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery.js",
+        "document_line": 378,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-methods.js",
+        "document_line": 379,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-discovery-repair-cache-methods.js",
+        "document_line": 380,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-control-snapshot-active-gate-handoff-projection.js",
+        "document_line": 381,
+        "exists": true
+      },
+      {
+        "path": "test/shards/impact-contracts.json",
+        "document_line": 395,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-active-gate-reconcile.js",
+        "document_line": 404,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/publication-active-gate-handoff-contract-evidence.js",
+        "document_line": 408,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/authority-and-recovery.md",
+    "lines": 413,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/node/replica-handler-release-recovery.js",
+        "document_line": 49,
+        "exists": true
+      },
+      {
+        "path": "src/node/replica-handler-participant-release.js",
+        "document_line": 55,
+        "exists": true
+      },
+      {
+        "path": "scripts/participant-release-completion-audit.js",
+        "document_line": 64,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-owner-fact-read.js",
+        "document_line": 161,
+        "exists": true
+      },
+      {
+        "path": "src/query/query-executor-partition-routing-candidates.js",
+        "document_line": 209,
+        "exists": true
+      },
+      {
+        "path": "src/query/query-executor-self-leader-term-floor.js",
+        "document_line": 210,
+        "exists": true
+      },
+      {
+        "path": "test/query/self-published-leader-term-fenced-peer-probing.test.js",
+        "document_line": 212,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-runtime-tuning.js",
+        "document_line": 226,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-group-constants.js",
+        "document_line": 227,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-runtime-owner-constants.js",
+        "document_line": 232,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-current-authority.js",
+        "document_line": 235,
+        "exists": true
+      },
+      {
+        "path": "test/cdc/cdc-owner-fact-queued-successor-acceptance.test.js",
+        "document_line": 238,
+        "exists": true
+      },
+      {
+        "path": "test/cdc/cdc-owner-fact-receiver-read-point.test.js",
+        "document_line": 246,
+        "exists": true
+      },
+      {
+        "path": "test/cdc/cdc-leader-required-fresh-leader-absence.test.js",
+        "document_line": 249,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/core-system-logic.md",
+    "lines": 307,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/control-plane/owner-contract-outcome.js",
+        "document_line": 126,
+        "exists": true
+      },
+      {
+        "path": "src/workflow/owner-key-reconcile-queue.js",
+        "document_line": 132,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/read-model-contract.js",
+        "document_line": 138,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-readiness-snapshot-store.js",
+        "document_line": 144,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-readiness-service.js",
+        "document_line": 150,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/owners/startup-runtime-handoff-owner.js",
+        "document_line": 156,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/message-group-committed-learner-origin.md",
+    "lines": 272,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/raft/raft-rs-committed-membership-read.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-membership-administration.js",
+        "document_line": 54,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/committed-membership-census.test.js",
+        "document_line": 63,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/committed-membership-census.test.js",
+        "document_line": 70,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/committed-membership-census.test.js",
+        "document_line": 86,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/message-group-learner-delivery-lifetime.md",
+    "lines": 205,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/transport/message-router-connection-authority.js",
+        "document_line": 47,
+        "exists": true
+      },
+      {
+        "path": "src/message-group/message-group-consensus-port.js",
+        "document_line": 53,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/message-group-membership-semantic-port.test.js",
+        "document_line": 62,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/message-group-membership-semantic-port.test.js",
+        "document_line": 69,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/message-group-membership-semantic-port.test.js",
+        "document_line": 85,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/message-group-learner-outcome-recording.md",
+    "lines": 285,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/rebalancer/replica-operation-repository.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-committed-membership-read.js",
+        "document_line": 54,
+        "exists": true
+      },
+      {
+        "path": "test/integration/message-group-learner-promotion-recording-guards.integration.test.js",
+        "document_line": 63,
+        "exists": true
+      },
+      {
+        "path": "test/integration/message-group-learner-promotion-recording-guards.integration.test.js",
+        "document_line": 70,
+        "exists": true
+      },
+      {
+        "path": "test/integration/message-group-learner-promotion-recording-guards.integration.test.js",
+        "document_line": 86,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/message-group-learner-promotion.md",
+    "lines": 233,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/rebalancer/replica-operation-repository.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-committed-membership-read.js",
+        "document_line": 54,
+        "exists": true
+      },
+      {
+        "path": "test/integration/message-group-learner-promotion.integration.test.js",
+        "document_line": 63,
+        "exists": true
+      },
+      {
+        "path": "test/integration/message-group-learner-promotion.integration.test.js",
+        "document_line": 70,
+        "exists": true
+      },
+      {
+        "path": "test/integration/message-group-learner-promotion-selection-guards.integration.test.js",
+        "document_line": 86,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/message-group-registered-learner-read.md",
+    "lines": 363,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/node/message-group-service-handler.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/replica-operation-repository.js",
+        "document_line": 54,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/committed-membership-census.test.js",
+        "document_line": 63,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/committed-membership-census.test.js",
+        "document_line": 70,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/committed-membership-census.test.js",
+        "document_line": 86,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/quest-lifecycle.md",
+    "lines": 301,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "scripts/solve.js",
+        "document_line": 109,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/store.js",
+        "document_line": 115,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/schema.js",
+        "document_line": 121,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/probes.js",
+        "document_line": 127,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/guards.js",
+        "document_line": 133,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/commands.js",
+        "document_line": 139,
+        "exists": true
+      },
+      {
+        "path": "scripts/check-system-contracts.js",
+        "document_line": 153,
+        "exists": true
+      },
+      {
+        "path": "test/solve/commands.test.js",
+        "document_line": 168,
+        "exists": true
+      },
+      {
+        "path": "test/solve/store.test.js",
+        "document_line": 168,
+        "exists": true
+      },
+      {
+        "path": "test/solve/probes.test.js",
+        "document_line": 168,
+        "exists": true
+      },
+      {
+        "path": "test/solve/guards.test.js",
+        "document_line": 168,
+        "exists": true
+      },
+      {
+        "path": "test/solve/commands.test.js",
+        "document_line": 184,
+        "exists": true
+      },
+      {
+        "path": "test/solve/probes.test.js",
+        "document_line": 184,
+        "exists": true
+      },
+      {
+        "path": "test/solve/commands.test.js",
+        "document_line": 191,
+        "exists": true
+      },
+      {
+        "path": "test/solve/guards.test.js",
+        "document_line": 198,
+        "exists": true
+      },
+      {
+        "path": "test/solve/store.test.js",
+        "document_line": 205,
+        "exists": true
+      },
+      {
+        "path": "test/solve/commands.test.js",
+        "document_line": 205,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve.js",
+        "document_line": 258,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/commands.js",
+        "document_line": 258,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/store.js",
+        "document_line": 259,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/schema.js",
+        "document_line": 260,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/probes.js",
+        "document_line": 261,
+        "exists": true
+      },
+      {
+        "path": "scripts/solve/guards.js",
+        "document_line": 262,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/readiness-handoff-liveness.md",
+    "lines": 193,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/bootstrap/owners/startup-runtime-handoff-owner.js",
+        "document_line": 75,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/shared/startup-sql-runtime-handoff.js",
+        "document_line": 81,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/shared/local-query-transport-readiness.js",
+        "document_line": 87,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/read-model-contract.js",
+        "document_line": 93,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/contracts/rolling-restart-rebalancer-handoff.md",
+    "lines": 151,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/rebalancer/operation-workflow-owner-ports.js",
+        "document_line": 58,
+        "exists": true
+      },
+      {
+        "path": "test/model/active-gate/model.js",
+        "document_line": 77,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-workflow-owner-ports.js",
+        "document_line": 136,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/control-plane.md",
+    "lines": 415,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/workflow/owner-key-reconcile-queue.js",
+        "document_line": 25,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/membership-publication-active-gate-reconcile.js",
+        "document_line": 42,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/node-liveness-semantic-projection.js",
+        "document_line": 71,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/invariant-engine.js",
+        "document_line": 110,
+        "exists": true
+      },
+      {
+        "path": "src/invariants/invariant-catalog.js",
+        "document_line": 127,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/failure-class-registry.js",
+        "document_line": 131,
+        "exists": true
+      },
+      {
+        "path": "src/cache/cdc-table-policy.js",
+        "document_line": 182,
+        "exists": true
+      },
+      {
+        "path": "src/cache/cache-constants.js",
+        "document_line": 183,
+        "exists": true
+      },
+      {
+        "path": "src/constants/node-state.js",
+        "document_line": 325,
+        "exists": true
+      },
+      {
+        "path": "src/constants/states.js",
+        "document_line": 344,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/node-lifecycle-publication.js",
+        "document_line": 352,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/heartbeat-service.js",
+        "document_line": 373,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/lease-service.js",
+        "document_line": 374,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/endpoint-service.js",
+        "document_line": 375,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/replica-dispatch-service.js",
+        "document_line": 376,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/current-owner-maps.md",
+    "lines": 618,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/rebalancer/effective-placement-serial-priority-planner.js",
+        "document_line": 75,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-lifecycle.js",
+        "document_line": 105,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-progress-store.js",
+        "document_line": 107,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-progress-events.js",
+        "document_line": 109,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-progress-observer.js",
+        "document_line": 111,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-workflow-owner-adapter.js",
+        "document_line": 113,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-workflow-owner-effects.js",
+        "document_line": 115,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-workflow-owner-ports.js",
+        "document_line": 117,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/operation-workflow-owner-evidence.js",
+        "document_line": 119,
+        "exists": true
+      },
+      {
+        "path": "src/query/schema-provisioning-job-owner.js",
+        "document_line": 170,
+        "exists": true
+      },
+      {
+        "path": "src/query/canonical-leader-routing.js",
+        "document_line": 184,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/priority-recovery-completion.js",
+        "document_line": 193,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/priority-recovery-snapshot.js",
+        "document_line": 197,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/priority-recovery-observation-snapshot.js",
+        "document_line": 216,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/priority-recovery-snapshot.js",
+        "document_line": 239,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/owner-contract-outcome.js",
+        "document_line": 272,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/control-plane-write-health-owner.js",
+        "document_line": 303,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/startup-workflow-store.js",
+        "document_line": 317,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/startup-authority-snapshot-owner.js",
+        "document_line": 332,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/owners/startup-runtime-handoff-owner.js",
+        "document_line": 345,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/priority-recovery-snapshot.js",
+        "document_line": 358,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/rebalancer-planning-gate-methods.js",
+        "document_line": 415,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/replica-dispatch-service-dispatch-observation-methods.js",
+        "document_line": 436,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/benchmark-partition-convergence.js",
+        "document_line": 526,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/benchmark-partition-convergence.js",
+        "document_line": 538,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/load-node-availability.js",
+        "document_line": 546,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/assertions-consistency-checks.js",
+        "document_line": 560,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/publication-evidence-replay.js",
+        "document_line": 575,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/effective-placement-serial-priority-planner.js",
+        "document_line": 593,
+        "exists": true
+      },
+      {
+        "path": "src/transport/node-address-resolution.js",
+        "document_line": 600,
+        "exists": true
+      },
+      {
+        "path": "test/control-plane/node-lifecycle-publication.test.js",
+        "document_line": 606,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/images-distributed-public-seam.md",
+    "lines": 249,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/service/call-selector-parameter-contract.js",
+        "document_line": 128,
+        "exists": true
+      },
+      {
+        "path": "test/integration/public-application-database-multinode.integration.test.js",
+        "document_line": 163,
+        "exists": true
+      },
+      {
+        "path": "test/integration/public-application-database-transaction-facade.integration.test.js",
+        "document_line": 164,
+        "exists": true
+      },
+      {
+        "path": "test/partition/partition-participant-transaction-apply.test.js",
+        "document_line": 164,
+        "exists": true
+      },
+      {
+        "path": "test/integration/public-binding-cell-invocation-seam.integration.test.js",
+        "document_line": 165,
+        "exists": true
+      },
+      {
+        "path": "test/integration/call-cell-public-outcome-adversarial.integration.test.js",
+        "document_line": 166,
+        "exists": true
+      },
+      {
+        "path": "test/service/call-cell-public-outcome.test.js",
+        "document_line": 166,
+        "exists": true
+      },
+      {
+        "path": "test/release/public-consumer-contract-ratchet.test.js",
+        "document_line": 167,
+        "exists": true
+      },
+      {
+        "path": "test/integration/public-consumer-contract-ratchet.integration.test.js",
+        "document_line": 167,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/scenarios/public-seam-durability.js",
+        "document_line": 168,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/single-path-partition-cutover.test.js",
+        "document_line": 168,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-participant-transaction-apply.js",
+        "document_line": 198,
+        "exists": true
+      },
+      {
+        "path": "test/bootstrap/fresh-join-via-non-seed-node.integration.test.js",
+        "document_line": 233,
+        "exists": true
+      },
+      {
+        "path": "test/raft/raft-rs-backend/single-path-partition-cutover.test.js",
+        "document_line": 246,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/lagrange-kernel-platform-api-v0.md",
+    "lines": 15,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/lagrange-service-manifest.md",
+    "lines": 118,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/service/external-service-manifest.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/lagrange-service-registry.md",
+    "lines": 134,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/service/service-lifecycle-command-owner.js",
+        "document_line": 50,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/owners/deployment-binding-owner.js",
+        "document_line": 51,
+        "exists": true
+      },
+      {
+        "path": "src/service/installable-service-artifact-resolver.js",
+        "document_line": 53,
+        "exists": true
+      },
+      {
+        "path": "src/service/service-local-oci-layout-builder.js",
+        "document_line": 72,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/owners/service-install-catalog-owner.js",
+        "document_line": 78,
+        "exists": true
+      },
+      {
+        "path": "src/service/service-installation-reconciler.js",
+        "document_line": 102,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/live-query-data-plane.md",
+    "lines": 255,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/minimal-deployment-surface.md",
+    "lines": 259,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/runtime/sql-query-loop-parallel-reduce.js",
+        "document_line": 142,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/models/README.md",
+    "lines": 35,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/models/alloy/README.md",
+    "lines": 39,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/native-oci-call-cells.md",
+    "lines": 447,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/oci-runtime-host-contract.md",
+    "lines": 28,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/operational-appendices.md",
+    "lines": 107,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/test-helpers/test-timeout-constants.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-config.js",
+        "document_line": 43,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-source-client.js",
+        "document_line": 44,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-source-query.js",
+        "document_line": 46,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-naming.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-planner.js",
+        "document_line": 50,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-k8s-reconciler.js",
+        "document_line": 52,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-controller.js",
+        "document_line": 54,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-leader-election.js",
+        "document_line": 56,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-metrics.js",
+        "document_line": 58,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/endpoint-sync-k8s-client.js",
+        "document_line": 60,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/service-discovery-catalog.js",
+        "document_line": 62,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/overview.md",
+    "lines": 286,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/workflow/owner-key-reconcile-queue.js",
+        "document_line": 159,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/timeout-budget.js",
+        "document_line": 196,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/peer-address-resolution.md",
+    "lines": 79,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/node/node-service.js",
+        "document_line": 16,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/owners/nodes-owner.js",
+        "document_line": 16,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/heartbeat-service-publication-methods.js",
+        "document_line": 18,
+        "exists": true
+      },
+      {
+        "path": "src/transport/node-address-resolution.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/transport/message-router-connection-close-reconnect.js",
+        "document_line": 44,
+        "exists": true
+      },
+      {
+        "path": "src/transport/message-router-connection-authority.js",
+        "document_line": 49,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/phases/connect-websocket-phase.js",
+        "document_line": 55,
+        "exists": true
+      },
+      {
+        "path": "test/transport/message-router-endpoint-address-change-redial.test.js",
+        "document_line": 58,
+        "exists": true
+      },
+      {
+        "path": "test/bootstrap/mesh-reconcile-terminal-revive.test.js",
+        "document_line": 60,
+        "exists": true
+      },
+      {
+        "path": "test/transport/node-address-resolution.test.js",
+        "document_line": 71,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/postgres-locking-reads.md",
+    "lines": 193,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/query/sql-query-engine-select-execution.js",
+        "document_line": 14,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-locking-read-grammar.js",
+        "document_line": 16,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-locking-read-execution.js",
+        "document_line": 18,
+        "exists": true
+      },
+      {
+        "path": "src/query/distributed/distributed-transaction-decision-protocol.js",
+        "document_line": 104,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/postgres-wire.md",
+    "lines": 391,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/admin/admin-auth-middleware.js",
+        "document_line": 176,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-quota-enforcer.js",
+        "document_line": 178,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-audit-context.js",
+        "document_line": 180,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-command-metrics.js",
+        "document_line": 182,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-trace-context.js",
+        "document_line": 184,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-audit-queries.js",
+        "document_line": 186,
+        "exists": true
+      },
+      {
+        "path": "src/query/internal-sql-adapter.js",
+        "document_line": 239,
+        "exists": true
+      },
+      {
+        "path": "src/query/pg/postgres-wire-adapter.js",
+        "document_line": 241,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-request.js",
+        "document_line": 244,
+        "exists": true
+      },
+      {
+        "path": "src/query/pg/pg-translate.js",
+        "document_line": 295,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/process-data-affinity.md",
+    "lines": 282,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/process-partitioning.md",
+    "lines": 422,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/partition/key-range-manager.js",
+        "document_line": 53,
+        "exists": true
+      },
+      {
+        "path": "src/query/partition-resolver.js",
+        "document_line": 79,
+        "exists": true
+      },
+      {
+        "path": "src/query/partition-resolver.js",
+        "document_line": 123,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-boundary-representation.js",
+        "document_line": 124,
+        "exists": true
+      },
+      {
+        "path": "src/query/partition-resolver-key-conditions.js",
+        "document_line": 125,
+        "exists": true
+      },
+      {
+        "path": "src/partition/split-key-comparator.js",
+        "document_line": 126,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-write-traffic.js",
+        "document_line": 191,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/process-rebalancing.md",
+    "lines": 289,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "architecture/process-replication.md",
+    "lines": 400,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/partition/partition-service-core-base.js",
+        "document_line": 19,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-snapshot-cadence.js",
+        "document_line": 111,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-checkpoint-store.js",
+        "document_line": 117,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-application-content.js",
+        "document_line": 118,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-compaction.js",
+        "document_line": 122,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-catchup.js",
+        "document_line": 125,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-install.js",
+        "document_line": 126,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-write-kernel.js",
+        "document_line": 173,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-service-raft-write-commit.js",
+        "document_line": 183,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-service-learner-promotion-methods.js",
+        "document_line": 312,
+        "exists": true
+      },
+      {
+        "path": "src/raft/learner-promotion-progress.js",
+        "document_line": 313,
+        "exists": true
+      },
+      {
+        "path": "src/node/replica-handler-committed-membership-methods.js",
+        "document_line": 319,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/process-request-routing.md",
+    "lines": 261,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/query/query-executor-partition-delivery.js",
+        "document_line": 96,
+        "exists": true
+      },
+      {
+        "path": "src/query/query-executor-partition-routing-candidates.js",
+        "document_line": 97,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/query-runtime.md",
+    "lines": 191,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/query/runtime-runner.js",
+        "document_line": 37,
+        "exists": true
+      },
+      {
+        "path": "src/query/nested-call-classifier.js",
+        "document_line": 49,
+        "exists": true
+      },
+      {
+        "path": "src/query/distributed/exchange-manager.js",
+        "document_line": 130,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/query-budget-constants.js",
+        "document_line": 151,
+        "exists": true
+      },
+      {
+        "path": "src/query/distributed/coordinator-merge-session.js",
+        "document_line": 181,
+        "exists": true
+      },
+      {
+        "path": "src/query/distributed/coordinator-merge-process.js",
+        "document_line": 182,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-value-codec.js",
+        "document_line": 186,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-value-presentation.js",
+        "document_line": 187,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-table-definition.js",
+        "document_line": 189,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/readiness-and-owner-contracts.md",
+    "lines": 248,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/control-plane/owner-contract-outcome.js",
+        "document_line": 106,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/rebalance.md",
+    "lines": 350,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/config/config-constants.js",
+        "document_line": 40,
+        "exists": true
+      },
+      {
+        "path": "src/raft/constants.js",
+        "document_line": 41,
+        "exists": true
+      },
+      {
+        "path": "src/config/config-constants.js",
+        "document_line": 45,
+        "exists": true
+      },
+      {
+        "path": "src/raft/constants.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "src/raft/constants.js",
+        "document_line": 51,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-runtime-tuning.js",
+        "document_line": 53,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-durable-store.js",
+        "document_line": 66,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-durable-store.js",
+        "document_line": 69,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-checkpoint-constants.js",
+        "document_line": 77,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-checkpoint-format.js",
+        "document_line": 78,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-checkpoint-store.js",
+        "document_line": 79,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-application-content.js",
+        "document_line": 80,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-install.js",
+        "document_line": 81,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-install-constants.js",
+        "document_line": 82,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-transfer.js",
+        "document_line": 84,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-transfer-constants.js",
+        "document_line": 84,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-transfer-receiver.js",
+        "document_line": 85,
+        "exists": true
+      },
+      {
+        "path": "src/transport/bulk-transfer-channel.js",
+        "document_line": 86,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-catchup.js",
+        "document_line": 87,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-retention.js",
+        "document_line": 88,
+        "exists": true
+      },
+      {
+        "path": "src/raft/snapshot-compaction.js",
+        "document_line": 89,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-snapshot-witness.js",
+        "document_line": 89,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-snapshot-cadence.js",
+        "document_line": 93,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/rebalancer-constants.js",
+        "document_line": 128,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/rebalancer-constants.js",
+        "document_line": 130,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/rebalancer-constants.js",
+        "document_line": 139,
+        "exists": true
+      },
+      {
+        "path": "src/constants/service.js",
+        "document_line": 164,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-table-routing-methods.js",
+        "document_line": 172,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-select-execution.js",
+        "document_line": 176,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/placement-owner-decision.js",
+        "document_line": 181,
+        "exists": true
+      },
+      {
+        "path": "src/config/config-constants.js",
+        "document_line": 284,
+        "exists": true
+      },
+      {
+        "path": "src/config/config-constants.js",
+        "document_line": 287,
+        "exists": true
+      },
+      {
+        "path": "src/config/config-constants.js",
+        "document_line": 290,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/runtime-components.md",
+    "lines": 385,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/admin/admin-websocket-api-base.js",
+        "document_line": 57,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-test-run-service.js",
+        "document_line": 78,
+        "exists": true
+      },
+      {
+        "path": "scripts/start-test-run-dashboard.js",
+        "document_line": 79,
+        "exists": true
+      },
+      {
+        "path": "src/cache/system-table-cache-row-merge.js",
+        "document_line": 162,
+        "exists": true
+      },
+      {
+        "path": "src/cache/system-table-cache.js",
+        "document_line": 162,
+        "exists": true
+      },
+      {
+        "path": "src/message-group/cdc-handler.js",
+        "document_line": 185,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/bootstrap-cache-hydration-applier.js",
+        "document_line": 186,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/node-joining-cdc-subscription-and-backfill.js",
+        "document_line": 187,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/phases/query-system-state-phase.js",
+        "document_line": 188,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/phases/create-message-group-phase.js",
+        "document_line": 190,
+        "exists": true
+      },
+      {
+        "path": "src/node/replica-handler-create-status-methods.js",
+        "document_line": 192,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-service-metadata-delivery-methods.js",
+        "document_line": 193,
+        "exists": true
+      },
+      {
+        "path": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
+        "document_line": 195,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/control-plane-system-table-gateway-cache-reconciliation.js",
+        "document_line": 196,
+        "exists": true
+      },
+      {
+        "path": "src/cache/system-table-cache-row-preview.js",
+        "document_line": 199,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-cdc-generator.js",
+        "document_line": 233,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/runtime-driver-registry.js",
+        "document_line": 257,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/service-runtime-lifecycle.js",
+        "document_line": 263,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/wasm-service-replica.js",
+        "document_line": 287,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/wasm-service-lifecycle.js",
+        "document_line": 288,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/wasm-component-driver.js",
+        "document_line": 294,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/wasi-component-cell-runtime.js",
+        "document_line": 295,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/meta-service-factory.js",
+        "document_line": 301,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/meta-service-lifecycle.js",
+        "document_line": 303,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/meta-service-router.js",
+        "document_line": 306,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/meta-command-handlers.js",
+        "document_line": 307,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/meta-validation-pipeline.js",
+        "document_line": 311,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/meta-write-executor.js",
+        "document_line": 313,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/operation-lifecycle.js",
+        "document_line": 315,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/operation-stream.js",
+        "document_line": 317,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-meta-command-handlers.js",
+        "document_line": 325,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-meta-delegator.js",
+        "document_line": 329,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-meta-endpoint-builder.js",
+        "document_line": 333,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-api-adapter.js",
+        "document_line": 334,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-deprecation.js",
+        "document_line": 337,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-mutation-guard.js",
+        "document_line": 338,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/runtime-contracts.md",
+    "lines": 628,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/partition/partition-service-metadata-mutation-helpers.js",
+        "document_line": 307,
+        "exists": true
+      },
+      {
+        "path": "src/message-group/message-group-service-metadata-publication.js",
+        "document_line": 308,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/runtime-lifecycle.md",
+    "lines": 431,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/control-plane/read-model-contract.js",
+        "document_line": 238,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/wasm-service-replica.js",
+        "document_line": 356,
+        "exists": true
+      },
+      {
+        "path": "src/wasm-service/wasm-service-lifecycle.js",
+        "document_line": 357,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/wasm-component-driver.js",
+        "document_line": 364,
+        "exists": true
+      },
+      {
+        "path": "src/runtime/wasi-component-cell-runtime.js",
+        "document_line": 365,
+        "exists": true
+      },
+      {
+        "path": "src/constants/metrics-constants.js",
+        "document_line": 391,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/service-control-transport.md",
+    "lines": 101,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/query/service-lifecycle-sql-contract.js",
+        "document_line": 55,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "architecture/system-model.md",
+    "lines": 534,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/bootstrap/control-plane-write-health-owner.js",
+        "document_line": 480,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/INDEX.md",
+    "lines": 69,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/address/INDEX.md",
+    "lines": 12,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/admin/INDEX.md",
+    "lines": 94,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/admin/static/INDEX.md",
+    "lines": 6,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/authoring/INDEX.md",
+    "lines": 14,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/boot/INDEX.md",
+    "lines": 10,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/bootstrap/INDEX.md",
+    "lines": 112,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/bootstrap/README.md",
+    "lines": 67,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/bootstrap/boot-incarnation-owner.js",
+        "document_line": 6,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/rejoin-hints.js",
+        "document_line": 9,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/boot-incarnation-owner.js",
+        "document_line": 13,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/rejoin-hints.js",
+        "document_line": 17,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/seed-retained-foundation.js",
+        "document_line": 20,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/seed-retained-effects.js",
+        "document_line": 21,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/boot-incarnation-owner.js",
+        "document_line": 31,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/boot-incarnation-contract.js",
+        "document_line": 32,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/bootstrap-service.js",
+        "document_line": 34,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/seed-retained-foundation.js",
+        "document_line": 35,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/seed-retained-effects.js",
+        "document_line": 36,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/bootstrap-api.js",
+        "document_line": 38,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/node-joining-service.js",
+        "document_line": 39,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/join-readiness-evaluator.js",
+        "document_line": 40,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/control-plane-write-health-owner.js",
+        "document_line": 41,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/rejoin-hints.js",
+        "document_line": 43,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/system-table-schemas-constants.js",
+        "document_line": 45,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/boot-incarnation-owner.js",
+        "document_line": 51,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/rejoin-hints.js",
+        "document_line": 52,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/bootstrap/owners/INDEX.md",
+    "lines": 56,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/bootstrap/phases/INDEX.md",
+    "lines": 28,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/bootstrap/pipeline/INDEX.md",
+    "lines": 12,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/bootstrap/shared/INDEX.md",
+    "lines": 52,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cache/INDEX.md",
+    "lines": 27,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cdc/INDEX.md",
+    "lines": 58,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cdc/write-router/INDEX.md",
+    "lines": 10,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cli/COMMAND_REFERENCE.md",
+    "lines": 163,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/cli/index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cli/INDEX.md",
+    "lines": 38,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cli/README.md",
+    "lines": 84,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/cli/bin/lagrange-admin.js",
+        "document_line": 14,
+        "exists": true
+      },
+      {
+        "path": "src/cli/bin/lagrange-admin.js",
+        "document_line": 15,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cli/USER_GUIDE.md",
+    "lines": 145,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "src/cli/bin/INDEX.md",
+    "lines": 10,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cli/core/INDEX.md",
+    "lines": 33,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cli/sql/INDEX.md",
+    "lines": 18,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/cli/views/INDEX.md",
+    "lines": 23,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/config/INDEX.md",
+    "lines": 21,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/constants/INDEX.md",
+    "lines": 48,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/constants/README.md",
+    "lines": 96,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/constants/messages.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/constants/tables.js",
+        "document_line": 23,
+        "exists": true
+      },
+      {
+        "path": "src/raft/constants.js",
+        "document_line": 24,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-constants.js",
+        "document_line": 25,
+        "exists": true
+      },
+      {
+        "path": "src/policy/policy-constants.js",
+        "document_line": 26,
+        "exists": true
+      },
+      {
+        "path": "src/bootstrap/bootstrap-constants.js",
+        "document_line": 27,
+        "exists": true
+      },
+      {
+        "path": "src/config/listener-port-model.js",
+        "document_line": 29,
+        "exists": true
+      },
+      {
+        "path": "src/constants/index.js",
+        "document_line": 32,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/control-plane/INDEX.md",
+    "lines": 273,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/control-plane/README.md",
+    "lines": 46,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "src/control-plane/owners/INDEX.md",
+    "lines": 41,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/debug/INDEX.md",
+    "lines": 13,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/debug-runtime/INDEX.md",
+    "lines": 35,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/diagnostics/INDEX.md",
+    "lines": 50,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      },
+      {
+        "path": "src/index.js",
+        "document_line": 34,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/function/INDEX.md",
+    "lines": 11,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/hlc/INDEX.md",
+    "lines": 13,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/index-management/INDEX.md",
+    "lines": 28,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/invariants/INDEX.md",
+    "lines": 11,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/live-query/INDEX.md",
+    "lines": 19,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/logging/INDEX.md",
+    "lines": 21,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/message-group/INDEX.md",
+    "lines": 46,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/migration/INDEX.md",
+    "lines": 16,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/node/INDEX.md",
+    "lines": 119,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/partition/INDEX.md",
+    "lines": 204,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/partition/README.md",
+    "lines": 66,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/raft/raft-rs-runtime-owner.js",
+        "document_line": 16,
+        "exists": true
+      },
+      {
+        "path": "src/raft/raft-rs-durable-store.js",
+        "document_line": 18,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/policy/INDEX.md",
+    "lines": 14,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/query/INDEX.md",
+    "lines": 154,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-value-codec.js",
+        "document_line": 137,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/query/README.md",
+    "lines": 70,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/query/sql-query-engine-statement-admission.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-parser-schema-mutation-methods.js",
+        "document_line": 23,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-statement-admission.js",
+        "document_line": 24,
+        "exists": true
+      },
+      {
+        "path": "src/partition/partition-transaction-determinism.js",
+        "document_line": 25,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-transaction-persistence-methods.js",
+        "document_line": 27,
+        "exists": true
+      },
+      {
+        "path": "src/query/distributed/distributed-transaction-coordinator.js",
+        "document_line": 28,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-statement-admission.js",
+        "document_line": 38,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-parser-schema-mutation-methods.js",
+        "document_line": 39,
+        "exists": true
+      },
+      {
+        "path": "src/query/sql-query-engine-transaction-persistence-methods.js",
+        "document_line": 41,
+        "exists": true
+      },
+      {
+        "path": "src/query/distributed/distributed-transaction-coordinator.js",
+        "document_line": 42,
+        "exists": true
+      },
+      {
+        "path": "src/query/query-executor.js",
+        "document_line": 44,
+        "exists": true
+      },
+      {
+        "path": "src/query/query-executor-partition-delivery.js",
+        "document_line": 45,
+        "exists": true
+      },
+      {
+        "path": "src/query/query-executor-partition-attempt-budget.js",
+        "document_line": 46,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/query/distributed/INDEX.md",
+    "lines": 55,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/query/pg/INDEX.md",
+    "lines": 19,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/raft/INDEX.md",
+    "lines": 104,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/random/INDEX.md",
+    "lines": 10,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/rebalancer/INDEX.md",
+    "lines": 294,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/rebalancer/README.md",
+    "lines": 78,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/rebalancer/rebalance-coordinator.js",
+        "document_line": 44,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/unified-rebalancer.js",
+        "document_line": 45,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/rebalance-coordinator-lifecycle.js",
+        "document_line": 47,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/rebalance-coordinator-operation-creation.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/unified-rebalancer-rebalance-loop.js",
+        "document_line": 49,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/unified-rebalancer-move-execution.js",
+        "document_line": 50,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/rebalance-coordinator.js",
+        "document_line": 66,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/unified-rebalancer.js",
+        "document_line": 67,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/runtime/INDEX.md",
+    "lines": 97,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/sea/INDEX.md",
+    "lines": 10,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/service/INDEX.md",
+    "lines": 81,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/service/adapters/INDEX.md",
+    "lines": 14,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/storage/INDEX.md",
+    "lines": 17,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/test-helpers/INDEX.md",
+    "lines": 22,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/test-helpers/worker/INDEX.md",
+    "lines": 12,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/threading/INDEX.md",
+    "lines": 13,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/time/INDEX.md",
+    "lines": 11,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/topology/INDEX.md",
+    "lines": 33,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/transport/INDEX.md",
+    "lines": 48,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/transport/README.md",
+    "lines": 52,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "src/utils/INDEX.md",
+    "lines": 25,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/wasm-service/INDEX.md",
+    "lines": 64,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "src/workflow/INDEX.md",
+    "lines": 27,
+    "generated": true,
+    "source_references": [
+      {
+        "path": "scripts/generate-source-owner-index.js",
+        "document_line": 4,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/bootstrap-readiness-probes.md",
+    "lines": 127,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/bootstrap/owners/bootstrap-readiness-lifecycle-source.js",
+        "document_line": 50,
+        "exists": true
+      },
+      {
+        "path": "src/control-plane/startup-authority-snapshot-owner.js",
+        "document_line": 51,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/admin-api-reference.md",
+    "lines": 237,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/admin/admin-websocket-api-base.js",
+        "document_line": 10,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-meta-command-handlers.js",
+        "document_line": 40,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-meta-delegator.js",
+        "document_line": 56,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-transaction-telemetry-answer.js",
+        "document_line": 123,
+        "exists": true
+      },
+      {
+        "path": "src/diagnostics/transaction-telemetry-collection.js",
+        "document_line": 126,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-websocket-api.js",
+        "document_line": 202,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-service-message-adapter.js",
+        "document_line": 232,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/adaptive-timing-resource-diagnostics-runbook.md",
+    "lines": 127,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "docs/runtime-resource-diagnostics.md",
+    "lines": 69,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "docs/latency-topology-operations.md",
+    "lines": 115,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/admin/admin-meta-command-handlers.js",
+        "document_line": 90,
+        "exists": true
+      },
+      {
+        "path": "src/admin/admin-websocket-api-base.js",
+        "document_line": 92,
+        "exists": true
+      },
+      {
+        "path": "src/topology/cdc-group-propagation-durable-delivery.js",
+        "document_line": 114,
+        "exists": true
+      },
+      {
+        "path": "src/topology/cdc-group-propagation-durable-plan.js",
+        "document_line": 115,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/storage-capacity-operations.md",
+    "lines": 204,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/rebalancer/storage-capacity-metrics.js",
+        "document_line": 91,
+        "exists": true
+      },
+      {
+        "path": "src/rebalancer/storage-capacity-constants.js",
+        "document_line": 104,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/listener-port-model.md",
+    "lines": 37,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "docs/convergence-donewhen-metric.md",
+    "lines": 146,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "test/distributed/config/convergence-sealed-bars.json",
+        "document_line": 10,
+        "exists": true
+      },
+      {
+        "path": "scripts/calibrate-machine.js",
+        "document_line": 49,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/config/convergence-sealed-bars.json",
+        "document_line": 88,
+        "exists": true
+      },
+      {
+        "path": "scripts/calibrate-machine.js",
+        "document_line": 134,
+        "exists": true
+      },
+      {
+        "path": "scripts/rolling-restart-stat-gate.sh",
+        "document_line": 135,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/execution-semantics.md",
+    "lines": 355,
+    "generated": false,
+    "source_references": []
+  },
+  {
+    "path": "docs/admin-test-run-landing.md",
+    "lines": 85,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "scripts/start-test-run-dashboard.js",
+        "document_line": 18,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/deterministic-directed-testing-plan.md",
+    "lines": 117,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "src/time/time-source.js",
+        "document_line": 21,
+        "exists": true
+      },
+      {
+        "path": "src/time/time-source.js",
+        "document_line": 21,
+        "exists": true
+      },
+      {
+        "path": "src/random/random-source.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/random/random-source.js",
+        "document_line": 22,
+        "exists": true
+      },
+      {
+        "path": "src/time/pct-scheduler.js",
+        "document_line": 23,
+        "exists": true
+      },
+      {
+        "path": "src/time/pct-scheduler.js",
+        "document_line": 23,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/virtual-network.js",
+        "document_line": 24,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/virtual-network.js",
+        "document_line": 24,
+        "exists": true
+      },
+      {
+        "path": "test/test-helpers/raft-rs-network-host.js",
+        "document_line": 25,
+        "exists": true
+      },
+      {
+        "path": "test/test-helpers/raft-rs-network-host.js",
+        "document_line": 25,
+        "exists": true
+      },
+      {
+        "path": "test/test-helpers/raft-rs-network-host.js",
+        "document_line": 38,
+        "exists": true
+      },
+      {
+        "path": "test/test-helpers/raft-rs-network-host.js",
+        "document_line": 38,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/pct-search.js",
+        "document_line": 38,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/deterministic-simulator.js",
+        "document_line": 39,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/deterministic-simulator.js",
+        "document_line": 39,
+        "exists": true
+      },
+      {
+        "path": "test/convergence/deterministic-convergence-harness.js",
+        "document_line": 40,
+        "exists": true
+      },
+      {
+        "path": "test/convergence/deterministic-convergence-harness.js",
+        "document_line": 40,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/wait-for-state.js",
+        "document_line": 42,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/wait-for-state.js",
+        "document_line": 42,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/in-run-invariant-monitor.js",
+        "document_line": 43,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/in-run-invariant-monitor.js",
+        "document_line": 43,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/topology-failure-gate-runner.js",
+        "document_line": 46,
+        "exists": true
+      },
+      {
+        "path": "test/rebalancer/operation-lifecycle-fold.property.test.js",
+        "document_line": 48,
+        "exists": true
+      },
+      {
+        "path": "test/closure/registry.json",
+        "document_line": 99,
+        "exists": true
+      },
+      {
+        "path": "test/closure/registry.json",
+        "document_line": 99,
+        "exists": true
+      },
+      {
+        "path": "scripts/run-closure-repro.js",
+        "document_line": 100,
+        "exists": true
+      },
+      {
+        "path": "scripts/run-closure-repro.js",
+        "document_line": 100,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/deterministic-repro-tier.md",
+    "lines": 62,
+    "generated": false,
+    "source_references": [
+      {
+        "path": "test/distributed/harness/virtual-network.js",
+        "document_line": 32,
+        "exists": true
+      },
+      {
+        "path": "test/test-helpers/raft-rs-network-host.js",
+        "document_line": 32,
+        "exists": true
+      },
+      {
+        "path": "test/distributed/harness/deterministic-simulator.js",
+        "document_line": 33,
+        "exists": true
+      },
+      {
+        "path": "scripts/run-closure-repro.js",
+        "document_line": 33,
+        "exists": true
+      },
+      {
+        "path": "test/convergence/deterministic-convergence-harness.js",
+        "document_line": 34,
+        "exists": true
+      },
+      {
+        "path": "test/partition/partition-service-hlc-monotonicity.test.js",
+        "document_line": 37,
+        "exists": true
+      },
+      {
+        "path": "test/hlc/hlc.test.js",
+        "document_line": 38,
+        "exists": true
+      },
+      {
+        "path": "test/closure/registry.json",
+        "document_line": 46,
+        "exists": true
+      }
+    ]
+  },
+  {
+    "path": "docs/distributed-playback-viewer.md",
+    "lines": 58,
+    "generated": false,
+    "source_references": []
+  }
+]

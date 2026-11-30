@@ -1,0 +1,19 @@
+{
+  "name": "example-offline-contract-tests",
+  "command": [
+    "node",
+    "--test",
+    "--test-concurrency=1",
+    "test/examples/lab-cluster-smoke.test.js",
+    "test/examples/movielens-capacity-runtime-adapters.test.js",
+    "test/examples/movielens-public-request-evidence-artifacts.test.js",
+    "test/examples/comparative-efficiency-movielens-public-request-workload.test.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027506.723297,
+  "timeoutSeconds": 120,
+  "exitCode": 0,
+  "durationSeconds": 4.889,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/example-offline-contract-tests.log"
+}

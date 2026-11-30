@@ -1,0 +1,25 @@
+{
+  "artifact": {
+    "digest": "sha256:6d0fb241644e3e556016694605aa4fd8b238f2e060765bd082ef2d7b13dcced5",
+    "media_type": "application/wasm",
+    "ref": "placeholder.invalid/pending-build:0",
+    "size_bytes": 553,
+    "type": "oci"
+  },
+  "exports": [
+    {
+      "interface": "request_v2",
+      "name": "handle-request"
+    },
+    {
+      "interface": "call_v2",
+      "name": "run"
+    }
+  ],
+  "name": "movie-ranking",
+  "runtime": {
+    "kind": "wasm_component"
+  },
+  "schema_version": 3,
+  "version": "0.1.0"
+}

@@ -1,5 +1,14 @@
 # Request Binding deployment
 
+## Component surface
+
+This is a low-level `request-cell` fixture: it exports `run` through the
+`request` interface and creates a schema-v2 Binding. Current main still admits
+this shape; the optional successor-only check is not enabled by the production
+bootstrap. It does not exercise the newer Fetch/Hono `service-cell-v2`
+source-to-component path described in the
+[JavaScript service reference](../../docs/reference/javascript-service-reference.md).
+
 ## The problem this example addresses
 
 Lagrange's core idea is to run application code *inside* the database cluster,
@@ -132,6 +141,7 @@ same parameterized lifecycle statements you would send from any PostgreSQL
 client:
 
 ```sql
+PUBLISH SERVICE ARTIFACT $1;
 INSTALL SERVICE $1;
 CREATE BINDING $1;
 CONFIGURE SERVICE ACCESS $1;
@@ -141,9 +151,11 @@ Each statement maps to one of the three deployment concepts
 ([`architecture/minimal-deployment-surface.md`](../../architecture/minimal-deployment-surface.md),
 [Service Deployment Guide](../../docs/service-deployment-guide.md)):
 
-- `INSTALL SERVICE` registers the **Artifact**: the install payload points at
-  the reproducible OCI layout built during the run, and the statement returns
-  the immutable `package_id`.
+- `PUBLISH SERVICE ARTIFACT` stores the component bytes in the replicated
+  artifact payload store. The local OCI layout supplies the manifest identity;
+  it is not a shared deployment directory.
+- `INSTALL SERVICE` registers the **Artifact** manifest and returns the
+  immutable `package_id`.
 - `CREATE BINDING` declares the **Binding**: it pins that `package_id` with
   the canonical `manifest_digest` and the `run` export, and connects it to the
   HTTP request route. Note what it does *not* say: no node names, no replica

@@ -151,7 +151,7 @@ describe('H6 successor contract and evidence cutover (Section 7.2)', () => {
     );
     assert.ok(referenceDoc.includes('lagrange-server/authoring'));
     assert.ok(referenceDoc.includes('c.env.lagrange.call'));
-    assert.ok(referenceDoc.includes(LEGACY_REFUSAL_CODE));
+    assert.ok(referenceDoc.includes(LEGACY_ABI_UNSUPPORTED_CODE));
   });
 
   it('validates the 6 required standard-http-service-api-acceptance receipt families and fails closed on synthetic or incomplete evidence', () => {

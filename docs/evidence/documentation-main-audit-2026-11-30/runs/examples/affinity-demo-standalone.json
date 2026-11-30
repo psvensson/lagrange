@@ -1,0 +1,15 @@
+{
+  "name": "affinity-demo-standalone",
+  "command": [
+    "node",
+    "examples/service-data-affinity/run-affinity-demo.js"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027264.3080614,
+  "timeoutSeconds": 60,
+  "outcome": "audit-timeout",
+  "exitCode": -15,
+  "durationSeconds": 60.009,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/affinity-demo-standalone.log"
+}

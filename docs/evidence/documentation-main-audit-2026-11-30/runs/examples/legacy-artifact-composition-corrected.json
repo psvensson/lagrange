@@ -1,0 +1,14 @@
+{
+  "name": "legacy-artifact-composition-corrected",
+  "command": [
+    "node",
+    "/workspace/scratch/3d321dfebebc/audit-evidence/examples/legacy-artifact-composition-probe.mjs"
+  ],
+  "cwd": "/workspace/scratch/3d321dfebebc/lagrange-doc-audit",
+  "environment": {},
+  "startedUnix": 1796027305.1984682,
+  "timeoutSeconds": 30,
+  "exitCode": 0,
+  "durationSeconds": 0.466,
+  "logPath": "/workspace/scratch/3d321dfebebc/audit-evidence/examples/legacy-artifact-composition-corrected.log"
+}
