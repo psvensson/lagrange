@@ -1176,7 +1176,7 @@ function sumAccounting(runMetrics) {
 function countsOnly(m) {
   return {
     runId: m.runId, runStatus: m.runStatus, offeredRatePerSec: m.offeredRatePerSec,
-    repetition: m.repetition,
+    repetition: m.repetition, terminalCompleted: m.terminalCompleted,
     accounting: m.accounting, drainOverrunMs: m.drainOverrunMs, maxLatencyMs: m.maxLatencyMs,
     ...(m.timingsSec ? {timingsSec: m.timingsSec} : {}),
   };
@@ -1196,20 +1196,47 @@ function isSufficient(runMetrics) {
     (reps) => reps.size < SUFFICIENCY_RULE.minRepetitionsPerRate);
 }
 
+function numericDispersion(values) {
+  const finite = arrayFilter(values, (v) => typeof v === 'number' && Number.isFinite(v));
+  if (finite.length === 0) return null;
+  return {
+    min: Math.min(...finite),
+    max: Math.max(...finite),
+    mean: Number((finite.reduce((a, b) => a + b, 0) / finite.length).toFixed(3)),
+  };
+}
+
+function summarizeRateBucketDenominators(runs) {
+  return {
+    windowBasis: 'max(scheduledMs,drainMs)',
+    offered: runs.reduce((sum, m) => sum + (m.accounting?.offered ?? 0), 0),
+    issued: runs.reduce((sum, m) => sum + (m.accounting?.issued ?? 0), 0),
+    terminalCompleted: runs.reduce((sum, m) => sum + (m.terminalCompleted ?? 0), 0),
+    committed: runs.reduce((sum, m) => sum + (m.accounting?.committed ?? 0), 0),
+    conflictExhausted: runs.reduce((sum, m) => sum + (m.accounting?.conflictExhausted ?? 0), 0),
+    runs: arrayMap(runs, (m) => ({
+      runId: m.runId,
+      repetition: m.repetition,
+      ...(m.rateDenominators || {}),
+    })),
+  };
+}
+
 function dispersionByRate(runMetrics) {
   const byRate = new Map();
   for (const m of runMetrics) {
-    byRate.set(m.offeredRatePerSec, [...(byRate.get(m.offeredRatePerSec) || []),
-      m.committedPerSec]);
+    byRate.set(m.offeredRatePerSec, [...(byRate.get(m.offeredRatePerSec) || []), m]);
   }
-  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, values]) => ({
+  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, runs]) => ({
     offeredRatePerSec: rate,
-    repetitions: values.length,
-    committedPerSec: {
-      min: Math.min(...values),
-      max: Math.max(...values),
-      mean: Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(3)),
-    },
+    repetitions: runs.length,
+    committedPerSec: numericDispersion(arrayMap(runs, (m) => m.committedPerSec)),
+    terminalCompletedPerSec: numericDispersion(arrayMap(runs, (m) => m.terminalCompletedPerSec)),
+    conflictExhaustedPerSec: numericDispersion(arrayMap(runs, (m) => m.conflictExhaustedPerSec)),
+    conflictExhaustedRate: numericDispersion(arrayMap(runs, (m) => m.conflictExhaustedRate)),
+    drainMs: numericDispersion(arrayMap(runs, (m) => m.drainMs)),
+    drainOverrunMs: numericDispersion(arrayMap(runs, (m) => m.drainOverrunMs)),
+    rateDenominators: summarizeRateBucketDenominators(runs),
   }));
 }
 

@@ -38,11 +38,33 @@ function formatAccounting(a) {
     `unresolved ${a.unresolved}, unissued ${a.unissued}`;
 }
 
+function formatDispersionTriplet(label, stat, unit = '') {
+  if (!stat || typeof stat !== 'object') return '';
+  const suffix = unit ? ` ${unit}` : '';
+  return `, ${label} min ${formatNum(stat.min)} max ${formatNum(stat.max)} ` +
+    `mean ${formatNum(stat.mean)}${suffix}`;
+}
+
+function formatConflictExhaustedRate(r) {
+  if (!r.conflictExhaustedPerSec && !r.conflictExhaustedRate) return '';
+  if (r.conflictExhaustedPerSec && r.conflictExhaustedRate) {
+    return `, conflict-exhausted/s mean ${formatNum(r.conflictExhaustedPerSec.mean)} ` +
+      `(conflict-exhausted rate ${formatNum(r.conflictExhaustedRate.mean, 3)})`;
+  }
+  return r.conflictExhaustedRate ?
+    `, conflict-exhausted rate ${formatNum(r.conflictExhaustedRate.mean, 3)}` :
+    `, conflict-exhausted/s mean ${formatNum(r.conflictExhaustedPerSec.mean)}`;
+}
+
 function formatCapacity(metrics) {
   const rates = arrayMap(metrics.capacity.byRate, (r) =>
     `${formatNum(r.offeredRatePerSec, 1)}/s offered: committed/s min ` +
     `${formatNum(r.committedPerSec.min)} max ${formatNum(r.committedPerSec.max)} ` +
-    `mean ${formatNum(r.committedPerSec.mean)} over ${r.repetitions} repetitions`);
+    `mean ${formatNum(r.committedPerSec.mean)}` +
+    formatDispersionTriplet('terminal/s', r.terminalCompletedPerSec) +
+    formatConflictExhaustedRate(r) +
+    formatDispersionTriplet('drain', r.drainMs, 'ms') +
+    ` over ${r.repetitions} repetitions`);
   const p99 = arrayMap(metrics.runs, (m) => `${m.runId} p99 ${formatNum(m.latencyMs?.p99)} ms`);
   return `${arrayJoin(rates, '; ')}; ${arrayJoin(p99, '; ')}`;
 }

@@ -8,6 +8,7 @@
 
 import {deepFreeze} from './raft-operation-port.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
+import {clearInboundQueue} from './raft-rs-inbound-queue.js';
 import {inboundStepRefusal} from './raft-rs-local-log-guard.js';
 import {recordInboundStepRefusal} from './raft-rs-peer-delivery.js';
 import {persistenceAdmitted} from './raft-rs-persistence-admission.js';
@@ -61,7 +62,7 @@ function enterReseedHold(group, refused) {
   });
   group.reseedHoldRecorded = false;
   group.reseedHoldWriteFailures = 0;
-  group.inbound.length = 0;
+  clearInboundQueue(group);
   recordReseedHold(group);
   return group.reseedHold;
 }

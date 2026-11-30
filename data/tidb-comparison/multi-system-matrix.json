@@ -465,6 +465,7 @@
                 "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
+                "terminalCompleted": 100,
                 "accounting": {
                   "offered": 100,
                   "issued": 100,
@@ -1609,6 +1610,7 @@
                 "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
+                "terminalCompleted": 100,
                 "accounting": {
                   "offered": 100,
                   "issued": 100,
@@ -2254,6 +2256,7 @@
                 "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
+                "terminalCompleted": 100,
                 "accounting": {
                   "offered": 100,
                   "issued": 100,
@@ -2921,6 +2924,7 @@
                 "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
+                "terminalCompleted": 100,
                 "accounting": {
                   "offered": 100,
                   "issued": 100,
@@ -12581,6 +12585,7 @@
                     "runStatus": "completed",
                     "offeredRatePerSec": 5,
                     "repetition": 1,
+                    "terminalCompleted": 100,
                     "accounting": {
                       "offered": 100,
                       "issued": 100,

@@ -7,8 +7,8 @@ import {
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {
-  armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer,
-  cancelOwnedRecoveryTimer, cancelOwnedResumptionTimer,
+  armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer,
+  cancelOwnedResumptionTimer, createGroupInboundDrainBudget,
   scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer,
 } from './raft-rs-inbound-timer-custody.js';
 import {RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_COMMIT_DURABILITY} from './raft-rs-durable-store-constants.js';
@@ -17,7 +17,8 @@ import {RAFT_RS_OPENING_HISTORY} from './raft-rs-opening-history-constants.js';
 import {RAFT_RS_INGRESS_REFUSAL, RAFT_RS_MESSAGE_TYPE} from './raft-rs-ingress-constants.js';
 import {recordInboundStepRefusal, sendMessages} from './raft-rs-peer-delivery.js';
 import {
-  INBOUND_QUEUE_FULL, dequeueInboundEnvelope, queueInboundEnvelope,
+  INBOUND_QUEUE_FULL, clearInboundQueue, dequeueInboundEnvelope,
+  inboundQueueLength, queueInboundEnvelope,
 } from './raft-rs-inbound-queue.js';
 import {openedLastIndex, persistedLastIndexAfter} from './raft-rs-local-log-guard.js';
 import {
@@ -107,7 +108,7 @@ const NATIVE_INBOUND_STAGE = Object.freeze({
 function reportNativeInboundStage(group, stage) {
   if (nativeInboundStageObserver === null) return;
   nativeInboundStageObserver(Object.freeze({groupId: group.groupId,
-    replicaIdentity: group.replicaIdentity, stage, queued: group.inbound.length,
+    replicaIdentity: group.replicaIdentity, stage, queued: inboundQueueLength(group),
     scheduled: group.inboundDrainScheduled}));
 }
 // A test's fault at the core boundary: called inside the core call's
@@ -627,7 +628,7 @@ function resumeRuntimeGroup(group) {
     if (result.outcome === CORE_OK && runtimeHealth === HEALTHY &&
         expectedGeneration === runtimeGeneration && !group.closed &&
         group.inboundWakeDebt === INBOUND_WAKE_DEBT.SHARED_RUNTIME) {
-      if (group.inbound.length > 0) {
+      if (inboundQueueLength(group) > 0) {
         scheduleInboundDrain(group);
       }
       group.inboundWakeDebt = INBOUND_WAKE_DEBT.NONE;
@@ -1862,24 +1863,20 @@ function stepOneInbound(group, expectedGeneration, envelope) {
   })};
 }
 
-function drainInbound(group, expectedGeneration, remaining, continuation) {
+function drainInbound(group, expectedGeneration, budget, continuation) {
   group.draining = true;
   try {
-    for (
-      let count = remaining;
-      count > 0 && group.inbound.length > 0;
-      count -= 1
-    ) {
+    while (budget.canContinue()) {
       const refused = refusedExecution(group, expectedGeneration);
       if (refused !== null) {
         group.draining = false;
         return settledTurn(refused);
       }
       if (!group.identityRecorded) {
-        group.inbound.length = 0;
-        group.inboundBytes = 0;
+        clearInboundQueue(group);
         break;
       }
+      budget.consume();
       const envelope = dequeueInboundEnvelope(group);
       const stepResult = stepOneInbound(group, expectedGeneration, envelope);
       if (stepResult.done) {
@@ -1889,14 +1886,13 @@ function drainInbound(group, expectedGeneration, remaining, continuation) {
       // A guarded envelope was never stepped and drained no Ready.
       const ready = stepResult.ready;
       if (ready !== undefined && !ready.settled) {
-        const nextCount = count - 1;
         return pendingTurn(ready.pending.then((readyResult) => {
           if (readyResult.outcome !== CORE_OK) {
             group.draining = false;
             return readyResult;
           }
           return turnChainValue(drainInbound(
-            group, expectedGeneration, nextCount, continuation));
+            group, expectedGeneration, budget, continuation));
         }, (error) => {
           group.draining = false;
           throw error;
@@ -1929,10 +1925,13 @@ function perform(group, command) {
     const expectedGeneration = runtimeGeneration;
     // Capture only after reconstruction admits execution. Scheduled inbound
     // drains cap each turn to yield to the event loop.
-    const inboundExtent = command.type === RUNTIME_COMMAND.DRAIN_INBOUND ?
-      Math.min(group.inbound.length, MAX_SCHEDULED_INBOUND_DRAIN_BATCH) :
-      group.inbound.length;
-    return drainInbound(group, expectedGeneration, inboundExtent,
+    const budget = createGroupInboundDrainBudget({
+      clockSource: group.timers, queueLength: inboundQueueLength(group),
+      isScheduledDrain: command.type === RUNTIME_COMMAND.DRAIN_INBOUND,
+      maxBatchSteps: MAX_SCHEDULED_INBOUND_DRAIN_BATCH, passBudget: command.passBudget ?? null,
+      hasQueuedInbound: () => inboundQueueLength(group) > 0,
+    });
+    return drainInbound(group, expectedGeneration, budget,
       () => performCommand(group, command, expectedGeneration));
   });
 }
@@ -1943,7 +1942,7 @@ function perform(group, command) {
 function armInboundWake(group, delayMs) {
   group.inboundDrainScheduled = true;
   try {
-    armOwnedInboundDrainTimer(group, delayMs, () => runScheduledInboundDrain(group));
+    armOwnedInboundDrainTimer(group, delayMs, (b) => runScheduledInboundDrain(group, b));
   } catch (error) {
     group.inboundDrainScheduled = false;
     throw error;
@@ -1969,7 +1968,7 @@ function retryInboundDrainWhenAdmitted(group) {
       RUNTIME_FAULT_REPORT.INBOUND_DRAIN_ADMISSION_BOUND_EXCEEDED, {
         elapsedMs: group.timers.now() -
           (group.inboundDrainDeadline - PERSISTENCE_ADMISSION_WAIT.BOUND_MS),
-        queuedInbound: group.inbound.length,
+        queuedInbound: inboundQueueLength(group),
       });
     group.inboundDrainDeadline = null;
     reportNativeInboundStage(group, NATIVE_INBOUND_STAGE.WAIT_BOUND);
@@ -1980,7 +1979,7 @@ function retryInboundDrainWhenAdmitted(group) {
 }
 
 function rescheduleRemainingInboundDrain(group, result) {
-  if (!group.closed && group.inbound.length > 0 && !group.inboundDrainScheduled) {
+  if (!group.closed && inboundQueueLength(group) > 0 && !group.inboundDrainScheduled) {
     if (runtimeHealth !== HEALTHY) {
       group.inboundWakeDebt = INBOUND_WAKE_DEBT.SHARED_RUNTIME;
     } else if (result.outcome === CORE_OK) {
@@ -1997,10 +1996,10 @@ function rescheduleRemainingInboundDrain(group, result) {
   return settledTurn(result);
 }
 
-function runScheduledInboundDrain(group) {
+function runScheduledInboundDrain(group, passBudget = null) {
   group.inboundDrainScheduled = false;
   reportNativeInboundStage(group, NATIVE_INBOUND_STAGE.CALLBACK);
-  if (group.closed || group.inbound.length === 0) {
+  if (group.closed || inboundQueueLength(group) === 0) {
     group.inboundWakeDebt = INBOUND_WAKE_DEBT.NONE;
     group.inboundDrainDeadline = null;
     reportNativeInboundStage(group, NATIVE_INBOUND_STAGE.CLOSED_OR_EMPTY);
@@ -2023,7 +2022,7 @@ function runScheduledInboundDrain(group) {
   reportNativeInboundStage(group, NATIVE_INBOUND_STAGE.TURN_REQUEST);
   const finished = group.admitScheduledEntry(() =>
     continueTurn(
-      enqueue(group, () => perform(group, {type: RUNTIME_COMMAND.DRAIN_INBOUND})),
+      enqueue(group, () => perform(group, {type: RUNTIME_COMMAND.DRAIN_INBOUND, passBudget})),
       (result) => rescheduleRemainingInboundDrain(group, result),
     ));
   if (!finished.settled) {
@@ -2075,8 +2074,7 @@ function executeCommand(group, command) {
 
 function releaseGroupDispatcher(group, enterCore) {
   group.closed = true;
-  group.inbound.length = 0;
-  group.inboundBytes = 0;
+  clearInboundQueue(group);
   group.draining = false;
   group.inboundWakeDebt = INBOUND_WAKE_DEBT.NONE;
   const timerCleanupError = cancelOwnedInboundDrainTimer(group);
@@ -2205,8 +2203,7 @@ function createRuntimeDispatcher(request) {
     reconstructing: false,
     tail: null,
     queuedProposals: [], queuedTicks: 0,
-    inbound: [],
-    inboundBytes: 0,
+    inbound: [], inboundHead: 0, inboundBytes: 0,
     draining: false,
     inboundDrainScheduled: false,
     inboundDrainTimer: null,
@@ -2268,8 +2265,7 @@ function createRuntimeDispatcher(request) {
     }),
     stop: Object.freeze(() => {
       group.closed = true;
-      group.inbound.length = 0;
-      group.inboundBytes = 0;
+      clearInboundQueue(group);
       group.draining = false;
     }),
     // Answers the command's turn (raft-rs-turn-answer.js).

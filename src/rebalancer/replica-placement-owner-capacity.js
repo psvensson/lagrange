@@ -16,7 +16,10 @@ import {
 } from '../diagnostics/placement-resource-sample.js';
 import {COLUMN, TABLES} from '../constants/index.js';
 import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-record-decision.js';
-import {isOccupyingCopy} from '../partition/partition-placement-admission-decision.js';
+import {
+  isOccupyingCopy,
+  readPlacementCensus,
+} from '../partition/partition-placement-admission-decision.js';
 import {OperationType} from './replica-operation-progress.js';
 import {PRESSURE_STATE} from './storage-capacity-constants.js';
 import {resolveSourceCapacityForClass} from './replica-placement-owner-admission-statement.js';
@@ -534,11 +537,17 @@ function resolveMoveCopyLimitsForController(state, {
 }) {
   const {nodeBoots, declaredHosts, nodesPerHost} = normalizePassEligibility(nodeInput);
   const hardExcludedTargets = new Map(storageExcludedTargets);
+  const waitingBySource = isNonEmptyNodeId(copySourceNodeId) ?
+    new Map([[copySourceNodeId, 1]]) :
+    new Map();
+  const waitingByTarget = isNonEmptyNodeId(targetNodeId) ?
+    new Map([[targetNodeId, 1]]) :
+    new Map();
   const ctx = {
     ...state,
     occupancy,
-    waitingBySource: new Map(),
-    waitingByTarget: new Map(),
+    waitingBySource,
+    waitingByTarget,
     storageExcludedTargets,
     hardExcludedTargets,
     nodeBoots,
@@ -578,6 +587,12 @@ function readOwnerStorageExclusionsForMove(owner, readyNodeInput, targetNodeId, 
   return excluded;
 }
 
+function readOwnerCommittedCopyOccupancy(owner) {
+  const db = owner?.ledgerPartitionService?.db;
+  if (!db || db.open === false) return null;
+  return summarizeCopyOccupancy(readPlacementCensus(db));
+}
+
 function resolveOwnerMoveCopyLimits(owner, move, nowMs) {
   if (!move || !COPY_MOVE_TYPES.has(move.type)) {
     return Object.freeze({
@@ -600,10 +615,12 @@ function resolveOwnerMoveCopyLimits(owner, move, nowMs) {
   const storageExcludedTargets = readOwnerStorageExclusionsForMove(
     owner, readyNodeInput, move.targetNodeId, nowMs,
   );
+  const occupancy = readOwnerCommittedCopyOccupancy(owner);
   return controller.resolveMoveCopyLimits({
     copySourceNodeId: move.copySourceNodeId,
     targetNodeId: move.targetNodeId,
     nodeInput: readyNodeInput,
+    occupancy,
     storageExcludedTargets,
     nowMs,
   });

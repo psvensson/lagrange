@@ -840,3 +840,75 @@ test('followers on a node with an expired ready lease or non-ready connection_st
   t.equal(stub.transfers.length, 1);
   t.end();
 });
+
+test('multiple single-partition user tables co-located on one host cure leadership across eligible voter hosts while a lone single-partition table stays below min partition count', async (t) => {
+  const loneState = {
+    partitionRows: [
+      {leader_node_id: NODE_1, partition_id: 'warehouse-p1', state: 'normal', table_id: 'warehouse'},
+    ],
+    serviceRows: [NODE_1, NODE_2, NODE_3].map((nodeId, idx) => ({
+      node_id: nodeId,
+      partition_id: 'warehouse-p1',
+      raft_role: nodeId === NODE_1 ? 'leader' : 'follower',
+      service_id: `warehouse-p1-r${idx + 1}`,
+      service_type: 'partition',
+      status: 'active',
+    })),
+    stabilized: true,
+  };
+  const loneStub = buildStubRebalancer(loneState);
+  loneStub.entityId = 'warehouse-p1';
+  loneStub.replicaId = 'warehouse-p1-r1';
+  loneStub.getCurrentReplicas = () => loneState.serviceRows;
+  const loneDecision = await applyUserTableLeaderPlacementCure(loneStub, {nowMs: NOW_MS});
+  t.equal(loneDecision.state, S.BELOW_MIN_PARTITION_COUNT);
+  t.equal(loneStub.transfers.length, 0);
+
+  const singleTableNames = ['customer', 'district', 'warehouse'];
+  const multiTablePartitionIds = singleTableNames.map((name) => `${name}-p1`);
+  const multiSingleState = {
+    partitionRows: singleTableNames.map((name) => ({
+      leader_node_id: NODE_1,
+      partition_id: `${name}-p1`,
+      state: 'normal',
+      table_id: name,
+    })),
+    serviceRows: multiTablePartitionIds.flatMap((partitionId) =>
+      [NODE_1, NODE_2, NODE_3].map((nodeId, idx) => ({
+        node_id: nodeId,
+        partition_id: partitionId,
+        raft_role: nodeId === NODE_1 ? 'leader' : 'follower',
+        service_id: `${partitionId}-r${idx + 1}`,
+        service_type: 'partition',
+        status: 'active',
+      })),
+    ),
+    stabilized: true,
+  };
+  const stubs = multiTablePartitionIds.map((partitionId) => {
+    const stub = buildStubRebalancer(multiSingleState);
+    stub.entityId = partitionId;
+    stub.replicaId = `${partitionId}-r1`;
+    stub.getCurrentReplicas = () =>
+      multiSingleState.serviceRows.filter((row) => row.partition_id === partitionId);
+    return stub;
+  });
+
+  const pass1States = [];
+  for (const stub of stubs) {
+    const d1 = await applyUserTableLeaderPlacementCure(stub, {nowMs: NOW_MS});
+    pass1States.push(d1.state);
+  }
+  t.same(pass1States, [S.ANCHOR_RETAINED, S.CENSUS_UNSTABLE, S.CENSUS_UNSTABLE]);
+
+  const pass2Decisions = [];
+  for (const stub of stubs) {
+    pass2Decisions.push(await applyUserTableLeaderPlacementCure(stub, {nowMs: NOW_MS + 1}));
+  }
+  t.equal(pass2Decisions[0].state, S.ANCHOR_RETAINED);
+  t.equal(pass2Decisions[1].state, S.DISPATCH_HANDOFF);
+  t.equal(pass2Decisions[1].target.nodeId, NODE_2);
+  t.equal(pass2Decisions[2].state, S.DISPATCH_HANDOFF);
+  t.equal(pass2Decisions[2].target.nodeId, NODE_3);
+  t.end();
+});

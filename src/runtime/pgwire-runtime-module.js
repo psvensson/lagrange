@@ -19,6 +19,8 @@
  */
 
 import net from 'node:net';
+import {LoggingService} from '../logging/logging-service.js';
+import {ADAPTER_SUBSYSTEM} from '../query/sql-adapter-constants.js';
 import {WASM_SERVICE_PROTOCOL} from
   '../wasm-service/wasm-service-constants.js';
 import {
@@ -144,6 +146,14 @@ function buildStatusResult(status, detailKey, detailValueKey, detailValue) {
 
 function buildPgwireServiceScopedError(baseMessage, serviceId) {
   return `${baseMessage}: '${serviceId}'`;
+}
+
+function resolveDefaultPgwireLogger() {
+  const loggingService = LoggingService.getInstance();
+  if (loggingService.isInitialized()) {
+    return loggingService.forSubsystem(ADAPTER_SUBSYSTEM.POSTGRES_WIRE);
+  }
+  return console;
 }
 
 /**
@@ -288,7 +298,8 @@ class PostgresWireRuntimeModule {
 
     /** @type {Map<string, Object>} Running state by serviceId */
     this._running = new Map();
-    this._logger = options.logger || console;
+    this._explicitLogger = options.logger || null;
+    this._logger = this._explicitLogger || resolveDefaultPgwireLogger();
     this._credentialVerifier = options.credentialVerifier || null;
     this._tlsOptions = options.tlsOptions || null;
     this._authHandlerFactory = options.authHandlerFactory ||
@@ -304,8 +315,16 @@ class PostgresWireRuntimeModule {
               PGWIRE_AUTH_DEFAULT_ACTIONS.TRUST,
           ),
         },
-        logger: this._logger,
+        logger: this._resolveLogger(),
       }));
+  }
+
+  _resolveLogger() {
+    if (this._explicitLogger) {
+      return this._explicitLogger;
+    }
+    this._logger = resolveDefaultPgwireLogger();
+    return this._logger;
   }
 
   /**
@@ -456,6 +475,7 @@ class PostgresWireRuntimeModule {
         );
       }
     }
+    const logger = this._resolveLogger();
     const authHandler = this._authHandlerFactory(config, {
       ...replicaContext,
       pgwireCredentialVerifier: credentialVerifier,
@@ -463,7 +483,7 @@ class PostgresWireRuntimeModule {
     const adapter = new PostgresWireAdapter({
       sqlCore: {executeRequest: replicaContext.sqlRequestExecutor},
       authHandler,
-      logger: this._logger,
+      logger,
     });
     const server = net.createServer();
     const connections = new Set();
@@ -482,7 +502,7 @@ class PostgresWireRuntimeModule {
         authMode: config.authMode,
         tlsMode: config.tlsMode,
         secureContext,
-        logger: this._logger,
+        logger,
       });
       handlers.set(socket, handler);
       socket.on(PGWIRE_EVENT.CLOSE, () => {

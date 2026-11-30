@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.261Z",
+  "generatedAt": "2026-11-30T06:14:26.610Z",
   "rawViolationCount": 1843,
   "violations": [
     {
@@ -7133,7 +7133,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 146,
+      "line": 170,
       "column": 6,
       "functionName": "retryPendingDispatchesForReadyNode",
       "kind": "owner_port_feature_detection",
@@ -7142,7 +7142,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 202,
+      "line": 226,
       "column": 6,
       "functionName": "resolveNonRefreshReconcileRow",
       "kind": "owner_port_feature_detection",
@@ -7151,7 +7151,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 286,
+      "line": 314,
       "column": 10,
       "functionName": "reconcileOperationDispatch",
       "kind": "owner_port_feature_detection",
@@ -7160,7 +7160,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 320,
+      "line": 348,
       "column": 10,
       "functionName": "reconcileOperationDispatch",
       "kind": "owner_port_feature_detection",
@@ -7169,7 +7169,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 415,
+      "line": 443,
       "column": 6,
       "functionName": "enqueueLocalReadyNodeDispatchRetry",
       "kind": "owner_port_feature_detection",
@@ -8951,7 +8951,7 @@
     },
     {
       "filePath": "src/node/participant-release-client.js",
-      "line": 36,
+      "line": 35,
       "column": 9,
       "functionName": "ownerNow",
       "kind": "owner_port_feature_detection",
@@ -9095,7 +9095,7 @@
     },
     {
       "filePath": "src/node/replica-handler-leader-handoff-methods.js",
-      "line": 136,
+      "line": 155,
       "column": 10,
       "functionName": "requestTrackedPartitionLeaderHandoff",
       "kind": "owner_port_feature_detection",
@@ -9850,15 +9850,6 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
-      "filePath": "src/partition/partition-cdc-obligation-progress.js",
-      "line": 39,
-      "column": 9,
-      "functionName": "topologyBindingCurrent",
-      "kind": "owner_port_feature_detection",
-      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
       "filePath": "src/partition/partition-mirror-replay-cursor.js",
       "line": 144,
       "column": 16,
@@ -10535,7 +10526,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 119,
+      "line": 117,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -10544,7 +10535,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 123,
+      "line": 121,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -10553,7 +10544,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 154,
+      "line": 152,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -11255,7 +11246,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 115,
+      "line": 119,
       "column": 8,
       "functionName": "activateDistributedTransactionRecovery",
       "kind": "owner_port_feature_detection",
@@ -11264,7 +11255,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 297,
+      "line": 302,
       "column": 6,
       "functionName": "_wireStateProjectionWriter",
       "kind": "owner_port_feature_detection",
@@ -11273,7 +11264,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 305,
+      "line": 310,
       "column": 6,
       "functionName": "_wireStateProjectionWriter",
       "kind": "owner_port_feature_detection",
@@ -11282,7 +11273,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 327,
+      "line": 332,
       "column": 22,
       "functionName": "_wireQueryExecutorFactory",
       "kind": "owner_port_feature_detection",
@@ -11570,7 +11561,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 222,
+      "line": 307,
       "column": 8,
       "functionName": "executeStageRequest",
       "kind": "owner_port_feature_detection",
@@ -12632,7 +12623,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-wake-preemption.js",
-      "line": 198,
+      "line": 212,
       "column": 4,
       "functionName": "reconcileDispatchWakePendingTargetProgress",
       "kind": "owner_port_feature_detection",
@@ -12641,7 +12632,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-wake-preemption.js",
-      "line": 216,
+      "line": 230,
       "column": 4,
       "functionName": "reconcileDispatchWakePendingTargetProgress",
       "kind": "owner_port_feature_detection",
@@ -13685,7 +13676,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-operation-creation-support.js",
-      "line": 760,
+      "line": 767,
       "column": 8,
       "functionName": "runCoordinatorCreatedOperationProgressStep",
       "kind": "owner_port_feature_detection",
@@ -14963,7 +14954,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 417,
+      "line": 436,
       "column": 8,
       "functionName": "start",
       "kind": "owner_port_feature_detection",

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.336Z",
+  "generatedAt": "2026-11-30T06:14:26.624Z",
   "rawViolationCount": 352,
   "violations": [
     {
@@ -1337,7 +1337,7 @@
     },
     {
       "filePath": "src/node/participant-release-client.js",
-      "line": 30,
+      "line": 29,
       "column": 4,
       "functionName": "releaseNodeOfAddress",
       "kind": "catch_returns_default",
@@ -1670,7 +1670,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 275,
+      "line": 274,
       "column": 6,
       "functionName": "beginOwned",
       "kind": "catch_returns_default",
@@ -1679,7 +1679,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 326,
+      "line": 325,
       "column": 8,
       "functionName": "registerUniqueTransaction",
       "kind": "catch_returns_default",
@@ -1706,7 +1706,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-records.js",
-      "line": 252,
+      "line": 366,
       "column": 4,
       "functionName": "parseJsonArrayField",
       "kind": "catch_returns_default",
@@ -1850,7 +1850,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 278,
+      "line": 363,
       "column": 8,
       "functionName": "checkPlanRequestStatement",
       "kind": "catch_returns_default",
@@ -1949,7 +1949,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 212,
+      "line": 213,
       "column": 4,
       "functionName": "readOpeningRecord",
       "kind": "catch_returns_default",
@@ -1958,7 +1958,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 457,
+      "line": 458,
       "column": 4,
       "functionName": "persistInitialBootstrapState",
       "kind": "catch_returns_default",
@@ -1967,7 +1967,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1107,
+      "line": 1108,
       "column": 4,
       "functionName": "resolveEntryConfStateOrFailure",
       "kind": "catch_returns_default",
@@ -1976,7 +1976,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1292,
+      "line": 1293,
       "column": 4,
       "functionName": "processReadyCycle",
       "kind": "catch_returns_default",
@@ -1985,7 +1985,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1361,
+      "line": 1362,
       "column": 4,
       "functionName": "semanticLeaderIdentity",
       "kind": "catch_returns_default",
@@ -2318,7 +2318,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-operation-creation-support.js",
-      "line": 765,
+      "line": 772,
       "column": 6,
       "functionName": "runCoordinatorCreatedOperationProgressStep",
       "kind": "catch_returns_default",
@@ -2480,7 +2480,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-mutation-update-methods.js",
-      "line": 497,
+      "line": 505,
       "column": 8,
       "functionName": "touchOperationOwnerLease",
       "kind": "catch_returns_default",

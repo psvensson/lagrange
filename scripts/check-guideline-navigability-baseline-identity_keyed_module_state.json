@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.289Z",
+  "generatedAt": "2026-11-30T06:14:26.615Z",
   "rawViolationCount": 77,
   "violations": [
     {
@@ -518,7 +518,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 120,
+      "line": 121,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",

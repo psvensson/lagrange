@@ -82,79 +82,47 @@ const NETWORK_SCOPE = Object.freeze({HOST_NIC_TOTAL: 'host-nic-total',
 
 // The enumerated business-operation families a run may claim (D11): a run whose
 // scenario is not one of these is refused, never routed to a default family.
-const BENCHMARK_SCENARIO = Object.freeze({
-  A: 'scenarioA',
-  B: 'scenarioB',
-  C: 'scenarioC',
-});
+const BENCHMARK_SCENARIO = Object.freeze({A: 'scenarioA', B: 'scenarioB', C: 'scenarioC'});
 
 // Outcome words and failure classes are owned by benchmark-operation-outcome.js.
 // An unresolved request names why it is unresolved; null is refused.
 const UNRESOLVED_FAILURE_CLASSES = Object.freeze([
-  FAILURE_CLASS.AMBIGUOUS_COMMIT,
-  FAILURE_CLASS.WATCHDOG_STOPPED,
+  FAILURE_CLASS.AMBIGUOUS_COMMIT, FAILURE_CLASS.WATCHDOG_STOPPED,
 ]);
 
 // Runs that ended before a measurement window: their requests are all unissued
 // and they carry no window or executed-operations digest.
 const RUNS_WITHOUT_WINDOW = Object.freeze([
-  BENCHMARK_RUN_STATUS.SETUP_FAILED,
-  BENCHMARK_RUN_STATUS.WARMUP_FAILED,
+  BENCHMARK_RUN_STATUS.SETUP_FAILED, BENCHMARK_RUN_STATUS.WARMUP_FAILED,
   BENCHMARK_RUN_STATUS.SEED_UNVERIFIED,
 ]);
 
-const CLOSURE_STATUS = Object.freeze({
-  COMPLETE: 'complete',
-  INCOMPLETE: 'incomplete',
-  KEPT: 'kept',
-});
+const CLOSURE_STATUS = Object.freeze({COMPLETE: 'complete', INCOMPLETE: 'incomplete', KEPT: 'kept'});
 
 // Deployment events that break a measurement window when they fall inside it.
 const DEPLOYMENT_EVENT_KIND = Object.freeze({
-  RESTART: 'restart',
-  IMAGE_CHANGE: 'image-change',
-  NETWORK_IMPAIRMENT_APPLIED: 'network-impairment-applied',
-  LOCK_LOST: 'lock-lost',
+  RESTART: 'restart', IMAGE_CHANGE: 'image-change',
+  NETWORK_IMPAIRMENT_APPLIED: 'network-impairment-applied', LOCK_LOST: 'lock-lost',
 });
 
 const HEADER_FIELD = Object.freeze({
-  RECORD_TYPE: 'recordType',
-  SCHEMA_VERSION: 'schemaVersion',
-  CAMPAIGN_ID: 'campaignId',
-  STARTED_AT: 'startedAt',
-  MANIFEST_DIGEST: 'manifestDigest',
-  HARNESS: 'harness',
-  EXECUTION_TARGET: 'executionTarget',
-  PHYSICAL_HOSTS: 'physicalHosts',
-  PRODUCTS: 'products',
+  RECORD_TYPE: 'recordType', SCHEMA_VERSION: 'schemaVersion', CAMPAIGN_ID: 'campaignId',
+  STARTED_AT: 'startedAt', MANIFEST_DIGEST: 'manifestDigest', HARNESS: 'harness',
+  EXECUTION_TARGET: 'executionTarget', PHYSICAL_HOSTS: 'physicalHosts', PRODUCTS: 'products',
 });
 
 // One pinned product identity of the campaign header: what a target's role must
 // run, fixed before any run (the tag is informational; D18).
 const PINNED_PRODUCT_FIELD = Object.freeze({
-  TARGET_ID: 'targetId',
-  PRODUCT: 'product',
-  ROLE: 'role',
-  CONTENT_IDENTITY: 'contentIdentity',
-  REPORTED_VERSION: 'reportedVersion',
-  IMAGES: 'images',
+  TARGET_ID: 'targetId', PRODUCT: 'product', ROLE: 'role', CONTENT_IDENTITY: 'contentIdentity',
+  REPORTED_VERSION: 'reportedVersion', IMAGES: 'images',
 });
 
 const RUN_FIELD = Object.freeze({
-  RECORD_TYPE: 'recordType',
-  SCHEMA_VERSION: 'schemaVersion',
-  CAMPAIGN_ID: 'campaignId',
-  RUN_ID: 'runId',
-  CLAIM_KEY: 'claimKey',
-  TARGET_ID: 'targetId',
-  SCENARIO: 'scenario',
-  SUBKIND: 'subkind',
-  EXECUTION_TARGET: 'executionTarget',
-  IDENTITY: 'identity',
-  PLAN: 'plan',
-  DEPLOYMENT: 'deployment',
-  OBSERVATIONS: 'observations',
-  CORRECTNESS: 'correctness',
+  RECORD_TYPE: 'recordType', SCHEMA_VERSION: 'schemaVersion', CAMPAIGN_ID: 'campaignId',
+  RUN_ID: 'runId', CLAIM_KEY: 'claimKey', TARGET_ID: 'targetId', SCENARIO: 'scenario',
+  SUBKIND: 'subkind', EXECUTION_TARGET: 'executionTarget', IDENTITY: 'identity', PLAN: 'plan',
+  DEPLOYMENT: 'deployment', OBSERVATIONS: 'observations', CORRECTNESS: 'correctness',
   RAW_OBSERVATIONS_DIGEST: 'rawObservationsDigest',
 });
 
@@ -229,23 +197,23 @@ const DEPLOYMENT_FIELD = Object.freeze({
 });
 
 const OBSERVATIONS_FIELD = Object.freeze({
-  REQUESTS: 'requests',
-  ACCOUNTING: 'accounting',
-  WINDOW: 'window',
-  RESOURCES: 'resources',
-  NETWORK: 'network',
-  EXECUTED_OPERATIONS_DIGEST: 'executedOperationsDigest',
-  RUN_STATUS: 'runStatus',
-  STATEMENT_CATALOG: 'statementCatalog',
-  SETUP: 'setup',
+  REQUESTS: 'requests', ACCOUNTING: 'accounting', WINDOW: 'window', RESOURCES: 'resources',
+  NETWORK: 'network', EXECUTED_OPERATIONS_DIGEST: 'executedOperationsDigest',
+  RUN_STATUS: 'runStatus', STATEMENT_CATALOG: 'statementCatalog', SETUP: 'setup',
+  COMPLETED_PER_SEC: 'completedPerSec', COMMITTED_PER_SEC: 'committedPerSec',
+  TERMINAL_COMPLETED_PER_SEC: 'terminalCompletedPerSec',
+  CONFLICT_EXHAUSTED_PER_SEC: 'conflictExhaustedPerSec',
+  CONFLICT_EXHAUSTED_RATE: 'conflictExhaustedRate',
+  RATE_DENOMINATORS: 'rateDenominators',
 });
+const CAPACITY_RATE_FIELDS = Object.freeze([
+  OBSERVATIONS_FIELD.COMPLETED_PER_SEC, OBSERVATIONS_FIELD.COMMITTED_PER_SEC,
+  OBSERVATIONS_FIELD.TERMINAL_COMPLETED_PER_SEC, OBSERVATIONS_FIELD.CONFLICT_EXHAUSTED_PER_SEC,
+]);
 
 const WINDOW_FIELD = Object.freeze({
-  SCHEDULED_MS: 'scheduledMs',
-  DRAIN_MS: 'drainMs',
-  DRAIN_OVERRUN_MS: 'drainOverrunMs',
-  STARTED_AT: 'startedAt',
-  ENDED_AT: 'endedAt',
+  SCHEDULED_MS: 'scheduledMs', DRAIN_MS: 'drainMs', DRAIN_OVERRUN_MS: 'drainOverrunMs',
+  STARTED_AT: 'startedAt', ENDED_AT: 'endedAt',
 });
 
 const REQUEST_FIELD = Object.freeze({
@@ -647,7 +615,25 @@ function validateWindow(window) {
   requireIsoTime(window[WINDOW_FIELD.ENDED_AT], 'observations.window.endedAt');
 }
 
-function validateObservations(observations) {
+function validateObservationRates(observations, profileClass) {
+  const isSmoke = profileClass === BENCHMARK_PROFILE_CLASS.SMOKE;
+  for (const field of CAPACITY_RATE_FIELDS) {
+    if (observations[field] === undefined) continue;
+    if (isSmoke) reject(RECORD_REJECTION.INVALID_TIMING, `smoke observations.${field} forbidden`);
+    requireTiming(observations[field], `observations.${field}`);
+  }
+  const conflictRate = observations[OBSERVATIONS_FIELD.CONFLICT_EXHAUSTED_RATE];
+  if (conflictRate !== undefined &&
+      !(conflictRate === null && observations.accounting?.issued === 0)) {
+    requireTiming(conflictRate, 'observations.conflictExhaustedRate');
+  }
+  if (observations[OBSERVATIONS_FIELD.RATE_DENOMINATORS] !== undefined) {
+    requireObject(observations[OBSERVATIONS_FIELD.RATE_DENOMINATORS],
+      'observations.rateDenominators');
+  }
+}
+
+function validateObservations(observations, profileClass) {
   requireObject(observations, RUN_FIELD.OBSERVATIONS);
   const runStatus = requireEnum(observations[OBSERVATIONS_FIELD.RUN_STATUS],
     objectValues(BENCHMARK_RUN_STATUS), 'observations.runStatus');
@@ -659,6 +645,7 @@ function validateObservations(observations) {
   }
   validateRequests(requests, catalog?.length ?? Infinity);
   validateAccountingMatchesRequests(observations[OBSERVATIONS_FIELD.ACCOUNTING], requests);
+  validateObservationRates(observations, profileClass);
   if (arrayIncludes(RUNS_WITHOUT_WINDOW, runStatus)) {
     if (observations.accounting.issued !== 0) {
       reject(RECORD_REJECTION.ACCOUNTING_INVARIANT, `${runStatus} run issued requests`);
@@ -1345,7 +1332,7 @@ function validateRunRecord(run) {
   validateIdentity(run[RUN_FIELD.IDENTITY], productMayBeUnanswered(run));
   validatePlan(run[RUN_FIELD.PLAN]);
   validateDeployment(run[RUN_FIELD.DEPLOYMENT]);
-  validateObservations(run[RUN_FIELD.OBSERVATIONS]);
+  validateObservations(run[RUN_FIELD.OBSERVATIONS], run[RUN_FIELD.PLAN]?.profileClass);
   validateCorrectness(run[RUN_FIELD.CORRECTNESS]);
   const expectedKey = buildClaimKey({
     targetId: run.targetId, scenario: run.scenario, subkind: run.subkind,

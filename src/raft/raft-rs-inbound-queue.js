@@ -21,6 +21,31 @@ const INBOUND_QUEUE_FULL = deepFreeze({
 // entry's fixed fields weigh, on top of the base64 strings they carry.
 const ENVELOPE_FIXED_BYTES = 64;
 const ENTRY_FIXED_BYTES = 32;
+const NO_TERM = '0';
+const MIN_COMPACT_HEAD = 64;
+const COMPACT_HEAD_RATIO = 2;
+
+function inboundQueueLength(group) {
+  return group.inbound.length - group.inboundHead;
+}
+
+function clearInboundQueue(group) {
+  group.inbound.length = 0;
+  group.inboundHead = 0;
+  group.inboundBytes = 0;
+}
+
+function hasHigherTermInboundQueued(group, term) {
+  const coreTerm = BigInt(term);
+  const {inbound} = group;
+  for (let i = group.inboundHead; i < inbound.length; i += 1) {
+    const envelope = inbound[i];
+    if (BigInt(envelope?.message?.term ?? NO_TERM) > coreTerm) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * The bytes a delivered envelope holds in the queue: its fixed fields and the
@@ -60,7 +85,7 @@ function snapshotEnvelope(envelope) {
  */
 function queueInboundEnvelope(group, envelope) {
   const bytes = inboundEnvelopeBytes(envelope);
-  if (group.inbound.length >= DEFAULT_MAX_INBOUND_QUEUE_LENGTH ||
+  if (inboundQueueLength(group) >= DEFAULT_MAX_INBOUND_QUEUE_LENGTH ||
       group.inboundBytes + bytes > DEFAULT_MAX_INBOUND_QUEUE_BYTES) {
     return false;
   }
@@ -70,9 +95,30 @@ function queueInboundEnvelope(group, envelope) {
 }
 
 function dequeueInboundEnvelope(group) {
-  const envelope = group.inbound.shift();
+  const {inbound, inboundHead} = group;
+  if (inboundHead >= inbound.length) return undefined;
+  const envelope = inbound[inboundHead];
+  inbound[inboundHead] = undefined;
+  const nextHead = inboundHead + 1;
+  if (nextHead >= inbound.length) {
+    inbound.length = 0;
+    group.inboundHead = 0;
+  } else if (nextHead >= MIN_COMPACT_HEAD &&
+      nextHead * COMPACT_HEAD_RATIO >= inbound.length) {
+    group.inbound = inbound.slice(nextHead);
+    group.inboundHead = 0;
+  } else {
+    group.inboundHead = nextHead;
+  }
   group.inboundBytes = Math.max(0, group.inboundBytes - inboundEnvelopeBytes(envelope));
   return envelope;
 }
 
-export {INBOUND_QUEUE_FULL, dequeueInboundEnvelope, queueInboundEnvelope};
+export {
+  INBOUND_QUEUE_FULL,
+  clearInboundQueue,
+  dequeueInboundEnvelope,
+  hasHigherTermInboundQueued,
+  inboundQueueLength,
+  queueInboundEnvelope,
+};

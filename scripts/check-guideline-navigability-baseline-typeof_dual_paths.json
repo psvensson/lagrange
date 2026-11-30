@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.331Z",
+  "generatedAt": "2026-11-30T06:14:26.622Z",
   "rawViolationCount": 914,
   "violations": [
     {
@@ -3848,7 +3848,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 146,
+      "line": 170,
       "column": 6,
       "functionName": "retryPendingDispatchesForReadyNode",
       "kind": "typeof_dual_paths",
@@ -3857,7 +3857,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 285,
+      "line": 313,
       "column": 8,
       "functionName": "reconcileOperationDispatch",
       "kind": "typeof_dual_paths",
@@ -3866,7 +3866,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 415,
+      "line": 443,
       "column": 6,
       "functionName": "enqueueLocalReadyNodeDispatchRetry",
       "kind": "typeof_dual_paths",
@@ -4613,7 +4613,7 @@
     },
     {
       "filePath": "src/node/participant-release-client.js",
-      "line": 36,
+      "line": 35,
       "column": 9,
       "functionName": "ownerNow",
       "kind": "typeof_dual_paths",
@@ -4694,7 +4694,7 @@
     },
     {
       "filePath": "src/node/replica-handler-leader-handoff-methods.js",
-      "line": 136,
+      "line": 155,
       "column": 6,
       "functionName": "requestTrackedPartitionLeaderHandoff",
       "kind": "typeof_dual_paths",
@@ -5306,7 +5306,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 119,
+      "line": 117,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5315,7 +5315,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 123,
+      "line": 121,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5324,7 +5324,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 154,
+      "line": 152,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5972,7 +5972,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 2302,
+      "line": 2298,
       "column": 28,
       "functionName": "setActualCoreEntryObserver",
       "kind": "typeof_dual_paths",
@@ -5981,7 +5981,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 2306,
+      "line": 2302,
       "column": 31,
       "functionName": "setNativeInboundStageObserver",
       "kind": "typeof_dual_paths",
@@ -5990,7 +5990,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 2315,
+      "line": 2311,
       "column": 22,
       "functionName": "setCoreFaultInjector",
       "kind": "typeof_dual_paths",
@@ -6341,7 +6341,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-wake-preemption.js",
-      "line": 216,
+      "line": 230,
       "column": 4,
       "functionName": "reconcileDispatchWakePendingTargetProgress",
       "kind": "typeof_dual_paths",
@@ -7574,7 +7574,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 417,
+      "line": 436,
       "column": 4,
       "functionName": "start",
       "kind": "typeof_dual_paths",
@@ -7583,7 +7583,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 427,
+      "line": 446,
       "column": 4,
       "functionName": "start",
       "kind": "typeof_dual_paths",

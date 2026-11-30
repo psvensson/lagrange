@@ -9,6 +9,7 @@ import {
   isTerminalReplicaOperationRecord,
   OperationType,
 } from '../rebalancer/replica-status.js';
+import {PLACEMENT_DISPATCH_HOLD} from '../rebalancer/replica-placement-owner-constants.js';
 import {assertOperationUpdateSubject} from '../rebalancer/replica-operation-update-outcome.js';
 
 const {
@@ -91,6 +92,33 @@ function areCompatibleReplicaOperationRows(left, right) {
   return hasMatchingReplicaOperationIdentity(left, right);
 }
 
+function rowHasLedgerCopyIdleDispatchHold(row) {
+  const history = row?.steps_history;
+  if (typeof history === 'string') {
+    return history.includes(PLACEMENT_DISPATCH_HOLD.LEDGER_AWAITING_COPY_IDLE);
+  }
+  if (Array.isArray(history)) {
+    return history.some(
+      (entry) => entry?.dispatchHold === PLACEMENT_DISPATCH_HOLD.LEDGER_AWAITING_COPY_IDLE,
+    );
+  }
+  return false;
+}
+
+function isTimestampAheadOrSameMillisecondHoldRelease(candidate, current) {
+  const candidateUpdatedAt = Number(candidate?.updated_at);
+  const currentUpdatedAt = Number(current?.updated_at);
+  if (
+    Number.isFinite(candidateUpdatedAt) &&
+    (!Number.isFinite(currentUpdatedAt) || candidateUpdatedAt > currentUpdatedAt)
+  ) {
+    return true;
+  }
+  return candidateUpdatedAt === currentUpdatedAt &&
+    rowHasLedgerCopyIdleDispatchHold(current) &&
+    !rowHasLedgerCopyIdleDispatchHold(candidate);
+}
+
 function isReplicaOperationRowAhead(candidate, current) {
   const workflowSteps = getWorkflowSteps(candidate?.type);
   const candidateRank = workflowSteps.indexOf(candidate?.workflow_step);
@@ -101,15 +129,7 @@ function isReplicaOperationRowAhead(candidate, current) {
   if (candidateRank !== currentRank) {
     return candidateRank > currentRank;
   }
-  const candidateUpdatedAt = Number(candidate?.updated_at);
-  const currentUpdatedAt = Number(current?.updated_at);
-  return (
-    Number.isFinite(candidateUpdatedAt) &&
-    (
-      !Number.isFinite(currentUpdatedAt) ||
-      candidateUpdatedAt > currentUpdatedAt
-    )
-  );
+  return isTimestampAheadOrSameMillisecondHoldRelease(candidate, current);
 }
 
 function shouldPreferRuntimeTargetProgressRow(

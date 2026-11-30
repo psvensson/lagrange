@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.292Z",
+  "generatedAt": "2026-11-30T06:14:26.616Z",
   "rawViolationCount": 614,
   "violations": [
     {
@@ -4307,7 +4307,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-wake-preemption.js",
-      "line": 205,
+      "line": 219,
       "column": 20,
       "functionName": "reconcileDispatchWakePendingTargetProgress",
       "kind": "row_field_alias_reads",

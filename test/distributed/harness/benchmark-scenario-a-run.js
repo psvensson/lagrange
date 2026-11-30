@@ -429,6 +429,24 @@ function finalStateObservationOf(measured) {
     measured.reconciliation : null;
 }
 
+const CAPACITY_STEP_RATE_FIELDS = Object.freeze([
+  'completedPerSec',
+  'committedPerSec',
+  'terminalCompletedPerSec',
+  'conflictExhaustedPerSec',
+  'conflictExhaustedRate',
+  'rateDenominators',
+]);
+
+function capacityRateObservationsOf(step, profileClass) {
+  if (profileClass === BENCHMARK_PROFILE_CLASS.SMOKE) return {};
+  const rates = {};
+  for (const field of CAPACITY_STEP_RATE_FIELDS) {
+    if (step[field] !== undefined) rates[field] = step[field];
+  }
+  return rates;
+}
+
 function observationsOf(measured, registry, profileClass, calibration) {
   const {step} = measured;
   const timingCalibration = Object.freeze({...calibration,
@@ -467,8 +485,7 @@ function observationsOf(measured, registry, profileClass, calibration) {
     statementCatalog,
     timingCalibration,
     // A smoke run never carries a capacity metric.
-    ...(profileClass === BENCHMARK_PROFILE_CLASS.SMOKE ? {} :
-      {completedPerSec: step.completedPerSec}),
+    ...capacityRateObservationsOf(step, profileClass),
     quantileMethod: step.quantileMethod,
     latency: step.latency,
     attemptLatency: step.attemptLatency,

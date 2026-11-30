@@ -265,70 +265,44 @@ test('Scenario 11 & 3 & 4 & 10: small operating window (2 or 3) grows under cons
 });
 
 test('Scenario 5 & 6: size-normalized stage duration does not classify large operations as congestion, and missing/stale/mismatched observations refuse optimistic growth', () => {
-  const config = normalizeWindowConfig({
-    initialLimit: 3,
-    minLimit: 1,
-    maxLimit: 6,
-  });
-
-  // Scenario 5a: A 20 MiB snapshot taking 4,000 ms (5 MiB/s > 2 MiB/s floor) is healthy and grows:
+  const config = normalizeWindowConfig({initialLimit: 3, minLimit: 1, maxLimit: 6});
   const largeHealthy = decideAdaptiveResourceWindow(
-    null,
-    healthyObs(10_000, {
-      stageDurationMs: 4_000,
-      operationBytes: 20 * 1024 * 1024,
-    }),
-    {occupancy: 3, waitingDemandCount: 2, nowMs: 10_000, expectedBootIncarnation: 1},
-    config,
+    null, healthyObs(10_000, {stageDurationMs: 4_000, operationBytes: 20 * 1024 * 1024}),
+    {occupancy: 3, waitingDemandCount: 2, nowMs: 10_000, expectedBootIncarnation: 1}, config,
   );
   assert.equal(largeHealthy.action, ACTION.INCREASE);
   assert.equal(largeHealthy.limit, 4);
 
-  // Scenario 5b: A tiny 64 KiB snapshot taking 4,000 ms (< 2 MiB/s floor) is classified as stage throughput congestion:
   const smallSlow = decideAdaptiveResourceWindow(
     largeHealthy.nextState,
-    healthyObs(12_000, {
-      stageDurationMs: 4_000,
-      operationBytes: 64 * 1024,
-      congestionEpochId: 'slow-stage-1',
-    }),
-    {occupancy: 4, waitingDemandCount: 2, nowMs: 12_000, expectedBootIncarnation: 1},
-    config,
+    healthyObs(12_000, {stageDurationMs: 4_000, operationBytes: 64 * 1024, congestionEpochId: 'slow-stage-1'}),
+    {occupancy: 4, waitingDemandCount: 2, nowMs: 12_000, expectedBootIncarnation: 1}, config,
   );
   assert.equal(smallSlow.action, ACTION.DECREASE);
   assert.equal(smallSlow.reason, REASON.STAGE_THROUGHPUT_DEGRADATION_CONGESTION);
   assert.equal(smallSlow.limit, 3);
 
-  // Scenario 6a: Missing observation -> UNAVAILABLE, holds without growing:
   const missingObs = decideAdaptiveResourceWindow(
-    largeHealthy.nextState,
-    null,
-    {occupancy: 4, waitingDemandCount: 5, nowMs: 15_000, expectedBootIncarnation: 1},
-    config,
+    largeHealthy.nextState, null,
+    {occupancy: 4, waitingDemandCount: 5, nowMs: 15_000, expectedBootIncarnation: 1}, config,
   );
   assert.equal(missingObs.action, ACTION.HOLD);
   assert.equal(missingObs.observationState, OBS_STATE.UNAVAILABLE);
   assert.equal(missingObs.reason, REASON.OBSERVATION_UNAVAILABLE);
   assert.equal(missingObs.limit, 4);
 
-  // Scenario 6b: Stale observation (sampledAtMs older than maxSampleAgeMs) -> STALE, holds:
   const staleObs = decideAdaptiveResourceWindow(
-    largeHealthy.nextState,
-    healthyObs(10_000),
-    {occupancy: 4, waitingDemandCount: 5, nowMs: 40_000, expectedBootIncarnation: 1},
-    config,
+    largeHealthy.nextState, healthyObs(10_000),
+    {occupancy: 4, waitingDemandCount: 5, nowMs: 40_000, expectedBootIncarnation: 1}, config,
   );
   assert.equal(staleObs.action, ACTION.HOLD);
   assert.equal(staleObs.observationState, OBS_STATE.STALE);
   assert.equal(staleObs.reason, REASON.OBSERVATION_STALE);
   assert.equal(staleObs.limit, 4);
 
-  // Scenario 6c: Observation from an older boot incarnation -> STALE, holds:
   const wrongBootObs = decideAdaptiveResourceWindow(
-    largeHealthy.nextState,
-    healthyObs(15_000, {bootIncarnation: 1}),
-    {occupancy: 4, waitingDemandCount: 5, nowMs: 15_000, expectedBootIncarnation: 2},
-    config,
+    largeHealthy.nextState, healthyObs(15_000, {bootIncarnation: 1}),
+    {occupancy: 4, waitingDemandCount: 5, nowMs: 15_000, expectedBootIncarnation: 2}, config,
   );
   assert.equal(wrongBootObs.action, ACTION.RESET);
   assert.equal(wrongBootObs.observationState, OBS_STATE.STALE);
@@ -1759,7 +1733,22 @@ test('3D formation fairness, under-occupied window protection, and single-sample
   assert.equal(holdUnderOccupied.action, ACTION.HOLD);
   assert.equal(holdUnderOccupied.reason, REASON.CONGESTION_EPISODE_ALREADY_APPLIED);
   assert.equal(holdUnderOccupied.limit, 4);
-
+  for (const [sample, occ, expectedReason] of [
+    [{sampleId: 12, congestionEpochId: 12, eventLoopDelayMs: 190}, 1,
+      REASON.EVENT_LOOP_CONGESTION],
+    [{sampleId: 13, congestionEpochId: 13, writeLatencyMs: 160}, 1,
+      REASON.STORAGE_WRITE_LATENCY_CONGESTION],
+    [{sampleId: 14, congestionEpochId: 14, eventLoopDelayMs: 145}, 2,
+      REASON.EVENT_LOOP_CONGESTION],
+  ]) {
+    const worsened = decideAdaptiveResourceWindow(
+      holdUnderOccupied.nextState, healthyObs(3_800, sample),
+      {occupancy: occ, waitingDemandCount: 10, nowMs: 3_800}, config,
+    );
+    assert.equal(worsened.action, ACTION.DECREASE);
+    assert.equal(worsened.reason, expectedReason);
+    assert.equal(worsened.limit, 3);
+  }
   const incomplete200 = decideAdaptiveResourceWindow(
     holdUnderOccupied.nextState,
     {sampledAtMs: 4_000, sampleId: 200, bootIncarnation: 1, pressureSensorsComplete: false},

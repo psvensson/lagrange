@@ -459,6 +459,73 @@ function completedPerSec(committed, accountingWindowMs) {
   return accountingWindowMs > 0 ? committed / (accountingWindowMs / THOUSAND) : null;
 }
 
+function countField(obj, key) {
+  const val = obj ? obj[key] : undefined;
+  return typeof val === 'number' ? val : 0;
+}
+
+function nullableField(obj, key) {
+  const val = obj ? obj[key] : undefined;
+  return val === undefined ? null : val;
+}
+
+function terminalCompletedCount(accounting) {
+  if (!accounting || typeof accounting !== 'object') return 0;
+  const terminal = accounting.terminalFailures;
+  const failureTotal = terminal && typeof terminal === 'object' ?
+    TERMINAL_FAILURE_CLASSES.reduce((sum, name) => sum + countField(terminal, name), 0) :
+    0;
+  return countField(accounting, 'committed') +
+    countField(accounting, 'conflictExhausted') +
+    failureTotal;
+}
+
+function resolveAccountingWindowMs(window) {
+  if (!window || typeof window !== 'object') return null;
+  if (Number.isFinite(window.accountingWindowMs)) return window.accountingWindowMs;
+  if (Number.isFinite(window.scheduledMs) && Number.isFinite(window.drainMs)) {
+    return Math.max(window.scheduledMs, window.drainMs);
+  }
+  return null;
+}
+
+function summarizeBenchmarkRates(accounting, window) {
+  const accountingWindowMs = resolveAccountingWindowMs(window);
+  const committed = countField(accounting, 'committed');
+  const conflictExhausted = countField(accounting, 'conflictExhausted');
+  const issued = countField(accounting, 'issued');
+  const offered = countField(accounting, 'offered');
+  const terminalCompleted = terminalCompletedCount(accounting);
+  const scheduledMs = nullableField(window, 'scheduledMs');
+  const drainMs = nullableField(window, 'drainMs');
+  const drainOverrunMs = nullableField(window, 'drainOverrunMs');
+  return Object.freeze({
+    committedPerSec: completedPerSec(committed, accountingWindowMs),
+    terminalCompleted,
+    terminalCompletedPerSec: completedPerSec(terminalCompleted, accountingWindowMs),
+    conflictExhaustedPerSec: completedPerSec(conflictExhausted, accountingWindowMs),
+    conflictExhaustedRate: issued > 0 ? conflictExhausted / issued : null,
+    drainMs,
+    scheduledMs,
+    drainOverrunMs,
+    accountingWindowMs,
+    rateDenominators: Object.freeze({
+      windowBasis: 'max(scheduledMs,drainMs)',
+      accountingWindowMs,
+      accountingWindowSec: completedPerSec(1, accountingWindowMs) === null ?
+        null : accountingWindowMs / THOUSAND,
+      scheduledMs,
+      drainMs,
+      drainOverrunMs,
+      offered,
+      issued,
+      terminalCompleted,
+      committed,
+      conflictExhausted,
+    }),
+  });
+}
+
 export {
   FAILURE_CLASS,
   OUTCOME as OPERATION_OUTCOME,
@@ -471,8 +538,10 @@ export {
   describePlannedOperationSlice,
   operationId as benchmarkOperationId,
   completedPerSec as benchmarkCompletedPerSec,
+  terminalCompletedCount as benchmarkTerminalCompletedCount,
   createHarnessFault as createBenchmarkHarnessFault,
   retainResponseEvidence as retainBenchmarkResponseEvidence,
   summarizeBenchmarkLatencies,
+  summarizeBenchmarkRates,
   validateBenchmarkAccounting,
 };

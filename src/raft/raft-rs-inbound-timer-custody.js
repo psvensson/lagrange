@@ -11,8 +11,128 @@ const TIMER_SLOT = Object.freeze({
   RESUME: 'runtimeResumeTimer',
 });
 const MAX_SHARED_DRAIN_GROUPS_PER_PASS = 32;
-const MAX_SHARED_DRAIN_STEPS_PER_PASS = 64;
+const MAX_INBOUND_STEPS_PER_TURN = 64;
+const MAX_SHARED_DRAIN_STEPS_PER_PASS = MAX_INBOUND_STEPS_PER_TURN;
+const MAX_INBOUND_ELAPSED_MS_PER_TURN = 16;
+const MAX_SHARED_DRAIN_SCANNED_RECORDS_PER_PASS = 64;
+const MIN_COMPACT_HEAD = 64;
+const COMPACT_HEAD_RATIO = 2;
 const SHARED_CLOCK_DRAINS = [];
+
+function sharedQueueLength(clockDrain) {
+  return clockDrain.queue.length - clockDrain.queueHead;
+}
+
+function resetSharedQueue(clockDrain) {
+  clockDrain.queue.length = 0;
+  clockDrain.queueHead = 0;
+}
+
+function dequeueSharedClockRecord(clockDrain) {
+  const {queue, queueHead} = clockDrain;
+  if (queueHead >= queue.length) return undefined;
+  const record = queue[queueHead];
+  queue[queueHead] = undefined;
+  const nextHead = queueHead + 1;
+  if (nextHead >= queue.length) {
+    resetSharedQueue(clockDrain);
+  } else if (nextHead >= MIN_COMPACT_HEAD &&
+      nextHead * COMPACT_HEAD_RATIO >= queue.length) {
+    clockDrain.queue = queue.slice(nextHead);
+    clockDrain.queueHead = 0;
+  } else {
+    clockDrain.queueHead = nextHead;
+  }
+  return record;
+}
+
+function readClockNowMs(clockSource) {
+  return clockSource ? Number(clockSource.now()) : 0;
+}
+
+function createInboundTurnBudget(
+  clockSource,
+  maxSteps = MAX_INBOUND_STEPS_PER_TURN,
+  maxElapsedMs = MAX_INBOUND_ELAPSED_MS_PER_TURN,
+) {
+  const startedAtMs = readClockNowMs(clockSource);
+  return {
+    clockSource,
+    startedAtMs,
+    maxElapsedMs,
+    remainingSteps: maxSteps,
+    stepsDrained: 0,
+    activePass: true,
+    isExhausted() {
+      if (this.remainingSteps <= 0) return true;
+      if (this.stepsDrained <= 0 || !(this.maxElapsedMs > 0)) return false;
+      const nowMs = readClockNowMs(this.clockSource);
+      return Number.isFinite(nowMs) &&
+        Number.isFinite(this.startedAtMs) &&
+        nowMs - this.startedAtMs >= this.maxElapsedMs;
+    },
+    consumeStep() {
+      this.remainingSteps = Math.max(0, this.remainingSteps - 1);
+      this.stepsDrained += 1;
+    },
+  };
+}
+
+function isElapsedTurnBudgetReached(clockSource, startedAtMs, stepsTaken) {
+  if (stepsTaken <= 0) return false;
+  const nowMs = readClockNowMs(clockSource);
+  return Number.isFinite(nowMs) &&
+    Number.isFinite(startedAtMs) &&
+    nowMs - startedAtMs >= MAX_INBOUND_ELAPSED_MS_PER_TURN;
+}
+
+function createGroupInboundDrainBudget({
+  clockSource,
+  queueLength,
+  isScheduledDrain,
+  maxBatchSteps,
+  passBudget = null,
+  hasQueuedInbound,
+}) {
+  if (!isScheduledDrain) {
+    return {
+      maxGroupSteps: queueLength,
+      stepsTaken: 0,
+      canContinue() {
+        return this.stepsTaken < this.maxGroupSteps && hasQueuedInbound();
+      },
+      consume() {
+        this.stepsTaken += 1;
+      },
+    };
+  }
+  const sharedBudget = passBudget?.activePass === true ? passBudget : null;
+  const maxGroupSteps = Math.min(
+    queueLength,
+    maxBatchSteps,
+    sharedBudget ? sharedBudget.remainingSteps : maxBatchSteps,
+  );
+  const startedAtMs = readClockNowMs(clockSource);
+  return {
+    maxGroupSteps,
+    stepsTaken: 0,
+    canContinue() {
+      if (this.stepsTaken >= this.maxGroupSteps || !hasQueuedInbound()) {
+        return false;
+      }
+      if (sharedBudget?.activePass === true && sharedBudget.isExhausted()) {
+        return false;
+      }
+      return !isElapsedTurnBudgetReached(clockSource, startedAtMs, this.stepsTaken);
+    },
+    consume() {
+      this.stepsTaken += 1;
+      if (sharedBudget?.activePass === true) {
+        sharedBudget.consumeStep();
+      }
+    },
+  };
+}
 
 function getSharedClockDrain(source) {
   for (let i = 0; i < SHARED_CLOCK_DRAINS.length; i += 1) {
@@ -25,6 +145,7 @@ function getSharedClockDrain(source) {
     active: false,
     drainingPass: false,
     queue: [],
+    queueHead: 0,
     members: new Map(),
   };
   SHARED_CLOCK_DRAINS.push(clockDrain);
@@ -36,37 +157,47 @@ function releaseSharedClockDrainIfIdle(clockDrain) {
       clockDrain.members.size > 0) {
     return;
   }
-  clockDrain.queue.length = 0;
+  resetSharedQueue(clockDrain);
   const index = SHARED_CLOCK_DRAINS.indexOf(clockDrain);
   if (index !== -1) SHARED_CLOCK_DRAINS.splice(index, 1);
 }
 
-function inboundStepsInWake(group, inboundBefore) {
-  const inboundAfter = group.inbound.length;
-  return inboundBefore > inboundAfter ? inboundBefore - inboundAfter : 1;
-}
-
 function drainNextSharedClockSlice(clockDrain) {
-  let remainingInCohort = clockDrain.queue.length;
+  let remainingInCohort = sharedQueueLength(clockDrain);
   let groupsServiced = 0;
-  let stepsDrained = 0;
-  while (
-    remainingInCohort > 0 &&
-    groupsServiced < MAX_SHARED_DRAIN_GROUPS_PER_PASS &&
-    stepsDrained < MAX_SHARED_DRAIN_STEPS_PER_PASS
-  ) {
-    remainingInCohort -= 1;
-    const record = clockDrain.queue.shift();
-    if (!record.active || record.group[TIMER_SLOT.INBOUND] !== record) {
-      continue;
+  let recordsScanned = 0;
+  const passBudget = createInboundTurnBudget(
+    clockDrain.source,
+    MAX_SHARED_DRAIN_STEPS_PER_PASS,
+    MAX_INBOUND_ELAPSED_MS_PER_TURN,
+  );
+  try {
+    while (
+      remainingInCohort > 0 &&
+      clockDrain.members.size > 0 &&
+      groupsServiced < MAX_SHARED_DRAIN_GROUPS_PER_PASS &&
+      recordsScanned < MAX_SHARED_DRAIN_SCANNED_RECORDS_PER_PASS &&
+      !passBudget.isExhausted()
+    ) {
+      remainingInCohort -= 1;
+      recordsScanned += 1;
+      const record = dequeueSharedClockRecord(clockDrain);
+      if (!record || !record.active || record.group[TIMER_SLOT.INBOUND] !== record) {
+        passBudget.consumeStep();
+        continue;
+      }
+      record.active = false;
+      clockDrain.members.delete(record.group);
+      record.group[TIMER_SLOT.INBOUND] = null;
+      const stepsBefore = passBudget.stepsDrained;
+      record.onWake(passBudget);
+      groupsServiced += 1;
+      if (passBudget.stepsDrained === stepsBefore) {
+        passBudget.consumeStep();
+      }
     }
-    record.active = false;
-    clockDrain.members.delete(record.group);
-    record.group[TIMER_SLOT.INBOUND] = null;
-    const inboundBefore = record.group.inbound.length;
-    record.onWake();
-    groupsServiced += 1;
-    stepsDrained += inboundStepsInWake(record.group, inboundBefore);
+  } finally {
+    passBudget.activePass = false;
   }
 }
 
@@ -79,7 +210,7 @@ function runSharedClockDrainPass(clockDrain) {
   } finally {
     clockDrain.drainingPass = false;
     if (clockDrain.members.size === 0) {
-      clockDrain.queue.length = 0;
+      resetSharedQueue(clockDrain);
     }
   }
   ensureSharedClockTimerArmed(clockDrain);
@@ -140,7 +271,7 @@ function cancelSharedInboundDrainTimer(group, record) {
     const {handle} = clockDrain;
     clockDrain.active = false;
     clockDrain.handle = null;
-    clockDrain.queue.length = 0;
+    resetSharedQueue(clockDrain);
     try {
       if (handle !== null) clockDrain.source.clearTimeout(handle);
     } catch (error) {
@@ -254,11 +385,15 @@ function scheduleOwnedResumptionTimer(group, delayMs, isCurrent, onWake, onThrow
 }
 
 export {
+  MAX_INBOUND_ELAPSED_MS_PER_TURN,
+  MAX_INBOUND_STEPS_PER_TURN,
   armOwnedInboundDrainTimer,
   armOwnedRecoveryTimer,
   cancelOwnedInboundDrainTimer,
   cancelOwnedRecoveryTimer,
   cancelOwnedResumptionTimer,
+  createGroupInboundDrainBudget,
+  createInboundTurnBudget,
   scheduleOwnedRecoveryTimer,
   scheduleOwnedResumptionTimer,
 };

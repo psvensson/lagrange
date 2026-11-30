@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.344Z",
+  "generatedAt": "2026-11-30T06:14:26.627Z",
   "rawViolationCount": 2516,
   "violations": [
     {
@@ -7970,7 +7970,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 69,
+      "line": 91,
       "column": 9,
       "functionName": "areCompatibleReplicaOperationRows",
       "kind": "legacy_term_identifiers",
@@ -7979,7 +7979,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 122,
+      "line": 146,
       "column": 4,
       "functionName": "shouldPreferRuntimeTargetProgressRow",
       "kind": "legacy_term_identifiers",
@@ -11786,7 +11786,7 @@
     },
     {
       "filePath": "src/partition/partition-cdc-obligation-progress.js",
-      "line": 52,
+      "line": 91,
       "column": 42,
       "functionName": "resolveObligationNumber",
       "kind": "legacy_term_identifiers",
@@ -11795,7 +11795,7 @@
     },
     {
       "filePath": "src/partition/partition-cdc-obligation-progress.js",
-      "line": 54,
+      "line": 93,
       "column": 30,
       "functionName": "resolveObligationNumber",
       "kind": "legacy_term_identifiers",
@@ -11804,7 +11804,7 @@
     },
     {
       "filePath": "src/partition/partition-cdc-obligation-progress.js",
-      "line": 54,
+      "line": 93,
       "column": 42,
       "functionName": "resolveObligationNumber",
       "kind": "legacy_term_identifiers",
@@ -16646,7 +16646,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 64,
+      "line": 65,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -16655,7 +16655,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 206,
+      "line": 207,
       "column": 8,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
@@ -16664,7 +16664,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 207,
+      "line": 208,
       "column": 33,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
