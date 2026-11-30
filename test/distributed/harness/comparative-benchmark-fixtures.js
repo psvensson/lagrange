@@ -421,6 +421,8 @@ function composeFixtureRunFromDriverOutput(base, output) {
       endpoint: {...base.deployment.endpoint, ...output.deployment.endpoint},
       dataset: output.deployment.dataset},
     observations: output.observations,
+    ...(output.measurementProvenance ?
+      {measurementProvenance: output.measurementProvenance} : {}),
     // The driver never produces the gate; the proof journey does. The fixture's
     // gate stands in for the proof journey's record.
     correctness: {...output.correctness, semanticGate: base.correctness.semanticGate},

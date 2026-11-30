@@ -30,6 +30,14 @@ runs. A safe refusal is not proof of availability: after a fault clears, the
 claimed journey must resume useful service. Use existing proof owners and
 append-only evidence records; do not introduce a parallel certification path.
 
+Every comparative and release-facing benchmark verifier enforces four mechanical
+benchmark invariants:
+
+1. **Execution identity:** Each benchmark configuration must run the mechanism named by its label (for example, compiled `service-cell-v2` WASM services for Lagrange, colocated compute jobs for Ignite 3, TCP RESP2 Valkey for `pg-valkey-*`, and overlapping 3-slot execution for `fan-out`), failing closed with a typed code when that mechanism is absent rather than falling back to another execution mode.
+2. **Evidence origin:** Every admitted metric and verification digest must originate from independent readback of the system under test (full storage row/column checksum readback, queried container versions, and wire-level protocol receipts), never from harness expectations, planned constants, or `createFakeOltpProduct` fixtures.
+3. **Explicit absence:** Unmeasured, blocked, or unsupported cells and sub-metrics must remain `null`, `not-measured`, `blocked`, or `unsupported` with typed admission reasons, never filled by permissive defaults (`true`, `0`, or planned byte counts).
+4. **Canonical publication:** Published tables and summaries must be deterministically recomputed from the append-only raw observation store and invalidation ledger via `scripts/checks/comparative-benchmark-recompute.js`, keeping `throughputCommittedPerSec` and `terminalCompletionRatePerSec` separate.
+
 ## Documentation-Only Changes
 
 Documentation-only planning, roadmap and policy changes require the relevant

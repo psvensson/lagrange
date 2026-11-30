@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.331Z",
+  "generatedAt": "2026-11-30T07:03:42.851Z",
   "rawViolationCount": 914,
   "violations": [
     {
@@ -3848,7 +3848,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 146,
+      "line": 150,
       "column": 6,
       "functionName": "retryPendingDispatchesForReadyNode",
       "kind": "typeof_dual_paths",
@@ -3857,7 +3857,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 285,
+      "line": 293,
       "column": 8,
       "functionName": "reconcileOperationDispatch",
       "kind": "typeof_dual_paths",
@@ -3866,7 +3866,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 415,
+      "line": 423,
       "column": 6,
       "functionName": "enqueueLocalReadyNodeDispatchRetry",
       "kind": "typeof_dual_paths",
@@ -4613,7 +4613,7 @@
     },
     {
       "filePath": "src/node/participant-release-client.js",
-      "line": 36,
+      "line": 35,
       "column": 9,
       "functionName": "ownerNow",
       "kind": "typeof_dual_paths",
@@ -4694,7 +4694,7 @@
     },
     {
       "filePath": "src/node/replica-handler-leader-handoff-methods.js",
-      "line": 136,
+      "line": 155,
       "column": 6,
       "functionName": "requestTrackedPartitionLeaderHandoff",
       "kind": "typeof_dual_paths",
@@ -5306,7 +5306,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 119,
+      "line": 112,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5315,7 +5315,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 123,
+      "line": 116,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -5324,7 +5324,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 154,
+      "line": 147,
       "column": 6,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -6341,7 +6341,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-wake-preemption.js",
-      "line": 216,
+      "line": 230,
       "column": 4,
       "functionName": "reconcileDispatchWakePendingTargetProgress",
       "kind": "typeof_dual_paths",

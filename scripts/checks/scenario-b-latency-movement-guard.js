@@ -141,8 +141,13 @@ function buildPhaseSamples(phase, count, latencyMs, redirects) {
   const samples = [];
   for (let i = 0; i < count; i += 1) {
     arrayPush(samples, {
-      phase, latencyMs, ok: true, staleRouteRedirectCount: redirects,
-      oracleMatch: true, serviceIdentityPreserved: true,
+      phase,
+      latencyMs,
+      ok: true,
+      staleRouteRedirectCount: redirects,
+      oracleMatch: true,
+      serviceIdentityPreserved: true,
+      overlappedMovementWindow: phase === SCENARIO_B_MOVEMENT_PHASE.DURING_MOVE,
     });
   }
   return samples;
@@ -218,15 +223,26 @@ function verifyMovementSubphase() {
   assert.equal(typeof comparison.nonComparableReason === 'string', true);
   assert.equal(comparison.nonComparableReason.length > 0, true);
 
-  const lagReportObs = evaluateScenarioBMovementSubphase({
+  // Omitting measured dataPlacementBytesMoved on an observed run must fail closed
+  const lagMissingBytes = evaluateScenarioBMovementSubphase({
     system: STR_SYSTEM_LAGRANGE, movementPlan: plan, samples: lagSamples,
     automaticServiceColocationConverged: true, externalCoordinatorReconfigRequired: false,
     routingConvergenceMs: NUM_15, timingSource: STR_TIMING_OBSERVED,
   });
+  assert.equal(lagMissingBytes.comparable, false);
+  assert.equal(lagMissingBytes.dataPlacementBytesMoved, null);
+
+  const lagReportObs = evaluateScenarioBMovementSubphase({
+    system: STR_SYSTEM_LAGRANGE, movementPlan: plan, samples: lagSamples,
+    automaticServiceColocationConverged: true, externalCoordinatorReconfigRequired: false,
+    routingConvergenceMs: NUM_15, dataPlacementBytesMoved: NUM_4194304,
+    timingSource: STR_TIMING_OBSERVED,
+  });
   const tidbReportObs = evaluateScenarioBMovementSubphase({
     system: STR_SYSTEM_TIDB, movementPlan: plan, samples: tidbSamples,
     automaticServiceColocationConverged: false, externalCoordinatorReconfigRequired: true,
-    routingConvergenceMs: NUM_240, timingSource: STR_TIMING_OBSERVED,
+    routingConvergenceMs: NUM_240, dataPlacementBytesMoved: NUM_4194304,
+    timingSource: STR_TIMING_OBSERVED,
   });
   const compObs = compareScenarioBMovementResilience({
     lagrangeReport: lagReportObs, tidbReport: tidbReportObs,

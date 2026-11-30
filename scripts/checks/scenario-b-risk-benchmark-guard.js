@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 import {
   SCENARIO_B_ID,
@@ -30,6 +33,10 @@ import {
 } from '../../test/distributed/harness/oltp-comparison-history-store.js';
 
 const arrayMap = Function.call.bind(Array.prototype.map);
+const stringIncludes = Function.call.bind(String.prototype.includes);
+const stringIndexOf = Function.call.bind(String.prototype.indexOf);
+const stringSlice = Function.call.bind(String.prototype.slice);
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 const PASS_MESSAGE = 'scenario-b-risk-benchmark-guard: PASS';
 const STR_SCENARIO_B_ID = 'tidb-distributed-risk-decision';
@@ -230,11 +237,90 @@ function verifyComparatorsAndHistoryLedger() {
   assert.equal(validObserved.framework.scenarioId, STR_SCENARIO_B_ID);
 }
 
+const STR_ADAPTERS_REL_PATH =
+  'test/distributed/harness/scenario-b-workload-adapters.js';
+const STR_UTF8 = 'utf8';
+const STR_FORBIDDEN_IN_MEMORY_VALKEY = 'createInMemoryValkeyPreloadStore';
+const MSG_NO_IN_MEMORY_VALKEY =
+  'scenario-b-workload-adapters.js must not contain createInMemoryValkeyPreloadStore';
+const STR_REQUIRE_COLOCATED_INVOKER_SIG =
+  'function requireColocatedServiceInvoker';
+const STR_ATTACH_PROVENANCE_SIG = 'function attachExecutionProvenance';
+const STR_FORBIDDEN_PUSHDOWN_FALLBACK =
+  'executeAppCoordinatorPushdownDecision';
+const MSG_NO_PUSHDOWN_FALLBACK =
+  'executeColocatedServiceDecision must never fall back to executeAppCoordinatorPushdownDecision';
+const STR_ERR_COMPILED_SERVICE_MISSING = 'COMPILED_RISK_SERVICE_MISSING';
+const STR_ERR_COLOCATED_JOB_MISSING = 'COLOCATED_COMPUTE_JOB_MISSING';
+const INVARIANT_NAMES = Object.freeze([
+  'Execution identity',
+  'Evidence origin',
+  'Explicit absence',
+  'Canonical publication',
+]);
+const INVARIANT_DOCS = Object.freeze([
+  'test/distributed/operational-ground-truth.md',
+  'test/guidelines/release-gate.md',
+  'test/guidelines/fixtures.md',
+  'docs/development/verification-templates/harness-fidelity.md',
+  'docs/development/verification-templates/admission-gating.md',
+]);
+
+function verifyFourMechanicalInvariantsAndNoFallback() {
+  const adaptersPath = path.join(REPO_ROOT, STR_ADAPTERS_REL_PATH);
+  const adaptersSource = fs.readFileSync(adaptersPath, STR_UTF8);
+  assert.equal(
+    stringIncludes(adaptersSource, STR_FORBIDDEN_IN_MEMORY_VALKEY),
+    false,
+    MSG_NO_IN_MEMORY_VALKEY,
+  );
+
+  const colocatedStart = stringIndexOf(
+    adaptersSource,
+    STR_REQUIRE_COLOCATED_INVOKER_SIG,
+  );
+  assert.equal(colocatedStart >= 0, true);
+  const colocatedEnd = stringIndexOf(
+    adaptersSource,
+    STR_ATTACH_PROVENANCE_SIG,
+    colocatedStart,
+  );
+  assert.equal(colocatedEnd > colocatedStart, true);
+  const colocatedBody = stringSlice(adaptersSource, colocatedStart, colocatedEnd);
+  assert.equal(
+    stringIncludes(colocatedBody, STR_FORBIDDEN_PUSHDOWN_FALLBACK),
+    false,
+    MSG_NO_PUSHDOWN_FALLBACK,
+  );
+  assert.equal(
+    stringIncludes(colocatedBody, STR_ERR_COMPILED_SERVICE_MISSING),
+    true,
+  );
+  assert.equal(
+    stringIncludes(colocatedBody, STR_ERR_COLOCATED_JOB_MISSING),
+    true,
+  );
+
+  for (let i = 0; i < INVARIANT_DOCS.length; i += 1) {
+    const relPath = INVARIANT_DOCS[i];
+    const docText = fs.readFileSync(path.join(REPO_ROOT, relPath), STR_UTF8);
+    for (let j = 0; j < INVARIANT_NAMES.length; j += 1) {
+      const inv = INVARIANT_NAMES[j];
+      assert.equal(
+        stringIncludes(docText, inv),
+        true,
+        `${relPath} must codify benchmark invariant "${inv}"`,
+      );
+    }
+  }
+}
+
 function runGuard() {
   verifyProfileAndDatasetDeterminism();
   verifyWorkloadPlanAndGraphShapes();
   verifyOracleEvaluationAndTamperResistance();
   verifyComparatorsAndHistoryLedger();
+  verifyFourMechanicalInvariantsAndNoFallback();
 }
 
 runGuard();

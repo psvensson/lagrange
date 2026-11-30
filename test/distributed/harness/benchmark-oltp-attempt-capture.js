@@ -5,6 +5,7 @@
 // transaction ended unresolved or on a transport failure is destroyed and is
 // never reused; the next transaction on that worker opens a fresh one.
 import {AsyncLocalStorage} from 'node:async_hooks';
+import net from 'node:net';
 import {performance} from 'node:perf_hooks';
 
 import {
@@ -47,7 +48,11 @@ const attemptStorage = new AsyncLocalStorage();
 const END_INDEX = 2;
 const STATUS_INDEX = 3;
 
-const WIRE_FAMILY = Object.freeze({PGWIRE: 'pgwire', MYSQL: 'mysql'});
+const WIRE_FAMILY = Object.freeze({
+  PGWIRE: 'pgwire',
+  MYSQL: 'mysql',
+  VALKEY_RESP: 'valkey-resp',
+});
 // The product's acknowledgement of one statement as the client received it.
 // A receipt is recorded, never read as a durability witness (ledger D30):
 // durability evidence is the final-state reconciliation.
@@ -56,6 +61,7 @@ const RECEIPT_KIND = Object.freeze({
   MYSQL_OK_PACKET: 'mysql-ok-packet',
   MYSQL_RESULT_SET: 'mysql-result-set',
   MYSQL_TRANSACTION_CONTROL: 'mysql-transaction-control',
+  VALKEY_RESP_REPLY: 'valkey-resp-reply',
 });
 // How a returned column value was encoded on the wire: a recorded dialect
 // fact (Lagrange's PG wire returns integers as decimal text).
@@ -112,12 +118,20 @@ function rowsOfResult(result) {
   return Array.isArray(result) ? result : null;
 }
 
+function commandReceiptOf(kind, raw) {
+  return Object.freeze({
+    kind,
+    command: typeof raw?.command === 'string' ? raw.command : null,
+    rowCount: Number.isInteger(raw?.rowCount) ? raw.rowCount : null,
+  });
+}
+
 function receiptOf(family, raw, sql) {
+  if (family === WIRE_FAMILY.VALKEY_RESP) {
+    return commandReceiptOf(RECEIPT_KIND.VALKEY_RESP_REPLY, raw);
+  }
   if (family === WIRE_FAMILY.PGWIRE) {
-    return Object.freeze({kind: RECEIPT_KIND.PGWIRE_COMMAND_COMPLETE,
-      command: typeof raw.command === 'string' ? raw.command : null,
-      // An unreported count stays unreported.
-      rowCount: Number.isInteger(raw.rowCount) ? raw.rowCount : null});
+    return commandReceiptOf(RECEIPT_KIND.PGWIRE_COMMAND_COMPLETE, raw);
   }
   if (raw === null) {
     return Object.freeze({kind: RECEIPT_KIND.MYSQL_TRANSACTION_CONTROL,
@@ -162,6 +176,19 @@ function affectedRowsOfResult(result) {
   return null;
 }
 
+function syncTraceIds(connection, trace) {
+  if (connection.serverSessionId && !trace.sessionId) {
+    trace.sessionId = connection.serverSessionId;
+  }
+  if (connection.currentTransactionId && !trace.transactionId) {
+    trace.transactionId = connection.currentTransactionId;
+  }
+}
+
+function isCommitLikeExchange(word, family) {
+  return word === TRANSACTION_CONTROL.COMMIT || family === WIRE_FAMILY.VALKEY_RESP;
+}
+
 // One statement's exchange, appended to the attempt that sent it. Statements
 // sent outside an attempt (dataset load, snapshots) are not traced.
 async function traceStatement(connection, sql, send) {
@@ -170,11 +197,9 @@ async function traceStatement(connection, sql, send) {
   trace.connections.add(connection);
   trace.endpoint = connection.endpoint;
   trace.serverConnectionId = connection.serverConnectionId;
-  if (connection.serverSessionId && !trace.sessionId) {
-    trace.sessionId = connection.serverSessionId;
-  }
-  const word = controlWord(sql);
-  if (word === TRANSACTION_CONTROL.COMMIT) trace.commitSent = true;
+  syncTraceIds(connection, trace);
+  const commitLike = isCommitLikeExchange(controlWord(sql), connection.family);
+  if (commitLike) trace.commitSent = true;
   const statement = {sql: String(sql), status: STATEMENT_STATUS.PENDING};
   trace.statements.push(statement);
   const entry = [catalogIndexOf(connection.registry, statement.sql), performance.now(), null,
@@ -183,12 +208,7 @@ async function traceStatement(connection, sql, send) {
   const settle = (status) => {
     entry[END_INDEX] = performance.now();
     entry[STATUS_INDEX] = status;
-    if (connection.serverSessionId && !trace.sessionId) {
-      trace.sessionId = connection.serverSessionId;
-    }
-    if (connection.currentTransactionId && !trace.transactionId) {
-      trace.transactionId = connection.currentTransactionId;
-    }
+    syncTraceIds(connection, trace);
   };
   try {
     const result = await send();
@@ -198,7 +218,7 @@ async function traceStatement(connection, sql, send) {
     statement.rows = rowsOfResult(result.raw);
     statement.receipt = receiptOf(connection.family, result.raw, sql);
     statement.columnEncodings = columnEncodingsOf(statement.rows);
-    if (word === TRANSACTION_CONTROL.COMMIT) trace.commitAcknowledged = true;
+    if (commitLike) trace.commitAcknowledged = true;
     return result;
   } catch (error) {
     settle(STATEMENT_STATUS.ERROR);
@@ -212,6 +232,9 @@ async function traceStatement(connection, sql, send) {
 }
 
 function endpointLabel(options) {
+  if (typeof options?.logicalEndpoint === 'string' && options.logicalEndpoint !== '') {
+    return options.logicalEndpoint;
+  }
   return options?.host ? `${options.host}:${options.port}` : null;
 }
 
@@ -226,7 +249,24 @@ function createConnectionRegistry() {
     destroyed: 0,
     // A destroyed connection whose close also failed: kept, never swallowed.
     destroyFailures: [],
+    emulatedProduct: false,
+    driverProvenance: null,
   };
+}
+
+function extractDriverProv(source) {
+  if (!source) return null;
+  if (source.isFakeProductDriver === true) return 'fake-oltp-product-fixture';
+  return typeof source.driverProvenance === 'string' ? source.driverProvenance : null;
+}
+
+function recordDriverProvenance(registry, factory, inner = null) {
+  const prov = extractDriverProv(inner) || extractDriverProv(factory);
+  if (!prov) return;
+  if (prov === 'fake-oltp-product-fixture') {
+    registry.emulatedProduct = true;
+  }
+  registry.driverProvenance = prov;
 }
 
 // The connection lifecycle shared by both wire families: a destroyed
@@ -242,6 +282,8 @@ function createLifecycle(registry, family, open, closeInner, destroyInner) {
     serverConnectionId: null,
     serverSessionId: null,
     currentTransactionId: null,
+    emulatedProduct: false,
+    driverProvenance: null,
     async ensureOpen(word) {
       if (connection.inner && !connection.destroyed) return;
       if (connection.destroyed && word !== TRANSACTION_CONTROL.BEGIN) {
@@ -314,15 +356,19 @@ function attachPgParameterStatusListener(inner, target) {
 
 // pg-protocol clients (Lagrange public PG wire, PostgreSQL).
 function createTrackedPgClientFactory(baseFactory, registry) {
+  recordDriverProvenance(registry, baseFactory, null);
   return (options) => {
     const connection = createLifecycle(registry, WIRE_FAMILY.PGWIRE, async (target) => {
       const inner = baseFactory(options);
+      recordDriverProvenance(registry, baseFactory, inner);
       attachPgParameterStatusListener(inner, target);
       await inner.connect();
       attachPgParameterStatusListener(inner, target);
       target.inner = inner;
       target.endpoint = endpointLabel(options);
       target.serverConnectionId = Number.isInteger(inner.processID) ? inner.processID : null;
+      target.emulatedProduct = registry.emulatedProduct;
+      target.driverProvenance = registry.driverProvenance;
     }, (inner) => inner.end(), destroyPgInner);
     return {
       async connect() {
@@ -355,12 +401,16 @@ function destroyMysqlInner(inner, registry) {
 
 // mysql2 connections (TiDB).
 function createTrackedMysqlConnectionFactory(baseFactory, registry) {
+  recordDriverProvenance(registry, baseFactory, null);
   return async (options) => {
     const connection = createLifecycle(registry, WIRE_FAMILY.MYSQL, async (target) => {
       const inner = await baseFactory(options);
+      recordDriverProvenance(registry, baseFactory, inner);
       target.inner = inner;
       target.endpoint = endpointLabel(options);
       target.serverConnectionId = Number.isInteger(inner.threadId) ? inner.threadId : null;
+      target.emulatedProduct = registry.emulatedProduct;
+      target.driverProvenance = registry.driverProvenance;
     }, (inner) => inner.end(), destroyMysqlInner);
     await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
     const send = (word, sql, invoke) => traceStatement(connection, sql, async () => {
@@ -401,7 +451,262 @@ function createTrackedMysqlConnectionFactory(baseFactory, registry) {
   };
 }
 
-function attemptEvidenceOf(trace) {
+function encodeResp2Command(args) {
+  const parts = [Buffer.from(`*${args.length}\r\n`, 'utf8')];
+  for (let i = 0; i < args.length; i += 1) {
+    const body = Buffer.from(String(args[i] ?? ''), 'utf8');
+    parts.push(Buffer.from(`$${body.byteLength}\r\n`, 'utf8'), body, Buffer.from('\r\n', 'utf8'));
+  }
+  return Buffer.concat(parts);
+}
+
+function parseResp2BulkString(buffer, lineEnd, headerText) {
+  const byteLen = Number(headerText);
+  if (byteLen < 0) return {value: null, nextOffset: lineEnd + 2};
+  const bodyStart = lineEnd + 2;
+  const bodyEnd = bodyStart + byteLen;
+  if (buffer.length < bodyEnd + 2) return null;
+  return {value: buffer.toString('utf8', bodyStart, bodyEnd), nextOffset: bodyEnd + 2};
+}
+
+function parseResp2Array(buffer, lineEnd, headerText) {
+  const count = Number(headerText);
+  if (count < 0) return {value: null, nextOffset: lineEnd + 2};
+  const items = [];
+  let cursor = lineEnd + 2;
+  for (let i = 0; i < count; i += 1) {
+    const elem = parseResp2Frame(buffer, cursor);
+    if (!elem) return null;
+    if (elem.error) return {error: elem.error, nextOffset: elem.nextOffset};
+    items.push(elem.value);
+    cursor = elem.nextOffset;
+  }
+  return {value: items, nextOffset: cursor};
+}
+
+function findResp2CrlfIndex(buffer, offset) {
+  for (let i = offset; i + 1 < buffer.length; i += 1) {
+    if (buffer[i] === 13 && buffer[i + 1] === 10) return i;
+  }
+  return -1;
+}
+
+function parseResp2Frame(buffer, offset = 0) {
+  if (offset >= buffer.length) return null;
+  const lineEnd = findResp2CrlfIndex(buffer, offset);
+  if (lineEnd < 0) return null;
+  const prefix = String.fromCharCode(buffer[offset]);
+  const headerText = buffer.toString('utf8', offset + 1, lineEnd);
+  if (prefix === '+') return {value: headerText, nextOffset: lineEnd + 2};
+  if (prefix === '-') return {error: new Error(headerText), nextOffset: lineEnd + 2};
+  if (prefix === ':') return {value: Number(headerText), nextOffset: lineEnd + 2};
+  if (prefix === '$') return parseResp2BulkString(buffer, lineEnd, headerText);
+  if (prefix === '*') return parseResp2Array(buffer, lineEnd, headerText);
+  return {error: new Error(`Invalid RESP2 frame prefix: ${prefix}`), nextOffset: buffer.length};
+}
+
+function createValkeyRespClient(options = {}) {
+  const host = options.host || '127.0.0.1';
+  const port = Number.isInteger(options.port) ? options.port : 6379;
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ?
+    options.timeoutMs : 10000;
+  let socket = null;
+  let connected = false;
+  let rxBuffer = Buffer.alloc(0);
+  const pendingQueue = [];
+
+  const rejectAllPending = (err) => {
+    while (pendingQueue.length > 0) {
+      pendingQueue.shift().reject(err);
+    }
+  };
+
+  const drainFrames = () => {
+    let offset = 0;
+    while (pendingQueue.length > 0 && offset < rxBuffer.length) {
+      const frame = parseResp2Frame(rxBuffer, offset);
+      if (!frame) break;
+      offset = frame.nextOffset;
+      const waiter = pendingQueue.shift();
+      if (frame.error) waiter.reject(frame.error);
+      else waiter.resolve(frame.value);
+    }
+    if (offset > 0) rxBuffer = rxBuffer.subarray(offset);
+  };
+
+  const connect = async () => {
+    if (connected && socket && !socket.destroyed) return;
+    await new Promise((resolve, reject) => {
+      const sock = net.createConnection({host, port});
+      sock.setNoDelay(true);
+      const timer = setTimeout(() => {
+        sock.destroy();
+        reject(Object.assign(new Error(`Valkey connect timeout to ${host}:${port}`), {
+          code: 'ETIMEDOUT',
+        }));
+      }, timeoutMs);
+      sock.once('connect', () => {
+        clearTimeout(timer);
+        socket = sock;
+        connected = true;
+        resolve();
+      });
+      sock.once('error', (err) => {
+        clearTimeout(timer);
+        if (!connected) reject(err);
+      });
+      sock.on('data', (chunk) => {
+        rxBuffer = rxBuffer.length === 0 ? chunk : Buffer.concat([rxBuffer, chunk]);
+        drainFrames();
+      });
+      sock.on('error', (err) => {
+        connected = false;
+        rejectAllPending(err);
+      });
+      sock.on('close', () => {
+        connected = false;
+        rejectAllPending(Object.assign(new Error('Valkey connection closed'), {
+          code: 'ECONNRESET',
+        }));
+      });
+    });
+  };
+
+  const sendCommand = async (args) => {
+    if (!connected || !socket || socket.destroyed) {
+      await connect();
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {resolve, reject};
+      pendingQueue.push(waiter);
+      socket.write(encodeResp2Command(args), (err) => {
+        if (err) {
+          for (let i = 0; i < pendingQueue.length; i += 1) {
+            if (pendingQueue[i] === waiter) {
+              pendingQueue.splice(i, 1);
+              break;
+            }
+          }
+          reject(err);
+        }
+      });
+    });
+  };
+
+  return {
+    host,
+    port,
+    connect,
+    sendCommand,
+    command: (...args) => sendCommand(args),
+    ping: () => sendCommand(['PING']),
+    flushdb: () => sendCommand(['FLUSHDB']),
+    rpush: (key, ...values) => sendCommand(['RPUSH', key, ...values]),
+    lrange: (key, start = 0, stop = -1) =>
+      sendCommand(['LRANGE', key, String(start), String(stop)]),
+    set: (key, value) => sendCommand(['SET', key, String(value)]),
+    get: (key) => sendCommand(['GET', key]),
+    del: (...keys) => sendCommand(['DEL', ...keys]),
+    dbsize: () => sendCommand(['DBSIZE']),
+    async quit() {
+      if (connected && socket && !socket.destroyed) {
+        try {
+          await sendCommand(['QUIT']);
+        } catch {
+          // Socket may already be closing.
+        }
+        socket.end();
+      }
+      connected = false;
+    },
+    async end() {
+      if (socket && !socket.destroyed) {
+        socket.end();
+        socket.destroy();
+      }
+      connected = false;
+    },
+    destroy() {
+      if (socket && !socket.destroyed) {
+        socket.destroy();
+      }
+      connected = false;
+    },
+  };
+}
+
+function destroyValkeyInner(inner, registry) {
+  try {
+    if (typeof inner.destroy === 'function') inner.destroy();
+  } catch (error) {
+    recordDestroyFailure(registry, error);
+  }
+}
+
+function createTrackedValkeyClientFactory(baseFactory, registry) {
+  const effectiveFactory = baseFactory || createValkeyRespClient;
+  recordDriverProvenance(registry, effectiveFactory, null);
+  return (options) => {
+    const connection = createLifecycle(registry, WIRE_FAMILY.VALKEY_RESP, async (target) => {
+      const inner = effectiveFactory(options);
+      recordDriverProvenance(registry, effectiveFactory, inner);
+      if (typeof inner.connect === 'function') await inner.connect();
+      target.inner = inner;
+      target.endpoint = endpointLabel(options);
+      target.serverConnectionId = Number.isInteger(inner.connectionId) ? inner.connectionId : null;
+      target.emulatedProduct = registry.emulatedProduct;
+      target.driverProvenance = registry.driverProvenance;
+    }, (inner) => (typeof inner.end === 'function' ? inner.end() : Promise.resolve()),
+    destroyValkeyInner);
+
+    const traceValkeyCommand = async (args) => {
+      const verb = stringToUpperCase(String(args[0] || 'CMD'));
+      const keyPart = args.length > 1 ? ` ${String(args[1])}` : '';
+      const label = `VALKEY ${verb}${keyPart}`;
+      return (await traceStatement(connection, label, async () => {
+        await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
+        const reply = typeof connection.inner.sendCommand === 'function' ?
+          await connection.inner.sendCommand(args) :
+          await connection.inner.command(...args);
+        const rowCount = Array.isArray(reply) ?
+          reply.length :
+          (typeof reply === 'number' ? reply : (reply === null || reply === undefined ? 0 : 1));
+        return {
+          raw: {command: verb, reply, rowCount},
+          value: reply,
+        };
+      })).value;
+    };
+
+    return {
+      async connect() {
+        await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
+      },
+      sendCommand: (args) => traceValkeyCommand(args),
+      command: (...args) => traceValkeyCommand(args),
+      ping: () => traceValkeyCommand(['PING']),
+      flushdb: () => traceValkeyCommand(['FLUSHDB']),
+      rpush: (key, ...values) => traceValkeyCommand(['RPUSH', key, ...values]),
+      lrange: (key, start = 0, stop = -1) =>
+        traceValkeyCommand(['LRANGE', key, String(start), String(stop)]),
+      set: (key, value) => traceValkeyCommand(['SET', key, String(value)]),
+      get: (key) => traceValkeyCommand(['GET', key]),
+      del: (...keys) => traceValkeyCommand(['DEL', ...keys]),
+      dbsize: () => traceValkeyCommand(['DBSIZE']),
+      async quit() {
+        await connection.end();
+      },
+      async end() {
+        await connection.end();
+      },
+      destroy() {
+        connection.destroy();
+      },
+    };
+  };
+}
+
+function attemptEvidenceOf(trace, registry = null) {
   return Object.freeze({
     endpoint: trace.endpoint,
     serverConnectionId: trace.serverConnectionId,
@@ -409,6 +714,8 @@ function attemptEvidenceOf(trace) {
     transactionId: trace.transactionId ?? null,
     commitSent: trace.commitSent,
     productAnsweredError: trace.productAnsweredError,
+    ...(registry?.emulatedProduct ? {emulatedProduct: true} : {}),
+    ...(registry?.driverProvenance ? {driverProvenance: registry.driverProvenance} : {}),
     statements: Object.freeze(arrayMap(trace.statements, (statement) =>
       Object.freeze({...statement}))),
     timeline: Object.freeze(arrayMap(trace.timeline, (entry) => Object.freeze([...entry]))),
@@ -436,7 +743,7 @@ function createBenchmarkOutcomeAdapter(adapter, registry) {
         return Object.freeze({
           outcome: OPERATION_OUTCOME.COMMITTED,
           result,
-          attemptEvidence: attemptEvidenceOf(trace),
+          attemptEvidence: attemptEvidenceOf(trace, registry),
         });
       } catch (error) {
         const failure = error && typeof error === 'object' ? error : new Error(String(error));
@@ -444,7 +751,7 @@ function createBenchmarkOutcomeAdapter(adapter, registry) {
         if (DESTROYING_FAILURE_CLASSES.has(classified.failureClass)) {
           destroyTraceConnections(trace);
         }
-        failure.benchmarkAttemptEvidence = attemptEvidenceOf(trace);
+        failure.benchmarkAttemptEvidence = attemptEvidenceOf(trace, registry);
         throw failure;
       } finally {
         registry.inFlight.delete(trace);
@@ -547,10 +854,16 @@ function statementTraceOverhead(requests, meanCostMs) {
 }
 
 export {
-  measureStatementTraceCalibration,
-  statementTraceOverhead,
+  RECEIPT_KIND,
+  WIRE_FAMILY,
   createBenchmarkOutcomeAdapter,
   createConnectionRegistry as createBenchmarkConnectionRegistry,
   createTrackedMysqlConnectionFactory,
   createTrackedPgClientFactory,
+  createTrackedValkeyClientFactory,
+  createValkeyRespClient,
+  encodeResp2Command,
+  measureStatementTraceCalibration,
+  parseResp2Frame,
+  statementTraceOverhead,
 };

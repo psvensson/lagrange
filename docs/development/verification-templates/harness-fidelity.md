@@ -61,3 +61,9 @@ the feature journey does not become every repair's acceptance.
    safety, recovery progress after finite faults clear, and bounded resources
    separately when the contract promises them. Keep a target-not-reached verdict
    separate from the outer scenario failure.
+9. **Four mechanical benchmark invariants.** For any benchmark harness, driver,
+   or fixture change, verify with negative controls:
+   - **Execution identity:** The arm executes the exact mechanism named by its label (compiled `service-cell-v2` WASM service, colocated job, TCP RESP2 Valkey, concurrent 3-slot fan-out) and fails closed with a typed error if that mechanism is missing.
+   - **Evidence origin:** Checksums, versions, and receipts come from independent readback of the product under test (`checksumSource: 'observed-storage-readback'`), and `createFakeOltpProduct` / `example/*:fixture` runs are rejected with `ADMISSION_REASON.EMULATED_PRODUCT`.
+   - **Explicit absence:** Unmeasured or unavailable dimensions produce `null` / `not-measured` / `blocked` / `unsupported` with typed reason codes rather than `true`, `0`, or planned constants.
+   - **Canonical publication:** `scripts/checks/comparative-benchmark-recompute.js` reproduces all published artifacts from raw observations and invalidations while keeping `throughputCommittedPerSec` and `terminalCompletionRatePerSec` distinct.

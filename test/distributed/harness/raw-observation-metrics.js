@@ -5,8 +5,8 @@
 // max(scheduledMs, drainMs). A statistic without samples is null, never 0.
 import {
   OPERATION_OUTCOME,
-  benchmarkCompletedPerSec,
   summarizeBenchmarkLatencies,
+  summarizeBenchmarkRates,
 } from './benchmark-operation-outcome.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
 import {
@@ -195,14 +195,21 @@ function deriveRunMetrics(run) {
     accounting);
   const windowMs = window ?
     Math.max(window[WINDOW_FIELD.SCHEDULED_MS], window[WINDOW_FIELD.DRAIN_MS]) : null;
+  const rates = window ? summarizeBenchmarkRates(accounting, window) : null;
   return {
     runId: run.runId,
     runStatus: observations[OBSERVATIONS_FIELD.RUN_STATUS],
     offeredRatePerSec: run.plan.offeredRatePerSec,
     repetition: run.plan.repetition,
     windowMs: round(windowMs),
-    committedPerSec: windowMs === null ? null :
-      round(benchmarkCompletedPerSec(accounting.committed, windowMs)),
+    scheduledMs: window ? round(window[WINDOW_FIELD.SCHEDULED_MS]) : null,
+    drainMs: window ? round(window[WINDOW_FIELD.DRAIN_MS]) : null,
+    committedPerSec: rates ? round(rates.committedPerSec) : null,
+    terminalCompletedPerSec: rates ? round(rates.terminalCompletedPerSec) : null,
+    conflictExhaustedPerSec: rates ? round(rates.conflictExhaustedPerSec) : null,
+    conflictExhaustedRate: rates ? round(rates.conflictExhaustedRate) : null,
+    errorRate: round(latencies.errorRate),
+    rateDenominators: rates ? rates.rateDenominators : null,
     quantileMethod: latencies.quantileMethod,
     latencyMs: quantiles(latencies.latency),
     attemptLatencyMs: quantiles(latencies.attemptLatency),

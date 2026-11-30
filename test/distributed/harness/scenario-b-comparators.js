@@ -361,6 +361,15 @@ async function executeAsyncWarmupPhase(dataset, warmupReqs, adapter) {
   };
 }
 
+function hasSingleRemoteEdgeTransfer(productResponse) {
+  return Boolean(
+    typeof productResponse?.remoteEdgeBytes === 'number' &&
+    productResponse.remoteEdgeBytes > 0 &&
+    typeof productResponse?.fromNodeId === 'string' &&
+    typeof productResponse?.toNodeId === 'string',
+  );
+}
+
 function recordObservedEdgeTransfers(win, productResponse) {
   const transfers = productResponse?.edgeTransfers;
   if (Array.isArray(transfers) && transfers.length > 0) {
@@ -371,10 +380,10 @@ function recordObservedEdgeTransfers(win, productResponse) {
     }
     return {remoteEdgeBytes: totalBytes, observedFromEdgeCounter: true};
   }
-  if (typeof productResponse?.remoteEdgeBytes === 'number' && productResponse.remoteEdgeBytes > 0) {
+  if (hasSingleRemoteEdgeTransfer(productResponse)) {
     recordScenarioBShapedEdgeTransfer(win, {
-      fromNodeId: productResponse.fromNodeId || 'node-1',
-      toNodeId: productResponse.toNodeId || 'node-3',
+      fromNodeId: productResponse.fromNodeId,
+      toNodeId: productResponse.toNodeId,
       packets: productResponse.remotePackets || 1,
       bytes: productResponse.remoteEdgeBytes,
       phase: 'stage-rpc',
@@ -474,17 +483,7 @@ function buildUnmeasuredMovementComparison(reason) {
   });
 }
 
-function executeSyncMovementComparison(options = {}) {
-  const movementAdapter = options?.movementAdapter;
-  const executeSubphase = movementAdapter ? movementAdapter.executeMovementSubphase : null;
-  if (typeof executeSubphase !== 'function') {
-    return buildUnmeasuredMovementComparison(
-      'Awaiting live movement measurement backed by real cluster movement adapter',
-    );
-  }
-  const movePlan = options.movementPlan || createScenarioBMovementPlan();
-  const observed = executeSubphase.call(movementAdapter, {movementPlan: movePlan});
-  assertNotUnawaitedPromise(observed, 'movementAdapter');
+function evaluateObservedMovementComparison(movePlan, observed) {
   if (
     !Array.isArray(observed?.lagrangeSamples) ||
     !Array.isArray(observed?.tidbSamples) ||
@@ -522,6 +521,20 @@ function executeSyncMovementComparison(options = {}) {
   return compareScenarioBMovementResilience({lagrangeReport: lagReport, tidbReport});
 }
 
+function executeSyncMovementComparison(options = {}) {
+  const movementAdapter = options?.movementAdapter;
+  const executeSubphase = movementAdapter ? movementAdapter.executeMovementSubphase : null;
+  if (typeof executeSubphase !== 'function') {
+    return buildUnmeasuredMovementComparison(
+      'Awaiting live movement measurement backed by real cluster movement adapter',
+    );
+  }
+  const movePlan = options.movementPlan || createScenarioBMovementPlan();
+  const observed = executeSubphase.call(movementAdapter, {movementPlan: movePlan});
+  assertNotUnawaitedPromise(observed, 'movementAdapter');
+  return evaluateObservedMovementComparison(movePlan, observed);
+}
+
 async function executeAsyncMovementComparison(options = {}) {
   const movementAdapter = options?.movementAdapter;
   const executeSubphase = movementAdapter ? movementAdapter.executeMovementSubphase : null;
@@ -532,41 +545,7 @@ async function executeAsyncMovementComparison(options = {}) {
   }
   const movePlan = options.movementPlan || createScenarioBMovementPlan();
   const observed = await executeSubphase.call(movementAdapter, {movementPlan: movePlan});
-  if (
-    !Array.isArray(observed?.lagrangeSamples) ||
-    !Array.isArray(observed?.tidbSamples) ||
-    observed.lagrangeSamples.length !== movePlan.samples.length ||
-    observed.tidbSamples.length !== movePlan.samples.length
-  ) {
-    return buildUnmeasuredMovementComparison(
-      'Movement adapter did not return complete observed pre/during/post movement samples',
-    );
-  }
-  const lagReport = evaluateScenarioBMovementSubphase({
-    system: 'lagrange',
-    movementPlan: movePlan,
-    samples: observed.lagrangeSamples,
-    automaticServiceColocationConverged:
-      Boolean(observed.lagrangeAutomaticColocationConverged === true),
-    externalCoordinatorReconfigRequired:
-      Boolean(observed.lagrangeExternalCoordinatorReconfigRequired === true),
-    routingConvergenceMs: observed.lagrangeRoutingConvergenceMs,
-    dataPlacementBytesMoved: observed.lagrangeBytesMoved,
-    timingSource: 'observed',
-  });
-  const tidbReport = evaluateScenarioBMovementSubphase({
-    system: 'tidb',
-    movementPlan: movePlan,
-    samples: observed.tidbSamples,
-    automaticServiceColocationConverged:
-      Boolean(observed.tidbAutomaticColocationConverged === true),
-    externalCoordinatorReconfigRequired:
-      Boolean(observed.tidbExternalCoordinatorReconfigRequired === true),
-    routingConvergenceMs: observed.tidbRoutingConvergenceMs,
-    dataPlacementBytesMoved: observed.tidbBytesMoved,
-    timingSource: 'observed',
-  });
-  return compareScenarioBMovementResilience({lagrangeReport: lagReport, tidbReport});
+  return evaluateObservedMovementComparison(movePlan, observed);
 }
 
 function buildUnmeasuredComparisonReport({
@@ -864,20 +843,8 @@ export function runObservedScenarioBHarnessComparison(options = {}) {
   const tidbDurMs = mathMax(0.001, Number(process.hrtime.bigint() - tidbWindowStartNs) / 1e6);
 
   return finalizeMeasuredComparisonReport({
-    profile: ctx.profile,
-    dataset: ctx.dataset,
-    plan: ctx.plan,
-    measureReqs: ctx.measureReqs,
-    lagWarmup,
-    tidbWarmup,
-    lagRuns,
-    tidbRuns,
-    lagDurMs,
-    tidbDurMs,
-    lagWin,
-    tidbWin,
-    movementComparison,
-    options,
+    ...ctx, lagWarmup, tidbWarmup, lagRuns, tidbRuns,
+    lagDurMs, tidbDurMs, lagWin, tidbWin, movementComparison, options,
   });
 }
 
@@ -885,13 +852,7 @@ export async function runAsyncObservedScenarioBHarnessComparison(options = {}) {
   const ctx = prepareObservedComparisonContext(options);
   const movementComparison = await executeAsyncMovementComparison(options);
   if (!ctx.hasAdapters) {
-    return buildUnmeasuredComparisonReport({
-      profile: ctx.profile,
-      dataset: ctx.dataset,
-      plan: ctx.plan,
-      measureReqs: ctx.measureReqs,
-      movementComparison,
-    });
+    return buildUnmeasuredComparisonReport({...ctx, movementComparison});
   }
   const lagWarmup = await executeAsyncWarmupPhase(ctx.dataset, ctx.warmup, ctx.lagrangeAdapter);
   const tidbWarmup = await executeAsyncWarmupPhase(ctx.dataset, ctx.warmup, ctx.tidbAdapter);
@@ -903,12 +864,8 @@ export async function runAsyncObservedScenarioBHarnessComparison(options = {}) {
     arrayPush(
       lagRuns,
       await executeAsyncSystemMeasurement(
-        ctx.dataset,
-        ctx.measureReqs[i],
-        lagWin,
-        ctx.lagrangeAdapter,
-        'lagrange',
-        'colocated-wasm-service',
+        ctx.dataset, ctx.measureReqs[i], lagWin, ctx.lagrangeAdapter,
+        'lagrange', 'colocated-wasm-service',
       ),
     );
   }
@@ -920,31 +877,15 @@ export async function runAsyncObservedScenarioBHarnessComparison(options = {}) {
     arrayPush(
       tidbRuns,
       await executeAsyncSystemMeasurement(
-        ctx.dataset,
-        ctx.measureReqs[i],
-        tidbWin,
-        ctx.tidbAdapter,
-        'tidb-tikv',
-        'distributed-coordinator-pushdown',
+        ctx.dataset, ctx.measureReqs[i], tidbWin, ctx.tidbAdapter,
+        'tidb-tikv', 'distributed-coordinator-pushdown',
       ),
     );
   }
   const tidbDurMs = mathMax(0.001, Number(process.hrtime.bigint() - tidbWindowStartNs) / 1e6);
 
   return finalizeMeasuredComparisonReport({
-    profile: ctx.profile,
-    dataset: ctx.dataset,
-    plan: ctx.plan,
-    measureReqs: ctx.measureReqs,
-    lagWarmup,
-    tidbWarmup,
-    lagRuns,
-    tidbRuns,
-    lagDurMs,
-    tidbDurMs,
-    lagWin,
-    tidbWin,
-    movementComparison,
-    options,
+    ...ctx, lagWarmup, tidbWarmup, lagRuns, tidbRuns,
+    lagDurMs, tidbDurMs, lagWin, tidbWin, movementComparison, options,
   });
 }

@@ -9,6 +9,7 @@
  * concurrent child fan-out), and retained-view paged shard execution.
  */
 
+import {AsyncLocalStorage, AsyncResource} from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -172,35 +173,92 @@ function registerAccountRiskRequestBinding(cache, compiled) {
   return {definitionRow, manifestDigest, packageId, replicaId};
 }
 
-async function executePagedStageCall({
-  argumentsJson,
+async function executeExternalSqlPagedStage({
+  callContextBag,
   callRuntime,
+  collectedPartials,
+  descriptor,
+  entityId,
+  executeStageSql,
+  pageRowBound,
+  partitionsExecuted,
+  rawArgs,
+  shardCount,
+  slotIndex,
+}) {
+  const rawResult = await executeStageSql(
+    slotIndex, descriptor.selectorSql, [entityId], descriptor,
+  );
+  const rawRows = Array.isArray(rawResult?.rows) ?
+    rawResult.rows :
+    (Array.isArray(rawResult) ? rawResult : null);
+  if (!Array.isArray(rawRows) || (rawRows.length > 0 && rawRows[0]?.event_id === undefined)) {
+    return null;
+  }
+  const shardBuckets = Array.from({length: shardCount}, () => []);
+  for (let i = 0; i < rawRows.length; i += 1) {
+    shardBuckets[i % shardCount].push(rawRows[i]);
+  }
+  let pagesReadTotal = 0;
+  for (let s = 0; s < shardCount; s += 1) {
+    const partitionId = `${descriptor.tableName}-p${s + 1}`;
+    partitionsExecuted.push(partitionId);
+    const bucket = shardBuckets[s];
+    const pageTotal = Math.max(1, Math.ceil(bucket.length / pageRowBound));
+    let stateJson = null;
+    for (let pageIndex = 0; pageIndex < pageTotal; pageIndex += 1) {
+      const batch = bucket.slice(pageIndex * pageRowBound, (pageIndex + 1) * pageRowBound);
+      const isFinalPage = pageIndex + 1 >= pageTotal;
+      pagesReadTotal += 1;
+      const pagedArgsJson = JSON.stringify({
+        __lagrangePagedStep: {
+          isFinalPage,
+          pageIndex,
+          requireAccumulator: true,
+          stateJson,
+        },
+        arguments: rawArgs,
+      });
+      const runOut = await callRuntime.invoke(
+        descriptor.callServiceId,
+        [descriptor.operationId, batch, pagedArgsJson],
+        () => [],
+        () => {},
+        () => {},
+        {callContext: callContextBag, exportName: RUN_EXPORT},
+      );
+      if (typeof runOut?.value === 'string') {
+        stateJson = runOut.value;
+      }
+      for (const [k, pJson] of runOut.partials || []) {
+        const decodedPartial = decodeCanonicalPartialValue(pJson, {schema: STAGE_PARTIAL_SCHEMA});
+        validateValueAgainstSchema(decodedPartial, STAGE_PARTIAL_SCHEMA);
+        collectedPartials.push([k, pJson]);
+      }
+    }
+  }
+  return pagesReadTotal;
+}
+
+async function executeSqliteShardsPagedStage({
+  argumentsJson,
+  boundParams,
+  callContextBag,
+  callRuntime,
+  collectedPartials,
   descriptor,
   invocationId,
+  normalizedParams,
   pageRowBound,
+  partitionsExecuted,
+  rawArgs,
   shardDbs,
-  stageBarrierDelayMs,
-  stageExecutions,
 }) {
-  const startedAtMs = Date.now();
-  if (stageBarrierDelayMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, stageBarrierDelayMs));
-  }
-  const rawArgs = JSON.parse(argumentsJson);
-  const normalizedParams = normalizeCallSelectorInvocationParameters({
-    argumentsJson,
-    parameterSchema: descriptor.paramSchema,
-  });
-  const boundParams = normalizedParams.boundParameters;
-  const callContextBag = {emitBudget: 64, nestedCallBudget: 0, onCallBounded: false};
   const progressTracker = createPagedShardProgressTracker({
     coordinationTable: 'scenario_b_paged_progress',
     executeInternal: async () => ({changes: 1, rows: [], success: true}),
   });
-  const collectedPartials = [];
-  const partitionsExecuted = [];
   let pagesReadTotal = 0;
-
   for (let s = 0; s < shardDbs.length; s += 1) {
     const db = shardDbs[s];
     const partitionId = `${descriptor.tableName}-p${s + 1}`;
@@ -291,6 +349,71 @@ async function executePagedStageCall({
       },
     });
   }
+  return pagesReadTotal;
+}
+
+async function executePagedStageCall({
+  argumentsJson,
+  callRuntime,
+  descriptor,
+  executeStageSql,
+  invocationId,
+  pageRowBound,
+  shardCount,
+  shardDbs,
+  slotIndex = 0,
+  stageBarrierDelayMs,
+  stageExecutions,
+}) {
+  const startedAtMs = Date.now();
+  if (stageBarrierDelayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, stageBarrierDelayMs));
+  } else if (descriptor.stageName !== 'account' && typeof executeStageSql !== 'function') {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const rawArgs = JSON.parse(argumentsJson);
+  const normalizedParams = normalizeCallSelectorInvocationParameters({
+    argumentsJson,
+    parameterSchema: descriptor.paramSchema,
+  });
+  const boundParams = normalizedParams.boundParameters;
+  const entityId = boundParams[0]?.value ?? rawArgs[descriptor.entityIdField];
+  const callContextBag = {emitBudget: 64, nestedCallBudget: 0, onCallBounded: false};
+  const collectedPartials = [];
+  const partitionsExecuted = [];
+  let pagesReadTotal = null;
+
+  if (typeof executeStageSql === 'function') {
+    pagesReadTotal = await executeExternalSqlPagedStage({
+      callContextBag,
+      callRuntime,
+      collectedPartials,
+      descriptor,
+      entityId,
+      executeStageSql,
+      pageRowBound,
+      partitionsExecuted,
+      rawArgs,
+      shardCount,
+      slotIndex,
+    });
+  }
+  if (pagesReadTotal === null) {
+    pagesReadTotal = await executeSqliteShardsPagedStage({
+      argumentsJson,
+      boundParams,
+      callContextBag,
+      callRuntime,
+      collectedPartials,
+      descriptor,
+      invocationId,
+      normalizedParams,
+      pageRowBound,
+      partitionsExecuted,
+      rawArgs,
+      shardDbs,
+    });
+  }
 
   const reduceOut = await callRuntime.invoke(
     descriptor.callServiceId,
@@ -309,21 +432,92 @@ async function executePagedStageCall({
     bindingName: descriptor.bindingName,
     childInvocationId: invocationId,
     completedAtMs,
+    endedAtMs: completedAtMs,
+    entityId,
     nodeId: descriptor.nodeId,
     operationId: descriptor.operationId,
     pagesReadTotal,
     partialCount: collectedPartials.length,
     partitionsExecuted: Object.freeze(partitionsExecuted),
     serviceName: descriptor.serviceName,
+    slotIndex,
     stageName: descriptor.stageName,
     startedAtMs,
   }));
   return resultString;
 }
 
+function buildHarnessDecisionMetadata({
+  bridgeTrace,
+  compiled,
+  outerInvocationId,
+  parsed,
+  registration,
+  serializedResponseBytes,
+  stageExecutions,
+}) {
+  const fanOutGroup = bridgeTrace?.fanOutGroups?.[0] ?? null;
+  const fanOutMaxInFlight = fanOutGroup ? fanOutGroup.maxConcurrentInFlight : 1;
+  const overlappingExecutionProven = fanOutGroup ?
+    Boolean(fanOutGroup.overlappingExecutionProven) :
+    false;
+  const servicesInvoked = Object.freeze(stageExecutions.map((s) => s.serviceName));
+  const stageSpans = Object.freeze(stageExecutions.map((s) => Object.freeze({
+    bindingName: s.bindingName,
+    childInvocationId: s.childInvocationId,
+    completedAtMs: s.completedAtMs,
+    endedAtMs: s.endedAtMs,
+    entityId: s.entityId,
+    nodeId: s.nodeId,
+    operationId: s.operationId,
+    pagesReadTotal: s.pagesReadTotal,
+    partitionsExecuted: s.partitionsExecuted,
+    serviceName: s.serviceName,
+    slotIndex: s.slotIndex,
+    stageName: s.stageName,
+    startedAtMs: s.startedAtMs,
+  })));
+  const fanOutConcurrent =
+    parsed.actualGraphShape === 'fan-out' &&
+    overlappingExecutionProven &&
+    fanOutMaxInFlight >= 3;
+  const concurrencyMode = fanOutConcurrent ? 'concurrent-fan-out' : 'sequential-stages';
+  const executedProductStatementsCount = stageExecutions.length;
+  const sharedFields = {
+    artifactDigest: compiled.artifactDigest,
+    bridgeTrace,
+    compiledServiceArtifactDigest: compiled.artifactDigest,
+    compiledServiceManifestDigest: registration.manifestDigest,
+    compiledServicePackageId: registration.packageId,
+    concurrencyMode,
+    executedProductStatementsCount,
+    executionMode: 'colocated-compute-service',
+    fanOutConcurrent,
+    fanOutMaxInFlight,
+    manifestDigest: registration.manifestDigest,
+    nodeId: 'node-risk-1',
+    outerInvocationId,
+    overlappingExecutionProven,
+    packageId: registration.packageId,
+    serializedBytes: serializedResponseBytes,
+    serializedResponseBytes,
+    serviceNames: servicesInvoked,
+    servicesInvoked,
+    stageExecutions: Object.freeze([...stageExecutions]),
+    stageSpans,
+  };
+  return {
+    executionMetadata: Object.freeze(sharedFields),
+    executionProvenance: Object.freeze(sharedFields),
+  };
+}
+
 async function createScenarioBCompiledServiceHarness(options = {}) {
   const dataset = options.dataset;
-  if (!dataset || !dataset.tables) {
+  const defaultExecuteStageSql = typeof options.executeStageSql === 'function' ?
+    options.executeStageSql :
+    null;
+  if ((!dataset || !dataset.tables) && !defaultExecuteStageSql) {
     throw new Error('createScenarioBCompiledServiceHarness requires options.dataset');
   }
   const shardCount = Number.isSafeInteger(options.shardCount) && options.shardCount > 0 ?
@@ -339,8 +533,12 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
 
   const compiled = options.compiledService ||
     await compileScenarioBRiskDecisionService(options);
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lagrange-scenario-b-shards-'));
-  const shardDbs = seedPartitionedDatasetShards(tempRoot, dataset, shardCount);
+  const tempRoot = dataset && dataset.tables ?
+    await fs.mkdtemp(path.join(os.tmpdir(), 'lagrange-scenario-b-shards-')) :
+    null;
+  const shardDbs = tempRoot ?
+    seedPartitionedDatasetShards(tempRoot, dataset, shardCount) :
+    [];
   const runtime = new WasiComponentCellRuntime();
   const requestServiceId = 'request-cell-account-risk';
 
@@ -368,7 +566,8 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   const registration = registerAccountRiskRequestBinding(cache, compiled);
   const routeResolver = new RequestBindingRouteResolver({systemTableCache: cache});
   const stageExecutionsByOuterId = new Map();
-  let activeOuterInvocationId = null;
+  const decisionContextStorage = new AsyncLocalStorage();
+  let decisionQueue = Promise.resolve();
 
   const callBridge = createRequestCellCallBridge({
     callCellInvoker: {
@@ -383,13 +582,20 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
           stageList = [];
           stageExecutionsByOuterId.set(outerId, stageList);
         }
+        const slotIndex = Number.isInteger(callRequest?.childCallMetadata?.slotIndex) ?
+          callRequest.childCallMetadata.slotIndex :
+          0;
+        const decisionCtx = decisionContextStorage.getStore();
         return executePagedStageCall({
           argumentsJson: callRequest.argumentsJson,
           callRuntime: runtime,
           descriptor,
+          executeStageSql: decisionCtx?.executeStageSql ?? defaultExecuteStageSql,
           invocationId: callRequest.invocationId,
           pageRowBound,
+          shardCount,
           shardDbs,
+          slotIndex,
           stageBarrierDelayMs: descriptor.stageName === 'account' ? 0 : stageBarrierDelayMs,
           stageExecutions: stageList,
         });
@@ -430,7 +636,8 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
         return {status: HEALTH_STATUS.HEALTHY};
       },
       async invoke(_handle, invocation) {
-        activeOuterInvocationId = invocation.invocationId;
+        const decisionCtx = decisionContextStorage.getStore();
+        if (decisionCtx) decisionCtx.outerInvocationId = invocation.invocationId;
         try {
           return await runtime.invoke(
             requestServiceId,
@@ -467,7 +674,7 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
     },
   });
 
-  async function executeDecision(request, callOptions = {}) {
+  async function executeDecisionExclusive(request, callOptions, decisionCtx) {
     const wireRequestBody = JSON.stringify({
       accountId: request.accountId,
       amountCents: request.amountCents ?? 1500,
@@ -501,30 +708,37 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
       );
     }
     const parsed = JSON.parse(rawBodyText);
-    const outerInvocationId = activeOuterInvocationId;
+    const outerInvocationId = decisionCtx.outerInvocationId;
     const bridgeTrace = callBridge.getInvocationTrace(outerInvocationId);
     const stageExecutions = stageExecutionsByOuterId.get(outerInvocationId) ?? [];
-    const executionMetadata = Object.freeze({
-      artifactDigest: compiled.artifactDigest,
-      bridgeTrace,
-      manifestDigest: registration.manifestDigest,
-      nodeId: 'node-risk-1',
-      outerInvocationId,
-      packageId: registration.packageId,
-      serializedResponseBytes,
-      serviceNames: Object.freeze(stageExecutions.map((s) => s.serviceName)),
-      stageExecutions: Object.freeze([...stageExecutions]),
+    const {executionMetadata, executionProvenance} = buildHarnessDecisionMetadata({
+      bridgeTrace, compiled, outerInvocationId, parsed,
+      registration, serializedResponseBytes, stageExecutions,
     });
     const decisionResult = {...parsed};
     Object.defineProperties(decisionResult, {
       executionMetadata: {enumerable: false, value: executionMetadata},
+      executionProvenance: {enumerable: false, value: executionProvenance},
       observedLatencyMs: {enumerable: false, value: observedLatencyMs},
-      remoteEdgeBytes: {
-        enumerable: false,
-        value: Math.max(0, (stageExecutions.length - 1) * 64),
-      },
+      remoteEdgeBytes: {enumerable: false, value: Math.max(0, (stageExecutions.length - 1) * 64)},
     });
     return Object.freeze(decisionResult);
+  }
+
+  async function executeDecision(request, callOptions = {}) {
+    const decisionCtx = {
+      executeStageSql: typeof callOptions.executeStageSql === 'function' ?
+        callOptions.executeStageSql : defaultExecuteStageSql,
+      outerInvocationId: null,
+    };
+    const boundTask = AsyncResource.bind(() =>
+      decisionContextStorage.run(decisionCtx, () =>
+        executeDecisionExclusive(request, callOptions, decisionCtx),
+      ),
+    );
+    const next = decisionQueue.then(boundTask, boundTask);
+    decisionQueue = next.catch(() => {});
+    return next;
   }
 
   async function executeWorkloadPlan(workloadPlan) {
@@ -560,26 +774,17 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
 
   async function shutdown() {
     await runtime.shutdown();
-    for (const db of shardDbs) {
-      db.close();
-    }
-    await fs.rm(tempRoot, {force: true, recursive: true});
+    for (const db of shardDbs) db.close();
+    if (tempRoot) await fs.rm(tempRoot, {force: true, recursive: true});
   }
 
   return Object.freeze({
-    checkHealth,
-    executeDecision,
-    executeWorkloadPlan,
-    getBridge: () => callBridge,
-    getDeploymentMetadata,
-    shutdown,
+    checkHealth, executeDecision, executeWorkloadPlan,
+    getBridge: () => callBridge, getDeploymentMetadata, shutdown,
   });
 }
 
 export {
-  RUNTIME_KIND,
-  SCENARIO_B_RISK_CALL_BINDINGS,
-  SCENARIO_B_RISK_SERVICE_NAMES,
-  compileScenarioBRiskDecisionService,
-  createScenarioBCompiledServiceHarness,
+  RUNTIME_KIND, SCENARIO_B_RISK_CALL_BINDINGS, SCENARIO_B_RISK_SERVICE_NAMES,
+  compileScenarioBRiskDecisionService, createScenarioBCompiledServiceHarness,
 };

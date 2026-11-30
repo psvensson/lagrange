@@ -1,3 +1,5 @@
+import {performance} from 'node:perf_hooks';
+
 import {
   toScenarioBProductRequestPayload,
 } from './scenario-b-risk-dataset.js';
@@ -6,6 +8,8 @@ import {
   verifyScenarioBDecisionResult,
 } from './scenario-b-risk-oracle.js';
 
+const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayPush = Function.call.bind(Array.prototype.push);
 const arraySort = Function.call.bind(Array.prototype.sort);
 
@@ -139,20 +143,38 @@ function recordSamplePhaseLatency(latencies, s) {
   }
 }
 
-function processSamples(samples) {
+function sampleOverlappedMoveWindow(sample, moveStartedAtMs, moveCompletedAtMs) {
+  if (typeof sample.overlappedMovementWindow === 'boolean') {
+    return sample.overlappedMovementWindow;
+  }
+  if (Number.isFinite(sample.startedAtMs) &&
+      Number.isFinite(sample.completedAtMs) &&
+      Number.isFinite(moveStartedAtMs) &&
+      Number.isFinite(moveCompletedAtMs)) {
+    return sample.startedAtMs <= moveCompletedAtMs && sample.completedAtMs >= moveStartedAtMs;
+  }
+  return false;
+}
+
+function processSamples(samples, moveStartedAtMs = null, moveCompletedAtMs = null) {
   const latencies = {preMove: [], duringMove: [], postMove: []};
   let failedRequestCount = 0;
   let staleRouteRedirectCount = 0;
   let oracleMismatchCount = 0;
   let serviceIdentityBreakCount = 0;
+  let overlappingDuringMoveRequestCount = 0;
 
   for (let i = 0; i < samples.length; i += 1) {
     const s = samples[i];
     recordSamplePhaseLatency(latencies, s);
-    if ((s.ok ?? true) !== true) failedRequestCount += 1;
+    if (s.ok !== true) failedRequestCount += 1;
     staleRouteRedirectCount += Number(s.staleRouteRedirectCount ?? 0);
-    if ((s.oracleMatch ?? true) !== true) oracleMismatchCount += 1;
-    if ((s.serviceIdentityPreserved ?? true) !== true) serviceIdentityBreakCount += 1;
+    if (s.oracleMatch !== true) oracleMismatchCount += 1;
+    if (s.serviceIdentityPreserved !== true) serviceIdentityBreakCount += 1;
+    if (s.phase === SCENARIO_B_MOVEMENT_PHASE.DURING_MOVE &&
+        sampleOverlappedMoveWindow(s, moveStartedAtMs, moveCompletedAtMs)) {
+      overlappingDuringMoveRequestCount += 1;
+    }
   }
 
   return {
@@ -161,6 +183,7 @@ function processSamples(samples) {
     staleRouteRedirectCount,
     oracleMismatchCount,
     serviceIdentityBreakCount,
+    overlappingDuringMoveRequestCount,
   };
 }
 
@@ -184,15 +207,40 @@ function computePhasePercentiles(latencies) {
   };
 }
 
-function resolveComparability(timingSource, oracleAndIdentityPreserved) {
-  const comparable = timingSource === 'observed' && oracleAndIdentityPreserved;
-  if (comparable) {
-    return {comparable: true, nonComparableReason: ''};
+function resolveComparability({
+  timingSource,
+  oracleAndIdentityPreserved,
+  overlappingDuringMoveRequestCount,
+  hasMeasuredBytes,
+  hasMeasuredConvergence,
+}) {
+  if (timingSource !== 'observed') {
+    return {comparable: false, nonComparableReason: 'non-live movement subphase contract model'};
   }
-  const nonComparableReason = timingSource !== 'observed' ?
-    'non-live movement subphase contract model' :
-    'oracle or service identity violation during movement';
-  return {comparable: false, nonComparableReason};
+  if (!oracleAndIdentityPreserved) {
+    return {
+      comparable: false,
+      nonComparableReason: 'oracle or service identity violation during movement',
+    };
+  }
+  if (overlappingDuringMoveRequestCount <= 0) {
+    return {
+      comparable: false,
+      nonComparableReason: 'no during-move requests overlapped live partition movement window',
+    };
+  }
+  if (!hasMeasuredBytes || !hasMeasuredConvergence) {
+    return {
+      comparable: false,
+      nonComparableReason:
+        'missing measured dataPlacementBytesMoved or routingConvergenceMs (planned fallback forbidden)',
+    };
+  }
+  return {comparable: true, nonComparableReason: ''};
+}
+
+function isPositiveFiniteMetric(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
 export function evaluateScenarioBMovementSubphase(options = {}) {
@@ -203,6 +251,8 @@ export function evaluateScenarioBMovementSubphase(options = {}) {
     routingConvergenceMs,
     automaticServiceColocationConverged,
     externalCoordinatorReconfigRequired,
+    moveStartedAtMs = null,
+    moveCompletedAtMs = null,
     timingSource = 'deterministic-contract-model',
   } = options;
 
@@ -213,7 +263,8 @@ export function evaluateScenarioBMovementSubphase(options = {}) {
     staleRouteRedirectCount,
     oracleMismatchCount,
     serviceIdentityBreakCount,
-  } = processSamples(effectiveSamples);
+    overlappingDuringMoveRequestCount,
+  } = processSamples(effectiveSamples, moveStartedAtMs, moveCompletedAtMs);
 
   const {
     preMoveP99Ms,
@@ -225,11 +276,16 @@ export function evaluateScenarioBMovementSubphase(options = {}) {
 
   const oracleAndIdentityPreserved =
     failedRequestCount === 0 && oracleMismatchCount === 0 && serviceIdentityBreakCount === 0;
+  const hasMeasuredBytes = isPositiveFiniteMetric(dataPlacementBytesMoved);
+  const hasMeasuredConvergence = isPositiveFiniteMetric(routingConvergenceMs);
 
-  const {comparable, nonComparableReason} = resolveComparability(
+  const {comparable, nonComparableReason} = resolveComparability({
     timingSource,
     oracleAndIdentityPreserved,
-  );
+    overlappingDuringMoveRequestCount,
+    hasMeasuredBytes,
+    hasMeasuredConvergence,
+  });
 
   return Object.freeze({
     system,
@@ -244,8 +300,9 @@ export function evaluateScenarioBMovementSubphase(options = {}) {
     p99SpikeDeltaMs,
     failedRequestCount,
     staleRouteRedirectCount,
-    routingConvergenceMs: Number(routingConvergenceMs ?? 0),
-    dataPlacementBytesMoved: Number(dataPlacementBytesMoved ?? movementPlan.replicaBytesToMove),
+    overlappingDuringMoveRequestCount,
+    routingConvergenceMs: hasMeasuredConvergence ? routingConvergenceMs : null,
+    dataPlacementBytesMoved: hasMeasuredBytes ? dataPlacementBytesMoved : null,
     automaticServiceColocationConverged: Boolean(automaticServiceColocationConverged),
     externalCoordinatorReconfigRequired: Boolean(externalCoordinatorReconfigRequired),
     oracleMismatchCount,
@@ -286,7 +343,9 @@ function computeResilienceRatios(lagrangeReport, tidbReport) {
       0;
 
   const convergenceTimeSpeedupRatio =
-    lagrangeReport.routingConvergenceMs > 0 ?
+    typeof lagrangeReport.routingConvergenceMs === 'number' &&
+    lagrangeReport.routingConvergenceMs > 0 &&
+    typeof tidbReport.routingConvergenceMs === 'number' ?
       tidbReport.routingConvergenceMs / lagrangeReport.routingConvergenceMs :
       0;
 
@@ -341,6 +400,7 @@ async function runSingleMovementSample({
     idempotencyKey: `move-idem-${sample.requestIndex + 1}`,
     sequenceIndex: sample.requestIndex,
   });
+  const startedAtMs = performance.now();
   const startNs = process.hrtime.bigint();
   let ok = false;
   let oracleMatch = false;
@@ -352,17 +412,22 @@ async function runSingleMovementSample({
     verifyScenarioBDecisionResult(oracle, response);
     ok = true;
     oracleMatch = true;
-    const observedIdentity = response.serviceIdentity || sample.expectedServiceIdentity;
-    serviceIdentityPreserved = observedIdentity === sample.expectedServiceIdentity;
+    const observedIdentity = typeof response?.serviceIdentity === 'string' ?
+      response.serviceIdentity : null;
+    serviceIdentityPreserved =
+      observedIdentity !== null && observedIdentity === sample.expectedServiceIdentity;
     staleRouteRedirectCount = Number(response.staleRouteRedirectCount ?? 0);
   } catch {
     ok = false;
     oracleMatch = false;
     serviceIdentityPreserved = false;
   }
+  const completedAtMs = performance.now();
   const latencyMs = Number(process.hrtime.bigint() - startNs) / 1e6;
   return Object.freeze({
     ...sample,
+    startedAtMs,
+    completedAtMs,
     latencyMs,
     ok,
     staleRouteRedirectCount,
@@ -387,20 +452,76 @@ async function observeOptionalPlacement(observePlacement) {
   return typeof observePlacement === 'function' ? observePlacement() : null;
 }
 
-async function triggerMoveAtBoundary(triggerPartitionMove, movementPlan) {
-  const moveStartNs = process.hrtime.bigint();
-  const moveOutcome = await triggerPartitionMove({
-    partitionKey: movementPlan.partitionKey,
-    sourceNodeId: movementPlan.sourceNodeId,
-    targetNodeId: movementPlan.targetNodeId,
-  });
-  const routingConvergenceMs = typeof moveOutcome?.routingConvergenceMs === 'number' ?
-    moveOutcome.routingConvergenceMs :
-    Number(process.hrtime.bigint() - moveStartNs) / 1e6;
-  const dataPlacementBytesMoved = typeof moveOutcome?.bytesMoved === 'number' &&
-    moveOutcome.bytesMoved > 0 ?
-    moveOutcome.bytesMoved : movementPlan.replicaBytesToMove;
-  return {moveOutcome, routingConvergenceMs, dataPlacementBytesMoved};
+async function runPhaseSamplesSequential(phaseSamples, baseRequest, dataset, executeDecision) {
+  const results = [];
+  for (let i = 0; i < phaseSamples.length; i += 1) {
+    arrayPush(
+      results,
+      await runSingleMovementSample({
+        sample: phaseSamples[i],
+        baseRequest,
+        dataset,
+        executeDecision,
+      }),
+    );
+  }
+  return results;
+}
+
+async function executeConcurrentMoveAndDuringSamples({
+  duringSamples,
+  baseRequest,
+  dataset,
+  executeDecision,
+  triggerPartitionMove,
+  movementPlan,
+}) {
+  const moveTask = (async () => {
+    const moveStartedAtMs = performance.now();
+    const moveStartNs = process.hrtime.bigint();
+    const moveOutcome = await triggerPartitionMove({
+      partitionKey: movementPlan.partitionKey,
+      sourceNodeId: movementPlan.sourceNodeId,
+      targetNodeId: movementPlan.targetNodeId,
+    });
+    await Promise.resolve();
+    const moveCompletedAtMs = performance.now();
+    const elapsedMs = Number(process.hrtime.bigint() - moveStartNs) / 1e6;
+    const hasExplicitConvergence =
+      typeof moveOutcome?.routingConvergenceMs === 'number' &&
+      Number.isFinite(moveOutcome.routingConvergenceMs) &&
+      moveOutcome.routingConvergenceMs > 0;
+    const routingConvergenceMs = hasExplicitConvergence ?
+      moveOutcome.routingConvergenceMs :
+      Math.max(0.001, elapsedMs);
+    const hasMeasuredBytes =
+      typeof moveOutcome?.bytesMoved === 'number' &&
+      Number.isFinite(moveOutcome.bytesMoved) &&
+      moveOutcome.bytesMoved > 0;
+    const dataPlacementBytesMoved = hasMeasuredBytes ? moveOutcome.bytesMoved : null;
+    return {
+      moveOutcome,
+      moveStartedAtMs,
+      moveCompletedAtMs,
+      routingConvergenceMs,
+      dataPlacementBytesMoved,
+    };
+  })();
+
+  const duringTask = runPhaseSamplesSequential(
+    duringSamples,
+    baseRequest,
+    dataset,
+    executeDecision,
+  );
+  const [triggered, rawDuring] = await Promise.all([moveTask, duringTask]);
+  const annotatedDuring = arrayMap(rawDuring, (s) => Object.freeze({
+    ...s,
+    overlappedMovementWindow:
+      s.startedAtMs <= triggered.moveCompletedAtMs &&
+      s.completedAtMs >= triggered.moveStartedAtMs,
+  }));
+  return {...triggered, recordedDuringSamples: annotatedDuring};
 }
 
 export async function executeLiveScenarioBMovementSubphase(options = {}) {
@@ -422,30 +543,47 @@ export async function executeLiveScenarioBMovementSubphase(options = {}) {
   requireLiveMovementInputs(dataset, executeDecision, triggerPartitionMove);
 
   const beforePlacement = await observeOptionalPlacement(observePlacement);
-  const observedSamples = [];
-  let moveTriggered = false;
-  let moveOutcome = null;
-  let routingConvergenceMs = 0;
-  let dataPlacementBytesMoved = movementPlan.replicaBytesToMove;
+  const preSamples = arrayFilter(
+    movementPlan.samples,
+    (s) => s.phase === SCENARIO_B_MOVEMENT_PHASE.PRE_MOVE_STEADY,
+  );
+  const duringSamples = arrayFilter(
+    movementPlan.samples,
+    (s) => s.phase === SCENARIO_B_MOVEMENT_PHASE.DURING_MOVE,
+  );
+  const postSamples = arrayFilter(
+    movementPlan.samples,
+    (s) => s.phase === SCENARIO_B_MOVEMENT_PHASE.POST_MOVE_CONVERGED,
+  );
 
-  for (let i = 0; i < movementPlan.samples.length; i += 1) {
-    const sample = movementPlan.samples[i];
-    if (sample.phase === SCENARIO_B_MOVEMENT_PHASE.DURING_MOVE && !moveTriggered) {
-      moveTriggered = true;
-      const triggered = await triggerMoveAtBoundary(triggerPartitionMove, movementPlan);
-      moveOutcome = triggered.moveOutcome;
-      routingConvergenceMs = triggered.routingConvergenceMs;
-      dataPlacementBytesMoved = triggered.dataPlacementBytesMoved;
-    }
-    const recordedSample = await runSingleMovementSample({
-      sample,
-      baseRequest,
-      dataset,
-      executeDecision,
-    });
-    arrayPush(observedSamples, recordedSample);
-  }
-
+  const recordedPre = await runPhaseSamplesSequential(
+    preSamples,
+    baseRequest,
+    dataset,
+    executeDecision,
+  );
+  const {
+    moveOutcome,
+    moveStartedAtMs,
+    moveCompletedAtMs,
+    routingConvergenceMs,
+    dataPlacementBytesMoved,
+    recordedDuringSamples,
+  } = await executeConcurrentMoveAndDuringSamples({
+    duringSamples,
+    baseRequest,
+    dataset,
+    executeDecision,
+    triggerPartitionMove,
+    movementPlan,
+  });
+  const recordedPost = await runPhaseSamplesSequential(
+    postSamples,
+    baseRequest,
+    dataset,
+    executeDecision,
+  );
+  const observedSamples = [...recordedPre, ...recordedDuringSamples, ...recordedPost];
   const afterPlacement = await observeOptionalPlacement(observePlacement);
 
   const report = evaluateScenarioBMovementSubphase({
@@ -454,6 +592,8 @@ export async function executeLiveScenarioBMovementSubphase(options = {}) {
     samples: observedSamples,
     dataPlacementBytesMoved,
     routingConvergenceMs,
+    moveStartedAtMs,
+    moveCompletedAtMs,
     automaticServiceColocationConverged:
       Boolean(moveOutcome?.automaticServiceColocationConverged === true),
     externalCoordinatorReconfigRequired:
@@ -463,6 +603,8 @@ export async function executeLiveScenarioBMovementSubphase(options = {}) {
 
   return Object.freeze({
     ...report,
+    moveStartedAtMs,
+    moveCompletedAtMs,
     samples: Object.freeze(observedSamples),
     placementTransition: Object.freeze({
       partitionKey: movementPlan.partitionKey,
@@ -470,6 +612,8 @@ export async function executeLiveScenarioBMovementSubphase(options = {}) {
       targetNodeId: movementPlan.targetNodeId,
       beforePlacement,
       afterPlacement,
+      moveStartedAtMs,
+      moveCompletedAtMs,
       bytesMoved: dataPlacementBytesMoved,
       routingConvergenceMs,
     }),

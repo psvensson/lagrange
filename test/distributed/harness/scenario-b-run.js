@@ -18,6 +18,8 @@ import {
   createBenchmarkOutcomeAdapter,
   createTrackedMysqlConnectionFactory,
   createTrackedPgClientFactory,
+  createTrackedValkeyClientFactory,
+  createValkeyRespClient,
 } from './benchmark-oltp-attempt-capture.js';
 import {
   OPERATION_OUTCOME,
@@ -52,6 +54,7 @@ import {
   arrayFilter,
   arrayIncludes,
   arrayMap,
+  arraySome,
   objectFreeze,
 } from './real-product-captured-intrinsics.js';
 import {
@@ -280,8 +283,17 @@ function buildScenarioBPlanRecord(profile, planInput, identity, offeredRatePerSe
 function resolveTargetIdForAdapter(targetId, system) {
   if (isKnownScenarioBTargetId(targetId)) return targetId;
   if (isKnownScenarioBTargetId(system)) return system;
-  if (system === 'postgresql') return 'pg-single-primary';
-  return 'lagrange';
+  throw new Error(
+    `Unknown Scenario B targetId "${String(targetId)}" (system "${String(system)}")`,
+  );
+}
+
+function requireOfferedRate(plan) {
+  const rate = plan?.offeredRatePerSec;
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+    throw new Error('Scenario B run requires plan.offeredRatePerSec > 0');
+  }
+  return rate;
 }
 
 function requireSetupFailure(setupFailure) {
@@ -310,10 +322,13 @@ function buildStoppedScenarioBRun({
   runStatus,
   setup = null,
   warmup = null,
+  registry = null,
 }) {
   const unissued = buildUnissuedOpenLoopRecords(measurementOperations, offeredRatePerSec);
   const scheduledMs = (measurementOperations.length * THOUSAND) / offeredRatePerSec;
   const nowIso = new Date().toISOString();
+  const emulatedProduct = Boolean(registry?.emulatedProduct === true);
+  const driverProvenance = registry?.driverProvenance ?? null;
   return objectFreeze({
     adapterId,
     plan: planRecord,
@@ -323,6 +338,13 @@ function buildStoppedScenarioBRun({
         resetMethod,
         verification: datasetVerification,
       }),
+    }),
+    measurementProvenance: objectFreeze({
+      executionPath: emulatedProduct ? 'emulated-product-fixture' : 'live-product-wire',
+      emulatedProduct,
+      driverProvenance,
+      wireBytesSource: 'not-measured',
+      movementSource: 'not-measured',
     }),
     observations: objectFreeze({
       runStatus,
@@ -354,34 +376,75 @@ function buildStoppedScenarioBRun({
   });
 }
 
+function optionalCompiledServiceFields(prov) {
+  return {
+    ...(prov.preloadMode ? {preloadMode: prov.preloadMode} : {}),
+    ...(prov.compiledServiceArtifactDigest ?
+      {compiledServiceArtifactDigest: prov.compiledServiceArtifactDigest} : {}),
+    ...(prov.compiledServiceManifestDigest ?
+      {compiledServiceManifestDigest: prov.compiledServiceManifestDigest} : {}),
+    ...(prov.compiledServicePackageId ?
+      {compiledServicePackageId: prov.compiledServicePackageId} : {}),
+    ...(Array.isArray(prov.servicesInvoked) ?
+      {servicesInvoked: prov.servicesInvoked} : {}),
+    ...(typeof prov.fanOutMaxInFlight === 'number' ?
+      {fanOutMaxInFlight: prov.fanOutMaxInFlight} : {}),
+    ...(typeof prov.overlappingExecutionProven === 'boolean' ?
+      {overlappingExecutionProven: prov.overlappingExecutionProven} : {}),
+  };
+}
+
+function resolveEffectDriverProvenance(registry, prov) {
+  const emulatedProduct = Boolean(
+    registry.emulatedProduct === true || prov.emulatedProduct === true,
+  );
+  const driverProvenance = registry.driverProvenance ?? prov.driverProvenance ?? null;
+  return {
+    ...(emulatedProduct ? {emulatedProduct: true} : {}),
+    ...(driverProvenance ? {driverProvenance} : {}),
+  };
+}
+
+function resolveEffectIdentityFields(operation, prov, adapter) {
+  return {
+    invocationId: prov.invocationId || operation.invocationId,
+    idempotencyKey: prov.idempotencyKey || operation.idempotencyKey,
+    targetId: prov.targetId ?? adapter.targetId ?? null,
+    adapterId: prov.adapterId ?? adapter.adapterId ?? null,
+    executionMode: prov.executionMode ?? null,
+  };
+}
+
+function buildScenarioBEffectSummary(operation, response, adapter, registry) {
+  const prov = response.executionProvenance || {};
+  const serializedResponseBytes = Buffer.byteLength(JSON.stringify(response), 'utf8');
+  return objectFreeze({
+    requestId: response.requestId,
+    ...resolveEffectIdentityFields(operation, prov, adapter),
+    actualGraphShape: response.actualGraphShape,
+    decision: response.decision,
+    totalScoreBps: response.totalScoreBps,
+    stageDigests: response.stageDigests,
+    oracleDigest: response.oracleDigest,
+    decisionBytes: response.decisionBytes,
+    serializedResponseBytes,
+    executedProductStatementsCount: Number(prov.executedProductStatementsCount ?? 0),
+    concurrencyMode: prov.concurrencyMode || 'unknown',
+    fanOutConcurrent: Boolean(prov.fanOutConcurrent === true),
+    stageSpans: Array.isArray(prov.stageSpans) ? prov.stageSpans : [],
+    preloadVerified: Boolean(prov.preloadVerified === true),
+    ...optionalCompiledServiceFields(prov),
+    ...resolveEffectDriverProvenance(registry, prov),
+  });
+}
+
 function buildOutcomeExecutor(adapter, dataset, registry) {
   return createBenchmarkOutcomeAdapter({
     async executeTransaction(operation) {
       const response = await adapter.executeDecision(operation);
       const oracle = evaluateScenarioBRequestOracle(dataset, operation);
       verifyScenarioBDecisionResult(oracle, response);
-      const prov = response.executionProvenance || {};
-      const serializedResponseBytes = Buffer.byteLength(JSON.stringify(response), 'utf8');
-      return objectFreeze({
-        requestId: response.requestId,
-        invocationId: prov.invocationId || operation.invocationId,
-        idempotencyKey: prov.idempotencyKey || operation.idempotencyKey,
-        actualGraphShape: response.actualGraphShape,
-        decision: response.decision,
-        totalScoreBps: response.totalScoreBps,
-        stageDigests: response.stageDigests,
-        oracleDigest: response.oracleDigest,
-        decisionBytes: response.decisionBytes,
-        serializedResponseBytes,
-        executedProductStatementsCount: Number(prov.executedProductStatementsCount ?? 1),
-        concurrencyMode: prov.concurrencyMode ||
-          (response.actualGraphShape === 'fan-out' ? 'concurrent-fan-out' : 'sequential-stages'),
-        fanOutConcurrent: Boolean(
-          prov.fanOutConcurrent ?? (response.actualGraphShape === 'fan-out'),
-        ),
-        stageSpans: prov.stageSpans || [],
-        preloadVerified: prov.preloadVerified !== false,
-      });
+      return buildScenarioBEffectSummary(operation, response, adapter, registry);
     },
   }, registry);
 }
@@ -392,10 +455,17 @@ function resolveRawWorkload(profile, plan) {
 }
 
 function resolveServiceInvoker(drivers, connection) {
-  if (drivers.invokeLagrangeRiskService) return drivers.invokeLagrangeRiskService;
-  if (connection?.serviceInvoker) return connection.serviceInvoker;
+  if (typeof drivers.serviceInvoker === 'function') {
+    return drivers.serviceInvoker;
+  }
+  if (typeof drivers.invokeLagrangeRiskService === 'function') {
+    return drivers.invokeLagrangeRiskService;
+  }
+  if (typeof connection?.serviceInvoker === 'function') {
+    return connection.serviceInvoker;
+  }
   if (typeof drivers.compiledServiceHarness?.executeDecision === 'function') {
-    return (req) => drivers.compiledServiceHarness.executeDecision(req);
+    return (req, callOpts) => drivers.compiledServiceHarness.executeDecision(req, callOpts);
   }
   return null;
 }
@@ -408,6 +478,7 @@ async function prepareAndVerifyScenarioBDataset({
   expectedVer,
   identity,
   offeredRatePerSec,
+  registry,
 }) {
   try {
     await adapter.prepareDataset();
@@ -416,7 +487,7 @@ async function prepareAndVerifyScenarioBDataset({
     const setup = objectFreeze({
       failureClass: classified.failureClass,
       sqlState: classified.sqlState ?? null,
-      code: classified.code ?? 'setup_error',
+      code: err?.code ?? classified.code ?? 'setup_error',
       message: classified.message || String(err?.message || err),
     });
     return {
@@ -435,6 +506,7 @@ async function prepareAndVerifyScenarioBDataset({
         offeredRatePerSec,
         runStatus: BENCHMARK_RUN_STATUS.SETUP_FAILED,
         setup,
+        registry,
       }),
       verification: null,
     };
@@ -452,6 +524,7 @@ async function prepareAndVerifyScenarioBDataset({
         measurementOperations: identity.measurementOperations,
         offeredRatePerSec,
         runStatus: BENCHMARK_RUN_STATUS.SEED_UNVERIFIED,
+        registry,
       }),
       verification: null,
     };
@@ -469,6 +542,7 @@ async function executeScenarioBWarmupPhase({
   planRecord,
   endpoint,
   verification,
+  registry,
 }) {
   if (identity.warmupOperations.length === 0) {
     return {stoppedRun: null, warmupObservation: null};
@@ -506,6 +580,7 @@ async function executeScenarioBWarmupPhase({
         offeredRatePerSec,
         runStatus: BENCHMARK_RUN_STATUS.WARMUP_FAILED,
         warmup: warmupObservation,
+        registry,
       }),
       warmupObservation,
     };
@@ -513,23 +588,108 @@ async function executeScenarioBWarmupPhase({
   return {stoppedRun: null, warmupObservation};
 }
 
+function isSingleSnapshotValid(snapshot, expectedVer, requiresValkey) {
+  if (!snapshot || snapshot.checksumSource !== 'observed-storage-readback') return false;
+  if (snapshot.logicalChecksum !== expectedVer.expectedLogicalChecksum) return false;
+  return !requiresValkey ||
+    snapshot.valkeyLogicalChecksum === expectedVer.expectedValkeyLogicalChecksum;
+}
+
+function evaluateSnapshotImmutability(beforeSnapshot, afterSnapshot, expectedVer, config) {
+  const requiresValkey = Boolean(config.adapters.requiresCachePreloadVerification);
+  if (!isSingleSnapshotValid(beforeSnapshot, expectedVer, requiresValkey)) return false;
+  if (!isSingleSnapshotValid(afterSnapshot, expectedVer, requiresValkey)) return false;
+  return (
+    JSON.stringify(beforeSnapshot.tableRows) === JSON.stringify(afterSnapshot.tableRows) &&
+    beforeSnapshot.logicalChecksum === afterSnapshot.logicalChecksum &&
+    beforeSnapshot.valkeyLogicalChecksum === afterSnapshot.valkeyLogicalChecksum
+  );
+}
+
+function addNonEmptyId(set, value) {
+  if (typeof value === 'string' && value !== '') set.add(value);
+}
+
+function collectWarmupIdSet(warmupObservation) {
+  const warmupIds = new Set();
+  for (const id of warmupObservation?.warmupInvocationIds || []) {
+    addNonEmptyId(warmupIds, id);
+  }
+  for (const rec of warmupObservation?.records || []) {
+    addNonEmptyId(warmupIds, rec?.opId);
+    const eff = rec?.effectSummary;
+    addNonEmptyId(warmupIds, eff?.requestId);
+    addNonEmptyId(warmupIds, eff?.invocationId);
+    addNonEmptyId(warmupIds, eff?.idempotencyKey);
+  }
+  return warmupIds;
+}
+
+function isRequestDisjointFromWarmup(req, warmupIds) {
+  const eff = req.effectSummary;
+  if (typeof eff?.invocationId !== 'string' || eff.invocationId === '') return false;
+  return (
+    !warmupIds.has(req.opId) &&
+    !warmupIds.has(eff.invocationId) &&
+    !warmupIds.has(eff.requestId) &&
+    !warmupIds.has(eff.idempotencyKey)
+  );
+}
+
+function evaluateWarmupIsolation(identity, warmupObservation, committedRequests) {
+  if (committedRequests.length === 0) return false;
+  const warmupCount = identity.warmupOperations.length;
+  const warmupIds = collectWarmupIdSet(warmupObservation);
+  if (warmupCount > 0) {
+    const invIds = warmupObservation?.warmupInvocationIds;
+    if (!Array.isArray(invIds) || invIds.length !== warmupCount || warmupIds.size < warmupCount) {
+      return false;
+    }
+  }
+  return arrayEvery(committedRequests, (r) => isRequestDisjointFromWarmup(r, warmupIds));
+}
+
+function buildScenarioBMemeasurementRates(profile, measStep) {
+  if (profile.profileClass === BENCHMARK_PROFILE_CLASS.SMOKE) return {};
+  return {
+    committedPerSec: measStep.committedPerSec,
+    completedPerSec: measStep.completedPerSec,
+    terminalCompletedPerSec: measStep.terminalCompletedPerSec,
+    conflictExhaustedPerSec: measStep.conflictExhaustedPerSec,
+    conflictExhaustedRate: measStep.conflictExhaustedRate,
+    rateDenominators: measStep.rateDenominators,
+  };
+}
+
+function isRunPreloadVerified(verification, historiesImmutable, committedRequests) {
+  if (verification?.status !== OLTP_DATASET_VERIFICATION_STATUS.VERIFIED) return false;
+  if (!historiesImmutable || committedRequests.length === 0) return false;
+  return arrayEvery(committedRequests, (r) => r.effectSummary?.preloadVerified === true);
+}
+
 function buildScenarioBCompletedResult({
   adapterId,
   planRecord,
   endpoint,
   verification,
+  expectedVer,
   profile,
   identity,
   measStep,
   warmupObservation,
   registry,
   abortedInFlight,
-  beforeTableRows,
-  afterTableRows,
+  beforeSnapshot,
+  afterSnapshot,
   resolvedTargetId,
   config,
 }) {
-  const historiesImmutable = JSON.stringify(beforeTableRows) === JSON.stringify(afterTableRows);
+  const historiesImmutable = evaluateSnapshotImmutability(
+    beforeSnapshot,
+    afterSnapshot,
+    expectedVer,
+    config,
+  );
   const runStatus = measStep.watchdog.fired ?
     BENCHMARK_RUN_STATUS.WATCHDOG_STOPPED :
     BENCHMARK_RUN_STATUS.COMPLETED;
@@ -538,11 +698,21 @@ function buildScenarioBCompletedResult({
     measStep.records,
     (r) => r.outcome === OPERATION_OUTCOME.COMMITTED,
   );
-  const warmupIdSet = new Set(warmupObservation?.warmupInvocationIds || []);
-  const warmupDistinctFromMeasurement = arrayEvery(
+  const warmupDistinctFromMeasurement = evaluateWarmupIsolation(
+    identity,
+    warmupObservation,
     committedRequests,
-    (r) => !warmupIdSet.has(r.effectSummary?.invocationId),
   );
+  const preloadVerified = isRunPreloadVerified(
+    verification,
+    historiesImmutable,
+    committedRequests,
+  );
+  const emulatedProduct = Boolean(
+    registry.emulatedProduct === true ||
+    arraySome(committedRequests, (r) => r.effectSummary?.emulatedProduct === true),
+  );
+  const driverProvenance = registry.driverProvenance ?? null;
 
   const observations = objectFreeze({
     runStatus,
@@ -558,8 +728,7 @@ function buildScenarioBCompletedResult({
     window: measStep.window,
     watchdog: measStep.watchdog,
     statementCatalog: objectFreeze([...registry.statementCatalog]),
-    ...(profile.profileClass === BENCHMARK_PROFILE_CLASS.SMOKE ? {} :
-      {completedPerSec: measStep.completedPerSec}),
+    ...buildScenarioBMemeasurementRates(profile, measStep),
     quantileMethod: measStep.quantileMethod,
     latency: measStep.latency,
     attemptLatency: measStep.attemptLatency,
@@ -583,6 +752,13 @@ function buildScenarioBCompletedResult({
         verification,
       }),
     }),
+    measurementProvenance: objectFreeze({
+      executionPath: emulatedProduct ? 'emulated-product-fixture' : 'live-product-wire',
+      emulatedProduct,
+      driverProvenance,
+      wireBytesSource: 'not-measured',
+      movementSource: 'not-measured',
+    }),
     observations,
     correctness: objectFreeze({
       semanticGate: null,
@@ -590,20 +766,75 @@ function buildScenarioBCompletedResult({
         status: historiesImmutable ?
           OLTP_RECONCILIATION_STATUS.RECONCILED :
           OLTP_RECONCILIATION_STATUS.DRIFT_OBSERVED,
-        before: objectFreeze({tableRows: beforeTableRows}),
-        after: objectFreeze({tableRows: afterTableRows}),
+        before: beforeSnapshot,
+        after: afterSnapshot,
       }),
       scenarioBVerification: objectFreeze({
-        status: 'verified',
+        status: historiesImmutable && preloadVerified && !emulatedProduct ?
+          'verified' : 'unverified',
         targetId: resolvedTargetId,
         executionMode: config.executionMode,
+        emulatedProduct,
+        driverProvenance,
+        preloadVerified,
         readOnlyHistoryImmutable: historiesImmutable,
         warmupDistinctFromMeasurement,
         oracleVerifiedCount: committedRequests.length,
         maxDecisionBytesBound: SCENARIO_B_MAX_DECISION_BYTES,
+        remoteTrafficClaimed: false,
+        edgeCountersObserved: false,
+        movementClaimed: false,
+        movementSamplesObserved: false,
       }),
     }),
     cleanup: objectFreeze({closed: true}),
+  });
+}
+
+function resolveValkeyEndpoint(connection) {
+  return connection?.valkeyEndpoint || connection?.credentials?.valkeyEndpoint || null;
+}
+
+function createTrackedValkeyForRun(config, drivers, connection, registry) {
+  if (!config.adapters.requiresCachePreloadVerification) return null;
+  const baseValkeyFactory = drivers.createValkeyClient ||
+    (resolveValkeyEndpoint(connection) ? createValkeyRespClient : null);
+  return typeof baseValkeyFactory === 'function' ?
+    createTrackedValkeyClientFactory(baseValkeyFactory, registry) :
+    null;
+}
+
+async function createTrackedTargetAdapter({
+  resolvedTargetId,
+  config,
+  identity,
+  connection,
+  drivers,
+  endpoint,
+  registry,
+}) {
+  const isMysql = config.protocolFamily === SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE;
+  await ensureDefaultDrivers(drivers, isMysql);
+  const trackedPg = createTrackedPgClientFactory(
+    drivers.createPgClient || defaultPgClient,
+    registry,
+  );
+  const trackedMysql = createTrackedMysqlConnectionFactory(
+    drivers.createMysqlConnection || defaultMysqlConnection,
+    registry,
+  );
+  const trackedValkey = createTrackedValkeyForRun(config, drivers, connection, registry);
+  return createScenarioBTargetAdapter({
+    targetId: resolvedTargetId,
+    dataset: identity.dataset,
+    createPgClient: trackedPg,
+    createMysqlConnection: trackedMysql,
+    createValkeyClient: trackedValkey,
+    endpoint,
+    valkeyEndpoint: resolveValkeyEndpoint(connection),
+    credentials: connection.credentials,
+    databaseName: connection.databaseName,
+    serviceInvoker: resolveServiceInvoker(drivers, connection),
   });
 }
 
@@ -620,7 +851,7 @@ async function executeScenarioBRun({
   const config = getScenarioBConfiguration(resolvedTargetId);
   const adapterId = config.adapters.workloadAdapterId;
   const profile = dispatch.profile;
-  const offeredRatePerSec = Number(plan.offeredRatePerSec || 5);
+  const offeredRatePerSec = requireOfferedRate(plan);
   const rawWorkload = resolveRawWorkload(profile, plan);
   const identity = describeScenarioBWorkloadIdentity(rawWorkload, dispatch.subkind);
   const planRecord = buildScenarioBPlanRecord(profile, plan, identity, offeredRatePerSec);
@@ -650,27 +881,15 @@ async function executeScenarioBRun({
     host: connection.endpoint.host,
     port: connection.endpoint.port,
   });
-  const isMysql = config.protocolFamily === SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE;
-  await ensureDefaultDrivers(drivers, isMysql);
   const registry = createBenchmarkConnectionRegistry();
-  const trackedPg = createTrackedPgClientFactory(
-    drivers.createPgClient || defaultPgClient,
-    registry,
-  );
-  const trackedMysql = createTrackedMysqlConnectionFactory(
-    drivers.createMysqlConnection || defaultMysqlConnection,
-    registry,
-  );
-
-  const adapter = await createScenarioBTargetAdapter({
-    targetId: resolvedTargetId,
-    dataset: identity.dataset,
-    createPgClient: trackedPg,
-    createMysqlConnection: trackedMysql,
+  const adapter = await createTrackedTargetAdapter({
+    resolvedTargetId,
+    config,
+    identity,
+    connection,
+    drivers,
     endpoint,
-    credentials: connection.credentials,
-    databaseName: connection.databaseName,
-    serviceInvoker: resolveServiceInvoker(drivers, connection),
+    registry,
   });
 
   try {
@@ -682,6 +901,7 @@ async function executeScenarioBRun({
       expectedVer,
       identity,
       offeredRatePerSec,
+      registry,
     });
     if (prep.stoppedRun) return prep.stoppedRun;
 
@@ -696,10 +916,11 @@ async function executeScenarioBRun({
       planRecord,
       endpoint,
       verification: prep.verification,
+      registry,
     });
     if (warm.stoppedRun) return warm.stoppedRun;
 
-    const beforeTableRows = await adapter.observeTableRowSnapshot();
+    const beforeSnapshot = await adapter.observeDatasetSnapshot();
     const measScheduledMs = (identity.measurementOperations.length * THOUSAND) / offeredRatePerSec;
     const measStep = await runOpenLoopOltpStep(
       outcomeAdapter,
@@ -712,21 +933,22 @@ async function executeScenarioBRun({
       },
     );
     const abortedInFlight = measStep.watchdog.fired ? outcomeAdapter.abortInFlight() : 0;
-    const afterTableRows = await adapter.observeTableRowSnapshot();
+    const afterSnapshot = await adapter.observeDatasetSnapshot();
 
     return buildScenarioBCompletedResult({
       adapterId,
       planRecord,
       endpoint,
       verification: prep.verification,
+      expectedVer,
       profile,
       identity,
       measStep,
       warmupObservation: warm.warmupObservation,
       registry,
       abortedInFlight,
-      beforeTableRows,
-      afterTableRows,
+      beforeSnapshot,
+      afterSnapshot,
       resolvedTargetId,
       config,
     });
@@ -741,4 +963,5 @@ export {
   describeScenarioBWorkloadIdentity,
   executeScenarioBRun,
   normalizeScenarioBWorkload,
+  resolveTargetIdForAdapter,
 };

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.308Z",
-  "rawViolationCount": 1610,
+  "generatedAt": "2026-11-30T07:03:42.821Z",
+  "rawViolationCount": 1609,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -6863,7 +6863,7 @@
     },
     {
       "filePath": "src/node/node-reintegration-service.js",
-      "line": 420,
+      "line": 414,
       "column": 6,
       "functionName": "recordPendingReintegrationReconciliationDecision",
       "kind": "two_source_fallback_reads",
@@ -6890,7 +6890,7 @@
     },
     {
       "filePath": "src/node/participant-release-client.js",
-      "line": 167,
+      "line": 166,
       "column": 51,
       "functionName": "requestParticipantRelease",
       "kind": "two_source_fallback_reads",
@@ -7691,8 +7691,8 @@
     },
     {
       "filePath": "src/partition/managed-workflow-ownership-core.js",
-      "line": 120,
-      "column": 8,
+      "line": 122,
+      "column": 10,
       "functionName": "renewWorkflowOwnershipCore",
       "kind": "two_source_fallback_reads",
       "reason": "one fact read from two sources; read the one authority for that fact",
@@ -8546,7 +8546,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 234,
+      "line": 228,
       "column": 34,
       "functionName": "begin",
       "kind": "two_source_fallback_reads",
@@ -8555,7 +8555,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 347,
+      "line": 341,
       "column": 17,
       "functionName": "registerUniqueTransaction",
       "kind": "two_source_fallback_reads",
@@ -8564,7 +8564,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 348,
+      "line": 342,
       "column": 21,
       "functionName": "registerUniqueTransaction",
       "kind": "two_source_fallback_reads",
@@ -8573,7 +8573,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 443,
+      "line": 437,
       "column": 21,
       "functionName": "recordWriteOperation",
       "kind": "two_source_fallback_reads",
@@ -8582,7 +8582,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 526,
+      "line": 523,
       "column": 34,
       "functionName": "commit",
       "kind": "two_source_fallback_reads",
@@ -8591,7 +8591,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-decision-protocol.js",
-      "line": 455,
+      "line": 464,
       "column": 13,
       "functionName": "driveTransactionDecision",
       "kind": "two_source_fallback_reads",
@@ -9302,7 +9302,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 102,
+      "line": 187,
       "column": 4,
       "functionName": "resolveIssuingServiceId",
       "kind": "two_source_fallback_reads",
@@ -9311,7 +9311,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 131,
+      "line": 216,
       "column": 4,
       "functionName": "buildClientRequestQueryOptions",
       "kind": "two_source_fallback_reads",
@@ -9320,7 +9320,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 136,
+      "line": 221,
       "column": 15,
       "functionName": "buildClientRequestQueryOptions",
       "kind": "two_source_fallback_reads",
@@ -9329,7 +9329,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 160,
+      "line": 245,
       "column": 22,
       "functionName": "createRequestExecutionContext",
       "kind": "two_source_fallback_reads",
@@ -9338,7 +9338,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-request-dispatch.js",
-      "line": 326,
+      "line": 411,
       "column": 17,
       "functionName": "executePlanRequest",
       "kind": "two_source_fallback_reads",
@@ -9554,7 +9554,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine.js",
-      "line": 384,
+      "line": 385,
       "column": 22,
       "functionName": "bindTransactionToPartition",
       "kind": "two_source_fallback_reads",
@@ -9563,7 +9563,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine.js",
-      "line": 405,
+      "line": 406,
       "column": 11,
       "functionName": "resolveTransactionOperationRoutingReadinessDimension",
       "kind": "two_source_fallback_reads",
@@ -9572,7 +9572,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine.js",
-      "line": 467,
+      "line": 468,
       "column": 11,
       "functionName": "resolveTableRoutingReadinessDimension",
       "kind": "two_source_fallback_reads",
@@ -9680,7 +9680,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-operation-port.js",
-      "line": 706,
+      "line": 710,
       "column": 17,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -10058,7 +10058,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-coordinator-created-handoff-scheduling.js",
-      "line": 481,
+      "line": 507,
       "column": 4,
       "functionName": "scheduleCoordinatorCreatedRemoteHandoffFollowUp",
       "kind": "two_source_fallback_reads",
@@ -10607,7 +10607,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-transition-orchestration.js",
-      "line": 344,
+      "line": 373,
       "column": 28,
       "functionName": "updateStep",
       "kind": "two_source_fallback_reads",
@@ -12977,15 +12977,6 @@
       "line": 125,
       "column": 21,
       "functionName": "_findMatchingBindings",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/service/request-cell-call-bridge.js",
-      "line": 335,
-      "column": 6,
-      "functionName": "rethrowDelegatedFailure",
       "kind": "two_source_fallback_reads",
       "reason": "one fact read from two sources; read the one authority for that fact",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"

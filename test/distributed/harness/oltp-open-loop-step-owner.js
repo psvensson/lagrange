@@ -11,13 +11,13 @@ import {
   OPERATION_OUTCOME,
   BENCHMARK_UNRESOLVED_REASON,
   computeExecutedOperationsDigest,
-  benchmarkCompletedPerSec,
   benchmarkOperationId,
   buildBenchmarkAttemptRecord,
   classifyBenchmarkAttemptFailure,
   createBenchmarkHarnessFault,
   retainBenchmarkResponseEvidence,
   summarizeBenchmarkLatencies,
+  summarizeBenchmarkRates,
   validateBenchmarkAccounting,
 } from './benchmark-operation-outcome.js';
 
@@ -469,7 +469,7 @@ function summarizeOpenLoopStep(issuePlan, states, run, options) {
       fired: run.stopped,
       firedAtMs: run.stopped ? run.stoppedAtMs : null,
     }),
-    completedPerSec: benchmarkCompletedPerSec(accounting.committed, window.accountingWindowMs),
+    ...summarizeBenchmarkRates(accounting, window),
     ...summarizeBenchmarkLatencies(records, accounting),
     issueLagMs: intervalDecomposition.issueLagMs,
     workerQueueWaitMs: intervalDecomposition.workerQueueWaitMs,

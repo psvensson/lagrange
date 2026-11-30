@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.344Z",
-  "rawViolationCount": 2516,
+  "generatedAt": "2026-11-30T07:03:42.868Z",
+  "rawViolationCount": 2514,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-local-diagnostics-methods.js",
@@ -7970,7 +7970,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 69,
+      "line": 90,
       "column": 9,
       "functionName": "areCompatibleReplicaOperationRows",
       "kind": "legacy_term_identifiers",
@@ -7979,7 +7979,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 122,
+      "line": 126,
       "column": 4,
       "functionName": "shouldPreferRuntimeTargetProgressRow",
       "kind": "legacy_term_identifiers",
@@ -11786,7 +11786,7 @@
     },
     {
       "filePath": "src/partition/partition-cdc-obligation-progress.js",
-      "line": 52,
+      "line": 91,
       "column": 42,
       "functionName": "resolveObligationNumber",
       "kind": "legacy_term_identifiers",
@@ -11795,7 +11795,7 @@
     },
     {
       "filePath": "src/partition/partition-cdc-obligation-progress.js",
-      "line": 54,
+      "line": 93,
       "column": 30,
       "functionName": "resolveObligationNumber",
       "kind": "legacy_term_identifiers",
@@ -11804,7 +11804,7 @@
     },
     {
       "filePath": "src/partition/partition-cdc-obligation-progress.js",
-      "line": 54,
+      "line": 93,
       "column": 42,
       "functionName": "resolveObligationNumber",
       "kind": "legacy_term_identifiers",
@@ -20132,24 +20132,6 @@
       "line": 486,
       "column": 4,
       "functionName": "isPartitionHostSpreadValid",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/service/request-cell-call-bridge.js",
-      "line": 155,
-      "column": 34,
-      "functionName": "positiveIntegerOr",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/service/request-cell-call-bridge.js",
-      "line": 156,
-      "column": 60,
-      "functionName": "positiveIntegerOr",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"

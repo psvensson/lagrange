@@ -204,11 +204,7 @@ export function recordScenarioBShapedEdgeTransfer(windowState, transfer = {}) {
   return entry;
 }
 
-export function closeScenarioBEdgeAccountingWindow(windowState, options = {}) {
-  windowState.closed = true;
-  const endedAtMs = typeof options.endedAtMs === 'number' ? options.endedAtMs : 1000;
-  const completedRequests = typeof options.completedRequests === 'number' ? options.completedRequests : 1;
-
+function accumulateWindowTransfers(transfers) {
   let totalPackets = 0;
   let totalBytes = 0;
   let crossIslandPackets = 0;
@@ -217,7 +213,6 @@ export function closeScenarioBEdgeAccountingWindow(windowState, options = {}) {
   let intraIslandBytes = 0;
   const directionMap = Object.create(null);
 
-  const transfers = windowState.transfers || [];
   for (let i = 0; i < transfers.length; i += 1) {
     const t = transfers[i];
     const pkts = Number(t.packets) || 0;
@@ -241,11 +236,33 @@ export function closeScenarioBEdgeAccountingWindow(windowState, options = {}) {
     directionMap[key].packets += pkts;
     directionMap[key].bytes += b;
   }
+  return {
+    totalPackets, totalBytes, crossIslandPackets, crossIslandBytes,
+    intraIslandPackets, intraIslandBytes, directionMap,
+  };
+}
+
+export function closeScenarioBEdgeAccountingWindow(windowState, options = {}) {
+  windowState.closed = true;
+  const endedAtMs = typeof options.endedAtMs === 'number' && Number.isFinite(options.endedAtMs) ?
+    options.endedAtMs :
+    windowState.startedAtMs;
+  const completedRequests =
+    typeof options.completedRequests === 'number' &&
+    Number.isFinite(options.completedRequests) &&
+    options.completedRequests >= 0 ?
+      options.completedRequests :
+      0;
+
+  const {
+    totalPackets, totalBytes, crossIslandPackets, crossIslandBytes,
+    intraIslandPackets, intraIslandBytes, directionMap,
+  } = accumulateWindowTransfers(windowState.transfers || []);
 
   const crossIslandBytesPerRequest = completedRequests > 0 ?
-    crossIslandBytes / completedRequests : 0;
+    crossIslandBytes / completedRequests : null;
   const crossIslandPacketsPerRequest = completedRequests > 0 ?
-    crossIslandPackets / completedRequests : 0;
+    crossIslandPackets / completedRequests : null;
 
   const dirKeys = Object.keys(directionMap);
   arraySort(dirKeys, (a, b) => (a < b ? -1 : (a > b ? 1 : 0)));

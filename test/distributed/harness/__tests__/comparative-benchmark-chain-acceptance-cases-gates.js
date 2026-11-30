@@ -9,7 +9,13 @@ import path from 'node:path';
 import {
   ADMISSION_REASON,
   CLAIM_CELL_STATUS,
+  CLAIM_KIND,
+  evaluateBenchmarkClaimAdmission,
 } from '../benchmark-claim-admission.js';
+import {
+  benchmarkTerminalCompletedCount,
+  summarizeBenchmarkRates,
+} from '../benchmark-operation-outcome.js';
 import {FAILURE_CLASS} from '../benchmark-operation-outcome.js';
 import {
   BENCHMARK_DISPATCH_REFUSED_CODE,
@@ -290,6 +296,28 @@ const EXECUTED_FAMILY = Object.freeze({
   smoke: BENCHMARK_OPERATION_FAMILY.SCENARIO_A_SMOKE,
 });
 
+function assertScenarioBDispatch(label, claim, output, refusal) {
+  if (claim.subkind === 'phase-breakdown') {
+    assert.equal(output.dispatch.status, BENCHMARK_DISPATCH_STATUS.UNSUPPORTED, label);
+    assert.equal(output.observations, null, label);
+    return;
+  }
+  assert.equal(refusal, null, `${label}: ${refusal?.message}`);
+  assert.equal(output.dispatch.status, BENCHMARK_DISPATCH_STATUS.EXECUTED, label);
+  assert.equal(output.dispatch.family, BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RISK_DECISION);
+  if (claim.targetId === LAGRANGE) {
+    assert.equal(
+      output.observations.setup?.code,
+      'COMPILED_RISK_SERVICE_MISSING',
+      `${label}: fail-closed refusal without compiled service invoker`,
+    );
+    assert.equal(output.observations.accounting.issued, 0, label);
+    return;
+  }
+  assert.equal(output.observations.executedOperationsDigest,
+    output.plan.operationSliceDigest, `${label}: the planned slice was executed`);
+}
+
 function assertDispatch(claim, {output, product, refusal}) {
   const label = claim.claimKey;
   if (claim.scenario === 'scenarioA' && EXECUTED_FAMILY[claim.subkind]) {
@@ -306,16 +334,7 @@ function assertDispatch(claim, {output, product, refusal}) {
     return;
   }
   if (claim.scenario === 'scenarioB') {
-    if (claim.subkind === 'phase-breakdown') {
-      assert.equal(output.dispatch.status, BENCHMARK_DISPATCH_STATUS.UNSUPPORTED, label);
-      assert.equal(output.observations, null, label);
-    } else {
-      assert.equal(refusal, null, `${label}: ${refusal?.message}`);
-      assert.equal(output.dispatch.status, BENCHMARK_DISPATCH_STATUS.EXECUTED, label);
-      assert.equal(output.dispatch.family, BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RISK_DECISION);
-      assert.equal(output.observations.executedOperationsDigest,
-        output.plan.operationSliceDigest, `${label}: the planned slice was executed`);
-    }
+    assertScenarioBDispatch(label, claim, output, refusal);
     return;
   }
   assert.deepEqual(product.state.statements, [], `${label}: no substitute statement`);
@@ -363,6 +382,116 @@ async function caseJ14DispatchFamilies() {
   });
 }
 
+async function caseFourMechanicalInvariants() {
+  // 1. Execution identity: lagrange Scenario B without compiled service invoker fails closed
+  const noSvc = await dispatchClaim({
+    claimKey: 'lagrange/scenarioB/fan-out',
+    targetId: LAGRANGE,
+    scenario: 'scenarioB',
+    subkind: 'fan-out',
+  });
+  assert.equal(noSvc.output.observations.setup?.code, 'COMPILED_RISK_SERVICE_MISSING');
+  assert.equal(noSvc.output.observations.accounting.committed, 0);
+
+  // 2. Evidence origin: Scenario B run driven by createFakeOltpProduct / fixture is rejected
+  const fakeTidb = await dispatchClaim({
+    claimKey: 'tidb-tikv/scenarioB/fan-out',
+    targetId: TIDB,
+    scenario: 'scenarioB',
+    subkind: 'fan-out',
+  });
+  assert.equal(fakeTidb.output.correctness.scenarioBVerification.emulatedProduct, true);
+  assert.equal(
+    fakeTidb.output.correctness.scenarioBVerification.driverProvenance,
+    'fake-oltp-product-fixture',
+  );
+  const basePair = await drivePair({targetId: TIDB});
+  const fakeScenBRuns = arrayMap(basePair, (baseRun, idx) => {
+    const r = structuredClone(baseRun);
+    r.scenario = 'scenarioB';
+    r.subkind = 'fan-out';
+    r.claimKey = buildClaimKey({
+      targetId: TIDB,
+      scenario: 'scenarioB',
+      subkind: 'fan-out',
+      offeredRatePerSec: r.plan.offeredRatePerSec,
+      repetition: idx + 1,
+    });
+    r.plan = {...r.plan, ...fakeTidb.output.plan, repetition: idx + 1, orderIndex: idx};
+    r.deployment = {...r.deployment, dataset: fakeTidb.output.deployment.dataset};
+    r.observations = structuredClone(fakeTidb.output.observations);
+    r.measurementProvenance = structuredClone(fakeTidb.output.measurementProvenance);
+    r.correctness = {...fakeTidb.output.correctness, semanticGate: null};
+    return reseal(r);
+  });
+  const header = chainHeader(fakeScenBRuns, [TIDB]);
+  const fakeCell = evaluateBenchmarkClaimAdmission({
+    claim: {
+      claimKey: 'tidb-tikv/scenarioB/fan-out',
+      targetId: TIDB,
+      scenario: 'scenarioB',
+      subkind: 'fan-out',
+      claimKind: CLAIM_KIND.DECISION_THROUGHPUT,
+      minDistinctHosts: 1,
+      forensicReceiptIds: [],
+      declared: null,
+    },
+    runs: arrayMap(fakeScenBRuns, (run) => ({file: 'raw.ndjson', run})),
+    campaignHeaders: new Map([[header.campaignId, header]]),
+    retainedReferences: [],
+    invalidations: [],
+  });
+  assert.equal(fakeCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+  assert.equal(arrayIncludes(fakeCell.reasons, ADMISSION_REASON.EMULATED_PRODUCT), true);
+
+  // 3. Explicit absence: warmupDistinctFromMeasurement === false or unexecuted warmup is rejected
+  const vacuousWarmupRuns = arrayMap(fakeScenBRuns, (r) => {
+    const copy = structuredClone(r);
+    copy.correctness.scenarioBVerification.warmupDistinctFromMeasurement = false;
+    return reseal(copy);
+  });
+  const vacuousCell = evaluateBenchmarkClaimAdmission({
+    claim: {
+      claimKey: 'tidb-tikv/scenarioB/fan-out',
+      targetId: TIDB,
+      scenario: 'scenarioB',
+      subkind: 'fan-out',
+      claimKind: CLAIM_KIND.DECISION_THROUGHPUT,
+      minDistinctHosts: 1,
+      forensicReceiptIds: [],
+      declared: null,
+    },
+    runs: arrayMap(vacuousWarmupRuns, (run) => ({file: 'raw.ndjson', run})),
+    campaignHeaders: new Map([[header.campaignId, header]]),
+    retainedReferences: [],
+    invalidations: [],
+  });
+  assert.equal(vacuousCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+  assert.equal(arrayIncludes(vacuousCell.reasons, ADMISSION_REASON.WARMUP_IDENTITY_REPLAYED), true);
+
+  // 4. Canonical publication: committed throughput and terminal completion rate remain distinct
+  const mixedAccounting = {
+    offered: 100,
+    issued: 100,
+    unissued: 0,
+    committed: 80,
+    abortedBySpecification: 0,
+    conflictExhausted: 0,
+    terminalFailures: {
+      product_error: 20,
+      transport_failure: 0,
+      correctness_failure: 0,
+      harness_fault: 0,
+    },
+    unresolved: 0,
+  };
+  assert.equal(benchmarkTerminalCompletedCount(mixedAccounting), 100);
+  const rates = summarizeBenchmarkRates(mixedAccounting, {scheduledMs: 10000, drainMs: 10000});
+  assert.equal(rates.committedPerSec, 8);
+  assert.equal(rates.terminalCompletedPerSec, 10);
+  assert.notEqual(rates.committedPerSec, rates.terminalCompletedPerSec);
+}
+
 // The deployer's readiness-exhausted record is the only record kind built here
 // without the driver: it is exported for the campaign-outcome case.
 const GATE_CASES = Object.freeze([
@@ -374,6 +503,8 @@ const GATE_CASES = Object.freeze([
     caseJ11ActionClaimsNotMeasured],
   ['J14 every target x scenario x subkind dispatches its family or a typed refusal',
     caseJ14DispatchFamilies],
+  ['Four mechanical benchmark invariants reject Execution identity, Evidence origin, Explicit absence, and Canonical publication violations',
+    caseFourMechanicalInvariants],
 ]);
 
 export {GATE_CASES};

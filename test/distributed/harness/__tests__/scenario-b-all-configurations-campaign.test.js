@@ -21,14 +21,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {describe, it} from 'node:test';
+import {before, describe, it} from 'node:test';
 
+import {
+  compileScenarioBRiskDecisionService,
+  createScenarioBCompiledServiceHarness,
+} from '../../../../examples/scenario-b-risk-decision/scenario-b-service-harness.js';
 import {
   ADMISSION_REASON,
   CLAIM_CELL_STATUS,
   CLAIM_KIND,
   evaluateBenchmarkClaimAdmission,
 } from '../benchmark-claim-admission.js';
+import {createValkeyRespClient} from '../benchmark-oltp-attempt-capture.js';
+import {
+  benchmarkTerminalCompletedCount,
+  summarizeBenchmarkRates,
+} from '../benchmark-operation-outcome.js';
 import {
   COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
   COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
@@ -60,6 +69,7 @@ import {
   runAsyncObservedScenarioBHarnessComparison,
   runObservedScenarioBHarnessComparison,
 } from '../scenario-b-comparators.js';
+import {evaluateScenarioBFairnessGate} from '../scenario-b-fairness-gate.js';
 import {
   SCENARIO_B_TOPOLOGY_PROFILE,
   buildScenarioBLatencyGroupTopology,
@@ -83,9 +93,19 @@ import {
   verifyScenarioBDecisionResult,
 } from '../scenario-b-risk-oracle.js';
 import {
+  createScenarioBTargetAdapter,
+  readObservedDatasetSnapshot,
+} from '../scenario-b-workload-adapters.js';
+import {
   FAKE_PRODUCT_FAULT,
   createFakeOltpProduct,
+  startLocalResp2ValkeyServer,
 } from './real-product-workload-driver-fake-product.js';
+
+let compiledRiskService = null;
+before(async () => {
+  compiledRiskService = await compileScenarioBRiskDecisionService();
+});
 
 const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
@@ -117,71 +137,214 @@ const FAST_SCENARIO_B_WORKLOAD = Object.freeze({
   targetGraphShape: 'aggregate-mix',
 });
 
+function wrapObservedPgClientFactory(baseFactory, queryDelayMs = 0) {
+  return (options) => {
+    const inner = baseFactory(options);
+    return {
+      processID: inner.processID,
+      connection: inner.connection,
+      connect: () => inner.connect(),
+      async query(sql, params) {
+        if (queryDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
+        }
+        return inner.query(sql, params);
+      },
+      end: () => inner.end(),
+    };
+  };
+}
+
+function wrapObservedMysqlConnectionFactory(baseFactory, queryDelayMs = 0) {
+  return async (options) => {
+    const inner = await baseFactory(options);
+    return {
+      threadId: inner.threadId,
+      beginTransaction: () => inner.beginTransaction(),
+      commit: () => inner.commit(),
+      rollback: () => inner.rollback(),
+      async execute(sql, params) {
+        if (queryDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
+        }
+        return inner.execute(sql, params);
+      },
+      async query(sql, params) {
+        if (queryDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, queryDelayMs));
+        }
+        return inner.query(sql, params);
+      },
+      end: () => inner.end(),
+      destroy: () => inner.destroy(),
+    };
+  };
+}
+
+function applyObservedProductIdentity(productPin, targetId) {
+  productPin.targetId = targetId;
+  productPin.imageRef = `ghcr.io/lagrange/${targetId}:1.0.0`;
+  productPin.reportedVersion = `1.0.0-observed-${targetId}`;
+  return productPin;
+}
+
+async function createTargetHarnessResources({
+  cfg,
+  effectiveWorkload,
+  omitServiceInvoker,
+  omitValkeyEndpoint,
+  queryDelayMs,
+}) {
+  let svcHarness = null;
+  let valkeyServer = null;
+  if (cfg.executionMode === SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE &&
+      !omitServiceInvoker) {
+    const ds = generateScenarioBRiskDataset({
+      profileId: effectiveWorkload.profileId || 'smoke',
+      seed: effectiveWorkload.seed || 20261030,
+    });
+    svcHarness = await createScenarioBCompiledServiceHarness({
+      compiledService: compiledRiskService,
+      dataset: ds,
+      stageBarrierDelayMs: queryDelayMs,
+    });
+  }
+  if (cfg.adapters.requiresCachePreloadVerification && !omitValkeyEndpoint) {
+    valkeyServer = await startLocalResp2ValkeyServer();
+  }
+  return {svcHarness, valkeyServer};
+}
+
+function buildTargetDrivers({product, svcHarness, useFakeProduct, queryDelayMs}) {
+  const serviceInvoker = svcHarness ?
+    (req, callOpts) => svcHarness.executeDecision(req, callOpts) :
+    undefined;
+  if (useFakeProduct) {
+    return {
+      createPgClient: product.createPgClient,
+      createMysqlConnection: product.createMysqlConnection,
+      ...(serviceInvoker ? {serviceInvoker} : {}),
+    };
+  }
+  return {
+    createPgClient: wrapObservedPgClientFactory(product.createPgClient, queryDelayMs),
+    createMysqlConnection: wrapObservedMysqlConnectionFactory(
+      product.createMysqlConnection,
+      queryDelayMs,
+    ),
+    ...(serviceInvoker ? {serviceInvoker} : {}),
+  };
+}
+
+function finalizeScenarioBComposedRun({
+  output,
+  targetId,
+  subkind,
+  offeredRatePerSec,
+  repetition,
+  useFakeProduct,
+}) {
+  const base = buildFixtureRun({
+    campaignId: 'scenario-b-campaign',
+    targetId: 'lagrange',
+    subkind: 'main',
+    offeredRatePerSec,
+    repetition,
+    profileClass: output.plan.profileClass,
+  });
+  const composed = JSON.parse(JSON.stringify(composeFixtureRunFromDriverOutput(base, output)));
+  composed.targetId = targetId;
+  composed.scenario = BENCHMARK_SCENARIO.B;
+  composed.subkind = subkind;
+  composed.claimKey =
+    `${targetId}/${BENCHMARK_SCENARIO.B}/${subkind}/${offeredRatePerSec}/${repetition}`;
+  composed.correctness.semanticGate = null;
+  for (const p of [...composed.identity.products, ...composed.identity.productsAfterWindow]) {
+    if (useFakeProduct) p.targetId = targetId;
+    else applyObservedProductIdentity(p, targetId);
+  }
+  const sealed = sealFixtureRun(composed, {keepFinalState: true});
+  validateRunRecord(sealed);
+  return sealed;
+}
+
+async function shutdownTargetHarnessResources(svcHarness, valkeyServer, evidenceDir) {
+  if (svcHarness) await svcHarness.shutdown();
+  if (valkeyServer) await valkeyServer.close();
+  fs.rmSync(evidenceDir, {recursive: true, force: true});
+}
+
+function buildScenarioBConnectionForTarget(valkeyServer) {
+  return {
+    endpoint: ENDPOINT,
+    credentials: CREDENTIALS,
+    databaseName: 'bench_scenario_b',
+    ...(valkeyServer ?
+      {valkeyEndpoint: {host: valkeyServer.host, port: valkeyServer.port}} : {}),
+  };
+}
+
+function buildScenarioBPlanForTarget(offeredRatePerSec, repetition, isSmoke, effectiveWorkload) {
+  return {
+    offeredRatePerSec,
+    repetition,
+    orderIndex: repetition - 1,
+    ...(isSmoke ?
+      {sweepPlanSha256: null} :
+      {workload: effectiveWorkload, sweepPlanSha256: SWEEP_DIGEST}),
+  };
+}
+
 async function runScenarioBDriverForTarget({
   targetId,
   subkind = 'fan-out',
   repetition = 1,
   offeredRatePerSec = 2000,
   workload = FAST_SCENARIO_B_WORKLOAD,
+  useFakeProduct = false,
+  omitServiceInvoker = false,
+  omitValkeyEndpoint = false,
+  queryDelayMs = 1,
 }) {
   const cfg = getScenarioBConfiguration(targetId);
   const product = createFakeOltpProduct(FAKE_PRODUCT_FAULT.NONE);
   const evidenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scen-b-test-ev-'));
+  const isSmoke = subkind === 'smoke';
+  const effectiveWorkload = isSmoke ? workload : {...workload, targetGraphShape: subkind};
+  const {svcHarness, valkeyServer} = await createTargetHarnessResources({
+    cfg,
+    effectiveWorkload,
+    omitServiceInvoker,
+    omitValkeyEndpoint,
+    queryDelayMs,
+  });
   try {
-    const isSmoke = subkind === 'smoke';
+    const drivers = buildTargetDrivers({product, svcHarness, useFakeProduct, queryDelayMs});
     const output = await executeBenchmarkWorkload({
       targetId,
       system: cfg.systemId,
       scenario: BENCHMARK_SCENARIO.B,
       subkind,
-      connection: {
-        endpoint: ENDPOINT,
-        credentials: CREDENTIALS,
-        databaseName: 'bench_scenario_b',
-      },
-      plan: {
-        offeredRatePerSec,
-        repetition,
-        orderIndex: repetition - 1,
-        ...(isSmoke ?
-          {sweepPlanSha256: null} :
-          {
-            workload: {...workload, targetGraphShape: subkind},
-            sweepPlanSha256: SWEEP_DIGEST,
-          }),
-      },
-      drivers: {
-        createPgClient: product.createPgClient,
-        createMysqlConnection: product.createMysqlConnection,
-      },
+      connection: buildScenarioBConnectionForTarget(valkeyServer),
+      plan: buildScenarioBPlanForTarget(offeredRatePerSec, repetition, isSmoke, effectiveWorkload),
+      drivers,
       evidenceDir,
     });
-    const base = buildFixtureRun({
-      campaignId: 'scenario-b-campaign',
-      targetId: 'lagrange',
-      subkind: 'main',
+    const sealed = finalizeScenarioBComposedRun({
+      output,
+      targetId,
+      subkind,
       offeredRatePerSec,
       repetition,
-      profileClass: output.plan.profileClass,
+      useFakeProduct,
     });
-    const composed = JSON.parse(JSON.stringify(composeFixtureRunFromDriverOutput(base, output)));
-    composed.targetId = targetId;
-    composed.scenario = BENCHMARK_SCENARIO.B;
-    composed.subkind = subkind;
-    composed.claimKey =
-      `${targetId}/${BENCHMARK_SCENARIO.B}/${subkind}/${offeredRatePerSec}/${repetition}`;
-    composed.correctness.semanticGate = null;
-    for (const p of composed.identity.products) p.targetId = targetId;
-    for (const p of composed.identity.productsAfterWindow) p.targetId = targetId;
-    const sealed = sealFixtureRun(composed, {keepFinalState: true});
-    validateRunRecord(sealed);
     return {run: sealed, output, product};
   } finally {
-    fs.rmSync(evidenceDir, {recursive: true, force: true});
+    await shutdownTargetHarnessResources(svcHarness, valkeyServer, evidenceDir);
   }
 }
 
-function buildScenarioBHeaderForRuns(runs) {
+function buildScenarioBHeaderForRuns(runs, {useFakeProduct = false} = {}) {
   const first = runs[0];
   const harness = first.identity.harness;
   const adapterIds = arraySort([
@@ -201,7 +364,11 @@ function buildScenarioBHeaderForRuns(runs) {
   const products = [];
   for (const targetId of targetIds) {
     for (const templatePin of baseHeader.products) {
-      products.push({...templatePin, targetId});
+      const pin = {...templatePin, targetId};
+      if (!useFakeProduct) {
+        pin.reportedVersion = `1.0.0-observed-${targetId}`;
+      }
+      products.push(pin);
     }
   }
   return {...baseHeader, products};
@@ -410,11 +577,132 @@ describe('Workstream 6 & 7: Removal of Synthetic Timing and Default-Metric Paths
     assert.equal(report.comparable, false);
     assert.equal(report.movementComparison.status, 'not measured');
     assert.equal(report.edgeSummary.crossIslandBytesPerRequest, null);
+
+    // Fairness gate requires positive evidence for all 7 checks and adapter rejects unknown targetId
+    const emptyGate = evaluateScenarioBFairnessGate({});
+    assert.equal(emptyGate.comparable, false);
+    assert.equal(emptyGate.failedChecks.length, 7);
+    await assert.rejects(
+      () => createScenarioBTargetAdapter({
+        targetId: 'non-existent-target',
+        dataset: ds,
+      }),
+      /Unknown comparative configuration targetId/u,
+    );
   });
 });
 
 describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISION_THROUGHPUT Claim Admission', () => {
-  it('executes all 14 configurations through executeBenchmarkWorkload and admits valid Scenario B runs', async () => {
+  it('fails closed when compiled service invoker or Valkey RESP client is missing', async () => {
+    const noLagrangeSvc = await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+      subkind: 'fan-out',
+      omitServiceInvoker: true,
+    });
+    assert.equal(noLagrangeSvc.output.observations.runStatus, 'setup-failed');
+    assert.equal(noLagrangeSvc.output.observations.setup.code, 'COMPILED_RISK_SERVICE_MISSING');
+
+    const noIgniteJob = await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.IGNITE3_COLOCATED_COMPUTE,
+      subkind: 'fan-out',
+      omitServiceInvoker: true,
+    });
+    assert.equal(noIgniteJob.output.observations.runStatus, 'setup-failed');
+    assert.equal(noIgniteJob.output.observations.setup.code, 'COLOCATED_COMPUTE_JOB_MISSING');
+
+    const noValkey = await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH,
+      subkind: 'fan-out',
+      omitValkeyEndpoint: true,
+    });
+    assert.equal(noValkey.output.observations.runStatus, 'setup-failed');
+    assert.equal(noValkey.output.observations.setup.code, 'SCENARIO_B_VALKEY_CLIENT_UNAVAILABLE');
+  });
+
+  it('verifies TCP RESP2 Valkey client, distinct sync/async preload maintenance, zero SQL during Valkey decisions, and independent dataset readback checksums', async () => {
+    const product = createFakeOltpProduct(FAKE_PRODUCT_FAULT.NONE);
+    const valkeyServer = await startLocalResp2ValkeyServer();
+    const client = createValkeyRespClient({host: valkeyServer.host, port: valkeyServer.port});
+    try {
+      await client.connect();
+      assert.equal(await client.ping(), 'PONG');
+      assert.equal(await client.set('test-key', 'val-1'), 'OK');
+      assert.equal(await client.get('test-key'), 'val-1');
+      assert.equal(await client.rpush('test-list', 'a', 'b'), 2);
+      assert.deepEqual(await client.lrange('test-list', 0, -1), ['a', 'b']);
+      assert.equal(await client.del('test-key'), 1);
+      assert.equal(await client.flushdb(), 'OK');
+      assert.equal(await client.dbsize(), 0);
+
+      const syncOut = await runScenarioBDriverForTarget({
+        targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH,
+        subkind: 'fan-out',
+      });
+      assert.equal(syncOut.run.observations.accounting.committed, 8);
+      assert.equal(
+        syncOut.run.observations.requests[0].effectSummary.preloadMode,
+        'synchronous-write-through',
+      );
+      assert.equal(
+        syncOut.run.deployment.dataset.verification.checksumSource,
+        'observed-storage-readback',
+      );
+      assert.equal(
+        typeof syncOut.run.deployment.dataset.verification.observedValkeyLogicalChecksum,
+        'string',
+      );
+
+      const asyncOut = await runScenarioBDriverForTarget({
+        targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_ASYNC_STREAM,
+        subkind: 'fan-out',
+      });
+      assert.equal(asyncOut.run.observations.accounting.committed, 8);
+      assert.equal(
+        asyncOut.run.observations.requests[0].effectSummary.preloadMode,
+        'asynchronous-cdc-stream',
+      );
+      // Verify Valkey preload measurement requests issued only RESP LRANGE commands, zero SQL
+      for (const req of asyncOut.run.observations.requests) {
+        for (const stmt of req.attempts[0].statements) {
+          const cmdText = typeof stmt === 'string' ? stmt : stmt.sql;
+          assert.equal(stringIncludes(cmdText, 'LRANGE scenario-b:events:'), true, cmdText);
+          assert.equal(stringIncludes(cmdText, 'SELECT'), false, cmdText);
+        }
+      }
+
+      // Independent dataset checksum readback detects single-cell corruption even with same row count
+      const ds = generateScenarioBRiskDataset({profileId: 'smoke', seed: 20261030});
+      const pgClient = product.createPgClient({});
+      await pgClient.connect();
+      const adapter = await createScenarioBTargetAdapter({
+        targetId: SCENARIO_B_TARGET_ID.PG_SINGLE_PRIMARY,
+        dataset: ds,
+        endpoint: ENDPOINT,
+        createPgClient: product.createPgClient,
+      });
+      await adapter.prepareDataset();
+      const snapBefore = await adapter.observeDatasetSnapshot();
+      assert.equal(snapBefore.checksumSource, 'observed-storage-readback');
+      const snapAfter = await readObservedDatasetSnapshot({
+        executeSql: async (sql, params) => {
+          const rows = (await pgClient.query(sql, params)).rows;
+          if (stringIncludes(sql, 'FROM account_events')) {
+            return [{...rows[0], risk_points: Number(rows[0].risk_points) + 77}, ...rows.slice(1)];
+          }
+          return rows;
+        },
+      });
+      assert.deepEqual(snapAfter.tableRows, snapBefore.tableRows);
+      assert.notEqual(snapAfter.logicalChecksum, snapBefore.logicalChecksum);
+      await adapter.close();
+      await pgClient.end();
+    } finally {
+      await client.quit();
+      await valkeyServer.close();
+    }
+  });
+
+  it('executes all 14 configurations through executeBenchmarkWorkload and admits valid Scenario B runs while rejecting fake-product fixture runs', async () => {
     for (const targetId of ALL_SCENARIO_B_TARGET_IDS) {
       const {run, output} = await runScenarioBDriverForTarget({
         targetId,
@@ -425,9 +713,38 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
       assert.equal(run.observations.accounting.committed, 8, targetId);
       assert.equal(run.correctness.finalState.status, 'reconciled', targetId);
       assert.equal(run.correctness.scenarioBVerification.warmupDistinctFromMeasurement, true);
+      assert.equal(run.correctness.scenarioBVerification.emulatedProduct, false, targetId);
     }
 
-    // Full sufficient paired run (2 repetitions x 100 committed decisions) admitted as VALID_OBSERVED
+    // Fake-product fixture run is structurally rejected with EMULATED_PRODUCT
+    const fake1 = (await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV,
+      subkind: 'fan-out',
+      repetition: 1,
+      workload: SUFFICIENT_SCENARIO_B_WORKLOAD,
+      useFakeProduct: true,
+    })).run;
+    const fake2 = (await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV,
+      subkind: 'fan-out',
+      repetition: 2,
+      workload: SUFFICIENT_SCENARIO_B_WORKLOAD,
+      useFakeProduct: true,
+    })).run;
+    const fakeHeader = buildScenarioBHeaderForRuns([fake1, fake2], {useFakeProduct: true});
+    const fakeClaim = buildScenarioBClaim(SCENARIO_B_TARGET_ID.TIDB_TIKV, 'fan-out', 1);
+    const fakeCell = evaluateBenchmarkClaimAdmission({
+      claim: fakeClaim,
+      runs: [{file: 'raw.ndjson', run: fake1}, {file: 'raw.ndjson', run: fake2}],
+      campaignHeaders: new Map([[fakeHeader.campaignId, fakeHeader]]),
+      retainedReferences: [],
+      invalidations: [],
+    });
+    assert.equal(fakeCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.ok(arrayIncludes(fakeCell.reasons, ADMISSION_REASON.EMULATED_PRODUCT));
+    assert.ok(arrayIncludes(fakeCell.reasons, ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED));
+
+    // Full sufficient paired run (2 repetitions x 100 committed decisions) with real compiled WASM service admitted as VALID_OBSERVED
     const r1 = (await runScenarioBDriverForTarget({
       targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
       subkind: 'fan-out',
@@ -452,21 +769,25 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     assert.equal(cell.status, CLAIM_CELL_STATUS.VALID_OBSERVED, arrayJoin(cell.reasons, ', '));
     assert.equal(cell.metrics.accounting.committed, 200);
     assert.equal(cell.metrics.capacity.byRate[0].repetitions, 2);
+    assert.equal(
+      typeof cell.metrics.capacity.byRate[0].terminalCompletedPerSec.mean,
+      'number',
+    );
   });
 
   it('rejects every Scenario B DECISION_THROUGHPUT negative-control violation in claim admission', async () => {
     const base1 = (await runScenarioBDriverForTarget({
-      targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV,
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
       subkind: 'fan-out',
       repetition: 1,
     })).run;
     const base2 = (await runScenarioBDriverForTarget({
-      targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV,
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
       subkind: 'fan-out',
       repetition: 2,
     })).run;
     const header = buildScenarioBHeaderForRuns([base1, base2]);
-    const claim = buildScenarioBClaim(SCENARIO_B_TARGET_ID.TIDB_TIKV, 'fan-out', 1);
+    const claim = buildScenarioBClaim(SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, 'fan-out', 1);
 
     const checkMutated = (mutate) => {
       const copy1 = structuredClone(base1);
@@ -519,13 +840,24 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     assert.equal(decisionCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
     assert.ok(arrayIncludes(decisionCell.reasons, ADMISSION_REASON.SCENARIO_B_ORACLE_MISMATCH));
 
-    // 6. Serial execution labelled as concurrent fan-out
+    // 6. Serial execution labelled as concurrent fan-out (or non-overlapping 3-slot spans)
     const serialFanOutCell = checkMutated((run) => {
       run.observations.requests[0].effectSummary.fanOutConcurrent = false;
       run.observations.requests[0].effectSummary.concurrencyMode = 'serial';
     });
     assert.equal(serialFanOutCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
     assert.ok(arrayIncludes(serialFanOutCell.reasons, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION));
+
+    const nonOverlappingFanOutCell = checkMutated((run) => {
+      const spans = run.observations.requests[0].effectSummary.stageSpans;
+      spans[1] = {...spans[1], slotIndex: 0, startedAtMs: 10, endedAtMs: 20};
+      spans[2] = {...spans[2], slotIndex: 1, startedAtMs: 30, endedAtMs: 40};
+      spans[3] = {...spans[3], slotIndex: 2, startedAtMs: 50, endedAtMs: 60};
+    });
+    assert.equal(nonOverlappingFanOutCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.ok(
+      arrayIncludes(nonOverlappingFanOutCell.reasons, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION),
+    );
 
     // 7. Response over 1 KiB despite self-reported decisionBytes <= 1024
     const over1KibCell = checkMutated((run) => {
@@ -563,12 +895,60 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
       ),
     );
 
-    // 11. Mutated read-only history tables during measurement
+    // 11. Mutated read-only history tables or checksum during measurement
     const mutatedHistoryCell = checkMutated((run) => {
       run.correctness.finalState.after.tableRows.account_events += 5;
     });
     assert.equal(mutatedHistoryCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
     assert.ok(arrayIncludes(mutatedHistoryCell.reasons, ADMISSION_REASON.FINAL_STATE_UNRECONCILED));
+
+    const mutatedChecksumCell = checkMutated((run) => {
+      run.correctness.finalState.after.logicalChecksum = `sha256:${'f'.repeat(64)}`;
+    });
+    assert.equal(mutatedChecksumCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.ok(
+      arrayIncludes(mutatedChecksumCell.reasons, ADMISSION_REASON.FINAL_STATE_UNRECONCILED),
+    );
+
+    // 12. Missing compiled service artifact digest on Lagrange
+    const missingArtifactDigestCell = checkMutated((run) => {
+      run.observations.requests[0].effectSummary.compiledServiceArtifactDigest = null;
+    });
+    assert.equal(missingArtifactDigestCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.ok(
+      arrayIncludes(
+        missingArtifactDigestCell.reasons,
+        ADMISSION_REASON.COMPILED_RISK_SERVICE_MISSING,
+      ),
+    );
+
+    // 13. Placeholder fixture imageRef rejected as EMULATED_PRODUCT
+    const fixtureImageCell = checkMutated((run) => {
+      run.identity.products[0].imageRef = 'example/lagrange:fixture';
+    });
+    assert.equal(fixtureImageCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.ok(arrayIncludes(fixtureImageCell.reasons, ADMISSION_REASON.EMULATED_PRODUCT));
+
+    // 14. Separate committedPerSec vs terminalCompletedPerSec
+    const sampleAccounting = {
+      offered: 100,
+      issued: 100,
+      unissued: 0,
+      committed: 75,
+      abortedBySpecification: 0,
+      conflictExhausted: 0,
+      terminalFailures: {
+        product_error: 25,
+        transport_failure: 0,
+        correctness_failure: 0,
+        harness_fault: 0,
+      },
+      unresolved: 0,
+    };
+    const rates = summarizeBenchmarkRates(sampleAccounting, {scheduledMs: 5000, drainMs: 5000});
+    assert.equal(rates.committedPerSec, 15);
+    assert.equal(rates.terminalCompletedPerSec, 20);
+    assert.equal(benchmarkTerminalCompletedCount(sampleAccounting), 100);
   });
 });
 
@@ -646,7 +1026,7 @@ describe('Workstream 7: Topology Impairment & Live Movement Execution Hooks', ()
     assert.equal(netemActive.size, 0);
   });
 
-  it('executes live placement movement subphase while requests continue and detects identity/oracle violations', async () => {
+  it('executes live placement movement subphase concurrently with duringMove requests and refuses missing measured bytesMoved', async () => {
     const ds = generateScenarioBRiskDataset({profileId: 'smoke', seed: 20261030});
     const movePlan = createScenarioBMovementPlan({
       preMoveRequests: 4,
@@ -658,12 +1038,16 @@ describe('Workstream 7: Topology Impairment & Live Movement Execution Hooks', ()
       system: 'lagrange',
       dataset: ds,
       movementPlan: movePlan,
-      executeDecision: async (req) => ({
-        ...evaluateScenarioBRequestOracle(ds, req),
-        serviceIdentity: movePlan.serviceIdentity,
-        staleRouteRedirectCount: 0,
-      }),
+      executeDecision: async (req) => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return {
+          ...evaluateScenarioBRequestOracle(ds, req),
+          serviceIdentity: movePlan.serviceIdentity,
+          staleRouteRedirectCount: 0,
+        };
+      },
       triggerPartitionMove: async ({targetNodeId}) => {
+        await new Promise((resolve) => setTimeout(resolve, 4));
         currentLeader = targetNodeId;
         return {
           bytesMoved: 4194304,
@@ -678,8 +1062,33 @@ describe('Workstream 7: Topology Impairment & Live Movement Execution Hooks', ()
     assert.equal(report.oracleAndIdentityPreserved, true);
     assert.equal(report.failedRequestCount, 0);
     assert.equal(report.routingConvergenceMs, 22.5);
+    assert.ok(report.overlappingDuringMoveRequestCount > 0);
     assert.equal(report.placementTransition.beforePlacement.leaderNodeId, 'node-1');
     assert.equal(report.placementTransition.afterPlacement.leaderNodeId, 'node-3');
+
+    // Omitting measured bytesMoved must NOT fall back to planned replicaBytesToMove
+    let leaderNoBytes = 'node-1';
+    const noBytesReport = await executeLiveScenarioBMovementSubphase({
+      system: 'lagrange',
+      dataset: ds,
+      movementPlan: movePlan,
+      executeDecision: async (req) => ({
+        ...evaluateScenarioBRequestOracle(ds, req),
+        serviceIdentity: movePlan.serviceIdentity,
+        staleRouteRedirectCount: 0,
+      }),
+      triggerPartitionMove: async ({targetNodeId}) => {
+        leaderNoBytes = targetNodeId;
+        return {
+          routingConvergenceMs: 18.0,
+          automaticServiceColocationConverged: true,
+          externalCoordinatorReconfigRequired: false,
+        };
+      },
+      observePlacement: async () => ({leaderNodeId: leaderNoBytes}),
+    });
+    assert.equal(noBytesReport.dataPlacementBytesMoved, null);
+    assert.equal(noBytesReport.comparable, false);
   });
 
   it('deploys and verifies readiness of comparative Scenario B targets via deployComparativeTarget', async () => {
@@ -690,6 +1099,9 @@ describe('Workstream 7: Topology Impairment & Live Movement Execution Hooks', ()
       ['pg_isready', 'accepting connections\n'],
       ['yb_servers()', '10.0.0.1\n10.0.0.2\n10.0.0.3\n'],
       ['ignite3 cluster topology physical', '10.0.0.1 10.0.0.2 10.0.0.3\n'],
+      ['SELECT version()', 'PostgreSQL 17.6 / YugabyteDB 2024.2.8.0\n'],
+      ['valkey-server --version', 'Valkey server v=8.0.6\n'],
+      ['ignite3 --version', 'Apache Ignite 3.0.0\n'],
       ['PING', 'PONG\n'],
       ['docker info', 'overlay2|[]\n'],
       [
@@ -746,6 +1158,10 @@ describe('Workstream 7: Topology Impairment & Live Movement Execution Hooks', ()
       assert.equal(deployed.targetId, targetId);
       assert.equal(deployed.readiness.state, 'ready', targetId);
       assert.ok(deployed.roles.length >= 1, targetId);
+      for (const productPin of deployed.identity.products) {
+        assert.equal(typeof productPin.reportedVersion, 'string', targetId);
+        assert.ok(productPin.reportedVersion.length > 0, targetId);
+      }
     }
   });
 });

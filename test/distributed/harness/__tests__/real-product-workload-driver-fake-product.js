@@ -9,9 +9,14 @@
 // a healthy product, so a valid but slower arm can be measured.
 // Evidence ceiling: proves the driver's classification and accounting of
 // each response class; it is not a product.
+import net from 'node:net';
+
 import {
   LAGRANGE_OLTP_SQL,
 } from '../../reference-client/lagrange-oltp-adapter.js';
+import {
+  parseResp2Frame,
+} from '../benchmark-oltp-attempt-capture.js';
 import {
   OLTP_SQL_STATEMENT as S,
 } from '../oltp-baseline-transaction-executor.js';
@@ -102,7 +107,8 @@ function productError(dialect) {
 function createState() {
   return {tables: new Map(), indexes: new Map(), historySnapshots: 0, armed: false,
     removed: false, statements: [], connections: 0, destroyed: 0, lockHolder: null,
-    lockReleased: null, releaseLock: null};
+    lockReleased: null, releaseLock: null, valkeyKv: new Map(), valkeyLists: new Map(),
+    valkeyCommands: []};
 }
 
 function rowsOf(state, table) {
@@ -267,7 +273,7 @@ function applyFault(state, fault, statementId, result, dialect) {
   }
 }
 
-const SNAPSHOT_PATTERN = /^SELECT ([a-z_, ]+) FROM ([a-z_]+) ORDER BY ([a-z_, ]+)$/u;
+const SNAPSHOT_PATTERN = /^SELECT ([a-z_, ]+) FROM ([a-z_]+) ORDER BY ([a-z_, ]+?)(?: ASC)?$/u;
 const COUNT_PATTERN = /^SELECT COUNT\(\*\) AS row_count FROM ([a-z_]+)$/u;
 const INSERT_BATCH_PATTERN = /^INSERT INTO ([a-z_]+) \(([a-z_, ]+)\) VALUES /u;
 
@@ -508,8 +514,27 @@ function handleScenarioBStatement(state, normalized, rawSql, parameters) {
       /^SELECT create_distributed_(?:table|function)\(/u.test(normalized)) {
     return {rows: [], rowCount: 0};
   }
+  if (/^SELECT pg_current_wal_lsn\(\) AS lsn$/iu.test(normalized)) {
+    return {rows: [{lsn: '0/16B3748'}], rowCount: 1};
+  }
   if (/^SELECT scenario_b_evaluate_risk_decision\(/u.test(normalized)) {
     return handleScenarioBPlpgsqlInvoke(state, rawSql, parameters);
+  }
+  const stageRowsSelect =
+    /^SELECT event_id, ([a-z_, ]+) FROM (account_events|merchant_events|device_events|related_account_events) WHERE ([a-z_]+) = \? ORDER BY event_id ASC$/u
+      .exec(normalized);
+  if (stageRowsSelect) {
+    state.statements.push(rawSql);
+    const [, restCols, table, idCol] = stageRowsSelect;
+    const cols = ['event_id', ...arrayMap(stringSplit(restCols, ','), (c) => stringTrim(c))];
+    const matching = arraySort(
+      [...where(state, table, (r) => r[idCol] === parameters[0])],
+      (a, b) => (a.event_id < b.event_id ? -1 : (a.event_id > b.event_id ? 1 : 0)),
+    );
+    const projected = arrayMap(matching, (r) =>
+      Object.fromEntries(arrayMap(cols, (c) => [c, r[c]])),
+    );
+    return {rows: projected, rowCount: projected.length};
   }
   const pushdown = /FROM (account_events|merchant_events|device_events|related_account_events) WHERE ([a-z_]+) = \?$/u
     .exec(normalized);
@@ -633,6 +658,158 @@ function createSession(state, fault, dialect, responseDelayMs) {
   };
 }
 
+const FAKE_PRODUCT_PROVENANCE = 'fake-oltp-product-fixture';
+
+function stampFakeDriverProvenance(target) {
+  Object.defineProperties(target, {
+    driverProvenance: {
+      configurable: false,
+      enumerable: true,
+      value: FAKE_PRODUCT_PROVENANCE,
+      writable: false,
+    },
+    isFakeProductDriver: {
+      configurable: false,
+      enumerable: true,
+      value: true,
+      writable: false,
+    },
+  });
+  return target;
+}
+
+function normalizeLrangeSlice(list, start, stop) {
+  const len = list.length;
+  if (len === 0) return [];
+  const normStart = start < 0 ? Math.max(0, len + start) : start;
+  const normStop = stop < 0 ? len + stop : Math.min(len - 1, stop);
+  if (normStart > normStop || normStart >= len) return [];
+  return list.slice(normStart, normStop + 1);
+}
+
+const VALKEY_COMMAND_HANDLERS = Object.freeze({
+  PING: (_store, args) => (args[1] !== undefined ? String(args[1]) : 'PONG'),
+  QUIT: () => 'OK',
+  FLUSHDB: (store) => {
+    store.valkeyKv.clear();
+    store.valkeyLists.clear();
+    return 'OK';
+  },
+  FLUSHALL: (store) => {
+    store.valkeyKv.clear();
+    store.valkeyLists.clear();
+    return 'OK';
+  },
+  RPUSH: (store, args) => {
+    const key = String(args[1]);
+    let list = store.valkeyLists.get(key);
+    if (!list) {
+      list = [];
+      store.valkeyLists.set(key, list);
+    }
+    for (let i = 2; i < args.length; i += 1) list.push(String(args[i]));
+    return list.length;
+  },
+  LRANGE: (store, args) => {
+    const list = store.valkeyLists.get(String(args[1])) || [];
+    return normalizeLrangeSlice(list, Number(args[2] ?? 0), Number(args[3] ?? -1));
+  },
+  SET: (store, args) => {
+    store.valkeyKv.set(String(args[1]), String(args[2] ?? ''));
+    return 'OK';
+  },
+  GET: (store, args) => {
+    const val = store.valkeyKv.get(String(args[1]));
+    return val === undefined ? null : val;
+  },
+  DEL: (store, args) => {
+    let removed = 0;
+    for (let i = 1; i < args.length; i += 1) {
+      const k = String(args[i]);
+      if (store.valkeyKv.delete(k) || store.valkeyLists.delete(k)) removed += 1;
+    }
+    return removed;
+  },
+  DBSIZE: (store) => new Set([...store.valkeyKv.keys(), ...store.valkeyLists.keys()]).size,
+});
+
+function executeValkeyStoreCommand(store, args) {
+  const cmd = stringToUpperCase(String(args[0] || ''));
+  store.valkeyCommands.push(arrayMap(args, String));
+  const handler = VALKEY_COMMAND_HANDLERS[cmd];
+  if (!handler) {
+    throw new Error(`ERR unknown command '${cmd}'`);
+  }
+  return handler(store, args);
+}
+
+function encodeResp2Reply(value) {
+  if (value === null || value === undefined) return Buffer.from('$-1\r\n', 'utf8');
+  if (typeof value === 'number') return Buffer.from(`:${Math.trunc(value)}\r\n`, 'utf8');
+  if (Array.isArray(value)) {
+    const parts = [Buffer.from(`*${value.length}\r\n`, 'utf8')];
+    for (const item of value) parts.push(encodeResp2Reply(item));
+    return Buffer.concat(parts);
+  }
+  const str = String(value);
+  if (str === 'OK' || str === 'PONG') return Buffer.from(`+${str}\r\n`, 'utf8');
+  const body = Buffer.from(str, 'utf8');
+  return Buffer.concat([
+    Buffer.from(`$${body.byteLength}\r\n`, 'utf8'),
+    body,
+    Buffer.from('\r\n', 'utf8'),
+  ]);
+}
+
+async function startLocalResp2ValkeyServer() {
+  const store = {
+    valkeyCommands: [],
+    valkeyKv: new Map(),
+    valkeyLists: new Map(),
+  };
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    let rx = Buffer.alloc(0);
+    socket.on('data', (chunk) => {
+      rx = rx.length === 0 ? chunk : Buffer.concat([rx, chunk]);
+      let offset = 0;
+      while (offset < rx.length) {
+        const frame = parseResp2Frame(rx, offset);
+        if (!frame) break;
+        offset = frame.nextOffset;
+        const args = Array.isArray(frame.value) ? frame.value : [frame.value];
+        try {
+          const reply = executeValkeyStoreCommand(store, args);
+          socket.write(encodeResp2Reply(reply));
+          if (stringToUpperCase(String(args[0] || '')) === 'QUIT') {
+            socket.end();
+          }
+        } catch (err) {
+          socket.write(Buffer.from(`-${err.message}\r\n`, 'utf8'));
+        }
+      }
+      if (offset > 0) rx = rx.subarray(offset);
+    });
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const addr = server.address();
+  return {
+    host: '127.0.0.1',
+    port: addr.port,
+    store,
+    async close() {
+      for (const s of sockets) s.destroy();
+      sockets.clear();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
 function createFakeOltpProduct(fault = FAULT.NONE, options = {}) {
   const responseDelayMs = options.responseDelayMs ?? 0;
   if (!Number.isFinite(responseDelayMs) || responseDelayMs < 0) {
@@ -643,55 +820,94 @@ function createFakeOltpProduct(fault = FAULT.NONE, options = {}) {
   const connect = () => {
     if (fault === FAULT.NEVER_OPEN || state.removed) throw systemError('ECONNREFUSED', 'connect');
   };
-  return {
-    state,
-    createPgClient() {
-      let handle = null;
-      return {
-        processID: null,
-        connection: {stream: {destroy() {
-          state.destroyed += 1;
-          if (handle) handle.breakSession();
-        }}},
-        async connect() {
-          connect();
-          handle = createSession(state, fault, 'pg', responseDelayMs);
-          this.processID = handle.session.serverConnectionId;
-        },
-        async query(sql, parameters) {
-          const result = await handle.run(sql, parameters);
-          return {rowCount: result.rows.length, ...result,
-            command: stringToUpperCase(STATEMENT_VERB.exec(sql)[1])};
-        },
-        async end() {},
-      };
-    },
-    async createMysqlConnection() {
-      connect();
-      const handle = createSession(state, fault, 'mysql', responseDelayMs);
-      const answer = async (sql, parameters) => {
+  const createPgClient = stampFakeDriverProvenance(() => {
+    let handle = null;
+    return stampFakeDriverProvenance({
+      processID: null,
+      connection: {stream: {destroy() {
+        state.destroyed += 1;
+        if (handle) handle.breakSession();
+      }}},
+      async connect() {
+        connect();
+        handle = createSession(state, fault, 'pg', responseDelayMs);
+        this.processID = handle.session.serverConnectionId;
+      },
+      async query(sql, parameters) {
         const result = await handle.run(sql, parameters);
-        return stringStartsWith(stringToUpperCase(stringTrim(sql)), 'SELECT') ?
-          [result.rows, []] : [{affectedRows: result.rowCount}, []];
-      };
-      return {
-        threadId: handle.session.serverConnectionId,
-        beginTransaction: () => handle.run('BEGIN'),
-        commit: () => handle.run('COMMIT'),
-        rollback: () => handle.run('ROLLBACK'),
-        execute: answer,
-        query: answer,
-        async end() {},
-        destroy() {
-          state.destroyed += 1;
-          handle.breakSession();
-        },
-      };
-    },
-  };
+        return {rowCount: result.rows.length, ...result,
+          command: stringToUpperCase(STATEMENT_VERB.exec(sql)[1])};
+      },
+      async end() {},
+    });
+  });
+
+  const createMysqlConnection = stampFakeDriverProvenance(async () => {
+    connect();
+    const handle = createSession(state, fault, 'mysql', responseDelayMs);
+    const answer = async (sql, parameters) => {
+      const result = await handle.run(sql, parameters);
+      return stringStartsWith(stringToUpperCase(stringTrim(sql)), 'SELECT') ?
+        [result.rows, []] : [{affectedRows: result.rowCount}, []];
+    };
+    return stampFakeDriverProvenance({
+      threadId: handle.session.serverConnectionId,
+      beginTransaction: () => handle.run('BEGIN'),
+      commit: () => handle.run('COMMIT'),
+      rollback: () => handle.run('ROLLBACK'),
+      execute: answer,
+      query: answer,
+      async end() {},
+      destroy() {
+        state.destroyed += 1;
+        handle.breakSession();
+      },
+    });
+  });
+
+  const createValkeyClient = stampFakeDriverProvenance(() => {
+    state.connections += 1;
+    const connectionId = state.connections;
+    const sendCommand = async (args) => {
+      connect();
+      if (responseDelayMs > 0) await delay(responseDelayMs);
+      return executeValkeyStoreCommand(state, args);
+    };
+    return stampFakeDriverProvenance({
+      connectionId,
+      async connect() {
+        connect();
+      },
+      sendCommand,
+      command: (...args) => sendCommand(args),
+      ping: () => sendCommand(['PING']),
+      flushdb: () => sendCommand(['FLUSHDB']),
+      rpush: (key, ...vals) => sendCommand(['RPUSH', key, ...vals]),
+      lrange: (key, start = 0, stop = -1) =>
+        sendCommand(['LRANGE', key, String(start), String(stop)]),
+      set: (key, val) => sendCommand(['SET', key, String(val)]),
+      get: (key) => sendCommand(['GET', key]),
+      del: (...keys) => sendCommand(['DEL', ...keys]),
+      dbsize: () => sendCommand(['DBSIZE']),
+      async quit() {},
+      async end() {},
+      destroy() {
+        state.destroyed += 1;
+      },
+    });
+  });
+
+  return stampFakeDriverProvenance({
+    state,
+    createPgClient,
+    createMysqlConnection,
+    createValkeyClient,
+  });
 }
 
 export {
   FAULT as FAKE_PRODUCT_FAULT,
+  FAKE_PRODUCT_PROVENANCE,
   createFakeOltpProduct,
+  startLocalResp2ValkeyServer,
 };

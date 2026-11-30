@@ -468,7 +468,14 @@ function observationsOf(measured, registry, profileClass, calibration) {
     timingCalibration,
     // A smoke run never carries a capacity metric.
     ...(profileClass === BENCHMARK_PROFILE_CLASS.SMOKE ? {} :
-      {completedPerSec: step.completedPerSec}),
+      {
+        committedPerSec: step.committedPerSec,
+        completedPerSec: step.completedPerSec,
+        terminalCompletedPerSec: step.terminalCompletedPerSec,
+        conflictExhaustedPerSec: step.conflictExhaustedPerSec,
+        conflictExhaustedRate: step.conflictExhaustedRate,
+        rateDenominators: step.rateDenominators,
+      }),
     quantileMethod: step.quantileMethod,
     latency: step.latency,
     attemptLatency: step.attemptLatency,

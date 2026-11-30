@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-29T12:32:59.338Z",
+  "generatedAt": "2026-11-30T07:03:42.861Z",
   "rawViolationCount": 37,
   "violations": [
     {
@@ -167,7 +167,7 @@
     },
     {
       "filePath": "src/node/node-reintegration-service.js",
-      "line": 776,
+      "line": 770,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",
@@ -176,7 +176,7 @@
     },
     {
       "filePath": "src/node/participant-release-diagnostic-observation.js",
-      "line": 327,
+      "line": 331,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",

@@ -39,10 +39,16 @@ function formatAccounting(a) {
 }
 
 function formatCapacity(metrics) {
-  const rates = arrayMap(metrics.capacity.byRate, (r) =>
-    `${formatNum(r.offeredRatePerSec, 1)}/s offered: committed/s min ` +
-    `${formatNum(r.committedPerSec.min)} max ${formatNum(r.committedPerSec.max)} ` +
-    `mean ${formatNum(r.committedPerSec.mean)} over ${r.repetitions} repetitions`);
+  const rates = arrayMap(metrics.capacity.byRate, (r) => {
+    const base = `${formatNum(r.offeredRatePerSec, 1)}/s offered: committed/s min ` +
+      `${formatNum(r.committedPerSec.min)} max ${formatNum(r.committedPerSec.max)} ` +
+      `mean ${formatNum(r.committedPerSec.mean)}`;
+    const terminal = r.terminalCompletedPerSec ?
+      `, terminal-completed/s mean ${formatNum(r.terminalCompletedPerSec.mean)}` : '';
+    const conflict = r.conflictExhaustedPerSec && r.conflictExhaustedPerSec.max > 0 ?
+      `, conflict-exhausted/s mean ${formatNum(r.conflictExhaustedPerSec.mean)}` : '';
+    return `${base}${terminal}${conflict} over ${r.repetitions} repetitions`;
+  });
   const p99 = arrayMap(metrics.runs, (m) => `${m.runId} p99 ${formatNum(m.latencyMs?.p99)} ms`);
   return `${arrayJoin(rates, '; ')}; ${arrayJoin(p99, '; ')}`;
 }

@@ -142,6 +142,8 @@ async function executeBenchmarkWorkload(request = {}) {
     observations: run.observations,
     ...(run.windowAlignedTelemetry ?
       {windowAlignedTelemetry: run.windowAlignedTelemetry} : {}),
+    ...(run.measurementProvenance ?
+      {measurementProvenance: run.measurementProvenance} : {}),
     correctness: run.correctness,
     cleanup: run.cleanup,
   });

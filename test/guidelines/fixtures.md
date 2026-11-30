@@ -159,3 +159,15 @@ Rules:
 4. Owner directive (2026-10-24): no legacy anywhere; exactly one version of
    any given logic in the codebase. Aliases, compatibility branches and
    parallel implementations are defects to remove at the owner.
+5. **Benchmark fixture non-admission and four mechanical invariants:** Test
+   harnesses and fake-product doubles (`createFakeOltpProduct`, placeholder
+   `example/*:fixture` images, and `0.0.0-fixture-*` versions) must stamp
+   non-overridable fixture provenance (`isFakeProductDriver: true`,
+   `driverProvenance: 'fake-oltp-product-fixture'`) and remain structurally
+   incapable of `VALID_OBSERVED` benchmark admission (`ADMISSION_REASON.EMULATED_PRODUCT`).
+   Benchmark fixtures and verifiers must uphold the four mechanical benchmark
+   invariants:
+   - **Execution identity:** Never substitute an alternate execution mode (such as SQL pushdown or an in-process `Map`) when the configuration requires a compiled `service-cell-v2` WASM service, colocated compute job, TCP RESP2 Valkey server, or 3-connection concurrent fan-out.
+   - **Evidence origin:** Compute dataset and state digests from independent storage readback, actual container version queries, and wire receipts, never by echoing harness expectations or planned parameters.
+   - **Explicit absence:** Represent unmeasured or unavailable capabilities as `null`, `not-measured`, `blocked`, or `unsupported` with typed reason codes, never with fallback defaults.
+   - **Canonical publication:** Recompute all published figures deterministically from the append-only raw observation store and invalidation ledger (`scripts/checks/comparative-benchmark-recompute.js`), reporting `throughputCommittedPerSec` separately from `terminalCompletionRatePerSec`.

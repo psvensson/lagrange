@@ -38,3 +38,10 @@ log), not yes/no.
    show useful work resumes after the blocker clears through the real owner
    path. Separately show admission safety and bounded retained work; a safe
    refusal alone does not establish service progress.
+9. **Benchmark claim admission invariants.** For changes to benchmark claim
+   admission or fairness/comparability gates, verify all four mechanical
+   invariants:
+   - **Execution identity:** Reject any run whose observed `executionMode`, compiled service artifact/manifest digests, Valkey wire family (`valkey-resp`), or 3-slot fan-out overlap does not match the configuration's declared mechanism.
+   - **Evidence origin:** Reject any run with `emulatedProduct: true`, `driverProvenance: 'fake-oltp-product-fixture'`, placeholder `example/*:fixture` / `0.0.0-fixture-*` product identity, or non-readback dataset checksums (`checksumSource !== 'observed-storage-readback'`).
+   - **Explicit absence:** Ensure missing measurements (`dataPlacementBytesMoved: null`, `routingConvergenceMs: null`, missing fairness dimensions, or unexecuted warmups) withhold comparability or admission with typed reasons rather than defaulting to `true` or planned values.
+   - **Canonical publication:** Confirm `scripts/checks/comparative-benchmark-recompute.js` deterministically reproduces the admitted matrix and pages from raw observations, keeping `throughputCommittedPerSec` distinct from `terminalCompletionRatePerSec`.

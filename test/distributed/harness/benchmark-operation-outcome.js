@@ -459,9 +459,48 @@ function completedPerSec(committed, accountingWindowMs) {
   return accountingWindowMs > 0 ? committed / (accountingWindowMs / THOUSAND) : null;
 }
 
+function terminalCompletedCount(accounting) {
+  if (!accounting || typeof accounting !== 'object') return 0;
+  return safeCount(accounting.committed, 'committed') +
+    safeCount(accounting.conflictExhausted, 'conflictExhausted') +
+    sumTerminalFailures(accounting.terminalFailures);
+}
+
+const RATE_DENOMINATORS = Object.freeze({
+  throughputWindow: 'max(scheduledMs, drainMs)',
+  errorAndConflictRateDenominator: 'issued',
+});
+
+function summarizeBenchmarkRates(accounting, window) {
+  const scheduledMs = typeof window?.scheduledMs === 'number' ? window.scheduledMs : 0;
+  const drainMs = typeof window?.drainMs === 'number' ? window.drainMs : 0;
+  const accountingWindowMs = typeof window?.accountingWindowMs === 'number' ?
+    window.accountingWindowMs :
+    Math.max(scheduledMs, drainMs);
+  const committedRate = completedPerSec(accounting.committed, accountingWindowMs);
+  const terminalCount = terminalCompletedCount(accounting);
+  const terminalRate = completedPerSec(terminalCount, accountingWindowMs);
+  const conflictExhaustedRatePerSec = completedPerSec(
+    accounting.conflictExhausted,
+    accountingWindowMs,
+  );
+  const conflictExhaustedRate = accounting.issued > 0 ?
+    accounting.conflictExhausted / accounting.issued :
+    null;
+  return Object.freeze({
+    committedPerSec: committedRate,
+    completedPerSec: committedRate,
+    terminalCompletedPerSec: terminalRate,
+    conflictExhaustedPerSec: conflictExhaustedRatePerSec,
+    conflictExhaustedRate,
+    rateDenominators: RATE_DENOMINATORS,
+  });
+}
+
 export {
   FAILURE_CLASS,
   OUTCOME as OPERATION_OUTCOME,
+  RATE_DENOMINATORS as BENCHMARK_RATE_DENOMINATORS,
   RESPONSE_EVIDENCE_ENCODING as BENCHMARK_RESPONSE_EVIDENCE_ENCODING,
   UNRESOLVED_REASON as BENCHMARK_UNRESOLVED_REASON,
   buildBenchmarkAttemptRecord,
@@ -471,8 +510,10 @@ export {
   describePlannedOperationSlice,
   operationId as benchmarkOperationId,
   completedPerSec as benchmarkCompletedPerSec,
+  terminalCompletedCount as benchmarkTerminalCompletedCount,
   createHarnessFault as createBenchmarkHarnessFault,
   retainResponseEvidence as retainBenchmarkResponseEvidence,
   summarizeBenchmarkLatencies,
+  summarizeBenchmarkRates,
   validateBenchmarkAccounting,
 };

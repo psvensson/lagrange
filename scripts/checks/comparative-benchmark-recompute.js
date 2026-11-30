@@ -39,7 +39,12 @@ const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const UTF8 = 'utf8';
 const JSON_ROOT = '$';
 const RESEARCH_IN_STORE_MESSAGE = 'published store carries a research-class record';
-const CAPACITY_RUN_FIELDS = Object.freeze(['committedPerSec', 'latencyMs']);
+const CAPACITY_RUN_FIELDS = Object.freeze([
+  'committedPerSec',
+  'terminalCompletedPerSec',
+  'conflictExhaustedPerSec',
+  'latencyMs',
+]);
 const DATA_DIR = 'data/tidb-comparison';
 const DOCS_DIR = 'docs/benchmarks';
 const MATRIX_PATH = `${DATA_DIR}/multi-system-matrix.json`;

@@ -20,9 +20,6 @@ const DEFAULT_GATE_SYSTEMS = objectFreeze({
   tidbTikv: objectFreeze({version: 'v8.5.8', commitSha: DEFAULT_TIDB_SHA}),
 });
 
-const DEFAULT_LAGRANGE_LATENCY = objectFreeze({p50: 4.2, p95: 9.5, p99: 14.8});
-const DEFAULT_TIDB_LATENCY = objectFreeze({p50: 14.5, p95: 29.0, p99: 42.0});
-
 function validateScenarioId(scenarioId) {
   if (typeof scenarioId !== 'string' || stringTrim(scenarioId).length === 0) {
     throw new Error('scenarioId must be a non-empty string');
@@ -207,34 +204,41 @@ export function evaluateScenarioBFairnessGate(evidence = {}) {
   });
 }
 
+function nullableFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
 function resolveLagrangeBytes(edgeSummary) {
-  return edgeSummary?.lagrangeCrossIslandBytesPerRequest ??
-    edgeSummary?.crossIslandBytesPerRequest ?? 192;
+  return nullableFiniteNumber(
+    edgeSummary?.lagrangeCrossIslandBytesPerRequest ??
+    edgeSummary?.crossIslandBytesPerRequest,
+  );
 }
 
 function buildLagrangeScorecard(edgeSummary, movementComparison) {
   const bytes = resolveLagrangeBytes(edgeSummary);
-  const moveP99 = movementComparison?.lagrange?.duringMoveP99Ms ?? 18;
-  const routing = movementComparison?.lagrange?.routingConvergenceMs ?? 45;
-  const advantage = movementComparison?.colocationAdvantage ?? true;
+  const moveP99 = nullableFiniteNumber(movementComparison?.lagrange?.duringMoveP99Ms);
+  const routing = nullableFiniteNumber(movementComparison?.lagrange?.routingConvergenceMs);
+  const advantage = typeof movementComparison?.colocationAdvantage === 'boolean' ?
+    movementComparison.colocationAdvantage : null;
 
   return objectFreeze({
-    crossIslandBytesPerRequest: Number(bytes),
-    duringMoveP99Ms: Number(moveP99),
-    routingConvergenceMs: Number(routing),
-    colocationAdvantage: Boolean(advantage),
+    crossIslandBytesPerRequest: bytes,
+    duringMoveP99Ms: moveP99,
+    routingConvergenceMs: routing,
+    colocationAdvantage: advantage,
   });
 }
 
 function buildTiDbScorecard(edgeSummary, movementComparison) {
-  const bytes = edgeSummary?.tidbCrossIslandBytesPerRequest ?? 8192;
-  const moveP99 = movementComparison?.tidb?.duringMoveP99Ms ?? 64;
-  const routing = movementComparison?.tidb?.routingConvergenceMs ?? 180;
+  const bytes = nullableFiniteNumber(edgeSummary?.tidbCrossIslandBytesPerRequest);
+  const moveP99 = nullableFiniteNumber(movementComparison?.tidb?.duringMoveP99Ms);
+  const routing = nullableFiniteNumber(movementComparison?.tidb?.routingConvergenceMs);
 
   return objectFreeze({
-    crossIslandBytesPerRequest: Number(bytes),
-    duringMoveP99Ms: Number(moveP99),
-    routingConvergenceMs: Number(routing),
+    crossIslandBytesPerRequest: bytes,
+    duringMoveP99Ms: moveP99,
+    routingConvergenceMs: routing,
     colocationAdvantage: false,
   });
 }
@@ -272,26 +276,36 @@ function resolveRecordedAt(recordedAt) {
   return DEFAULT_RECORDED_AT;
 }
 
-function resolveOpsPerSec(result, defaultOps) {
-  return result?.decisionsPerSec ?? result?.opsPerSec ?? defaultOps;
+function resolveOpsPerSec(result) {
+  return nullableFiniteNumber(result?.decisionsPerSec ?? result?.opsPerSec);
 }
 
-function buildSystemMetrics(result, scorecard, defaultOps, defaultLatency) {
-  const ops = resolveOpsPerSec(result, defaultOps);
-  const latency = result?.latencyMs || defaultLatency;
-  const transactions = result?.transactions || {
-    measuredAttempted: 64, measuredSucceeded: 64, failed: 0, retries: 0,
-  };
-  const passed = result?.oraclePassedCount ?? 64;
-  const required = result?.oracleRequiredCount ?? 64;
+function nonNegativeIntOrZero(value) {
+  return Number.isInteger(value) && value >= 0 ? value : 0;
+}
 
+function intOrFallback(value, fallback) {
+  return Number.isInteger(value) ? value : fallback;
+}
+
+function buildSystemMetrics(result, scorecard) {
+  const ops = resolveOpsPerSec(result);
+  const latency = result?.latencyMs && typeof result.latencyMs === 'object' ?
+    result.latencyMs : null;
+  const totalDecisions = nonNegativeIntOrZero(result?.totalDecisions);
+  const transactions = result?.transactions || {
+    measuredAttempted: totalDecisions,
+    measuredSucceeded: totalDecisions,
+    failed: 0,
+    retries: 0,
+  };
   return {
-    opsPerSec: Number(ops),
+    opsPerSec: ops,
     latencyMs: latency,
     transactions,
     semanticProofs: {
-      passedCount: Number(passed),
-      requiredCount: Number(required),
+      passedCount: intOrFallback(result?.oraclePassedCount, totalDecisions),
+      requiredCount: intOrFallback(result?.oracleRequiredCount, totalDecisions),
     },
     scenarioBScorecard: scorecard,
   };
@@ -325,12 +339,8 @@ export function buildScenarioBScorecardRecord(options = {}) {
       ...evidenceSource,
     },
     metrics: {
-      lagrange: buildSystemMetrics(
-        lagrangeResult, lagrangeScorecard, 420, DEFAULT_LAGRANGE_LATENCY,
-      ),
-      tidbTikv: buildSystemMetrics(
-        tidbResult, tidbScorecard, 165, DEFAULT_TIDB_LATENCY,
-      ),
+      lagrange: buildSystemMetrics(lagrangeResult, lagrangeScorecard),
+      tidbTikv: buildSystemMetrics(tidbResult, tidbScorecard),
     },
   });
 

@@ -1195,20 +1195,31 @@ function isSufficient(runMetrics) {
     (reps) => reps.size < SUFFICIENCY_RULE.minRepetitionsPerRate);
 }
 
+function summarizeRateDispersion(values) {
+  const finite = arrayFilter(values, (v) => typeof v === 'number' && Number.isFinite(v));
+  if (finite.length === 0) return null;
+  return {
+    min: Math.min(...finite),
+    max: Math.max(...finite),
+    mean: Number((finite.reduce((a, b) => a + b, 0) / finite.length).toFixed(3)),
+  };
+}
+
 function dispersionByRate(runMetrics) {
   const byRate = new Map();
   for (const m of runMetrics) {
-    byRate.set(m.offeredRatePerSec, [...(byRate.get(m.offeredRatePerSec) || []),
-      m.committedPerSec]);
+    byRate.set(m.offeredRatePerSec, [...(byRate.get(m.offeredRatePerSec) || []), m]);
   }
-  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, values]) => ({
+  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, entries]) => ({
     offeredRatePerSec: rate,
-    repetitions: values.length,
-    committedPerSec: {
-      min: Math.min(...values),
-      max: Math.max(...values),
-      mean: Number((values.reduce((a, b) => a + b, 0) / values.length).toFixed(3)),
-    },
+    repetitions: entries.length,
+    committedPerSec: summarizeRateDispersion(arrayMap(entries, (e) => e.committedPerSec)),
+    terminalCompletedPerSec: summarizeRateDispersion(
+      arrayMap(entries, (e) => e.terminalCompletedPerSec),
+    ),
+    conflictExhaustedPerSec: summarizeRateDispersion(
+      arrayMap(entries, (e) => e.conflictExhaustedPerSec),
+    ),
   }));
 }
 

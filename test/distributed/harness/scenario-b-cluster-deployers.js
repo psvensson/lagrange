@@ -154,6 +154,59 @@ function buildFormationContext({
   };
 }
 
+async function queryDeployedProductVersion(ctx, product) {
+  const cid = shellWord(product.containerId);
+  if (product.role === 'valkey-cache') {
+    return stringTrim(String(await ctx.sshRun(
+      product.host,
+      ctx.opts,
+      `docker exec ${cid} valkey-server --version`,
+    )));
+  }
+  if (product.role === 'ignite3-node') {
+    return stringTrim(String(await ctx.sshRun(
+      product.host,
+      ctx.opts,
+      `docker exec ${cid} ignite3 --version`,
+    )));
+  }
+  if (product.role === 'yugabyted-node') {
+    return stringTrim(String(await ctx.sshRun(
+      product.host,
+      ctx.opts,
+      `docker exec ${cid} ysqlsh -h ${product.host} -p ${YSQL_PORT} ` +
+        `-U yugabyte -At -c ${shellQuote('SELECT version();')}`,
+    )));
+  }
+  return stringTrim(String(await ctx.sshRun(
+    product.host,
+    ctx.opts,
+    `docker exec ${cid} psql -X -At -U ${APP_USER} -d ${DATABASE} ` +
+      `-c ${shellQuote('SELECT version();')}`,
+  )));
+}
+
+async function populateReportedProductVersions(ctx, products) {
+  for (const product of products) {
+    if (typeof product.reportedVersion === 'string' && product.reportedVersion !== '') {
+      continue;
+    }
+    try {
+      const version = await queryDeployedProductVersion(ctx, product);
+      if (version !== '') {
+        product.reportedVersion = version;
+        product.reportedVersionError = null;
+      } else {
+        product.reportedVersion = null;
+        product.reportedVersionError = `${product.role} version query returned empty output`;
+      }
+    } catch (error) {
+      product.reportedVersion = null;
+      product.reportedVersionError = String(error?.message || error);
+    }
+  }
+}
+
 async function finalizeClusterDeployment({
   ctx,
   targetId,
@@ -161,7 +214,6 @@ async function finalizeClusterDeployment({
   endpointHost,
   endpointPort,
   protocol = 'postgresql',
-  defaultVersionText,
   readinessEvidence,
   extraAccess = {},
 }) {
@@ -174,12 +226,7 @@ async function finalizeClusterDeployment({
     deadlineAtMs: ctx.deadlineAtMs,
     now: ctx.now,
   });
-  for (const product of products) {
-    if (!product.reportedVersion) {
-      product.reportedVersion = defaultVersionText;
-      product.reportedVersionError = null;
-    }
-  }
+  await populateReportedProductVersions(ctx, products);
   const endpoint = {host: endpointHost, port: endpointPort};
   const candidates = arrayFilter(roles, (r) => r.host === endpointHost);
   const binding = await bindEndpointToContainer({
@@ -343,7 +390,6 @@ async function deployCitusCluster(targetId, input) {
       endpointHost: coordinatorHost,
       endpointPort: PG_PORT,
       protocol: 'postgresql',
-      defaultVersionText: 'Citus 13.0 on PostgreSQL 17',
       readinessEvidence: {
         coordinatorHost,
         activeWorkers,
@@ -422,7 +468,6 @@ async function deployYugabyteDbCluster(targetId, input) {
       endpointHost: seedHost,
       endpointPort: YSQL_PORT,
       protocol: 'postgresql',
-      defaultVersionText: 'YugabyteDB 2024.2.2.0',
       readinessEvidence: {ysql: readiness},
       extraAccess: {user: 'yugabyte', database: 'yugabyte'},
     });
@@ -489,7 +534,6 @@ async function deployIgnite3Cluster(input) {
       endpointHost: hosts[0],
       endpointPort: IGNITE_PORT,
       protocol: 'ignite3',
-      defaultVersionText: 'Apache Ignite 3.0.0',
       readinessEvidence: {cluster: readiness},
     });
   } finally {
@@ -538,7 +582,14 @@ async function deployPostgresValkeyCluster(targetId, input) {
       ordinal: 1,
       image: valkeyImage,
       dockerArgs: storageArgs(opts, campaignId, 'valkey-cache'),
-      commandArgs: ['valkey-server', '--appendonly', 'yes', '--dir', DATA_DIR],
+      commandArgs: [
+        'valkey-server',
+        '--bind', '0.0.0.0',
+        '--protected-mode', 'no',
+        '--port', String(VALKEY_PORT),
+        '--appendonly', 'yes',
+        '--dir', DATA_DIR,
+      ],
     });
     const roles = [
       {role: 'postgres-primary', host: pgHost, containerId: pg.containerId},
@@ -590,7 +641,6 @@ async function deployPostgresValkeyCluster(targetId, input) {
       endpointHost: pgHost,
       endpointPort: PG_PORT,
       protocol: 'postgresql+valkey',
-      defaultVersionText: 'PostgreSQL 17 + Valkey 8.0',
       readinessEvidence: {postgres: pgReady, valkey: valkeyReady, preloadMode},
       extraAccess: {
         valkeyEndpoint: {host: valkeyHost, port: VALKEY_PORT, containerId: valkey.containerId},

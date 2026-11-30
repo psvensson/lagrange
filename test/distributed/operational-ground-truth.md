@@ -204,3 +204,8 @@ are useful inputs, but must be labeled separately from measured execution.
   subagent independently verify it before relying on or reporting it. Arm the
   verifier with the attack checklist matching the change category from
   [`verification-templates/INDEX.md`](../../docs/development/verification-templates/INDEX.md).
+- **Enforce the four mechanical benchmark invariants on every comparative or distributed benchmark claim:**
+  1. **Execution identity:** A benchmark arm must execute the exact mechanism named by its configuration label (compiled `service-cell-v2` WASM service for Lagrange, deployed colocated job for Ignite 3, real TCP RESP2 Valkey for `pg-valkey-*`, and concurrent 3-connection fan-out for `fan-out`); never fall back to another execution mode or SQL coordinator path.
+  2. **Evidence origin:** Published observations must come from independent readback of the product under test (full row/column readback checksums, actual container version queries, real wire protocol receipts, and concurrent movement window timestamps); never from harness expectations, planned parameters, or `createFakeOltpProduct` fixtures.
+  3. **Explicit absence:** Unmeasured, blocked, or unsupported dimensions must be recorded and rendered as `null`, `not-measured`, `blocked`, or `unsupported` with typed reason codes; never defaulted to `true`, `0`, or planned constants.
+  4. **Canonical publication:** Every published figure must be deterministically reproducible from the append-only raw observation store and invalidation ledger by `scripts/checks/comparative-benchmark-recompute.js`, keeping `throughputCommittedPerSec` (committed-only) and `terminalCompletionRatePerSec` (committed + terminal failure) distinct.

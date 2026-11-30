@@ -3,20 +3,30 @@
  *
  * Rejects:
  * - Any model or local-oracle answer without real product execution
+ * - Any fake-product (`createFakeOltpProduct`) or fixture-identity run
  * - Unawaited asynchronous calls / unresolved Promises
  * - Wrong intermediate stage digests or final decision mismatch against the
  *   independent oracle
- * - Serial execution falsely labelled as concurrent fan-out
+ * - Serial execution falsely labelled as concurrent fan-out (requires 3
+ *   temporally overlapping downstream stageSpans across 3 distinct connection
+ *   slots when slotIndex is present)
+ * - Missing compiled WASI risk service artifact/manifest digests or invoked
+ *   services on targets requiring compiled service installation
  * - Responses whose actual serialized byte length exceeds 1024 bytes (1 KiB),
  *   regardless of self-reported `decisionBytes`
- * - Missing preload data (table rows or Valkey feature cache preload)
- * - Replayed warmup invocation / idempotency identities in measurement
+ * - Missing preload data (table rows, observed storage checksum, or Valkey
+ *   feature cache preload checksum)
+ * - Replayed or vacuous warmup invocation / idempotency identities in
+ *   measurement
  * - Claimed remote edge traffic or live movement without observed execution
  *   evidence
  * - Missing terminal requests or mutated read-only history tables
  */
 import {serializeJsonData} from '../../../src/utils/canonical-json-data.js';
-import {OLTP_RECONCILIATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
+import {
+  OLTP_DATASET_VERIFICATION_STATUS,
+  OLTP_RECONCILIATION_STATUS,
+} from './benchmark-oltp-state-reconciliation.js';
 import {OPERATION_OUTCOME} from './benchmark-operation-outcome.js';
 import {BENCHMARK_RUN_STATUS} from './benchmark-scenario-a-run.js';
 import {
@@ -34,8 +44,10 @@ import {
   objectFreeze,
   objectKeys,
 } from './real-product-captured-intrinsics.js';
-
-const arraySort = Function.call.bind(Array.prototype.sort);
+import {
+  getScenarioBConfiguration,
+  isKnownScenarioBTargetId,
+} from './scenario-b-configuration-registry.js';
 import {
   SCENARIO_B_GRAPH_SHAPE_LADDER,
 } from './scenario-b-risk-dataset.js';
@@ -48,7 +60,17 @@ import {
   SCENARIO_B_SEMANTIC_PROFILE_DIGEST,
   describeScenarioBWorkloadIdentity,
 } from './scenario-b-run.js';
-import {TABLE_TO_DATASET_KEY} from './scenario-b-workload-adapters.js';
+import {
+  FANOUT_CONCURRENCY_WIDTH,
+  TABLE_TO_DATASET_KEY,
+  computeExpectedDatasetVerification,
+} from './scenario-b-workload-adapters.js';
+
+const arraySort = Function.call.bind(Array.prototype.sort);
+const SHA256_PREFIXED_PATTERN = /^sha256:[0-9a-f]{64}$/u;
+const FIXTURE_IMAGE_REF_PATTERN = /^example\/.*:fixture$/u;
+const FIXTURE_REPORTED_VERSION_PATTERN = /^0\.0\.0-fixture-/u;
+const FAKE_DRIVER_PROVENANCE = 'fake-oltp-product-fixture';
 
 const SCENARIO_B_ADMISSION_REASON = objectFreeze({
   NO_PRODUCT_EXECUTION_OBSERVED: 'no-product-execution-observed',
@@ -134,20 +156,24 @@ function checkScenarioBWorkloadAndPlan(run, baseReasons) {
   const plan = run.plan;
   const profile = resolveProfileOrNull(run);
   if (!profileMatchesPlan(profile, plan)) {
-    return {identity: null, reasons: [baseReasons.WORKLOAD_PROFILE_MISMATCH]};
+    return {identity: null, config: null, reasons: [baseReasons.WORKLOAD_PROFILE_MISMATCH]};
   }
+  if (!isKnownScenarioBTargetId(run.targetId)) {
+    return {identity: null, config: null, reasons: [baseReasons.WORKLOAD_IDENTITY_MISMATCH]};
+  }
+  const config = getScenarioBConfiguration(run.targetId);
   let identity;
   try {
     identity = describeScenarioBWorkloadIdentity(plan.workload, run.subkind);
   } catch {
-    return {identity: null, reasons: [baseReasons.WORKLOAD_IDENTITY_MISMATCH]};
+    return {identity: null, config, reasons: [baseReasons.WORKLOAD_IDENTITY_MISMATCH]};
   }
   const reasons = [];
   if (!identityDigestsMatchPlan(identity, plan)) {
     reasons.push(baseReasons.WORKLOAD_IDENTITY_MISMATCH);
   }
   reasons.push(...checkPlanProfilesAndCapacity(plan, run.observations, baseReasons));
-  return {identity, reasons};
+  return {identity, config, reasons};
 }
 
 function isModelOrOracleWithoutExecution(run) {
@@ -164,6 +190,51 @@ function isModelOrOracleWithoutExecution(run) {
   return execPath === 'none' || execPath === 'contract-model';
 }
 
+function hasFixtureProductIdentity(run) {
+  const products = [
+    ...(run.identity?.products || []),
+    ...(run.identity?.productsAfterWindow || []),
+  ];
+  return arraySome(
+    products,
+    (p) =>
+      FIXTURE_IMAGE_REF_PATTERN.test(String(p?.imageRef || '')) ||
+      FIXTURE_REPORTED_VERSION_PATTERN.test(String(p?.reportedVersion || '')) ||
+      p?.emulated === true ||
+      p?.fixture === true,
+  );
+}
+
+function isEmulatedProvenanceObject(obj) {
+  if (!obj) return false;
+  return Boolean(
+    obj.emulatedProduct === true ||
+    obj.driverProvenance === FAKE_DRIVER_PROVENANCE ||
+    obj.executionPath === 'emulated-product-fixture',
+  );
+}
+
+function isRequestEmulated(req) {
+  if (isEmulatedProvenanceObject(req?.effectSummary)) return true;
+  return arraySome(req?.attempts || [], isEmulatedProvenanceObject);
+}
+
+function hasFakeDriverOrEmulatedFlag(run) {
+  if (isEmulatedProvenanceObject(run.correctness?.scenarioBVerification)) return true;
+  if (isEmulatedProvenanceObject(run.measurementProvenance)) return true;
+  return arraySome(run.observations?.requests || [], isRequestEmulated);
+}
+
+function checkEmulatedOrFixtureProduct(run, baseReasons) {
+  if (hasFixtureProductIdentity(run) || hasFakeDriverOrEmulatedFlag(run)) {
+    return [
+      baseReasons.EMULATED_PRODUCT,
+      SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED,
+    ];
+  }
+  return [];
+}
+
 function observedTableRowsMatchDataset(observedRows, dataset) {
   if (!observedRows || typeof observedRows !== 'object') return false;
   return arrayEvery(TABLE_TO_DATASET_KEY, ([sqlTable, dsKey]) => {
@@ -172,36 +243,76 @@ function observedTableRowsMatchDataset(observedRows, dataset) {
   });
 }
 
-function checkPreloadData(run, dataset) {
-  const verification = run.deployment && run.deployment.dataset ?
-    run.deployment.dataset.verification : null;
-  const observedRows = verification ? verification.observedTableRows : null;
-  const bVer = run.correctness ? run.correctness.scenarioBVerification : null;
-  const preloadFlag = bVer ? bVer.preloadVerified : true;
-  if (!observedTableRowsMatchDataset(observedRows, dataset) || preloadFlag === false) {
+function isDatasetVerificationReadbackValid(verification, expectedVer, requiresValkey) {
+  if (!verification) return false;
+  const baseValid =
+    verification.status === OLTP_DATASET_VERIFICATION_STATUS.VERIFIED &&
+    verification.checksumSource === 'observed-storage-readback' &&
+    verification.observedLogicalChecksum === expectedVer.expectedLogicalChecksum &&
+    verification.expectedLogicalChecksum === expectedVer.expectedLogicalChecksum;
+  if (!baseValid) return false;
+  if (!requiresValkey) return true;
+  return (
+    verification.observedValkeyLogicalChecksum === expectedVer.expectedValkeyLogicalChecksum &&
+    verification.expectedValkeyLogicalChecksum === expectedVer.expectedValkeyLogicalChecksum
+  );
+}
+
+function isPreloadDataComplete(run, dataset, expectedVer, config) {
+  const verification = run.deployment?.dataset?.verification;
+  if (!verification) return false;
+  if (run.correctness?.scenarioBVerification?.preloadVerified !== true) return false;
+  if (!observedTableRowsMatchDataset(verification.observedTableRows, dataset)) return false;
+  const requiresValkey = Boolean(config?.adapters?.requiresCachePreloadVerification);
+  return isDatasetVerificationReadbackValid(verification, expectedVer, requiresValkey);
+}
+
+function checkPreloadData(run, dataset, expectedVer, config) {
+  if (!isPreloadDataComplete(run, dataset, expectedVer, config)) {
     return [SCENARIO_B_ADMISSION_REASON.PRELOAD_DATA_MISSING];
   }
   return [];
 }
 
-function checkReadOnlyHistoryFinalState(run, baseReasons) {
-  const finalState = run.correctness ? run.correctness.finalState : null;
+function snapshotChecksumMatchesExpected(snapshot, expectedVer, requiresValkey) {
+  if (!snapshot || typeof snapshot !== 'object') return false;
+  if (snapshot.checksumSource !== 'observed-storage-readback') return false;
+  if (snapshot.logicalChecksum !== expectedVer.expectedLogicalChecksum) return false;
+  if (requiresValkey &&
+      snapshot.valkeyLogicalChecksum !== expectedVer.expectedValkeyLogicalChecksum) {
+    return false;
+  }
+  return true;
+}
+
+function isReconciledFinalStateValid(finalState, expectedVer, requiresValkey) {
+  const before = finalState.before;
+  const after = finalState.after;
+  return Boolean(
+    finalState.status === OLTP_RECONCILIATION_STATUS.RECONCILED &&
+    isCanonical(before?.tableRows ?? null, after?.tableRows ?? null) &&
+    snapshotChecksumMatchesExpected(before, expectedVer, requiresValkey) &&
+    snapshotChecksumMatchesExpected(after, expectedVer, requiresValkey),
+  );
+}
+
+function checkReadOnlyHistoryFinalState(run, expectedVer, config, baseReasons) {
+  const finalState = run.correctness?.finalState ?? null;
   if (!finalState) {
     return [baseReasons.FINAL_STATE_MISSING];
   }
-  const beforeRows = finalState.before ? finalState.before.tableRows : null;
-  const afterRows = finalState.after ? finalState.after.tableRows : null;
-  if (finalState.status !== OLTP_RECONCILIATION_STATUS.RECONCILED ||
-      !isCanonical(beforeRows, afterRows)) {
+  const requiresValkey = Boolean(config?.adapters?.requiresCachePreloadVerification);
+  if (!isReconciledFinalStateValid(finalState, expectedVer, requiresValkey)) {
     return [baseReasons.FINAL_STATE_UNRECONCILED];
   }
   return [];
 }
 
-function checkPreloadAndReadOnlyHistory(run, identity, baseReasons) {
+function checkPreloadAndReadOnlyHistory(run, identity, config, baseReasons) {
+  const expectedVer = computeExpectedDatasetVerification(identity.dataset);
   return [
-    ...checkPreloadData(run, identity.dataset),
-    ...checkReadOnlyHistoryFinalState(run, baseReasons),
+    ...checkPreloadData(run, identity.dataset, expectedVer, config),
+    ...checkReadOnlyHistoryFinalState(run, expectedVer, config, baseReasons),
   ];
 }
 
@@ -236,11 +347,19 @@ function requestOverlapsWarmupIds(req, warmupIds) {
   return arraySome(candidates, (id) => typeof id === 'string' && id !== '' && warmupIds.has(id));
 }
 
+function isWarmupEvidenceSufficient(run, warmupIds) {
+  if (run.correctness?.scenarioBVerification?.warmupDistinctFromMeasurement !== true) {
+    return false;
+  }
+  const plannedWarmupCount = Number(run.plan?.warmup?.operations ?? 0);
+  return plannedWarmupCount <= 0 || warmupIds.size >= plannedWarmupCount;
+}
+
 function checkWarmupIdentityIsolation(run) {
-  if (run.correctness?.scenarioBVerification?.warmupDistinctFromMeasurement === false) {
+  const warmupIds = collectWarmupIdentities(run.observations?.warmup);
+  if (!isWarmupEvidenceSufficient(run, warmupIds)) {
     return [SCENARIO_B_ADMISSION_REASON.WARMUP_IDENTITY_REPLAYED];
   }
-  const warmupIds = collectWarmupIdentities(run.observations?.warmup);
   const requests = run.observations?.requests || [];
   if (arraySome(requests, (req) => requestOverlapsWarmupIds(req, warmupIds))) {
     return [SCENARIO_B_ADMISSION_REASON.WARMUP_IDENTITY_REPLAYED];
@@ -261,14 +380,37 @@ function stageDigestsExactMatch(expectedDigests, observedDigests) {
   );
 }
 
+function extractSpanBounds(span) {
+  const start = Number(span?.startedAtMs);
+  const end = Number(span?.endedAtMs ?? span?.completedAtMs);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  return {start, end, slotIndex: Number.isInteger(span?.slotIndex) ? span.slotIndex : null};
+}
+
+function hasOverlappingFanOutStageSpans(stageSpans) {
+  if (!Array.isArray(stageSpans) || stageSpans.length < 4) return false;
+  const downstream = stageSpans.slice(1, 4);
+  let latestStart = -Infinity;
+  let earliestEnd = Infinity;
+  const slots = new Set();
+  for (let i = 0; i < downstream.length; i += 1) {
+    const bounds = extractSpanBounds(downstream[i]);
+    if (!bounds) return false;
+    latestStart = Math.max(latestStart, bounds.start);
+    earliestEnd = Math.min(earliestEnd, bounds.end);
+    if (bounds.slotIndex !== null) slots.add(bounds.slotIndex);
+  }
+  const slotsOk = slots.size === 0 || slots.size >= FANOUT_CONCURRENCY_WIDTH;
+  return latestStart <= earliestEnd && slotsOk;
+}
+
 function isSerialFanOut(effect) {
-  if (effect.fanOutConcurrent === false ||
+  if (effect.fanOutConcurrent !== true ||
       effect.serialFanOut === true ||
-      effect.concurrencyMode === 'serial' ||
-      effect.concurrencyMode === 'sequential-stages') {
+      effect.concurrencyMode !== 'concurrent-fan-out') {
     return true;
   }
-  return false;
+  return !hasOverlappingFanOutStageSpans(effect.stageSpans);
 }
 
 function serializedDecisionBytesOf(effect) {
@@ -287,24 +429,82 @@ function serializedDecisionBytesOf(effect) {
   );
 }
 
-function checkEffectExecutionProvenance(req, effect, reasons, baseReasons) {
+function checkCompiledServiceEffectProvenance(effect, config, expectedStageCount, reasons, base) {
+  if (config?.adapters?.requiresCompiledServiceInstall !== true) return;
+  const hasArtifactDigest = SHA256_PREFIXED_PATTERN.test(
+    String(effect.compiledServiceArtifactDigest || ''),
+  );
+  const hasManifestDigest = SHA256_PREFIXED_PATTERN.test(
+    String(effect.compiledServiceManifestDigest || ''),
+  );
+  const hasServices = Array.isArray(effect.servicesInvoked) &&
+    effect.servicesInvoked.length === expectedStageCount;
+  if (!hasArtifactDigest || !hasManifestDigest || !hasServices) {
+    reasons.push(
+      base.COMPILED_RISK_SERVICE_MISSING,
+      SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED,
+    );
+  }
+}
+
+function hasPositiveStatementCount(effect) {
+  return (
+    typeof effect.executedProductStatementsCount === 'number' &&
+    Number.isFinite(effect.executedProductStatementsCount) &&
+    effect.executedProductStatementsCount > 0
+  );
+}
+
+function isModelTimingSource(timingSource) {
+  return (
+    timingSource === 'deterministic-contract-model' ||
+    timingSource === 'local-oracle-plus-network-model'
+  );
+}
+
+function checkEffectPromiseAndOrigin(req, effect, reasons, baseReasons) {
   if (!Number.isFinite(req.completedAtMs) ||
       effect.unawaitedPromise === true ||
       effect.promiseState === 'pending') {
     reasons.push(SCENARIO_B_ADMISSION_REASON.UNAWAITED_ASYNC_PROMISE);
   }
-  if (effect.timingSource === 'deterministic-contract-model' ||
-      effect.timingSource === 'local-oracle-plus-network-model') {
+  if (isEmulatedProvenanceObject(effect)) {
+    reasons.push(
+      baseReasons.EMULATED_PRODUCT,
+      SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED,
+    );
+  }
+  if (isModelTimingSource(effect.timingSource)) {
     reasons.push(
       baseReasons.LOCAL_ORACLE_NOT_COMPARISON_TARGET,
       SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED,
     );
   }
-  if (typeof effect.executedProductStatementsCount === 'number' &&
-      effect.executedProductStatementsCount <= 0) {
+}
+
+function checkEffectExecutionProvenance({
+  req,
+  effect,
+  config,
+  expectedStageCount,
+  reasons,
+  baseReasons,
+}) {
+  checkEffectPromiseAndOrigin(req, effect, reasons, baseReasons);
+  if (!config || effect.executionMode !== config.executionMode) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED);
   }
-  if (effect.preloadVerified === false) {
+  checkCompiledServiceEffectProvenance(
+    effect,
+    config,
+    expectedStageCount,
+    reasons,
+    baseReasons,
+  );
+  if (!hasPositiveStatementCount(effect)) {
+    reasons.push(SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED);
+  }
+  if (effect.preloadVerified !== true) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.PRELOAD_DATA_MISSING);
   }
 }
@@ -317,15 +517,31 @@ function effectDecisionMatchesOracle(effect, expectedOracle, shapeFilter) {
     effect.oracleDigest === expectedOracle.oracleDigest;
 }
 
-function validateCommittedDecisionRequest({req, plannedOp, dataset, claim, reasons, baseReasons}) {
+function validateCommittedDecisionRequest({
+  req,
+  plannedOp,
+  dataset,
+  config,
+  claim,
+  reasons,
+  baseReasons,
+}) {
   const effect = req.effectSummary;
   if (!Array.isArray(req.attempts) || req.attempts.length === 0 ||
       !effect || typeof effect !== 'object') {
     reasons.push(SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED);
     return;
   }
-  checkEffectExecutionProvenance(req, effect, reasons, baseReasons);
   const expectedOracle = evaluateScenarioBRequestOracle(dataset, plannedOp);
+  const expectedStageCount = objectKeys(expectedOracle.stageDigests).length;
+  checkEffectExecutionProvenance({
+    req,
+    effect,
+    config,
+    expectedStageCount,
+    reasons,
+    baseReasons,
+  });
   if (!stageDigestsExactMatch(expectedOracle.stageDigests, effect.stageDigests)) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.SCENARIO_B_STAGE_DIGEST_MISMATCH);
   }
@@ -342,22 +558,46 @@ function validateCommittedDecisionRequest({req, plannedOp, dataset, claim, reaso
   }
 }
 
-function checkRemoteTrafficAndMovementEvidence(run) {
+function requiresRemoteTrafficEvidence(run, claim) {
+  const bVer = run.correctness?.scenarioBVerification;
+  const subkind = String(claim?.subkind || run.subkind || '');
+  return bVer?.remoteTrafficClaimed === true ||
+    claim?.claimKind === 'rtt-sweep' ||
+    /^rtt-/u.test(subkind);
+}
+
+function requiresMovementEvidence(run, claim) {
+  const bVer = run.correctness?.scenarioBVerification;
+  const subkind = String(claim?.subkind || run.subkind || '');
+  return bVer?.movementClaimed === true ||
+    claim?.claimKind === 'movement' ||
+    /^(?:move-|during-move|pre-move|post-move)/u.test(subkind);
+}
+
+function checkRemoteTrafficAndMovementEvidence(run, claim) {
   const reasons = [];
   const bVer = run.correctness?.scenarioBVerification;
   const prov = run.measurementProvenance;
-  if (bVer?.remoteTrafficClaimed === true &&
-      (prov?.wireBytesSource === 'not-measured' || bVer.edgeCountersObserved === false)) {
-    reasons.push(SCENARIO_B_ADMISSION_REASON.UNOBSERVED_REMOTE_TRAFFIC_OR_MOVEMENT);
+  if (requiresRemoteTrafficEvidence(run, claim)) {
+    const hasPositiveTrafficEvidence =
+      prov?.wireBytesSource === 'measured-transport-counters' &&
+      bVer?.edgeCountersObserved === true;
+    if (!hasPositiveTrafficEvidence) {
+      reasons.push(SCENARIO_B_ADMISSION_REASON.UNOBSERVED_REMOTE_TRAFFIC_OR_MOVEMENT);
+    }
   }
-  if (bVer?.movementClaimed === true &&
-      (prov?.movementSource === 'not-measured' || bVer.movementSamplesObserved === false)) {
-    reasons.push(SCENARIO_B_ADMISSION_REASON.UNOBSERVED_REMOTE_TRAFFIC_OR_MOVEMENT);
+  if (requiresMovementEvidence(run, claim)) {
+    const hasPositiveMovementEvidence =
+      prov?.movementSource === 'live-partition-move' &&
+      bVer?.movementSamplesObserved === true;
+    if (!hasPositiveMovementEvidence) {
+      reasons.push(SCENARIO_B_ADMISSION_REASON.UNOBSERVED_REMOTE_TRAFFIC_OR_MOVEMENT);
+    }
   }
   return reasons;
 }
 
-function checkScenarioBRequests(run, identity, claim, baseReasons) {
+function checkScenarioBRequests(run, identity, config, claim, baseReasons) {
   const reasons = [];
   const requests = run.observations?.requests || [];
   const plannedOps = identity.measurementOperations;
@@ -381,6 +621,7 @@ function checkScenarioBRequests(run, identity, claim, baseReasons) {
         req,
         plannedOp: plannedOps[i],
         dataset: identity.dataset,
+        config,
         claim,
         reasons,
         baseReasons,
@@ -398,16 +639,17 @@ function checkScenarioB(run, claim, baseReasons) {
       SCENARIO_B_ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED,
     );
   }
-  const {identity, reasons: planReasons} = checkScenarioBWorkloadAndPlan(run, baseReasons);
+  reasons.push(...checkEmulatedOrFixtureProduct(run, baseReasons));
+  const {identity, config, reasons: planReasons} = checkScenarioBWorkloadAndPlan(run, baseReasons);
   reasons.push(...planReasons);
   if (!identity) return reasons;
 
   if (run.observations.runStatus === BENCHMARK_RUN_STATUS.COMPLETED) {
     reasons.push(
-      ...checkPreloadAndReadOnlyHistory(run, identity, baseReasons),
+      ...checkPreloadAndReadOnlyHistory(run, identity, config, baseReasons),
       ...checkWarmupIdentityIsolation(run),
-      ...checkRemoteTrafficAndMovementEvidence(run),
-      ...checkScenarioBRequests(run, identity, claim, baseReasons),
+      ...checkRemoteTrafficAndMovementEvidence(run, claim),
+      ...checkScenarioBRequests(run, identity, config, claim, baseReasons),
     );
   }
   return reasons;
