@@ -61,6 +61,7 @@ const STAGE_STATE_SCHEMA = Object.freeze({
   fields: {
     bytesScanned: {type: 'integer'},
     crossEntityAlertCount: {type: 'integer'},
+    discoveredLinks: {items: {type: 'text'}, optional: true, type: 'array'},
     flaggedCount: {type: 'integer'},
     pagesProcessed: {type: 'integer'},
     rowsScanned: {type: 'integer'},
@@ -74,6 +75,7 @@ const STAGE_PARTIAL_SCHEMA = Object.freeze({
   fields: {
     bytesScanned: {type: 'integer'},
     crossEntityAlertCount: {type: 'integer'},
+    discoveredLinks: {items: {type: 'text'}, optional: true, type: 'array'},
     flaggedCount: {type: 'integer'},
     pagesProcessed: {type: 'integer'},
     rowsScanned: {type: 'integer'},
@@ -189,10 +191,59 @@ function computeDigestHex(text) {
   );
 }
 
+const STAGE_PRIORITY = Object.freeze({
+  'account': 0,
+  'merchant': 1,
+  'device': 2,
+  'related-account': 3,
+});
+const DEFAULT_TIME_CUTOFF_SEC = 1730000000;
+const WORKLOAD_VERSION_V2 = 'scenario-b-dynamic-investigation-v2';
+
+function compareCanonicalAsc(a, b) {
+  return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+function sortGuestLinkTokens(tokens) {
+  const byToken = new Map();
+  for (const raw of tokens || []) {
+    const idx = typeof raw === 'string' ? raw.indexOf(':') : -1;
+    if (idx <= 0 || idx >= raw.length - 1) continue;
+    const stageName = raw.slice(0, idx);
+    const entityId = raw.slice(idx + 1);
+    if (STAGE_PRIORITY[stageName] === undefined) continue;
+    const token = `${stageName}:${entityId}`;
+    if (!byToken.has(token)) byToken.set(token, {entityId, stageName, token});
+  }
+  const items = [...byToken.values()];
+  items.sort((a, b) => {
+    const diff = STAGE_PRIORITY[a.stageName] - STAGE_PRIORITY[b.stageName];
+    return diff !== 0 ? diff : compareCanonicalAsc(a.entityId, b.entityId);
+  });
+  return items.map((item) => item.token);
+}
+
+function extractGuestRowLinks(eventPayload, isFlagged) {
+  if (!isFlagged || typeof eventPayload !== 'string' || !eventPayload.startsWith('v2|')) {
+    return [];
+  }
+  const parts = eventPayload.split('|');
+  if (parts.length < 3) return [];
+  const tsPart = parts[1];
+  const linksPart = parts[2];
+  if (!tsPart.startsWith('ts=') || !linksPart.startsWith('links=')) return [];
+  const ts = Number(tsPart.slice(3));
+  if (!Number.isFinite(ts) || ts > DEFAULT_TIME_CUTOFF_SEC) return [];
+  const rawLinks = linksPart.slice(6);
+  if (!rawLinks || rawLinks === 'none') return [];
+  return rawLinks.split(',').filter(Boolean);
+}
+
 function createInitialStageAccumulator() {
   return {
     bytesScanned: 0,
     crossEntityAlertCount: 0,
+    discoveredLinks: [],
     flaggedCount: 0,
     pagesProcessed: 0,
     rowsScanned: 0,
@@ -214,25 +265,30 @@ function stepStageRows(state, rows, entityColumn, targetEntityId) {
   let rowsScanned = state.rowsScanned;
   let sumAmountCents = state.sumAmountCents;
   let sumRiskPoints = state.sumRiskPoints;
+  const linkTokens = Array.isArray(state.discoveredLinks) ? [...state.discoveredLinks] : [];
 
   for (const row of rows) {
     if (targetEntityId !== undefined && row[entityColumn] !== targetEntityId) {
       continue;
     }
+    const flagged = isEventRowFlagged(row);
     rowsScanned += 1;
     bytesScanned += Number(row.byte_size ?? 0);
     sumAmountCents += Number(row.amount_cents ?? 0);
     sumRiskPoints += Number(row.risk_points ?? 0);
-    if (isEventRowFlagged(row)) {
+    if (flagged) {
       flaggedCount += 1;
     }
     if (Number(row.cross_entity_alert ?? 0) > 0) {
       crossEntityAlertCount += 1;
     }
+    const rowLinks = extractGuestRowLinks(row.event_payload, flagged);
+    for (const token of rowLinks) linkTokens.push(token);
   }
   return {
     bytesScanned,
     crossEntityAlertCount,
+    discoveredLinks: sortGuestLinkTokens(linkTokens),
     flaggedCount,
     pagesProcessed: state.pagesProcessed + 1,
     rowsScanned,
@@ -246,6 +302,7 @@ function emitStageAccumulator(state, entityId, emit) {
     emit(String(entityId), {
       bytesScanned: state.bytesScanned,
       crossEntityAlertCount: state.crossEntityAlertCount,
+      discoveredLinks: Array.isArray(state.discoveredLinks) ? state.discoveredLinks : [],
       flaggedCount: state.flaggedCount,
       pagesProcessed: state.pagesProcessed,
       rowsScanned: state.rowsScanned,
@@ -268,6 +325,7 @@ function reduceStagePartials(partials, stageName, entityId) {
   let sumAmountCents = 0;
   let sumRiskPoints = 0;
   let contributingShards = 0;
+  const mergedLinks = [];
 
   for (const [, partial] of partials) {
     contributingShards += 1;
@@ -278,6 +336,7 @@ function reduceStagePartials(partials, stageName, entityId) {
     rowsScanned += Number(partial.rowsScanned ?? 0);
     sumAmountCents += Number(partial.sumAmountCents ?? 0);
     sumRiskPoints += Number(partial.sumRiskPoints ?? 0);
+    for (const token of partial.discoveredLinks || []) mergedLinks.push(token);
   }
   const scoreBps = sumRiskPoints + (flaggedCount * FLAGGED_WEIGHT_BPS);
   const stageDigest = computeDigestHex(JSON.stringify({
@@ -295,6 +354,7 @@ function reduceStagePartials(partials, stageName, entityId) {
     bytesScanned,
     contributingShards,
     crossEntityAlertCount,
+    discoveredLinks: sortGuestLinkTokens(mergedLinks),
     emittedBytes: EMITTED_STAGE_BYTES,
     entityId,
     flaggedCount,
@@ -349,28 +409,28 @@ const evaluateAccount = createStageOperation({
   entityColumn: 'account_id',
   paramName: 'accountId',
   stageName: STAGE_NAME.ACCOUNT,
-  statementText: sql`SELECT event_id, account_id, amount_cents, risk_points, flagged, cross_entity_alert, byte_size FROM account_events WHERE account_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, account_id, amount_cents, risk_points, flagged, cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events WHERE account_id = $1 ORDER BY event_id ASC`,
 });
 
 const evaluateMerchant = createStageOperation({
   entityColumn: 'merchant_id',
   paramName: 'merchantId',
   stageName: STAGE_NAME.MERCHANT,
-  statementText: sql`SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, byte_size FROM merchant_events WHERE merchant_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events WHERE merchant_id = $1 ORDER BY event_id ASC`,
 });
 
 const evaluateDevice = createStageOperation({
   entityColumn: 'device_id',
   paramName: 'deviceId',
   stageName: STAGE_NAME.DEVICE,
-  statementText: sql`SELECT event_id, device_id, risk_points, failed_auth_count, byte_size FROM device_events WHERE device_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, device_id, risk_points, failed_auth_count, payload_checksum, event_payload, byte_size FROM device_events WHERE device_id = $1 ORDER BY event_id ASC`,
 });
 
 const evaluateRelatedAccount = createStageOperation({
   entityColumn: 'related_account_id',
   paramName: 'relatedAccountId',
   stageName: STAGE_NAME.RELATED_ACCOUNT,
-  statementText: sql`SELECT event_id, related_account_id, risk_points, flagged, byte_size FROM related_account_events WHERE related_account_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, related_account_id, risk_points, flagged, payload_checksum, event_payload, byte_size FROM related_account_events WHERE related_account_id = $1 ORDER BY event_id ASC`,
 });
 
 function classifyDecisionOutcome(totalScoreBps) {
@@ -381,6 +441,127 @@ function classifyDecisionOutcome(totalScoreBps) {
     return DECISION_OUTCOME.REVIEW;
   }
   return DECISION_OUTCOME.APPROVE;
+}
+
+function classifyGuestV2GraphShape(maxObservedDepth, visitedStageCount, cycleRefusedCount) {
+  if (visitedStageCount <= 1 || maxObservedDepth <= 1) return GRAPH_SHAPE.LOCAL_ONLY;
+  if (maxObservedDepth === 2) {
+    return visitedStageCount <= 2 ? GRAPH_SHAPE.ONE_REMOTE_STAGE : GRAPH_SHAPE.FAN_OUT;
+  }
+  if (maxObservedDepth === 3) {
+    if (visitedStageCount === 3) return GRAPH_SHAPE.SEQUENTIAL;
+    if (visitedStageCount <= 8) return 'nested-two-hop-fanout';
+    return 'nested-wide-correlation';
+  }
+  if (cycleRefusedCount > 0 || visitedStageCount > 4) return 'nested-cycle-bounded-dag';
+  return 'nested-three-hop-chain';
+}
+
+function computeGuestRolledStageDigests(stages) {
+  const byStage = new Map();
+  for (const s of stages) {
+    let list = byStage.get(s.stageName);
+    if (!list) {
+      list = [];
+      byStage.set(s.stageName, list);
+    }
+    list.push(s);
+  }
+  const digests = {};
+  for (const [stageName, list] of byStage.entries()) {
+    digests[stageName] = list.length === 1 ?
+      list[0].stageDigest :
+      computeDigestHex(JSON.stringify(list.map((s) => `${s.entityId}:${s.stageDigest}`)));
+  }
+  return digests;
+}
+
+function buildGuestV2DecisionResponse(requestId, accountStage) {
+  const inv = accountStage.nestedInvestigation || {};
+  const stages = Array.isArray(inv.stages) && inv.stages.length > 0 ?
+    inv.stages : [accountStage];
+  const discoveredChildren = Array.isArray(inv.discoveredChildren) ? inv.discoveredChildren : [];
+  const maxObservedDepth = Number(inv.maxObservedDepth ?? 1);
+  const visitedStageCount = stages.length;
+  const deduplicatedBranchCount = Number(inv.deduplicatedBranchCount ?? 0);
+  const cycleRefusedCount = Number(inv.cycleRefusedCount ?? 0);
+  const budgetPrunedCount = Number(inv.budgetPrunedCount ?? 0);
+  const fanOutMaxInFlight = Number(inv.fanOutMaxInFlight ?? 1);
+  const actualGraphShape = classifyGuestV2GraphShape(
+    maxObservedDepth, visitedStageCount, cycleRefusedCount,
+  );
+  const sequentialRemoteRounds = Math.max(0, maxObservedDepth - 1);
+
+  let totalScoreBps = 0;
+  let totalRowsScanned = 0;
+  let totalBytesScanned = 0;
+  let totalEmittedBytes = 0;
+  for (const stage of stages) {
+    totalScoreBps += stage.scoreBps;
+    totalRowsScanned += stage.rowsScanned;
+    totalBytesScanned += stage.bytesScanned;
+    totalEmittedBytes += stage.emittedBytes;
+  }
+
+  const decision = classifyDecisionOutcome(totalScoreBps);
+  const stageDigests = computeGuestRolledStageDigests(stages);
+  const graphTraceDigest = computeDigestHex(JSON.stringify({
+    actualGraphShape,
+    budgetPrunedCount,
+    cycleRefusedCount,
+    deduplicatedBranchCount,
+    edges: discoveredChildren.map(
+      (e) =>
+        `${e.depth}:${e.parentStage}:${e.parentEntityId}->` +
+        `${e.childStage}:${e.childEntityId}:${e.stageDigest}`,
+    ),
+    maxObservedDepth,
+    visitedStageCount,
+  }));
+  const decisionPayload = {
+    requestId,
+    workloadVersion: WORKLOAD_VERSION_V2,
+    actualGraphShape,
+    decision,
+    totalScoreBps,
+    maxObservedDepth,
+    visitedStageCount,
+    deduplicatedBranchCount,
+    cycleRefusedCount,
+    budgetPrunedCount,
+    stageDigests,
+    graphTraceDigest,
+  };
+  const decisionPayloadText = JSON.stringify(decisionPayload);
+  const decisionBytes = encodeUtf8Bytes(decisionPayloadText).byteLength;
+  const oracleDigest = computeDigestHex(decisionPayloadText);
+
+  return {
+    requestId,
+    workloadVersion: WORKLOAD_VERSION_V2,
+    actualGraphShape,
+    decision,
+    totalScoreBps,
+    sequentialRemoteRounds,
+    maxObservedDepth,
+    visitedStageCount,
+    deduplicatedBranchCount,
+    cycleRefusedCount,
+    budgetPrunedCount,
+    totalRowsScanned,
+    totalBytesScanned,
+    totalEmittedBytes,
+    decisionBytes,
+    stageDigests,
+    graphTraceDigest,
+    oracleDigest,
+    execution: {
+      fanOutMaxInFlight,
+      service: 'account-risk',
+      stageCount: visitedStageCount,
+      version: SERVICE_VERSION,
+    },
+  };
 }
 
 const app = new Hono();
@@ -398,13 +579,23 @@ app.post('/risk/decision', async (c) => {
   } catch {
     return c.json({code: 'invalid_json'}, 400);
   }
-  const {accountId, deviceId, merchantId, relatedAccountId, requestId} = body || {};
-  if (!requestId || !accountId || !merchantId || !deviceId || !relatedAccountId) {
+  const {
+    accountId, deviceId, merchantId, relatedAccountId, requestId, workloadVersion,
+  } = body || {};
+  if (!requestId || !accountId) {
+    return c.json({code: 'missing_required_entity_ids'}, 400);
+  }
+  const isV2Request = workloadVersion === WORKLOAD_VERSION_V2 ||
+    (!merchantId && !deviceId && !relatedAccountId);
+  if (!isV2Request && (!merchantId || !deviceId || !relatedAccountId)) {
     return c.json({code: 'missing_required_entity_ids'}, 400);
   }
 
   // Stage 1: Partition-local account event history reduction.
   const accountStage = await c.env.lagrange.call(evaluateAccount, {accountId});
+  if (isV2Request) {
+    return c.json(buildGuestV2DecisionResponse(requestId, accountStage));
+  }
   let actualGraphShape;
   let stages;
   let sequentialRemoteRounds;

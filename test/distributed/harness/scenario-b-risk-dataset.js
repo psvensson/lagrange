@@ -1,4 +1,17 @@
 import {createHash} from 'node:crypto';
+import {
+  SCENARIO_B_V2_GRAPH_SHAPE,
+  SCENARIO_B_V2_GRAPH_SHAPE_LADDER,
+  SCENARIO_B_V2_INVESTIGATION_PROFILE,
+  SCENARIO_B_V2_WORKLOAD_MANIFEST,
+  SCENARIO_B_WORKLOAD_VERSION,
+  V2_FORBIDDEN_CALLER_FIELDS,
+  createScenarioBRiskDatasetChunkStream,
+  generateScenarioBV2RiskDataset,
+  getScenarioBV2ProfileConfig,
+  isScenarioBV2ProfileId,
+  resolveV2CandidateAccounts,
+} from './scenario-b-dynamic-investigation-dataset.js';
 
 const stringTrim = Function.call.bind(String.prototype.trim);
 const stringSlice = Function.call.bind(String.prototype.slice);
@@ -15,6 +28,10 @@ const SCENARIO_B_DATA_PROFILE = objectFreeze({
   RISK: 'risk',
   HEAVY_CORRELATION: 'heavy-correlation',
   HEAVY_WORKING_SET: 'heavy-working-set',
+  B0_SMOKE: SCENARIO_B_V2_INVESTIGATION_PROFILE.B0_SMOKE,
+  B1_PRIMARY: SCENARIO_B_V2_INVESTIGATION_PROFILE.B1_PRIMARY,
+  B2_LARGE: SCENARIO_B_V2_INVESTIGATION_PROFILE.B2_LARGE,
+  B3_EXTENDED: SCENARIO_B_V2_INVESTIGATION_PROFILE.B3_EXTENDED,
 });
 
 const SCENARIO_B_GRAPH_SHAPE = objectFreeze({
@@ -87,7 +104,7 @@ const PROFILES = objectFreeze({
 function getScenarioBProfileConfig(profileId = 'smoke') {
   const resolved = typeof profileId === 'string' ? stringTrim(profileId) : '';
   const key = resolved || 'smoke';
-  const cfg = PROFILES[key];
+  const cfg = PROFILES[key] || getScenarioBV2ProfileConfig(key);
   if (!cfg) {
     throw new Error(`Unsupported Scenario B data profile: ${profileId}`);
   }
@@ -310,6 +327,10 @@ function resolveEffectiveProfileConfig(profileId, options = {}) {
 
 function generateScenarioBRiskDataset(options = {}) {
   const profileId = options.profileId || options.profile || 'smoke';
+  if (options.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+      isScenarioBV2ProfileId(profileId)) {
+    return generateScenarioBV2RiskDataset(options);
+  }
   const seed = Number.isInteger(options.seed) ? options.seed : 20261030;
   const cfg = resolveEffectiveProfileConfig(profileId, options);
 
@@ -420,6 +441,9 @@ function generateScenarioBRiskDataset(options = {}) {
 }
 
 function resolveCandidateAccounts(dataset, rawShape) {
+  if (dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION) {
+    return resolveV2CandidateAccounts(dataset, rawShape);
+  }
   if (!rawShape || rawShape === 'aggregate-mix' || rawShape === 'main' || rawShape === 'smoke') {
     return dataset.tables.accounts;
   }
@@ -429,6 +453,18 @@ function resolveCandidateAccounts(dataset, rawShape) {
   return arrayFilter(
     dataset.tables.accounts,
     (acc) => acc.expectedGraphShape === rawShape,
+  );
+}
+
+function isV2RequestContext(request, options = {}) {
+  const ver = options.workloadVersion || request.workloadVersion;
+  if (ver === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION) return true;
+  if (isScenarioBV2ProfileId(options.profileId || request.profileId)) return true;
+  return (
+    request.merchantId === undefined &&
+    request.deviceId === undefined &&
+    request.relatedAccountId === undefined &&
+    Boolean(request.accountId)
   );
 }
 
@@ -454,6 +490,21 @@ function toScenarioBProductRequestPayload(request, options = {}) {
   const idempotencyKey = resolveNonEmptyString(
     options.idempotencyKey, request.idempotencyKey, defaultIdem,
   );
+  if (isV2RequestContext(request, options)) {
+    const profileId = resolveNonEmptyString(options.profileId, request.profileId, 'b0-smoke');
+    return objectFreeze({
+      requestId,
+      invocationId,
+      idempotencyKey,
+      phase,
+      workerId,
+      sequenceIndex: seq,
+      accountId: request.accountId,
+      amountCents: request.amountCents,
+      profileId,
+      workloadVersion: SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION,
+    });
+  }
   return objectFreeze({
     requestId,
     invocationId,
@@ -481,10 +532,23 @@ function assertScenarioBProductRequestClean(payload) {
       );
     }
   }
+  if (payload.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+      isScenarioBV2ProfileId(payload.profileId)) {
+    for (let i = 0; i < V2_FORBIDDEN_CALLER_FIELDS.length; i += 1) {
+      const field = V2_FORBIDDEN_CALLER_FIELDS[i];
+      if (Object.hasOwn(payload, field)) {
+        throw new Error(
+          'Scenario B v2 dynamic investigation request payload must not contain ' +
+            `precomputed child entity or routing field "${field}"`,
+        );
+      }
+    }
+  }
   return true;
 }
 
-function buildPlanRequests(candidateAccounts, requestCount, workers = 2) {
+function buildPlanRequests(candidateAccounts, requestCount, workers = 2, dataset = null) {
+  const isV2 = dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION;
   const requests = [];
   const productRequests = [];
   const harnessExpectations = {};
@@ -496,7 +560,18 @@ function buildPlanRequests(candidateAccounts, requestCount, workers = 2) {
     const idempotencyKey = `meas-idem-${requestId}-${invocationId}`;
     const workerId = (i % Math.max(1, workers)) + 1;
     const amountCents = 1500 + ((i * 37) % 4000);
-    const productReq = toScenarioBProductRequestPayload({
+    const productReq = toScenarioBProductRequestPayload(isV2 ? {
+      requestId,
+      invocationId,
+      idempotencyKey,
+      phase: 'measurement',
+      workerId,
+      sequenceIndex: i,
+      accountId: acc.accountId,
+      amountCents,
+      profileId: dataset.profileId,
+      workloadVersion: SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION,
+    } : {
       requestId,
       invocationId,
       idempotencyKey,
@@ -528,7 +603,8 @@ function buildPlanRequests(candidateAccounts, requestCount, workers = 2) {
   };
 }
 
-function buildWarmupRequests(candidateAccounts, warmupCount, workers = 2) {
+function buildWarmupRequests(candidateAccounts, warmupCount, workers = 2, dataset = null) {
+  const isV2 = dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION;
   const warmupRequests = [];
   const warmupExpectations = {};
   for (let i = 0; i < warmupCount; i += 1) {
@@ -539,7 +615,18 @@ function buildWarmupRequests(candidateAccounts, warmupCount, workers = 2) {
     const idempotencyKey = `warmup-idem-${requestId}-${invocationId}`;
     const workerId = (i % Math.max(1, workers)) + 1;
     const amountCents = 1200 + ((i * 29) % 3500);
-    const productReq = toScenarioBProductRequestPayload({
+    const productReq = toScenarioBProductRequestPayload(isV2 ? {
+      requestId,
+      invocationId,
+      idempotencyKey,
+      phase: 'warmup',
+      workerId,
+      sequenceIndex: i,
+      accountId: acc.accountId,
+      amountCents,
+      profileId: dataset.profileId,
+      workloadVersion: SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION,
+    } : {
       requestId,
       invocationId,
       idempotencyKey,
@@ -596,10 +683,10 @@ function buildScenarioBWorkloadPlan(options = {}) {
 
   const candidateAccounts = resolveCandidateAccounts(dataset, rawShape);
   const {requests, productRequests, harnessExpectations} = buildPlanRequests(
-    candidateAccounts, requestCount, workers,
+    candidateAccounts, requestCount, workers, dataset,
   );
   const {warmupRequests, warmupExpectations} = buildWarmupRequests(
-    candidateAccounts, warmupCount, workers,
+    candidateAccounts, warmupCount, workers, dataset,
   );
 
   const targetGraphShape = rawShape || 'aggregate-mix';
@@ -612,6 +699,7 @@ function buildScenarioBWorkloadPlan(options = {}) {
   return objectFreeze({
     scenarioId: SCENARIO_B_ID,
     profileId: dataset.profileId,
+    ...(dataset.workloadVersion ? {workloadVersion: dataset.workloadVersion} : {}),
     datasetSha256: dataset.datasetSha256,
     targetGraphShape,
     workers,
@@ -632,9 +720,16 @@ export {
   SCENARIO_B_GRAPH_SHAPE,
   SCENARIO_B_GRAPH_SHAPE_LADDER,
   SCENARIO_B_ID,
+  SCENARIO_B_V2_GRAPH_SHAPE,
+  SCENARIO_B_V2_GRAPH_SHAPE_LADDER,
+  SCENARIO_B_V2_INVESTIGATION_PROFILE,
+  SCENARIO_B_V2_WORKLOAD_MANIFEST,
+  SCENARIO_B_WORKLOAD_VERSION,
   assertScenarioBProductRequestClean,
   buildScenarioBWorkloadPlan,
+  createScenarioBRiskDatasetChunkStream,
   generateScenarioBRiskDataset,
   getScenarioBProfileConfig,
+  isScenarioBV2ProfileId,
   toScenarioBProductRequestPayload,
 };

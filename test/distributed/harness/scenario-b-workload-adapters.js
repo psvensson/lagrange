@@ -1,10 +1,14 @@
-import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
-import {compileScenarioBRiskDecisionService} from '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
-import {canonicalJson, deriveTenantPackageId, sha256Json} from '../../../src/control-plane/owners/service-install-catalog-contract.js';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {arrayFilter, arrayMap, objectFreeze} from './real-product-captured-intrinsics.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
+import {
+  buildLagrangeHttpDecisionBody, buildLagrangeHttpServiceResponse,
+  deployAndAwaitLagrangeHttpServices, isV2DynamicRequest, optionalV2DecisionFields,
+} from './scenario-b-dynamic-investigation-dataset.js';
+import {
+  executeDynamicInvestigationWorkflow, runStageRowsScanQuery, verifyAndAggregateV2StageRows,
+} from './scenario-b-dynamic-investigation-oracle.js';
 import {assertScenarioBProductRequestClean, toScenarioBProductRequestPayload} from './scenario-b-risk-dataset.js';
 import {
   FANOUT_CONCURRENCY_WIDTH, TABLE_TO_DATASET_KEY,
@@ -19,9 +23,6 @@ import {
 } from './scenario-b-risk-oracle.js';
 import {SCENARIO_B_PLPGSQL_INVOKE_SQL, SCENARIO_B_STAGE_PUSHDOWN_SQL} from '../scenarios/tidb-scenario-b-decision-journey.js';
 const SHA256_PREFIXED_PATTERN = /^sha256:[0-9a-f]{64}$/u;
-const LAGRANGE_DEPLOY_SERVICE_ORDER = objectFreeze([
-  'related-account-risk', 'device-risk', 'merchant-risk', 'account-risk',
-]);
 function parseStageAggregateRow(stageName, entityId, row) {
   if (!row || typeof row !== 'object') {
     throw new Error(`Stage "${stageName}" query returned no aggregate row for ${entityId}`);
@@ -85,6 +86,18 @@ async function executeAppCoordinatorPushdownDecision({
     return typeof executeSlotSql === 'function' ?
       executeSlotSql(slotIndex, sql, params) : executeSql(sql, params);
   };
+  if (isV2DynamicRequest(cleanReq)) {
+    const {concurrencyMode, decision, stageSpans} = await executeDynamicInvestigationWorkflow({
+      readStageWithLinks: (s, id, slot, cut) =>
+        runStageRowsScanQuery(countedSlotSql, extractRowsArray, dialect, s, id, slot, cut),
+      request: cleanReq,
+    });
+    return attachExecutionProvenance(decision, {
+      targetId, adapterId, executionMode: SCENARIO_B_EXECUTION_MODE.APP_COORDINATOR,
+      request: cleanReq, executedProductStatementsCount: statementsExecuted,
+      concurrencyMode, stageSpans, preloadVerified,
+    });
+  }
   const {actualGraphShape, concurrencyMode, stages, stageSpans} =
     await runFourShapeStageWorkflow(cleanReq, (stageName, entityId, slotIndex) =>
       runStagePushdownQuery(countedSlotSql, dialect, stageName, entityId, slotIndex));
@@ -101,6 +114,22 @@ async function executeServerFunctionDecision({
 }) {
   const cleanReq = toScenarioBProductRequestPayload(request);
   assertScenarioBProductRequestClean(cleanReq);
+  if (isV2DynamicRequest(cleanReq)) {
+    let stmts = 0;
+    const {concurrencyMode, decision, stageSpans} = await executeDynamicInvestigationWorkflow({
+      readStageWithLinks: (s, id, slot, cut) =>
+        runStageRowsScanQuery((_s, sql, p) => {
+          stmts += 1;
+          return executeSql(sql, p);
+        }, extractRowsArray, 'pg', s, id, slot, cut),
+      request: cleanReq,
+    });
+    return attachExecutionProvenance(decision, {
+      targetId, adapterId, executionMode: SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE,
+      request: cleanReq, executedProductStatementsCount: stmts,
+      concurrencyMode, stageSpans, preloadVerified,
+    });
+  }
   const startedAtMs = performance.now();
   const raw = await executeSql(SCENARIO_B_PLPGSQL_INVOKE_SQL, [
     cleanReq.requestId, cleanReq.accountId, cleanReq.merchantId,
@@ -192,6 +221,29 @@ async function executeValkeyPreloadDecision({
     );
   }
   let cacheOps = 0;
+  if (isV2DynamicRequest(cleanReq)) {
+    const {concurrencyMode, decision, stageSpans} = await executeDynamicInvestigationWorkflow({
+      readStageWithLinks: async (stageName, entityId, slotIndex = 0, cutoffSec) => {
+        const startedAtMs = performance.now();
+        cacheOps += 1;
+        const events = await readValkeyStageList(valkeyPool, slotIndex, stageName, entityId);
+        const endedAtMs = performance.now();
+        const reduced = verifyAndAggregateV2StageRows(stageName, entityId, events, cutoffSec);
+        return {
+          discoveredLinks: reduced.discoveredLinks,
+          span: objectFreeze({stageName, entityId, slotIndex, startedAtMs, endedAtMs}),
+          stage: reduced.stage,
+        };
+      },
+      request: cleanReq,
+    });
+    return attachExecutionProvenance(decision, {
+      targetId, adapterId, executionMode: SCENARIO_B_EXECUTION_MODE.APP_COORDINATOR,
+      request: cleanReq, executedProductStatementsCount: cacheOps,
+      concurrencyMode, stageSpans, preloadVerified: valkeyPreloadState.verified === true,
+      preloadMode: valkeyPreloadState.mode,
+    });
+  }
   const {actualGraphShape, concurrencyMode, stages, stageSpans} =
     await runFourShapeStageWorkflow(cleanReq, async (stageName, entityId, slotIndex = 0) => {
       const startedAtMs = performance.now();
@@ -211,7 +263,10 @@ async function executeValkeyPreloadDecision({
     preloadMode: valkeyPreloadState.mode,
   });
 }
-function expectedStageCountForShape(shape) {
+function expectedStageCountForShape(shape, svcResponse = null) {
+  if (typeof svcResponse?.visitedStageCount === 'number' && svcResponse.visitedStageCount >= 1) {
+    return svcResponse.visitedStageCount;
+  }
   if (shape === 'local-only') return 1;
   if (shape === 'one-remote-stage') return 2;
   if (shape === 'sequential') return 3;
@@ -261,9 +316,9 @@ function extractFanOutStats(meta) {
     ),
   };
 }
-function assertColocatedStageExecs(meta, actualGraphShape) {
+function assertColocatedStageExecs(meta, actualGraphShape, svcResponse = null) {
   const stageExecs = meta.stageExecutions || meta.stageSpans;
-  const expectedStages = expectedStageCountForShape(actualGraphShape);
+  const expectedStages = expectedStageCountForShape(actualGraphShape, svcResponse);
   if (!Array.isArray(stageExecs) || stageExecs.length !== expectedStages) {
     throw createTypedError(
       'COMPILED_RISK_SERVICE_MISSING',
@@ -275,7 +330,7 @@ function assertColocatedStageExecs(meta, actualGraphShape) {
 function validateColocatedServiceResponse(svcResponse, config, targetId) {
   const meta = requireColocatedMeta(svcResponse, config, targetId);
   assertCompiledDigests(meta, config, targetId);
-  const stageExecs = assertColocatedStageExecs(meta, svcResponse?.actualGraphShape);
+  const stageExecs = assertColocatedStageExecs(meta, svcResponse?.actualGraphShape, svcResponse);
   const {maxConcurrentInFlight, overlappingExecutionProven} = extractFanOutStats(meta);
   if (svcResponse.actualGraphShape === 'fan-out' &&
       (maxConcurrentInFlight < FANOUT_CONCURRENCY_WIDTH || !overlappingExecutionProven)) {
@@ -396,7 +451,8 @@ function buildExecutionProvenanceRecord(meta, serializedBytes) {
 }
 function attachExecutionProvenance(decision, meta) {
   const payload = {
-    requestId: decision.requestId, actualGraphShape: decision.actualGraphShape,
+    requestId: decision.requestId, ...optionalV2DecisionFields(decision),
+    actualGraphShape: decision.actualGraphShape,
     decision: decision.decision, totalScoreBps: decision.totalScoreBps,
     sequentialRemoteRounds: decision.sequentialRemoteRounds,
     totalRowsScanned: decision.totalRowsScanned, totalBytesScanned: decision.totalBytesScanned,
@@ -407,6 +463,11 @@ function attachExecutionProvenance(decision, meta) {
   Object.defineProperty(payload, 'stages', {
     value: decision.stages, enumerable: false, configurable: false, writable: false,
   });
+  if (decision.investigationTrace) {
+    Object.defineProperty(payload, 'investigationTrace', {
+      value: decision.investigationTrace, enumerable: false, configurable: false, writable: false,
+    });
+  }
   if (meta.executionMetadata) {
     Object.defineProperty(payload, 'executionMetadata', {
       value: meta.executionMetadata, enumerable: false, configurable: false, writable: false,
@@ -417,99 +478,6 @@ function attachExecutionProvenance(decision, meta) {
     enumerable: false, configurable: false, writable: false,
   });
   return objectFreeze(payload);
-}
-
-async function deployLagrangeServicePackageOverPgWire(executeSql, compiled, serviceName) {
-  const pkg = compiled.packages[serviceName];
-  const manifest = pkg.records.manifest;
-  const componentBytes = Buffer.from(compiled.componentBytes);
-  const payloadDigest = `sha256:${createHash('sha256').update(componentBytes).digest('hex')}`;
-  const manifestDigest = sha256Json(canonicalJson(manifest));
-  await executeSql('PUBLISH SERVICE ARTIFACT $1', [JSON.stringify({
-    artifact_digest: compiled.artifactDigest, bytes: componentBytes.toString('base64'),
-    manifest, media_type: manifest.artifact?.media_type || 'application/wasm',
-    payload_digest: payloadDigest, total_size: componentBytes.byteLength,
-  })]);
-  const installed = await executeSql('INSTALL SERVICE $1', [JSON.stringify({
-    config: {}, idempotency_key: `scenario-b-install-${serviceName}`, manifest,
-  })]);
-  const packageId = extractRowsArray(installed)[0]?.package_id ||
-    deriveTenantPackageId(manifest, 'default');
-  for (const binding of pkg.records.bindings) {
-    await executeSql('CREATE BINDING $1', [JSON.stringify({
-      budgets: binding.budgets, name: binding.name,
-      schema_version: binding.schema_version, source: binding.source,
-      target: {...binding.target, package_id: packageId},
-    })]);
-  }
-  const policied = new Set();
-  for (const policy of pkg.records.accessPolicies) {
-    await executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify(policy)]);
-    policied.add(policy.binding_name);
-  }
-  for (const binding of pkg.records.bindings) {
-    if (binding.source?.kind === 'request' && !policied.has(binding.name)) {
-      await executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
-        binding_name: binding.name, calls: [], schema_version: 2, tables: [],
-      })]);
-    }
-  }
-  return {artifactDigest: compiled.artifactDigest, manifestDigest, packageId, serviceName};
-}
-
-async function deployAndAwaitLagrangeHttpServices(executeSql, httpClients) {
-  try {
-    const compiled = await compileScenarioBRiskDecisionService();
-    let accountRegistration = null;
-    for (const serviceName of LAGRANGE_DEPLOY_SERVICE_ORDER) {
-      const reg = await deployLagrangeServicePackageOverPgWire(executeSql, compiled, serviceName);
-      if (serviceName === 'account-risk') accountRegistration = reg;
-    }
-    for (const httpClient of httpClients) {
-      const res = await httpClient.getJson('/risk/health');
-      if (res?.json?.ok !== true) {
-        throw new Error(`Unhealthy /risk/health response: ${JSON.stringify(res?.json)}`);
-      }
-    }
-    return accountRegistration;
-  } catch (err) {
-    throw createTypedError(
-      'COMPILED_RISK_SERVICE_MISSING',
-      `Lagrange compiled service deployment / HTTP health check failed: ${String(err?.message || err)}`,
-    );
-  }
-}
-
-function buildLagrangeHttpServiceResponse(parsed, startedAtMs, endedAtMs, registration, req) {
-  const stageKeys = Object.keys(parsed.stageDigests || {});
-  const stageSpans = arrayMap(stageKeys, (stageName, idx) => objectFreeze({
-    stageName, serviceName: `${stageName}-risk`, entityId: req.accountId,
-    slotIndex: idx === 0 ? 0 : idx - 1,
-    startedAtMs, endedAtMs, completedAtMs: endedAtMs, pagesReadTotal: 1,
-  }));
-  const isFanOut = parsed.actualGraphShape === 'fan-out';
-  const fanOutMaxInFlight = Number(
-    parsed.execution?.fanOutMaxInFlight ?? (isFanOut ? FANOUT_CONCURRENCY_WIDTH : 1),
-  );
-  const overlappingExecutionProven = isFanOut && fanOutMaxInFlight >= FANOUT_CONCURRENCY_WIDTH;
-  const meta = objectFreeze({
-    artifactDigest: registration.artifactDigest,
-    compiledServiceArtifactDigest: registration.artifactDigest,
-    compiledServiceManifestDigest: registration.manifestDigest,
-    compiledServicePackageId: registration.packageId,
-    manifestDigest: registration.manifestDigest, packageId: registration.packageId,
-    executedProductStatementsCount: 1,
-    executionMode: SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
-    fanOutConcurrent: overlappingExecutionProven, fanOutMaxInFlight,
-    overlappingExecutionProven, servicesInvoked: arrayMap(stageKeys, (s) => `${s}-risk`),
-    stageExecutions: stageSpans, stageSpans,
-  });
-  const out = {...parsed};
-  Object.defineProperties(out, {
-    executionMetadata: {enumerable: false, value: meta},
-    executionProvenance: {enumerable: false, value: meta},
-  });
-  return objectFreeze(out);
 }
 
 function resolveConnectionParams(endpoint, credentials, databaseName, isMysql) {
@@ -716,17 +684,19 @@ async function createScenarioBTargetAdapter({
           if (typeof hc.connect === 'function') await hc.connect();
           httpClients.push(hc);
         }
-        const registration = await deployAndAwaitLagrangeHttpServices(executeAdminSql, httpClients);
+        const registration = await deployAndAwaitLagrangeHttpServices(
+          executeAdminSql, extractRowsArray, createTypedError, httpClients,
+        );
         let rr = 0;
         activeHttpInvoker = async (cleanReq) => {
           const hc = httpClients[rr % httpClients.length];
           rr += 1;
           const startedAtMs = performance.now();
-          const res = await hc.postJson('/risk/decision', {
-            requestId: cleanReq.requestId, accountId: cleanReq.accountId,
-            merchantId: cleanReq.merchantId, deviceId: cleanReq.deviceId,
-            relatedAccountId: cleanReq.relatedAccountId, amountCents: cleanReq.amountCents,
-          }, {'idempotency-key': cleanReq.idempotencyKey});
+          const res = await hc.postJson(
+            '/risk/decision',
+            buildLagrangeHttpDecisionBody(cleanReq),
+            {'idempotency-key': cleanReq.idempotencyKey},
+          );
           const endedAtMs = performance.now();
           return buildLagrangeHttpServiceResponse(
             res.json, startedAtMs, endedAtMs, registration, cleanReq,

@@ -2,13 +2,14 @@ import {createHash} from 'node:crypto';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {benchmarkCanonicalDigest} from './benchmark-operation-outcome.js';
 import {SCENARIO_B_TARGET_ID} from './scenario-b-configuration-registry.js';
+import {SCENARIO_B_WORKLOAD_VERSION} from './scenario-b-dynamic-investigation-dataset.js';
 import {
-  SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL,
-  SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
-  SCENARIO_B_DDL_STATEMENTS,
-  SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
+  evaluateScenarioBDynamicInvestigationOracle, verifyScenarioBDynamicInvestigationResult,
+} from './scenario-b-dynamic-investigation-oracle.js';
+import {
+  SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL, SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
+  SCENARIO_B_DDL_STATEMENTS, SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
 } from '../scenarios/tidb-scenario-b-decision-journey.js';
-
 const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayFind = Function.call.bind(Array.prototype.find);
@@ -19,7 +20,6 @@ const numberToFixed = Function.call.bind(Number.prototype.toFixed);
 const stringReplace = Function.call.bind(String.prototype.replace);
 const objectFreeze = Object.freeze;
 const objectKeys = Object.keys;
-
 export const SCENARIO_B_DECISION_OUTCOME = objectFreeze({
   APPROVE: 'APPROVE', REVIEW: 'REVIEW', BLOCK: 'BLOCK',
 });
@@ -35,19 +35,15 @@ const TEST_DECODING_INSERT_PATTERN =
   /^table\s+(?:[A-Za-z0-9_]+\.)?([A-Za-z0-9_]+):\s+INSERT:\s+(.+)$/u;
 const TEST_DECODING_COL_PATTERN =
   /([A-Za-z0-9_]+)\[[^\]]+\]:(?:'((?:[^']|'')*)'|([^\s]+))/gu;
-
 export const TABLE_TO_DATASET_KEY = objectFreeze([
   ['accounts', 'accounts'], ['account_events', 'accountEvents'],
   ['merchants', 'merchants'], ['merchant_events', 'merchantEvents'],
   ['devices', 'devices'], ['device_events', 'deviceEvents'],
   ['related_accounts', 'relatedAccounts'], ['related_account_events', 'relatedAccountEvents'],
 ]);
-
 const COMMON_EVENT_COLS = [
-  ['risk_points', 'riskPoints', 'number'],
-  ['payload_checksum', 'payloadChecksum', 'number'],
-  ['event_payload', 'eventPayload', 'string'],
-  ['byte_size', 'byteSize', 'number'],
+  ['risk_points', 'riskPoints', 'number'], ['payload_checksum', 'payloadChecksum', 'number'],
+  ['event_payload', 'eventPayload', 'string'], ['byte_size', 'byteSize', 'number'],
 ];
 
 const TABLE_READBACK_SPECS = objectFreeze([
@@ -575,6 +571,11 @@ export function buildScenarioBDecisionFromStages(requestId, actualGraphShape, st
   return objectFreeze(result);
 }
 export function evaluateScenarioBRequestOracle(dataset, request) {
+  if (dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+      request?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+      !request?.merchantId) {
+    return evaluateScenarioBDynamicInvestigationOracle(dataset, request);
+  }
   const accountStage = reduceScenarioBEntityStage(dataset, 'account', request.accountId);
   let actualGraphShape;
   let stages;
@@ -584,8 +585,7 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
   } else if (accountStage.scoreBps >= 5000 && accountStage.crossEntityAlertCount > 0) {
     actualGraphShape = 'fan-out';
     stages = [
-      accountStage,
-      reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId),
+      accountStage, reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId),
       reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
       reduceScenarioBEntityStage(dataset, 'related-account', request.relatedAccountId),
     ];
@@ -594,8 +594,7 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
     if (merchantStage.scoreBps >= 2000) {
       actualGraphShape = 'sequential';
       stages = [
-        accountStage, merchantStage,
-        reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
+        accountStage, merchantStage, reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
       ];
     } else {
       actualGraphShape = 'one-remote-stage';
@@ -625,8 +624,7 @@ function verifyExactStageDigests(expectedDigests, observedDigests) {
     }
     if (expectedDigests[stageKey] !== observedDigests[stageKey]) {
       throw new Error(
-        `stageDigests[${stageKey}] mismatch: expected ${expectedDigests[stageKey]}, ` +
-          `got ${observedDigests[stageKey]}`,
+        `stageDigests[${stageKey}] mismatch: expected ${expectedDigests[stageKey]}, got ${observedDigests[stageKey]}`,
       );
     }
   }
@@ -637,6 +635,9 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
   }
   if (!observedResult || typeof observedResult !== 'object') {
     throw new Error('observedResult must be an object');
+  }
+  if (oracleExpected.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION) {
+    verifyScenarioBDynamicInvestigationResult(oracleExpected, observedResult);
   }
   const matchFields = ['requestId', 'actualGraphShape', 'decision', 'totalScoreBps', 'oracleDigest'];
   for (let i = 0; i < matchFields.length; i += 1) {
@@ -649,20 +650,20 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
   const actualSerializedBytes = Buffer.byteLength(JSON.stringify(observedResult), 'utf8');
   if (actualSerializedBytes > SCENARIO_B_MAX_DECISION_BYTES) {
     throw new Error(
-      `Serialized response byte length (${actualSerializedBytes}) exceeds ` +
-        `1 KiB limit (${SCENARIO_B_MAX_DECISION_BYTES})`,
+      `Serialized response byte length (${actualSerializedBytes}) exceeds 1 KiB limit (${SCENARIO_B_MAX_DECISION_BYTES})`,
     );
   }
   if (typeof observedResult.decisionBytes !== 'number' ||
       observedResult.decisionBytes <= 0 ||
       observedResult.decisionBytes > SCENARIO_B_MAX_DECISION_BYTES) {
-    throw new Error(
-      `decisionBytes exceeds limit ${SCENARIO_B_MAX_DECISION_BYTES}: ` +
-        `got ${observedResult.decisionBytes}`,
-    );
+    throw new Error(`decisionBytes exceeds limit ${SCENARIO_B_MAX_DECISION_BYTES}: got ${observedResult.decisionBytes}`);
   }
   return true;
 }
+export {
+  evaluateScenarioBDynamicInvestigationOracle,
+  verifyScenarioBDynamicInvestigationResult,
+};
 function percentile(sortedNums, p) {
   if (!sortedNums || sortedNums.length === 0) return 0;
   const rank = p > 1 ? p / 100 : p;
