@@ -44,7 +44,7 @@ import {
   SCENARIO_B_RISK_SERVICE_NAMES,
   compileScenarioBRiskDecisionService,
   createScenarioBCompiledServiceHarness,
-} from '../../src/service/scenario-b-risk-decision-service.js';
+} from '../../examples/scenario-b-risk-decision/scenario-b-service-harness.js';
 
 const TOOLCHAIN_TIMEOUT_MS = 180000;
 t.setTimeout(TOOLCHAIN_TIMEOUT_MS);

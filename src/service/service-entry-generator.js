@@ -41,14 +41,21 @@ function entrySource(moduleSpecifier) {
  */
 import {callBinding} from 'lagrange:cell/context';
 import {emit} from 'lagrange:cell/call-context';
+
 import service from ${JSON.stringify(moduleSpecifier)};
 
 const AUTHORING_DESCRIPTOR_KIND = Object.freeze({
   DISTRIBUTED_OPERATION: 'distributed_operation',
   REQUEST_HANDLER: 'request_handler',
 });
-const HTTP_STATUS = Object.freeze({NOT_FOUND: 404, OK: 200});
-const JSON_HEADERS = Object.freeze([Object.freeze(['content-type', 'application/json'])]);
+
+const HTTP_STATUS = Object.freeze({
+  NOT_FOUND: 404,
+  OK: 200,
+});
+const JSON_HEADERS = Object.freeze([
+  Object.freeze(['content-type', 'application/json']),
+]);
 const ROUTE_NOT_FOUND_CODE = 'route_not_found';
 const UNDECLARED_OPERATION_CODE = 'undeclared_operation';
 const CALL_BINDING_INFIX = '--call--';
@@ -56,10 +63,15 @@ const CAMEL_TO_KEBAB_BOUNDARY = /([a-z0-9])([A-Z])/gu;
 const KEBAB_BOUNDARY_REPLACEMENT = '$1-$2';
 const SINGLE_DISTRIBUTED_OPERATION_MESSAGE =
   'the pre-v2 bridge requires exactly one distributed operation';
-const CELL_VALUE_TAG = Object.freeze({INTEGER: 'integer', NULL: 'null-value'});
+const CELL_VALUE_TAG = Object.freeze({
+  INTEGER: 'integer',
+  NULL: 'null-value',
+});
 
 function generatedCallBindingName(serviceName, operationId) {
-  const kebabId = operationId.replace(CAMEL_TO_KEBAB_BOUNDARY, KEBAB_BOUNDARY_REPLACEMENT).toLowerCase();
+  const kebabId = operationId
+    .replace(CAMEL_TO_KEBAB_BOUNDARY, KEBAB_BOUNDARY_REPLACEMENT)
+    .toLowerCase();
   return \`\${serviceName}\${CALL_BINDING_INFIX}\${kebabId}\`;
 }
 
@@ -70,9 +82,10 @@ function routeKey(method, path) {
 const OPERATION_ID_BY_DESCRIPTOR = (() => {
   const byDescriptor = new Map();
   for (const [operationId, descriptor] of Object.entries(service.operations)) {
-    if (descriptor.kind === AUTHORING_DESCRIPTOR_KIND.DISTRIBUTED_OPERATION) {
-      byDescriptor.set(descriptor, operationId);
+    if (descriptor.kind !== AUTHORING_DESCRIPTOR_KIND.DISTRIBUTED_OPERATION) {
+      continue;
     }
+    byDescriptor.set(descriptor, operationId);
   }
   return byDescriptor;
 })();
@@ -80,21 +93,26 @@ const OPERATION_ID_BY_DESCRIPTOR = (() => {
 const DISPATCH_TABLE = (() => {
   const table = new Map();
   for (const handler of Object.values(service.handlers)) {
-    if (handler.kind === AUTHORING_DESCRIPTOR_KIND.REQUEST_HANDLER) {
-      table.set(routeKey(handler.method, handler.path), handler);
-    }
+    if (handler.kind !== AUTHORING_DESCRIPTOR_KIND.REQUEST_HANDLER) continue;
+    table.set(routeKey(handler.method, handler.path), handler);
   }
   return table;
 })();
 
 const DISTRIBUTED_OPERATION = (() => {
   const descriptors = [...OPERATION_ID_BY_DESCRIPTOR.keys()];
-  if (descriptors.length !== 1) throw new Error(SINGLE_DISTRIBUTED_OPERATION_MESSAGE);
+  if (descriptors.length !== 1) {
+    throw new Error(SINGLE_DISTRIBUTED_OPERATION_MESSAGE);
+  }
   return descriptors[0];
 })();
 
 function jsonResponse(value, status = HTTP_STATUS.OK) {
-  return {body: JSON.stringify(value), headers: JSON_HEADERS, status};
+  return {
+    body: JSON.stringify(value),
+    headers: JSON_HEADERS,
+    status,
+  };
 }
 
 function createHandlerContext(handler) {
@@ -105,11 +123,15 @@ function createHandlerContext(handler) {
       if (typeof operationRef === 'string') {
         bindingName = operationRef;
       } else {
-        if (!declared.has(operationRef)) throw new Error(UNDECLARED_OPERATION_CODE);
+        if (!declared.has(operationRef)) {
+          throw new Error(UNDECLARED_OPERATION_CODE);
+        }
         bindingName = generatedCallBindingName(
           service.name, OPERATION_ID_BY_DESCRIPTOR.get(operationRef));
       }
-      return JSON.parse(callBinding(bindingName, JSON.stringify(callArguments)));
+      return JSON.parse(
+        callBinding(bindingName, JSON.stringify(callArguments)),
+      );
     },
     json: jsonResponse,
   };
@@ -120,10 +142,14 @@ export function handleRequest(requestJson) {
   const handler = DISPATCH_TABLE.get(routeKey(request.method, request.path));
   if (!handler) {
     return JSON.stringify(jsonResponse({
-      code: ROUTE_NOT_FOUND_CODE, method: request.method, path: request.path,
+      code: ROUTE_NOT_FOUND_CODE,
+      method: request.method,
+      path: request.path,
     }, HTTP_STATUS.NOT_FOUND));
   }
-  return JSON.stringify(handler.handle(request, createHandlerContext(handler)));
+  return JSON.stringify(
+    handler.handle(request, createHandlerContext(handler)),
+  );
 }
 
 function plainColumnValue(value) {
@@ -134,7 +160,9 @@ function plainColumnValue(value) {
 
 function plainRow(row) {
   const record = {};
-  for (const column of row.columns) record[column.name] = plainColumnValue(column.val);
+  for (const column of row.columns) {
+    record[column.name] = plainColumnValue(column.val);
+  }
   return record;
 }
 
@@ -147,8 +175,12 @@ export function run(batch, argumentsJson) {
 }
 
 export function reduce(partials, argumentsJson) {
-  const decoded = partials.map(([key, partialJson]) => [key, JSON.parse(partialJson)]);
-  return JSON.stringify(DISTRIBUTED_OPERATION.reduce(decoded, JSON.parse(argumentsJson)));
+  const decoded = partials.map(
+    ([key, partialJson]) => [key, JSON.parse(partialJson)],
+  );
+  return JSON.stringify(DISTRIBUTED_OPERATION.reduce(
+    decoded, JSON.parse(argumentsJson),
+  ));
 }
 `;
 }
@@ -180,13 +212,8 @@ const UNSUPPORTED_CONCURRENCY_CODE = 'unsupported_concurrency';
 const UNFINISHED_CHILD_WORK_CODE = 'unfinished_child_work';
 const CALL_SETTLE_MICROTASK_TURNS = 8;
 const BODY_FORBIDDEN_STATUSES = new Set([101, 204, 205, 304]);
-const HTTP_STATUS = Object.freeze({
-  NOT_FOUND: 404,
-  OK: 200,
-});
-const JSON_HEADERS = Object.freeze([
-  Object.freeze(['content-type', 'application/json']),
-]);
+const HTTP_STATUS = Object.freeze({NOT_FOUND: 404, OK: 200});
+const JSON_HEADERS = Object.freeze([Object.freeze(['content-type', 'application/json'])]);
 const UNKNOWN_HANDLER_CODE = 'unknown_handler_id';
 const UNKNOWN_OPERATION_CODE = 'unknown_operation_id';
 const ROUTE_NOT_FOUND_CODE = 'route_not_found';
@@ -196,10 +223,7 @@ const FANOUT_BINDING_SENTINEL = 'lagrange--call--fan-out';
 const CALL_BINDING_INFIX = '--call--';
 const CAMEL_TO_KEBAB_BOUNDARY = /([a-z0-9])([A-Z])/gu;
 const KEBAB_BOUNDARY_REPLACEMENT = '$1-$2';
-const CELL_VALUE_TAG = Object.freeze({
-  INTEGER: 'integer',
-  NULL: 'null-value',
-});
+const CELL_VALUE_TAG = Object.freeze({INTEGER: 'integer', NULL: 'null-value'});
 
 function generatedCallBindingName(serviceName, operationId) {
   const kebabId = operationId

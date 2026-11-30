@@ -147,7 +147,9 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
   ),
 });
 
-const EXAMPLE_SERVICE_PATH = fileURLToPath(new URL('./lagrange.service.js', import.meta.url));
+function resolveExampleServicePath() {
+  return fileURLToPath(new URL('./lagrange.service.js', import.meta.url));
+}
 
 function sha256Prefixed(input) {
   return `sha256:${createHash(SHA256_ALGORITHM).update(input).digest(HEX_ENCODING)}`;
@@ -191,7 +193,7 @@ async function compileScenarioBRiskDecisionService(options = {}) {
       const entryPath = path.join(buildDir, 'generated-entry.js');
       const componentPath = path.join(buildDir, 'scenario-b.component.wasm');
       await emitServiceEntry({
-        moduleSpecifier: EXAMPLE_SERVICE_PATH,
+        moduleSpecifier: resolveExampleServicePath(),
         outputPath: entryPath,
         world: SERVICE_WORLD_V2,
       });

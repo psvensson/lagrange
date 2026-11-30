@@ -26,7 +26,7 @@ import {
 } from '../../test/distributed/harness/scenario-b-risk-oracle.js';
 import {
   createScenarioBCompiledServiceHarness,
-} from '../../src/service/scenario-b-risk-decision-service.js';
+} from './scenario-b-service-harness.js';
 
 async function runScenarioBRiskDecisionExample(options = {}) {
   const dataset = generateScenarioBRiskDataset({

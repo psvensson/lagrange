@@ -119,6 +119,7 @@ function createLocalShell({images = [], sshKey = '', runtimeOwner = ''} = {}) {
   const env = {...process.env, PATH: `${bin}:${process.env.PATH}`,
     DOCKER_SHIM_IMAGES: arrayJoin(images, ','), CHOWN_SHIM_LOG: chownLog,
     SSH_SHIM_LOG: sshLog, SSH_SHIM_KEY: sshKey, npm_config_cache: cache,
+    npm_config_loglevel: 'notice',
     npm_config_audit: 'false', npm_config_fund: 'false',
     npm_config_update_notifier: 'false',
     ...(runtimeOwner ? {SHIM_CONTAINER_STAT_DIR: containerStat, SHIM_RUNTIME_OWNER: runtimeOwner,

@@ -49,7 +49,6 @@ documentClass: generated
 - [request-cell-http-authenticator.js](request-cell-http-authenticator.js) - No leading comment; first export: createRequestCellBasicAuthenticator. (importers: one)
 - [request-cell-routing-contract.js](request-cell-routing-contract.js) - No leading comment; first export: BODY_FORBIDDEN_STATUSES. (importers: hub)
 - [request-cell-routing-surface.js](request-cell-routing-surface.js) - No leading comment; first export: createRequestCellRoutingSurface. (importers: one)
-- [scenario-b-risk-decision-service.js](scenario-b-risk-decision-service.js) - Public service entrypoint re-exporting Scenario B (`tidb-distributed-risk-decision`) compiled risk-decision service... (importers: few)
 - [service-component-build.js](service-component-build.js) - The single build-time componentize owner for code-first services. (importers: many)
 - [service-consensus-bootstrap.js](service-consensus-bootstrap.js) - ServiceLifecycleManager's physical continuation of its one retained CREATE. (importers: many)
 - [service-consensus-creation-intent.js](service-consensus-creation-intent.js) - ServiceLifecycleManager's original-intent handoff. (importers: many)
