@@ -852,7 +852,7 @@ then qualify the full Scenario B comparison against that supported contract.
 | RM-2.0-multi-stage-execution | Multi-stage plans and streaming exchange | 🔲 | Streaming exchange, backpressure, deeper composition and concurrent invocations on one Cell through existing owners; 0.5 bounded call input remains a prerequisite. |
 | RM-2.0-planner-pushdown | Planner-initiated execution and richer SDKs | 🔲 | Query-planner pushdown and richer typed/generated operation handles across WASM and native providers. |
 | RM-2.0-cost-based-planning | Statistics and cost-based access planning | 🔲 | Cardinality estimates, cost-based optimizer/index selection, index intersection/union and bitmap-style plans, hints and index advisor tooling. The conservative Queryable Core planner completed in 0.5 remains the correctness foundation. |
-| RM-2.0-scenario-b-comparison | Complete Scenario B comparison | 🔲 | Full compute-at-data comparison using the approved workload and equivalent declared semantics; early evidence does not substitute for this complete acceptance. Scope: `solve/epics/comparative-workload-efficiency-evidence.md`. |
+| RM-2.0-scenario-b-comparison | Complete Scenario B comparison | 🔲 | Full compute-at-data comparison using the approved workload and equivalent declared semantics; early evidence does not substitute for this complete acceptance. Active research coordination: `solve/epics/scenario-b-nested-query-scaleout.md`; historical rationale: `solve/epics/comparative-workload-efficiency-evidence.md`. |
 
 ### 2. Advanced Provider and Placement Behavior
 
