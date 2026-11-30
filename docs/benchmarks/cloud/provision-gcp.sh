@@ -109,18 +109,35 @@ FIREWALL_ALLOW="${FIREWALL_ALLOW:-tcp:1-65535,udp:1-65535,icmp}"
 NETWORK_TAG="${CLUSTER_PREFIX}-node"
 FIREWALL_RULE="${CLUSTER_PREFIX}-internal"
 
-NODES=(
-  "${CLUSTER_PREFIX}-1"
-  "${CLUSTER_PREFIX}-2"
-  "${CLUSTER_PREFIX}-3"
-  "${CLUSTER_PREFIX}-4"
-  "${CLUSTER_PREFIX}-5"
-  "${CLUSTER_PREFIX}-6"
-)
+CLUSTER_VM_COUNT="${CLUSTER_VM_COUNT:-6}"
+case "${CLUSTER_VM_COUNT}" in
+  ''|*[!0-9]*)
+    usage "CLUSTER_VM_COUNT must be a whole number of VMs from 2 to 16 (cluster nodes + 1 dedicated client), got '${CLUSTER_VM_COUNT}'" ;;
+esac
+if [ "${CLUSTER_VM_COUNT}" -lt 2 ] || [ "${CLUSTER_VM_COUNT}" -gt 16 ]; then
+  usage "CLUSTER_VM_COUNT must be a whole number of VMs from 2 to 16 (cluster nodes + 1 dedicated client), got '${CLUSTER_VM_COUNT}'"
+fi
+CLUSTER_DATA_NODE_COUNT="$((CLUSTER_VM_COUNT - 1))"
+
+NODES=()
+NODE_INDEX_ALTERNATION=""
+for ((i = 1; i <= CLUSTER_VM_COUNT; i++)); do
+  NODES+=("${CLUSTER_PREFIX}-${i}")
+  if [ -z "${NODE_INDEX_ALTERNATION}" ]; then
+    NODE_INDEX_ALTERNATION="${i}"
+  else
+    NODE_INDEX_ALTERNATION="${NODE_INDEX_ALTERNATION}|${i}"
+  fi
+done
+if [ "${CLUSTER_VM_COUNT}" -eq 6 ]; then
+  INSTANCE_NAME_FILTER="name~^${CLUSTER_PREFIX}-[1-6]\$"
+else
+  INSTANCE_NAME_FILTER="name~^${CLUSTER_PREFIX}-(${NODE_INDEX_ALTERNATION})\$"
+fi
 
 campaign_instances() {
   gcloud compute instances list --project="${PROJECT_ID}" --zones="${ZONE}" \
-    --filter="name~^${CLUSTER_PREFIX}-[1-6]\$" --format='value(name)'
+    --filter="${INSTANCE_NAME_FILTER}" --format='value(name)'
 }
 
 firewall_rule_names() {
@@ -213,7 +230,7 @@ gcloud compute firewall-rules create "${FIREWALL_RULE}" \
   --allow="${FIREWALL_ALLOW}" \
   --source-tags="${NETWORK_TAG}" \
   --target-tags="${NETWORK_TAG}" \
-  --description="Intra-cluster traffic for Lagrange 5-node + 1-client comparative benchmarks"
+  --description="Intra-cluster traffic for Lagrange ${CLUSTER_DATA_NODE_COUNT}-node + 1-client comparative benchmarks"
 
 IMAGE_ARGS=(--image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}")
 
@@ -236,7 +253,7 @@ printf '%s\n' "${STARTUP_SCRIPT}" > "${TMP_META}"
 META_ARGS=(--metadata-from-file="startup-script=${TMP_META}"
   --metadata="ssh-keys=${SSH_USER}:${SSH_PUB_KEY}")
 
-echo "[gcp] Creating 6 identical benchmark VMs (${MACHINE_TYPE}) in ${ZONE}..."
+echo "[gcp] Creating ${CLUSTER_VM_COUNT} identical benchmark VMs (${MACHINE_TYPE}) in ${ZONE}..."
 gcloud compute instances create "${NODES[@]}" \
   --project="${PROJECT_ID}" \
   --zone="${ZONE}" \
@@ -270,7 +287,7 @@ done
 HOSTS_CSV="$(IFS=,; echo "${INTERNAL_IPS[*]}")"
 SSH_HOSTS_CSV="$(IFS=,; echo "${EXTERNAL_IPS[*]}")"
 echo ""
-echo "[gcp] 6-VM GCP benchmark cluster provisioned (5 cluster VMs + 1 dedicated client VM)."
+echo "[gcp] ${CLUSTER_VM_COUNT}-VM GCP benchmark cluster provisioned (${CLUSTER_DATA_NODE_COUNT} cluster VMs + 1 dedicated client VM)."
 echo "export HOSTS=\"${HOSTS_CSV}\""
 echo "export SSH_HOSTS=\"${SSH_HOSTS_CSV}\""
 echo "export SSH_USER=\"${SSH_USER}\""

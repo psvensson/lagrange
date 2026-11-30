@@ -94,6 +94,21 @@ async function deployLagrangeFiveNodeCluster(input) {
   };
 }
 
+async function deployLagrangeSevenNodeCluster(input) {
+  const hosts = input.hosts.slice(0, 7);
+  if (hosts.length < 7) {
+    throw new Error(`Lagrange 7-node RF=3 arm needs 7 data hosts, got ${hosts.length}`);
+  }
+  const deployed = await deployLagrangeCluster({...input, hosts});
+  const config = getScenarioBConfiguration(SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3);
+  return {
+    ...deployed,
+    targetId: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
+    configurationId: config.configurationId,
+    replicationContract: config.replicationContract,
+  };
+}
+
 async function deployPostgresPlpgsqlCluster(targetId, input) {
   const baseTarget = targetId === SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY ?
     POSTGRES_TARGET.SINGLE : POSTGRES_TARGET.SYNC_HA;
@@ -656,6 +671,7 @@ export {
   deployCitusCluster,
   deployIgnite3Cluster,
   deployLagrangeFiveNodeCluster,
+  deployLagrangeSevenNodeCluster,
   deployPostgresPlpgsqlCluster,
   deployPostgresValkeyCluster,
   deployYugabyteDbCluster,

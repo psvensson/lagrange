@@ -65,6 +65,15 @@ import {
   SCENARIO_B_SEMANTIC_PROFILE_DIGEST,
   describeScenarioBWorkloadIdentity,
 } from './scenario-b-run.js';
+import {
+  COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
+  SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
+  SEVEN_NODE_BUDGET_REFUSAL,
+  SEVEN_NODE_CAMPAIGN_STAGE,
+  buildSevenNodeCampaignBudgetPreflight,
+  evaluateSevenNodeCampaignSpendAdmission,
+  verifyProjectScopedClusterCleanup,
+} from './scenario-b-seven-node-budget-preflight.js';
 
 const MANIFEST_SCHEMA = 'lagrange-comparative-campaign-manifest/v1';
 const SCENARIO_A = 'scenarioA';
@@ -473,29 +482,19 @@ function resolvePlanDigestsAndWorkload(profile, scenario) {
 function smokePlanOf(profile, systems) {
   const scenario = resolveScenarioOfProfile(profile);
   const {
-    datasetDigest,
-    workloadPlanDigest,
-    measurementPlanDigest,
-    semanticProfileId,
-    semanticProfileDigest,
-    effectiveWorkload,
+    datasetDigest, workloadPlanDigest, measurementPlanDigest,
+    semanticProfileId, semanticProfileDigest, effectiveWorkload,
   } = resolvePlanDigestsAndWorkload(profile, scenario);
   return {
-    sweepProfileId: null,
-    sweepPlanDigest: null,
+    sweepProfileId: null, sweepPlanDigest: null,
     executionOrder: SMOKE_EXECUTION_ORDER,
-    datasetDigest,
-    workloadPlanDigest,
-    measurementPlanDigest,
-    semanticProfileId,
-    semanticProfileDigest,
+    datasetDigest, workloadPlanDigest, measurementPlanDigest,
+    semanticProfileId, semanticProfileDigest,
     openLoopProfileId: OLTP_OPEN_LOOP_PROFILE.id,
     retryPolicyId: OLTP_PAIRED_RETRY_POLICY.id,
     workloadProfileId: profile.workloadProfileId,
-    systems,
-    profileClass: profile.profileClass,
-    slo: profile.slo,
-    workload: effectiveWorkload,
+    systems, profileClass: profile.profileClass,
+    slo: profile.slo, workload: effectiveWorkload,
     warmup: {
       operationsPerWorker: effectiveWorkload.warmupOperationsPerWorker,
       beforeMeasurement: true,
@@ -512,15 +511,9 @@ function runOf({campaignId, profile, targetId, offeredRatePerSec, repetition, or
   return {
     runId: `${campaignId}-r${stringPadStart(String(orderIndex + 1), RUN_ORDINAL_WIDTH, '0')}`,
     claimKey: `${targetId}/${scenario}/${profile.subkind}/${offeredRatePerSec}/${repetition}`,
-    targetId,
-    system: cfg.systemId,
-    scenario,
-    subkind: profile.subkind,
-    workloadSubkind: profile.workloadSubkind,
-    offeredRatePerSec,
-    repetition,
-    orderIndex,
-    freshDeployment: true,
+    targetId, system: cfg.systemId, scenario,
+    subkind: profile.subkind, workloadSubkind: profile.workloadSubkind,
+    offeredRatePerSec, repetition, orderIndex, freshDeployment: true,
   };
 }
 
@@ -766,15 +759,10 @@ function buildComparativeCampaignManifest({campaignId, profile, targets}) {
     plan = built.plan;
   }
   const body = {
-    schema: MANIFEST_SCHEMA,
-    campaignId,
-    profileId: profile.id,
-    comparable: profile.comparable,
-    runClass: profile.runClass,
+    schema: MANIFEST_SCHEMA, campaignId, profileId: profile.id,
+    comparable: profile.comparable, runClass: profile.runClass,
     campaignBudgetMinutes: profile.campaignBudgetMinutes,
-    targets: selected,
-    plan,
-    runs,
+    targets: selected, plan, runs,
   };
   return deepFreeze({...body, manifestDigest: digestCampaignManifest(body)});
 }
@@ -783,15 +771,22 @@ export {
   COMPARATIVE_CAPACITY_PROFILE,
   COMPARATIVE_RESEARCH_PROFILE,
   COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
+  COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
   COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
+  SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
+  SEVEN_NODE_BUDGET_REFUSAL,
+  SEVEN_NODE_CAMPAIGN_STAGE,
   STRATEGY_TRANSITION_KIND,
   buildComparativeCampaignManifest,
+  buildSevenNodeCampaignBudgetPreflight,
   canonicalJson,
   digestCampaignManifest,
+  evaluateSevenNodeCampaignSpendAdmission,
   researchProfileWithFormationWait,
   researchProfileWithProduct,
   researchProfileWithSession,
   researchReadinessBudget,
   scenarioBProfileForShape,
+  verifyProjectScopedClusterCleanup,
 };
