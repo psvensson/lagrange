@@ -126,6 +126,15 @@ records remain intact; successor work records the correction explicitly.
   by this adoption. Root owns the next pre-gate after corrections and evidence
   admission; later billable GCP provisioning still requires its actual authority.
 
+### Scenario B nested-query research follow-up
+
+The operator-selected seven-data-node RF=3 baseline and programmable nested
+partition-call investigation are coordinated by the new
+[Scenario B research epic](scenario-b-nested-query-scaleout.md). This is a separate 2.0 research
+work package; it consumes this owner's canonical comparison/admission chain and
+retains existing 0.5 scope and release obligations. The new proposals authorize
+no billable run and do not establish any completed product capability.
+
 ### Recovered comparison originals and immediate priority
 
 The operator requires a clean, independently verified candidate before smoke or

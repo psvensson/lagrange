@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-seven-node-paired-research-pilot",
+  "class": "product",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "After exact candidate approval and explicit operator approval of the frozen spend envelope, execute the seven-node native Lagrange nested-query workload and a strong equivalent TiDB/TiKV alternative through the same canonical open-loop measurement chain; establish actual partition-local multi-node execution, comparable semantics, resource/cost accounting and complete original evidence, reporting losses as readily as wins.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-seven-node-paired-research-pilot/evidence/receipt.json",
+      "requiredReceipts": [
+        "approved-frozen-budget-and-exact-candidate",
+        "seven-node-native-graph-and-oracle-parity",
+        "tidb-equivalent-native-or-app-path",
+        "paired-open-loop-outcomes-and-transport",
+        "actual-resource-cost-and-cleanup",
+        "independent-recompute-and-pilot-disposition"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-not-acceptance",
+      "statement": "Unsealed proposal only. Required receipts name genuine proof obligations. Reconcile current source and existing work, establish the real measuring red using canonical evidence owner before start, retain original evidence, record scope/authority and independently review exact candidate before land. Missing receipt is non-measuring; no fabricated red, sealedAt, or pass."
+    },
+    {
+      "id": "one-owner-no-fallback",
+      "statement": "ES6 only; use existing semantic owners, supported public path and canonical runner. No legacy callback resurrection, alternate decision path, synthetic evidence, fallback execution, weakening of sealed acceptance, or manual edits to derived publication. Bound systemic defects at first causal divergence."
+    },
+    {
+      "id": "cost-authority",
+      "statement": "No cloud creation, billable retry, or publication of claims is authorized by this planning record. A live cloud run needs explicit approved frozen spend envelope, exact source proof, provider expiry and verified closure."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Canonical comparison integration/evidence owner and local GCP operator; Q4 owns planning, not execution. Existing lab/GCP runner and publication chain only. Dependencies: Q1–Q4, composed review and applicable exact-candidate gates. Explicit operator approval for this specific cost, resources, duration and attempt count. If absent, record blocked authorization; continue independent offline work."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Stage first: one bounded Lagrange-only formation and nested execution preflight; then counterbalanced paired pilot if preflight passes. Preregister load, duration, seed, topology, equivalent durability/consistency, outcome metrics and stopping rule. Start at seven e2-standard-4 data VMs plus dedicated client for Lagrange; matched-total budget comparator can allocate resources differently. Measure actual observed graph depth/width, origin and node participation, bytes, per-node CPU/ELU, correctness and cost. No victory target, no p99/capacity claim from an undersampled smoke. Record unissued/failures and retain evidence even if it is slower."
+    },
+    {
+      "id": "existing-spec",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/requirements.md for workload, sequence, acceptance and evidence limits. Keep implementation, component proof, lab journey, pilot and full comparison claims distinct."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}
