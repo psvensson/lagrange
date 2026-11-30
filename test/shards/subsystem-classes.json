@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 234,
+    "distributed-harness": 235,
     "examples-e2e": 8,
     "pgwire-compat": 28,
     "placement-rebalance": 314,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-e97f6489",
+  "censusSize": 2907,
+  "digest": "fnv1a32-765a1204",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-81b57050",
+  "observationDigest": "fnv1a32-30223675",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1080,6 +1080,7 @@
     "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-live-product-qualification.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-certification.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-config.test.js": "distributed-harness",
@@ -9274,6 +9275,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -9295,6 +9297,7 @@
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -9336,6 +9339,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "package.json",
         "src/admin/admin-authoritative-repair-policy.js",
@@ -9352,6 +9356,7 @@
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -9395,6 +9400,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "package-lock.json",
         "package.json",
@@ -9417,6 +9423,7 @@
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -9453,6 +9460,7 @@
     "test/distributed/harness/__tests__/comparative-benchmark-revision-source.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "package.json",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -9460,7 +9468,8 @@
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js"
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js"
       ],
       "directories": [
         "src"
@@ -9472,6 +9481,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/topology/node-host-identity.js",
@@ -9483,6 +9493,7 @@
         "test/distributed/harness/benchmark-scenario-a-run.js",
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -9578,6 +9589,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -9600,6 +9612,7 @@
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -9636,12 +9649,14 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-manifest.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js"
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js"
       ],
       "directories": [
         "src"
@@ -9653,6 +9668,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/topology/node-host-identity.js",
@@ -9667,6 +9683,7 @@
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/comparative-coverage-manifest.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -9739,12 +9756,14 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-workload-call-site.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/run-benchmark-workload.js"
       ],
       "directories": [
@@ -10198,6 +10217,7 @@
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
         "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "docs/benchmarks/tidb-comparison-progress.html",
         "docs/benchmarks/tidb-comparison-progress.md",
@@ -10221,6 +10241,7 @@
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/comparative-benchmark-revision-source.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -10693,6 +10714,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/topology/node-host-identity.js",
@@ -10704,6 +10726,7 @@
         "test/distributed/harness/benchmark-scenario-a-run.js",
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -11086,6 +11109,7 @@
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
         "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/tidb-comparison-progress.html",
         "docs/benchmarks/tidb-comparison-progress.md",
         "docs/benchmarks/tidb-comparison-progress.svg",
@@ -11101,6 +11125,7 @@
         "test/distributed/harness/benchmark-scenario-a-run.js",
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",
@@ -11130,6 +11155,26 @@
         "data/tidb-comparison/forensic",
         "docs/benchmarks",
         "src"
+      ]
+    },
+    "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": {
+      "files": [
+        "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js"
+      ],
+      "directories": [
+        "src"
+      ],
+      "env": [
+        "PATH"
       ]
     },
     "test/distributed/harness/__tests__/scenario-b-live-product-qualification.test.js": {
@@ -11665,6 +11710,7 @@
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
         "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "docs/benchmarks/tidb-comparison-progress.html",
         "docs/benchmarks/tidb-comparison-progress.md",
@@ -11681,6 +11727,7 @@
         "test/distributed/harness/benchmark-scenario-a-run.js",
         "test/distributed/harness/benchmark-workload-dispatch.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/oltp-baseline-dataset.js",
         "test/distributed/harness/oltp-baseline-transaction-executor.js",
         "test/distributed/harness/oltp-baseline-workload.js",

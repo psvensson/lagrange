@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2524,
+    "unit": 2525,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-a4a5d5b4",
+  "censusSize": 2907,
+  "digest": "fnv1a32-6b992f11",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1061,6 +1061,7 @@
     "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": "unit",
+    "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-b-live-product-qualification.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-certification.test.js": "unit",
     "test/distributed/harness/__tests__/scenario-config.test.js": "unit",

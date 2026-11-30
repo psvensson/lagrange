@@ -41,8 +41,12 @@ import {
   COMPARATIVE_RESEARCH_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
   buildComparativeCampaignManifest,
+  buildSevenNodeCampaignBudgetPreflight,
   researchProfileWithProduct,
 } from '../../../test/distributed/harness/comparative-benchmark-campaign-manifest.js';
+import {
+  SCENARIO_B_TARGET_ID,
+} from '../../../test/distributed/harness/scenario-b-configuration-registry.js';
 import {
   beginDeploymentRoundTrip,
   campaignEvidenceDirOf,
@@ -673,6 +677,8 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
     hosts = gcpHosts(opts, dataHostCount);
   }
   const research = manifest.plan.profileClass === RESEARCH_PROFILE;
+  const sevenNode = manifest.targets.includes(SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3) ||
+    dataHostCount === 7;
   return {schema: PLAN_SCHEMA, executionTarget: opts.executionTarget,
     campaignId: manifest.campaignId, manifestDigest: manifest.manifestDigest,
     rawObservationsPath: opts.rawObservationsPath,
@@ -680,6 +686,9 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
       storageRoot: opts.storageRoot, substrate: dryRunSubstrate(opts, hosts),
       formationWaitSeconds: manifest.plan.formationWaitSeconds,
       ...(manifest.plan.product ? {product: manifest.plan.product} : {})} : {}),
+    ...(sevenNode ? {budgetPreflight: buildSevenNodeCampaignBudgetPreflight({
+      campaignId: manifest.campaignId, targets: manifest.targets,
+      executionTarget: opts.executionTarget})} : {}),
     hostSource: lab ? `registered lab inventory (${opts.fromRecordedFacts ?
       'recorded facts' : 'facts discovered now'})` :
       '--hosts (no infrastructure is created)',

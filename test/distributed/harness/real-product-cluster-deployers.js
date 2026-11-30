@@ -17,16 +17,17 @@ import {
   deployCitusCluster,
   deployIgnite3Cluster,
   deployLagrangeFiveNodeCluster,
+  deployLagrangeSevenNodeCluster,
   deployPostgresPlpgsqlCluster,
   deployPostgresValkeyCluster,
   deployYugabyteDbCluster,
 } from './scenario-b-cluster-deployers.js';
 import {
-  SCENARIO_B_CONFIGURATIONS,
+  SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS,
   SCENARIO_B_TARGET_ID,
 } from './scenario-b-configuration-registry.js';
 
-const COMPARATIVE_TARGET = Object.freeze({
+const COMPARATIVE_TARGET_BASE = {
   LAGRANGE: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
   LAGRANGE_5NODE_RF3: SCENARIO_B_TARGET_ID.LAGRANGE_5NODE_RF3,
   TIDB_TIKV: SCENARIO_B_TARGET_ID.TIDB_TIKV,
@@ -41,13 +42,20 @@ const COMPARATIVE_TARGET = Object.freeze({
   IGNITE3_COLOCATED_COMPUTE: SCENARIO_B_TARGET_ID.IGNITE3_COLOCATED_COMPUTE,
   PG_VALKEY_SYNC_WRITE_THROUGH: SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH,
   PG_VALKEY_ASYNC_STREAM: SCENARIO_B_TARGET_ID.PG_VALKEY_ASYNC_STREAM,
+};
+Object.defineProperty(COMPARATIVE_TARGET_BASE, 'LAGRANGE_7NODE_RF3', {
+  value: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
+  enumerable: false,
+  writable: false,
+  configurable: false,
 });
+const COMPARATIVE_TARGET = Object.freeze(COMPARATIVE_TARGET_BASE);
 
 // Data hosts each target places replicas on (one failure domain each), apart
 // from the load-generator host. Roles are recorded separately per deployment.
 const TARGET_DATA_HOSTS = Object.freeze(
   Object.fromEntries(
-    arrayMap(SCENARIO_B_CONFIGURATIONS, (cfg) => [cfg.targetId, cfg.dataHostCount]),
+    arrayMap(SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS, (cfg) => [cfg.targetId, cfg.dataHostCount]),
   ),
 );
 
@@ -55,6 +63,8 @@ const DEPLOYER_BY_TARGET = Object.freeze({
   [COMPARATIVE_TARGET.LAGRANGE]: (_targetId, input) => deployLagrangeCluster(input),
   [COMPARATIVE_TARGET.LAGRANGE_5NODE_RF3]: (_targetId, input) =>
     deployLagrangeFiveNodeCluster(input),
+  [COMPARATIVE_TARGET.LAGRANGE_7NODE_RF3]: (_targetId, input) =>
+    deployLagrangeSevenNodeCluster(input),
   [COMPARATIVE_TARGET.TIDB_TIKV]: (_targetId, input) => deployTiDbCluster(input),
   [COMPARATIVE_TARGET.PG_SINGLE_PRIMARY]: (targetId, input) =>
     deployPostgresCluster({...input, targetId}),
