@@ -102,12 +102,15 @@ const [INITIAL_WORDS, ROUND_WORDS] = (() => {
   return [Object.freeze(initWords), Object.freeze(roundWords)];
 })();
 
+const UTF8_ENCODER = new globalThis.TextEncoder();
+const SHA256_W = new Uint32Array(64);
+
 function rotr32(x, n) {
   return (x >>> n) | (x << (32 - n));
 }
 
 function encodeUtf8Bytes(text) {
-  return new globalThis.TextEncoder().encode(text);
+  return UTF8_ENCODER.encode(text);
 }
 
 function computeDigestHex(text) {
@@ -121,8 +124,16 @@ function computeDigestHex(text) {
   view.setUint32(totalBytes - 8, Math.floor(bitLen / 4294967296), false);
   view.setUint32(totalBytes - 4, bitLen >>> 0, false);
 
-  const h = [...INITIAL_WORDS];
-  const w = new Uint32Array(64);
+  const [init0, init1, init2, init3, init4, init5, init6, init7] = INITIAL_WORDS;
+  let h0 = init0;
+  let h1 = init1;
+  let h2 = init2;
+  let h3 = init3;
+  let h4 = init4;
+  let h5 = init5;
+  let h6 = init6;
+  let h7 = init7;
+  const w = SHA256_W;
 
   for (let offset = 0; offset < totalBytes; offset += 64) {
     for (let i = 0; i < 16; i += 1) {
@@ -133,7 +144,14 @@ function computeDigestHex(text) {
       const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
       w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
     }
-    let [a, b, c, d, e, f, g, hh] = h;
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let hh = h7;
     for (let i = 0; i < 64; i += 1) {
       const s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
       const ch = (e & f) ^ (~e & g);
@@ -150,16 +168,25 @@ function computeDigestHex(text) {
       b = a;
       a = (t1 + t2) >>> 0;
     }
-    h[0] = (h[0] + a) >>> 0;
-    h[1] = (h[1] + b) >>> 0;
-    h[2] = (h[2] + c) >>> 0;
-    h[3] = (h[3] + d) >>> 0;
-    h[4] = (h[4] + e) >>> 0;
-    h[5] = (h[5] + f) >>> 0;
-    h[6] = (h[6] + g) >>> 0;
-    h[7] = (h[7] + hh) >>> 0;
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + hh) >>> 0;
   }
-  return h.map((word) => word.toString(16).padStart(8, '0')).join('');
+  return (
+    h0.toString(16).padStart(8, '0') +
+    h1.toString(16).padStart(8, '0') +
+    h2.toString(16).padStart(8, '0') +
+    h3.toString(16).padStart(8, '0') +
+    h4.toString(16).padStart(8, '0') +
+    h5.toString(16).padStart(8, '0') +
+    h6.toString(16).padStart(8, '0') +
+    h7.toString(16).padStart(8, '0')
+  );
 }
 
 function createInitialStageAccumulator() {

@@ -7,7 +7,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "4b1935b8783c3e5c1cb59409138c6e83b1f5f4aca15dce44b917175da1e14786"
+        "sha256": "0ef96d7ddf7e4dbc0fd8d835443835de84112ec20cdf342091323330eb71be3b"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4091690,
-        "sha256": "b5072faacbf9ed4545f2902dc9ac873e2f25f9a29a13242c00ec5c52f30a35b0"
+        "bytes": 4092229,
+        "sha256": "4e30b51d98890e712ffd10440b320f7dba47311f8b5db61ec277614352a63803"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "b2f7f72ea230548ae2f7c210963c7661d62e2a21488f0b42cca8445905889d04"
+        "sha256": "6821c55cb0fa9511d0ff582ef0f707760bb039a7ef99fa7554135552893198d9"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "12492f3a46b489db71864ad11fe1198f6ec95c784e2873ead01ef01ec8c099ac"
+        "sha256": "aa7d3595b3120e6d4b26a824e1c748ab2e9e9a26e694fdd268c706b8e5b39d0d"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "b064eb8c8998354a887163d0e86c6329f93d5738385b83253d386cf04e5128a5"
+    "inputDigest": "c321aae28d4acd4e3d2b945835608b64be67de48c9b9394d9e3c651a9cdb6849"
   },
   "reconciliation": {
     "complexity": {
@@ -73,7 +73,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "4b1935b8783c3e5c1cb59409138c6e83b1f5f4aca15dce44b917175da1e14786"
+        "sha256": "0ef96d7ddf7e4dbc0fd8d835443835de84112ec20cdf342091323330eb71be3b"
       },
       "declaredCount": 1580,
       "observedCount": 1580,
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "b2f7f72ea230548ae2f7c210963c7661d62e2a21488f0b42cca8445905889d04"
+          "sha256": "6821c55cb0fa9511d0ff582ef0f707760bb039a7ef99fa7554135552893198d9"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "12492f3a46b489db71864ad11fe1198f6ec95c784e2873ead01ef01ec8c099ac"
+          "sha256": "aa7d3595b3120e6d4b26a824e1c748ab2e9e9a26e694fdd268c706b8e5b39d0d"
         },
         "cloneGroups": 588,
         "duplicatedLines": 20880,
@@ -173,17 +173,17 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4091690,
-        "sha256": "b5072faacbf9ed4545f2902dc9ac873e2f25f9a29a13242c00ec5c52f30a35b0"
+        "bytes": 4092229,
+        "sha256": "4e30b51d98890e712ffd10440b320f7dba47311f8b5db61ec277614352a63803"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "d3cc3baa9cad7b739d39c0e1291e22561d10c82f31fefcaa5a4b339e7c5aa27b",
-      "moduleCount": 6704,
-      "edgeCount": 41908,
+      "sourceDigest": "9cf34c0cee9ff51b6d1bcdf783a9f7bdf0e9c9c516e94d16759b2ec3810a6f45",
+      "moduleCount": 6705,
+      "edgeCount": 41912,
       "unresolvedCount": 40
     }
   },
@@ -191,7 +191,7 @@
     "sourceSignalCount": 2239,
     "assignedSignalCount": 2239,
     "uniqueAssignmentCount": 2239,
-    "digest": "cf0b7479b620c5eef85584203b3880196b5d91bd1180198bcda989aa9532b24b"
+    "digest": "971752917f066870178b52644c145bfbc0973397981ccc93097b67992e1d746c"
   },
   "signalCounts": {
     "cognitive": 141,

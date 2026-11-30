@@ -2,14 +2,15 @@
  * Scenario B (`tidb-distributed-risk-decision`) compiled risk-decision
  * runtime execution harness owner.
  *
- * Provisions partitioned SQLite entity-event shards, starts dedicated
- * `request-cell` and `call-cell` component workers, and executes dynamic
- * data-dependent risk decisions end-to-end through `RequestCellHttpAdapter`,
- * `handleRequestCellInvocation`, `RequestCellCallBridge` (with 3-way
- * concurrent child fan-out), and retained-view paged shard execution.
+ * Provisions partitioned SQLite entity-event shards, starts a warm pool of
+ * dedicated `request-cell` and `call-cell` component worker replica slots, and
+ * executes dynamic data-dependent risk decisions end-to-end through
+ * `RequestCellHttpAdapter`, `handleRequestCellInvocation`,
+ * `RequestCellCallBridge` (with 3-way concurrent child fan-out), and
+ * retained-view paged shard execution.
  */
 
-import {AsyncLocalStorage, AsyncResource} from 'node:async_hooks';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,17 +35,7 @@ import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
 import {HEALTH_STATUS} from '../../src/runtime/runtime-driver.js';
 import {WasiComponentCellRuntime} from '../../src/runtime/wasi-component-cell-runtime.js';
 import {
-  decodeCanonicalPartialValue,
-  validateValueAgainstSchema,
-} from '../../src/service/call-canonical-partial-codec.js';
-import {CALL_CELL_PARTIAL_KEY_PREFIX} from '../../src/service/call-cell-routing-contract.js';
-import {
-  normalizeCallSelectorInvocationParameters,
-} from '../../src/service/call-selector-parameter-contract.js';
-import {
-  createPagedShardProgressTracker,
   createShardReadViewManager,
-  executePagedShardSlot,
 } from '../../src/service/call-shard-paged-execution.js';
 import {RequestBindingRouteResolver} from '../../src/service/request-binding-route-resolver.js';
 import {createRequestCellCallBridge} from '../../src/service/request-cell-call-bridge.js';
@@ -53,15 +44,16 @@ import {
   SCENARIO_B_RISK_CALL_BINDINGS,
   SCENARIO_B_RISK_SERVICE_NAMES,
   STAGE_DESCRIPTOR_BY_BINDING,
-  STAGE_PARTIAL_SCHEMA,
   compileScenarioBRiskDecisionService,
   seedPartitionedDatasetShards,
   sha256Prefixed,
 } from './scenario-b-service-compiler.js';
+import {
+  RUN_EXPORT,
+  executePagedStageCall,
+} from './scenario-b-stage-executor.js';
 
 const HANDLE_REQUEST_EXPORT = 'handle-request';
-const RUN_EXPORT = 'run';
-const REDUCE_EXPORT = 'reduce';
 const REQUEST_V2_INTERFACE = 'request_v2';
 const FETCH_HANDLER_ID = 'fetch';
 const REQUEST_SOURCE_KIND = 'request';
@@ -72,7 +64,7 @@ const SERVICE_VERSION = '1.0.0';
 const MAX_DECISION_RESPONSE_BYTES = 1024;
 const DEFAULT_SHARD_COUNT = 3;
 const DEFAULT_PAGE_ROW_BOUND = 16;
-const DEFAULT_PAGE_BYTE_BOUND = 65536;
+const DEFAULT_WORKER_POOL_SIZE = 2;
 const TENANT_ID = 'tenant-scenario-b';
 const PRINCIPAL_ID = 'principal-risk-engine';
 const ROLES_APPLICATION = Object.freeze(['application']);
@@ -173,294 +165,6 @@ function registerAccountRiskRequestBinding(cache, compiled) {
   return {definitionRow, manifestDigest, packageId, replicaId};
 }
 
-const EXTERNAL_ROW_NUMERIC_KEYS = Object.freeze([
-  'amount_cents', 'risk_points', 'flagged', 'cross_entity_alert',
-  'chargeback_flag', 'failed_auth_count', 'payload_checksum', 'byte_size',
-]);
-
-function normalizeExternalStageRow(row) {
-  if (!row || typeof row !== 'object') return row;
-  const out = {...row};
-  for (const key of EXTERNAL_ROW_NUMERIC_KEYS) {
-    if (out[key] !== undefined && out[key] !== null) out[key] = Number(out[key]);
-  }
-  return out;
-}
-
-async function executeExternalSqlPagedStage({
-  callContextBag,
-  callRuntime,
-  collectedPartials,
-  descriptor,
-  entityId,
-  executeStageSql,
-  pageRowBound,
-  partitionsExecuted,
-  rawArgs,
-  shardCount,
-  slotIndex,
-}) {
-  const rawResult = await executeStageSql(
-    slotIndex, descriptor.selectorSql, [entityId], descriptor,
-  );
-  const rawRows = Array.isArray(rawResult?.rows) ?
-    rawResult.rows :
-    (Array.isArray(rawResult) ? rawResult : null);
-  if (!Array.isArray(rawRows) || (rawRows.length > 0 && rawRows[0]?.event_id === undefined)) {
-    return null;
-  }
-  const shardBuckets = Array.from({length: shardCount}, () => []);
-  for (let i = 0; i < rawRows.length; i += 1) {
-    shardBuckets[i % shardCount].push(normalizeExternalStageRow(rawRows[i]));
-  }
-  let pagesReadTotal = 0;
-  for (let s = 0; s < shardCount; s += 1) {
-    const partitionId = `${descriptor.tableName}-p${s + 1}`;
-    partitionsExecuted.push(partitionId);
-    const bucket = shardBuckets[s];
-    const pageTotal = Math.max(1, Math.ceil(bucket.length / pageRowBound));
-    let stateJson = null;
-    for (let pageIndex = 0; pageIndex < pageTotal; pageIndex += 1) {
-      const batch = bucket.slice(pageIndex * pageRowBound, (pageIndex + 1) * pageRowBound);
-      const isFinalPage = pageIndex + 1 >= pageTotal;
-      pagesReadTotal += 1;
-      const pagedArgsJson = JSON.stringify({
-        __lagrangePagedStep: {
-          isFinalPage,
-          pageIndex,
-          requireAccumulator: true,
-          stateJson,
-        },
-        arguments: rawArgs,
-      });
-      const runOut = await callRuntime.invoke(
-        descriptor.callServiceId,
-        [descriptor.operationId, batch, pagedArgsJson],
-        () => [],
-        () => {},
-        () => {},
-        {callContext: callContextBag, exportName: RUN_EXPORT},
-      );
-      if (typeof runOut?.value === 'string') {
-        stateJson = runOut.value;
-      }
-      for (const [k, pJson] of runOut.partials || []) {
-        const decodedPartial = decodeCanonicalPartialValue(pJson, {schema: STAGE_PARTIAL_SCHEMA});
-        validateValueAgainstSchema(decodedPartial, STAGE_PARTIAL_SCHEMA);
-        collectedPartials.push([k, pJson]);
-      }
-    }
-  }
-  return pagesReadTotal;
-}
-
-async function executeSqliteShardsPagedStage({
-  argumentsJson,
-  boundParams,
-  callContextBag,
-  callRuntime,
-  collectedPartials,
-  descriptor,
-  invocationId,
-  normalizedParams,
-  pageRowBound,
-  partitionsExecuted,
-  rawArgs,
-  shardDbs,
-}) {
-  const progressTracker = createPagedShardProgressTracker({
-    coordinationTable: 'scenario_b_paged_progress',
-    executeInternal: async () => ({changes: 1, rows: [], success: true}),
-  });
-  let pagesReadTotal = 0;
-  for (let s = 0; s < shardDbs.length; s += 1) {
-    const db = shardDbs[s];
-    const partitionId = `${descriptor.tableName}-p${s + 1}`;
-    partitionsExecuted.push(partitionId);
-    const readViewManager = createShardReadViewManager();
-    const slotInvocationId = `${invocationId}-s${s + 1}`;
-    let activeReadViewId = null;
-    await executePagedShardSlot({
-      dispatchPage: async (pageReq) => {
-        if (activeReadViewId === null) {
-          const acquired = await readViewManager.acquireReadView({
-            attemptId: pageReq.attemptId,
-            boundParameters: boundParams,
-            deadlineMs: Date.now() + 30000,
-            invocationId: slotInvocationId,
-            keyColumns: ['event_id'],
-            partitionId,
-            partitionService: {dbPath: db.name, supportsRetainedReadView: true},
-            partitionVersion: 1,
-            statement: descriptor.selectorSql,
-          });
-          activeReadViewId = acquired.readViewId;
-        }
-        const pageRead = readViewManager.readPage({
-          boundParameters: boundParams,
-          deadlineMs: Date.now() + 30000,
-          keyColumns: ['event_id'],
-          pageByteBound: DEFAULT_PAGE_BYTE_BOUND,
-          pageCursor: pageReq.pageCursor,
-          pageIndex: pageReq.pageIndex,
-          pageRowBound,
-          partitionVersion: 1,
-          readViewId: activeReadViewId,
-          statement: descriptor.selectorSql,
-        });
-        pagesReadTotal += 1;
-        if (!pageRead.pageMeta.hasMore) {
-          readViewManager.releaseReadView(activeReadViewId);
-        }
-        const pagedArgsJson = JSON.stringify({
-          __lagrangePagedStep: {
-            isFinalPage: !pageRead.pageMeta.hasMore,
-            pageIndex: pageReq.pageIndex,
-            requireAccumulator: true,
-            stateJson: pageReq.stateJson,
-          },
-          arguments: rawArgs,
-        });
-        const runOut = await callRuntime.invoke(
-          descriptor.callServiceId,
-          [descriptor.operationId, pageRead.batch, pagedArgsJson],
-          () => [],
-          () => {},
-          () => {},
-          {callContext: callContextBag, exportName: RUN_EXPORT},
-        );
-        for (const [k, pJson] of runOut.partials || []) {
-          const decodedPartial = decodeCanonicalPartialValue(pJson, {schema: STAGE_PARTIAL_SCHEMA});
-          validateValueAgainstSchema(decodedPartial, STAGE_PARTIAL_SCHEMA);
-          collectedPartials.push([k, pJson]);
-        }
-        return {
-          componentResult: runOut.value,
-          pageMeta: pageRead.pageMeta,
-          partials: (runOut.partials || []).map(([key, partial]) => ({
-            key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${key}`,
-            partial,
-          })),
-          replicaId: `${descriptor.callServiceId}-r${s + 1}`,
-        };
-      },
-      limits: {pageByteBound: DEFAULT_PAGE_BYTE_BOUND, pageRowBound},
-      progressTracker,
-      request: {
-        argumentsJson,
-        attemptId: 'attempt-1',
-        invocationId: slotInvocationId,
-        name: descriptor.operationId,
-        parametersDigest: normalizedParams.parametersDigest,
-        resolution: {
-          bindingVersionId: `bv-${descriptor.bindingName}`,
-          handlerId: descriptor.operationId,
-          replicaId: `${descriptor.callServiceId}-r${s + 1}`,
-          stateSchema: STAGE_PARTIAL_SCHEMA,
-        },
-        shard: {partitionId},
-        slotId: s + 1,
-      },
-    });
-  }
-  return pagesReadTotal;
-}
-
-async function executePagedStageCall({
-  argumentsJson,
-  callRuntime,
-  descriptor,
-  executeStageSql,
-  invocationId,
-  pageRowBound,
-  shardCount,
-  shardDbs,
-  slotIndex = 0,
-  stageBarrierDelayMs,
-  stageExecutions,
-}) {
-  const startedAtMs = Date.now();
-  if (stageBarrierDelayMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, stageBarrierDelayMs));
-  } else if (descriptor.stageName !== 'account' && typeof executeStageSql !== 'function') {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  const rawArgs = JSON.parse(argumentsJson);
-  const normalizedParams = normalizeCallSelectorInvocationParameters({
-    argumentsJson,
-    parameterSchema: descriptor.paramSchema,
-  });
-  const boundParams = normalizedParams.boundParameters;
-  const entityId = boundParams[0]?.value ?? rawArgs[descriptor.entityIdField];
-  const callContextBag = {emitBudget: 64, nestedCallBudget: 0, onCallBounded: false};
-  const collectedPartials = [];
-  const partitionsExecuted = [];
-  let pagesReadTotal = null;
-
-  if (typeof executeStageSql === 'function') {
-    pagesReadTotal = await executeExternalSqlPagedStage({
-      callContextBag,
-      callRuntime,
-      collectedPartials,
-      descriptor,
-      entityId,
-      executeStageSql,
-      pageRowBound,
-      partitionsExecuted,
-      rawArgs,
-      shardCount,
-      slotIndex,
-    });
-  }
-  if (pagesReadTotal === null) {
-    pagesReadTotal = await executeSqliteShardsPagedStage({
-      argumentsJson,
-      boundParams,
-      callContextBag,
-      callRuntime,
-      collectedPartials,
-      descriptor,
-      invocationId,
-      normalizedParams,
-      pageRowBound,
-      partitionsExecuted,
-      rawArgs,
-      shardDbs,
-    });
-  }
-
-  const reduceOut = await callRuntime.invoke(
-    descriptor.callServiceId,
-    [descriptor.operationId, collectedPartials, argumentsJson],
-    () => [],
-    () => {},
-    () => {},
-    {callContext: callContextBag, exportName: REDUCE_EXPORT},
-  );
-  const rawReduced = typeof reduceOut === 'object' && reduceOut !== null && 'value' in reduceOut ?
-    reduceOut.value :
-    reduceOut;
-  const resultString = typeof rawReduced === 'string' ? rawReduced : JSON.stringify(rawReduced);
-  const completedAtMs = Date.now();
-  stageExecutions.push(Object.freeze({
-    bindingName: descriptor.bindingName,
-    childInvocationId: invocationId,
-    completedAtMs,
-    endedAtMs: completedAtMs,
-    entityId,
-    nodeId: descriptor.nodeId,
-    operationId: descriptor.operationId,
-    pagesReadTotal,
-    partialCount: collectedPartials.length,
-    partitionsExecuted: Object.freeze(partitionsExecuted),
-    serviceName: descriptor.serviceName,
-    slotIndex,
-    stageName: descriptor.stageName,
-    startedAtMs,
-  }));
-  return resultString;
-}
-
 function buildHarnessDecisionMetadata({
   bridgeTrace,
   compiled,
@@ -526,6 +230,86 @@ function buildHarnessDecisionMetadata({
   };
 }
 
+function serviceIdForPoolSlot(baseServiceId, poolSlotIndex) {
+  return poolSlotIndex === 0 ?
+    baseServiceId :
+    `${baseServiceId}-slot-${poolSlotIndex}`;
+}
+
+function createShardPartitionServices(shardDbs) {
+  return shardDbs.map((db, idx) => {
+    const stmtCache = new Map();
+    const getPrepared = (sql) => {
+      let stmt = stmtCache.get(sql);
+      if (!stmt) {
+        stmt = db.prepare(sql);
+        stmtCache.set(sql, stmt);
+      }
+      return stmt;
+    };
+    return Object.freeze({
+      executeQuery: async (sql, parameters = []) => ({
+        rows: getPrepared(sql).all(...parameters),
+      }),
+      storageIncarnationId: `scenario-b-shard-incarnation-${idx + 1}`,
+      supportsRetainedReadView: true,
+    });
+  });
+}
+
+function createWarmSlotPool(poolSize) {
+  const freeSlots = Array.from({length: poolSize}, (_, idx) => idx);
+  const waiters = [];
+  return {
+    acquire() {
+      if (freeSlots.length > 0) {
+        return Promise.resolve(freeSlots.shift());
+      }
+      return new Promise((resolve) => {
+        waiters.push(resolve);
+      });
+    },
+    release(slotIdx) {
+      const nextWaiter = waiters.shift();
+      if (nextWaiter) {
+        nextWaiter(slotIdx);
+      } else {
+        freeSlots.push(slotIdx);
+      }
+    },
+  };
+}
+
+async function startWarmReplicaPool(runtime, compiled, requestServiceId, workerPoolSize) {
+  const descriptors = Object.values(STAGE_DESCRIPTOR_BY_BINDING);
+  const startPromises = [];
+  for (let slotIdx = 0; slotIdx < workerPoolSize; slotIdx += 1) {
+    startPromises.push(
+      runtime.start({
+        budgets: RUNTIME_BUDGETS,
+        bytes: compiled.componentBytes,
+        capabilities: [],
+        exportName: HANDLE_REQUEST_EXPORT,
+        serviceId: serviceIdForPoolSlot(requestServiceId, slotIdx),
+        world: 'request-cell',
+      }),
+    );
+    for (const descriptor of descriptors) {
+      startPromises.push(
+        runtime.start({
+          budgets: RUNTIME_BUDGETS,
+          bytes: compiled.componentBytes,
+          capabilities: [],
+          exportName: RUN_EXPORT,
+          serviceId: serviceIdForPoolSlot(descriptor.callServiceId, slotIdx),
+          world: 'call-cell',
+        }),
+      );
+    }
+  }
+  await Promise.all(startPromises);
+}
+
 async function createScenarioBCompiledServiceHarness(options = {}) {
   const dataset = options.dataset;
   const defaultExecuteStageSql = typeof options.executeStageSql === 'function' ?
@@ -544,6 +328,10 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
     Number.isFinite(options.stageBarrierDelayMs) && options.stageBarrierDelayMs > 0 ?
       options.stageBarrierDelayMs :
       0;
+  const workerPoolSize =
+    Number.isSafeInteger(options.workerPoolSize) && options.workerPoolSize > 0 ?
+      options.workerPoolSize :
+      DEFAULT_WORKER_POOL_SIZE;
 
   const compiled = options.compiledService ||
     await compileScenarioBRiskDecisionService(options);
@@ -553,35 +341,20 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   const shardDbs = tempRoot ?
     seedPartitionedDatasetShards(tempRoot, dataset, shardCount) :
     [];
+  const shardPartitionServices = createShardPartitionServices(shardDbs);
+  const readViewManager = createShardReadViewManager();
   const runtime = new WasiComponentCellRuntime();
   const requestServiceId = 'request-cell-account-risk';
 
-  await runtime.start({
-    budgets: RUNTIME_BUDGETS,
-    bytes: compiled.componentBytes,
-    capabilities: [],
-    exportName: HANDLE_REQUEST_EXPORT,
-    serviceId: requestServiceId,
-    world: 'request-cell',
-  });
-
-  for (const descriptor of Object.values(STAGE_DESCRIPTOR_BY_BINDING)) {
-    await runtime.start({
-      budgets: RUNTIME_BUDGETS,
-      bytes: compiled.componentBytes,
-      capabilities: [],
-      exportName: RUN_EXPORT,
-      serviceId: descriptor.callServiceId,
-      world: 'call-cell',
-    });
-  }
+  await startWarmReplicaPool(runtime, compiled, requestServiceId, workerPoolSize);
 
   const cache = createInMemorySystemTableCache();
   const registration = registerAccountRiskRequestBinding(cache, compiled);
   const routeResolver = new RequestBindingRouteResolver({systemTableCache: cache});
   const stageExecutionsByOuterId = new Map();
+  const decisionCtxByOuterId = new Map();
   const decisionContextStorage = new AsyncLocalStorage();
-  let decisionQueue = Promise.resolve();
+  const slotPool = createWarmSlotPool(workerPoolSize);
 
   const callBridge = createRequestCellCallBridge({
     callCellInvoker: {
@@ -599,16 +372,20 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
         const slotIndex = Number.isInteger(callRequest?.childCallMetadata?.slotIndex) ?
           callRequest.childCallMetadata.slotIndex :
           0;
-        const decisionCtx = decisionContextStorage.getStore();
+        const decisionCtx =
+          decisionCtxByOuterId.get(outerId) ?? decisionContextStorage.getStore();
+        const poolSlotIndex = decisionCtx?.poolSlotIndex ?? 0;
         return executePagedStageCall({
           argumentsJson: callRequest.argumentsJson,
           callRuntime: runtime,
+          callServiceId: serviceIdForPoolSlot(descriptor.callServiceId, poolSlotIndex),
           descriptor,
           executeStageSql: decisionCtx?.executeStageSql ?? defaultExecuteStageSql,
           invocationId: callRequest.invocationId,
           pageRowBound,
+          readViewManager,
           shardCount,
-          shardDbs,
+          shardPartitionServices,
           slotIndex,
           stageBarrierDelayMs: descriptor.stageName === 'account' ? 0 : stageBarrierDelayMs,
           stageExecutions: stageList,
@@ -651,10 +428,14 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
       },
       async invoke(_handle, invocation) {
         const decisionCtx = decisionContextStorage.getStore();
-        if (decisionCtx) decisionCtx.outerInvocationId = invocation.invocationId;
+        const poolSlotIndex = decisionCtx?.poolSlotIndex ?? 0;
+        if (decisionCtx) {
+          decisionCtx.outerInvocationId = invocation.invocationId;
+          decisionCtxByOuterId.set(invocation.invocationId, decisionCtx);
+        }
         try {
           return await runtime.invoke(
-            requestServiceId,
+            serviceIdForPoolSlot(requestServiceId, poolSlotIndex),
             invocation.args,
             async () => [],
             async () => {},
@@ -667,6 +448,7 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
           );
         } finally {
           callBridge.completeInvocation(invocation.invocationId);
+          decisionCtxByOuterId.delete(invocation.invocationId);
         }
       },
     },
@@ -688,7 +470,7 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
     },
   });
 
-  async function executeDecisionExclusive(request, callOptions, decisionCtx) {
+  async function executeDecisionOnSlot(request, callOptions, decisionCtx) {
     const wireRequestBody = JSON.stringify({
       accountId: request.accountId,
       amountCents: request.amountCents ?? 1500,
@@ -725,6 +507,7 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
     const outerInvocationId = decisionCtx.outerInvocationId;
     const bridgeTrace = callBridge.getInvocationTrace(outerInvocationId);
     const stageExecutions = stageExecutionsByOuterId.get(outerInvocationId) ?? [];
+    stageExecutionsByOuterId.delete(outerInvocationId);
     const {executionMetadata, executionProvenance} = buildHarnessDecisionMetadata({
       bridgeTrace, compiled, outerInvocationId, parsed,
       registration, serializedResponseBytes, stageExecutions,
@@ -740,19 +523,20 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   }
 
   async function executeDecision(request, callOptions = {}) {
+    const poolSlotIndex = await slotPool.acquire();
     const decisionCtx = {
       executeStageSql: typeof callOptions.executeStageSql === 'function' ?
         callOptions.executeStageSql : defaultExecuteStageSql,
       outerInvocationId: null,
+      poolSlotIndex,
     };
-    const boundTask = AsyncResource.bind(() =>
-      decisionContextStorage.run(decisionCtx, () =>
-        executeDecisionExclusive(request, callOptions, decisionCtx),
-      ),
-    );
-    const next = decisionQueue.then(boundTask, boundTask);
-    decisionQueue = next.catch(() => {});
-    return next;
+    try {
+      return await decisionContextStorage.run(decisionCtx, () =>
+        executeDecisionOnSlot(request, callOptions, decisionCtx),
+      );
+    } finally {
+      slotPool.release(poolSlotIndex);
+    }
   }
 
   async function executeWorkloadPlan(workloadPlan) {
@@ -762,11 +546,23 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   }
 
   async function checkHealth() {
-    const reply = createMockHttpReply();
-    const rawText = await httpAdapter.handle({
-      headers: {}, method: 'GET', url: 'http://localhost/risk/health',
-    }, reply);
-    return Object.freeze({body: JSON.parse(rawText), status: reply.getStatusCode()});
+    const poolSlotIndex = await slotPool.acquire();
+    const decisionCtx = {
+      executeStageSql: defaultExecuteStageSql,
+      outerInvocationId: null,
+      poolSlotIndex,
+    };
+    try {
+      const reply = createMockHttpReply();
+      const rawText = await decisionContextStorage.run(decisionCtx, () =>
+        httpAdapter.handle({
+          headers: {}, method: 'GET', url: 'http://localhost/risk/health',
+        }, reply),
+      );
+      return Object.freeze({body: JSON.parse(rawText), status: reply.getStatusCode()});
+    } finally {
+      slotPool.release(poolSlotIndex);
+    }
   }
 
   function getDeploymentMetadata() {
@@ -779,6 +575,7 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   }
 
   async function shutdown() {
+    readViewManager.shutdown();
     await runtime.shutdown();
     for (const db of shardDbs) db.close();
     if (tempRoot) await fs.rm(tempRoot, {force: true, recursive: true});
