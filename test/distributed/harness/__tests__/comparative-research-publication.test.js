@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {CLAIM_CELL_STATUS} from '../benchmark-claim-admission.js';
-import {buildMeasurementBreakdownTable} from '../comparative-landing-tables.js';
+import {buildMeasurementBreakdownTable, formatCell} from '../comparative-landing-tables.js';
 import {arrayEvery, arrayMap} from '../real-product-captured-intrinsics.js';
 
 const TARGET_LABEL = 'Lagrange (3 nodes)';
@@ -68,4 +68,49 @@ test('absence of research leaves ordinary comparison rendering unchanged', () =>
   const tables = buildMeasurementBreakdownTable(matrix, OPTIONS);
   assert.equal(tables.length, 2);
   assert.ok(arrayEvery(tables, (table) => table.rows.length === 1));
+});
+
+test('capacity cell rendering separates committed throughput, terminal completion rate, ' +
+  'conflict-exhausted rate, and drain time', () => {
+  const rendered = formatCell({
+    status: CLAIM_CELL_STATUS.VALID_OBSERVED,
+    reasons: [],
+    metrics: {
+      profileClass: 'capacity',
+      accounting: {
+        offered: 200,
+        issued: 200,
+        committed: 190,
+        conflictExhausted: 10,
+        terminalFailures: {
+          product_error: 0,
+          correctness_failure: 0,
+          transport_failure: 0,
+          harness_fault: 0,
+        },
+        unresolved: 0,
+        unissued: 0,
+      },
+      setupFailures: [],
+      runs: [
+        {runId: 'run-1', latencyMs: {p99: 42.5}},
+        {runId: 'run-2', latencyMs: {p99: 45.25}},
+      ],
+      capacity: {
+        byRate: [{
+          offeredRatePerSec: 5,
+          repetitions: 2,
+          committedPerSec: {min: 1.575, max: 1.575, mean: 1.575},
+          terminalCompletedPerSec: {min: 1.658, max: 1.658, mean: 1.658},
+          conflictExhaustedPerSec: {min: 0.083, max: 0.083, mean: 0.083},
+          conflictExhaustedRate: {min: 0.05, max: 0.05, mean: 0.05},
+          drainMs: {min: 60330.15, max: 60330.15, mean: 60330.15},
+        }],
+      },
+    },
+  });
+  assert.match(rendered, /committed\/s min 1\.57 max 1\.57 mean 1\.57/u);
+  assert.match(rendered, /terminal\/s min 1\.66 max 1\.66 mean 1\.66/u);
+  assert.match(rendered, /conflict-exhausted\/s mean 0\.08 \(conflict-exhausted rate 0\.050\)/u);
+  assert.match(rendered, /drain min 60330\.15 max 60330\.15 mean 60330\.15 ms/u);
 });

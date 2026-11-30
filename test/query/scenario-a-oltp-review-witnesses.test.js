@@ -527,6 +527,60 @@ test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes d
   assert.equal(coordinator.inFlightWriteOperationPersists.size, 0,
     'all in-flight bookkeeping promises are drained and removed on completion');
   assert.equal(gateway.rows('sql_write_operations').length, 35);
+
+  // Failed interactive write statement in an active transaction buffers its FAILED outcome
+  // without synchronously blocking the statement return on sql_write_operations Raft
+  // persistence, and flushes/drains it at rollback():
+  coordinator.rollbackParticipant = async () => ({
+    success: true,
+    state: 'ROLLED_BACK',
+    outcome: 'NOT_COMMITTED',
+  });
+  const failedSessionId = 'non-blocking-failed-write-sess';
+  const begunFailedTx = await coordinator.begin(failedSessionId);
+  assert.equal(begunFailedTx.success, true);
+
+  const succeededBeforeConflict = await coordinator.executeWriteStatement(
+    failedSessionId,
+    {
+      operationId: 'nb-fail-op-1',
+      sql: 'UPDATE stock SET quantity = quantity - 1 WHERE item_id = 1',
+      partitionIds: ['stock-p1'],
+    },
+    async () => ({success: true, affectedRows: 1}),
+  );
+  assert.equal(succeededBeforeConflict.success, true);
+
+  const failedConflictWrite = await coordinator.executeWriteStatement(
+    failedSessionId,
+    {
+      operationId: 'nb-fail-op-2',
+      sql: 'UPDATE stock SET quantity = quantity - 1 WHERE item_id = 2',
+      partitionIds: ['stock-p1'],
+    },
+    async () => ({
+      success: false,
+      error: 'Participant transaction already active on conflicting row key',
+      errorCode: 'TRANSACTION_CONFLICT',
+    }),
+  );
+  assert.equal(failedConflictWrite.success, false);
+  assert.equal(
+    gateway.rows('sql_write_operations').length,
+    35,
+    'failed interactive write statement must buffer its FAILED outcome without synchronous sql_write_operations persistence',
+  );
+  const activeTx = coordinator.transactionsBySession.get(failedSessionId);
+  assert.equal(activeTx.pendingWriteOperationRecords.length, 2);
+  assert.equal(activeTx.pendingWriteOperationRecords[1].status, 'FAILED');
+
+  const rolledBack = await coordinator.rollback(failedSessionId);
+  assert.equal(rolledBack.success, true);
+  assert.equal(gateway.rows('sql_write_operations').length, 37);
+  const persistedFailedRow = gateway.rows('sql_write_operations').find(
+    (row) => row.operation_id === 'nb-fail-op-2',
+  );
+  assert.equal(persistedFailedRow?.status, 'FAILED');
 });
 
 test('Review Witness 6 (3C): SqlParseCache shares cloneAstValue with _paramMapping and template isolation, and PG SELECT column descriptors are memoized with exact catalog schema validation and DDL invalidation', async (t) => {

@@ -445,6 +445,7 @@ function summarizeOpenLoopStep(issuePlan, states, run, options) {
     freezeRequestRecord(state, stopDisposition(state), options.evidence, run.stoppedAtMs)));
   const accounting = validateBenchmarkAccounting(records);
   const window = summarizeWindow(issuePlan, records, options.offeredRatePerSec, run);
+  const rates = summarizeBenchmarkRates(accounting, window);
   const intervalDecomposition = summarizeIntervalDecomposition(records);
   const wallClockOf = (monotonicMs) => new Date(
     Date.parse(run.originWallClockIso) + (monotonicMs - run.originMs)).toISOString();
@@ -469,7 +470,13 @@ function summarizeOpenLoopStep(issuePlan, states, run, options) {
       fired: run.stopped,
       firedAtMs: run.stopped ? run.stoppedAtMs : null,
     }),
-    ...summarizeBenchmarkRates(accounting, window),
+    completedPerSec: rates.committedPerSec,
+    committedPerSec: rates.committedPerSec,
+    terminalCompleted: rates.terminalCompleted,
+    terminalCompletedPerSec: rates.terminalCompletedPerSec,
+    conflictExhaustedPerSec: rates.conflictExhaustedPerSec,
+    conflictExhaustedRate: rates.conflictExhaustedRate,
+    rateDenominators: rates.rateDenominators,
     ...summarizeBenchmarkLatencies(records, accounting),
     issueLagMs: intervalDecomposition.issueLagMs,
     workerQueueWaitMs: intervalDecomposition.workerQueueWaitMs,

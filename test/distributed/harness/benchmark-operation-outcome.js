@@ -459,48 +459,76 @@ function completedPerSec(committed, accountingWindowMs) {
   return accountingWindowMs > 0 ? committed / (accountingWindowMs / THOUSAND) : null;
 }
 
-function terminalCompletedCount(accounting) {
-  if (!accounting || typeof accounting !== 'object') return 0;
-  return safeCount(accounting.committed, 'committed') +
-    safeCount(accounting.conflictExhausted, 'conflictExhausted') +
-    sumTerminalFailures(accounting.terminalFailures);
+function countField(obj, key) {
+  const val = obj ? obj[key] : undefined;
+  return typeof val === 'number' ? val : 0;
 }
 
-const RATE_DENOMINATORS = Object.freeze({
-  throughputWindow: 'max(scheduledMs, drainMs)',
-  errorAndConflictRateDenominator: 'issued',
-});
+function nullableField(obj, key) {
+  const val = obj ? obj[key] : undefined;
+  return val === undefined ? null : val;
+}
+
+function terminalCompletedCount(accounting) {
+  if (!accounting || typeof accounting !== 'object') return 0;
+  const terminal = accounting.terminalFailures;
+  const failureTotal = terminal && typeof terminal === 'object' ?
+    TERMINAL_FAILURE_CLASSES.reduce((sum, name) => sum + countField(terminal, name), 0) :
+    0;
+  return countField(accounting, 'committed') +
+    countField(accounting, 'conflictExhausted') +
+    failureTotal;
+}
+
+function resolveAccountingWindowMs(window) {
+  if (!window || typeof window !== 'object') return null;
+  if (Number.isFinite(window.accountingWindowMs)) return window.accountingWindowMs;
+  if (Number.isFinite(window.scheduledMs) && Number.isFinite(window.drainMs)) {
+    return Math.max(window.scheduledMs, window.drainMs);
+  }
+  return null;
+}
 
 function summarizeBenchmarkRates(accounting, window) {
-  const scheduledMs = typeof window?.scheduledMs === 'number' ? window.scheduledMs : 0;
-  const drainMs = typeof window?.drainMs === 'number' ? window.drainMs : 0;
-  const accountingWindowMs = typeof window?.accountingWindowMs === 'number' ?
-    window.accountingWindowMs :
-    Math.max(scheduledMs, drainMs);
-  const committedRate = completedPerSec(accounting.committed, accountingWindowMs);
-  const terminalCount = terminalCompletedCount(accounting);
-  const terminalRate = completedPerSec(terminalCount, accountingWindowMs);
-  const conflictExhaustedRatePerSec = completedPerSec(
-    accounting.conflictExhausted,
-    accountingWindowMs,
-  );
-  const conflictExhaustedRate = accounting.issued > 0 ?
-    accounting.conflictExhausted / accounting.issued :
-    null;
+  const accountingWindowMs = resolveAccountingWindowMs(window);
+  const committed = countField(accounting, 'committed');
+  const conflictExhausted = countField(accounting, 'conflictExhausted');
+  const issued = countField(accounting, 'issued');
+  const offered = countField(accounting, 'offered');
+  const terminalCompleted = terminalCompletedCount(accounting);
+  const scheduledMs = nullableField(window, 'scheduledMs');
+  const drainMs = nullableField(window, 'drainMs');
+  const drainOverrunMs = nullableField(window, 'drainOverrunMs');
   return Object.freeze({
-    committedPerSec: committedRate,
-    completedPerSec: committedRate,
-    terminalCompletedPerSec: terminalRate,
-    conflictExhaustedPerSec: conflictExhaustedRatePerSec,
-    conflictExhaustedRate,
-    rateDenominators: RATE_DENOMINATORS,
+    committedPerSec: completedPerSec(committed, accountingWindowMs),
+    terminalCompleted,
+    terminalCompletedPerSec: completedPerSec(terminalCompleted, accountingWindowMs),
+    conflictExhaustedPerSec: completedPerSec(conflictExhausted, accountingWindowMs),
+    conflictExhaustedRate: issued > 0 ? conflictExhausted / issued : null,
+    drainMs,
+    scheduledMs,
+    drainOverrunMs,
+    accountingWindowMs,
+    rateDenominators: Object.freeze({
+      windowBasis: 'max(scheduledMs,drainMs)',
+      accountingWindowMs,
+      accountingWindowSec: completedPerSec(1, accountingWindowMs) === null ?
+        null : accountingWindowMs / THOUSAND,
+      scheduledMs,
+      drainMs,
+      drainOverrunMs,
+      offered,
+      issued,
+      terminalCompleted,
+      committed,
+      conflictExhausted,
+    }),
   });
 }
 
 export {
   FAILURE_CLASS,
   OUTCOME as OPERATION_OUTCOME,
-  RATE_DENOMINATORS as BENCHMARK_RATE_DENOMINATORS,
   RESPONSE_EVIDENCE_ENCODING as BENCHMARK_RESPONSE_EVIDENCE_ENCODING,
   UNRESOLVED_REASON as BENCHMARK_UNRESOLVED_REASON,
   buildBenchmarkAttemptRecord,

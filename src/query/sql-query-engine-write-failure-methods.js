@@ -290,6 +290,7 @@ class SQLQueryEngineWriteFailureMethods extends SQLQueryEngineSelectExecution {
         context.sessionId,
         context.writePlan.operationId,
         trackedFailure,
+        {deferPersistenceAwait: true},
       );
     } else if (!WRITE_TRACKING_EXCLUDED_TABLES.has(context?.tableName)) {
       this.fireNonTransactionalWriteResult(

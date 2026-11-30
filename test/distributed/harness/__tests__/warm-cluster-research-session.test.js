@@ -416,10 +416,17 @@ describe('warm-cluster research session loop', () => {
     assert.equal(sessionSummary.placementEpochs.initialEpoch, 1);
     assert.equal(sessionSummary.placementEpochs.finalEpoch, 2);
     assert.equal(sessionSummary.placementEpochs.transitions.length, 1);
+    assert.ok(sessionSummary.trials[0].terminalCompleted > 0);
+    assert.equal(sessionSummary.trials[0].terminalCompletedPerSec,
+      sessionSummary.trials[0].committedPerSec);
+    assert.equal(sessionSummary.trials[0].conflictExhaustedPerSec, 0);
+    assert.equal(sessionSummary.trials[0].conflictExhaustedRate, 0);
+    assert.equal(sessionSummary.trials[0].rateDenominators.windowBasis, 'max(scheduledMs,drainMs)');
     assert.ok(sessionSummary.drift);
     assert.equal(sessionSummary.drift.firstTrialIndex, 1);
     assert.equal(sessionSummary.drift.lastTrialIndex, 4);
     assert.equal(sessionSummary.drift.samePlacementEpoch, false);
+    assert.equal(typeof sessionSummary.drift.terminalCompletedPerSecDelta, 'number');
   });
 
   it('supports the strategy-selection boundary across trials and compares trials by strategy ' +
@@ -431,15 +438,11 @@ describe('warm-cluster research session loop', () => {
       {strategyId: 'coalesced-batch-8', parameters: {maxBatchSize: 8}},
     ];
     const profile = researchProfileWithSession(COMPARATIVE_RESEARCH_PROFILE, {
-      trials: 4,
-      strategies,
+      trials: 4, strategies,
     });
     const manifest = buildComparativeCampaignManifest({
-      campaignId: 'bench-strat-4',
-      profile,
-      targets: ['lagrange'],
+      campaignId: 'bench-strat-4', profile, targets: ['lagrange'],
     });
-
     assert.deepEqual(
       arrayMap(manifest.runs, (r) => [r.strategy.strategyId, r.strategy.transitionKind]),
       [
@@ -449,48 +452,42 @@ describe('warm-cluster research session loop', () => {
         ['coalesced-batch-8', STRATEGY_TRANSITION_KIND.RETAINED_PROCESS],
       ],
     );
-
     const {deps, records, calls, headerInput} = createSessionHarness({
       manifest,
       workloadForTrial: ({run, trialIndex, semanticGate}) =>
         buildTrialWorkloadResult({
-          campaignId: manifest.campaignId,
-          trialIndex,
-          semanticGate,
+          campaignId: manifest.campaignId, trialIndex, semanticGate,
           baseLatencyMs: run.strategy.strategyId === 'coalesced-batch-8' ? 20 : 50,
         }),
     });
-
     const summary = await runComparativeCampaign({manifest, header: headerInput, deps});
     assert.equal(summary.exitCode, 0);
     assert.equal(calls.settleStrategy.length, 4);
     assert.deepEqual(
       arrayMap(calls.settleStrategy, (s) => [s.trialIndex, s.strategyId]),
-      [
-        [1, 'baseline-batch-1'],
-        [2, 'coalesced-batch-8'],
-        [3, 'baseline-batch-1'],
-        [4, 'coalesced-batch-8'],
-      ],
+      [[1, 'baseline-batch-1'], [2, 'coalesced-batch-8'],
+        [3, 'baseline-batch-1'], [4, 'coalesced-batch-8']],
     );
-
     const runRecords = records.slice(1);
     for (const rec of runRecords) {
-      assert.ok(rec.strategy);
-      assert.ok(rec.settle.strategy);
+      assert.ok(rec.strategy && rec.settle.strategy);
       assert.equal(rec.strategy.strategyId, rec.plan.strategy.strategyId);
       assert.deepEqual(rec.strategy.parameters, rec.plan.strategy.parameters);
       assert.match(rec.strategy.activatedAt, /^\d{4}-\d{2}-\d{2}T/u);
       validateRunRecord(rec);
     }
-
     const report = summarizeResearchSession(records);
     assert.equal(report.byStrategy.length, 2);
-    const baselineReport = report.byStrategy[0];
-    const coalescedReport = report.byStrategy[1];
+    const [baselineReport, coalescedReport] = report.byStrategy;
     assert.equal(baselineReport.strategyId, 'baseline-batch-1');
     assert.deepEqual(baselineReport.parameters, {maxBatchSize: 1});
     assert.deepEqual(baselineReport.trialIndices, [1, 3]);
+    assert.equal(baselineReport.meanTerminalCompletedPerSec, baselineReport.meanCommittedPerSec);
+    assert.equal(baselineReport.meanConflictExhaustedPerSec, 0);
+    assert.equal(baselineReport.meanConflictExhaustedRate, 0);
+    assert.equal(typeof baselineReport.meanWorkloadDrainSec, 'number');
+    assert.equal(baselineReport.totalTerminalCompleted, baselineReport.totalCommitted);
+    assert.equal(baselineReport.totalConflictExhausted, 0);
     assert.equal(coalescedReport.strategyId, 'coalesced-batch-8');
     assert.deepEqual(coalescedReport.parameters, {maxBatchSize: 8});
     assert.deepEqual(coalescedReport.trialIndices, [2, 4]);

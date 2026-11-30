@@ -4,30 +4,23 @@
 // Permitted post-commit work: soft window state tracking and event-driven budget recovery notifications.
 // Recovery / wake entry: resetForNewLeadership resets soft estimates on leadership start while preserving durable occupancy from readPlacementCensus; recordObservation wakes ReplicaPlacementOwner when a constrained budget grows or a hard exclusion clears.
 // Representative production tests: test/rebalancer/replica-placement-adaptive-budget.test.js, test/rebalancer/replica-placement-owner-core.test.js.
-import {PLACEMENT_COPY_CAPACITY} from
-  './replica-placement-owner-constants.js';
+import {PLACEMENT_COPY_CAPACITY} from './replica-placement-owner-constants.js';
 import {
-  evaluatePassBudgetsForController,
-  readRemoteHeartbeatObservation,
+  evaluatePassBudgetsForController, readRemoteHeartbeatObservation,
   resolveMoveCopyLimitsForController,
 } from './replica-placement-owner-capacity.js';
-
 const PLACEMENT_ADAPTIVE_WINDOW_ACTION = Object.freeze({
   INCREASE: 'INCREASE', DECREASE: 'DECREASE', HOLD: 'HOLD', RESET: 'RESET',
 });
-
 const PLACEMENT_ADAPTIVE_OBSERVATION_STATE = Object.freeze({
   FRESH: 'FRESH', INCOMPLETE: 'INCOMPLETE', STALE: 'STALE', UNAVAILABLE: 'UNAVAILABLE',
 });
-
 const PLACEMENT_ADAPTIVE_BUDGET_REASON = Object.freeze({
-  INITIAL_DEFAULT: 'INITIAL_DEFAULT',
-  BOOT_INCARNATION_RESET: 'BOOT_INCARNATION_RESET',
+  INITIAL_DEFAULT: 'INITIAL_DEFAULT', BOOT_INCARNATION_RESET: 'BOOT_INCARNATION_RESET',
   HARD_MEMORY_LIMIT_REACHED: 'HARD_MEMORY_LIMIT_REACHED',
   HARD_STORAGE_LIMIT_REACHED: 'HARD_STORAGE_LIMIT_REACHED',
   OBSERVATION_UNAVAILABLE: 'OBSERVATION_UNAVAILABLE',
-  OBSERVATION_INCOMPLETE: 'OBSERVATION_INCOMPLETE',
-  OBSERVATION_STALE: 'OBSERVATION_STALE',
+  OBSERVATION_INCOMPLETE: 'OBSERVATION_INCOMPLETE', OBSERVATION_STALE: 'OBSERVATION_STALE',
   OBSERVATION_BOOT_INCARNATION_MISMATCH: 'OBSERVATION_BOOT_INCARNATION_MISMATCH',
   EVENT_LOOP_CONGESTION: 'EVENT_LOOP_CONGESTION',
   SINGLE_THREAD_CPU_QUEUE_CONGESTION: 'SINGLE_THREAD_CPU_QUEUE_CONGESTION',
@@ -40,12 +33,10 @@ const PLACEMENT_ADAPTIVE_BUDGET_REASON = Object.freeze({
   AT_MINIMUM_WINDOW_CONGESTED: 'AT_MINIMUM_WINDOW_CONGESTED',
   HYSTERESIS_BAND_HOLD: 'HYSTERESIS_BAND_HOLD',
   WORKLOAD_IDLE_OR_UNCONSTRAINED: 'WORKLOAD_IDLE_OR_UNCONSTRAINED',
-  AT_MAXIMUM_WINDOW: 'AT_MAXIMUM_WINDOW',
-  OBSERVATION_COOLDOWN_HOLD: 'OBSERVATION_COOLDOWN_HOLD',
+  AT_MAXIMUM_WINDOW: 'AT_MAXIMUM_WINDOW', OBSERVATION_COOLDOWN_HOLD: 'OBSERVATION_COOLDOWN_HOLD',
   RECOVERY_HYSTERESIS_HOLD: 'RECOVERY_HYSTERESIS_HOLD',
   HEALTHY_BUDGET_CONSTRAINED_DEMAND: 'HEALTHY_BUDGET_CONSTRAINED_DEMAND',
 });
-
 const PLACEMENT_ADAPTIVE_WINDOW_DEFAULTS = Object.freeze({
   SOURCE: Object.freeze({
     initialLimit: PLACEMENT_COPY_CAPACITY.K_SRC, minLimit: 1, maxLimit: 8,
@@ -69,7 +60,6 @@ const PLACEMENT_ADAPTIVE_WINDOW_DEFAULTS = Object.freeze({
     defaultRequiredMemoryReserveBytes: 64 * 1024 * 1024,
   }),
 });
-
 const ACTION = PLACEMENT_ADAPTIVE_WINDOW_ACTION;
 const REASON = PLACEMENT_ADAPTIVE_BUDGET_REASON;
 const OBS_STATE = PLACEMENT_ADAPTIVE_OBSERVATION_STATE;
@@ -80,6 +70,10 @@ const MAX_CONFIGURABLE_WINDOW_LIMIT = 64;
 const MAX_CONFIGURABLE_INTERVAL_MS = 600_000;
 const MAX_CONFIGURABLE_HEALTHY_SAMPLES = 20;
 const PAIR_WINDOW_UTILIZATION_DELAY_FLOOR_MS = 40;
+const WORSENING_RATIO = 0.25;
+const MIN_UTILIZATION_WORSENING_POINTS = 3;
+const PERCENT_CEILING = 100;
+const STAGE_CONGESTION_RATIO_THRESHOLD = 1;
 const ROLE_SOURCE = 'source';
 const ROLE_TARGET = 'target';
 const SAMPLE_ID_PREFIX = 'sample:';
@@ -158,7 +152,9 @@ function createInitialResourceWindowState(config, bootIncarnation = null) {
   return Object.freeze({
     limit: config.initialLimit, bootIncarnation, hardAdmissionAllowed: true,
     lastAdjustedAtMs: null, lastAdjustedSampleIdentity: null, lastDecreasedAtMs: null,
-    lastCongestionEpochId: null, lastSampleIdentity: null, lastSampledAtMs: null,
+    lastCongestionEpochId: null, lastCongestionReason: null,
+    lastDecreaseOccupancy: null, lastDecreasePressure: null,
+    lastSampleIdentity: null, lastSampledAtMs: null,
     healthySamplesSinceDecrease: config.requiredHealthySamplesAfterDecrease,
   });
 }
@@ -177,32 +173,22 @@ function isHardMemoryConstrained(observation, thresholds, hostLogicalNodeCount =
 }
 
 function isSizeNormalizedStageCongested(observation, thresholds) {
-  const stageDurationMs = Number(observation?.stageDurationMs);
-  if (!Number.isFinite(stageDurationMs) || stageDurationMs <= 0) return false;
-  const operationBytes = Math.max(0, Number(observation?.operationBytes) || 0);
-  const expectedMaxHealthyMs =
-    thresholds.baseStageAllowanceMs +
-    (operationBytes / Math.max(1, thresholds.minHealthyStageBytesPerMs));
-  return stageDurationMs > expectedMaxHealthyMs;
+  const ratio = computeStageSlowdownRatio(observation, thresholds);
+  return ratio !== null && ratio > STAGE_CONGESTION_RATIO_THRESHOLD;
 }
-
 function isMetricAtOrAbove(rawValue, threshold) {
   const num = Number(rawValue);
   return Number.isFinite(num) && num >= threshold;
 }
-
 function isMetricStrictlyAbove(rawValue, threshold) {
   const num = Number(rawValue);
   return Number.isFinite(num) && num > threshold;
 }
-
 function isMainThreadCpuQueueCongested(observation, thresholds) {
-  const cpuPercent = observation.mainThreadCpuPercent;
-  if (!isMetricAtOrAbove(cpuPercent, thresholds.congestionMainThreadCpuPercent)) {
-    return false;
-  }
-  const hasQueueSensor =
-    isFiniteMetric(observation.eventLoopDelayMs) ||
+  if (!isMetricAtOrAbove(
+    observation.mainThreadCpuPercent, thresholds.congestionMainThreadCpuPercent,
+  )) return false;
+  const hasQueueSensor = isFiniteMetric(observation.eventLoopDelayMs) ||
     isFiniteMetric(observation.initQueueDelayMs) ||
     isFiniteMetric(observation.transferQueueDelayMs);
   if (!hasQueueSensor) return true;
@@ -212,18 +198,15 @@ function isMainThreadCpuQueueCongested(observation, thresholds) {
     isMetricStrictlyAbove(observation.initQueueDelayMs, 0) ||
     isMetricStrictlyAbove(observation.transferQueueDelayMs, 0);
 }
-
 function hasDirectQueueOrStageSensor(observation) {
   if (!observation || typeof observation !== 'object') return false;
-  const directQueueSensors = [
-    observation.eventLoopDelayMs, observation.writeLatencyMs,
-    observation.initQueueDelayMs, observation.transferQueueDelayMs,
-  ];
-  if (directQueueSensors.some(isFiniteMetric)) return true;
+  if ([observation.eventLoopDelayMs, observation.writeLatencyMs,
+    observation.initQueueDelayMs, observation.transferQueueDelayMs].some(isFiniteMetric)) {
+    return true;
+  }
   return isFiniteMetric(observation.stageDurationMs) &&
     Number(observation.stageDurationMs) > 0 && isFiniteMetric(observation.operationBytes);
 }
-
 function isEventLoopCongested(observation, thresholds) {
   if (isMetricAtOrAbove(observation.eventLoopDelayMs, thresholds.congestionEventLoopDelayMs)) {
     return true;
@@ -235,11 +218,8 @@ function isEventLoopCongested(observation, thresholds) {
   return !isFiniteMetric(observation.eventLoopDelayMs) ||
     isMetricStrictlyAbove(observation.eventLoopDelayMs, delayFloorMs);
 }
-
 function classifyDirectSensorCongestion(obs, thresholds) {
-  if (isEventLoopCongested(obs, thresholds)) {
-    return REASON.EVENT_LOOP_CONGESTION;
-  }
+  if (isEventLoopCongested(obs, thresholds)) return REASON.EVENT_LOOP_CONGESTION;
   if (isMetricAtOrAbove(obs.writeLatencyMs, thresholds.congestionWriteLatencyMs)) {
     return REASON.STORAGE_WRITE_LATENCY_CONGESTION;
   }
@@ -252,13 +232,11 @@ function classifyDirectSensorCongestion(obs, thresholds) {
   }
   return null;
 }
-
 function classifyAttributedCongestion(obs, thresholds) {
   if (!obs || typeof obs !== 'object') return null;
   if (obs.congestionAttributed === true) {
-    const explicit = obs.congestionReason;
-    return typeof explicit === 'string' && explicit.length > 0 ?
-      explicit : REASON.ATTRIBUTED_RESOURCE_CONGESTION;
+    return typeof obs.congestionReason === 'string' && obs.congestionReason.length > 0 ?
+      obs.congestionReason : REASON.ATTRIBUTED_RESOURCE_CONGESTION;
   }
   const direct = classifyDirectSensorCongestion(obs, thresholds);
   if (direct !== null) return direct;
@@ -268,31 +246,28 @@ function classifyAttributedCongestion(obs, thresholds) {
   return isSizeNormalizedStageCongested(obs, thresholds) ?
     REASON.STAGE_THROUGHPUT_DEGRADATION_CONGESTION : null;
 }
-
 function isHighUtilizationQueueDelayed(rawUtilPercent, maxHealthyPercent, observation, thresholds) {
   if (Number(rawUtilPercent) <= maxHealthyPercent) return false;
   if (!isFiniteMetric(observation.eventLoopDelayMs)) return true;
   return Number(observation.eventLoopDelayMs) > thresholds.healthyEventLoopDelayMs / 2;
 }
-
 function isEventLoopWithinHealthyBand(observation, thresholds) {
   if (isFiniteMetric(observation.eventLoopDelayMs) &&
       Number(observation.eventLoopDelayMs) > thresholds.healthyEventLoopDelayMs) {
     return false;
   }
   if (!isFiniteMetric(observation.eventLoopUtilizationPercent)) return true;
-  const elu = observation.eventLoopUtilizationPercent;
-  return !isHighUtilizationQueueDelayed(elu, thresholds.healthyEluPercent, observation, thresholds);
+  return !isHighUtilizationQueueDelayed(
+    observation.eventLoopUtilizationPercent, thresholds.healthyEluPercent, observation, thresholds,
+  );
 }
-
 function isObservationWithinHealthyGrowthBand(observation, thresholds) {
   const checks = [
     [observation.initQueueDelayMs, thresholds.healthyInitQueueDelayMs],
     [observation.writeLatencyMs, thresholds.healthyWriteLatencyMs],
     [observation.transferQueueDelayMs, thresholds.healthyTransferQueueDelayMs],
   ];
-  let hasMeasuredLoadSignal =
-    isFiniteMetric(observation.eventLoopDelayMs) ||
+  let hasMeasuredLoadSignal = isFiniteMetric(observation.eventLoopDelayMs) ||
     isFiniteMetric(observation.eventLoopUtilizationPercent);
   if (!isEventLoopWithinHealthyBand(observation, thresholds)) return false;
   for (const [rawVal, maxHealthy] of checks) {
@@ -303,20 +278,14 @@ function isObservationWithinHealthyGrowthBand(observation, thresholds) {
   }
   if (isFiniteMetric(observation.mainThreadCpuPercent)) {
     hasMeasuredLoadSignal = true;
-    const cpu = observation.mainThreadCpuPercent;
     const maxCpu = thresholds.healthyMainThreadCpuPercent;
-    if (isHighUtilizationQueueDelayed(cpu, maxCpu, observation, thresholds)) {
-      return false;
-    }
+    if (isHighUtilizationQueueDelayed(
+      observation.mainThreadCpuPercent, maxCpu, observation, thresholds,
+    )) return false;
   }
-  if (!hasMeasuredLoadSignal && !isFiniteMetric(observation.stageDurationMs)) {
-    return false;
-  }
+  if (!hasMeasuredLoadSignal && !isFiniteMetric(observation.stageDurationMs)) return false;
   return observation.backpressured !== true;
 }
-
-// Pressure alone determines the band. Demand, cooldown and window bounds
-// still belong to the controller, independent of heartbeat publication.
 function classifyPlacementPressure(observation, thresholds = DEFAULTS.THRESHOLDS) {
   const congestionReason = classifyAttributedCongestion(observation, thresholds);
   if (congestionReason !== null) {
@@ -328,23 +297,17 @@ function classifyPlacementPressure(observation, thresholds = DEFAULTS.THRESHOLDS
     {action: ACTION.INCREASE, reason: null} :
     {action: ACTION.HOLD, reason: REASON.HYSTERESIS_BAND_HOLD};
 }
-
 function evaluateObservationFreshness(observation, nowMs, expectedBootIncarnation, config) {
   const hasObservation = Boolean(observation && typeof observation === 'object');
   const sampledAtMs = observation?.sampledAtMs;
-  const bootMismatch =
-    hasObservation &&
-    Number.isSafeInteger(expectedBootIncarnation) &&
+  const bootMismatch = hasObservation && Number.isSafeInteger(expectedBootIncarnation) &&
     Number.isSafeInteger(observation.bootIncarnation) &&
     observation.bootIncarnation !== expectedBootIncarnation;
   const ageMs = nowMs - sampledAtMs;
   if (!hasObservation || !Number.isFinite(sampledAtMs)) {
     return {state: OBS_STATE.UNAVAILABLE, reason: REASON.OBSERVATION_UNAVAILABLE};
   } else if (bootMismatch) {
-    return {
-      state: OBS_STATE.STALE,
-      reason: REASON.OBSERVATION_BOOT_INCARNATION_MISMATCH,
-    };
+    return {state: OBS_STATE.STALE, reason: REASON.OBSERVATION_BOOT_INCARNATION_MISMATCH};
   } else if (ageMs < 0 || ageMs > config.maxSampleAgeMs) {
     return {state: OBS_STATE.STALE, reason: REASON.OBSERVATION_STALE};
   }
@@ -360,40 +323,123 @@ function buildWindowDecision({
     nextState: Object.freeze({...nextState, limit, hardAdmissionAllowed}),
   });
 }
-
 function hasExplicitDistinctCongestionEpoch(observation) {
   const epochId = observation?.congestionEpochId;
   if (epochId === undefined || epochId === null) return false;
   return epochId !== observation.sampleId && epochId !== observation.sampledAtMs;
 }
-
 function resolveCongestionEpisodeId(observation) {
   return observation.congestionEpochId ?? observation.sampleId ?? observation.sampledAtMs ?? null;
 }
-
 function isDuplicateCongestionDecrease(state, obs, sampleIdentity, episodeId, nowMs, config) {
   if (episodeId !== null && state.lastCongestionEpochId === episodeId) return true;
   if (sampleIdentity !== null && state.lastSampleIdentity === sampleIdentity &&
-      state.lastDecreasedAtMs !== null) {
-    return true;
-  }
+      state.lastDecreasedAtMs !== null) return true;
   return !hasExplicitDistinctCongestionEpoch(obs) &&
     Number.isFinite(state.lastDecreasedAtMs) &&
     nowMs - state.lastDecreasedAtMs < config.minAdjustIntervalMs;
 }
-
+function readOptionalMetric(rawValue) {
+  return isFiniteMetric(rawValue) ? Number(rawValue) : null;
+}
+function computeStageSlowdownRatio(observation, thresholds) {
+  const stageDurationMs = readOptionalMetric(observation?.stageDurationMs);
+  if (stageDurationMs === null || stageDurationMs <= 0) return null;
+  const operationBytes = Math.max(0, Number(observation?.operationBytes) || 0);
+  const expectedMaxHealthyMs = thresholds.baseStageAllowanceMs +
+    (operationBytes / Math.max(1, thresholds.minHealthyStageBytesPerMs));
+  return stageDurationMs / Math.max(1, expectedMaxHealthyMs);
+}
+function capturePressureMetrics(observation, thresholds) {
+  return Object.freeze({
+    eventLoopDelayMs: readOptionalMetric(observation?.eventLoopDelayMs),
+    eventLoopUtilizationPercent: readOptionalMetric(observation?.eventLoopUtilizationPercent),
+    mainThreadCpuPercent: readOptionalMetric(observation?.mainThreadCpuPercent),
+    initQueueDelayMs: readOptionalMetric(observation?.initQueueDelayMs),
+    writeLatencyMs: readOptionalMetric(observation?.writeLatencyMs),
+    transferQueueDelayMs: readOptionalMetric(observation?.transferQueueDelayMs),
+    stageSlowdownRatio: computeStageSlowdownRatio(observation, thresholds),
+    backpressured: observation?.backpressured === true,
+  });
+}
+function isDelayMetricWorsening(currentVal, prevVal, congestionThreshold, healthyThreshold) {
+  if (currentVal === null || currentVal < congestionThreshold) return false;
+  if (prevVal === null || prevVal < congestionThreshold) return true;
+  return currentVal - prevVal >= Math.max(healthyThreshold, prevVal * WORSENING_RATIO);
+}
+function isAnyDelaySensorWorsening(obs, prev, t) {
+  return [
+    [obs?.eventLoopDelayMs, prev.eventLoopDelayMs,
+      t.congestionEventLoopDelayMs, t.healthyEventLoopDelayMs],
+    [obs?.writeLatencyMs, prev.writeLatencyMs, t.congestionWriteLatencyMs, t.healthyWriteLatencyMs],
+    [obs?.initQueueDelayMs, prev.initQueueDelayMs,
+      t.congestionInitQueueDelayMs, t.healthyInitQueueDelayMs],
+    [obs?.transferQueueDelayMs, prev.transferQueueDelayMs,
+      t.congestionTransferQueueDelayMs, t.healthyTransferQueueDelayMs],
+  ].some(([rawCurr, prevVal, cong, healthy]) =>
+    isDelayMetricWorsening(readOptionalMetric(rawCurr), prevVal, cong, healthy));
+}
+function isStageSlowdownWorsening(observation, previousPressure, thresholds) {
+  const currentRatio = computeStageSlowdownRatio(observation, thresholds);
+  if (currentRatio === null || currentRatio <= STAGE_CONGESTION_RATIO_THRESHOLD) return false;
+  const prevRatio = previousPressure.stageSlowdownRatio;
+  if (prevRatio === null || prevRatio <= STAGE_CONGESTION_RATIO_THRESHOLD) return true;
+  return currentRatio - prevRatio >= Math.max(WORSENING_RATIO, prevRatio * WORSENING_RATIO);
+}
+function isUtilizationMetricWorsening(currentVal, prevVal, congestionThreshold) {
+  if (currentVal === null || currentVal < congestionThreshold) return false;
+  if (prevVal === null || prevVal < congestionThreshold) return true;
+  const remainingHeadroom = Math.max(1, PERCENT_CEILING - prevVal);
+  return currentVal - prevVal >=
+    Math.min(MIN_UTILIZATION_WORSENING_POINTS, remainingHeadroom * WORSENING_RATIO);
+}
+function isAnyUtilizationSensorWorsening(obs, prev, t) {
+  return isUtilizationMetricWorsening(
+    readOptionalMetric(obs?.eventLoopUtilizationPercent),
+    prev.eventLoopUtilizationPercent, t.congestionEluPercent,
+  ) || isUtilizationMetricWorsening(
+    readOptionalMetric(obs?.mainThreadCpuPercent),
+    prev.mainThreadCpuPercent, t.congestionMainThreadCpuPercent,
+  );
+}
+function isPressureWorseningSinceDecrease(obs, prev, congestionReason, prevReason, thresholds) {
+  if (!prev || typeof prev !== 'object') return false;
+  if (typeof prevReason === 'string' && prevReason.length > 0 && congestionReason !== prevReason) {
+    return true;
+  }
+  if (obs?.backpressured === true && prev.backpressured !== true) return true;
+  return isAnyDelaySensorWorsening(obs, prev, thresholds) ||
+    isStageSlowdownWorsening(obs, prev, thresholds) ||
+    isAnyUtilizationSensorWorsening(obs, prev, thresholds);
+}
+function hasGrownOrIncreasedOccupancySinceDecrease(state, occupancy) {
+  return (Number.isFinite(state.lastAdjustedAtMs) &&
+      state.lastAdjustedAtMs > state.lastDecreasedAtMs) ||
+    (Number.isFinite(state.lastDecreaseOccupancy) && occupancy > state.lastDecreaseOccupancy);
+}
+function shouldHoldUnexercisedCongestionPlateau(state, obs, congestionReason, occupancy, config) {
+  if (state.lastDecreasedAtMs === null || occupancy >= state.limit ||
+      state.healthySamplesSinceDecrease !== 0 ||
+      hasGrownOrIncreasedOccupancySinceDecrease(state, occupancy) ||
+      hasExplicitDistinctCongestionEpoch(obs)) return false;
+  return !isPressureWorseningSinceDecrease(
+    obs, state.lastDecreasePressure, congestionReason,
+    state.lastCongestionReason, config.thresholds,
+  );
+}
 function applyCongestionDecrease(state, observation, nowMs, congestionReason, config, demand = {}) {
   const sampleIdentity = resolveObservationSampleIdentity(observation);
   const episodeId = resolveCongestionEpisodeId(observation);
   if (isDuplicateCongestionDecrease(state, observation, sampleIdentity, episodeId, nowMs, config)) {
     return buildWindowDecision({
       limit: state.limit, previousLimit: state.limit,
-      action: ACTION.HOLD, reason: REASON.CONGESTION_EPISODE_ALREADY_APPLIED,
-      nextState: state,
+      action: ACTION.HOLD, reason: REASON.CONGESTION_EPISODE_ALREADY_APPLIED, nextState: state,
     });
   }
   const occupancy = Math.max(0, Number(demand?.occupancy) || 0);
-  if (state.lastDecreasedAtMs !== null && occupancy < state.limit) {
+  if (shouldHoldUnexercisedCongestionPlateau(
+    state, observation, congestionReason, occupancy, config,
+  )) {
     return buildWindowDecision({
       limit: state.limit, previousLimit: state.limit,
       action: ACTION.HOLD, reason: REASON.CONGESTION_EPISODE_ALREADY_APPLIED,
@@ -404,25 +450,24 @@ function applyCongestionDecrease(state, observation, nowMs, congestionReason, co
   const decreasedState = {
     ...state, lastDecreasedAtMs: nowMs, lastAdjustedAtMs: nowMs,
     lastAdjustedSampleIdentity: sampleIdentity, lastCongestionEpochId: episodeId,
+    lastCongestionReason: congestionReason, lastDecreaseOccupancy: occupancy,
+    lastDecreasePressure: capturePressureMetrics(observation, config.thresholds),
     lastSampleIdentity: sampleIdentity, lastSampledAtMs: observation.sampledAtMs,
     healthySamplesSinceDecrease: 0,
   };
   if (state.limit <= config.minLimit) {
     return buildWindowDecision({
       limit: config.minLimit, previousLimit: state.limit,
-      action: ACTION.HOLD, reason: REASON.AT_MINIMUM_WINDOW_CONGESTED,
-      nextState: decreasedState,
+      action: ACTION.HOLD, reason: REASON.AT_MINIMUM_WINDOW_CONGESTED, nextState: decreasedState,
     });
   }
   const scaled = Math.floor(state.limit * config.multiplicativeDecrease);
   const nextLimit = Math.max(config.minLimit, Math.min(state.limit - 1, scaled));
   return buildWindowDecision({
-    limit: nextLimit, previousLimit: state.limit,
-    action: ACTION.DECREASE, reason: congestionReason,
+    limit: nextLimit, previousLimit: state.limit, action: ACTION.DECREASE, reason: congestionReason,
     nextState: {...decreasedState, limit: nextLimit},
   });
 }
-
 function resolveWindowBaseState(previousState, expectedBoot, config) {
   const bootReset = previousState !== null && previousState !== undefined &&
     expectedBoot !== null && Number.isSafeInteger(previousState.bootIncarnation) &&
@@ -432,51 +477,41 @@ function resolveWindowBaseState(previousState, expectedBoot, config) {
     {...previousState, bootIncarnation: expectedBoot ?? previousState.bootIncarnation ?? null};
   return {baseState, bootReset};
 }
-
 function evaluateHardResourceGate(baseState, bootReset, observation, demand, config) {
   const action = bootReset ? ACTION.RESET : ACTION.HOLD;
   if (observation?.storageHardConstrained === true) {
     return buildWindowDecision({
       limit: baseState.limit, previousLimit: baseState.limit, action,
-      reason: REASON.HARD_STORAGE_LIMIT_REACHED, hardAdmissionAllowed: false,
-      nextState: baseState,
+      reason: REASON.HARD_STORAGE_LIMIT_REACHED, hardAdmissionAllowed: false, nextState: baseState,
     });
   }
   if (isHardMemoryConstrained(observation, config.thresholds, demand.hostLogicalNodeCount)) {
     return buildWindowDecision({
       limit: baseState.limit, previousLimit: baseState.limit, action,
-      reason: REASON.HARD_MEMORY_LIMIT_REACHED, hardAdmissionAllowed: false,
-      nextState: baseState,
+      reason: REASON.HARD_MEMORY_LIMIT_REACHED, hardAdmissionAllowed: false, nextState: baseState,
     });
   }
   return null;
 }
-
 function advanceHealthySampleState(baseState, observation) {
   const sampleIdentity = resolveObservationSampleIdentity(observation);
   const isNewSample = sampleIdentity !== null ?
     sampleIdentity !== baseState.lastSampleIdentity :
     observation.sampledAtMs !== baseState.lastSampledAtMs;
   return {
-    ...baseState,
-    lastSampleIdentity: sampleIdentity,
-    lastSampledAtMs: observation.sampledAtMs,
+    ...baseState, lastSampleIdentity: sampleIdentity, lastSampledAtMs: observation.sampledAtMs,
     healthySamplesSinceDecrease: isNewSample ?
-      baseState.healthySamplesSinceDecrease + 1 :
-      baseState.healthySamplesSinceDecrease,
+      baseState.healthySamplesSinceDecrease + 1 : baseState.healthySamplesSinceDecrease,
   };
 }
-
 function isDemandSaturatingBudget(demand, baseState, config) {
   const occupancy = Math.max(0, Number(demand.occupancy) || 0);
   const waiting = Math.max(0, Number(demand.waitingDemandCount) || 0);
   if (waiting <= 0) return false;
   if (occupancy >= baseState.limit) return true;
   return baseState.lastDecreasedAtMs !== null &&
-    baseState.limit < config.initialLimit &&
-    occupancy + waiting > baseState.limit;
+    baseState.limit < config.initialLimit && occupancy + waiting > baseState.limit;
 }
-
 function evaluateHealthyWindowGrowth(baseState, bootReset, observation, demand, nowMs, config) {
   const stateWithSample = advanceHealthySampleState(baseState, observation);
   if (!isDemandSaturatingBudget(demand, baseState, config)) {
@@ -519,7 +554,6 @@ function evaluateHealthyWindowGrowth(baseState, bootReset, observation, demand, 
       lastAdjustedSampleIdentity: sampleIdentity},
   });
 }
-
 function normalizeWindowDecisionInputs(demand, rawConfig) {
   const config = rawConfig.thresholds ?
     rawConfig : normalizeWindowConfig(rawConfig, DEFAULTS.SOURCE);
@@ -528,7 +562,6 @@ function normalizeWindowDecisionInputs(demand, rawConfig) {
     demand.expectedBootIncarnation : null;
   return {config, nowMs, expectedBoot};
 }
-
 function resolvePressureThresholdsForState(baseState, config) {
   if (baseState.lastDecreasedAtMs === null) return config.thresholds;
   if (baseState.limit <= config.minLimit) {
@@ -546,21 +579,11 @@ function resolvePressureThresholdsForState(baseState, config) {
   }
   return config.thresholds;
 }
-
-/**
- * Pure pressure-aware AIMD decision table for one resource window W_r.
- * @param {Object|null} previousState
- * @param {Object|null} observation
- * @param {Object} demand - {occupancy, waitingDemandCount, nowMs, expectedBootIncarnation, hostLogicalNodeCount}.
- * @param {Object} [rawConfig]
- * @return {Object} Frozen window decision.
- */
 function decideAdaptiveResourceWindow(previousState, observation, demand = {}, rawConfig = {}) {
   const {config, nowMs, expectedBoot} = normalizeWindowDecisionInputs(demand, rawConfig);
   const {baseState, bootReset} = resolveWindowBaseState(previousState, expectedBoot, config);
   const hardGate = evaluateHardResourceGate(baseState, bootReset, observation, demand, config);
   if (hardGate !== null) return hardGate;
-
   const freshness = evaluateObservationFreshness(observation, nowMs, expectedBoot, config);
   if (freshness.state !== OBS_STATE.FRESH) {
     return buildWindowDecision({
@@ -585,8 +608,7 @@ function decideAdaptiveResourceWindow(previousState, observation, demand = {}, r
     });
   }
   const sampleStampedState = {
-    ...baseState,
-    lastSampleIdentity: resolveObservationSampleIdentity(observation),
+    ...baseState, lastSampleIdentity: resolveObservationSampleIdentity(observation),
     lastSampledAtMs: observation.sampledAtMs,
   };
   if (pressure.reason === REASON.HYSTERESIS_BAND_HOLD) {
@@ -597,7 +619,6 @@ function decideAdaptiveResourceWindow(previousState, observation, demand = {}, r
   }
   return evaluateHealthyWindowGrowth(baseState, bootReset, observation, demand, nowMs, config);
 }
-
 function resolveRecordedObservationArgs(observation, optionsOrNowMs) {
   if (typeof optionsOrNowMs === 'number') {
     return {nowMs: optionsOrNowMs, resourceRole: undefined, notify: true, explicitNotify: false};
@@ -606,41 +627,33 @@ function resolveRecordedObservationArgs(observation, optionsOrNowMs) {
   const obsNow = Number(observation?.sampledAtMs);
   const nowMs = Number.isFinite(optNow) ? optNow : (Number.isFinite(obsNow) ? obsNow : 0);
   return {
-    nowMs,
-    resourceRole: optionsOrNowMs?.resourceRole,
+    nowMs, resourceRole: optionsOrNowMs?.resourceRole,
     notify: optionsOrNowMs?.notifyOnRecovery !== false,
     explicitNotify: optionsOrNowMs?.notifyOnRecovery === true,
   };
 }
-
 function isObservationConstrained(obs, config) {
   if (!obs || typeof obs !== 'object') return false;
-  if (obs.storageHardConstrained === true) return true;
-  if (isHardMemoryConstrained(obs, config.thresholds, 1)) return true;
+  if (obs.storageHardConstrained === true ||
+      isHardMemoryConstrained(obs, config.thresholds, 1)) return true;
   return classifyAttributedCongestion(obs, config.thresholds) !== null;
 }
-
 function canWindowAdvanceNow(stateEntry, config, nowMs) {
   if (!stateEntry) return true;
-  if (stateEntry.limit >= config.maxLimit && stateEntry.lastDecreasedAtMs === null) {
-    return false;
-  }
+  if (stateEntry.limit >= config.maxLimit &&
+      stateEntry.hardAdmissionAllowed !== false) return false;
   if (!Number.isFinite(stateEntry.lastAdjustedAtMs)) return true;
   return nowMs - stateEntry.lastAdjustedAtMs >= config.minAdjustIntervalMs;
 }
-
 function wasNodePreviouslyConstrained(
   nodeId, existing, sourceStates, targetStates, sourceConfig, targetConfig,
 ) {
   const prevObs = existing?.target || existing?.source || null;
   if (sourceStates.get(nodeId)?.hardAdmissionAllowed === false ||
-      targetStates.get(nodeId)?.hardAdmissionAllowed === false) {
-    return true;
-  }
+      targetStates.get(nodeId)?.hardAdmissionAllowed === false) return true;
   return isObservationConstrained(prevObs, targetConfig) ||
     isObservationConstrained(existing?.source || null, sourceConfig);
 }
-
 function canNodeAdvanceAnyWindow(
   nodeId, stamped, sourceStates, targetStates, sourceConfig, targetConfig, nowMs,
 ) {
@@ -648,9 +661,13 @@ function canNodeAdvanceAnyWindow(
   return canWindowAdvanceNow(sourceStates.get(nodeId), sourceConfig, nowMs) ||
     canWindowAdvanceNow(targetStates.get(nodeId), targetConfig, nowMs);
 }
-
+function previousRoleObservation(existing, resourceRole) {
+  if (!existing) return null;
+  return resourceRole === ROLE_SOURCE ?
+    (existing.source || existing.target || null) : (existing.target || existing.source || null);
+}
 function shouldWakeOnObservation({
-  nodeId, existing, stamped, nowMs, notify, explicitNotify,
+  nodeId, existing, stamped, nowMs, resourceRole, notify, explicitNotify,
   sourceStates, targetStates, sourceConfig, targetConfig,
 }) {
   if (!notify) return false;
@@ -658,33 +675,38 @@ function shouldWakeOnObservation({
   const wasConstrained = wasNodePreviouslyConstrained(
     nodeId, existing, sourceStates, targetStates, sourceConfig, targetConfig,
   );
-  const isNowConstrained = isObservationConstrained(stamped, targetConfig);
+  const activeConfig = resourceRole === ROLE_SOURCE ? sourceConfig : targetConfig;
+  const isNowConstrained = isObservationConstrained(stamped, activeConfig);
   if (wasConstrained !== isNowConstrained) return true;
   if (isNowConstrained) {
-    const prevObs = existing?.target || existing?.source || null;
-    return prevObs?.congestionEpochId !== stamped?.congestionEpochId;
+    return previousRoleObservation(existing, resourceRole)?.congestionEpochId !==
+      stamped?.congestionEpochId;
   }
   return canNodeAdvanceAnyWindow(
     nodeId, stamped, sourceStates, targetStates, sourceConfig, targetConfig, nowMs,
   );
 }
-
 function readWindowLimit(stateMap, nodeId, config) {
   const entry = stateMap.get(nodeId);
   return entry ? entry.limit : config.initialLimit;
 }
-
+function isLiveObservationPreferredAtSameTimestamp(storedObs, liveObs) {
+  const storedSampleId = Number(storedObs.sampleId);
+  const liveSampleId = Number(liveObs.sampleId);
+  if (Number.isFinite(liveSampleId) &&
+      (!Number.isFinite(storedSampleId) || liveSampleId > storedSampleId)) return true;
+  return liveObs.pressureSensorsComplete === true && storedObs.pressureSensorsComplete === false;
+}
 function selectPreferredObservation(storedObs, liveObs) {
   if (!storedObs) return liveObs ?? null;
   if (!liveObs) return storedObs;
   const storedTs = Number(storedObs.sampledAtMs);
   const liveTs = Number(liveObs.sampledAtMs);
-  if (Number.isFinite(liveTs) && (!Number.isFinite(storedTs) || liveTs > storedTs)) {
-    return liveObs;
-  }
+  if (Number.isFinite(liveTs) && (!Number.isFinite(storedTs) || liveTs > storedTs)) return liveObs;
+  if (Number.isFinite(liveTs) && liveTs === storedTs &&
+      isLiveObservationPreferredAtSameTimestamp(storedObs, liveObs)) return liveObs;
   return storedObs;
 }
-
 function createAdaptivePlacementBudgetController(options = {}) {
   const sourceConfig = normalizeWindowConfig(options.sourceWindow, DEFAULTS.SOURCE);
   const targetConfig = normalizeWindowConfig(options.targetWindow, DEFAULTS.TARGET);
@@ -693,7 +715,6 @@ function createAdaptivePlacementBudgetController(options = {}) {
   const targetStates = new Map();
   const observationsByNode = new Map();
   const listeners = new Set();
-
   const getObservationFor = (nodeId, role, nowMs) => {
     const stored = observationsByNode.get(nodeId);
     const storedRoleObs = stored ? stored[role] : null;
@@ -715,19 +736,14 @@ function createAdaptivePlacementBudgetController(options = {}) {
   };
   const stateContext = {
     sourceStates, targetStates, getObservationFor, sourceConfig, targetConfig,
-    currentSourceBudgetOf, currentTargetBudgetOf,
-    decideWindow: decideAdaptiveResourceWindow,
+    currentSourceBudgetOf, currentTargetBudgetOf, decideWindow: decideAdaptiveResourceWindow,
   };
-
   return Object.freeze({
-    sourceConfig,
-    targetConfig,
+    sourceConfig, targetConfig,
     subscribe(listener) {
       if (!listener) return () => {};
       listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return () => listeners.delete(listener);
     },
     resetForNewLeadership() {
       sourceStates.clear();
@@ -749,21 +765,14 @@ function createAdaptivePlacementBudgetController(options = {}) {
       const {nowMs, resourceRole, notify, explicitNotify} =
         resolveRecordedObservationArgs(observation, optionsOrNowMs);
       const existing = observationsByNode.get(nodeId) || {};
-      const stamped = observation && typeof observation === 'object' ?
-        {...observation} : null;
-      if (resourceRole === ROLE_SOURCE) {
-        observationsByNode.set(nodeId, {source: stamped, target: existing.target ?? null});
-      } else if (resourceRole === ROLE_TARGET) {
-        observationsByNode.set(nodeId, {source: existing.source ?? null, target: stamped});
-      } else {
-        observationsByNode.set(nodeId, {source: stamped, target: stamped});
-      }
+      const stamped = observation && typeof observation === 'object' ? {...observation} : null;
+      const source = resourceRole === ROLE_TARGET ? (existing.source ?? null) : stamped;
+      const target = resourceRole === ROLE_SOURCE ? (existing.target ?? null) : stamped;
+      observationsByNode.set(nodeId, {source, target});
       if (shouldWakeOnObservation({
-        nodeId, existing, stamped, nowMs, notify, explicitNotify,
+        nodeId, existing, stamped, nowMs, resourceRole, notify, explicitNotify,
         sourceStates, targetStates, sourceConfig, targetConfig,
-      })) {
-        notifyListeners({nodeId, resourceRole: resourceRole ?? null, nowMs});
-      }
+      })) notifyListeners({nodeId, resourceRole: resourceRole ?? null, nowMs});
     },
     observeNodeRow(nodeId, nodeRow, nowMs = 0) {
       if (typeof nodeId !== 'string' || nodeId.length === 0 || !nodeRow) return;
@@ -772,21 +781,13 @@ function createAdaptivePlacementBudgetController(options = {}) {
         readRemoteHeartbeatObservation(nodeRow);
       if (obs) this.recordObservation(nodeId, obs, {nowMs});
     },
-    resolveMoveCopyLimits(params = {}) {
-      return resolveMoveCopyLimitsForController(stateContext, params);
-    },
-    evaluatePassBudgets(params = {}) {
-      return evaluatePassBudgetsForController(stateContext, params);
-    },
+    resolveMoveCopyLimits: (params = {}) =>
+      resolveMoveCopyLimitsForController(stateContext, params),
+    evaluatePassBudgets: (params = {}) => evaluatePassBudgetsForController(stateContext, params),
   });
 }
-
 export {
-  PLACEMENT_ADAPTIVE_BUDGET_REASON,
-  PLACEMENT_ADAPTIVE_OBSERVATION_STATE,
-  PLACEMENT_ADAPTIVE_WINDOW_ACTION,
-  createAdaptivePlacementBudgetController,
-  decideAdaptiveResourceWindow,
-  normalizeWindowConfig,
-  classifyPlacementPressure,
+  PLACEMENT_ADAPTIVE_BUDGET_REASON, PLACEMENT_ADAPTIVE_OBSERVATION_STATE,
+  PLACEMENT_ADAPTIVE_WINDOW_ACTION, createAdaptivePlacementBudgetController,
+  decideAdaptiveResourceWindow, normalizeWindowConfig, classifyPlacementPressure,
 };

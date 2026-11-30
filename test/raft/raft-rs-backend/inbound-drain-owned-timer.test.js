@@ -833,3 +833,105 @@ test('scheduled inbound drain bounds batches to 32 entries per turn and avoids '
     ctx.cluster.dispose();
   }
 });
+
+test('shared pass enforces hard 64-step upper bound mid-group (30 + 30 + 4), ' +
+  '16ms elapsed-time turn budget, and bounded cancelled-record scan',
+{timeout: 15000}, async (context) => {
+  await withNativeInboundGroups([
+    {partitionId: 'hard-cap-g1'},
+    {partitionId: 'hard-cap-g2'},
+    {partitionId: 'hard-cap-g3'},
+  ], async (groups) => {
+    // 1. Hard 64-step upper bound across 3 groups with 30 envelopes each:
+    const host = observeHostTimeouts(context);
+    const observed90 = observeNativeSteps(90);
+    admitNativeEnvelopes(groups, 30);
+    let pass1Steps = [];
+    const foregroundAfterPass1 = new Promise((resolve) => {
+      setTimeout(() => {
+        pass1Steps = [...observed90.steps];
+        resolve();
+      }, 0);
+    });
+    await foregroundAfterPass1;
+    assert.equal(pass1Steps.length, 64,
+      'pass 1 stops after exactly 64 steps (30 from g1, 30 from g2, 4 from g3)');
+    assert.equal(
+      pass1Steps.filter((id) => id === 'hard-cap-g3').length,
+      4,
+      'third group is preempted after 4 steps when shared 64-step budget is exhausted',
+    );
+    await observed90.finished;
+    assert.equal(observed90.steps.length, 90,
+      'pass 2 drains the remaining 26 envelopes of g3');
+    assert.equal(host.issued.filter((record) => record.ms === 0).length, 2,
+      '90 envelopes across 3 groups drain in 2 shared 0ms passes (64 + 26)');
+  });
+
+  // 2. Elapsed-time budget (16ms) yields mid-group when step execution advances the clock:
+  let simulatedNowMs = 1_000;
+  const elapsedClock = observedClock(new RealTimeSource());
+  elapsedClock.clock.now = () => simulatedNowMs;
+  await withNativeInboundGroups([
+    {partitionId: 'elapsed-cap-g1', timeSource: elapsedClock.clock},
+  ], async (groups) => {
+    const observedElapsed = observeNativeSteps(10);
+    admitNativeEnvelopes([groups[0]], 10);
+    let stepsInPass = 0;
+    setCoreFaultInjector((groupId, operation) => {
+      if (groupId === 'elapsed-cap-g1' && operation === 'step') {
+        stepsInPass += 1;
+        if (stepsInPass === 3) {
+          simulatedNowMs += 16;
+        }
+      }
+    });
+    let stepsAfterPass1 = -1;
+    await new Promise((resolve) => {
+      setTimeout(() => {
+        stepsAfterPass1 = observedElapsed.steps.length;
+        resolve();
+      }, 0);
+    });
+    setCoreFaultInjector(null);
+    assert.equal(stepsAfterPass1, 3,
+      'elapsed-time budget yields early after 3 steps when clock advances by 16ms');
+    await observedElapsed.finished;
+    assert.equal(observedElapsed.steps.length, 10,
+      'remaining 7 envelopes resume and drain on the next 0ms slice');
+  });
+
+  // 3. Cancelled queue entries consume scan/step budget in the shared pass:
+  await withNativeInboundGroups([
+    {partitionId: 'cancelled-scan-g1'},
+    {partitionId: 'cancelled-scan-g2'},
+    {partitionId: 'cancelled-scan-g3'},
+    {partitionId: 'cancelled-scan-g4'},
+  ], async (groups) => {
+    const observed = observeNativeSteps(90);
+    // Admit 1 envelope to g1 and cancel g1 by closing it so its queued record is inactive,
+    // followed by 30 envelopes each on g2, g3, g4:
+    admitNativeEnvelopes([groups[0]], 1);
+    admitNativeEnvelopes(groups.slice(1), 30);
+    assert.equal(groups[0].recipient.node.close().outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    let pass1Steps = [];
+    await new Promise((resolve) => {
+      setTimeout(() => {
+        pass1Steps = [...observed.steps];
+        resolve();
+      }, 0);
+    });
+    // The 1 cancelled record for g1 consumed 1 step of the 64-step pass budget,
+    // leaving 63 steps for live groups (30 from g2 + 30 from g3 + 3 from g4):
+    assert.equal(pass1Steps.length, 63,
+      'cancelled queue record consumes 1 step from the 64-step pass budget (leaving 63 live steps)');
+    assert.equal(
+      pass1Steps.filter((id) => id === 'cancelled-scan-g4').length,
+      3,
+      'g4 drains 3 steps in pass 1 after g1 (1 cancelled) + g2 (30) + g3 (30) = 64 budget units',
+    );
+    await observed.finished;
+    assert.equal(observed.steps.length, 90,
+      'remaining 27 envelopes of g4 drain cleanly on pass 2');
+  });
+});

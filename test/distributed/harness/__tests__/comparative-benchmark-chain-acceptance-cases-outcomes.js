@@ -109,8 +109,9 @@ function assertPublishedFailure(chain, runs, targetId, {smoke = true, reasons}) 
   assertNoNumbersRendered(markdown, `${targetId} product failure`);
   assert.equal(matrix.metrics.capacity, null, `${targetId}: no capacity figure`);
   for (const run of matrix.metrics.runs) {
-    assert.equal('latencyMs' in run || 'committedPerSec' in run, false,
-      `${targetId}: a failed run publishes no latency or throughput`);
+    assert.equal('latencyMs' in run || 'committedPerSec' in run ||
+      'terminalCompletedPerSec' in run || 'conflictExhaustedPerSec' in run, false,
+    `${targetId}: a failed run publishes no latency or throughput`);
   }
   return {published, total};
 }
@@ -299,6 +300,9 @@ const MALFORMED = Object.freeze([
   }],
   ['missing required field', RECORD_REJECTION.INVALID_TEXT, (run) => {
     delete run.plan.semanticProfileId;
+  }],
+  ['smoke record with capacity rate field', RECORD_REJECTION.INVALID_TIMING, (run) => {
+    run.observations.committedPerSec = 1.5;
   }],
 ]);
 

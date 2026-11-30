@@ -11,8 +11,11 @@ import {
   runDriverCase,
 } from './real-product-workload-driver-test-fixture.js';
 import {
+  benchmarkTerminalCompletedCount,
+  summarizeBenchmarkRates,
   validateBenchmarkAccounting,
 } from '../benchmark-operation-outcome.js';
+import {deriveRunMetrics} from '../raw-observation-metrics.js';
 import {executeBenchmarkWorkload} from '../real-product-workload-drivers.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
@@ -353,4 +356,77 @@ test('a run closes its adapter without dropping the dataset the deployment obser
   assert.equal(arraySome(observed.statements, (sql) => /DROP DATABASE/iu.test(sql)), false,
     'no DROP DATABASE after the window');
   assert.equal(observed.output.cleanup.databaseDropped, false);
+});
+
+test('canonical measurement-accounting owner separates committed throughput, terminal request ' +
+  'completion rate, conflict-exhausted rate, and drain time with explicit denominators ' +
+  '(100-request GCP pilot witness: 95 committed, 5 conflict-exhausted, 60330.153835 ms drain)',
+async () => {
+  const accounting = Object.freeze({
+    offered: 100,
+    issued: 100,
+    unissued: 0,
+    attempts: 120,
+    committed: 95,
+    conflicts: 20,
+    conflictExhausted: 5,
+    terminalFailures: Object.freeze({
+      product_error: 0,
+      correctness_failure: 0,
+      transport_failure: 0,
+      harness_fault: 0,
+    }),
+    unresolved: 0,
+    ambiguousCommits: 0,
+  });
+  const window = Object.freeze({
+    scheduledMs: 20000,
+    drainMs: 60330.153835,
+    drainOverrunMs: 40330.153835,
+    accountingWindowMs: 60330.153835,
+    startedAt: '2026-11-29T12:00:00.000Z',
+    endedAt: '2026-11-29T12:01:00.330Z',
+  });
+  assert.equal(benchmarkTerminalCompletedCount(accounting), 100);
+  const rates = summarizeBenchmarkRates(accounting, window);
+  assert.equal(rates.terminalCompleted, 100);
+  assert.equal(rates.drainMs, 60330.153835);
+  assert.equal(rates.scheduledMs, 20000);
+  assert.equal(rates.drainOverrunMs, 40330.153835);
+  assert.equal(rates.accountingWindowMs, 60330.153835);
+  assert.equal(rates.conflictExhaustedRate, 0.05);
+  assert.equal(Number(rates.committedPerSec.toFixed(3)), 1.575);
+  assert.equal(Number(rates.terminalCompletedPerSec.toFixed(3)), 1.658);
+  assert.equal(Number(rates.conflictExhaustedPerSec.toFixed(3)), 0.083);
+  assert.deepEqual(rates.rateDenominators, {
+    windowBasis: 'max(scheduledMs,drainMs)',
+    accountingWindowMs: 60330.153835,
+    accountingWindowSec: 60.330153835,
+    scheduledMs: 20000,
+    drainMs: 60330.153835,
+    drainOverrunMs: 40330.153835,
+    offered: 100,
+    issued: 100,
+    terminalCompleted: 100,
+    committed: 95,
+    conflictExhausted: 5,
+  });
+
+  const derived = deriveRunMetrics({
+    runId: 'gcp-pilot-witness-r001',
+    plan: {offeredRatePerSec: 5, repetition: 1},
+    observations: {
+      runStatus: 'completed',
+      accounting,
+      window,
+      requests: [],
+    },
+  });
+  assert.equal(derived.terminalCompleted, 100);
+  assert.equal(derived.committedPerSec, 1.575);
+  assert.equal(derived.terminalCompletedPerSec, 1.658);
+  assert.equal(derived.conflictExhaustedPerSec, 0.083);
+  assert.equal(derived.conflictExhaustedRate, 0.05);
+  assert.equal(derived.rateDenominators.drainMs, 60330.153835);
+  assert.equal(derived.rateDenominators.drainOverrunMs, 40330.153835);
 });

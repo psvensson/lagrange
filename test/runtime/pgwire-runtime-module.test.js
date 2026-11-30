@@ -36,6 +36,7 @@ import {META_SERVICE_ID} from '../../src/constants/wasm-meta.js';
 import {PGWIRE_AUTH_ACTION} from
   '../../src/runtime/pgwire-auth-constants.js';
 import {PGWIRE_AUTH_MODE} from '../../src/runtime/pgwire-descriptor.js';
+import {LoggingService} from '../../src/logging/logging-service.js';
 
 /**
  * Create a minimal service definition for testing.
@@ -583,6 +584,19 @@ describe('pgwire-runtime-module', () => {
       assert.ok(Object.isFrozen(LISTENER_STATE));
       assert.equal(LISTENER_STATE.BOUND, 'bound');
       assert.equal(LISTENER_STATE.CLOSED, 'closed');
+    });
+
+    it('uses level-filtered LoggingService subsystem logger on start when options.logger is omitted', async () => {
+      const loggingService = LoggingService.getInstance();
+      loggingService.initialize({level: 'warn'});
+      const mod = new PostgresWireRuntimeModule();
+      modules.push(mod);
+      await mod.prepare(makeDefinition());
+      const startResult = await mod.start(makeContext());
+      assert.equal(startResult.status, START_STATUS.RUNNING);
+      const resolvedLogger = mod._resolveLogger();
+      assert.notEqual(resolvedLogger, console);
+      assert.equal(typeof resolvedLogger.debug, 'function');
     });
   });
 });

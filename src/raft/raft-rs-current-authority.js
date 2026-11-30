@@ -23,6 +23,10 @@ import {
   RAFT_AUTHORITY_UNSETTLED_REASON,
   RAFT_OPERATION_OUTCOME,
 } from './raft-operation-port-constants.js';
+import {
+  hasHigherTermInboundQueued,
+  inboundQueueLength,
+} from './raft-rs-inbound-queue.js';
 import {participationObservation} from './raft-rs-participation-gate.js';
 import {
   HEALTHY,
@@ -37,7 +41,6 @@ import {currentTermApplied} from './raft-rs-status-observation.js';
 
 const CORE_STATUS = 'status';
 const CORE_HAS_READY = 'has_ready';
-const NO_TERM = '0';
 const INITIAL_FOUNDER_TERM = 1;
 const SINGLE_REPLICA_COUNT = 1;
 const ZERO_COUNT = 0;
@@ -616,14 +619,6 @@ function countedTick(group, isTick, work) {
   };
 }
 
-// Whether an envelope delivered to the group and queued, not yet stepped,
-// carries a term above the core's.
-function higherTermQueued(inbound, term) {
-  const coreTerm = BigInt(term);
-  return inbound.some((envelope) =>
-    BigInt(envelope.message?.term ?? NO_TERM) > coreTerm);
-}
-
 function observeGroupClock(group, rawStatus) {
   const controller = group.emit?.clockController;
   if (!controller) {
@@ -639,7 +634,7 @@ function observeGroupClock(group, rawStatus) {
  * @return {string|null} A RAFT_AUTHORITY_UNSETTLED_REASON, or null.
  */
 function leaderUnsettledReason(group, {status, ownTermApplied, settled, clock}) {
-  if (higherTermQueued(group.inbound, status.term)) {
+  if (hasHigherTermInboundQueued(group, status.term)) {
     return RAFT_AUTHORITY_UNSETTLED_REASON.HIGHER_TERM_INBOUND;
   }
   if (typeof clock?.clockGap === 'string' && clock.clockGap !== CLOCK_GAP_NONE) {
@@ -677,7 +672,7 @@ function shapeAuthorityObservation(group, read) {
     settled,
     turnPending,
     readyHeld,
-    inboundQueued: group.inbound.length,
+    inboundQueued: inboundQueueLength(group),
     tickBacklog: group.queuedTicks,
     clockRequired: clock.clockRequired,
     clockArmed: clock.clockArmed,

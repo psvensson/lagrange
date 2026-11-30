@@ -4,46 +4,30 @@
 // completion rate are owned by benchmark-operation-outcome.js; the window is
 // max(scheduledMs, drainMs). A statistic without samples is null, never 0.
 import {
-  OPERATION_OUTCOME,
-  summarizeBenchmarkLatencies,
+  OPERATION_OUTCOME, benchmarkTerminalCompletedCount, summarizeBenchmarkLatencies,
   summarizeBenchmarkRates,
 } from './benchmark-operation-outcome.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
 import {
-  AGGREGATION_METHOD_MEDIAN,
-  aggregateStrategyClientStatementsAndRetries,
-  aggregateStrategyExecutionLatencyByKind,
-  deriveExecutionLatencyByKind,
-  summarizeClientStatementsAndRetries,
-  summarizeStrategyTransactionTelemetry,
+  AGGREGATION_METHOD_MEDIAN, aggregateStrategyClientStatementsAndRetries,
+  aggregateStrategyExecutionLatencyByKind, deriveExecutionLatencyByKind,
+  summarizeClientStatementsAndRetries, summarizeStrategyTransactionTelemetry,
   summarizeTrialTransactionTelemetry,
 } from './raw-observation-transaction-telemetry.js';
 import {
-  arrayFilter,
-  arrayFind,
-  arrayIncludes,
-  arrayIsArray,
-  arrayMap,
-  arrayPush,
-  dateParse,
-  numberIsFinite,
-  objectFreeze,
+  arrayFilter, arrayFind, arrayIncludes, arrayIsArray, arrayMap, arrayPush, dateParse,
+  numberIsFinite, objectFreeze,
 } from './real-product-captured-intrinsics.js';
 
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
 const arraySort = Function.call.bind(Array.prototype.sort);
 
 const OBSERVATIONS_FIELD = Object.freeze({
-  REQUESTS: 'requests',
-  ACCOUNTING: 'accounting',
-  WINDOW: 'window',
-  RUN_STATUS: 'runStatus',
-  STATEMENT_CATALOG: 'statementCatalog',
+  REQUESTS: 'requests', ACCOUNTING: 'accounting', WINDOW: 'window',
+  RUN_STATUS: 'runStatus', STATEMENT_CATALOG: 'statementCatalog',
 });
 const WINDOW_FIELD = Object.freeze({
-  SCHEDULED_MS: 'scheduledMs',
-  DRAIN_MS: 'drainMs',
-  DRAIN_OVERRUN_MS: 'drainOverrunMs',
+  SCHEDULED_MS: 'scheduledMs', DRAIN_MS: 'drainMs', DRAIN_OVERRUN_MS: 'drainOverrunMs',
 });
 const HEADER_RECORD_TYPE = 'campaign-header';
 const RUN_RECORD_TYPE = 'run';
@@ -57,14 +41,8 @@ const METRIC_DIGITS = 3;
 const SEC_DIGITS = 2;
 const MS_PER_SEC = 1000;
 const EXPECTED_RESET_CASE_IDS = Object.freeze([
-  'visibility',
-  'payment',
-  'order-status',
-  'delivery',
-  'stock-level',
-  'failure-atomicity',
-  'retryable-conflict',
-  'durability',
+  'visibility', 'payment', 'order-status', 'delivery', 'stock-level',
+  'failure-atomicity', 'retryable-conflict', 'durability',
 ]);
 const COMPLETED_STATUS = 'completed';
 const DATASET_RESET_KIND = 'dataset-reset';
@@ -193,30 +171,21 @@ function deriveRunMetrics(run) {
   const window = observations[OBSERVATIONS_FIELD.WINDOW] ?? null;
   const latencies = summarizeBenchmarkLatencies(observations[OBSERVATIONS_FIELD.REQUESTS],
     accounting);
-  const windowMs = window ?
-    Math.max(window[WINDOW_FIELD.SCHEDULED_MS], window[WINDOW_FIELD.DRAIN_MS]) : null;
-  const rates = window ? summarizeBenchmarkRates(accounting, window) : null;
+  const rates = summarizeBenchmarkRates(accounting, window);
   return {
-    runId: run.runId,
-    runStatus: observations[OBSERVATIONS_FIELD.RUN_STATUS],
-    offeredRatePerSec: run.plan.offeredRatePerSec,
-    repetition: run.plan.repetition,
-    windowMs: round(windowMs),
-    scheduledMs: window ? round(window[WINDOW_FIELD.SCHEDULED_MS]) : null,
-    drainMs: window ? round(window[WINDOW_FIELD.DRAIN_MS]) : null,
-    committedPerSec: rates ? round(rates.committedPerSec) : null,
-    terminalCompletedPerSec: rates ? round(rates.terminalCompletedPerSec) : null,
-    conflictExhaustedPerSec: rates ? round(rates.conflictExhaustedPerSec) : null,
-    conflictExhaustedRate: rates ? round(rates.conflictExhaustedRate) : null,
-    errorRate: round(latencies.errorRate),
-    rateDenominators: rates ? rates.rateDenominators : null,
-    quantileMethod: latencies.quantileMethod,
-    latencyMs: quantiles(latencies.latency),
+    runId: run.runId, runStatus: observations[OBSERVATIONS_FIELD.RUN_STATUS],
+    offeredRatePerSec: run.plan.offeredRatePerSec, repetition: run.plan.repetition,
+    windowMs: round(rates.accountingWindowMs), scheduledMs: round(rates.scheduledMs),
+    drainMs: round(rates.drainMs), terminalCompleted: rates.terminalCompleted,
+    committedPerSec: round(rates.committedPerSec),
+    terminalCompletedPerSec: round(rates.terminalCompletedPerSec),
+    conflictExhaustedPerSec: round(rates.conflictExhaustedPerSec),
+    conflictExhaustedRate: round(rates.conflictExhaustedRate),
+    rateDenominators: window ? rates.rateDenominators : null,
+    quantileMethod: latencies.quantileMethod, latencyMs: quantiles(latencies.latency),
     attemptLatencyMs: quantiles(latencies.attemptLatency),
-    maxLatencyMs: round(latencies.maxLatencyMs),
-    drainOverrunMs: window ? round(window[WINDOW_FIELD.DRAIN_OVERRUN_MS]) : null,
-    timingsSec: deriveRunTimingsSec(run, latencies),
-    accounting,
+    maxLatencyMs: round(latencies.maxLatencyMs), drainOverrunMs: round(rates.drainOverrunMs),
+    timingsSec: deriveRunTimingsSec(run, latencies), accounting,
   };
 }
 
@@ -378,14 +347,18 @@ function summarizeTrialRoundTrip(roundTrip) {
   return out;
 }
 
+function isConflictAttempt(attempt) {
+  return Boolean(attempt && (attempt.sqlstate === SERIALIZATION_SQLSTATE ||
+    attempt.outcome === 'conflict' ||
+    attempt.outcome === OPERATION_OUTCOME.SERIALIZATION_CONFLICT));
+}
+
 function countRetryableConflicts(requests, accounting) {
   if (numberIsFinite(accounting?.retryableConflicts)) return accounting.retryableConflicts;
   let count = 0;
   for (const request of requests ?? []) {
     for (const attempt of request?.attempts ?? []) {
-      if (attempt?.sqlstate === SERIALIZATION_SQLSTATE || attempt?.outcome === 'conflict') {
-        count += 1;
-      }
+      if (isConflictAttempt(attempt)) count += 1;
     }
   }
   return count;
@@ -409,24 +382,36 @@ function countOrZero(value) {
   return numberIsFinite(value) ? value : 0;
 }
 
-function summarizeTrialAccounting(observations, committedPerSec) {
+function extractTrialRates(metrics) {
+  const m = metrics || {};
+  return {
+    committedPerSec: m.committedPerSec ?? null,
+    terminalCompleted: m.terminalCompleted ?? null,
+    terminalCompletedPerSec: m.terminalCompletedPerSec ?? null,
+    conflictExhaustedPerSec: m.conflictExhaustedPerSec ?? null,
+    conflictExhaustedRate: m.conflictExhaustedRate ?? null,
+    rateDenominators: m.rateDenominators ?? null,
+  };
+}
+
+function summarizeTrialAccounting(observations, metrics) {
   const accounting = observations ? observations[OBSERVATIONS_FIELD.ACCOUNTING] : null;
   if (!accounting) return null;
   const requests = observations[OBSERVATIONS_FIELD.REQUESTS];
   const terminal = accounting.terminalFailures;
+  const conflictExhausted = resolveConflictExhaustedCount(accounting);
+  const rates = extractTrialRates(metrics);
   return {
-    offered: countOrZero(accounting.offered),
-    issued: countOrZero(accounting.issued),
-    unissued: countOrZero(accounting.unissued),
-    committed: countOrZero(accounting.committed),
-    aborted: countOrZero(accounting.aborted),
-    unresolved: countOrZero(accounting.unresolved),
+    offered: countOrZero(accounting.offered), issued: countOrZero(accounting.issued),
+    unissued: countOrZero(accounting.unissued), committed: countOrZero(accounting.committed),
+    aborted: countOrZero(accounting.aborted), unresolved: countOrZero(accounting.unresolved),
     ambiguousCommits: countOrZero(accounting.ambiguousCommits),
     totalAttempts: countTotalAttempts(requests, accounting),
     retryableConflicts: countRetryableConflicts(requests, accounting),
-    conflictExhausted: resolveConflictExhaustedCount(accounting),
-    transportFailures: terminal ? countOrZero(terminal.transport_failure) : 0,
-    committedPerSec,
+    conflictExhausted, transportFailures: terminal ? countOrZero(terminal.transport_failure) : 0,
+    ...rates,
+    terminalCompleted: rates.terminalCompleted ??
+      benchmarkTerminalCompletedCount({...accounting, conflictExhausted}),
   };
 }
 
@@ -560,19 +545,15 @@ function summarizeTrialRecord(run, index, totalTrials) {
   const transactionTelemetry = summarizeTrialTransactionTelemetry(observations);
   const clientStatementAndRetrySummary = summarizeClientStatementsAndRetries(observations);
   const endToEndLatencyMs = metrics ? metrics.latencyMs : null;
-  const committedPerSec = metrics ? metrics.committedPerSec : null;
   return {
     runId: run ? run.runId : null,
     ...resolveTrialPlacementInfo(run, index, totalTrials),
     ...resolveTrialAnnotations(run),
-    committedPerSec,
+    ...extractTrialRates(metrics),
     phaseSpansSec: summarizeTrialPhaseSpans(run, metrics),
-    accounting: summarizeTrialAccounting(observations, committedPerSec),
-    latencyMs: endToEndLatencyMs,
-    endToEndLatencyMs,
-    executionLatencyMs,
-    queueDelayLatencyMs,
-    executionLatencyByKind,
+    accounting: summarizeTrialAccounting(observations, metrics),
+    latencyMs: endToEndLatencyMs, endToEndLatencyMs, executionLatencyMs,
+    queueDelayLatencyMs, executionLatencyByKind,
     attemptLatencyMs: metrics ? metrics.attemptLatencyMs : null,
     statementTimeline: summarizeStatementTimeline(observations),
     clientStatementAndRetrySummary,
@@ -665,6 +646,15 @@ function buildStrategyLatencyFields(completed, pooledRequests) {
   };
 }
 
+function trialDrainSecOf(trial) {
+  const drainMs = trial?.phaseSpansSec?.drainMs;
+  return numberIsFinite(drainMs) && drainMs >= 0 ? round(drainMs / MS_PER_SEC, SEC_DIGITS) : null;
+}
+
+function sumAccountingField(completed, field) {
+  return completed.reduce((acc, t) => acc + (t.accounting?.[field] ?? 0), 0);
+}
+
 function buildStrategyBucketSummary(strategyId, groupEntries) {
   const group = arrayMap(groupEntries, (e) => e.trial);
   const completedEntries = arrayFilter(groupEntries, (e) => e.trial.state === COMPLETED_STATUS);
@@ -673,16 +663,18 @@ function buildStrategyBucketSummary(strategyId, groupEntries) {
   const parameters = group[0]?.strategy?.parameters ?? {};
   const transactionTelemetry = summarizeStrategyTransactionTelemetry(completed);
   return {
-    strategyId,
-    parameters,
-    trialIndices: arrayMap(group, (t) => t.trialIndex),
-    trialCount: group.length,
-    completedTrialCount: completed.length,
+    strategyId, parameters, trialIndices: arrayMap(group, (t) => t.trialIndex),
+    trialCount: group.length, completedTrialCount: completed.length,
     meanCommittedPerSec: numericMean(arrayMap(completed, (t) => t.committedPerSec)),
+    meanTerminalCompletedPerSec: numericMean(arrayMap(completed, (t) => t.terminalCompletedPerSec)),
+    meanConflictExhaustedPerSec: numericMean(arrayMap(completed, (t) => t.conflictExhaustedPerSec)),
+    meanConflictExhaustedRate: numericMean(arrayMap(completed, (t) => t.conflictExhaustedRate)),
+    meanWorkloadDrainSec: numericMean(arrayMap(completed, trialDrainSecOf)),
     ...buildStrategyLatencyFields(completed, pooledRequests),
-    totalCommitted: completed.reduce((acc, t) => acc + (t.accounting?.committed ?? 0), 0),
-    totalRetryableConflicts: completed.reduce(
-      (acc, t) => acc + (t.accounting?.retryableConflicts ?? 0), 0),
+    totalCommitted: sumAccountingField(completed, 'committed'),
+    totalTerminalCompleted: sumAccountingField(completed, 'terminalCompleted'),
+    totalConflictExhausted: sumAccountingField(completed, 'conflictExhausted'),
+    totalRetryableConflicts: sumAccountingField(completed, 'retryableConflicts'),
     totalDiscardedStatementElapsedMs: round(completed.reduce(
       (acc, t) => acc + (t.statementTimeline?.discardedStatementElapsedMs ?? 0), 0)),
     clientStatementAndRetrySummary: aggregateStrategyClientStatementsAndRetries(completed),
@@ -730,14 +722,21 @@ function summarizeTrialDrift(trials) {
   const firstE2e = first.endToEndLatencyMs || {};
   const lastE2e = last.endToEndLatencyMs || {};
   return {
-    firstTrialIndex: first.trialIndex,
-    lastTrialIndex: last.trialIndex,
-    firstRunId: first.runId,
-    lastRunId: last.runId,
+    firstTrialIndex: first.trialIndex, lastTrialIndex: last.trialIndex,
+    firstRunId: first.runId, lastRunId: last.runId,
     sameStrategy: strategyIdOfTrial(first) === strategyIdOfTrial(last),
     samePlacementEpoch: first.placementEpoch === last.placementEpoch,
     committedPerSecDelta: metricDelta(first.committedPerSec, last.committedPerSec),
     committedPerSecRatio: metricRatio(first.committedPerSec, last.committedPerSec),
+    terminalCompletedPerSecDelta: metricDelta(
+      first.terminalCompletedPerSec, last.terminalCompletedPerSec),
+    terminalCompletedPerSecRatio: metricRatio(
+      first.terminalCompletedPerSec, last.terminalCompletedPerSec),
+    conflictExhaustedPerSecDelta: metricDelta(
+      first.conflictExhaustedPerSec, last.conflictExhaustedPerSec),
+    conflictExhaustedRateDelta: metricDelta(
+      first.conflictExhaustedRate, last.conflictExhaustedRate),
+    drainMsDelta: metricDelta(first.phaseSpansSec?.drainMs, last.phaseSpansSec?.drainMs),
     executionP50DeltaMs: metricDelta(firstExec.p50, lastExec.p50),
     executionP95DeltaMs: metricDelta(firstExec.p95, lastExec.p95),
     latencyP50DeltaMs: metricDelta(firstE2e.p50, lastE2e.p50),

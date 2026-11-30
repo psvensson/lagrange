@@ -279,6 +279,41 @@ class DrainWorld {
     };
   }
 
+  // Three groups each receive 30 envelopes at one instant: hard 64-step pass
+  // bound drains 30 + 30 + 4 = 64 steps before yielding to foreground 0ms timer,
+  // then drains the remaining 26 from the third group on the continuation slice.
+  async threeGroupHardCapBurst() {
+    this.stepLog = [];
+    this.recording = true;
+    const trio = this.groups.slice(0, 3);
+    const perGroup = 30;
+    for (const group of trio) {
+      const replay = this.lastHeartbeat.get(group.partitionId);
+      for (let copy = 0; copy < perGroup; copy += 1) {
+        this.deliver(group, replay.to, replay.envelope);
+      }
+    }
+    let firstPassSteps = [];
+    this.clock.setTimeout(() => {
+      firstPassSteps = this.stepLog
+        .filter((key) => this.measuredKeys.has(key))
+        .map((key) => this.measuredKeys.get(key).partitionId);
+    }, 0);
+    await this.run(TAIL_MS);
+    this.recording = false;
+    const allSteps = this.stepLog
+      .filter((key) => this.measuredKeys.has(key))
+      .map((key) => this.measuredKeys.get(key).partitionId);
+    return {
+      firstPassTotal: firstPassSteps.length,
+      firstPassThirdGroupCount: firstPassSteps.filter(
+        (id) => id === trio[2].partitionId,
+      ).length,
+      totalStepped: allSteps.length,
+      expectedTotal: trio.length * perGroup,
+    };
+  }
+
   dispose() {
     setCoreFaultInjector(null);
     for (const group of this.groups) {
@@ -293,6 +328,7 @@ test('(b) a node arms drain wakes independent of its idle groups, and ' +
   const results = [];
   let fairness = null;
   let multiBurst = null;
+  let hardCap = null;
   for (const groupCount of GROUP_COUNTS) {
     const world = new DrainWorld(groupCount);
     try {
@@ -301,13 +337,15 @@ test('(b) a node arms drain wakes independent of its idle groups, and ' +
       if (fairness === null) {
         fairness = await world.burst();
         multiBurst = await world.multiGroupBurst();
+        hardCap = await world.threeGroupHardCapBurst();
       }
     } finally {
       world.dispose();
     }
   }
   const report = `measured per ${WINDOW_MS} virtual ms ${JSON.stringify(results)}` +
-    ` fairness ${JSON.stringify(fairness)} multiBurst ${JSON.stringify(multiBurst)}`;
+    ` fairness ${JSON.stringify(fairness)} multiBurst ${JSON.stringify(multiBurst)}` +
+    ` hardCap ${JSON.stringify(hardCap)}`;
   // Anti-vacuity and the kept invariants.
   for (const result of results) {
     assert.equal(result.mismatchedKeys, 0,
@@ -329,6 +367,15 @@ test('(b) a node arms drain wakes independent of its idle groups, and ' +
     `shared pass yields at ${SHARED_PASS_STEP_BOUND} steps so foreground timers interleave: ${report}`);
   assert.deepEqual(multiBurst.groupTransitions, multiBurst.expectedRotation,
     `multi-group bursts rotate across all queued groups in fair FIFO order: ${report}`);
+  assert.deepEqual({
+    firstPassTotal: hardCap.firstPassTotal,
+    firstPassThirdGroupCount: hardCap.firstPassThirdGroupCount,
+    totalStepped: hardCap.totalStepped,
+  }, {
+    firstPassTotal: SHARED_PASS_STEP_BOUND,
+    firstPassThirdGroupCount: 4,
+    totalStepped: hardCap.expectedTotal,
+  }, `3 groups x 30 envelopes strictly stop at 64 steps (30 + 30 + 4) in pass 1: ${report}`);
   // The contract (red today: wakes grow with the groups).
   assert.deepEqual({
     measuredNode: largest.zeroDelayAtMeasuredNode <=

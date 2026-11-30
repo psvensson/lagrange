@@ -52,8 +52,13 @@ import {
 } from './distributed-transaction-commit-point.js';
 import {
   distributedTransactionRecordMethods,
+  persistTransactionRecord,
+  persistParticipants,
+  persistParticipantRecord,
   persistWorkflowParticipant,
   persistWorkflowParticipantsBatch,
+  persistWriteOperationRecord,
+  persistWriteOperationRecordsBatch,
   createParticipantId,
   createWritePayloadHash,
   parseJsonArrayField,
@@ -707,6 +712,26 @@ class DistributedTransactionCoordinator {
     return calculateParticipantRetryDelay.call(this, attempt);
   }
 
+  persistTransactionRecord(tx) {
+    return persistTransactionRecord.call(this, tx).then(() => {});
+  }
+
+  async persistParticipants(tx, partitionIds) {
+    return persistParticipants.call(this, tx, partitionIds);
+  }
+
+  async persistParticipantRecord(tx, participant) {
+    return persistParticipantRecord.call(this, tx, participant);
+  }
+
+  async persistWriteOperationRecord(tx, operation) {
+    return persistWriteOperationRecord.call(this, tx, operation);
+  }
+
+  async persistWriteOperationRecordsBatch(tx, operations) {
+    return persistWriteOperationRecordsBatch.call(this, tx, operations);
+  }
+
   createParticipantId(transactionId, partitionId) {
     return createParticipantId.call(this, transactionId, partitionId);
   }
@@ -747,8 +772,16 @@ class DistributedTransactionCoordinator {
 }
 
 // The recovery and decision protocol owners act on the coordinator itself.
+const {
+  persistTransactionRecord: _persistTransactionRecord,
+  persistParticipants: _persistParticipants,
+  persistParticipantRecord: _persistParticipantRecord,
+  persistWriteOperationRecord: _persistWriteOperationRecord,
+  persistWriteOperationRecordsBatch: _persistWriteOperationRecordsBatch,
+  ...remainingRecordMethods
+} = distributedTransactionRecordMethods;
 Object.assign(DistributedTransactionCoordinator.prototype,
-  distributedTransactionRecordMethods,
+  remainingRecordMethods,
   distributedTransactionRecoveryMethods,
   distributedTransactionParticipantSetMethods,
   distributedTransactionStatementMethods,

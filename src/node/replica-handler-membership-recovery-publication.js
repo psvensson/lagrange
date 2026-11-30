@@ -108,6 +108,11 @@ function recoveryPublicationChainsOf(handler) {
     handler.recoveryPublicationChains : (handler.recoveryPublicationChains = new Map());
 }
 
+function recoveryPublicationInFlightOf(handler) {
+  return handler.recoveryPublicationInFlight instanceof Map ?
+    handler.recoveryPublicationInFlight : (handler.recoveryPublicationInFlight = new Map());
+}
+
 function isPublishedTargetExcluded({recovery, cache}) {
   return isExcludedRecoveryServiceReplica(
     recovery.targetReplicaId, recovery.targetReplicaCreatedAt, cache);
@@ -245,11 +250,18 @@ function persistRecoveredServicesRowsAsync(
     deliveryPriority: DEFAULT_VALUE.DELIVERY_PRIORITY_CRITICAL,
   };
   const chains = recoveryPublicationChainsOf(handler);
+  const inFlight = recoveryPublicationInFlightOf(handler);
   const previous = chains.get(recovery.partitionId) ?? Promise.resolve(false);
   const publication = Object.freeze({handler, recovery, leaderService, cache, gateway,
     targetRow, writeOptions});
-  const run = previous.catch(() => false).then(() => publishRecoveredServicesRows(publication));
+  const run = previous.catch(() => false).then(() => publishRecoveredServicesRows(publication))
+    .finally(() => {
+      if (inFlight.get(recovery.partitionId) === run) {
+        inFlight.delete(recovery.partitionId);
+      }
+    });
   chains.set(recovery.partitionId, run);
+  inFlight.set(recovery.partitionId, run);
   return run;
 }
 
@@ -301,6 +313,9 @@ async function reconcileCompletedMembershipRecoveryPublications(handler, leaderS
   if (!leaderService || leaderService.isShutdown) {
     return Object.freeze({pendingPublication: false});
   }
+  if (recoveryPublicationInFlightOf(handler).has(leaderService.partitionId)) {
+    return Object.freeze({pendingPublication: true});
+  }
   const resolvedMembership = await readPartitionCommittedMembership(
     leaderService, COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT);
   if (resolvedMembership?.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED) {
@@ -313,6 +328,9 @@ async function reconcileCompletedMembershipRecoveryPublications(handler, leaderS
     (voterPeerIds.has(String(record.targetPeerId)) ||
       isTargetSourceOfLaterRecovery(allRecoveries, record)));
   if (completedRecoveries.length === 0) return Object.freeze({pendingPublication: false});
+  if (recoveryPublicationInFlightOf(handler).has(leaderService.partitionId)) {
+    return Object.freeze({pendingPublication: true});
+  }
   let pendingPublication = false;
   const gateway = resolveRecoveryMetadataGateway(handler);
   for (const record of completedRecoveries) {

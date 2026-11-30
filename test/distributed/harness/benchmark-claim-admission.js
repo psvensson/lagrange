@@ -1,5 +1,11 @@
 // Claim-specific admission (design note
 // solve/quests/comparative-benchmark-evidence-repair/evidence/chain-design.md).
+//
+// Input: one advertised claim + the v2 run records + the campaign headers + the
+// retained forensic (v1) records + the invalidation ledger. Output: one cell whose
+// status is one of CLAIM_CELL_STATUS, with typed reasons, evidence pointers and
+// metrics only for valid-observed and product-failure. Forensic records are never
+// admitted; they only explain why a previously published value is withdrawn.
 import {COMPARATIVE_PARITY_STATUS} from './comparative-efficiency-evidence-contract.js';
 import {
   SCENARIO_B_ADMISSION_REASON,
@@ -260,6 +266,8 @@ function unique(values) {
   return [...new Set(values)].sort();
 }
 
+// ---- forensic records and the invalidation ledger ----
+
 function invalidationsCovering(entry, invalidations) {
   return arrayFilter(invalidations, (inv) => {
     const scope = inv.scope;
@@ -303,6 +311,10 @@ function forensicEvidence(claim, retainedReferences, invalidations) {
   return {pointers, reasons, defectIds};
 }
 
+// ---- v2 run checks ----
+
+// Image ids the header pins for more than one product family: a comparator arm
+// that runs the candidate's image (or the reverse) is not a comparison.
 // Content pinned for two product families: a candidate image is a comparator's.
 function sharedContentIdentities(pins) {
   const families = new Map();
@@ -1175,7 +1187,7 @@ function sumAccounting(runMetrics) {
 function countsOnly(m) {
   return {
     runId: m.runId, runStatus: m.runStatus, offeredRatePerSec: m.offeredRatePerSec,
-    repetition: m.repetition,
+    repetition: m.repetition, terminalCompleted: m.terminalCompleted,
     accounting: m.accounting, drainOverrunMs: m.drainOverrunMs, maxLatencyMs: m.maxLatencyMs,
     ...(m.timingsSec ? {timingsSec: m.timingsSec} : {}),
   };
@@ -1195,7 +1207,7 @@ function isSufficient(runMetrics) {
     (reps) => reps.size < SUFFICIENCY_RULE.minRepetitionsPerRate);
 }
 
-function summarizeRateDispersion(values) {
+function numericDispersion(values) {
   const finite = arrayFilter(values, (v) => typeof v === 'number' && Number.isFinite(v));
   if (finite.length === 0) return null;
   return {
@@ -1205,21 +1217,37 @@ function summarizeRateDispersion(values) {
   };
 }
 
+function summarizeRateBucketDenominators(runs) {
+  return {
+    windowBasis: 'max(scheduledMs,drainMs)',
+    offered: runs.reduce((sum, m) => sum + (m.accounting?.offered ?? 0), 0),
+    issued: runs.reduce((sum, m) => sum + (m.accounting?.issued ?? 0), 0),
+    terminalCompleted: runs.reduce((sum, m) => sum + (m.terminalCompleted ?? 0), 0),
+    committed: runs.reduce((sum, m) => sum + (m.accounting?.committed ?? 0), 0),
+    conflictExhausted: runs.reduce((sum, m) => sum + (m.accounting?.conflictExhausted ?? 0), 0),
+    runs: arrayMap(runs, (m) => ({
+      runId: m.runId,
+      repetition: m.repetition,
+      ...(m.rateDenominators || {}),
+    })),
+  };
+}
+
 function dispersionByRate(runMetrics) {
   const byRate = new Map();
   for (const m of runMetrics) {
     byRate.set(m.offeredRatePerSec, [...(byRate.get(m.offeredRatePerSec) || []), m]);
   }
-  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, entries]) => ({
+  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, runs]) => ({
     offeredRatePerSec: rate,
-    repetitions: entries.length,
-    committedPerSec: summarizeRateDispersion(arrayMap(entries, (e) => e.committedPerSec)),
-    terminalCompletedPerSec: summarizeRateDispersion(
-      arrayMap(entries, (e) => e.terminalCompletedPerSec),
-    ),
-    conflictExhaustedPerSec: summarizeRateDispersion(
-      arrayMap(entries, (e) => e.conflictExhaustedPerSec),
-    ),
+    repetitions: runs.length,
+    committedPerSec: numericDispersion(arrayMap(runs, (m) => m.committedPerSec)),
+    terminalCompletedPerSec: numericDispersion(arrayMap(runs, (m) => m.terminalCompletedPerSec)),
+    conflictExhaustedPerSec: numericDispersion(arrayMap(runs, (m) => m.conflictExhaustedPerSec)),
+    conflictExhaustedRate: numericDispersion(arrayMap(runs, (m) => m.conflictExhaustedRate)),
+    drainMs: numericDispersion(arrayMap(runs, (m) => m.drainMs)),
+    drainOverrunMs: numericDispersion(arrayMap(runs, (m) => m.drainOverrunMs)),
+    rateDenominators: summarizeRateBucketDenominators(runs),
   }));
 }
 
