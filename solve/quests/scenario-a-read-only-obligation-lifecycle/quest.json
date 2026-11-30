@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-a-read-only-obligation-lifecycle",
+  "class": "product",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "Reduce verified unnecessary durable lifecycle work for transactions that have no durable recovery or reservation obligation, through the existing transaction owner; establish the earliest required registration/fence for later write or locking-read promotion. Demonstrate read-only correctness, transition safety, cancellation and recovery under the same public protocol.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-a-read-only-obligation-lifecycle/evidence/receipt.json",
+      "requiredReceipts": [
+        "read-only-durable-obligation-census",
+        "reduced-read-only-replicated-work",
+        "read-to-write-and-locking-promotion-fence",
+        "isolation-and-public-outcome-parity",
+        "failure-release-and-recovery",
+        "independent-lifecycle-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "unsealed-planning",
+      "statement": "This is an unsealed proposal, not implementation, assignment, proof, or a terminal record. Reconcile current source and existing open/closed Quests. A missing receipt is non-measuring. Establish a genuine measuring red using the existing canonical evidence harness, then start; never invent a red receipt, sealedAt, or verification. If hypothesis is already green or falsified, retain applicable proof or record ruled-out and use the existing lifecycle; do not invent a defect to close this Quest."
+    },
+    {
+      "id": "preserve-authority-and-contract",
+      "statement": "Use ES6 only and existing semantic owners; no legacy, fallback, second execution path or parallel authority/state store. For contract changes record the actual transition and obtain independent design review before implementation. Preserve atomicity, declared isolation, durable decision/prepare evidence, exact outcome/recovery, identity, generation fencing and bounded resource lifetimes. Treat unexplained defects as systemic until evidence bounds them."
+    },
+    {
+      "id": "review-and-claim-separation",
+      "statement": "One writer per interaction. Record exact writable paths/authority and candidate before editing; independent content-bound review and canonical proof before land. Never weaken a sealed predicate, count test fixture performance as live, edit derived benchmark results, or infer release/capacity from repair or smoke. Keep original history append-only."
+    },
+    {
+      "id": "cost-and-publication-authority",
+      "statement": "Planning creates no billable-run authority, no GCP or nightly cloud schedule and no release permission. Use the existing lab and warm-cluster runner; require separately approved frozen cost, VM-hours, lifetime, exact source and verified cleanup before cloud creation. Preserve exact-candidate publication gates."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing DistributedTransactionCoordinator, workflow registration, transaction read and participant release/settlement owners. Begin at registerTransaction() and runCommitProtocol/completeCommitDecision; inspect recovery and locking-read owners. Dependencies: A1 attribution and A2 boundary/design reconciliation; coordinate with TX1 and A2 writer; no competing coordinator implementation."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "order_status and stock_level are the controls. At reviewed checkpoint registerTransaction awaits workflowCoordinator.registerWorkflow at BEGIN; measure actual persistence and zero-participant settlement. Only defer registration if every durable obligation remains protected before creation and crash/retry outcome is preserved; SELECT FOR UPDATE is not ordinary read-only. Distinguish no-op, ordinary reads, write promotion, lock acquisition, cancellation, connection loss, restart and uncertain outcomes. No second read-only transaction engine, weaker isolation, lost locks or fake success. Keep exact semantic profile; use deterministic negative witness plus actual public read transaction and promotion."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/scenario-a-sustained-throughput-and-latency/requirements.md for causal ordering, benchmark protocol, evidence and spending boundaries."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

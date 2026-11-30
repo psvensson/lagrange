@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-a-incremental-staging-validation",
+  "class": "product",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "Measure and reduce repeated staging replay and statement validation for dependent and disjoint multi-statement transactions without changing their transactional semantics, using an invocation-owned bounded representation through the existing participant owner. Demonstrate actual SQLite execution count and latency reduction with crash/replay and read-your-own-writes controls.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-a-incremental-staging-validation/evidence/receipt.json",
+      "requiredReceipts": [
+        "actual-stage-prepare-apply-execution-census",
+        "nonquadratic-or-measured-replay-reduction",
+        "dependent-and-disjoint-read-own-writes",
+        "schema-generation-and-replay-divergence",
+        "bounded-resource-and-recovery-proof",
+        "independent-staging-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "unsealed-planning",
+      "statement": "This is an unsealed proposal, not implementation, assignment, proof, or a terminal record. Reconcile current source and existing open/closed Quests. A missing receipt is non-measuring. Establish a genuine measuring red using the existing canonical evidence harness, then start; never invent a red receipt, sealedAt, or verification. If hypothesis is already green or falsified, retain applicable proof or record ruled-out and use the existing lifecycle; do not invent a defect to close this Quest."
+    },
+    {
+      "id": "preserve-authority-and-contract",
+      "statement": "Use ES6 only and existing semantic owners; no legacy, fallback, second execution path or parallel authority/state store. For contract changes record the actual transition and obtain independent design review before implementation. Preserve atomicity, declared isolation, durable decision/prepare evidence, exact outcome/recovery, identity, generation fencing and bounded resource lifetimes. Treat unexplained defects as systemic until evidence bounds them."
+    },
+    {
+      "id": "review-and-claim-separation",
+      "statement": "One writer per interaction. Record exact writable paths/authority and candidate before editing; independent content-bound review and canonical proof before land. Never weaken a sealed predicate, count test fixture performance as live, edit derived benchmark results, or infer release/capacity from repair or smoke. Keep original history append-only."
+    },
+    {
+      "id": "cost-and-publication-authority",
+      "statement": "Planning creates no billable-run authority, no GCP or nightly cloud schedule and no release permission. Use the existing lab and warm-cluster runner; require separately approved frozen cost, VM-hours, lifetime, exact source and verified cleanup before cloud creation. Preserve exact-candidate publication gates."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing partition transaction staging, validation/footprint, prepare and committed apply owners; src/partition/partition-participant-transaction-staging.js and associated statement admission, row-key and participant tests. Dependencies: A1 replay counts and A5C validation contract. Read-only diagnosis parallel; dependent behavior edits follow the conflict/footprint handoff."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "At checkpoint replayStagedOperations iterates prior operations when direct disjoint validation is unavailable; direct optimization already exists. Count actual SQLite runs, not logical avoided work: validateDirectDisjointWrite currently increments fastReplayedOperations by prior length even though it runs only the new operation; verify counter semantics and correct at source if misleading. Profile repeated dependent writes/reads, interleaved committed changes, constraints, deletes, composite keys, schema changes, rollback, PREPARE and committed apply. Prefer incremental bounded state/validation if proven needed, not persistent unbounded SQLite transactions or a competing write engine. Preserve REPLAY_DIVERGED and stale-read detection, deterministic replica apply and native authority."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/scenario-a-sustained-throughput-and-latency/requirements.md for causal ordering, benchmark protocol, evidence and spending boundaries."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

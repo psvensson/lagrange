@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-a-observational-bookkeeping-detachment",
+  "class": "product",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "Prove which sql_write_operations and routine diagnostic mutations are non-authoritative; remove their remaining client-visible transaction completion and admission dependencies at their canonical owner, and eliminate redundant replicated work where no required consumer exists. Preserve all decision, prepare, recovery, release and terminal outcome obligations and bounded resource custody.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-a-observational-bookkeeping-detachment/evidence/receipt.json",
+      "requiredReceipts": [
+        "producer-consumer-and-authority-census",
+        "delayed-failed-telemetry-does-not-block-business-result",
+        "bounded-backpressure-drain-and-loss-accounting",
+        "durable-decision-and-recovery-controls",
+        "replicated-mutation-reduction",
+        "independent-transaction-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "unsealed-planning",
+      "statement": "This is an unsealed proposal, not implementation, assignment, proof, or a terminal record. Reconcile current source and existing open/closed Quests. A missing receipt is non-measuring. Establish a genuine measuring red using the existing canonical evidence harness, then start; never invent a red receipt, sealedAt, or verification. If hypothesis is already green or falsified, retain applicable proof or record ruled-out and use the existing lifecycle; do not invent a defect to close this Quest."
+    },
+    {
+      "id": "preserve-authority-and-contract",
+      "statement": "Use ES6 only and existing semantic owners; no legacy, fallback, second execution path or parallel authority/state store. For contract changes record the actual transition and obtain independent design review before implementation. Preserve atomicity, declared isolation, durable decision/prepare evidence, exact outcome/recovery, identity, generation fencing and bounded resource lifetimes. Treat unexplained defects as systemic until evidence bounds them."
+    },
+    {
+      "id": "review-and-claim-separation",
+      "statement": "One writer per interaction. Record exact writable paths/authority and candidate before editing; independent content-bound review and canonical proof before land. Never weaken a sealed predicate, count test fixture performance as live, edit derived benchmark results, or infer release/capacity from repair or smoke. Keep original history append-only."
+    },
+    {
+      "id": "cost-and-publication-authority",
+      "statement": "Planning creates no billable-run authority, no GCP or nightly cloud schedule and no release permission. Use the existing lab and warm-cluster runner; require separately approved frozen cost, VM-hours, lifetime, exact source and verified cleanup before cloud creation. Preserve exact-candidate publication gates."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing transaction records, decision protocol and lifecycle owners; src/query/distributed/distributed-transaction-{records,decision-protocol,statement,coordinator,participant-set}.js, src/query/sql-query-engine-transaction-persistence-methods.js, SQL engine shutdown owner and existing logging/diagnostics owners. Dependencies: A1 census, current transaction-redundant-progress-writes and TX1 constraints reconciled. One writer on coordinator/record/decision boundaries. A2R starts after A2 contract handoff."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "At 20fed81c8 completeCommitDecision still awaits awaitPendingTransactionRecordWork on successful settlement (lines 475–545), even though statement writes defer persistence. Reproduce with held/failed diagnostic persistence, healthy controls and exact commit/rollback answer; inspect all remaining awaits and all readers including recovery, UI and audit. Preserve mandatory audit events. Do not equate best effort with unsafe dropping: bounded ownership, explicit drop/failure accounting if allowed, drain on shutdown; if an obligation is authoritative retain its wait. Prefer deleting a redundant producer/store if consumer migration proves lawful rather than a flag or alternate execution path. Preserve PREPARED evidence before decision, CAS/fencing, terminal success semantics and idempotent replay. Do not use the historical deferred PREPARED-status proposal as authority to skip its failure/recovery precondition."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/scenario-a-sustained-throughput-and-latency/requirements.md for causal ordering, benchmark protocol, evidence and spending boundaries."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

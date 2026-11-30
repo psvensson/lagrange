@@ -69,3 +69,13 @@ It reads the tree only, starts nothing, and fails closed (no number, exit 2) whe
 cannot measure. It measures no time: latency claims of this epic are made only from
 measured runs on the substrate ladder (first look, three lab hosts, then GCP), recorded
 with their round-trip measurements, never from this probe.
+
+## Follow-up research coordination (2026-11-30)
+
+The operator-approved planning direction for remaining performance work is
+recorded in [Scenario A sustained throughput and latency](scenario-a-sustained-throughput-and-latency.md).
+It consumes this epic's existing structural proof and open Quest; it does not
+alter this epic's doneWhen, thresholds, sealed record or existing assignment.
+Reconcile the current executable guard and original evidence before adoption.
+The follow-up owns only new measured residual gaps, local/composed qualification
+and a separately authorized cloud tranche; no new run is asserted.

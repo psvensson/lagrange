@@ -82,6 +82,11 @@ The executable scope, acceptance, owner crosswalk and ordered implementation
 packages live once in the [requirements](../specs/developer-journey-and-measured-comparisons/requirements.md).
 This memo does not duplicate their plan or certify the product.
 
+The [Scenario A sustained-throughput follow-up](scenario-a-sustained-throughput-and-latency.md) coordinates
+new causal performance work and bounded warm-cluster research. It consumes this
+owner's comparative chain and existing release obligations; it neither changes
+the acceptance contract nor authorizes billable execution.
+
 ## Release home and authority
 
 The post-0.4.0 amendment assigns remaining full journey/comparison acceptance to

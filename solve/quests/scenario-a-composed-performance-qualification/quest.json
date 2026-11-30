@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-a-composed-performance-qualification",
+  "class": "product",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "Qualify the composed Scenario A performance changes against the exact canonical public workload on registered lab hosts and, within a separately authorized bounded GCP campaign, perform reproducible paired warm-cluster and sustained-load experiments, then compare against native TiDB/TiKV and PostgreSQL on equivalent declared semantics and resources. Retain all original results and publish only admitted claims, independent of direction.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-a-composed-performance-qualification/evidence/receipt.json",
+      "requiredReceipts": [
+        "exact-candidate-and-existing-gate-reconciliation",
+        "physical-three-host-semantic-and-formation-proof",
+        "paired-low-load-and-concurrency-measurements",
+        "sustained-capacity-slo-and-outcome-accounting",
+        "comparator-evidence-and-cost-closure",
+        "independent-admission-recomputation"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "unsealed-planning",
+      "statement": "This is an unsealed proposal, not implementation, assignment, proof, or a terminal record. Reconcile current source and existing open/closed Quests. A missing receipt is non-measuring. Establish a genuine measuring red using the existing canonical evidence harness, then start; never invent a red receipt, sealedAt, or verification. If hypothesis is already green or falsified, retain applicable proof or record ruled-out and use the existing lifecycle; do not invent a defect to close this Quest."
+    },
+    {
+      "id": "preserve-authority-and-contract",
+      "statement": "Use ES6 only and existing semantic owners; no legacy, fallback, second execution path or parallel authority/state store. For contract changes record the actual transition and obtain independent design review before implementation. Preserve atomicity, declared isolation, durable decision/prepare evidence, exact outcome/recovery, identity, generation fencing and bounded resource lifetimes. Treat unexplained defects as systemic until evidence bounds them."
+    },
+    {
+      "id": "review-and-claim-separation",
+      "statement": "One writer per interaction. Record exact writable paths/authority and candidate before editing; independent content-bound review and canonical proof before land. Never weaken a sealed predicate, count test fixture performance as live, edit derived benchmark results, or infer release/capacity from repair or smoke. Keep original history append-only."
+    },
+    {
+      "id": "cost-and-publication-authority",
+      "statement": "Planning creates no billable-run authority, no GCP or nightly cloud schedule and no release permission. Use the existing lab and warm-cluster runner; require separately approved frozen cost, VM-hours, lifetime, exact source and verified cleanup before cloud creation. Preserve exact-candidate publication gates."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing local integration/formation owner and canonical comparative runner, warm-cluster research, open-loop outcome/admission/publication and GCP lifetime owners. Local operator owns actual physical lab/GCP; no cloud from this planning work. Dependencies: A1 and selected A2/A2R/A3/A4/A5C/A5S/A6 dispositions and applicable evidence; reconcile existing measured-latency/telemetry/physical Scenario A work. Exact candidate static and independent reviews, lab gate and explicit cloud spend approval."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Use original 240 s formation contract where applicable, do not call a 600 s research allowance a normal pass. Freeze version, topology, hardware, cohort, load generator, dataset, semantic/retry/failure profile, rates, repetitions, order, SLO and stopping rule. Keep cold formation separate from warm measurement, use existing runner and retained raw evidence, not a new script or generated-table edits. Report correct committed throughput, queue-inclusive latency/errors, conflict/unissued/unresolved and cost. Proposed 5, 10–20, 50+ tx/s engineering milestones are not sealed acceptance or claims. A slower or inconclusive result is honest; prioritize next cause, never fabricate green. No nightly GCP, budget/VM-hours/provider expiry/readback and project-scoped closure via existing lifetime owner; no unapproved provisioning/retry. Reuse comparator originals only if applicable; do not combine separate campaigns as paired results."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/scenario-a-sustained-throughput-and-latency/requirements.md for causal ordering, benchmark protocol, evidence and spending boundaries."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

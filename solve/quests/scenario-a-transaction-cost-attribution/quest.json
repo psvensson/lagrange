@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-a-transaction-cost-attribution",
+  "class": "product",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "Establish exact production-path attribution for all five Scenario A transaction classes, including serial and overlapped SQL/RPC/consensus/storage/settlement work, correct outcomes, attempts and conflicts; quantify instrumentation cost and improve the existing bounded diagnostic sampling/accounting only where proven material. Produce a reproducible baseline and prioritized causal ledger for subsequent repairs, without changing benchmark semantics.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-a-transaction-cost-attribution/evidence/receipt.json",
+      "requiredReceipts": [
+        "canonical-workload-and-exact-attempt-join",
+        "per-class-critical-path-and-replicated-work-census",
+        "actual-rpc-fsync-and-replay-counters",
+        "instrumentation-cost-and-outcome-accounting",
+        "low-load-and-concurrency-baseline",
+        "independent-attribution-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "unsealed-planning",
+      "statement": "This is an unsealed proposal, not implementation, assignment, proof, or a terminal record. Reconcile current source and existing open/closed Quests. A missing receipt is non-measuring. Establish a genuine measuring red using the existing canonical evidence harness, then start; never invent a red receipt, sealedAt, or verification. If hypothesis is already green or falsified, retain applicable proof or record ruled-out and use the existing lifecycle; do not invent a defect to close this Quest."
+    },
+    {
+      "id": "preserve-authority-and-contract",
+      "statement": "Use ES6 only and existing semantic owners; no legacy, fallback, second execution path or parallel authority/state store. For contract changes record the actual transition and obtain independent design review before implementation. Preserve atomicity, declared isolation, durable decision/prepare evidence, exact outcome/recovery, identity, generation fencing and bounded resource lifetimes. Treat unexplained defects as systemic until evidence bounds them."
+    },
+    {
+      "id": "review-and-claim-separation",
+      "statement": "One writer per interaction. Record exact writable paths/authority and candidate before editing; independent content-bound review and canonical proof before land. Never weaken a sealed predicate, count test fixture performance as live, edit derived benchmark results, or infer release/capacity from repair or smoke. Keep original history append-only."
+    },
+    {
+      "id": "cost-and-publication-authority",
+      "statement": "Planning creates no billable-run authority, no GCP or nightly cloud schedule and no release permission. Use the existing lab and warm-cluster runner; require separately approved frozen cost, VM-hours, lifetime, exact source and verified cleanup before cloud creation. Preserve exact-candidate publication gates."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing transaction-path telemetry export, transaction shape witness, raw observation join, outcome/accounting and diagnostic resource owners. Start with src/query/distributed/distributed-transaction-telemetry.js, src/diagnostics/transaction-telemetry-collection.js, test/query/transaction-progress-write-witness-support.js and test/distributed/harness/{raw-observation-transaction-telemetry-join,benchmark-operation-outcome}.js. Dependencies: Reconcile existing transaction-path-telemetry-export and transaction-redundant-progress-writes; read-only investigation can begin immediately; no concurrent writer on those existing owner interactions."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Use the existing telemetry exporter and shape witness, not a second telemetry store or comparator. A deterministic count is a structural measure only, never wall time. Account all offered, issued, committed, terminal, conflict-exhausted, unissued and unresolved requests separately; successful throughput uses a named actual elapsed window; avoid conflating completion with commits or aggregating incompatible runs. Capture identities, actual causal spans, overlap, payload and group/leader identities; mark unavailable counters explicitly. Compare lightweight aggregate versus bounded detailed sampling at identical workload and profile without disabling safety or audit. Establish red against a genuinely missing/incorrect attribution or excessive instrumentation cost; if existing owner already measures it, retain its proof rather than manufacture a new red."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/scenario-a-sustained-throughput-and-latency/requirements.md for causal ordering, benchmark protocol, evidence and spending boundaries."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}
