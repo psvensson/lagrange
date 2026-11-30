@@ -47,6 +47,7 @@ import {
   PUSH_FULL_CORPUS_ENV,
   RANGE_SOURCE,
   SELECTION_REFUSED,
+  WORKSPACE_INJECTION_ENV,
 } from './change-selection-constants.js';
 import {resolvedCheckBaseCommit, resolvedCheckRange} from './changed-paths.js';
 import {spawnGit} from './git-invocation.js';
@@ -120,6 +121,8 @@ const RECORD_TIMEOUT_MS = 60000;
 const EMPTY_TEXT = '';
 const LABEL_CORPUS_RECEIPT_UNPROVED_TREE =
   'whole-corpus receipt not recorded: this tree is not that commit';
+const LABEL_DIRTY_GATE_CHECKOUT =
+  'refusing to run change-proof: a prior gate stage mutated the exact-HEAD checkout';
 // Untracked files count: a committed test whose fixture exists only in the
 // tree passes locally while HEAD's own corpus would be red. Ignored build
 // artifacts are not listed by --porcelain, so the gate's own materialised
@@ -544,6 +547,11 @@ function main() {
   // --explain exits 0 even on a REFUSED plan: for the gate a refusal is not
   // an error but the full-corpus branch, and the decision above says so.
   if (explain) return;
+  if (process.env[WORKSPACE_INJECTION_ENV] && !treeIsCommit(headRevision())) {
+    process.stdout.write(`${LOG_PREFIX} ${LABEL_DIRTY_GATE_CHECKOUT}${NEWLINE}`);
+    process.exitCode = EXIT_FAILURE;
+    return;
+  }
   const datasetStatus = provisionDatasetFixtures();
   if (datasetStatus !== EXIT_SUCCESS) {
     process.exitCode = datasetStatus;

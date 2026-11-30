@@ -391,6 +391,7 @@ describe('pgwire-runtime-module', () => {
   describe('stop', () => {
     it('should close listener and all connections', async () => {
       const mod = new PostgresWireRuntimeModule();
+      modules.push(mod);
       await mod.prepare(makeDefinition());
 
       const ctx = makeContext();
@@ -398,15 +399,18 @@ describe('pgwire-runtime-module', () => {
       const port = result.endpointIntent.port;
 
       const client = net.createConnection(port, '127.0.0.1');
-      await new Promise((resolve) => client.on('connect', resolve));
+      const clientClosed = new Promise((resolve) => client.once('close', resolve));
+      await new Promise((resolve) => client.once('connect', resolve));
 
       await mod.stop(ctx);
+      client.destroy();
+      await clientClosed;
 
       // Server should no longer accept connections
       const c2 = net.createConnection(port, '127.0.0.1');
       await new Promise((resolve, reject) => {
-        c2.on('error', () => resolve());
-        c2.on('connect', () => {
+        c2.once('error', () => resolve());
+        c2.once('connect', () => {
           c2.destroy();
           reject(new Error('should not connect'));
         });

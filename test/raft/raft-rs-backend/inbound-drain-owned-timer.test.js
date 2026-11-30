@@ -38,6 +38,7 @@ function observeHostTimeouts(context) {
   const originalClear = RealTimeSource.prototype.clearTimeout;
   const issued = [];
   const cleared = [];
+  context.mock.method(RealTimeSource.prototype, 'now', () => 1_000);
   context.mock.method(RealTimeSource.prototype, 'setTimeout', function(callback, ms, ...args) {
     const record = {handle: null, ms, fired: false};
     record.handle = originalSet.call(this, (...values) => {

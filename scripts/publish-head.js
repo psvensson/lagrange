@@ -7,13 +7,9 @@ import {spawn, spawnSync} from 'node:child_process';
 import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {fileURLToPath} from 'node:url';
 
-import {
-  ACCEPTANCE_PROOF,
-} from './checks/acceptance-proof-manifest-constants.js';
-import {
-  PROOF_SCOPE_PATH,
-  WORKSPACE_INJECTION_ENV,
-} from './checks/change-selection-constants.js';
+import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
+import {PROOF_SCOPE_PATH, WORKSPACE_INJECTION_ENV} from './checks/change-selection-constants.js';
+import {prepareProofCheckout} from './checks/proof-checkout-preparation.js';
 import {wholeCorpusFiles} from './plan-test-lane.js';
 import {THERMAL_REFUSAL_EXIT} from './checks/wait-for-thermal-headroom.js';
 import {spawnGit} from './checks/git-invocation.js';
@@ -22,12 +18,10 @@ import {
   readExecutionReport, readExecutionRuns, writeExecutionReport,
 } from './test-execution-report.js';
 
-
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
   INVALID_RECORD: 'publish: invalid retained receipt',
 });
-
 
 const ZERO_SHA = '0'.repeat(40);
 const PIPE_STDIO = 'pipe';
@@ -438,6 +432,8 @@ function gateExactHead(run, root, worktree, head, remoteBefore, args) {
   gateEnv[WORKSPACE_INJECTION_ENV] =
     GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR);
   if (args.fixesRed) gateEnv.LAGRANGE_PUSH_ON_RED = ENABLED_ENV_VALUE;
+  const preparation = prepareProofCheckout(worktree, {env: gateEnv});
+  if (!preparation.ok) throw new Error(preparation.problem);
   const refLine = `HEAD ${head} refs/heads/main ${remoteBefore}\n`;
   checked(run, BASH_COMMAND, [PRE_PUSH_HOOK], {
     cwd: worktree,
