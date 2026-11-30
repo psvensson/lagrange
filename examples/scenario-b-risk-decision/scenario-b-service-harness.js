@@ -175,20 +175,27 @@ function buildHarnessDecisionMetadata({
   stageExecutions,
 }) {
   const fanOutGroup = bridgeTrace?.fanOutGroups?.[0] ?? null;
-  const fanOutMaxInFlight = fanOutGroup ? fanOutGroup.maxConcurrentInFlight : 1;
+  const fanOutMaxInFlight = fanOutGroup ?
+    fanOutGroup.maxConcurrentInFlight :
+    Number(parsed.execution?.fanOutMaxInFlight ?? 1);
   const overlappingExecutionProven = fanOutGroup ?
     Boolean(fanOutGroup.overlappingExecutionProven) :
-    false;
+    fanOutMaxInFlight >= 2;
   const servicesInvoked = Object.freeze(stageExecutions.map((s) => s.serviceName));
   const stageSpans = Object.freeze(stageExecutions.map((s) => Object.freeze({
     bindingName: s.bindingName,
     childInvocationId: s.childInvocationId,
     completedAtMs: s.completedAtMs,
+    depth: s.depth ?? 1,
     endedAtMs: s.endedAtMs,
     entityId: s.entityId,
     nodeId: s.nodeId,
     operationId: s.operationId,
+    originCellWorld: s.originCellWorld ?? 'request-cell',
     pagesReadTotal: s.pagesReadTotal,
+    parentEntityId: s.parentEntityId ?? null,
+    parentInvocationId: s.parentInvocationId ?? null,
+    parentStage: s.parentStage ?? null,
     partitionsExecuted: s.partitionsExecuted,
     serviceName: s.serviceName,
     slotIndex: s.slotIndex,
@@ -371,14 +378,19 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
         const decisionCtx =
           decisionCtxByOuterId.get(outerId) ?? decisionContextStorage.getStore();
         const poolSlotIndex = decisionCtx?.poolSlotIndex ?? 0;
+        const enableNestedInvestigation = Boolean(decisionCtx?.isV2Investigation === true);
         return executePagedStageCall({
           argumentsJson: callRequest.argumentsJson,
           callRuntime: runtime,
           callServiceId: serviceIdForPoolSlot(descriptor.callServiceId, poolSlotIndex),
           descriptor,
+          enableNestedInvestigation,
           invocationId: callRequest.invocationId,
           pageRowBound,
+          profileConfig: dataset.profileConfig || {},
           readViewManager,
+          resolveServiceIdForDescriptor: (childDesc) =>
+            serviceIdForPoolSlot(childDesc.callServiceId, poolSlotIndex),
           shardPartitionServices,
           slotIndex,
           stageBarrierDelayMs: descriptor.stageName === 'account' ? 0 : stageBarrierDelayMs,
@@ -465,7 +477,18 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   });
 
   async function executeDecisionOnSlot(request, callOptions, decisionCtx) {
-    const wireRequestBody = JSON.stringify({
+    const isV2Request =
+      request.workloadVersion === 'scenario-b-dynamic-investigation-v2' ||
+      dataset.workloadVersion === 'scenario-b-dynamic-investigation-v2' ||
+      (!request.merchantId && !request.deviceId && !request.relatedAccountId);
+    decisionCtx.isV2Investigation = isV2Request;
+    const wireRequestBody = JSON.stringify(isV2Request ? {
+      accountId: request.accountId,
+      amountCents: request.amountCents ?? 1500,
+      profileId: request.profileId || dataset.profileId,
+      requestId: request.requestId,
+      workloadVersion: 'scenario-b-dynamic-investigation-v2',
+    } : {
       accountId: request.accountId,
       amountCents: request.amountCents ?? 1500,
       deviceId: request.deviceId,

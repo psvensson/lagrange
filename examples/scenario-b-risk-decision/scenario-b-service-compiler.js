@@ -56,6 +56,7 @@ const STAGE_PARTIAL_SCHEMA = Object.freeze({
   fields: {
     bytesScanned: {type: 'integer'},
     crossEntityAlertCount: {type: 'integer'},
+    discoveredLinks: {items: {type: 'text'}, optional: true, type: 'array'},
     flaggedCount: {type: 'integer'},
     pagesProcessed: {type: 'integer'},
     rowsScanned: {type: 'integer'},
@@ -100,7 +101,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'node-risk-1',
     'evaluateAccount',
     'SELECT event_id, account_id, amount_cents, risk_points, flagged, ' +
-      'cross_entity_alert, byte_size FROM account_events ' +
+      'cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events ' +
       'WHERE account_id = ? ORDER BY event_id ASC',
     'account-risk',
     'account',
@@ -113,7 +114,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'node-risk-2',
     'evaluateMerchant',
     'SELECT event_id, merchant_id, amount_cents, risk_points, ' +
-      'chargeback_flag, byte_size FROM merchant_events ' +
+      'chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events ' +
       'WHERE merchant_id = ? ORDER BY event_id ASC',
     'merchant-risk',
     'merchant',
@@ -126,7 +127,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'node-risk-3',
     'evaluateDevice',
     'SELECT event_id, device_id, risk_points, failed_auth_count, ' +
-      'byte_size FROM device_events ' +
+      'payload_checksum, event_payload, byte_size FROM device_events ' +
       'WHERE device_id = ? ORDER BY event_id ASC',
     'device-risk',
     'device',
@@ -139,7 +140,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'node-risk-4',
     'evaluateRelatedAccount',
     'SELECT event_id, related_account_id, risk_points, flagged, ' +
-      'byte_size FROM related_account_events ' +
+      'payload_checksum, event_payload, byte_size FROM related_account_events ' +
       'WHERE related_account_id = ? ORDER BY event_id ASC',
     'related-account-risk',
     'related-account',
@@ -237,19 +238,23 @@ function initializeShardSchema(db) {
     CREATE TABLE account_events (
       event_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, amount_cents INTEGER NOT NULL,
       risk_points INTEGER NOT NULL, flagged INTEGER NOT NULL,
-      cross_entity_alert INTEGER NOT NULL, byte_size INTEGER NOT NULL
+      cross_entity_alert INTEGER NOT NULL, payload_checksum INTEGER NOT NULL,
+      event_payload TEXT NOT NULL, byte_size INTEGER NOT NULL
     );
     CREATE TABLE merchant_events (
       event_id TEXT PRIMARY KEY, merchant_id TEXT NOT NULL, amount_cents INTEGER NOT NULL,
-      risk_points INTEGER NOT NULL, chargeback_flag INTEGER NOT NULL, byte_size INTEGER NOT NULL
+      risk_points INTEGER NOT NULL, chargeback_flag INTEGER NOT NULL,
+      payload_checksum INTEGER NOT NULL, event_payload TEXT NOT NULL, byte_size INTEGER NOT NULL
     );
     CREATE TABLE device_events (
       event_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, risk_points INTEGER NOT NULL,
-      failed_auth_count INTEGER NOT NULL, byte_size INTEGER NOT NULL
+      failed_auth_count INTEGER NOT NULL, payload_checksum INTEGER NOT NULL,
+      event_payload TEXT NOT NULL, byte_size INTEGER NOT NULL
     );
     CREATE TABLE related_account_events (
       event_id TEXT PRIMARY KEY, related_account_id TEXT NOT NULL,
-      risk_points INTEGER NOT NULL, flagged INTEGER NOT NULL, byte_size INTEGER NOT NULL
+      risk_points INTEGER NOT NULL, flagged INTEGER NOT NULL,
+      payload_checksum INTEGER NOT NULL, event_payload TEXT NOT NULL, byte_size INTEGER NOT NULL
     );
   `);
 }
@@ -264,44 +269,51 @@ function seedPartitionedDatasetShards(rootDir, dataset, shardCount) {
   const tables = dataset.tables;
   const insertAccount = shardDbs.map((db) => db.prepare(
     'INSERT INTO account_events (event_id, account_id, amount_cents, ' +
-      'risk_points, flagged, cross_entity_alert, byte_size) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'risk_points, flagged, cross_entity_alert, payload_checksum, event_payload, byte_size) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ));
   const insertMerchant = shardDbs.map((db) => db.prepare(
     'INSERT INTO merchant_events (event_id, merchant_id, amount_cents, ' +
-      'risk_points, chargeback_flag, byte_size) VALUES (?, ?, ?, ?, ?, ?)',
+      'risk_points, chargeback_flag, payload_checksum, event_payload, byte_size) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   ));
   const insertDevice = shardDbs.map((db) => db.prepare(
     'INSERT INTO device_events (event_id, device_id, risk_points, ' +
-      'failed_auth_count, byte_size) VALUES (?, ?, ?, ?, ?)',
+      'failed_auth_count, payload_checksum, event_payload, byte_size) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?)',
   ));
   const insertRelated = shardDbs.map((db) => db.prepare(
     'INSERT INTO related_account_events (event_id, related_account_id, ' +
-      'risk_points, flagged, byte_size) VALUES (?, ?, ?, ?, ?)',
+      'risk_points, flagged, payload_checksum, event_payload, byte_size) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?)',
   ));
 
   for (let i = 0; i < tables.accountEvents.length; i += 1) {
     const r = tables.accountEvents[i];
     insertAccount[i % shardCount].run(
       r.eventId, r.accountId, r.amountCents, r.riskPoints,
-      r.flagged, r.crossEntityAlert, r.byteSize,
+      r.flagged, r.crossEntityAlert, r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   for (let i = 0; i < tables.merchantEvents.length; i += 1) {
     const r = tables.merchantEvents[i];
     insertMerchant[i % shardCount].run(
-      r.eventId, r.merchantId, r.amountCents, r.riskPoints, r.chargebackFlag, r.byteSize,
+      r.eventId, r.merchantId, r.amountCents, r.riskPoints, r.chargebackFlag,
+      r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   for (let i = 0; i < tables.deviceEvents.length; i += 1) {
     const r = tables.deviceEvents[i];
     insertDevice[i % shardCount].run(
-      r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount, r.byteSize,
+      r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
+      r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   for (let i = 0; i < tables.relatedAccountEvents.length; i += 1) {
     const r = tables.relatedAccountEvents[i];
     insertRelated[i % shardCount].run(
-      r.eventId, r.relatedAccountId, r.riskPoints, r.flagged, r.byteSize,
+      r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
+      r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   return shardDbs;
