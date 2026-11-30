@@ -315,7 +315,7 @@ class PostgresWireRuntimeModule {
               PGWIRE_AUTH_DEFAULT_ACTIONS.TRUST,
           ),
         },
-        logger: this._resolveLogger(),
+        logger: this._resolveAuthLogger(),
       }));
   }
 
@@ -325,6 +325,18 @@ class PostgresWireRuntimeModule {
     }
     this._logger = resolveDefaultPgwireLogger();
     return this._logger;
+  }
+
+  _resolveAuthLogger() {
+    if (this._explicitLogger) {
+      return this._explicitLogger;
+    }
+    return {
+      info: (...args) => this._resolveLogger().debug(...args),
+      debug: (...args) => this._resolveLogger().debug(...args),
+      warn: (...args) => this._resolveLogger().warn(...args),
+      error: (...args) => this._resolveLogger().error(...args),
+    };
   }
 
   /**

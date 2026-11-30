@@ -597,6 +597,13 @@ describe('pgwire-runtime-module', () => {
       const resolvedLogger = mod._resolveLogger();
       assert.notEqual(resolvedLogger, console);
       assert.equal(typeof resolvedLogger.debug, 'function');
+      const authHandler = mod._authHandlerFactory({authMode: PGWIRE_AUTH_MODE.TRUST}, {});
+      const authz = authHandler.authorizeQuery({
+        tenantId: 'default',
+        principal: 'anonymous',
+        roles: ['application'],
+      });
+      assert.equal(authz.authorized, true);
     });
   });
 });
