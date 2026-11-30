@@ -1482,10 +1482,5 @@ export {
   TABLE_TO_DATASET_KEY,
   computeExpectedDatasetVerification,
   createScenarioBTargetAdapter,
-  executeAppCoordinatorPushdownDecision,
-  executeColocatedServiceDecision,
-  executeServerFunctionDecision,
-  executeValkeyPreloadDecision,
   readObservedDatasetSnapshot,
-  verifyScenarioBLoadedDataset,
 };

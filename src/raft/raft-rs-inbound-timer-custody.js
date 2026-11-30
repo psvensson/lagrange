@@ -400,15 +400,12 @@ function scheduleOwnedResumptionTimer(group, delayMs, isCurrent, onWake, onThrow
 }
 
 export {
-  MAX_INBOUND_ELAPSED_MS_PER_TURN,
-  MAX_INBOUND_STEPS_PER_TURN,
   armOwnedInboundDrainTimer,
   armOwnedRecoveryTimer,
   cancelOwnedInboundDrainTimer,
   cancelOwnedRecoveryTimer,
   cancelOwnedResumptionTimer,
   createGroupInboundDrainBudget,
-  createInboundTurnBudget,
   scheduleOwnedRecoveryTimer,
   scheduleOwnedResumptionTimer,
 };

@@ -537,7 +537,6 @@ export {
   computeExecutedOperationsDigest,
   describePlannedOperationSlice,
   operationId as benchmarkOperationId,
-  completedPerSec as benchmarkCompletedPerSec,
   terminalCompletedCount as benchmarkTerminalCompletedCount,
   createHarnessFault as createBenchmarkHarnessFault,
   retainResponseEvidence as retainBenchmarkResponseEvidence,

@@ -396,7 +396,7 @@ function resolveHostIface(hostMetaByIp, host) {
   return iface;
 }
 
-export async function restoreScenarioBLatencyGroupImpairment({
+async function restoreScenarioBLatencyGroupImpairment({
   hosts,
   hostMetaByIp,
   sshRun,
@@ -445,7 +445,7 @@ async function applyNetemOnSingleHost({host, hostMetaByIp, sshRun, opts, oneWayD
   return Object.freeze({host, iface, oneWayDelayMs, qdisc});
 }
 
-export async function applyScenarioBLatencyGroupImpairment({
+async function applyScenarioBLatencyGroupImpairment({
   topology,
   hostByNodeId,
   hostMetaByIp,
@@ -500,7 +500,7 @@ function computeEdgeCounterDelta(afterEntry, prevEntry) {
   return {deltaPackets, deltaBytes};
 }
 
-export function diffScenarioBEdgeCountersIntoWindow(
+function diffScenarioBEdgeCountersIntoWindow(
   windowState,
   beforeCounters = [],
   afterCounters = [],

@@ -653,10 +653,6 @@ async function deployPostgresValkeyCluster(targetId, input) {
 }
 
 export {
-  CITUS_IMAGE_DEFAULT,
-  IGNITE3_IMAGE_DEFAULT,
-  VALKEY_IMAGE_DEFAULT,
-  YUGABYTE_IMAGE_DEFAULT,
   deployCitusCluster,
   deployIgnite3Cluster,
   deployLagrangeFiveNodeCluster,

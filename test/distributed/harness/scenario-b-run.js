@@ -962,6 +962,4 @@ export {
   SCENARIO_B_SEMANTIC_PROFILE_DIGEST,
   describeScenarioBWorkloadIdentity,
   executeScenarioBRun,
-  normalizeScenarioBWorkload,
-  resolveTargetIdForAdapter,
 };

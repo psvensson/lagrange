@@ -14,10 +14,6 @@ import {
 } from './real-product-deployer-postgres.js';
 import {deployTiDbCluster} from './real-product-deployer-tidb.js';
 import {
-  CITUS_IMAGE_DEFAULT,
-  IGNITE3_IMAGE_DEFAULT,
-  VALKEY_IMAGE_DEFAULT,
-  YUGABYTE_IMAGE_DEFAULT,
   deployCitusCluster,
   deployIgnite3Cluster,
   deployLagrangeFiveNodeCluster,
@@ -106,20 +102,10 @@ export {
 export {measureComponentRecovery} from './real-product-component-recovery.js';
 export {applyNetworkImpairment} from './real-product-network-impairment.js';
 export {
-  CITUS_IMAGE_DEFAULT,
   COMPARATIVE_TARGET,
-  IGNITE3_IMAGE_DEFAULT,
   TARGET_DATA_HOSTS,
-  VALKEY_IMAGE_DEFAULT,
-  YUGABYTE_IMAGE_DEFAULT,
-  deployCitusCluster,
   deployComparativeTarget,
-  deployIgnite3Cluster,
   deployLagrangeCluster,
-  deployLagrangeFiveNodeCluster,
   deployPostgresCluster,
-  deployPostgresPlpgsqlCluster,
-  deployPostgresValkeyCluster,
   deployTiDbCluster,
-  deployYugabyteDbCluster,
 };

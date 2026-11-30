@@ -16,7 +16,7 @@ export const SCENARIO_B_DECISION_OUTCOME = objectFreeze({
 
 export const SCENARIO_B_MAX_DECISION_BYTES = 1024;
 
-export const SCENARIO_B_STAGE_CONFIG = objectFreeze({
+const SCENARIO_B_STAGE_CONFIG = objectFreeze({
   'account': objectFreeze({tableName: 'accountEvents', idKey: 'accountId'}),
   'merchant': objectFreeze({tableName: 'merchantEvents', idKey: 'merchantId'}),
   'device': objectFreeze({tableName: 'deviceEvents', idKey: 'deviceId'}),

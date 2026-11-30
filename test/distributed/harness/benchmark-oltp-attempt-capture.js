@@ -872,15 +872,12 @@ function statementTraceOverhead(requests, meanCostMs) {
 }
 
 export {
-  RECEIPT_KIND,
-  WIRE_FAMILY,
   createBenchmarkOutcomeAdapter,
   createConnectionRegistry as createBenchmarkConnectionRegistry,
   createTrackedMysqlConnectionFactory,
   createTrackedPgClientFactory,
   createTrackedValkeyClientFactory,
   createValkeyRespClient,
-  encodeResp2Command,
   measureStatementTraceCalibration,
   parseResp2Frame,
   statementTraceOverhead,

@@ -911,7 +911,6 @@ function createFakeOltpProduct(fault = FAULT.NONE, options = {}) {
 
 export {
   FAULT as FAKE_PRODUCT_FAULT,
-  FAKE_PRODUCT_PROVENANCE,
   createFakeOltpProduct,
   startLocalResp2ValkeyServer,
 };

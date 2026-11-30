@@ -8,20 +8,8 @@
  * - `related-account-risk`
  */
 import {
-  arrayMap,
   objectFreeze,
 } from '../harness/real-product-captured-intrinsics.js';
-
-const SCENARIO_B_TABLE_NAMES = objectFreeze([
-  'accounts',
-  'account_events',
-  'merchants',
-  'merchant_events',
-  'devices',
-  'device_events',
-  'related_accounts',
-  'related_account_events',
-]);
 
 const SCENARIO_B_DDL_STATEMENTS = objectFreeze([
   'DROP TABLE IF EXISTS related_account_events',
@@ -308,41 +296,13 @@ const SCENARIO_B_RISK_CALL_BINDINGS = objectFreeze({
   'related-account': 'related-account-risk',
 });
 
-const SCENARIO_B_LAGRANGE_SERVICE_MANIFESTS = objectFreeze(
-  arrayMap([
-    ['account-risk', 'account_events', 'account_id', '/risk/account/evaluate', [
-      'merchant-risk', 'device-risk', 'related-account-risk',
-    ]],
-    ['merchant-risk', 'merchant_events', 'merchant_id', '/risk/merchant/reduce', []],
-    ['device-risk', 'device_events', 'device_id', '/risk/device/reduce', []],
-    [
-      'related-account-risk',
-      'related_account_events',
-      'related_account_id',
-      '/risk/related-account/reduce',
-      [],
-    ],
-  ], ([serviceName, affinityTable, partitionColumn, endpointPath, outboundCalls]) =>
-    objectFreeze({
-      serviceName,
-      version: '1.0.0',
-      affinityTable,
-      partitionColumn,
-      endpointPath,
-      outboundCalls: objectFreeze(outboundCalls),
-      serviceIdentity: `svc://${serviceName}@1.0.0/${affinityTable}`,
-    })),
-);
-
 export {
   SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL,
   SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
   SCENARIO_B_DDL_STATEMENTS,
-  SCENARIO_B_LAGRANGE_SERVICE_MANIFESTS,
   SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
   SCENARIO_B_PLPGSQL_INVOKE_SQL,
   SCENARIO_B_RISK_CALL_BINDINGS,
   SCENARIO_B_RISK_SERVICE_NAMES,
   SCENARIO_B_STAGE_PUSHDOWN_SQL,
-  SCENARIO_B_TABLE_NAMES,
 };

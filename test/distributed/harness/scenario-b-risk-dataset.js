@@ -628,7 +628,6 @@ function buildScenarioBWorkloadPlan(options = {}) {
 }
 
 export {
-  FORBIDDEN_PRODUCT_REQUEST_FIELDS,
   SCENARIO_B_DATA_PROFILE,
   SCENARIO_B_GRAPH_SHAPE,
   SCENARIO_B_GRAPH_SHAPE_LADDER,
