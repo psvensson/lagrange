@@ -14,6 +14,7 @@ const MAX_SHARED_DRAIN_GROUPS_PER_PASS = 32;
 const MAX_INBOUND_STEPS_PER_TURN = 64;
 const MAX_SHARED_DRAIN_STEPS_PER_PASS = MAX_INBOUND_STEPS_PER_TURN;
 const MAX_INBOUND_ELAPSED_MS_PER_TURN = 16;
+const MIN_INBOUND_STEPS_BEFORE_ELAPSED_YIELD = 3;
 const MAX_SHARED_DRAIN_SCANNED_RECORDS_PER_PASS = 64;
 const MIN_COMPACT_HEAD = 64;
 const COMPACT_HEAD_RATIO = 2;
@@ -65,7 +66,10 @@ function createInboundTurnBudget(
     activePass: true,
     isExhausted() {
       if (this.remainingSteps <= 0) return true;
-      if (this.stepsDrained <= 0 || !(this.maxElapsedMs > 0)) return false;
+      if (this.stepsDrained < MIN_INBOUND_STEPS_BEFORE_ELAPSED_YIELD ||
+          !(this.maxElapsedMs > 0)) {
+        return false;
+      }
       const nowMs = readClockNowMs(this.clockSource);
       return Number.isFinite(nowMs) &&
         Number.isFinite(this.startedAtMs) &&
@@ -79,7 +83,7 @@ function createInboundTurnBudget(
 }
 
 function isElapsedTurnBudgetReached(clockSource, startedAtMs, stepsTaken) {
-  if (stepsTaken <= 0) return false;
+  if (stepsTaken < MIN_INBOUND_STEPS_BEFORE_ELAPSED_YIELD) return false;
   const nowMs = readClockNowMs(clockSource);
   return Number.isFinite(nowMs) &&
     Number.isFinite(startedAtMs) &&
@@ -104,6 +108,7 @@ function createGroupInboundDrainBudget({
       consume() {
         this.stepsTaken += 1;
       },
+      onAsyncResume() {},
     };
   }
   const sharedBudget = passBudget?.activePass === true ? passBudget : null;
@@ -112,10 +117,11 @@ function createGroupInboundDrainBudget({
     maxBatchSteps,
     sharedBudget ? sharedBudget.remainingSteps : maxBatchSteps,
   );
-  const startedAtMs = readClockNowMs(clockSource);
   return {
     maxGroupSteps,
     stepsTaken: 0,
+    turnStepsTaken: 0,
+    turnStartedAtMs: readClockNowMs(clockSource),
     canContinue() {
       if (this.stepsTaken >= this.maxGroupSteps || !hasQueuedInbound()) {
         return false;
@@ -123,13 +129,22 @@ function createGroupInboundDrainBudget({
       if (sharedBudget?.activePass === true && sharedBudget.isExhausted()) {
         return false;
       }
-      return !isElapsedTurnBudgetReached(clockSource, startedAtMs, this.stepsTaken);
+      return !isElapsedTurnBudgetReached(
+        clockSource,
+        this.turnStartedAtMs,
+        this.turnStepsTaken,
+      );
     },
     consume() {
       this.stepsTaken += 1;
+      this.turnStepsTaken += 1;
       if (sharedBudget?.activePass === true) {
         sharedBudget.consumeStep();
       }
+    },
+    onAsyncResume() {
+      this.turnStepsTaken = 0;
+      this.turnStartedAtMs = readClockNowMs(clockSource);
     },
   };
 }

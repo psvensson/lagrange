@@ -1891,7 +1891,7 @@ function drainInbound(group, expectedGeneration, budget, continuation) {
             group.draining = false;
             return readyResult;
           }
-          return turnChainValue(drainInbound(
+          return budget.onAsyncResume(), turnChainValue(drainInbound(
             group, expectedGeneration, budget, continuation));
         }, (error) => {
           group.draining = false;

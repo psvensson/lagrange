@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {PARTICIPANT_SET_STATE} from '../../constants/index.js';
 import {QUERY_LOG_MSG} from '../query-constants.js';
 import {
   mintTransactionId,
@@ -270,12 +271,12 @@ const distributedTransactionRecordMethods = {
     const workflows = this.workflowCoordinator?.workflowsById;
     if (workflows instanceof Map) {
       for (const tx of workflows.values()) {
-        this.schedulePendingWriteOperationFlush(tx);
-      }
-    }
-    if (this.transactionsBySession instanceof Map) {
-      for (const tx of this.transactionsBySession.values()) {
-        this.schedulePendingWriteOperationFlush(tx);
+        if (tx?.participantSetState === PARTICIPANT_SET_STATE.FROZEN) {
+          this.schedulePendingWriteOperationFlush(tx);
+        } else if (Array.isArray(tx?.pendingWriteOperationRecords)) {
+          tx.pendingWriteOperationRecords.length = 0;
+          tx.pendingWriteOperationBytes = 0;
+        }
       }
     }
     while (
