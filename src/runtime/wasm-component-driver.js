@@ -704,7 +704,8 @@ class WasmComponentDriver extends RuntimeDriver {
         [] :
         await resolveRuntimeAccessTables(currentContext);
       if (isCallCell(cell)) {
-        return await this.#invokeCallCell(cell, invocation, serviceId);
+        return await this.#invokeCallCell(
+          cell, invocation, serviceId, currentContext, cancellationToken);
       }
       return await this._componentRuntime.invoke(
         serviceId,
@@ -755,11 +756,15 @@ class WasmComponentDriver extends RuntimeDriver {
     }
   }
 
-  async #invokeCallCell(cell, invocation, serviceId) {
+  async #invokeCallCell(cell, invocation, serviceId, replicaContext, token) {
     return invokeCallCell(
       {
+        cell,
         invokeComponent: (id, args, read, write, options) =>
-          this._componentRuntime.invoke(id, args, read, write, () => {}, options),
+          this._componentRuntime.invoke(
+            id, args, read, write, (r) => token.cancel(r), options),
+        replicaContext,
+        requestCallBridge: this._requestCallBridge,
         stopComponent: (id) => this._componentRuntime.stop(id),
         failLifecycle: (cause) => {
           this._running.delete(serviceId);

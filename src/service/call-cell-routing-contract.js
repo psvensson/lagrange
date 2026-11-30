@@ -185,6 +185,10 @@ const CALL_CELL_REDUCE_SUFFIX = '#reduce';
 // (depth guard), and caller-supplied idempotency keys may never carry
 // the separator.
 const CALL_CELL_CHILD_CALL_SEPARATOR = '#call-';
+const CALL_CELL_NESTED_SLOT_PREFIX = '#s';
+const NESTED_CALL_SEGMENT_PATTERN = /(?:#s\d+)?#call-\d+/gu;
+const NESTED_SHARD_CALL_SEGMENT_PATTERN = /#s\d+#call-\d+/gu;
+const FIRST_CALL_SEGMENT_PATTERN = /(?:#s\d+)?#call-\d+/u;
 const HASH_ALGORITHM = 'sha256';
 const HASH_ENCODING = 'hex';
 const BYTE_ENCODING = 'utf8';
@@ -355,6 +359,41 @@ function createCallChildInvocationId(outerInvocationId, ordinal) {
     );
   }
   return `${outerInvocationId}${CALL_CELL_CHILD_CALL_SEPARATOR}${ordinal}`;
+}
+
+function createNestedCallChildInvocationId(parentWireInvocationId, ordinal) {
+  if (typeof parentWireInvocationId !== 'string' ||
+      parentWireInvocationId.length === 0 ||
+      !Number.isSafeInteger(ordinal) || ordinal <= 0) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
+      CALL_CELL_CONTRACT_MESSAGE.CHILD_CALL_INPUT_INVALID,
+    );
+  }
+  const {baseInvocationId, slotOrdinal} =
+    parseCallInvocationIdentity(parentWireInvocationId);
+  return `${baseInvocationId}${CALL_CELL_NESTED_SLOT_PREFIX}${slotOrdinal}` +
+    `${CALL_CELL_CHILD_CALL_SEPARATOR}${ordinal}`;
+}
+
+function parseNestedCallLineage(wireInvocationId) {
+  const {baseInvocationId, slotOrdinal} =
+    parseCallInvocationIdentity(wireInvocationId);
+  const firstMatch = FIRST_CALL_SEGMENT_PATTERN.exec(baseInvocationId);
+  const rootInvocationId = firstMatch ?
+    baseInvocationId.slice(0, firstMatch.index) :
+    baseInvocationId;
+  const totalMatches = baseInvocationId.match(NESTED_CALL_SEGMENT_PATTERN);
+  const nestedMatches = baseInvocationId.match(
+    NESTED_SHARD_CALL_SEGMENT_PATTERN,
+  );
+  return Object.freeze({
+    baseInvocationId,
+    nestedCallDepth: nestedMatches ? nestedMatches.length : 0,
+    rootInvocationId,
+    slotOrdinal,
+    totalCallDepth: totalMatches ? totalMatches.length : 0,
+  });
 }
 
 // Gate for a caller-supplied base identity (the invoker's optional
@@ -561,11 +600,13 @@ export {
   createCallReduceInvocationId,
   createCallRoutingFailure,
   createCallSlotInvocationId,
+  createNestedCallChildInvocationId,
   createScopedDirectCallInvocationId,
   normalizeCallArguments,
   normalizeCallComponentResult,
   normalizeEmittedPartialEntries,
   parseCallInvocationIdentity,
+  parseNestedCallLineage,
   publicCallOutcomeOf,
   recordInvocationExecutionStarted,
 };

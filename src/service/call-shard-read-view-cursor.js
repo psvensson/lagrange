@@ -48,6 +48,9 @@ const TRAILING_ORDER_OR_LIMIT_PATTERN =
   /\s+(?:order\s+by\s+[^;]+?|limit\s+[^;]+?)\s*;?\s*$/iu;
 const WHERE_SPLIT_PATTERN =
   /^(?<prefix>[\s\S]+?\bfrom\s+[A-Za-z_][A-Za-z0-9_]*)(?:\s+where\s+(?<where>[\s\S]+))?$/iu;
+const DOLLAR_OR_LITERAL_PATTERN = /'(?:''|[^'])*'|"(?:""|[^"])*"|\$\d+/gu;
+const DOLLAR_PREFIX = '$';
+const SQL_PARAM_PLACEHOLDER = '?';
 const TRAILING_SEMICOLON_PATTERN = /;\s*$/u;
 const COMMA_SPLIT = ',';
 const DOT_SPLIT = '.';
@@ -402,7 +405,15 @@ function buildKeysetPageQuery(options) {
   }
   const params = [...boundParameters];
   const whereParts = [];
-  if (splitMatch.groups.where) whereParts.push(`(${splitMatch.groups.where})`);
+  if (splitMatch.groups.where) {
+    const normalizedWhere = String(splitMatch.groups.where).replace(
+      DOLLAR_OR_LITERAL_PATTERN,
+      (token) => token.startsWith(DOLLAR_PREFIX) ?
+        SQL_PARAM_PLACEHOLDER :
+        token,
+    );
+    whereParts.push(`(${normalizedWhere})`);
+  }
   appendKeysetTupleFilter(whereParts, params, resolvedKeys, lastKeyTuple);
   const whereClause = whereParts.length > ZERO_NUMBER ?
     ` WHERE ${whereParts.join(KEY_CONJUNCT_JOIN)}` :

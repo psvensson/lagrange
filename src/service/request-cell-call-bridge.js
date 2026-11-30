@@ -1,21 +1,8 @@
 /**
- * RequestCellCallBridge — parent-side owner of a request Cell's bridged
- * `call-binding` host import (the "Reuse The Existing Call Owner",
- * "Preserve Security Context", "Budget Composition", "Recursion And
- * Cycles", "Failure Mapping", and "Invocation Identity And Replay"
- * contracts in
- * docs/development/http-endpoint-distributed-call-composition-brief.md).
- *
- * Supports both sequential child calls and bounded concurrent child
- * fan-out under system-owned child identities (`<outerId>#call-<ordinal>`)
- * and bounded concurrency slots (`0 .. maxConcurrency - 1`). Identity and
- * authority are read ONLY from the receiver-built invocation record
- * threaded through the driver — never from guest-supplied fields. Every
- * target is authorized against the source service's declared outbound-call
- * policy before any branch is dispatched, deadlines compose per child and
- * parent, and any branch failure or timeout deterministically cancels and
- * tears down in-flight siblings before surfacing the translated host-call
- * failure record.
+ * RequestCellCallBridge — parent-side owner of bridged `call-binding` and
+ * Call Cell `call-bounded` host imports: sequential and concurrent fan-out
+ * child calls, outbound policy authorization, deadline/budget composition,
+ * recursion/cycle refusal, failure translation, and custody trace assembly.
  */
 
 import {
@@ -28,8 +15,20 @@ import {
 import {
   CALL_CELL_ROUTE_ERROR_CODE,
   createCallChildInvocationId,
+  parseNestedCallLineage,
   publicCallOutcomeOf,
 } from './call-cell-routing-contract.js';
+import {
+  DEFAULT_MAX_NESTED_DEPTH,
+  assertCallModeOriginAndDepth,
+  assertNoNestedCycleOrDuplicate,
+  assertSharedPartialByteBudget,
+  buildOutcomeBranchTrace,
+  deriveChildInvocationIdentity,
+  readInvokerExecutionCustody,
+  registerChildAncestorLink,
+  resolveBridgeInvocationLineage,
+} from './call-nested-invocation-custody.js';
 import {
   REQUEST_CALL_BRIDGE_DEFAULT_MAX_CONCURRENT_CALLS,
   REQUEST_CALL_BRIDGE_DEFAULT_MAX_FANOUT_CONCURRENCY,
@@ -201,6 +200,10 @@ function createRequestCellCallBridge(options = {}) {
     options.deadlineDefaultMs, REQUEST_CALL_BRIDGE_DEADLINE_DEFAULT_MS);
   const maxNestedCalls = positiveIntegerOr(
     options.maxNestedCalls, REQUEST_CALL_BRIDGE_MAX_NESTED_CALLS_DEFAULT);
+  const maxNestedDepth = positiveIntegerOr(
+    options.maxNestedDepth, DEFAULT_MAX_NESTED_DEPTH);
+  const maxTotalPartialBytes = positiveIntegerOr(
+    options.maxTotalPartialBytes, undefined);
   const maxConcurrentCalls = positiveIntegerOr(
     options.maxConcurrentCalls,
     REQUEST_CALL_BRIDGE_DEFAULT_MAX_CONCURRENT_CALLS,
@@ -250,7 +253,9 @@ function createRequestCellCallBridge(options = {}) {
       state = {
         activeControllers: new Map(),
         activeSlots: new Set(),
+        ancestorsByBaseId: new Map(),
         branchTraces: [],
+        branchesByParentSlot: new Map(),
         closed: false,
         concurrencyViolated: false,
         fanOutGroups: [],
@@ -258,6 +263,7 @@ function createRequestCellCallBridge(options = {}) {
         maxConcurrentObserved: 0,
         nextFanOutGroupOrdinal: 1,
         nextOrdinal: REQUEST_CALL_BRIDGE_INITIAL_ORDINAL,
+        totalEmittedPartialBytes: 0,
       };
       invocationStates.set(outerInvocationId, state);
     }
@@ -265,11 +271,15 @@ function createRequestCellCallBridge(options = {}) {
   }
 
   function getInvocationTrace(outerInvocationId) {
-    const live = invocationStates.get(outerInvocationId);
+    const rootId = parseNestedCallLineage(outerInvocationId).rootInvocationId;
+    const live = invocationStates.get(outerInvocationId) ||
+      invocationStates.get(rootId);
     if (live) {
-      return snapshotInvocationTrace(outerInvocationId, live);
+      return snapshotInvocationTrace(rootId, live);
     }
-    return completedTraces.get(outerInvocationId) ?? null;
+    return completedTraces.get(outerInvocationId) ??
+      completedTraces.get(rootId) ??
+      null;
   }
 
   function requireCanonicalInvocation(bridgeCall) {
@@ -293,25 +303,37 @@ function createRequestCellCallBridge(options = {}) {
     }
   }
 
-  function allocateSingleChildInvocation(outerInvocationId) {
-    assertNotChainedChildId(outerInvocationId);
-    const state = getOrCreateInvocationState(outerInvocationId);
+  function allocateSingleChildInvocation(invocation, name, argumentsJson) {
+    const lineage = resolveBridgeInvocationLineage(invocation);
+    if (lineage.isCallMode) {
+      assertCallModeOriginAndDepth(
+        invocation, lineage, maxNestedDepth, bridgeFailure);
+    } else {
+      assertNotChainedChildId(lineage.parentInvocationId);
+    }
+    const state = getOrCreateInvocationState(lineage.rootInvocationId);
     if (state.closed) {
       throw bridgeFailure(HOST_CALL_ERROR_CODE.REQUEST_CLIENT_CLOSED);
     }
-    if (state.inFlight >= maxConcurrentCalls || state.concurrencyViolated) {
+    const concurrencyBound = lineage.isCallMode ?
+      maxFanOutConcurrency :
+      maxConcurrentCalls;
+    if (state.inFlight >= concurrencyBound || state.concurrencyViolated) {
       state.concurrencyViolated = true;
       for (const entry of state.activeControllers.values()) {
         entry.abort(bridgeFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY));
       }
       throw bridgeFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
     }
+    assertSharedPartialByteBudget(state, maxTotalPartialBytes, bridgeFailure);
+    assertNoNestedCycleOrDuplicate(
+      state, invocation, lineage, name, argumentsJson, bridgeFailure);
     if (state.nextOrdinal > maxNestedCalls) {
       throw bridgeFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
     }
     const slotIndex = acquireLowestFreeSlot(
       state.activeSlots,
-      maxConcurrentCalls,
+      concurrencyBound,
     );
     if (slotIndex < 0) {
       state.concurrencyViolated = true;
@@ -323,16 +345,17 @@ function createRequestCellCallBridge(options = {}) {
     if (state.inFlight > state.maxConcurrentObserved) {
       state.maxConcurrentObserved = state.inFlight;
     }
-    const childInvocationId = createCallChildInvocationId(
-      outerInvocationId,
-      ordinal,
-    );
+    const childInvocationId = deriveChildInvocationIdentity(
+      lineage, ordinal, bridgeFailure);
+    registerChildAncestorLink(
+      state, lineage, childInvocationId, name, argumentsJson);
     return {
       branchId: DEFAULT_SINGLE_BRANCH_ID,
       branchIndex: 0,
       childInvocationId,
       fanOutGroupId: null,
       inFlightAtStart: state.inFlight,
+      lineage,
       ordinal,
       slotIndex,
       state,
@@ -530,28 +553,27 @@ function createRequestCellCallBridge(options = {}) {
       sourceServiceId,
     });
     const startedAtMs = now();
+    const lineage = allocation.lineage ||
+      resolveBridgeInvocationLineage(invocation);
     try {
       const value = await scope.runWithCancellation(() =>
         callCellInvoker.invoke(invokeRequest));
       assertPostCallState(allocation.state);
       const completedAtMs = now();
-      const trace = recordBranchTrace(allocation.state, {
-        branchId: allocation.branchId,
-        branchIndex: allocation.branchIndex,
-        cancelled: false,
-        childCallId: allocation.childInvocationId,
-        completedAtMs,
-        deadlineMs,
-        durationMs: Math.max(0, completedAtMs - startedAtMs),
-        errorCode: null,
-        fanOutGroupId: allocation.fanOutGroupId,
-        inFlightAtStart: allocation.inFlightAtStart,
-        ordinal: allocation.ordinal,
-        slotIndex: allocation.slotIndex,
-        startedAtMs,
-        status: REQUEST_CALL_BRIDGE_TRACE_STATUS.SUCCEEDED,
-        targetBindingName: name,
-      });
+      const custody = readInvokerExecutionCustody(invokeRequest);
+      if (custody && Number.isSafeInteger(custody.emittedPartialBytes)) {
+        allocation.state.totalEmittedPartialBytes +=
+          custody.emittedPartialBytes;
+      }
+      const trace = recordBranchTrace(
+        allocation.state,
+        buildOutcomeBranchTrace({
+          allocation, argumentsJson, cancelled: false, completedAtMs,
+          custody, deadlineMs, errorCode: null, invocation, lineage, name,
+          sourceServiceId, startedAtMs,
+          status: REQUEST_CALL_BRIDGE_TRACE_STATUS.SUCCEEDED,
+        }),
+      );
       return {trace, value};
     } catch (error) {
       const translated = translateDelegatedFailure(error, callChain);
@@ -560,25 +582,18 @@ function createRequestCellCallBridge(options = {}) {
         onFirstFailure?.(translated);
       }
       const completedAtMs = now();
-      recordBranchTrace(allocation.state, {
-        branchId: allocation.branchId,
-        branchIndex: allocation.branchIndex,
-        cancelled: wasCancelled,
-        childCallId: allocation.childInvocationId,
-        completedAtMs,
-        deadlineMs,
-        durationMs: Math.max(0, completedAtMs - startedAtMs),
-        errorCode: translated.code,
-        fanOutGroupId: allocation.fanOutGroupId,
-        inFlightAtStart: allocation.inFlightAtStart,
-        ordinal: allocation.ordinal,
-        slotIndex: allocation.slotIndex,
-        startedAtMs,
-        status: wasCancelled ?
-          REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED :
-          REQUEST_CALL_BRIDGE_TRACE_STATUS.FAILED,
-        targetBindingName: name,
-      });
+      recordBranchTrace(
+        allocation.state,
+        buildOutcomeBranchTrace({
+          allocation, argumentsJson, cancelled: wasCancelled, completedAtMs,
+          custody: readInvokerExecutionCustody(invokeRequest), deadlineMs,
+          errorCode: translated.code, invocation, lineage, name,
+          sourceServiceId, startedAtMs,
+          status: wasCancelled ?
+            REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED :
+            REQUEST_CALL_BRIDGE_TRACE_STATUS.FAILED,
+        }),
+      );
       throw translated;
     } finally {
       scope.release();
@@ -728,7 +743,11 @@ function createRequestCellCallBridge(options = {}) {
       parentDeadlineMs,
       bridgeFailure,
     );
-    const allocation = allocateSingleChildInvocation(invocation.invocationId);
+    const allocation = allocateSingleChildInvocation(
+      invocation,
+      name,
+      argumentsJson,
+    );
     const {value} = await executeAllocatedBranch({
       allocation,
       argumentsJson,

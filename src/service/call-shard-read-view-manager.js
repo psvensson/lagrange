@@ -324,7 +324,8 @@ function createShardReadViewManager(options = {}) {
     });
     viewCounter += 1;
     const readViewId =
-      `rv:${invocationId}:${attemptId}:${partitionId}:${viewCounter}`;
+      `rv:${PAGED_CONSISTENCY_SCOPE}:${invocationId}:` +
+      `${attemptId}:${partitionId}:${viewCounter}`;
     const viewRecord = buildViewRecord({
       attemptId, bindingVersionId, createdAtMs: nowMs, deadlineMs, hostNodeId,
       incarnation, invocationId, keyColumns,

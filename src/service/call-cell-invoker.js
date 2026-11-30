@@ -1,23 +1,8 @@
 /**
  * Call-cell invocation owner (sole orchestrator).
- *
- * Drives one authenticated `CALL BINDING` invocation end to end across the
- * existing owners, per the sealed contract
- * (architecture/minimal-deployment-surface.md):
- *   1. resolve the durable call Binding to a ready route (statement required),
- *   2. execute the Binding-declared partition-local statement into typed
- *      per-partition batches (engine narrows/groups before the boundary),
- *   3. invoke the artifact's `run` export per shard through the
- *      ServiceDispatcher → MessageRouter → runtime invocation owner path,
- *   4. publish each shard's EMITTED partials under that shard's reduce
- *      lease slot (seeded rows + acquired lease, then the guarded UPDATE),
- *   5. invoke `reduce` over a complete fresh disjoint partial set on a
- *      leased replica and publish exactly one atomically visible final
- *      snapshot.
- *
- * Legacy `{kind, name}` call bindings (no declared statement) fail closed
- * not-invocable at the resolver. No new invocation mechanism is introduced
- * outside the existing owners.
+ * Drives one authenticated CALL BINDING invocation end to end: route
+ * resolution, shard planning, bounded shard run dispatch, partial lease
+ * publication, complete partial set resolution, and atomic reduce snapshot.
  */
 
 import {
@@ -34,6 +19,9 @@ import {
   normalizeEmittedPartialEntries,
   recordInvocationExecutionStarted,
 } from './call-cell-routing-contract.js';
+import {
+  recordInvokerExecutionCustody,
+} from './call-nested-invocation-custody.js';
 import {
   DirectCallReplayCoordinator,
   executeWithDirectCallReplay,
@@ -345,6 +333,7 @@ class CallCellInvoker {
       partitionFence: request.shard.hostTopology,
       partitionId: request.shard.partitionId,
       securityContext: request.securityContext,
+      ...(request.signal ? {signal: request.signal} : {}),
       slotId: request.slotId,
     });
     const hostNodeId = request.shard.hostTopology?.hostNodeId;
@@ -691,6 +680,7 @@ class CallCellInvoker {
         resolution,
         securityContext,
         shard,
+        ...(request.signal ? {signal: request.signal} : {}),
         slotId: slotIds[slotIndex],
       })),
     });
@@ -791,6 +781,14 @@ class CallCellInvoker {
       resultJson,
       finalWitness,
     );
+    recordInvokerExecutionCustody({
+      batches,
+      normalizedParams,
+      request,
+      resolution,
+      resultJson,
+      telemetry,
+    });
     telemetry.reduceMs = Date.now() - reduceStartedAt;
     return resultJson;
   }

@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-b-native-nested-call-custody",
+  "status": "pass",
+  "testFileDigests": {
+    "test/service/scenario-b-native-nested-call-custody.test.js": "f525b1fe877b9e69b22486874699a8a2755aadf2623e11542eed8563c587e74e"
+  },
+  "generatedAt": "2026-11-30T19:31:52.611Z",
+  "receipts": [
+    {
+      "id": "native-child-origin-and-reduced-result",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R1 .*$\" test/service/scenario-b-native-nested-call-custody.test.js",
+      "detail": "A partition-level executing WASI Call Cell discovers child selector keys from its actual batch rows, initiates declared multi-hop nested calls via WIT call-bounded through CallCellInvoker, consumes reduced child results, and records full parent/child custody trace metadata.",
+      "testFile": "test/service/scenario-b-native-nested-call-custody.test.js"
+    },
+    {
+      "id": "shared-budget-policy-and-deadline",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R2 .*$\" test/service/scenario-b-native-nested-call-custody.test.js",
+      "detail": "Shared request-wide nested call count, depth, cycle, duplicate-branch, outbound policy, argument validation, partial byte, and deadline budgets compose across parent and child hops without resetting.",
+      "testFile": "test/service/scenario-b-native-nested-call-custody.test.js"
+    },
+    {
+      "id": "identity-read-view-and-replay",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R3 .*$\" test/service/scenario-b-native-nested-call-custody.test.js",
+      "detail": "Shard-qualified parent/child causal identities, parameter digest fences, tenant/generation authority, independent shard-local SQLite WAL read views, and keyed direct-call replay hold end to end.",
+      "testFile": "test/service/scenario-b-native-nested-call-custody.test.js"
+    },
+    {
+      "id": "pool-progress-under-saturation",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R4 .*$\" test/service/scenario-b-native-nested-call-custody.test.js",
+      "detail": "Warm component slot pools make progress when all initial slots are occupied by parents waiting on descendant host calls, scale down cleanly after completion, and fail closed with BUDGET_EXHAUSTED when parent-hold reserve capacity is exhausted.",
+      "testFile": "test/service/scenario-b-native-nested-call-custody.test.js"
+    },
+    {
+      "id": "failure-cancel-and-cleanup",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R5 .*$\" test/service/scenario-b-native-nested-call-custody.test.js",
+      "detail": "Child failure, child deadline expiry, parent cancellation, late responses, route/fence staleness, and runtime shutdown deterministically abort in-flight descendants, fence paged progress, and release buffers.",
+      "testFile": "test/service/scenario-b-native-nested-call-custody.test.js"
+    },
+    {
+      "id": "independent-owner-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-b-native-nested-call-custody.js --check-verification",
+      "detail": "An approving independent subagent verification newer than the last attempt, read through the solve store owner.",
+      "testFile": null
+    }
+  ]
+}

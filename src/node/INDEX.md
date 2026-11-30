@@ -106,7 +106,7 @@ documentClass: generated
 - [replica-storage-artifacts.js](replica-storage-artifacts.js) - No leading comment; first export: REPLICA_STORAGE_ARTIFACT_OUTCOME. (importers: few)
 - [replica-transport-handler-identity.js](replica-transport-handler-identity.js) - A replica's transport handler is bound to its exact registration identity (owner decision N2): activation proves the... (importers: hub)
 - [runtime-service-bound-creation-route.js](runtime-service-bound-creation-route.js) - The handler-side bound class of a definition row (RV2.2): an installed wasm_component that is neither a request Cell... (importers: few)
-- [runtime-service-call-cell-handler.js](runtime-service-call-cell-handler.js) - A Call Cell invocation arrived (or was re-checked) after its deadline: one wait_bound_spent ERROR with how far past... (importers: many)
+- [runtime-service-call-cell-handler.js](runtime-service-call-cell-handler.js) - No leading comment; first export: assertCurrentCallCellTarget. (importers: many)
 - [runtime-service-creation-execution.js](runtime-service-creation-execution.js) - The handler's existing canonical execution gate. (importers: few)
 - [runtime-service-definition-resolution.js](runtime-service-definition-resolution.js) - No leading comment; first export: AUTHORITATIVE_DEFINITION_READ_AUTHORITY. (importers: few)
 - [runtime-service-generic-replica.js](runtime-service-generic-replica.js) - The handler's generic runtime-service execution. (importers: few)

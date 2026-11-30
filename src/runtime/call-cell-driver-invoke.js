@@ -14,6 +14,7 @@ import {
 } from './wasi-component-cell-pressure-tracker.js';
 
 const CALL_CELL_PARTIAL_KEY_PREFIX = 'partial:';
+const CALL_CELL_REDUCE_EXPORT = 'reduce';
 const CALL_CELL_EMIT_TUPLE_LENGTH = 2;
 const CALL_CELL_INVOKE_OPTION_DEFAULTS = Object.freeze({
   EMIT_BUDGET: 0,
@@ -74,7 +75,28 @@ function resolveCallCellEmitBufferBytes(options, cell) {
   return undefined;
 }
 
-function callCellInvokeOptions(invocation, cell) {
+function resolveCallBoundedDelegate(options, deps, invocation) {
+  const explicitHandler = options.onCallBounded;
+  if (explicitHandler === false) {
+    return undefined;
+  }
+  if (explicitHandler) {
+    return explicitHandler;
+  }
+  const bridge = deps?.requestCallBridge;
+  const budget = options.nestedCallBudget;
+  if (!bridge ||
+      invocation?.exportName === CALL_CELL_REDUCE_EXPORT ||
+      !Number.isSafeInteger(budget) ||
+      budget <= 0) {
+    return undefined;
+  }
+  const replicaContext = deps.replicaContext;
+  return (name, argumentsJson) =>
+    bridge({argumentsJson, invocation, name, replicaContext});
+}
+
+function callCellInvokeOptions(invocation, cell, deps) {
   const options = invocation?.callCell || {};
   return Object.freeze({
     emitBudget: Number.isSafeInteger(options.emitBudget) ?
@@ -84,7 +106,7 @@ function callCellInvokeOptions(invocation, cell) {
     nestedCallBudget: Number.isSafeInteger(options.nestedCallBudget) ?
       options.nestedCallBudget :
       CALL_CELL_INVOKE_OPTION_DEFAULTS.NESTED_CALL_BUDGET,
-    onCallBounded: options.onCallBounded,
+    onCallBounded: resolveCallBoundedDelegate(options, deps, invocation),
   });
 }
 
@@ -93,6 +115,39 @@ function readCallCellNoopContexts() {
 }
 
 function writeCallCellNoopEffects() {}
+
+function buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded) {
+  const options = {
+    beforeComponentInvoke: invocation.assertCurrentTarget,
+    callContext: {
+      emitBudget: budgets.emitBudget,
+      nestedCallBudget: budgets.nestedCallBudget,
+      onCallBounded: hasCallBounded,
+    },
+    deadlineMs: invocation.deadlineMs,
+    exportName: invocation.exportName,
+    tables: [],
+  };
+  if (budgets.emitBufferBytes !== undefined) {
+    options.callContext.emitBufferBytes = budgets.emitBufferBytes;
+  }
+  if (hasCallBounded) {
+    options.bindingCallDelegate = ({argumentsJson, name}) =>
+      budgets.onCallBounded(name, argumentsJson);
+    options.maxHostCalls = budgets.nestedCallBudget;
+  }
+  if (invocation.signal) {
+    options.signal = invocation.signal;
+  }
+  return options;
+}
+
+function unwrapCallCellComponentOutcome(result) {
+  if (isCallCellComponentResult(result)) {
+    return {rawPartials: result.partials, value: result.value};
+  }
+  return {rawPartials: [], value: result};
+}
 
 /**
  * Invoke a call/pushdown cell's run or reduce export, collecting bounded
@@ -107,7 +162,8 @@ function writeCallCellNoopEffects() {}
  */
 async function invokeCallCell(deps, invocation, serviceId, cell) {
   const resolvedCell = cell === undefined ? deps?.cell : cell;
-  const budgets = callCellInvokeOptions(invocation, resolvedCell);
+  const budgets = callCellInvokeOptions(invocation, resolvedCell, deps);
+  const hasCallBounded = typeof budgets.onCallBounded === 'function';
   const {emits, host} = createCallContextHost({
     emitBudget: budgets.emitBudget,
     nestedCallBudget: budgets.nestedCallBudget,
@@ -120,40 +176,24 @@ async function invokeCallCell(deps, invocation, serviceId, cell) {
       invocation.args || [],
       readCallCellNoopContexts,
       writeCallCellNoopEffects,
-      {
-        beforeComponentInvoke: invocation.assertCurrentTarget,
-        callContext: {
-          emitBudget: budgets.emitBudget,
-          ...(budgets.emitBufferBytes !== undefined ?
-            {emitBufferBytes: budgets.emitBufferBytes} :
-            {}),
-          nestedCallBudget: budgets.nestedCallBudget,
-          onCallBounded: typeof budgets.onCallBounded === 'function',
-        },
-        deadlineMs: invocation.deadlineMs,
-        exportName: invocation.exportName,
-        tables: [],
-      },
+      buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded),
     );
   } catch (cause) {
     if (cause?.preserveReplicaState === true) throw cause;
     await deps.stopComponent(serviceId);
     deps.failLifecycle(cause);
   }
-  const rawPartials = isCallCellComponentResult(result) ?
-    result.partials :
-    [];
+  const {rawPartials, value} = unwrapCallCellComponentOutcome(result);
   for (const [key, partial] of rawPartials) {
     host.emit(key, partial);
   }
-  const partials = emits;
-  assertCallCellPartials(partials);
+  assertCallCellPartials(emits);
   return {
-    partials: partials.map(([key, partial]) => Object.freeze({
+    partials: emits.map(([key, partial]) => Object.freeze({
       key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${key}`,
       partial,
     })),
-    result: isCallCellComponentResult(result) ? result.value : result,
+    result: value,
   };
 }
 

@@ -16,7 +16,7 @@
     "query-sql": 246,
     "release-packaging": 15,
     "runtime-primitives": 24,
-    "services-runtime": 162,
+    "services-runtime": 163,
     "solver-tooling": 7,
     "storage-partition": 277,
     "storage-raft": 170,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-e97f6489",
+  "censusSize": 2907,
+  "digest": "fnv1a32-5a2d9e78",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-81b57050",
+  "observationDigest": "fnv1a32-7e14e49a",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2694,6 +2694,7 @@
     "test/service/request-cell-http-adapter.test.js": "services-runtime",
     "test/service/retained-read-view-generation-custody.test.js": "services-runtime",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "services-runtime",
+    "test/service/scenario-b-native-nested-call-custody.test.js": "services-runtime",
     "test/service/service-compiler-editor-typings.test.js": "services-runtime",
     "test/service/service-consensus-creation-intent.test.js": "services-runtime",
     "test/service/service-consensus-creation-recovery.integration.test.js": "services-runtime",
@@ -31763,6 +31764,28 @@
         "src/raft/raft-rs-ready-loop-constants.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/service/scenario-b-native-nested-call-custody.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-call-cell-handler.js",
+        "src/runtime/call-cell-reduce-coordinator.js",
+        "src/runtime/wasi-component-cell-errors.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/service/call-binding-route-resolver.js",
+        "src/service/call-cell-batch-executor.js",
+        "src/service/call-cell-statement-adapter.js",
+        "src/service/call-shard-paged-execution.js",
+        "src/service/request-cell-call-bridge.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "wit/world.wit"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/service/service-consensus-creation-intent.test.js": {

@@ -21,6 +21,9 @@ import {
   parseCallInvocationIdentity,
 } from '../service/call-cell-routing-contract.js';
 import {
+  mapCallHandlerNonRoutingErrorCode,
+} from '../service/call-nested-invocation-custody.js';
+import {
   assertDispatchedSelectorParameters,
   parseSelectorStatementAst,
 } from '../service/call-selector-parameter-contract.js';
@@ -77,16 +80,8 @@ const CALL_CELL_DEADLINE_WAIT = Object.freeze({
   awaited: 'Call Cell invocation reached its local actual before its deadline',
 });
 
-/**
- * A Call Cell invocation arrived (or was re-checked) after its deadline:
- * one wait_bound_spent ERROR with how far past the deadline it was and the
- * route it was bound to. An invocation without a finite deadline is a
- * malformed request, not a spent wait, and is not reported.
- * @param {Object} handler - The runtime service handler (its logger).
- * @param {Object} route - The selected route.
- * @param {Object} invocation - The invocation (id, deadlineMs).
- * @return {void}
- */
+// A Call Cell invocation arrived (or was re-checked) after its deadline:
+// emit wait_bound_spent with overdueMs and the bound route.
 function reportCallCellDeadlineSpent(handler, route, invocation) {
   if (!Number.isFinite(invocation?.deadlineMs)) {
     return;
@@ -128,7 +123,7 @@ function buildInvocationFailure(error, overrides = {}) {
         overrides.code,
         valueOrFallback(
           routingError.code,
-          CALL_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED,
+          mapCallHandlerNonRoutingErrorCode(error),
         ),
       ),
       invoked: valueOrFallback(
@@ -506,6 +501,8 @@ function assertCurrentCallCellTarget(handler, call, route, invocation) {
   return localReplica;
 }
 
+const EMPTY_JSON_OBJECT = '{}';
+
 function buildCallCellInvocation(
   handler,
   call,
@@ -514,17 +511,12 @@ function buildCallCellInvocation(
   route,
   invocation,
   securityContext,
+  partitionId = null,
 ) {
   const exportName = resolveCallCellExportName(invocation);
   const input = exportName === CALL_CELL_INVOCATION_EXPORT_NAME.REDUCE ?
     partials :
     batch;
-  // v3 handler-aware invocation: the fixed run/reduce exports take the
-  // resolved operation id (the Binding's handler_id) as their first
-  // argument — operation identity travels as the ABI's operation
-  // argument, never encoded inside the arguments JSON (epic sealed
-  // decision / quest no-hidden-operation-tag). v1-interface bindings
-  // keep the two-argument shape.
   const args = typeof route.handlerId === 'string' ?
     [route.handlerId, input, call.arguments] :
     [input, call.arguments];
@@ -532,17 +524,26 @@ function buildCallCellInvocation(
     args,
     assertCurrentTarget: () =>
       assertCurrentCallCellTarget(handler, call, route, invocation),
+    bindingId: route.bindingId || null,
+    bindingVersionId: route.bindingVersionId || null,
     callCell: invocation.callCell,
     deadlineMs: invocation.deadlineMs,
+    executingNodeId: handler?.nodeId ?? null,
+    executingPartitionId: partitionId,
+    executingReplicaId: route?.replicaId ?? null,
     exportName,
     intentDigest: invocation.intentDigest,
+    invocationArgumentsJson: extractUserArgumentsJson(
+      call.arguments ?? EMPTY_JSON_OBJECT,
+    ),
+    invocationBindingName: call.name,
     invocationId: invocation.id,
     invocationServiceId: route.serviceId,
+    securityContext,
+    signal: invocation.signal || null,
     tenantId: securityContext.tenantId,
   };
 }
-
-const EMPTY_JSON_OBJECT = '{}';
 
 function buildSuccessfulInvocationResponse(result, route, pageMeta = null) {
   const value = result?.journaled === true ? result.value : result;
@@ -760,6 +761,7 @@ async function handleCallCellInvocation(handler, envelope) {
         route,
         invocation,
         securityContext,
+        payload?.partitionId ?? null,
       ),
     );
     return buildSuccessfulInvocationResponse(result, route, pageMeta);
