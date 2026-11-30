@@ -225,7 +225,10 @@ function endTransaction(coordinator, tx) {
 }
 
 async function settleInDoubtRollback(coordinator, tx) {
-  await coordinator.releaseReadOnlyParticipants(tx);
+  await settleAllOrThrow([
+    coordinator.releaseReadOnlyParticipants(tx),
+    coordinator.awaitPendingTransactionRecordWork(tx),
+  ]);
   if (tx.participants.size === 0) {
     endTransaction(coordinator, tx);
     return {
@@ -412,7 +415,10 @@ const distributedTransactionDecisionProtocolMethods = {
       // COMMITTING proves a decision may exist, never what it contains.
       if (await adoptRecordedTransactionDecision(this, tx) !==
           TRANSACTION_DECISION_RECORDING.RECORDED) {
-        await this.releaseReadOnlyParticipants(tx);
+        await settleAllOrThrow([
+          this.releaseReadOnlyParticipants(tx),
+          this.awaitPendingTransactionRecordWork(tx),
+        ]);
         return this.buildDecisionInDoubtResult(tx);
       }
       applyDecisionProgressState(this, tx);
@@ -423,7 +429,10 @@ const distributedTransactionDecisionProtocolMethods = {
     const preparation = await this.prepareForDecision(tx);
     if (await this.recordTransactionDecision(tx, preparation.decision) !==
         TRANSACTION_DECISION_RECORDING.RECORDED) {
-      await this.releaseReadOnlyParticipants(tx);
+      await settleAllOrThrow([
+        this.releaseReadOnlyParticipants(tx),
+        this.awaitPendingTransactionRecordWork(tx),
+      ]);
       return this.buildDecisionInDoubtResult(tx);
     }
     return this.driveTransactionDecision(tx, preparation);
@@ -468,11 +477,15 @@ const distributedTransactionDecisionProtocolMethods = {
     if (tx.participants.size === 0) {
       const settlementStartedAtMs = readTelemetryClockMs();
       tx[COMMIT_POINT_REACHED_FIELD] = false;
-      await this.releaseReadOnlyParticipants(tx);
+      const pendingZeroCommit = [
+        this.releaseReadOnlyParticipants(tx),
+        this.awaitPendingTransactionRecordWork(tx),
+      ];
       if (tx.status !== TRANSACTION_STATUS.COMMITTED) {
-        await this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTED,
-          TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT);
+        pendingZeroCommit.push(this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTED,
+          TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT));
       }
+      await settleAllOrThrow(pendingZeroCommit);
       noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
       endTransaction(this, tx);
       return commitSuccessResult(this, tx);
@@ -503,7 +516,10 @@ const distributedTransactionDecisionProtocolMethods = {
     noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.COMMIT_FANOUT, startedAtMs);
     if (failedParticipants.length > 0) {
       this.reportRefusedCommitDecision(tx, failedParticipants);
-      await this.releaseReadOnlyParticipants(tx);
+      await settleAllOrThrow([
+        this.releaseReadOnlyParticipants(tx),
+        this.awaitPendingTransactionRecordWork(tx),
+      ]);
       return {
         ...this.buildParticipantFailureResult(
           tx,
@@ -516,7 +532,10 @@ const distributedTransactionDecisionProtocolMethods = {
       };
     }
     const settlementStartedAtMs = readTelemetryClockMs();
-    const pendingCommit = [this.releaseReadOnlyParticipants(tx)];
+    const pendingCommit = [
+      this.releaseReadOnlyParticipants(tx),
+      this.awaitPendingTransactionRecordWork(tx),
+    ];
     if (tx.status !== TRANSACTION_STATUS.COMMITTED) {
       pendingCommit.push(this.setTransactionStatus(tx, TRANSACTION_STATUS.COMMITTED,
         TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT));
@@ -569,11 +588,15 @@ const distributedTransactionDecisionProtocolMethods = {
   async runRollbackStage(tx, requestOf) {
     if (tx.participants.size === 0) {
       const settlementStartedAtMs = readTelemetryClockMs();
-      await this.releaseReadOnlyParticipants(tx);
+      const pendingZeroRollback = [
+        this.releaseReadOnlyParticipants(tx),
+        this.awaitPendingTransactionRecordWork(tx),
+      ];
       if (tx.status !== TRANSACTION_STATUS.ROLLED_BACK) {
-        await this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLED_BACK,
-          TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT);
+        pendingZeroRollback.push(this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLED_BACK,
+          TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT));
       }
+      await settleAllOrThrow(pendingZeroRollback);
       noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
       endTransaction(this, tx);
       return {
@@ -609,7 +632,10 @@ const distributedTransactionDecisionProtocolMethods = {
         );
     noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.ROLLBACK_FANOUT, startedAtMs);
     if (rollbackFailures.length > 0) {
-      await this.releaseReadOnlyParticipants(tx);
+      await settleAllOrThrow([
+        this.releaseReadOnlyParticipants(tx),
+        this.awaitPendingTransactionRecordWork(tx),
+      ]);
       if (
         tx.status !== TRANSACTION_STATUS.ROLLING_BACK &&
         tx.status !== TRANSACTION_STATUS.ROLLED_BACK
@@ -619,7 +645,10 @@ const distributedTransactionDecisionProtocolMethods = {
       }
     } else {
       const settlementStartedAtMs = readTelemetryClockMs();
-      const pendingRollback = [this.releaseReadOnlyParticipants(tx)];
+      const pendingRollback = [
+        this.releaseReadOnlyParticipants(tx),
+        this.awaitPendingTransactionRecordWork(tx),
+      ];
       if (tx.status !== TRANSACTION_STATUS.ROLLED_BACK) {
         pendingRollback.push(this.setTransactionStatus(tx, TRANSACTION_STATUS.ROLLED_BACK,
           TRANSACTION_METADATA_PERSIST_PURPOSE.SETTLEMENT));

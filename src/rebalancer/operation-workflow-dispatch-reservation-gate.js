@@ -137,7 +137,7 @@ async function ensureDispatchReservationOrSkip(owner, operation, options = {}) {
     await owner.ensureReservationForOperation(operation, {allowCreate: false}) :
     await owner.ensureReservationForOperation(operation);
   if (reservationAttemptIsActive(attempt, options)) {
-    const wait = retainWithheldDispatch(owner, operation);
+    const wait = retainWithheldDispatch(owner, operation, options);
     const repaired = await repairGateRepairedOperationRow(owner, operation, attempt);
     if (repaired) {
       clearWithheldDispatch(owner, operation.operationId);

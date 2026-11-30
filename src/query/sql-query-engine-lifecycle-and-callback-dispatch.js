@@ -31,6 +31,10 @@ function resumeDurableProvisioningWork(engine) {
     ));
 }
 
+async function drainPendingTransactionRecordWorkOnShutdown(coordinator) {
+  await coordinator?.awaitAllPendingTransactionRecordWork?.();
+}
+
 function rebindSystemCacheRoutingOverlayListener(engine, cache) {
   if (engine.systemCache === cache) {
     return;
@@ -255,6 +259,7 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
     this.queryExecutor?.markShuttingDown?.();
     this.servicePartitionAccessPublisher?.stop?.();
     this.transactionCoordinator?.stopRecoverySweep?.();
+    await drainPendingTransactionRecordWorkOnShutdown(this.transactionCoordinator);
     this.releasePendingReservations();
     await this.tableCreationService?.shutdown?.();
     await this.indexService?.shutdown?.();

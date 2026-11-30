@@ -23,20 +23,15 @@ const LOCAL_STR_TYPED_CANCELLED = 'typed_transaction_cancelled';
 const ROW_KEY_WAIT_CYCLE_DETECTED = 'ROW_KEY_WAIT_CYCLE_DETECTED';
 const SETTLED_STATUS_REJECTED = 'rejected';
 
-function enqueueDeferredWriteOperationPersist(tx, persistPromise) {
-  if (!Array.isArray(tx.pendingWriteOperationPersists)) {
-    tx.pendingWriteOperationPersists = [];
+async function runWriteWithBookkeepingBackpressure(backpressurePromise, invokeWrite) {
+  const [, writeSettled] = await Promise.allSettled([
+    backpressurePromise,
+    Promise.resolve().then(invokeWrite),
+  ]);
+  if (writeSettled.status === SETTLED_STATUS_REJECTED) {
+    throw writeSettled.reason;
   }
-  persistPromise.catch(() => {});
-  tx.pendingWriteOperationPersists.push(persistPromise);
-}
-
-function drainPendingWriteOperationPersists(tx) {
-  if (!Array.isArray(tx?.pendingWriteOperationPersists) ||
-      tx.pendingWriteOperationPersists.length === 0) {
-    return Promise.resolve();
-  }
-  return Promise.allSettled(tx.pendingWriteOperationPersists.splice(0));
+  return writeSettled.value;
 }
 
 function settledCycleRollbacksOf(coordinator) {
@@ -133,9 +128,6 @@ const distributedTransactionStatementMethods = {
     return this.rollback(sessionId, options);
   },
 
-  enqueueDeferredWriteOperationPersist(tx, persistPromise) {
-    enqueueDeferredWriteOperationPersist(tx, persistPromise);
-  },
   /**
    * Queue transaction operations in FIFO order for one session.
    * Unlike workflow single-flight, distinct calls never share a result.
@@ -197,17 +189,12 @@ const distributedTransactionStatementMethods = {
         deferPersistence: true,
       });
       const tx = this.transactionsBySession.get(sessionId);
-      // Earlier buffered write-operation flushes settle concurrently with the
-      // partition QUERY; both finish before the outcome bookkeeping.
-      const [, writeSettled] = await Promise.allSettled([
-        drainPendingWriteOperationPersists(tx),
-        Promise.resolve().then(() =>
-          executeWrite(tx ? statementTransactionIdentityOf(tx) : null)),
-      ]);
-      if (writeSettled.status === SETTLED_STATUS_REJECTED) {
-        throw writeSettled.reason;
-      }
-      const result = writeSettled.value;
+      const backpressurePromise = this.applyWriteOperationPersistBackpressure(tx);
+      const invokeWrite = () =>
+        executeWrite(tx ? statementTransactionIdentityOf(tx) : null);
+      const result = backpressurePromise === null ?
+        await invokeWrite() :
+        await runWriteWithBookkeepingBackpressure(backpressurePromise, invokeWrite);
       await this.markWriteOperationResult(
         sessionId,
         operation.operationId,

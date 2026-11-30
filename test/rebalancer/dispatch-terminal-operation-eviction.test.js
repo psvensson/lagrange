@@ -211,4 +211,73 @@ test('ReplicaDispatchService recognizes terminal dispatch results and drops stal
     'failed',
     'resolveOperationDispatchReconcileRow prefers authoritative terminal row over stale SENDING contextRow',
   );
+
+  const authoritativeCreatingRow = {
+    operation_id: 'op-ahead-1',
+    type: OperationType.ADD,
+    status: ReplicaStatus.CREATING,
+    workflow_step: WORKFLOW_STEP.CREATING,
+    updated_at: 200,
+  };
+  dispatchService.getReplicaOperationRow = async (operationId) =>
+    operationId === 'op-ahead-1' ? authoritativeCreatingRow : null;
+  const resolvedAheadRow = await dispatchService.resolveOperationDispatchReconcileRow(
+    'op-ahead-1',
+    {
+      row: {
+        ...authoritativeCreatingRow,
+        status: ReplicaStatus.SENDING,
+        workflow_step: WORKFLOW_STEP.SENDING,
+        updated_at: 100,
+      },
+    },
+  );
+  t.equal(
+    resolvedAheadRow.workflow_step,
+    WORKFLOW_STEP.CREATING,
+    'resolveOperationDispatchReconcileRow prefers ahead authoritative non-terminal row over stale SENDING contextRow',
+  );
+});
+
+test('withheld reservation gate redrive preserves routineCreateRearmWake and cause on CHANGED verdict', async (t) => {
+  initializeConfig();
+  const sqlEngine = createTrackingSqlEngine();
+  const {coordinator} = await createCoordinatorWithStorage({sqlQueryEngine: sqlEngine});
+  const operation = buildStorageIncreasingOperation();
+  const owner = coordinator.workflowOwner;
+  owner.ensureReservationForOperation = async () => ({outcome: 'already_active'});
+  owner.repository.ensureRetainedOperationRow = async () => {
+    owner.repository.retainedPlacementRepairs?.set?.(operation.operationId, {
+      callerAnswer: 'withheld',
+    });
+    return false;
+  };
+  const redrivenCalls = [];
+  owner.dispatchOperation = async (id, opts) => {
+    redrivenCalls.push({id, opts});
+  };
+  try {
+    const skipped = await ensureDispatchReservationOrSkip(owner, operation, {
+      routineCreateRearmWake: true,
+      cause: 'routine_wake',
+      dispatchWake: {reasons: ['cdc_operation_pending']},
+    });
+    t.equal(
+      skipped.success,
+      false,
+      'gate withholds dispatch when retained row repair is unconfirmed',
+    );
+    const redriven = owner.observeRetainedRepairVerdict({
+      operationId: operation.operationId,
+      createdAt: operation.createdAt,
+      verdict: {state: 'retired', reason: 'row_changed'},
+    });
+    await redriven.dispatch;
+    t.equal(redrivenCalls.length, 1, 'CHANGED verdict redrives withheld dispatch once');
+    t.equal(redrivenCalls[0].opts.routineCreateRearmWake, true, 'preserves routineCreateRearmWake');
+    t.equal(redrivenCalls[0].opts.cause, 'routine_wake', 'preserves dispatch cause');
+  } finally {
+    owner.repository.retainedPlacementRepairs?.delete?.(operation.operationId);
+    await coordinator.shutdown();
+  }
 });

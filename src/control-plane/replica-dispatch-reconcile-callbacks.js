@@ -66,7 +66,7 @@ const REPLICA_OPERATION_IDENTITY_FIELDS = Object.freeze([
   'target_node_id',
 ]);
 
-function areCompatibleReplicaOperationRows(left, right) {
+function hasMatchingReplicaOperationIdentity(left, right) {
   if (
     !left?.operation_id ||
     !right?.operation_id ||
@@ -85,6 +85,10 @@ function areCompatibleReplicaOperationRows(left, right) {
       leftValue === rightValue
     );
   });
+}
+
+function areCompatibleReplicaOperationRows(left, right) {
+  return hasMatchingReplicaOperationIdentity(left, right);
 }
 
 function isReplicaOperationRowAhead(candidate, current) {
@@ -202,7 +206,11 @@ const REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS = {
       typeof this.getReplicaOperationRow === 'function'
     ) {
       const refreshedRow = await this.getReplicaOperationRow(operationId);
-      if (isTerminalReplicaOperationRecord(refreshedRow)) {
+      if (
+        isTerminalReplicaOperationRecord(refreshedRow) ||
+        (hasMatchingReplicaOperationIdentity(refreshedRow, contextRow) &&
+          isReplicaOperationRowAhead(refreshedRow, contextRow))
+      ) {
         return refreshedRow;
       }
     }

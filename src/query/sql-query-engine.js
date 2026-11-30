@@ -171,7 +171,7 @@ class SQLQueryEngine extends SQLQueryEngineWriteExecution {
       return;
     }
     const now = Date.now();
-    this.persistDistributedWriteOperationRow({
+    const persistPromise = this.persistDistributedWriteOperationRow({
       operationId: writePlan.operationId,
       transactionId: null,
       statementType,
@@ -194,6 +194,7 @@ class SQLQueryEngine extends SQLQueryEngineWriteExecution {
         error: error.message,
       });
     });
+    this.transactionCoordinator?.trackInFlightWriteOperationPersist?.(persistPromise);
   }
 
   /**

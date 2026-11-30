@@ -54,15 +54,18 @@ const COPY_CHECK_KIND = Object.freeze({
   ORDINARY: 'ordinary',
 });
 
+function targetCapacityScoreOf(budgetSnapshot, nodeId) {
+  return (budgetSnapshot.targetRemainingCapacityScore(nodeId) * TARGET_CAPACITY_SCORE_WEIGHT) +
+    budgetSnapshot.targetRemainingSlots(nodeId);
+}
+
 function buildTargetCapacityRanker(budgetSnapshot, eligibleNodeIds = []) {
   if (!budgetSnapshot) return null;
-  const budgets = eligibleNodeIds.map((id) => budgetSnapshot.targetBudgetOf(id));
-  const hasHeterogeneousBudgets =
-    budgets.length > 1 && budgets.some((b) => b !== budgets[0]);
-  if (!hasHeterogeneousBudgets) return null;
-  return (nodeId) =>
-    (budgetSnapshot.targetRemainingCapacityScore(nodeId) * TARGET_CAPACITY_SCORE_WEIGHT) +
-    budgetSnapshot.targetRemainingSlots(nodeId);
+  const scores = eligibleNodeIds.map((id) => targetCapacityScoreOf(budgetSnapshot, id));
+  const hasHeterogeneousScores =
+    scores.length > 1 && scores.some((s) => s !== scores[0]);
+  if (!hasHeterogeneousScores) return null;
+  return (nodeId) => targetCapacityScoreOf(budgetSnapshot, nodeId);
 }
 
 function incrementWaitingMapCount(waitingMap, nodeId) {

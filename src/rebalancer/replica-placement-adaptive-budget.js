@@ -156,14 +156,9 @@ function normalizeWindowConfig(rawConfig = {}, roleDefaults = DEFAULTS.SOURCE) {
 
 function createInitialResourceWindowState(config, bootIncarnation = null) {
   return Object.freeze({
-    limit: config.initialLimit,
-    bootIncarnation,
-    hardAdmissionAllowed: true,
-    lastAdjustedAtMs: null,
-    lastDecreasedAtMs: null,
-    lastCongestionEpochId: null,
-    lastSampleIdentity: null,
-    lastSampledAtMs: null,
+    limit: config.initialLimit, bootIncarnation, hardAdmissionAllowed: true,
+    lastAdjustedAtMs: null, lastAdjustedSampleIdentity: null, lastDecreasedAtMs: null,
+    lastCongestionEpochId: null, lastSampleIdentity: null, lastSampledAtMs: null,
     healthySamplesSinceDecrease: config.requiredHealthySamplesAfterDecrease,
   });
 }
@@ -387,7 +382,7 @@ function isDuplicateCongestionDecrease(state, obs, sampleIdentity, episodeId, no
     nowMs - state.lastDecreasedAtMs < config.minAdjustIntervalMs;
 }
 
-function applyCongestionDecrease(state, observation, nowMs, congestionReason, config) {
+function applyCongestionDecrease(state, observation, nowMs, congestionReason, config, demand = {}) {
   const sampleIdentity = resolveObservationSampleIdentity(observation);
   const episodeId = resolveCongestionEpisodeId(observation);
   if (isDuplicateCongestionDecrease(state, observation, sampleIdentity, episodeId, nowMs, config)) {
@@ -397,11 +392,20 @@ function applyCongestionDecrease(state, observation, nowMs, congestionReason, co
       nextState: state,
     });
   }
+  const occupancy = Math.max(0, Number(demand?.occupancy) || 0);
+  if (state.lastDecreasedAtMs !== null && occupancy < state.limit) {
+    return buildWindowDecision({
+      limit: state.limit, previousLimit: state.limit,
+      action: ACTION.HOLD, reason: REASON.CONGESTION_EPISODE_ALREADY_APPLIED,
+      nextState: {...state, lastCongestionEpochId: episodeId, lastSampleIdentity: sampleIdentity,
+        lastSampledAtMs: observation.sampledAtMs, healthySamplesSinceDecrease: 0},
+    });
+  }
   const decreasedState = {
-    ...state,
-    lastDecreasedAtMs: nowMs, lastAdjustedAtMs: nowMs,
-    lastCongestionEpochId: episodeId, lastSampleIdentity: sampleIdentity,
-    lastSampledAtMs: observation.sampledAtMs, healthySamplesSinceDecrease: 0,
+    ...state, lastDecreasedAtMs: nowMs, lastAdjustedAtMs: nowMs,
+    lastAdjustedSampleIdentity: sampleIdentity, lastCongestionEpochId: episodeId,
+    lastSampleIdentity: sampleIdentity, lastSampledAtMs: observation.sampledAtMs,
+    healthySamplesSinceDecrease: 0,
   };
   if (state.limit <= config.minLimit) {
     return buildWindowDecision({
@@ -420,18 +424,12 @@ function applyCongestionDecrease(state, observation, nowMs, congestionReason, co
 }
 
 function resolveWindowBaseState(previousState, expectedBoot, config) {
-  const bootReset =
-    previousState !== null &&
-    previousState !== undefined &&
-    expectedBoot !== null &&
-    Number.isSafeInteger(previousState.bootIncarnation) &&
+  const bootReset = previousState !== null && previousState !== undefined &&
+    expectedBoot !== null && Number.isSafeInteger(previousState.bootIncarnation) &&
     previousState.bootIncarnation !== expectedBoot;
   const baseState = !previousState || bootReset ?
     createInitialResourceWindowState(config, expectedBoot) :
-    {
-      ...previousState,
-      bootIncarnation: expectedBoot ?? previousState.bootIncarnation ?? null,
-    };
+    {...previousState, bootIncarnation: expectedBoot ?? previousState.bootIncarnation ?? null};
   return {baseState, bootReset};
 }
 
@@ -495,8 +493,10 @@ function evaluateHealthyWindowGrowth(baseState, bootReset, observation, demand, 
       action: ACTION.HOLD, reason: REASON.RECOVERY_HYSTERESIS_HOLD, nextState: stateWithSample,
     });
   }
-  if (Number.isFinite(baseState.lastAdjustedAtMs) &&
-      nowMs - baseState.lastAdjustedAtMs < config.minAdjustIntervalMs) {
+  const sampleIdentity = resolveObservationSampleIdentity(observation);
+  if ((Number.isFinite(baseState.lastAdjustedAtMs) &&
+      nowMs - baseState.lastAdjustedAtMs < config.minAdjustIntervalMs) ||
+      (sampleIdentity !== null && baseState.lastAdjustedSampleIdentity === sampleIdentity)) {
     return buildWindowDecision({
       limit: baseState.limit, previousLimit: baseState.limit,
       action: ACTION.HOLD, reason: REASON.OBSERVATION_COOLDOWN_HOLD, nextState: stateWithSample,
@@ -515,7 +515,8 @@ function evaluateHealthyWindowGrowth(baseState, bootReset, observation, demand, 
   return buildWindowDecision({
     limit: increasedLimit, previousLimit: baseState.limit,
     action: ACTION.INCREASE, reason: REASON.HEALTHY_BUDGET_CONSTRAINED_DEMAND,
-    nextState: {...stateWithSample, limit: increasedLimit, lastAdjustedAtMs: nowMs},
+    nextState: {...stateWithSample, limit: increasedLimit, lastAdjustedAtMs: nowMs,
+      lastAdjustedSampleIdentity: sampleIdentity},
   });
 }
 
@@ -573,21 +574,21 @@ function decideAdaptiveResourceWindow(previousState, observation, demand = {}, r
     observation, resolvePressureThresholdsForState(baseState, config),
   );
   if (pressure.action === ACTION.DECREASE) {
-    return applyCongestionDecrease(baseState, observation, nowMs, pressure.reason, config);
+    return applyCongestionDecrease(baseState, observation, nowMs, pressure.reason, config, demand);
+  }
+  if (pressure.reason === REASON.OBSERVATION_INCOMPLETE) {
+    return buildWindowDecision({
+      limit: baseState.limit, previousLimit: baseState.limit,
+      action: bootReset ? ACTION.RESET : ACTION.HOLD,
+      reason: bootReset ? REASON.BOOT_INCARNATION_RESET : REASON.OBSERVATION_INCOMPLETE,
+      observationState: OBS_STATE.INCOMPLETE, nextState: baseState,
+    });
   }
   const sampleStampedState = {
     ...baseState,
     lastSampleIdentity: resolveObservationSampleIdentity(observation),
     lastSampledAtMs: observation.sampledAtMs,
   };
-  if (pressure.reason === REASON.OBSERVATION_INCOMPLETE) {
-    return buildWindowDecision({
-      limit: baseState.limit, previousLimit: baseState.limit,
-      action: bootReset ? ACTION.RESET : ACTION.HOLD,
-      reason: bootReset ? REASON.BOOT_INCARNATION_RESET : REASON.OBSERVATION_INCOMPLETE,
-      observationState: OBS_STATE.INCOMPLETE, nextState: sampleStampedState,
-    });
-  }
   if (pressure.reason === REASON.HYSTERESIS_BAND_HOLD) {
     return buildWindowDecision({
       limit: baseState.limit, previousLimit: baseState.limit,
