@@ -3,7 +3,6 @@ import {QueryExecutorBase} from './query-executor-base.js';
 import {
   QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
   buildPartitionExecutionFailureResult,
-  resolvePartitionRetryDelayMs,
 } from './query-execution-budget.js';
 import {
   createPartitionAttemptBudget,
@@ -13,6 +12,8 @@ import {
   createPartitionCandidateEligibility,
   createPartitionTargetRetryTracker,
   notifyHedgeDeliveryObserver,
+  resolveEffectiveLeaderRetryDelayMs,
+  shouldDeferTargetWithRemainingDelay,
 } from './query-executor-partition-candidate-state.js';
 import {
   createRecoveryReadDelivery,
@@ -228,10 +229,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
       });
       // An unresolved write's re-deliveries back off (the redelivery owner).
       const waitForLeaderRetryBudget = async () => {
-        const retryDelayMs = Math.max(
-          unknownOutcome.nextDeliveryDelayMs(resolvePartitionRetryDelayMs(
-            this.leaderRetryDelayMs, lastFailureDetails)),
-          targetRetryTracker.getMaxRemainingDelayMs(),
+        const retryDelayMs = resolveEffectiveLeaderRetryDelayMs(
+          this.leaderRetryDelayMs, unknownOutcome, targetRetryTracker, lastFailureDetails,
         );
         const ok = await waitForRetryBudget(retryDelayMs);
         targetRetryTracker.creditElapsedWaitMs(retryDelayMs);
@@ -411,14 +410,9 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             return false;
           };
           if (candidateState.shouldSkipCandidateDelivery(serviceInfo, address)) continue;
-          if (!readDelivery && targetRetryTracker.getRemainingDelayMs(address) > 0) {
-            if (targetRetryTracker.hasImmediateCandidateAfter(
-              candidateQueue, candidateIndex, attemptedAddresses,
-            )) {
-              candidateQueue.push(serviceInfo);
-              continue;
-            }
-          }
+          if (shouldDeferTargetWithRemainingDelay(
+            readDelivery, targetRetryTracker, candidateState, candidateIndex, serviceInfo, address,
+          )) continue;
           const mayRetry = attempt <= currentMaxAttempts;
           if (readDelivery && !readDelivery.canSelect(serviceInfo, mayRetry)) continue;
           const moreUnstarted = readDelivery?.hasUnstarted(

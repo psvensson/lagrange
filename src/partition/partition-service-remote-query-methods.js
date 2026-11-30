@@ -292,6 +292,14 @@ async function executeRemoteQuery(service, payload, appliedPositionRead) {
   });
 }
 
+function assignRemoteQueryFailureFields(answer, result) {
+  Object.assign(answer, pickTypedWriteAnswer(result));
+  if (result.error) answer.error = result.error;
+  if (result.errorCode) answer.errorCode = result.errorCode;
+  if (Number.isFinite(result.retryAfterMs)) answer.retryAfterMs = result.retryAfterMs;
+  if (result.deferRetry === true) answer.deferRetry = true;
+}
+
 function remoteQueryAnswer(service, result, readAuthorityWitness) {
   const success = result?.success === true;
   const hasRowSet = Boolean(result?.rowSet);
@@ -314,9 +322,7 @@ function remoteQueryAnswer(service, result, readAuthorityWitness) {
     ...(Number.isSafeInteger(result?.readGeneration) ?
       {readGeneration: result.readGeneration} : {}),
   };
-  if (!success) Object.assign(answer, pickTypedWriteAnswer(result));
-  if (!success && result.error) answer.error = result.error;
-  if (!success && result.errorCode) answer.errorCode = result.errorCode;
+  if (!success) assignRemoteQueryFailureFields(answer, result);
   if (result.settledReplay !== undefined) {
     answer.settledReplay = result.settledReplay;
   }

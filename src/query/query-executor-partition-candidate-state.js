@@ -387,9 +387,36 @@ function createPartitionTargetRetryTracker({
   });
 }
 
+function resolveEffectiveLeaderRetryDelayMs(
+  leaderRetryDelayMs, unknownOutcome, targetRetryTracker, lastFailureDetails,
+) {
+  const lastTargetDelayMs = unknownOutcome.nextDeliveryDelayMs(
+    resolvePartitionRetryDelayMs(leaderRetryDelayMs, lastFailureDetails),
+  );
+  return isTargetDeferralRequested(lastFailureDetails) ?
+    lastTargetDelayMs :
+    Math.max(lastTargetDelayMs, targetRetryTracker.getMaxRemainingDelayMs());
+}
+
+function shouldDeferTargetWithRemainingDelay(
+  readDelivery, targetRetryTracker, candidateState, candidateIndex, serviceInfo, address,
+) {
+  if (readDelivery || targetRetryTracker.getRemainingDelayMs(address) <= 0) return false;
+  candidateState.queueLeaderRecoveryCandidates(candidateIndex, serviceInfo?.nodeId || null);
+  if (!targetRetryTracker.hasImmediateCandidateAfter(
+    candidateState.candidateQueue, candidateIndex, candidateState.attemptedAddresses,
+  )) {
+    return false;
+  }
+  candidateState.candidateQueue.push(serviceInfo);
+  return true;
+}
+
 export {
   createPartitionCandidateDeliveryState,
   createPartitionCandidateEligibility,
   createPartitionTargetRetryTracker,
   notifyHedgeDeliveryObserver,
+  resolveEffectiveLeaderRetryDelayMs,
+  shouldDeferTargetWithRemainingDelay,
 };

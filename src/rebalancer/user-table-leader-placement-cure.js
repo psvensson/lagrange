@@ -344,52 +344,11 @@ function collectInFlightReplicaOperationPartitionIds(systemTableCache, nowMs) {
   return partitionIds;
 }
 
-function isOrdinaryUserPartitionRow(row) {
-  const partitionId = readPartitionIdFromRow(row);
-  if (!partitionId || partitionId === META_ANCHOR_PARTITION_ID) {
-    return false;
-  }
-  return classifySystemPartition({partitionId, partitionRow: row}).systemTable === false;
-}
-
-function collectSinglePartitionUserTableCohort(rebalancer) {
-  const rows = rebalancer.systemTableCache.filter(
-    SYSTEM_TABLE_NAME.PARTITIONS,
-    (row) => isSettledPartitionState(row?.state) && isOrdinaryUserPartitionRow(row),
-  );
-  const byTableId = new Map();
-  for (const row of rows) {
-    const partitionId = readPartitionIdFromRow(row);
-    const rowTableId = resolvePartitionTableId({partitionId, partitionRow: row});
-    if (!partitionId || !rowTableId) continue;
-    let tableMap = byTableId.get(rowTableId);
-    if (!tableMap) {
-      tableMap = new Map();
-      byTableId.set(rowTableId, tableMap);
-    }
-    tableMap.set(partitionId, {
-      leaderNodeId: readLeaderNodeIdFromRow(rebalancer, partitionId, row),
-      partitionId,
-    });
-  }
-  const cohort = [];
-  for (const tableMap of byTableId.values()) {
-    if (tableMap.size < MIN_SETTLED_PARTITION_COUNT) {
-      cohort.push(...tableMap.values());
-    }
-  }
-  return cohort;
-}
-
 function collectSettledTablePartitions(rebalancer, tableId) {
-  const tablePartitions = [...collectSettledPartitionsWhere(
+  return [...collectSettledPartitionsWhere(
     rebalancer,
     (row) => resolvePartitionTableId({partitionRow: row}) === tableId,
   ).values()];
-  if (tablePartitions.length >= MIN_SETTLED_PARTITION_COUNT) {
-    return tablePartitions;
-  }
-  return collectSinglePartitionUserTableCohort(rebalancer);
 }
 
 function collectEligibleVoterHostsForPartitionIds(
