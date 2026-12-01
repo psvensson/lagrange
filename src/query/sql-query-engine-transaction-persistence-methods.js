@@ -33,12 +33,9 @@ import {
   TRANSACTION_ID_COLLISION_CODE,
   TRANSACTION_STATUS,
 } from './distributed/distributed-transaction-coordinator-constants.js';
-import {TRANSACTION_METADATA_PERSIST_PURPOSE} from
-  '../diagnostics/transaction-telemetry-collection.js';
 import {readTelemetryClockMs} from '../diagnostics/telemetry-histogram.js';
 import {
   noteElidedParticipantRowMutation,
-  noteHeldMetadataPersistElapsed,
   noteMetadataReadback,
   noteParticipantRowPersistElapsed,
   noteTransactionRowPersistElapsed,
@@ -631,8 +628,8 @@ const sqlQueryEngineTransactionPersistenceMethods = {
   },
 
   /**
-   * Persist one distributed write operation row (bookkeeping, not decision
-   * bearing: an engine that cannot persist skips it).
+   * Persist one non-transactional write-operation failure row (bookkeeping,
+   * not decision bearing: an engine that cannot persist skips it).
    * @param {Object} record - Write operation persistence payload.
    * @return {Promise<void>}
    * @private
@@ -647,74 +644,18 @@ const sqlQueryEngineTransactionPersistenceMethods = {
     const coalescingKey = operationId.length > 0 ?
       `${SQL_WRITE_OPERATION_COALESCING_PREFIX}${operationId}` :
       null;
-    const startedAtMs = readTelemetryClockMs();
-    try {
-      const result = await this.getControlPlaneSystemTableGateway().submitMutation({
-        operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT,
-        tableName: TABLES.SQL_WRITE_OPERATIONS,
-        row: buildWriteOperationRowPayload(operationId, transactionId, record),
-      }, this.buildDistributedTransactionMutationOptions(
-        TABLES.SQL_WRITE_OPERATIONS,
-        {workClass, coalescingKey},
-      ));
-      this.assertDistributedTransactionMutationSucceeded(
-        result,
-        TABLES.SQL_WRITE_OPERATIONS,
-      );
-    } finally {
-      noteHeldMetadataPersistElapsed(this.transactionCoordinator, transactionId,
-        TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME,
-        readTelemetryClockMs() - startedAtMs);
-    }
-  },
-
-  /**
-   * Persist a bounded batch of distributed write operation rows for one
-   * transaction in a single UPSERT_BATCH mutation.
-   * @param {Object[]} records - Write operation persistence payloads.
-   * @return {Promise<void>}
-   * @private
-   */
-  async persistDistributedWriteOperationRowsBatch(records) {
-    if (!this.canPersistDistributedTransactionState() ||
-        !Array.isArray(records) ||
-        records.length === 0) {
-      return;
-    }
-    if (records.length === 1) {
-      await this.persistDistributedWriteOperationRow(records[0]);
-      return;
-    }
-    const transactionId = trimmedString(records[0]?.transactionId);
-    const workClass = resolveWriteOperationWorkClass(records[0]);
-    const rows = records.map((record) =>
-      buildWriteOperationRowPayload(
-        trimmedString(record?.operationId),
-        trimmedString(record?.transactionId) || transactionId,
-        record,
-      ));
-    const coalescingKey = transactionId.length > 0 ?
-      `${SQL_WRITE_OPERATION_COALESCING_PREFIX}${transactionId}` :
-      null;
-    const startedAtMs = readTelemetryClockMs();
-    try {
-      const result = await this.getControlPlaneSystemTableGateway().submitMutation({
-        operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT_BATCH,
-        tableName: TABLES.SQL_WRITE_OPERATIONS,
-        rows,
-      }, this.buildDistributedTransactionMutationOptions(
-        TABLES.SQL_WRITE_OPERATIONS,
-        {workClass, coalescingKey},
-      ));
-      this.assertDistributedTransactionMutationSucceeded(
-        result,
-        TABLES.SQL_WRITE_OPERATIONS,
-      );
-    } finally {
-      noteHeldMetadataPersistElapsed(this.transactionCoordinator, transactionId,
-        TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME,
-        readTelemetryClockMs() - startedAtMs);
-    }
+    const result = await this.getControlPlaneSystemTableGateway().submitMutation({
+      operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT,
+      tableName: TABLES.SQL_WRITE_OPERATIONS,
+      row: buildWriteOperationRowPayload(operationId, transactionId, record),
+    }, this.buildDistributedTransactionMutationOptions(
+      TABLES.SQL_WRITE_OPERATIONS,
+      {workClass, coalescingKey},
+    ));
+    this.assertDistributedTransactionMutationSucceeded(
+      result,
+      TABLES.SQL_WRITE_OPERATIONS,
+    );
   },
 };
 

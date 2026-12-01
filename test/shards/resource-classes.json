@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2880,
+    "ordinary": 2881,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-839ac90f",
+  "censusSize": 2907,
+  "digest": "fnv1a32-338b051b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1787,6 +1787,7 @@
     "test/query/runtime-integration.test.js": "ordinary",
     "test/query/runtime-runner.test.js": "ordinary",
     "test/query/scenario-a-deep-stack-throughput-and-latency.test.js": "ordinary",
+    "test/query/scenario-a-observational-bookkeeping-detachment.test.js": "ordinary",
     "test/query/scenario-a-oltp-review-witnesses.test.js": "ordinary",
     "test/query/scenario-a-transaction-coordination-fast-path.test.js": "ordinary",
     "test/query/schema-provisioning-job-owner.test.js": "ordinary",

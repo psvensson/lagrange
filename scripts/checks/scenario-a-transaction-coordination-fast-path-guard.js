@@ -202,8 +202,11 @@ const MSG_CAS_NO_READBACK =
   '1-row guarded participant-set CAS update must not require extra authoritative readback';
 const MSG_NO_PROGRESS_MUTATION =
   'already-enlisted statement must not emit redundant ACTIVE status progress mutations';
+// Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+// transactional sql_write_operations persistence was deleted (no authoritative
+// consumer; was: persist sql_write_operations once with outcome).
 const MSG_WRITE_OP_ONCE =
-  'executeWriteStatement must persist sql_write_operations once with outcome';
+  'executeWriteStatement must emit zero transactional sql_write_operations mutations';
 const MSG_MAX_TWO_MUTATIONS =
   'already-enlisted write statement must perform at most 2 metadata mutations';
 const MSG_ZERO_READBACKS =
@@ -367,7 +370,7 @@ async function checkPriority1BookkeepingReduction() {
       (m) => m.tableName === TABLE_WRITE_OPS,
     );
     assert.equal(txProgressMutations.length, ZERO, MSG_NO_PROGRESS_MUTATION);
-    assert.equal(writeOpMutations.length, ONE, MSG_WRITE_OP_ONCE);
+    assert.equal(writeOpMutations.length, ZERO, MSG_WRITE_OP_ONCE);
     assert.equal(secondWriteMutations.length <= TWO, true, MSG_MAX_TWO_MUTATIONS);
     assert.equal(authoritativeReads - readsBeforeSecond, ZERO, MSG_ZERO_READBACKS);
     await engine.shutdown();

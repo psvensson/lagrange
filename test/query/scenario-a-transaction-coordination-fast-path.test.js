@@ -128,10 +128,12 @@ test('Scenario A fast path: payment transaction breakdown tracer and Priority 1 
     0,
     'no redundant ACTIVE status progress mutations',
   );
+  // Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+  // transactional sql_write_operations persistence deleted (no authoritative consumer).
   assert.equal(
     secondMutations.filter((m) => m.tableName === 'sql_write_operations').length,
     0,
-    'interactive write statements buffer sql_write_operations outcomes for batch flush at freeze',
+    'interactive write statements emit zero sql_write_operations mutations',
   );
   assert.equal(secondMutations.length <= 2, true);
   assert.equal(authoritativeReadCount - readsBeforeSecond, 0);
@@ -144,11 +146,9 @@ test('Scenario A fast path: payment transaction breakdown tracer and Priority 1 
   );
   assert.equal(
     writeOpMutations.length,
-    1,
-    'buffered write operations flush in one UPSERT_BATCH submission at manifest freeze',
+    0,
+    'transactional writes emit zero replicated sql_write_operations mutations',
   );
-  assert.equal(writeOpMutations[0].operation, 'upsert_batch');
-  assert.equal(writeOpMutations[0].rows?.length, 2);
 
   const sample = transactionSampleOf(engine, begun.transactionId);
   assert.equal(sample.identity.transactionId, begun.transactionId);
@@ -1592,7 +1592,9 @@ test('Review Witness 1: structural plan cache isolates cached templates from cal
   );
 });
 
-test('Review Witness 2: write-operation batching flushes intermediate UPSERT_BATCH at MAX_BUFFERED_WRITE_OPERATION_ROWS = 32 and flushes remaining rows at manifest freeze', async (t) => {
+// Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+// transactional sql_write_operations persistence/batching deleted (no authoritative consumer).
+test('Review Witness 2: 35 interactive writes emit zero transactional sql_write_operations mutations during writes and commit', async (t) => {
   const gateway = createTransactionPersistenceGateway();
   t.after(() => gateway.db.close());
   const engine = new SQLQueryEngine({
@@ -1624,25 +1626,22 @@ test('Review Witness 2: write-operation batching flushes intermediate UPSERT_BAT
   }
 
   const midWriteBatches = gateway.mutations.filter(
-    (m) => m.tableName === 'sql_write_operations' && m.operation === 'upsert_batch',
+    (m) => m.tableName === 'sql_write_operations',
   );
   assert.equal(
     midWriteBatches.length,
-    1,
-    'reaching 32 buffered write operations must flush one intermediate upsert_batch during interactive writes',
+    0,
+    'interactive writes must emit zero transactional sql_write_operations mutations',
   );
-  assert.equal(midWriteBatches[0].rows.length, 32);
 
   const committed = await coordinator.commit('batch-threshold-session');
   assert.equal(committed.success, true);
 
   const allWriteBatches = gateway.mutations.filter(
-    (m) => m.tableName === 'sql_write_operations' && m.operation === 'upsert_batch',
+    (m) => m.tableName === 'sql_write_operations',
   );
-  assert.equal(allWriteBatches.length, 2);
-  assert.equal(allWriteBatches[0].rows.length, 32);
-  assert.equal(allWriteBatches[1].rows.length, 3);
-  assert.equal(gateway.rows('sql_write_operations').length, 35);
+  assert.equal(allWriteBatches.length, 0);
+  assert.equal(gateway.rows('sql_write_operations').length, 0);
 });
 
 test('Review Witness 3: production-default shorter conflict wait (600 ms with staged writes) expires boundedly, rolls back cleanly, and lets subsequent transactions progress', async () => {

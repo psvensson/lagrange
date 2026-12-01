@@ -949,21 +949,29 @@ function registerSqlQueryEngineExecutionTestCases({
     const writeOperationSubmissions = submissions.filter((entry) => {
       return entry.mutation?.tableName === TABLES.SQL_WRITE_OPERATIONS;
     });
+    const transactionSubmissions = submissions.filter((entry) => {
+      return entry.mutation?.tableName === TABLES.SQL_TRANSACTIONS;
+    });
 
     t.equal(
       writeOperationSubmissions.length,
-      2,
-      'transactional write-operation persistence should record pending and terminal rows',
+      0,
+      'transactional write operations are tracked in memory without sql_write_operations persistence',
+    );
+    t.equal(
+      transactionSubmissions.length,
+      1,
+      'authoritative sql_transactions registration must still persist',
     );
     t.ok(
-      writeOperationSubmissions.every((entry) =>
+      transactionSubmissions.every((entry) =>
         entry.options?.deliveryPriority === 'critical'),
-      'transaction-owned write-operation rows should stay on the critical delivery lane',
+      'authoritative transaction rows should stay on the critical delivery lane',
     );
     t.ok(
-      writeOperationSubmissions.every((entry) =>
+      transactionSubmissions.every((entry) =>
         entry.options?.workClass === PRESSURE_WORK_CLASS.CRITICAL),
-      'transaction-owned write-operation rows should keep critical mutation work class',
+      'authoritative transaction rows should keep critical mutation work class',
     );
   });
 

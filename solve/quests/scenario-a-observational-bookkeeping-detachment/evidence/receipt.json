@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-a-observational-bookkeeping-detachment",
+  "status": "pass",
+  "testFileDigests": {
+    "test/query/scenario-a-observational-bookkeeping-detachment.test.js": "6a043feba480951a058bf312f184b507532c69bf2015e302d9f5a8425121df45"
+  },
+  "generatedAt": "2026-12-01T07:25:59.601Z",
+  "receipts": [
+    {
+      "id": "producer-consumer-and-authority-census",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2-Census: .*$\" test/query/scenario-a-observational-bookkeeping-detachment.test.js",
+      "detail": "Proves sql_write_operations has zero authoritative production readers while sql_transactions remains authoritative for recovery.",
+      "testFile": "test/query/scenario-a-observational-bookkeeping-detachment.test.js"
+    },
+    {
+      "id": "delayed-failed-telemetry-does-not-block-business-result",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2-W1(a|b|c).*$\" test/query/scenario-a-observational-bookkeeping-detachment.test.js",
+      "detail": "Proves held or rejected sql_write_operations persistence never delays or breaks exact COMMIT or ROLLBACK answers.",
+      "testFile": "test/query/scenario-a-observational-bookkeeping-detachment.test.js"
+    },
+    {
+      "id": "bounded-backpressure-drain-and-loss-accounting",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2-W2(a|b).*$\" test/query/scenario-a-observational-bookkeeping-detachment.test.js",
+      "detail": "Proves write-statement admission and shutdown do not block behind held transactional sql_write_operations bookkeeping while non-transactional failed-write tracking retains bounded shutdown drain.",
+      "testFile": "test/query/scenario-a-observational-bookkeeping-detachment.test.js"
+    },
+    {
+      "id": "durable-decision-and-recovery-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2-Control-C[1-4].*$\" test/query/scenario-a-observational-bookkeeping-detachment.test.js",
+      "detail": "Proves held decision and manifest-freeze updates still block COMMIT, crash recovery preserves exact outcomes, and routine transactions emit zero logs-p1 mutations.",
+      "testFile": "test/query/scenario-a-observational-bookkeeping-detachment.test.js"
+    },
+    {
+      "id": "replicated-mutation-reduction",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2-W3[a-c]: .*$\" test/query/scenario-a-observational-bookkeeping-detachment.test.js",
+      "detail": "Proves NEW_ORDER, PAYMENT, and 35-write transactions emit zero replicated sql_write_operations proposals while preserving registration, manifestFreeze, and decision proposals.",
+      "testFile": "test/query/scenario-a-observational-bookkeeping-detachment.test.js"
+    },
+    {
+      "id": "independent-transaction-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-a-observational-bookkeeping-detachment.js --check-verification",
+      "detail": "An approving independent subagent verification newer than the last attempt.",
+      "testFile": null
+    }
+  ]
+}
