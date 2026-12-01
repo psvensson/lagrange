@@ -26,9 +26,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import {performance} from 'node:perf_hooks';
 
-import {recordRaftWalCheckpoint} from '../diagnostics/raft-durability-census.js';
+import {
+  readRaftDurabilityClockMs,
+  recordRaftWalCheckpoint,
+} from '../diagnostics/raft-durability-census.js';
 import {CONFIG_KEY} from '../config/config-key-constants.js';
 import {ConfigurationManager} from '../config/configuration-manager.js';
 import {RAFT_ROLE} from '../raft/constants.js';
@@ -488,11 +490,11 @@ function resolveServiceCommitIndex(service) {
 
 function runServiceLogCompaction(service, compactFn, commitIndex) {
   if (service.raftBackend !== null && typeof service.db?.pragma === 'function') {
-    const startMs = performance.now();
+    const startMs = readRaftDurabilityClockMs();
     const rows = service.db.pragma(WAL_CHECKPOINT_TRUNCATE_PRAGMA);
     const row = Array.isArray(rows) ? rows[0] : rows;
     recordRaftWalCheckpoint({
-      durationMs: performance.now() - startMs,
+      durationMs: readRaftDurabilityClockMs() - startMs,
       busyPages: Number.isFinite(row?.busy) ? row.busy : 0,
       logPages: Number.isFinite(row?.log) ? row.log : 0,
       checkpointedPages: Number.isFinite(row?.checkpointed) ? row.checkpointed : 0,

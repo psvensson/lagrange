@@ -1,9 +1,9 @@
-import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {
-  recordRaftApplySlice, recordRaftGroupClosed, recordRaftGroupOpened,
-  recordRaftInboundDrainTurn, recordRaftInboundEnvelopeStepped,
-  recordRaftInboundReady, recordRaftProposalBatch,
+  readRaftDurabilityClockMs, recordRaftApplySlice, recordRaftGroupClosed,
+  recordRaftGroupOpened, recordRaftInboundDrainTurn,
+  recordRaftInboundEnvelopeStepped, recordRaftInboundReady,
+  recordRaftProposalBatch,
 } from '../diagnostics/raft-durability-census.js';
 import {readStateField} from '../utils/state-field-read.js';
 import {
@@ -1124,7 +1124,7 @@ function applyEntrySliceFailure(group, error) {
 
 function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
   nextMembershipGeneration, admitted}) {
-  const startMs = performance.now();
+  const startMs = readRaftDurabilityClockMs();
   try {
     applyCommittedEntrySliceTransaction({
       store: group.store, groupId: group.groupId, entries,
@@ -1135,7 +1135,7 @@ function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
       applyCommittedMembershipContext: group.applyCommittedMembershipContext,
       runApplySlice: group.runApplySlice,
     });
-    recordRaftApplySlice(entries.length, performance.now() - startMs);
+    recordRaftApplySlice(entries.length, readRaftDurabilityClockMs() - startMs);
     return ENTRY_APPLY_DURABLE_OK;
   } catch (error) {
     group.applyTransactionRolledBack?.();

@@ -69,7 +69,7 @@ function createRealAdapterAndEngine(gatewayOptions = {}) {
   let clockMs = 1000;
   const gateway = createTransactionPersistenceGateway(gatewayOptions);
   const cache = createMockSystemCache(
-    [{table_name: TABLE_NAME, primaryKey: 'id'}],
+    [{table_name: TABLE_NAME, primaryKey: 'id', partition_key_type: 'INTEGER'}],
     [PARTITION_ENTRY],
   );
   const router = {
@@ -380,11 +380,13 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
     assert.equal(engine.activeTransactions.size, 0);
   }
 
-  // 3. Disconnect while BEGIN is still in-flight registering its durable row ->
-  //    late-completing BEGIN immediately rolls back and disposes the transaction.
+  // 3. Under A2R, BEGIN is deferred (0 sql_transactions rows); disconnect while
+  //    the first write is in-flight registering its durable sql_transactions
+  //    row -> late-completing registration is immediately rolled back and
+  //    disposed.
   {
-    const beginPersistEntered = Promise.withResolvers();
-    const releaseBeginPersist = Promise.withResolvers();
+    const durablePersistEntered = Promise.withResolvers();
+    const releaseDurablePersist = Promise.withResolvers();
     let holdInsert = true;
     const {adapter, engine, gateway} = createRealAdapterAndEngine({
       async beforeMutation(mutation) {
@@ -392,8 +394,8 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
             mutation.operation === 'insert' &&
             mutation.tableName === 'sql_transactions') {
           holdInsert = false;
-          beginPersistEntered.resolve(mutation.row?.transaction_id ?? null);
-          await releaseBeginPersist.promise;
+          durablePersistEntered.resolve(mutation.row?.transaction_id ?? null);
+          await releaseDurablePersist.promise;
         }
       },
     });
@@ -411,27 +413,33 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
     const session = handler.getSession();
     const sessionId = session.sessionId;
     socket.emit('data', buildQueryBuffer('BEGIN'));
-    const registeringTxId = await beginPersistEntered.promise;
-    assert.ok(registeringTxId, 'durable BEGIN registration must have minted a transactionId');
-    assert.equal(session.getTransactionState(), PG_TRANSACTION_STATE.IDLE,
-      'PgWireSession is still IDLE while BEGIN registration is in flight');
-    assert.equal(session.transactionId, null,
-      'PgWireSession has no transactionId while BEGIN is still in flight');
+    await handler._processing;
+    assert.equal(gateway.rows('sql_transactions').length, 0,
+      'A2R deferred BEGIN must not insert a sql_transactions row');
+    assert.equal(session.getTransactionState(), PG_TRANSACTION_STATE.IN_TRANSACTION,
+      'PgWireSession enters IN_TRANSACTION after deferred BEGIN');
+    const engineTx = engine.activeTransactions.get(sessionId);
+    assert.ok(engineTx?.transactionId);
 
-    // Client disconnects while BEGIN is still awaiting durable registration.
+    socket.emit('data', buildQueryBuffer(`INSERT INTO ${TABLE_NAME} (id) VALUES (1)`));
+    const registeringTxId = await durablePersistEntered.promise;
+    assert.equal(registeringTxId, engineTx.transactionId,
+      'first write durable registration must use the deferred BEGIN transactionId');
+
+    // Client disconnects while the first write is still awaiting durable registration.
     socket.destroy();
     assert.equal(adapter.hasSession(sessionId), false,
-      'adapter session is closed while BEGIN registration is still in flight');
+      'adapter session is closed while durable registration is still in flight');
 
-    // Release durable BEGIN registration and await handler settlement.
-    releaseBeginPersist.resolve();
+    // Release durable registration and await handler settlement.
+    releaseDurablePersist.resolve();
     await handler._processing;
     await new Promise((resolve) => setImmediate(resolve));
 
     assert.equal(engine.hasActiveTransaction(sessionId), false,
-      'late-registered BEGIN on a closed session must be rolled back immediately');
+      'late-registered transaction on a closed session must be rolled back immediately');
     assert.equal(engine.activeTransactions.size, 0,
-      'zero active transactions may remain after in-flight BEGIN disconnect');
+      'zero active transactions may remain after in-flight registration disconnect');
     const persistedRows = gateway.rows('sql_transactions');
     assert.equal(persistedRows.length, 1);
     assert.equal(persistedRows[0].transaction_id, registeringTxId);
@@ -439,11 +447,12 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
       'durable transaction row must be settled to ROLLED_BACK immediately');
   }
 
-  // 4. Direct PostgresWireAdapter.closeSession(sessionId) while adapter.execute('BEGIN')
-  //    is in-flight registering its durable row -> immediately rolled back and disposed.
+  // 4. Direct PostgresWireAdapter.closeSession(sessionId) while the first
+  //    write after deferred BEGIN is in-flight registering its durable row ->
+  //    immediately rolled back and disposed.
   {
-    const beginPersistEntered = Promise.withResolvers();
-    const releaseBeginPersist = Promise.withResolvers();
+    const durablePersistEntered = Promise.withResolvers();
+    const releaseDurablePersist = Promise.withResolvers();
     let holdInsert = true;
     const {adapter, engine, gateway} = createRealAdapterAndEngine({
       async beforeMutation(mutation) {
@@ -451,8 +460,8 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
             mutation.operation === 'insert' &&
             mutation.tableName === 'sql_transactions') {
           holdInsert = false;
-          beginPersistEntered.resolve(mutation.row?.transaction_id ?? null);
-          await releaseBeginPersist.promise;
+          durablePersistEntered.resolve(mutation.row?.transaction_id ?? null);
+          await releaseDurablePersist.promise;
         }
       },
     });
@@ -461,21 +470,32 @@ test('Finding 2 Witness: simple-query and extended-query BEGIN record session ' 
       tenantId: 'test',
       user: 'test',
     });
-    const beginPromise = adapter.execute(sessionId, 'BEGIN');
-    const registeringTxId = await beginPersistEntered.promise;
+    const beginResult = await adapter.execute(sessionId, 'BEGIN');
+    assert.equal(beginResult.success, true);
+    assert.equal(gateway.rows('sql_transactions').length, 0,
+      'deferred BEGIN performs 0 sql_transactions inserts');
+    assert.equal(engine.activeTransactions.size, 1);
+
+    const writePromise = adapter.execute(
+      sessionId,
+      `INSERT INTO ${TABLE_NAME} (id) VALUES (1)`,
+    );
+    const registeringTxId = await durablePersistEntered.promise;
     assert.ok(registeringTxId);
     assert.equal(engine.activeTransactions.size, 1);
 
-    // Close the adapter session directly while BEGIN is still registering.
+    // Close the adapter session directly while durable registration is in flight.
     const rollbackSettlement = adapter.closeSession(sessionId);
     assert.equal(adapter.hasSession(sessionId), false);
+    assert.ok(rollbackSettlement,
+      'direct closeSession must settle an active transaction immediately');
 
-    releaseBeginPersist.resolve();
-    await Promise.all([beginPromise, rollbackSettlement]);
+    releaseDurablePersist.resolve();
+    await Promise.all([writePromise, rollbackSettlement]);
 
     assert.equal(engine.hasActiveTransaction(sessionId), false);
     assert.equal(engine.activeTransactions.size, 0,
-      'direct closeSession during in-flight BEGIN leaves 0 activeTransactions');
+      'direct closeSession during in-flight registration leaves 0 activeTransactions');
     const persistedRows = gateway.rows('sql_transactions');
     assert.equal(persistedRows.length, 1);
     assert.equal(persistedRows[0].transaction_id, registeringTxId);

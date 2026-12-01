@@ -400,7 +400,9 @@ class PostgresWireAdapter {
     session.state = PG_SESSION_STATE.CLOSED;
     this.sessions.delete(sessionId);
     this.transactionCoordinator?.markInFlightBeginsClosed(sessionId);
-    if (options.transactionOpen === true || session.inFlightBeginCount > 0) {
+    if (options.transactionOpen === true ||
+        session.inFlightBeginCount > 0 ||
+        this.transactionCoordinator?.hasActiveTransaction?.(sessionId) === true) {
       session.rollbackPromise = this.rollbackClosedSessionTransaction(session);
     }
     return session.rollbackPromise;

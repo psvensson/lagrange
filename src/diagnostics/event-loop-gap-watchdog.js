@@ -22,6 +22,7 @@
 
 import {performance} from 'node:perf_hooks';
 import {observeHeartbeat} from './event-loop-gap-heartbeat-rule.js';
+import {configureRaftDurabilityClock} from './raft-durability-census.js';
 import {Session} from 'node:inspector';
 import {LoggingService} from '../logging/logging-service.js';
 import {SUBSYSTEM} from '../constants/index.js';
@@ -235,6 +236,7 @@ function trackSyncSection(site, fn) {
 function configureSharedSyncSectionClock(clock) {
   sharedSyncSectionRegistry.clock = typeof clock === WATCHDOG_FUNCTION_TYPE ?
     clock : () => performance.now();
+  configureRaftDurabilityClock(clock);
 }
 
 /**

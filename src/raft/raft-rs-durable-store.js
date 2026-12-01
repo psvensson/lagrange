@@ -6,8 +6,8 @@
 // 2026-10-05, "option 2"): Ready turns with mustSync are committed SYNCED
 // (SQLite fsyncs the WAL on COMMIT before messages leave for transport).
 
-import {performance} from 'node:perf_hooks';
 import {
+  readRaftDurabilityClockMs,
   recordRaftCommitIndexWrite,
   recordRaftPersistReady,
   recordRaftSyncedCommit,
@@ -53,7 +53,7 @@ import {
 } from './raft-rs-snapshot-witness.js';
 
 const DEFAULT_MAX_JOURNAL_ENTRIES = 256;
-const DEFAULT_SYNC_CLOCK = Object.freeze({now: () => performance.now()});
+const DEFAULT_SYNC_CLOCK = Object.freeze({now: () => readRaftDurabilityClockMs()});
 const DIRECT_RUN_PERSIST_READY = (fn) => fn();
 const ABSENT_RAFT_STATE = () => undefined;
 const PAYLOAD_ENCODING = 'base64';
@@ -157,9 +157,9 @@ function readRecordTable(table, read) {
  * @return {*} Whatever the work returned.
  */
 function commitDurably(db, work) {
-  const startMs = performance.now();
+  const startMs = readRaftDurabilityClockMs();
   if (db.inTransaction) {
-    recordRaftSyncedCommit(performance.now() - startMs, false);
+    recordRaftSyncedCommit(readRaftDurabilityClockMs() - startMs, false);
     throw Object.assign(
       new Error(RAFT_RS_STORE_ERROR_MSG.DURABLE_COMMIT_INSIDE_TRANSACTION),
       {code: RAFT_RS_STORE_ERROR_CODE.DURABLE_COMMIT_INSIDE_TRANSACTION});
@@ -174,7 +174,7 @@ function commitDurably(db, work) {
     return result;
   } finally {
     if (raiseLevel) db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.setLevel(level));
-    recordRaftSyncedCommit(performance.now() - startMs, committed);
+    recordRaftSyncedCommit(readRaftDurabilityClockMs() - startMs, committed);
   }
 }
 
@@ -459,7 +459,7 @@ class RaftRsDurableStore {
     }
     const durability = readyCommitDurability(ready);
     const synced = durability === RAFT_RS_COMMIT_DURABILITY.SYNCED;
-    const startMs = synced ? performance.now() : 0;
+    const startMs = synced ? readRaftDurabilityClockMs() : 0;
     this.runPersistReady(() => this.transaction(() => {
       if (ready.snapshot) this.putSnapshot(groupId, ready.snapshot);
       this.appendEntries(groupId, entries);
@@ -472,7 +472,7 @@ class RaftRsDurableStore {
     recordRaftPersistReady({
       raftState, storageBearing: true, synced, snapshot: Boolean(ready.snapshot),
       entriesCount: entries.length,
-      syncDurationMs: synced ? performance.now() - startMs : 0,
+      syncDurationMs: synced ? readRaftDurabilityClockMs() - startMs : 0,
     });
   }
 

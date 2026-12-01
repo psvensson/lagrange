@@ -3,9 +3,9 @@
   "quest": "scenario-a-statement-rpc-and-locking-read-efficiency",
   "status": "fail",
   "testFileDigests": {
-    "test/index-management/global-index-tx1-write-rpc-efficiency.test.js": "d7b9050136bbe99b265a1d751ef47e8901890b7251ad15728d7d7d7c0f14677d"
+    "test/index-management/global-index-tx1-write-rpc-efficiency.test.js": "839ed2b4f02809132873e4b719b314ceea881eef5d42b5484504f9bd991a3e5d"
   },
-  "generatedAt": "2026-12-01T07:16:13.477Z",
+  "generatedAt": "2026-12-01T15:45:07.712Z",
   "receipts": [
     {
       "id": "statement-rpc-graph-and-first-divergence",
@@ -24,10 +24,10 @@
     {
       "id": "actual-distributed-rpc-reduction",
       "passed": false,
-      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R2 actual-distributed-rpc-reduction:.*$\" test/index-management/global-index-tx1-write-rpc-efficiency.test.js",
-      "detail": "Measures elimination of ORDER_INSERT post-write readback and non-indexed DELIVERY_SET_CARRIER before/after base SELECT readbacks.",
-      "failure": "1 test(s) failed",
-      "testFile": "test/index-management/global-index-tx1-write-rpc-efficiency.test.js"
+      "command": "node scripts/quest-evidence/scenario-a-statement-rpc-and-locking-read-efficiency.js --not-yet-measured actual-distributed-rpc-reduction",
+      "detail": "not yet measured: Step 1 (DELIVERY_SET_CARRIER non-indexed UPDATE updateBaseReads=0) passes in test/index-management/global-index-tx1-write-rpc-efficiency.test.js; Step 2 (Q2-A stagedRowImage eliminating ORDER_INSERT post-write base readback, currently insertBaseReads=1 vs target 0) is deferred to Wave 3.",
+      "failure": "actual-distributed-rpc-reduction: not yet measured (Step 1 (DELIVERY_SET_CARRIER non-indexed UPDATE updateBaseReads=0) passes in test/index-management/global-index-tx1-write-rpc-efficiency.test.js; Step 2 (Q2-A stagedRowImage eliminating ORDER_INSERT post-write base readback, currently insertBaseReads=1 vs target 0) is deferred to Wave 3.)\n",
+      "testFile": null
     },
     {
       "id": "stale-route-generation-and-conflict-controls",

@@ -11,9 +11,14 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execGit} from '../checks/git-invocation.js';
 import {runQuestEvidenceHarness} from './harness-runtime.js';
-import {CHECK_VERIFICATION_FLAG, exitWithQuestVerification} from './verification-check.js';
+import {
+  CHECK_VERIFICATION_FLAG,
+  NOT_YET_MEASURED_FLAG,
+  exitIfNotYetMeasured,
+  exitWithQuestVerification,
+} from './verification-check.js';
 
 const QUEST_ID = 'scenario-a-statement-rpc-and-locking-read-efficiency';
 const EVIDENCE_DIR = `solve/quests/${QUEST_ID}/evidence`;
@@ -24,7 +29,6 @@ const CHECK_PUBLIC_PROOF_FLAG = '--check-public-protocol-proof';
 const PUBLIC_PROOF_SCHEMA = 'scenario-a-public-protocol-proof/1';
 const STATUS_PASS = 'pass';
 const UTF8 = 'utf8';
-const GIT_EXECUTABLE = 'git';
 const GIT_REV_PARSE_ARGS = Object.freeze(['rev-parse', 'HEAD']);
 const EXPECTED_SINGLE_TEST = 1;
 const EXIT_OK = 0;
@@ -32,9 +36,16 @@ const EXIT_FAILED = 1;
 const MISSING_PUBLIC_PROOF_MSG =
   `Missing retained public-protocol proof artifact: ${PUBLIC_PROOF_FILE} ` +
   '(requires physical 3-host lab / PG-wire Scenario A execution by integration owner).\n';
+const NOT_YET_MEASURED = Object.freeze({
+  'actual-distributed-rpc-reduction':
+    'Step 1 (DELIVERY_SET_CARRIER non-indexed UPDATE updateBaseReads=0) passes in ' +
+    `${WITNESS_TEST}; Step 2 (Q2-A stagedRowImage eliminating ORDER_INSERT ` +
+    'post-write base readback, currently insertBaseReads=1 vs target 0) is ' +
+    'deferred to Wave 3.',
+});
 
 function resolveHeadSha() {
-  return execFileSync(GIT_EXECUTABLE, GIT_REV_PARSE_ARGS, {encoding: UTF8}).trim();
+  return execGit(GIT_REV_PARSE_ARGS, {encoding: UTF8}).trim();
 }
 
 function exitWithPublicProtocolProofCheck() {
@@ -74,6 +85,7 @@ if (process.argv.includes(CHECK_VERIFICATION_FLAG)) {
 if (process.argv.includes(CHECK_PUBLIC_PROOF_FLAG)) {
   exitWithPublicProtocolProofCheck();
 }
+exitIfNotYetMeasured(QUEST_ID, NOT_YET_MEASURED);
 
 const SELF_COMMAND = `node scripts/quest-evidence/${QUEST_ID}.js`;
 
@@ -94,10 +106,8 @@ const RECEIPTS = Object.freeze([
   }),
   Object.freeze({
     id: 'actual-distributed-rpc-reduction',
-    testFile: WITNESS_TEST,
-    testNamePattern: '^R2 actual-distributed-rpc-reduction:.*$',
-    expectedTests: EXPECTED_SINGLE_TEST,
-    detail: 'Measures elimination of ORDER_INSERT post-write readback and non-indexed DELIVERY_SET_CARRIER before/after base SELECT readbacks.',
+    command: `${SELF_COMMAND} ${NOT_YET_MEASURED_FLAG} actual-distributed-rpc-reduction`,
+    detail: `not yet measured: ${NOT_YET_MEASURED['actual-distributed-rpc-reduction']}`,
   }),
   Object.freeze({
     id: 'stale-route-generation-and-conflict-controls',

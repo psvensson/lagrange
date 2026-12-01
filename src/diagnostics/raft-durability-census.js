@@ -9,7 +9,32 @@
  * Readers take snapshots and diff them; counters never reset.
  */
 
+import {performance} from 'node:perf_hooks';
+
 const CENSUS_SCHEMA_VERSION = 1;
+const defaultDurabilityClock = () => performance.now();
+let readDurabilityClock = defaultDurabilityClock;
+
+/**
+ * Monotonic millisecond clock used by Raft durability census sites.
+ * Defaults to performance.now(); deterministic harnesses swap it through
+ * configureSharedSyncSectionClock so Raft durability timing reads no ambient
+ * time during simulation.
+ * @return {number}
+ */
+function readRaftDurabilityClockMs() {
+  return readDurabilityClock();
+}
+
+/**
+ * Swap the Raft durability census clock; null restores performance.now.
+ * Measurement only: no Raft or storage decision reads these stamps.
+ * @param {Function|null} clock
+ * @return {void}
+ */
+function configureRaftDurabilityClock(clock) {
+  readDurabilityClock = clock ?? defaultDurabilityClock;
+}
 const CENSUS_EPOCH = 1;
 const AVAILABILITY_MEASURED = 'measured';
 const ROLE_KEY_LEADER = 'leader';
@@ -637,8 +662,10 @@ function diffRaftDurabilityCensusSnapshots(later, earlier) {
 
 export {
   RAFT_DURABILITY_CENSUS_DIFF_STATE,
+  configureRaftDurabilityClock,
   diffRaftDurabilityCensusSnapshots,
   readRaftDurabilityCensusSnapshot,
+  readRaftDurabilityClockMs,
   recordRaftApplySlice,
   recordRaftCommitIndexWrite,
   recordRaftGroupClosed,
