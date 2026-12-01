@@ -5,6 +5,10 @@ import {splitDescriptorCommitFields, splitDescriptorIntentFields} from '../query
 // delegates current transaction identity and staging to the participant owner.
 import {QUERY_ERROR_CODE} from '../query/query-constants.js';
 import {
+  EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD,
+  validateActiveGlobalIndexSignatureOnPartition,
+} from '../index-management/global-index-catalog-contract.js';
+import {
   STATEMENT_INGRESS_FIELD,
   refuseRoutedClientSystemTableWrite,
   refuseSystemTableSchemaMutation,
@@ -241,7 +245,10 @@ function writeRoutingRefusal(service, payload, isWriteOperation) {
   const epochRejection = service.rejectStalePartitionEpochWrite(
     payload[QUERY_PAYLOAD_FIELD_EXPECTED_PARTITION_VERSION]);
   if (epochRejection !== null) return epochRejection;
-  if (service.role === RaftRole.LEADER) return null;
+  if (service.role === RaftRole.LEADER) {
+    return validateActiveGlobalIndexSignatureOnPartition(
+      service, payload[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD], TABLES.INDICES);
+  }
   let leaderAddress;
   try {
     leaderAddress = service.resolveLeaderAddress();

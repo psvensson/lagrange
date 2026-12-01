@@ -8,7 +8,7 @@ documentClass: generated
 ## Files
 
 - [global-index-backfill-coordinator.js](global-index-backfill-coordinator.js) - Global Secondary Index resumable historical backfill coordinator. (importers: few)
-- [global-index-catalog-contract.js](global-index-catalog-contract.js) - Global Secondary Index catalog contract and lifecycle state machine. (importers: many)
+- [global-index-catalog-contract.js](global-index-catalog-contract.js) - Global Secondary Index catalog contract and lifecycle state machine. (importers: hub)
 - [global-index-dataset-manager.js](global-index-dataset-manager.js) - Global Secondary Index dataset lifecycle and physical representation manager. (importers: many)
 - [global-index-dataset-reconciliation.js](global-index-dataset-reconciliation.js) - Metadata reconciliation and control-plane gateway persistence helpers for Global Secondary Index datasets. (importers: few)
 - [global-index-distributed-execution.js](global-index-distributed-execution.js) - Distributed runtime execution, dynamic index-partition provisioning, and SystemTableCache catalog propagation... (importers: few)

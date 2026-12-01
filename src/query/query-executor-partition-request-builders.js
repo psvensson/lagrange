@@ -30,6 +30,9 @@ import {CONTROL_PLANE_READ_LEADER_MODE} from
   '../control-plane/control-plane-system-table-gateway-constants.js';
 import {LEADER_READ_REQUEST_FIELD, leaderReadRequestOf} from
   '../control-plane/control-plane-owner-fact-read-contract.js';
+import {
+  EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD,
+} from '../index-management/global-index-catalog-contract.js';
 
 const {
   MIGRATION_PARTITION_OPERATION,
@@ -172,6 +175,11 @@ function createDefaultPartitionRequestBuilder({
         executionOptions.expectedPartitionVersion > 0) {
       request[QUERY_MESSAGE_FIELD_EXPECTED_PARTITION_VERSION] =
         executionOptions.expectedPartitionVersion;
+    }
+    if (typeof executionOptions[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD] ===
+        QUERY_EXECUTOR_LITERAL.STRING_STRING) {
+      request[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD] =
+        executionOptions[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD];
     }
     copyQueryResultLimits(request, executionOptions);
     return request;

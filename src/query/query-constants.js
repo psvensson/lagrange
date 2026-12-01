@@ -114,6 +114,10 @@ const QUERY_ERROR_CODE = Object.freeze({
   // partition epoch (a withdrawn/superseded epoch must never accept
   // writes).
   STALE_PARTITION_EPOCH: 'STALE_PARTITION_EPOCH',
+  // Write-path global-index catalog fencing: the routed write carried an
+  // expectedActiveGlobalIndexSignature that mismatches the partition's local
+  // TABLES.INDICES catalog (or the local catalog cache is unavailable).
+  STALE_INDEX_CATALOG: 'STALE_INDEX_CATALOG',
   // Pre-cutover descriptor-epoch evidence gap: the write defers until
   // the evidence hydrates instead of failing open.
   PARTITION_EPOCH_EVIDENCE_DEFERRED: 'PARTITION_EPOCH_EVIDENCE_DEFERRED',

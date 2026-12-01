@@ -16,6 +16,15 @@ import {
 } from './index-constants.js';
 
 const LOCAL_STR_COMMA = ',';
+const LOCAL_STR_STRING = 'string';
+const EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD =
+  'expectedActiveGlobalIndexSignature';
+const STALE_INDEX_CATALOG_ERROR_MSG =
+  'Write rejected: routed active global index catalog signature is stale ' +
+  'against the locally authoritative catalog';
+const INDEX_CATALOG_CACHE_UNAVAILABLE_MSG =
+  'Write rejected: local index catalog cache is unavailable to validate ' +
+  'active global index signature';
 const DDL_CAPTURE_TABLE_INDEX = 3;
 const DDL_CAPTURE_COLUMNS_INDEX = 4;
 const TRANSIENT_GSI_ERROR_CODES = new Set([
@@ -426,3 +435,125 @@ export function checkIndexExistence(catalog, def, options) {
   }
   return false;
 }
+
+function recordMatchesTargetTable(record, tableId, tableName) {
+  if (tableId && (record.tableId === tableId || record.tableName === tableId)) {
+    return true;
+  }
+  if (tableName && (record.tableId === tableName || record.tableName === tableName)) {
+    return true;
+  }
+  return false;
+}
+
+function activeGlobalIndexIdForRow(row, tableId, tableName) {
+  if (!row || row.isGlobal === false) {
+    return null;
+  }
+  const record = normalizeGlobalIndexRecord(row);
+  if (!record?.isGlobal || !maintainsOnWrite(record.state)) {
+    return null;
+  }
+  if (!recordMatchesTargetTable(record, tableId, tableName)) {
+    return null;
+  }
+  const indexId = record.indexId;
+  return typeof indexId === LOCAL_STR_STRING && indexId.length > 0 ? indexId : null;
+}
+
+/**
+ * Compute the deterministic canonical active global index signature for one
+ * table over TABLES.INDICES rows (or normalized global index records): the
+ * sorted comma-joined list of index_id values with is_global truthy and
+ * maintainsOnWrite(state), or '' when none exist.
+ * @param {Array<Object>} indexRows
+ * @param {string|null} tableId
+ * @param {string|null} [tableName=null]
+ * @return {string}
+ */
+export function computeActiveGlobalIndexSignature(indexRows, tableId, tableName = null) {
+  if (!Array.isArray(indexRows) || indexRows.length === 0) {
+    return '';
+  }
+  const ids = new Set();
+  for (const row of indexRows) {
+    const indexId = activeGlobalIndexIdForRow(row, tableId, tableName);
+    if (indexId !== null) {
+      ids.add(indexId);
+    }
+  }
+  return ids.size === 0 ? '' : Array.from(ids).sort().join(LOCAL_STR_COMMA);
+}
+
+function matchesMemoizedSignature(memo, cache, version, service) {
+  return version !== null &&
+    Boolean(memo) &&
+    memo.cache === cache &&
+    memo.version === version &&
+    memo.tableId === service.tableId &&
+    memo.tableName === service.tableName;
+}
+
+function resolveMemoizedPartitionIndexSignature(service, indicesTableName) {
+  const cache = service?.systemTableCache;
+  if (!cache?.getAll) {
+    return {available: false, signature: null};
+  }
+  const version = cache.getTableMutationVersion?.(indicesTableName) ?? null;
+  const memo = service._activeGlobalIndexSignatureMemo;
+  if (matchesMemoizedSignature(memo, cache, version, service)) {
+    return {available: true, signature: memo.signature};
+  }
+  const signature = computeActiveGlobalIndexSignature(
+    cache.getAll(indicesTableName),
+    service.tableId,
+    service.tableName,
+  );
+  if (version !== null) {
+    service._activeGlobalIndexSignatureMemo = {
+      cache,
+      version,
+      tableId: service.tableId,
+      tableName: service.tableName,
+      signature,
+    };
+  }
+  return {available: true, signature};
+}
+
+function buildStaleIndexCatalogRefusal(service, error) {
+  return {
+    success: false,
+    error,
+    errorCode: QUERY_ERROR_CODE.STALE_INDEX_CATALOG,
+    partitionId: service.partitionId,
+  };
+}
+
+/**
+ * Validate a routed write's expectedActiveGlobalIndexSignature against the
+ * partition leader's local TABLES.INDICES cache (O(1) memoized by table
+ * mutation version). Fails closed when the cache is unavailable or mismatched.
+ * @param {Object} service - Leader PartitionService instance.
+ * @param {*} expectedSignature - Payload signature expectation.
+ * @param {string} indicesTableName - TABLES.INDICES constant.
+ * @return {Object|null} Typed refusal envelope or null when valid/absent.
+ */
+export function validateActiveGlobalIndexSignatureOnPartition(
+  service,
+  expectedSignature,
+  indicesTableName,
+) {
+  if (typeof expectedSignature !== LOCAL_STR_STRING) {
+    return null;
+  }
+  const observed = resolveMemoizedPartitionIndexSignature(service, indicesTableName);
+  if (!observed.available) {
+    return buildStaleIndexCatalogRefusal(service, INDEX_CATALOG_CACHE_UNAVAILABLE_MSG);
+  }
+  return observed.signature === expectedSignature ?
+    null :
+    buildStaleIndexCatalogRefusal(service, STALE_INDEX_CATALOG_ERROR_MSG);
+}
+
+export {EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD};

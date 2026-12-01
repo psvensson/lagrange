@@ -420,6 +420,7 @@ class IndexService {
         index_name: indexName,
         column_names: JSON.stringify(columnNames),
         index_type: indexType,
+        is_global: 0,
         is_unique: unique ? 1 : 0,
         unique: unique ? 1 : 0,
         state: metadata.state || INDEX_READABLE_STATE.READY,
