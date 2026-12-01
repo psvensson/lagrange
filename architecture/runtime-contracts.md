@@ -455,10 +455,10 @@ Required patterns:
    transaction is classified by purpose: **Required for correctness**
    (participant `PREPARE` and `DECISION` Raft entries; coordinator manifest
    freeze and atomic decision), **Required for recovery** (coordinator
-   `ACTIVE` registration, batched `sql_write_operations` idempotency records,
-   and terminal participant/transaction settlement), **Required for
-   observability** (explicit operator diagnostic markers and security failure
-   events only), or **Redundant** (forbidden on hot execution paths).
+   `ACTIVE` registration and terminal participant/transaction settlement),
+   **Required for observability** (explicit operator diagnostic markers and
+   security failure events only), or **Redundant** (forbidden on hot execution
+   paths).
 
 Forbidden patterns:
 

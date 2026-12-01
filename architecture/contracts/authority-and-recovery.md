@@ -137,11 +137,10 @@ written into the Raft-replicated `logs` system table (`logs-p1`). Every
 replicated operation in a distributed transaction must be classified by
 purpose: **Required for correctness** (participant `PREPARE` and `DECISION`
 Raft entries; coordinator frozen participant manifest and atomic decision),
-**Required for recovery** (durable transaction registration, batched
-`sql_write_operations` idempotency records, and terminal participant/transaction
-settlement), **Required for observability** (explicitly requested operator
-diagnostic markers or durable security failure records only), or **Redundant**
-(forbidden on hot execution paths).
+**Required for recovery** (durable transaction registration and terminal
+participant/transaction settlement), **Required for observability** (explicitly
+requested operator diagnostic markers or durable security failure records only),
+or **Redundant** (forbidden on hot execution paths).
 
 ### Recovery must not depend on the condition it restores
 

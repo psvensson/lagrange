@@ -3,14 +3,16 @@
  *
  * Executes each stage's multi-shard retained read-view paging through one
  * canonical path: `executeSqliteShardsPagedStage` acquires a retained read view
- * per local shard from `readViewManager`, steps each page sequentially inside
- * `executePagedShardSlot` via the compiled `service-cell-v2` WASM `call-cell`
- * worker (`__lagrangePagedStep`), commits every page transition and shard
- * finish to `createPagedShardProgressTracker`, validates emitted partials
- * against `STAGE_PARTIAL_SCHEMA`, and reduces the stage partials via the
- * component's `reduce` export.
+ * per local shard from `readViewManager`, reads all bounded pages per shard,
+ * dispatches the stage's local shard page sequences + in-place partial
+ * reduction to the compiled `service-cell-v2` WASM `call-cell` worker in a
+ * single batched component invocation (`__lagrangePagedShardBatch`), validates
+ * emitted partials against `STAGE_PARTIAL_SCHEMA`, and commits every page
+ * transition and shard finish to `createPagedShardProgressTracker` via
+ * `executePagedShardSlot`.
  */
 
+import {performance} from 'node:perf_hooks';
 import {
   decodeCanonicalPartialValue,
   validateValueAgainstSchema,
@@ -26,23 +28,16 @@ import {
 import {STAGE_PARTIAL_SCHEMA} from './scenario-b-service-compiler.js';
 
 const RUN_EXPORT = 'run';
-const REDUCE_EXPORT = 'reduce';
 const DEFAULT_PAGE_BYTE_BOUND = 65536;
 
 function validateAndCollectEmittedPartials(rawPartials, collectedPartials) {
-  const slotPartials = [];
   for (const [key, partialJson] of rawPartials || []) {
     const decodedPartial = decodeCanonicalPartialValue(partialJson, {
       schema: STAGE_PARTIAL_SCHEMA,
     });
     validateValueAgainstSchema(decodedPartial, STAGE_PARTIAL_SCHEMA);
     collectedPartials.push([key, partialJson]);
-    slotPartials.push({
-      key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${key}`,
-      partial: partialJson,
-    });
   }
-  return slotPartials;
 }
 
 function assertStageStorageCollaborators(readViewManager, shardPartitionServices) {
@@ -57,22 +52,80 @@ function assertStageStorageCollaborators(readViewManager, shardPartitionServices
   }
 }
 
-async function executeSingleShardPagedSlot({
-  argumentsJson,
-  boundParams,
+function parseBatchedStageOutcome(runOut) {
+  const rawValue = typeof runOut === 'object' && runOut !== null && 'value' in runOut ?
+    runOut.value :
+    runOut;
+  if (typeof rawValue !== 'string') {
+    throw new Error('Batched shard stage invocation returned non-string outcome');
+  }
+  const parsed = JSON.parse(rawValue);
+  const inner = parsed?.value && typeof parsed.value === 'object' ?
+    parsed.value :
+    parsed;
+  if (inner?.__lagrangePagedShardBatchOutcome !== 'finished') {
+    throw new Error(
+      `Unexpected batched shard stage outcome: ${String(inner?.__lagrangePagedShardBatchOutcome)}`,
+    );
+  }
+  if (typeof inner.reducedJson !== 'string') {
+    throw new Error('Batched shard stage outcome missing in-place reducedJson');
+  }
+  return inner;
+}
+
+function plainRowFromCellRow(cellRow) {
+  if (!cellRow || !Array.isArray(cellRow.columns)) return cellRow;
+  const record = {};
+  for (const col of cellRow.columns) {
+    const v = col.val;
+    if (!v || v.tag === 'null-value') {
+      record[col.name] = null;
+    } else if (v.tag === 'integer') {
+      record[col.name] = Number(v.val);
+    } else {
+      record[col.name] = v.val;
+    }
+  }
+  return record;
+}
+
+async function invokeBatchedShardStage({
   callContextBag,
   callRuntime,
   callServiceId,
   collectedPartials,
+  operationId,
+  rawArgs,
+  shardPages,
+}) {
+  const batchArgsJson = JSON.stringify({
+    __lagrangePagedShardBatch: {
+      reduceInPlace: true,
+      requireAccumulator: true,
+      shardPages,
+    },
+    arguments: rawArgs,
+  });
+  const runOut = await callRuntime.invoke(
+    callServiceId,
+    [operationId, [], batchArgsJson],
+    () => [],
+    () => {},
+    () => {},
+    {callContext: callContextBag, exportName: RUN_EXPORT},
+  );
+  validateAndCollectEmittedPartials(runOut.partials, collectedPartials);
+  return parseBatchedStageOutcome(runOut);
+}
+
+async function readShardRetainedViewPages({
+  boundParams,
   descriptor,
-  normalizedParams,
   pageRowBound,
   partitionId,
   partitionService,
-  progressTracker,
-  rawArgs,
   readViewManager,
-  shardIndex,
   slotInvocationId,
 }) {
   const acquired = await readViewManager.acquireReadView({
@@ -87,76 +140,84 @@ async function executeSingleShardPagedSlot({
     statement: descriptor.selectorSql,
   });
   const activeReadViewId = acquired.readViewId;
-  const replicaId = `${descriptor.callServiceId}-r${shardIndex + 1}`;
+  const pages = [];
+  let pageCursor = null;
+  let pageIndex = 0;
+  let hasMore = true;
   try {
-    return await executePagedShardSlot({
-      dispatchPage: async (pageReq) => {
-        const pageRead = readViewManager.readPage({
-          boundParameters: boundParams,
-          deadlineMs: Date.now() + 30000,
-          keyColumns: ['event_id'],
-          pageByteBound: pageReq.pageByteBound,
-          pageCursor: pageReq.pageCursor,
-          pageIndex: pageReq.pageIndex,
-          pageRowBound: pageReq.pageRowBound,
-          partitionVersion: 1,
-          readViewId: activeReadViewId,
-          statement: descriptor.selectorSql,
-        });
-        const isFinalPage = !pageRead.pageMeta.hasMore;
-        const stepArgsJson = JSON.stringify({
-          __lagrangePagedStep: {
-            isFinalPage,
-            pageIndex: pageReq.pageIndex,
-            requireAccumulator: true,
-            stateJson: pageReq.stateJson,
-          },
-          arguments: rawArgs,
-        });
-        const runOut = await callRuntime.invoke(
-          callServiceId,
-          [descriptor.operationId, pageRead.batch, stepArgsJson],
-          () => [],
-          () => {},
-          () => {},
-          {callContext: callContextBag, exportName: RUN_EXPORT},
-        );
-        const slotPartials = validateAndCollectEmittedPartials(
-          runOut.partials,
-          collectedPartials,
-        );
-        const componentResult =
-          typeof runOut === 'object' && runOut !== null && 'value' in runOut ?
-            runOut.value :
-            runOut;
-        return {
-          componentResult,
-          pageMeta: pageRead.pageMeta,
-          partials: isFinalPage ? slotPartials : [],
-          replicaId,
-        };
-      },
-      limits: {pageByteBound: DEFAULT_PAGE_BYTE_BOUND, pageRowBound},
-      progressTracker,
-      request: {
-        argumentsJson,
-        attemptId: 'attempt-1',
-        invocationId: slotInvocationId,
-        name: descriptor.operationId,
-        parametersDigest: normalizedParams.parametersDigest,
-        resolution: {
-          bindingVersionId: `bv-${descriptor.bindingName}`,
-          handlerId: descriptor.operationId,
-          replicaId,
-          stateSchema: STAGE_PARTIAL_SCHEMA,
-        },
-        shard: {partitionId},
-        slotId: shardIndex + 1,
-      },
-    });
+    while (hasMore) {
+      const pageRead = readViewManager.readPage({
+        boundParameters: boundParams,
+        deadlineMs: Date.now() + 30000,
+        keyColumns: ['event_id'],
+        pageByteBound: DEFAULT_PAGE_BYTE_BOUND,
+        pageCursor,
+        pageIndex,
+        pageRowBound,
+        partitionVersion: 1,
+        readViewId: activeReadViewId,
+        statement: descriptor.selectorSql,
+      });
+      pages.push(pageRead);
+      hasMore = Boolean(pageRead.pageMeta.hasMore);
+      pageCursor = pageRead.pageMeta.nextCursor;
+      pageIndex += 1;
+    }
   } finally {
     readViewManager.releaseReadView(activeReadViewId);
   }
+  return pages;
+}
+
+async function commitShardPagedSlotOutcome({
+  argumentsJson,
+  collectedPartials,
+  descriptor,
+  normalizedParams,
+  pageOutcomes,
+  pageRowBound,
+  pages,
+  partitionId,
+  progressTracker,
+  shardIndex,
+  slotInvocationId,
+}) {
+  const replicaId = `${descriptor.callServiceId}-r${shardIndex + 1}`;
+  const partialEntry = collectedPartials[shardIndex];
+  const slotPartials = partialEntry ?
+    [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${partialEntry[0]}`, partial: partialEntry[1]}] :
+    [];
+
+  await executePagedShardSlot({
+    dispatchPage: async (pageReq) => {
+      const pageRead = pages[pageReq.pageIndex];
+      const componentResult = pageOutcomes[pageReq.pageIndex];
+      const isFinalPage = !pageRead.pageMeta.hasMore;
+      return {
+        componentResult,
+        pageMeta: pageRead.pageMeta,
+        partials: isFinalPage ? slotPartials : [],
+        replicaId,
+      };
+    },
+    limits: {pageByteBound: DEFAULT_PAGE_BYTE_BOUND, pageRowBound},
+    progressTracker,
+    request: {
+      argumentsJson,
+      attemptId: 'attempt-1',
+      invocationId: slotInvocationId,
+      name: descriptor.operationId,
+      parametersDigest: normalizedParams.parametersDigest,
+      resolution: {
+        bindingVersionId: `bv-${descriptor.bindingName}`,
+        handlerId: descriptor.operationId,
+        replicaId,
+        stateSchema: STAGE_PARTIAL_SCHEMA,
+      },
+      shard: {partitionId},
+      slotId: shardIndex + 1,
+    },
+  });
 }
 
 async function executeSqliteShardsPagedStage({
@@ -180,56 +241,63 @@ async function executeSqliteShardsPagedStage({
     coordinationTable: 'scenario_b_paged_progress',
     executeInternal: async () => ({changes: 1, rows: [], success: true}),
   });
+  const shardPagesList = [];
+  const shardPages = [];
   let pagesReadTotal = 0;
 
   for (let s = 0; s < shardPartitionServices.length; s += 1) {
     const partitionId = `${descriptor.tableName}-p${s + 1}`;
     partitionsExecuted.push(partitionId);
     const slotInvocationId = `${invocationId}-s${s + 1}`;
-    const slotOutcome = await executeSingleShardPagedSlot({
-      argumentsJson,
+    const pages = await readShardRetainedViewPages({
       boundParams,
-      callContextBag,
-      callRuntime,
-      callServiceId,
-      collectedPartials,
       descriptor,
-      normalizedParams,
       pageRowBound,
       partitionId,
       partitionService: shardPartitionServices[s],
-      progressTracker,
-      rawArgs,
       readViewManager,
+      slotInvocationId,
+    });
+    shardPagesList.push({pages, partitionId, slotInvocationId});
+    const pagesForShard = [];
+    for (const pageRead of pages) {
+      pagesForShard.push(pageRead.batch.map(plainRowFromCellRow));
+      pagesReadTotal += 1;
+    }
+    shardPages.push(pagesForShard);
+  }
+
+  const batchOutcome = await invokeBatchedShardStage({
+    callContextBag,
+    callRuntime,
+    callServiceId,
+    collectedPartials,
+    operationId: descriptor.operationId,
+    rawArgs,
+    shardPages,
+  });
+
+  for (let s = 0; s < shardPagesList.length; s += 1) {
+    const {pages, partitionId, slotInvocationId} = shardPagesList[s];
+    await commitShardPagedSlotOutcome({
+      argumentsJson,
+      collectedPartials,
+      descriptor,
+      normalizedParams,
+      pageOutcomes: batchOutcome.shardOutcomes[s],
+      pageRowBound,
+      pages,
+      partitionId,
+      progressTracker,
       shardIndex: s,
       slotInvocationId,
     });
-    pagesReadTotal += slotOutcome.pagesConsumed;
   }
 
-  return {pagesReadTotal};
-}
-
-async function resolveStageReducedResultString({
-  argumentsJson,
-  callContextBag,
-  callRuntime,
-  callServiceId,
-  collectedPartials,
-  descriptor,
-}) {
-  const reduceOut = await callRuntime.invoke(
-    callServiceId,
-    [descriptor.operationId, collectedPartials, argumentsJson],
-    () => [],
-    () => {},
-    () => {},
-    {callContext: callContextBag, exportName: REDUCE_EXPORT},
-  );
-  const rawReduced = typeof reduceOut === 'object' && reduceOut !== null && 'value' in reduceOut ?
-    reduceOut.value :
-    reduceOut;
-  return typeof rawReduced === 'string' ? rawReduced : JSON.stringify(rawReduced);
+  return {
+    pagesReadTotal,
+    reducedResultString: batchOutcome.reducedJson,
+  };
 }
 
 async function executePagedStageCall({
@@ -246,7 +314,7 @@ async function executePagedStageCall({
   stageExecutions,
 }) {
   assertStageStorageCollaborators(readViewManager, shardPartitionServices);
-  const startedAtMs = Date.now();
+  const startedAtMs = performance.now();
   if (stageBarrierDelayMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, stageBarrierDelayMs));
   }
@@ -283,15 +351,7 @@ async function executePagedStageCall({
     shardPartitionServices,
   });
 
-  const resultString = await resolveStageReducedResultString({
-    argumentsJson,
-    callContextBag,
-    callRuntime,
-    callServiceId,
-    collectedPartials,
-    descriptor,
-  });
-  const completedAtMs = Date.now();
+  const completedAtMs = performance.now();
   stageExecutions.push(Object.freeze({
     bindingName: descriptor.bindingName,
     childInvocationId: invocationId,
@@ -308,7 +368,7 @@ async function executePagedStageCall({
     stageName: descriptor.stageName,
     startedAtMs,
   }));
-  return resultString;
+  return stageOutcome.reducedResultString;
 }
 
 export {

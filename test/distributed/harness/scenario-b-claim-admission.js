@@ -41,9 +41,9 @@ import {
   describeScenarioBWorkloadIdentity,
 } from './scenario-b-run.js';
 import {
-  FANOUT_CONCURRENCY_WIDTH,
   TABLE_TO_DATASET_KEY,
   computeExpectedDatasetVerification,
+  hasGenuineOverlappingFanOutStageSpans,
 } from './scenario-b-workload-adapters.js';
 
 const arraySort = Function.call.bind(Array.prototype.sort);
@@ -295,15 +295,27 @@ function checkEmulatedOrFixtureProduct(run, baseReasons) {
   return reasons;
 }
 
-function isPostgresRoleMismatched(role, verText) {
-  return (role === 'postgres-primary' || role === 'postgres-standby') &&
-    !/PostgreSQL/iu.test(verText);
-}
-
-function isValkeyRoleMismatched(role, imgText, verText) {
-  return role === 'valkey-cache' &&
-    (!/(?:valkey|redis)/iu.test(`${imgText} ${verText}`) || /PostgreSQL/iu.test(verText));
-}
+const ROLE_ENGINE_ALIGNMENT_VALIDATORS = objectFreeze({
+  'postgres-primary': (_img, ver) => /PostgreSQL/iu.test(ver),
+  'postgres-standby': (_img, ver) => /PostgreSQL/iu.test(ver),
+  'valkey-cache': (img, ver) =>
+    /(?:valkey|redis)/iu.test(`${img} ${ver}`) && !/PostgreSQL/iu.test(ver),
+  'tidb': (img, ver) => /tidb/iu.test(`${img} ${ver}`) && !/PostgreSQL/iu.test(ver),
+  'tikv': (img, ver) => /tikv/iu.test(`${img} ${ver}`) && !/PostgreSQL/iu.test(ver),
+  'pd': (img, ver) =>
+    /(?:^|\/|:|-|\b)(?:pd|pd-server)(?:$|\/|:|-|\b|\d)/iu.test(`${img} ${ver}`) &&
+    !/PostgreSQL/iu.test(ver),
+  'citus-coordinator': (img, ver) =>
+    /citus/iu.test(`${img} ${ver}`) && /PostgreSQL/iu.test(ver),
+  'citus-worker': (img, ver) =>
+    /citus/iu.test(`${img} ${ver}`) && /PostgreSQL/iu.test(ver),
+  'citus': (img, ver) =>
+    /citus/iu.test(`${img} ${ver}`) && /PostgreSQL/iu.test(ver),
+  'yugabyted-node': (img, ver) => /(?:yugabyte|-yb-)/iu.test(`${img} ${ver}`),
+  'yugabytedb': (img, ver) => /(?:yugabyte|-yb-)/iu.test(`${img} ${ver}`),
+  'ignite3-node': (img, ver) => /ignite/iu.test(`${img} ${ver}`) && !/PostgreSQL/iu.test(ver),
+  'ignite': (img, ver) => /ignite/iu.test(`${img} ${ver}`) && !/PostgreSQL/iu.test(ver),
+});
 
 function isLagrangeComparatorImage(imgText, verText) {
   return COMPARATOR_IMAGE_TOKEN_PATTERN.test(imgText) ||
@@ -329,8 +341,9 @@ function checkProductRoleEngineAlignment(product, baseReasons, reasons) {
     }
     return;
   }
-  if (isPostgresRoleMismatched(role, verText) ||
-      isValkeyRoleMismatched(role, imgText, verText)) {
+  const validator = Object.hasOwn(ROLE_ENGINE_ALIGNMENT_VALIDATORS, role) ?
+    ROLE_ENGINE_ALIGNMENT_VALIDATORS[role] : null;
+  if (validator && !validator(imgText, verText)) {
     reasons.push(baseReasons.PRODUCT_IDENTITY_MISMATCH);
   }
 }
@@ -513,37 +526,17 @@ function stageDigestsExactMatch(expectedDigests, observedDigests) {
   );
 }
 
-function extractSpanBounds(span) {
-  const start = Number(span?.startedAtMs);
-  const end = Number(span?.endedAtMs ?? span?.completedAtMs);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
-  return {start, end, slotIndex: Number.isInteger(span?.slotIndex) ? span.slotIndex : null};
-}
-
-function hasOverlappingFanOutStageSpans(stageSpans) {
-  if (!Array.isArray(stageSpans) || stageSpans.length < 4) return false;
-  const downstream = stageSpans.slice(1, 4);
-  let latestStart = -Infinity;
-  let earliestEnd = Infinity;
-  const slots = new Set();
-  for (let i = 0; i < downstream.length; i += 1) {
-    const bounds = extractSpanBounds(downstream[i]);
-    if (!bounds) return false;
-    latestStart = Math.max(latestStart, bounds.start);
-    earliestEnd = Math.min(earliestEnd, bounds.end);
-    if (bounds.slotIndex !== null) slots.add(bounds.slotIndex);
-  }
-  const slotsOk = slots.size === 0 || slots.size >= FANOUT_CONCURRENCY_WIDTH;
-  return latestStart <= earliestEnd && slotsOk;
-}
-
-function isSerialFanOut(effect) {
+function isSerialFanOut(effect, req) {
   if (effect.fanOutConcurrent !== true ||
       effect.serialFanOut === true ||
       effect.concurrencyMode !== 'concurrent-fan-out') {
     return true;
   }
-  return !hasOverlappingFanOutStageSpans(effect.stageSpans);
+  return !hasGenuineOverlappingFanOutStageSpans(effect.stageSpans, {
+    executionMode: effect.executionMode,
+    outerStartedAtMs: req?.executionStartedAtMs,
+    outerEndedAtMs: req?.completedAtMs,
+  });
 }
 
 function serializedDecisionBytesOf(effect) {
@@ -662,7 +655,7 @@ function validateCommittedDecisionRequest({
   if (serializedDecisionBytesOf(effect) > SCENARIO_B_MAX_DECISION_BYTES) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.SCENARIO_B_RESPONSE_OVER_1KIB);
   }
-  if (expectedOracle.actualGraphShape === 'fan-out' && isSerialFanOut(effect)) {
+  if (expectedOracle.actualGraphShape === 'fan-out' && isSerialFanOut(effect, req)) {
     reasons.push(SCENARIO_B_ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION);
   }
 }

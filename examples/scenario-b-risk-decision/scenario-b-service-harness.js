@@ -506,7 +506,16 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
       bridgeTrace, compiled, outerInvocationId, parsed,
       registration, serializedResponseBytes, stageExecutions,
     });
-    const decisionResult = {...parsed};
+    const parsedExecution = parsed.execution && typeof parsed.execution === 'object' ?
+      parsed.execution :
+      {};
+    const decisionResult = {
+      ...parsed,
+      execution: {
+        ...parsedExecution,
+        emulatedProduct: true,
+      },
+    };
     Object.defineProperties(decisionResult, {
       executionMetadata: {enumerable: false, value: executionMetadata},
       executionProvenance: {enumerable: false, value: executionProvenance},

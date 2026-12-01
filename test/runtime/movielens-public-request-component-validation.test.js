@@ -189,7 +189,10 @@ describe('MovieLens public request component request validation', () => {
   it('admits only one invocation before any asynchronous budget work',
     async () => {
       const serviceId = 'concurrent-single-winner';
-      const runtime = new WasiComponentCellRuntime();
+      const runtime = new WasiComponentCellRuntime({
+        maxQueueDepth: 0,
+        maxSlotsPerService: 1,
+      });
       const effects = [];
       const requireInputBudget =
         runtime.requireInputBudget.bind(runtime);
