@@ -34,6 +34,7 @@ import {
   compileScenarioBRiskDecisionService,
   createScenarioBCompiledServiceHarness,
 } from '../../../../examples/scenario-b-risk-decision/scenario-b-service-harness.js';
+import {execGit} from '../../../../scripts/checks/git-invocation.js';
 import {
   ADMISSION_REASON,
   CLAIM_CELL_STATUS,
@@ -123,7 +124,7 @@ function observeLocalHostFacts() {
 }
 
 function observeGitHeadCommit() {
-  const head = stringTrim(execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}));
+  const head = stringTrim(execGit(['rev-parse', 'HEAD'], {encoding: 'utf8'}));
   return /^[0-9a-f]{40}$/u.test(head) ?
     head :
     createHash('sha256').update('live-qual-commit').digest('hex').slice(0, 40);

@@ -17,6 +17,23 @@
       "results": "111111111111111111111111111111111111111111111111111111111111111111111",
       "mismatches": [],
       "verified": true
+    },
+    {
+      "bundle": "canonical-authority-formation-acceptance--raft-backend-evaluation-verification-originals-nov30-8faf139aa-2026-11-30.tar.gz",
+      "url": "https://github.com/psvensson/lagrange/releases/download/solve-evidence/canonical-authority-formation-acceptance--raft-backend-evaluation-verification-originals-nov30-8faf139aa-2026-11-30.tar.gz",
+      "bundleSha256": "094045879841830950d4e1cde773ef46634f98e19e70f572e9401c9812203da0",
+      "sourceCommit": "8faf139aacaa1d082fedfa9a1cd7c89e04f6c777",
+      "shard": "relocation-inventory/canonical-authority-formation-acceptance--raft-backend-evaluation-verification-originals-nov30-8faf139aa-2026-11-30.json",
+      "shardSha256": "84074105c5e2cb177b1a20cd40585e7925fb22979343cc62fdc69859e92f4c1e",
+      "verifiedAt": "2026-11-30T19:08:52.692Z",
+      "downloadedSha256": "094045879841830950d4e1cde773ef46634f98e19e70f572e9401c9812203da0",
+      "extracted": true,
+      "manifestMatches": true,
+      "unexpectedMembers": [],
+      "members": 44,
+      "results": "11111111111111111111111111111111111111111111",
+      "mismatches": [],
+      "verified": true
     }
   ]
 }

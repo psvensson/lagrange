@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4096697,
-        "sha256": "ce7677b21179e3a2ad937a61ae3a98289fb72e10ef5ced71ea9c3e0ac36ce8a2"
+        "bytes": 4096780,
+        "sha256": "e45dd227acc491fc97d7efa15d8d240acab9b4bb8dde4da4a5aa78043b5e73ff"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "303b934c298b7555012b39dd8cb5fd29f9675c7e2cc80137af14069668820016"
+        "sha256": "0cd28b94e2b6d29ac69ff838bcfdd67de2c59f089a3168fd2b6140358bb46faf"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "5ded0e2dc764704e60f3c979259b2efe137a2506c9babc20aa539a249fa3d5eb"
+    "inputDigest": "39fde0bed3f2320ea5721628028fe108166d48cd4c9e39db77416113f0478659"
   },
   "reconciliation": {
     "complexity": {
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "303b934c298b7555012b39dd8cb5fd29f9675c7e2cc80137af14069668820016"
+          "sha256": "0cd28b94e2b6d29ac69ff838bcfdd67de2c59f089a3168fd2b6140358bb46faf"
         },
         "cloneGroups": 588,
         "duplicatedLines": 20880,
@@ -173,17 +173,17 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4096697,
-        "sha256": "ce7677b21179e3a2ad937a61ae3a98289fb72e10ef5ced71ea9c3e0ac36ce8a2"
+        "bytes": 4096780,
+        "sha256": "e45dd227acc491fc97d7efa15d8d240acab9b4bb8dde4da4a5aa78043b5e73ff"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "b2c74e31dcee2e19fc2e7552f0ccf6155fb2c3c6f54c8838cd5016646a64549e",
+      "sourceDigest": "3d07259c309a58e6652c0f198c0f9e6db1144b5861a7eea71338d3e287e1f9a8",
       "moduleCount": 6709,
-      "edgeCount": 41967,
+      "edgeCount": 41968,
       "unresolvedCount": 41
     }
   },

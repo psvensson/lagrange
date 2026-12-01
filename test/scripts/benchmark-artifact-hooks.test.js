@@ -133,6 +133,11 @@ async function createBenchmarkFixtureRepo(t) {
   );
   fs.symlinkSync(fs.realpathSync(path.join(REPO_ROOT, 'src')), path.join(repo, 'src'), 'dir');
   fs.symlinkSync(
+    fs.realpathSync(path.join(REPO_ROOT, 'examples')),
+    path.join(repo, 'examples'),
+    'dir',
+  );
+  fs.symlinkSync(
     fs.realpathSync(path.join(REPO_ROOT, 'test/distributed/reference-client')),
     path.join(repo, 'test/distributed/reference-client'),
     'dir',

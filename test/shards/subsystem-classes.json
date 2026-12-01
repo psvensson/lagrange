@@ -28,7 +28,7 @@
   "censusSize": 2907,
   "digest": "fnv1a32-747e02cc",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-c3c11f2c",
+  "observationDigest": "fnv1a32-1cac091e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -28831,6 +28831,7 @@
         "data/tidb-comparison",
         "data/tidb-comparison/forensic",
         "docs/benchmarks",
+        "examples",
         "scripts",
         "scripts/checks",
         "solve/epics",
