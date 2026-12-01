@@ -811,12 +811,21 @@ test('registerNodeInCluster() - should reuse canonical membership during durable
       status: ENDPOINT_STATUS.ACTIVE,
     });
     cache.applySystemTableChange(TABLES.SERVICE_ENDPOINTS, 'INSERT', {
-      endpoint_id: `${META_SERVICE_ID.POSTGRES_WIRE}-ep-${nodeId}`,
-      service_id: META_SERVICE_ID.POSTGRES_WIRE,
+      endpoint_id: `${META_SERVICE_ID.WASM_META}-ep-${nodeId}`,
+      service_id: META_SERVICE_ID.WASM_META,
       node_id: nodeId,
-      protocol: 'tcp',
+      protocol: 'ws',
       address: 'joiner-host',
-      port: 5432,
+      port: 8082,
+      metadata: '{}',
+    });
+    cache.applySystemTableChange(TABLES.SERVICE_ENDPOINTS, 'INSERT', {
+      endpoint_id: `${META_SERVICE_ID.ADMIN_META}-ep-${nodeId}`,
+      service_id: META_SERVICE_ID.ADMIN_META,
+      node_id: nodeId,
+      protocol: 'ws',
+      address: 'joiner-host',
+      port: 8082,
       metadata: '{}',
     });
     NodeService.getInstance().setSystemCacheProxy(cache);
@@ -862,15 +871,37 @@ test('registerNodeInCluster() - should reuse canonical membership during durable
         if (tableName === TABLES.SERVICE_ENDPOINTS) {
           return {
             success: true,
-            rows: [{
-              endpoint_id: `${META_SERVICE_ID.POSTGRES_WIRE}-ep-${nodeId}`,
-              service_id: META_SERVICE_ID.POSTGRES_WIRE,
-              node_id: nodeId,
-              protocol: 'tcp',
-              address: 'joiner-host',
-              port: 5432,
-              metadata: '{}',
-            }],
+            rows: [
+              {
+                endpoint_id: `${META_SERVICE_ID.WASM_META}-ep-${nodeId}`,
+                service_id: META_SERVICE_ID.WASM_META,
+                node_id: nodeId,
+                protocol: 'ws',
+                address: 'joiner-host',
+                port: 8082,
+                metadata: '{}',
+              },
+              {
+                endpoint_id: `${META_SERVICE_ID.ADMIN_META}-ep-${nodeId}`,
+                service_id: META_SERVICE_ID.ADMIN_META,
+                node_id: nodeId,
+                protocol: 'ws',
+                address: 'joiner-host',
+                port: 8082,
+                metadata: '{}',
+              },
+              // Placed runtime service row from an earlier boot: durable rejoin
+              // must NEVER stamp a new boot_incarnation onto it.
+              {
+                endpoint_id: `${META_SERVICE_ID.POSTGRES_WIRE}-ep-${nodeId}`,
+                service_id: META_SERVICE_ID.POSTGRES_WIRE,
+                node_id: nodeId,
+                protocol: 'postgresql',
+                address: '127.0.0.1',
+                port: 5432,
+                metadata: '{}',
+              },
+            ],
           };
         }
         return {success: true, rows: []};
@@ -910,11 +941,14 @@ test('registerNodeInCluster() - should reuse canonical membership during durable
         [TABLES.NODE_ENDPOINTS,
           {endpoint_id: `ep-${nodeId}-ws`, boot_incarnation: 0}, 1],
         [TABLES.SERVICE_ENDPOINTS,
-          {endpoint_id: `${META_SERVICE_ID.POSTGRES_WIRE}-ep-${nodeId}`,
+          {endpoint_id: `${META_SERVICE_ID.WASM_META}-ep-${nodeId}`,
+            boot_incarnation: 0}, 1],
+        [TABLES.SERVICE_ENDPOINTS,
+          {endpoint_id: `${META_SERVICE_ID.ADMIN_META}-ep-${nodeId}`,
             boot_incarnation: 0}, 1],
       ],
-      'the reused endpoint rows advance with the node by one CAS each on ' +
-        'their observed (legacy) incarnation',
+      'reused boot-owned endpoint rows advance by one CAS each and never ' +
+        'advance placed sys-postgres-wire endpoints',
     );
     t.equal(
       incarnationAdvances.length,

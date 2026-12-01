@@ -103,10 +103,18 @@ function createDurableNodes(initialRow) {
     [TABLES.NODE_ENDPOINTS, new Map(initialRow ? [['ep', {endpoint_id: 'ep',
       node_id: NODE_ID, address: 'ws://rejoin:8082',
       boot_incarnation: initialRow[COLUMN.BOOT_INCARNATION]}]] : [])],
-    [TABLES.SERVICE_ENDPOINTS, new Map(initialRow ? [['svc-postgres-wire', {
-      endpoint_id: 'svc-postgres-wire', node_id: NODE_ID,
-      address: 'rejoin', boot_incarnation: initialRow[COLUMN.BOOT_INCARNATION],
-    }]] : [])],
+    [TABLES.SERVICE_ENDPOINTS, new Map(initialRow ? [
+      ['svc-wasm-meta', {
+        endpoint_id: 'svc-wasm-meta', service_id: META_SERVICE_ID.WASM_META,
+        node_id: NODE_ID, address: 'rejoin',
+        boot_incarnation: initialRow[COLUMN.BOOT_INCARNATION],
+      }],
+      ['svc-admin-meta', {
+        endpoint_id: 'svc-admin-meta', service_id: META_SERVICE_ID.ADMIN_META,
+        node_id: NODE_ID, address: 'rejoin',
+        boot_incarnation: initialRow[COLUMN.BOOT_INCARNATION],
+      }],
+    ] : [])],
   ]);
   const rowsOf = (tableName) => tables.get(tableName) || new Map();
   const gateway = {
@@ -176,7 +184,18 @@ function createRejoiningOwner(durable, bootIncarnation = THIS_BOOT) {
   });
   owner.readAuthoritativeMetaEndpointRowsOutcome = async () => ({
     state: 'readable',
-    rows: [{endpoint_id: 'svc-postgres-wire', node_id: NODE_ID}],
+    rows: [
+      {
+        endpoint_id: 'svc-wasm-meta',
+        service_id: META_SERVICE_ID.WASM_META,
+        node_id: NODE_ID,
+      },
+      {
+        endpoint_id: 'svc-admin-meta',
+        service_id: META_SERVICE_ID.ADMIN_META,
+        node_id: NODE_ID,
+      },
+    ],
   });
   return owner;
 }
@@ -218,7 +237,7 @@ test('durable rejoin advances the boot incarnation and the new boot reaches ' +
   }
   t.equal(readRemoteHeartbeatObservation(durable.current()).pressureSensorsComplete, false);
   t.same(durable.endpoints().map((row) => row[COLUMN.BOOT_INCARNATION]),
-    [THIS_BOOT, THIS_BOOT],
+    [THIS_BOOT, THIS_BOOT, THIS_BOOT],
     'the reused endpoint rows advance to this boot with the node row');
 
   const ready = await publishReady(durable);
@@ -333,7 +352,8 @@ async function verifyDurableRejoinOriginHlc(t) {
   const rejoinResult = await rejoinOwner.registerNodeInCluster();
   const expectedNodesHlc = `1710000000000-0001-${TABLES.NODES}`;
   const expectedNodeEpHlc = `1710000000000-0002-${TABLES.NODE_ENDPOINTS}`;
-  const expectedSvcEpHlc = `1710000000000-0003-${TABLES.SERVICE_ENDPOINTS}`;
+  const expectedWasmMetaHlc = `1710000000000-0003-${TABLES.SERVICE_ENDPOINTS}`;
+  const expectedAdminMetaHlc = `1710000000000-0004-${TABLES.SERVICE_ENDPOINTS}`;
 
   t.equal(
     rejoinResult.nodeRow[COLUMN.UPDATED_AT_HLC],
@@ -347,8 +367,13 @@ async function verifyDurableRejoinOriginHlc(t) {
   );
   t.equal(
     rejoinResult.metaEndpointRows[0]?.[COLUMN.UPDATED_AT_HLC],
-    expectedSvcEpHlc,
-    'durable rejoin returns SERVICE_ENDPOINTS row stamped with new updated_at_hlc',
+    expectedWasmMetaHlc,
+    'durable rejoin returns wasm-meta SERVICE_ENDPOINTS row stamped with new updated_at_hlc',
+  );
+  t.equal(
+    rejoinResult.metaEndpointRows[1]?.[COLUMN.UPDATED_AT_HLC],
+    expectedAdminMetaHlc,
+    'durable rejoin returns admin-meta SERVICE_ENDPOINTS row stamped with new updated_at_hlc',
   );
   t.equal(
     durableSeeded.get(TABLES.NODES)?.[COLUMN.UPDATED_AT_HLC],
@@ -362,7 +387,7 @@ async function verifyDurableRejoinOriginHlc(t) {
   );
   t.equal(
     durableSeeded.get(TABLES.SERVICE_ENDPOINTS)?.[COLUMN.UPDATED_AT_HLC],
-    expectedSvcEpHlc,
+    expectedAdminMetaHlc,
     'durable rejoin seeds SystemTableCache SERVICE_ENDPOINTS with new updated_at_hlc',
   );
 }
@@ -391,8 +416,10 @@ async function verifyResumedJoinProgressOriginHlc(t) {
   const progressResult = await progressOwner.registerNodeInCluster();
   const expectedProgNodesHlc = `1710000000000-0011-${TABLES.NODES}`;
   const expectedProgNodeEpHlc = `1710000000000-0012-${TABLES.NODE_ENDPOINTS}`;
-  const expectedProgSvcEpHlc =
+  const expectedProgWasmMetaHlc =
     `1710000000000-0013-${TABLES.SERVICE_ENDPOINTS}`;
+  const expectedProgAdminMetaHlc =
+    `1710000000000-0014-${TABLES.SERVICE_ENDPOINTS}`;
 
   t.equal(
     progressResult.nodeRow?.[COLUMN.UPDATED_AT_HLC],
@@ -406,8 +433,13 @@ async function verifyResumedJoinProgressOriginHlc(t) {
   );
   t.equal(
     progressResult.metaEndpointRows?.[0]?.[COLUMN.UPDATED_AT_HLC],
-    expectedProgSvcEpHlc,
-    'resumed join progress returns metaEndpointRows stamped with advanced updated_at_hlc',
+    expectedProgWasmMetaHlc,
+    'resumed join progress returns wasm-meta row stamped with advanced updated_at_hlc',
+  );
+  t.equal(
+    progressResult.metaEndpointRows?.[1]?.[COLUMN.UPDATED_AT_HLC],
+    expectedProgAdminMetaHlc,
+    'resumed join progress returns admin-meta row stamped with advanced updated_at_hlc',
   );
   t.equal(
     progressSeeded.get(TABLES.NODES)?.[COLUMN.UPDATED_AT_HLC],
@@ -421,7 +453,7 @@ async function verifyResumedJoinProgressOriginHlc(t) {
   );
   t.equal(
     progressSeeded.get(TABLES.SERVICE_ENDPOINTS)?.[COLUMN.UPDATED_AT_HLC],
-    expectedProgSvcEpHlc,
+    expectedProgAdminMetaHlc,
     'registerNodeInCluster seeds TABLES.SERVICE_ENDPOINTS with HLC-stamped metaEndpointRow',
   );
   return progressOwner;
@@ -1101,7 +1133,7 @@ test('R2-1 (4B): intact DURABLE_REJOIN lost-ACK + unavailable readback ' +
     `1710000000000-004b-1-${TABLES.NODES}`,
     'Call 2 preserves the committed updated_at_hlc from Call 1');
   t.same(durable.endpoints().map((row) => row[COLUMN.BOOT_INCARNATION]),
-    [THIS_BOOT, THIS_BOOT]);
+    [THIS_BOOT, THIS_BOOT, THIS_BOOT]);
 });
 
 function createBlindBirthReplayHarness(initialRow) {
