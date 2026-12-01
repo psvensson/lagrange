@@ -509,14 +509,43 @@ function areIntermediateGenerationsScoped(service, fromGen, toGen) {
   return true;
 }
 
-function hasUnmodifiedRowKeySet(service, session, rowKeys) {
+const isSessionSchemaCurrent = (service, session) =>
+  typeof session?.schemaVersionBase !== 'number' ||
+  resolveTablePkMetadata(service).schemaVersion === session.schemaVersionBase;
+const isSessionValidationWindowValid = (service, session, fromGen, toGen, schemaVer) =>
+  Boolean(session) && Number.isSafeInteger(fromGen) && Number.isSafeInteger(toGen) &&
+  toGen >= fromGen && isSessionSchemaCurrent(service, session) &&
+  (schemaVer === null || session.lastValidatedSchemaVersion === null ||
+    schemaVer === session.lastValidatedSchemaVersion);
+function hasUnmodifiedRowKeySetSince(service, fromGen, rowKeys) {
   const committedGenMap = COMMITTED_ROW_KEY_GENERATIONS.get(service);
-  for (const rk of rowKeys ?? []) {
-    if ((committedGenMap?.get(rk) ?? 0) > session.generationBase) return false;
-  }
+  for (const rk of rowKeys ?? []) if ((committedGenMap?.get(rk) ?? 0) > fromGen) return false;
   return true;
 }
-
+const hasUnmodifiedRowKeySet = (service, session, rowKeys) =>
+  hasUnmodifiedRowKeySetSince(service, session.generationBase, rowKeys);
+function areSessionReadsCurrentThrough(service, session, fromGen, toGen) {
+  if (session.generationBase === toGen) return true;
+  if (session.hasUnscopedRead === true) return false;
+  if ((session.readKeyCount ?? 0) === 0) return true;
+  const readBase = Number.isSafeInteger(session.generationBase) ?
+    Math.min(fromGen, session.generationBase) : fromGen;
+  return areIntermediateGenerationsScoped(service, readBase, toGen) &&
+    hasUnmodifiedRowKeySetSince(service, readBase, session.readRowKeys);
+}
+const areSessionWritesUnmodifiedSince = (service, session, fromGen, toGen) =>
+  isRowKeyConcurrencyEnabled(service) && session.hasUnscopedWrite !== true &&
+  session.stagedLockClaims?.hasUnscopedWrite !== true &&
+  areIntermediateGenerationsScoped(service, fromGen, toGen) &&
+  hasUnmodifiedRowKeySetSince(service, fromGen, session.touchedRowKeys) &&
+  hasUnmodifiedRowKeySetSince(service, fromGen, session.stagedLockClaims?.rowKeys);
+function canAdvanceSessionValidation(
+  service, session, fromGen = session?.lastValidatedGeneration, toGen, schemaVer = null,
+) {
+  if (!isSessionValidationWindowValid(service, session, fromGen, toGen, schemaVer) ||
+      !areSessionReadsCurrentThrough(service, session, fromGen, toGen)) return false;
+  return toGen === fromGen || areSessionWritesUnmodifiedSince(service, session, fromGen, toGen);
+}
 function hasPreparedConflictForSession(service, session) {
   if (!session) return false;
   hydrateDurablePreparedAndCommittedState(service);
@@ -531,11 +560,6 @@ function hasPreparedConflictForSession(service, session) {
   return false;
 }
 
-function isSessionSchemaCurrent(service, session) {
-  return typeof session?.schemaVersionBase !== 'number' ||
-    resolveTablePkMetadata(service).schemaVersion === session.schemaVersionBase;
-}
-
 function canSessionTolerateCommittedGenerations(service, session, targetGeneration) {
   if (!session || session.hasUnscopedRead === true || !isSessionSchemaCurrent(service, session)) {
     return false;
@@ -546,26 +570,19 @@ function canSessionTolerateCommittedGenerations(service, session, targetGenerati
   if (!hasOps && !hasTouchedKeys && (session.readKeyCount ?? 0) === 0) return true;
   if (!isRowKeyConcurrencyEnabled(service)) return false;
   hydrateDurablePreparedAndCommittedState(service);
-  if (!areIntermediateGenerationsScoped(service, session.generationBase, targetGeneration) ||
-      !hasUnmodifiedRowKeySet(service, session, session.readRowKeys)) {
-    return false;
-  }
-  return !hasTouchedKeys || hasUnmodifiedRowKeySet(service, session, session.touchedRowKeys);
+  return areIntermediateGenerationsScoped(service, session.generationBase, targetGeneration) &&
+    hasUnmodifiedRowKeySet(service, session, session.readRowKeys) &&
+    (!hasTouchedKeys || hasUnmodifiedRowKeySet(service, session, session.touchedRowKeys));
 }
-
 function canAdvanceRowKeySessionGeneration(service, session, targetGeneration) {
-  if (session?.hasUnscopedWrite === true ||
-      !(session?.touchedRowKeys instanceof Set) || session.touchedRowKeys.size === 0 ||
-      !canSessionTolerateCommittedGenerations(service, session, targetGeneration)) {
-    return false;
-  }
-  return !hasPreparedConflictForSession(service, session);
+  return session?.hasUnscopedWrite !== true && session?.touchedRowKeys instanceof Set &&
+    session.touchedRowKeys.size > 0 &&
+    canSessionTolerateCommittedGenerations(service, session, targetGeneration) &&
+    !hasPreparedConflictForSession(service, session);
 }
 
 function canRebaseEmptyWaitingSession(service, session, targetGeneration) {
-  if (!canSessionTolerateCommittedGenerations(service, session, targetGeneration)) {
-    return false;
-  }
+  if (!canSessionTolerateCommittedGenerations(service, session, targetGeneration)) return false;
   hydrateDurablePreparedAndCommittedState(service);
   return !hasPreparedConflictForSession(service, session);
 }
@@ -768,12 +785,11 @@ function sweepParticipantTransactionHolds(service, nowMs) {
 
 export {
   canAdmitConcurrentParticipantSession, canAdvanceCommittedValidationText,
-  canAdvanceRowKeySessionGeneration, canRebaseEmptyWaitingSession,
+  canAdvanceRowKeySessionGeneration, canAdvanceSessionValidation, canRebaseEmptyWaitingSession,
   checkAndRecordSessionRowKey, classifyPartitionPrepareReservation, clearPreparedParticipantRowKeys,
   discardParticipantSessions, endParticipantSession, extractOperationsRowKeyFootprint,
   sessionReadDependenciesCurrent, findParticipantSession, getRetainedRowKeyHistoryStats,
-  hasParticipantSession,
-  inspectRetainedPreparedObligations, isRowKeyConcurrencyEnabled,
+  hasParticipantSession, inspectRetainedPreparedObligations, isRowKeyConcurrencyEnabled,
   listActiveParticipantSessions, notifyRowKeySettlementWaiters, openParticipantSession,
   participantRoutingSessionCollision, participantTransactionActive,
   recordCommittedAutocommitRowKeys, recordCommittedParticipantRowKeys,

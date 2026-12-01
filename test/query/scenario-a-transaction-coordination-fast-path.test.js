@@ -246,11 +246,11 @@ test('Scenario A fast path: Priorities 3, 4, and 6 on partition staging, determi
       const conflictWrite = await send(leader, queryMessage(txB, INSERT_SQL, ['k-shared', 'v4']));
       assert.equal(conflictWrite.success, false);
       assert.equal(conflictWrite.failureCode, 'participant_transaction_already_active');
-
       const replayStats = leader.getStagingReplayStats();
       assert.equal(replayStats.emptyReadDirectExecutions >= 1, true);
-      assert.equal(replayStats.fastReplayedOperations >= 1, true);
-
+      // Superseded by quest scenario-a-incremental-staging-validation (R09): txA has 0 replays.
+      assert.equal(replayStats.disjointDirectValidations >= 1, true);
+      assert.equal(replayStats.avoidedReplayOperations >= 1, true);
       const statsBefore = getDeterminismClassifierStats(leader.db);
       classifyTransactionStatement(leader.db, {
         tableName: TABLE,
