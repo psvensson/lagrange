@@ -337,7 +337,7 @@ function applyParticipantPrepare(service, committed) {
   const operations = operationsOf(command.operationsText);
   const footprint = extractOperationsRowKeyFootprint(service, operations);
   const reservation = classifyPartitionPrepareReservation(
-    service, command.participantId, footprint.rowKeys,
+    service, command.participantId, footprint,
     footprint.hasUnscopedWrite, decodedValidation.readDependencies,
   );
   if (reservation.readWriteConflict) {
@@ -364,7 +364,7 @@ function applyParticipantPrepare(service, committed) {
   insertParticipantTransactionRow(service.db,
     preparedRowOf(committed, {state: STATE.PREPARED}));
   stagePreparedParticipantRowKeys(
-    service, command.participantId, footprint.rowKeys,
+    service, command.participantId, footprint,
     footprint.hasUnscopedWrite, command.validationText,
     decodedValidation.readDependencies,
   );
@@ -533,7 +533,7 @@ function commitPrepared(service, committed, row) {
     stagePreparedParticipantRowKeys(
       service,
       committed.command.participantId,
-      footprint.rowKeys,
+      footprint,
       footprint.hasUnscopedWrite,
       row.validationText,
     );

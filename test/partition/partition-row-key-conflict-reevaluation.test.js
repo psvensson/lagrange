@@ -924,10 +924,13 @@ test('a committed autocommit write records its row keys at the generation its co
     // session is refused) and file a key under an earlier statement's generation.
     const history = readPartitionWriteGenerationHistoryRange(leader.db, base, base + 2)
       .map((row) => ({generation: Number(row.generation), scoped: Number(row.scoped),
-        rowKeys: JSON.parse(row.row_keys_text)}));
-    assert.deepEqual(history.map(({generation, scoped, rowKeys}) =>
-      [generation, scoped, rowKeys.length]), [[base + 1, 1, 1], [base + 2, 1, 1]]);
-    assert.match(history[0].rowKeys[0], /rk-g1/);
-    assert.match(history[1].rowKeys[0], /rk-g2/);
+        footprint: JSON.parse(row.row_keys_text)}));
+    assert.deepEqual(
+      history.map(({generation, scoped, footprint}) =>
+        [generation, scoped, footprint.v, footprint.keys.length, footprint.spans.length]),
+      [[base + 1, 1, 2, 1, 0], [base + 2, 1, 2, 1, 0]],
+    );
+    assert.match(history[0].footprint.keys[0], /rk-g1/);
+    assert.match(history[1].footprint.keys[0], /rk-g2/);
   });
 });

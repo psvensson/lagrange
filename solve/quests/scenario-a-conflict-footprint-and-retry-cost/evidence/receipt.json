@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-a-conflict-footprint-and-retry-cost",
+  "status": "pass",
+  "testFileDigests": {
+    "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js": "ddf5f58971ab7889fe9480785246da49ae07e5fa3cf4d4ec97eacb10ccd54b5b"
+  },
+  "generatedAt": "2026-12-01T11:06:51.729Z",
+  "receipts": [
+    {
+      "id": "conflicts-attributed-to-exact-dependency",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^conflicts-attributed-to-exact-dependency: .*$\" test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js",
+      "detail": "Attributes exact PK keys, canonical PK-prefix spans for DELIVERY_MARK_LINES, DELIVERY_OLDEST_NEW_ORDER, and DELIVERY_LINES, and unscoped partition-wide footprints through real PartitionService sessions.",
+      "testFile": "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js"
+    },
+    {
+      "id": "disjoint-rows-progress-true-conflicts-refused",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^disjoint-rows-progress-true-conflicts-refused: .*$\" test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js",
+      "detail": "Proves disjoint delivery/new_order transactions commit cleanly in both orders while true exact-key, prefix-overlap, phantom, and unscoped conflicts stay refused (40001).",
+      "testFile": "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js"
+    },
+    {
+      "id": "generation-and-range-safety",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^generation-and-range-safety: .*$\" test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js",
+      "detail": "Verifies file-backed reopen hydration of PREPARED prefix spans and v2 generation history, non-leading range/PK-mutation safety, and fail-closed validationText decoding.",
+      "testFile": "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js"
+    },
+    {
+      "id": "retry-and-reservation-lifetime-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^retry-and-reservation-lifetime-controls: .*$\" test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js",
+      "detail": "Enforces the 64-tuple footprint bound, rollback claim release, FIFO wakeup of overlapping waiters, immediate progress of disjoint writers, and idle history pruning.",
+      "testFile": "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js"
+    },
+    {
+      "id": "real-attempt-amplification-reduction",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^real-attempt-amplification-reduction: .*$\" test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js",
+      "detail": "Measures true conflicts, disjoint false conflicts, total attempts, retry elapsed, and committed completions separately across concurrent multi-district delivery+new_order.",
+      "testFile": "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js"
+    },
+    {
+      "id": "independent-conflict-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-a-conflict-footprint-and-retry-cost.js --check-verification",
+      "detail": "An approving subagent verification newer than the last attempt, read through the solve store owner.",
+      "testFile": null
+    }
+  ]
+}

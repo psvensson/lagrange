@@ -293,16 +293,21 @@ test('steering and verification templates align with zero legacy fallback', () =
 });
 
 test('StatementWriteFootprintRecord producer/consumer conformance trial rejects phantom fields statically and at runtime', () => {
-  assert.deepEqual(STATEMENT_WRITE_FOOTPRINT_KEYS, ['scoped', 'rowKeys', 'pkTuples']);
+  assert.deepEqual(
+    STATEMENT_WRITE_FOOTPRINT_KEYS,
+    ['scoped', 'rowKeys', 'pkTuples', 'prefixSpans'],
+  );
 
   const footprintConsumerFile = 'src/partition/partition-participant-transaction-session.js';
   const originalSessionSource = fs.readFileSync(footprintConsumerFile, 'utf8');
   const phantomFootprintField = 'phantomRowKeyHint';
 
   const sessionWithPhantomRead = originalSessionSource.replace(
-    'if (!footprint.scoped || footprint.rowKeys.length === 0) {',
+    'if (!footprint.scoped ||\n' +
+      '      (footprint.rowKeys.length === 0 && footprint.prefixSpans.length === 0)) {',
     `if (footprint.${phantomFootprintField}) return {conflict: false, rowKey: null, alreadyTouchedInSession: false, scoped: false};\n` +
-      '  if (!footprint.scoped || footprint.rowKeys.length === 0) {',
+      '  if (!footprint.scoped ||\n' +
+      '      (footprint.rowKeys.length === 0 && footprint.prefixSpans.length === 0)) {',
   );
   const staticFootprintResult = verifyContractBoundaryTypecheck({
     sourceOverrides: {
@@ -352,12 +357,14 @@ test('StatementWriteFootprintRecord producer/consumer conformance trial rejects 
   assert.equal(validFootprint.scoped, true);
   assert.deepEqual(validFootprint.rowKeys, ['k-1', 'k-2']);
   assert.deepEqual(validFootprint.pkTuples, [['k-1'], ['k-2']]);
+  assert.deepEqual(validFootprint.prefixSpans, []);
   assert.doesNotThrow(() => assertStatementWriteFootprintConformance(validFootprint));
 
   const footprintWithPhantom = {
     scoped: true,
     rowKeys: ['k-1'],
     pkTuples: [['k-1']],
+    prefixSpans: [],
     [phantomFootprintField]: 'drift',
   };
   assert.equal(isStatementWriteFootprintRecord(footprintWithPhantom), false);
@@ -370,6 +377,7 @@ test('StatementWriteFootprintRecord producer/consumer conformance trial rejects 
       scoped: false,
       rowKeys: ['k-1'],
       pkTuples: [['k-1']],
+      prefixSpans: [],
     }),
     (error) => error instanceof TypeError,
   );

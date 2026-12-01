@@ -6,7 +6,9 @@
 // Representative production tests: test/query/scenario-a-transaction-coordination-fast-path.test.js, test/partition/partition-participant-transaction-apply.test.js.
 import {
   PARTICIPANT_CONCURRENCY_GRANULARITY,
-  PARTICIPANT_TRANSACTION_LOG_MSG as LOG_MSG, PARTICIPANT_TRANSACTION_SESSION_PHASE as PHASE,
+  PARTICIPANT_READ_DEPENDENCY_SCOPE as READ_SCOPE,
+  PARTICIPANT_TRANSACTION_LOG_MSG as LOG_MSG,
+  PARTICIPANT_TRANSACTION_SESSION_PHASE as PHASE,
 } from './partition-participant-transaction-constants.js';
 import {operationsOf} from './partition-participant-transaction-bytes.js';
 import {
@@ -15,7 +17,7 @@ import {
   buildStagedPreparedEntry, classifyTransactionFootprintConflict, collectPreparedContradictions,
   decodeParticipantValidationForPartition, doTransactionFootprintsConflict,
   getSessionReadDependencySnapshot, hasScopedCandidateFootprint,
-  isEntryDisjointFromCommittedMap, normalizeTransactionFootprint,
+  normalizeTransactionFootprint,
 } from './partition-participant-read-dependencies.js';
 import {
   isParticipantSessionPrepared, isPartitionReserved,
@@ -28,26 +30,34 @@ import {hasLockingReadReservations} from './partition-locking-read-reservation.j
 import {hasDbTransactionReservations} from './partition-locking-read-store.js';
 import {extractStatementWriteFootprint} from './partition-write-footprint-contract.js';
 import {
-  applyHydratedGenerationRow, deleteCommittedRowKeysAtOrBelow, findLowestGeneration,
-  pruneEntriesBelowMinGen,
+  UNSCOPED_CONFLICT_SENTINEL, doFootprintSetsOverlap, doesTokenOverlapFootprint,
+} from './partition-footprint-span.js';
+import {
+  MAX_RETAINED_COMMITTED_GENERATIONS, addTokensToSet, areScopedGenerationsContiguous,
+  deleteTokensFromSet, hasUnmodifiedFootprintSince, hydrateGenerationRows,
+  pruneAndEvictRetainedHistory, recordCommittedFootprintGenerations,
+  totalRetainedCommittedTokenCount,
 } from './partition-row-key-generation-history.js';
 import {
   enqueueBoundedRowKeyWaiter, hasRowKeyWaitForCycle, notifyFifoRowKeyWaiters,
 } from './partition-row-key-waiters.js';
 
-// Per partition service: participantId -> session.
 const SESSIONS = new WeakMap();
-// Per partition service: participantId -> when the hold sweep first saw it
-// PREPARED, and whether that hold was reported.
 const PREPARED_HOLDS = new WeakMap();
 const COMMITTED_ROW_KEY_GENERATIONS = new WeakMap();
 const PREPARED_PARTICIPANT_ROW_KEYS = new WeakMap();
 const SCOPED_COMMIT_GENERATIONS = new WeakMap();
 
 const DEFAULT_CONFLICT_SETTLE_WAIT_MS = 15000; // ends-on: conflicting row-key holder settlement
-const MAX_RETAINED_COMMITTED_GENERATIONS = 1024;
-const MAX_RETAINED_COMMITTED_ROW_KEYS = 16384;
-const UNSCOPED_CONFLICT_SENTINEL = '*';
+
+function committedMapsOf(service, create = false) {
+  let pair = COMMITTED_ROW_KEY_GENERATIONS.get(service);
+  if (pair === undefined && create) {
+    pair = {rowKeys: new Map(), prefixSpans: new Map()};
+    COMMITTED_ROW_KEY_GENERATIONS.set(service, pair);
+  }
+  return pair;
+}
 
 function perServiceMap(store, service) {
   let map = store.get(service);
@@ -68,31 +78,37 @@ const isRowKeyConcurrencyEnabled = (service) =>
   service?.concurrencyGranularity === PARTICIPANT_CONCURRENCY_GRANULARITY.ROW_KEY;
 const canAdmitConcurrentParticipantSession = (service) => isRowKeyConcurrencyEnabled(service);
 
-function isRowKeyHeldByOtherPreparedParticipant(preparedMap, selfParticipantId, rk) {
+function hasSessionTouchedWrites(session) {
+  return (session?.touchedRowKeys instanceof Set && session.touchedRowKeys.size > 0) ||
+    (session?.touchedPrefixSpans instanceof Set && session.touchedPrefixSpans.size > 0);
+}
+
+const sessionWriteFootprintOf = (session) => ({
+  rowKeys: session.touchedRowKeys,
+  prefixSpans: session.touchedPrefixSpans,
+  hasUnscopedWrite: session.hasUnscopedWrite === true,
+});
+
+const hasSessionWriteFootprint = (other) =>
+  other.phase !== PHASE.DOOMED &&
+  (other.hasUnscopedWrite === true || hasSessionTouchedWrites(other));
+
+const hasPreparedEntryWriteFootprint = (entry) => Boolean(entry) && (
+  entry.hasUnscopedWrite === true || Boolean(entry.rowKeys?.size > 0) ||
+  Boolean(entry.prefixSpans?.size > 0));
+
+function isRowKeyHeldByOtherPreparedParticipant(preparedMap, selfParticipantId, token) {
   for (const [otherParticipantId, entry] of preparedMap?.entries() ?? []) {
-    if (otherParticipantId !== selfParticipantId &&
-        (entry?.hasUnscopedWrite === true || entry?.rowKeys?.has(rk))) {
+    if (otherParticipantId !== selfParticipantId && doesTokenOverlapFootprint(token, entry)) {
       return true;
     }
   }
   return false;
 }
 
-function hasSessionWriteFootprint(other) {
-  const hasRowKeys = Boolean(other.touchedRowKeys && other.touchedRowKeys.size > 0);
-  return other.phase !== PHASE.DOOMED && (other.hasUnscopedWrite === true || hasRowKeys);
-}
-
-function hasPreparedEntryWriteFootprint(entry) {
-  return Boolean(entry) &&
-    (entry.hasUnscopedWrite === true || Boolean(entry.rowKeys && entry.rowKeys.size > 0));
-}
-
-function sessionMatchesRowKey(other, rowKey) {
+function sessionMatchesRowKey(other, token) {
   if (other.phase === PHASE.DOOMED) return false;
-  return rowKey === UNSCOPED_CONFLICT_SENTINEL ?
-    hasSessionWriteFootprint(other) :
-    (other.hasUnscopedWrite === true || other.touchedRowKeys?.has(rowKey));
+  return doesTokenOverlapFootprint(token, sessionWriteFootprintOf(other));
 }
 
 function listActiveRowKeyHolders(service, session, rowKey) {
@@ -115,12 +131,12 @@ function hasAnyPreparedWriteByOther(service, session) {
   return false;
 }
 
-function hasRowKeyConflictWithOtherSession(service, session, rowKey) {
-  if (listActiveRowKeyHolders(service, session, rowKey).length > 0) return true;
-  return rowKey === UNSCOPED_CONFLICT_SENTINEL ?
+function hasRowKeyConflictWithOtherSession(service, session, token) {
+  if (listActiveRowKeyHolders(service, session, token).length > 0) return true;
+  return token === UNSCOPED_CONFLICT_SENTINEL ?
     hasAnyPreparedWriteByOther(service, session) :
     isRowKeyHeldByOtherPreparedParticipant(
-      PREPARED_PARTICIPANT_ROW_KEYS.get(service), session?.identity?.participantId, rowKey);
+      PREPARED_PARTICIPANT_ROW_KEYS.get(service), session?.identity?.participantId, token);
 }
 
 function isWaiterSessionClosed(service, session) {
@@ -139,11 +155,20 @@ function notifyRowKeySettlementWaiters(service) {
 
 function releaseEmptyWaiterSessionClaims(service, session) {
   if (!session || (Array.isArray(session.operations) && session.operations.length > 0)) return;
-  const hadKeys = session.touchedRowKeys instanceof Set && session.touchedRowKeys.size > 0;
-  if (hadKeys) session.touchedRowKeys.clear();
-  const hadUnscoped = session.hasUnscopedWrite === true;
-  if (hadUnscoped) session.hasUnscopedWrite = false;
-  if (hadKeys || hadUnscoped) notifyRowKeySettlementWaiters(service);
+  let changed = false;
+  if (session.touchedRowKeys instanceof Set && session.touchedRowKeys.size > 0) {
+    session.touchedRowKeys.clear();
+    changed = true;
+  }
+  if (session.touchedPrefixSpans instanceof Set && session.touchedPrefixSpans.size > 0) {
+    session.touchedPrefixSpans.clear();
+    changed = true;
+  }
+  if (session.hasUnscopedWrite === true) {
+    session.hasUnscopedWrite = false;
+    changed = true;
+  }
+  if (changed) notifyRowKeySettlementWaiters(service);
 }
 
 function resolveBoundedSettleWaitMs(service, timeoutMs) {
@@ -153,6 +178,13 @@ function resolveBoundedSettleWaitMs(service, timeoutMs) {
     Math.min(Math.floor(configured), DEFAULT_CONFLICT_SETTLE_WAIT_MS) :
     DEFAULT_CONFLICT_SETTLE_WAIT_MS;
   return Math.max(1, Math.min(Math.floor(timeoutMs), capMs));
+}
+
+function isWaitingSessionRebaseRefused(service, session) {
+  if (session?.phase !== PHASE.ACTIVE) return false;
+  const currentGen = readPartitionWriteGeneration(service.db);
+  return currentGen !== session.generationBase &&
+    !canSessionTolerateCommittedGenerations(service, session, currentGen);
 }
 
 function waitForConflictingRowKeyHolderToSettle(
@@ -176,42 +208,36 @@ function waitForConflictingRowKeyHolderToSettle(
       hasRowKeyWaitForCycle(service, session, rowKey, cyclePolicy)) {
     return Promise.resolve({waited: false, settled: false});
   }
-  if (session?.phase === PHASE.ACTIVE) {
-    const currentGen = readPartitionWriteGeneration(service.db);
-    if (currentGen !== session.generationBase &&
-        !canSessionTolerateCommittedGenerations(service, session, currentGen)) {
-      return Promise.resolve({waited: false, settled: false, rebaseRefused: true});
-    }
+  if (isWaitingSessionRebaseRefused(service, session)) {
+    return Promise.resolve({waited: false, settled: false, rebaseRefused: true});
   }
   return enqueueBoundedRowKeyWaiter(
     service, session, rowKey, resolveBoundedSettleWaitMs(service, timeoutMs));
 }
 
-function findConflictingScopedRowKey(service, session, rowKeys) {
-  for (let i = 0; i < rowKeys.length; i += 1) {
-    if (hasRowKeyConflictWithOtherSession(service, session, rowKeys[i])) return rowKeys[i];
+function findConflictingScopedToken(service, session, tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (hasRowKeyConflictWithOtherSession(service, session, tokens[i])) return tokens[i];
   }
   return null;
 }
 
-function recordScopedSessionFootprint(service, session, rowKeys) {
-  const conflictingRk = findConflictingScopedRowKey(service, session, rowKeys);
-  if (conflictingRk !== null) {
-    return {conflict: true, rowKey: conflictingRk, alreadyTouchedInSession: false,
-      scoped: true, addedRowKeys: [], setUnscopedWrite: false};
+function recordScopedSessionFootprint(service, session, footprint) {
+  const {rowKeys, prefixSpans} = footprint;
+  const conflictingToken = findConflictingScopedToken(service, session, rowKeys) ??
+    findConflictingScopedToken(service, session, prefixSpans);
+  if (conflictingToken !== null) {
+    return {conflict: true, rowKey: conflictingToken, alreadyTouchedInSession: false,
+      scoped: true, addedRowKeys: [], addedPrefixSpans: [], setUnscopedWrite: false};
   }
   const alreadyTouchedInSession = session.hasUnscopedWrite === true ||
-    rowKeys.some((rk) => session.touchedRowKeys?.has(rk) === true);
-  const addedRowKeys = [];
-  for (let i = 0; i < rowKeys.length; i += 1) {
-    const rk = rowKeys[i];
-    if (session.touchedRowKeys && !session.touchedRowKeys.has(rk)) {
-      session.touchedRowKeys.add(rk);
-      addedRowKeys.push(rk);
-    }
-  }
-  return {conflict: false, rowKey: rowKeys[0], alreadyTouchedInSession,
-    scoped: true, addedRowKeys, setUnscopedWrite: false};
+    doFootprintSetsOverlap(sessionWriteFootprintOf(session), footprint);
+  const addedRowKeys = addTokensToSet(session.touchedRowKeys, rowKeys);
+  const addedPrefixSpans = addTokensToSet(session.touchedPrefixSpans, prefixSpans);
+  const firstToken = rowKeys.length > 0 ? rowKeys[0] : (prefixSpans[0] ?? null);
+  return {conflict: false, rowKey: firstToken,
+    alreadyTouchedInSession, scoped: true, addedRowKeys, addedPrefixSpans,
+    setUnscopedWrite: false};
 }
 
 function recordUnscopedSessionFootprint(service, session) {
@@ -219,7 +245,7 @@ function recordUnscopedSessionFootprint(service, session) {
   const priorUnscoped = Boolean(session.hasUnscopedWrite);
   if (!conflict) session.hasUnscopedWrite = true;
   return {conflict, rowKey: conflict ? UNSCOPED_CONFLICT_SENTINEL : null,
-    alreadyTouchedInSession: false, scoped: false, addedRowKeys: [],
+    alreadyTouchedInSession: false, scoped: false, addedRowKeys: [], addedPrefixSpans: [],
     setUnscopedWrite: !conflict && !priorUnscoped};
 }
 
@@ -230,18 +256,16 @@ function revertSessionRowKeyCheck(service, session, rowKeyCheck) {
     session.hasUnscopedWrite = false;
     changed = true;
   }
-  if (Array.isArray(rowKeyCheck.addedRowKeys) && session.touchedRowKeys instanceof Set) {
-    for (let i = 0; i < rowKeyCheck.addedRowKeys.length; i += 1) {
-      if (session.touchedRowKeys.delete(rowKeyCheck.addedRowKeys[i])) changed = true;
-    }
-  }
+  changed = deleteTokensFromSet(session.touchedRowKeys, rowKeyCheck.addedRowKeys) || changed;
+  changed = deleteTokensFromSet(session.touchedPrefixSpans, rowKeyCheck.addedPrefixSpans) ||
+    changed;
   if (changed) notifyRowKeySettlementWaiters(service);
 }
 
 function checkAndRecordSessionRowKey(service, session, params, sql = '', ast = null) {
   if (!isRowKeyConcurrencyEnabled(service)) {
     return {conflict: false, rowKey: null, alreadyTouchedInSession: false,
-      scoped: false, addedRowKeys: [], setUnscopedWrite: false};
+      scoped: false, addedRowKeys: [], addedPrefixSpans: [], setUnscopedWrite: false};
   }
   hydrateDurablePreparedAndCommittedState(service);
   const {pkCols, allCols, uniqueConstraintCols, hasUnscopedSchemaConstraints} =
@@ -250,33 +274,36 @@ function checkAndRecordSessionRowKey(service, session, params, sql = '', ast = n
     ast, sql, params: Array.isArray(params) ? params : [],
     pkCols, allCols, uniqueConstraintCols, hasUnscopedSchemaConstraints,
   });
-  if (!footprint.scoped || footprint.rowKeys.length === 0) {
+  if (!footprint.scoped ||
+      (footprint.rowKeys.length === 0 && footprint.prefixSpans.length === 0)) {
     return recordUnscopedSessionFootprint(service, session);
   }
-  return recordScopedSessionFootprint(service, session, footprint.rowKeys);
+  return recordScopedSessionFootprint(service, session, footprint);
 }
 
 function extractOperationsRowKeyFootprint(service, operations) {
   if (!isRowKeyConcurrencyEnabled(service) || !Array.isArray(operations)) {
-    return {scoped: false, rowKeys: new Set(), hasUnscopedWrite: true};
+    return {scoped: false, rowKeys: new Set(), prefixSpans: new Set(), hasUnscopedWrite: true};
   }
-  if (operations.length === 0) return {scoped: true, rowKeys: new Set(), hasUnscopedWrite: false};
-  const {pkCols, allCols, uniqueConstraintCols, hasUnscopedSchemaConstraints} =
-    resolveTablePkMetadata(service);
+  if (operations.length === 0) {
+    return {scoped: true, rowKeys: new Set(), prefixSpans: new Set(), hasUnscopedWrite: false};
+  }
+  const pkMeta = resolveTablePkMetadata(service);
   const rowKeys = new Set();
+  const prefixSpans = new Set();
   for (let i = 0; i < operations.length; i += 1) {
     const op = operations[i];
     const fp = extractStatementWriteFootprint({
       sql: op?.sql, params: Array.isArray(op?.params) ? op.params : [],
-      typedParams: op?.typedParams,
-      pkCols, allCols, uniqueConstraintCols, hasUnscopedSchemaConstraints,
+      typedParams: op?.typedParams, ...pkMeta,
     });
-    if (!fp.scoped || fp.rowKeys.length === 0) {
-      return {scoped: false, rowKeys: new Set(), hasUnscopedWrite: true};
+    if (!fp.scoped || (fp.rowKeys.length === 0 && fp.prefixSpans.length === 0)) {
+      return {scoped: false, rowKeys: new Set(), prefixSpans: new Set(), hasUnscopedWrite: true};
     }
-    for (let j = 0; j < fp.rowKeys.length; j += 1) rowKeys.add(fp.rowKeys[j]);
+    addTokensToSet(rowKeys, fp.rowKeys);
+    addTokensToSet(prefixSpans, fp.prefixSpans);
   }
-  return {scoped: true, rowKeys, hasUnscopedWrite: false};
+  return {scoped: true, rowKeys, prefixSpans, hasUnscopedWrite: false};
 }
 
 function decodeParticipantValidationForService(service, validationText) {
@@ -298,14 +325,11 @@ function hydrateCommittedHistoryFromStore(service, minGen, currentGen) {
   if (delta <= 0 || service?.db?.open !== true) return false;
   const rows = committedGenerationRows(service, minGen, currentGen);
   if (rows.length !== delta) return false;
-  const scopedGens = perServiceSet(SCOPED_COMMIT_GENERATIONS, service);
-  const committedGenMap = perServiceMap(COMMITTED_ROW_KEY_GENERATIONS, service);
-  for (let idx = 0; idx < rows.length; idx += 1) {
-    if (!applyHydratedGenerationRow(rows[idx], minGen + idx + 1, scopedGens, committedGenMap)) {
-      return false;
-    }
-  }
-  return true;
+  const committed = committedMapsOf(service, true);
+  return hydrateGenerationRows(
+    rows, minGen, perServiceSet(SCOPED_COMMIT_GENERATIONS, service),
+    committed.rowKeys, committed.prefixSpans,
+  );
 }
 
 function getOrBuildPreparedEntry(service, preparedMap, row) {
@@ -360,83 +384,28 @@ function classifyPartitionPrepareReservation(
   return {reserved, readWriteConflict: false};
 }
 
-function findMinActiveGenerationBase(service) {
-  let minGen = Infinity;
-  for (const s of SESSIONS.get(service)?.values() ?? []) {
-    if (typeof s.generationBase === 'number') minGen = Math.min(minGen, s.generationBase);
-  }
-  for (const e of PREPARED_PARTICIPANT_ROW_KEYS.get(service)?.values() ?? []) {
-    minGen = Math.min(minGen, typeof e.generationBase === 'number' ? e.generationBase : 0);
-  }
-  return minGen;
-}
-
-function advancePreparedValidationBeforeEviction(service, maxEvictedGen) {
-  const preparedMap = PREPARED_PARTICIPANT_ROW_KEYS.get(service);
-  if (!preparedMap || preparedMap.size === 0) return;
-  const committedGenMap = COMMITTED_ROW_KEY_GENERATIONS.get(service);
-  for (const entry of preparedMap.values()) {
-    if (entry.hasUnscopedWrite || entry.hasUnscopedRead) continue;
-    const fromGen = Math.max(entry.generationBase,
-      entry.validatedThroughGeneration ?? entry.generationBase);
-    if (maxEvictedGen > fromGen &&
-        areIntermediateGenerationsScoped(service, fromGen, maxEvictedGen) &&
-        isEntryDisjointFromCommittedMap(entry, committedGenMap)) {
-      entry.validatedThroughGeneration = maxEvictedGen;
-    }
-  }
-}
-
-function evictExcessGenerations(service, scopedGens, committedGenMap) {
-  if (!scopedGens || scopedGens.size <= MAX_RETAINED_COMMITTED_GENERATIONS) return;
-  const sorted = [...scopedGens].sort((a, b) => a - b);
-  const evictCount = scopedGens.size - MAX_RETAINED_COMMITTED_GENERATIONS;
-  const highestEvicted = sorted[evictCount - 1];
-  advancePreparedValidationBeforeEviction(service, highestEvicted);
-  for (let i = 0; i < evictCount; i += 1) scopedGens.delete(sorted[i]);
-  deleteCommittedRowKeysAtOrBelow(committedGenMap, highestEvicted);
-}
-
-function evictExcessRowKeys(service, scopedGens, committedGenMap) {
-  if (!committedGenMap || committedGenMap.size <= MAX_RETAINED_COMMITTED_ROW_KEYS) return;
-  while (committedGenMap.size > MAX_RETAINED_COMMITTED_ROW_KEYS) {
-    const lowestGen = findLowestGeneration(scopedGens);
-    if (lowestGen < Infinity && scopedGens) {
-      advancePreparedValidationBeforeEviction(service, lowestGen);
-      scopedGens.delete(lowestGen);
-      deleteCommittedRowKeysAtOrBelow(committedGenMap, lowestGen);
-    } else {
-      const oldestKey = committedGenMap.keys().next().value;
-      if (oldestKey === undefined) break;
-      committedGenMap.delete(oldestKey);
-    }
-  }
-}
-
 function pruneRetainedRowKeyHistory(service) {
   if (!service) return;
   hydrateDurablePreparedAndCommittedState(service);
-  const scopedGens = SCOPED_COMMIT_GENERATIONS.get(service);
-  const committedGenMap = COMMITTED_ROW_KEY_GENERATIONS.get(service);
-  const hasScoped = Boolean(scopedGens && scopedGens.size > 0);
-  const hasCommitted = Boolean(committedGenMap && committedGenMap.size > 0);
-  if (!hasScoped && !hasCommitted) return;
-  const minGen = findMinActiveGenerationBase(service);
-  if (minGen === Infinity) {
-    scopedGens?.clear();
-    committedGenMap?.clear();
-    return;
-  }
-  pruneEntriesBelowMinGen(scopedGens, committedGenMap, minGen);
-  evictExcessGenerations(service, scopedGens, committedGenMap);
-  evictExcessRowKeys(service, scopedGens, committedGenMap);
+  const committed = committedMapsOf(service);
+  pruneAndEvictRetainedHistory({
+    sessions: SESSIONS.get(service),
+    preparedMap: PREPARED_PARTICIPANT_ROW_KEYS.get(service),
+    scopedGens: SCOPED_COMMIT_GENERATIONS.get(service),
+    committedGenMap: committed?.rowKeys,
+    committedSpanMap: committed?.prefixSpans,
+  });
 }
 
-const getRetainedRowKeyHistoryStats = (service) => ({
-  scopedGenerationCount: SCOPED_COMMIT_GENERATIONS.get(service)?.size ?? 0,
-  committedRowKeyCount: COMMITTED_ROW_KEY_GENERATIONS.get(service)?.size ?? 0,
-  preparedParticipantCount: PREPARED_PARTICIPANT_ROW_KEYS.get(service)?.size ?? 0,
-});
+function getRetainedRowKeyHistoryStats(service) {
+  const committed = committedMapsOf(service);
+  return {
+    scopedGenerationCount: SCOPED_COMMIT_GENERATIONS.get(service)?.size ?? 0,
+    committedRowKeyCount: totalRetainedCommittedTokenCount(
+      committed?.rowKeys, committed?.prefixSpans),
+    preparedParticipantCount: PREPARED_PARTICIPANT_ROW_KEYS.get(service)?.size ?? 0,
+  };
+}
 
 function resolvePreparedBaseGeneration(service, participantId, existing, validationText) {
   if (typeof existing?.generationBase === 'number') return existing.generationBase;
@@ -451,17 +420,21 @@ function resolvePreparedCurrentGeneration(service, baseGen, validationText) {
 }
 
 function stagePreparedParticipantRowKeys(
-  service, participantId, touchedRowKeys, hasUnscopedWrite = false,
+  service, participantId, touchedFootprint, hasUnscopedWrite = false,
   validationText = null, readDeps = null,
 ) {
-  if (!service || !participantId || !(touchedRowKeys instanceof Set)) return;
+  if (!service || !participantId || !touchedFootprint ||
+      !(touchedFootprint.rowKeys instanceof Set) ||
+      !(touchedFootprint.prefixSpans instanceof Set)) {
+    return;
+  }
   const preparedMap = perServiceMap(PREPARED_PARTICIPANT_ROW_KEYS, service);
   const existing = preparedMap.get(participantId);
   const baseGen = resolvePreparedBaseGeneration(service, participantId, existing, validationText);
   const currentGen = resolvePreparedCurrentGeneration(service, baseGen, validationText);
   const session = SESSIONS.get(service)?.get(participantId);
   preparedMap.set(participantId, buildStagedPreparedEntry({
-    touchedRowKeys, hasUnscopedWrite, baseGen, currentGen, existing,
+    touchedFootprint, hasUnscopedWrite, baseGen, currentGen, existing,
     validationText, readDeps, session}));
 }
 
@@ -473,18 +446,24 @@ function clearPreparedParticipantRowKeys(service, participantId) {
 }
 
 function isScopedPreparedEntry(entry) {
-  return Boolean(entry && !entry.hasUnscopedWrite && entry.rowKeys.size > 0);
+  return Boolean(entry && !entry.hasUnscopedWrite &&
+    (entry.rowKeys.size > 0 || entry.prefixSpans.size > 0));
 }
 
-function recordGenerationFootprintAndNotify(service, generation, scoped, rowKeys) {
+function recordGenerationFootprintAndNotify(service, generation, scoped, footprint) {
   if (service.db?.open === true) {
-    const fp = scoped ? {scoped: true, hasUnscopedWrite: false, rowKeys} : null;
+    const fp = scoped ? {
+      scoped: true, hasUnscopedWrite: false,
+      rowKeys: footprint.rowKeys, prefixSpans: footprint.prefixSpans,
+    } : null;
     recordPartitionWriteGenerationFootprint(service.db, generation, fp);
   }
   if (scoped) {
-    perServiceSet(SCOPED_COMMIT_GENERATIONS, service).add(generation);
-    const committedGenMap = perServiceMap(COMMITTED_ROW_KEY_GENERATIONS, service);
-    for (const rk of rowKeys) committedGenMap.set(rk, generation);
+    const committed = committedMapsOf(service, true);
+    recordCommittedFootprintGenerations(
+      generation, perServiceSet(SCOPED_COMMIT_GENERATIONS, service),
+      committed.rowKeys, committed.prefixSpans, footprint,
+    );
   }
   pruneRetainedRowKeyHistory(service);
   notifyRowKeySettlementWaiters(service);
@@ -495,18 +474,11 @@ function recordCommittedParticipantRowKeys(service, participantId, generation) {
   const preparedMap = PREPARED_PARTICIPANT_ROW_KEYS.get(service);
   const entry = preparedMap?.get(participantId);
   preparedMap?.delete(participantId);
-  recordGenerationFootprintAndNotify(
-    service, generation, isScopedPreparedEntry(entry), entry?.rowKeys);
+  recordGenerationFootprintAndNotify(service, generation, isScopedPreparedEntry(entry), entry);
 }
 
 function areIntermediateGenerationsScoped(service, fromGen, toGen) {
-  if (toGen === undefined || toGen <= fromGen) return true;
-  const scopedGens = SCOPED_COMMIT_GENERATIONS.get(service);
-  if (!scopedGens) return false;
-  for (let gen = fromGen + 1; gen <= toGen; gen += 1) {
-    if (!scopedGens.has(gen)) return false;
-  }
-  return true;
+  return areScopedGenerationsContiguous(SCOPED_COMMIT_GENERATIONS.get(service), fromGen, toGen);
 }
 
 const isSessionSchemaCurrent = (service, session) =>
@@ -517,28 +489,38 @@ const isSessionValidationWindowValid = (service, session, fromGen, toGen, schema
   toGen >= fromGen && isSessionSchemaCurrent(service, session) &&
   (schemaVer === null || session.lastValidatedSchemaVersion === null ||
     schemaVer === session.lastValidatedSchemaVersion);
-function hasUnmodifiedRowKeySetSince(service, fromGen, rowKeys) {
-  const committedGenMap = COMMITTED_ROW_KEY_GENERATIONS.get(service);
-  for (const rk of rowKeys ?? []) if ((committedGenMap?.get(rk) ?? 0) > fromGen) return false;
-  return true;
+const isSessionReadEmpty = (session) =>
+  session.readScope === READ_SCOPE.NONE ||
+  (session.hasUnscopedRead !== true &&
+    (session.readKeyCount ?? 0) === 0 &&
+    (session.readPrefixSpanCount ?? 0) === 0);
+
+function hasUnmodifiedSessionFootprintSince(service, fromGen, rowKeys, prefixSpans) {
+  const committed = committedMapsOf(service);
+  return hasUnmodifiedFootprintSince(
+    fromGen, rowKeys, prefixSpans, committed?.rowKeys, committed?.prefixSpans);
 }
-const hasUnmodifiedRowKeySet = (service, session, rowKeys) =>
-  hasUnmodifiedRowKeySetSince(service, session.generationBase, rowKeys);
+
 function areSessionReadsCurrentThrough(service, session, fromGen, toGen) {
   if (session.generationBase === toGen) return true;
   if (session.hasUnscopedRead === true) return false;
-  if ((session.readKeyCount ?? 0) === 0) return true;
+  if (isSessionReadEmpty(session)) return true;
   const readBase = Number.isSafeInteger(session.generationBase) ?
     Math.min(fromGen, session.generationBase) : fromGen;
   return areIntermediateGenerationsScoped(service, readBase, toGen) &&
-    hasUnmodifiedRowKeySetSince(service, readBase, session.readRowKeys);
+    hasUnmodifiedSessionFootprintSince(
+      service, readBase, session.readRowKeys, session.readPrefixSpans);
 }
+
 const areSessionWritesUnmodifiedSince = (service, session, fromGen, toGen) =>
   isRowKeyConcurrencyEnabled(service) && session.hasUnscopedWrite !== true &&
   session.stagedLockClaims?.hasUnscopedWrite !== true &&
   areIntermediateGenerationsScoped(service, fromGen, toGen) &&
-  hasUnmodifiedRowKeySetSince(service, fromGen, session.touchedRowKeys) &&
-  hasUnmodifiedRowKeySetSince(service, fromGen, session.stagedLockClaims?.rowKeys);
+  hasUnmodifiedSessionFootprintSince(
+    service, fromGen, session.touchedRowKeys, session.touchedPrefixSpans) &&
+  hasUnmodifiedSessionFootprintSince(
+    service, fromGen, session.stagedLockClaims?.rowKeys, session.stagedLockClaims?.prefixSpans);
+
 function canAdvanceSessionValidation(
   service, session, fromGen = session?.lastValidatedGeneration, toGen, schemaVer = null,
 ) {
@@ -546,6 +528,7 @@ function canAdvanceSessionValidation(
       !areSessionReadsCurrentThrough(service, session, fromGen, toGen)) return false;
   return toGen === fromGen || areSessionWritesUnmodifiedSince(service, session, fromGen, toGen);
 }
+
 function hasPreparedConflictForSession(service, session) {
   if (!session) return false;
   hydrateDurablePreparedAndCommittedState(service);
@@ -553,11 +536,23 @@ function hasPreparedConflictForSession(service, session) {
   if (!preparedMap || preparedMap.size === 0) return false;
   const selfId = session.identity?.participantId;
   const candidate = normalizeTransactionFootprint(
-    session.touchedRowKeys, session.hasUnscopedWrite, getSessionReadDependencySnapshot(session));
+    sessionWriteFootprintOf(session),
+    session.hasUnscopedWrite,
+    getSessionReadDependencySnapshot(session),
+  );
   for (const [otherId, entry] of preparedMap.entries()) {
     if (otherId !== selfId && doTransactionFootprintsConflict(entry, candidate)) return true;
   }
   return false;
+}
+
+function ensureBoundedCommittedHistoryForSession(service, session, targetGeneration) {
+  hydrateDurablePreparedAndCommittedState(service);
+  const delta = targetGeneration - session.generationBase;
+  if (delta > 0 && delta <= MAX_RETAINED_COMMITTED_GENERATIONS &&
+      !areIntermediateGenerationsScoped(service, session.generationBase, targetGeneration)) {
+    hydrateCommittedHistoryFromStore(service, session.generationBase, targetGeneration);
+  }
 }
 
 function canSessionTolerateCommittedGenerations(service, session, targetGeneration) {
@@ -566,17 +561,19 @@ function canSessionTolerateCommittedGenerations(service, session, targetGenerati
   }
   const hasOps = Array.isArray(session.operations) && session.operations.length > 0;
   if (hasOps && session.hasUnscopedWrite === true) return false;
-  const hasTouchedKeys = session.touchedRowKeys instanceof Set && session.touchedRowKeys.size > 0;
-  if (!hasOps && !hasTouchedKeys && (session.readKeyCount ?? 0) === 0) return true;
+  const hasTouched = hasSessionTouchedWrites(session);
+  if (!hasOps && !hasTouched && isSessionReadEmpty(session)) return true;
   if (!isRowKeyConcurrencyEnabled(service)) return false;
-  hydrateDurablePreparedAndCommittedState(service);
+  ensureBoundedCommittedHistoryForSession(service, session, targetGeneration);
   return areIntermediateGenerationsScoped(service, session.generationBase, targetGeneration) &&
-    hasUnmodifiedRowKeySet(service, session, session.readRowKeys) &&
-    (!hasTouchedKeys || hasUnmodifiedRowKeySet(service, session, session.touchedRowKeys));
+    hasUnmodifiedSessionFootprintSince(
+      service, session.generationBase, session.readRowKeys, session.readPrefixSpans) &&
+    (!hasTouched || hasUnmodifiedSessionFootprintSince(
+      service, session.generationBase, session.touchedRowKeys, session.touchedPrefixSpans));
 }
+
 function canAdvanceRowKeySessionGeneration(service, session, targetGeneration) {
-  return session?.hasUnscopedWrite !== true && session?.touchedRowKeys instanceof Set &&
-    session.touchedRowKeys.size > 0 &&
+  return session?.hasUnscopedWrite !== true && hasSessionTouchedWrites(session) &&
     canSessionTolerateCommittedGenerations(service, session, targetGeneration) &&
     !hasPreparedConflictForSession(service, session);
 }
@@ -593,13 +590,14 @@ function buildDurablePreparedRowFootprint(service, row) {
   const readDeps = decoded === null ?
     FAIL_CLOSED_READ_DEPENDENCY_SNAPSHOT : decoded.readDependencies;
   return normalizeTransactionFootprint(
-    opsFp.rowKeys, Boolean(opsFp.hasUnscopedWrite) || decoded === null, readDeps);
+    {rowKeys: opsFp.rowKeys, prefixSpans: opsFp.prefixSpans},
+    Boolean(opsFp.hasUnscopedWrite) || decoded === null,
+    readDeps,
+  );
 }
 
 function inspectRetainedPreparedObligations(service) {
-  if (service?.db?.open !== true) {
-    return collectPreparedContradictions([]);
-  }
+  if (service?.db?.open !== true) return collectPreparedContradictions([]);
   const durableRows = readPreparedParticipantRows(service.db);
   return collectPreparedContradictions(durableRows.map((row) => ({
     participantId: row.participantId,
@@ -613,8 +611,7 @@ function committedGenerationRows(service, baseGen, currentGen) {
 }
 
 function sessionReadDependenciesCurrent(service, session, generation) {
-  if (session.generationBase === generation ||
-      (!session.hasUnscopedRead && session.readKeyCount === 0)) return true;
+  if (session.generationBase === generation || isSessionReadEmpty(session)) return true;
   if (session.hasUnscopedRead || !isSessionSchemaCurrent(service, session)) return false;
   const reads = getSessionReadDependencySnapshot(session);
   const rows = committedGenerationRows(service, session.generationBase, generation);
@@ -635,7 +632,7 @@ function canAdvanceCommittedValidationText(service, validationText, operationsFo
     return false;
   }
   const candidate = normalizeTransactionFootprint(
-    operationsFootprint.rowKeys, operationsFootprint.hasUnscopedWrite, decoded.readDependencies);
+    operationsFootprint, operationsFootprint.hasUnscopedWrite, decoded.readDependencies);
   const rows = committedGenerationRows(service, baseGen, currentGen);
   if (rows.length !== currentGen - baseGen) return false;
   hydrateCommittedHistoryFromStore(service, baseGen, currentGen);
@@ -644,19 +641,19 @@ function canAdvanceCommittedValidationText(service, validationText, operationsFo
 
 function recordCommittedAutocommitRowKeys(service, command, generation) {
   if (!isRowKeyConcurrencyEnabled(service) || !command?.sql) return;
-  const operationsFootprint =
-    extractOperationsRowKeyFootprint(service, [command]);
-  const scoped = Boolean(operationsFootprint.scoped &&
-    !operationsFootprint.hasUnscopedWrite && operationsFootprint.rowKeys.size > 0);
-  recordGenerationFootprintAndNotify(
-    service, generation, scoped, operationsFootprint.rowKeys);
+  const opsFp = extractOperationsRowKeyFootprint(service, [command]);
+  const scoped = Boolean(opsFp.scoped && !opsFp.hasUnscopedWrite &&
+    (opsFp.rowKeys.size > 0 || opsFp.prefixSpans.size > 0));
+  recordGenerationFootprintAndNotify(service, generation, scoped, opsFp);
 }
 
 function resetParticipantRowKeyHistory(service) {
   if (!service) return;
   PREPARED_PARTICIPANT_ROW_KEYS.get(service)?.clear();
   SCOPED_COMMIT_GENERATIONS.get(service)?.clear();
-  COMMITTED_ROW_KEY_GENERATIONS.get(service)?.clear();
+  const committed = committedMapsOf(service);
+  committed?.rowKeys.clear();
+  committed?.prefixSpans.clear();
   hydrateDurablePreparedAndCommittedState(service);
 }
 
@@ -675,8 +672,9 @@ function openParticipantSession(service, identity, base) {
   const schemaVersionBase = resolveTablePkMetadata(service).schemaVersion;
   const session = {
     identity: Object.freeze({...identity}), operations: [], encodedOperations: [],
-    compiledOperations: [], stagedResultsByEntryId: new Map(), touchedRowKeys: new Set(),
-    hasUnscopedWrite: false, stagedLockClaims: {rowKeys: new Set(), hasUnscopedWrite: false},
+    compiledOperations: [], stagedResultsByEntryId: new Map(),
+    touchedRowKeys: new Set(), touchedPrefixSpans: new Set(), hasUnscopedWrite: false,
+    stagedLockClaims: {rowKeys: new Set(), prefixSpans: new Set(), hasUnscopedWrite: false},
     bytes: 0, generationBase: base.generationBase, lastValidatedGeneration: base.generationBase,
     lastValidatedSchemaVersion: null, schemaVersionBase, originIndex: base.originIndex,
     startedAt: service.timeSource.now(), phase: PHASE.ACTIVE, sealed: null,
@@ -731,7 +729,7 @@ function discardParticipantSessions(service) {
   notifyRowKeySettlementWaiters(service);
 }
 
-// Discard sessions held past holdTimeoutMs (design 4, hold sweep); in-flight PREPARE owns its deadline.
+// Discard sessions held past holdTimeoutMs (design 4, hold sweep); in-flight PREPARE owns deadline.
 function sweepExpiredParticipantSessions(service, nowMs, holdTimeoutMs) {
   const sessions = SESSIONS.get(service);
   let discarded = 0;

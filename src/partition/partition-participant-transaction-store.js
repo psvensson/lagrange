@@ -32,6 +32,10 @@ import {
   canonicalDecisionRecord,
   isCanonicalRetainedGenerationOrigin,
 } from './partition-participant-transaction-bytes.js';
+import {
+  UNSCOPED_GENERATION_HISTORY_TEXT,
+  encodeGenerationHistoryFootprint,
+} from './partition-footprint-span.js';
 import {RETAINED_STORE_ERROR, retainedStoreError, readRetainedStoreRowsIn,
   isStoredInteger, isStoredNullableText, isStoredNullableInteger} from
   './partition-retained-store-observation.js';
@@ -302,17 +306,11 @@ function recordPartitionWriteOrigin(db, {index, term}) {
 }
 
 function recordPartitionWriteGenerationFootprint(db, generation, footprint = null) {
-  const scoped = Boolean(
-    footprint &&
-    footprint.scoped === true &&
-    footprint.hasUnscopedWrite !== true,
-  );
-  const keys = scoped && footprint.rowKeys ? [...footprint.rowKeys] : [];
-  const isScopedValid = scoped && keys.length > ZERO;
+  const encoded = encodeGenerationHistoryFootprint(footprint);
   sqliteConnectionState(db).statement(SQL.INSERT_GENERATION_HISTORY).run(
     generation,
-    isScopedValid ? ONE_ROW : ZERO,
-    isScopedValid ? JSON.stringify(keys) : EMPTY_JSON_ARRAY_TEXT,
+    encoded.scoped,
+    encoded.rowKeysText,
   );
 }
 
@@ -553,15 +551,17 @@ function readDurablePrepareGeneration(db, prepareIndex) {
 
 function buildReconstructedGenerationRow(generation, event, extractFootprint) {
   if (event?.kind !== EVENT_KIND_PARTICIPANT) {
-    return Object.freeze({generation, scoped: ZERO, row_keys_text: EMPTY_JSON_ARRAY_TEXT});
+    return Object.freeze({
+      generation,
+      scoped: ZERO,
+      row_keys_text: UNSCOPED_GENERATION_HISTORY_TEXT,
+    });
   }
-  const fp = extractFootprint(event.operationsText);
-  const keys = fp && fp.scoped === true && fp.hasUnscopedWrite !== true && fp.rowKeys ?
-    [...fp.rowKeys] : [];
+  const encoded = encodeGenerationHistoryFootprint(extractFootprint(event.operationsText));
   return Object.freeze({
     generation,
-    scoped: keys.length > ZERO ? ONE_ROW : ZERO,
-    row_keys_text: keys.length > ZERO ? JSON.stringify(keys) : EMPTY_JSON_ARRAY_TEXT,
+    scoped: encoded.scoped,
+    row_keys_text: encoded.rowKeysText,
   });
 }
 
