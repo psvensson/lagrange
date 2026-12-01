@@ -14,14 +14,23 @@ import {test} from 'node:test';
 
 import {createTransactionTelemetryAnswerBuilder} from
   '../../src/admin/admin-transaction-telemetry-answer.js';
+import {TABLES} from '../../src/constants/index.js';
 import {
+  PARTICIPANT_REQUEST_OPERATION,
+  PARTICIPANT_REQUEST_OUTCOME,
   PARTICIPANT_REQUESTS_STATE,
   PARTICIPANT_REQUESTS_UNAVAILABLE_REASON,
   TRANSACTION_METADATA_PERSIST_PURPOSE,
   TRANSACTION_METADATA_PURPOSE_HANDOFF,
+  TRANSACTION_OPERATION_KIND,
   TRANSACTION_TELEMETRY_OBSERVATION,
   TRANSACTION_WITHOUT_SAMPLE_REASON,
+  validateTransactionTelemetryAnswer,
 } from '../../src/diagnostics/transaction-telemetry-collection.js';
+import {PARTICIPANT_TRANSACTION_DECISION} from
+  '../../src/partition/partition-participant-transaction-constants.js';
+import {TRANSACTION_STATUS} from
+  '../../src/query/distributed/distributed-transaction-coordinator-constants.js';
 import {
   createCoordinatorTelemetryStore,
   createTransactionTelemetry,
@@ -44,6 +53,13 @@ import {
   settle,
 } from '../../src/query/query-executor-delivery-telemetry.js';
 import {QUERY_OPERATION} from '../../src/query/query-constants.js';
+import {recoveryDecisionColumns, recoveryRowsOf} from
+  '../test-helpers/transaction-recovery-rows-fixture.js';
+import {
+  PARTITION_ID as WITNESS_PARTITION_ID,
+  mutationsOf,
+  withTelemetryNode,
+} from './transaction-telemetry-witness-node.js';
 
 const WITHOUT_SAMPLE_CAPACITY = 128;
 const REQUEST_RING_CAPACITY = 16384;
@@ -175,4 +191,129 @@ test('unhanded row-write purpose slots start at NO_PURPOSE_HANDED and never cred
   noteTransactionRowMutation(restoredTx);
   noteParticipantRowMutation(coordinator, restoredTx.transactionId);
   assert.equal(restoredTx.telemetry.submissionCountByPurpose[SETTLEMENT], 2);
+});
+
+const E2E_RECOVERED_COMMIT_ID = 'e'.repeat(32);
+const E2E_RECOVERED_ROLLBACK_ID = 'f'.repeat(32);
+const E2E_COMMIT_SESSION_ID = 'e2e-recovered-commit-session';
+const E2E_ROLLBACK_SESSION_ID = 'e2e-recovered-rollback-session';
+const RECOVERY_QUEUED_OBS =
+  `${TRANSACTION_TELEMETRY_OBSERVATION.QUEUED_TO_START}.${TRANSACTION_OPERATION_KIND.RECOVERY}`;
+const RECOVERY_RUN_OBS =
+  `${TRANSACTION_TELEMETRY_OBSERVATION.RUN}.${TRANSACTION_OPERATION_KIND.RECOVERY}`;
+
+function sumPurposeCounts(byPurpose) {
+  return Object.values(byPurpose).reduce((total, count) => total + count, 0);
+}
+
+function seedAndRestoreRecoveryRows(node, rows) {
+  rows.transactions.forEach((row) => node.gateway.seed(TABLES.SQL_TRANSACTIONS, row));
+  rows.participants.forEach((row) => node.gateway.seed(TABLES.SQL_TRANSACTION_PARTICIPANTS, row));
+  node.engine.transactionCoordinator.recoverFromSystemTables(rows);
+}
+
+function assertRecoveredWithoutSampleEntry(entry, {
+  gateway,
+  transactionId,
+  sessionId,
+  expectedOutcome,
+  expectedRequestOperation,
+}) {
+  assert.ok(entry, `withoutSample retains the recovered ${expectedOutcome} entry`);
+  assert.equal(entry.reason, REASON);
+  assert.equal(entry.outcome, expectedOutcome);
+  assert.equal(entry.identity.sessionId, sessionId);
+  const gatewayMutations = mutationsOf(gateway, transactionId);
+  assert.ok(gatewayMutations.length > 0, `recovery persisted metadata for ${expectedOutcome}`);
+  assert.equal(sumPurposeCounts(entry.metadata.submissionCountByPurpose), gatewayMutations.length,
+    `submissionCountByPurpose accounts for every gateway mutation of ${expectedOutcome}`);
+  assert.ok(entry.metadata.submissionCountByPurpose[SETTLEMENT] > 0,
+    `settlement metadata submissions are counted for ${expectedOutcome}`);
+  assert.ok(entry.metadata.persistMsByPurpose[SETTLEMENT] >= 0,
+    `settlement metadata persistence time is recorded for ${expectedOutcome}`);
+  assert.equal(entry.participantRequests.state, PARTICIPANT_REQUESTS_STATE.MEASURED);
+  assert.ok(entry.participantRequests.entries.some(
+    (req) => req.partitionId === WITNESS_PARTITION_ID &&
+      req.operation === expectedRequestOperation &&
+      req.outcome === PARTICIPANT_REQUEST_OUTCOME.ACCEPTED),
+  `joined participantRequests includes accepted ${expectedRequestOperation}`);
+}
+
+test('end-to-end recoverFromSystemTables + runRecoverySweep on a real SQLQueryEngine exports ' +
+  'withoutSample entries, RECOVERED_FROM_ROWS counts and metadata persistence for both ' +
+  'recorded COMMIT and recorded ROLLBACK', async () => {
+  await withTelemetryNode({}, async (node) => {
+    const commitRows = recoveryRowsOf({
+      transactionId: E2E_RECOVERED_COMMIT_ID,
+      sessionId: E2E_COMMIT_SESSION_ID,
+      partitions: [WITNESS_PARTITION_ID],
+      overrides: {
+        status: TRANSACTION_STATUS.COMMITTING,
+        ...recoveryDecisionColumns(
+          E2E_RECOVERED_COMMIT_ID, [WITNESS_PARTITION_ID], PARTICIPANT_TRANSACTION_DECISION.COMMIT),
+      },
+    });
+    const rollbackRows = recoveryRowsOf({
+      transactionId: E2E_RECOVERED_ROLLBACK_ID,
+      sessionId: E2E_ROLLBACK_SESSION_ID,
+      partitions: [WITNESS_PARTITION_ID],
+      overrides: {
+        status: TRANSACTION_STATUS.ROLLING_BACK,
+        ...recoveryDecisionColumns(
+          E2E_RECOVERED_ROLLBACK_ID, [WITNESS_PARTITION_ID],
+          PARTICIPANT_TRANSACTION_DECISION.ROLLBACK),
+      },
+    });
+
+    seedAndRestoreRecoveryRows(node, commitRows);
+    seedAndRestoreRecoveryRows(node, rollbackRows);
+
+    const sweep = await node.engine.transactionCoordinator.runRecoverySweep();
+    assert.equal(sweep.swept, 2);
+    assert.equal(sweep.resolved, 2);
+    assert.equal(sweep.failed, 0);
+    assert.equal(sweep.deferred, 0);
+
+    const answer = await node.readAnswer(0);
+    assert.deepEqual(validateTransactionTelemetryAnswer(answer), {valid: true, reason: null});
+
+    const coordinator = answer.sections.coordinator;
+    assert.equal(coordinator.samples.entries.length, 0,
+      'recovered transactions never fabricate sampled entries');
+    assert.equal(coordinator.withoutSample.droppedCount, 0);
+    assert.equal(coordinator.withoutSample.entries.length, 2);
+    assert.equal(coordinator.observations[COUNTER].count, 2,
+      'RECOVERED_FROM_ROWS counter increments for both COMMIT and ROLLBACK recoveries');
+    assert.equal(coordinator.observations[RECOVERY_QUEUED_OBS].count, 2);
+    assert.equal(coordinator.observations[RECOVERY_RUN_OBS].count, 2);
+
+    const commitEntry = coordinator.withoutSample.entries.find(
+      (entry) => entry.identity.transactionId === E2E_RECOVERED_COMMIT_ID);
+    const rollbackEntry = coordinator.withoutSample.entries.find(
+      (entry) => entry.identity.transactionId === E2E_RECOVERED_ROLLBACK_ID);
+
+    assertRecoveredWithoutSampleEntry(commitEntry, {
+      gateway: node.gateway,
+      transactionId: E2E_RECOVERED_COMMIT_ID,
+      sessionId: E2E_COMMIT_SESSION_ID,
+      expectedOutcome: TRANSACTION_STATUS.COMMITTED,
+      expectedRequestOperation: PARTICIPANT_REQUEST_OPERATION.COMMIT,
+    });
+    assertRecoveredWithoutSampleEntry(rollbackEntry, {
+      gateway: node.gateway,
+      transactionId: E2E_RECOVERED_ROLLBACK_ID,
+      sessionId: E2E_ROLLBACK_SESSION_ID,
+      expectedOutcome: TRANSACTION_STATUS.ROLLED_BACK,
+      expectedRequestOperation: PARTICIPANT_REQUEST_OPERATION.ROLLBACK,
+    });
+
+    for (const purpose of Object.values(TRANSACTION_METADATA_PERSIST_PURPOSE)) {
+      const expectedPurposeCount =
+        commitEntry.metadata.submissionCountByPurpose[purpose] +
+        rollbackEntry.metadata.submissionCountByPurpose[purpose];
+      const obsId = `${TRANSACTION_TELEMETRY_OBSERVATION.METADATA_PERSIST}.${purpose}`;
+      assert.equal(coordinator.observations[obsId].count, expectedPurposeCount,
+        `node-level ${obsId} count matches recovered submissionCountByPurpose.${purpose}`);
+    }
+  });
 });
