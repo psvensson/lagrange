@@ -12,6 +12,11 @@ import {fileURLToPath} from 'node:url';
 import Database from 'better-sqlite3';
 
 import {
+  canonicalJson,
+  deriveTenantPackageId,
+  sha256Json,
+} from '../../src/control-plane/owners/service-install-catalog-contract.js';
+import {
   normalizeCallSelectorParameterSchema,
 } from '../../src/service/call-selector-parameter-contract.js';
 import {
@@ -58,6 +63,7 @@ const STAGE_PARTIAL_SCHEMA = Object.freeze({
     crossEntityAlertCount: {type: 'integer'},
     discoveredLinks: {items: {type: 'text'}, optional: true, type: 'array'},
     flaggedCount: {type: 'integer'},
+    nestedInvestigationJson: {optional: true, type: 'text'},
     pagesProcessed: {type: 'integer'},
     rowsScanned: {type: 'integer'},
     sumAmountCents: {type: 'integer'},
@@ -288,35 +294,398 @@ function seedPartitionedDatasetShards(rootDir, dataset, shardCount) {
       'VALUES (?, ?, ?, ?, ?, ?, ?)',
   ));
 
+  const shardIndexForEntity = (entityId) => {
+    let hash = 2166136261;
+    const text = String(entityId || '');
+    for (let j = 0; j < text.length; j += 1) {
+      hash ^= text.charCodeAt(j);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    return hash % shardCount;
+  };
   for (let i = 0; i < tables.accountEvents.length; i += 1) {
     const r = tables.accountEvents[i];
-    insertAccount[i % shardCount].run(
+    insertAccount[shardIndexForEntity(r.accountId)].run(
       r.eventId, r.accountId, r.amountCents, r.riskPoints,
       r.flagged, r.crossEntityAlert, r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   for (let i = 0; i < tables.merchantEvents.length; i += 1) {
     const r = tables.merchantEvents[i];
-    insertMerchant[i % shardCount].run(
+    insertMerchant[shardIndexForEntity(r.merchantId)].run(
       r.eventId, r.merchantId, r.amountCents, r.riskPoints, r.chargebackFlag,
       r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   for (let i = 0; i < tables.deviceEvents.length; i += 1) {
     const r = tables.deviceEvents[i];
-    insertDevice[i % shardCount].run(
+    insertDevice[shardIndexForEntity(r.deviceId)].run(
       r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
       r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   for (let i = 0; i < tables.relatedAccountEvents.length; i += 1) {
     const r = tables.relatedAccountEvents[i];
-    insertRelated[i % shardCount].run(
+    insertRelated[shardIndexForEntity(r.relatedAccountId)].run(
       r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
       r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
     );
   }
   return shardDbs;
+}
+
+const LAGRANGE_DEPLOY_SERVICE_ORDER = Object.freeze([
+  'related-account-risk', 'device-risk', 'merchant-risk', 'account-risk',
+]);
+
+const ALL_SCENARIO_B_CALL_BINDING_NAMES = Object.freeze(
+  Object.values(SCENARIO_B_RISK_CALL_BINDINGS).sort(),
+);
+
+const INSERT_BATCH_SIZE = 25;
+const CREATE_TABLE_NAME_RE = /^\s*CREATE\s+TABLE\s+([A-Za-z0-9_]+)/iu;
+const INSERT_TABLE_PK_RE = /^\s*INSERT\s+INTO\s+([A-Za-z0-9_]+)\s*\(\s*([A-Za-z0-9_]+)/iu;
+const TRANSIENT_DDL_INSERT_RE =
+  /Schema provisioning remains active|No partitions available|Partition service not found|not routable|Distributed operation failed due to participant failures|timed out|timeout|not leader|Leader is not ready|HOST_CELL_UNAVAILABLE|CALL_BINDING_NOT_FOUND|CALL_INVOCATION_DEADLINE_EXCEEDED|binding.*not found|service lifecycle command failed|Call Binding has no ready Cell|Call target moved|Call Cell transport failed|Call invocation|durable binding state|HTTP POST \/risk\/decision failed \(50[234]\)|target_unavailable|deadline_exhausted|projection wait ended|cannot yet answer it visible|query_admission_deferred|authoritative_row_source_unavailable|control_plane_pressure_degraded|Outbound queue for node|No connection to node|Connection to node|No handler registered for address|Cache update not observed for/iu;
+
+function sleepDelayMs(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function deployLagrangeServicePackageOverPgWire(
+  executeSql, extractRowsArray, compiled, serviceName, shouldPublishArtifact = true,
+) {
+  const pkg = compiled.packages[serviceName];
+  const manifest = pkg.records.manifest;
+  const manifestDigest = sha256Json(canonicalJson(manifest));
+  if (shouldPublishArtifact) {
+    const componentBytes = Buffer.from(compiled.componentBytes);
+    const payloadDigest = `sha256:${createHash(SHA256_ALGORITHM).update(componentBytes).digest(HEX_ENCODING)}`;
+    await executeWithProvisioningRetry(() => executeSql('PUBLISH SERVICE ARTIFACT $1', [JSON.stringify({
+      artifact_digest: compiled.artifactDigest,
+      bytes: componentBytes.toString('base64'),
+      manifest,
+      media_type: manifest.artifact?.media_type || 'application/wasm',
+      payload_digest: payloadDigest,
+      total_size: componentBytes.byteLength,
+    })]));
+  }
+  const installed = await executeWithProvisioningRetry(() => executeSql('INSTALL SERVICE $1', [JSON.stringify({
+    config: {},
+    idempotency_key: `scenario-b-install-${serviceName}`,
+    manifest,
+  })]));
+  const packageId = extractRowsArray(installed)[0]?.package_id ||
+    deriveTenantPackageId(manifest, 'default');
+  const activeBindings = pkg.records.bindings.filter((binding) =>
+    binding.source?.kind === 'request' ?
+      serviceName === 'account-risk' :
+      ALL_SCENARIO_B_CALL_BINDING_NAMES.includes(binding.name),
+  );
+  const activeBindingNames = new Set(activeBindings.map((b) => b.name));
+  for (const binding of activeBindings) {
+    const baseBudgets = binding.budgets || {};
+    const effectiveBudgets = {
+      ...baseBudgets,
+      context_bytes: Math.max(Number(baseBudgets.context_bytes) || 0, 262_144),
+      cpu_time_ms: Math.max(Number(baseBudgets.cpu_time_ms) || 0, 10_000),
+      output_bytes: Math.max(Number(baseBudgets.output_bytes) || 0, 262_144),
+      wall_time_ms: Math.max(Number(baseBudgets.wall_time_ms) || 0, 90_000),
+    };
+    await executeWithProvisioningRetry(() => executeSql('CREATE BINDING $1', [JSON.stringify({
+      budgets: effectiveBudgets,
+      name: binding.name,
+      schema_version: binding.schema_version,
+      source: binding.source,
+      target: {...binding.target, package_id: packageId},
+    })]), 60, 500, `create-binding:${binding.name}`);
+  }
+  const policied = new Set();
+  for (const policy of pkg.records.accessPolicies) {
+    if (!activeBindingNames.has(policy.binding_name)) continue;
+    const filteredCalls = Array.isArray(policy.calls) ?
+      policy.calls.filter((c) => ALL_SCENARIO_B_CALL_BINDING_NAMES.includes(c.binding)) :
+      [];
+    await executeWithProvisioningRetry(
+      () => executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
+        ...policy,
+        calls: filteredCalls,
+      })]),
+      60,
+      500,
+      `configure-access:${policy.binding_name}`,
+    );
+    policied.add(policy.binding_name);
+  }
+  for (const binding of activeBindings) {
+    if (binding.source?.kind === 'request' && !policied.has(binding.name)) {
+      await executeWithProvisioningRetry(() =>
+        executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
+          binding_name: binding.name,
+          calls: [],
+          schema_version: 2,
+          tables: [],
+        })]), 60, 500, `configure-request-access:${binding.name}`);
+    } else if (binding.source?.kind === 'call' && !policied.has(binding.name)) {
+      const allowedCalls = ALL_SCENARIO_B_CALL_BINDING_NAMES
+        .filter((b) => b !== binding.name)
+        .map((b) => ({binding: b}));
+      await executeWithProvisioningRetry(() =>
+        executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
+          binding_name: binding.name,
+          calls: allowedCalls,
+          schema_version: 2,
+          tables: [],
+        })]), 60, 500, `configure-call-access:${binding.name}`);
+    }
+  }
+  return {artifactDigest: compiled.artifactDigest, manifestDigest, packageId, serviceName};
+}
+
+async function awaitHttpClientHealth(httpClient, maxAttempts = 120, delayMs = 500) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const res = await httpClient.getJson('/risk/health');
+      if (res?.json?.ok === true) return;
+      lastError = new Error(`Unhealthy /risk/health response: ${JSON.stringify(res?.json)}`);
+    } catch (err) {
+      lastError = err;
+    }
+    if (attempt < maxAttempts) await sleepDelayMs(delayMs);
+  }
+  throw lastError || new Error('Unhealthy /risk/health response');
+}
+
+const CALL_WARMUP_SPECS = Object.freeze([
+  ['related-account-risk--call--evaluate-related-account', 'relatedAccountId'],
+  ['device-risk--call--evaluate-device', 'deviceId'],
+  ['merchant-risk--call--evaluate-merchant', 'merchantId'],
+  ['account-risk--call--evaluate-account', 'accountId'],
+]);
+
+async function awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients) {
+  const targetReplicas = 5 * Math.min(3, Math.max(1, httpClients.length));
+  let lastError = null;
+  for (let attempt = 1; attempt <= 180; attempt += 1) {
+    try {
+      const res = await executeSql(
+        'SELECT COUNT(*) AS active_count FROM services ' +
+          'WHERE service_type = \'runtime_service\' AND status = \'active\' ' +
+          'AND service_id LIKE \'binding-service-%\'',
+        [],
+      );
+      const rows = extractRowsArray(res);
+      if (rows.length === 0 || rows[0]?.active_count === undefined) {
+        return;
+      }
+      if (Number(rows[0].active_count) >= targetReplicas) {
+        await sleepDelayMs(2000);
+        return;
+      }
+    } catch (err) {
+      const errCode = String(err?.code || '');
+      const errMsg = String(err?.message || '');
+      if (errCode === '42P01' || /no such table|table.*not found|does not exist/iu.test(errMsg)) {
+        return;
+      }
+      const isTransient = errCode === '55P03' || errCode === '57P03' ||
+        errCode === '40001' || errCode === '53300' ||
+        TRANSIENT_DDL_INSERT_RE.test(errMsg);
+      if (!isTransient || attempt === 180) throw err;
+      lastError = err;
+    }
+    await sleepDelayMs(500);
+  }
+  if (lastError) throw lastError;
+}
+
+async function prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpClients) {
+  if (!Array.isArray(httpClients) || typeof httpClients[0]?.postJson !== 'function') {
+    return;
+  }
+  await awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients);
+  for (const [bindingName, paramName] of CALL_WARMUP_SPECS) {
+    for (let k = 0; k < 3; k += 1) {
+      let callAttempt = 0;
+      await executeWithProvisioningRetry(() => {
+        callAttempt += 1;
+        return executeSql('CALL BINDING $1', [JSON.stringify({
+          arguments: {[paramName]: `__prewarm_${k}__`},
+          idempotency_key: `prewarm-${bindingName}-${k}-a${callAttempt}`,
+          name: bindingName,
+          schema_version: 2,
+        })]);
+      }, 120, 500, `prewarm:${bindingName}:${k}`);
+    }
+  }
+  if (httpClients.length > 1) {
+    const accRows = extractRowsArray(
+      await executeWithProvisioningRetry(
+        () => executeSql(
+          'SELECT account_id FROM accounts ORDER BY account_id ASC LIMIT 1',
+          [],
+        ),
+        60,
+        500,
+        'prewarm-select-account',
+      ),
+    );
+    const sampleAccountId =
+      typeof accRows[0]?.account_id === 'string' && accRows[0].account_id.length > 0 ?
+        accRows[0].account_id :
+        'acc-1';
+    for (let idx = 0; idx < httpClients.length; idx += 1) {
+      const hc = httpClients[idx];
+      let httpAttempt = 0;
+      await executeWithProvisioningRetry(() => {
+        httpAttempt += 1;
+        return hc.postJson('/risk/decision', {
+          accountId: sampleAccountId,
+          amountCents: 1500,
+          profileId: 'b0-smoke',
+          requestId: `prewarm-http-${idx}-a${httpAttempt}`,
+          workloadVersion: 'scenario-b-dynamic-investigation-v2',
+        }, {'idempotency-key': `prewarm-http-${idx}-a${httpAttempt}`});
+      }, 60, 500, `prewarm-http:${idx}`);
+    }
+  }
+}
+
+async function deployAndAwaitLagrangeHttpServices(
+  executeSql, extractRowsArray, createTypedError, httpClients,
+) {
+  try {
+    const compiled = await compileScenarioBRiskDecisionService();
+    let accountRegistration = null;
+    for (let i = 0; i < LAGRANGE_DEPLOY_SERVICE_ORDER.length; i += 1) {
+      const serviceName = LAGRANGE_DEPLOY_SERVICE_ORDER[i];
+      const reg = await deployLagrangeServicePackageOverPgWire(
+        executeSql, extractRowsArray, compiled, serviceName, i === 0,
+      );
+      if (serviceName === 'account-risk') accountRegistration = reg;
+    }
+    for (const httpClient of httpClients) {
+      await awaitHttpClientHealth(httpClient);
+    }
+    await prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpClients);
+    return accountRegistration;
+  } catch (err) {
+    throw createTypedError(
+      'COMPILED_RISK_SERVICE_MISSING',
+      `Lagrange compiled service deployment / HTTP health check failed: ${String(err?.message || err)}`,
+    );
+  }
+}
+
+async function executeWithProvisioningRetry(fn, maxAttempts = 60, delayMs = 500, label = '') {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      const errCode = String(err?.code || '');
+      const isTransient = errCode === '55P03' || errCode === '57P03' ||
+        errCode === '40001' || errCode === '53300' ||
+        TRANSIENT_DDL_INSERT_RE.test(String(err?.message || ''));
+      if (!isTransient || attempt === maxAttempts) {
+        if (label && err && typeof err === 'object') {
+          err.message = `[${label}] ${err.message}`;
+        }
+        throw err;
+      }
+      await sleepDelayMs(delayMs);
+    }
+  }
+  return null;
+}
+
+async function ensureLagrangeScenarioBTable(executeSql, ddl) {
+  const m = CREATE_TABLE_NAME_RE.exec(ddl);
+  if (!m) return;
+  const tableName = m[1];
+  let exists = false;
+  try {
+    await executeSql(`SELECT COUNT(*) AS row_count FROM ${tableName}`, []);
+    exists = true;
+  } catch (err) {
+    const errCode = String(err?.code || '');
+    const errMsg = String(err?.message || '');
+    if (errCode === '42P01' || /table.*not found|does not exist|no such table/iu.test(errMsg)) {
+      exists = false;
+    } else {
+      throw err;
+    }
+  }
+  if (exists) {
+    await executeSql(`TRUNCATE TABLE ${tableName}`, []);
+    return;
+  }
+  try {
+    await executeSql(ddl, []);
+  } catch (err) {
+    if (String(err?.code || '') !== '55P03') throw err;
+    await executeWithProvisioningRetry(
+      () => executeSql(`SELECT COUNT(*) AS row_count FROM ${tableName}`, []),
+    );
+  }
+}
+
+async function insertSingleRowIdempotently(executeSql, param, tableSql, vals) {
+  const m = INSERT_TABLE_PK_RE.exec(tableSql);
+  if (m) {
+    const [, tableName, pkCol] = m;
+    const countRes = await executeWithProvisioningRetry(
+      () => executeSql(
+        `SELECT COUNT(*) AS row_count FROM ${tableName} WHERE ${pkCol} = ${param(1)}`,
+        [vals[0]],
+      ),
+    );
+    const countRows = Array.isArray(countRes) ?
+      countRes :
+      (countRes?.rows || countRes?.results || []);
+    if (Number(countRows[0]?.row_count ?? 0) > 0) return;
+  }
+  const pList = vals.map((_, idx) => param(idx + 1));
+  const rowSql = `${tableSql} VALUES (${pList.join(', ')})`;
+  await executeWithProvisioningRetry(() => executeSql(rowSql, vals));
+}
+
+async function insertBatchedScenarioBRows(
+  executeSql, param, tableSql, rows, toVals, onRow = null,
+) {
+  for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
+    const batch = rows.slice(offset, offset + INSERT_BATCH_SIZE);
+    let pIdx = 1;
+    const tuples = [];
+    const params = [];
+    for (let i = 0; i < batch.length; i += 1) {
+      const vals = toVals(batch[i]);
+      const pList = [];
+      for (let c = 0; c < vals.length; c += 1) {
+        pList.push(param(pIdx));
+        pIdx += 1;
+        params.push(vals[c]);
+      }
+      tuples.push(`(${pList.join(', ')})`);
+    }
+    const batchSql = `${tableSql} VALUES ${tuples.join(', ')}`;
+    try {
+      await executeSql(batchSql, params);
+    } catch (batchErr) {
+      const isTransient = String(batchErr?.code || '') === '55P03' ||
+        TRANSIENT_DDL_INSERT_RE.test(String(batchErr?.message || ''));
+      if (!isTransient) throw batchErr;
+      await sleepDelayMs(500);
+      for (let i = 0; i < batch.length; i += 1) {
+        await insertSingleRowIdempotently(executeSql, param, tableSql, toVals(batch[i]));
+      }
+    }
+    if (onRow) {
+      for (let i = 0; i < batch.length; i += 1) await onRow(batch[i]);
+    }
+  }
 }
 
 export {
@@ -325,6 +694,9 @@ export {
   STAGE_DESCRIPTOR_BY_BINDING,
   STAGE_PARTIAL_SCHEMA,
   compileScenarioBRiskDecisionService,
+  deployAndAwaitLagrangeHttpServices,
+  ensureLagrangeScenarioBTable,
+  insertBatchedScenarioBRows,
   seedPartitionedDatasetShards,
   sha256Prefixed,
 };

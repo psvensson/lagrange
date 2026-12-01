@@ -204,17 +204,17 @@ function assertCallCellInvocationPayload(
   );
 }
 
-// Topology fence re-assert: the dispatch carried the CDC-visible tokens
-// the invoker resolved from the canonical routing snapshot; THIS node
-// re-reads its own cache rows and refuses typed TARGET_STALE (retryable,
-// nothing invoked) when partition ownership or the topology epoch moved
-// after dispatch — the same predicate shape the partition write guard
-// and the descriptor-epoch contract apply. Absent fence = a non-data-
-// local dispatch; nothing to re-assert.
+// Topology fence re-assert: re-read own cache rows and refuse typed TARGET_STALE
+// when partition ownership or the topology epoch moved after dispatch.
 function readFenceTableRow(cache, partitionRow) {
-  if (!partitionRow?.table_name) return null;
-  return cache?.get?.(SYSTEM_TABLE_NAME.TABLES, partitionRow.table_name) ||
-    cache?.get?.(SYSTEM_TABLE_NAME.TABLES, partitionRow.table_id) ||
+  if (!partitionRow) return null;
+  return (partitionRow.table_id &&
+      cache?.get?.(SYSTEM_TABLE_NAME.TABLES, partitionRow.table_id)) ||
+    (partitionRow.table_name &&
+      cache?.get?.(SYSTEM_TABLE_NAME.TABLES, partitionRow.table_name)) ||
+    cache?.find?.(SYSTEM_TABLE_NAME.TABLES, (t) =>
+      (partitionRow.table_id && t?.table_id === partitionRow.table_id) ||
+      (partitionRow.table_name && t?.table_name === partitionRow.table_name)) ||
     null;
 }
 
@@ -225,7 +225,9 @@ function currentFenceShape(partitionRow, tableRow, fence) {
         fence.activePartitionVersion ?? 1),
     hostNodeId: partitionRow?.leader_node_id ?? null,
     partitionRow,
-    partitionState: partitionRow?.state ?? PARTITION_STATE_NORMAL,
+    partitionState: String(
+      partitionRow?.state ?? PARTITION_STATE_NORMAL,
+    ).trim().toUpperCase(),
     partitionVersion: Number(partitionRow?.partition_version ?? 1),
   };
 }
@@ -504,26 +506,15 @@ function assertCurrentCallCellTarget(handler, call, route, invocation) {
 const EMPTY_JSON_OBJECT = '{}';
 
 function buildCallCellInvocation(
-  handler,
-  call,
-  batch,
-  partials,
-  route,
-  invocation,
-  securityContext,
-  partitionId = null,
+  handler, call, batch, partials, route, invocation, securityContext, partitionId = null,
 ) {
   const exportName = resolveCallCellExportName(invocation);
-  const input = exportName === CALL_CELL_INVOCATION_EXPORT_NAME.REDUCE ?
-    partials :
-    batch;
+  const input = exportName === CALL_CELL_INVOCATION_EXPORT_NAME.REDUCE ? partials : batch;
   const args = typeof route.handlerId === 'string' ?
-    [route.handlerId, input, call.arguments] :
-    [input, call.arguments];
+    [route.handlerId, input, call.arguments] : [input, call.arguments];
   return {
     args,
-    assertCurrentTarget: () =>
-      assertCurrentCallCellTarget(handler, call, route, invocation),
+    assertCurrentTarget: () => assertCurrentCallCellTarget(handler, call, route, invocation),
     bindingId: route.bindingId || null,
     bindingVersionId: route.bindingVersionId || null,
     callCell: invocation.callCell,
@@ -533,53 +524,41 @@ function buildCallCellInvocation(
     executingReplicaId: route?.replicaId ?? null,
     exportName,
     intentDigest: invocation.intentDigest,
-    invocationArgumentsJson: extractUserArgumentsJson(
-      call.arguments ?? EMPTY_JSON_OBJECT,
-    ),
+    invocationArgumentsJson: extractUserArgumentsJson(call.arguments ?? EMPTY_JSON_OBJECT),
     invocationBindingName: call.name,
     invocationId: invocation.id,
     invocationServiceId: route.serviceId,
     securityContext,
-    signal: invocation.signal || null,
+    signal: invocation.signal instanceof globalThis.AbortSignal ?
+      invocation.signal :
+      null,
     tenantId: securityContext.tenantId,
   };
 }
 
 function buildSuccessfulInvocationResponse(result, route, pageMeta = null) {
   const value = result?.journaled === true ? result.value : result;
-  const componentResult =
-    value && typeof value === 'object' && 'result' in value ?
-      value :
-      {partials: [], result: value};
+  const componentResult = value && typeof value === 'object' && 'result' in value ?
+    value : {partials: [], result: value};
   return {
     componentResult: normalizeCallComponentResult(componentResult.result),
     handlerProcessed: true,
     invocationOutcome: {
-      classification: null,
-      code: null,
-      invoked: result?.replayed !== true,
-      replayed: result?.replayed === true,
+      classification: null, code: null,
+      invoked: result?.replayed !== true, replayed: result?.replayed === true,
     },
     ...(pageMeta ? {pageMeta} : {}),
     partials: componentResult.partials,
     processed: true,
-    // Receiver truth for lease bookkeeping: the replica that actually
-    // executed, echoed so the dispatcher never has to fall back to its
-    // own (possibly drifted) route resolution.
     replicaId: route?.replicaId ?? null,
   };
 }
 
 function resolveEnvelopeSecurityContext(envelope) {
   const roles = envelope?.metadata?.roles;
-  if (
-    typeof envelope?.tenantId !== 'string' ||
-    envelope.tenantId.length === 0 ||
-    typeof envelope?.principal !== 'string' ||
-    envelope.principal.length === 0 ||
-    !Array.isArray(roles) ||
-    roles.some((role) => typeof role !== 'string')
-  ) {
+  if (typeof envelope?.tenantId !== 'string' || envelope.tenantId.length === 0 ||
+      typeof envelope?.principal !== 'string' || envelope.principal.length === 0 ||
+      !Array.isArray(roles) || roles.some((role) => typeof role !== 'string')) {
     throw new CallCellRoutingError(
       CALL_CELL_ROUTE_ERROR_CODE.AUTHENTICATION_FAILED,
       CALL_CELL_RUNTIME_MESSAGE.SECURITY_CONTEXT_INVALID,
@@ -604,12 +583,7 @@ function getHandlerParameterFenceMap(handler) {
 }
 
 function assertHandlerInvocationParameterFence(
-  handler,
-  securityContext,
-  invocation,
-  route,
-  userArgumentsJson,
-  verifiedParameters,
+  handler, securityContext, invocation, route, userArgumentsJson, verifiedParameters,
 ) {
   const fenceMap = getHandlerParameterFenceMap(handler);
   const {baseInvocationId} = parseCallInvocationIdentity(invocation.id);
@@ -638,53 +612,33 @@ function assertHandlerInvocationParameterFence(
 
 function hasPagedBatchRequest(pageRequest) {
   if (!pageRequest) return false;
-  return (
-    pageRequest.readViewId !== undefined ||
+  return pageRequest.readViewId !== undefined ||
     pageRequest.pageCursor !== undefined ||
-    pageRequest.pageIndex !== undefined
-  );
+    pageRequest.pageIndex !== undefined;
 }
 
 function recordLocalShardReadAccess(handler, route, partitionId) {
   const engine = handler.cdcIntegrationService?.sqlQueryEngine || null;
   if (typeof engine?.recordServicePartitionAccess === 'function') {
     engine.recordServicePartitionAccess(
-      {issuingServiceId: route.serviceId},
-      [partitionId],
-      SERVICE_PARTITION_ACCESS_KIND.READ,
+      {issuingServiceId: route.serviceId}, [partitionId], SERVICE_PARTITION_ACCESS_KIND.READ,
     );
   }
 }
 
-async function resolveRunInputBatch(
-  handler,
-  payload,
-  route,
-  invocation,
-  boundParameters,
-) {
+async function resolveRunInputBatch(handler, payload, route, invocation, boundParameters) {
   const dataLocal = payload?.batch === undefined &&
     typeof payload?.partitionId === 'string' &&
-    resolveCallCellExportName(invocation) ===
-      CALL_CELL_INVOCATION_EXPORT_NAME.RUN;
-  if (!dataLocal) {
-    return {batch: payload?.batch, pageMeta: null};
-  }
+    resolveCallCellExportName(invocation) === CALL_CELL_INVOCATION_EXPORT_NAME.RUN;
+  if (!dataLocal) return {batch: payload?.batch, pageMeta: null};
   if (hasPagedBatchRequest(payload.pageRequest)) {
-    const partitionService =
-      resolveUsableLocalPartitionService(handler, payload.partitionId);
+    const partitionService = resolveUsableLocalPartitionService(handler, payload.partitionId);
     recordLocalShardReadAccess(handler, route, payload.partitionId);
     return executeLocalShardPageRead({
-      boundParameters,
-      handler,
-      invocation,
-      partitionService,
-      payload,
-      route,
+      boundParameters, handler, invocation, partitionService, payload, route,
     });
   }
-  const batch = await buildLocalShardBatch(
-    handler, payload, route, invocation, boundParameters);
+  const batch = await buildLocalShardBatch(handler, payload, route, invocation, boundParameters);
   return {batch, pageMeta: null};
 }
 
@@ -698,35 +652,16 @@ async function handleCallCellInvocation(handler, envelope) {
   try {
     assertCallCellRuntimeOwner(handler.serviceRuntimeLifecycle);
     assertCallCellInvocationPayload(
-      invocation, route, call, payload?.batch, partials,
-      payload?.partitionId,
-    );
+      invocation, route, call, payload?.batch, partials, payload?.partitionId);
     const securityContext = resolveEnvelopeSecurityContext(envelope);
     assertCallCellRouteTenant(route, securityContext);
-    const admittedCall = {
-      ...call,
-      securityContext,
-    };
-    let localReplica = assertCurrentCallCellTarget(
-      handler,
-      admittedCall,
-      route,
-      invocation,
-    );
-    const health = await handler.serviceRuntimeLifecycle.health(
-      localReplica.replicaHandle,
-    );
+    const admittedCall = {...call, securityContext};
+    let localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
+    const health = await handler.serviceRuntimeLifecycle.health(localReplica.replicaHandle);
     assertHealthyCallCellActual(health);
-    localReplica = assertCurrentCallCellTarget(
-      handler,
-      admittedCall,
-      route,
-      invocation,
-    );
+    localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
     assertPartitionFenceCurrent(handler, payload);
-    const userArgumentsJson = extractUserArgumentsJson(
-      call.arguments ?? EMPTY_JSON_OBJECT,
-    );
+    const userArgumentsJson = extractUserArgumentsJson(call.arguments ?? EMPTY_JSON_OBJECT);
     const verifiedParameters = assertDispatchedSelectorParameters({
       argumentsJson: userArgumentsJson,
       dispatchedParameters: call.parameters,
@@ -735,42 +670,22 @@ async function handleCallCellInvocation(handler, envelope) {
       statement: route.statement,
     });
     assertHandlerInvocationParameterFence(
-      handler,
-      securityContext,
-      invocation,
-      route,
-      userArgumentsJson,
-      verifiedParameters,
-    );
+      handler, securityContext, invocation, route, userArgumentsJson, verifiedParameters);
     const {batch, pageMeta} = await resolveRunInputBatch(
-      handler,
-      payload,
-      route,
-      invocation,
-      verifiedParameters.boundParameters,
-    );
+      handler, payload, route, invocation, verifiedParameters.boundParameters);
     const invokeCall = stampPagedCallArguments(admittedCall, pageMeta);
     invocationStarted = true;
     const result = await handler.serviceRuntimeLifecycle.invoke(
       localReplica.replicaHandle,
       buildCallCellInvocation(
-        handler,
-        invokeCall,
-        batch,
-        partials,
-        route,
-        invocation,
-        securityContext,
-        payload?.partitionId ?? null,
+        handler, invokeCall, batch, partials, route, invocation,
+        securityContext, payload?.partitionId ?? null,
       ),
     );
     return buildSuccessfulInvocationResponse(result, route, pageMeta);
   } catch (error) {
     return buildInvocationFailure(error, {
-      invoked: resolveInvocationFailureStarted(
-        error,
-        invocationStarted,
-      ),
+      invoked: resolveInvocationFailureStarted(error, invocationStarted),
     });
   }
 }

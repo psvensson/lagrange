@@ -4,10 +4,9 @@
  * streaming chunk generator owner (Quest Q2).
  */
 import {createHash} from 'node:crypto';
-import {compileScenarioBRiskDecisionService} from '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
 import {
-  canonicalJson, deriveTenantPackageId, sha256Json,
-} from '../../../src/control-plane/owners/service-install-catalog-contract.js';
+  deployAndAwaitLagrangeHttpServices,
+} from '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
@@ -662,7 +661,12 @@ function buildLagrangeHttpDecisionBody(cleanReq) {
   };
 }
 
-function buildLagrangeHttpServiceResponse(parsed, startedAtMs, endedAtMs, registration, req) {
+function buildLagrangeHttpServiceResponse(
+  parsed, startedAtMs, endedAtMs, registration, req, responseHeaders = null,
+) {
+  const rawTraceHeader = responseHeaders?.['x-lagrange-nested-trace'] ?? null;
+  const parsedNestedTrace = typeof rawTraceHeader === 'string' && rawTraceHeader.length > 0 ?
+    JSON.parse(rawTraceHeader) : null;
   const stageKeys = Object.keys(parsed.stageDigests || {});
   const totalStageCount = typeof parsed.visitedStageCount === 'number' &&
       parsed.visitedStageCount > stageKeys.length ?
@@ -690,87 +694,23 @@ function buildLagrangeHttpServiceResponse(parsed, startedAtMs, endedAtMs, regist
     executedProductStatementsCount: 1,
     executionMode: 'colocated-compute-service',
     fanOutConcurrent: overlappingExecutionProven, fanOutMaxInFlight,
+    ...(parsedNestedTrace ? {nestedTrace: parsedNestedTrace} : {}),
     overlappingExecutionProven,
     servicesInvoked: arrayMap(stageKeys, (s) => `${s}-risk`),
     stageExecutions: stageSpans, stageSpans,
   });
   const out = {...parsed};
+  const discoveredChildren = Array.isArray(parsed.discoveredChildren) ?
+    parsed.discoveredChildren :
+    (Array.isArray(parsed.execution?.discoveredChildren) ?
+      parsed.execution.discoveredChildren : undefined);
   Object.defineProperties(out, {
+    ...(discoveredChildren ?
+      {discoveredChildren: {enumerable: false, value: discoveredChildren}} : {}),
     executionMetadata: {enumerable: false, value: meta},
     executionProvenance: {enumerable: false, value: meta},
   });
   return objectFreeze(out);
-}
-
-const LAGRANGE_DEPLOY_SERVICE_ORDER = objectFreeze([
-  'related-account-risk', 'device-risk', 'merchant-risk', 'account-risk',
-]);
-
-async function deployLagrangeServicePackageOverPgWire(
-  executeSql, extractRowsArray, compiled, serviceName,
-) {
-  const pkg = compiled.packages[serviceName];
-  const manifest = pkg.records.manifest;
-  const componentBytes = Buffer.from(compiled.componentBytes);
-  const payloadDigest = `sha256:${createHash('sha256').update(componentBytes).digest('hex')}`;
-  const manifestDigest = sha256Json(canonicalJson(manifest));
-  await executeSql('PUBLISH SERVICE ARTIFACT $1', [JSON.stringify({
-    artifact_digest: compiled.artifactDigest, bytes: componentBytes.toString('base64'),
-    manifest, media_type: manifest.artifact?.media_type || 'application/wasm',
-    payload_digest: payloadDigest, total_size: componentBytes.byteLength,
-  })]);
-  const installed = await executeSql('INSTALL SERVICE $1', [JSON.stringify({
-    config: {}, idempotency_key: `scenario-b-install-${serviceName}`, manifest,
-  })]);
-  const packageId = extractRowsArray(installed)[0]?.package_id ||
-    deriveTenantPackageId(manifest, 'default');
-  for (const binding of pkg.records.bindings) {
-    await executeSql('CREATE BINDING $1', [JSON.stringify({
-      budgets: binding.budgets, name: binding.name,
-      schema_version: binding.schema_version, source: binding.source,
-      target: {...binding.target, package_id: packageId},
-    })]);
-  }
-  const policied = new Set();
-  for (const policy of pkg.records.accessPolicies) {
-    await executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify(policy)]);
-    policied.add(policy.binding_name);
-  }
-  for (const binding of pkg.records.bindings) {
-    if (binding.source?.kind === 'request' && !policied.has(binding.name)) {
-      await executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
-        binding_name: binding.name, calls: [], schema_version: 2, tables: [],
-      })]);
-    }
-  }
-  return {artifactDigest: compiled.artifactDigest, manifestDigest, packageId, serviceName};
-}
-
-async function deployAndAwaitLagrangeHttpServices(
-  executeSql, extractRowsArray, createTypedError, httpClients,
-) {
-  try {
-    const compiled = await compileScenarioBRiskDecisionService();
-    let accountRegistration = null;
-    for (const serviceName of LAGRANGE_DEPLOY_SERVICE_ORDER) {
-      const reg = await deployLagrangeServicePackageOverPgWire(
-        executeSql, extractRowsArray, compiled, serviceName,
-      );
-      if (serviceName === 'account-risk') accountRegistration = reg;
-    }
-    for (const httpClient of httpClients) {
-      const res = await httpClient.getJson('/risk/health');
-      if (res?.json?.ok !== true) {
-        throw new Error(`Unhealthy /risk/health response: ${JSON.stringify(res?.json)}`);
-      }
-    }
-    return accountRegistration;
-  } catch (err) {
-    throw createTypedError(
-      'COMPILED_RISK_SERVICE_MISSING',
-      `Lagrange compiled service deployment / HTTP health check failed: ${String(err?.message || err)}`,
-    );
-  }
 }
 
 export {

@@ -1,5 +1,7 @@
 import {TABLES} from '../../constants/index.js';
 import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
   readAuthoritativeControlPlaneRows,
 } from '../control-plane-system-table-gateway.js';
 import {
@@ -194,7 +196,13 @@ class ServiceInstallCatalogOwner {
   }
 
   async readRow(owner, primaryKey, primaryKeyField) {
-    const row = await owner.readByPrimaryKey(primaryKey);
+    const readMode =
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+        .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC;
+    const row = await owner.readByPrimaryKey(primaryKey, {
+      authoritativeReadMode: readMode,
+      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
+    });
     if (row === null) return null;
     if (!isPlainObject(row) || row[primaryKeyField] !== primaryKey) {
       fail(SERVICE_INSTALL_CATALOG_ERROR_CODE.CORRUPT_RECORD,
@@ -205,12 +213,14 @@ class ServiceInstallCatalogOwner {
   }
 
   async readInstallationByOperationId(operationId) {
+    const readMode =
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+        .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC;
+    const leaderMode = CONTROL_PLANE_READ_LEADER_MODE.PREFERRED;
     const result = await readAuthoritativeControlPlaneRows(
-      this.installationRows.requireGateway(),
-      TABLES.SERVICE_INSTALLATIONS,
-      'SELECT * FROM service_installations WHERE operation_id = ?',
-      [operationId],
-      {owner: this.getOwnerName()},
+      this.installationRows.requireGateway(), TABLES.SERVICE_INSTALLATIONS,
+      'SELECT * FROM service_installations WHERE operation_id = ?', [operationId],
+      {authoritativeReadMode: readMode, leaderMode, owner: this.getOwnerName()},
     );
     if (result?.success === false) {
       fail(SERVICE_INSTALL_CATALOG_ERROR_CODE.CORRUPT_RECORD,
@@ -300,12 +310,14 @@ class ServiceInstallCatalogOwner {
     const digest = requireDigest(
       artifactDigest, SERVICE_INSTALL_CATALOG_PATH.ARTIFACT_DIGEST);
     const eligible = requireEligiblePackageIds(eligiblePackageIds);
+    const readMode =
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+        .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC;
+    const leaderMode = CONTROL_PLANE_READ_LEADER_MODE.PREFERRED;
     const result = await readAuthoritativeControlPlaneRows(
-      this.packageRows.requireGateway(),
-      TABLES.SERVICE_PACKAGES,
-      'SELECT * FROM service_packages WHERE artifact_digest = ?',
-      [digest],
-      {owner: this.getOwnerName()},
+      this.packageRows.requireGateway(), TABLES.SERVICE_PACKAGES,
+      'SELECT * FROM service_packages WHERE artifact_digest = ?', [digest],
+      {authoritativeReadMode: readMode, leaderMode, owner: this.getOwnerName()},
     );
     if (result?.success === false) {
       fail(SERVICE_INSTALL_CATALOG_ERROR_CODE.CORRUPT_RECORD,
@@ -766,19 +778,13 @@ class ServiceInstallCatalogOwner {
       assertInstallationRecord(concurrent);
       if (concurrent.rollout_state === SERVICE_INSTALL_ROLLOUT_STATE.FAILED &&
           concurrent.latest_failure_id === request.failureId) {
-        return deepFreeze({
-          failure,
-          installation: projectInstallation(concurrent),
-        });
+        return deepFreeze({failure, installation: projectInstallation(concurrent)});
       }
       fail(SERVICE_INSTALL_CATALOG_ERROR_CODE.CONCURRENT_MODIFICATION,
         SERVICE_INSTALL_CATALOG_PATH.FAILURE_INSTALLATION_ID,
         SERVICE_INSTALL_CATALOG_MESSAGE.CONCURRENT_INSTALLATION_UPDATE);
     }
-    return deepFreeze({
-      failure,
-      installation: projectInstallation(updated),
-    });
+    return deepFreeze({failure, installation: projectInstallation(updated)});
   }
 }
 

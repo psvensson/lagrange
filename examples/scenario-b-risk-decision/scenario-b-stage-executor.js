@@ -24,7 +24,6 @@ import {
   executePagedShardSlot,
 } from '../../src/service/call-shard-paged-execution.js';
 import {
-  SCENARIO_B_RISK_CALL_BINDINGS,
   STAGE_DESCRIPTOR_BY_BINDING,
   STAGE_PARTIAL_SCHEMA,
 } from './scenario-b-service-compiler.js';
@@ -32,12 +31,6 @@ import {
 const RUN_EXPORT = 'run';
 const REDUCE_EXPORT = 'reduce';
 const DEFAULT_PAGE_BYTE_BOUND = 65536;
-const STAGE_PRIORITY = Object.freeze({
-  'account': 0,
-  'merchant': 1,
-  'device': 2,
-  'related-account': 3,
-});
 
 function validateAndCollectEmittedPartials(rawPartials, collectedPartials) {
   const slotPartials = [];
@@ -69,6 +62,7 @@ function assertStageStorageCollaborators(readViewManager, shardPartitionServices
 
 async function executeSingleShardPagedSlot({
   argumentsJson,
+  bindingCallDelegate = null,
   boundParams,
   callContextBag,
   callRuntime,
@@ -129,7 +123,11 @@ async function executeSingleShardPagedSlot({
           () => [],
           () => {},
           () => {},
-          {callContext: callContextBag, exportName: RUN_EXPORT},
+          {
+            ...(typeof bindingCallDelegate === 'function' ? {bindingCallDelegate} : {}),
+            callContext: callContextBag,
+            exportName: RUN_EXPORT,
+          },
         );
         const slotPartials = validateAndCollectEmittedPartials(
           runOut.partials,
@@ -171,6 +169,7 @@ async function executeSingleShardPagedSlot({
 
 async function executeSqliteShardsPagedStage({
   argumentsJson,
+  bindingCallDelegate = null,
   boundParams,
   callContextBag,
   callRuntime,
@@ -198,6 +197,7 @@ async function executeSqliteShardsPagedStage({
     const slotInvocationId = `${invocationId}-s${s + 1}`;
     const slotOutcome = await executeSingleShardPagedSlot({
       argumentsJson,
+      bindingCallDelegate,
       boundParams,
       callContextBag,
       callRuntime,
@@ -242,108 +242,9 @@ async function resolveStageReducedResultString({
   return typeof rawReduced === 'string' ? rawReduced : JSON.stringify(rawReduced);
 }
 
-function shouldNestedStagePropagate(stageName, scoreBps) {
-  if (stageName === 'account') return scoreBps >= 1000;
-  if (stageName === 'merchant') return scoreBps >= 2000;
-  if (stageName === 'device') return scoreBps >= 1800;
-  if (stageName === 'related-account') return scoreBps >= 2000;
-  return false;
-}
-
-function parseDiscoveredLinkToken(token) {
-  const idx = typeof token === 'string' ? token.indexOf(':') : -1;
-  if (idx <= 0 || idx >= token.length - 1) return null;
-  const stageName = token.slice(0, idx);
-  const entityId = token.slice(idx + 1);
-  if (STAGE_PRIORITY[stageName] === undefined) return null;
-  return {entityId, stageName, token: `${stageName}:${entityId}`};
-}
-
-function sortDiscoveredTokens(tokens) {
-  const map = new Map();
-  for (const raw of tokens || []) {
-    const parsed = parseDiscoveredLinkToken(raw);
-    if (parsed && !map.has(parsed.token)) map.set(parsed.token, parsed);
-  }
-  const list = [...map.values()];
-  list.sort((a, b) => {
-    const diff = STAGE_PRIORITY[a.stageName] - STAGE_PRIORITY[b.stageName];
-    return diff !== 0 ? diff : (a.entityId < b.entityId ? -1 : (a.entityId > b.entityId ? 1 : 0));
-  });
-  return list;
-}
-
-function admitNestedChildBranches({
-  activeAncestors,
-  depth,
-  discoveredLinks,
-  entityId,
-  investigationState,
-  scoreBps,
-  stageName,
-}) {
-  if (!shouldNestedStagePropagate(stageName, scoreBps)) return [];
-  const sorted = sortDiscoveredTokens(discoveredLinks);
-  const childDepth = depth + 1;
-  const admitted = [];
-  let stageChildCount = 0;
-
-  for (const item of sorted) {
-    const edge = {
-      childEntityId: item.entityId,
-      childStage: item.stageName,
-      depth: childDepth,
-      parentEntityId: entityId,
-      parentStage: stageName,
-    };
-    if (activeAncestors.has(item.token)) {
-      investigationState.cycleRefusedCount += 1;
-      continue;
-    }
-    if (investigationState.visitedEntityKeys.has(item.token)) {
-      investigationState.deduplicatedBranchCount += 1;
-      continue;
-    }
-    if (childDepth > investigationState.stageDepthCap ||
-        stageChildCount >= investigationState.maxChildCallsPerStage ||
-        investigationState.totalChildCallsIssued >= investigationState.maxTotalChildCalls) {
-      investigationState.budgetPrunedCount += 1;
-      continue;
-    }
-    investigationState.visitedEntityKeys.add(item.token);
-    stageChildCount += 1;
-    investigationState.totalChildCallsIssued += 1;
-    if (childDepth > investigationState.maxObservedDepth) {
-      investigationState.maxObservedDepth = childDepth;
-    }
-    admitted.push(edge);
-  }
-  if (admitted.length > investigationState.fanOutMaxInFlight) {
-    investigationState.fanOutMaxInFlight = admitted.length;
-  }
-  return admitted;
-}
-
-function createInvestigationState(rootAccountId, profileConfig = {}) {
-  const maxInvestigationDepth = Number(profileConfig.maxInvestigationDepth ?? 3);
-  return {
-    budgetPrunedCount: 0,
-    cycleRefusedCount: 0,
-    deduplicatedBranchCount: 0,
-    discoveredChildren: [],
-    fanOutMaxInFlight: 1,
-    maxChildCallsPerStage: Number(profileConfig.maxChildCallsPerStage ?? 4),
-    maxObservedDepth: 1,
-    maxTotalChildCalls: Number(profileConfig.maxTotalChildCalls ?? 12),
-    stageDepthCap: maxInvestigationDepth <= 3 ? 4 : maxInvestigationDepth,
-    stages: [],
-    totalChildCallsIssued: 0,
-    visitedEntityKeys: new Set([`account:${rootAccountId}`]),
-  };
-}
-
 async function executeSingleWasmStageScan({
   argumentsJson,
+  bindingCallDelegate = null,
   callRuntime,
   callServiceId,
   depth = 1,
@@ -371,17 +272,19 @@ async function executeSingleWasmStageScan({
   });
   const boundParams = normalizedParams.boundParameters;
   const entityId = boundParams[0]?.value ?? rawArgs[descriptor.entityIdField];
+  const allowNested = typeof bindingCallDelegate === 'function';
   const callContextBag = {
     emitBudget: 64,
     emitBufferBytes: DEFAULT_PAGE_BYTE_BOUND,
-    nestedCallBudget: 16,
-    onCallBounded: true,
+    nestedCallBudget: allowNested ? 16 : 0,
+    onCallBounded: allowNested,
   };
   const collectedPartials = [];
   const partitionsExecuted = [];
 
   const stageOutcome = await executeSqliteShardsPagedStage({
     argumentsJson,
+    bindingCallDelegate,
     boundParams,
     callContextBag,
     callRuntime,
@@ -435,86 +338,6 @@ async function executeSingleWasmStageScan({
   };
 }
 
-async function expandNestedPartitionCellTree({
-  activeAncestors,
-  callRuntime,
-  currentScan,
-  depth,
-  descriptor,
-  investigationState,
-  invocationId,
-  pageRowBound,
-  readViewManager,
-  resolveServiceIdForDescriptor,
-  shardPartitionServices,
-  stageBarrierDelayMs,
-  stageExecutions,
-}) {
-  const admitted = admitNestedChildBranches({
-    activeAncestors,
-    depth,
-    discoveredLinks: currentScan.reducedStage.discoveredLinks,
-    entityId: currentScan.entityId,
-    investigationState,
-    scoreBps: currentScan.reducedStage.scoreBps,
-    stageName: descriptor.stageName,
-  });
-  const scannedChildren = [];
-  for (let idx = 0; idx < admitted.length; idx += 1) {
-    const edge = admitted[idx];
-    const bindingName = SCENARIO_B_RISK_CALL_BINDINGS[edge.childStage];
-    const childDescriptor = STAGE_DESCRIPTOR_BY_BINDING[bindingName];
-    const childArgsJson = JSON.stringify({[childDescriptor.entityIdField]: edge.childEntityId});
-    const childInvId = `${invocationId}#nested-${edge.depth}-${idx + 1}`;
-    const childServiceId = typeof resolveServiceIdForDescriptor === 'function' ?
-      resolveServiceIdForDescriptor(childDescriptor, idx) :
-      childDescriptor.callServiceId;
-    const scanOut = await executeSingleWasmStageScan({
-      argumentsJson: childArgsJson,
-      callRuntime,
-      callServiceId: childServiceId,
-      depth: edge.depth,
-      descriptor: childDescriptor,
-      invocationId: childInvId,
-      originCellWorld: 'call-cell',
-      pageRowBound,
-      parentEntityId: currentScan.entityId,
-      parentInvocationId: invocationId,
-      parentStage: descriptor.stageName,
-      readViewManager,
-      shardPartitionServices,
-      slotIndex: idx,
-      stageBarrierDelayMs,
-    });
-    scannedChildren.push({childDescriptor, childInvId, edge, scanOut});
-  }
-  for (const {childDescriptor, childInvId, edge, scanOut} of scannedChildren) {
-    stageExecutions.push(scanOut.executionRecord);
-    investigationState.stages.push(scanOut.reducedStage);
-    investigationState.discoveredChildren.push(Object.freeze({
-      ...edge,
-      stageDigest: scanOut.reducedStage.stageDigest,
-    }));
-    const nextAncestors = new Set(activeAncestors);
-    nextAncestors.add(`${edge.childStage}:${edge.childEntityId}`);
-    await expandNestedPartitionCellTree({
-      activeAncestors: nextAncestors,
-      callRuntime,
-      currentScan: scanOut,
-      depth: edge.depth,
-      descriptor: childDescriptor,
-      investigationState,
-      invocationId: childInvId,
-      pageRowBound,
-      readViewManager,
-      resolveServiceIdForDescriptor,
-      shardPartitionServices,
-      stageBarrierDelayMs,
-      stageExecutions,
-    });
-  }
-}
-
 async function executePagedStageCall({
   argumentsJson,
   callRuntime,
@@ -523,7 +346,6 @@ async function executePagedStageCall({
   enableNestedInvestigation = false,
   invocationId,
   pageRowBound,
-  profileConfig = {},
   readViewManager,
   resolveServiceIdForDescriptor = null,
   shardPartitionServices,
@@ -531,8 +353,43 @@ async function executePagedStageCall({
   stageBarrierDelayMs,
   stageExecutions,
 }) {
+  const childExecutions = [];
+  let childSeq = 0;
+  const bindingCallDelegate =
+    enableNestedInvestigation && descriptor.stageName === 'account' ?
+      async ({argumentsJson: childArgsJson, name}) => {
+        const childDesc = STAGE_DESCRIPTOR_BY_BINDING[name];
+        if (!childDesc) {
+          throw new Error(`Unknown Scenario B nested call target: ${name}`);
+        }
+        childSeq += 1;
+        const childServiceId = typeof resolveServiceIdForDescriptor === 'function' ?
+          resolveServiceIdForDescriptor(childDesc) :
+          childDesc.callServiceId;
+        const childScan = await executeSingleWasmStageScan({
+          argumentsJson: childArgsJson,
+          bindingCallDelegate: null,
+          callRuntime,
+          callServiceId: childServiceId,
+          depth: 2,
+          descriptor: childDesc,
+          invocationId: `${invocationId}#call-${childSeq}`,
+          originCellWorld: 'call-cell',
+          pageRowBound,
+          parentInvocationId: invocationId,
+          readViewManager,
+          shardPartitionServices,
+          slotIndex: (childSeq - 1) % 4,
+          stageBarrierDelayMs,
+        });
+        childExecutions.push(childScan.executionRecord);
+        return childScan.resultString;
+      } :
+      null;
+
   const rootScan = await executeSingleWasmStageScan({
     argumentsJson,
+    bindingCallDelegate,
     callRuntime,
     callServiceId,
     depth: 1,
@@ -546,40 +403,20 @@ async function executePagedStageCall({
     stageBarrierDelayMs,
   });
   stageExecutions.push(rootScan.executionRecord);
-  if (!enableNestedInvestigation || descriptor.stageName !== 'account') {
-    return rootScan.resultString;
+  const discoveredEdges = rootScan.reducedStage?.nestedInvestigation?.discoveredChildren || [];
+  for (let i = 0; i < childExecutions.length; i += 1) {
+    const rec = childExecutions[i];
+    const edge = discoveredEdges[i] || null;
+    stageExecutions.push(Object.freeze({
+      ...rec,
+      ...(edge ? {
+        depth: edge.depth,
+        parentEntityId: edge.parentEntityId,
+        parentStage: edge.parentStage,
+      } : {}),
+    }));
   }
-
-  const investigationState = createInvestigationState(rootScan.entityId, profileConfig);
-  investigationState.stages.push(rootScan.reducedStage);
-  await expandNestedPartitionCellTree({
-    activeAncestors: new Set([`account:${rootScan.entityId}`]),
-    callRuntime,
-    currentScan: rootScan,
-    depth: 1,
-    descriptor,
-    investigationState,
-    invocationId,
-    pageRowBound,
-    readViewManager,
-    resolveServiceIdForDescriptor,
-    shardPartitionServices,
-    stageBarrierDelayMs,
-    stageExecutions,
-  });
-
-  return JSON.stringify({
-    ...rootScan.reducedStage,
-    nestedInvestigation: {
-      budgetPrunedCount: investigationState.budgetPrunedCount,
-      cycleRefusedCount: investigationState.cycleRefusedCount,
-      deduplicatedBranchCount: investigationState.deduplicatedBranchCount,
-      discoveredChildren: investigationState.discoveredChildren,
-      fanOutMaxInFlight: investigationState.fanOutMaxInFlight,
-      maxObservedDepth: investigationState.maxObservedDepth,
-      stages: investigationState.stages,
-    },
-  });
+  return rootScan.resultString;
 }
 
 export {

@@ -496,6 +496,7 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
       this.getAuthoritativeControlPlaneView();
     if (
       !rawSql ||
+      queryOptions?.preferLeader === true ||
       !this.isSystemTable(tableName) ||
       !authoritativeControlPlaneView ||
       (Array.isArray(ast?.joins) && ast.joins.length > 0)

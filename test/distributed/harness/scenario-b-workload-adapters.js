@@ -506,6 +506,7 @@ function resolveHttpTargets(endpoint, credentials, httpEndpoint, httpEndpoints) 
   return arrayMap(rawList, (ep) => ({
     host: ep.host || endpoint.host,
     port: Number.isInteger(ep.port) ? ep.port : 8080,
+    timeoutMs: 120000,
     user: credentials?.user || 'bench',
     password: credentials?.password ?? 'bench',
     logicalEndpoint: `${endpoint.host}:${endpoint.port}`,
@@ -699,7 +700,7 @@ async function createScenarioBTargetAdapter({
           );
           const endedAtMs = performance.now();
           return buildLagrangeHttpServiceResponse(
-            res.json, startedAtMs, endedAtMs, registration, cleanReq,
+            res.json, startedAtMs, endedAtMs, registration, cleanReq, res.headers,
           );
         };
       }

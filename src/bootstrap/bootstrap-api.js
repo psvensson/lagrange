@@ -34,6 +34,9 @@ import {
   BOOTSTRAP_API_LOG_MSG,
   BOOTSTRAP_API_SUBSYSTEM,
 } from './bootstrap-api-constants.js';
+
+// ends-on: request cell HTTP response
+const DEFAULT_REQUEST_CELL_DEADLINE_MS = 90_000;
 import {
   LifecycleController,
 } from './lifecycle-controller.js';
@@ -223,7 +226,8 @@ class BootstrapAPI {
       createRequestCellRoutingSurface({
         authenticateRequest: options.requestCellAuthenticateRequest,
         authorize: options.requestCellAuthorize,
-        deadlineMs: options.requestCellDeadlineMs,
+        deadlineMs: options.requestCellDeadlineMs ??
+          DEFAULT_REQUEST_CELL_DEADLINE_MS,
         env: options.requestCellEnv,
         logger: this.logger,
         maxAttempts: options.requestCellMaxAttempts,

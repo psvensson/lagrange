@@ -11,6 +11,7 @@ import {
   composeCampaignHarnessIdentity,
   composeRunHarnessIdentity,
 } from '../comparative-benchmark-harness-identity.js';
+import {BENCHMARK_SCENARIO} from '../raw-observation-record.js';
 import {benchmarkDriverSourceIdentity} from '../real-product-workload-drivers.js';
 
 const COMMIT = 'a'.repeat(40);
@@ -41,4 +42,33 @@ test('a run harness keeps the header\'s commit and checkout state, the reported 
   assert.deepEqual(unreached.adapterIds, [BENCHMARK_SCENARIO_A_ADAPTER_ID.lagrange]);
   await assert.rejects(composeCampaignHarnessIdentity({gitCommit: '', checkoutDirty: false,
     systems: ['lagrange']}));
+});
+
+test('Scenario A targets overlapping Scenario B target IDs keep Scenario A adapters; ' +
+  'explicit Scenario B emits Scenario B adapters', async () => {
+  const scenA = await composeCampaignHarnessIdentity({
+    gitCommit: COMMIT, checkoutDirty: false, scenario: BENCHMARK_SCENARIO.A,
+    systems: ['lagrange', 'tidb-tikv', 'postgresql'],
+    targets: ['lagrange', 'tidb-tikv', 'postgresql'],
+  });
+  assert.deepEqual(scenA.adapterIds,
+    [...Object.values(BENCHMARK_SCENARIO_A_ADAPTER_ID)].sort());
+
+  const scenAOmitted = await composeCampaignHarnessIdentity({
+    gitCommit: COMMIT, checkoutDirty: false,
+    systems: ['lagrange', 'tidb-tikv', 'postgresql'],
+    targets: ['lagrange', 'tidb-tikv', 'postgresql'],
+  });
+  assert.deepEqual(scenAOmitted.adapterIds,
+    [...Object.values(BENCHMARK_SCENARIO_A_ADAPTER_ID)].sort());
+
+  const scenB = await composeCampaignHarnessIdentity({
+    gitCommit: COMMIT, checkoutDirty: false, scenario: BENCHMARK_SCENARIO.B,
+    systems: ['lagrange', 'tidb-tikv'],
+    targets: ['lagrange', 'tidb-tikv'],
+  });
+  assert.deepEqual(scenB.adapterIds, [
+    'lagrange-colocated-wasm-risk-service-adapter',
+    'tidb-sql-pushdown-app-coordinator-adapter',
+  ]);
 });

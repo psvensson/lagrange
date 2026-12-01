@@ -28,6 +28,7 @@ const REQUEST_CELL_RUNTIME_MESSAGE = Object.freeze({
 
 const FETCH_HANDLER_ID = 'fetch';
 const UNFINISHED_CHILD_WORK_CODE = 'unfinished_child_work';
+const TARGET_UNAVAILABLE_CODE = 'target_unavailable';
 const REQUEST_CELL_DEADLINE_WAIT = Object.freeze({
   wait: 'Request Cell invocation deadlineMs',
   awaited: 'Request Cell invocation reached its local actual before its deadline',
@@ -67,11 +68,19 @@ function valueOrFallback(value, fallback) {
   return value === undefined ? fallback : value;
 }
 
+function isTransientTargetUnavailable(error) {
+  return error?.code === TARGET_UNAVAILABLE_CODE ||
+    error?.cause?.code === TARGET_UNAVAILABLE_CODE;
+}
+
 function resolveFailureCode(error, routingError, overrides) {
   if (overrides.code !== undefined) return overrides.code;
   if (routingError.code !== undefined) return routingError.code;
   if (error?.code === UNFINISHED_CHILD_WORK_CODE) {
     return UNFINISHED_CHILD_WORK_CODE;
+  }
+  if (isTransientTargetUnavailable(error)) {
+    return REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE;
   }
   return REQUEST_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED;
 }
@@ -80,6 +89,9 @@ function buildInvocationFailure(error, overrides = {}) {
   const routingError = error instanceof RequestCellRoutingError ?
     error :
     {};
+  const defaultClassification = isTransientTargetUnavailable(error) ?
+    REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE :
+    REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL;
   return {
     handlerProcessed: true,
     invocationOutcome: {
@@ -87,7 +99,7 @@ function buildInvocationFailure(error, overrides = {}) {
         overrides.classification,
         valueOrFallback(
           routingError.classification,
-          REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+          defaultClassification,
         ),
       ),
       code: resolveFailureCode(error, routingError, overrides),
@@ -280,7 +292,9 @@ function buildRequestCellInvocation(
     // consumers.
     securityContext,
     semanticIntentDigest: invocation.semanticIntentDigest || null,
-    signal: invocation.signal || null,
+    signal: invocation.signal instanceof globalThis.AbortSignal ?
+      invocation.signal :
+      null,
     tenantId: securityContext.tenantId,
   };
 }

@@ -165,7 +165,7 @@ function isPassthroughHostCallError(error) {
 }
 
 function logDelegatedFailure(logger, callChain, error) {
-  logger?.debug?.(REQUEST_CALL_BRIDGE_DELEGATED_FAILURE_LOG, {
+  logger?.warn?.(REQUEST_CALL_BRIDGE_DELEGATED_FAILURE_LOG, {
     callChain,
     code: error ? error.code : undefined,
     message: error ? error.message : undefined,

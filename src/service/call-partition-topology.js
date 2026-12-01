@@ -108,7 +108,9 @@ function createCallPartitionTopology(options = {}) {
       hostNodeId: hostCandidate.nodeId,
       partitionId,
       partitionReplicaId: hostCandidate.replicaId ?? null,
-      partitionState: partitionRow.state ?? PARTITION_STATE_NORMAL,
+      partitionState: String(
+        partitionRow.state ?? PARTITION_STATE_NORMAL,
+      ).trim().toUpperCase(),
       partitionVersion: partitionRow.partition_version ?? 1,
     });
   }

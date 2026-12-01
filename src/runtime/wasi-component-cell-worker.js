@@ -112,6 +112,7 @@ let currentTableReads = null;
 let currentTables = null;
 let currentCallContext = null;
 let currentBindingCallBridge = null;
+let lastBridgeError = null;
 
 function recordPolicyError(code, message) {
   const error = new ComponentPolicyError(code, message);
@@ -270,7 +271,14 @@ function invokeBindingCallBridge(name, argumentsJson) {
       BRIDGE_UNAVAILABLE_MESSAGE,
     );
   }
-  return currentBindingCallBridge(name, argumentsJson);
+  try {
+    const result = currentBindingCallBridge(name, argumentsJson);
+    lastBridgeError = null;
+    return result;
+  } catch (error) {
+    lastBridgeError = extractHostCallFailureDetails(error);
+    throw error;
+  }
 }
 
 // Request invocation mode: the full `lagrange:cell/context` surface is
@@ -429,16 +437,20 @@ function buildWorkerInvocationFailure(error, message) {
   const effectiveError = currentPolicyError || error;
   const contextBudgetExceeded =
     effectiveError instanceof RequestCellTableReadBoundError;
+  const reportedError =
+    currentPolicyError === null && !effectiveError?.code && lastBridgeError ?
+      lastBridgeError :
+      effectiveError;
   return {
     error: {
       code: contextBudgetExceeded ?
         WORKER_ERROR_CODE.BUDGET_EXHAUSTED :
-        effectiveError.code || WORKER_ERROR_CODE.INVOCATION_FAILED,
+        (reportedError.code || WORKER_ERROR_CODE.INVOCATION_FAILED),
       message: contextBudgetExceeded ?
         `Binding ${CONTEXT_BUDGET_FIELD} budget exhausted (` +
           `${requestCellTableIndexEstimatedBytes(effectiveError.actualRows)} > ` +
           `${workerData.contextBytes})` :
-        effectiveError.message,
+        reportedError.message,
     },
     id: message.id,
     type: WORKER_MESSAGE.INVOKE_RESULT,
@@ -469,6 +481,7 @@ async function invoke(message) {
   currentEffects = [];
   currentEffectBytes = 0;
   currentPolicyError = null;
+  lastBridgeError = null;
   try {
     currentTableReads = indexRequestCellTableReads(
       message.tableReads,
@@ -495,6 +508,7 @@ async function invoke(message) {
     currentEffects = null;
     currentEffectBytes = 0;
     currentPolicyError = null;
+    lastBridgeError = null;
     currentTableReads = null;
     currentTables = null;
     currentCallContext = null;

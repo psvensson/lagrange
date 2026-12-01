@@ -889,7 +889,7 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
       // After the canonical load: every partition of every canonical table
       // routable and replicated, or a typed readiness exhaustion.
       observePlacement: async ({signal: callSignal, deadlineAtMs: callDeadlineAtMs,
-        deadlineMs: callDeadlineMs} = {}) => {
+        deadlineMs: callDeadlineMs, requiredTables = null} = {}) => {
         const win = resolveOperationWindow({
           clock: ctx.now,
           defaultDeadlineMs: DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS,
@@ -904,13 +904,16 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
           deadlineMs: win.deadlineMs,
           budget: {...ctx.budget, attempts: ROUTABLE_ATTEMPTS},
         };
+        const effectiveRequiredTables = Array.isArray(requiredTables) && requiredTables.length > 0 ?
+          requiredTables :
+          arrayMap(CANONICAL_TABLES, (table) => table.name);
         try {
           const routable = await clusterReady(
             routableCtx,
             'lagrange-canonical-tables-routable',
             postQuery,
             nodeRoles,
-            arrayMap(CANONICAL_TABLES, (table) => table.name),
+            effectiveRequiredTables,
           );
           const partitionsAnswer = await readPartitions(routableCtx, roles[0].address);
           return {

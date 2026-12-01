@@ -357,6 +357,7 @@ function resolveEffectIdentityFields(operation, prov, adapter) {
 
 function buildScenarioBEffectSummary(operation, response, adapter, registry) {
   const prov = response.executionProvenance || {};
+  const nestedTrace = response.executionMetadata?.nestedTrace ?? null;
   const serializedResponseBytes = Buffer.byteLength(JSON.stringify(response), 'utf8');
   return objectFreeze({
     requestId: response.requestId,
@@ -373,6 +374,7 @@ function buildScenarioBEffectSummary(operation, response, adapter, registry) {
     fanOutConcurrent: Boolean(prov.fanOutConcurrent === true),
     stageSpans: Array.isArray(prov.stageSpans) ? prov.stageSpans : [],
     preloadVerified: Boolean(prov.preloadVerified === true),
+    ...(nestedTrace ? {nestedTrace} : {}),
     ...optionalCompiledServiceFields(prov),
     ...resolveEffectDriverProvenance(registry, prov),
   });

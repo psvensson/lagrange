@@ -29,6 +29,8 @@ import {
   BENCHMARK_DISPATCH_STATUS,
   BENCHMARK_PROFILE_CLASS,
 } from './benchmark-workload-dispatch.js';
+import {BENCHMARK_SCENARIO} from './raw-observation-record.js';
+import {TABLE_TO_DATASET_KEY} from './scenario-b-risk-oracle.js';
 import {
   arrayFilter,
   arrayIncludes,
@@ -120,8 +122,18 @@ function connectionOf(run, deployment) {
     throw deploymentFailure(DEPLOYMENT_FAILURE.WORKLOAD_FAILED,
       `deployment of ${run.targetId} carries no client credentials`);
   }
-  return run.system === 'tidb-tikv' ? {endpoint, databaseName: access.database} :
-    {endpoint, credentials: access};
+  if (run.system === 'tidb-tikv') return {endpoint, databaseName: access.database};
+  const isScenarioB = run.scenario === 'scenarioB' ||
+    run.scenario === 'tidb-distributed-risk-decision';
+  const lagrangeNodes = isScenarioB ?
+    arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node') : [];
+  const httpEndpoints = lagrangeNodes.length > 0 ?
+    arrayMap(lagrangeNodes, (r) => ({host: r.address || r.host, port: 8080})) : null;
+  return {
+    endpoint,
+    credentials: access,
+    ...(httpEndpoints ? {httpEndpoints} : {}),
+  };
 }
 
 function roleNodeIdOf(r, address, idx) {
@@ -555,12 +567,16 @@ function recordPlacementFailure(outcome, error, signal) {
 // Placement after the window, from the deployer's own observation; an unopened
 // or already-failed run (no window, or setup/workload failed) observes none.
 async function placementAfterWindow(deployment, outcome,
-  {signal = null, deadlineAtMs = null, unopened = false} = {}) {
+  {signal = null, deadlineAtMs = null, unopened = false, requiredTables = null} = {}) {
   if (!shouldObservePlacement(deployment, outcome, unopened)) {
     return null;
   }
   try {
-    return await deployment.operations.observePlacement({signal, deadlineAtMs});
+    return await deployment.operations.observePlacement({
+      signal,
+      deadlineAtMs,
+      ...(requiredTables ? {requiredTables} : {}),
+    });
   } catch (error) {
     recordPlacementFailure(outcome, error, signal);
     return null;
@@ -596,8 +612,10 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
     const record = await executedRecord(runWorkload, workloadRequestOf({run, manifest,
       deployment, evidenceDir: evidenceDirOf(run), setupFailure}), run, {signal, deadlineAtMs});
     const outcome = outcomeOf(record, manifest, deployment, unopened);
+    const requiredTables = run.scenario === BENCHMARK_SCENARIO.B ?
+      arrayMap(TABLE_TO_DATASET_KEY, ([tableName]) => tableName) : null;
     const placement = await placementAfterWindow(deployment, outcome,
-      {signal, deadlineAtMs, unopened});
+      {signal, deadlineAtMs, unopened, requiredTables});
     return {
       observations: record.observations,
       correctness: {...record.correctness, semanticGate},
@@ -613,6 +631,8 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
         productHosts, generator: record.loadGenerator}),
       ...(record.windowAlignedTelemetry ?
         {windowAlignedTelemetry: record.windowAlignedTelemetry} : {}),
+      ...(record.measurementProvenance ?
+        {measurementProvenance: record.measurementProvenance} : {}),
       cleanup: record.cleanup,
       events: [],
       failure: outcome.failure ?? null,

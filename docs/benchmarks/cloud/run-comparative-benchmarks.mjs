@@ -393,7 +393,9 @@ function harnessIdentity(manifest) {
   const git = (args) => String(execGit(args, {cwd: REPO_ROOT, encoding: 'utf8',
     bound: GIT_OUTPUT_BOUND.COMMAND})).trim();
   return composeCampaignHarnessIdentity({gitCommit: git(['rev-parse', 'HEAD']),
-    checkoutDirty: git(['status', '--porcelain']) !== '', systems: manifest.plan.systems});
+    checkoutDirty: git(['status', '--porcelain']) !== '',
+    scenario: manifest.runs?.[0]?.scenario ?? null,
+    systems: manifest.plan.systems, targets: manifest.targets});
 }
 
 async function runCampaign({opts, manifest, hosts, physicalExtras}) {

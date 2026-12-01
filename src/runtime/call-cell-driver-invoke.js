@@ -136,7 +136,7 @@ function buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded) {
       budgets.onCallBounded(name, argumentsJson);
     options.maxHostCalls = budgets.nestedCallBudget;
   }
-  if (invocation.signal) {
+  if (invocation.signal instanceof globalThis.AbortSignal) {
     options.signal = invocation.signal;
   }
   return options;

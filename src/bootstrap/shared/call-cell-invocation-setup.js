@@ -46,20 +46,20 @@ import {createRequestCellCallBridge} from
 
 const CALL_CELL_COORDINATION_SESSION = 'call-cell-reduce-coordination';
 const CALL_CELL_INVOCATION_DEFAULT = Object.freeze({
-  ACTIVATION_LEASE_MS: 60000,
+  ACTIVATION_LEASE_MS: 120000,
   BATCH_BYTE_BOUND: 8388608,
   BATCH_ROW_BOUND: 4096,
   // ends-on: the target cell answers the call
-  DEADLINE_MS: 30000,
+  DEADLINE_MS: 90000,
   EMIT_BUDGET: 64,
   // Policy-owned bound for concurrent partition-local shard runs per
   // invocation (brief §2: system policy, never caller-selected).
   MAX_CONCURRENT_SHARD_RUNS: 8,
-  NESTED_CALL_BUDGET: 1,
+  NESTED_CALL_BUDGET: 16,
   PARTIAL_BYTE_LIMIT: 16777216,
   PARTIAL_LIMIT: 1024,
   RECLAIM_RETENTION_MS: 600000,
-  REDUCE_LEASE_MS: 30000,
+  REDUCE_LEASE_MS: 90000,
   SLOT_COUNT: 64,
 });
 
@@ -177,7 +177,10 @@ function attachCallCellInvoker(options = {}) {
     executeInternal: (sql, params) => sqlQueryEngine.executeQuery(
       sql,
       params,
-      {sessionId: CALL_CELL_COORDINATION_SESSION},
+      {
+        preferLeader: true,
+        sessionId: CALL_CELL_COORDINATION_SESSION,
+      },
     ),
     leaseMs: positiveIntegerOr(
       tunables.reduceLeaseMs,
@@ -194,7 +197,10 @@ function attachCallCellInvoker(options = {}) {
     executeInternal: (sql, params) => sqlQueryEngine.executeQuery(
       sql,
       params,
-      {sessionId: CALL_CELL_COORDINATION_SESSION},
+      {
+        preferLeader: true,
+        sessionId: CALL_CELL_COORDINATION_SESSION,
+      },
     ),
     leaseMs: positiveIntegerOr(
       tunables.activationLeaseMs,

@@ -86,8 +86,13 @@ function selectHostScopedActual(request, chosenActuals) {
       {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
     );
   }
+  const pinnedActual = request.expectedReplicaId ?
+    selectable.find((candidate) =>
+      candidate.service_id === request.expectedReplicaId &&
+      (!request.expectedNodeId || candidate.node_id === request.expectedNodeId)) :
+    null;
   return {
-    actual: selectActual(selectable, request.invocationId),
+    actual: pinnedActual || selectActual(selectable, request.invocationId),
     hostNodeId,
   };
 }
@@ -262,6 +267,8 @@ class CallBindingRouteResolver {
     const current = this.resolve({
       ...request,
       bindingVersionId: expectedRoute?.bindingVersionId,
+      expectedNodeId: expectedRoute?.nodeId,
+      expectedReplicaId: expectedRoute?.replicaId,
     });
     const fields = [
       'bindingDigest',

@@ -557,6 +557,7 @@ async function executeAuthoritativeSystemTableRead(
   );
   let localRead = {available: false, rows: []};
   let localReplicaFallbackHit = false;
+  let readFromLocalFollower = false;
   const readLocalAuthoritativeRows = async () => {
     localRead = await queryLocalAuthoritativeSystemTableRows(
       service, tableName, statement, params,
@@ -572,6 +573,7 @@ async function executeAuthoritativeSystemTableRead(
         {consistency: readAuthority.replicaFallbackConsistency},
       );
       localReplicaFallbackHit = localRead.available;
+      readFromLocalFollower = localRead.available;
     }
   };
 
@@ -611,7 +613,7 @@ async function executeAuthoritativeSystemTableRead(
   const shouldConfirmEmptyLocalReadWithOwnerRpc =
     authoritativeReadModeContract.confirmEmptyLocalReadWithOwnerRpc === true &&
     allowOwnerRpcFallback &&
-    localReadSatisfiesAuthority &&
+    localReadSatisfiesAuthority && readFromLocalFollower &&
     localRead.rows.length === 0 &&
     !preferOwnerRpcRead &&
     !requireOwnerRpcRead;

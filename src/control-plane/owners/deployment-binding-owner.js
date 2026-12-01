@@ -1,6 +1,10 @@
 import {TABLES} from '../../constants/index.js';
 import {RUNTIME_KIND} from '../../constants/runtime.js';
 import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../control-plane-system-table-gateway.js';
+import {
   DEPLOYMENT_BINDING_ERROR_CODE,
   DEPLOYMENT_BINDING_MESSAGE,
   DEPLOYMENT_BINDING_PATH,
@@ -136,7 +140,12 @@ class DeploymentBindingOwner extends SystemMetadataOwnerBase {
   }
 
   async readBindingRow(bindingVersionId) {
-    const row = await this.readByPrimaryKey(bindingVersionId);
+    const row = await this.readByPrimaryKey(bindingVersionId, {
+      authoritativeReadMode:
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+          .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC,
+      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
+    });
     if (row === null) return null;
     return projectBinding(row).tenantId ? row : null;
   }
@@ -172,7 +181,13 @@ class DeploymentBindingOwner extends SystemMetadataOwnerBase {
   }
 
   async readBindingRowsByName(tenantId, bindingName, options = {}) {
-    const rows = await this.readTenantBindingRows(tenantId, options);
+    const rows = await this.readTenantBindingRows(tenantId, {
+      authoritativeReadMode:
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+          .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC,
+      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
+      ...options,
+    });
     return rows
       .filter((row) => row?.binding_name === bindingName)
       .sort((a, b) => (a.generation || 0) - (b.generation || 0));

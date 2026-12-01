@@ -189,7 +189,13 @@ class RequestBindingRouteResolver {
     }
 
     const {chosenActuals, chosenBinding, chosenDefinition, serviceId} = active;
-    const chosenActual = selectActual(chosenActuals, request.invocationId);
+    const pinnedActual = request.expectedReplicaId ?
+      chosenActuals.find((candidate) =>
+        candidate.service_id === request.expectedReplicaId &&
+        (!request.expectedNodeId || candidate.node_id === request.expectedNodeId)) :
+      null;
+    const chosenActual = pinnedActual ||
+      selectActual(chosenActuals, request.invocationId);
     const handlerId =
       chosenBinding.declaration.schema_version ===
       DEPLOYMENT_BINDING_SCHEMA_VERSION_V3 ?
@@ -219,6 +225,8 @@ class RequestBindingRouteResolver {
     const current = this.resolve({
       ...request,
       bindingVersionId: expectedRoute?.bindingVersionId,
+      expectedNodeId: expectedRoute?.nodeId,
+      expectedReplicaId: expectedRoute?.replicaId,
     });
     const fields = [
       'bindingDigest',

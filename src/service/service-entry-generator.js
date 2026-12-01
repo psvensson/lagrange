@@ -193,7 +193,7 @@ function entrySourceV2(moduleSpecifier) {
  * generic-dispatch world). Regenerate with \`lagrange service generate\`.
  */
 import {callBinding} from 'lagrange:cell/context';
-import {emit} from 'lagrange:cell/call-context';
+import {callBounded, emit} from 'lagrange:cell/call-context';
 
 import service from ${JSON.stringify(moduleSpecifier)};
 
@@ -596,15 +596,24 @@ function emitFinishEntries(entries, emitFn, alreadyEmitted) {
   }
 }
 
+function encodingCallBounded(bindingName, callArguments = {}) {
+  const resolvedName = resolveBindingNameForOperationRef(bindingName, null);
+  const rawArgs = typeof callArguments === 'string' ?
+    callArguments : JSON.stringify(callArguments ?? {});
+  return JSON.parse(callBounded(resolvedName, rawArgs));
+}
+
 function executePagedStepEnvelope(operation, rows, stepSpec, userArgs, encodingEmit, didEmit) {
   const hasAccumulator = typeof operation.init === 'function' &&
-    typeof operation.step === 'function' &&
-    typeof operation.finish === 'function';
+    typeof operation.step === 'function' && typeof operation.finish === 'function';
   if (!hasAccumulator) {
     if (stepSpec.requireAccumulator === true || stepSpec.isFinalPage === false) {
       throw new Error('UNSUPPORTED_ACCUMULATOR_OPERATION');
     }
-    const outcome = operation.run(rows, userArgs, {emit: encodingEmit});
+    const outcome = operation.run(rows, userArgs, {
+      callBounded: encodingCallBounded,
+      emit: encodingEmit,
+    });
     return encodeCanonicalPartialValue({
       __lagrangePagedOutcome: 'finished',
       outcome: outcome === undefined ? null : outcome,
@@ -613,34 +622,23 @@ function executePagedStepEnvelope(operation, rows, stepSpec, userArgs, encodingE
   }
   const stateSchema = operation.stateSchema;
   let state;
-  if (stepSpec.pageIndex === 0 ||
-      stepSpec.stateJson === null ||
-      stepSpec.stateJson === undefined) {
+  if (stepSpec.pageIndex === 0 || stepSpec.stateJson === null || stepSpec.stateJson === undefined) {
     state = operation.init(userArgs);
     encodeCanonicalPartialValue(state, {schema: stateSchema});
   } else {
     state = decodeCanonicalPartialValue(stepSpec.stateJson, {schema: stateSchema});
   }
-  if (rows.length > 0) {
-    state = operation.step(state, rows, userArgs);
-  }
+  if (rows.length > 0) state = operation.step(state, rows, userArgs);
   const nextStateJson = encodeCanonicalPartialValue(state, {schema: stateSchema});
   state = decodeCanonicalPartialValue(nextStateJson, {schema: stateSchema});
   if (stepSpec.isFinalPage === true) {
-    const finishOutcome = operation.finish(state, userArgs, {emit: encodingEmit});
+    const finishOutcome = operation.finish(
+      state, userArgs, {callBounded: encodingCallBounded, emit: encodingEmit});
     emitFinishEntries(finishOutcome, encodingEmit, didEmit());
-    return encodeCanonicalPartialValue({
-      __lagrangePagedOutcome: 'finished',
-      stateJson: nextStateJson,
-    });
+    return encodeCanonicalPartialValue({__lagrangePagedOutcome: 'finished', stateJson: nextStateJson});
   }
-  if (didEmit()) {
-    throw new Error('UNFINISHED_SHARD_EMIT_FORBIDDEN');
-  }
-  return encodeCanonicalPartialValue({
-    __lagrangePagedOutcome: 'stepped',
-    stateJson: nextStateJson,
-  });
+  if (didEmit()) throw new Error('UNFINISHED_SHARD_EMIT_FORBIDDEN');
+  return encodeCanonicalPartialValue({__lagrangePagedOutcome: 'stepped', stateJson: nextStateJson});
 }
 
 function executePagedShardBatchEnvelope(operation, rows, batchSpec, userArgs) {
@@ -677,7 +675,8 @@ function executePagedShardBatchEnvelope(operation, rows, batchSpec, userArgs) {
           decodedPairs.push(Object.freeze([String(key), partial]));
           return emit(encodedKey, encodedPartial);
         };
-        const finishOutcome = operation.finish(state, userArgs, {emit: shardEmit});
+        const finishOutcome = operation.finish(
+          state, userArgs, {callBounded: encodingCallBounded, emit: shardEmit});
         emitFinishEntries(finishOutcome, shardEmit, pageEmittedCount > 0);
       }
       pageOutcomes.push(JSON.stringify({
@@ -743,14 +742,17 @@ export function run(operationId, batch, argumentsJson) {
     }
     const nextStateJson = encodeCanonicalPartialValue(state, {schema: stateSchema});
     state = decodeCanonicalPartialValue(nextStateJson, {schema: stateSchema});
-    const finishOutcome = operation.finish(state, parsedArgs, {emit: encodingEmit});
+    const finishOutcome = operation.finish(state, parsedArgs, {
+      callBounded: encodingCallBounded,
+      emit: encodingEmit,
+    });
     emitFinishEntries(finishOutcome, encodingEmit, emittedCount > 0);
     return encodeCanonicalPartialValue(
       finishOutcome === undefined ? null : finishOutcome,
     );
   }
   const outcome = operation.run(
-    rows, parsedArgs, {emit: encodingEmit},
+    rows, parsedArgs, {callBounded: encodingCallBounded, emit: encodingEmit},
   );
   return encodeCanonicalPartialValue(outcome === undefined ? null : outcome);
 }

@@ -67,7 +67,10 @@ function buildEngineBackedStore(sqlQueryEngine, options) {
     executeInternal: (sql, params) => sqlQueryEngine.executeQuery(
       sql,
       params,
-      {sessionId: ARTIFACT_PAYLOAD_COORDINATION_SESSION},
+      {
+        preferLeader: true,
+        sessionId: ARTIFACT_PAYLOAD_COORDINATION_SESSION,
+      },
     ),
     logger: options.logger,
     maxPayloadBytes: tunables.maxPayloadBytes,
