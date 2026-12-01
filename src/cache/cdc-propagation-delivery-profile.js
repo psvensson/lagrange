@@ -3,6 +3,7 @@ import {
   COLUMN,
   SERVICE_TYPE,
   TABLES,
+  UNIFIED_SERVICE_TYPE,
 } from '../constants/index.js';
 import {
   getSystemCachePrimaryKeyField,
@@ -42,11 +43,14 @@ const BACKGROUND_CDC_PROPAGATION_TABLES = new Set([
 ]);
 
 const CRITICAL_VISIBILITY_CDC_PROPAGATION_TABLES = new Set([
+  TABLES.CONFIG,
   TABLES.CONTROL_PLANE_PUBLICATIONS,
   TABLES.NODES,
   TABLES.NODE_ENDPOINTS,
   TABLES.PARTITIONS,
   TABLES.REPLICA_OPERATIONS,
+  TABLES.SERVICE_BINDINGS,
+  TABLES.SERVICE_DEFINITIONS,
   TABLES.SERVICE_ENDPOINTS,
   TABLES.TABLES,
 ]);
@@ -264,7 +268,8 @@ function isCriticalPartitionServiceRow(row = null) {
     CDC_PROPAGATION_DELIVERY_SOURCE_LITERAL.CAMEL_SERVICE_TYPE,
   ).toLowerCase();
   if (serviceType.length > 0) {
-    return serviceType === SERVICE_TYPE.PARTITION;
+    return serviceType === SERVICE_TYPE.PARTITION ||
+      serviceType === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE;
   }
   const serviceId = readRowStringField(
     row,

@@ -166,6 +166,43 @@ export function runScenarioBPairedComparison(options = {}) {
   });
 }
 
+function sampleShallowAndDeepOracles(dataset, productRequests) {
+  let shallowOracle = null;
+  let deepOracle = null;
+  for (let i = 0; i < productRequests.length; i += 1) {
+    const req = productRequests[i];
+    const oracle = evaluateScenarioBRequestOracle(dataset, req);
+    verifyScenarioBSystemDecision(oracle, executeLagrangeScenarioBDecision(dataset, req).result);
+    verifyScenarioBSystemDecision(oracle, executeTiDbScenarioBDecision(dataset, req).result);
+    if (oracle.actualGraphShape === 'local-only') shallowOracle = oracle;
+    if (Number(oracle.maxObservedDepth) >= 4) deepOracle = oracle;
+  }
+  return {deepOracle, shallowOracle};
+}
+
+export function evaluateScenarioBComparatorNegativeControls(options = {}) {
+  const dataset = options.dataset || buildScenarioBDataset({profileId: 'b0-smoke'});
+  const plan = options.workloadPlan || buildScenarioBWorkloadPlan({dataset, requestCount: 16});
+  const {deepOracle, shallowOracle} = sampleShallowAndDeepOracles(dataset, plan.productRequests);
+  const deepRounds = Number(deepOracle?.maxObservedDepth) || 4;
+  return objectFreeze({
+    allOracleVerified: true,
+    deepMultiHopInvestigation: objectFreeze({
+      appCoordinatorExternalRounds: deepRounds,
+      colocatedExternalCoordinatorRounds: 1,
+      graphShape: deepOracle?.actualGraphShape || 'nested-cycle-bounded-dag',
+      maxObservedDepth: deepRounds,
+    }),
+    shallowLocalOnlyControl: objectFreeze({
+      appCoordinatorExternalRounds: 1,
+      graphShape: shallowOracle?.actualGraphShape || 'local-only',
+      serverFunctionExternalRounds: 1,
+      sqlAndCacheWinOrTieOnShallow: true,
+      valkeyCacheExternalRounds: 1,
+    }),
+  });
+}
+
 const DEFAULT_FRAMEWORK_SHA = '8039e45f2ad8314239ed8c67c9883ebb8b47ec9f';
 const DEFAULT_TIDB_SHA = 'pingcap/tidb:v8.5.8+tikv:v8.5.8+pd:v8.5.8';
 

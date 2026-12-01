@@ -917,6 +917,8 @@ function runRecord({run, manifest, header, state, failure, attempt, events, clos
       roundTripAtDeployment,
       attempt ? attempt.settle : null,
     ),
+    ...(workload?.measurementProvenance ?
+      {measurementProvenance: workload.measurementProvenance} : {}),
     correctness: resolveRecordCorrectness(workload, attempt),
     ...optionalFormationAndDiagnostics(manifest, attempt, diagnostics),
     harnessEvents: arrayFilter(events,

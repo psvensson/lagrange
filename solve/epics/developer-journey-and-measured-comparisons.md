@@ -14,6 +14,7 @@ quests:
   - developer-journey-and-measured-comparisons-acceptance
   - comparative-benchmark-evidence-repair
   - transaction-path-telemetry-export
+  - comparative-benchmark-reader-first-publication
 authorizes:
   - Dockerfile
   - README.md
@@ -87,6 +88,15 @@ new causal performance work and bounded warm-cluster research. It consumes this
 owner's comparative chain and existing release obligations; it neither changes
 the acceptance contract nor authorizes billable execution.
 
+### Reader-first comparison follow-up
+
+The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
+uses this owner's existing admission/recomputation chain and adds the
+`comparative-benchmark-reader-first-publication` proposal. Render the
+important comparable A/B metrics and diagrams first, with details and
+original evidence linked below. Recover old visual style only, never
+withdrawn data. Existing release and full comparison obligations unchanged.
+
 ## Release home and authority
 
 The post-0.4.0 amendment assigns remaining full journey/comparison acceptance to
@@ -130,6 +140,15 @@ records remain intact; successor work records the correction explicitly.
   second workflow/status store is introduced. No comparative run was submitted
   by this adoption. Root owns the next pre-gate after corrections and evidence
   admission; later billable GCP provisioning still requires its actual authority.
+
+### Scenario B nested-query research follow-up
+
+The operator-selected seven-data-node RF=3 baseline and programmable nested
+partition-call investigation are coordinated by the new
+[Scenario B research epic](scenario-b-nested-query-scaleout.md). This is a separate 2.0 research
+work package; it consumes this owner's canonical comparison/admission chain and
+retains existing 0.5 scope and release obligations. The new proposals authorize
+no billable run and do not establish any completed product capability.
 
 ### Recovered comparison originals and immediate priority
 

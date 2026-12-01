@@ -1,0 +1,53 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-native-public-path-lab-proof",
+  "class": "product",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Run the new Scenario B profile through installed compiled services on a real Lagrange cluster, using the existing canonical campaign runner on registered lab hosts. Prove that the public request invokes genuinely nested native Call Bindings on observed partition owners and returns the oracle decision without substitute execution. Three nodes are a correctness gate only, not a comparative or capacity baseline.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-native-public-path-lab-proof/evidence/receipt.json",
+      "requiredReceipts": [
+        "exact-artifact-and-real-deployment-identity",
+        "native-public-ingress-and-nested-trace",
+        "observed-distinct-partition-owners",
+        "correctness-readback-and-failure-controls",
+        "canonical-evidence-admission",
+        "lab-resource-closure"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-not-acceptance",
+      "statement": "Unsealed proposal only. Required receipts name genuine proof obligations. Reconcile current source and existing work, establish the real measuring red using canonical evidence owner before start, retain original evidence, record scope/authority and independently review exact candidate before land. Missing receipt is non-measuring; no fabricated red, sealedAt, or pass."
+    },
+    {
+      "id": "one-owner-no-fallback",
+      "statement": "ES6 only; use existing semantic owners, supported public path and canonical runner. No legacy callback resurrection, alternate decision path, synthetic evidence, fallback execution, weakening of sealed acceptance, or manual edits to derived publication. Bound systemic defects at first causal divergence."
+    },
+    {
+      "id": "cost-authority",
+      "statement": "No cloud creation, billable retry, or publication of claims is authorized by this planning record. A live cloud run needs explicit approved frozen spend envelope, exact source proof, provider expiry and verified closure."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Canonical runner docs/benchmarks/cloud/run-comparative-benchmarks.mjs and test/distributed/harness/benchmark-workload-dispatch.js, scenario-b-run.js, scenario-b-workload-adapters.js, scenario-b-claim-admission.js, real-product-cluster-deployers.js; existing product ingress, deployment and provisioning owners. Dependencies: Q1 and Q2 complete and composed; Q4 can run in parallel. Use existing lab fleet under its locks and thermal gate, no GCP."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Finish the DDL/routability, batch loading and idempotent install/readiness issues in the supplied checkpoint if still present; use actual supported SQL/HTTP contracts, typed failures and existing wait owners. Distinguish public service evidence from internal component tests. Real container identities/digests, actual RF, physical hosts, per-partition owners, exact parent-child traces, actual bytes or not-measured. Fixtures and mocks structurally excluded. No new historical claim and no full publish inferred from smoke."
+    },
+    {
+      "id": "existing-spec",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/requirements.md for workload, sequence, acceptance and evidence limits. Keep implementation, component proof, lab journey, pilot and full comparison claims distinct."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ],
+  "sealedAt": "b8bd0d130aa1cb351ba7e85445c487d2a90e67d7"
+}

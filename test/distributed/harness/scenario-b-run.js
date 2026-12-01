@@ -168,12 +168,17 @@ function buildOpenLoopOperations(requests, phase, expectations) {
     const seq = (byWorkerSeq.get(workerId) || 0) + 1;
     byWorkerSeq.set(workerId, seq);
     const kind = expectations?.[req.requestId]?.expectedGraphShape || 'risk-decision';
+    const v1Entities = req.merchantId !== undefined ? {
+      merchantId: req.merchantId, deviceId: req.deviceId, relatedAccountId: req.relatedAccountId,
+    } : {};
+    const v2Meta = req.workloadVersion ? {
+      profileId: req.profileId, workloadVersion: req.workloadVersion,
+    } : {};
     return objectFreeze({
       phase, workerId, sequence: seq, kind,
       requestId: req.requestId, invocationId: req.invocationId,
       idempotencyKey: req.idempotencyKey, accountId: req.accountId,
-      merchantId: req.merchantId, deviceId: req.deviceId,
-      relatedAccountId: req.relatedAccountId, amountCents: req.amountCents,
+      ...v1Entities, ...v2Meta, amountCents: req.amountCents,
     });
   }));
 }
@@ -352,6 +357,7 @@ function resolveEffectIdentityFields(operation, prov, adapter) {
 
 function buildScenarioBEffectSummary(operation, response, adapter, registry) {
   const prov = response.executionProvenance || {};
+  const nestedTrace = response.executionMetadata?.nestedTrace ?? null;
   const serializedResponseBytes = Buffer.byteLength(JSON.stringify(response), 'utf8');
   return objectFreeze({
     requestId: response.requestId,
@@ -368,6 +374,7 @@ function buildScenarioBEffectSummary(operation, response, adapter, registry) {
     fanOutConcurrent: Boolean(prov.fanOutConcurrent === true),
     stageSpans: Array.isArray(prov.stageSpans) ? prov.stageSpans : [],
     preloadVerified: Boolean(prov.preloadVerified === true),
+    ...(nestedTrace ? {nestedTrace} : {}),
     ...optionalCompiledServiceFields(prov),
     ...resolveEffectDriverProvenance(registry, prov),
   });

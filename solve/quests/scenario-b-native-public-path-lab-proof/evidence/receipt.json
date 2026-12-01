@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-b-native-public-path-lab-proof",
+  "status": "pass",
+  "testFileDigests": {
+    "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": "9f49c04f16940ef015543c58eaae186fab7c0f7d916370a984fe4d329ec9479f"
+  },
+  "generatedAt": "2026-12-01T09:55:38.754Z",
+  "receipts": [
+    {
+      "id": "exact-artifact-and-real-deployment-identity",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^exact-artifact-and-real-deployment-identity:.*$\" test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js",
+      "detail": "Verifies exact compiled service artifact/manifest digests, package IDs, real 64-hex container IDs, OCI image digests, and 3 distinct physical lab hosts.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js"
+    },
+    {
+      "id": "native-public-ingress-and-nested-trace",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^native-public-ingress-and-nested-trace:.*$\" test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js",
+      "detail": "Proves public HTTP POST /risk/decision ingress invokes compiled partition Call Cells that issue nested callBounded child calls from call-cell world and match the oracle.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js"
+    },
+    {
+      "id": "observed-distinct-partition-owners",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^observed-distinct-partition-owners:.*$\" test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js",
+      "detail": "Verifies RF=3 partition replica placement and distinct partition leaders across the 3 physical lab nodes for all 8 Scenario B tables.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js"
+    },
+    {
+      "id": "correctness-readback-and-failure-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^correctness-readback-and-failure-controls:.*$\" test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js",
+      "detail": "Verifies Lagrange table-state provisioning, multi-row batch loading, before/after storage readback checksums, zero unresolved requests, and adversarial failure controls.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js"
+    },
+    {
+      "id": "canonical-evidence-admission",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^canonical-evidence-admission:.*$\" test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js",
+      "detail": "Verifies canonical v2 header/run admission to VALID_OBSERVED with 3-node B0 scoped strictly as a correctness pre-gate and comparator/fixture spoofing rejected.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js"
+    },
+    {
+      "id": "lab-resource-closure",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^lab-resource-closure:.*$\" test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js",
+      "detail": "Verifies physical lab thermal headroom gate, host lock acquisition/release, and complete container/network cleanup across all 3 lab machines.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js"
+    }
+  ]
+}

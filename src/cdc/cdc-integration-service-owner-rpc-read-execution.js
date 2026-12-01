@@ -11,8 +11,10 @@ import {resolvePartitionExecutionBuilders} from
   '../query/query-executor-partition-request-builders.js';
 import {RAFT_ROLE} from '../raft/constants.js';
 import {hostedPartitionReplicasOf} from './cdc-hosted-replica-owner.js';
-import {CONTROL_PLANE_READ_LEADER_MODE} from
-  '../control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../control-plane/control-plane-system-table-gateway-constants.js';
 import {CDC_TERMINAL_STAGE} from './cdc-constants.js';
 import {issueAuthoritativeReadStage} from './cdc-terminal-gate.js';
 
@@ -463,7 +465,10 @@ async function executeAuthoritativeOwnerRpcRead(
   // readiness dimension remains CONTROL_PLANE_RECOVERY_ELIGIBLE, so a
   // recovery-pending leader can still serve the readiness-owned interaction.
   const preferLeader =
-    readAuthority.leaderMode !== CONTROL_PLANE_READ_LEADER_MODE.ANY ?
+    readAuthority.leaderMode !== CONTROL_PLANE_READ_LEADER_MODE.ANY ||
+    readAuthority.authoritativeReadMode ===
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+        .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC ?
       true : AUTHORITATIVE_OWNER_RPC_READ_PREFER_LEADER;
 
   const issueOwnerRpcRead = () => issueAuthoritativeReadStage(service,

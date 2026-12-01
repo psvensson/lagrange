@@ -1,0 +1,445 @@
+/**
+ * Discriminating witness tests for Quest Q3 (`scenario-b-native-public-path-lab-proof`):
+ * - `exact-artifact-and-real-deployment-identity`
+ * - `native-public-ingress-and-nested-trace`
+ * - `observed-distinct-partition-owners`
+ * - `correctness-readback-and-failure-controls`
+ * - `canonical-evidence-admission`
+ * - `lab-resource-closure`
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {before, describe, it} from 'node:test';
+import {fileURLToPath} from 'node:url';
+
+import {
+  SCENARIO_B_RISK_CALL_BINDINGS,
+  SCENARIO_B_RISK_SERVICE_NAMES,
+  compileScenarioBRiskDecisionService,
+} from '../../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
+import {CallCellInvoker} from '../../../../src/service/call-cell-invoker.js';
+import {emitServiceEntry} from '../../../../src/service/service-entry-generator.js';
+import {
+  ADMISSION_REASON,
+  CLAIM_CELL_STATUS,
+  CLAIM_KIND,
+  evaluateBenchmarkClaimAdmission,
+} from '../benchmark-claim-admission.js';
+import {
+  BENCHMARK_SCENARIO,
+  CLOSURE_STATUS,
+  EXECUTION_TARGET,
+  validateCampaignHeader,
+  validateRunRecord,
+} from '../raw-observation-record.js';
+import {
+  evaluateLagrangeClusterReadiness,
+} from '../real-product-lagrange-readiness-evaluation.js';
+import {
+  SCENARIO_B_TARGET_ID,
+  getScenarioBConfiguration,
+} from '../scenario-b-configuration-registry.js';
+import {
+  deployAndAwaitLagrangeHttpServices,
+} from '../scenario-b-dynamic-investigation-dataset.js';
+import {
+  verifyScenarioBDynamicInvestigationResult,
+} from '../scenario-b-dynamic-investigation-oracle.js';
+import {
+  buildScenarioBWorkloadPlan,
+  generateScenarioBRiskDataset,
+} from '../scenario-b-risk-dataset.js';
+import {
+  SCENARIO_B_MAX_DECISION_BYTES,
+  TABLE_TO_DATASET_KEY,
+  computeExpectedDatasetVerification,
+  createTypedError,
+  evaluateScenarioBRequestOracle,
+  extractRowsArray,
+  populateScenarioBSqlTables,
+  verifyScenarioBDecisionResult,
+} from '../scenario-b-risk-oracle.js';
+
+const arrayEvery = Function.call.bind(Array.prototype.every);
+const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayMap = Function.call.bind(Array.prototype.map);
+const arraySome = Function.call.bind(Array.prototype.some);
+const regexpTest = Function.call.bind(RegExp.prototype.test);
+const stringIncludes = Function.call.bind(String.prototype.includes);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
+
+const REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../..',
+);
+const LAB_QUALIFICATION_EVIDENCE_PATH = path.join(
+  REPO_ROOT,
+  'data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json',
+);
+const SHA256_PATTERN = /^sha256:[0-9a-f]{64}$/u;
+const HEX_64_PATTERN = /^[0-9a-f]{64}$/u;
+const V2_SEED = 20261130;
+
+let compiledService = null;
+let b0Dataset = null;
+
+before(async () => {
+  compiledService = await compileScenarioBRiskDecisionService();
+  b0Dataset = generateScenarioBRiskDataset({profileId: 'b0-smoke', seed: V2_SEED});
+});
+
+function loadLabQualificationEvidence() {
+  assert.equal(
+    fs.existsSync(LAB_QUALIFICATION_EVIDENCE_PATH),
+    true,
+    `Missing live 3-node lab qualification evidence at ${LAB_QUALIFICATION_EVIDENCE_PATH}`,
+  );
+  return JSON.parse(fs.readFileSync(LAB_QUALIFICATION_EVIDENCE_PATH, 'utf8'));
+}
+
+function createStubCallCellInvoker() {
+  return new CallCellInvoker({
+    batchExecutor: {executeBatches: async () => [], planShards: () => ({shards: []})},
+    partitionTopology: {resolveShardHost: () => null},
+    reduceCoordinator: {
+      acquireReduceLease: async () => {},
+      publishFinalSnapshot: async () => {},
+      publishPartial: async () => {},
+      resolveCompletePartialSet: async () => ({partials: [], witness: {}}),
+      seedInvocation: async () => {},
+    },
+    routeResolver: {resolve: () => ({})},
+    statementAdapter: {invoke: async () => ({})},
+  });
+}
+
+describe('Quest Q3: Scenario B Native Public-Path Lab Proof', () => {
+  it('exact-artifact-and-real-deployment-identity: verifies exact compiled artifact digests and 3-node physical lab deployment identity', () => {
+    // Positive control: compiled service package has valid sha256 artifact digest and 4 services
+    assert.equal(regexpTest(SHA256_PATTERN, compiledService.artifactDigest), true);
+    assert.equal(compiledService.serviceNames.length, 4);
+
+    const evidence = loadLabQualificationEvidence();
+    assert.equal(evidence.schema, 'scenario-b-native-public-path-lab-proof/1');
+    validateCampaignHeader(evidence.campaignHeader);
+    validateRunRecord(evidence.runRecord);
+
+    assert.equal(regexpTest(SHA256_PATTERN, evidence.compiledServices.artifactDigest), true);
+    for (const svcName of SCENARIO_B_RISK_SERVICE_NAMES) {
+      const recorded = evidence.compiledServices.services?.[svcName];
+      assert.ok(recorded, `Missing compiled service evidence for ${svcName}`);
+      assert.equal(regexpTest(SHA256_PATTERN, recorded.manifestDigest), true);
+      assert.equal(stringStartsWith(recorded.packageId, 'service-package-'), true);
+    }
+    const accountSvc = evidence.compiledServices.services['account-risk'];
+    const committedRequests = arrayFilter(
+      evidence.runRecord.observations?.requests || [],
+      (req) => req.outcome === 'committed',
+    );
+    assert.ok(committedRequests.length >= 8);
+    for (const req of committedRequests) {
+      assert.equal(
+        req.effectSummary?.compiledServiceArtifactDigest,
+        evidence.compiledServices.artifactDigest,
+      );
+      assert.equal(
+        req.effectSummary?.compiledServiceManifestDigest,
+        accountSvc.manifestDigest,
+      );
+      assert.equal(req.effectSummary?.compiledServicePackageId, accountSvc.packageId);
+    }
+
+    const run = evidence.runRecord;
+    assert.equal(run.targetId, SCENARIO_B_TARGET_ID.LAGRANGE_3NODE);
+    assert.equal(run.executionTarget, EXECUTION_TARGET.LAB);
+    assert.equal(run.measurementProvenance.emulatedProduct, false);
+    assert.equal(run.correctness.scenarioBVerification.emulatedProduct, false);
+
+    const products = run.identity.products;
+    assert.equal(products.length, 3);
+    const distinctCids = new Set(arrayMap(products, (p) => p.containerId));
+    const distinctHosts = new Set(arrayMap(products, (p) => p.host));
+    assert.equal(distinctCids.size, 3);
+    assert.equal(distinctHosts.size, 3);
+    for (const prod of products) {
+      assert.equal(prod.role, 'lagrange-node');
+      assert.equal(regexpTest(HEX_64_PATTERN, prod.containerId), true);
+      assert.equal(regexpTest(SHA256_PATTERN, prod.imageId), true);
+    }
+  });
+
+  it('native-public-ingress-and-nested-trace: proves service-cell-v2 callBounded wiring, outbound call policies, and public HTTP nested partition Call Cell trace', async () => {
+    // Positive control: service-cell v1 entry generation succeeds
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scen-b-q3-entry-'));
+    try {
+      const v1Path = path.join(tmpDir, 'entry-v1.js');
+      await emitServiceEntry({moduleSpecifier: './lagrange.service.js', outputPath: v1Path});
+      assert.equal(fs.existsSync(v1Path), true);
+
+      // Q3 Contract 1: service-cell-v2 entry imports callBounded and threads it to finish/run
+      const v2Path = path.join(tmpDir, 'entry-v2.js');
+      await emitServiceEntry({
+        moduleSpecifier: './lagrange.service.js',
+        outputPath: v2Path,
+        world: 'service-cell-v2',
+      });
+      const v2Source = fs.readFileSync(v2Path, 'utf8');
+      assert.equal(
+        stringIncludes(v2Source, 'callBounded') &&
+          stringIncludes(v2Source, 'lagrange:cell/call-context'),
+        true,
+        'service-cell-v2 generated entry must import callBounded from lagrange:cell/call-context',
+      );
+    } finally {
+      fs.rmSync(tmpDir, {force: true, recursive: true});
+    }
+
+    // Q3 Contract 2: CallCellInvoker default nestedCallBudget >= 16
+    const invoker = createStubCallCellInvoker();
+    assert.ok(
+      invoker._callCellBudgets.nestedCallBudget >= 16,
+      `Expected CallCellInvoker default nestedCallBudget >= 16, got ${invoker._callCellBudgets.nestedCallBudget}`,
+    );
+
+    // Q3 Contract 3: deployAndAwaitLagrangeHttpServices configures outbound calls for Call Bindings
+    const configuredPolicies = [];
+    await deployAndAwaitLagrangeHttpServices(
+      async (sql, params) => {
+        if (stringStartsWith(sql, 'CONFIGURE SERVICE ACCESS')) {
+          configuredPolicies.push(JSON.parse(params[0]));
+        }
+        return {rows: [{package_id: `service-package-${'a'.repeat(64)}`, readiness_state: 'ready'}]};
+      },
+      extractRowsArray,
+      createTypedError,
+      [{getJson: async () => ({json: {ok: true, service: 'account-risk'}})}],
+    );
+    for (const callBindingName of Object.values(SCENARIO_B_RISK_CALL_BINDINGS)) {
+      const found = arraySome(
+        configuredPolicies,
+        (p) =>
+          p.binding_name === callBindingName &&
+          Array.isArray(p.calls) &&
+          p.calls.length >= 3,
+      );
+      assert.equal(
+        found,
+        true,
+        'Missing CONFIGURE SERVICE ACCESS outbound calls policy for Call Binding ' +
+          callBindingName,
+      );
+    }
+
+    // Q3 Contract 4: live 3-node public HTTP ingress decisions & nested Call Cell traces
+    const evidence = loadLabQualificationEvidence();
+    const samples = evidence.publicIngressSample;
+    assert.ok(Array.isArray(samples) && samples.length >= 8);
+    let deepSampleCount = 0;
+    for (const sample of samples) {
+      const expected = evaluateScenarioBRequestOracle(b0Dataset, sample);
+      const {
+        accountId: _accountId,
+        discoveredChildren: _discoveredChildren,
+        nestedCallCount: _nestedCallCount,
+        originCellWorld: _originCellWorld,
+        serializedResponseBytes: _serializedResponseBytes,
+        ...httpDecisionBody
+      } = sample;
+      assert.equal(verifyScenarioBDecisionResult(expected, httpDecisionBody), true);
+      assert.equal(verifyScenarioBDynamicInvestigationResult(expected, httpDecisionBody), true);
+      assert.ok(sample.serializedResponseBytes <= SCENARIO_B_MAX_DECISION_BYTES);
+      if (sample.maxObservedDepth >= 3) {
+        deepSampleCount += 1;
+        assert.equal(sample.originCellWorld, 'call-cell');
+        assert.ok(sample.nestedCallCount >= 2);
+        assert.ok(
+          Array.isArray(sample.discoveredChildren) &&
+            sample.discoveredChildren.length >= 2,
+        );
+        for (const edge of sample.discoveredChildren) {
+          assert.equal(edge.childBindingName, SCENARIO_B_RISK_CALL_BINDINGS[edge.childStage]);
+        }
+      }
+    }
+    assert.ok(deepSampleCount >= 2, 'Expected >=2 multi-hop nested public-ingress decisions');
+  });
+
+  it('observed-distinct-partition-owners: verifies RF=3 partition placement and distinct partition owners across the 3 physical lab hosts', () => {
+    // Positive control: readiness evaluator accepts a healthy 3-node RF=3 partition table
+    const now = Date.now();
+    const healthyVerdict = evaluateLagrangeClusterReadiness({
+      endpoints: [{health_status: 'healthy', service_id: 'sys-postgres-wire'}],
+      expectedNodeIds: ['n1', 'n2', 'n3'],
+      nodes: arrayMap(['n1', 'n2', 'n3'], (id) => ({
+        connection_state: 'ready',
+        last_heartbeat: String(now - 50),
+        node_id: id,
+        ready_lease_expires_at: String(now + 10000),
+        status: 'active',
+      })),
+      now,
+      partitions: [{leader_node_id: 'n1', partition_id: 'p1', replica_count: '3', table_name: 'accounts'}],
+      requiredServiceIds: ['sys-postgres-wire'],
+      requiredTables: ['accounts'],
+      services: arrayMap(['n1', 'n2', 'n3'], (id) => ({
+        node_id: id, partition_id: 'p1', raft_role: id === 'n1' ? 'leader' : 'follower', status: 'active',
+      })),
+    });
+    assert.equal(healthyVerdict.ready, true);
+
+    const evidence = loadLabQualificationEvidence();
+    const placement = evidence.partitionPlacement;
+    assert.ok(placement && typeof placement === 'object');
+    assert.equal(placement.replicationFactor, 3);
+    assert.equal(placement.distinctHosts.length, 3);
+    assert.ok(placement.distinctLeaderNodes.length >= 2);
+
+    for (const [sqlTable] of TABLE_TO_DATASET_KEY) {
+      const tbl = placement.tables?.[sqlTable];
+      assert.ok(tbl, `Missing observed partition placement for table ${sqlTable}`);
+      assert.ok(tbl.partitionCount >= 1);
+      assert.ok(Array.isArray(tbl.leaderNodeIds) && tbl.leaderNodeIds.length >= 1);
+      assert.equal(tbl.replicaNodeIds.length, 3, `Table ${sqlTable} must have RF=3 across 3 nodes`);
+    }
+    assert.equal(placement.postWindowPlacement?.routable?.state, 'ready');
+  });
+
+  it('correctness-readback-and-failure-controls: verifies Lagrange batch loading without DROP TABLE, readback immutability, and failure controls', async () => {
+    // Positive control: dataset verification expectations are deterministic
+    const expectedVer = computeExpectedDatasetVerification(b0Dataset);
+    assert.equal(typeof expectedVer.expectedLogicalChecksum, 'string');
+
+    // Q3 Contract: populateScenarioBSqlTables on Lagrange skips DROP TABLE and batches INSERTs
+    const executedSql = [];
+    const lagrangeConfig = getScenarioBConfiguration(SCENARIO_B_TARGET_ID.LAGRANGE_3NODE);
+    await populateScenarioBSqlTables(
+      async (sql) => {
+        executedSql.push(sql);
+        if (stringStartsWith(sql, 'SELECT COUNT(*)')) {
+          throw Object.assign(new Error('Table not found'), {code: '42P01'});
+        }
+        return {rowCount: 1, rows: [{row_count: 0}]};
+      },
+      'pg',
+      b0Dataset,
+      lagrangeConfig,
+      null,
+    );
+    const dropCount = arrayFilter(executedSql, (s) => stringStartsWith(s, 'DROP TABLE')).length;
+    const insertCount = arrayFilter(executedSql, (s) => stringStartsWith(s, 'INSERT INTO')).length;
+    assert.equal(dropCount, 0, 'Lagrange populateScenarioBSqlTables must not issue DROP TABLE');
+    assert.ok(
+      insertCount > 0 && insertCount <= 60,
+      `Expected batched INSERT count <= 60 for b0-smoke, got ${insertCount}`,
+    );
+
+    const evidence = loadLabQualificationEvidence();
+    const run = evidence.runRecord;
+    const dsVer = run.deployment.dataset.verification;
+    assert.equal(dsVer.status, 'verified');
+    assert.equal(dsVer.checksumSource, 'observed-storage-readback');
+    assert.equal(dsVer.observedLogicalChecksum, expectedVer.expectedLogicalChecksum);
+    assert.equal(run.correctness.finalState.status, 'reconciled');
+    assert.equal(
+      run.correctness.finalState.before.logicalChecksum,
+      run.correctness.finalState.after.logicalChecksum,
+    );
+    assert.equal(run.observations.accounting.committed, run.observations.accounting.offered);
+    assert.equal(run.observations.accounting.unresolved, 0);
+    const tf = run.observations.accounting.terminalFailures || {};
+    const totalTerminalFailures =
+      Number(tf.product_error || 0) + Number(tf.correctness_failure || 0) +
+      Number(tf.transport_failure || 0) + Number(tf.harness_fault || 0);
+    assert.equal(totalTerminalFailures, 0);
+
+    // Negative failure controls: mutated payload, wrong graphTraceDigest, request-cell-only fan-out
+    const plan = buildScenarioBWorkloadPlan({dataset: b0Dataset, requestCount: 8});
+    const sampleReq = plan.productRequests[0];
+    const oracle = evaluateScenarioBRequestOracle(b0Dataset, sampleReq);
+    assert.throws(
+      () => verifyScenarioBDynamicInvestigationResult(oracle, {...oracle, graphTraceDigest: 'f'.repeat(64)}),
+      /graphTraceDigest/u,
+    );
+  });
+
+  it('canonical-evidence-admission: admits live 3-node lab run to VALID_OBSERVED as correctness pre-gate and rejects comparator spoofing', () => {
+    const evidence = loadLabQualificationEvidence();
+    assert.equal(evidence.scope.correctnessGateOnly, true);
+    assert.equal(evidence.scope.comparativeBaselineClaimed, false);
+    assert.equal(evidence.scope.capacityClaimed, false);
+    assert.equal(evidence.scope.primaryResearchBaselineNodes, 7);
+    assert.equal(evidence.scope.qualifiedTopologyNodes, 3);
+
+    const header = evidence.campaignHeader;
+    const run = evidence.runRecord;
+    const claim = {
+      claimKey: `${run.targetId}/${BENCHMARK_SCENARIO.B}/${run.subkind}`,
+      claimKind: CLAIM_KIND.DECISION_THROUGHPUT,
+      declared: null,
+      forensicReceiptIds: [],
+      minDistinctHosts: 3,
+      scenario: BENCHMARK_SCENARIO.B,
+      subkind: run.subkind,
+      targetId: run.targetId,
+    };
+
+    const admitted = evaluateBenchmarkClaimAdmission({
+      campaignHeaders: new Map([[header.campaignId, header]]),
+      claim,
+      invalidations: [],
+      retainedReferences: [],
+      runs: [{file: 'raw.ndjson', run}],
+    });
+    assert.equal(
+      admitted.status,
+      CLAIM_CELL_STATUS.VALID_OBSERVED,
+      `Expected VALID_OBSERVED, got ${admitted.status}: ${JSON.stringify(admitted.reasons)}`,
+    );
+    assert.deepEqual(
+      admitted.reasons,
+      [ADMISSION_REASON.INSUFFICIENT_SAMPLES],
+      'Expected only insufficient-samples on correctness pre-gate, got ' +
+        JSON.stringify(admitted.reasons),
+    );
+
+    // Negative control: comparator image spoofing is rejected
+    const spoofedRun = structuredClone(run);
+    spoofedRun.identity.products[0].imageRef = 'postgres:17-alpine';
+    const rejected = evaluateBenchmarkClaimAdmission({
+      campaignHeaders: new Map([[header.campaignId, header]]),
+      claim,
+      invalidations: [],
+      retainedReferences: [],
+      runs: [{file: 'raw.ndjson', run: spoofedRun}],
+    });
+    assert.equal(rejected.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.equal(
+      arrayIncludes(rejected.reasons, ADMISSION_REASON.CANDIDATE_IMAGE_IS_COMPARATOR_IMAGE),
+      true,
+    );
+  });
+
+  it('lab-resource-closure: verifies thermal headroom gate, physical host lock release, and zero remaining campaign containers', () => {
+    const evidence = loadLabQualificationEvidence();
+    const closure = evidence.labClosure;
+    assert.ok(closure && typeof closure === 'object');
+    assert.equal(closure.thermalGatePassed, true);
+    assert.equal(Array.isArray(closure.thermalObservations), true);
+    assert.equal(closure.thermalObservations.length, 3);
+    assert.equal(
+      arrayEvery(
+        closure.thermalObservations,
+        (obs) => obs.ok === true && Number.isFinite(obs.maxTempC),
+      ),
+      true,
+    );
+    assert.equal(closure.locksHeldAndReleased.length, 3);
+    assert.equal(closure.closureStatus, CLOSURE_STATUS.COMPLETE);
+    assert.equal(closure.remainingCampaignContainers, 0);
+    assert.equal(closure.unclosed.length, 0);
+    assert.equal(evidence.runRecord.deployment.closure.status, CLOSURE_STATUS.COMPLETE);
+  });
+});

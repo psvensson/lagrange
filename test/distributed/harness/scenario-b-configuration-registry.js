@@ -31,6 +31,7 @@ const objectValues = Object.values;
 const SCENARIO_B_TARGET_ID = objectFreeze({
   LAGRANGE_3NODE: 'lagrange',
   LAGRANGE_5NODE_RF3: 'lagrange-5node-rf3',
+  LAGRANGE_7NODE_RF3: 'lagrange-7node-rf3',
   TIDB_TIKV: 'tidb-tikv',
   PG_SINGLE_PRIMARY: 'pg-single-primary',
   PG_SYNC_STANDBY_HA: 'pg-patroni-sync-ha-rf3',
@@ -102,13 +103,7 @@ const DEFAULT_DISK_SPEC = objectFreeze({
 });
 
 function buildRoleEntry(role, category, count, hasPersistentDisk = true) {
-  return objectFreeze({
-    role,
-    category,
-    count,
-    hasPersistentDisk,
-    countedInProductBudget: true,
-  });
+  return objectFreeze({role, category, count, hasPersistentDisk, countedInProductBudget: true});
 }
 
 function buildPhases(latencyGroupImpairment = true, liveMovement = true) {
@@ -121,22 +116,14 @@ function buildPhases(latencyGroupImpairment = true, liveMovement = true) {
 }
 
 function buildAdapters({
-  deployerId,
-  workloadAdapterId,
-  scenarioAAdapterId,
-  requiresCompiledServiceInstall = false,
-  requiresServerProcedureInstall = false,
-  requiresColocatedJobDeployment = false,
-  requiresCachePreloadVerification = false,
+  deployerId, workloadAdapterId, scenarioAAdapterId,
+  requiresCompiledServiceInstall = false, requiresServerProcedureInstall = false,
+  requiresColocatedJobDeployment = false, requiresCachePreloadVerification = false,
 }) {
   return objectFreeze({
-    deployerId,
-    workloadAdapterId,
-    scenarioAAdapterId,
-    requiresCompiledServiceInstall,
-    requiresServerProcedureInstall,
-    requiresColocatedJobDeployment,
-    requiresCachePreloadVerification,
+    deployerId, workloadAdapterId, scenarioAAdapterId,
+    requiresCompiledServiceInstall, requiresServerProcedureInstall,
+    requiresColocatedJobDeployment, requiresCachePreloadVerification,
   });
 }
 
@@ -147,18 +134,12 @@ function summarizeResourceRoles(mandatoryRoles, matchedVmBudgetCount = 5) {
     (sum, entry) => sum + entry.count,
     0,
   );
-  const hasAppCoordinator = Boolean(
-    arrayFind(
-      mandatoryRoles,
-      (entry) => entry.category === SCENARIO_B_ROLE_CATEGORY.APPLICATION_COORDINATOR,
-    ),
-  );
-  const hasFeatureCache = Boolean(
-    arrayFind(
-      mandatoryRoles,
-      (entry) => entry.category === SCENARIO_B_ROLE_CATEGORY.FEATURE_CACHE,
-    ),
-  );
+  const hasAppCoordinator = Boolean(arrayFind(
+    mandatoryRoles, (entry) => entry.category === SCENARIO_B_ROLE_CATEGORY.APPLICATION_COORDINATOR,
+  ));
+  const hasFeatureCache = Boolean(arrayFind(
+    mandatoryRoles, (entry) => entry.category === SCENARIO_B_ROLE_CATEGORY.FEATURE_CACHE,
+  ));
   return objectFreeze({
     loadGeneratorExcluded: true,
     includesMandatoryAppCoordinator: hasAppCoordinator,
@@ -188,21 +169,15 @@ function summarizeResourceRoles(mandatoryRoles, matchedVmBudgetCount = 5) {
 
 function buildConfigEntry(spec) {
   return objectFreeze({
-    targetId: spec.targetId,
-    configurationId: spec.targetId,
-    label: spec.label,
-    advertisedLabel: spec.advertisedLabel,
-    engineFamily: spec.engineFamily,
-    protocolFamily: spec.protocolFamily,
-    systemId: spec.systemId,
-    executionMode: spec.executionMode,
-    minDistinctHosts: spec.minDistinctHosts,
-    dataHostCount: spec.dataHostCount,
+    targetId: spec.targetId, configurationId: spec.targetId,
+    label: spec.label, advertisedLabel: spec.advertisedLabel,
+    engineFamily: spec.engineFamily, protocolFamily: spec.protocolFamily,
+    systemId: spec.systemId, executionMode: spec.executionMode,
+    minDistinctHosts: spec.minDistinctHosts, dataHostCount: spec.dataHostCount,
     replicationContract: objectFreeze(spec.replicationContract),
     topology: objectFreeze(spec.topology),
     resourceAccounting: summarizeResourceRoles(spec.mandatoryRoles, spec.matchedVmBudgetCount ?? 5),
-    adapters: spec.adapters,
-    supportedPhases: spec.supportedPhases,
+    adapters: spec.adapters, supportedPhases: spec.supportedPhases,
   });
 }
 
@@ -215,21 +190,16 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.LAGRANGE_SERVICE_AND_PGWIRE,
     systemId: 'lagrange',
     executionMode: SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
-    minDistinctHosts: 3,
-    dataHostCount: 3,
+    minDistinctHosts: 3, dataHostCount: 3,
     replicationContract: {
       deployedBehavior: '3 Lagrange nodes with RF=3 partition Raft quorum and colocated services',
-      replicationModel: 'raft-partition-quorum-rf3',
-      configuredReplicationFactor: 3,
-      quorumDurableCommits: true,
-      haManager: 'lagrange-control-plane',
-      claimsPatroni: false,
-      requiresShardReplicationVerification: true,
+      replicationModel: 'raft-partition-quorum-rf3', configuredReplicationFactor: 3,
+      quorumDurableCommits: true, haManager: 'lagrange-control-plane',
+      claimsPatroni: false, requiresShardReplicationVerification: true,
     },
     topology: {
       description: '3 Lagrange runtime/storage nodes with colocated WASM services and PG wire',
-      nodeCount: 3,
-      coordinatorPlacement: 'colocated-lagrange',
+      nodeCount: 3, coordinatorPlacement: 'colocated-lagrange',
       clientPath: 'direct-to-service-and-pgwire',
     },
     mandatoryRoles: [
@@ -251,21 +221,16 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.LAGRANGE_SERVICE_AND_PGWIRE,
     systemId: 'lagrange',
     executionMode: SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
-    minDistinctHosts: 5,
-    dataHostCount: 5,
+    minDistinctHosts: 5, dataHostCount: 5,
     replicationContract: {
       deployedBehavior: '5 Lagrange nodes with RF=3 partition Raft quorum (60% replica coverage)',
-      replicationModel: 'raft-partition-quorum-rf3-5node',
-      configuredReplicationFactor: 3,
-      quorumDurableCommits: true,
-      haManager: 'lagrange-control-plane',
-      claimsPatroni: false,
-      requiresShardReplicationVerification: true,
+      replicationModel: 'raft-partition-quorum-rf3-5node', configuredReplicationFactor: 3,
+      quorumDurableCommits: true, haManager: 'lagrange-control-plane',
+      claimsPatroni: false, requiresShardReplicationVerification: true,
     },
     topology: {
       description: '5 Lagrange runtime/storage nodes across 3 latency islands under RF=3',
-      nodeCount: 5,
-      coordinatorPlacement: 'colocated-lagrange',
+      nodeCount: 5, coordinatorPlacement: 'colocated-lagrange',
       clientPath: 'direct-to-service-and-pgwire',
     },
     mandatoryRoles: [
@@ -287,21 +252,16 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE,
     systemId: 'tidb-tikv',
     executionMode: SCENARIO_B_EXECUTION_MODE.APP_COORDINATOR,
-    minDistinctHosts: 3,
-    dataHostCount: 3,
+    minDistinctHosts: 3, dataHostCount: 3,
     replicationContract: {
       deployedBehavior: '1 PD + 3 TiKV stores with RF=3 Raft regions + TiDB stateless SQL',
-      replicationModel: 'tikv-raft-region-rf3',
-      configuredReplicationFactor: 3,
-      quorumDurableCommits: true,
-      haManager: 'pd',
-      claimsPatroni: false,
-      requiresShardReplicationVerification: true,
+      replicationModel: 'tikv-raft-region-rf3', configuredReplicationFactor: 3,
+      quorumDurableCommits: true, haManager: 'pd',
+      claimsPatroni: false, requiresShardReplicationVerification: true,
     },
     topology: {
       description: '1 PD + 3 TiKV stores + 1 TiDB server + external application coordinator',
-      nodeCount: 3,
-      coordinatorPlacement: 'distributed-island-tidb-coordinators',
+      nodeCount: 3, coordinatorPlacement: 'distributed-island-tidb-coordinators',
       clientPath: 'app-coordinator-to-tidb',
     },
     mandatoryRoles: [
@@ -327,21 +287,16 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.POSTGRESQL_WIRE,
     systemId: 'postgresql',
     executionMode: SCENARIO_B_EXECUTION_MODE.APP_COORDINATOR,
-    minDistinctHosts: 1,
-    dataHostCount: 1,
+    minDistinctHosts: 1, dataHostCount: 1,
     replicationContract: {
       deployedBehavior: 'Single PostgreSQL 17 primary with local WAL fsync, no standby replicas',
-      replicationModel: 'single-primary-unreplicated',
-      configuredReplicationFactor: 1,
-      quorumDurableCommits: false,
-      haManager: null,
-      claimsPatroni: false,
-      requiresShardReplicationVerification: false,
+      replicationModel: 'single-primary-unreplicated', configuredReplicationFactor: 1,
+      quorumDurableCommits: false, haManager: null,
+      claimsPatroni: false, requiresShardReplicationVerification: false,
     },
     topology: {
       description: 'single PostgreSQL 17 primary + external application coordinator',
-      nodeCount: 1,
-      coordinatorPlacement: 'external-app-coordinator',
+      nodeCount: 1, coordinatorPlacement: 'external-app-coordinator',
       clientPath: 'app-coordinator-to-primary',
     },
     mandatoryRoles: [
@@ -365,23 +320,18 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.POSTGRESQL_WIRE,
     systemId: 'postgresql',
     executionMode: SCENARIO_B_EXECUTION_MODE.APP_COORDINATOR,
-    minDistinctHosts: 3,
-    dataHostCount: 3,
+    minDistinctHosts: 3, dataHostCount: 3,
     replicationContract: {
       deployedBehavior:
         'PostgreSQL 17 primary + 2 streaming standbys with synchronous_standby_names ' +
         'FIRST 1 (s1, s2); no Patroni or automatic failover daemon deployed',
       replicationModel: 'synchronous-streaming-replication-first-1-of-2',
-      configuredReplicationFactor: 3,
-      quorumDurableCommits: true,
-      haManager: null,
-      claimsPatroni: false,
-      requiresShardReplicationVerification: false,
+      configuredReplicationFactor: 3, quorumDurableCommits: true, haManager: null,
+      claimsPatroni: false, requiresShardReplicationVerification: false,
     },
     topology: {
       description: 'primary + 2 synchronous streaming standbys + external app coordinator',
-      nodeCount: 3,
-      coordinatorPlacement: 'external-app-coordinator',
+      nodeCount: 3, coordinatorPlacement: 'external-app-coordinator',
       clientPath: 'direct-to-primary',
     },
     mandatoryRoles: [
@@ -406,22 +356,17 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.POSTGRESQL_WIRE,
     systemId: 'postgresql',
     executionMode: SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE,
-    minDistinctHosts: 1,
-    dataHostCount: 1,
+    minDistinctHosts: 1, dataHostCount: 1,
     replicationContract: {
       deployedBehavior:
         'Single PostgreSQL 17 primary executing server-side PL/pgSQL risk decision function',
-      replicationModel: 'single-primary-unreplicated',
-      configuredReplicationFactor: 1,
-      quorumDurableCommits: false,
-      haManager: null,
-      claimsPatroni: false,
-      requiresShardReplicationVerification: false,
+      replicationModel: 'single-primary-unreplicated', configuredReplicationFactor: 1,
+      quorumDurableCommits: false, haManager: null,
+      claimsPatroni: false, requiresShardReplicationVerification: false,
     },
     topology: {
       description: 'single PostgreSQL 17 primary with installed PL/pgSQL decision function',
-      nodeCount: 1,
-      coordinatorPlacement: 'in-database-plpgsql-function',
+      nodeCount: 1, coordinatorPlacement: 'in-database-plpgsql-function',
       clientPath: 'direct-to-primary-plpgsql',
     },
     mandatoryRoles: [
@@ -443,23 +388,18 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.POSTGRESQL_WIRE,
     systemId: 'postgresql',
     executionMode: SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE,
-    minDistinctHosts: 3,
-    dataHostCount: 3,
+    minDistinctHosts: 3, dataHostCount: 3,
     replicationContract: {
       deployedBehavior:
         'PostgreSQL 17 primary + 2 streaming standbys with synchronous_standby_names ' +
         'FIRST 1 (s1, s2) and server-side PL/pgSQL decision function; no Patroni deployed',
       replicationModel: 'synchronous-streaming-replication-first-1-of-2',
-      configuredReplicationFactor: 3,
-      quorumDurableCommits: true,
-      haManager: null,
-      claimsPatroni: false,
-      requiresShardReplicationVerification: false,
+      configuredReplicationFactor: 3, quorumDurableCommits: true, haManager: null,
+      claimsPatroni: false, requiresShardReplicationVerification: false,
     },
     topology: {
       description: 'primary + 2 synchronous streaming standbys with PL/pgSQL decision function',
-      nodeCount: 3,
-      coordinatorPlacement: 'in-database-plpgsql-function',
+      nodeCount: 3, coordinatorPlacement: 'in-database-plpgsql-function',
       clientPath: 'direct-to-primary-plpgsql',
     },
     mandatoryRoles: [
@@ -482,23 +422,19 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.POSTGRESQL_WIRE,
     systemId: 'citus',
     executionMode: SCENARIO_B_EXECUTION_MODE.APP_COORDINATOR,
-    minDistinctHosts: 3,
-    dataHostCount: 3,
+    minDistinctHosts: 3, dataHostCount: 3,
     replicationContract: {
       deployedBehavior:
         'Citus 13 coordinator + worker nodes with distributed hash-partitioned tables; ' +
         'shard replication factor and failover semantics verified from pg_dist_placement',
       replicationModel: 'citus-sharded-workers-verified-shard-replication',
-      configuredReplicationFactor: 2,
-      quorumDurableCommits: false,
-      haManager: 'citus-metadata-coordinator',
-      claimsPatroni: false,
+      configuredReplicationFactor: 2, quorumDurableCommits: false,
+      haManager: 'citus-metadata-coordinator', claimsPatroni: false,
       requiresShardReplicationVerification: true,
     },
     topology: {
       description: '1 Citus coordinator + 2 Citus worker nodes + external app coordinator',
-      nodeCount: 3,
-      coordinatorPlacement: 'citus-coordinator-plus-app-tier',
+      nodeCount: 3, coordinatorPlacement: 'citus-coordinator-plus-app-tier',
       clientPath: 'app-coordinator-to-citus-coordinator',
     },
     mandatoryRoles: [
@@ -523,23 +459,19 @@ const RAW_CONFIGURATIONS = [
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.POSTGRESQL_WIRE,
     systemId: 'citus',
     executionMode: SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE,
-    minDistinctHosts: 3,
-    dataHostCount: 3,
+    minDistinctHosts: 3, dataHostCount: 3,
     replicationContract: {
       deployedBehavior:
         'Citus 13 coordinator + worker nodes with colocated distributed tables and ' +
         'create_distributed_function; shard placement verified from pg_dist_placement',
       replicationModel: 'citus-sharded-workers-verified-shard-replication',
-      configuredReplicationFactor: 2,
-      quorumDurableCommits: false,
-      haManager: 'citus-metadata-coordinator',
-      claimsPatroni: false,
+      configuredReplicationFactor: 2, quorumDurableCommits: false,
+      haManager: 'citus-metadata-coordinator', claimsPatroni: false,
       requiresShardReplicationVerification: true,
     },
     topology: {
       description: '1 Citus coordinator + 2 Citus worker nodes with distributed PL/pgSQL function',
-      nodeCount: 3,
-      coordinatorPlacement: 'citus-distributed-function',
+      nodeCount: 3, coordinatorPlacement: 'citus-distributed-function',
       clientPath: 'direct-to-citus-coordinator-udf',
     },
     mandatoryRoles: [
@@ -753,15 +685,60 @@ const RAW_CONFIGURATIONS = [
   },
 ];
 
-const SCENARIO_B_CONFIGURATIONS = objectFreeze(
-  arrayMap(RAW_CONFIGURATIONS, buildConfigEntry),
-);
+const RAW_SCALEOUT_CONFIGURATIONS = [
+  {
+    targetId: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
+    label: 'Lagrange 0.4.2 (7 nodes, RF=3 configured, colocated WASI risk services)',
+    advertisedLabel: 'Lagrange (7-Node RF=3 Primary Research Baseline)',
+    engineFamily: SCENARIO_B_ENGINE_FAMILY.LAGRANGE,
+    protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.LAGRANGE_SERVICE_AND_PGWIRE,
+    systemId: 'lagrange',
+    executionMode: SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
+    minDistinctHosts: 7,
+    dataHostCount: 7,
+    matchedVmBudgetCount: 7,
+    replicationContract: {
+      deployedBehavior:
+        '7 Lagrange nodes with RF=3 partition Raft quorum (~42.9% replica coverage per partition)',
+      replicationModel: 'raft-partition-quorum-rf3-7node',
+      configuredReplicationFactor: 3,
+      quorumDurableCommits: true,
+      haManager: 'lagrange-control-plane',
+      claimsPatroni: false,
+      requiresShardReplicationVerification: true,
+    },
+    topology: {
+      description:
+        '7 Lagrange runtime/storage nodes with colocated WASM services and PG wire under RF=3',
+      nodeCount: 7,
+      coordinatorPlacement: 'colocated-lagrange',
+      clientPath: 'direct-to-service-and-pgwire',
+    },
+    mandatoryRoles: [
+      buildRoleEntry('lagrange-node', SCENARIO_B_ROLE_CATEGORY.COLOCATED_SERVICE_RUNTIME, 7, true),
+    ],
+    adapters: buildAdapters({
+      deployerId: 'lagrange-7node-rf3-deployer',
+      workloadAdapterId: 'lagrange-colocated-wasm-risk-service-adapter',
+      scenarioAAdapterId: 'lagrange-public-pgwire-oltp-adapter',
+      requiresCompiledServiceInstall: true,
+    }),
+    supportedPhases: buildPhases(true, true),
+  },
+];
 
-const SCENARIO_B_CONFIGURATION_BY_TARGET_ID = objectFreeze(
-  Object.fromEntries(
-    arrayMap(SCENARIO_B_CONFIGURATIONS, (cfg) => [cfg.targetId, cfg]),
-  ),
+const SCENARIO_B_CONFIGURATIONS = objectFreeze(arrayMap(RAW_CONFIGURATIONS, buildConfigEntry));
+const SCENARIO_B_SCALEOUT_CONFIGURATIONS = objectFreeze(
+  arrayMap(RAW_SCALEOUT_CONFIGURATIONS, buildConfigEntry),
 );
+const SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS = objectFreeze([
+  ...SCENARIO_B_CONFIGURATIONS,
+  ...SCENARIO_B_SCALEOUT_CONFIGURATIONS,
+]);
+
+const SCENARIO_B_CONFIGURATION_BY_TARGET_ID = objectFreeze(Object.fromEntries(
+  arrayMap(SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS, (cfg) => [cfg.targetId, cfg]),
+));
 
 const ALL_SCENARIO_B_TARGET_IDS = objectFreeze(
   arrayMap(SCENARIO_B_CONFIGURATIONS, (cfg) => cfg.targetId),
@@ -781,7 +758,8 @@ function getScenarioBConfiguration(targetId) {
 }
 
 function listScenarioBConfigurations(filter = {}) {
-  let list = SCENARIO_B_CONFIGURATIONS;
+  let list = filter.includeScaleout === true ?
+    SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS : SCENARIO_B_CONFIGURATIONS;
   if (typeof filter.engineFamily === 'string') {
     list = arrayFilter(list, (cfg) => cfg.engineFamily === filter.engineFamily);
   }
@@ -797,20 +775,20 @@ function listScenarioBConfigurations(filter = {}) {
 function isKnownScenarioBEngineSystem(system) {
   if (typeof system !== 'string' || system === '') return false;
   if (arrayIncludes(objectValues(SCENARIO_B_ENGINE_FAMILY), system)) return true;
-  return Boolean(
-    arrayFind(
-      SCENARIO_B_CONFIGURATIONS,
-      (cfg) => cfg.systemId === system || cfg.targetId === system,
-    ),
-  );
+  return Boolean(arrayFind(
+    SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS,
+    (cfg) => cfg.systemId === system || cfg.targetId === system,
+  ));
 }
 
 export {
   ALL_SCENARIO_B_TARGET_IDS,
+  SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS,
   SCENARIO_B_CONFIGURATIONS,
   SCENARIO_B_ENGINE_FAMILY,
   SCENARIO_B_EXECUTION_MODE,
   SCENARIO_B_PROTOCOL_FAMILY,
+  SCENARIO_B_SCALEOUT_CONFIGURATIONS,
   SCENARIO_B_TARGET_ID,
   getScenarioBConfiguration,
   isKnownScenarioBEngineSystem,

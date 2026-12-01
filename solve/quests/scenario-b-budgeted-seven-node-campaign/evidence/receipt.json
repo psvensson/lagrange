@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-b-budgeted-seven-node-campaign",
+  "status": "pass",
+  "testFileDigests": {
+    "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": "ca71da29c9540494318a7a6027c47939f13ec84defe95e68c8f6f5b900e2cf7f"
+  },
+  "generatedAt": "2026-11-30T19:19:38.213Z",
+  "receipts": [
+    {
+      "id": "seven-node-profile-and-unique-identity",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R1 seven-node RF=3 profile registers a unique target identity and deployer without renaming three-node or five-node configurations$\" test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js",
+      "detail": "Registers lagrange-7node-rf3 (7 data hosts, RF=3, matched 7-VM budget) and its deployer without altering 3-node or 5-node identities or the 14-config baseline list.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js"
+    },
+    {
+      "id": "whole-topology-price-and-vm-hour-preflight",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R2 whole-topology price and VM-hour preflight plans per-role counts dated regional pricing all lifecycle phases and offline dry-run JSON$\" test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js",
+      "detail": "Computes per-role counts, e2-standard-4 Finland pricing, disk/network upper bounds, all lifecycle phases, 0 automatic billable retries, and offline --dry-run JSON.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js"
+    },
+    {
+      "id": "refuse-unapproved-or-overbudget-plan",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R3 spend admission guard fails closed before any provider call on missing approval mutated plan digest expired approval over-budget cost VM-hours lifetime quota or auto-retry spending$\" test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js",
+      "detail": "Refuses missing approval, mutated planDigest, expired approval, over-budget USD/VM-hours/lifetime, missing price/quota inputs, and automatic billable retries.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js"
+    },
+    {
+      "id": "provider-expiry-contract-consumed",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R4 eight-VM provision-gcp.sh and budget preflight consume the shared gcp-vm-lifetime contract for every created VM and refuse missing or malformed bounds before any gcloud call$\" test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js",
+      "detail": "Consumes test/distributed/harness/gcp-vm-lifetime.js across all 8 VMs (7 data + 1 client) in provision-gcp.sh and preflight, preserving 6-VM defaults.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js"
+    },
+    {
+      "id": "partial-creation-and-cleanup-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R5 teardown and project-scoped cleanup controls close all eight VMs or partially created subsets without deleting unrelated project resources and fail closed on lingering resources$\" test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js",
+      "detail": "Tears down full and partial 8-VM creations and firewall rules while leaving unrelated project resources untouched and failing closed on lingering instances.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js"
+    },
+    {
+      "id": "offline-dry-run-and-independent-review",
+      "passed": true,
+      "command": "node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --targets lagrange-7node-rf3,tidb-tikv --hosts 10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5,10.0.0.6,10.0.0.7,10.0.0.9 --dry-run > /dev/null && node scripts/quest-evidence/scenario-b-budgeted-seven-node-campaign.js --check-verification",
+      "detail": "Offline 7-node dry-run plan and approving independent subagent verification newer than the last attempt.",
+      "testFile": null
+    }
+  ]
+}

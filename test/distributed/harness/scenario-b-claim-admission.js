@@ -250,7 +250,8 @@ function hasInvalidOrSyntheticContainerIds(run) {
   if (allEntries.length === 0 || arraySome(allEntries, isInvalidSingleContainerId)) {
     return true;
   }
-  const roleCids = arrayMap(roles, (r) => r.containerId);
+  const nodeRoles = arrayFilter(roles, (r) => r.role !== 'sys-postgres-wire');
+  const roleCids = arrayMap(nodeRoles, (r) => r.containerId);
   const productCids = arrayMap(products, (p) => p.containerId);
   if (hasDuplicateValues(roleCids) || hasDuplicateValues(productCids)) return true;
   return hasDuplicateValues(arrayMap(productCids, (cid) => String(cid).slice(0, 48)));
@@ -371,7 +372,21 @@ function checkRoleAndEngineConsistency(run, config, baseReasons) {
   if (!hasRequiredRoleCounts(requiredContainerRoles, deploymentRoles, products)) {
     reasons.push(baseReasons.PRODUCT_IDENTITY_MISMATCH, baseReasons.TOPOLOGY_MISMATCH);
   }
-  if (arraySome([...deploymentRoles, ...products], (r) => !allowedRoleNames.has(r.role))) {
+  const isLagrangeTarget = allowedRoleNames.has('lagrange-node');
+  const nodeProductCids = new Set(arrayMap(
+    arrayFilter(products, (p) => p.role === 'lagrange-node'),
+    (p) => p.containerId,
+  ));
+  const isUnexpectedDeploymentRole = (r) => {
+    if (allowedRoleNames.has(r.role)) return false;
+    return !(
+      isLagrangeTarget &&
+      r.role === 'sys-postgres-wire' &&
+      nodeProductCids.has(r.containerId)
+    );
+  };
+  if (arraySome(deploymentRoles, isUnexpectedDeploymentRole) ||
+      arraySome(products, (p) => !allowedRoleNames.has(p.role))) {
     reasons.push(baseReasons.PRODUCT_IDENTITY_MISMATCH);
   }
   for (const product of products) {

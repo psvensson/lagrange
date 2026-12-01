@@ -11,6 +11,7 @@ import {
 } from './request-cell-table-read-index.js';
 import {
   DEFAULT_REQUEST_HOST_CALL_BUDGET,
+  HOST_CALL_ERROR_CODE,
   createWorkerHostCallClient,
 } from './cell-host-call-protocol.js';
 import {resolveComponentExport} from './component-export-resolution.js';
@@ -51,6 +52,7 @@ const CELL_IMPORT_NAMESPACE = Object.freeze({
 });
 const WORKER_DENY_CODE = Object.freeze({
   BUDGET_EXHAUSTED: 'budget-exhausted',
+  INVALID_ARGUMENT: 'invalid-argument',
   UNDECLARED_CAPABILITY: 'undeclared-capability',
 });
 // Closed code set for the typed `binding-call-error` record of
@@ -63,6 +65,8 @@ const BINDING_CALL_ERROR_CODE = Object.freeze({
 });
 const BRIDGE_UNAVAILABLE_MESSAGE =
   'No request-call bridge is available for this invocation';
+const NESTED_CALL_BOUNDED_FAILED_MESSAGE =
+  'Nested call-bounded invocation failed';
 const UNFINISHED_CHILD_WORK_DEFAULT_MESSAGE =
   'Request handler returned with unfinished child work';
 const EMIT_BUFFER_META_SLOTS = 2;
@@ -108,6 +112,7 @@ let currentTableReads = null;
 let currentTables = null;
 let currentCallContext = null;
 let currentBindingCallBridge = null;
+let lastBridgeError = null;
 
 function recordPolicyError(code, message) {
   const error = new ComponentPolicyError(code, message);
@@ -185,11 +190,75 @@ function requireCallInvocationContext(unavailableMessage) {
   return currentCallContext;
 }
 
-function denyNestedCallWhenUndeclared() {
-  if (currentCallContext?.onCallBounded !== true) {
+function isJsonObjectString(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    parsed = null;
+  }
+  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+}
+
+const HOST_CALL_CODE_TO_WORKER_DENY = new Map([
+  [HOST_CALL_ERROR_CODE.CALL_BRIDGE_UNAVAILABLE, WORKER_DENY_CODE.UNDECLARED_CAPABILITY],
+  [HOST_CALL_ERROR_CODE.INVALID_ARGUMENTS, WORKER_DENY_CODE.INVALID_ARGUMENT],
+  [HOST_CALL_ERROR_CODE.NOT_AVAILABLE_IN_CALL_MODE, WORKER_DENY_CODE.UNDECLARED_CAPABILITY],
+  [HOST_CALL_ERROR_CODE.RECURSION_REFUSED, WORKER_DENY_CODE.BUDGET_EXHAUSTED],
+  [HOST_CALL_ERROR_CODE.RESPONSE_TOO_LARGE, WORKER_DENY_CODE.BUDGET_EXHAUSTED],
+  [HOST_CALL_ERROR_CODE.TARGET_NOT_ALLOWED, WORKER_DENY_CODE.UNDECLARED_CAPABILITY],
+  [HOST_CALL_ERROR_CODE.TARGET_NOT_INVOCABLE, WORKER_DENY_CODE.UNDECLARED_CAPABILITY],
+  [HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY, WORKER_DENY_CODE.BUDGET_EXHAUSTED],
+]);
+
+function extractHostCallFailureDetails(error) {
+  const payload = error?.payload;
+  const code = typeof payload?.code === 'string' ?
+    payload.code :
+    error?.code;
+  const message = typeof payload?.message === 'string' ?
+    payload.message :
+    (error?.message || NESTED_CALL_BOUNDED_FAILED_MESSAGE);
+  return {code, message};
+}
+
+function translateCallBoundedBridgeError(error) {
+  const {code, message} = extractHostCallFailureDetails(error);
+  const denyCode = HOST_CALL_CODE_TO_WORKER_DENY.get(code);
+  if (denyCode) {
+    return createWorkerDeny(denyCode);
+  }
+  return recordPolicyError(
+    code || WORKER_ERROR_CODE.INVOCATION_FAILED,
+    message,
+  );
+}
+
+function invokeCallBoundedHostImport(exportName, argument) {
+  const context = requireCallInvocationContext(
+    'Call Cell call-bounded host import is unavailable ' +
+      'for this invocation',
+  );
+  context.nestedCalls += 1;
+  if (context.nestedCalls > context.nestedCallBudget) {
+    if (context.nestedCallBudget <= 0 && context.onCallBounded !== true) {
+      throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
+    }
+    throw createWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
+  }
+  if (context.onCallBounded !== true || currentBindingCallBridge === null) {
     throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
   }
-  throw createWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
+  if (typeof exportName !== 'string' || exportName.trim().length === 0 ||
+      !isJsonObjectString(argument)) {
+    throw createWorkerDeny(WORKER_DENY_CODE.INVALID_ARGUMENT);
+  }
+  try {
+    return currentBindingCallBridge(exportName, argument);
+  } catch (error) {
+    throw translateCallBoundedBridgeError(error);
+  }
 }
 
 // The invoke payload carries a per-invocation request-call bridge hook
@@ -202,7 +271,14 @@ function invokeBindingCallBridge(name, argumentsJson) {
       BRIDGE_UNAVAILABLE_MESSAGE,
     );
   }
-  return currentBindingCallBridge(name, argumentsJson);
+  try {
+    const result = currentBindingCallBridge(name, argumentsJson);
+    lastBridgeError = null;
+    return result;
+  } catch (error) {
+    lastBridgeError = extractHostCallFailureDetails(error);
+    throw error;
+  }
 }
 
 // Request invocation mode: the full `lagrange:cell/context` surface is
@@ -286,16 +362,8 @@ const callModeCallContextImports = Object.freeze({
     context.emitBytes = nextEmitBytes;
     context.emits.push([key, partial]);
   },
-  callBounded(_exportName, _argument) {
-    const context = requireCallInvocationContext(
-      'Call Cell call-bounded host import is unavailable ' +
-        'for this invocation',
-    );
-    context.nestedCalls += 1;
-    if (context.nestedCalls > context.nestedCallBudget) {
-      throw createWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
-    }
-    return denyNestedCallWhenUndeclared();
+  callBounded(exportName, argument) {
+    return invokeCallBoundedHostImport(exportName, argument);
   },
 });
 
@@ -369,16 +437,20 @@ function buildWorkerInvocationFailure(error, message) {
   const effectiveError = currentPolicyError || error;
   const contextBudgetExceeded =
     effectiveError instanceof RequestCellTableReadBoundError;
+  const reportedError =
+    currentPolicyError === null && !effectiveError?.code && lastBridgeError ?
+      lastBridgeError :
+      effectiveError;
   return {
     error: {
       code: contextBudgetExceeded ?
         WORKER_ERROR_CODE.BUDGET_EXHAUSTED :
-        effectiveError.code || WORKER_ERROR_CODE.INVOCATION_FAILED,
+        (reportedError.code || WORKER_ERROR_CODE.INVOCATION_FAILED),
       message: contextBudgetExceeded ?
         `Binding ${CONTEXT_BUDGET_FIELD} budget exhausted (` +
           `${requestCellTableIndexEstimatedBytes(effectiveError.actualRows)} > ` +
           `${workerData.contextBytes})` :
-        effectiveError.message,
+        reportedError.message,
     },
     id: message.id,
     type: WORKER_MESSAGE.INVOKE_RESULT,
@@ -409,6 +481,7 @@ async function invoke(message) {
   currentEffects = [];
   currentEffectBytes = 0;
   currentPolicyError = null;
+  lastBridgeError = null;
   try {
     currentTableReads = indexRequestCellTableReads(
       message.tableReads,
@@ -435,6 +508,7 @@ async function invoke(message) {
     currentEffects = null;
     currentEffectBytes = 0;
     currentPolicyError = null;
+    lastBridgeError = null;
     currentTableReads = null;
     currentTables = null;
     currentCallContext = null;

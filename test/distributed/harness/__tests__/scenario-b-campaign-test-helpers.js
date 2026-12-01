@@ -168,7 +168,7 @@ function computeSqliteDatabaseBytes(db) {
 }
 
 const SQLITE_SPECIAL_HANDLERS = [
-  [/^(?:PUBLISH\s+SERVICE|INSTALL\s+SERVICE|CREATE\s+BINDING|CONFIGURE\s+SERVICE)/iu,
+  [/^(?:PUBLISH\s+SERVICE|INSTALL\s+SERVICE|CREATE\s+BINDING|CONFIGURE\s+SERVICE|CALL\s+BINDING)/iu,
     (_db, upper) => ({
       rows: [{package_id: `service-package-${'e'.repeat(64)}`}], rowCount: 1, command: upper,
     })],

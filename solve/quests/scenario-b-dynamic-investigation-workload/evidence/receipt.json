@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-b-dynamic-investigation-workload",
+  "status": "pass",
+  "testFileDigests": {
+    "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js": "69531307f98b3959b050c4ad9bc98f7b1ef051707fcda54a8bd78b07cd6c4a19"
+  },
+  "generatedAt": "2026-11-30T19:36:19.046Z",
+  "receipts": [
+    {
+      "id": "frozen-v2-workload-manifest",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^frozen-v2-workload-manifest:.*$\" test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js",
+      "detail": "Preserves historical v1 shallow profile digests and freezes the v2 dynamic investigation profiles (b0-smoke, b1-primary, b2-large, b3-extended), streaming chunk generator, and root-only caller request contract.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js"
+    },
+    {
+      "id": "oracle-discriminates-wrong-child-and-dedup",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^oracle-discriminates-wrong-child-and-dedup:.*$\" test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js",
+      "detail": "Independent dynamic investigation oracle derives bounded graph decisions and rejects mutated rows, wrong child keys, wrong depth, duplicate branches, cycles, and request-cell-only fan-out.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js"
+    },
+    {
+      "id": "four-shapes-and-deep-graph-coverage",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^four-shapes-and-deep-graph-coverage:.*$\" test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js",
+      "detail": "Covers all 4 preserved shallow control shapes plus 4 deep multi-hop investigation shapes (depths 1..5) through compiled WASM partition Call Cells and engages >=5 of 7 nodes on complex requests and all 7 nodes across the workload.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js"
+    },
+    {
+      "id": "comparator-semantics-and-negative-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^comparator-semantics-and-negative-controls:.*$\" test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js",
+      "detail": "Proves semantic equivalence across SQL, stored-procedure, Valkey, and colocated comparators on v2 dynamic requests plus negative controls where single-round SQL or cache lookups win on shallow shapes.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js"
+    },
+    {
+      "id": "observed-storage-readback",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^observed-storage-readback:.*$\" test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js",
+      "detail": "Verifies SQL and Valkey logical-CDC storage readback content hashes for v2 datasets and rejects row-count-preserving payload mutations.",
+      "testFile": "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js"
+    },
+    {
+      "id": "independent-harness-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-b-dynamic-investigation-workload.js --check-verification",
+      "detail": "Independent harness review approval recorded in quest log.",
+      "testFile": null
+    }
+  ]
+}

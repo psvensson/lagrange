@@ -111,6 +111,7 @@ function buildEnvelope(fields) {
         exportName: fields.exportName,
         id: fields.invocationId,
         intentDigest: fields.intentDigest,
+        ...(fields.signal !== undefined ? {signal: fields.signal} : {}),
       }),
       ...(fields.pageRequest !== undefined ?
         {pageRequest: fields.pageRequest} :
@@ -273,6 +274,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
     partitionId,
     partitionFence,
     hostNodeId,
+    signal,
     exportName = CALL_CELL_INVOKE_EXPORT_DEFAULT,
     invocationId: providedInvocationId,
   }) {
@@ -348,6 +350,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
           partitionId,
           route,
           securityContext: frozenContext,
+          ...(signal !== undefined ? {signal} : {}),
           traceId: invocationId,
         });
       });

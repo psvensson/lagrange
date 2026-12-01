@@ -1,0 +1,53 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-dynamic-investigation-workload",
+  "class": "product",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Version the Scenario B risk-decision workload as a deterministic, data-dependent bounded graph investigation where descendants are discovered by partition-local computations, rather than a fixed request-cell fan-out; provide an independent oracle and semantically equivalent native comparator strategies with real setup/readback and correctness witnesses. Preserve historical shallow profile identities.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-dynamic-investigation-workload/evidence/receipt.json",
+      "requiredReceipts": [
+        "frozen-v2-workload-manifest",
+        "oracle-discriminates-wrong-child-and-dedup",
+        "four-shapes-and-deep-graph-coverage",
+        "comparator-semantics-and-negative-controls",
+        "observed-storage-readback",
+        "independent-harness-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-not-acceptance",
+      "statement": "Unsealed proposal only. Required receipts name genuine proof obligations. Reconcile current source and existing work, establish the real measuring red using canonical evidence owner before start, retain original evidence, record scope/authority and independently review exact candidate before land. Missing receipt is non-measuring; no fabricated red, sealedAt, or pass."
+    },
+    {
+      "id": "one-owner-no-fallback",
+      "statement": "ES6 only; use existing semantic owners, supported public path and canonical runner. No legacy callback resurrection, alternate decision path, synthetic evidence, fallback execution, weakening of sealed acceptance, or manual edits to derived publication. Bound systemic defects at first causal divergence."
+    },
+    {
+      "id": "cost-authority",
+      "statement": "No cloud creation, billable retry, or publication of claims is authorized by this planning record. A live cloud run needs explicit approved frozen spend envelope, exact source proof, provider expiry and verified closure."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing Scenario B dataset, oracle, configuration registry, compiled service example and native workload adapter owners: test/distributed/harness/scenario-b-risk-{dataset,oracle}.js, scenario-b-configuration-registry.js, scenario-b-workload-adapters.js, examples/scenario-b-risk-decision/. Read the existing claim and workload specifications before changing their meaning. Dependencies: Parallel with Q1 contract discovery; integration with Q1's declared operation shape after design review. No billable infrastructure."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "The caller supplies only root identity, amount, request identity and frozen profile; never child IDs, expectedGraphShape, oracle outputs or routing. Use deterministic canonical integer arithmetic and explicit bounded graph semantics. Preserve immutable-history read semantics unless a separately approved consistent-cut capability is proven. Give comparator architects optimized SQL/recursive CTE/joins/native functions/batched application orchestration and indexes; no artificial network penalty. Any change in semantics, topology, profile or algorithm creates a new digest."
+    },
+    {
+      "id": "existing-spec",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/requirements.md for workload, sequence, acceptance and evidence limits. Keep implementation, component proof, lab journey, pilot and full comparison claims distinct."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ],
+  "sealedAt": "8faf139aacaa1d082fedfa9a1cd7c89e04f6c777"
+}

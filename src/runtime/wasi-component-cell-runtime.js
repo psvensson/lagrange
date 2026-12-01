@@ -20,7 +20,8 @@ import {
 import {
   abortUnreadyEntryOnStop, acquirePoolSlotSync, buildPoolWitness,
   checkPoolHealth, clearSlotIdleTimer,
-  handlePoolSlotFault, handlePoolWorkerFailure, releasePoolSlot,
+  handlePoolHostCallRequest, handlePoolSlotFault, handlePoolWorkerFailure,
+  isCallModeHostCallAuthorized, releasePoolSlot,
   removePoolSlot, startCellSlotPool, terminatePoolEntry,
 } from './wasi-component-cell-slot-pool.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
@@ -106,11 +107,12 @@ function budgetFailure(field, actual, limit) {
 
 // Attach the per-invocation host-call channel (descriptor in the invoke
 // payload + async responder on this thread) when an authorized binding
-// call delegate is present. Mode restriction: call-mode Cells never get
-// a live bridge, even when the options carry a delegate.
+// call delegate is present. Call-mode Cells receive a channel only when
+// callContext.onCallBounded === true and nestedCallBudget > 0.
 function attachInvocationHostCall(state, payload, options) {
   if (typeof options.bindingCallDelegate !== 'function' ||
-      state.cell.world === CELL_WORLD.CALL) {
+      (state.cell.world === CELL_WORLD.CALL &&
+        !isCallModeHostCallAuthorized(options))) {
     return null;
   }
   const descriptor = createHostCallDescriptor();
@@ -334,10 +336,9 @@ class WasiComponentCellRuntime {
       return;
     }
     if (message.type === HOST_CALL_MESSAGE.REQUEST) {
-      // Fire-and-forget: the responder resolves the delegate on this
-      // thread and answers through the shared buffer, never blocking the
-      // parent message loop. handleRequest never rejects.
-      void state.hostCallResponder?.handleRequest(message);
+      if (state.hostCallResponder) {
+        handlePoolHostCallRequest(this, state, message);
+      }
       return;
     }
     if (message.type === CELL_MESSAGE.START_FAILED) {

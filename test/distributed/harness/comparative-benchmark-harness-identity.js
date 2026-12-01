@@ -8,8 +8,13 @@
  * (benchmarkDriverSourceIdentity), the adapter ids its own constants.
  */
 import {BENCHMARK_SCENARIO_A_ADAPTER_ID} from './benchmark-scenario-a-run.js';
+import {BENCHMARK_SCENARIO} from './raw-observation-record.js';
 import {arrayMap} from './real-product-captured-intrinsics.js';
 import {benchmarkDriverSourceIdentity} from './real-product-workload-drivers.js';
+import {
+  getScenarioBConfiguration,
+  isKnownScenarioBTargetId,
+} from './scenario-b-configuration-registry.js';
 
 function adapterIdOf(system) {
   const adapterId = BENCHMARK_SCENARIO_A_ADAPTER_ID[system];
@@ -17,13 +22,27 @@ function adapterIdOf(system) {
   return adapterId;
 }
 
+function resolveCampaignAdapterIds(systems, targets, scenario) {
+  if (scenario === BENCHMARK_SCENARIO.B &&
+      Array.isArray(targets) && targets.length > 0) {
+    return [...new Set(arrayMap(targets, (targetId) => {
+      if (!isKnownScenarioBTargetId(targetId)) {
+        throw new Error(`no Scenario B adapter for target ${targetId}`);
+      }
+      return getScenarioBConfiguration(targetId).adapters.workloadAdapterId;
+    }))].sort();
+  }
+  return [...new Set(arrayMap(systems, adapterIdOf))].sort();
+}
+
 /**
  * @param {{gitCommit: string, checkoutDirty: boolean, systems: Array<string>,
+ *   scenario?: string|null, targets?: Array<string>|null,
  *   driverIdentity?: Function}} input
  * @return {Promise<Object>} the campaign header's harness identity
  */
 async function composeCampaignHarnessIdentity({gitCommit, checkoutDirty, systems,
-  driverIdentity = benchmarkDriverSourceIdentity}) {
+  scenario = null, targets = null, driverIdentity = benchmarkDriverSourceIdentity}) {
   if (typeof gitCommit !== 'string' || !/^[0-9a-f]{40}$/u.test(gitCommit)) {
     throw new Error(`harness identity needs the checkout's commit, got ${gitCommit}`);
   }
@@ -32,7 +51,7 @@ async function composeCampaignHarnessIdentity({gitCommit, checkoutDirty, systems
   }
   return {gitCommit, checkoutDirty,
     driverSourceSha256: (await driverIdentity()).driverSourceSha256,
-    adapterIds: [...new Set(arrayMap(systems, adapterIdOf))].sort()};
+    adapterIds: resolveCampaignAdapterIds(systems, targets, scenario)};
 }
 
 /**

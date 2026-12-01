@@ -621,7 +621,8 @@ function createHttpServiceClient(options = {}) {
             return;
           }
           try {
-            resolve({statusCode, bodyText, json: bodyText ? JSON.parse(bodyText) : null});
+            const json = bodyText ? JSON.parse(bodyText) : null;
+            resolve({statusCode, bodyText, headers: res.headers || {}, json});
           } catch (parseErr) {
             reject(parseErr);
           }

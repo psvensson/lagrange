@@ -1,0 +1,53 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-native-nested-call-custody",
+  "class": "product",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Through the canonical public WASI Call Binding path, a partition-level executing call cell can discover a bounded set of child selector keys from its actual rows, initiate declared nested partition-affine calls through the existing distributed invocation owner, consume their reduced results, and finish the original invocation. Prove identity, budget, authorization, read-view, progress and cancellation across actual receiver/worker/transport boundaries, including exhaustion and failure; do not emulate nesting in the request-cell coordinator.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-native-nested-call-custody/evidence/receipt.json",
+      "requiredReceipts": [
+        "native-child-origin-and-reduced-result",
+        "shared-budget-policy-and-deadline",
+        "identity-read-view-and-replay",
+        "pool-progress-under-saturation",
+        "failure-cancel-and-cleanup",
+        "independent-owner-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-not-acceptance",
+      "statement": "Unsealed proposal only. Required receipts name genuine proof obligations. Reconcile current source and existing work, establish the real measuring red using canonical evidence owner before start, retain original evidence, record scope/authority and independently review exact candidate before land. Missing receipt is non-measuring; no fabricated red, sealedAt, or pass."
+    },
+    {
+      "id": "one-owner-no-fallback",
+      "statement": "ES6 only; use existing semantic owners, supported public path and canonical runner. No legacy callback resurrection, alternate decision path, synthetic evidence, fallback execution, weakening of sealed acceptance, or manual edits to derived publication. Bound systemic defects at first causal divergence."
+    },
+    {
+      "id": "cost-authority",
+      "statement": "No cloud creation, billable retry, or publication of claims is authorized by this planning record. A live cloud run needs explicit approved frozen spend envelope, exact source proof, provider expiry and verified closure."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing Call Cell invocation, Binding policy, worker host-call and slot lifecycle owners. Begin with wit/world.wit, architecture/minimal-deployment-surface.md, src/service/call-cell-invoker.js, src/runtime/call-cell-driver-invoke.js, src/runtime/call-cell-context-host.js, src/runtime/wasi-component-cell-worker.js, src/runtime/cell-host-call-protocol.js, src/service/request-cell-call-bridge.js and src/bootstrap/shared/call-cell-invocation-setup.js. Census actual production bindings; do not assume presence of onCallBounded establishes reachability. Dependencies: None after reconciliation of 20fed81c8. Q2 may proceed against the agreed semantic contract in parallel; coordinate one writer per interaction."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Use the existing WIT call-bounded and declared Binding selectors, not arbitrary guest SQL, legacy ctx.call, a new coordinator or JS callback serialization. Shared request-wide total-work, fan-out, depth, bytes, deadline and admission budgets must not be reset by a child. Parent holds must not deadlock a saturated descendant pool. Trace parent/child IDs, producer and actual executing partition/node, selected key digest, start/end, outcome and bounded partial. Seal with a healthy positive control plus the real failing parent-to-child witness, not missing code/import failure."
+    },
+    {
+      "id": "existing-spec",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/requirements.md for workload, sequence, acceptance and evidence limits. Keep implementation, component proof, lab journey, pilot and full comparison claims distinct."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ],
+  "sealedAt": "8faf139aacaa1d082fedfa9a1cd7c89e04f6c777"
+}

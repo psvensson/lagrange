@@ -296,6 +296,49 @@ const SCENARIO_B_RISK_CALL_BINDINGS = objectFreeze({
   'related-account': 'related-account-risk',
 });
 
+const SCENARIO_B_STAGE_ROWS_SQL = objectFreeze({
+  'account': objectFreeze({
+    pg:
+      'SELECT event_id, account_id, amount_cents, risk_points, flagged, ' +
+      'cross_entity_alert, payload_checksum, event_payload, byte_size ' +
+      'FROM account_events WHERE account_id = $1 ORDER BY event_id ASC',
+    mysql:
+      'SELECT event_id, account_id, amount_cents, risk_points, flagged, ' +
+      'cross_entity_alert, payload_checksum, event_payload, byte_size ' +
+      'FROM account_events WHERE account_id = ? ORDER BY event_id ASC',
+  }),
+  'merchant': objectFreeze({
+    pg:
+      'SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, ' +
+      'payload_checksum, event_payload, byte_size ' +
+      'FROM merchant_events WHERE merchant_id = $1 ORDER BY event_id ASC',
+    mysql:
+      'SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, ' +
+      'payload_checksum, event_payload, byte_size ' +
+      'FROM merchant_events WHERE merchant_id = ? ORDER BY event_id ASC',
+  }),
+  'device': objectFreeze({
+    pg:
+      'SELECT event_id, device_id, risk_points, failed_auth_count, ' +
+      'payload_checksum, event_payload, byte_size ' +
+      'FROM device_events WHERE device_id = $1 ORDER BY event_id ASC',
+    mysql:
+      'SELECT event_id, device_id, risk_points, failed_auth_count, ' +
+      'payload_checksum, event_payload, byte_size ' +
+      'FROM device_events WHERE device_id = ? ORDER BY event_id ASC',
+  }),
+  'related-account': objectFreeze({
+    pg:
+      'SELECT event_id, related_account_id, risk_points, flagged, ' +
+      'payload_checksum, event_payload, byte_size ' +
+      'FROM related_account_events WHERE related_account_id = $1 ORDER BY event_id ASC',
+    mysql:
+      'SELECT event_id, related_account_id, risk_points, flagged, ' +
+      'payload_checksum, event_payload, byte_size ' +
+      'FROM related_account_events WHERE related_account_id = ? ORDER BY event_id ASC',
+  }),
+});
+
 export {
   SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL,
   SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
@@ -305,4 +348,5 @@ export {
   SCENARIO_B_RISK_CALL_BINDINGS,
   SCENARIO_B_RISK_SERVICE_NAMES,
   SCENARIO_B_STAGE_PUSHDOWN_SQL,
+  SCENARIO_B_STAGE_ROWS_SQL,
 };

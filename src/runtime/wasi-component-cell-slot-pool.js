@@ -12,6 +12,7 @@ import {
 
 const DEFAULT_MIN_WARM_SLOTS = 1;
 const DEFAULT_MAX_SLOTS_PER_SERVICE = 4;
+const DEFAULT_MAX_PARENT_HOLD_EXPANSION_SLOTS = 4;
 const DEFAULT_MAX_QUEUE_DEPTH = 64;
 const DEFAULT_SLOT_IDLE_TTL_MS = 30_000;
 const WALL_BUDGET_FIELD = 'wall_time_ms';
@@ -19,10 +20,28 @@ const WALL_BUDGET_EXHAUSTED_ACTUAL_OFFSET_MS = 1;
 const ABORT_EVENT = 'abort';
 const SLOT_POOL_MESSAGE = Object.freeze({
   INVOCATION_CANCELLED: 'Component invocation cancelled',
+  PARENT_HOLD_RESERVE_EXHAUSTED:
+    'Binding slot pool parent-hold reserve exhausted',
   QUEUE_DEPTH_EXHAUSTED: 'Binding slot wait queue depth exhausted',
   WAIT_CANCELLED: 'Component invocation cancelled while waiting for a slot',
 });
+const PRESERVABLE_HOST_FAULT_CODES = new Set([
+  'budget-exhausted',
+  'deadline_exhausted',
+  'invalid-argument',
+  'request_client_closed',
+  'target_failed',
+  'target_unavailable',
+  'undeclared-capability',
+  'unfinished_child_work',
+]);
 
+function isCallModeHostCallAuthorized(options) {
+  const budget = options?.callContext?.nestedCallBudget;
+  return options?.callContext?.onCallBounded === true &&
+    Number.isSafeInteger(budget) &&
+    budget > 0;
+}
 function resolveOptionPositiveInt(cellValue, runtimeValue, defaultValue) {
   if (Number.isSafeInteger(cellValue) && cellValue > 0) return cellValue;
   if (Number.isSafeInteger(runtimeValue) && runtimeValue > 0) {
@@ -56,12 +75,18 @@ function resolveSlotPoolConfig(runtimeOptions, cell) {
     runtimeOptions?.maxQueueDepth,
     DEFAULT_MAX_QUEUE_DEPTH,
   );
+  const maxParentHoldExpansionSlots = resolveOptionNonNegativeInt(
+    cell?.maxParentHoldExpansionSlots,
+    runtimeOptions?.maxParentHoldExpansionSlots,
+    DEFAULT_MAX_PARENT_HOLD_EXPANSION_SLOTS,
+  );
   const slotIdleTtlMs = resolveOptionPositiveInt(
     cell?.slotIdleTtlMs,
     runtimeOptions?.slotIdleTtlMs,
     DEFAULT_SLOT_IDLE_TTL_MS,
   );
   return Object.freeze({
+    maxParentHoldExpansionSlots,
     maxQueueDepth,
     maxSlotsPerService,
     minWarmSlots,
@@ -82,6 +107,7 @@ function createCellSlotPool(
     derivedFiles,
     generation: initialGeneration,
     isSlotPool: true,
+    maxParentHoldExpansionSlots: poolConfig.maxParentHoldExpansionSlots,
     maxQueueDepth: poolConfig.maxQueueDepth,
     maxSlotsPerService: poolConfig.maxSlotsPerService,
     minWarmSlots: poolConfig.minWarmSlots,
@@ -100,8 +126,31 @@ function isSlotPool(entry) {
   return entry?.isSlotPool === true && Array.isArray(entry.slots);
 }
 
+function countParentHeldSlots(pool) {
+  if (!isSlotPool(pool)) return 0;
+  let count = 0;
+  for (const slot of pool.slots) {
+    if (slot?.busy === true && slot?.waitingOnHostCall === true) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function effectivePoolSlotLimit(pool) {
+  const parentHeld = countParentHeldSlots(pool);
+  const reserve = Number.isSafeInteger(pool.maxParentHoldExpansionSlots) ?
+    pool.maxParentHoldExpansionSlots :
+    0;
+  return pool.maxSlotsPerService + Math.min(parentHeld, reserve);
+}
+
 function shouldRefuseConcurrentInvocation(pool) {
   if (!isSlotPool(pool)) return true;
+  if (countParentHeldSlots(pool) > 0 &&
+      (pool.maxParentHoldExpansionSlots ?? 0) > 0) {
+    return false;
+  }
   return pool.maxSlotsPerService === 1 && pool.maxQueueDepth === 0;
 }
 
@@ -245,13 +294,16 @@ function spawnScaleUpSlot(runtime, pool) {
         pool.serviceGeneration,
       ) ||
       !pool.derivedFiles ||
-      pool.slots.length + pool.startingSlots.size >= pool.maxSlotsPerService ||
+      pool.slots.length + pool.startingSlots.size >=
+        effectivePoolSlotLimit(pool) ||
       runtime.pressureTracker.isMemoryPressured()) {
     return;
   }
   const slot = runtime.spawnPoolSlotWorker(pool);
   pool.startingSlots.add(slot);
-  void runtime.waitForReady(slot).then(
+  const readyPromise = runtime.waitForReady(slot);
+  slot.readyPromise = readyPromise;
+  void readyPromise.then(
     () => {
       pool.startingSlots.delete(slot);
       if (pool.stopped ||
@@ -272,6 +324,17 @@ function spawnScaleUpSlot(runtime, pool) {
       }
     },
   );
+}
+
+function handlePoolHostCallRequest(runtime, state, message) {
+  state.waitingOnHostCall = true;
+  if (state.pool && state.pool.waiters.length > 0) {
+    spawnScaleUpSlot(runtime, state.pool);
+  }
+  void Promise.resolve(state.hostCallResponder?.handleRequest(message))
+    .finally(() => {
+      state.waitingOnHostCall = false;
+    });
 }
 
 function enqueueSlotWaiter(pool, wallBudget, cancelOperation, options) {
@@ -379,6 +442,14 @@ function acquirePoolSlotSync(runtime, serviceId, cancelOperation, options) {
     );
   }
   spawnScaleUpSlot(runtime, entry);
+  if (entry.slots.length > 0 &&
+      countParentHeldSlots(entry) === entry.slots.length &&
+      entry.startingSlots.size === 0) {
+    throw createQueueBudgetExhaustedError(
+      wallBudget.configuredBudgetMs,
+      SLOT_POOL_MESSAGE.PARENT_HOLD_RESERVE_EXHAUSTED,
+    );
+  }
   return {
     pending: true,
     promise: enqueueSlotWaiter(entry, wallBudget, cancelOperation, options),
@@ -386,6 +457,7 @@ function acquirePoolSlotSync(runtime, serviceId, cancelOperation, options) {
 }
 
 function releasePoolSlot(runtime, pool, slot, releaseHostCall) {
+  slot.waitingOnHostCall = false;
   clearCellBusy(slot);
   releaseHostCall(slot);
   resetEmitBufferHeader(slot.reusableEmitBuffer);
@@ -420,8 +492,10 @@ async function handlePoolSlotFault(
   await runtime.terminateCellState(slot);
   const serviceActive = !pool.stopped &&
     runtime.isCurrentServiceGeneration(serviceId, pool.serviceGeneration);
+  const preservableFault = PRESERVABLE_HOST_FAULT_CODES.has(error?.code);
   const hasConcurrentActivity = serviceActive &&
-    (pool.slots.some((candidate) => candidate.busy) ||
+    (preservableFault ||
+      pool.slots.some((candidate) => candidate.busy) ||
       pool.startingSlots.size > 0 ||
       pool.waiters.length > 0 ||
       pool.minWarmSlots > 1);
@@ -505,13 +579,7 @@ async function checkRawSlotHealth(runtime, serviceId, state, sendPing) {
   return healthy;
 }
 
-async function checkPoolHealth(runtime, serviceId, sendPing) {
-  const entry = runtime.cells.get(serviceId);
-  if (!entry) return false;
-  if (!isSlotPool(entry)) {
-    return checkRawSlotHealth(runtime, serviceId, entry, sendPing);
-  }
-  if (entry.stopped) return false;
+async function evictExpiredBusyPoolSlots(runtime, entry) {
   const expiredBusySlots = entry.slots.filter(
     (slot) => slot.busy === true && !isCellBusyWithinDeadline(slot),
   );
@@ -519,16 +587,23 @@ async function checkPoolHealth(runtime, serviceId, sendPing) {
     removePoolSlot(entry, expired);
     await runtime.terminateCellState(expired);
   }
+}
+
+async function resolveReadyPoolSlots(entry) {
   const readySlots = entry.slots.filter((slot) => slot.ready);
-  if (readySlots.length === 0) {
-    await runtime._stop(serviceId);
-    return false;
+  if (readySlots.length > 0 || entry.startingSlots.size === 0) {
+    return readySlots;
   }
-  if (readySlots.some((slot) => isCellBusyWithinDeadline(slot))) {
-    return true;
+  const startingPromises = [...entry.startingSlots]
+    .map((s) => s.readyPromise)
+    .filter(Boolean);
+  if (startingPromises.length > 0) {
+    await Promise.race(startingPromises).catch(() => {});
   }
-  const idleSlot = readySlots.find((slot) => !slot.busy);
-  if (!idleSlot) return true;
+  return entry.slots.filter((slot) => slot.ready);
+}
+
+async function probeIdlePoolSlotHealth(runtime, serviceId, entry, idleSlot, sendPing) {
   let healthy = false;
   try {
     healthy = await sendPing(idleSlot);
@@ -541,6 +616,27 @@ async function checkPoolHealth(runtime, serviceId, sendPing) {
   if (entry.slots.some((slot) => slot.ready)) return true;
   await runtime._stop(serviceId);
   return false;
+}
+
+async function checkPoolHealth(runtime, serviceId, sendPing) {
+  const entry = runtime.cells.get(serviceId);
+  if (!entry) return false;
+  if (!isSlotPool(entry)) {
+    return checkRawSlotHealth(runtime, serviceId, entry, sendPing);
+  }
+  if (entry.stopped) return false;
+  await evictExpiredBusyPoolSlots(runtime, entry);
+  const readySlots = await resolveReadyPoolSlots(entry);
+  if (readySlots.length === 0) {
+    await runtime._stop(serviceId);
+    return false;
+  }
+  if (readySlots.some((slot) => isCellBusyWithinDeadline(slot))) {
+    return true;
+  }
+  const idleSlot = readySlots.find((slot) => !slot.busy);
+  if (!idleSlot) return true;
+  return probeIdlePoolSlotHealth(runtime, serviceId, entry, idleSlot, sendPing);
 }
 
 function buildPoolWitness(runtime, serviceId) {
@@ -634,8 +730,10 @@ export {
   buildPoolWitness,
   checkPoolHealth,
   clearSlotIdleTimer,
+  handlePoolHostCallRequest,
   handlePoolSlotFault,
   handlePoolWorkerFailure,
+  isCallModeHostCallAuthorized,
   releasePoolSlot,
   removePoolSlot,
   startCellSlotPool,

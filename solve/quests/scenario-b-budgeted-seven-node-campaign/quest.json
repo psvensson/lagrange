@@ -1,0 +1,53 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-budgeted-seven-node-campaign",
+  "class": "product",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Extend the existing comparative configuration/manifest/provisioning/accounting owners to plan an explicit seven-data-node RF=3 research baseline, a separate client and equivalent comparator resource budgets; require a reviewed finite cost/lifetime/VM-hour envelope and verified cleanup before any real cloud campaign can proceed. Prove dry-run and negative controls offline, consuming the existing GCP lifetime quest instead of creating another provisioner.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-budgeted-seven-node-campaign/evidence/receipt.json",
+      "requiredReceipts": [
+        "seven-node-profile-and-unique-identity",
+        "whole-topology-price-and-vm-hour-preflight",
+        "refuse-unapproved-or-overbudget-plan",
+        "provider-expiry-contract-consumed",
+        "partial-creation-and-cleanup-controls",
+        "offline-dry-run-and-independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-not-acceptance",
+      "statement": "Unsealed proposal only. Required receipts name genuine proof obligations. Reconcile current source and existing work, establish the real measuring red using canonical evidence owner before start, retain original evidence, record scope/authority and independently review exact candidate before land. Missing receipt is non-measuring; no fabricated red, sealedAt, or pass."
+    },
+    {
+      "id": "one-owner-no-fallback",
+      "statement": "ES6 only; use existing semantic owners, supported public path and canonical runner. No legacy callback resurrection, alternate decision path, synthetic evidence, fallback execution, weakening of sealed acceptance, or manual edits to derived publication. Bound systemic defects at first causal divergence."
+    },
+    {
+      "id": "cost-authority",
+      "statement": "No cloud creation, billable retry, or publication of claims is authorized by this planning record. A live cloud run needs explicit approved frozen spend envelope, exact source proof, provider expiry and verified closure."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing comparative-benchmark-campaign-manifest.js, scenario-b-configuration-registry.js, cloud/run-comparative-benchmarks.mjs, cloud/provision-gcp.sh and GCPProvisioner/lifetime owner. Reconcile solve/quests/gcp-bounded-vm-lifetime/quest.json and its existing witnesses; do not rewrite its seal. Dependencies: Parallel with Q1/Q2. Requires existing lifetime contract or bounded repair at that owner before cloud admission; no provider calls for this quest."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Use named seven-node configuration/profile and actual hardware/role/replica identity; do not rename a three/five-node identity or rewrite history. Plan per-role instance count, duration and upper-bound disk/network/extra role costs; price dated region and currency, include provisioning, formation, load, warmup, drain, retries, teardown. Refuse missing approval, quota, price inputs, expiry, or over-budget plans before provider calls. No auto-retry spending, no nightly cloud, no separate scheduler or cleanup authority."
+    },
+    {
+      "id": "existing-spec",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/requirements.md for workload, sequence, acceptance and evidence limits. Keep implementation, component proof, lab journey, pilot and full comparison claims distinct."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ],
+  "sealedAt": "8faf139aacaa1d082fedfa9a1cd7c89e04f6c777"
+}

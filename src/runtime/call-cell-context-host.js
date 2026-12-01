@@ -22,6 +22,17 @@ function deny(code) {
   return error;
 }
 
+function isJsonObjectArgument(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    parsed = null;
+  }
+  return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed);
+}
+
 /**
  * @param {object} options
  * @param {number} options.emitBudget max emits per invocation (Binding-declared)
@@ -50,6 +61,10 @@ function createCallContextHost(options) {
         }
         if (typeof options.onCallBounded !== 'function') {
           throw deny(DENY_CODE.UNDECLARED_CAPABILITY);
+        }
+        if (typeof exportName !== 'string' || exportName.trim().length === 0 ||
+            !isJsonObjectArgument(argument)) {
+          throw deny(DENY_CODE.INVALID_ARGUMENT);
         }
         return options.onCallBounded(exportName, argument);
       },

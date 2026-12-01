@@ -1,14 +1,19 @@
 import {createHash} from 'node:crypto';
+import {
+  ensureLagrangeScenarioBTable,
+  insertBatchedScenarioBRows,
+} from '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {benchmarkCanonicalDigest} from './benchmark-operation-outcome.js';
 import {SCENARIO_B_TARGET_ID} from './scenario-b-configuration-registry.js';
+import {SCENARIO_B_WORKLOAD_VERSION} from './scenario-b-dynamic-investigation-dataset.js';
 import {
-  SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL,
-  SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
-  SCENARIO_B_DDL_STATEMENTS,
-  SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
+  evaluateScenarioBDynamicInvestigationOracle, verifyScenarioBDynamicInvestigationResult,
+} from './scenario-b-dynamic-investigation-oracle.js';
+import {
+  SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL, SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
+  SCENARIO_B_DDL_STATEMENTS, SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
 } from '../scenarios/tidb-scenario-b-decision-journey.js';
-
 const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayFind = Function.call.bind(Array.prototype.find);
@@ -19,7 +24,6 @@ const numberToFixed = Function.call.bind(Number.prototype.toFixed);
 const stringReplace = Function.call.bind(String.prototype.replace);
 const objectFreeze = Object.freeze;
 const objectKeys = Object.keys;
-
 export const SCENARIO_B_DECISION_OUTCOME = objectFreeze({
   APPROVE: 'APPROVE', REVIEW: 'REVIEW', BLOCK: 'BLOCK',
 });
@@ -35,19 +39,15 @@ const TEST_DECODING_INSERT_PATTERN =
   /^table\s+(?:[A-Za-z0-9_]+\.)?([A-Za-z0-9_]+):\s+INSERT:\s+(.+)$/u;
 const TEST_DECODING_COL_PATTERN =
   /([A-Za-z0-9_]+)\[[^\]]+\]:(?:'((?:[^']|'')*)'|([^\s]+))/gu;
-
 export const TABLE_TO_DATASET_KEY = objectFreeze([
   ['accounts', 'accounts'], ['account_events', 'accountEvents'],
   ['merchants', 'merchants'], ['merchant_events', 'merchantEvents'],
   ['devices', 'devices'], ['device_events', 'deviceEvents'],
   ['related_accounts', 'relatedAccounts'], ['related_account_events', 'relatedAccountEvents'],
 ]);
-
 const COMMON_EVENT_COLS = [
-  ['risk_points', 'riskPoints', 'number'],
-  ['payload_checksum', 'payloadChecksum', 'number'],
-  ['event_payload', 'eventPayload', 'string'],
-  ['byte_size', 'byteSize', 'number'],
+  ['risk_points', 'riskPoints', 'number'], ['payload_checksum', 'payloadChecksum', 'number'],
+  ['event_payload', 'eventPayload', 'string'], ['byte_size', 'byteSize', 'number'],
 ];
 
 const TABLE_READBACK_SPECS = objectFreeze([
@@ -297,71 +297,61 @@ export async function verifyScenarioBLoadedDataset({
 }
 
 async function insertScenarioBEntityRows(executeSql, param, tables) {
-  const twoP = `${param(1)}, ${param(2)}`;
-  for (const r of tables.accounts) {
-    await executeSql(`INSERT INTO accounts (account_id, related_account_id) VALUES (${twoP})`,
-      [r.accountId, r.relatedAccountId]);
-  }
-  for (const r of tables.merchants) {
-    await executeSql(`INSERT INTO merchants (merchant_id, category_code) VALUES (${twoP})`,
-      [r.merchantId, r.categoryCode]);
-  }
-  for (const r of tables.devices) {
-    await executeSql(`INSERT INTO devices (device_id, os_family) VALUES (${twoP})`,
-      [r.deviceId, r.osFamily]);
-  }
-  for (const r of tables.relatedAccounts) {
-    await executeSql(
-      `INSERT INTO related_accounts (related_account_id, linked_account_id) VALUES (${twoP})`,
-      [r.relatedAccountId, r.linkedAccountId],
-    );
-  }
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO accounts (account_id, related_account_id)',
+    tables.accounts, (r) => [r.accountId, r.relatedAccountId]);
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO merchants (merchant_id, category_code)',
+    tables.merchants, (r) => [r.merchantId, r.categoryCode]);
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO devices (device_id, os_family)',
+    tables.devices, (r) => [r.deviceId, r.osFamily]);
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO related_accounts (related_account_id, linked_account_id)',
+    tables.relatedAccounts, (r) => [r.relatedAccountId, r.linkedAccountId]);
 }
 
 async function insertScenarioBEventRows(executeSql, param, tables, onEventInserted = null) {
-  const pList = (n) => Array.from({length: n}, (_, i) => param(i + 1)).join(', ');
-  for (const r of tables.accountEvents) {
-    await executeSql(
-      'INSERT INTO account_events (event_id, account_id, amount_cents, risk_points, flagged, ' +
-        `cross_entity_alert, payload_checksum, event_payload, byte_size) VALUES (${pList(9)})`,
-      [r.eventId, r.accountId, r.amountCents, r.riskPoints, r.flagged,
-        r.crossEntityAlert, r.payloadChecksum, r.eventPayload, r.byteSize],
-    );
-    if (onEventInserted) await onEventInserted('account', r.accountId, r);
-  }
-  for (const r of tables.merchantEvents) {
-    await executeSql(
-      'INSERT INTO merchant_events (event_id, merchant_id, amount_cents, risk_points, ' +
-        `chargeback_flag, payload_checksum, event_payload, byte_size) VALUES (${pList(8)})`,
-      [r.eventId, r.merchantId, r.amountCents, r.riskPoints,
-        r.chargebackFlag, r.payloadChecksum, r.eventPayload, r.byteSize],
-    );
-    if (onEventInserted) await onEventInserted('merchant', r.merchantId, r);
-  }
-  for (const r of tables.deviceEvents) {
-    await executeSql(
-      'INSERT INTO device_events (event_id, device_id, risk_points, failed_auth_count, ' +
-        `payload_checksum, event_payload, byte_size) VALUES (${pList(7)})`,
-      [r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
-        r.payloadChecksum, r.eventPayload, r.byteSize],
-    );
-    if (onEventInserted) await onEventInserted('device', r.deviceId, r);
-  }
-  for (const r of tables.relatedAccountEvents) {
-    await executeSql(
-      'INSERT INTO related_account_events (event_id, related_account_id, risk_points, flagged, ' +
-        `payload_checksum, event_payload, byte_size) VALUES (${pList(7)})`,
-      [r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
-        r.payloadChecksum, r.eventPayload, r.byteSize],
-    );
-    if (onEventInserted) await onEventInserted('related-account', r.relatedAccountId, r);
-  }
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO account_events (event_id, account_id, amount_cents, risk_points, flagged, ' +
+      'cross_entity_alert, payload_checksum, event_payload, byte_size)',
+    tables.accountEvents,
+    (r) => [r.eventId, r.accountId, r.amountCents, r.riskPoints, r.flagged,
+      r.crossEntityAlert, r.payloadChecksum, r.eventPayload, r.byteSize],
+    onEventInserted ? (r) => onEventInserted('account', r.accountId, r) : null);
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO merchant_events (event_id, merchant_id, amount_cents, risk_points, ' +
+      'chargeback_flag, payload_checksum, event_payload, byte_size)',
+    tables.merchantEvents,
+    (r) => [r.eventId, r.merchantId, r.amountCents, r.riskPoints,
+      r.chargebackFlag, r.payloadChecksum, r.eventPayload, r.byteSize],
+    onEventInserted ? (r) => onEventInserted('merchant', r.merchantId, r) : null);
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO device_events (event_id, device_id, risk_points, failed_auth_count, ' +
+      'payload_checksum, event_payload, byte_size)',
+    tables.deviceEvents,
+    (r) => [r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
+      r.payloadChecksum, r.eventPayload, r.byteSize],
+    onEventInserted ? (r) => onEventInserted('device', r.deviceId, r) : null);
+  await insertBatchedScenarioBRows(executeSql, param,
+    'INSERT INTO related_account_events (event_id, related_account_id, risk_points, flagged, ' +
+      'payload_checksum, event_payload, byte_size)',
+    tables.relatedAccountEvents,
+    (r) => [r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
+      r.payloadChecksum, r.eventPayload, r.byteSize],
+    onEventInserted ? (r) => onEventInserted('related-account', r.relatedAccountId, r) : null);
 }
 
 export async function populateScenarioBSqlTables(
   executeSql, dialect, dataset, config, onEventInserted = null,
 ) {
-  for (const ddl of SCENARIO_B_DDL_STATEMENTS) await executeSql(ddl, []);
+  if (config?.engineFamily === 'lagrange') {
+    for (const ddl of SCENARIO_B_DDL_STATEMENTS) {
+      await ensureLagrangeScenarioBTable(executeSql, ddl);
+    }
+  } else {
+    for (const ddl of SCENARIO_B_DDL_STATEMENTS) await executeSql(ddl, []);
+  }
   if (config.engineFamily === 'citus') {
     for (const stmt of SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS) await executeSql(stmt, []);
   }
@@ -575,6 +565,11 @@ export function buildScenarioBDecisionFromStages(requestId, actualGraphShape, st
   return objectFreeze(result);
 }
 export function evaluateScenarioBRequestOracle(dataset, request) {
+  if (dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+      request?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+      !request?.merchantId) {
+    return evaluateScenarioBDynamicInvestigationOracle(dataset, request);
+  }
   const accountStage = reduceScenarioBEntityStage(dataset, 'account', request.accountId);
   let actualGraphShape;
   let stages;
@@ -584,8 +579,7 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
   } else if (accountStage.scoreBps >= 5000 && accountStage.crossEntityAlertCount > 0) {
     actualGraphShape = 'fan-out';
     stages = [
-      accountStage,
-      reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId),
+      accountStage, reduceScenarioBEntityStage(dataset, 'merchant', request.merchantId),
       reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
       reduceScenarioBEntityStage(dataset, 'related-account', request.relatedAccountId),
     ];
@@ -594,8 +588,7 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
     if (merchantStage.scoreBps >= 2000) {
       actualGraphShape = 'sequential';
       stages = [
-        accountStage, merchantStage,
-        reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
+        accountStage, merchantStage, reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
       ];
     } else {
       actualGraphShape = 'one-remote-stage';
@@ -625,8 +618,7 @@ function verifyExactStageDigests(expectedDigests, observedDigests) {
     }
     if (expectedDigests[stageKey] !== observedDigests[stageKey]) {
       throw new Error(
-        `stageDigests[${stageKey}] mismatch: expected ${expectedDigests[stageKey]}, ` +
-          `got ${observedDigests[stageKey]}`,
+        `stageDigests[${stageKey}] mismatch: expected ${expectedDigests[stageKey]}, got ${observedDigests[stageKey]}`,
       );
     }
   }
@@ -637,6 +629,9 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
   }
   if (!observedResult || typeof observedResult !== 'object') {
     throw new Error('observedResult must be an object');
+  }
+  if (oracleExpected.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION) {
+    verifyScenarioBDynamicInvestigationResult(oracleExpected, observedResult);
   }
   const matchFields = ['requestId', 'actualGraphShape', 'decision', 'totalScoreBps', 'oracleDigest'];
   for (let i = 0; i < matchFields.length; i += 1) {
@@ -649,20 +644,20 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
   const actualSerializedBytes = Buffer.byteLength(JSON.stringify(observedResult), 'utf8');
   if (actualSerializedBytes > SCENARIO_B_MAX_DECISION_BYTES) {
     throw new Error(
-      `Serialized response byte length (${actualSerializedBytes}) exceeds ` +
-        `1 KiB limit (${SCENARIO_B_MAX_DECISION_BYTES})`,
+      `Serialized response byte length (${actualSerializedBytes}) exceeds 1 KiB limit (${SCENARIO_B_MAX_DECISION_BYTES})`,
     );
   }
   if (typeof observedResult.decisionBytes !== 'number' ||
       observedResult.decisionBytes <= 0 ||
       observedResult.decisionBytes > SCENARIO_B_MAX_DECISION_BYTES) {
-    throw new Error(
-      `decisionBytes exceeds limit ${SCENARIO_B_MAX_DECISION_BYTES}: ` +
-        `got ${observedResult.decisionBytes}`,
-    );
+    throw new Error(`decisionBytes exceeds limit ${SCENARIO_B_MAX_DECISION_BYTES}: got ${observedResult.decisionBytes}`);
   }
   return true;
 }
+export {
+  evaluateScenarioBDynamicInvestigationOracle,
+  verifyScenarioBDynamicInvestigationResult,
+};
 function percentile(sortedNums, p) {
   if (!sortedNums || sortedNums.length === 0) return 0;
   const rank = p > 1 ? p / 100 : p;

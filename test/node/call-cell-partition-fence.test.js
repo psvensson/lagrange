@@ -131,6 +131,28 @@ test('a current fence admits the invocation', async () => {
     'the receiver echoes the executing replica id');
 });
 
+test('a lowercase normal partition state from CREATE TABLE admits the invocation', async () => {
+  const {handler, route} = makeHandler({state: 'normal'});
+  const response = await handleCallCellInvocation(
+    handler, makeEnvelope(route, {...currentFence(), partitionState: 'normal'}));
+  assert.equal(response.processed, true);
+  assert.equal(response.componentResult, CALL_RESULT);
+});
+
+test('a JSON-deserialized non-AbortSignal payload.invocation.signal is stripped to null', async () => {
+  const {handler, route} = makeHandler();
+  let capturedSignal = 'unset';
+  handler.serviceRuntimeLifecycle.invoke = async (_handle, inv) => {
+    capturedSignal = inv.signal;
+    return {partials: [], result: CALL_RESULT};
+  };
+  const envelope = JSON.parse(JSON.stringify(makeEnvelope(route, currentFence())));
+  envelope.payload.invocation.signal = {};
+  const response = await handleCallCellInvocation(handler, envelope);
+  assert.equal(response.processed, true);
+  assert.equal(capturedSignal, null);
+});
+
 test('an absent fence asserts nothing (non-data-local dispatch)',
   async () => {
     const {handler, route} = makeHandler();

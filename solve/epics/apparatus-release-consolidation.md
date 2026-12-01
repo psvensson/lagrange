@@ -38,6 +38,7 @@ quests:
   - landing-static-check-deduplication
   - publication-proof-exact-candidate-continuation
   - proof-obligation-input-precision
+  - release-installed-artifact-journey
 authorizes:
   - scripts
   - test
@@ -50,6 +51,10 @@ authorizes:
   - solve/quests
   - solve/changes/global-owner-debt-inventory/inventory.json
   - solve/changes/priority-recovery-owner-inventory/inventory.json
+  - Dockerfile
+  - charts
+  - src/cli/cli-constants.js
+  - src/constants/entrypoint.js
   - README.md
   - RELEASE.md
   - CHANGELOG.md
@@ -93,6 +98,21 @@ includes the two deterministic derived inventories
 (`solve/changes/global-owner-debt-inventory/inventory.json`,
 `solve/changes/priority-recovery-owner-inventory/inventory.json`) that
 `solve land` refreshes automatically whenever `scripts/` or `test/` changes.
+
+## 0.4.3 installed artifact follow-up (2026-12-01)
+
+The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
+adds `release-installed-artifact-journey`, reusing the existing packaging
+and release owners. Proof-economy T1/T2/T3 are already adopted and published on
+`origin/main` (`009375556`, `7463ad29f`, `ffc8147f5`, `0f17d9496`); preserve
+their changes, existing sealed budgets, prior release-pipeline-dry-run and
+proof identity contracts. No new scripts/workflows, no tag or registry
+mutation authorized. Both npm tarball and Docker image need useful real
+consumer journey proof before first public release mutation; post-publish
+verify immutable registry artifacts. Pre-tag readiness gates receipts #1-#5
+plus durable release proof, publishability and explicit operator approval;
+terminal R closure occurs after authorized tag publication and fresh clean
+consumer registry observation (receipt #6). No claim of full production readiness.
 
 ## Adversarial reconciliation (2026-10-10)
 
