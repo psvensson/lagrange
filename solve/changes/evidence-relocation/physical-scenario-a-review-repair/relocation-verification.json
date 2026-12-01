@@ -1,0 +1,22 @@
+{
+  "schema": "solve-relocation-verification/1",
+  "bundles": [
+    {
+      "bundle": "physical-scenario-a-review-repair--physical-scenario-a-pre-1b0-raw-02e2937d3-2026-12-01.tar.gz",
+      "url": "https://github.com/psvensson/lagrange/releases/download/solve-evidence/physical-scenario-a-review-repair--physical-scenario-a-pre-1b0-raw-02e2937d3-2026-12-01.tar.gz",
+      "bundleSha256": "d72cf85bf5f3cb40149725ffe2a632c7f914342835f38c075887decd764a68fe",
+      "sourceCommit": "02e2937d34d6a1cbf02aa1cd82f25b92d27f3d12",
+      "shard": "relocation-inventory/physical-scenario-a-review-repair--physical-scenario-a-pre-1b0-raw-02e2937d3-2026-12-01.json",
+      "shardSha256": "a5111c3b2a4cf3abdc14bbbd78b6c7cbecfa3020319952de52869fbae6feac83",
+      "verifiedAt": "2026-12-01T14:00:54.675Z",
+      "downloadedSha256": "d72cf85bf5f3cb40149725ffe2a632c7f914342835f38c075887decd764a68fe",
+      "extracted": true,
+      "manifestMatches": true,
+      "unexpectedMembers": [],
+      "members": 4,
+      "results": "1111",
+      "mismatches": [],
+      "verified": true
+    }
+  ]
+}

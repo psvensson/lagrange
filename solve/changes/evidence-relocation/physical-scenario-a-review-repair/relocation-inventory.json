@@ -1,0 +1,14 @@
+{
+  "schema": "solve-relocation-inventory/1",
+  "bundles": [
+    {
+      "bundle": "physical-scenario-a-review-repair--physical-scenario-a-pre-1b0-raw-02e2937d3-2026-12-01.tar.gz",
+      "bundleSha256": "d72cf85bf5f3cb40149725ffe2a632c7f914342835f38c075887decd764a68fe",
+      "url": "https://github.com/psvensson/lagrange/releases/download/solve-evidence/physical-scenario-a-review-repair--physical-scenario-a-pre-1b0-raw-02e2937d3-2026-12-01.tar.gz",
+      "sourceCommit": "02e2937d34d6a1cbf02aa1cd82f25b92d27f3d12",
+      "root": "solve/quests/physical-scenario-a-review-repair/evidence/",
+      "files": 4,
+      "shard": "relocation-inventory/physical-scenario-a-review-repair--physical-scenario-a-pre-1b0-raw-02e2937d3-2026-12-01.json"
+    }
+  ]
+}
