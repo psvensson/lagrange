@@ -58,7 +58,7 @@ Executed via `node scripts/quest-evidence/scenario-a-statement-rpc-and-locking-r
 - **R4 (`locking-read-selection-reservation-parity`) — PASS:**
   - Verifies `LAGRANGE_OLTP_TRANSLATION_AUDIT` remains `snapshot-write-conflict` with all 5 `FOR UPDATE` statements stripped and `log.ndjson` retains the `ruled-out` finding.
 - **R5 (`same-workload-and-public-protocol-proof`) — RED (honest evidence-dependent):**
-  - Fails closed until `solve/quests/scenario-a-statement-rpc-and-locking-read-efficiency/evidence/public-protocol-proof.json` is retained from physical lab / PG-wire run on exact candidate HEAD.
+  - Fails closed until the planned `public-protocol-proof.json` evidence file (under this quest's `evidence/` directory) is retained from physical lab / PG-wire run on exact candidate HEAD.
 - **R6 (`independent-owner-review`) — RED (honest evidence-dependent):**
   - Fails closed via `verification-check.js` until approving `subagent:<id>` verification is recorded after Phase 2 attempt.
 

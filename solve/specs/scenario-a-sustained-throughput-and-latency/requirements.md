@@ -94,7 +94,7 @@ not the old defects again.
   revise either threshold or seal in this package. The deferred PREPARED
   progress-write proposal belongs to TX1 and explicitly requires safe
   same-node decision retry/resolution first; inspect
-  [its retained proposal](../../quests/transaction-redundant-progress-writes/evidence/deferred-prepared-status-removal.md).
+  [its retained proposal](../../../docs/evidence/transaction-redundant-progress-writes-2026-12/deferred-prepared-status-removal.md).
 - [Transaction-path telemetry export](../../quests/transaction-path-telemetry-export/quest.json):
   inspect current log and reconcile standing rejection on base (reported
   answer-stage/transaction behavior and witness findings); no bypass or
