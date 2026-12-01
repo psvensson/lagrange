@@ -64,6 +64,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `audit:doc-audience` — `node scripts/check-doc-audience.js`
 - `audit:documentation-current` — `node scripts/check-documentation-current-state.js`
 - `audit:file-size` — `node scripts/check-file-size-thresholds.js`
+- `audit:file-size:from-report` — `node scripts/check-file-size-thresholds.js --from-report`
 - `audit:file-size:strict` — `node scripts/check-file-size-thresholds.js --strict`
 - `audit:guideline:ambient-intrinsics` — `node scripts/check-guideline-ambient-intrinsics.js`
 - `audit:guideline:boundary-mode-contracts` — `node scripts/check-guideline-boundary-mode-contracts.js`
@@ -238,14 +239,17 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:cli` — `find test/cli -type f -name '*.test.js' -print | sort | node scripts/run-classified-test-files.js --stdin`
 - `test:complexity` — `node scripts/check-complexity.js`
 - `test:complexity:cognitive` — `node scripts/check-cognitive-complexity.js`
+- `test:complexity:cognitive:from-report` — `node scripts/check-cognitive-complexity.js --from-report`
 - `test:complexity:cognitive:scoped` — `node scripts/check-cognitive-complexity.js --scoped`
 - `test:complexity:cognitive:scoped:strict` — `node scripts/check-cognitive-complexity.js --scoped --strict`
 - `test:complexity:cognitive:strict` — `node scripts/check-cognitive-complexity.js --strict`
+- `test:complexity:from-report` — `node scripts/check-complexity.js --from-report`
 - `test:complexity:scoped` — `node scripts/check-complexity.js --scoped`
 - `test:complexity:scoped:strict` — `node scripts/check-complexity.js --scoped --strict`
 - `test:complexity:strict` — `node scripts/check-complexity.js --strict`
 - `test:convergence-probes` — `node scripts/run-classified-test-files.js $(cat test/shards/convergence-probes.txt)`
 - `test:cycles` — `node scripts/check-circular-dependencies.js`
+- `test:cycles:from-report` — `node scripts/check-circular-dependencies.js --from-report`
 - `test:cycles:strict` — `node scripts/check-circular-dependencies.js --strict`
 - `test:deps` — `depcruise --config dependency-cruiser.config.cjs src scripts test`
 - `test:distributed:boundary:transition` — `node test/distributed/harness/__tests__/boundary-transition-scenarios.test.js`
@@ -253,6 +257,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:documentation-current-state` — `node scripts/run-documentation-current-state-scenario.js documentation-current-state-contract`
 - `test:documentation-onboarding` — `node scripts/run-documentation-audience-safe-onboarding-scenario.js documentation-audience-safe-onboarding`
 - `test:duplication` — `node scripts/check-duplication.js`
+- `test:duplication:from-report` — `node scripts/check-duplication.js --from-report`
 - `test:duplication:strict` — `node scripts/check-duplication.js --strict`
 - `test:fast` — `node scripts/run-classified-test-files.js --primary unit,packaging,integration --exclude-prefix test/integration/,test/bootstrap/`
 - `test:file` — `node scripts/run-classified-test-files.js`
@@ -261,6 +266,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:metadata-gateway:audit` — `node scripts/check-unified-system-metadata-gateway.js`
 - `test:metadata:refresh` — `node scripts/generate-test-primary-classes.js && node scripts/generate-test-resource-classes.js && node scripts/generate-test-subsystem-classes.js && node scripts/generate-global-owner-debt-inventory.js --refresh-import-graph-only`
 - `test:metrics` — `npm run test:complexity:cognitive && npm run test:cycles && npm run test:duplication`
+- `test:metrics:from-report` — `npm run test:complexity:cognitive:from-report && npm run test:cycles:from-report && npm run test:duplication:from-report`
 - `test:metrics:scoped` — `node scripts/check-scoped-ratchets.js`
 - `test:metrics:scoped:strict` — `node scripts/check-scoped-ratchets.js --strict`
 - `test:mutation` — `stryker run`
@@ -275,6 +281,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:safety-pregate` — `node scripts/run-classified-test-files.js $(cat test/shards/safety-pregate.txt)`
 - `test:smoke` — `node scripts/run-project-hardening-acceptance.js --manifest test/manifests/developer-smoke-proof-manifest.json --receipt-dir test-output/acceptance/developer-smoke`
 - `test:static` — `node scripts/checks/run-static-audits.js --chain "npm run test:unused && npm run test:unused:prod && npm run test:unused:src:added && npm run test:unused:ratchet && npm run test:deps && npm run audit:file-size && npm run test:complexity && npm run test:metrics && npm run test:metadata-gateway:audit && npm run audit:runtime-grammar && npm run audit:operation-progress-authority && npm run audit:service-portability-claims && npm run audit:current-capabilities && npm run audit:cli-docs && npm run audit:closure-ledger && npm run audit:no-kiro && npm run audit:no-legacy-naming && npm run audit:no-legacy-consensus-references && npm run audit:leader-required-read-census && npm run audit:quest-log-append-only && npm run audit:comparative-recompute && npm run audit:benchmark-history-append-only && npm run audit:closed-quest-shape && npm run audit:steering-diet && npm run audit:rule-set && npm run audit:impact-contracts && npm run audit:shards && npm run audit:guidelines && npm run audit:doc-audience && npm run audit:doc-ascii && npm run audit:documentation-current && npm run audit:source-owner-index && npm run audit:roadmap-authority && npm run steering:check && npm run lint:scripts && npm run lint"`
+- `test:static:from-reports` — `node scripts/checks/run-static-audits.js --chain "npm run test:unused && npm run test:unused:prod && npm run test:unused:src:added && npm run test:unused:ratchet:from-report && npm run test:deps && npm run audit:file-size:from-report && npm run test:complexity:from-report && npm run test:metrics:from-report && npm run test:metadata-gateway:audit && npm run audit:runtime-grammar && npm run audit:operation-progress-authority && npm run audit:service-portability-claims && npm run audit:current-capabilities && npm run audit:cli-docs && npm run audit:closure-ledger && npm run audit:no-kiro && npm run audit:no-legacy-naming && npm run audit:no-legacy-consensus-references && npm run audit:leader-required-read-census && npm run audit:quest-log-append-only && npm run audit:comparative-recompute && npm run audit:benchmark-history-append-only && npm run audit:closed-quest-shape && npm run audit:steering-diet && npm run audit:rule-set && npm run audit:impact-contracts && npm run audit:shards && npm run audit:guidelines && npm run audit:doc-audience && npm run audit:doc-ascii && npm run audit:documentation-current && npm run audit:source-owner-index && npm run audit:roadmap-authority && npm run steering:check && npm run lint:scripts && npm run lint"`
 - `test:static:postpush` — `node scripts/checks/run-static-audits.js`
 - `test:task27:invariant-suite` — `bash scripts/run-task27-deterministic-invariant-suite.sh`
 - `test:topology-failure-gates` — Run the topology failure gates.
@@ -284,6 +291,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:unused:prod` — `knip --production --include dependencies`
 - `test:unused:push` — `node scripts/checks/push-gate-unused-files.js`
 - `test:unused:ratchet` — `node scripts/check-unused-exports.js`
+- `test:unused:ratchet:from-report` — `node scripts/check-unused-exports.js --from-report`
 - `test:unused:src` — `node scripts/checks/push-gate-unused-files.js --unreachable-src --list`
 - `test:unused:src:added` — `node scripts/checks/push-gate-unused-files.js --unreachable-src --added --list`
 
@@ -298,4 +306,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-199 scripts indexed; 38 have a curated description, 161 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+207 scripts indexed; 38 have a curated description, 169 fall back to their raw command. Improve coverage in the two sources named in the header comment.
