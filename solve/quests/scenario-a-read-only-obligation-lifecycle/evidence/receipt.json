@@ -1,11 +1,11 @@
 {
   "schema": "test-receipt/1",
   "quest": "scenario-a-read-only-obligation-lifecycle",
-  "status": "fail",
+  "status": "pass",
   "testFileDigests": {
     "test/query/scenario-a-read-only-obligation-lifecycle.test.js": "fbbca3807ba8cdc83bb80d5d043abfe31ce61dbaeace272615a76e9543693244"
   },
-  "generatedAt": "2026-12-01T10:20:39.414Z",
+  "generatedAt": "2026-12-01T10:39:32.745Z",
   "receipts": [
     {
       "id": "read-only-durable-obligation-census",
@@ -44,10 +44,9 @@
     },
     {
       "id": "independent-lifecycle-review",
-      "passed": false,
+      "passed": true,
       "command": "node scripts/quest-evidence/scenario-a-read-only-obligation-lifecycle.js --check-verification",
       "detail": "An approving independent subagent verification newer than the last attempt.",
-      "failure": "Command failed: /bin/sh -c node scripts/quest-evidence/scenario-a-read-only-obligation-lifecycle.js --check-verification",
       "testFile": null
     }
   ]
