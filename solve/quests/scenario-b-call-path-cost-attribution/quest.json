@@ -40,6 +40,10 @@
       "statement": "Retained Q3 8/8 at 1 offered/s, one worker: 3.498s local-only, 12.896s fan-out, 41.711s wide, 132.406s drain; formation395.785s with420s research allowance. Scope only correctness, not capacity. Count actual route/catalog/lease/authorization/slot queue/start/WASM/partition read/reduction/serialization/transport/replicated metadata and sync costs and their overlap, CPU/ELU, bytes and per-call scaling. Use A6 counters; 96.2% empty Ready proportion is a lead, not causal CPU proof. Check shared A3 participant BEGIN and A6 scheduling opportunities with their owners only if material to B or needed for a sound A run; do not make all Wave 3 a dependency. Investigate call_cell_reduce_slots/results, call_activation_leases and other replicated operations by reader/authority census, never remove required durable obligations or weaken reads. Measure warm slots and allocation, bounded local batching, request-wide limits and actual descendant overlap. Preserve exact-source proof; 3-host strict formation failure stays visible (no deadline inflation masquerading as pass), diagnostic research allowance separate. If performance is poor, use low-rate diagnostic preflight and decide before saturating; no arbitrary win threshold."
     },
     {
+      "id": "adversarial-clarifications-2026-12-01",
+      "statement": "Per 85c62bbbc clarifications: use actual profiling to select the next bounded repair; do not keep optimizing until the product wins. Re-verify A2/A2R settlement, A5C footprint, A6 clock/diagnostics, B slot lifecycle, and A/B adapter dispatch on the composed baseline (e2a78d644) rather than assuming merge success or historical solved records prove composed behavior. Resolve pre-existing 30c53f277 complexity debt on touched owners instead of raising baselines."
+    },
+    {
       "id": "integration-handoff",
       "statement": "Read solve/specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md for staged dependency, current source pins, lab/cloud/cost, presentation and release boundaries. Preserve prior acceptance."
     }

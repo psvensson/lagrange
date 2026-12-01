@@ -92,12 +92,35 @@ dependencies and current ownership, not a second specification.
 
 Q1–Q4 are recorded solved at `30c53f277dfbbcc28417f70c63f2c8af4ffe87c7`; Q3 retains the original
 three-physical-host functional proof, not capacity or demonstrated
-parallel descendant execution. Main has published Scenario A at
-`0c990a4a9ca2b270790e9d478914ff937efaba78`. Reconcile main and B before further work; preserve stricter
-admission and previous evidence. The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
-coordinates one local integration root, PR #243 testing economy, B-R1–R4
-bounded successor proposals, existing A7/Q5/Q6 GCP work, reader-first
-comparison pages and conditional 0.4.3 artifact qualification.
+parallel descendant execution. Main has published Scenario A Wave 1+2 (`0c990a4a9`)
+and PR #243 T1/T2/T3 + guidance (`009375556`, `7463ad29f`, `ffc8147f5`, `0f17d9496`).
+Branch `work/scenario-ab-convergence-20261201` (`e2a78d644`) reconciles `0f17d9496`
+with `85c62bbbc`, preserving `main`'s stricter fail-closed admission and batched WASI
+shard path alongside Q1–Q4 capabilities. Composed re-verification (`71/74` pass)
+surfaced 3 honest baseline findings (no weakened guards):
+1. `scenario-b-native-nested-call-custody.test.js:845` (R5): Q3 `4f66facb0`'s
+   `CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT` (`MAX_RETRIES: 5`) retries Q1's single-bump
+   `TARGET_STALE` fence witness (assigned to B-R1).
+2. `scenario-b-dynamic-investigation-workload.test.js:413` (`lagrange 7 !== 8`):
+   `main`'s fail-closed `buildLagrangeHttpServiceResponse` / harness rejects the 1
+   serial `fan-out` case (genuine B-R1 red witness).
+3. `scenario-b-native-public-path-lab-proof.test.js:396` (`invalid-measurement: ["serial-fan-out-execution"]`):
+   `main`'s `isSerialFanOut` rejects Q3's historical lab artifact due to synthetic
+   outer-window spans (confirming `85c62bbbc` ledger invalidation without weakening admission).
+4. Pre-existing `30c53f277` complexity debt (7 violations across `call-cell-invoker.js`,
+   `runtime-service-call-cell-handler.js`, `comparative-benchmark-campaign-runner.js`,
+   `bootstrap-api.js`, `cdc-integration-service-*`, `sql-query-engine-select-execution.js`)
+   must be reduced on touched owners rather than raising baselines.
+
+The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
+(amended by `85c62bbbc`) coordinates one local integration root, B-R1–R4
+bounded successor proposals, existing A4/A7/Q5/Q6 work, reader-first
+comparison pages (`comparative-benchmark-reader-first-publication`), and
+conditional 0.4.3 artifact qualification (`release-installed-artifact-journey`).
+All `85c62bbbc` adversarial execution clarifications (manifest-derived run counts &
+cost accounting, sustainable-throughput SLO admission, historical vs current cohort
+separation, genuine descendant overlap, and pre-tag vs post-publication artifact
+qualification) are incorporated directly into the existing Quests (zero new workstreams).
 No spend or tag authorization. No changed sealed acceptance. Actual
 cloud stages require exact refreshed approval. Do not revive unsupported
 historical concurrency or capacity claims.

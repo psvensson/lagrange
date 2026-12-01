@@ -40,6 +40,10 @@
       "statement": "At Q3 all eight application tables had one partition each and leaders on only two nodes. B1 declares 48 and 1 GiB but 16 entities and small event counts do not realize them. Create real supported partitioning/placement and measured workload volume (initial target 48 application partitions and ~1 GiB logical content; freeze a separately named smaller diagnostic if needed, not relabelled B1). Scale event history and touched keys meaningfully, not padding unused bytes; stream chunks with bounded memory. Independent oracle and storage-content hash readback, graph mix shallow controls plus multi-hop complex/wide paths; actual physical participation per request and all seven aggregate. Target complex requests naturally reach >=5 nodes and meaningful 8–32 partition width when feasible; no forced artificial scatter, no claim of seven-node coverage before actual observation. Permit comparator optimized recursive SQL/joins/functions/native pushdown or equivalent batched external orchestration; verify actual semantics, indexes, cache/consistency/durability and resource roles. Do not overwrite v1/v2 identities or claim a profile if target bytes/partitions absent."
     },
     {
+      "id": "adversarial-clarifications-2026-12-01",
+      "statement": "Per 85c62bbbc clarifications: record useful rows/bytes and actual memory residency; treat ~1 GiB as an initial partitioned working set across seven nodes, not an out-of-core claim. No artificial fan-out, padding, or weakened comparator. Preserve read-view/authority guarantees and distinguish immutable-history correctness from global transactional snapshots under concurrent writes."
+    },
+    {
       "id": "integration-handoff",
       "statement": "Read solve/specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md for staged dependency, current source pins, lab/cloud/cost, presentation and release boundaries. Preserve prior acceptance."
     }

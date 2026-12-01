@@ -44,6 +44,10 @@
       "statement": "Latest pilot coordinator ELU 91.45%; earlier non-coordinators had spare capacity. Start with 1/2/4/8 workers and low-load/saturated subsets; separate driver pool saturation, session-pinned ingress, metadata leader hot spots and data leader/placement skew. Count actual resource use and queue waits; keep workload, RF, dataset and semantics fixed. Only after an attributable bottleneck consider coordinator affinity/leadership distribution, then authoritative metadata partitioning by transaction identity if still needed. Any layout change requires contract-first TX1/control-plane review, routing, exact decision/recovery lookup, fencing, no second authority, rolling/restart and move/lost-reply proof. Never move a leader or modify routing during a steady-state measurement unless part of the frozen experiment. Do not force speculative repartitioning merely to satisfy the plan."
     },
     {
+      "id": "adversarial-clarifications-2026-12-01",
+      "statement": "Per 85c62bbbc clarifications: measure sustainable correct committed throughput over the canonical window, all offered outcomes, and terminal completions separately with bounded queue/drain behavior; do not treat comparative-capacity-sufficiency-v1 (>=100 commits, >=2 reps) or non-null capacity.byRate alone as an SLO pass or capacity limit, and use adequate tail samples beyond 100 commits for p99 claims."
+    },
+    {
       "id": "plan",
       "statement": "Read solve/specs/scenario-a-sustained-throughput-and-latency/requirements.md for causal ordering, benchmark protocol, evidence and spending boundaries."
     }

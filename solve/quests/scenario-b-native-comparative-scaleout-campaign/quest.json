@@ -40,6 +40,10 @@
       "statement": "Retain all existing advertised comparator families/identities and explicit availability/replication contracts; include the seven-node primary profile without silently rebranding old 3/5 records. Use sequential staged batches, at least three paired repetitions when the canonical capacity protocol requires them or more if precision demands; never claim an unexecuted cell. Optional 15-node extension only after seven-node evidence and specific approval. If full scope cannot be afforded, keep Quest open/blocked and publish only valid bounded evidence. Do not equate any pilot with full matrix or release readiness."
     },
     {
+      "id": "adversarial-clarifications-2026-12-01",
+      "statement": "Per 85c62bbbc clarifications: derive every matrix tranche's run count and cost from the canonical ordered manifest using balanced repetition periods (positive multiple of lcm(systems, 2)) and all sweep rates/graph variants/phases/roles/failed attempts; distinguish run count from VM creation count unless lawful fleet reuse and reset/cold-warm identity are proven. Enforce preregistered SLO-eligible sustainable-throughput admission and explicit cohort/campaign/profile coexistence (never invalidating valid historical cohorts merely for age or hiding newer failures). Full Q6 and future scale/RTT/movement remain open and are not 0.4.3 patch release requirements."
+    },
+    {
       "id": "existing-spec",
       "statement": "Read solve/specs/scenario-b-nested-query-scaleout/requirements.md for workload, sequence, acceptance and evidence limits. Keep implementation, component proof, lab journey, pilot and full comparison claims distinct."
     }
