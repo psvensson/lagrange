@@ -38,6 +38,9 @@ const RAFT_CHURN_SYNC_SECTION = Object.freeze({
   // One SQLite follower commit+state-machine-apply transaction slice. The
   // slice owner has a wall-time budget and yields before starting another.
   RAFT_FOLLOWER_COMMIT_APPLY_SLICE: 'raft_follower_commit_apply_slice',
+  // One storage-bearing raft-rs persistReady SQLite transaction (WAL write
+  // plus FULL fsync when mustSync !== false).
+  RAFT_READY_PERSIST: 'raft_ready_persist',
 });
 
 function trackControlPlaneRebindSweep(fn) {
@@ -100,6 +103,10 @@ function trackRaftFollowerCommitApplySlice(fn) {
   );
 }
 
+function trackRaftReadyPersist(fn) {
+  return trackSyncSection(RAFT_CHURN_SYNC_SECTION.RAFT_READY_PERSIST, fn);
+}
+
 export {
   RAFT_CHURN_SYNC_SECTION,
   trackControlPlaneRebindSweep,
@@ -109,4 +116,5 @@ export {
   trackStorageReservationReconcile,
   trackStuckTransactionHeal,
   trackRaftFollowerCommitApplySlice,
+  trackRaftReadyPersist,
 };

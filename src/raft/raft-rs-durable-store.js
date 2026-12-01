@@ -8,8 +8,11 @@
 
 import {performance} from 'node:perf_hooks';
 import {
-  observePersistedPartitionTerm,
-} from '../storage/retained-read-view-custody.js';
+  recordRaftCommitIndexWrite,
+  recordRaftPersistReady,
+  recordRaftSyncedCommit,
+} from '../diagnostics/raft-durability-census.js';
+import {observePersistedPartitionTerm} from '../storage/retained-read-view-custody.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
   RAFT_RS_BOOLEAN_COLUMN,
@@ -51,20 +54,19 @@ import {
 
 const DEFAULT_MAX_JOURNAL_ENTRIES = 256;
 const DEFAULT_SYNC_CLOCK = Object.freeze({now: () => performance.now()});
+const DIRECT_RUN_PERSIST_READY = (fn) => fn();
+const ABSENT_RAFT_STATE = () => undefined;
 const PAYLOAD_ENCODING = 'base64';
 const STORE_CONNECTION_PROPERTY = 'db';
 // The log table and the applied-state table.
 const LOG_AND_APPLIED_STATE_TABLE_COUNT = 2;
 const MAX_SAFE_RAFT_POSITION = BigInt(Number.MAX_SAFE_INTEGER);
 const SNAPSHOT_MEMBERSHIP_GENERATION_BOUNDARY_ERROR =
-  'raft-rs snapshot membership generation exceeds or ' +
-  'contradicts its applied boundary';
+  'raft-rs snapshot membership generation exceeds or contradicts its applied boundary';
 
 function exactSnapshotMembershipGeneration({generation, snapshotIndex,
   confState, appliedRow}) {
-  if (generation === null) {
-    return null;
-  }
+  if (generation === null) return null;
   const exactGeneration = toExactInteger(generation);
   const exceedsBoundary = exactGeneration > snapshotIndex ||
     exactGeneration > MAX_SAFE_RAFT_POSITION;
@@ -148,35 +150,31 @@ function readRecordTable(table, read) {
 }
 
 /**
- * Run work as one SQLite transaction whose COMMIT is synced to disk.
- *
- * `PRAGMA synchronous` is a per-connection setting that SQLite refuses to
- * change inside a transaction, and in WAL mode FULL makes every COMMIT fsync
- * the WAL. So the connection is raised to FULL before BEGIN and set back to
- * its own level after COMMIT or ROLLBACK. better-sqlite3 is synchronous and
- * nothing here awaits, so no other transaction can run on the connection in
- * between. A connection already at FULL or above is left as it is; a call
- * made while a transaction is open is refused, typed, because its commit
- * could not be synced here.
+ * Run work as one SQLite transaction whose COMMIT is synced to disk (FULL
+ * around BEGIN..COMMIT when below FULL; restored in finally; refused nested).
  * @param {Object} db - A better-sqlite3 database.
  * @param {Function} work - The transaction's work.
  * @return {*} Whatever the work returned.
  */
 function commitDurably(db, work) {
+  const startMs = performance.now();
   if (db.inTransaction) {
+    recordRaftSyncedCommit(performance.now() - startMs, false);
     throw Object.assign(
       new Error(RAFT_RS_STORE_ERROR_MSG.DURABLE_COMMIT_INSIDE_TRANSACTION),
       {code: RAFT_RS_STORE_ERROR_CODE.DURABLE_COMMIT_INSIDE_TRANSACTION});
   }
   const level = db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.READ, {simple: true});
-  if (level >= RAFT_RS_SYNCHRONOUS_PRAGMA.FULL_LEVEL) {
-    return db.transaction(work)();
-  }
-  db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.SET_FULL);
+  const raiseLevel = level < RAFT_RS_SYNCHRONOUS_PRAGMA.FULL_LEVEL;
+  let committed = false;
+  if (raiseLevel) db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.SET_FULL);
   try {
-    return db.transaction(work)();
+    const result = db.transaction(work)();
+    committed = true;
+    return result;
   } finally {
-    db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.setLevel(level));
+    if (raiseLevel) db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.setLevel(level));
+    recordRaftSyncedCommit(performance.now() - startMs, committed);
   }
 }
 
@@ -280,6 +278,8 @@ class RaftRsDurableStore {
         options.maxJournalEntries :
         DEFAULT_MAX_JOURNAL_ENTRIES;
     this.clock = options?.clock ?? DEFAULT_SYNC_CLOCK;
+    this.runPersistReady = options?.runPersistReady ?? DIRECT_RUN_PERSIST_READY;
+    this.readRaftState = options?.readRaftState ?? ABSENT_RAFT_STATE;
     this.journal = [];
     this.journalWriteCount = 0;
     this.ownTransactionDepth = 0;
@@ -326,14 +326,10 @@ class RaftRsDurableStore {
         RAFT_RS_SQL.ADD_SNAPSHOT_MEMBERSHIP_GENERATION],
     ];
     for (const [table, columnsSql, alterSql] of upgrades) {
-      if (tablePresent.get(table) === undefined) {
-        continue;
-      }
+      if (tablePresent.get(table) === undefined) continue;
       const columns = new Set(statements.statement(columnsSql).all()
         .map(({name}) => name));
-      if (!columns.has(RAFT_RS_MEMBERSHIP_GENERATION_COLUMN)) {
-        this.db.exec(alterSql);
-      }
+      if (!columns.has(RAFT_RS_MEMBERSHIP_GENERATION_COLUMN)) this.db.exec(alterSql);
     }
   }
 
@@ -345,22 +341,16 @@ class RaftRsDurableStore {
    */
   record(write, detail) {
     this.journalWriteCount += 1;
-    if (this.maxJournalEntries <= 0) {
-      return;
-    }
+    if (this.maxJournalEntries <= 0) return;
     if (this.journal.length >= this.maxJournalEntries) {
       this.journal.splice(0, this.journal.length - this.maxJournalEntries + 1);
     }
     this.journal.push(Object.freeze({write, ...detail}));
   }
 
-  /**
-   * Safely and idempotently close the database connection if open.
-   */
+  /** Safely and idempotently close the database connection if open. */
   close() {
-    if (this.db && this.db.open) {
-      this.db.close();
-    }
+    if (this.db && this.db.open) this.db.close();
   }
 
   /** The durable writes made so far, in the order they were made.
@@ -451,29 +441,39 @@ class RaftRsDurableStore {
 
   /**
    * Persist the storage-bearing portion of one Ready atomically, synced to
-   * disk when raft-rs says it must be (see the header). A Ready with no
-   * snapshot, no entries and no hard state opens no transaction.
+   * disk when raft-rs says it must be. Empty Readies open no transaction.
    * @param {string} groupId - The group.
    * @param {Object} ready - A Ready from the core.
    */
   persistReady(groupId, ready) {
     const entries = ready.entries || [];
-    if (ready.snapshot || entries.length > 0 || ready.hardState) {
-      const durability = readyCommitDurability(ready);
-      this.transaction(() => {
-        if (ready.snapshot) {
-          this.putSnapshot(groupId, ready.snapshot);
-        }
-        this.appendEntries(groupId, entries);
-        if (ready.hardState) {
-          this.putHardState(groupId, ready.hardState);
-        }
-        if (durability === RAFT_RS_COMMIT_DURABILITY.SYNCED) {
-          this.batchedEntryCount += entries.length;
-          if (entries.length > 1) this.multiEntryReadyCount += 1;
-        }
-      }, durability);
+    const raftState = ready.softState?.raftState !== undefined ?
+      ready.softState.raftState : this.readRaftState();
+    const storageBearing = Boolean(ready.snapshot || entries.length > 0 || ready.hardState);
+    if (!storageBearing) {
+      recordRaftPersistReady({
+        raftState, storageBearing: false, synced: false,
+        snapshot: false, entriesCount: 0, syncDurationMs: 0,
+      });
+      return;
     }
+    const durability = readyCommitDurability(ready);
+    const synced = durability === RAFT_RS_COMMIT_DURABILITY.SYNCED;
+    const startMs = synced ? performance.now() : 0;
+    this.runPersistReady(() => this.transaction(() => {
+      if (ready.snapshot) this.putSnapshot(groupId, ready.snapshot);
+      this.appendEntries(groupId, entries);
+      if (ready.hardState) this.putHardState(groupId, ready.hardState);
+      if (synced) {
+        this.batchedEntryCount += entries.length;
+        if (entries.length > 1) this.multiEntryReadyCount += 1;
+      }
+    }, durability));
+    recordRaftPersistReady({
+      raftState, storageBearing: true, synced, snapshot: Boolean(ready.snapshot),
+      entriesCount: entries.length,
+      syncDurationMs: synced ? performance.now() - startMs : 0,
+    });
   }
 
   /**
@@ -532,6 +532,7 @@ class RaftRsDurableStore {
     this.admitWrite();
     sqliteConnectionState(this.db).runNonApplication(
       RAFT_RS_SQL.UPSERT_COMMIT_INDEX, groupId, toExactInteger(commitIndex));
+    recordRaftCommitIndexWrite();
     this.record(RAFT_RS_HOST_WRITE.COMMIT_INDEX, {groupId, commitIndex});
   }
 
@@ -701,13 +702,9 @@ class RaftRsDurableStore {
    */
   static readAppliedIndexIn(db, groupId) {
     const statements = sqliteConnectionState(db);
-    const {present} = statements.statement(RAFT_RS_SQL.COUNT_APPLIED_STATE_TABLE)
-      .get();
-    if (present === 0) {
-      return null;
-    }
-    const row = statements.exactStatement(RAFT_RS_SQL.SELECT_APPLIED_STATE)
-      .get(groupId);
+    const {present} = statements.statement(RAFT_RS_SQL.COUNT_APPLIED_STATE_TABLE).get();
+    if (present === 0) return null;
+    const row = statements.exactStatement(RAFT_RS_SQL.SELECT_APPLIED_STATE).get(groupId);
     return row ? fromExactInteger(row.applied_index) : null;
   }
 
@@ -716,11 +713,8 @@ class RaftRsDurableStore {
     const hasTable = statements.statement(
       RAFT_RS_SCHEMA_SQL.SELECT_TABLE_PRESENT,
     ).get(RAFT_RS_TABLE.HARD_STATE) !== undefined;
-    if (!hasTable) {
-      return null;
-    }
-    const row = statements.exactStatement(RAFT_RS_SQL.SELECT_HARD_STATE)
-      .get(groupId);
+    if (!hasTable) return null;
+    const row = statements.exactStatement(RAFT_RS_SQL.SELECT_HARD_STATE).get(groupId);
     return row ? fromExactInteger(row.term) : null;
   }
 
@@ -753,9 +747,7 @@ class RaftRsDurableStore {
       sqliteConnectionState(this.db)
         .statement(RAFT_RS_SQL.SELECT_APPLIED_STATE_COLUMNS).all())
       .map((row) => row.name));
-    if (columns.size === 0) {
-      return RAFT_RS_RECORD_COMPATIBILITY.TABLE_MISSING;
-    }
+    if (columns.size === 0) return RAFT_RS_RECORD_COMPATIBILITY.TABLE_MISSING;
     return RAFT_RS_PARTICIPATION_GATE_COLUMNS.every((column) =>
       columns.has(column)) ? RAFT_RS_RECORD_COMPATIBILITY.COMPATIBLE :
       RAFT_RS_RECORD_COMPATIBILITY.PRE_GATE;

@@ -19,16 +19,16 @@
     "services-runtime": 162,
     "solver-tooling": 7,
     "storage-partition": 277,
-    "storage-raft": 170,
+    "storage-raft": 171,
     "test-infrastructure": 177,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-e97f6489",
+  "censusSize": 2907,
+  "digest": "fnv1a32-9dbfa39e",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-90580e4e",
+  "observationDigest": "fnv1a32-85526e13",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1981,6 +1981,7 @@
     "test/raft/raft-rs-backend/placement-cure-transfer-refusals.test.js": "storage-raft",
     "test/raft/raft-rs-backend/proposal-submitting-leadership.test.js": "storage-raft",
     "test/raft/raft-rs-backend/queued-proposal-leadership-fence.test.js": "storage-raft",
+    "test/raft/raft-rs-backend/raft-durability-census.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-rs-ingress-fuzz.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "storage-raft",
     "test/raft/raft-rs-backend/real-partition-on-raft-rs.test.js": "storage-raft",
@@ -22214,6 +22215,16 @@
       ]
     },
     "test/raft/raft-rs-backend/queued-proposal-leadership-fence.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
+      ]
+    },
+    "test/raft/raft-rs-backend/raft-durability-census.test.js": {
       "files": [
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-rs-durable-store-constants.js",

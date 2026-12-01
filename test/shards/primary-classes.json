@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2524,
+    "unit": 2525,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-a4a5d5b4",
+  "censusSize": 2907,
+  "digest": "fnv1a32-784c7854",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1962,6 +1962,7 @@
     "test/raft/raft-rs-backend/placement-cure-transfer-refusals.test.js": "unit",
     "test/raft/raft-rs-backend/proposal-submitting-leadership.test.js": "unit",
     "test/raft/raft-rs-backend/queued-proposal-leadership-fence.test.js": "unit",
+    "test/raft/raft-rs-backend/raft-durability-census.test.js": "unit",
     "test/raft/raft-rs-backend/raft-rs-ingress-fuzz.test.js": "unit",
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "unit",
     "test/raft/raft-rs-backend/real-partition-on-raft-rs.test.js": "unit",
