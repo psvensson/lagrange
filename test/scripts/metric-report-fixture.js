@@ -4,6 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const PRODUCERS = [
@@ -11,6 +12,13 @@ export const PRODUCERS = [
   'check-circular-dependencies.js', 'check-duplication.js',
   'check-file-size-thresholds.js',
 ];
+
+function fixtureEnvironment() {
+  const env = gitProcessEnvironment();
+  delete env.LAGRANGE_CHECK_BASE;
+  delete env.LAGRANGE_WORKSPACE_INJECTIONS;
+  return env;
+}
 
 export function createMetricFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-'));
@@ -48,17 +56,18 @@ export function createMetricFixture() {
   fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 1;\n');
   fs.writeFileSync(path.join(root, 'test/subject.test.js'),
     Array.from({length: 30}, (_, index) => `export const value${index} = ${index};`).join('\n'));
-  spawnGit(['init', '--quiet'], {cwd: root});
-  spawnGit(['config', 'user.name', 'fixture'], {cwd: root});
-  spawnGit(['config', 'user.email', 'fixture@example.invalid'], {cwd: root});
-  spawnGit(['add', '.'], {cwd: root});
-  spawnGit(['commit', '--quiet', '-m', 'seed metric fixture'], {cwd: root});
+  const env = fixtureEnvironment();
+  spawnGit(['init', '--quiet'], {cwd: root, env});
+  spawnGit(['config', 'user.name', 'fixture'], {cwd: root, env});
+  spawnGit(['config', 'user.email', 'fixture@example.invalid'], {cwd: root, env});
+  spawnGit(['add', '.'], {cwd: root, env});
+  spawnGit(['commit', '--quiet', '-m', 'seed metric fixture'], {cwd: root, env});
   return root;
 }
 
 export function runMetricProducer(root, producer, args = []) {
   const result = spawnSync(process.execPath, [`scripts/${producer}`, ...args], {
-    cwd: root, encoding: 'utf8',
+    cwd: root, encoding: 'utf8', env: fixtureEnvironment(),
   });
   if (![0, 1].includes(result.status)) {
     throw new Error(result.stderr || result.error?.message || 'producer failed');

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {CHECK_BASE_ENV} from './checks/change-selection-constants.js';
+import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {cycleInputsAreCurrent} from './metric-cycle-input-facts.js';
 import {
   FROM_REPORT_FLAG, METRIC_CYCLE_DISCOVERY, METRIC_REPORTS, OWNER_DEBT_METRIC_IDS,
@@ -10,6 +12,7 @@ import {captureMetricInputs, metricDigest} from './metric-report-inputs.js';
 const JSON_ENCODING = 'utf8';
 const MISSING_FILE = 'ENOENT';
 const SCHEMA = 'metric-report-provenance-v2';
+const WORKSPACE_INJECTIONS_ENV = 'LAGRANGE_WORKSPACE_INJECTIONS';
 export {FROM_REPORT_FLAG};
 
 export function metricReportPayload(payload) {
@@ -87,14 +90,24 @@ export function requireCurrentMetricReport(root, id) {
   return report;
 }
 
+function producerEnvironment(root) {
+  const env = gitProcessEnvironment();
+  if (path.resolve(root) !== path.resolve(process.cwd())) {
+    delete env[CHECK_BASE_ENV];
+    delete env[WORKSPACE_INJECTIONS_ENV];
+  }
+  return env;
+}
+
 export function ensureMetricReports(root, ids = OWNER_DEBT_METRIC_IDS) {
   const reports = {};
+  const env = producerEnvironment(root);
   for (const id of ids) {
     const descriptor = METRIC_REPORTS[id];
     reports[id] = readCurrentMetricReport(root, id);
     if (reports[id]) continue;
     const result = spawnSync(process.execPath, descriptor.command,
-      {cwd: root, stdio: 'inherit'});
+      {cwd: root, env, stdio: 'inherit'});
     // A ratchet may exit 1 after a complete measurement. A crash with the
     // same status cannot authorize an old report: require the new seal.
     reports[id] = readCurrentMetricReport(root, id);
