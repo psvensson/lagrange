@@ -18,17 +18,17 @@
     "runtime-primitives": 24,
     "services-runtime": 162,
     "solver-tooling": 7,
-    "storage-partition": 278,
+    "storage-partition": 279,
     "storage-raft": 171,
     "test-infrastructure": 177,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2911,
-  "digest": "fnv1a32-6ebb9316",
+  "censusSize": 2912,
+  "digest": "fnv1a32-7c6489c1",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-2313a40c",
+  "observationDigest": "fnv1a32-0a92b00b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1634,6 +1634,7 @@
     "test/partition/replicated-sql-determinism-three-replica.test.js": "storage-partition",
     "test/partition/retiring-source-resume-refusal.test.js": "storage-partition",
     "test/partition/routing-key-comparator.test.js": "storage-partition",
+    "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js": "storage-partition",
     "test/partition/scenario-a-incremental-staging-validation.test.js": "storage-partition",
     "test/partition/seed-single-replica-raft-scheduling.test.js": "storage-partition",
     "test/partition/settled-replay-preserves-result.test.js": "storage-partition",
@@ -18517,6 +18518,26 @@
         "test/partition/committed-operation-gateway-fixture.js",
         "test/partition/partition-rs-raft-restart-fixture.js",
         "test/partition/source-mirror-reservation-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
