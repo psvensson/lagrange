@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "candidate-review-evidence-binding",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Repair the existing Solver landing and publication proof handoff so only actual, validated completed executions bound to their real candidate, base, plan, relevant proof inputs and allowed retry policy can satisfy a publication obligation. Preserve the existing review digest and exact candidate guards; eliminate the planned-list-as-proof path and reconcile staged-tree versus committed-tree identity without fabricating a clean committed execution.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/candidate-review-evidence-binding/evidence/receipt.json",
+      "requiredReceipts": [
+        "legacy-planned-scope-not-proof",
+        "actual-execution-and-review-input-binding",
+        "staged-versus-committed-identity",
+        "stale-refusal-fallback-and-partial-run-controls",
+        "trusted-producer-and-retry-qualification",
+        "independent-proof-integrity-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-only",
+      "statement": "Unsealed proposal. Reconcile the current local source, active board and actual proof owners after the ongoing Scenario A publication is complete. Establish genuine measuring red using existing witness and receipt owners before sealing; missing receipt is non-measuring. No invented receipts, tests, seal or verdict. Existing sealed work and terminal records are immutable."
+    },
+    {
+      "id": "apparatus-must-shrink",
+      "statement": "ES6 only. Reuse existing scripts, runners, report schema/authority, manifests, tests and guidance. No new executable script, workflow, general-purpose per-test cache, alternate proof runner, duplicate state store or Solver resurrection. Prefer deleting redundant code; preserve current apparatus budgets and ratchets. If a necessary exception is proven, stop and request a bounded design decision rather than silently widening."
+    },
+    {
+      "id": "adversarial-proof",
+      "statement": "Treat proof-selection and reuse changes as authority-boundary changes. Record transition, actual candidate/base, producer/consumer shape, relevant inputs and environment, ownership, failure/refusal and resource custody before dependent implementation. Independent design and candidate review, genuine failed cases with healthy controls, and exact-candidate publication proof. Required tests, safety spine, release gates, retry qualification, physical evidence and freshness checks are not weakened."
+    },
+    {
+      "id": "scope-and-execution",
+      "statement": "No edits to the in-flight product publication branch; no GCP or hosted CI launch beyond existing authorized route. Assign one writer per interaction, retain all evidence and publish small reviewed batches through current canonical gates. A new performance improvement is not authority to change acceptance. Reuse only if mechanically established; otherwise execute the necessary proof."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing WF1 slot in apparatus-release-consolidation; scripts/solve/commands.js, scripts/solve/candidate-review.js, scripts/test-execution-report.js, scripts/checks/push-gate-change-proof.js, scripts/select-change-tests.js, scripts/proof-authority.js and existing corresponding tests. Dependencies: First implementation priority, after current Scenario A publication and read-only baseline census. T2 may investigate disjoint checkers while T1 is designed. Do not edit the publication machinery on an in-flight candidate."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Reproduce the existing stale scope/fallback attack through real landing producer and publication consumer. At planning base recordLandProofReceipt reads proof-scope.json after npm test or the safety pregate and writes a single common-dir file; isValidLandProof checks SHA/base/nonempty list only. The scope is written before execution; report validation already refuses missing execution, zero assertions, truncated runs, mismatched checkout and failures. Reuse must consume validated actual execution report, not argv, plan, exit alone, reviewer prose or a guessed test list. A staged tree and terminal-log commit are different: prove an explicit authorized equivalence where applicable, or do not promote that result to exact committed proof. Never rewrite a staged execution as a clean SHA run. Delete unsafe reuse if a narrow safe binding is not simpler. Use unique run custody and refuse obsolete, malformed, missing, concurrent, wrong base, wrong environment, wrong producer or incomplete evidence. No general cache or new proof service."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/apparatus-release-consolidation/proof-execution-economy.md for actual source findings, attack matrix, baseline, acceptance and first actions. Do not create a new evidence script; use existing harness or choose a reviewed equivalent measuring probe before sealing."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "landing-static-check-deduplication",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Make a normal Solver landing execute each applicable staged static obligation through one existing owner once, with complete fail-closed coverage of the final staged candidate, while retaining the direct-commit hook behavior and all review, scope, coupled-pair, probe and generated-input checks. Reduce demonstrated duplicate invocations without changing any ratchet or acceptance predicate.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/landing-static-check-deduplication/evidence/receipt.json",
+      "requiredReceipts": [
+        "baseline-duplicate-invocation-census",
+        "one-owner-staged-static-execution",
+        "all-original-failures-refused",
+        "generated-input-and-mutation-controls",
+        "direct-hook-and-landing-parity",
+        "independent-coverage-and-savings-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-only",
+      "statement": "Unsealed proposal. Reconcile the current local source, active board and actual proof owners after the ongoing Scenario A publication is complete. Establish genuine measuring red using existing witness and receipt owners before sealing; missing receipt is non-measuring. No invented receipts, tests, seal or verdict. Existing sealed work and terminal records are immutable."
+    },
+    {
+      "id": "apparatus-must-shrink",
+      "statement": "ES6 only. Reuse existing scripts, runners, report schema/authority, manifests, tests and guidance. No new executable script, workflow, general-purpose per-test cache, alternate proof runner, duplicate state store or Solver resurrection. Prefer deleting redundant code; preserve current apparatus budgets and ratchets. If a necessary exception is proven, stop and request a bounded design decision rather than silently widening."
+    },
+    {
+      "id": "adversarial-proof",
+      "statement": "Treat proof-selection and reuse changes as authority-boundary changes. Record transition, actual candidate/base, producer/consumer shape, relevant inputs and environment, ownership, failure/refusal and resource custody before dependent implementation. Independent design and candidate review, genuine failed cases with healthy controls, and exact-candidate publication proof. Required tests, safety spine, release gates, retry qualification, physical evidence and freshness checks are not weakened."
+    },
+    {
+      "id": "scope-and-execution",
+      "statement": "No edits to the in-flight product publication branch; no GCP or hosted CI launch beyond existing authorized route. Assign one writer per interaction, retain all evidence and publish small reviewed batches through current canonical gates. A new performance improvement is not authority to change acceptance. Reuse only if mechanically established; otherwise execute the necessary proof."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: scripts/solve/commands.js and guards.js; .githooks/pre-commit; existing staged-check and Solver witnesses, existing inventory generators, scripts/quest-evidence/harness-runtime.js only for measured identical-invocation duplication. Dependencies: Design and census can parallel T1; coordinate one writer for commands.js and existing execution-report interaction. Land after T1 or at a disjoint reviewed boundary. Preserve current public proof while implementing."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "The current land() calls staticQualityProblems and then runStagedPreCommitCheck; both execute ESLint/literals/decision-boundaries/ambient-intrinsics/silent-catch/navigability. Demonstrate call counts through actual landing paths including new/deleted/renamed files and proof-only changes. Consolidate to one staged owner, not two flags/modes or a new script. Run after deterministic generation, with staged tree binding and mutation checks. Keep early cheap feedback where it has measured value; don't confuse a partial-file check with global check. Inventory freshness is not proof of behavior. If evidence harness launches exactly identical commands multiple times, dedup within one invocation only when expected assertion identities and isolation are equivalent; different subtest filters, parameters or freshness remain distinct. Don't batch process-global test files into one process. Demonstrate every deliberately broken input still refuses, zero duplicate same-obligation execution on an unchanged staged candidate, report actual time delta."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/apparatus-release-consolidation/proof-execution-economy.md for actual source findings, attack matrix, baseline, acceptance and first actions. Do not create a new evidence script; use existing harness or choose a reviewed equivalent measuring probe before sealing."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}
