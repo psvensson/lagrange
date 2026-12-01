@@ -10,6 +10,7 @@ import {
 } from '../../src/partition/partition-participant-transaction-constants.js';
 import {PARTITION_SERVICE_OPERATION} from '../../src/partition/partition-service-constants.js';
 import {
+  doExactKeyAndSpanOverlap,
   encodeGenerationHistoryFootprint,
   isGenerationRowTouchedByFootprint,
 } from '../../src/partition/partition-footprint-span.js';
@@ -627,6 +628,142 @@ test('Mod 7 & 9: FIFO waiter wake wakes exact before overlapping prefix waiter a
     assert.equal(c1StageRes.success, true, `cycle survivor T1 failed: ${JSON.stringify(c1StageRes)}`);
     await commitTx(leader, txC1);
     await send(leader, txMessage(PARTITION_SERVICE_OPERATION.ROLLBACK, txC2));
+  } finally {
+    await shutdownAll(leader);
+    clearFixtureSingletons();
+  }
+});
+
+test('Verifier P0 regression: composite TEXT PK starting with __uq__: enforces phantom-read and write-write exclusion without false unique-key overlap', async () => {
+  // 1. Direct overlap algebra: genuine secondary unique key does NOT falsely overlap a normal PK span,
+  //    while a composite TEXT PK starting with '__uq__:' DOES overlap its own leading prefix span.
+  assert.equal(
+    doExactKeyAndSpanOverlap('["__uq__:email","a@b.com"]', 'prefix:["1","2"]'),
+    false,
+    'secondary unique-index key must not falsely overlap a normal PK prefix span',
+  );
+  assert.equal(
+    doExactKeyAndSpanOverlap('["__uq__:foo","1"]', 'prefix:["__uq__:foo"]'),
+    true,
+    'composite TEXT PK starting with __uq__: must overlap its own prefix span',
+  );
+
+  // 2. End-to-end PartitionService isolation on PRIMARY KEY (tenant TEXT, id INTEGER).
+  resetFixtureSingletons();
+  const compositeTextSchema = {
+    columns: [
+      {name: 'tenant', type: 'TEXT', primaryKey: true, notNull: true},
+      {name: 'id', type: 'INTEGER', primaryKey: true, notNull: true},
+      {name: 'val', type: 'TEXT'},
+    ],
+    primaryKey: ['tenant', 'id'],
+    tableConstraints: [],
+  };
+  const started = await startLeader(
+    {tableName: 'tenant_items', schema: compositeTextSchema},
+    'p-uq-prefix-text',
+  );
+  const {leader} = started;
+  leader.concurrencyGranularity = PARTICIPANT_CONCURRENCY_GRANULARITY.ROW_KEY;
+  leader.controllablePort.setProposeHandler(async (entry) => {
+    leader.controllablePort.commit(entry);
+  });
+  try {
+    leader.db.prepare('INSERT INTO tenant_items (tenant, id, val) VALUES (?, ?, ?)').run(
+      '__uq__:foo', 1, 'seed',
+    );
+    const selectPrefix = 'SELECT id, val FROM tenant_items WHERE tenant = ? ORDER BY id';
+    const updatePrefix = 'UPDATE tenant_items SET val = ? WHERE tenant = ?';
+    const insertExact = 'INSERT INTO tenant_items (tenant, id, val) VALUES (?, ?, ?)';
+
+    // 2a. Phantom-read refusal: T1 reads prefix ('__uq__:foo'), T2 inserts ('__uq__:foo', 2) and commits,
+    //     T1 tries to update/prepare -> MUST be refused with STALE_READ / CONFLICT (40001).
+    const txRead = identityOf(txHex('6', 1), {
+      partitionId: 'p-uq-prefix-text', sessionId: 'uq-phantom-reader',
+    });
+    const txIns = identityOf(txHex('6', 2), {
+      partitionId: 'p-uq-prefix-text', sessionId: 'uq-phantom-writer',
+    });
+    assert.equal((await send(leader, beginMessage(txRead))).success, true);
+    assert.equal((await send(leader, beginMessage(txIns))).success, true);
+    const readRes = await send(leader, queryMessage(txRead, selectPrefix, ['__uq__:foo']));
+    assert.equal(readRes.success, true);
+    assert.equal(readRes.rows.length, 1);
+
+    assert.equal(
+      (await send(leader, queryMessage(txIns, insertExact, ['__uq__:foo', 2, 'phantom']))).success,
+      true,
+    );
+    await commitTx(leader, txIns);
+
+    const afterPhantomWrite = await send(
+      leader, queryMessage(txRead, updatePrefix, ['stale-upd', '__uq__:foo']),
+    );
+    const phantomRefused = !afterPhantomWrite.success ?
+      afterPhantomWrite :
+      await send(leader, prepareMessage(txRead));
+    assert.equal(
+      phantomRefused.success,
+      false,
+      'phantom insert under __uq__: prefix must refuse reader',
+    );
+    assert.ok(
+      phantomRefused.failureCode === CODE.STALE_READ ||
+      phantomRefused.failureCode === CODE.CONFLICT,
+      `expected STALE_READ or CONFLICT, got ${JSON.stringify(phantomRefused)}`,
+    );
+    await send(leader, txMessage(PARTITION_SERVICE_OPERATION.ROLLBACK, txRead));
+
+    // 2b. Concurrent write-write refusal: T3 holds prefix UPDATE on ('__uq__:foo'),
+    //     T4 attempts concurrent INSERT ('__uq__:foo', 3) -> MUST be refused ALREADY_ACTIVE!
+    const txW1 = identityOf(txHex('6', 3), {
+      partitionId: 'p-uq-prefix-text', sessionId: 'uq-ww-prefix',
+    });
+    const txW2 = identityOf(txHex('6', 4), {
+      partitionId: 'p-uq-prefix-text', sessionId: 'uq-ww-exact',
+    });
+    assert.equal((await send(leader, beginMessage(txW1))).success, true);
+    assert.equal((await send(leader, beginMessage(txW2))).success, true);
+    assert.equal(
+      (await send(leader, queryMessage(txW1, updatePrefix, ['locked', '__uq__:foo']))).success,
+      true,
+    );
+    const wwRes = await send(
+      leader, queryMessage(txW2, insertExact, ['__uq__:foo', 3, 'concurrent']),
+    );
+    assert.equal(
+      wwRes.success,
+      false,
+      'concurrent insert under __uq__: prefix write must be refused',
+    );
+    assert.equal(wwRes.failureCode, CODE.ALREADY_ACTIVE);
+
+    // Reverse order: T5 holds exact INSERT ('__uq__:foo', 4), T6 attempts prefix UPDATE ('__uq__:foo') -> ALREADY_ACTIVE!
+    await send(leader, txMessage(PARTITION_SERVICE_OPERATION.ROLLBACK, txW1));
+    await send(leader, txMessage(PARTITION_SERVICE_OPERATION.ROLLBACK, txW2));
+    const txW3 = identityOf(txHex('6', 5), {
+      partitionId: 'p-uq-prefix-text', sessionId: 'uq-ww-exact-first',
+    });
+    const txW4 = identityOf(txHex('6', 6), {
+      partitionId: 'p-uq-prefix-text', sessionId: 'uq-ww-prefix-second',
+    });
+    assert.equal((await send(leader, beginMessage(txW3))).success, true);
+    assert.equal((await send(leader, beginMessage(txW4))).success, true);
+    assert.equal(
+      (await send(leader, queryMessage(txW3, insertExact, ['__uq__:foo', 4, 'first']))).success,
+      true,
+    );
+    const wwRevRes = await send(
+      leader, queryMessage(txW4, updatePrefix, ['second', '__uq__:foo']),
+    );
+    assert.equal(
+      wwRevRes.success,
+      false,
+      'concurrent prefix update over __uq__: exact insert must be refused',
+    );
+    assert.equal(wwRevRes.failureCode, CODE.ALREADY_ACTIVE);
+    await send(leader, txMessage(PARTITION_SERVICE_OPERATION.ROLLBACK, txW3));
+    await send(leader, txMessage(PARTITION_SERVICE_OPERATION.ROLLBACK, txW4));
   } finally {
     await shutdownAll(leader);
     clearFixtureSingletons();

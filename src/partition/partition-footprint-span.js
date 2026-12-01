@@ -13,7 +13,6 @@ const OBJECT_TYPE = 'object';
 const STRING_TYPE = 'string';
 const PREFIX_SPAN_TOKEN_PREFIX = 'prefix:';
 const UNSCOPED_CONFLICT_SENTINEL = '*';
-const UNIQUE_TUPLE_KEY_PREFIX = '__uq__:';
 const JSON_ARRAY_OPEN = '[';
 const GENERATION_HISTORY_FORMAT_VERSION = 2;
 const GENERATION_HISTORY_FIELD_V = 'v';
@@ -80,15 +79,10 @@ function isCanonicalPrefixSpanToken(token) {
 
 function decodeExactKeyParts(exactKey) {
   if (isReservedExactRowKey(exactKey)) return null;
-  if (!exactKey.startsWith(JSON_ARRAY_OPEN)) {
-    return {isUniqueKey: false, parts: [exactKey]};
-  }
+  if (!exactKey.startsWith(JSON_ARRAY_OPEN)) return [exactKey];
   const parsed = parseJsonStrict(exactKey);
   if (parsed === UNPARSABLE_JSON_VALUE || !isStringArray(parsed)) return null;
-  return {
-    isUniqueKey: parsed[ZERO].startsWith(UNIQUE_TUPLE_KEY_PREFIX),
-    parts: parsed,
-  };
+  return parsed;
 }
 
 function partsSharePrefix(leftParts, rightParts) {
@@ -116,10 +110,9 @@ function doPrefixSpansOverlap(leftToken, rightToken) {
 
 function doExactKeyAndSpanOverlap(exactKey, spanToken) {
   const spanParts = decodeCanonicalPrefixSpan(spanToken);
-  const decodedKey = decodeExactKeyParts(exactKey);
-  if (spanParts === null || decodedKey === null) return true;
-  if (decodedKey.isUniqueKey) return false;
-  return isPartsPrefixOf(spanParts, decodedKey.parts);
+  const exactParts = decodeExactKeyParts(exactKey);
+  if (spanParts === null || exactParts === null) return true;
+  return isPartsPrefixOf(spanParts, exactParts);
 }
 
 function footprintTokensOverlap(leftToken, rightToken) {

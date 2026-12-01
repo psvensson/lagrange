@@ -5,7 +5,7 @@
   "testFileDigests": {
     "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js": "ddf5f58971ab7889fe9480785246da49ae07e5fa3cf4d4ec97eacb10ccd54b5b"
   },
-  "generatedAt": "2026-12-01T10:40:41.902Z",
+  "generatedAt": "2026-12-01T10:55:45.193Z",
   "receipts": [
     {
       "id": "conflicts-attributed-to-exact-dependency",
