@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-native-descendant-parallel-execution",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Demonstrate genuine bounded, data-dependent concurrent nested calls issued by actual executing descendant partition Call Cells through the canonical public WASI Binding path, preserving shared request-wide custody, deterministic reduction, failure semantics and real execution evidence. Remove serial graph traversal masquerading as distributed fan-out and reject synthetic spans or counts.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-native-descendant-parallel-execution/evidence/receipt.json",
+      "requiredReceipts": [
+        "actual-descendant-origin-and-authority",
+        "bounded-sibling-overlap-and-shared-budget",
+        "dedup-reduction-pool-progress-and-failure",
+        "runtime-owned-causal-trace-and-placement",
+        "synthetic-overlap-refusal",
+        "independent-public-path-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "proposal-and-authority",
+      "statement": "Unsealed planning record only. Reconcile actual main and worktree contents; preserve existing accepted work, terminal records and sealed predicates. Establish genuine measuring red using existing evidence owners before start; missing receipt is non-measuring. No fabricated proof, assignment, closure, spend or release authority."
+    },
+    {
+      "id": "canonical-path",
+      "statement": "ES6 only, one canonical semantic and proof owner, no legacy/fallback execution, second benchmark runner, synthetic results or competing stores. One integration coordinator, one writer per interaction, independent design/review, current applicable gates. Reuse new testing-economy mechanisms only once actually implemented and proven; do not bypass current gates."
+    },
+    {
+      "id": "scope-and-evidence",
+      "statement": "Separate bounded repair, lab correctness, paid research/capacity, public comparative claim and release acceptance. Retain original observations, failures and explicit unavailability. No numerical target is a license to weaken durability, correctness, sample sufficiency, cost authority or evidence admission. No cloud creation, billable retry, tag or registry mutation from this planning record."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing Q1/Q3 Call Cell/WIT/Binding/runtime owners; src/runtime/call-cell-context-host.js, wasi-component-cell-worker.js, call-cell-driver-invoke.js, src/service/call-cell-invoker.js, request-cell-call-bridge.js, src/node/runtime-service-call-cell-handler.js, examples/scenario-b-risk-decision/lagrange.service.js and existing benchmark trace/admission owners. Dependencies: Reconcile B branch against published main, including main's fail-closed synthetic-span/admission repairs. Contract-first handshake with B-R2. B-R3 read-only cost census may proceed. No GCP."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "At 30c53f277 expandGuestNestedStage calls synchronous callBounded in a loop and tryExpandGuestNestedInvestigation expands only from ACCOUNT; admitted.length is called fanOutMaxInFlight. Actual descendant cells must themselves discover and issue authorized further work, with real bounded sibling overlap. Do not wrap blocking host calls in Promise.all and call it concurrency. Use existing canonical bounded fan-out/worker host-call authority or extend it after review; no second coordinator or fallback. Shared total work/depth/bytes/deadline/tenant/artifact identities; deterministic cross-branch dedup/cycle handling, parent holding slots cannot starve descendants, typed cancellation/exhaustion/late response/worker failure and bounded cleanup. Runtime-owned parent/child IDs, producer and receiver partition/node/host, observed intervals and in-flight counts; clock uncertainty across hosts is explicit (do not compare unsynchronized monotonic timestamps). Adapter consumes actual evidence or marks absent. Reproduce sequential-vs-overlap negative and genuine descendant-origin positive on real installed service path. Q1–Q4 terminal records stay intact; review historical claim applicability and invalidate unsupported concurrency claims through canonical admission ledger, not rewrite observations."
+    },
+    {
+      "id": "integration-handoff",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md for staged dependency, current source pins, lab/cloud/cost, presentation and release boundaries. Preserve prior acceptance."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

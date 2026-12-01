@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "release-installed-artifact-journey",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Before authorizing release 0.4.3, prove the exact candidate npm tarball and Docker image actually run a useful supported public consumer journey from clean isolated installations without repository runtime imports or hidden setup, then verify registry-published artifacts by immutable identity and the same consumer journey under existing release authority. Preserve the existing release proof and version/publishability contracts.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/release-installed-artifact-journey/evidence/receipt.json",
+      "requiredReceipts": [
+        "exact-candidate-artifact-build-and-identity",
+        "fresh-installed-npm-useful-journey",
+        "real-nonroot-docker-sql-and-restart",
+        "public-service-journey-and-negative-controls",
+        "prepublish-artifact-gate-and-cleanup",
+        "registry-artifact-observation-and-independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "proposal-and-authority",
+      "statement": "Unsealed planning record only. Reconcile actual main and worktree contents; preserve existing accepted work, terminal records and sealed predicates. Establish genuine measuring red using existing evidence owners before start; missing receipt is non-measuring. No fabricated proof, assignment, closure, spend or release authority."
+    },
+    {
+      "id": "canonical-path",
+      "statement": "ES6 only, one canonical semantic and proof owner, no legacy/fallback execution, second benchmark runner, synthetic results or competing stores. One integration coordinator, one writer per interaction, independent design/review, current applicable gates. Reuse new testing-economy mechanisms only once actually implemented and proven; do not bypass current gates."
+    },
+    {
+      "id": "scope-and-evidence",
+      "statement": "Separate bounded repair, lab correctness, paid research/capacity, public comparative claim and release acceptance. Retain original observations, failures and explicit unavailability. No numerical target is a license to weaken durability, correctness, sample sufficiency, cost authority or evidence admission. No cloud creation, billable retry, tag or registry mutation from this planning record."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing scripts/release-npm-package.js, npm-runtime-smoke.js, npm-runtime-smoke-consumer.js, npm-runtime-process.js, Dockerfile, .github/workflows/release.yml, scripts/run-release-proof.js, scripts/release-preflight.js, scripts/checks/release-publication-receipt.js, existing packaging/release test owners and RELEASE.md. Dependencies: Pre-tag artifact work can proceed independently on final candidate. Complete approved bounded A/B GCP campaigns, regenerate honest docs, exact candidate proof/version reconciliation before tag request. Post-publish receipt remains pending until authorized release and actual registry consumer check. No tag or registry mutation authorized by plan."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Current npm package verification already installs a freshly packed tarball, checks exports/bins/version, embedded start/stop, foreground admin-WebSocket CREATE/INSERT/SELECT and generated service init/generate/build. Extend that canonical journey with useful public SQL transaction/commit/readback, restart persisted state and an installed supported compiled service invocation where claimed; use actual packaged CLI/API and runtime, no checkout node_modules or source mounts, isolated HOME/cache/data and bounded cleanup. Docker release smoke currently only --version and version label. Build real linux/amd64 production distroless image, run default command as UID10001 with documented host identity and isolated network/volume, verify version+revision/digest, wait readiness then real CREATE/INSERT/SELECT and commit/restart readback using public client; service install/invoke via actual supported published surfaces where claimed. A multi-node same-host container test is not independent RF3 proof; reuse applicable actual-image lab/GCP evidence for declared multi-host topology or run minimal real test. Verify safe defaults/ports, no unauthorized external admin bind, no chmod/docker.sock bypass; remove all test resources. Fail missing packaged file, broken permissions, wrong artifact, health-only success, query failure, incorrect result, restart data loss and early exit. Before first irreversible registry mutation, both exact candidate artifacts must have passed real smoke; preserve npm as first mutation but reorder existing build/verification steps if necessary rather than publish npm before discovering a broken image. Bind tested tarball integrity and OCI image identity to promoted bytes, no rebuild-without-proof; registry pulls/installs of exact version/digest in clean consumer prove post-publish usability, verify release receipts and channels. Use existing release-full-v1/corpus proof rules and applicable exact-candidate gate; if proof meaning changes, version the owner contract by review, never reinterpret old receipts. Bump all version owners per RELEASE.md, date actual CHANGELOG, no backward latest or moved tag. Do not claim full 0.5/2.0 or production readiness. Partial-channel failure is recorded and repaired forward, not re-tagged. Request explicit final authority for exact 0.4.3 SHA/tag and existing publication channels."
+    },
+    {
+      "id": "integration-handoff",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md for staged dependency, current source pins, lab/cloud/cost, presentation and release boundaries. Preserve prior acceptance."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

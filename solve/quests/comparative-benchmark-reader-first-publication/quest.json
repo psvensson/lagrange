@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "comparative-benchmark-reader-first-publication",
+  "class": "fix",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "Restore clear, diagram-led GitHub Markdown and matching static HTML benchmark pages with headline comparable performance metrics first and detailed metrics and provenance lower down or linked. Extend existing deterministic renderers and recomputation chain so every displayed number and ratio is derived from admitted original comparable evidence and missing/withdrawn data cannot appear as a result.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/comparative-benchmark-reader-first-publication/evidence/receipt.json",
+      "requiredReceipts": [
+        "admitted-comparability-and-ratio-contract",
+        "headline-svg-markdown-html-consistency",
+        "missing-invalid-and-weak-sample-refusal",
+        "detailed-metrics-and-provenance-navigation",
+        "deterministic-recompute-and-history-integrity",
+        "independent-reader-and-evidence-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "proposal-and-authority",
+      "statement": "Unsealed planning record only. Reconcile actual main and worktree contents; preserve existing accepted work, terminal records and sealed predicates. Establish genuine measuring red using existing evidence owners before start; missing receipt is non-measuring. No fabricated proof, assignment, closure, spend or release authority."
+    },
+    {
+      "id": "canonical-path",
+      "statement": "ES6 only, one canonical semantic and proof owner, no legacy/fallback execution, second benchmark runner, synthetic results or competing stores. One integration coordinator, one writer per interaction, independent design/review, current applicable gates. Reuse new testing-economy mechanisms only once actually implemented and proven; do not bypass current gates."
+    },
+    {
+      "id": "scope-and-evidence",
+      "statement": "Separate bounded repair, lab correctness, paid research/capacity, public comparative claim and release acceptance. Retain original observations, failures and explicit unavailability. No numerical target is a license to weaken durability, correctness, sample sufficiency, cost authority or evidence admission. No cloud creation, billable retry, tag or registry mutation from this planning record."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing developer-journey-and-measured-comparisons owner; test/distributed/harness/raw-observation-campaign-specs.js, comparative-landing-page.js, comparative-landing-tables.js, comparative-landing-svg-renderer.js, scenario-setup-breakdown-renderer.js, existing product-specific renderers/matrix/admission owners and scripts/checks/comparative-benchmark-recompute.js. Dependencies: Offline layout/renderer work can begin while product work proceeds, use honest empty states and isolated test fixtures only. Final numeric publication after actual admitted A7/Q5/Q6 campaign cells. No broad new presentation framework."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Recover the pre-withdrawal Git history layout/icons/diagrams as visual inspiration ONLY; never copy numerical literals, fake SVG series or historical success claims. Top of docs/benchmarks/README.md and index.html: result scope/date/versions/topology, Scenario A OLTP throughput and queue-inclusive latency comparison, Scenario B correct decisions/s, wire bytes/decision, observed parallelism/RTT and cost efficiency; ratios only within same admitted compatible cohort with named comparator and direction (throughput L/C; latency C/L; above1 favors L). Explicit no comparable result when insufficient; no smoke-as-capacity ratio, mixed historical lab/GCP, unknown zero, omitted failed arm, synthetic quantiles, theoretical bytes as wire, or unqualified extrapolation. Use generated accessible SVG charts visible on GitHub (alt text/units/legend, light/dark readability); same view model for markdown/html/svg. Detailed per-class latency, setup/formation/warmup/drain, resources/attempts/conflicts, graph shapes/movement, run ids/profile/digests, raw evidence and status matrix below or linked. Preserve invalidation history and research non-admission. README concise link and honest current status. Regression falsifiers for incompatible source/semantics/cohort/budget/units, invalid cells, missing samples, zero denominator and stale derived files; exact deterministic regeneration, no hand edits."
+    },
+    {
+      "id": "integration-handoff",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md for staged dependency, current source pins, lab/cloud/cost, presentation and release boundaries. Preserve prior acceptance."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

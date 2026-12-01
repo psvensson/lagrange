@@ -21,6 +21,10 @@ quests:
   - scenario-b-budgeted-seven-node-campaign
   - scenario-b-seven-node-paired-research-pilot
   - scenario-b-native-comparative-scaleout-campaign
+  - scenario-b-native-descendant-parallel-execution
+  - scenario-b-primary-profile-realization
+  - scenario-b-call-path-cost-attribution
+  - scenario-ab-live-campaign-spend-custody
 authorizes:
   - architecture
   - wit
@@ -28,6 +32,13 @@ authorizes:
   - src/runtime
   - src/wasm-service
   - src/bootstrap/shared
+  - src/diagnostics
+  - src/raft
+  - src/partition
+  - src/control-plane/owners
+  - src/cdc
+  - src/cache
+  - src/logging
   - src/node
   - src/authoring
   - src/query
@@ -77,22 +88,19 @@ The one implementation/acceptance plan and runnable handoff are in
 [requirements](../specs/scenario-b-nested-query-scaleout/requirements.md). This epic coordinates
 dependencies and current ownership, not a second specification.
 
-## Current work
+## Current work — 2026-12-01
 
-Planning registered 2026-11-30, source inspection at `8ff84869eb400adee9b4cfe412333b767f150579`.
-Reported implementation checkpoint `20fed81c84cc56a419c4d6864a09250b9895212b`
-is one commit ahead of that main base and must be reconciled in the local
-candidate before work; no test or cloud run is asserted here. No cloud
-spending or publication of performance claims is authorized.
-
-Integration owner: local agent. Begin with Q1 contract and production-path census,
-Q2 workload/oracle proposal, Q4 offline budget/manifest work in disjoint worktrees;
-one writer per interaction. Q3 follows Q1/Q2. Q5 follows Q3/Q4 plus explicit
-spending authority. Q6 is staged only after analysis of Q5, with separate
-approval for each tranche. Adopt preserved correct candidate work by content.
-All six Quest records are unsealed proposals. Establish genuine measuring red
-and assign bounded paths under current steering before `start`; no fabricated
-receipt, seal, pass or active writer.
+Q1–Q4 are recorded solved at `30c53f277dfbbcc28417f70c63f2c8af4ffe87c7`; Q3 retains the original
+three-physical-host functional proof, not capacity or demonstrated
+parallel descendant execution. Main has published Scenario A at
+`0c990a4a9ca2b270790e9d478914ff937efaba78`. Reconcile main and B before further work; preserve stricter
+admission and previous evidence. The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
+coordinates one local integration root, PR #243 testing economy, B-R1–R4
+bounded successor proposals, existing A7/Q5/Q6 GCP work, reader-first
+comparison pages and conditional 0.4.3 artifact qualification.
+No spend or tag authorization. No changed sealed acceptance. Actual
+cloud stages require exact refreshed approval. Do not revive unsupported
+historical concurrency or capacity claims.
 
 ## Decision log
 
@@ -101,3 +109,8 @@ receipt, seal, pass or active writer.
   executing queries. Registered six bounded proposals and the single handoff.
   Keep all original evidence; separate local repair, lab service proof, pilot,
   capacity and full comparative/release claims. No resources provisioned.
+
+- 2026-12-01: Operator requested shared baseline, continued B refinements,
+  proper A/B GCP measurements, reader-first generated comparison views and
+  conditional 0.4.3 release after genuine installed artifact checks. Added
+  bounded successor proposals; Q1–Q4 retained, Q5/Q6 unchanged.

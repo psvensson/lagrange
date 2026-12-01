@@ -14,6 +14,7 @@ quests:
   - developer-journey-and-measured-comparisons-acceptance
   - comparative-benchmark-evidence-repair
   - transaction-path-telemetry-export
+  - comparative-benchmark-reader-first-publication
 authorizes:
   - Dockerfile
   - README.md
@@ -81,6 +82,15 @@ on GCP or registered lab machines.
 The executable scope, acceptance, owner crosswalk and ordered implementation
 packages live once in the [requirements](../specs/developer-journey-and-measured-comparisons/requirements.md).
 This memo does not duplicate their plan or certify the product.
+
+### Reader-first comparison follow-up
+
+The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
+uses this owner's existing admission/recomputation chain and adds the
+`comparative-benchmark-reader-first-publication` proposal. Render the
+important comparable A/B metrics and diagrams first, with details and
+original evidence linked below. Recover old visual style only, never
+withdrawn data. Existing release and full comparison obligations unchanged.
 
 ## Release home and authority
 
