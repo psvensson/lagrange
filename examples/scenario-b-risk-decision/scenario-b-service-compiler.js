@@ -605,31 +605,59 @@ async function ensureLagrangeScenarioBTable(executeSql, ddl) {
   const m = CREATE_TABLE_NAME_RE.exec(ddl);
   if (!m) return;
   const tableName = m[1];
-  let exists = false;
-  try {
-    await executeSql(`SELECT COUNT(*) AS row_count FROM ${tableName}`, []);
-    exists = true;
-  } catch (err) {
-    const errCode = String(err?.code || '');
-    const errMsg = String(err?.message || '');
-    if (errCode === '42P01' || /table.*not found|does not exist|no such table/iu.test(errMsg)) {
-      exists = false;
-    } else {
+  const checkTableExists = async () => {
+    try {
+      await executeWithProvisioningRetry(
+        () => executeSql(`SELECT COUNT(*) AS row_count FROM ${tableName}`, []),
+        60,
+        500,
+        `check-table:${tableName}`,
+      );
+      return true;
+    } catch (err) {
+      const errCode = String(err?.code || '');
+      const errMsg = String(err?.message || '');
+      if (errCode === '42P01' || /table.*not found|does not exist|no such table/iu.test(errMsg)) {
+        return false;
+      }
       throw err;
     }
-  }
-  if (exists) {
-    await executeSql(`TRUNCATE TABLE ${tableName}`, []);
+  };
+  if (await checkTableExists()) {
+    await executeWithProvisioningRetry(
+      () => executeSql(`TRUNCATE TABLE ${tableName}`, []),
+      60,
+      500,
+      `truncate-table:${tableName}`,
+    );
     return;
   }
-  try {
-    await executeSql(ddl, []);
-  } catch (err) {
-    if (String(err?.code || '') !== '55P03') throw err;
-    await executeWithProvisioningRetry(
-      () => executeSql(`SELECT COUNT(*) AS row_count FROM ${tableName}`, []),
-    );
-  }
+  await executeWithProvisioningRetry(
+    async () => {
+      try {
+        await executeSql(ddl, []);
+      } catch (err) {
+        const errCode = String(err?.code || '');
+        const errMsg = String(err?.message || '');
+        if (errCode === '42P07' || /already exists/iu.test(errMsg)) {
+          return;
+        }
+        if (errCode === '55P03') {
+          await executeWithProvisioningRetry(
+            () => executeSql(`SELECT COUNT(*) AS row_count FROM ${tableName}`, []),
+            60,
+            500,
+            `await-table:${tableName}`,
+          );
+          return;
+        }
+        throw err;
+      }
+    },
+    60,
+    500,
+    `create-table:${tableName}`,
+  );
 }
 
 async function insertSingleRowIdempotently(executeSql, param, tableSql, vals) {
