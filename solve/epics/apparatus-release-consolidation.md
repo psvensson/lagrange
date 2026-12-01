@@ -35,6 +35,9 @@ quests:
   - lab-readiness-by-dependency-graph
   - candidate-review-evidence-binding
   - retry-outcome-release-acceptance
+  - landing-static-check-deduplication
+  - publication-proof-exact-candidate-continuation
+  - proof-obligation-input-precision
 authorizes:
   - scripts
   - test
@@ -43,6 +46,8 @@ authorizes:
   - docs
   - data
   - solve/epics
+  - solve/specs
+  - solve/quests
   - README.md
   - RELEASE.md
   - CHANGELOG.md
@@ -53,6 +58,23 @@ authorizes:
 ---
 
 # Apparatus and release consolidation
+
+## Current work — proof execution economy (2026-12-01)
+
+The operator requests less repeated testing through author/review/land/publish/CI,
+with adversarial safeguards. The bounded plan and local start instructions are
+[proof execution economy](../specs/apparatus-release-consolidation/proof-execution-economy.md).
+Activate after the current Scenario A publication finishes. First census actual
+executions, then repair planned-scope-as-executed landing proof (existing WF1
+slot `candidate-review-evidence-binding`), consolidate duplicate staged checks,
+resume sealed `single-metric-production`, and only then validate exact-candidate
+continuation and narrow proven audit inputs. No generic cross-commit test cache;
+`test-file-content-receipts` remains superseded. Keep mandatory safety spine,
+independent review, current proof/CI/release gates, append-only evidence and
+existing budget. Do not edit the proof machinery on an in-flight publication.
+Four new records are unsealed proposals, not active assignments or proof.
+No new scripts or workflows. Existing `workflow-budget` and other obligations
+retain their scope; this plan does not close the epic.
 
 ## Adversarial reconciliation (2026-10-10)
 

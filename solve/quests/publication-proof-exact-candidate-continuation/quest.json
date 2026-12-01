@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "publication-proof-exact-candidate-continuation",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Reduce repeated test/audit work during an authorized publication attempt or retry by consuming only validated, still-applicable completed obligations for the exact clean candidate, range, contract, inputs and execution envelope. Consolidate overlapping fixed-test selections and publish proof reporting using existing owners. Preserve all failed and incomplete attempts and produce a valid composed report for every admitted obligation.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/publication-proof-exact-candidate-continuation/evidence/receipt.json",
+      "requiredReceipts": [
+        "exact-candidate-completed-obligation-reuse",
+        "union-of-duplicate-test-selections",
+        "failed-truncated-and-retry-preservation",
+        "changed-candidate-and-environment-refusal",
+        "actual-publication-report-and-consumer-parity",
+        "measured-retry-savings-and-independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-only",
+      "statement": "Unsealed proposal. Reconcile the current local source, active board and actual proof owners after the ongoing Scenario A publication is complete. Establish genuine measuring red using existing witness and receipt owners before sealing; missing receipt is non-measuring. No invented receipts, tests, seal or verdict. Existing sealed work and terminal records are immutable."
+    },
+    {
+      "id": "apparatus-must-shrink",
+      "statement": "ES6 only. Reuse existing scripts, runners, report schema/authority, manifests, tests and guidance. No new executable script, workflow, general-purpose per-test cache, alternate proof runner, duplicate state store or Solver resurrection. Prefer deleting redundant code; preserve current apparatus budgets and ratchets. If a necessary exception is proven, stop and request a bounded design decision rather than silently widening."
+    },
+    {
+      "id": "adversarial-proof",
+      "statement": "Treat proof-selection and reuse changes as authority-boundary changes. Record transition, actual candidate/base, producer/consumer shape, relevant inputs and environment, ownership, failure/refusal and resource custody before dependent implementation. Independent design and candidate review, genuine failed cases with healthy controls, and exact-candidate publication proof. Required tests, safety spine, release gates, retry qualification, physical evidence and freshness checks are not weakened."
+    },
+    {
+      "id": "scope-and-execution",
+      "statement": "No edits to the in-flight product publication branch; no GCP or hosted CI launch beyond existing authorized route. Assign one writer per interaction, retain all evidence and publish small reviewed batches through current canonical gates. A new performance improvement is not authority to change acceptance. Reuse only if mechanically established; otherwise execute the necessary proof."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: scripts/publish-head.js, scripts/checks/push-gate-change-proof.js, scripts/test-execution-report.js, scripts/proof-authority.js, existing acceptance runner and manifests, existing CI/canary consumer and test/scripts/push-gate-change-proof.test.js; coordinate single-metric-production owner. Dependencies: T1 validated execution binding; T2 staged consolidation; single-metric-production handshake before overlapping static consumers. Do not change safety-spine selection or broad release gates in this unit."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Start only with one immutable candidate and authorized local execution context; no cross-commit per-test caching. Coalesce identical invocations within a single proof plan; compare command/args, scope, environment, runner and test identity, not just filenames. Reuse across retry only if existing owner can validate actual report and all inputs, and failure/retry contract permits; never convert an unresolved red into a green using an earlier pass. Retain original failure, unexecuted obligations and any qualified retry. Recompute plan and current fresh checks, run outstanding tests, merge actual evidence with citations not synthetic runs; missing/malformed/unavailable means owed. A changed HEAD/base, selector/runner/test manifest/dependency/fixture/env invalidates reuse unless already registered contract explicitly proves equivalence. Reject stale or cross-worktree files, mixed candidate, zero-assertion and partial runs. Keep corpus-full-v1 exact SHA and release-full-v1 existing identity semantics untouched. Retain independent CI producer, and current lab/resource/freshness checks. No extra permanent per-file store, general memoization, alternate publisher, new workflow or skip env."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/apparatus-release-consolidation/proof-execution-economy.md for actual source findings, attack matrix, baseline, acceptance and first actions. Do not create a new evidence script; use existing harness or choose a reviewed equivalent measuring probe before sealing."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

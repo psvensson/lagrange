@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "proof-obligation-input-precision",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Demonstrate the smallest safe reduction of overly broad static proof obligations and repeated lifecycle work through the existing canonical selection and proof owners, with actual dependency/observation coverage and adversarial end-to-end controls. Simplify the existing guidance and CI consumers to consume validated results instead of repeating equivalent proof, without changing required claim coverage or inventing a parallel governance layer.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/proof-obligation-input-precision/evidence/receipt.json",
+      "requiredReceipts": [
+        "canonical-input-declaration-coverage",
+        "known-bad-observed-input-falsifiers",
+        "small-change-selection-and-unknown-input-controls",
+        "retained-safety-spine-and-independent-ci",
+        "lifecycle-guidance-and-no-new-apparatus",
+        "end-to-end-cost-and-defect-detection-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "planning-only",
+      "statement": "Unsealed proposal. Reconcile the current local source, active board and actual proof owners after the ongoing Scenario A publication is complete. Establish genuine measuring red using existing witness and receipt owners before sealing; missing receipt is non-measuring. No invented receipts, tests, seal or verdict. Existing sealed work and terminal records are immutable."
+    },
+    {
+      "id": "apparatus-must-shrink",
+      "statement": "ES6 only. Reuse existing scripts, runners, report schema/authority, manifests, tests and guidance. No new executable script, workflow, general-purpose per-test cache, alternate proof runner, duplicate state store or Solver resurrection. Prefer deleting redundant code; preserve current apparatus budgets and ratchets. If a necessary exception is proven, stop and request a bounded design decision rather than silently widening."
+    },
+    {
+      "id": "adversarial-proof",
+      "statement": "Treat proof-selection and reuse changes as authority-boundary changes. Record transition, actual candidate/base, producer/consumer shape, relevant inputs and environment, ownership, failure/refusal and resource custody before dependent implementation. Independent design and candidate review, genuine failed cases with healthy controls, and exact-candidate publication proof. Required tests, safety spine, release gates, retry qualification, physical evidence and freshness checks are not weakened."
+    },
+    {
+      "id": "scope-and-execution",
+      "statement": "No edits to the in-flight product publication branch; no GCP or hosted CI launch beyond existing authorized route. Assign one writer per interaction, retain all evidence and publish small reviewed batches through current canonical gates. A new performance improvement is not authority to change acceptance. Reuse only if mechanically established; otherwise execute the necessary proof."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: test/manifests/proof-obligations.json, scripts/checks/run-static-audits.js, scripts/checks/change-selection.js, scripts/select-change-tests.js, existing observation/impact taxonomy and witnesses, scripts/check-fast-static.js, .github/workflows/ci.yml, docs/steering/workflow-guidelines/solver-quests.md, docs/development/{quest-subagents,solver-runbook,solver-content-addressed-fast-path,durable-proof-receipts}.md; consume existing workflow-budget and gate-work-consolidation rationale, no broadened seal. Dependencies: T1 and T4 before changing reuse/selection safety; T2 and single-metric-production before deduplicating producers; read-only audit dependency census may proceed independently. Activate only after baseline shows worthwhile saving."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "At base all 34 declared obligations include scripts/**, 23 static audits and 3 whole-tree; narrow only mechanically established dependencies (actual scan roots, transitive imports, non-import reads, directory listings, spawned scripts, config and generated inputs). No hand-curated exclusion from filenames or inverse selector assumptions. Keep true whole-tree checks and unknown inputs conservative. Falsify with source/test/fixture/helper/directory/env/manifest/runner/dependency changes, deletions and renames; every known-bad case caught at the existing boundary, same verdict as broad oracle in shadow on representative cases. Retain all 32 safety-spine files in required selection; no reducing it by reclassifying tests merely for speed. Existing static aggregate, metadata and metric owners single produce; CI independent context still owes its own proof unless established registered contract covers it. Update only owning guidance: smallest discriminating author witness, consolidated independent review including adversarial cases, one canonical landing proof, exact-candidate publication with outstanding obligations, avoid redundant global test loops, publish small batches. Report observed elapsed time and execution/duplicate counts versus baseline; no new scripts/workflows or universal cross-candidate cache. If narrowing cannot be justified, keep the broader obligation and record the reason."
+    },
+    {
+      "id": "plan",
+      "statement": "Read solve/specs/apparatus-release-consolidation/proof-execution-economy.md for actual source findings, attack matrix, baseline, acceptance and first actions. Do not create a new evidence script; use existing harness or choose a reviewed equivalent measuring probe before sealing."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}
