@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T07:03:42.785Z",
+  "generatedAt": "2026-11-30T16:25:22.260Z",
   "rawViolationCount": 1843,
   "violations": [
     {
@@ -7133,7 +7133,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 150,
+      "line": 170,
       "column": 6,
       "functionName": "retryPendingDispatchesForReadyNode",
       "kind": "owner_port_feature_detection",
@@ -7142,7 +7142,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 206,
+      "line": 226,
       "column": 6,
       "functionName": "resolveNonRefreshReconcileRow",
       "kind": "owner_port_feature_detection",
@@ -7151,7 +7151,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 294,
+      "line": 314,
       "column": 10,
       "functionName": "reconcileOperationDispatch",
       "kind": "owner_port_feature_detection",
@@ -7160,7 +7160,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 328,
+      "line": 348,
       "column": 10,
       "functionName": "reconcileOperationDispatch",
       "kind": "owner_port_feature_detection",
@@ -7169,7 +7169,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 423,
+      "line": 443,
       "column": 6,
       "functionName": "enqueueLocalReadyNodeDispatchRetry",
       "kind": "owner_port_feature_detection",
@@ -10526,7 +10526,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 112,
+      "line": 117,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -10535,7 +10535,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 116,
+      "line": 121,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -10544,7 +10544,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 147,
+      "line": 152,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -14756,7 +14756,7 @@
     },
     {
       "filePath": "src/runtime/call-cell-driver-invoke.js",
-      "line": 111,
+      "line": 131,
       "column": 25,
       "functionName": "invokeCallCell",
       "kind": "owner_port_feature_detection",
@@ -14954,7 +14954,7 @@
     },
     {
       "filePath": "src/runtime/pgwire-runtime-module.js",
-      "line": 417,
+      "line": 445,
       "column": 8,
       "functionName": "start",
       "kind": "owner_port_feature_detection",
@@ -15107,7 +15107,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-pressure-tracker.js",
-      "line": 50,
+      "line": 86,
       "column": 16,
       "functionName": "countBusyCells",
       "kind": "owner_port_feature_detection",
@@ -15116,7 +15116,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 120,
+      "line": 112,
       "column": 6,
       "functionName": "attachInvocationHostCall",
       "kind": "owner_port_feature_detection",
@@ -15125,7 +15125,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 563,
+      "line": 537,
       "column": 8,
       "functionName": "invokeComponent",
       "kind": "owner_port_feature_detection",
@@ -15251,7 +15251,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 157,
+      "line": 153,
       "column": 16,
       "functionName": "<anonymous>",
       "kind": "owner_port_feature_detection",
@@ -15260,7 +15260,16 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 202,
+      "line": 198,
+      "column": 6,
+      "functionName": "assertInvokerCollaborators",
+      "kind": "owner_port_feature_detection",
+      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/service/call-cell-invoker.js",
+      "line": 201,
       "column": 6,
       "functionName": "assertInvokerCollaborators",
       "kind": "owner_port_feature_detection",
@@ -15278,7 +15287,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 209,
+      "line": 213,
       "column": 6,
       "functionName": "assertInvokerCollaborators",
       "kind": "owner_port_feature_detection",
@@ -15287,16 +15296,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 217,
-      "column": 6,
-      "functionName": "assertInvokerCollaborators",
-      "kind": "owner_port_feature_detection",
-      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/service/call-cell-invoker.js",
-      "line": 235,
+      "line": 231,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -15305,7 +15305,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 263,
+      "line": 262,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -15314,7 +15314,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 596,
+      "line": 595,
       "column": 8,
       "functionName": "_reclaimExpiredCoordinationIfSupported",
       "kind": "owner_port_feature_detection",
@@ -15359,7 +15359,7 @@
     },
     {
       "filePath": "src/service/call-shard-dispatch-pool.js",
-      "line": 95,
+      "line": 105,
       "column": 14,
       "functionName": "runBoundedShardDispatch",
       "kind": "owner_port_feature_detection",

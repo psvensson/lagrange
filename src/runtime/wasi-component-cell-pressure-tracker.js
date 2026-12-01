@@ -7,6 +7,9 @@ const DEFAULT_CELL_EMIT_BUFFER_BYTES =
 const DEFAULT_MAX_AGGREGATE_EMIT_BUFFER_BYTES =
   DEFAULT_MAX_AGGREGATE_EMIT_BUFFER_MIB * KIB_PER_MIB * BYTES_PER_KIB;
 const CELL_EMIT_BUFFER_META_SLOTS = 2;
+const CELL_EMIT_BUFFER_HEADER_BYTES =
+  CELL_EMIT_BUFFER_META_SLOTS * Int32Array.BYTES_PER_ELEMENT;
+const DEFAULT_MEMORY_PRESSURE_RATIO = 0.85;
 const ZERO = 0;
 const ONE = 1;
 const UNSET_TIMESTAMP = null;
@@ -28,6 +31,26 @@ function resolvePositiveSafeInteger(candidate, fallback) {
     fallback;
 }
 
+function resetEmitBufferHeader(emitBuffer) {
+  if (!(emitBuffer instanceof SharedArrayBuffer)) return;
+  if (emitBuffer.byteLength < CELL_EMIT_BUFFER_HEADER_BYTES) return;
+  const meta = new Int32Array(emitBuffer, 0, CELL_EMIT_BUFFER_META_SLOTS);
+  Atomics.store(meta, 0, 0);
+  Atomics.store(meta, 1, 0);
+}
+
+function acquireSlotEmitBuffer(state, emitBufferBytes) {
+  if (!state || typeof state !== 'object') {
+    return new SharedArrayBuffer(emitBufferBytes);
+  }
+  if (!(state.reusableEmitBuffer instanceof SharedArrayBuffer) ||
+      state.reusableEmitBuffer.byteLength < emitBufferBytes) {
+    state.reusableEmitBuffer = new SharedArrayBuffer(emitBufferBytes);
+  }
+  resetEmitBufferHeader(state.reusableEmitBuffer);
+  return state.reusableEmitBuffer;
+}
+
 function markCellBusy(state, deadlineMs, nowMs = Date.now()) {
   state.busy = true;
   state.busySinceMs = nowMs;
@@ -46,15 +69,26 @@ function isCellBusyWithinDeadline(state, nowMs = Date.now()) {
     nowMs <= state.activeDeadlineMs;
 }
 
+function countEntryBusySlots(entry) {
+  if (Array.isArray(entry?.slots)) {
+    let busySlots = ZERO;
+    for (const slot of entry.slots) {
+      if (slot?.busy === true) {
+        busySlots += ONE;
+      }
+    }
+    return busySlots;
+  }
+  return entry?.busy === true ? ONE : ZERO;
+}
+
 function countBusyCells(cells) {
   if (!cells || typeof cells.values !== 'function') {
     return ZERO;
   }
   let count = ZERO;
-  for (const state of cells.values()) {
-    if (state?.busy === true) {
-      count += ONE;
-    }
+  for (const entry of cells.values()) {
+    count += countEntryBusySlots(entry);
   }
   return count;
 }
@@ -69,6 +103,14 @@ class WasiComponentCellPressureTracker {
       options.emitBufferBytes,
       DEFAULT_CELL_EMIT_BUFFER_BYTES,
     );
+    const ratio = Number.isFinite(options.memoryPressureRatio) &&
+        options.memoryPressureRatio > ZERO &&
+        options.memoryPressureRatio <= ONE ?
+      options.memoryPressureRatio :
+      DEFAULT_MEMORY_PRESSURE_RATIO;
+    this.pressureThresholdBytes = Math.floor(
+      this.maxAggregateEmitBufferBytes * ratio,
+    );
     this.activeEmitBufferBytes = ZERO;
     this.activeEmitBufferCount = ZERO;
     this.peakEmitBufferBytes = ZERO;
@@ -77,11 +119,25 @@ class WasiComponentCellPressureTracker {
     this.totalReleasedCount = ZERO;
   }
 
-  resolveEmitBufferBytes(callContextOptions) {
-    return resolvePositiveSafeInteger(
-      callContextOptions?.emitBufferBytes,
-      this.defaultEmitBufferBytes,
-    );
+  isMemoryPressured(additionalBytes = ZERO) {
+    if (this.activeEmitBufferBytes + additionalBytes >
+        this.maxAggregateEmitBufferBytes) {
+      return true;
+    }
+    return this.activeEmitBufferBytes > ZERO &&
+      this.activeEmitBufferBytes >= this.pressureThresholdBytes;
+  }
+
+  resolveEmitBufferBytes(callContextOptions, cell) {
+    const explicitBytes = callContextOptions?.emitBufferBytes;
+    if (Number.isSafeInteger(explicitBytes) && explicitBytes > ZERO) {
+      return explicitBytes;
+    }
+    const contextBytes = cell?.budgets?.context_bytes;
+    if (Number.isSafeInteger(contextBytes) && contextBytes > ZERO) {
+      return Math.min(contextBytes, this.defaultEmitBufferBytes);
+    }
+    return this.defaultEmitBufferBytes;
   }
 
   acquireEmitBuffer(
@@ -153,23 +209,41 @@ class WasiComponentCellPressureTracker {
   }
 }
 
+function resolveEffectiveMaxEmitPayloadBytes(
+  callContext,
+  emitBuffer,
+  requestedBytes,
+) {
+  if (Number.isSafeInteger(callContext.maxEmitPayloadBytes)) {
+    return callContext.maxEmitPayloadBytes;
+  }
+  if (emitBuffer.byteLength > requestedBytes) {
+    return Math.max(ZERO, requestedBytes - CELL_EMIT_BUFFER_HEADER_BYTES);
+  }
+  return undefined;
+}
+
 function prepareCallEmitPayload(
   tracker,
   payload,
   options,
   createPressureError,
+  state,
 ) {
   if (options.callContext === undefined) {
     return {emitBuffer: undefined, releaseEmitBuffer: () => {}};
   }
-  const emitBufferBytes = tracker.resolveEmitBufferBytes(options.callContext);
+  const emitBufferBytes = tracker.resolveEmitBufferBytes(
+    options.callContext,
+    state?.cell,
+  );
   const releaseEmitBuffer = tracker.acquireEmitBuffer(
     emitBufferBytes,
     createPressureError,
   );
   let emitBuffer;
   try {
-    emitBuffer = new SharedArrayBuffer(emitBufferBytes);
+    emitBuffer = acquireSlotEmitBuffer(state, emitBufferBytes);
   } catch (error) {
     releaseEmitBuffer();
     throw error;
@@ -179,7 +253,11 @@ function prepareCallEmitPayload(
       options.callContext.emitBudget :
       ZERO,
     emitBuffer,
-    maxEmitPayloadBytes: options.callContext.maxEmitPayloadBytes,
+    maxEmitPayloadBytes: resolveEffectiveMaxEmitPayloadBytes(
+      options.callContext,
+      emitBuffer,
+      emitBufferBytes,
+    ),
     nestedCallBudget:
       Number.isSafeInteger(options.callContext.nestedCallBudget) ?
         options.callContext.nestedCallBudget :
@@ -211,4 +289,5 @@ export {
   markCellBusy,
   normalizeCallInvokeOptions,
   prepareCallEmitPayload,
+  resetEmitBufferHeader,
 };

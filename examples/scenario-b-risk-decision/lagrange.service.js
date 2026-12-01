@@ -438,7 +438,7 @@ app.post('/risk/decision', async (c) => {
       },
     ], {withTrace: true});
     const [merchantStage, deviceStage, relatedAccountStage] = fanOutOutcome.results;
-    fanOutMaxInFlight = fanOutOutcome.trace?.maxConcurrentInFlight ?? 3;
+    fanOutMaxInFlight = fanOutOutcome.trace?.maxConcurrentInFlight ?? 0;
     stages = [accountStage, merchantStage, deviceStage, relatedAccountStage];
     sequentialRemoteRounds = 1;
   } else {

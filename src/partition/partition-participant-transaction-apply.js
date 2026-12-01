@@ -260,7 +260,7 @@ function refusePrepare(service, committed, {cause, detail, lockConflict = null})
   committed.afterRollback(() => resetParticipantRowKeyHistory(service));
   insertParticipantTransactionRow(service.db, preparedRowOf(committed,
     {state: STATE.REFUSED, refusalCause: cause, refusalDetail: detail}));
-  service.logger.warn(LOG_MSG.ROW_REFUSED, {
+  service.logger.debug(LOG_MSG.ROW_REFUSED, {
     partitionId: service.partitionId,
     transactionId: committed.command.transactionId,
     refusalCause: cause,

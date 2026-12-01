@@ -478,7 +478,6 @@ async function executeConcurrentMoveAndDuringSamples({
 }) {
   const moveTask = (async () => {
     const moveStartedAtMs = performance.now();
-    const moveStartNs = process.hrtime.bigint();
     const moveOutcome = await triggerPartitionMove({
       partitionKey: movementPlan.partitionKey,
       sourceNodeId: movementPlan.sourceNodeId,
@@ -486,14 +485,13 @@ async function executeConcurrentMoveAndDuringSamples({
     });
     await Promise.resolve();
     const moveCompletedAtMs = performance.now();
-    const elapsedMs = Number(process.hrtime.bigint() - moveStartNs) / 1e6;
     const hasExplicitConvergence =
       typeof moveOutcome?.routingConvergenceMs === 'number' &&
       Number.isFinite(moveOutcome.routingConvergenceMs) &&
       moveOutcome.routingConvergenceMs > 0;
     const routingConvergenceMs = hasExplicitConvergence ?
       moveOutcome.routingConvergenceMs :
-      Math.max(0.001, elapsedMs);
+      null;
     const hasMeasuredBytes =
       typeof moveOutcome?.bytesMoved === 'number' &&
       Number.isFinite(moveOutcome.bytesMoved) &&

@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import {performance} from 'node:perf_hooks';
 import {test} from 'node:test';
 
+import {getSchemaByTableName} from '../../src/bootstrap/system-table-schemas-constants.js';
+import {generateCreateTableSQL} from '../../src/bootstrap/system-table-schema-sql.js';
+import {LogsOwner} from '../../src/control-plane/owners/logs-owner.js';
+import {LoggingService} from '../../src/logging/logging-service.js';
+import {LogsTableService} from '../../src/logging/logs-table-service.js';
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {PartitionResolver} from '../../src/query/partition-resolver.js';
 import {createSqlRequest} from '../../src/query/sql-request.js';
@@ -9,9 +14,15 @@ import {AST_TEMPLATE_KEY_SYMBOL} from '../../src/query/sql-parse-cache.js';
 import {
   PARTICIPANT_TRANSACTION_FAILURE_CODE,
 } from '../../src/partition/partition-participant-transaction-constants.js';
+import {PGWIRE_AUTH_ACTION} from '../../src/runtime/pgwire-auth-constants.js';
+import {PGWIRE_AUTH_MODE} from '../../src/runtime/pgwire-descriptor.js';
+import {PostgresWireRuntimeModule} from '../../src/runtime/pgwire-runtime-module.js';
+import {ServiceDispatcher} from '../../src/service/service-dispatcher.js';
+import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {
   createTransactionPersistenceGateway,
 } from '../test-helpers/transaction-persistence-gateway.js';
+import {answerParticipantTransactionRequest} from '../test-helpers/participant-protocol-double.js';
 import {
   INSERT_SQL, applyProposal, beginMessage, clearFixtureSingletons,
   commitMessage, identityOf, isDecisionCommand, isPrepareCommand,
@@ -21,61 +32,30 @@ import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligi
 import {createMockSystemCache} from './sql-query-engine-test-support.js';
 
 const QUIET_LOGGER = Object.freeze({debug() {}, info() {}, warn() {}, error() {}});
-
 function buildPrepareEvidence(partitionId) {
-  return {
-    preparedDigest: `digest-${partitionId}`.padEnd(64, '0'),
-    prepareIndex: 1,
-    prepareTerm: 1,
-  };
+  return {preparedDigest: `digest-${partitionId}`.padEnd(64, '0'), prepareIndex: 1, prepareTerm: 1};
 }
-
 test('Review Witness 1: structural plan cache isolates cached templates from caller mutation of returned diagnostics and plan metadata across multi-partition parameter routing', async (t) => {
   const cache = createMockSystemCache(
+    [{
+      table_id: 'warehouse', table_name: 'warehouse', primaryKey: 'id',
+      partition_key_type: 'INTEGER', active_partition_version: 1,
+      schema_json: JSON.stringify({
+        tableName: 'warehouse', primaryKey: 'id',
+        columns: [{name: 'id', type: 'INTEGER', primaryKey: true}, {name: 'ytd_cents', type: 'INTEGER'}],
+      }),
+    }],
     [
-      {
-        table_id: 'warehouse',
-        table_name: 'warehouse',
-        primaryKey: 'id',
-        partition_key_type: 'INTEGER',
-        active_partition_version: 1,
-        schema_json: JSON.stringify({
-          tableName: 'warehouse',
-          primaryKey: 'id',
-          columns: [
-            {name: 'id', type: 'INTEGER', primaryKey: true},
-            {name: 'ytd_cents', type: 'INTEGER'},
-          ],
-        }),
-      },
-    ],
-    [
-      {
-        partition_id: 'warehouse-p1',
-        table_id: 'warehouse',
-        table_name: 'warehouse',
-        partition_version: 1,
-        partition_key_start: null,
-        partition_key_end: '50',
-        status: 'active',
-      },
-      {
-        partition_id: 'warehouse-p2',
-        table_id: 'warehouse',
-        table_name: 'warehouse',
-        partition_version: 1,
-        partition_key_start: '50',
-        partition_key_end: null,
-        status: 'active',
-      },
+      {partition_id: 'warehouse-p1', table_id: 'warehouse', table_name: 'warehouse',
+        partition_version: 1, partition_key_start: null, partition_key_end: '50', status: 'active'},
+      {partition_id: 'warehouse-p2', table_id: 'warehouse', table_name: 'warehouse',
+        partition_version: 1, partition_key_start: '50', partition_key_end: null, status: 'active'},
     ],
   );
   const resolver = new PartitionResolver(cache, QUIET_LOGGER);
   const engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
-    systemCache: cache,
-    partitionResolver: resolver,
-    logger: QUIET_LOGGER,
+    systemCache: cache, partitionResolver: resolver, logger: QUIET_LOGGER,
     autoStartDistributedTransactionRecovery: false,
   });
   t.after(() => engine.shutdown());
@@ -83,25 +63,15 @@ test('Review Witness 1: structural plan cache isolates cached templates from cal
   engine.queryExecutor.executeSelect = async (_ast, partitionIds, params) => {
     routedPartitions.push({partitionIds: [...partitionIds], params: [...params]});
     const id = Number(params[0]);
-    return {
-      success: true,
-      rows: [{id, ytd_cents: id * 100}],
-    };
+    return {success: true, rows: [{id, ytd_cents: id * 100}]};
   };
-
   const sql = 'SELECT id, ytd_cents FROM warehouse WHERE id = $1 LIMIT 5';
   const firstResult = await engine.executeQuery(sql, [10], {
-    dialect: 'postgresql',
-    sessionId: 'plan-isolation-sess',
+    dialect: 'postgresql', sessionId: 'plan-isolation-sess',
   });
   assert.equal(firstResult.success, true);
   assert.deepEqual(firstResult.rows, [{id: 10, ytd_cents: 1000}]);
-  assert.deepEqual(
-    firstResult.distributedDiagnostics?.tablePlans?.[0]?.partitions,
-    ['warehouse-p1'],
-  );
-
-  // Mutate every exposed structure on firstResult.distributedDiagnostics and firstResult.distributedPlan:
+  assert.deepEqual(firstResult.distributedDiagnostics?.tablePlans?.[0]?.partitions, ['warehouse-p1']);
   firstResult.distributedDiagnostics.tableGraph[0].tableName = 'corrupted_table';
   firstResult.distributedDiagnostics.tableGraph.length = 0;
   firstResult.distributedDiagnostics.tablePlans[0].projectedColumns.push('corrupted_col');
@@ -112,14 +82,9 @@ test('Review Witness 1: structural plan cache isolates cached templates from cal
       firstResult.distributedDiagnostics.tablePlans[0].localPredicate.right.index = 99;
     }
   }
-  if (firstResult.distributedPlan?.mergePlan) {
-    firstResult.distributedPlan.mergePlan.limit = 0;
-  }
-
-  // Second execution with the same parameter ($1 = 10 -> warehouse-p1):
+  if (firstResult.distributedPlan?.mergePlan) firstResult.distributedPlan.mergePlan.limit = 0;
   const secondResult = await engine.executeQuery(sql, [10], {
-    dialect: 'postgresql',
-    sessionId: 'plan-isolation-sess',
+    dialect: 'postgresql', sessionId: 'plan-isolation-sess',
   });
   assert.equal(secondResult.success, true);
   assert.deepEqual(secondResult.rows, [{id: 10, ytd_cents: 1000}]);
@@ -172,29 +137,19 @@ test('Review Witness 2: write-operation batching flushes intermediate UPSERT_BAT
   for (let i = 1; i <= 35; i += 1) {
     const res = await coordinator.executeWriteStatement(
       'batch-threshold-session',
-      {
-        operationId: `batch-op-${i}`,
-        sql: 'UPDATE stock SET quantity = quantity - 1 WHERE item_id = ?',
-        partitionIds: ['stock-p1'],
-      },
+      {operationId: `batch-op-${i}`, sql: 'UPDATE stock SET quantity = quantity - 1 WHERE item_id = ?', partitionIds: ['stock-p1']},
       async () => ({success: true, affectedRows: 1}),
     );
     assert.equal(res.success, true);
   }
-
   const midWriteBatches = gateway.mutations.filter(
     (m) => m.tableName === 'sql_write_operations' && m.operation === 'upsert_batch',
   );
-  assert.equal(
-    midWriteBatches.length,
-    1,
-    'reaching 32 buffered write operations must flush one intermediate upsert_batch during interactive writes',
-  );
+  assert.equal(midWriteBatches.length, 1, 'reaching 32 buffered write operations must flush one intermediate upsert_batch');
   assert.equal(midWriteBatches[0].rows.length, 32);
 
   const committed = await coordinator.commit('batch-threshold-session');
   assert.equal(committed.success, true);
-
   const allWriteBatches = gateway.mutations.filter(
     (m) => m.tableName === 'sql_write_operations' && m.operation === 'upsert_batch',
   );
@@ -210,87 +165,49 @@ test('Review Witness 3: production-default shorter conflict wait (600 ms with st
     await onFixtureLeader(async (leader, proposed) => {
       leader.concurrencyGranularity = 'row-key';
       leader.cdcIntegrationService = {};
-      // Leave conflictSettleWaitMs unset so production defaults (600 ms with staged writes) govern:
       delete leader.conflictSettleWaitMs;
 
       const txHolder = identityOf('1'.repeat(32), {sessionId: 'holder-sess'});
       const txContender = identityOf('2'.repeat(32), {sessionId: 'contender-sess'});
-
       assert.equal((await send(leader, beginMessage(txHolder))).success, true);
       assert.equal((await send(leader, beginMessage(txContender))).success, true);
-
-      // txHolder locks key 'shared-k'; txContender stages a write on 'own-k' first (so stagedWriteCount > 0):
-      assert.equal(
-        (await send(leader, queryMessage(txHolder, INSERT_SQL, ['shared-k', 'v-holder']))).success,
-        true,
-      );
-      assert.equal(
-        (await send(leader, queryMessage(txContender, INSERT_SQL, ['own-k', 'v-own']))).success,
-        true,
-      );
+      assert.equal((await send(leader, queryMessage(txHolder, INSERT_SQL, ['shared-k', 'v-holder']))).success, true);
+      assert.equal((await send(leader, queryMessage(txContender, INSERT_SQL, ['own-k', 'v-own']))).success, true);
 
       const t0 = performance.now();
-      const conflictReply = await send(
-        leader,
-        queryMessage(txContender, INSERT_SQL, ['shared-k', 'v-contend']),
-      );
+      const conflictReply = await send(leader, queryMessage(txContender, INSERT_SQL, ['shared-k', 'v-contend']));
       const elapsedMs = performance.now() - t0;
 
       assert.equal(conflictReply.success, false);
-      assert.equal(
-        conflictReply.failureCode,
-        PARTICIPANT_TRANSACTION_FAILURE_CODE.ALREADY_ACTIVE,
-      );
-      assert.equal(
-        elapsedMs >= 500 && elapsedMs < 1800,
-        true,
-        `expected staged-write production default conflict wait (~600 ms), observed ${Math.round(elapsedMs)} ms`,
-      );
+      assert.equal(conflictReply.failureCode, PARTICIPANT_TRANSACTION_FAILURE_CODE.ALREADY_ACTIVE);
+      assert.equal(elapsedMs >= 500 && elapsedMs < 1800, true, `expected ~600 ms wait, observed ${Math.round(elapsedMs)} ms`);
 
-      // Roll back txContender cleanly, commit txHolder, and verify a subsequent transaction on contender-sess commits:
-      const rbContender = await send(leader, {
-        ...beginMessage(txContender),
-        operation: 'ROLLBACK',
-      });
+      const rbContender = await send(leader, {...beginMessage(txContender), operation: 'ROLLBACK'});
       assert.equal(rbContender.success, true);
 
       const prepHolderP = send(leader, prepareMessage(txHolder));
-      await applyProposal(
-        leader,
-        proposed,
-        (entry) => entry.transactionId === txHolder.transactionId && isPrepareCommand(entry),
-      );
+      await applyProposal(leader, proposed,
+        (entry) => entry.transactionId === txHolder.transactionId && isPrepareCommand(entry));
       const prepHolder = await prepHolderP;
       assert.equal(prepHolder.success, true);
 
       const commitHolderP = send(leader, commitMessage(txHolder, prepHolder.preparedDigest));
-      await applyProposal(
-        leader,
-        proposed,
-        (entry) => entry.transactionId === txHolder.transactionId && isDecisionCommand(entry),
-      );
+      await applyProposal(leader, proposed,
+        (entry) => entry.transactionId === txHolder.transactionId && isDecisionCommand(entry));
       assert.equal((await commitHolderP).success, true);
 
       const txRetry = identityOf('3'.repeat(32), {sessionId: 'contender-sess'});
       assert.equal((await send(leader, beginMessage(txRetry))).success, true);
       assert.equal(
-        (await send(leader, queryMessage(txRetry, INSERT_SQL, ['own-k', 'v-retry']))).success,
-        true,
-      );
+        (await send(leader, queryMessage(txRetry, INSERT_SQL, ['own-k', 'v-retry']))).success, true);
       const prepRetryP = send(leader, prepareMessage(txRetry));
-      await applyProposal(
-        leader,
-        proposed,
-        (entry) => entry.transactionId === txRetry.transactionId && isPrepareCommand(entry),
-      );
+      await applyProposal(leader, proposed,
+        (entry) => entry.transactionId === txRetry.transactionId && isPrepareCommand(entry));
       const prepRetry = await prepRetryP;
       assert.equal(prepRetry.success, true);
       const commitRetryP = send(leader, commitMessage(txRetry, prepRetry.preparedDigest));
-      await applyProposal(
-        leader,
-        proposed,
-        (entry) => entry.transactionId === txRetry.transactionId && isDecisionCommand(entry),
-      );
+      await applyProposal(leader, proposed,
+        (entry) => entry.transactionId === txRetry.transactionId && isDecisionCommand(entry));
       assert.equal((await commitRetryP).success, true);
     });
   } finally {
@@ -584,41 +501,26 @@ test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes d
 });
 
 test('Review Witness 6 (3C): SqlParseCache shares cloneAstValue with _paramMapping and template isolation, and PG SELECT column descriptors are memoized with exact catalog schema validation and DDL invalidation', async (t) => {
-  const tableRows = [
-    {
-      table_id: 'warehouse',
-      table_name: 'warehouse',
-      primaryKey: 'id',
-      partition_key_type: 'INTEGER',
-      active_partition_version: 1,
-      schema: JSON.stringify({
-        tableName: 'warehouse',
-        primaryKey: 'id',
-        columns: [
-          {name: 'id', type: 'INTEGER', primaryKey: true},
-          {name: 'ytd_cents', type: 'INTEGER'},
-        ],
-      }),
-    },
-  ];
-  const partitionRows = [
-    {
-      partition_id: 'warehouse-p1',
-      table_id: 'warehouse',
-      table_name: 'warehouse',
-      partition_version: 1,
-      partition_key_start: null,
-      partition_key_end: null,
-      status: 'active',
-    },
-  ];
+  const tableRows = [{
+    table_id: 'warehouse', table_name: 'warehouse', primaryKey: 'id',
+    partition_key_type: 'INTEGER', active_partition_version: 1,
+    schema: JSON.stringify({
+      tableName: 'warehouse', primaryKey: 'id',
+      columns: [
+        {name: 'id', type: 'INTEGER', primaryKey: true},
+        {name: 'ytd_cents', type: 'INTEGER'},
+      ],
+    }),
+  }];
+  const partitionRows = [{
+    partition_id: 'warehouse-p1', table_id: 'warehouse', table_name: 'warehouse',
+    partition_version: 1, partition_key_start: null, partition_key_end: null, status: 'active',
+  }];
   const cache = createMockSystemCache(tableRows, partitionRows);
   const resolver = new PartitionResolver(cache, QUIET_LOGGER);
   const engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
-    systemCache: cache,
-    partitionResolver: resolver,
-    logger: QUIET_LOGGER,
+    systemCache: cache, partitionResolver: resolver, logger: QUIET_LOGGER,
     autoStartDistributedTransactionRecovery: false,
   });
   t.after(() => engine.shutdown());
@@ -626,28 +528,18 @@ test('Review Witness 6 (3C): SqlParseCache shares cloneAstValue with _paramMappi
   const receivedParams = [];
   engine.queryExecutor.executeSelect = async (_ast, _pids, params) => {
     receivedParams.push([...params]);
-    return {
-      success: true,
-      rows: [{id: params[1], ytd_cents: params[0]}],
-    };
+    return {success: true, rows: [{id: params[1], ytd_cents: params[0]}]};
   };
 
   // 1. Out-of-order PostgreSQL parameters ($2, $1) test _paramMapping preservation across repeated parseCache clones:
   const sql = 'SELECT id, ytd_cents FROM warehouse WHERE ytd_cents >= $2 AND id = $1';
   const descReq = createSqlRequest({
-    statement: sql,
-    parameters: [],
-    tenantId: 'default',
-    sessionId: 'pg-3c-sess',
-    executionMode: 'describe',
-    dialect: 'postgresql',
+    statement: sql, parameters: [], tenantId: 'default', sessionId: 'pg-3c-sess',
+    executionMode: 'describe', dialect: 'postgresql',
   });
   const described = await engine.executeRequest(descReq);
   assert.equal(described.success, true);
-  assert.deepEqual(
-    described.columns.map((c) => [c.name, c.oid]),
-    [['id', 23], ['ytd_cents', 23]],
-  );
+  assert.deepEqual(described.columns.map((c) => [c.name, c.oid]), [['id', 23], ['ytd_cents', 23]]);
 
   // Verify cached AST retains _paramMapping and AST_TEMPLATE_KEY_SYMBOL:
   const clone1 = engine.parseCache.get(sql, 'postgresql');
@@ -661,52 +553,233 @@ test('Review Witness 6 (3C): SqlParseCache shares cloneAstValue with _paramMappi
 
   // 2. Execute twice via executeRequest(SQL_STATEMENT): attachPgColumnDescriptors reuses the validated descriptor memo:
   const execReq1 = createSqlRequest({
-    statement: sql,
-    parameters: [42, 5000],
-    tenantId: 'default',
-    sessionId: 'pg-3c-sess',
-    executionMode: 'sql_statement',
-    dialect: 'postgresql',
+    statement: sql, parameters: [42, 5000], tenantId: 'default', sessionId: 'pg-3c-sess',
+    executionMode: 'sql_statement', dialect: 'postgresql',
   });
   const res1 = await engine.executeRequest(execReq1);
   assert.equal(res1.success, true);
-  assert.equal(res1.columnDescriptors, described.columns,
-    'unchanged catalog schema reuses the frozen columnDescriptors array from describeSqlRequest');
+  assert.equal(res1.columnDescriptors, described.columns);
 
   const execReq2 = createSqlRequest({
-    statement: sql,
-    parameters: [77, 9000],
-    tenantId: 'default',
-    sessionId: 'pg-3c-sess',
-    executionMode: 'sql_statement',
-    dialect: 'postgresql',
+    statement: sql, parameters: [77, 9000], tenantId: 'default', sessionId: 'pg-3c-sess',
+    executionMode: 'sql_statement', dialect: 'postgresql',
   });
   const res2 = await engine.executeRequest(execReq2);
   assert.equal(res2.success, true);
   assert.equal(res2.columnDescriptors, described.columns);
-  assert.deepEqual(receivedParams, [[5000, 42], [9000, 77]],
-    '_paramMapping reorders [$1, $2] -> [$2, $1] on every execution without double-reordering');
+  assert.deepEqual(receivedParams, [[5000, 42], [9000, 77]]);
 
   // 3. When catalog schema changes (e.g., ytd_cents changed from INTEGER to TEXT), memo invalidates automatically:
   tableRows[0].schema = JSON.stringify({
-    tableName: 'warehouse',
-    primaryKey: 'id',
-    columns: [
-      {name: 'id', type: 'INTEGER', primaryKey: true},
-      {name: 'ytd_cents', type: 'TEXT'},
-    ],
+    tableName: 'warehouse', primaryKey: 'id',
+    columns: [{name: 'id', type: 'INTEGER', primaryKey: true}, {name: 'ytd_cents', type: 'TEXT'}],
   });
   const resAfterSchemaChange = await engine.executeRequest(execReq1);
   assert.equal(resAfterSchemaChange.success, true);
   assert.notEqual(resAfterSchemaChange.columnDescriptors, described.columns);
-  assert.deepEqual(
-    resAfterSchemaChange.columnDescriptors.map((c) => [c.name, c.oid]),
-    [['id', 23], ['ytd_cents', 25]],
-    'catalog schema change invalidates descriptor memo and reflects updated TEXT OID (25)',
-  );
+  assert.deepEqual(resAfterSchemaChange.columnDescriptors.map((c) => [c.name, c.oid]), [['id', 23], ['ytd_cents', 25]]);
 
   // 4. resetPreparedStatements() clears SqlParseCache:
   engine.resetPreparedStatements();
-  assert.equal(engine.parseCache.peekReadOnly(sql, 'postgresql'), null,
-    'resetPreparedStatements() clears SqlParseCache');
+  assert.equal(engine.parseCache.peekReadOnly(sql, 'postgresql'), null);
+});
+
+function classifyTransactionMutationPurpose(mutation) {
+  if (mutation.tableName === 'sql_transactions' &&
+      (mutation.data?.participant_set_state === 'FROZEN' || mutation.data?.decision === 'COMMIT')) {
+    return 'correctness';
+  }
+  if (mutation.tableName === 'sql_transactions' ||
+      mutation.tableName === 'sql_transaction_participants') {
+    return 'recovery';
+  }
+  if (mutation.tableName === 'sql_write_operations') {
+    return 'bookkeeping';
+  }
+  return 'observability';
+}
+
+test('Review Witness 7: routine wire auth, service dispatch, queries, conflict retries, participant prepare refusals, and distributed transactions emit zero replicated logs-p1 writes and account for every replicated mutation by purpose', async (t) => {
+  LogsTableService.resetInstance();
+  LoggingService.resetInstance();
+  const gateway = createTransactionPersistenceGateway();
+  gateway.db.exec(generateCreateTableSQL(getSchemaByTableName('logs')));
+  gateway.upsertSystemTableRows = (tableName, rows, options) =>
+    gateway.submitMutation({operation: 'upsert_batch', tableName, rows}, options);
+  const loggingService = LoggingService.getInstance();
+  loggingService.initialize({
+    nodeId: 'witness-7-node', level: 'info', persistLevel: 'info', persistMetricsLogs: false,
+  });
+  const logsOwner = new LogsOwner({controlPlaneSystemTableGateway: gateway});
+  const logsTableService = LogsTableService.getInstance({
+    logsOwner, batchSize: 1, flushChunkSize: 32,
+  });
+  logsTableService.initialize({logsOwner});
+  await logsTableService.connectToLoggingService();
+  await logsTableService.flush({scheduleThroughWorkClass: false});
+  gateway.mutations.length = 0;
+
+  const cache = createMockSystemCache(
+    [
+      {table_id: 'warehouse', table_name: 'warehouse', primaryKey: 'id', partition_key_type: 'INTEGER', active_partition_version: 1},
+      {table_id: 'stock', table_name: 'stock', primaryKey: 'id', partition_key_type: 'INTEGER', active_partition_version: 1},
+    ],
+    [
+      {partition_id: 'warehouse-p1', table_id: 'warehouse', table_name: 'warehouse', partition_version: 1, partition_key_start: null, partition_key_end: '50', status: 'active'},
+      {partition_id: 'warehouse-p2', table_id: 'warehouse', table_name: 'warehouse', partition_version: 1, partition_key_start: '50', partition_key_end: null, status: 'active'},
+      {partition_id: 'stock-p1', table_id: 'stock', table_name: 'stock', partition_version: 1, partition_key_start: null, partition_key_end: null, status: 'active'},
+    ],
+  );
+  let failNextPrepare = false;
+  let prepareAttempts = 0;
+  const router = {
+    async deliver(address, message) {
+      const partitionId = address.split('/')[2];
+      if (message.type === 'TRANSACTION') {
+        if (message.operation === 'PREPARE') {
+          prepareAttempts += 1;
+          if (failNextPrepare && partitionId === 'warehouse-p2') {
+            failNextPrepare = false;
+            return buildDeliveryEnvelope({acknowledged: true}, {
+              success: false, operation: 'PREPARE', partitionId,
+              transactionId: message.transactionId, participantId: message.participantId,
+              failureCode: PARTICIPANT_TRANSACTION_FAILURE_CODE.PREPARE_REFUSED,
+              refusalCause: 'conflict', state: 'REFUSED', outcome: 'NOT_COMMITTED',
+            });
+          }
+        }
+        return buildDeliveryEnvelope(
+          {acknowledged: true}, answerParticipantTransactionRequest(message, partitionId));
+      }
+      return buildDeliveryEnvelope({acknowledged: true}, {
+        success: true, rows: [{id: 1, ytd_cents: 100}], changes: 1, affectedRows: 1,
+      });
+    },
+  };
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache: cache,
+    partitionResolver: new PartitionResolver(cache, loggingService.forSubsystem('query')),
+    messageRouter: router, controlPlaneSystemTableGateway: gateway,
+    logger: loggingService.forSubsystem('query'), autoStartDistributedTransactionRecovery: false,
+  });
+  t.after(async () => {
+    await engine.shutdown();
+    LogsTableService.resetInstance();
+    LoggingService.resetInstance();
+    gateway.db.close();
+  });
+
+  // 1. Wire auth & per-query Parse/Execute authorization with explicit subsystem logger:
+  const pgMod = new PostgresWireRuntimeModule({
+    logger: loggingService.forSubsystem('postgres-wire-adapter'),
+  });
+  const authHandler = pgMod._authHandlerFactory({authMode: PGWIRE_AUTH_MODE.PASSWORD}, {
+    pgwireCredentialVerifier: async () => ({
+      authenticated: true, tenantId: 't1', principal: 'oltp-user', roles: ['application'],
+    }),
+  });
+  const authn = await authHandler.authenticate({
+    user: 'oltp-user', database: 't1', password: 'secret',
+  });
+  assert.equal(authn.authenticated, true);
+  assert.equal(
+    authHandler.authorizeQuery(authn.context, PGWIRE_AUTH_ACTION.EXECUTE_QUERY).authorized, true);
+  assert.equal(
+    authHandler.authorizeQuery(authn.context, PGWIRE_AUTH_ACTION.EXECUTE_QUERY).authorized, true);
+
+  // 2. Routine ServiceDispatcher.dispatch:
+  const dispatcher = new ServiceDispatcher({
+    messageRouter: {
+      deliver: async () => buildDeliveryEnvelope({acknowledged: true}, {processed: true}),
+    },
+    leaderResolver: async () => ({
+      targetAddress: 'node-1/partition/warehouse-p1-r1', targetNodeId: 'node-1',
+    }),
+    authenticate: async () => ({principal: 'oltp-user', tenantId: 't1'}),
+    authorize: async () => ({allowed: true}),
+    logger: loggingService.forSubsystem('service-dispatcher'),
+  });
+  const dispatched = await dispatcher.dispatch({
+    messageId: 'm-1', serviceId: 'svc-1', operation: 'query', payload: {sql: 'SELECT 1'},
+  });
+  assert.equal(dispatched.answer.processed, true);
+
+  // 3. Read query + single-partition autocommit write + statement conflict retry:
+  engine.transactionCoordinator.participantRetryBaseDelayMs = 1;
+  engine.transactionCoordinator.participantRetryMaxDelayMs = 2;
+  assert.equal((await engine.executeQuery(
+    'SELECT id FROM warehouse WHERE id = $1', [1],
+    {dialect: 'postgresql', sessionId: 'w7-read-sess'})).success, true);
+  assert.equal((await engine.executeQuery(
+    'UPDATE warehouse SET ytd_cents = $1 WHERE id = $2', [200, 1],
+    {dialect: 'postgresql', sessionId: 'w7-write-sess'})).success, true);
+  const preparesBeforeRetry = prepareAttempts;
+  failNextPrepare = true;
+  assert.equal((await engine.executeQuery(
+    'UPDATE warehouse SET ytd_cents = $1', [300],
+    {dialect: 'postgresql', sessionId: 'w7-retry-sess'})).success, true);
+  assert.equal(
+    prepareAttempts - preparesBeforeRetry >= 3, true,
+    'conflicted statement autocommit retried and succeeded');
+  await logsTableService.flush({scheduleThroughWorkClass: false});
+  assert.equal(gateway.mutations.filter((m) => m.tableName === 'logs').length, 0,
+    'wire auth, service dispatch, read, autocommit write, and conflict retry emit zero logs');
+
+  // 4. Participant PREPARE conflict refusal on Raft apply path (ROW_REFUSED):
+  await onFixtureLeader(async (leader, proposed) => {
+    await logsTableService.flush({scheduleThroughWorkClass: false});
+    gateway.mutations.length = 0;
+    leader.logger = loggingService.forSubsystem('partition');
+    const txB = identityOf('b'.repeat(32), {sessionId: 'p-sess-b'});
+    assert.equal((await send(leader, beginMessage(txB))).success, true);
+    assert.equal((await send(leader, queryMessage(txB, INSERT_SQL, ['k-2', 'v-b']))).success, true);
+    const prepBP = send(leader, prepareMessage(txB));
+    proposed.at(-1).preparedDigest = '0'.repeat(64);
+    await applyProposal(leader, proposed,
+      (e) => e.transactionId === txB.transactionId && isPrepareCommand(e));
+    const prepB = await prepBP;
+    assert.equal(prepB.success, false);
+    assert.equal(prepB.failureCode, PARTICIPANT_TRANSACTION_FAILURE_CODE.PREPARE_REFUSED);
+    await logsTableService.flush({scheduleThroughWorkClass: false});
+    assert.equal(gateway.mutations.filter((m) => m.tableName === 'logs').length, 0,
+      'participant PREPARE refusal (ROW_REFUSED) must not emit replicated logs mutations');
+    leader.logger = QUIET_LOGGER;
+  });
+  await logsTableService.flush({scheduleThroughWorkClass: false});
+
+  // 5. Multi-partition explicit BEGIN ... COMMIT distributed business transaction:
+  gateway.mutations.length = 0;
+  const txSession = 'w7-dist-tx-sess';
+  assert.equal((await engine.executeQuery('BEGIN', [], {sessionId: txSession})).success, true);
+  assert.equal((await engine.executeQuery('UPDATE warehouse SET ytd_cents = $1 WHERE id = $2', [500, 1], {
+    dialect: 'postgresql', sessionId: txSession,
+  })).success, true);
+  assert.equal((await engine.executeQuery('UPDATE stock SET ytd_cents = $1 WHERE id = $2', [400, 1], {
+    dialect: 'postgresql', sessionId: txSession,
+  })).success, true);
+  assert.equal((await engine.executeQuery('COMMIT', [], {sessionId: txSession})).success, true);
+
+  await logsTableService.flush({scheduleThroughWorkClass: false});
+  const logMutations = gateway.mutations.filter((m) => m.tableName === 'logs');
+  assert.equal(logMutations.length, 0, 'routine workload must emit zero replicated logs-p1 mutations');
+
+  const classified = gateway.mutations.map((m) => ({
+    tableName: m.tableName,
+    operation: m.operation,
+    purpose: classifyTransactionMutationPurpose(m),
+  }));
+  assert.deepEqual(classified, [
+    {tableName: 'sql_transactions', operation: 'insert', purpose: 'recovery'},
+    {tableName: 'sql_write_operations', operation: 'upsert_batch', purpose: 'bookkeeping'},
+    {tableName: 'sql_transactions', operation: 'update', purpose: 'correctness'},
+    {tableName: 'sql_transactions', operation: 'update', purpose: 'correctness'},
+    {tableName: 'sql_transaction_participants', operation: 'upsert_batch', purpose: 'recovery'},
+    {tableName: 'sql_transactions', operation: 'update', purpose: 'recovery'},
+  ]);
+
+  // 6. Negative control: an accidental info() call on the execution logger is caught as a logs mutation:
+  loggingService.forSubsystem('query').info('negative-control-accidental-info-log');
+  await logsTableService.flush({scheduleThroughWorkClass: false});
+  assert.equal(gateway.mutations.filter((m) => m.tableName === 'logs').length, 1);
 });

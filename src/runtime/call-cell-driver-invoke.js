@@ -9,6 +9,9 @@ import {
   DEPLOYMENT_BINDING_SOURCE_KIND,
 } from '../control-plane/owners/deployment-binding-contract.js';
 import {createCallContextHost} from './call-cell-context-host.js';
+import {
+  DEFAULT_CELL_EMIT_BUFFER_BYTES,
+} from './wasi-component-cell-pressure-tracker.js';
 
 const CALL_CELL_PARTIAL_KEY_PREFIX = 'partial:';
 const CALL_CELL_EMIT_TUPLE_LENGTH = 2;
@@ -59,12 +62,25 @@ function assertCallCellPartials(partials) {
   }
 }
 
-function callCellInvokeOptions(invocation) {
-  const options = invocation.callCell || {};
+function resolveCallCellEmitBufferBytes(options, cell) {
+  const explicitBytes = options.emitBufferBytes;
+  if (Number.isSafeInteger(explicitBytes) && explicitBytes > 0) {
+    return Math.min(explicitBytes, DEFAULT_CELL_EMIT_BUFFER_BYTES);
+  }
+  const contextBytes = cell?.budgets?.context_bytes;
+  if (Number.isSafeInteger(contextBytes) && contextBytes > 0) {
+    return Math.min(contextBytes, DEFAULT_CELL_EMIT_BUFFER_BYTES);
+  }
+  return undefined;
+}
+
+function callCellInvokeOptions(invocation, cell) {
+  const options = invocation?.callCell || {};
   return Object.freeze({
     emitBudget: Number.isSafeInteger(options.emitBudget) ?
       options.emitBudget :
       CALL_CELL_INVOKE_OPTION_DEFAULTS.EMIT_BUDGET,
+    emitBufferBytes: resolveCallCellEmitBufferBytes(options, cell),
     nestedCallBudget: Number.isSafeInteger(options.nestedCallBudget) ?
       options.nestedCallBudget :
       CALL_CELL_INVOKE_OPTION_DEFAULTS.NESTED_CALL_BUDGET,
@@ -89,8 +105,9 @@ function writeCallCellNoopEffects() {}
  * @param {(serviceId) => Promise} deps.stopComponent stop on failure
  * @param {(cause) => never} deps.failLifecycle map a cause to a lifecycle error
  */
-async function invokeCallCell(deps, invocation, serviceId) {
-  const budgets = callCellInvokeOptions(invocation);
+async function invokeCallCell(deps, invocation, serviceId, cell) {
+  const resolvedCell = cell === undefined ? deps?.cell : cell;
+  const budgets = callCellInvokeOptions(invocation, resolvedCell);
   const {emits, host} = createCallContextHost({
     emitBudget: budgets.emitBudget,
     nestedCallBudget: budgets.nestedCallBudget,
@@ -107,6 +124,9 @@ async function invokeCallCell(deps, invocation, serviceId) {
         beforeComponentInvoke: invocation.assertCurrentTarget,
         callContext: {
           emitBudget: budgets.emitBudget,
+          ...(budgets.emitBufferBytes !== undefined ?
+            {emitBufferBytes: budgets.emitBufferBytes} :
+            {}),
           nestedCallBudget: budgets.nestedCallBudget,
           onCallBounded: typeof budgets.onCallBounded === 'function',
         },

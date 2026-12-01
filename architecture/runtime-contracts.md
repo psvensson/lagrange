@@ -445,6 +445,20 @@ Required patterns:
    acknowledgement.
 4. Existing shared workflow primitives are extended when a capability is
    missing.
+5. **Routine observability must never accidentally become part of the replicated
+   database workload.** Per-query wire authorization (`PgWireAuthHandler`),
+   routine service message dispatches (`ServiceDispatcher`), statement conflict
+   re-attempts, and participant prepare/staging contention refusals emit at
+   `debug` (or `logConsoleOnly` / non-persisted `metrics.*` telemetry with
+   `persistMetricsLogs: false`) so hot execution paths never generate background
+   Raft writes to `logs-p1`. Every replicated mutation in a distributed
+   transaction is classified by purpose: **Required for correctness**
+   (participant `PREPARE` and `DECISION` Raft entries; coordinator manifest
+   freeze and atomic decision), **Required for recovery** (coordinator
+   `ACTIVE` registration, batched `sql_write_operations` idempotency records,
+   and terminal participant/transaction settlement), **Required for
+   observability** (explicit operator diagnostic markers and security failure
+   events only), or **Redundant** (forbidden on hot execution paths).
 
 Forbidden patterns:
 
@@ -452,6 +466,9 @@ Forbidden patterns:
 - sequential fallback branches for atomic topology cut points
 - a second control-plane workflow engine when `DurableWorkflowCoordinator`
   owns the contract
+- routine `info`/`warn` logging on per-query, per-RPC, or contention-retry hot
+  paths that routes into Raft-replicated `logs` table persistence at default
+  production log levels
 
 ## Admission, Readiness, And Multi-Signal Decisions
 

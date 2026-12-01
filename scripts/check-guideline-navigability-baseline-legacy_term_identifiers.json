@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T07:03:42.868Z",
+  "generatedAt": "2026-11-30T16:25:22.437Z",
   "rawViolationCount": 2514,
   "violations": [
     {
@@ -7970,7 +7970,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 90,
+      "line": 91,
       "column": 9,
       "functionName": "areCompatibleReplicaOperationRows",
       "kind": "legacy_term_identifiers",
@@ -7979,7 +7979,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-reconcile-callbacks.js",
-      "line": 126,
+      "line": 146,
       "column": 4,
       "functionName": "shouldPreferRuntimeTargetProgressRow",
       "kind": "legacy_term_identifiers",
@@ -16646,7 +16646,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 64,
+      "line": 65,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -16655,7 +16655,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 206,
+      "line": 207,
       "column": 8,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
@@ -16664,7 +16664,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 207,
+      "line": 208,
       "column": 33,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
@@ -19778,7 +19778,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-pressure-tracker.js",
-      "line": 25,
+      "line": 28,
       "column": 47,
       "functionName": "resolvePositiveSafeInteger",
       "kind": "legacy_term_identifiers",
@@ -19787,7 +19787,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-pressure-tracker.js",
-      "line": 28,
+      "line": 31,
       "column": 4,
       "functionName": "resolvePositiveSafeInteger",
       "kind": "legacy_term_identifiers",
@@ -19796,7 +19796,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 139,
+      "line": 131,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19805,7 +19805,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 148,
+      "line": 140,
       "column": 28,
       "functionName": "releaseInvocationHostCall",
       "kind": "legacy_term_identifiers",
@@ -19814,7 +19814,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 275,
+      "line": 272,
       "column": 25,
       "functionName": "spawnCellWorker",
       "kind": "legacy_term_identifiers",
@@ -19841,7 +19841,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 160,
+      "line": 156,
       "column": 38,
       "functionName": "positiveIntegerOption",
       "kind": "legacy_term_identifiers",
@@ -19850,7 +19850,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 161,
+      "line": 157,
       "column": 60,
       "functionName": "positiveIntegerOption",
       "kind": "legacy_term_identifiers",
@@ -19859,7 +19859,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 178,
+      "line": 174,
       "column": 41,
       "functionName": "nonNegativeIntegerOption",
       "kind": "legacy_term_identifiers",
@@ -19868,7 +19868,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 179,
+      "line": 175,
       "column": 61,
       "functionName": "nonNegativeIntegerOption",
       "kind": "legacy_term_identifiers",

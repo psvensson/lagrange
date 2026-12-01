@@ -328,9 +328,6 @@ class PostgresWireRuntimeModule {
   }
 
   _resolveAuthLogger() {
-    if (this._explicitLogger) {
-      return this._explicitLogger;
-    }
     return {
       info: (...args) => this._resolveLogger().debug(...args),
       debug: (...args) => this._resolveLogger().debug(...args),

@@ -445,7 +445,7 @@ function doomSession(service, session, failure) {
   if (session.hasUnscopedWrite === true || session.touchedRowKeys?.size > ZERO) {
     notifyRowKeySettlementWaiters(service);
   }
-  service.logger.warn(LOG_MSG.SESSION_DOOMED, {
+  service.logger.debug(LOG_MSG.SESSION_DOOMED, {
     partitionId: service.partitionId,
     transactionId: session.identity.transactionId,
     error: String(failure.cause?.message ?? failure.cause)});

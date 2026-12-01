@@ -1,49 +1,502 @@
 import {createHash} from 'node:crypto';
+import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
+import {benchmarkCanonicalDigest} from './benchmark-operation-outcome.js';
+import {SCENARIO_B_TARGET_ID} from './scenario-b-configuration-registry.js';
+import {
+  SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL,
+  SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
+  SCENARIO_B_DDL_STATEMENTS,
+  SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
+} from '../scenarios/tidb-scenario-b-decision-journey.js';
 
+const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
+const stringReplace = Function.call.bind(String.prototype.replace);
 const objectFreeze = Object.freeze;
 const objectKeys = Object.keys;
 
 export const SCENARIO_B_DECISION_OUTCOME = objectFreeze({
-  APPROVE: 'APPROVE',
-  REVIEW: 'REVIEW',
-  BLOCK: 'BLOCK',
+  APPROVE: 'APPROVE', REVIEW: 'REVIEW', BLOCK: 'BLOCK',
 });
-
 export const SCENARIO_B_MAX_DECISION_BYTES = 1024;
+export const FANOUT_CONCURRENCY_WIDTH = 3;
+export const VALKEY_META_PRELOAD_MODE_KEY = 'scenario-b:meta:preload_mode';
+export const VALKEY_META_SETTLED_COUNT_KEY = 'scenario-b:meta:settled_event_count';
+const VALKEY_META_CDC_LSN_KEY = 'scenario-b:meta:cdc_lsn';
+const VALKEY_EVENT_KEY_PREFIX = 'scenario-b:events';
+const LOGICAL_CDC_SLOT_NAME = 'scenario_b_valkey_cdc';
+const LOGICAL_CDC_PLUGIN = 'test_decoding';
+const TEST_DECODING_INSERT_PATTERN =
+  /^table\s+(?:[A-Za-z0-9_]+\.)?([A-Za-z0-9_]+):\s+INSERT:\s+(.+)$/u;
+const TEST_DECODING_COL_PATTERN =
+  /([A-Za-z0-9_]+)\[[^\]]+\]:(?:'((?:[^']|'')*)'|([^\s]+))/gu;
 
+export const TABLE_TO_DATASET_KEY = objectFreeze([
+  ['accounts', 'accounts'], ['account_events', 'accountEvents'],
+  ['merchants', 'merchants'], ['merchant_events', 'merchantEvents'],
+  ['devices', 'devices'], ['device_events', 'deviceEvents'],
+  ['related_accounts', 'relatedAccounts'], ['related_account_events', 'relatedAccountEvents'],
+]);
+
+const COMMON_EVENT_COLS = [
+  ['risk_points', 'riskPoints', 'number'],
+  ['payload_checksum', 'payloadChecksum', 'number'],
+  ['event_payload', 'eventPayload', 'string'],
+  ['byte_size', 'byteSize', 'number'],
+];
+
+const TABLE_READBACK_SPECS = objectFreeze([
+  objectFreeze({sqlTable: 'accounts', dsKey: 'accounts', pkCol: 'account_id',
+    columns: objectFreeze([['account_id', 'accountId', 'string'], ['related_account_id', 'relatedAccountId', 'string']])}),
+  objectFreeze({sqlTable: 'account_events', dsKey: 'accountEvents', pkCol: 'event_id',
+    columns: objectFreeze([['event_id', 'eventId', 'string'], ['account_id', 'accountId', 'string'],
+      ['amount_cents', 'amountCents', 'number'], ['flagged', 'flagged', 'number'],
+      ['cross_entity_alert', 'crossEntityAlert', 'number'], ...COMMON_EVENT_COLS])}),
+  objectFreeze({sqlTable: 'merchants', dsKey: 'merchants', pkCol: 'merchant_id',
+    columns: objectFreeze([['merchant_id', 'merchantId', 'string'], ['category_code', 'categoryCode', 'string']])}),
+  objectFreeze({sqlTable: 'merchant_events', dsKey: 'merchantEvents', pkCol: 'event_id',
+    columns: objectFreeze([['event_id', 'eventId', 'string'], ['merchant_id', 'merchantId', 'string'],
+      ['amount_cents', 'amountCents', 'number'], ['chargeback_flag', 'chargebackFlag', 'number'], ...COMMON_EVENT_COLS])}),
+  objectFreeze({sqlTable: 'devices', dsKey: 'devices', pkCol: 'device_id',
+    columns: objectFreeze([['device_id', 'deviceId', 'string'], ['os_family', 'osFamily', 'string']])}),
+  objectFreeze({sqlTable: 'device_events', dsKey: 'deviceEvents', pkCol: 'event_id',
+    columns: objectFreeze([['event_id', 'eventId', 'string'], ['device_id', 'deviceId', 'string'],
+      ['failed_auth_count', 'failedAuthCount', 'number'], ...COMMON_EVENT_COLS])}),
+  objectFreeze({sqlTable: 'related_accounts', dsKey: 'relatedAccounts', pkCol: 'related_account_id',
+    columns: objectFreeze([['related_account_id', 'relatedAccountId', 'string'], ['linked_account_id', 'linkedAccountId', 'string']])}),
+  objectFreeze({sqlTable: 'related_account_events', dsKey: 'relatedAccountEvents', pkCol: 'event_id',
+    columns: objectFreeze([['event_id', 'eventId', 'string'], ['related_account_id', 'relatedAccountId', 'string'],
+      ['flagged', 'flagged', 'number'], ...COMMON_EVENT_COLS])}),
+]);
+const VALKEY_STAGE_SPECS = objectFreeze([
+  objectFreeze({stageName: 'account', entityTable: 'accounts', entityPkCol: 'account_id', eventTable: 'account_events', dsEventKey: 'accountEvents', dsEntityIdField: 'accountId'}),
+  objectFreeze({stageName: 'merchant', entityTable: 'merchants', entityPkCol: 'merchant_id', eventTable: 'merchant_events', dsEventKey: 'merchantEvents', dsEntityIdField: 'merchantId'}),
+  objectFreeze({stageName: 'device', entityTable: 'devices', entityPkCol: 'device_id', eventTable: 'device_events', dsEventKey: 'deviceEvents', dsEntityIdField: 'deviceId'}),
+  objectFreeze({stageName: 'related-account', entityTable: 'related_accounts', entityPkCol: 'related_account_id', eventTable: 'related_account_events', dsEventKey: 'relatedAccountEvents', dsEntityIdField: 'relatedAccountId'}),
+]);
 const SCENARIO_B_STAGE_CONFIG = objectFreeze({
   'account': objectFreeze({tableName: 'accountEvents', idKey: 'accountId'}),
   'merchant': objectFreeze({tableName: 'merchantEvents', idKey: 'merchantId'}),
   'device': objectFreeze({tableName: 'deviceEvents', idKey: 'deviceId'}),
   'related-account': objectFreeze({tableName: 'relatedAccountEvents', idKey: 'relatedAccountId'}),
 });
-
 const GRAPH_SHAPES = objectFreeze(['local-only', 'one-remote-stage', 'sequential', 'fan-out']);
+export function createTypedError(code, message) {
+  return Object.assign(new Error(message), {code});
+}
+function compareAsc(a, b) {
+  return a < b ? -1 : (a > b ? 1 : 0);
+}
+export function pickRowNumber(row, snakeKey, camelKey) {
+  return Number(row[snakeKey] ?? (camelKey ? row[camelKey] : undefined) ?? 0);
+}
+
+function pickRowString(row, snakeKey, camelKey, fallback = '') {
+  const val = row[snakeKey] ?? (camelKey ? row[camelKey] : undefined);
+  return val === undefined || val === null ? fallback : String(val);
+}
+
+export function extractRowsArray(queryResult) {
+  if (Array.isArray(queryResult?.rows)) return queryResult.rows;
+  if (Array.isArray(queryResult)) {
+    return Array.isArray(queryResult[0]) ? queryResult[0] : queryResult;
+  }
+  return [];
+}
+
+export function extractFirstRow(queryResult) {
+  return extractRowsArray(queryResult)[0] || queryResult || null;
+}
+
+export function valkeyEventKey(stageName, entityId) {
+  return `${VALKEY_EVENT_KEY_PREFIX}:${stageName}:${entityId}`;
+}
+
+function normalizeRowForSpec(row, spec, useCamelCase = false) {
+  const out = {};
+  for (const [sqlCol, camelCol, type] of spec.columns) {
+    const raw = useCamelCase ? (row[camelCol] ?? row[sqlCol]) : (row[sqlCol] ?? row[camelCol]);
+    out[sqlCol] = type === 'number' ? Number(raw ?? 0) : String(raw ?? '');
+  }
+  return out;
+}
+
+export function normalizeValkeyEventFromSqlRow(stageName, sqlRow) {
+  const common = {
+    eventId: pickRowString(sqlRow, 'event_id', 'eventId'),
+    riskPoints: pickRowNumber(sqlRow, 'risk_points', 'riskPoints'),
+    payloadChecksum: pickRowNumber(sqlRow, 'payload_checksum', 'payloadChecksum'),
+    eventPayload: pickRowString(sqlRow, 'event_payload', 'eventPayload'),
+    byteSize: pickRowNumber(sqlRow, 'byte_size', 'byteSize'),
+  };
+  if (stageName === 'account') {
+    return {
+      ...common, accountId: pickRowString(sqlRow, 'account_id', 'accountId'),
+      amountCents: pickRowNumber(sqlRow, 'amount_cents', 'amountCents'),
+      flagged: pickRowNumber(sqlRow, 'flagged', null),
+      crossEntityAlert: pickRowNumber(sqlRow, 'cross_entity_alert', 'crossEntityAlert'),
+    };
+  }
+  if (stageName === 'merchant') {
+    return {
+      ...common, merchantId: pickRowString(sqlRow, 'merchant_id', 'merchantId'),
+      amountCents: pickRowNumber(sqlRow, 'amount_cents', 'amountCents'),
+      chargebackFlag: pickRowNumber(sqlRow, 'chargeback_flag', 'chargebackFlag'),
+    };
+  }
+  if (stageName === 'device') {
+    return {
+      ...common, deviceId: pickRowString(sqlRow, 'device_id', 'deviceId'),
+      failedAuthCount: pickRowNumber(sqlRow, 'failed_auth_count', 'failedAuthCount'),
+    };
+  }
+  return {
+    ...common,
+    relatedAccountId: pickRowString(sqlRow, 'related_account_id', 'relatedAccountId'),
+    flagged: pickRowNumber(sqlRow, 'flagged', null),
+  };
+}
+
+function buildExpectedValkeyMap(dataset) {
+  const byKey = {};
+  for (const spec of VALKEY_STAGE_SPECS) {
+    for (const r of dataset.tables[spec.dsEventKey] || []) {
+      const key = valkeyEventKey(spec.stageName, r[spec.dsEntityIdField]);
+      if (!byKey[key]) byKey[key] = [];
+      byKey[key].push(normalizeValkeyEventFromSqlRow(spec.stageName, r));
+    }
+  }
+  const sortedOut = {};
+  for (const key of Object.keys(byKey).sort()) {
+    sortedOut[key] = [...byKey[key]].sort((a, b) => compareAsc(a.eventId, b.eventId));
+  }
+  return sortedOut;
+}
+
+export function computeExpectedDatasetVerification(dataset) {
+  const expectedTableRows = {};
+  const expectedTablesContent = {};
+  for (const spec of TABLE_READBACK_SPECS) {
+    const srcRows = dataset.tables[spec.dsKey] || [];
+    expectedTableRows[spec.sqlTable] = srcRows.length;
+    const normalized = arrayMap(srcRows, (r) => normalizeRowForSpec(r, spec, true));
+    normalized.sort((a, b) => compareAsc(a[spec.pkCol], b[spec.pkCol]));
+    expectedTablesContent[spec.sqlTable] = normalized;
+  }
+  return {
+    expectedTableRows: objectFreeze(expectedTableRows),
+    expectedLogicalChecksum: benchmarkCanonicalDigest(expectedTablesContent),
+    expectedValkeyLogicalChecksum: benchmarkCanonicalDigest(buildExpectedValkeyMap(dataset)),
+  };
+}
+
+async function readObservedValkeyLogicalChecksum(valkeyClient, observedTablesContent) {
+  if (!valkeyClient) return null;
+  const byKey = {};
+  for (const spec of VALKEY_STAGE_SPECS) {
+    for (const parentRow of observedTablesContent[spec.entityTable] || []) {
+      const entityId = String(parentRow[spec.entityPkCol]);
+      const key = valkeyEventKey(spec.stageName, entityId);
+      const rawList = await valkeyClient.lrange(key, 0, -1);
+      const parsedList = Array.isArray(rawList) ?
+        arrayMap(rawList, (item) => normalizeValkeyEventFromSqlRow(
+          spec.stageName, typeof item === 'string' ? JSON.parse(item) : item,
+        )) : [];
+      parsedList.sort((a, b) => compareAsc(a.eventId, b.eventId));
+      if (parsedList.length > 0) byKey[key] = parsedList;
+    }
+  }
+  const sortedOut = {};
+  for (const key of Object.keys(byKey).sort()) sortedOut[key] = byKey[key];
+  return benchmarkCanonicalDigest(sortedOut);
+}
+
+export async function readObservedDatasetSnapshot({
+  executeSql, valkeyClient = null, requiresValkeyPreload = false,
+}) {
+  const observedTableRows = {};
+  const observedTablesContent = {};
+  for (const spec of TABLE_READBACK_SPECS) {
+    const colList = arrayMap(spec.columns, ([col]) => col).join(', ');
+    const raw = await executeSql(
+      `SELECT ${colList} FROM ${spec.sqlTable} ORDER BY ${spec.pkCol}`, [],
+    );
+    const normalized = arrayMap(extractRowsArray(raw), (r) => normalizeRowForSpec(r, spec, false));
+    normalized.sort((a, b) => compareAsc(a[spec.pkCol], b[spec.pkCol]));
+    observedTableRows[spec.sqlTable] = normalized.length;
+    observedTablesContent[spec.sqlTable] = normalized;
+  }
+  const logicalChecksum = benchmarkCanonicalDigest(observedTablesContent);
+  const valkeyLogicalChecksum = requiresValkeyPreload || valkeyClient ?
+    await readObservedValkeyLogicalChecksum(valkeyClient, observedTablesContent) : null;
+  return objectFreeze({
+    tableRows: objectFreeze(observedTableRows), logicalChecksum, valkeyLogicalChecksum,
+    checksumSource: 'observed-storage-readback',
+  });
+}
+
+function buildCdcVerificationFields(valkeyPreloadState) {
+  if (!valkeyPreloadState?.cdcSlotPlugin) return {};
+  return {
+    cdcSlotPlugin: valkeyPreloadState.cdcSlotPlugin,
+    cdcStartLsn: valkeyPreloadState.cdcStartLsn ?? null,
+    cdcEndLsn: valkeyPreloadState.cdcEndLsn ?? null,
+    cdcDecodedChanges: valkeyPreloadState.cdcDecodedChanges ?? 0,
+  };
+}
+
+function buildValkeyVerificationFields(
+  requiresValkeyPreload, expectedValkeyLogicalChecksum, snapshot, valkeyPreloadState,
+) {
+  if (!requiresValkeyPreload) return {};
+  return {
+    expectedValkeyLogicalChecksum,
+    observedValkeyLogicalChecksum: snapshot.valkeyLogicalChecksum,
+    valkeyPreloadMode: valkeyPreloadState?.mode ?? null,
+  };
+}
+
+export async function verifyScenarioBLoadedDataset({
+  executeSql, dataset, valkeyClient = null, valkeyPreloadState = null,
+  requiresValkeyPreload = false,
+}) {
+  const {
+    expectedTableRows, expectedLogicalChecksum, expectedValkeyLogicalChecksum,
+  } = computeExpectedDatasetVerification(dataset);
+  const snapshot = await readObservedDatasetSnapshot({
+    executeSql, valkeyClient,
+    requiresValkeyPreload: requiresValkeyPreload || Boolean(valkeyClient),
+  });
+  const countsMatch = arrayEvery(
+    TABLE_TO_DATASET_KEY,
+    ([sqlTable]) => snapshot.tableRows[sqlTable] === expectedTableRows[sqlTable],
+  );
+  const valkeyMatches = !requiresValkeyPreload || Boolean(
+    valkeyClient && valkeyPreloadState?.verified === true &&
+    snapshot.valkeyLogicalChecksum === expectedValkeyLogicalChecksum,
+  );
+  const isVerified = countsMatch &&
+    snapshot.logicalChecksum === expectedLogicalChecksum && valkeyMatches;
+  return objectFreeze({
+    status: isVerified ?
+      OLTP_DATASET_VERIFICATION_STATUS.VERIFIED : OLTP_DATASET_VERIFICATION_STATUS.MISMATCH,
+    method: 'scenario-b-table-row-and-checksum-readback',
+    checksumSource: 'observed-storage-readback',
+    expectedLogicalChecksum, observedLogicalChecksum: snapshot.logicalChecksum,
+    ...buildValkeyVerificationFields(
+      requiresValkeyPreload, expectedValkeyLogicalChecksum, snapshot, valkeyPreloadState,
+    ),
+    ...buildCdcVerificationFields(valkeyPreloadState),
+    expectedTableRows, observedTableRows: snapshot.tableRows,
+  });
+}
+
+async function insertScenarioBEntityRows(executeSql, param, tables) {
+  const twoP = `${param(1)}, ${param(2)}`;
+  for (const r of tables.accounts) {
+    await executeSql(`INSERT INTO accounts (account_id, related_account_id) VALUES (${twoP})`,
+      [r.accountId, r.relatedAccountId]);
+  }
+  for (const r of tables.merchants) {
+    await executeSql(`INSERT INTO merchants (merchant_id, category_code) VALUES (${twoP})`,
+      [r.merchantId, r.categoryCode]);
+  }
+  for (const r of tables.devices) {
+    await executeSql(`INSERT INTO devices (device_id, os_family) VALUES (${twoP})`,
+      [r.deviceId, r.osFamily]);
+  }
+  for (const r of tables.relatedAccounts) {
+    await executeSql(
+      `INSERT INTO related_accounts (related_account_id, linked_account_id) VALUES (${twoP})`,
+      [r.relatedAccountId, r.linkedAccountId],
+    );
+  }
+}
+
+async function insertScenarioBEventRows(executeSql, param, tables, onEventInserted = null) {
+  const pList = (n) => Array.from({length: n}, (_, i) => param(i + 1)).join(', ');
+  for (const r of tables.accountEvents) {
+    await executeSql(
+      'INSERT INTO account_events (event_id, account_id, amount_cents, risk_points, flagged, ' +
+        `cross_entity_alert, payload_checksum, event_payload, byte_size) VALUES (${pList(9)})`,
+      [r.eventId, r.accountId, r.amountCents, r.riskPoints, r.flagged,
+        r.crossEntityAlert, r.payloadChecksum, r.eventPayload, r.byteSize],
+    );
+    if (onEventInserted) await onEventInserted('account', r.accountId, r);
+  }
+  for (const r of tables.merchantEvents) {
+    await executeSql(
+      'INSERT INTO merchant_events (event_id, merchant_id, amount_cents, risk_points, ' +
+        `chargeback_flag, payload_checksum, event_payload, byte_size) VALUES (${pList(8)})`,
+      [r.eventId, r.merchantId, r.amountCents, r.riskPoints,
+        r.chargebackFlag, r.payloadChecksum, r.eventPayload, r.byteSize],
+    );
+    if (onEventInserted) await onEventInserted('merchant', r.merchantId, r);
+  }
+  for (const r of tables.deviceEvents) {
+    await executeSql(
+      'INSERT INTO device_events (event_id, device_id, risk_points, failed_auth_count, ' +
+        `payload_checksum, event_payload, byte_size) VALUES (${pList(7)})`,
+      [r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
+        r.payloadChecksum, r.eventPayload, r.byteSize],
+    );
+    if (onEventInserted) await onEventInserted('device', r.deviceId, r);
+  }
+  for (const r of tables.relatedAccountEvents) {
+    await executeSql(
+      'INSERT INTO related_account_events (event_id, related_account_id, risk_points, flagged, ' +
+        `payload_checksum, event_payload, byte_size) VALUES (${pList(7)})`,
+      [r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
+        r.payloadChecksum, r.eventPayload, r.byteSize],
+    );
+    if (onEventInserted) await onEventInserted('related-account', r.relatedAccountId, r);
+  }
+}
+
+export async function populateScenarioBSqlTables(
+  executeSql, dialect, dataset, config, onEventInserted = null,
+) {
+  for (const ddl of SCENARIO_B_DDL_STATEMENTS) await executeSql(ddl, []);
+  if (config.engineFamily === 'citus') {
+    for (const stmt of SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS) await executeSql(stmt, []);
+  }
+  const param = (idx) => (dialect === 'mysql' ? '?' : `$${idx}`);
+  await insertScenarioBEntityRows(executeSql, param, dataset.tables);
+  await insertScenarioBEventRows(executeSql, param, dataset.tables, onEventInserted);
+  if (config.adapters.requiresServerProcedureInstall) {
+    await executeSql(SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL, []);
+    if (config.targetId === SCENARIO_B_TARGET_ID.CITUS_DISTRIBUTED_FUNCTION) {
+      await executeSql(SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL, []);
+    }
+  }
+}
+
+export async function prepareLogicalCdcReplicationSlot(executeSql) {
+  try {
+    await executeSql(
+      'SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots ' +
+        `WHERE slot_name = '${LOGICAL_CDC_SLOT_NAME}'`,
+      [],
+    );
+    const created = await executeSql(
+      'SELECT slot_name, lsn FROM pg_create_logical_replication_slot(' +
+        `'${LOGICAL_CDC_SLOT_NAME}', '${LOGICAL_CDC_PLUGIN}')`,
+      [],
+    );
+    const cdcStartLsn = String(extractFirstRow(created)?.lsn || '');
+    if (!cdcStartLsn) throw new Error('pg_create_logical_replication_slot returned no start LSN');
+    return cdcStartLsn;
+  } catch (err) {
+    throw createTypedError(
+      'SCENARIO_B_LOGICAL_CDC_UNAVAILABLE',
+      `PostgreSQL logical replication slot (${LOGICAL_CDC_PLUGIN}) setup failed: ` +
+        `${String(err?.message || err)}`,
+    );
+  }
+}
+
+function parseTestDecodingInsertChange(dataText) {
+  const match = TEST_DECODING_INSERT_PATTERN.exec(String(dataText || ''));
+  if (!match) return null;
+  const tableName = match[1];
+  const colsPart = match[2];
+  const row = {};
+  TEST_DECODING_COL_PATTERN.lastIndex = 0;
+  let colMatch = TEST_DECODING_COL_PATTERN.exec(colsPart);
+  while (colMatch !== null) {
+    const [, colName, quotedVal, rawVal] = colMatch;
+    row[colName] = quotedVal !== undefined ?
+      stringReplace(quotedVal, /''/gu, '\'') : (rawVal === 'null' ? null : rawVal);
+    colMatch = TEST_DECODING_COL_PATTERN.exec(colsPart);
+  }
+  return {tableName, row};
+}
+
+async function consumeLogicalSlotChanges(executeSql) {
+  try {
+    const changeRows = extractRowsArray(await executeSql(
+      `SELECT lsn, xid, data FROM pg_logical_slot_get_changes('${LOGICAL_CDC_SLOT_NAME}', NULL, NULL)`,
+      [],
+    ));
+    await executeSql(`SELECT pg_drop_replication_slot('${LOGICAL_CDC_SLOT_NAME}')`, []);
+    return changeRows;
+  } catch (err) {
+    throw createTypedError(
+      'SCENARIO_B_LOGICAL_CDC_UNAVAILABLE',
+      `PostgreSQL pg_logical_slot_get_changes failed: ${String(err?.message || err)}`,
+    );
+  }
+}
+
+async function projectDecodedChangeRowsToValkey(changeRows, valkeyClient) {
+  let cdcEndLsn = '';
+  let cdcDecodedChanges = 0;
+  let projectedRows = 0;
+  for (const change of changeRows) {
+    if (change?.lsn) cdcEndLsn = String(change.lsn);
+    const parsed = parseTestDecodingInsertChange(change?.data);
+    const stageSpec = parsed ?
+      arrayFind(VALKEY_STAGE_SPECS, (s) => s.eventTable === parsed.tableName) : null;
+    if (!stageSpec) continue;
+    cdcDecodedChanges += 1;
+    const normalizedEv = normalizeValkeyEventFromSqlRow(stageSpec.stageName, parsed.row);
+    const entityId = normalizedEv[stageSpec.dsEntityIdField];
+    await valkeyClient.rpush(
+      valkeyEventKey(stageSpec.stageName, entityId), JSON.stringify(normalizedEv),
+    );
+    projectedRows += 1;
+  }
+  return {cdcEndLsn, cdcDecodedChanges, projectedRows};
+}
+
+export async function projectAsyncCdcStreamFromPostgresToValkey(
+  executeSql, valkeyClient, dataset, cdcStartLsn,
+) {
+  const initialDbSize = Number(await valkeyClient.dbsize());
+  if (initialDbSize !== 0) {
+    throw new Error(`Async CDC stream requires empty Valkey before projection, got ${initialDbSize}`);
+  }
+  const changeRows = await consumeLogicalSlotChanges(executeSql);
+  const {cdcEndLsn, cdcDecodedChanges, projectedRows} =
+    await projectDecodedChangeRowsToValkey(changeRows, valkeyClient);
+  if (!cdcStartLsn || !cdcEndLsn || cdcStartLsn === cdcEndLsn || cdcDecodedChanges <= 0) {
+    throw createTypedError(
+      'SCENARIO_B_LOGICAL_CDC_UNAVAILABLE',
+      `Logical CDC stream decoded ${cdcDecodedChanges} event rows (LSN ${cdcStartLsn} -> ${cdcEndLsn})`,
+    );
+  }
+  await valkeyClient.set(VALKEY_META_PRELOAD_MODE_KEY, 'asynchronous-cdc-stream');
+  await valkeyClient.set(VALKEY_META_CDC_LSN_KEY, cdcEndLsn);
+  await valkeyClient.set(VALKEY_META_SETTLED_COUNT_KEY, String(projectedRows));
+  const settledCount = Number((await valkeyClient.get(VALKEY_META_SETTLED_COUNT_KEY)) ?? 0);
+  const expectedTotal = dataset.tableStats.totalEventRows;
+  return {
+    mode: 'asynchronous-cdc-stream', cdcSlotPlugin: LOGICAL_CDC_PLUGIN,
+    cdcStartLsn, cdcEndLsn, cdcLsn: cdcEndLsn, cdcDecodedChanges,
+    totalPreloadedRows: settledCount,
+    verified: settledCount === expectedTotal && cdcDecodedChanges === expectedTotal,
+  };
+}
 
 function isRowFlagged(row) {
   return (row.flagged || row.chargebackFlag || row.failedAuthCount || 0) > 0;
 }
-
 function resolveRowBytesScanned(row) {
   if (typeof row.byteSize === 'number' && row.byteSize > 0) return row.byteSize;
-  if (typeof row.eventPayload === 'string') {
-    return Buffer.byteLength(row.eventPayload, 'utf8') + 64;
-  }
-  return 0;
+  return typeof row.eventPayload === 'string' ?
+    Buffer.byteLength(row.eventPayload, 'utf8') + 64 : 0;
 }
-
 function aggregateMatchingRows(matchingRows) {
   let bytesScanned = 0;
   let sumAmountCents = 0;
   let sumRiskPoints = 0;
   let flaggedCount = 0;
   let crossEntityAlertCount = 0;
-
   for (let i = 0; i < matchingRows.length; i += 1) {
     const r = matchingRows[i];
     bytesScanned += resolveRowBytesScanned(r);
@@ -52,16 +505,8 @@ function aggregateMatchingRows(matchingRows) {
     if (isRowFlagged(r)) flaggedCount += 1;
     if ((r.crossEntityAlert || 0) > 0) crossEntityAlertCount += 1;
   }
-
-  return {
-    bytesScanned,
-    sumAmountCents,
-    sumRiskPoints,
-    flaggedCount,
-    crossEntityAlertCount,
-  };
+  return {bytesScanned, sumAmountCents, sumRiskPoints, flaggedCount, crossEntityAlertCount};
 }
-
 function getStageEvents(dataset, stageName) {
   const config = SCENARIO_B_STAGE_CONFIG[stageName];
   if (!config) throw new Error(`Unknown stageName: ${stageName}`);
@@ -69,62 +514,31 @@ function getStageEvents(dataset, stageName) {
   if (!Array.isArray(events)) throw new Error(`Table ${config.tableName} is not an array`);
   return {config, events};
 }
-
 export function computeScenarioBStageReductionFromAggregates({
-  stageName,
-  entityId,
-  rowsScanned,
-  bytesScanned,
-  sumAmountCents,
-  sumRiskPoints,
-  flaggedCount,
-  crossEntityAlertCount,
+  stageName, entityId, rowsScanned, bytesScanned,
+  sumAmountCents, sumRiskPoints, flaggedCount, crossEntityAlertCount,
 }) {
   const scoreBps = sumRiskPoints + (flaggedCount * 25);
   const emittedBytes = 64;
   const stageDigest = createHash('sha256').update(JSON.stringify({
-    stageName,
-    entityId,
-    rowsScanned,
-    bytesScanned,
-    sumAmountCents,
-    sumRiskPoints,
-    flaggedCount,
-    crossEntityAlertCount,
-    scoreBps,
+    stageName, entityId, rowsScanned, bytesScanned,
+    sumAmountCents, sumRiskPoints, flaggedCount, crossEntityAlertCount, scoreBps,
   })).digest('hex');
-
   return objectFreeze({
-    stageName,
-    entityId,
-    rowsScanned,
-    bytesScanned,
-    emittedBytes,
-    sumAmountCents,
-    sumRiskPoints,
-    flaggedCount,
-    crossEntityAlertCount,
-    scoreBps,
-    stageDigest,
+    stageName, entityId, rowsScanned, bytesScanned, emittedBytes,
+    sumAmountCents, sumRiskPoints, flaggedCount, crossEntityAlertCount, scoreBps, stageDigest,
   });
 }
-
 export function reduceScenarioBEntityStage(dataset, stageName, entityId) {
   const {config, events} = getStageEvents(dataset, stageName);
   const matchingRows = arrayFilter(events, (row) => row?.[config.idKey] === entityId);
   if (matchingRows.length === 0) {
     throw new Error(`No matching rows for stage "${stageName}" and entityId "${entityId}"`);
   }
-
-  const aggregates = aggregateMatchingRows(matchingRows);
   return computeScenarioBStageReductionFromAggregates({
-    stageName,
-    entityId,
-    rowsScanned: matchingRows.length,
-    ...aggregates,
+    stageName, entityId, rowsScanned: matchingRows.length, ...aggregateMatchingRows(matchingRows),
   });
 }
-
 export function buildScenarioBDecisionFromStages(requestId, actualGraphShape, stages) {
   const sequentialRemoteRounds = actualGraphShape === 'local-only' ? 0 :
     (actualGraphShape === 'sequential' ? 2 : 1);
@@ -138,56 +552,32 @@ export function buildScenarioBDecisionFromStages(requestId, actualGraphShape, st
     totalBytesScanned += stages[i].bytesScanned;
     totalEmittedBytes += stages[i].emittedBytes;
   }
-
-  const decision = totalScoreBps >= 6000 ?
-    SCENARIO_B_DECISION_OUTCOME.BLOCK :
+  const decision = totalScoreBps >= 6000 ? SCENARIO_B_DECISION_OUTCOME.BLOCK :
     (totalScoreBps >= 1500 ?
-      SCENARIO_B_DECISION_OUTCOME.REVIEW :
-      SCENARIO_B_DECISION_OUTCOME.APPROVE);
-
+      SCENARIO_B_DECISION_OUTCOME.REVIEW : SCENARIO_B_DECISION_OUTCOME.APPROVE);
   const stageDigests = objectFreeze(
     Object.fromEntries(arrayMap(stages, (s) => [s.stageName, s.stageDigest])),
   );
-  const decisionPayload = {
-    requestId,
-    actualGraphShape,
-    decision,
-    totalScoreBps,
-    stageDigests,
-  };
+  const decisionPayload = {requestId, actualGraphShape, decision, totalScoreBps, stageDigests};
   const decisionBytes = Buffer.byteLength(JSON.stringify(decisionPayload), 'utf8');
   if (decisionBytes > SCENARIO_B_MAX_DECISION_BYTES) {
     throw new Error('Scenario B decision payload exceeds 1 KiB limit');
   }
   const oracleDigest = createHash('sha256').update(JSON.stringify(decisionPayload)).digest('hex');
-
   const result = {
-    requestId,
-    actualGraphShape,
-    decision,
-    totalScoreBps,
-    sequentialRemoteRounds,
-    totalRowsScanned,
-    totalBytesScanned,
-    totalEmittedBytes,
-    decisionBytes,
-    stageDigests,
-    oracleDigest,
+    requestId, actualGraphShape, decision, totalScoreBps, sequentialRemoteRounds,
+    totalRowsScanned, totalBytesScanned, totalEmittedBytes,
+    decisionBytes, stageDigests, oracleDigest,
   };
   Object.defineProperty(result, 'stages', {
-    value: objectFreeze([...stages]),
-    enumerable: false,
-    configurable: false,
-    writable: false,
+    value: objectFreeze([...stages]), enumerable: false, configurable: false, writable: false,
   });
   return objectFreeze(result);
 }
-
 export function evaluateScenarioBRequestOracle(dataset, request) {
   const accountStage = reduceScenarioBEntityStage(dataset, 'account', request.accountId);
   let actualGraphShape;
   let stages;
-
   if (accountStage.scoreBps < 1000) {
     actualGraphShape = 'local-only';
     stages = [accountStage];
@@ -204,8 +594,7 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
     if (merchantStage.scoreBps >= 2000) {
       actualGraphShape = 'sequential';
       stages = [
-        accountStage,
-        merchantStage,
+        accountStage, merchantStage,
         reduceScenarioBEntityStage(dataset, 'device', request.deviceId),
       ];
     } else {
@@ -213,10 +602,8 @@ export function evaluateScenarioBRequestOracle(dataset, request) {
       stages = [accountStage, merchantStage];
     }
   }
-
   return buildScenarioBDecisionFromStages(request.requestId, actualGraphShape, stages);
 }
-
 function verifyExactStageDigests(expectedDigests, observedDigests) {
   if (!expectedDigests || typeof expectedDigests !== 'object') {
     throw new Error('oracleExpected.stageDigests must be an object');
@@ -244,7 +631,6 @@ function verifyExactStageDigests(expectedDigests, observedDigests) {
     }
   }
 }
-
 export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
   if (!oracleExpected || typeof oracleExpected !== 'object') {
     throw new Error('oracleExpected must be an object');
@@ -260,9 +646,6 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
     }
   }
   verifyExactStageDigests(oracleExpected.stageDigests, observedResult.stageDigests);
-
-  // Measure actual serialized response byte length directly; never trust
-  // self-reported `decisionBytes` when a response exceeds 1 KiB.
   const actualSerializedBytes = Buffer.byteLength(JSON.stringify(observedResult), 'utf8');
   if (actualSerializedBytes > SCENARIO_B_MAX_DECISION_BYTES) {
     throw new Error(
@@ -270,11 +653,9 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
         `1 KiB limit (${SCENARIO_B_MAX_DECISION_BYTES})`,
     );
   }
-  if (
-    typeof observedResult.decisionBytes !== 'number' ||
-    observedResult.decisionBytes <= 0 ||
-    observedResult.decisionBytes > SCENARIO_B_MAX_DECISION_BYTES
-  ) {
+  if (typeof observedResult.decisionBytes !== 'number' ||
+      observedResult.decisionBytes <= 0 ||
+      observedResult.decisionBytes > SCENARIO_B_MAX_DECISION_BYTES) {
     throw new Error(
       `decisionBytes exceeds limit ${SCENARIO_B_MAX_DECISION_BYTES}: ` +
         `got ${observedResult.decisionBytes}`,
@@ -282,14 +663,12 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
   }
   return true;
 }
-
 function percentile(sortedNums, p) {
   if (!sortedNums || sortedNums.length === 0) return 0;
   const rank = p > 1 ? p / 100 : p;
   const index = Math.min(sortedNums.length - 1, Math.max(0, Math.floor(rank * sortedNums.length)));
   return sortedNums[index];
 }
-
 function validateSummarizeOptions(observedRuns, workloadPlan) {
   if (!Array.isArray(observedRuns)) throw new Error('observedRuns must be an array');
   if (!workloadPlan || !Array.isArray(workloadPlan.requests)) {
@@ -302,7 +681,6 @@ function validateSummarizeOptions(observedRuns, workloadPlan) {
     );
   }
 }
-
 function createInitialShapeStats() {
   return {
     'local-only': {latencies: [], totalEdgeBytes: 0, totalRounds: 0},
@@ -311,20 +689,14 @@ function createInitialShapeStats() {
     'fan-out': {latencies: [], totalEdgeBytes: 0, totalRounds: 0},
   };
 }
-
 function extractRunLatency(run) {
-  if (typeof run.latencyMs === 'number') return run.latencyMs;
-  return run.latency || 0;
+  return typeof run.latencyMs === 'number' ? run.latencyMs : (run.latency || 0);
 }
-
 function extractRunEdgeBytes(run, oracle) {
   if (typeof run.remoteEdgeBytes === 'number') return run.remoteEdgeBytes;
   if (typeof run.result?.remoteEdgeBytes === 'number') return run.result.remoteEdgeBytes;
-  const total = oracle.totalEmittedBytes || 0;
-  const stage0 = oracle.stages[0]?.emittedBytes || 0;
-  return Math.max(0, total - stage0);
+  return Math.max(0, (oracle.totalEmittedBytes || 0) - (oracle.stages[0]?.emittedBytes || 0));
 }
-
 function extractRunRounds(run, oracle) {
   if (typeof run.sequentialRemoteRounds === 'number') return run.sequentialRemoteRounds;
   if (typeof run.result?.sequentialRemoteRounds === 'number') {
@@ -332,50 +704,36 @@ function extractRunRounds(run, oracle) {
   }
   return oracle.sequentialRemoteRounds;
 }
-
 function extractRunCoordinatorCpu(run) {
   if (typeof run.coordinatorCpuMs === 'number') return run.coordinatorCpuMs;
-  if (typeof run.result?.coordinatorCpuMs === 'number') {
-    return run.result.coordinatorCpuMs;
-  }
-  return 0;
+  return typeof run.result?.coordinatorCpuMs === 'number' ? run.result.coordinatorCpuMs : 0;
 }
-
 function processObservedRun(context, i) {
   const {dataset, workloadPlan, observedRuns, shapeStats, allLatencies} = context;
   const request = workloadPlan.requests[i];
   const run = observedRuns[i];
   if (!run || typeof run !== 'object') throw new Error(`observedRuns[${i}] must be an object`);
-
   const oracle = evaluateScenarioBRequestOracle(dataset, request);
   verifyScenarioBDecisionResult(oracle, run.result);
-
   const shape = run.result.actualGraphShape;
   const stats = shapeStats[shape] ||
     (shapeStats[shape] = {latencies: [], totalEdgeBytes: 0, totalRounds: 0});
-
   const latency = extractRunLatency(run);
   allLatencies.push(latency);
   stats.latencies.push(latency);
-
   const edgeBytes = extractRunEdgeBytes(run, oracle);
   stats.totalEdgeBytes += edgeBytes;
-
   const rounds = extractRunRounds(run, oracle);
   stats.totalRounds += rounds;
-
   const cpu = extractRunCoordinatorCpu(run);
-
   return {edgeBytes, rounds, cpu};
 }
-
 function accumulateObservedRuns(dataset, workloadPlan, observedRuns) {
   const shapeStats = createInitialShapeStats();
   const allLatencies = [];
   let totalRemoteEdgeBytes = 0;
   let totalSequentialRemoteRounds = 0;
   let totalCoordinatorCpuMs = 0;
-
   const context = {dataset, workloadPlan, observedRuns, shapeStats, allLatencies};
   for (let i = 0; i < observedRuns.length; i += 1) {
     const {edgeBytes, rounds, cpu} = processObservedRun(context, i);
@@ -383,16 +741,11 @@ function accumulateObservedRuns(dataset, workloadPlan, observedRuns) {
     totalSequentialRemoteRounds += rounds;
     totalCoordinatorCpuMs += cpu;
   }
-
   return {
-    shapeStats,
-    allLatencies,
-    totalRemoteEdgeBytes,
-    totalSequentialRemoteRounds,
-    totalCoordinatorCpuMs,
+    shapeStats, allLatencies,
+    totalRemoteEdgeBytes, totalSequentialRemoteRounds, totalCoordinatorCpuMs,
   };
 }
-
 function buildPerShapeSummary(shapeStats) {
   const perShape = {};
   for (let i = 0; i < GRAPH_SHAPES.length; i += 1) {
@@ -401,9 +754,7 @@ function buildPerShapeSummary(shapeStats) {
     const count = stats.latencies.length;
     const sorted = count > 0 ? arraySort(stats.latencies, (a, b) => a - b) : [];
     perShape[shape] = objectFreeze({
-      count,
-      p50Ms: percentile(sorted, 50),
-      p95Ms: percentile(sorted, 95),
+      count, p50Ms: percentile(sorted, 50), p95Ms: percentile(sorted, 95),
       p99Ms: percentile(sorted, 99),
       avgRemoteEdgeBytes: count > 0 ? stats.totalEdgeBytes / count : 0,
       avgSequentialRemoteRounds: count > 0 ? stats.totalRounds / count : 0,
@@ -411,67 +762,36 @@ function buildPerShapeSummary(shapeStats) {
   }
   return perShape;
 }
-
 export function summarizeScenarioBSystemRun(options = {}) {
   const {
-    dataset,
-    workloadPlan,
-    systemId,
-    comparatorMode,
-    observedRuns,
-    durationMs = 1000,
-    sloP99Ms = 100,
-    maxErrorRate = 0.01,
+    dataset, workloadPlan, systemId, comparatorMode, observedRuns,
+    durationMs = 1000, sloP99Ms = 100, maxErrorRate = 0.01,
   } = options;
-
   validateSummarizeOptions(observedRuns, workloadPlan);
-
   const {
-    shapeStats,
-    allLatencies,
-    totalRemoteEdgeBytes,
-    totalSequentialRemoteRounds,
-    totalCoordinatorCpuMs,
+    shapeStats, allLatencies,
+    totalRemoteEdgeBytes, totalSequentialRemoteRounds, totalCoordinatorCpuMs,
   } = accumulateObservedRuns(dataset, workloadPlan, observedRuns);
-
   const sortedLatencies = arraySort(arraySlice(allLatencies, 0), (a, b) => a - b);
   const p50 = percentile(sortedLatencies, 50);
   const p95 = percentile(sortedLatencies, 95);
   const p99 = percentile(sortedLatencies, 99);
-  const latencyMs = objectFreeze({p50, p95, p99});
-
   const opsPerSec = Number(
     numberToFixed((observedRuns.length * 1000) / Math.max(1, durationMs), 6),
   );
   const runCount = observedRuns.length;
-  const avgRemoteEdgeBytes = runCount > 0 ? totalRemoteEdgeBytes / runCount : 0;
-  const avgSequentialRemoteRounds = runCount > 0 ? totalSequentialRemoteRounds / runCount : 0;
-  const sloMet = p99 <= sloP99Ms;
-
-  const perShape = buildPerShapeSummary(shapeStats);
-
   return objectFreeze({
-    systemId,
-    comparatorMode,
-    totalDecisions: runCount,
-    opsPerSec,
-    committedPerSec: opsPerSec,
-    terminalCompletedPerSec: opsPerSec,
-    conflictExhaustedPerSec: 0,
-    conflictExhaustedRate: 0,
-    drainMs: durationMs,
+    systemId, comparatorMode, totalDecisions: runCount,
+    opsPerSec, committedPerSec: opsPerSec, terminalCompletedPerSec: opsPerSec,
+    conflictExhaustedPerSec: 0, conflictExhaustedRate: 0, drainMs: durationMs,
     rateDenominators: objectFreeze({
       throughputWindow: 'max(scheduledMs, drainMs)',
       errorAndConflictRateDenominator: 'issued',
     }),
-    latencyMs,
-    avgRemoteEdgeBytes,
-    avgSequentialRemoteRounds,
-    totalCoordinatorCpuMs,
-    errorRate: 0,
-    sloP99Ms,
-    maxErrorRate,
-    sloMet,
-    perShape: objectFreeze(perShape),
+    latencyMs: objectFreeze({p50, p95, p99}),
+    avgRemoteEdgeBytes: runCount > 0 ? totalRemoteEdgeBytes / runCount : 0,
+    avgSequentialRemoteRounds: runCount > 0 ? totalSequentialRemoteRounds / runCount : 0,
+    totalCoordinatorCpuMs, errorRate: 0, sloP99Ms, maxErrorRate, sloMet: p99 <= sloP99Ms,
+    perShape: objectFreeze(buildPerShapeSummary(shapeStats)),
   });
 }
