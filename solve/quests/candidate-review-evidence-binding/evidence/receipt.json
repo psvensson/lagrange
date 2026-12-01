@@ -1,0 +1,55 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "candidate-review-evidence-binding",
+  "status": "pass",
+  "testFileDigests": {
+    "test/solve/commands.test.js": "2b1e1fd39129c33e4b3a8357a0f0269a8be2bbb0f492ad02530ae9b59e3e5965",
+    "test/scripts/push-gate-change-proof.test.js": "b8db1e73bd5d7b33b3f6174c72f967933316fb68fa2e0e02a63afa6a885e0466",
+    "test/scripts/proof-receipt-execution-report.test.js": "8da90759b86faef1d2a0e74b1884981a5dae7259afcfd86681230938bafb4317"
+  },
+  "generatedAt": "2026-12-01T18:27:24.395Z",
+  "receipts": [
+    {
+      "id": "legacy-planned-scope-not-proof",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^legacy planned scope is never promoted into a common-dir land proof receipt$\" test/solve/commands.test.js",
+      "detail": "Pre-planted proof-scope.json with exit-0 test script must never mint lagrange-land-proof.json",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "actual-execution-and-review-input-binding",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^push-gate never skips owed tests from common-dir land-proof and writes proof-scope only on passing execution$\" test/scripts/push-gate-change-proof.test.js",
+      "detail": "Push gate never skips tests from common-dir land proof and writes proof-scope only after green execution",
+      "testFile": "test/scripts/push-gate-change-proof.test.js"
+    },
+    {
+      "id": "staged-versus-committed-identity",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^staged landing proof is never stamped as committed-SHA proof after terminal log commit$\" test/solve/commands.test.js",
+      "detail": "Staged pre-terminal execution differs from final commit tree and is refused as committed-SHA proof",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "stale-refusal-fallback-and-partial-run-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^runChangeProof clears stale proof-scope before fallback and never promotes safety-pregate as planned cone$\" test/solve/commands.test.js",
+      "detail": "Stale proof-scope.json is cleared before execution, refusal fallback, or test failure",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "trusted-producer-and-retry-qualification",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^trusted-producer-and-retry-qualification: refuses zero-assertion, truncated, missing-producer and retry-qualified runs while admitting clean execution$\" test/scripts/proof-receipt-execution-report.test.js",
+      "detail": "Execution report and proof authority refuse missing producer, zero assertions, truncated run and disallowed retry while admitting clean execution",
+      "testFile": "test/scripts/proof-receipt-execution-report.test.js"
+    },
+    {
+      "id": "independent-proof-integrity-review",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^independent candidate review digest refuses mutated proof input and admits exact approved candidate$\" test/solve/commands.test.js",
+      "detail": "Candidate review digest binds proof inputs and refuses post-approval mutation",
+      "testFile": "test/solve/commands.test.js"
+    }
+  ]
+}

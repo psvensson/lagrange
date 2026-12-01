@@ -625,3 +625,25 @@ test('runner: a test file never inherits the sections file its run reports to', 
     [['start', [REPORT_FILE_A]], ['end', 1]],
     'only the proof run itself reports; the run its test spawned does not');
 });
+
+test('trusted-producer-and-retry-qualification: refuses zero-assertion, truncated, missing-producer and retry-qualified runs while admitting clean execution', () => {
+  const context = fixture();
+  assertRefused(context, mutated(context, (report) => {
+    delete report.producer;
+  }), 'execution-report-partial');
+  assertRefused(context, mutated(context, (report) => {
+    report.runs[0].results[0].assertions = 0;
+  }), 'execution-report-zero-assertion-pass');
+  assertRefused(context, mutated(context, (report) => {
+    report.runs[0].complete = false;
+  }), 'execution-report-run-truncated');
+  assertRefused(context, mutated(context, (report) => {
+    report.runs[0].results[0].attempts = [
+      {attempt: 1, ok: false, assertions: 0, reasons: ['failed']},
+      {attempt: 2, ok: true, assertions: 2, reasons: []},
+    ];
+  }), 'execution-report-passed-on-retry');
+  const admitted = record(context, validExecutionReport(context));
+  assert.equal(admitted.outcome, OUTCOME.PROVEN, admitted.because);
+  assert.equal(admitted.receipt.outcome, 'passed');
+});

@@ -25,7 +25,6 @@ import {
 import {
   decidePushProof,
   fullCorpusTriggers,
-  readVerifiedLandProof,
   recordCorpusProof,
   runClassifiedCone,
   runDecision,
@@ -39,7 +38,9 @@ import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {loadSealedImporters} from '../../scripts/checks/helper-import-closure.js';
 import {CORPUS_FULL_PROOF} from '../../scripts/proof-authority.js';
 import {buildExecutionPlan} from '../../scripts/select-change-tests.js';
-import {executionReportProblems} from '../../scripts/test-execution-report.js';
+import {
+  buildExecutionReport, executionReportProblems,
+} from '../../scripts/test-execution-report.js';
 
 const UTF8 = 'utf8';
 const CORPUS_SIZE = 2000;
@@ -789,11 +790,12 @@ test('only a green whole-corpus run records, never a cone and never a red run', 
   assert.deepEqual(recordedFor, [['full-green', PROVED_SHA]],
     'the green whole-corpus run records exactly one receipt, for its own head');
 
-  // Every run still reports its scope, and to the injected writer only.
+  // Only passing runs record proof scope, and to the injected writer only:
+  // a failed full-corpus run must never claim fullCorpus: true in proof-scope.json.
   assert.deepEqual(scopes.map((scope) => scope.fullCorpus),
-    [false, true, true]);
+    [false, true]);
   assert.deepEqual(scopes.map((scope) => scope.head),
-    [PROVED_SHA, PROVED_SHA, PROVED_SHA]);
+    [PROVED_SHA, PROVED_SHA]);
   const scopeAfter = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   assert.equal(scopeAfter, scopeBefore,
@@ -841,179 +843,109 @@ const landGit = (sha, commonDir = '.git') => (args) => {
   return {status: 0, stdout: ''};
 };
 
-test('readVerifiedLandProof verifies the solve-land proof against HEAD and base', () => {
+test('push-gate never skips owed tests from common-dir land-proof and writes proof-scope only on passing execution', (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-t1-binding-'));
+  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
   const head = 'a'.repeat(40);
   const base = 'b'.repeat(40);
-  const proofPayload = JSON.stringify({
+  // Plant a forged lagrange-land-proof.json in the common git dir matching head and base.
+  fs.writeFileSync(path.join(scratch, 'lagrange-land-proof.json'), JSON.stringify({
     commit: head,
     base,
-    questId: 'test-quest',
+    questId: 'forged',
     tests: ['test/a.test.js', 'test/b.test.js'],
-  });
-
-  const verified = readVerifiedLandProof(head, {
-    git: landGit(head),
-    readFile: () => proofPayload,
-    exists: () => true,
-    env: {LAGRANGE_CHECK_BASE: base},
-  });
-  assert.ok(verified !== null);
-  assert.equal(verified.commit, head);
-  assert.equal(verified.base, base);
-  assert.deepEqual(verified.tests, ['test/a.test.js', 'test/b.test.js']);
-
-  assert.equal(readVerifiedLandProof('c'.repeat(40), {
-    git: landGit('c'.repeat(40)),
-    readFile: () => proofPayload,
-    exists: () => true,
-    env: {LAGRANGE_CHECK_BASE: base},
-  }), null, 'receipt commit does not match HEAD');
-
-  assert.equal(readVerifiedLandProof(head, {
-    git: landGit(head),
-    readFile: () => proofPayload,
-    exists: () => true,
-    env: {LAGRANGE_CHECK_BASE: 'f'.repeat(40)},
-  }), null, 'receipt base does not match check base');
-
-  assert.equal(readVerifiedLandProof(head, {
-    git: (args) => (args[0] === 'status' ?
-      {status: 0, stdout: ' M dirty.js\n'} :
-      landGit(head)(args)),
-    readFile: () => proofPayload,
-    exists: () => true,
-    env: {LAGRANGE_CHECK_BASE: base},
-  }), null, 'dirty tree refuses land proof');
-
-  assert.equal(readVerifiedLandProof(head, {
-    git: landGit(head),
-    readFile: () => proofPayload,
-    exists: () => false,
-    env: {LAGRANGE_CHECK_BASE: base},
-  }), null, 'missing receipt returns null');
-
-  assert.equal(readVerifiedLandProof(head, {
-    git: landGit(head),
-    readFile: () => JSON.stringify({commit: head, base, tests: []}),
-    exists: () => true,
-    env: {LAGRANGE_CHECK_BASE: base},
-  }), null, 'empty tests array refuses land proof');
-});
-
-test('runClassifiedCone reuses verified solve-land proof tests for cone', () => {
-  const head = 'a'.repeat(40);
-  const base = 'b'.repeat(40);
-  const landProof = {
-    commit: head,
-    base,
-    questId: 'test-quest',
-    tests: ['test/a.test.js', 'test/b.test.js'],
-  };
-
-  const fullLines = [];
-  const fullSpawned = [];
-  const fullStatus = runClassifiedCone(['test/a.test.js', 'test/b.test.js'], {
+  }));
+  const coneSpawned = [];
+  const coneStatus = runClassifiedCone(['test/a.test.js', 'test/b.test.js'], {
     head: () => head,
-    readProof: () => landProof,
-    spawn: (...args) => fullSpawned.push(args),
-    write: (val) => fullLines.push(val),
-  });
-  assert.equal(fullStatus, 0);
-  assert.equal(fullSpawned.length, 0, 'no tests spawned on full reuse');
-  assert.match(fullLines.join(''), /reusing verified solve-land change proof/u);
-  assert.match(fullLines.join(''), /2 test\(s\) already green/u);
-
-  const partialLines = [];
-  const partialSpawned = [];
-  const partialStatus = runClassifiedCone(['test/a.test.js', 'test/c.test.js'], {
-    head: () => head,
-    readProof: () => landProof,
+    git: landGit(head, scratch),
+    env: {LAGRANGE_CHECK_BASE: base},
     spawn: (cmd, args, opts) => {
-      partialSpawned.push({cmd, args, opts});
-      return {status: 0};
-    },
-    write: (val) => partialLines.push(val),
-  });
-  assert.equal(partialStatus, 0);
-  assert.equal(partialSpawned.length, 1);
-  assert.equal(partialSpawned[0].opts.input, 'test/c.test.js\n');
-  assert.match(partialLines.join(''), /reusing 1 solve-land proved test\(s\)/u);
-  assert.match(partialLines.join(''), /running 1 remaining test\(s\)/u);
-
-  const noProofSpawned = [];
-  runClassifiedCone(['test/a.test.js', 'test/c.test.js'], {
-    head: () => head,
-    readProof: () => null,
-    spawn: (cmd, args, opts) => {
-      noProofSpawned.push({cmd, args, opts});
+      coneSpawned.push({cmd, args, opts});
       return {status: 0};
     },
     write: () => {},
   });
-  assert.equal(noProofSpawned.length, 1);
-  assert.equal(noProofSpawned[0].opts.input, 'test/a.test.js\ntest/c.test.js\n');
-});
+  assert.equal(coneStatus, 0);
+  assert.equal(coneSpawned.length, 1, 'forged common-dir land proof must never skip cone tests');
+  assert.equal(coneSpawned[0].opts.input, 'test/a.test.js\ntest/b.test.js\n');
 
-test('runFullCorpus reuses verified solve-land proof tests for corpus', () => {
-  const head = 'a'.repeat(40);
-  const base = 'b'.repeat(40);
-  const manifestData = JSON.stringify({
-    classes: {
-      'test/a.test.js': 'unit',
-      'test/b.test.js': 'unit',
-      'test/c.test.js': 'integration',
-    },
-  });
-
-  const partialLines = [];
-  const partialSpawned = [];
-  const partialStatus = runFullCorpus({
+  const corpusSpawned = [];
+  const corpusStatus = runFullCorpus({
     head: () => head,
-    readProof: () => ({
-      commit: head,
-      base,
-      tests: ['test/a.test.js', 'test/b.test.js'],
-    }),
-    readFile: () => manifestData,
+    git: landGit(head, scratch),
+    env: {LAGRANGE_CHECK_BASE: base},
     spawn: (cmd, args, opts) => {
-      partialSpawned.push({cmd, args, opts});
-      return {status: 0};
-    },
-    write: (val) => partialLines.push(val),
-  });
-  assert.equal(partialStatus, 0);
-  assert.equal(partialSpawned.length, 1);
-  assert.equal(partialSpawned[0].opts.input, 'test/c.test.js\n');
-  assert.match(partialLines.join(''), /reusing 2 solve-land proved test\(s\)/u);
-  assert.match(partialLines.join(''), /running 1 remaining corpus test\(s\)/u);
-
-  const fullLines = [];
-  const fullSpawned = [];
-  const fullStatus = runFullCorpus({
-    head: () => head,
-    readProof: () => ({
-      commit: head,
-      base,
-      tests: ['test/a.test.js', 'test/b.test.js', 'test/c.test.js'],
-    }),
-    readFile: () => manifestData,
-    spawn: (...args) => fullSpawned.push(args),
-    write: (val) => fullLines.push(val),
-  });
-  assert.equal(fullStatus, 0);
-  assert.equal(fullSpawned.length, 0, 'no tests spawned on full corpus reuse');
-  assert.match(fullLines.join(''), /all 3 corpus test\(s\) already green/u);
-
-  const noProofSpawned = [];
-  runFullCorpus({
-    head: () => head,
-    readProof: () => null,
-    spawn: (cmd, args, opts) => {
-      noProofSpawned.push({cmd, args, opts});
+      corpusSpawned.push({cmd, args, opts});
       return {status: 0};
     },
     write: () => {},
   });
-  assert.equal(noProofSpawned.length, 1);
-  assert.deepEqual(noProofSpawned[0].args, ['run', '-s', 'test:all']);
+  assert.equal(corpusStatus, 0);
+  assert.equal(corpusSpawned.length, 1, 'forged common-dir land proof must never skip full corpus');
+  assert.deepEqual(corpusSpawned[0].args, ['run', '-s', 'test:all']);
+
+  // Failing runDecision must clear stale proof-scope and never write proof-scope.json
+  // through the default clearProofScope / writeProofScope wiring bound to reportRoot.
+  const scopeFile = path.join(scratch, 'test-output/proof-scope.json');
+  const realScopeFile = path.join(process.cwd(), 'test-output/proof-scope.json');
+  const realScopeBefore = fs.existsSync(realScopeFile) ?
+    fs.readFileSync(realScopeFile, UTF8) : null;
+  fs.mkdirSync(path.dirname(scopeFile), {recursive: true});
+  fs.writeFileSync(scopeFile, JSON.stringify({sha: base, fullCorpus: true}));
+  const plan = {kind: 'SELECTED', tests: [{path: 'test/a.test.js'}]};
+  const failedStatus = runDecision(plan, {mode: PROOF_MODE.FULL_CORPUS}, {
+    head: () => PROVED_SHA,
+    runFull: () => 3,
+    record: () => {
+      throw new Error('failed run must never record');
+    },
+    reportRoot: scratch,
+  });
+  assert.equal(failedStatus, 3);
+  assert.equal(fs.existsSync(scopeFile), false,
+    'failing push-gate decision must clear stale scope and write no proof-scope.json');
+
+  // Passing runDecision writes proof-scope.json, and unexecuted planned tests fail report validation.
+  const passedStatus = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    head: () => PROVED_SHA,
+    runCone: () => 0,
+    record: () => {},
+    reportRoot: scratch,
+  });
+  assert.equal(passedStatus, 0);
+  const scope = JSON.parse(fs.readFileSync(scopeFile, UTF8));
+  assert.equal(scope.sha, PROVED_SHA);
+  assert.equal(scope.fullCorpus, false);
+  const realScopeAfter = fs.existsSync(realScopeFile) ?
+    fs.readFileSync(realScopeFile, UTF8) : null;
+  assert.equal(realScopeAfter, realScopeBefore,
+    'reportRoot-scoped default clear/write must never touch repo-root proof-scope.json');
+  const report = JSON.parse(fs.readFileSync(
+    path.join(scratch, 'test-output/reports/execution-report.json'), UTF8));
+  const emptyProblems = executionReportProblems(report, {
+    sha: report.candidate.sha,
+    tree: report.candidate.tree,
+  }).problems.map((entry) => entry.code);
+  assert.ok(emptyProblems.includes('execution-report-planned-file-not-executed'),
+    String(emptyProblems));
+  const validReport = buildExecutionReport({
+    candidate: {sha: PROVED_SHA, tree: '1'.repeat(40), clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'witness'},
+    commands: [{label: 'cone', argv: ['node'], exitStatus: 0}],
+    planned: ['test/a.test.js'],
+    runs: [{
+      runId: 'ok-1',
+      complete: true,
+      checkout: {head: PROVED_SHA, tree: '1'.repeat(40), clean: true},
+      planned: ['test/a.test.js'],
+      results: [{file: 'test/a.test.js', ok: true, assertions: 2,
+        attempts: [{attempt: 1, ok: true, assertions: 2, reasons: []}]}],
+      exitStatus: 0,
+    }],
+  });
+  assert.deepEqual(executionReportProblems(validReport, {
+    sha: PROVED_SHA,
+    tree: '1'.repeat(40),
+  }).problems, []);
 });

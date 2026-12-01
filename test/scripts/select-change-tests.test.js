@@ -37,8 +37,10 @@ import {
 } from '../../scripts/checks/test-primary-classification-constants.js';
 import {
   buildExecutionPlan,
+  clearProofScope,
   loadSafetySpine,
   releaseProofSatisfiesRefusal,
+  writeProofScope,
 } from '../../scripts/select-change-tests.js';
 
 const root = process.cwd();
@@ -479,4 +481,20 @@ test('the convergence-probe class is observed elsewhere, never part of a change 
     'every probe the selector wanted is named as observed elsewhere');
   assert.deepEqual(result.observedElsewhere[0].reasons, ['observer: directories'],
     'with the reason it would have run for');
+});
+
+test('clearProofScope removes stale scope artifacts before execution while writeProofScope writes on pass', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-proof-scope-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const written = writeProofScope({
+    head: 'a'.repeat(40),
+    fullCorpus: false,
+    plan: {kind: SELECTION_PRECISE, tests: [{path: 'test/a.test.js'}]},
+    scopeRoot: dir,
+  });
+  assert.equal(fs.existsSync(written), true);
+  clearProofScope({scopeRoot: dir});
+  assert.equal(fs.existsSync(written), false, 'stale proof-scope.json must be removed');
+  clearProofScope({scopeRoot: dir});
+  assert.equal(fs.existsSync(written), false, 'clearing an absent scope is idempotent');
 });

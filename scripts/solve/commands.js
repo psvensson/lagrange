@@ -9,7 +9,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import {
-  CHECK_BASE_ENV, REFUSAL_RELEASE_PROOF_REQUIRED,
+  CHECK_BASE_ENV, PROOF_SCOPE_PATH, REFUSAL_RELEASE_PROOF_REQUIRED,
 } from '../checks/change-selection-constants.js';
 import {
   RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV,
@@ -81,9 +81,6 @@ const LAND_LOCK_POLL_MS = 200;
 const LAND_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
 const LAND_LOCK_TIMEOUT_REFUSAL =
   'land: could not acquire landing lock in git common dir; another landing is in progress';
-const LAND_PROOF_FILENAME = 'lagrange-land-proof.json';
-const PROOF_SCOPE_FILENAME = 'proof-scope.json';
-const TEST_OUTPUT_DIR = 'test-output';
 const INVENTORY_REFRESH_PREFIXES = Object.freeze(['src/', 'test/', 'scripts/', 'package']);
 const INT32_BYTES = 4;
 const LOCK_OPEN_MODE = 'wx';
@@ -427,6 +424,7 @@ function landChangeProofEnvironment(env = process.env) {
 // proof is actually spawned with, not only the helper that builds it.
 function runChangeProof(root, log, spawn = spawnSync) {
   log(LAND_PROOF_BASE_ANNOUNCEMENT);
+  fs.rmSync(path.join(root, PROOF_SCOPE_PATH), {force: true});
   const env = landChangeProofEnvironment();
   const result = spawn(NPM, [...NPM_TEST_ARGUMENTS], {cwd: root,
     encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER, timeout: TEST_TIMEOUT_MS,
@@ -745,37 +743,6 @@ function commitLanding(root, quest, options) {
   return headSha(root);
 }
 
-function readProofScopeTests(root) {
-  try {
-    const scopePath = path.join(root, TEST_OUTPUT_DIR, PROOF_SCOPE_FILENAME);
-    if (!fs.existsSync(scopePath)) return [];
-    const scope = JSON.parse(fs.readFileSync(scopePath, TEXT_ENCODING));
-    if (Array.isArray(scope?.testPaths)) return scope.testPaths;
-    if (Array.isArray(scope?.tests)) return scope.tests;
-    return [];
-  } catch (_error) {
-    return [];
-  }
-}
-
-function recordLandProofReceipt(root, commit, baseBeforeLand, questId, options) {
-  if (options.skipProof || options.runProof) return;
-  try {
-    const tests = readProofScopeTests(root);
-    const receiptPath = path.join(gitCommonDir(root), LAND_PROOF_FILENAME);
-    const payload = JSON.stringify({
-      commit,
-      base: baseBeforeLand,
-      questId,
-      tests,
-      provedAt: Date.now(),
-    }) + LINE_SEPARATOR;
-    fs.writeFileSync(receiptPath, payload, {encoding: TEXT_ENCODING});
-  } catch (_error) {
-    // bookkeeping never fails a landing
-  }
-}
-
 function landingState(root, id) {
   const current = openState(root, id);
   const {quest, state} = current;
@@ -847,7 +814,6 @@ function land(root, options) {
   const landingLock = acquireLandingLock(root, options);
   let proven;
   try {
-    const baseBeforeLand = headSha(root);
     proven = proveLanding(root, quest, paths, options,
       {digest: currentCandidateDigest, log: initialLog});
     // The terminal entry rides in the landing commit; a refused commit takes
@@ -872,7 +838,6 @@ function land(root, options) {
       unstageLanding(root, quest, paths);
       refuse(`land: the commit was refused, the quest stays open: ${error.message}`);
     }
-    recordLandProofReceipt(root, commit, baseBeforeLand, quest.id, options);
     return {id: quest.id, commit, paths, probe: measured, terminal};
   } finally {
     landingLock.release();

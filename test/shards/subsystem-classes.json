@@ -28,7 +28,7 @@
   "censusSize": 2914,
   "digest": "fnv1a32-13ae8952",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d4060f71",
+  "observationDigest": "fnv1a32-31970792",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -32255,6 +32255,7 @@
     "test/solve/commands.test.js": {
       "files": [
         ".githooks/pre-commit",
+        ".gitignore",
         "Dockerfile",
         "README.md",
         "architecture/postgres-locking-reads.md",

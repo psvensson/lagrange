@@ -34,6 +34,9 @@ import {
   RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV,
 } from '../../scripts/run-test-files.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
+import {
+  buildExecutionReport, describeCheckout, executionReportProblems,
+} from '../../scripts/test-execution-report.js';
 import {COMMANDS} from '../../scripts/solve.js';
 
 const QUEST_ID = 'demo';
@@ -649,32 +652,6 @@ test('a path already staged as a deletion still lands', (t) => {
   assert.equal(git(root, ['ls-files', doomed]).trim(), '', 'the deletion is committed');
 });
 
-test('land records a verified land proof receipt when real change proof runs', (t) => {
-  const root = repo(t, {legacy: true});
-  write(root, 'package.json', JSON.stringify({name: 'demo', scripts: {test: 'exit 0'}}));
-  git(root, ['add', 'package.json']);
-  git(root, ['commit', '-q', '-m', 'add package.json']);
-  start(root, {id: QUEST_ID});
-  goGreen(root);
-  write(root, DOC_FILE, TEXT);
-  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
-  write(root, 'test-output/proof-scope.json', JSON.stringify({
-    tests: 1,
-    testPaths: ['test/demo.test.js'],
-  }));
-  approve(root);
-  const baseBefore = git(root, ['rev-parse', 'HEAD']).trim();
-  const landed = land(root, {id: QUEST_ID});
-  const receiptPath = path.join(gitCommonDir(root), 'lagrange-land-proof.json');
-  assert.ok(fs.existsSync(receiptPath), 'lagrange-land-proof.json was written');
-  const receipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-  assert.equal(receipt.commit, landed.commit);
-  assert.equal(receipt.base, baseBefore);
-  assert.equal(receipt.questId, QUEST_ID);
-  assert.deepEqual(receipt.tests, ['test/demo.test.js']);
-  assert.ok(typeof receipt.provedAt === 'number');
-});
-
 test('probe --epic measures the epic doneWhen', (t) => {
   const root = repo(t);
   const shown = probe(root, {epic: EPIC_ID});
@@ -1067,4 +1044,142 @@ test('staged landing index synthesizes a candidate commit for lab placement with
   assert.ok(listHeads.includes(`${PLACEMENT_CANDIDATE_REF_PREFIX}${candidateSha.slice(0, 12)}`));
   fs.rmSync(bundleFile, {force: true});
   assert.match(commitAt(root, {[PLACEMENT_COMMIT_ENV]: '1'}), /^[0-9a-f]{40}$/u);
+});
+
+test('legacy planned scope is never promoted into a common-dir land proof receipt', (t) => {
+  const root = repo(t, {legacy: true});
+  write(root, '.gitignore', 'test-output/\n');
+  write(root, 'package.json', JSON.stringify({name: 'demo', scripts: {test: 'exit 0'}}));
+  git(root, ['add', '.gitignore', 'package.json']);
+  git(root, ['commit', '-q', '-m', 'add package.json']);
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, DOC_FILE, TEXT);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  write(root, 'test-output/proof-scope.json', JSON.stringify({
+    tests: 1,
+    testPaths: ['test/demo.test.js'],
+  }));
+  approve(root);
+  land(root, {id: QUEST_ID});
+  const receiptPath = path.join(gitCommonDir(root), 'lagrange-land-proof.json');
+  assert.equal(fs.existsSync(receiptPath), false,
+    'planned proof-scope.json with exit-0 test script must never mint lagrange-land-proof.json');
+  assert.equal(fs.existsSync(path.join(root, 'test-output/proof-scope.json')), false,
+    'stale test-output/proof-scope.json must be cleared before landing change proof executes');
+});
+
+test('staged landing proof is never stamped as committed-SHA proof after terminal log commit', (t) => {
+  const root = repo(t, {legacy: true});
+  const probeScript = [
+    'const fs = require("node:fs");',
+    'const cp = require("node:child_process");',
+    'const head = cp.execSync("git rev-parse HEAD", {encoding: "utf8"}).trim();',
+    'const tree = cp.execSync("git write-tree", {encoding: "utf8"}).trim();',
+    'fs.mkdirSync("test-output", {recursive: true});',
+    'fs.writeFileSync("test-output/staged-probe.json", JSON.stringify({head, tree}));',
+    'fs.writeFileSync("test-output/proof-scope.json", JSON.stringify({',
+    '  sha: head, fullCorpus: false, tests: 1, testPaths: ["test/demo.test.js"],',
+    '}));',
+  ].join(' ');
+  write(root, '.gitignore', 'test-output/\n');
+  write(root, 'package.json', JSON.stringify({
+    name: 'demo',
+    scripts: {test: `node -e ${JSON.stringify(probeScript)}`},
+  }));
+  git(root, ['add', '.gitignore', 'package.json']);
+  git(root, ['commit', '-q', '-m', 'add probe package.json']);
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, DOC_FILE, TEXT);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(root);
+  let stagedCheckout = null;
+  const landed = land(root, {id: QUEST_ID});
+  const staged = JSON.parse(fs.readFileSync(path.join(root, 'test-output/staged-probe.json'), 'utf8'));
+  const committedTree = git(root, ['rev-parse', `${landed.commit}^{tree}`]).trim();
+  assert.notEqual(staged.head, landed.commit, 'proveLanding ran against pre-commit HEAD');
+  assert.notEqual(staged.tree, committedTree, 'terminal log commit changes committed tree hash');
+  assert.equal(fs.existsSync(path.join(gitCommonDir(root), 'lagrange-land-proof.json')), false,
+    'staged execution must never be stamped as a committed-SHA reuse receipt');
+  stagedCheckout = {head: staged.head, tree: staged.tree, clean: false};
+  const stagedReport = buildExecutionReport({
+    candidate: {sha: stagedCheckout.head, tree: stagedCheckout.tree,
+      clean: stagedCheckout.clean, identity: null},
+    producer: {kind: 'solve-land', id: 'staged-test'},
+    commands: [{label: 'cone', argv: ['npm', 'test'], exitStatus: 0}],
+    planned: ['test/demo.test.js'],
+    runs: [{
+      runId: 'r1',
+      complete: true,
+      checkout: stagedCheckout,
+      planned: ['test/demo.test.js'],
+      results: [{file: 'test/demo.test.js', ok: true, assertions: 1,
+        attempts: [{attempt: 1, ok: true, assertions: 1, reasons: []}]}],
+      exitStatus: 0,
+    }],
+  });
+  const check = executionReportProblems(stagedReport, {
+    sha: landed.commit,
+    tree: committedTree,
+  });
+  const codes = check.problems.map((entry) => entry.code);
+  assert.ok(codes.includes('execution-report-candidate-sha-mismatch'), String(codes));
+  assert.ok(codes.includes('execution-report-candidate-not-clean'), String(codes));
+  const cleanAfter = describeCheckout(root);
+  assert.equal(cleanAfter.head, landed.commit);
+});
+
+test('runChangeProof clears stale proof-scope before fallback and never promotes safety-pregate as planned cone', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-stale-scope-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const scopeFile = path.join(dir, 'test-output/proof-scope.json');
+  write(dir, 'test-output/proof-scope.json', JSON.stringify({
+    sha: 'a'.repeat(40),
+    fullCorpus: true,
+    testPaths: ['test/stale.test.js'],
+  }));
+  let existedAtSpawn = null;
+  const spawn = (_command, args) => {
+    if (args[0] === 'test') {
+      existedAtSpawn = fs.existsSync(scopeFile);
+      return {
+        status: 1,
+        stdout: '',
+        stderr: 'MODULAR PROOF NOT SAFE\n  reason: RELEASE_PROOF_REQUIRED\n',
+      };
+    }
+    return {status: 0, stdout: 'safety-pregate ok', stderr: ''};
+  };
+  runChangeProof(dir, () => {}, spawn);
+  assert.equal(existedAtSpawn, false,
+    'stale proof-scope.json must be removed before spawning npm test');
+  assert.equal(fs.existsSync(scopeFile), false,
+    'safety-pregate fallback must not inherit a stale proof-scope.json');
+
+  write(dir, 'test-output/proof-scope.json', JSON.stringify({
+    sha: 'b'.repeat(40),
+    fullCorpus: false,
+    testPaths: ['test/stale-fail.test.js'],
+  }));
+  refuses(() => runChangeProof(dir, () => {}, () => ({
+    status: 1, stdout: '', stderr: 'test failed',
+  })), /npm test failed/u);
+  assert.equal(fs.existsSync(scopeFile), false,
+    'failing npm test must leave no stale proof-scope.json behind');
+});
+
+test('independent candidate review digest refuses mutated proof input and admits exact approved candidate', (t) => {
+  const root = repo(t, {legacy: true});
+  start(root, {id: QUEST_ID});
+  write(root, SRC_FILE, 'export const ok = true;\n');
+  goGreen(root);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(root);
+  write(root, ORACLE, JSON.stringify({metric: 0, target: 0, mutated: true}));
+  refuses(() => land(root, {id: QUEST_ID, skipProof: true}),
+    /candidate digest does not match/u);
+  approve(root);
+  const landed = land(root, {id: QUEST_ID, skipProof: true});
+  assert.match(landed.commit, /^[0-9a-f]{40}$/u);
 });

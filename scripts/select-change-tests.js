@@ -674,6 +674,7 @@ async function main() {
     return;
   }
   if (plan.kind === SELECTION_REFUSED) {
+    if (!invocation.list) clearProofScope();
     const sha = resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
     if (releaseProofSatisfiesRefusal(plan, {sha})) {
       process.stdout.write(
@@ -694,11 +695,30 @@ async function main() {
     `${plan.kind}: ${plan.tests.length}${TESTS_SUFFIX} ` +
     `(${plan.spineCount} spine, ${plan.selectedCount} selected, ` +
     `${plan.observedElsewhere.length}${OBSERVED_ELSEWHERE_SUFFIX})${NEWLINE}`);
-  // This path never runs the whole corpus; the push gate's proof owns that
-  // decision and records it itself.
-  writeProofScope({head: resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root), fullCorpus: false, plan});
-  process.exitCode = await runPlacedClassifiedTestFiles(
+  // Clear any prior scope before running and write only after passing execution,
+  // so a failed, crashed, or refused run never leaves a claiming scope artifact.
+  clearProofScope();
+  const exitCode = await runPlacedClassifiedTestFiles(
     planTestPaths(plan), {root});
+  if (exitCode === 0) {
+    writeProofScope({
+      head: resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root),
+      fullCorpus: false,
+      plan,
+    });
+  }
+  process.exitCode = exitCode;
+}
+
+/**
+ * Remove any stale proof-scope artifact before a proof run starts.
+ * @param {{scopeRoot?: string}} [options]
+ * @return {string} the path removed
+ */
+export function clearProofScope({scopeRoot = root} = {}) {
+  const file = path.join(scopeRoot, PROOF_SCOPE_PATH);
+  fs.rmSync(file, {force: true});
+  return file;
 }
 
 /**

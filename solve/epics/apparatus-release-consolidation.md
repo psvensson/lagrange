@@ -48,6 +48,8 @@ authorizes:
   - solve/epics
   - solve/specs
   - solve/quests
+  - solve/changes/global-owner-debt-inventory/inventory.json
+  - solve/changes/priority-recovery-owner-inventory/inventory.json
   - README.md
   - RELEASE.md
   - CHANGELOG.md
@@ -74,7 +76,11 @@ independent review, current proof/CI/release gates, append-only evidence and
 existing budget. Do not edit the proof machinery on an in-flight publication.
 Four new records are unsealed proposals, not active assignments or proof.
 No new scripts or workflows. Existing `workflow-budget` and other obligations
-retain their scope; this plan does not close the epic.
+retain their scope; this plan does not close the epic. Scope note (R16,
+2026-12-01): `authorizes` explicitly includes the two deterministic derived
+inventories (`solve/changes/global-owner-debt-inventory/inventory.json`,
+`solve/changes/priority-recovery-owner-inventory/inventory.json`) that
+`solve land` refreshes automatically whenever `scripts/` or `test/` changes.
 
 ## Adversarial reconciliation (2026-10-10)
 
