@@ -9,7 +9,7 @@ rule_set: docs/steering/rules.md (2026-11-26)
 
 ## 0. Causal Problem Statement & Measured Baseline (`0ac6f0939`)
 
-At commit `0ac6f0939`, every explicit transaction — including pure read-only transactions (`order_status`, `stock_level`) and empty `BEGIN; COMMIT;` / `BEGIN; ROLLBACK;` blocks — performs **3 sequential replicated writes** on `sql_transactions-p1` for `COMMIT` and **4** for `ROLLBACK`:
+At commit `0ac6f0939`, every explicit transaction - including pure read-only transactions (`order_status`, `stock_level`) and empty `BEGIN; COMMIT;` / `BEGIN; ROLLBACK;` blocks - performs **3 sequential replicated writes** on `sql_transactions-p1` for `COMMIT` and **4** for `ROLLBACK`:
 
 1. `BEGIN`: `registerUniqueTransaction` -> `registerTransaction` -> `workflowCoordinator.registerWorkflow(tx)` -> `INSERT` into `sql_transactions` (`status='ACTIVE'`, `participant_set_state='OPEN'`, `participant_set_text='[]'`).
 2. `COMMIT` / `ROLLBACK`: `freezeParticipantSet(tx)` -> guarded `UPDATE` (`participant_set_state='FROZEN'`, `participant_set_text='[]'`, `commit_mode='TWO_PHASE_COMMIT'`).
@@ -116,7 +116,7 @@ Durability state is tracked by the existing canonical flag `tx.transactionRowIns
   If `insertDistributedTransactionRowOnce` detects that this exact creation's row was already advanced by recovery (`TRANSACTION_RECOVERY_INCOMPLETE` + `error.advancedTransactionRow`), `ensureTransactionDurablyRegistered` MUST:
   1. release volatile `readOnlyParticipants`,
   2. call `endTransaction(this, tx)` (which calls `workflowCoordinator.removeWorkflow(tx.workflowId)`),
-  3. **ONLY THEN** call `this.retainAdvancedTransactionReadback(error.advancedTransactionRow)` — because `recoverFromSystemTables` skips any `workflowId` already present in `workflowsById` (`durable-workflow-coordinator.js:603-608`).
+  3. **ONLY THEN** call `this.retainAdvancedTransactionReadback(error.advancedTransactionRow)` - because `recoverFromSystemTables` skips any `workflowId` already present in `workflowsById` (`durable-workflow-coordinator.js:603-608`).
 
 ### 2.5 Absent Versus Unavailable
 - **Unwired persistence capability at `BEGIN`**: `this.canPersistTransactionState()` is checked synchronously inside `beginOwned`; when `false`, `BEGIN` fails immediately with `QUERY_ERROR_CODE.TRANSACTION_STATE_PERSISTENCE_UNAVAILABLE` (0 I/O, preserving TX1 seams `S4b` and `S4c`).
@@ -125,11 +125,11 @@ Durability state is tracked by the existing canonical flag `tx.transactionRowIns
 
 ### 2.6 Durable Commit Point
 - For pure read-only transactions (`tx.transactionRowInserted !== true`, `tx.participants.size === 0`): there is no durable mutation anywhere in the cluster; `COMMIT` has no durable commit point (`commitPointReached: false` on any failure/timeout) and settles completely after volatile participant release.
-- For promoted transactions (`tx.transactionRowInserted === true`): unchanged TX1 durable commit point — the insert-once `DECIDE(COMMIT)` row in `sql_transactions` written after every participant's validated `PREPARE`.
+- For promoted transactions (`tx.transactionRowInserted === true`): unchanged TX1 durable commit point - the insert-once `DECIDE(COMMIT)` row in `sql_transactions` written after every participant's validated `PREPARE`.
 
 ### 2.7 Retained Obligations
 - Unregistered read-only transactions may hold volatile participant sessions (`tx.readOnlyParticipants`).
-- Every exit path — `COMMIT`, expired `COMMIT`, `ROLLBACK`, `cancel`, `closeSession`, `disposeClosedSessionBegin`, `runRecoverySweep` expiration, and failed deferred registration at promotion — awaits `this.releaseReadOnlyParticipants(tx)` so participant volatile sessions are released immediately and never block subsequent writers.
+- Every exit path - `COMMIT`, expired `COMMIT`, `ROLLBACK`, `cancel`, `closeSession`, `disposeClosedSessionBegin`, `runRecoverySweep` expiration, and failed deferred registration at promotion - awaits `this.releaseReadOnlyParticipants(tx)` so participant volatile sessions are released immediately and never block subsequent writers.
 - On coordinator crash before exit, no durable `sql_transactions` row and no durable participant lock or `PREPARED` row exists; volatile participant sessions expire naturally under existing `sweepExpiredParticipantSessions`.
 
 ### 2.8 Canonical Wake and Cleanup
@@ -175,18 +175,18 @@ Durability state is tracked by the existing canonical flag `tx.transactionRowIns
 
 All five required modifications from `subagent:cbc0ff01` are incorporated in Phase 2:
 
-1. **M1 — Prevent `commitPointReached: false` poisoning on `advancedTransactionRow` handoff:**
+1. **M1 - Prevent `commitPointReached: false` poisoning on `advancedTransactionRow` handoff:**
    - Export `endTransaction(coordinator, tx, options = {})` with `{recordEnded = true}` from `distributed-transaction-decision-protocol.js`, gating workflow eviction on exact identity match (`coordinator.workflowCoordinator.getWorkflowById(tx.workflowId) === tx`).
    - On `TRANSACTION_RECOVERY_INCOMPLETE` with `advancedTransactionRow`, set `tx.status = TRANSACTION_STATUS.FAILED`, call `endTransaction(coordinator, tx, {recordEnded: false})`, and ONLY THEN invoke `retainAdvancedTransactionReadback(advancedRow)`.
    - On non-advanced failures (collision / persistence unavailable / persist failed), set `tx.status = TRANSACTION_STATUS.ROLLED_BACK`, `tx[COMMIT_POINT_REACHED_FIELD] = false`, and call `endTransaction(coordinator, tx)`.
-2. **M2 — Single-flight deferred registration & local `workflowsById` minting check:**
+2. **M2 - Single-flight deferred registration & local `workflowsById` minting check:**
    - Guard `ensureTransactionDurablyRegistered(tx)` (placed in `distributed-transaction-participant-set.js` to keep `distributed-transaction-coordinator.js <= 800` lines) with `tx.inFlightDurableRegistrationPromise`, cleared in `finally`.
    - Preserve exact `beginOwned` refusal precedence (`admitExpectedTransaction` -> `transactionsBySession.has` -> `epochSource`/`isCanonicalTransactionEpoch` -> `canPersistTransactionState()`), mint with local `workflowsById` uniqueness check up to `TRANSACTION_ID_MINT_ATTEMPTS`, and wire `canPersistTransactionState: () => engine.canPersistDistributedTransactionState()` in `sql-query-engine-instance-initializer.js`.
-3. **M3 — Dedicated synchronous `DurableWorkflowCoordinator.registerDeferredWorkflow(record)` (R11):**
+3. **M3 - Dedicated synchronous `DurableWorkflowCoordinator.registerDeferredWorkflow(record)` (R11):**
    - Leave `async registerWorkflow(record)` untouched (strictly durable for all other workflow owners); add synchronous `registerDeferredWorkflow(record)` pairing with `persistWorkflowState(workflowId)`.
-4. **M4 — All R09-superseded existing test files updated:**
+4. **M4 - All R09-superseded existing test files updated:**
    - Updated the 7 files approved in design review (including `sql-query-engine-execution-test-cases.js:932-976`, `S4c`, and `C56-6` test 3 late-`COMMIT` check) plus the 3 additional BEGIN-persistence/read-only-decision files caught by the full 37-suite transaction sweep (`distributed-transaction-coordinator.property.test.js:341`, `transaction-recovery-ownership.test.js:131`, `sql-query-engine-distributed-transactions.test.js:1428`).
-5. **M5 — Tightened A2R witnesses & telemetry sub-phase accounting:**
+5. **M5 - Tightened A2R witnesses & telemetry sub-phase accounting:**
    - `A2R-Control-F2`: assert `world.transactionRow(...) === null` and `replay.totalRecovered === 0` on crash; advance `world.clock.nowMs` directly without `ledger.sweepExpiredSessions()` to prove `runRecoverySweep()` itself delivers unbound `ROLLBACK` and transitions `ACTIVE -> ABSENT` with 0 mutations and 0 retained workflows.
    - Added `A2R-Control-P4` (concurrent direct `enlistParticipantsOwned` single-flight deduplication) and `A2R-Control-F4` (`advancedTransactionRow` promotion handoff without `commitPointReached: false` poisoning).
    - Wrapped `releaseReadOnlyParticipants(tx)` in `noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs)` on both unregistered read-only COMMIT and ROLLBACK, with `completeUnregisteredReadOnlyCommit` inside `commitOwned`'s `try/catch`.

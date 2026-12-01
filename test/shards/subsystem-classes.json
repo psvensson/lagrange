@@ -28,7 +28,7 @@
   "censusSize": 2914,
   "digest": "fnv1a32-13ae8952",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-ea5b4d19",
+  "observationDigest": "fnv1a32-0bd74a86",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -31335,7 +31335,7 @@
     "test/scripts/scenario-a-measured-latency-and-efficiency-guard.test.js": {
       "files": [
         "scripts/checks/scenario-a-measured-latency-and-efficiency-guard.js",
-        "solve/quests/transaction-redundant-progress-writes/evidence/simulate-removal-a.mjs"
+        "test/scripts/fixtures/simulate-removal-a.mjs"
       ]
     },
     "test/scripts/scenario-certification-consumers.test.js": {

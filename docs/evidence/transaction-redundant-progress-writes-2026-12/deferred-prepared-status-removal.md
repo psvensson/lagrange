@@ -1,3 +1,9 @@
+---
+audience: evidence
+recorded: 2026-12-01
+quest: transaction-redundant-progress-writes
+---
+
 # Proposal for the TX1 owner: remove `status = PREPARED` from the commit path
 
 Deferred from quest `transaction-redundant-progress-writes` by the lead's ruling of

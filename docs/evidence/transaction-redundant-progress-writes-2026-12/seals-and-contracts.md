@@ -1,3 +1,9 @@
+---
+audience: evidence
+recorded: 2026-12-01
+quest: transaction-redundant-progress-writes
+---
+
 # Seal and contract check (removal (a)), supersession list (C5)
 
 Quest `transaction-redundant-progress-writes`, stage 0b, at `ab347e962`. **[V]** verified

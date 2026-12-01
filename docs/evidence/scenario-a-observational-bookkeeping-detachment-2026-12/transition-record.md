@@ -1,3 +1,9 @@
+---
+audience: evidence
+recorded: 2026-12-01
+quest: scenario-a-observational-bookkeeping-detachment
+---
+
 # Transition Record: Scenario A Observational Bookkeeping Detachment (A2)
 
 - **Quest:** `scenario-a-observational-bookkeeping-detachment`
@@ -14,7 +20,7 @@ We select **Option (a): delete the transactional `sql_write_operations` persiste
 
 **Why Option (a) is lawful and strictly superior to Option (b) (detaching with bounded queue + loss accounting):**
 1. **Zero authoritative production consumers exist** (verified by full codebase census below). No recovery, decision, prepare, release-settlement, CDC, admin, or UI path reads `sql_write_operations` rows.
-2. **Failures were already non-authoritative:** every transactional `sql_write_operations` error is caught and logged as a warning (`distributed-transaction-records.js:182-189`, `distributed-transaction-coordinator.js:506-512`, `distributed-transaction-records.js:201`). Client answers never depended on whether the row persisted — they only waited for the Raft round-trip (and blocked admission at 4 in-flight batches).
+2. **Failures were already non-authoritative:** every transactional `sql_write_operations` error is caught and logged as a warning (`distributed-transaction-records.js:182-189`, `distributed-transaction-coordinator.js:506-512`, `distributed-transaction-records.js:201`). Client answers never depended on whether the row persisted - they only waited for the Raft round-trip (and blocked admission at 4 in-flight batches).
 3. **Eliminates work at its source (Quest constraint `work-and-acceptance`):** Option (b) would still burn replicated `sql_write_operations-p1` Raft proposals, coordinator CPU, and `PRESSURE_WORK_CLASS.CRITICAL` capacity for rows nothing ever reads. Option (a) eliminates all replicated transactional `sql_write_operations` proposals (`NEW_ORDER`: 1 -> 0; `PAYMENT`: 1 -> 0; 35-write tx: 2 -> 0), eliminates priority inversion, removes the dead `tx.pendingBookkeepingDrainPromise` field, and eliminates silent shutdown drops of unfrozen buffered rows (`records.js:276-279`).
 
 **Disposition of the non-transactional FAILED write producer (OUT OF SCOPE):**
@@ -33,7 +39,7 @@ We select **Option (a): delete the transactional `sql_write_operations` persiste
   - Constants: `MAX_BUFFERED_WRITE_OPERATION_ROWS` (:19), `MAX_BUFFERED_WRITE_OPERATION_BYTES` (:20), `MAX_IN_FLIGHT_TX_WRITE_OPERATION_BATCHES` (:21), `MAX_IN_FLIGHT_COORDINATOR_WRITE_OPERATION_BATCHES` (:22), `BASE_WRITE_OPERATION_ROW_BYTES` (:23), `PER_PARTITION_ID_ESTIMATE_BYTES` (:24)
   - Helpers: `removeTrackedPromise` (:26), `estimateWriteOperationRowBytes` (:34), `buildWriteOperationPersistenceRecord` (:49)
   - Methods: `persistWriteOperationRecord` (:115), `persistWriteOperationRecordsBatch` (:129), `enqueueBufferedWriteOperationRecord` (:142), `flushPendingWriteOperationRecords` (:172), `enqueueDeferredWriteOperationPersist` (:209), `schedulePendingWriteOperationFlush` (:224), `applyWriteOperationPersistBackpressure` (:235), `awaitPendingTransactionRecordWork` (:250, including dead field `tx.pendingBookkeepingDrainPromise` at :256-264)
-  - Retained in `records.js` strictly for out-of-scope non-transactional failed-write shutdown custody: `trackInFlightWriteOperationPersist` (:192) and simplified `awaitAllPendingTransactionRecordWork` (:270 — drains `this.inFlightWriteOperationPersists` only; removes the silent unfrozen-row clear loop at :271-281).
+  - Retained in `records.js` strictly for out-of-scope non-transactional failed-write shutdown custody: `trackInFlightWriteOperationPersist` (:192) and simplified `awaitAllPendingTransactionRecordWork` (:270 - drains `this.inFlightWriteOperationPersists` only; removes the silent unfrozen-row clear loop at :271-281).
 - `src/query/distributed/distributed-transaction-coordinator.js`:
   - Constructor options/properties: `this.persistWriteOperation` (:102-103), `this.persistWriteOperationsBatch` (:104-110)
   - Per-tx buffer fields in `registerTransaction`: `pendingWriteOperationRecords` (:396), `pendingWriteOperationBytes` (:397), `pendingWriteOperationPersists` (:398)
@@ -41,7 +47,7 @@ We select **Option (a): delete the transactional `sql_write_operations` persiste
   - Thrown-path waits: `commitOwned` catch (:558) and `rollbackOwned` catch (:618)
   - Wrapper methods/re-exports: `persistWriteOperationRecord` (:727), `persistWriteOperationRecordsBatch` (:731), destructured skips (:779-780)
 - `src/query/distributed/distributed-transaction-statement.js`:
-  - `resolveWriteBackpressurePromise` (:26-28) and `Promise.allSettled` backpressure race in `executeWriteStatement` (:185-189) — replaced by direct `executeWrite(tx ? statementTransactionIdentityOf(tx) : null)`
+  - `resolveWriteBackpressurePromise` (:26-28) and `Promise.allSettled` backpressure race in `executeWriteStatement` (:185-189) - replaced by direct `executeWrite(tx ? statementTransactionIdentityOf(tx) : null)`
   - Options `{deferPersistence: true}` (:182) and `{deferPersistenceAwait: true}` (:198) removed as dead parameters
 - `src/query/distributed/distributed-transaction-decision-protocol.js`:
   - All 9 `awaitPendingTransactionRecordWork(tx)` waits:
@@ -55,8 +61,8 @@ We select **Option (a): delete the transactional `sql_write_operations` persiste
 - `src/query/sql-query-engine-instance-initializer.js`:
   - Coordinator wiring `persistWriteOperation` (:354-358) and `persistWriteOperationsBatch` (:359-365) (which also submitted as `PRESSURE_WORK_CLASS.CRITICAL`)
 - `src/query/sql-query-engine-transaction-persistence-methods.js`:
-  - `persistDistributedWriteOperationRowsBatch` (:678-718) — zero remaining callers once coordinator batch persistence is deleted (non-transactional `fireNonTransactionalWriteResult` calls only `persistDistributedWriteOperationRow` at `sql-query-engine.js:174`).
-  - `noteHeldMetadataPersistElapsed(..., STATEMENT_OUTCOME, ...)` in `persistDistributedWriteOperationRow` (:665-667) — `transactionId` is always `null` for non-transactional failed writes, so this call is inert and can be removed alongside `STATEMENT_OUTCOME` (see Open Question Q1).
+  - `persistDistributedWriteOperationRowsBatch` (:678-718) - zero remaining callers once coordinator batch persistence is deleted (non-transactional `fireNonTransactionalWriteResult` calls only `persistDistributedWriteOperationRow` at `sql-query-engine.js:174`).
+  - `noteHeldMetadataPersistElapsed(..., STATEMENT_OUTCOME, ...)` in `persistDistributedWriteOperationRow` (:665-667) - `transactionId` is always `null` for non-transactional failed writes, so this call is inert and can be removed alongside `STATEMENT_OUTCOME` (see Open Question Q1).
 - `src/query/sql-query-engine-write-failure-methods.js`:
   - Remove dead `{deferPersistenceAwait: true}` option at :293 when calling `markWriteOperationResult`.
 
@@ -121,7 +127,7 @@ Deleting transactional `sql_write_operations` persistence directly invalidates a
 | --- | --- | --- | --- |
 | `test/query/scenario-a-oltp-review-witnesses.test.js` (:146-159, :363-501, :774) | `physical-scenario-a-review-repair` (open, sealed at `8e6e2d410`) | Review Witness 2 asserts 32+3 `sql_write_operations` `upsert_batch` mutations; Review Witness 5 (3B) asserts `commitSettled === false` while `sql_write_operations` is held (:437-438), 35/37 persisted rows, and `pendingWriteOperationRecords`; Review Witness 7 (:774) expects `{tableName: 'sql_write_operations', operation: 'upsert_batch', purpose: 'bookkeeping'}` in classified list. | Update witnesses to assert zero transactional `sql_write_operations` mutations and non-blocking COMMIT/ROLLBACK; **preserve all `logs-p1` zero-amplification assertions and negative control in Witness 7 untouched**. Record supersession finding. |
 | `test/query/scenario-a-transaction-coordination-fast-path.test.js` (:132-151, :1595-1646) | `scenario-a-transaction-coordination-fast-path` (closed, sealed at `4dc6db6b9`) | Asserts 1 `upsert_batch` on `sql_write_operations` at freeze (:143-151) and Review Witness 2 asserts 32+3 `upsert_batch` -> 35 rows (:1595-1646). | **R09 supersession** recorded in A2 log; closed Quest untouched. Update assertions to expect 0 `sql_write_operations` mutations while preserving no-ACTIVE-participant-row, no-CAS-readback, telemetry, and conflict controls. |
-| `scripts/checks/scenario-a-transaction-coordination-fast-path-guard.js` (:205-206, :365-371) | `scenario-a-transaction-coordination-fast-path` (closed, sealed at `4dc6db6b9`) | `MSG_WRITE_OP_ONCE` / `assert.equal(writeOpMutations.length, ONE, MSG_WRITE_OP_ONCE)` (:370 — already failing on HEAD `30842fd82` since `bf6013255` buffered to freeze). | **R09 supersession** recorded in A2 log (same pattern as lines 196-200 and 282-284 already in that guard); update to assert `ZERO` `sql_write_operations` mutations. |
+| `scripts/checks/scenario-a-transaction-coordination-fast-path-guard.js` (:205-206, :365-371) | `scenario-a-transaction-coordination-fast-path` (closed, sealed at `4dc6db6b9`) | `MSG_WRITE_OP_ONCE` / `assert.equal(writeOpMutations.length, ONE, MSG_WRITE_OP_ONCE)` (:370 - already failing on HEAD `30842fd82` since `bf6013255` buffered to freeze). | **R09 supersession** recorded in A2 log (same pattern as lines 196-200 and 282-284 already in that guard); update to assert `ZERO` `sql_write_operations` mutations. |
 | `src/diagnostics/transaction-telemetry-collection.js` (:167) + `test/bootstrap/transaction-telemetry-production-baseline.js` (:52, :84, :94, :121, :150, `promiseCreations`) | `transaction-path-telemetry-export` (open, sealed at `86d4d392b`) | `TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME` becomes unproduced, which violates `catalogue-rule` W9 (`metadataPersistMs.statementOutcome: NOT_DRIVEN`) in `test/diagnostics/transaction-telemetry-export-witnesses.js`; baseline pins `sql_write_operations` row in 4 scenarios + `statementOutcome: 1` (consumed by `transaction-telemetry-production-defaults.test.js` and `tx-metadata-pgwire-and-result-representation.test.js:391-393`). | **R09 supersession** (see Open Question Q1): remove unproduced `STATEMENT_OUTCOME` from `TRANSACTION_METADATA_PERSIST_PURPOSE` (per `catalogue-rule` and `telemetry-unproduced-field-removal` precedent) and regenerate/update `transaction-telemetry-production-baseline.js` (and `raw-observation-transaction-telemetry.js:71` if needed). |
 | `test/query/transaction-redundant-progress-writes.test.js` (:328-337) | `transaction-redundant-progress-writes` (open, sealed at `e30b927da`) | Asserts `statementOutcome: 1` and `commitFacts.mutations.length === 6` (becomes 5). **Note:** Its sealed probe `scripts/checks/transaction-redundant-progress-writes-guard.js` and `test/query/transaction-progress-write-witness-support.js` are **NOT touched** and remain green (`metric 0`). | **R09 supersession** recorded in A2 log; update lines 328-337 for 5 mutations (and removed `statementOutcome` per Q1). |
 | `test/query/transaction-participant-set-authority.test.js` (:742) | TX1 / `transaction-redundant-progress-writes` | Line 742 asserts `gateway.rows('sql_write_operations')[0].status === 'SUCCEEDED'`. | Update line 742 to assert `gateway.rows('sql_write_operations').length === 0`, keeping the `COMMITTED` overlap assertion (:743-748) intact. |

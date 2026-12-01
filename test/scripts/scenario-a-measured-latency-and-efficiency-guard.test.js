@@ -21,9 +21,8 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const GUARD = path.join(REPO_ROOT, 'scripts', 'checks',
   'scenario-a-measured-latency-and-efficiency-guard.js');
-const REMOVAL_A_PRELOAD = path.join(REPO_ROOT, 'solve', 'quests',
-  'transaction-redundant-progress-writes', 'evidence',
-  'simulate-removal-a.mjs');
+const REMOVAL_A_PRELOAD = path.join(REPO_ROOT, 'test', 'scripts',
+  'fixtures', 'simulate-removal-a.mjs');
 const ROWS = Object.freeze(['new-order-sequential-rounds',
   'payment-sequential-rounds', 'proposals-per-transaction']);
 const NUMBER_LINE = /^\d+$/u;

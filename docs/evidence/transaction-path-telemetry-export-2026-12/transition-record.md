@@ -1,3 +1,9 @@
+---
+audience: evidence
+recorded: 2026-12-01
+quest: transaction-path-telemetry-export
+---
+
 # Transition record: transaction-path-telemetry-export
 
 The shape as implemented and reconciled at `6339d2b19` (stage 6 rulings 211/240/247 plus

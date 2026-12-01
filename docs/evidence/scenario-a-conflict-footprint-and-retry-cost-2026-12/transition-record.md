@@ -1,3 +1,9 @@
+---
+audience: evidence
+recorded: 2026-12-01
+quest: scenario-a-conflict-footprint-and-retry-cost
+---
+
 # Transition Record - `scenario-a-conflict-footprint-and-retry-cost` (A5C)
 
 - **Quest**: `scenario-a-conflict-footprint-and-retry-cost` (Epic: `scenario-a-sustained-throughput-and-latency`)

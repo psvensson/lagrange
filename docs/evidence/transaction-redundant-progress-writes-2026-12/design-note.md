@@ -1,3 +1,9 @@
+---
+audience: evidence
+recorded: 2026-12-01
+quest: transaction-redundant-progress-writes
+---
+
 # Design note: remove the ACTIVE participant row from the transaction path
 
 Quest `transaction-redundant-progress-writes`, stage 0b (no `src` change). Template:

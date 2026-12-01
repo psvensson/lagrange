@@ -11,7 +11,7 @@
 // affected, and only for ACTIVE records; generic workflows keep their
 // persistence. Adapted from the design reviewer's SIM_A=a1 preload
 // (lab/td-design-review/preload-sim.mjs, not edited).
-const srcUrl = new URL('../../../../src/', import.meta.url);
+const srcUrl = new URL('../../../src/', import.meta.url);
 const {DistributedTransactionCoordinator} = await import(
   new URL('query/distributed/distributed-transaction-coordinator.js', srcUrl).href);
 

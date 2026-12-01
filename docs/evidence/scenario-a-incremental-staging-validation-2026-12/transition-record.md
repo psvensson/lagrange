@@ -1,4 +1,10 @@
-# Transition Record — `scenario-a-incremental-staging-validation` (A5S)
+---
+audience: evidence
+recorded: 2026-12-01
+quest: scenario-a-incremental-staging-validation
+---
+
+# Transition Record - `scenario-a-incremental-staging-validation` (A5S)
 
 - **Quest**: `scenario-a-incremental-staging-validation` (Epic: `scenario-a-sustained-throughput-and-latency`)
 - **Worktree / Base HEAD**: `/mnt/data/peter/projects/.worktrees/scenario-a-a5s-staging-20261201` (`work/scenario-a-a5s-staging-20261201`, HEAD `30842fd826ac7b8dd9d3f21918e2fe87cda6e233`)
@@ -77,7 +83,7 @@ Source inspection and measuring witnesses at `30842fd82` confirm both components
 - Predicate proof for advancing staging validation from `fromGen` to `toGen` (M1 + M2):
   1. Entry guard (M2): `!session || !Number.isSafeInteger(fromGen) || !Number.isSafeInteger(toGen) || toGen < fromGen` returns `false`.
   2. Schema currency: `isSessionSchemaCurrent(service, session)` holds (table `schemaVersion === session.schemaVersionBase`), and if `schemaVer !== null && session.lastValidatedSchemaVersion !== null`, `schemaVer === session.lastValidatedSchemaVersion`.
-  3. Read-dependency base guard (M1): whenever `session.generationBase !== toGen`, if `session.hasUnscopedRead === true` return `false`; if `(session.readKeyCount ?? 0) > 0`, let `readBase = Number.isSafeInteger(session.generationBase) ? Math.min(fromGen, session.generationBase) : fromGen` and require `areIntermediateGenerationsScoped(service, readBase, toGen)` and `hasUnmodifiedRowKeySetSince(service, readBase, session.readRowKeys)` — even when `toGen === fromGen` after a prior replayed read advanced `lastValidatedGeneration` above `generationBase`.
+  3. Read-dependency base guard (M1): whenever `session.generationBase !== toGen`, if `session.hasUnscopedRead === true` return `false`; if `(session.readKeyCount ?? 0) > 0`, let `readBase = Number.isSafeInteger(session.generationBase) ? Math.min(fromGen, session.generationBase) : fromGen` and require `areIntermediateGenerationsScoped(service, readBase, toGen)` and `hasUnmodifiedRowKeySetSince(service, readBase, session.readRowKeys)` - even when `toGen === fromGen` after a prior replayed read advanced `lastValidatedGeneration` above `generationBase`.
   4. If `toGen === fromGen` (and read dependencies passed above), return `true`.
   5. Otherwise (`toGen > fromGen`): require `isRowKeyConcurrencyEnabled(service)`, `session.hasUnscopedWrite !== true`, `session.stagedLockClaims?.hasUnscopedWrite !== true`, `areIntermediateGenerationsScoped(service, fromGen, toGen)`, and `hasUnmodifiedRowKeySetSince(service, fromGen, ...)` for both `session.touchedRowKeys` and `session.stagedLockClaims?.rowKeys`.
 - Note on newly staged write key: `stageWrite` calls `checkAndRecordSessionRowKey` before `validateAndCommitStagedOperation`, so the incoming write's row key is already in `session.touchedRowKeys`. Checking `session.touchedRowKeys` therefore conservatively forces full replay if the incoming row key itself was committed above `fromGen`, while allowing direct validation when intermediate commits touched only keys outside `session.touchedRowKeys ∪ stagedLockClaims.rowKeys ∪ readRowKeys`.
@@ -153,7 +159,7 @@ Phase 2 (implemented after `subagent:532ba7c0-98df-48d2-9ae1-27fc153ea389` `APPR
 
 ## 7. Design Review Decisions (`subagent:532ba7c0-98df-48d2-9ae1-27fc153ea389`)
 
-1. **Q1 (`canFastReplay` in `replayStagedOperations`)**: Approved — uses `currentSchema === session.lastValidatedSchemaVersion && Array.isArray(session.compiledOperations) && canAdvanceSessionValidation(...)`; `executeReplayedSessionRead` passes `validationState` into `validateOverReplay`.
-2. **Q2 (Counters & R09 supersession)**: Approved — `directStatementExecutions += 1` on all direct non-replay runs (`validateDirectDisjointWrite`, `disjointDirectReads`, `emptyReadDirectExecutions`); `avoidedReplayOperations += session.operations.length` on successful `validateDirectDisjointWrite` and `STAT_DISJOINT_DIRECT_READS` (not `STAT_EMPTY_READ_DIRECT`); R09 supersession recorded in `log.ndjson`.
-3. **Q3 (Advancing validation state on reads)**: Approved — single `readValidationState(service.db)` threaded through `readInSession`; advances `lastValidatedGeneration` & `lastValidatedSchemaVersion` only on successful `STAT_DISJOINT_DIRECT_READS` (never `STAT_EMPTY_READ_DIRECT`) or successful `executeReplayedSessionRead`. Never mutates `session.generationBase`.
+1. **Q1 (`canFastReplay` in `replayStagedOperations`)**: Approved - uses `currentSchema === session.lastValidatedSchemaVersion && Array.isArray(session.compiledOperations) && canAdvanceSessionValidation(...)`; `executeReplayedSessionRead` passes `validationState` into `validateOverReplay`.
+2. **Q2 (Counters & R09 supersession)**: Approved - `directStatementExecutions += 1` on all direct non-replay runs (`validateDirectDisjointWrite`, `disjointDirectReads`, `emptyReadDirectExecutions`); `avoidedReplayOperations += session.operations.length` on successful `validateDirectDisjointWrite` and `STAT_DISJOINT_DIRECT_READS` (not `STAT_EMPTY_READ_DIRECT`); R09 supersession recorded in `log.ndjson`.
+3. **Q3 (Advancing validation state on reads)**: Approved - single `readValidationState(service.db)` threaded through `readInSession`; advances `lastValidatedGeneration` & `lastValidatedSchemaVersion` only on successful `STAT_DISJOINT_DIRECT_READS` (never `STAT_EMPTY_READ_DIRECT`) or successful `executeReplayedSessionRead`. Never mutates `session.generationBase`.
 4. **M1–M6**: All applied (M1 `readBase = Math.min(fromGen, session.generationBase)`, M2 safe-integer entry guard + §2.7 prose fix, M3 shard metadata scope amendment + refresh, M4/M5 file-size and unused-export ratchets, M6 negative controls and new-counter assertions).

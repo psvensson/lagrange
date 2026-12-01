@@ -1,3 +1,9 @@
+---
+audience: evidence
+recorded: 2026-12-01
+quest: transaction-redundant-progress-writes
+---
+
 # Reader census: participant rows and the coordinator transaction status
 
 > **Stage 0b scope note (2026-11-28).** The lead ruled that only removal **(a)**, the
