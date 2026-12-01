@@ -35,6 +35,7 @@ quests:
   - lab-readiness-by-dependency-graph
   - candidate-review-evidence-binding
   - retry-outcome-release-acceptance
+  - release-installed-artifact-journey
 authorizes:
   - scripts
   - test
@@ -43,6 +44,12 @@ authorizes:
   - docs
   - data
   - solve/epics
+  - solve/specs
+  - solve/quests
+  - Dockerfile
+  - charts
+  - src/cli/cli-constants.js
+  - src/constants/entrypoint.js
   - README.md
   - RELEASE.md
   - CHANGELOG.md
@@ -53,6 +60,17 @@ authorizes:
 ---
 
 # Apparatus and release consolidation
+
+## 0.4.3 installed artifact follow-up (2026-12-01)
+
+The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
+adds `release-installed-artifact-journey`, reusing the existing packaging
+and release owners. Adopt proof-economy PR #243 separately; preserve its
+changes, existing sealed budgets, prior release-pipeline-dry-run and
+proof identity contracts. No new scripts/workflows, no tag or registry
+mutation authorized. Both npm tarball and Docker image need useful real
+consumer journey proof before first public release mutation; post-publish
+verify immutable registry artifacts. No claim of full production readiness.
 
 ## Adversarial reconciliation (2026-10-10)
 

@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-ab-live-campaign-spend-custody",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Ensure the actual canonical Scenario A and Scenario B GCP provisioning and campaign execution paths enforce an operator-approved, exact-candidate and manifest-bound spend/lifetime/attempt envelope before any billable mutation, including a real seven-node primary profile and separate stages. Reuse Q4 and the existing GCP lifetime owner; prove actual pre-call refusal, bounded partial creation and verified scoped cleanup.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-ab-live-campaign-spend-custody/evidence/receipt.json",
+      "requiredReceipts": [
+        "actual-entrypoint-refusal-before-mutation",
+        "candidate-manifest-and-stage-bound-approval",
+        "whole-campaign-vm-hour-and-attempt-accounting",
+        "provider-expiry-and-partial-creation-cleanup",
+        "dry-run-real-topology-and-pricing",
+        "independent-spend-custody-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "proposal-and-authority",
+      "statement": "Unsealed planning record only. Reconcile actual main and worktree contents; preserve existing accepted work, terminal records and sealed predicates. Establish genuine measuring red using existing evidence owners before start; missing receipt is non-measuring. No fabricated proof, assignment, closure, spend or release authority."
+    },
+    {
+      "id": "canonical-path",
+      "statement": "ES6 only, one canonical semantic and proof owner, no legacy/fallback execution, second benchmark runner, synthetic results or competing stores. One integration coordinator, one writer per interaction, independent design/review, current applicable gates. Reuse new testing-economy mechanisms only once actually implemented and proven; do not bypass current gates."
+    },
+    {
+      "id": "scope-and-evidence",
+      "statement": "Separate bounded repair, lab correctness, paid research/capacity, public comparative claim and release acceptance. Retain original observations, failures and explicit unavailability. No numerical target is a license to weaken durability, correctness, sample sufficiency, cost authority or evidence admission. No cloud creation, billable retry, tag or registry mutation from this planning record."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing Q4 scenario-b-seven-node-budget-preflight.js, comparative-benchmark-campaign-manifest.js, docs/benchmarks/cloud/provision-gcp.sh and run-comparative-benchmarks.mjs, existing GCPProvisioner/lifetime/cleanup owners; comparison owner and local GCP operator. Dependencies: Offline investigation parallel with B-R1/R2/R3; reconcile both branches and actual Q4 sealed scope. Required before either scenario uses new approved cloud tranche; no provider creation in this Quest."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "At B checkpoint budget builder appears in dry-run path and evaluateSevenNodeCampaignSpendAdmission is not established at actual VM-creation boundary. A standalone tested function is not enforcement. Bind exact product/harness SHA and artifact, stage ID, campaign/manifest/plan digest, actual role topology, region, machine, valid price/quota, max VM-hours/USD/lifetime/attempts, expiry and named operator approval. Recompute plan/digest from authoritative bytes, reject mutated plans; aggregate budget counts all arms/failed attempts/setup/load/warmup/drain/teardown, not just per-VM maxRunDuration. Read-only quota/price verification may occur before approval; no firewall/VM/disk/registry mutation or auto-retry without valid authority. Verify effective DELETE expiry and disk autoDelete; exact project/zone resource identities, cleanup of partial allocations with unrelated resources preserved, stop on closure failure. Refresh old P1/P2 estimates and digest after workload/source changes; do not reuse old approval or pretend planning cost is billed cost."
+    },
+    {
+      "id": "integration-handoff",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md for staged dependency, current source pins, lab/cloud/cost, presentation and release boundaries. Preserve prior acceptance."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

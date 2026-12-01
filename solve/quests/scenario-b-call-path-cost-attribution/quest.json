@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-call-path-cost-attribution",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Measure the actual fixed and variable cost of native Scenario B service/Call Cell execution and remove proven redundant work through existing runtime, storage, routing, reduction and telemetry owners, reusing Scenario A performance infrastructure. Preserve correctness, recovery obligations, trace fidelity and bounded concurrency; qualify the composed public path on physical lab before a paid pilot.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-call-path-cost-attribution/evidence/receipt.json",
+      "requiredReceipts": [
+        "per-call-critical-path-and-replicated-work-census",
+        "actual-native-runtime-and-queue-attribution",
+        "bounded-removal-of-proven-waste",
+        "authority-recovery-and-shared-runtime-regression",
+        "exact-candidate-physical-lab-journey",
+        "independent-causal-performance-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "proposal-and-authority",
+      "statement": "Unsealed planning record only. Reconcile actual main and worktree contents; preserve existing accepted work, terminal records and sealed predicates. Establish genuine measuring red using existing evidence owners before start; missing receipt is non-measuring. No fabricated proof, assignment, closure, spend or release authority."
+    },
+    {
+      "id": "canonical-path",
+      "statement": "ES6 only, one canonical semantic and proof owner, no legacy/fallback execution, second benchmark runner, synthetic results or competing stores. One integration coordinator, one writer per interaction, independent design/review, current applicable gates. Reuse new testing-economy mechanisms only once actually implemented and proven; do not bypass current gates."
+    },
+    {
+      "id": "scope-and-evidence",
+      "statement": "Separate bounded repair, lab correctness, paid research/capacity, public comparative claim and release acceptance. Retain original observations, failures and explicit unavailability. No numerical target is a license to weaken durability, correctness, sample sufficiency, cost authority or evidence admission. No cloud creation, billable retry, tag or registry mutation from this planning record."
+    },
+    {
+      "id": "owner-and-sequence",
+      "statement": "Owner: Existing Q1/Q3 native call/reduction/activation/placement owners, shared A1/A2/A3/A6 transaction and Raft diagnostics and scheduling owners, and canonical lab runner. Reuse published main's transaction telemetry, deferred registration, footprint/staging fixes, bounded warm WASI pool and existing Raft durability census. Dependencies: Read-only profiling parallel with B-R1/B-R2. One writer per shared runtime/partition/telemetry boundary. Implement only proven bottlenecks; integrate after contract handshake. Lab before Q5."
+    },
+    {
+      "id": "work-and-acceptance",
+      "statement": "Retained Q3 8/8 at 1 offered/s, one worker: 3.498s local-only, 12.896s fan-out, 41.711s wide, 132.406s drain; formation395.785s with420s research allowance. Scope only correctness, not capacity. Count actual route/catalog/lease/authorization/slot queue/start/WASM/partition read/reduction/serialization/transport/replicated metadata and sync costs and their overlap, CPU/ELU, bytes and per-call scaling. Use A6 counters; 96.2% empty Ready proportion is a lead, not causal CPU proof. Check shared A3 participant BEGIN and A6 scheduling opportunities with their owners only if material to B or needed for a sound A run; do not make all Wave 3 a dependency. Investigate call_cell_reduce_slots/results, call_activation_leases and other replicated operations by reader/authority census, never remove required durable obligations or weaken reads. Measure warm slots and allocation, bounded local batching, request-wide limits and actual descendant overlap. Preserve exact-source proof; 3-host strict formation failure stays visible (no deadline inflation masquerading as pass), diagnostic research allowance separate. If performance is poor, use low-rate diagnostic preflight and decide before saturating; no arbitrary win threshold."
+    },
+    {
+      "id": "integration-handoff",
+      "statement": "Read solve/specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md for staged dependency, current source pins, lab/cloud/cost, presentation and release boundaries. Preserve prior acceptance."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}
