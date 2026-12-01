@@ -77,8 +77,7 @@ const REPO_ROOT = path.resolve(
 );
 const LAB_QUALIFICATION_EVIDENCE_PATH = path.join(
   REPO_ROOT,
-  'solve/quests/scenario-b-native-public-path-lab-proof/evidence/' +
-    'lab-3node-public-path-qualification.json',
+  'data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json',
 );
 const SHA256_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 const HEX_64_PATTERN = /^[0-9a-f]{64}$/u;

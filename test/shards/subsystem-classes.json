@@ -28,7 +28,7 @@
   "censusSize": 2910,
   "digest": "fnv1a32-5138f973",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-87ce9d1a",
+  "observationDigest": "fnv1a32-d2b37307",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -11279,6 +11279,7 @@
     "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": {
       "files": [
         "Dockerfile",
+        "data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
