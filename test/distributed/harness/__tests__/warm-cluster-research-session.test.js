@@ -1205,6 +1205,8 @@ describe('warm-cluster research session loop', () => {
           req.executionElapsedMs = (isNewOrder ? 50 : 30) * (fast ? 0.5 : 1);
           const att = req.attempts[0];
           att.serverConnectionId = req.serverConnectionId;
+          att.sessionId = isNewOrder ? 'uuid-sess-worker-1' : 'uuid-sess-worker-2';
+          att.transactionId = `tx-${trialIndex * 100 + 2 + idx}`;
           att.writeStatementCount = isNewOrder ? 13 : 4;
           att.readStatementCount = isNewOrder ? 11 : 0;
         });

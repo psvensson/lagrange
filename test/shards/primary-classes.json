@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2524,
+    "unit": 2525,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-a4a5d5b4",
+  "censusSize": 2907,
+  "digest": "fnv1a32-98a1e06f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1032,6 +1032,7 @@
     "test/distributed/harness/__tests__/publication-evidence-open-membership.test.js": "unit",
     "test/distributed/harness/__tests__/publication-evidence-replay.test.js": "unit",
     "test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js": "unit",
+    "test/distributed/harness/__tests__/raw-observation-transaction-telemetry.test.js": "unit",
     "test/distributed/harness/__tests__/readiness-summary-and-history-accounting.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-cleanup.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-dataset.test.js": "unit",

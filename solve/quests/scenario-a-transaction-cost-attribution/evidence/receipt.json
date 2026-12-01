@@ -1,0 +1,65 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-a-transaction-cost-attribution",
+  "status": "fail",
+  "testFileDigests": {
+    "test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js": "eaffb99291c4dcc2310014da5a84ad77e447389f0e4c8b86e9b09409e442352f",
+    "test/distributed/harness/__tests__/raw-observation-transaction-telemetry.test.js": "88678bfc33b3ec50acbebb373473550dc6fecd84f228c72550d1de4d77b4c6cf"
+  },
+  "generatedAt": "2026-12-01T06:49:53.850Z",
+  "receipts": [
+    {
+      "id": "canonical-workload-and-exact-attempt-join",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^canonical-workload-and-exact-attempt-join: .*$\" test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js",
+      "detail": "Single-path exact transactionId join: only unique direct transactionId identity matches join as exact and enter attribution sums; positional/count-heuristic ID-absent attempts and duplicate server transactionIds classify as ambiguous; wire transactionId positive controls (with and without client counts) and identity-contradiction negative control remain intact",
+      "testFile": "test/distributed/harness/__tests__/raw-observation-transaction-telemetry-join.test.js"
+    },
+    {
+      "id": "resource-diagnostics-typed-unavailability",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^resource-diagnostics-typed-unavailability: .*$\" test/distributed/harness/__tests__/raw-observation-transaction-telemetry.test.js",
+      "detail": "Node resource-diagnostics fetch failures (thrown transport error, HTTP 404/503, timeout, malformed payload) produce explicit typed unavailable outcomes across pre/post window capture, run-record validation, trial summaries (never substituting follower metrics for an unavailable coordinator), and strategy aggregation while healthy 200 responses retain measured metrics",
+      "testFile": "test/distributed/harness/__tests__/raw-observation-transaction-telemetry.test.js"
+    },
+    {
+      "id": "per-class-critical-path-and-replicated-work-census",
+      "passed": false,
+      "command": "node scripts/quest-evidence/scenario-a-transaction-cost-attribution.js --not-yet-measured per-class-critical-path-and-replicated-work-census",
+      "detail": "not yet measured: Requires live 5-class Scenario A baseline run plus missing participant-side RPC service spans/target-leader identity, per-table metadata mutation counts, and per-transaction CDC fanout telemetry",
+      "failure": "per-class-critical-path-and-replicated-work-census: not yet measured (Requires live 5-class Scenario A baseline run plus missing participant-side RPC service spans/target-leader identity, per-table metadata mutation counts, and per-transaction CDC fanout telemetry)\n",
+      "testFile": null
+    },
+    {
+      "id": "actual-rpc-fsync-and-replay-counters",
+      "passed": false,
+      "command": "node scripts/quest-evidence/scenario-a-transaction-cost-attribution.js --not-yet-measured actual-rpc-fsync-and-replay-counters",
+      "detail": "not yet measured: Requires exporting Raft getDurableSyncStats through node diagnostics, separating/exporting SQLite stage/prepare/apply execution counts (and fixing fastReplayedOperations), and measuring under real multi-node execution",
+      "failure": "actual-rpc-fsync-and-replay-counters: not yet measured (Requires exporting Raft getDurableSyncStats through node diagnostics, separating/exporting SQLite stage/prepare/apply execution counts (and fixing fastReplayedOperations), and measuring under real multi-node execution)\n",
+      "testFile": null
+    },
+    {
+      "id": "instrumentation-cost-and-outcome-accounting",
+      "passed": false,
+      "command": "node scripts/quest-evidence/scenario-a-transaction-cost-attribution.js --not-yet-measured instrumentation-cost-and-outcome-accounting",
+      "detail": "not yet measured: Requires paired identical-workload lab/warm-cluster measurement comparing lightweight aggregate counters against bounded detailed sampling without disabling audit/accounting",
+      "failure": "instrumentation-cost-and-outcome-accounting: not yet measured (Requires paired identical-workload lab/warm-cluster measurement comparing lightweight aggregate counters against bounded detailed sampling without disabling audit/accounting)\n",
+      "testFile": null
+    },
+    {
+      "id": "low-load-and-concurrency-baseline",
+      "passed": false,
+      "command": "node scripts/quest-evidence/scenario-a-transaction-cost-attribution.js --not-yet-measured low-load-and-concurrency-baseline",
+      "detail": "not yet measured: Requires physical 3-host lab / warm-cluster baseline across low-load and concurrency points with exact wire transaction-ID joins (and resolution of deferred benchmark-oltp-attempt-capture.js stale-txId investigation after Scenario B Q3)",
+      "failure": "low-load-and-concurrency-baseline: not yet measured (Requires physical 3-host lab / warm-cluster baseline across low-load and concurrency points with exact wire transaction-ID joins (and resolution of deferred benchmark-oltp-attempt-capture.js stale-txId investigation after Scenario B Q3))\n",
+      "testFile": null
+    },
+    {
+      "id": "independent-attribution-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-a-transaction-cost-attribution.js --check-verification",
+      "detail": "An approving independent subagent verification recorded in log.ndjson newer than the last attempt",
+      "testFile": null
+    }
+  ]
+}

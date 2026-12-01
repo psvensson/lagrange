@@ -7,7 +7,7 @@
 import {OPERATION_OUTCOME} from './benchmark-operation-outcome.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
 import {
-  MapConstructor, arrayEvery, arrayFilter, arrayIncludes, arrayIsArray,
+  MapConstructor, arrayFilter, arrayIncludes, arrayIsArray,
   arrayMap, arrayPush, arraySome, mapGet, mapSet, numberIsFinite,
   objectKeys, stringIncludes, stringStartsWith, stringToLowerCase, stringTrim,
 } from './real-product-captured-intrinsics.js';
@@ -178,15 +178,6 @@ function nonEmptyStringOrNull(value) {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
-function resolveClientSessionKey(req, attempt) {
-  const sessionId = nonEmptyStringOrNull(attempt.sessionId || req.sessionId);
-  if (sessionId) return `session:${sessionId}`;
-  const connId = attempt.serverConnectionId ?? req.serverConnectionId;
-  if (connId !== undefined && connId !== null) return `conn:${connId}`;
-  if (req.workerId !== undefined && req.workerId !== null) return `worker:${req.workerId}`;
-  return null;
-}
-
 function isIssuedRequestWithAttempts(req) {
   if (!req || req.outcome === OPERATION_OUTCOME.UNISSUED) return false;
   return arrayIsArray(req.attempts) && req.attempts.length > 0;
@@ -225,7 +216,6 @@ function buildSingleAttemptCandidate(req, attempt, attemptIndex, catalog) {
     isFinalAttempt,
     transactionId,
     sessionId,
-    sessionGroupKey: resolveClientSessionKey(req, attempt),
     operationKind: req.operationKind || null,
     expectedOutcome: resolveAttemptExpectedOutcome(req, attempt, isFinalAttempt),
     writeCount: counts.writeCount,
@@ -255,12 +245,6 @@ function compareServerSamplesOrder(a, b) {
   const startDiff = (a?.startedAtMonotonicMs ?? 0) - (b?.startedAtMonotonicMs ?? 0);
   if (startDiff !== 0) return startDiff;
   return (a?.completionSequence ?? 0) - (b?.completionSequence ?? 0);
-}
-
-function compareCandidateOrder(a, b) {
-  const startDiff = a.startedMs - b.startedMs;
-  if (startDiff !== 0) return startDiff;
-  return a.attemptIndex - b.attemptIndex;
 }
 
 function matchesHeuristicKindCounts(operationKind, w, r) {
@@ -315,28 +299,21 @@ function hasConflictingIdentity(candidate, sample) {
   });
 }
 
+function hasMatchingTransactionId(candidate, sample) {
+  const expected = candidate.transactionId;
+  const observed = nonEmptyStringOrNull(sample.identity?.transactionId);
+  return expected !== null && observed !== null && expected === observed;
+}
+
 function isCompatibleAttemptSample(candidate, sample) {
   if (!candidate || !sample) return false;
   if (hasConflictingIdentity(candidate, sample)) return false;
   if (sample.outcome !== candidate.expectedOutcome) return false;
+  if (!candidate.hasCounts && hasMatchingTransactionId(candidate, sample)) return true;
   if (candidate.expectedOutcome === COMMITTED_SERVER_OUTCOME) {
     return doesSampleMatchOperationKind(candidate, sample);
   }
   return doesRolledBackSampleMatchCandidate(candidate, sample);
-}
-
-function alignGroupToTrailingSamples(candidates, sampleIndices, sortedSamples) {
-  const m = candidates.length;
-  const n = sampleIndices.length;
-  if (m === 0 || n < m) return [];
-  const offset = n - m;
-  const pairs = [];
-  for (let i = 0; i < m; i += 1) {
-    const cand = candidates[i];
-    const sampleIdx = sampleIndices[offset + i];
-    arrayPush(pairs, {cand, sampleIdx, sample: sortedSamples[sampleIdx]});
-  }
-  return pairs;
 }
 
 function addRecordWarmupTxIds(rec, warmupTxIds) {
@@ -369,6 +346,23 @@ function assignJoinedPair(cand, sampleIdx, sample, usedSamples, joinedByAttemptK
   mapSet(joinedByAttemptKey, cand.attemptKey, sample);
 }
 
+function indexUniqueNonWarmupSamplesByTxId(sortedSamples, warmupSampleIndices) {
+  const byTxId = new MapConstructor();
+  const duplicateTxIds = new Set();
+  sortedSamples.forEach((sample, idx) => {
+    if (warmupSampleIndices.has(idx)) return;
+    const txId = nonEmptyStringOrNull(sample?.identity?.transactionId);
+    if (!txId) return;
+    if (mapGet(byTxId, txId) === undefined && !duplicateTxIds.has(txId)) {
+      mapSet(byTxId, txId, idx);
+    } else {
+      byTxId.delete(txId);
+      duplicateTxIds.add(txId);
+    }
+  });
+  return byTxId;
+}
+
 function matchByDirectTransactionId(
   candidates,
   sortedSamples,
@@ -376,14 +370,7 @@ function matchByDirectTransactionId(
   warmupSampleIndices,
   joinedByAttemptKey,
 ) {
-  const byTxId = new MapConstructor();
-  sortedSamples.forEach((sample, idx) => {
-    if (warmupSampleIndices.has(idx)) return;
-    const txId = sample?.identity?.transactionId;
-    if (typeof txId === 'string' && txId !== '' && mapGet(byTxId, txId) === undefined) {
-      mapSet(byTxId, txId, idx);
-    }
-  });
+  const byTxId = indexUniqueNonWarmupSamplesByTxId(sortedSamples, warmupSampleIndices);
   for (const cand of candidates) {
     if (!cand.transactionId) continue;
     const sampleIdx = mapGet(byTxId, cand.transactionId);
@@ -391,139 +378,6 @@ function matchByDirectTransactionId(
     const sample = sortedSamples[sampleIdx];
     if (isCompatibleAttemptSample(cand, sample)) {
       assignJoinedPair(cand, sampleIdx, sample, usedSamples, joinedByAttemptKey);
-    }
-  }
-}
-
-function groupUnmatchedCandidatesByKey(candidates, joinedByAttemptKey, keyOf) {
-  const groups = new MapConstructor();
-  for (const cand of candidates) {
-    if (mapGet(joinedByAttemptKey, cand.attemptKey) !== undefined) continue;
-    const key = keyOf(cand);
-    if (!key) continue;
-    const list = mapGet(groups, key) ?? [];
-    arrayPush(list, cand);
-    mapSet(groups, key, list);
-  }
-  for (const list of groups.values()) {
-    arraySort(list, compareCandidateOrder);
-  }
-  return groups;
-}
-
-function groupUnmatchedSamplesBySession(sortedSamples, usedSamples, warmupSampleIndices) {
-  const groups = new MapConstructor();
-  sortedSamples.forEach((sample, idx) => {
-    if (usedSamples.has(idx) || warmupSampleIndices.has(idx)) return;
-    const sessionId = sample?.identity?.sessionId || 'default';
-    const list = mapGet(groups, sessionId) ?? [];
-    arrayPush(list, idx);
-    mapSet(groups, sessionId, list);
-  });
-  return groups;
-}
-
-function buildCompatibleSessionAlignment(candList, sampleIdxList, sortedSamples) {
-  if (!sampleIdxList || sampleIdxList.length < candList.length) return null;
-  const pairs = alignGroupToTrailingSamples(candList, sampleIdxList, sortedSamples);
-  if (pairs.length !== candList.length) return null;
-  if (!arrayEvery(pairs, (p) => isCompatibleAttemptSample(p.cand, p.sample))) return null;
-  const exactLengthBonus = sampleIdxList.length === candList.length ? 5 : 0;
-  return {
-    score: pairs.length * 10 + exactLengthBonus,
-    pairs,
-  };
-}
-
-function matchByExactSessionId(
-  candidates,
-  sortedSamples,
-  usedSamples,
-  warmupSampleIndices,
-  joinedByAttemptKey,
-) {
-  const clientGroups = groupUnmatchedCandidatesByKey(
-    candidates,
-    joinedByAttemptKey,
-    (cand) => cand.sessionId,
-  );
-  if (clientGroups.size === 0) return;
-  const serverGroups = groupUnmatchedSamplesBySession(
-    sortedSamples,
-    usedSamples,
-    warmupSampleIndices,
-  );
-  for (const [sessionId, candList] of clientGroups.entries()) {
-    const sampleIdxList = mapGet(serverGroups, sessionId);
-    const aligned = buildCompatibleSessionAlignment(candList, sampleIdxList, sortedSamples);
-    if (!aligned) continue;
-    for (const {cand, sampleIdx, sample} of aligned.pairs) {
-      assignJoinedPair(cand, sampleIdx, sample, usedSamples, joinedByAttemptKey);
-    }
-  }
-}
-
-function isUniquelyBestPairing(candidatePairing, availablePairings) {
-  for (const other of availablePairings) {
-    if (other === candidatePairing) continue;
-    const sharesSide = other.clientKey === candidatePairing.clientKey ||
-      other.serverSessionId === candidatePairing.serverSessionId;
-    if (sharesSide && other.score >= candidatePairing.score) return false;
-  }
-  return true;
-}
-
-function collectCompatibleSessionPairings(clientGroups, serverGroups, sortedSamples) {
-  const pairings = [];
-  for (const [clientKey, candList] of clientGroups.entries()) {
-    for (const [serverSessionId, sampleIdxList] of serverGroups.entries()) {
-      const aligned = buildCompatibleSessionAlignment(candList, sampleIdxList, sortedSamples);
-      if (aligned) {
-        arrayPush(pairings, {clientKey, serverSessionId, ...aligned});
-      }
-    }
-  }
-  arraySort(pairings, (a, b) => b.score - a.score);
-  return pairings;
-}
-
-function matchByDeterministicSessionGroups(
-  candidates,
-  sortedSamples,
-  usedSamples,
-  warmupSampleIndices,
-  joinedByAttemptKey,
-) {
-  const clientGroups = groupUnmatchedCandidatesByKey(
-    candidates,
-    joinedByAttemptKey,
-    (cand) => cand.sessionGroupKey,
-  );
-  const serverGroups = groupUnmatchedSamplesBySession(
-    sortedSamples,
-    usedSamples,
-    warmupSampleIndices,
-  );
-  if (clientGroups.size === 0 || serverGroups.size === 0) return;
-  const pairings = collectCompatibleSessionPairings(clientGroups, serverGroups, sortedSamples);
-  const assignedClient = new Set();
-  const assignedServer = new Set();
-  let progress = true;
-  while (progress) {
-    progress = false;
-    const available = arrayFilter(
-      pairings,
-      (p) => !assignedClient.has(p.clientKey) && !assignedServer.has(p.serverSessionId),
-    );
-    for (const pairing of available) {
-      if (!isUniquelyBestPairing(pairing, available)) continue;
-      assignedClient.add(pairing.clientKey);
-      assignedServer.add(pairing.serverSessionId);
-      for (const {cand, sampleIdx, sample} of pairing.pairs) {
-        assignJoinedPair(cand, sampleIdx, sample, usedSamples, joinedByAttemptKey);
-      }
-      progress = true;
-      break;
     }
   }
 }
@@ -657,12 +511,6 @@ function joinClientRequestsToServerTelemetry(observations) {
   const joinedByAttemptKey = new MapConstructor();
 
   matchByDirectTransactionId(
-    candidates, sortedSamples, usedSamples, warmupSampleIndices, joinedByAttemptKey,
-  );
-  matchByExactSessionId(
-    candidates, sortedSamples, usedSamples, warmupSampleIndices, joinedByAttemptKey,
-  );
-  matchByDeterministicSessionGroups(
     candidates, sortedSamples, usedSamples, warmupSampleIndices, joinedByAttemptKey,
   );
   classifyRemainingUnmatchedCandidates(
@@ -860,6 +708,7 @@ function aggregateStrategyClientStatementsAndRetries(completedTrials) {
 export {
   AGGREGATION_METHOD_MEDIAN,
   COMMITTED_SERVER_OUTCOME,
+  JOIN_STATE,
   ROLLED_BACK_SERVER_OUTCOME,
   aggregateStrategyClientStatementsAndRetries,
   aggregateStrategyExecutionLatencyByKind,
