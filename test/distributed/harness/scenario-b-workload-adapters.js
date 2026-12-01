@@ -3,7 +3,9 @@ import {performance} from 'node:perf_hooks';
 import {compileScenarioBRiskDecisionService} from '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
 import {canonicalJson, deriveTenantPackageId, sha256Json} from '../../../src/control-plane/owners/service-install-catalog-contract.js';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
-import {arrayFilter, arrayMap, objectFreeze} from './real-product-captured-intrinsics.js';
+import {
+  arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze,
+} from './real-product-captured-intrinsics.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
 import {assertScenarioBProductRequestClean, toScenarioBProductRequestPayload} from './scenario-b-risk-dataset.js';
 import {
@@ -254,8 +256,9 @@ function assertCompiledDigests(meta, config, targetId) {
 }
 function extractFanOutStats(meta) {
   const grp = meta.bridgeTrace?.fanOutGroups?.[0] ?? null;
+  const rawMax = meta.fanOutMaxInFlight ?? grp?.maxConcurrentInFlight;
   return {
-    maxConcurrentInFlight: Number(meta.fanOutMaxInFlight ?? grp?.maxConcurrentInFlight ?? 1),
+    maxConcurrentInFlight: typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : 0,
     overlappingExecutionProven: Boolean(
       meta.overlappingExecutionProven ?? grp?.overlappingExecutionProven ?? false,
     ),
@@ -287,17 +290,78 @@ function validateColocatedServiceResponse(svcResponse, config, targetId) {
   return {meta, stageExecs, maxConcurrentInFlight, overlappingExecutionProven};
 }
 
-function toColocatedStageSpan(s, idx, defaultAccountId) {
-  const defaultSlot = idx === 0 ? 0 : (idx - 1);
-  return objectFreeze({
-    stageName: s.stageName, entityId: s.entityId ?? defaultAccountId,
-    slotIndex: Number.isInteger(s.slotIndex) ? s.slotIndex : defaultSlot,
+function toColocatedStageSpan(rawSpan) {
+  const s = rawSpan || {};
+  const endedAtMs = Number(s.endedAtMs ?? s.completedAtMs);
+  const completedAtMs = Number(s.completedAtMs ?? s.endedAtMs);
+  const base = {
+    stageName: s.stageName ?? null,
+    entityId: s.entityId ?? null,
     startedAtMs: Number(s.startedAtMs),
-    endedAtMs: Number(s.endedAtMs ?? s.completedAtMs),
-    completedAtMs: Number(s.completedAtMs ?? s.endedAtMs),
+    endedAtMs,
+    completedAtMs,
     childInvocationId: s.childInvocationId ?? null,
     pagesReadTotal: Number(s.pagesReadTotal ?? 1),
-  });
+  };
+  if (s.serviceName) base.serviceName = s.serviceName;
+  if (Number.isInteger(s.slotIndex)) base.slotIndex = s.slotIndex;
+  return objectFreeze(base);
+}
+
+function extractStageSpanBounds(span) {
+  const start = Number(span?.startedAtMs);
+  const end = Number(span?.endedAtMs ?? span?.completedAtMs);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+  return {start, end, slotIndex: Number.isInteger(span?.slotIndex) ? span.slotIndex : null};
+}
+
+function hasIdenticalBoundsSet(boundsList) {
+  if (boundsList.length < 2) return false;
+  const first = boundsList[0];
+  return arrayEvery(boundsList, (b) => b.start === first.start && b.end === first.end);
+}
+
+function hasUniformEntityIds(spans) {
+  const ids = arrayFilter(
+    arrayMap(spans, (s) => (typeof s?.entityId === 'string' ? s.entityId : '')),
+    (id) => id.length > 0,
+  );
+  return ids.length === spans.length && new Set(ids).size === 1;
+}
+
+function matchesOuterWindowBounds(boundsList, outerStart, outerEnd) {
+  if (!Number.isFinite(outerStart) || !Number.isFinite(outerEnd)) return false;
+  return arrayEvery(boundsList, (b) => b.start === outerStart && b.end === outerEnd);
+}
+
+function summarizeDownstreamBounds(downstream) {
+  let latestStart = -Infinity;
+  let earliestEnd = Infinity;
+  const slots = new Set();
+  for (let i = 0; i < downstream.length; i += 1) {
+    latestStart = Math.max(latestStart, downstream[i].start);
+    earliestEnd = Math.min(earliestEnd, downstream[i].end);
+    if (downstream[i].slotIndex !== null) slots.add(downstream[i].slotIndex);
+  }
+  return {latestStart, earliestEnd, slotCount: slots.size};
+}
+
+function hasGenuineOverlappingFanOutStageSpans(stageSpans, options = {}) {
+  if (!Array.isArray(stageSpans) || stageSpans.length < 4) return false;
+  const firstFour = stageSpans.slice(0, 4);
+  const allBounds = arrayMap(firstFour, extractStageSpanBounds);
+  if (arraySome(allBounds, (b) => b === null) || hasUniformEntityIds(firstFour)) return false;
+  const downstream = allBounds.slice(1, 4);
+  const {latestStart, earliestEnd, slotCount} = summarizeDownstreamBounds(downstream);
+  if (latestStart > earliestEnd) return false;
+  if (options.executionMode === SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE) {
+    return true;
+  }
+  if (slotCount < FANOUT_CONCURRENCY_WIDTH) return false;
+  if (hasIdenticalBoundsSet(allBounds) || hasIdenticalBoundsSet(downstream)) return false;
+  return !matchesOuterWindowBounds(
+    downstream, options.outerStartedAtMs, options.outerEndedAtMs,
+  );
 }
 
 function extractColocatedServiceNames(meta, stageExecs) {
@@ -322,8 +386,7 @@ function buildColocatedProvenanceOptions({
   overlappingExecutionProven, statementsExecuted, cleanReq,
   targetId, adapterId, preloadVerified,
 }) {
-  const stageSpans = arrayMap(stageExecs, (s, idx) =>
-    toColocatedStageSpan(s, idx, cleanReq.accountId));
+  const stageSpans = arrayMap(stageExecs, toColocatedStageSpan);
   const servicesInvoked = extractColocatedServiceNames(meta, stageExecs);
   const isConcurrentFanOut = svcResponse.actualGraphShape === 'fan-out' &&
     overlappingExecutionProven && maxConcurrentInFlight >= FANOUT_CONCURRENCY_WIDTH;
@@ -480,18 +543,50 @@ async function deployAndAwaitLagrangeHttpServices(executeSql, httpClients) {
   }
 }
 
-function buildLagrangeHttpServiceResponse(parsed, startedAtMs, endedAtMs, registration, req) {
-  const stageKeys = Object.keys(parsed.stageDigests || {});
-  const stageSpans = arrayMap(stageKeys, (stageName, idx) => objectFreeze({
-    stageName, serviceName: `${stageName}-risk`, entityId: req.accountId,
-    slotIndex: idx === 0 ? 0 : idx - 1,
-    startedAtMs, endedAtMs, completedAtMs: endedAtMs, pagesReadTotal: 1,
-  }));
-  const isFanOut = parsed.actualGraphShape === 'fan-out';
-  const fanOutMaxInFlight = Number(
-    parsed.execution?.fanOutMaxInFlight ?? (isFanOut ? FANOUT_CONCURRENCY_WIDTH : 1),
-  );
-  const overlappingExecutionProven = isFanOut && fanOutMaxInFlight >= FANOUT_CONCURRENCY_WIDTH;
+function isHttpResponseEmulated(parsed, execution) {
+  const prov = parsed.executionProvenance;
+  return parsed.emulatedProduct === true ||
+    execution.emulatedProduct === true ||
+    Boolean(prov && prov.emulatedProduct === true);
+}
+
+function resolveHttpEmulatedProvenance(parsed, execution) {
+  const out = {};
+  if (isHttpResponseEmulated(parsed, execution)) out.emulatedProduct = true;
+  const prov = parsed.executionProvenance;
+  const driver = execution.driverProvenance ??
+    parsed.driverProvenance ??
+    (prov ? prov.driverProvenance : null) ?? null;
+  if (driver) out.driverProvenance = driver;
+  return out;
+}
+
+function extractHttpServerExecution(parsed) {
+  const body = parsed || {};
+  const execution = body.execution && typeof body.execution === 'object' ? body.execution : {};
+  const rawSpans = Array.isArray(execution.stageSpans) ? execution.stageSpans : [];
+  const rawSvcs = Array.isArray(execution.servicesInvoked) ? execution.servicesInvoked : [];
+  const rawFanOut = execution.fanOutMaxInFlight;
+  return {
+    body, execution,
+    stageSpans: objectFreeze(arrayMap(rawSpans, toColocatedStageSpan)),
+    servicesInvoked: objectFreeze(
+      arrayFilter(rawSvcs, (s) => typeof s === 'string' && s.length > 0),
+    ),
+    fanOutMaxInFlight: typeof rawFanOut === 'number' && Number.isFinite(rawFanOut) ? rawFanOut : 0,
+  };
+}
+
+function buildLagrangeHttpServiceResponse(parsed, startedAtMs, endedAtMs, registration) {
+  const {
+    body, execution, stageSpans, servicesInvoked, fanOutMaxInFlight,
+  } = extractHttpServerExecution(parsed);
+  const overlappingExecutionProven =
+    body.actualGraphShape === 'fan-out' &&
+    fanOutMaxInFlight >= 2 &&
+    hasGenuineOverlappingFanOutStageSpans(stageSpans, {
+      outerStartedAtMs: startedAtMs, outerEndedAtMs: endedAtMs,
+    });
   const meta = objectFreeze({
     artifactDigest: registration.artifactDigest,
     compiledServiceArtifactDigest: registration.artifactDigest,
@@ -501,10 +596,11 @@ function buildLagrangeHttpServiceResponse(parsed, startedAtMs, endedAtMs, regist
     executedProductStatementsCount: 1,
     executionMode: SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
     fanOutConcurrent: overlappingExecutionProven, fanOutMaxInFlight,
-    overlappingExecutionProven, servicesInvoked: arrayMap(stageKeys, (s) => `${s}-risk`),
+    overlappingExecutionProven, servicesInvoked,
     stageExecutions: stageSpans, stageSpans,
+    ...resolveHttpEmulatedProvenance(body, execution),
   });
-  const out = {...parsed};
+  const out = {...body};
   Object.defineProperties(out, {
     executionMetadata: {enumerable: false, value: meta},
     executionProvenance: {enumerable: false, value: meta},
@@ -729,7 +825,7 @@ async function createScenarioBTargetAdapter({
           }, {'idempotency-key': cleanReq.idempotencyKey});
           const endedAtMs = performance.now();
           return buildLagrangeHttpServiceResponse(
-            res.json, startedAtMs, endedAtMs, registration, cleanReq,
+            res.json, startedAtMs, endedAtMs, registration,
           );
         };
       }
@@ -793,6 +889,8 @@ async function createScenarioBTargetAdapter({
 }
 
 export {
-  FANOUT_CONCURRENCY_WIDTH, TABLE_TO_DATASET_KEY,
-  computeExpectedDatasetVerification, createScenarioBTargetAdapter, readObservedDatasetSnapshot,
+  TABLE_TO_DATASET_KEY,
+  buildLagrangeHttpServiceResponse, computeExpectedDatasetVerification,
+  createScenarioBTargetAdapter, hasGenuineOverlappingFanOutStageSpans,
+  readObservedDatasetSnapshot,
 };

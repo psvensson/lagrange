@@ -291,7 +291,21 @@ function createStrippedFakeProductWrapper(fakeProduct) {
   };
 }
 
-async function startLocalHttpServiceServer(svcHarness) {
+function buildHttpDecisionWirePayload(decision, httpOptions) {
+  const meta = decision.executionMetadata || {};
+  const baseExec = decision.execution && typeof decision.execution === 'object' ?
+    decision.execution : {};
+  const execution = {...baseExec};
+  if (!httpOptions.omitStageSpans) execution.stageSpans = meta.stageSpans || [];
+  if (!httpOptions.omitServicesInvoked) execution.servicesInvoked = meta.servicesInvoked || [];
+  if (meta.driverProvenance && !httpOptions.omitDriverProvenance) {
+    execution.driverProvenance = meta.driverProvenance;
+  }
+  if (httpOptions.omitFanOutMaxInFlight) delete execution.fanOutMaxInFlight;
+  return {...decision, execution};
+}
+
+async function startLocalHttpServiceServer(svcHarness, httpOptions = {}) {
   const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/risk/health') {
       const h = await svcHarness.checkHealth();
@@ -307,7 +321,7 @@ async function startLocalHttpServiceServer(svcHarness) {
         idempotencyKey: req.headers['idempotency-key'],
       });
       res.writeHead(200, {'content-type': 'application/json'});
-      res.end(JSON.stringify(decision));
+      res.end(JSON.stringify(buildHttpDecisionWirePayload(decision, httpOptions)));
       return;
     }
     res.writeHead(404).end();
@@ -336,6 +350,7 @@ function normalizeDriverOptions(rawOptions = {}) {
     omitServiceInvoker: Boolean(rawOptions.omitServiceInvoker),
     omitValkeyEndpoint: Boolean(rawOptions.omitValkeyEndpoint),
     useHttpIngress: Boolean(rawOptions.useHttpIngress),
+    httpServerOptions: rawOptions.httpServerOptions || {},
     queryDelayMs: rawOptions.queryDelayMs ?? 1,
   };
 }
@@ -353,7 +368,9 @@ async function createDriverResources(cfg, compiled, opts) {
     svcHarness = await createScenarioBCompiledServiceHarness({
       compiledService: compiled, dataset: ds, stageBarrierDelayMs: opts.queryDelayMs,
     });
-    if (opts.useHttpIngress) httpServer = await startLocalHttpServiceServer(svcHarness);
+    if (opts.useHttpIngress) {
+      httpServer = await startLocalHttpServiceServer(svcHarness, opts.httpServerOptions);
+    }
   }
   if (cfg.adapters.requiresCachePreloadVerification && !opts.omitValkeyEndpoint) {
     valkeyServer = await startLocalResp2ValkeyServer();

@@ -63,6 +63,7 @@ import {
   verifyScenarioBDecisionResult,
 } from '../scenario-b-risk-oracle.js';
 import {
+  buildLagrangeHttpServiceResponse,
   createScenarioBTargetAdapter,
   readObservedDatasetSnapshot,
 } from '../scenario-b-workload-adapters.js';
@@ -321,6 +322,11 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
         omitServiceInvoker: true,
       });
       assert.equal(httpLagrange.run.observations.accounting.committed, 8);
+      assert.equal(httpLagrange.run.correctness.scenarioBVerification.emulatedProduct, true);
+      assert.equal(httpLagrange.run.measurementProvenance.emulatedProduct, true);
+      assert.equal(
+        httpLagrange.run.observations.requests[0].effectSummary.emulatedProduct, true,
+      );
       const firstHttpStmt = httpLagrange.run.observations.requests[0].attempts[0].statements[0];
       assert.equal(firstHttpStmt.sql, 'HTTP POST /risk/decision');
       assert.equal(firstHttpStmt.receipt.kind, 'http-response');
@@ -489,6 +495,23 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
         spans[3] = {...spans[3], slotIndex: 2, startedAtMs: 50, endedAtMs: 60};
       }, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION],
       [(run) => {
+        const req = run.observations.requests[0];
+        const s = req.executionStartedAtMs;
+        const e = req.completedAtMs;
+        req.effectSummary.stageSpans = arrayMap(req.effectSummary.stageSpans, (sp) => ({
+          ...sp, startedAtMs: s, endedAtMs: e, completedAtMs: e,
+        }));
+      }, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION],
+      [(run) => {
+        const spans = run.observations.requests[0].effectSummary.stageSpans;
+        spans[1] = {...spans[1], slotIndex: 0, startedAtMs: 100, endedAtMs: 120};
+        spans[2] = {...spans[2], slotIndex: 1, startedAtMs: 100, endedAtMs: 120};
+        spans[3] = {...spans[3], slotIndex: 2, startedAtMs: 100, endedAtMs: 120};
+      }, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION],
+      [(run) => {
+        run.observations.requests[0].effectSummary.stageSpans = [];
+      }, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION],
+      [(run) => {
         run.observations.requests[0].effectSummary.decisionBytes = 120;
         run.observations.requests[0].effectSummary.serializedResponseBytes = 2048;
       }, ADMISSION_REASON.SCENARIO_B_RESPONSE_OVER_1KIB],
@@ -550,6 +573,169 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     assert.equal(rates.committedPerSec, 15);
     assert.equal(rates.terminalCompletedPerSec, 20);
     assert.equal(benchmarkTerminalCompletedCount(sampleAccounting), 100);
+  });
+
+  it('fails closed on HTTP responses omitting fanOutMaxInFlight or stageSpans, preserves emulatedProduct across HTTP JSON, and enforces comparator role engine alignment', async () => {
+    const reg = {
+      artifactDigest: `sha256:${'1'.repeat(64)}`,
+      manifestDigest: `sha256:${'2'.repeat(64)}`,
+      packageId: `service-package-${'3'.repeat(64)}`,
+    };
+    // (a) Omitting execution.fanOutMaxInFlight or stageSpans/servicesInvoked fails closed (no ?? 3 fabrication)
+    const missingFanOutRes = buildLagrangeHttpServiceResponse({
+      requestId: 'req-http-1',
+      actualGraphShape: 'fan-out',
+      stageDigests: {'account': 'a', 'merchant': 'b', 'device': 'c', 'related-account': 'd'},
+      execution: {
+        stageSpans: [
+          {stageName: 'account', entityId: 'acc-1', slotIndex: 0, startedAtMs: 1, endedAtMs: 2},
+          {stageName: 'merchant', entityId: 'mer-1', slotIndex: 0, startedAtMs: 3, endedAtMs: 10},
+          {stageName: 'device', entityId: 'dev-1', slotIndex: 1, startedAtMs: 4, endedAtMs: 11},
+          {stageName: 'related-account', entityId: 'rel-1', slotIndex: 2, startedAtMs: 5, endedAtMs: 12},
+        ],
+        servicesInvoked: ['account-risk', 'merchant-risk', 'device-risk', 'related-account-risk'],
+      },
+    }, 0, 15, reg);
+    assert.equal(missingFanOutRes.executionMetadata.fanOutMaxInFlight, 0);
+    assert.equal(missingFanOutRes.executionMetadata.overlappingExecutionProven, false);
+    assert.equal(missingFanOutRes.executionMetadata.fanOutConcurrent, false);
+
+    const missingSpansRes = buildLagrangeHttpServiceResponse({
+      requestId: 'req-http-2',
+      actualGraphShape: 'fan-out',
+      stageDigests: {'account': 'a', 'merchant': 'b', 'device': 'c', 'related-account': 'd'},
+      execution: {fanOutMaxInFlight: 3},
+    }, 0, 15, reg);
+    assert.deepEqual(missingSpansRes.executionMetadata.stageSpans, []);
+    assert.deepEqual(missingSpansRes.executionMetadata.servicesInvoked, []);
+    assert.equal(missingSpansRes.executionMetadata.overlappingExecutionProven, false);
+
+    const httpNoFanOut = await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+      subkind: 'fan-out',
+      useHttpIngress: true,
+      omitServiceInvoker: true,
+      httpServerOptions: {omitFanOutMaxInFlight: true},
+    });
+    assert.equal(httpNoFanOut.run.observations.accounting.committed, 0);
+
+    // (c) HTTP response from emulated harness cannot lose emulatedProduct: true and pass admission
+    const httpEmu1 = await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+      subkind: 'fan-out',
+      repetition: 1,
+      useHttpIngress: true,
+      omitServiceInvoker: true,
+      httpServerOptions: {omitDriverProvenance: true},
+    });
+    const httpEmu2 = await runScenarioBDriverForTarget({
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+      subkind: 'fan-out',
+      repetition: 2,
+      useHttpIngress: true,
+      omitServiceInvoker: true,
+      httpServerOptions: {omitDriverProvenance: true},
+    });
+    assert.equal(httpEmu1.output.measurementProvenance.emulatedProduct, true);
+    assert.equal(httpEmu1.output.correctness.scenarioBVerification.emulatedProduct, true);
+    const {
+      run: emuRun1, header: emuHeader,
+    } = buildGenuineObservedLagrangeRecord(httpEmu1.output, 1);
+    const {run: emuRun2} = buildGenuineObservedLagrangeRecord(httpEmu2.output, 2);
+    // Restore the actual HTTP-observed effectSummary/provenance (not laundered)
+    emuRun1.observations.requests = structuredClone(httpEmu1.output.observations.requests);
+    emuRun2.observations.requests = structuredClone(httpEmu2.output.observations.requests);
+    emuRun1.measurementProvenance.emulatedProduct =
+      httpEmu1.output.measurementProvenance.emulatedProduct;
+    emuRun2.measurementProvenance.emulatedProduct =
+      httpEmu2.output.measurementProvenance.emulatedProduct;
+    sealFixtureRun(emuRun1, {keepFinalState: true});
+    sealFixtureRun(emuRun2, {keepFinalState: true});
+    const emuHttpCell = evaluateBenchmarkClaimAdmission({
+      claim: buildScenarioBClaim(SCENARIO_B_TARGET_ID.LAGRANGE_3NODE, 'fan-out', 3),
+      runs: [{file: 'raw.ndjson', run: emuRun1}, {file: 'raw.ndjson', run: emuRun2}],
+      campaignHeaders: new Map([[emuHeader.campaignId, emuHeader]]),
+      retainedReferences: [],
+      invalidations: [],
+    });
+    assert.equal(emuHttpCell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.ok(arrayIncludes(emuHttpCell.reasons, ADMISSION_REASON.EMULATED_PRODUCT));
+    assert.ok(arrayIncludes(emuHttpCell.reasons, ADMISSION_REASON.NO_PRODUCT_EXECUTION_OBSERVED));
+
+    // (d) MEDIUM-2: Comparator role engine alignment rejects mismatched engines (without topology count drift)
+    const genuineRoleSamples = {
+      'tidb': ['pingcap/tidb:v8.5.8', '8.0.11-TiDB-v8.5.8'],
+      'tikv': ['pingcap/tikv:v8.5.8', 'TiKV v8.5.8'],
+      'pd': ['pingcap/pd:v8.5.8', 'PD v8.5.8'],
+      'citus-coordinator': ['citusdata/citus:13.0.0-pg17', 'PostgreSQL 17.2'],
+      'citus-worker': ['citusdata/citus:13.0.0-pg17', 'PostgreSQL 17.2'],
+      'yugabyted-node': ['yugabytedb/yugabyte:2024.2.2.0-b70', 'PostgreSQL 15.2-YB-2024.2.2.0'],
+      'ignite3-node': ['apacheignite/ignite:3.0.0', 'Apache Ignite 3.0.0'],
+    };
+    const roleMismatchTargets = [
+      [SCENARIO_B_TARGET_ID.TIDB_TIKV, 'tidb'],
+      [SCENARIO_B_TARGET_ID.TIDB_TIKV, 'tikv'],
+      [SCENARIO_B_TARGET_ID.TIDB_TIKV, 'pd'],
+      [SCENARIO_B_TARGET_ID.CITUS_SQL_SERVICE, 'citus-coordinator'],
+      [SCENARIO_B_TARGET_ID.CITUS_SQL_SERVICE, 'citus-worker'],
+      [SCENARIO_B_TARGET_ID.YUGABYTEDB_YSQL_RF3, 'yugabyted-node'],
+      [SCENARIO_B_TARGET_ID.IGNITE3_COLOCATED_COMPUTE, 'ignite3-node'],
+    ];
+    for (const [targetId, mismatchRole] of roleMismatchTargets) {
+      const cfg = getScenarioBConfiguration(targetId);
+      const products = [];
+      let seq = 1;
+      for (const reqRole of cfg.resourceAccounting.mandatoryRoles) {
+        if (reqRole.role === 'app-risk-coordinator') continue;
+        for (let i = 0; i < reqRole.count; i += 1) {
+          const isBad = reqRole.role === mismatchRole && i === 0;
+          const [img, ver] = isBad ?
+            ['postgres:17-alpine', 'PostgreSQL 17.2'] :
+            genuineRoleSamples[reqRole.role];
+          const cid = `${stringPadStart(String(seq), 8, 'a')}${'b'.repeat(40)}${stringPadStart(String(seq), 16, 'c')}`;
+          seq += 1;
+          products.push({
+            ...emuRun1.identity.products[0],
+            role: reqRole.role,
+            containerId: cid,
+            imageRef: img,
+            repoDigest: `${img}@sha256:${'4'.repeat(64)}`,
+            reportedVersion: ver,
+          });
+        }
+      }
+      const badRun = structuredClone(emuRun1);
+      badRun.targetId = targetId;
+      badRun.claimKey =
+        `${targetId}/${badRun.scenario}/${badRun.subkind}/${badRun.plan.offeredRatePerSec}/1`;
+      badRun.identity.products = products;
+      badRun.identity.productsAfterWindow = structuredClone(products);
+      badRun.deployment.roles = arrayMap(products, (p) => ({
+        role: p.role, host: p.host, containerId: p.containerId,
+      }));
+      badRun.deployment.storage = arrayMap(products, (p) => ({
+        containerId: p.containerId, mount: '/data', kind: 'host-volume',
+      }));
+      badRun.deployment.endpoint.containerId = products[0].containerId;
+      sealFixtureRun(badRun, {keepFinalState: true});
+      const cell = evaluateBenchmarkClaimAdmission({
+        claim: buildScenarioBClaim(targetId, 'fan-out', 1),
+        runs: [{file: 'raw.ndjson', run: badRun}],
+        campaignHeaders: new Map([[emuHeader.campaignId, emuHeader]]),
+        retainedReferences: [],
+        invalidations: [],
+      });
+      assert.equal(cell.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT, `${targetId}/${mismatchRole}`);
+      assert.equal(
+        arrayIncludes(cell.reasons, ADMISSION_REASON.TOPOLOGY_MISMATCH),
+        false,
+        `${targetId}/${mismatchRole} should match topology counts`,
+      );
+      assert.ok(
+        arrayIncludes(cell.reasons, ADMISSION_REASON.PRODUCT_IDENTITY_MISMATCH),
+        `${targetId}/${mismatchRole} must reject mismatched engine`,
+      );
+    }
   });
 });
 

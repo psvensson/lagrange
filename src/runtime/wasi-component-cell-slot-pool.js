@@ -17,20 +17,11 @@ const DEFAULT_SLOT_IDLE_TTL_MS = 30_000;
 const WALL_BUDGET_FIELD = 'wall_time_ms';
 const WALL_BUDGET_EXHAUSTED_ACTUAL_OFFSET_MS = 1;
 const ABORT_EVENT = 'abort';
-const REQUIRE_INPUT_BUDGET_METHOD = 'requireInputBudget';
 const SLOT_POOL_MESSAGE = Object.freeze({
   INVOCATION_CANCELLED: 'Component invocation cancelled',
   QUEUE_DEPTH_EXHAUSTED: 'Binding slot wait queue depth exhausted',
   WAIT_CANCELLED: 'Component invocation cancelled while waiting for a slot',
 });
-
-function hasExplicitPoolOption(source) {
-  if (!source || typeof source !== 'object') return false;
-  return source.minWarmSlots !== undefined ||
-    source.maxSlotsPerService !== undefined ||
-    source.maxQueueDepth !== undefined ||
-    source.slotIdleTtlMs !== undefined;
-}
 
 function resolveOptionPositiveInt(cellValue, runtimeValue, defaultValue) {
   if (Number.isSafeInteger(cellValue) && cellValue > 0) return cellValue;
@@ -70,10 +61,7 @@ function resolveSlotPoolConfig(runtimeOptions, cell) {
     runtimeOptions?.slotIdleTtlMs,
     DEFAULT_SLOT_IDLE_TTL_MS,
   );
-  const explicitPoolConfig =
-    hasExplicitPoolOption(cell) || hasExplicitPoolOption(runtimeOptions);
   return Object.freeze({
-    explicitPoolConfig,
     maxQueueDepth,
     maxSlotsPerService,
     minWarmSlots,
@@ -92,7 +80,6 @@ function createCellSlotPool(
     cell,
     componentInvocationCount: 0,
     derivedFiles,
-    explicitPoolConfig: poolConfig.explicitPoolConfig,
     generation: initialGeneration,
     isSlotPool: true,
     maxQueueDepth: poolConfig.maxQueueDepth,
@@ -113,11 +100,9 @@ function isSlotPool(entry) {
   return entry?.isSlotPool === true && Array.isArray(entry.slots);
 }
 
-function shouldRefuseConcurrentInvocation(runtime, pool) {
+function shouldRefuseConcurrentInvocation(pool) {
   if (!isSlotPool(pool)) return true;
-  if (pool.maxSlotsPerService === 1 && pool.maxQueueDepth === 0) return true;
-  return !pool.explicitPoolConfig &&
-    Object.hasOwn(runtime, REQUIRE_INPUT_BUDGET_METHOD);
+  return pool.maxSlotsPerService === 1 && pool.maxQueueDepth === 0;
 }
 
 function computeInvocationWallBudget(cell, options) {
@@ -378,7 +363,7 @@ function acquirePoolSlotSync(runtime, serviceId, cancelOperation, options) {
     markCellBusy(idleSlot, wallBudget.deadlineMs);
     return {pending: false, pool: entry, slot: idleSlot, wallBudget};
   }
-  if (shouldRefuseConcurrentInvocation(runtime, entry)) {
+  if (shouldRefuseConcurrentInvocation(entry)) {
     throw new WasiComponentCellError(
       WASI_COMPONENT_CELL_ERROR_CODE.CONCURRENT_INVOCATION,
       WASI_COMPONENT_CELL_ERROR_MESSAGE.ALREADY_INVOKING,
