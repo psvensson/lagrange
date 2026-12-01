@@ -957,7 +957,10 @@ test('hasUnscopedWrite disables direct-validation shortcut and 0-write ROW_KEY s
     stagePreparedParticipantRowKeys(
       service,
       'tx-writer:items-p1',
-      writerSession.touchedRowKeys,
+      {
+        rowKeys: writerSession.touchedRowKeys,
+        prefixSpans: writerSession.touchedPrefixSpans,
+      },
       false,
     );
     recordCommittedParticipantRowKeys(service, 'tx-writer:items-p1', 1);

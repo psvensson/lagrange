@@ -76,6 +76,7 @@ import {
 } from './partition-participant-transaction-store.js';
 import {SQLParser} from '../query/sql-parser.js';
 import {extractStatementWriteFootprint} from './partition-write-footprint-contract.js';
+import {doFootprintSetsOverlap} from './partition-footprint-span.js';
 import {findIdempotentStagedWriteAnswer, recordStagedWriteResult} from
   './partition-participant-staged-write-redelivery.js';
 
@@ -102,7 +103,9 @@ const SELECT_AST_TYPE = 'SELECT';
 const TABLE_SOURCE_TYPE = 'table';
 const SUBQUERY_NODE_TYPES = new Set(['subquery', 'exists']);
 const UNSCOPED_SELECT_AST = Object.freeze({unscoped: true});
-const UNSCOPED_QUERY_READ_FOOTPRINT = Object.freeze({scoped: false, rowKeys: Object.freeze([])});
+const UNSCOPED_QUERY_READ_FOOTPRINT = Object.freeze({
+  scoped: false, rowKeys: Object.freeze([]), prefixSpans: Object.freeze([]),
+});
 // The private value that ends a validation: thrown inside its transaction,
 // so better-sqlite3 rolls every replayed and new effect back.
 const VALIDATION_COMPLETE = Object.freeze({validationComplete: true});
@@ -273,8 +276,9 @@ function extractQueryReadFootprint(service, sql, params) {
 
 function applyQueryReadFootprintToSession(service, session, footprint) {
   if (!session || session.hasUnscopedRead === true) return;
-  if (!isRowKeyConcurrencyEnabled(service) ||
-      !footprint?.scoped || footprint.rowKeys.length === ZERO) {
+  const hasKeys = Array.isArray(footprint?.rowKeys) && footprint.rowKeys.length > ZERO;
+  const hasSpans = Array.isArray(footprint?.prefixSpans) && footprint.prefixSpans.length > ZERO;
+  if (!isRowKeyConcurrencyEnabled(service) || !footprint?.scoped || (!hasKeys && !hasSpans)) {
     widenSessionReadToPartition(session);
     return;
   }
@@ -447,7 +451,8 @@ function canDirectValidateDisjoint(service, session, rowKeyCheck, validationStat
 function doomSession(service, session, failure) {
   session.phase = PHASE.DOOMED;
   session.doomCode = CODE.REPLAY_DIVERGED;
-  if (session.hasUnscopedWrite === true || session.touchedRowKeys?.size > ZERO) {
+  if (session.hasUnscopedWrite === true || session.touchedRowKeys?.size > ZERO ||
+      session.touchedPrefixSpans?.size > ZERO) {
     notifyRowKeySettlementWaiters(service);
   }
   service.logger.debug(LOG_MSG.SESSION_DOOMED, {
@@ -632,17 +637,20 @@ function executeDirectRead(service, session, statement, params, rowBudgetOptions
   }
 }
 
+const hasAnyTokens = (a, b) => (a?.size ?? a?.length ?? ZERO) > ZERO ||
+  (b?.size ?? b?.length ?? ZERO) > ZERO;
+
 function hasScopedDisjointReadAndStagedWrites(session, queryReadFootprint) {
-  if (session.operations.length === ZERO ||
-      session.hasUnscopedWrite === true ||
-      !(session.touchedRowKeys instanceof Set) ||
-      session.touchedRowKeys.size === ZERO ||
-      queryReadFootprint?.scoped !== true ||
-      !Array.isArray(queryReadFootprint.rowKeys) ||
-      queryReadFootprint.rowKeys.length === ZERO) {
+  if (session.operations.length === ZERO || session.hasUnscopedWrite === true ||
+      queryReadFootprint?.scoped !== true) {
     return false;
   }
-  return !queryReadFootprint.rowKeys.some((rk) => session.touchedRowKeys.has(rk));
+  if (!hasAnyTokens(session.touchedRowKeys, session.touchedPrefixSpans) ||
+      !hasAnyTokens(queryReadFootprint.rowKeys, queryReadFootprint.prefixSpans)) {
+    return false;
+  }
+  return !doFootprintSetsOverlap(
+    {rowKeys: session.touchedRowKeys, prefixSpans: session.touchedPrefixSpans}, queryReadFootprint);
 }
 
 function isSessionValidationCurrent(service, session, validationState) {

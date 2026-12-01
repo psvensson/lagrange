@@ -1,8 +1,8 @@
 # Transition Record - `scenario-a-conflict-footprint-and-retry-cost` (A5C)
 
 - **Quest**: `scenario-a-conflict-footprint-and-retry-cost` (Epic: `scenario-a-sustained-throughput-and-latency`)
-- **Worktree / Base HEAD**: `/mnt/data/peter/projects/.worktrees/scenario-a-a5c-spans-20261201` (`work/scenario-a-a5c-spans-20261201`, base `0ac6f0939`)
-- **Phase**: Phase 1 (source audit, genuine measuring red witness + canonical evidence harness, Quest seal, contract-first transition record; zero `src/` edits)
+- **Worktree / Base HEAD**: `/mnt/data/peter/projects/.worktrees/scenario-a-a5c-spans-20261201` (`work/scenario-a-a5c-spans-20261201`, base `0ac6f0939`, Phase 1 commit `52cf44764`)
+- **Phase**: Phase 2 implemented and locally verified (all 9 required modifications from independent adversarial design review `subagent:7b538d76` applied; 5/6 evidence receipts GREEN, pending independent candidate verification for `independent-conflict-review`)
 - **Rule-Set / Instruction Sources**: `AGENTS.md`, `docs/steering/rules.md` (R01-R27), `docs/steering/workflow-guidelines/solver-quests.md`, `solve/specs/scenario-a-sustained-throughput-and-latency/requirements.md`, `solve/epics/scenario-a-sustained-throughput-and-latency.md`
 
 ---
@@ -217,41 +217,72 @@ Add one canonical scope `PARTICIPANT_READ_DEPENDENCY_SCOPE.SPANS = 'spans'`:
 
 ---
 
-## 6. File-Size and Complexity Ratchet Headroom (`0ac6f0939`)
+## 6. Phase 2 Design-Review Modifications (`subagent:7b538d76`, `APPROVE_WITH_MODIFICATIONS`)
 
-Measured via `wc -l`, `scripts/check-complexity.js --scoped` (cyclomatic threshold `12`), and `scripts/check-cognitive-complexity.js --scoped` (cognitive threshold `20`):
+All 9 required modifications from the independent adversarial design review (`subagent:7b538d76`) are implemented and covered by dedicated regression tests in `test/partition/partition-prefix-span-regression.test.js`:
 
-| Target File | Current Lines | 800-Line Headroom | Current Cyclomatic Violations (>12) | Current Cognitive Violations (>20) | Phase 2 Extraction / Budget Plan |
-| --- | ---: | ---: | --- | --- | --- |
-| `src/partition/partition-footprint-span.js` **(NEW)** | 0 | +800 | 0 | 0 | Dedicated canonical span codec, overlap algebra, and v2 history codec (~220 lines, all functions <= 8). |
-| `src/partition/partition-write-footprint-contract.js` | 786 | 14 | 0 | 0 | Delegate span encoding/minimization to `partition-footprint-span.js`; keep <= 795 lines (extract WHERE evaluator helper if needed). |
-| `src/partition/partition-participant-read-dependencies.js` | 783 | 17 | 0 | 0 | Delegate overlap and v2 generation-row decoding to `partition-footprint-span.js`; keep <= 790 lines. |
-| `src/partition/partition-participant-transaction-session.js` | 798 | **2** | 2 pre-existing (`waitForConflictingRowKeyHolderToSettle`=14, `canSessionTolerateCommittedGenerations`=16) | 0 | Move committed-history map/span overlap, pruning, and eviction helpers into `partition-row-key-generation-history.js` so `session.js` shrinks to <= 760 lines and `canSessionTolerateCommittedGenerations` drops <= 12. |
-| `src/partition/partition-participant-transaction-staging.js` | 791 | 9 | 0 | 0 | Delegate disjoint read-vs-staged-write check to `partition-footprint-span.js`; keep <= 795 lines. |
-| `src/partition/partition-participant-transaction-apply.js` | 777 | 23 | 0 | 0 | Pass footprint object/prefixSpans at PREPARE and COMMIT; <= 785 lines. |
-| `src/partition/partition-participant-transaction-store.js` | 784 | 16 | 0 | 0 | Delegate `row_keys_text` encoding to `encodeGenerationHistoryFootprint`; <= 788 lines. |
-| `src/partition/partition-participant-transaction-request.js` | 797 | **3** | 0 | 0 | Pass session footprint object at `prepareReservationRefusalOf` & `sealSession` + empty-session span check; <= 799 lines. |
-| `src/partition/partition-participant-transaction-constants.js` | 484 | 316 | 0 | 0 | Add `SPANS: 'spans'` to `PARTICIPANT_READ_DEPENDENCY_SCOPE`; 485 lines. |
-| `src/partition/partition-participant-transaction-bytes.js` | 461 | 339 | 0 | 0 | Comment update only (delegates to `encodeCanonicalReadDependencyRecord` & `decodeParticipantValidationText`). |
-| `src/partition/partition-row-key-generation-history.js` | 36 | **764** | 0 | 0 | Expand to own v2 hydration, committed exact+span overlap checks, pruning, and eviction (~160 lines). |
-| `src/partition/partition-locking-read-write-check.js` | 663 | 137 | 0 | 0 | Update 4 touchpoints via `partition-footprint-span.js`; ~675 lines. |
-| `src/partition/partition-row-key-waiters.js` | 777 | 23 | 0 | 0 | Update `isPassKeyBlocked` & `clearProvisionalSessionFootprint`; ~785 lines. |
-| `src/query/sql-locking-read-execution.js` | 791 | 9 | 0 | 0 | 1-line `|| footprint.prefixSpans.length > 0` guard at line 575; 791 lines. |
+1. **Prefix-tuple filtering and mixed `AND` intersection (`partition-write-footprint-where.js` + `partition-write-footprint-contract.js`)**:
+   - `filterTuplesByColMap` loops only `0..tuple.length - 1` (never `pkCols.length`), preserving shorter prefix tuples.
+   - `evaluateAndNode` computes exact set intersection (`exact & exact`, `exact & span`, `span & exact`, overlapping `span & span` keeping the longer/more-specific span) via `intersectScopedBranches`, failing closed to `UNSCOPED_WHERE_EVAL` if empty.
+   - Dropping subsumed exact tuples removes matching entries from both `rowKeys` and `pkTuples`, preserving the 1:1 `rowKeys.length === pkTuples.length` invariant.
+2. **Bound-overflow sentinel in `evaluateAndNode` (`partition-write-footprint-where.js`)**:
+   - `buildLeadingPrefixCartesian` returns a distinct `{kind: 'overflow'}` sentinel whenever the Cartesian product exceeds `MAX_SCOPED_FOOTPRINT_TUPLES` (64), and `evaluateAndNode` immediately returns `UNSCOPED_WHERE_EVAL` without falling through to a shorter prefix branch.
+3. **A5S `alreadyTouchedInSession` cross-set overlap (`partition-participant-transaction-session.js` + `staging.js`)**:
+   - `alreadyTouchedInSession` uses `session.hasUnscopedWrite === true || doFootprintSetsOverlap(...)` across both `touchedRowKeys` and `touchedPrefixSpans`, so own-session exact-vs-prefix writes (in either order) always force savepoint replay.
+4. **Locking-read `resolveCanonicalPkTuples` and `checkUpdateOrDeleteReservations` guards (`src/query/sql-locking-read-execution.js`)**:
+   - Guarded `resolveCanonicalPkTuples` (`&& whereFootprint.prefixSpans.length === 0`) and `checkUpdateOrDeleteReservations` (`|| footprint.prefixSpans.length > 0`) so mixed `OR` exact+prefix `FOR UPDATE` / DML statements never miss or mis-lock rows.
+5. **Prevent `SPANS -> KEYS` downgrade and `readKeyCount === 0` phantom short-circuits (`partition-participant-read-accumulator.js`, `read-dependencies.js`, `session.js`)**:
+   - `ParticipantReadDependencyAccumulator.#tryAddKey` transitions `NONE -> KEYS` only (never downgrading `SPANS -> KEYS`); `hasKey()` and `#ensureCachedKeys()` accept both `KEYS` and `SPANS`.
+   - `readPrefixSpans` propagates through `resolveReadHalf` and `resolveReadHalfByScope`.
+   - `session.readKeyCount` stays exact-key-only while `session.readPrefixSpanCount` tracks prefix spans; `session.js` checks `isSessionReadEmpty` (`readScope === NONE` / both counts 0) so span-only reads (`DELIVERY_OLDEST_NEW_ORDER`) are never skipped in generation-history checks.
+6. **Single-column TEXT PK `'prefix:'` / `'*'` collision guard (`partition-footprint-span.js`, `contract.js`, `accumulator.js`)**:
+   - `isReservedExactRowKey` guards exact-key producers (`buildScopedFootprintFromTuples`, `ParticipantReadDependencyAccumulator.#tryAddKey`, `encodeGenerationHistoryFootprint`) so any exact key equal to `'*'` or starting with `'prefix:'` widens fail-closed without throwing in `validationTextOf`.
+   - `doExactKeyAndSpanOverlap` and `footprintTokensOverlap` fail closed (`true`) on `'*'`, empty/non-string inputs, or malformed JSON / non-string array elements.
+7. **Complete `prefixSpans` propagation and bounded generation-history hydration (`session.js`, `staging.js`, `apply.js`, `request.js`, `store.js`, `row-key-generation-history.js`)**:
+   - Propagated `prefixSpans` across `hasSessionWriteFootprint`, `hasPreparedEntryWriteFootprint`, `releaseEmptyWaiterSessionClaims`, combined `committedRowKeyGens + committedPrefixSpanGens <= MAX_RETAINED_COMMITTED_ROW_KEYS` eviction in both `lowestGen < Infinity` and `else` branches, `isScopedPreparedEntry`, `hasPreparedConflictForSession`, `canAdvanceRowKeySessionGeneration`, `buildDurablePreparedRowFootprint`, `canAdvanceCommittedValidationText`, `recordCommittedAutocommitRowKeys`, `UNSCOPED_QUERY_READ_FOOTPRINT`, `apply.js` COMMIT path, and `store.js` `buildReconstructedGenerationRow`.
+   - Added `ensureBoundedCommittedHistoryForSession` in `canSessionTolerateCommittedGenerations` (bounded by `delta <= MAX_RETAINED_COMMITTED_GENERATIONS` = 1024) so active sessions recover durable v2 history after volatile `resetParticipantRowKeyHistory` while preserving eviction-fallback behavior in A5S staging validation (`canAdvanceSessionValidation`).
+8. **Zero legacy/dual shims and contract fidelity (`contract.js`, `session.js`, `contract-first-authoring-fidelity.test.js`, `locking-read-execution-lifecycle.test.js`, `partition-row-key-conflict-reevaluation.test.js`)**:
+   - Updated `FOOTPRINT_FIELD_COUNT = 4` and `STATEMENT_WRITE_FOOTPRINT_KEYS` (`['scoped', 'rowKeys', 'pkTuples', 'prefixSpans']`) with zero dual-signature shims (`stagePreparedParticipantRowKeys` takes canonical `{rowKeys, prefixSpans}`).
+   - Preserved `getRetainedRowKeyHistoryStats` 3-key shape with combined exact+span `committedRowKeyCount`.
+   - Updated affected contract/lifecycle/v2-history assertions cleanly in-tree.
+9. **Modular extraction, zero clones, and regression tests**:
+   - Extracted `src/partition/partition-footprint-span.js` (377 lines), `src/partition/partition-write-footprint-where.js` (488 lines), and `src/partition/partition-participant-read-accumulator.js` (396 lines, with parameterized `createReadOnlyTokenSetView` for zero `jscpd` clones), and expanded `src/partition/partition-row-key-generation-history.js` (287 lines).
+   - Added 7 targeted regression witnesses in `test/partition/partition-prefix-span-regression.test.js`.
 
 ---
 
-## 7. Planned Phase 2 Verification Matrix
+## 7. Final Phase 2 File Sizes, Complexity Tightening, and Verification Results
 
-1. `node scripts/quest-evidence/scenario-a-conflict-footprint-and-retry-cost.js` (all 5 witness receipts GREEN; 6/6 after independent verification).
-2. Existing partition/TX1/A5S/locking-read regression suites:
-   - `test/partition/partition-participant-durable-read-dependencies.test.js`
-   - `test/partition/partition-row-key-conflict-reevaluation.test.js`
-   - `test/partition/scenario-a-incremental-staging-validation.test.js`
-   - `test/partition/partition-participant-transaction-apply.test.js`
-   - `test/partition/partition-participant-transaction-staging.test.js`
-   - `test/partition/partition-transaction-replicated-apply-v3.test.js`
-   - `test/query/scenario-a-transaction-coordination-fast-path.test.js`
-   - `test/query/locking-read-authoritative-reservations.test.js`
-   - `test/bootstrap/contract-first-authoring-fidelity.test.js`
-   - `scripts/checks/scenario-a-deep-stack-throughput-and-latency-guard.js`
-3. Static/ratchet gates: `eslint`, `test:deps`, `audit:file-size`, `test:complexity:scoped`, `test:complexity:cognitive:scoped`, `test:duplication` (`jscpd`), `audit:impact-contracts`, `audit:shards`, `audit:source-owner-index`, `audit:quest-log-append-only`, `scripts/checks/check-contract-authoring-fidelity.js`.
+All touched `src/` files are strictly under the 800-line threshold and all `test/` files are strictly under the 1500-line threshold:
+
+| File | Final Lines | Cyclomatic (>12) | Cognitive (>20) |
+| --- | ---: | --- | --- |
+| `src/partition/partition-footprint-span.js` (NEW) | 371 | 0 | 0 |
+| `src/partition/partition-write-footprint-where.js` (NEW) | 497 | 0 | 0 |
+| `src/partition/partition-participant-read-accumulator.js` (NEW) | 396 | 0 | 0 |
+| `src/partition/partition-row-key-generation-history.js` | 287 | 0 | 0 |
+| `src/partition/partition-write-footprint-contract.js` | 489 | 0 | 0 |
+| `src/partition/partition-participant-transaction-constants.js` | 486 | 0 | 0 |
+| `src/partition/partition-participant-read-dependencies.js` | 597 | 0 | 0 |
+| `src/partition/partition-participant-transaction-session.js` | 796 | 1 (`canSessionTolerateCommittedGenerations` improved 16 -> 14; `waitForConflictingRowKeyHolderToSettle` removed) | 0 |
+| `src/partition/partition-participant-transaction-staging.js` | 799 | 0 | 0 |
+| `src/partition/partition-participant-transaction-apply.js` | 777 | 0 | 0 |
+| `src/partition/partition-participant-transaction-request.js` | 799 | 0 | 0 |
+| `src/partition/partition-participant-transaction-store.js` | 784 | 0 | 0 |
+| `src/partition/partition-row-key-waiters.js` | 784 | 0 | 0 |
+| `src/partition/partition-locking-read-write-check.js` | 667 | 0 | 0 |
+| `src/query/sql-locking-read-execution.js` | 794 | 0 | 0 |
+| `test/partition/partition-prefix-span-regression.test.js` (NEW) | 634 | 0 | 0 |
+| `test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js` | 1139 | 0 | 0 |
+
+### Verification Evidence (Post-Final Edit)
+- **Canonical A5C evidence harness**: `node scripts/quest-evidence/scenario-a-conflict-footprint-and-retry-cost.js` -> **5/6 receipts passing** (`conflicts-attributed-to-exact-dependency`, `disjoint-rows-progress-true-conflicts-refused`, `generation-and-range-safety`, `retry-and-reservation-lifetime-controls`, `real-attempt-amplification-reduction` ALL PASS; only `independent-conflict-review` pending independent candidate verifier approval). Amplification metrics: `trueConflicts=2/2`, `disjointFalseConflicts=0`, `committedDeliveries=8/8`, `committedNewOrders=24/24`, `totalAttempts=32`, `retryElapsedMs=0.00`.
+- **Core partition, query, and bootstrap suites**: **180/180 PASS** across all 18 test files (`scenario-a-conflict-footprint-and-retry-cost`, `partition-prefix-span-regression`, `scenario-a-incremental-staging-validation`, `partition-write-footprint-contract`, `partition-participant-durable-read-dependencies`, `partition-row-key-conflict-reevaluation`, `partition-participant-transaction-apply`, `partition-participant-transaction-recovery`, `partition-participant-transaction-waiters`, `partition-participant-transaction-hold-sweep`, `partition-participant-transaction-staging`, `partition-transaction-replicated-apply-v3`, `partition-locking-read-write-check`, `locking-read-execution-lifecycle`, `locking-read-authoritative-reservations`, `scenario-a-deep-stack-throughput-and-latency`, `scenario-a-transaction-coordination-fast-path`, `contract-first-authoring-fidelity`) + **103/103 assertions PASS** (`partition-split-routing`).
+- **Static and ratchet gates**:
+  - `test:complexity`: tightened baseline `1580 -> 1579` (`scripts/check-complexity.js` + `scripts/baselines/complexity-ratchet-baseline.json`), `1579/1579 OK`
+  - `test:complexity:cognitive`: `141/141 OK`
+  - `test:deps`: 0 violations across 6605 modules
+  - `test:duplication`: `[src+scripts] 32/32 OK`, `[test] 588/588 OK` (0 new clones)
+  - `test:unused`: Knip 0 issues; `test:unused:src:added`: 0; `test:unused:ratchet`: `1292/1292 OK`
+  - `audit:guidelines` (all 9 checks: literals, decision-boundaries, boundary-mode-contracts, hot-path-diagnostics, deferred-outcomes, silent-catch, ambient-intrinsics, style-terminal-vocabulary, navigability): 0 new violations
+  - `audit:file-size`, `audit:source-owner-index`, `audit:impact-contracts`, `audit:shards`, `audit:no-legacy-naming`, `audit:doc-ascii`, `audit:quest-log-append-only`, `check-contract-authoring-fidelity.js`, `scenario-a-deep-stack-throughput-and-latency-guard.js`, `eslint`: ALL PASS.

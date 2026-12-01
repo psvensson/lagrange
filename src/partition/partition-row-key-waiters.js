@@ -6,6 +6,8 @@
 // (sessionId, sessionEpoch, originalDeadlineMs), and dooms ACTIVE unproposed
 // deadlock-cycle victims while releasing their provisional row-key claims.
 
+import {footprintTokensOverlap} from './partition-footprint-span.js';
+
 const ROW_KEY_WAIT_RECEIPT_STATE = Object.freeze({
   WAITING_ON_KEY: 'WAITING_ON_KEY',
   REEVALUATING: 'REEVALUATING',
@@ -220,6 +222,9 @@ function isPassKeyBlocked(passState, awaitedKey) {
   if (isUnscoped && passState.wokenKeys.size > 0) {
     passState.wokenUnscoped = true;
     return true;
+  }
+  for (const wokenKey of passState.wokenKeys) {
+    if (footprintTokensOverlap(wokenKey, awaitedKey)) return true;
   }
   return false;
 }
@@ -475,17 +480,19 @@ function completeRowKeyWaitReevaluation(service, receipt, outcome = {}) {
 function clearProvisionalSessionFootprint(session) {
   if (!session || typeof session !== 'object') return false;
   let released = false;
-  if (session.touchedRowKeys instanceof Set && session.touchedRowKeys.size > 0) {
-    session.touchedRowKeys.clear();
-    released = true;
+  for (const tokenSet of [
+    session.touchedRowKeys,
+    session.touchedPrefixSpans,
+    session.stagedLockClaims?.rowKeys,
+    session.stagedLockClaims?.prefixSpans,
+  ]) {
+    if (tokenSet instanceof Set && tokenSet.size > 0) {
+      tokenSet.clear();
+      released = true;
+    }
   }
   if (session.hasUnscopedWrite === true) {
     session.hasUnscopedWrite = false;
-    released = true;
-  }
-  if (session.stagedLockClaims?.rowKeys instanceof Set &&
-      session.stagedLockClaims.rowKeys.size > 0) {
-    session.stagedLockClaims.rowKeys.clear();
     released = true;
   }
   if (session.stagedLockClaims?.hasUnscopedWrite === true) {

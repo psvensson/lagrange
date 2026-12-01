@@ -42,6 +42,10 @@ import {
   extractStatementWriteFootprint,
 } from './partition-write-footprint-contract.js';
 import {
+  doesGenerationRowTouchExactKey,
+  doesTokenOverlapFootprint,
+} from './partition-footprint-span.js';
+import {
   isDeterministicStatementFailure,
   statementEnvironmentFailure,
 } from './partition-committed-statement-outcome.js';
@@ -232,7 +236,7 @@ function evaluateSingleOperationAgainstLocks(
   const params = decodePayloadParams(operation);
   const {pkCols, allCols} = footprintMeta;
   const footprint = extractStatementWriteFootprint({ast, params, pkCols, allCols});
-  if (footprint.scoped && footprint.rowKeys.length > 0) {
+  if (footprint.scoped && footprint.rowKeys.length > 0 && footprint.prefixSpans.length === 0) {
     return checkScopedFootprintConflict(service, tableName, footprint, lockedByKey);
   }
   return checkUnscopedWriteConflict(
@@ -453,16 +457,7 @@ export function checkPartitionWriteLockingReadConflict(service, payload) {
 }
 
 function generationRowTouchesKey(row, expectedGen, canonicalPkKey) {
-  if (Number(row.generation) !== expectedGen || Number(row.scoped) !== 1) {
-    return true;
-  }
-  let keys = null;
-  try {
-    keys = JSON.parse(row.row_keys_text);
-  } catch (_err) {
-    keys = null;
-  }
-  return !Array.isArray(keys) || keys.includes(canonicalPkKey);
+  return doesGenerationRowTouchExactKey(row, expectedGen, canonicalPkKey);
 }
 
 /**
@@ -524,12 +519,18 @@ export function recordSessionStagedWriteClaims(service, session, sql, params) {
     uniqueConstraintCols,
     hasUnscopedSchemaConstraints,
   });
-  if (!footprint.scoped || footprint.rowKeys.length === 0) {
+  if (!footprint.scoped ||
+      (footprint.rowKeys.length === 0 && footprint.prefixSpans.length === 0)) {
     session.stagedLockClaims.hasUnscopedWrite = true;
     return;
   }
   for (let i = 0; i < footprint.rowKeys.length; i += 1) {
     session.stagedLockClaims.rowKeys.add(footprint.rowKeys[i]);
+  }
+  if (session.stagedLockClaims.prefixSpans instanceof Set) {
+    for (let i = 0; i < footprint.prefixSpans.length; i += 1) {
+      session.stagedLockClaims.prefixSpans.add(footprint.prefixSpans[i]);
+    }
   }
 }
 
@@ -561,7 +562,9 @@ function operationsConflictWithPkKey(db, tableName, operations, canonicalPkKey) 
       uniqueConstraintCols,
       hasUnscopedSchemaConstraints,
     });
-    if (!fp.scoped || fp.rowKeys.length === 0 || fp.rowKeys.includes(canonicalPkKey)) {
+    if (!fp.scoped ||
+        (fp.rowKeys.length === 0 && fp.prefixSpans.length === 0) ||
+        doesTokenOverlapFootprint(canonicalPkKey, fp)) {
       return true;
     }
   }
@@ -603,7 +606,8 @@ function sessionConflictsWithPkKey(session, transactionId, canonicalPkKey) {
     return null;
   }
   const claims = session.stagedLockClaims;
-  if (claims?.hasUnscopedWrite === true || claims?.rowKeys?.has(canonicalPkKey)) {
+  if (claims && (claims.hasUnscopedWrite === true ||
+      doesTokenOverlapFootprint(canonicalPkKey, claims))) {
     return otherTxId;
   }
   return null;

@@ -157,7 +157,10 @@ async function resolveCanonicalPkTuples(engine, ctx) {
     params,
     pkCols: pkColumns,
   });
-  if (whereFootprint.scoped && whereFootprint.pkTuples.length === 1 && rows.length === 1) {
+  if (whereFootprint.scoped &&
+      whereFootprint.pkTuples.length === 1 &&
+      whereFootprint.prefixSpans.length === 0 &&
+      rows.length === 1) {
     return [[...whereFootprint.pkTuples[0]]];
   }
 
@@ -572,7 +575,7 @@ async function checkUpdateOrDeleteReservations(ctx) {
     params: ctx.statement.params || [],
     pkCols: ctx.pkColumns,
   });
-  if (!footprint.scoped || footprint.pkTuples.length === 0) {
+  if (!footprint.scoped || footprint.pkTuples.length === 0 || footprint.prefixSpans.length > 0) {
     return checkQueriedCandidatesConflict(ctx);
   }
   for (const pkTuple of footprint.pkTuples) {

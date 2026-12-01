@@ -163,11 +163,13 @@ const PARTICIPANT_TRANSACTION_REPLAY_BOUND = Object.freeze({
 
 // Canonical read dependency scope encoded in a participant's validationText:
 // NONE ('none': zero reads executed), KEYS ('keys': non-empty bounded sorted
-// unique row-key array), or PARTITION ('partition': whole-partition read scope
-// after an unscoped read or key/byte bound overflow).
+// unique exact row-key array), SPANS ('spans': non-empty bounded sorted unique
+// PK-prefix spans with optional non-empty exact row keys), or PARTITION
+// ('partition': whole-partition read scope after an unscoped read or bound overflow).
 const PARTICIPANT_READ_DEPENDENCY_SCOPE = Object.freeze({
   NONE: 'none',
   KEYS: 'keys',
+  SPANS: 'spans',
   PARTITION: 'partition',
 });
 

@@ -325,9 +325,9 @@ async function proposeSealedPrepare(service, payload, session) {
 }
 
 function prepareReservationRefusalOf(service, payload, session, readDeps) {
+  const footprint = {rowKeys: session.touchedRowKeys, prefixSpans: session.touchedPrefixSpans};
   const reservation = classifyPartitionPrepareReservation(
-    service, session.identity.participantId,
-    session.touchedRowKeys, session.hasUnscopedWrite, readDeps);
+    service, session.identity.participantId, footprint, session.hasUnscopedWrite, readDeps);
   if (reservation.readWriteConflict) {
     endParticipantSession(service, session);
     return refusalOf(service, payload, CODE.PREPARE_REFUSED,
@@ -340,7 +340,7 @@ function prepareReservationRefusalOf(service, payload, session, readDeps) {
 function canAdvanceSessionForSeal(service, session, currentGeneration) {
   if (!isRowKeyConcurrencyEnabled(service)) return false;
   return session.operations.length === 0 && session.touchedRowKeys.size === 0 &&
-      session.hasUnscopedWrite !== true ?
+      session.touchedPrefixSpans.size === 0 && session.hasUnscopedWrite !== true ?
     canRebaseEmptyWaitingSession(service, session, currentGeneration) :
     canAdvanceRowKeySessionGeneration(service, session, currentGeneration);
 }
@@ -380,8 +380,10 @@ function sealSession(service, payload, session) {
       session.originIndex, readDeps)}, commandStampOf(service));
   const refused = admissionRefusalOf(service, payload, command);
   if (refused !== null) return refused;
-  stagePreparedParticipantRowKeys(service, session.identity.participantId,
-    session.touchedRowKeys, session.hasUnscopedWrite, command.validationText, readDeps);
+  stagePreparedParticipantRowKeys(
+    service, session.identity.participantId,
+    {rowKeys: session.touchedRowKeys, prefixSpans: session.touchedPrefixSpans},
+    session.hasUnscopedWrite, command.validationText, readDeps);
   session.phase = PHASE.PREPARING;
   session.sealed = command;
   return null;

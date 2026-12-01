@@ -12,6 +12,19 @@ import {decodeTypedParams} from '../query/sql-value-codec.js';
 import {
   normalizePkScalar,
 } from './partition-locking-read-command-constants.js';
+import {
+  doExactKeyAndSpanOverlap,
+  encodeCanonicalPrefixSpan,
+  isCanonicalPrefixSpanToken,
+  isReservedExactRowKey,
+  normalizePrefixSpanTokens,
+} from './partition-footprint-span.js';
+import {
+  encodeCanonicalPkTupleKey,
+  evaluateWhereNode,
+  extractScalarValueFromNode,
+  isExplicitNullNode,
+} from './partition-write-footprint-where.js';
 
 const objectFreeze = Object.freeze;
 const objectHasOwn = Object.hasOwn;
@@ -22,40 +35,28 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 
 const NUM_ZERO = 0;
 const NUM_ONE = 1;
-const FOOTPRINT_FIELD_COUNT = 3;
+const FOOTPRINT_FIELD_COUNT = 4;
 const MAX_SCOPED_FOOTPRINT_TUPLES = 64;
 
 const FOOTPRINT_FIELD_SCOPED = 'scoped';
 const FOOTPRINT_FIELD_ROW_KEYS = 'rowKeys';
 const FOOTPRINT_FIELD_PK_TUPLES = 'pkTuples';
-
-const SQLITE_NUMERIC_TEXT_RE = /^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\s*$/u;
+const FOOTPRINT_FIELD_PREFIX_SPANS = 'prefixSpans';
 
 const TYPE_STRING = 'string';
 const TYPE_BOOLEAN = 'boolean';
 const TYPE_NUMBER = 'number';
+const TYPE_BIGINT = 'bigint';
 const TYPE_OBJECT = 'object';
+const SQLITE_INT64_BITS = 64;
 
 const AST_KIND_INSERT = 'INSERT';
 const AST_KIND_UPDATE = 'UPDATE';
 const AST_KIND_DELETE = 'DELETE';
 const AST_KIND_SELECT = 'SELECT';
 
-const NODE_TYPE_LITERAL = 'literal';
-const NODE_TYPE_UNARY = 'unary';
-const NODE_TYPE_PARAMETER = 'parameter';
-const NODE_TYPE_COLUMN = 'column';
-const NODE_TYPE_COLUMN_REF = 'column_ref';
-const NODE_TYPE_BINARY = 'binary';
-const NODE_TYPE_IN = 'in';
 const NODE_TYPE_SUBQUERY = 'subquery';
 const NODE_TYPE_EXISTS = 'exists';
-
-const OP_EQUALS = '=';
-const OP_AND = 'AND';
-const OP_OR = 'OR';
-const OP_PLUS = '+';
-const OP_MINUS = '-';
 
 const DIALECT_POSTGRESQL = 'postgresql';
 const DIALECT_SQLITE = 'sqlite';
@@ -77,6 +78,7 @@ const STATEMENT_WRITE_FOOTPRINT_KEYS = objectFreeze([
   FOOTPRINT_FIELD_SCOPED,
   FOOTPRINT_FIELD_ROW_KEYS,
   FOOTPRINT_FIELD_PK_TUPLES,
+  FOOTPRINT_FIELD_PREFIX_SPANS,
 ]);
 
 function isPlainObject(value) {
@@ -85,33 +87,10 @@ function isPlainObject(value) {
   return proto === objectPrototype || proto === null;
 }
 
-function isNonEmptyString(value) {
-  return typeof value === TYPE_STRING && value.length > NUM_ZERO;
-}
-
-const TYPE_BIGINT = 'bigint';
-const SQLITE_INT64_BITS = 64;
-
 function isScalarPkValue(value) {
   return typeof value === TYPE_STRING ||
     (typeof value === TYPE_NUMBER && Number.isFinite(value)) ||
     (typeof value === TYPE_BIGINT && BigInt.asIntN(SQLITE_INT64_BITS, value) === value);
-}
-
-function isCanonicalPkScalar(value) {
-  if (typeof value === TYPE_NUMBER) return Number.isSafeInteger(value);
-  if (typeof value === TYPE_BIGINT) return BigInt.asIntN(SQLITE_INT64_BITS, value) === value;
-  if (typeof value !== TYPE_STRING || value.length === NUM_ZERO) return false;
-  if (!SQLITE_NUMERIC_TEXT_RE.test(value)) return true;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && String(parsed) === value;
-}
-
-function encodeCanonicalPkTupleKey(tuple) {
-  const items = Array.isArray(tuple) ? tuple : [tuple];
-  if (items.length === NUM_ZERO) return '';
-  const parts = items.map((item) => String(normalizePkScalar(item)));
-  return parts.length === NUM_ONE ? parts[NUM_ZERO] : JSON.stringify(parts);
 }
 
 function isValidPkTupleArray(pkTuples, expectedLength) {
@@ -126,15 +105,26 @@ function isValidPkTupleArray(pkTuples, expectedLength) {
   return true;
 }
 
+function isValidPrefixSpanArray(prefixSpans) {
+  if (!Array.isArray(prefixSpans)) return false;
+  for (let i = NUM_ZERO; i < prefixSpans.length; i += NUM_ONE) {
+    if (!isCanonicalPrefixSpanToken(prefixSpans[i])) return false;
+  }
+  return true;
+}
+
 function validateFootprintFields(record) {
   const scoped = record[FOOTPRINT_FIELD_SCOPED];
   if (typeof scoped !== TYPE_BOOLEAN) return FOOTPRINT_FIELD_SCOPED;
   const rowKeys = record[FOOTPRINT_FIELD_ROW_KEYS];
   if (!Array.isArray(rowKeys)) return FOOTPRINT_FIELD_ROW_KEYS;
   for (let i = NUM_ZERO; i < rowKeys.length; i += NUM_ONE) {
-    if (!isNonEmptyString(rowKeys[i])) return FOOTPRINT_FIELD_ROW_KEYS;
+    if (isReservedExactRowKey(rowKeys[i])) return FOOTPRINT_FIELD_ROW_KEYS;
   }
-  if ((!scoped && rowKeys.length > NUM_ZERO) || (scoped && rowKeys.length === NUM_ZERO)) {
+  const prefixSpans = record[FOOTPRINT_FIELD_PREFIX_SPANS];
+  if (!isValidPrefixSpanArray(prefixSpans)) return FOOTPRINT_FIELD_PREFIX_SPANS;
+  const totalCount = rowKeys.length + prefixSpans.length;
+  if ((!scoped && totalCount > NUM_ZERO) || (scoped && totalCount === NUM_ZERO)) {
     return FOOTPRINT_FIELD_ROW_KEYS;
   }
   const pkTuples = record[FOOTPRINT_FIELD_PK_TUPLES];
@@ -199,6 +189,7 @@ function createStatementWriteFootprintRecord(fields) {
     pkTuples: objectFreeze(
       arrayMap(fields.pkTuples, (tuple) => objectFreeze([...tuple])),
     ),
+    prefixSpans: objectFreeze([...fields.prefixSpans]),
   };
   return objectFreeze(record);
 }
@@ -207,12 +198,7 @@ const UNSCOPED_WRITE_FOOTPRINT = createStatementWriteFootprintRecord({
   scoped: false,
   rowKeys: [],
   pkTuples: [],
-});
-
-const UNSCOPED_WHERE_EVAL = objectFreeze({
-  scoped: false,
-  colMap: null,
-  tuples: null,
+  prefixSpans: [],
 });
 
 function normalizeColumnList(cols) {
@@ -227,106 +213,58 @@ function normalizeColumnList(cols) {
   return normalized;
 }
 
-function buildScopedFootprintFromTuples(tuples) {
-  if (!Array.isArray(tuples) ||
-      tuples.length === NUM_ZERO ||
-      tuples.length > MAX_SCOPED_FOOTPRINT_TUPLES) {
-    return UNSCOPED_WRITE_FOOTPRINT;
+function encodePrefixTuplesToSpans(prefixTuples) {
+  if (!Array.isArray(prefixTuples) || prefixTuples.length === NUM_ZERO) return [];
+  const rawTokens = [];
+  for (let i = NUM_ZERO; i < prefixTuples.length; i += NUM_ONE) {
+    const tuple = prefixTuples[i];
+    if (!Array.isArray(tuple) || tuple.length === NUM_ZERO) return null;
+    const parts = tuple.map((item) => String(normalizePkScalar(item)));
+    const token = encodeCanonicalPrefixSpan(parts);
+    if (token.length === NUM_ZERO) return null;
+    rawTokens.push(token);
   }
+  return normalizePrefixSpanTokens(rawTokens);
+}
+
+function collectUniqueNonSubsumedTuples(tuples, normalizedSpans) {
   const seenKeys = new Set();
   const rowKeys = [];
   const pkTuples = [];
   for (let i = NUM_ZERO; i < tuples.length; i += NUM_ONE) {
     const tuple = tuples[i];
-    if (!Array.isArray(tuple) || tuple.length === NUM_ZERO) {
-      return UNSCOPED_WRITE_FOOTPRINT;
-    }
+    if (!Array.isArray(tuple) || tuple.length === NUM_ZERO) return null;
     const rk = encodeCanonicalPkTupleKey(tuple);
-    if (rk.length === NUM_ZERO) {
-      return UNSCOPED_WRITE_FOOTPRINT;
-    }
+    if (isReservedExactRowKey(rk)) return null;
+    if (normalizedSpans.some((span) => doExactKeyAndSpanOverlap(rk, span))) continue;
     if (!seenKeys.has(rk)) {
       seenKeys.add(rk);
       rowKeys.push(rk);
       pkTuples.push(tuple);
     }
   }
-  return rowKeys.length > NUM_ZERO && rowKeys.length <= MAX_SCOPED_FOOTPRINT_TUPLES ?
-    createStatementWriteFootprintRecord({scoped: true, rowKeys, pkTuples}) :
+  return {rowKeys, pkTuples};
+}
+
+function buildScopedFootprintFromTuples(exactTuples, prefixTuples = []) {
+  const normalizedSpans = encodePrefixTuplesToSpans(prefixTuples);
+  if (normalizedSpans === null) return UNSCOPED_WRITE_FOOTPRINT;
+  const tuples = Array.isArray(exactTuples) ? exactTuples : [];
+  if (tuples.length + normalizedSpans.length === NUM_ZERO ||
+      tuples.length + normalizedSpans.length > MAX_SCOPED_FOOTPRINT_TUPLES) {
+    return UNSCOPED_WRITE_FOOTPRINT;
+  }
+  const collected = collectUniqueNonSubsumedTuples(tuples, normalizedSpans);
+  if (collected === null) return UNSCOPED_WRITE_FOOTPRINT;
+  const totalCount = collected.rowKeys.length + normalizedSpans.length;
+  return totalCount > NUM_ZERO && totalCount <= MAX_SCOPED_FOOTPRINT_TUPLES ?
+    createStatementWriteFootprintRecord({
+      scoped: true,
+      rowKeys: collected.rowKeys,
+      pkTuples: collected.pkTuples,
+      prefixSpans: normalizedSpans,
+    }) :
     UNSCOPED_WRITE_FOOTPRINT;
-}
-
-function resolveParameterValue(node, params, ast) {
-  const rawIdx = typeof node.index === TYPE_NUMBER ? node.index : -1;
-  if (rawIdx < NUM_ZERO || !Array.isArray(params)) return undefined;
-  const mapping = ast?._paramMapping;
-  const paramIdx = Array.isArray(mapping) && rawIdx < mapping.length ?
-    Number(mapping[rawIdx]) - NUM_ONE : rawIdx;
-  return paramIdx >= NUM_ZERO && paramIdx < params.length ? params[paramIdx] : undefined;
-}
-
-function resolveParameterScalar(node, params, ast) {
-  const val = resolveParameterValue(node, params, ast);
-  return isCanonicalPkScalar(val) ? normalizePkScalar(val) : undefined;
-}
-
-function isExplicitNullNode(node, params, ast) {
-  if (!node || typeof node !== TYPE_OBJECT) return false;
-  const nodeType = String(node.type ?? '').toLowerCase();
-  if (nodeType === NODE_TYPE_LITERAL) return node.value === null;
-  if (nodeType === NODE_TYPE_PARAMETER) return resolveParameterValue(node, params, ast) === null;
-  return false;
-}
-
-function resolveUnaryScalar(node) {
-  const op = String(node.operator ?? '');
-  if (op !== OP_MINUS && op !== OP_PLUS) {
-    return undefined;
-  }
-  const inner = node.operand ?? node.expr;
-  const innerType = String(inner?.type ?? '').toLowerCase();
-  if (innerType !== NODE_TYPE_LITERAL ||
-      typeof inner.value !== TYPE_NUMBER ||
-      !Number.isFinite(inner.value)) {
-    return undefined;
-  }
-  const rawVal = op === OP_MINUS ? -inner.value : inner.value;
-  return isCanonicalPkScalar(rawVal) ? normalizePkScalar(rawVal) : undefined;
-}
-
-function extractScalarValueFromNode(node, params, ast) {
-  if (!node || typeof node !== TYPE_OBJECT) {
-    return undefined;
-  }
-  const nodeType = String(node.type ?? '').toLowerCase();
-  if (nodeType === NODE_TYPE_LITERAL) {
-    return isCanonicalPkScalar(node.value) ? normalizePkScalar(node.value) : undefined;
-  }
-  if (nodeType === NODE_TYPE_UNARY) {
-    return resolveUnaryScalar(node);
-  }
-  if (nodeType === NODE_TYPE_PARAMETER) {
-    return resolveParameterScalar(node, params, ast);
-  }
-  return undefined;
-}
-
-const ALLOWED_COLUMN_NODE_TYPES = objectFreeze([
-  NODE_TYPE_COLUMN,
-  NODE_TYPE_COLUMN_REF,
-  '',
-]);
-
-function extractColumnIdentifierFromNode(node) {
-  if (!node || typeof node !== TYPE_OBJECT) return null;
-  const nodeType = String(node.type || '').toLowerCase();
-  if (!ALLOWED_COLUMN_NODE_TYPES.includes(nodeType)) return null;
-  const raw = node.column || node.name;
-  if (typeof raw !== TYPE_STRING || raw.length === NUM_ZERO) return null;
-  const parts = raw.split('.');
-  const stripped = parts[parts.length - NUM_ONE];
-  const cleaned = stripped.trim().replace(/^["'`]|["'`]$/gu, '').toLowerCase();
-  return cleaned.length > NUM_ZERO ? cleaned : null;
 }
 
 function hasReplaceModeText(ast) {
@@ -436,244 +374,6 @@ function containsSubqueryNode(node) {
   return children.some(containsSubqueryNode) || containsSubqueryInConditions(node.conditions);
 }
 
-function deduplicateScalars(values) {
-  const seen = new Set();
-  const out = [];
-  for (let i = NUM_ZERO; i < values.length; i += NUM_ONE) {
-    const v = values[i];
-    const key = String(v);
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(v);
-    }
-  }
-  return out;
-}
-
-function buildCartesianTuples(pkCols, colMap) {
-  let expectedCount = NUM_ONE;
-  for (let i = NUM_ZERO; i < pkCols.length; i += NUM_ONE) {
-    const colValues = colMap.get(pkCols[i]);
-    if (!colValues || colValues.length === NUM_ZERO) {
-      return null;
-    }
-    expectedCount *= colValues.length;
-    if (expectedCount > MAX_SCOPED_FOOTPRINT_TUPLES) {
-      return null;
-    }
-  }
-  let acc = [[]];
-  for (let i = NUM_ZERO; i < pkCols.length; i += NUM_ONE) {
-    const colValues = colMap.get(pkCols[i]);
-    const next = [];
-    for (let a = NUM_ZERO; a < acc.length; a += NUM_ONE) {
-      for (let v = NUM_ZERO; v < colValues.length; v += NUM_ONE) {
-        next.push([...acc[a], colValues[v]]);
-      }
-    }
-    acc = next;
-  }
-  return acc;
-}
-
-function makeSingleColEval(col, values, pkCols) {
-  const deduped = deduplicateScalars(values);
-  if (deduped.length === NUM_ZERO || !pkCols.includes(col)) {
-    return UNSCOPED_WHERE_EVAL;
-  }
-  const colMap = new Map([[col, deduped]]);
-  const tuples = buildCartesianTuples(pkCols, colMap);
-  return {
-    scoped: tuples !== null && tuples.length > NUM_ZERO,
-    colMap,
-    tuples,
-  };
-}
-
-function evaluateEqualityNode(node, params, pkCols, ast) {
-  const leftCol = extractColumnIdentifierFromNode(node.left);
-  const rightCol = extractColumnIdentifierFromNode(node.right);
-  if (leftCol !== null && rightCol === null) {
-    const val = extractScalarValueFromNode(node.right, params, ast);
-    return val !== undefined ?
-      makeSingleColEval(leftCol, [val], pkCols) :
-      UNSCOPED_WHERE_EVAL;
-  }
-  if (rightCol !== null && leftCol === null) {
-    const val = extractScalarValueFromNode(node.left, params, ast);
-    return val !== undefined ?
-      makeSingleColEval(rightCol, [val], pkCols) :
-      UNSCOPED_WHERE_EVAL;
-  }
-  return UNSCOPED_WHERE_EVAL;
-}
-
-function evaluateInNode(node, params, pkCols, ast) {
-  if (node.negated || node.subquery || !Array.isArray(node.values) ||
-      node.values.length === NUM_ZERO) {
-    return UNSCOPED_WHERE_EVAL;
-  }
-  const col = extractColumnIdentifierFromNode(node.expression ?? node.expr ?? node.left);
-  if (col === null) return UNSCOPED_WHERE_EVAL;
-  const scalars = [];
-  for (let i = NUM_ZERO; i < node.values.length; i += NUM_ONE) {
-    const val = extractScalarValueFromNode(node.values[i], params, ast);
-    if (val === undefined) return UNSCOPED_WHERE_EVAL;
-    scalars.push(val);
-  }
-  return makeSingleColEval(col, scalars, pkCols);
-}
-
-function mergeAndColMaps(leftMap, rightMap) {
-  if (!leftMap && !rightMap) return {contradiction: false, colMap: null};
-  const merged = new Map();
-  if (leftMap) {
-    for (const [col, vals] of leftMap.entries()) merged.set(col, [...vals]);
-  }
-  if (rightMap) {
-    for (const [col, rightVals] of rightMap.entries()) {
-      if (!merged.has(col)) {
-        merged.set(col, [...rightVals]);
-      } else {
-        const rightKeySet = new Set(rightVals.map(String));
-        const intersected = merged.get(col).filter((v) => rightKeySet.has(String(v)));
-        if (intersected.length === NUM_ZERO) return {contradiction: true, colMap: null};
-        merged.set(col, intersected);
-      }
-    }
-  }
-  return {contradiction: false, colMap: merged};
-}
-
-function intersectTupleLists(leftTuples, rightTuples) {
-  const rightKeys = new Set(rightTuples.map(encodeCanonicalPkTupleKey));
-  return leftTuples.filter((t) => rightKeys.has(encodeCanonicalPkTupleKey(t)));
-}
-
-function filterTuplesByColMap(tuples, pkCols, colMap) {
-  if (!colMap) return tuples;
-  return tuples.filter((tuple) => {
-    for (let i = NUM_ZERO; i < pkCols.length; i += NUM_ONE) {
-      const allowed = colMap.get(pkCols[i]);
-      if (allowed && !allowed.some((v) => String(v) === String(tuple[i]))) return false;
-    }
-    return true;
-  });
-}
-
-function hasScopedTuples(evalResult) {
-  return Boolean(evalResult.scoped && evalResult.tuples);
-}
-
-function wrapNonEmptyTuples(tuples, colMap) {
-  return tuples && tuples.length > NUM_ZERO ?
-    {scoped: true, colMap, tuples} :
-    UNSCOPED_WHERE_EVAL;
-}
-
-function evaluateAndNode(leftEval, rightEval, pkCols) {
-  const {contradiction, colMap} = mergeAndColMaps(leftEval.colMap, rightEval.colMap);
-  if (contradiction) return UNSCOPED_WHERE_EVAL;
-  const cartesian = colMap ? buildCartesianTuples(pkCols, colMap) : null;
-  if (cartesian !== null && cartesian.length > NUM_ZERO) {
-    return {scoped: true, colMap, tuples: cartesian};
-  }
-  if (hasScopedTuples(leftEval) && hasScopedTuples(rightEval)) {
-    return wrapNonEmptyTuples(intersectTupleLists(leftEval.tuples, rightEval.tuples), colMap);
-  }
-  if (hasScopedTuples(leftEval)) {
-    return wrapNonEmptyTuples(
-      filterTuplesByColMap(leftEval.tuples, pkCols, rightEval.colMap),
-      colMap,
-    );
-  }
-  if (hasScopedTuples(rightEval)) {
-    return wrapNonEmptyTuples(
-      filterTuplesByColMap(rightEval.tuples, pkCols, leftEval.colMap),
-      colMap,
-    );
-  }
-  return {scoped: false, colMap, tuples: null};
-}
-
-function unionTupleLists(leftTuples, rightTuples) {
-  const seen = new Set();
-  const out = [];
-  for (const list of [leftTuples, rightTuples]) {
-    for (let i = NUM_ZERO; i < list.length; i += NUM_ONE) {
-      const tuple = list[i];
-      const key = encodeCanonicalPkTupleKey(tuple);
-      if (!seen.has(key)) {
-        seen.add(key);
-        out.push(tuple);
-        if (out.length > MAX_SCOPED_FOOTPRINT_TUPLES) {
-          return null;
-        }
-      }
-    }
-  }
-  return out;
-}
-
-function buildSharedOrColMap(leftMap, rightMap) {
-  const sharedColMap = new Map();
-  if (!leftMap || !rightMap) return sharedColMap;
-  for (const [col, leftVals] of leftMap.entries()) {
-    const rightVals = rightMap.get(col);
-    if (rightVals) {
-      sharedColMap.set(col, deduplicateScalars([...leftVals, ...rightVals]));
-    }
-  }
-  return sharedColMap;
-}
-
-function evaluateOrNode(leftEval, rightEval, pkCols) {
-  if (hasScopedTuples(leftEval) && hasScopedTuples(rightEval)) {
-    return wrapNonEmptyTuples(unionTupleLists(leftEval.tuples, rightEval.tuples), null);
-  }
-  const sharedColMap = buildSharedOrColMap(leftEval.colMap, rightEval.colMap);
-  if (sharedColMap.size > NUM_ZERO) {
-    const tuples = buildCartesianTuples(pkCols, sharedColMap);
-    return {
-      scoped: tuples !== null && tuples.length > NUM_ZERO,
-      colMap: sharedColMap,
-      tuples,
-    };
-  }
-  return UNSCOPED_WHERE_EVAL;
-}
-
-/**
- * @param {any} node
- * @param {Array<unknown>} params
- * @param {string[]} pkCols
- * @param {any} ast
- * @return {WhereFootprintEval}
- */
-function evaluateWhereNode(node, params, pkCols, ast) {
-  if (!node || typeof node !== TYPE_OBJECT) return UNSCOPED_WHERE_EVAL;
-  const nodeType = String(node.type ?? '').toLowerCase();
-  if (nodeType === NODE_TYPE_IN) return evaluateInNode(node, params, pkCols, ast);
-  if (nodeType !== NODE_TYPE_BINARY) return UNSCOPED_WHERE_EVAL;
-  const op = String(node.operator ?? '').toUpperCase();
-  if (op === OP_EQUALS) return evaluateEqualityNode(node, params, pkCols, ast);
-  if (op === OP_AND) {
-    return evaluateAndNode(
-      evaluateWhereNode(node.left, params, pkCols, ast),
-      evaluateWhereNode(node.right, params, pkCols, ast),
-      pkCols,
-    );
-  }
-  if (op === OP_OR) {
-    return evaluateOrNode(
-      evaluateWhereNode(node.left, params, pkCols, ast),
-      evaluateWhereNode(node.right, params, pkCols, ast),
-      pkCols,
-    );
-  }
-  return UNSCOPED_WHERE_EVAL;
-}
-
 function normalizeUniqueConstraintCols(rawList) {
   if (!Array.isArray(rawList)) return [];
   const out = [];
@@ -704,9 +404,12 @@ function extractUpdateOrDeleteFootprint(ast, params, pkCols, isUpdate, uniqueCon
       !ast.where || containsSubqueryNode(ast.where)) {
     return UNSCOPED_WRITE_FOOTPRINT;
   }
-  const evaluated = evaluateWhereNode(ast.where, params, pkCols, ast);
-  return evaluated.scoped && evaluated.tuples && evaluated.tuples.length > NUM_ZERO ?
-    buildScopedFootprintFromTuples(evaluated.tuples) : UNSCOPED_WRITE_FOOTPRINT;
+  const evaluated = evaluateWhereNode(
+    ast.where, params, pkCols, ast, MAX_SCOPED_FOOTPRINT_TUPLES,
+  );
+  return evaluated.scoped ?
+    buildScopedFootprintFromTuples(evaluated.exactTuples ?? [], evaluated.prefixTuples ?? []) :
+    UNSCOPED_WRITE_FOOTPRINT;
 }
 
 const UNPARSED_SQL_AST = Object.freeze({unparsed: true});

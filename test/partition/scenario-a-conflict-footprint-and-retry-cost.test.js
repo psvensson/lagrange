@@ -950,6 +950,36 @@ test('retry-and-reservation-lifetime-controls: enforces 64-tuple bound, releases
   }
 });
 
+async function runSameOrderTrueContentionControl(olLeader) {
+  let trueConflictCount = 0;
+  for (let k = 0; k < 2; k += 1) {
+    const targetOrder = 10 + k;
+    const txD = identityOf(txIdHex('e', k * 2 + 1), {
+      partitionId: 'a5c-amp-ol', sessionId: `amp-true-d-${k}`,
+    });
+    const txN = identityOf(txIdHex('e', k * 2 + 2), {
+      partitionId: 'a5c-amp-ol', sessionId: `amp-true-n-${k}`,
+    });
+    assert.equal((await send(olLeader, beginMessage(txD))).success, true);
+    assert.equal((await send(olLeader, beginMessage(txN))).success, true);
+    assert.equal(
+      (await runQuery(
+        olLeader, txD, DELIVERY_MARK_LINES_SQL, [DELIVERY_STAMP, 1, 4, targetOrder],
+      )).success,
+      true,
+    );
+    const conflictRes = await runQuery(
+      olLeader, txN, INSERT_ORDER_LINE_SQL, [1, 4, targetOrder, 9, 99, null],
+    );
+    if (!conflictRes.success && CONFLICT_CODES.has(conflictRes.failureCode)) {
+      trueConflictCount += 1;
+    }
+    await rollbackUnbound(olLeader, txD);
+    await rollbackUnbound(olLeader, txN);
+  }
+  return trueConflictCount;
+}
+
 test('real-attempt-amplification-reduction: eliminates false conflict amplification across concurrent multi-district delivery and new_order workloads while preserving true same-district contention', async (t) => {
   resetFixtureSingletons();
   const {leader: olLeader} = await startTableLeader(ORDER_LINE_TABLE, ORDER_LINE_SCHEMA, {
@@ -972,32 +1002,7 @@ test('real-attempt-amplification-reduction: eliminates false conflict amplificat
     seedOrderLines(olLeader, initialOrderLines);
 
     // 1. Healthy positive contention control: 2 same-order delivery vs new_order MUST conflict.
-    let trueConflictCount = 0;
-    for (let k = 0; k < 2; k += 1) {
-      const targetOrder = 10 + k;
-      const txD = identityOf(txIdHex('e', k * 2 + 1), {
-        partitionId: 'a5c-amp-ol', sessionId: `amp-true-d-${k}`,
-      });
-      const txN = identityOf(txIdHex('e', k * 2 + 2), {
-        partitionId: 'a5c-amp-ol', sessionId: `amp-true-n-${k}`,
-      });
-      assert.equal((await send(olLeader, beginMessage(txD))).success, true);
-      assert.equal((await send(olLeader, beginMessage(txN))).success, true);
-      assert.equal(
-        (await runQuery(
-          olLeader, txD, DELIVERY_MARK_LINES_SQL, [DELIVERY_STAMP, 1, 4, targetOrder],
-        )).success,
-        true,
-      );
-      const conflictRes = await runQuery(
-        olLeader, txN, INSERT_ORDER_LINE_SQL, [1, 4, targetOrder, 9, 99, null],
-      );
-      if (!conflictRes.success && CONFLICT_CODES.has(conflictRes.failureCode)) {
-        trueConflictCount += 1;
-      }
-      await rollbackUnbound(olLeader, txD);
-      await rollbackUnbound(olLeader, txN);
-    }
+    const trueConflictCount = await runSameOrderTrueContentionControl(olLeader);
     assert.equal(
       trueConflictCount,
       2,
