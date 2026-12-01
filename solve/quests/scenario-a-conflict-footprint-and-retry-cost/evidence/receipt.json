@@ -1,11 +1,11 @@
 {
   "schema": "test-receipt/1",
   "quest": "scenario-a-conflict-footprint-and-retry-cost",
-  "status": "fail",
+  "status": "pass",
   "testFileDigests": {
     "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js": "ddf5f58971ab7889fe9480785246da49ae07e5fa3cf4d4ec97eacb10ccd54b5b"
   },
-  "generatedAt": "2026-12-01T10:55:45.193Z",
+  "generatedAt": "2026-12-01T11:06:51.729Z",
   "receipts": [
     {
       "id": "conflicts-attributed-to-exact-dependency",
@@ -44,10 +44,9 @@
     },
     {
       "id": "independent-conflict-review",
-      "passed": false,
+      "passed": true,
       "command": "node scripts/quest-evidence/scenario-a-conflict-footprint-and-retry-cost.js --check-verification",
       "detail": "An approving subagent verification newer than the last attempt, read through the solve store owner.",
-      "failure": "Command failed: /bin/sh -c node scripts/quest-evidence/scenario-a-conflict-footprint-and-retry-cost.js --check-verification",
       "testFile": null
     }
   ]
