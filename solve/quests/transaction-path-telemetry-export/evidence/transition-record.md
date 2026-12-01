@@ -1,14 +1,15 @@
 # Transition record: transaction-path-telemetry-export
 
-The shape as implemented (stage 6: ruling 211 and the rulings on the enforced bound and
-F5). Base
+The shape as implemented and reconciled at `6339d2b19` (stage 6 rulings 211/240/247 plus
+post-seal supersessions `db97b9596`, `8ab28309d`, `e10914d15`, `e79a52bca`, `0ff056532`,
+`c76636a99`, `f4058b0a6`). Base
 `ab347e9625a64ed24b7700b8f958bd54d8e3db06`; seal `86d4d392b716b015e9335b0d658e99212ea3d865`
 (its `src` is byte-identical to the base). Rule set `docs/steering/rules.md` (last_reviewed
 2026-11-26). Rulings: the lead's rulings 1-9 and 48-57 (D1-D13), the stage-3 answers Q1-Q4,
 and the stage-4 rulings after the verifier's report (B1-B4, R1-R4). Every `path:line` is in
-the candidate tree unless it names the base. [V] = read in code or measured; [I] = inferred.
-Outputs are in the coordination directory under `lab/tb-telemetry-export-stage1/` (red
-baseline) and `lab/tb-telemetry-export-stage4/` (this stage).
+the reconciled tree at `6339d2b19` unless it names the base. [V] = read in code or measured;
+[I] = inferred. Outputs are in the coordination directory under
+`lab/tb-telemetry-export-stage1/` (red baseline) and `lab/tb-telemetry-export-stage4/`.
 
 ## 0. Red baseline (N3)
 
@@ -40,12 +41,13 @@ baseline) and `lab/tb-telemetry-export-stage4/` (this stage).
 - `src/diagnostics/transaction-telemetry-collection.js`: the vocabulary (sections,
   availability, operation kinds, sub-phases, request operations and outcomes, purposes,
   `TRANSACTION_WITHOUT_SAMPLE_REASON`, failure refusal, node and window states, cursor
-  parameters and refusals), the one catalogue (42 entries: 35 coordinator, 7 delivery), the
-  answer validator, `deriveTransactionTelemetryWindow` and `collectTransactionTelemetry`.
+  parameters and refusals), the one catalogue (40 entries: 33 coordinator, 7 delivery, after
+  `e10914d15` removed `PREPARED_STATUS` and Wave 1 A2 `0ff056532` retired `statementOutcome`),
+  the answer validator, `deriveTransactionTelemetryWindow` and `collectTransactionTelemetry`.
 - `src/query/distributed/distributed-transaction-telemetry.js`: the coordinator section.
   Every recording is an imported function taking the coordinator and the transaction or its
   ID (stage 4, B2); the coordinator carries one method, the section read
-  `readTransactionTelemetrySection` (`:638`).
+  `readTransactionTelemetrySection` (`:642`).
 - `src/query/query-executor-delivery-telemetry.js`: the executor's own section (D2): one
   record per `executeOnPartition` call that built a request, histograms by operation, a ring
   of 16384 records that carry a transaction identity, the read-time index and join.
@@ -55,21 +57,21 @@ baseline) and `lab/tb-telemetry-export-stage4/` (this stage).
   `parseTransactionTelemetryCursor(query)`.
 - `mergeTransactionTelemetryPages(pages)` and `TRANSACTION_TELEMETRY_ANSWER_MAX_BYTES` in the
   collection module; `noteTransactionRestored(tx)` in the coordinator section, called where
-  recovery restores a transaction (`distributed-transaction-recovery.js:746`).
+  recovery restores a transaction (`distributed-transaction-recovery.js:742`).
 - `ADMIN_ROUTE.TRANSACTION_DIAGNOSTICS` (`admin-constants.js:23`), the route
   (`admin-websocket-api-base.js:432-434`) and `handleTransactionDiagnostics`
-  (`admin-websocket-diagnostics-route-methods.js:277-316`); the builder is bound in
-  `startAdminRuntimeComposition` (`entrypoint-runtime-admin-composition.js:618-623`) with the
+  (`admin-websocket-diagnostics-route-methods.js:287-326`); the builder is bound in
+  `startAdminRuntimeComposition` (`entrypoint-runtime-admin-composition.js:621-626`) with the
   boot incarnation `lagrange-runtime-startup.js` reserves and passes at both calls (D3).
 
 ### Changed producers (observation points)
 
 | Boundary | Site | What is recorded |
 |---|---|---|
-| B2 lane wait, B4 run time | `runTransactionOperation` (`distributed-transaction-statement.js:151-168`): queue stamp at the call, start inside the existing `.then`, settle inside the existing `.finally`; kinds named by the callers, RECOVERY at `distributed-transaction-recovery.js:290,396` (D1) | `queuedToStartMs.<kind>`, `runMs.<kind>`, the sample's operations |
-| Statement counts | the WRITE and READ operations' settle, or the finalize when the statement itself ended the transaction (`distributed-transaction-telemetry.js:221-231,332-341`) | `writeStatementCount/Ms`, `readStatementCount/Ms` |
-| Terminal sub-phases | FREEZE `distributed-transaction-participant-set.js:260`; PREPARE_FANOUT `decision-protocol.js:324`; PREPARED_STATUS `:264`; DECISION `:292`; COMMIT_FANOUT `:513`; ROLLBACK_FANOUT `:619`; SETTLEMENT `:487,535,587,637` | `commitSubPhaseMs.*`, `rollbackSubPhaseMs.*`, unattributed remainders |
-| Failure (D11) | `noteRolledBackCommitFailure` (`decision-protocol.js:189-200`), called once before the rollback fan-out (`:454`) | `failure {stage, refusalCause, errorCode}`, first failure kept |
+| B2 lane wait, B4 run time | `runTransactionOperation` (`distributed-transaction-statement.js:151-168`): queue stamp at the call, start inside the existing `.then`, settle inside the existing `.finally`; kinds named by the callers, RECOVERY at `distributed-transaction-recovery.js:282,368` (D1) | `queuedToStartMs.<kind>`, `runMs.<kind>`, the sample's operations |
+| Statement counts | the WRITE and READ operations' settle, or the finalize when the statement itself ended the transaction (`distributed-transaction-telemetry.js:230-236,340-348`) | `writeStatementCount/Ms`, `readStatementCount/Ms` |
+| Terminal sub-phases | FREEZE `distributed-transaction-participant-set.js:357`; PREPARE_FANOUT `decision-protocol.js:365`; DECISION `:333`; COMMIT_FANOUT `:589`; ROLLBACK_FANOUT `:693`; SETTLEMENT `:261,517,538,562,613,668,713` (`PREPARED_STATUS` removed by `e10914d15`) | `commitSubPhaseMs.*`, `rollbackSubPhaseMs.*`, unattributed remainders |
+| Failure (D11) | `noteRolledBackCommitFailure` (`decision-protocol.js:193-201`), called once before the rollback fan-out (`:489`) | `failure {stage, refusalCause, errorCode}`, first failure kept |
 | B5 requests | `executeOnPartition` (`query-executor-partition-delivery.js:116-117,434,792`) | `participantRequestMs.<operation>`, the request ring |
 | B5 retry backoff | `distributed-transaction-protocol.js:537-540`, around the existing sleep | `participantRetryBackoffMs` |
 | B8 purposes handed | `setTransactionStatus(tx, status, purpose)` (`protocol.js:292-300`); `executeParticipantStage(..., {persistPurpose})` (`protocol.js:426`); admission (`participant-set.js:299`); registration on `createTransactionTelemetry` (`telemetry.js:285`), while unhanded row-write purpose slots start at `TRANSACTION_METADATA_PURPOSE_HANDOFF.NO_PURPOSE_HANDED` (ruling 240: a default never names a purpose nobody handed) | the handle's status and participant write purposes |
@@ -86,9 +88,14 @@ baseline) and `lab/tb-telemetry-export-stage4/` (this stage).
 - Consumers migrated to the export through `test/diagnostics/transaction-telemetry-sample-reader.js`:
   `scenario-a-transaction-coordination-fast-path.test.js`, `scenario-a-deep-stack-throughput-
   and-latency.test.js`, `transaction-participant-set-authority.test.js`,
-  `tx-metadata-pgwire-and-result-representation.test.js`, and the tracer check of
-  `scripts/checks/scenario-a-transaction-coordination-fast-path-guard.js` (R09 supersession).
-  No reader of a removed symbol remains (verifier, item 5). [V]
+  `tx-metadata-pgwire-and-result-representation.test.js`, and the tracer check
+  (`checkTransactionBreakdownTracer`, `:272-318`) of
+  `scripts/checks/scenario-a-transaction-coordination-fast-path-guard.js` (R09 supersession of
+  closed quest `scenario-a-transaction-coordination-fast-path`: the tracer check asserts
+  `createTransactionTelemetryAnswerBuilder`, `collectTransactionTelemetry`,
+  `transactionSampleOf` and `metadataSubmissionCountOf` instead of the deleted breakdown
+  accessors; the closed quest and epic remain untouched). No reader of a removed symbol
+  remains (verifier, item 5). [V]
 - Signatures changed: `runTransactionOperation(sessionId, kind, operation)`,
   `setTransactionStatus(tx, status, purpose)`, `executeParticipantStage` option
   `persistPurpose`. Every `.call`/`.apply` consumer in `test/` and `scripts/` of a changed
@@ -133,7 +140,7 @@ WithoutSample = {completionSequence, identity, startedAtMonotonicMs, outcome, fa
   participantRequests: Requests}
 Operation = {kind, startOffsetMs, waitBehindOtherWorkMs, runMs, subPhases: [{phase, ms}],
   commitUnattributedMs (COMMIT) | rollbackUnattributedMs (ROLLBACK)}
-Metadata = {submissionCountByPurpose{7}, persistMsByPurpose{7}, readbackCount,
+Metadata = {submissionCountByPurpose{6}, persistMsByPurpose{6}, readbackCount,
   skippedParticipantSetMutationCount}
 Requests = {state: 'measured', entries: [{partitionId, truncated?, truncatedBytes?,
   operation, startOffsetMs, ms, attempts, outcome}]} |
@@ -143,37 +150,46 @@ Requests = {state: 'measured', entries: [{partitionId, truncated?, truncatedByte
 
 - Kinds: BEGIN, WRITE, READ, COMMIT, ROLLBACK, RECOVERY (RECOVERY has histograms, never a
   sample operation). ENLIST is not a kind (D4); `enlistParticipants` runs as WRITE.
-- **COMMIT sub-phases.** A committed COMMIT runs six: FREEZE, PREPARE_FANOUT,
-  PREPARED_STATUS, DECISION, COMMIT_FANOUT, SETTLEMENT; a COMMIT that decides ROLLBACK runs
-  ROLLBACK_FANOUT in place of PREPARED_STATUS and COMMIT_FANOUT. The stage-1 draft listed
-  eight, with PREPARING_STATUS and COMMITTING_STATUS. They are not phases on main: the
-  PREPARING status is written in the same mutation as the participant-set freeze, and the
-  COMMITTING status in the same mutation as the decision record. The base mutation sequence
-  of a one-write commit shows it (`test/bootstrap/transaction-telemetry-production-baseline.js`,
-  COMMIT_ONE_WRITE rows 5 and 8): `sql_transactions update PREPARING FROZEN` and
-  `sql_transactions update COMMITTING decision COMMIT`. A separate stamp would time nothing.
+- **COMMIT sub-phases.** `TRANSACTION_SUB_PHASE` defines six values: FREEZE, PREPARE_FANOUT,
+  DECISION, COMMIT_FANOUT, ROLLBACK_FANOUT, SETTLEMENT. A committed COMMIT runs five: FREEZE,
+  PREPARE_FANOUT, DECISION, COMMIT_FANOUT, SETTLEMENT; a COMMIT that decides ROLLBACK runs
+  ROLLBACK_FANOUT in place of COMMIT_FANOUT. History: the stage-1 draft listed eight (with
+  PREPARING_STATUS and COMMITTING_STATUS, which are atomic with freeze and decision in
+  `sql_transactions`, not separate phases); stage 4/6 had seven (including PREPARED_STATUS);
+  post-seal commit `e10914d15` removed PREPARED_STATUS after PO-2 carried PREPARE evidence
+  inside the decision record instead of writing a separate PREPARED participant status. [V]
 - ROLLBACK sub-phases (D10): FREEZE, DECISION, ROLLBACK_FANOUT, SETTLEMENT.
 - A phase that did not run is absent; an operation's time beyond its phases is its
   unattributed remainder, so no time vanishes.
 - Request outcomes: ACCEPTED (`executeOnPartition` returned `success === true`), FAILED,
   THROWN. A call that never built a request is no participant request.
-- **No NO_TRANSACTION_IDENTITY.** Ruling 49 named it; Q2 ruled that only EVICTED is
-  defined. A sample's requests are joined by `transactionId`, and every request built for a
-  transactional call carries one (control requests and stamped statements); records without
-  one (autocommit statements, non-transactional reads) are counted in the histograms but
-  never retained in the ring. So a sample's requests can be missing only because the ring
-  evicted a record that may belong to it, which is EVICTED.
-- **Failure** (D11, Q3): `{stage, refusalCause, errorCode}`. `stage` is the stage the failure
-  was decided in: the stage a preparing drive reached, or, when COMMIT re-drives a ROLLBACK
-  recorded earlier, the transaction's stage at that moment (ROLLING_BACK after a client
-  ROLLBACK whose fan-out failed). It is recorded before the rollback fan-out can end the
-  transaction; the COMMIT answer's own `stage` is still computed after the rollback, exactly
-  where the base computes it (`decision-protocol.js:454-470`; B1). The first failure stays:
-  a later drive of the same recorded decision does not replace it (S6).
-- **Purposes.** Each submission's purpose is named by its site or handed by its caller
-  right before the workflow coordinator writes the row (D8). For FAILED participant rows the
-  handed purpose differs from what the base classifier computed: the base mapped every
-  status other than ACTIVE, PREPARING/PREPARED and COMMITTED/ROLLED_BACK to
+- **No NO_TRANSACTION_IDENTITY (Q2).** Ruling 49 named it; Q2 ruled that
+  `PARTICIPANT_REQUESTS_UNAVAILABLE_REASON` defines only `{EVICTED}`. A sample's requests are
+  joined by `transactionId`, and every request built for a transactional call carries one
+  (control requests and stamped statements); records without one (autocommit statements,
+  non-transactional reads) are counted in the histograms but never retained in the ring. So a
+  sample's requests can be missing only because the ring evicted a record that may belong to
+  it, which is EVICTED. [V]
+- **Failure** (D11, Q3, B1): `{stage, refusalCause, errorCode}`. `stage` is the stage the
+  failure was decided in: the stage a preparing drive reached, or, when COMMIT re-drives a
+  ROLLBACK recorded earlier with no preparation, the transaction's stage at that moment
+  (ROLLING_BACK after a client ROLLBACK whose fan-out failed). It is recorded before the
+  rollback fan-out can end the transaction; the COMMIT answer's own `stage` is still computed
+  after the rollback (`stage: preparation?.stage ?? tx.status`, answering `ROLLED_BACK`),
+  exactly where the base computes it (`decision-protocol.js:489-503`; B1). Both sides of B1
+  are pinned simultaneously in `test/bootstrap/transaction-telemetry-production-defaults.test.js`
+  (client COMMIT answer `stage === 'ROLLED_BACK'` + `pgwire-transaction-outcome.js` mapping,
+  and exported sample `failure.stage === 'ROLLING_BACK'`). The first failure stays: a later
+  drive of the same recorded decision does not replace it (S6). [V]
+- **Purposes.** `TRANSACTION_METADATA_PERSIST_PURPOSE` defines six entries: `registration`,
+  `participantAdmission`, `manifestFreeze`, `preparing`, `decisionAndCommitting`, `settlement`.
+  Wave 1 A2 (`0ff056532`, `scenario-a-observational-bookkeeping-detachment`) deleted
+  transactional `sql_write_operations` observational bookkeeping and retired `statementOutcome`
+  from the coordinator telemetry contract, and Wave 2 A1/A6 (`c76636a99`) retired it from
+  harness telemetry ingestion. Each submission's purpose is named by its site or handed by its
+  caller right before the workflow coordinator writes the row (D8). For FAILED participant rows
+  the handed purpose differs from what the base classifier computed: the base mapped every
+  status other than ACTIVE, PREPARING/PREPARED and COMMITTED/ROLLED_BACK to the retired
   `statementOutcome`; the export takes the purpose of the stage that wrote the row
   (`preparing` for the PREPARE stage, `settlement` for COMMIT and ROLLBACK stages). This is
   telemetry only: the purposes are read nowhere outside the telemetry module (verifier,
@@ -183,23 +199,26 @@ Requests = {state: 'measured', entries: [{partitionId, truncated?, truncatedByte
 - **Transactions without a sample** (B4, F5). A transaction restored from rows has no BEGIN
   on this node, so no lane operations or accounting. Recovery gives it a handle without a
   sample when it restores it (`noteTransactionRestored`, called in `recoverFromSystemTables`,
-  `distributed-transaction-recovery.js:746`; `distributed-transaction-telemetry.js:296-314`);
-  its metadata
-  writes are recorded at node level and in its handle; at its end it is counted in
-  `completedWithoutSampleCount.RECOVERED_FROM_ROWS` and joins the `withoutSample` ring. Its
-  participant request records are attributed to that entry by the same read-time join as a
+  `distributed-transaction-recovery.js:742`; `distributed-transaction-telemetry.js:316-323`);
+  its metadata writes are recorded at node level and in its handle; at its end it is counted
+  in `completedWithoutSampleCount.RECOVERED_FROM_ROWS` and joins the `withoutSample` ring.
+  Its participant request records are attributed to that entry by the same read-time join as a
   sample's, not left as orphans: the executor's section has no route to the coordinator
   (D2), so it cannot know at record time that a transaction has no sample, and attributing
   at read time keeps the record readable as that transaction's request. The entry's
   `startedAtMonotonicMs` is the moment recovery restored it, before every request it can
   make, so its requests read EVICTED whenever a record that may be one of them left the
-  ring: the rule is exact for it as for samples.
-- Catalogue: 42 entries, each `{id, section, kind, unit, owner, witness}` and driven above
-  zero by its witness (W9): `queuedToStartMs.*` and `runMs.*` (6 kinds, W2/W3/W4),
-  `commitSubPhaseMs.*` (7), `commitUnattributedMs`, `rollbackSubPhaseMs.*` (4),
-  `rollbackUnattributedMs`, `participantRetryBackoffMs`, `metadataPersistMs.*` (7),
-  `metadataReadbackCount`, `completedWithoutSampleCount.RECOVERED_FROM_ROWS` (W4), and the
-  delivery section's `participantRequestMs.*` (7).
+  ring: the rule is exact for it as for samples. End-to-end `recoverFromSystemTables` +
+  `runRecoverySweep` on a real `SQLQueryEngine` for both recorded `COMMIT` and recorded
+  `ROLLBACK` is witnessed through `GET /api/admin/diagnostics/transactions` in
+  `test/diagnostics/transaction-telemetry-without-sample-ring.test.js`. [V]
+- Catalogue: 40 entries (33 coordinator, 7 delivery), each `{id, section, kind, unit, owner,
+  witness}` and driven above zero by its witness (W9): `queuedToStartMs.*` and `runMs.*`
+  (6 kinds each, W2/W3/W4), `commitSubPhaseMs.*` (6), `commitUnattributedMs` (1),
+  `rollbackSubPhaseMs.*` (4), `rollbackUnattributedMs` (1), `participantRetryBackoffMs` (1),
+  `metadataPersistMs.*` (6), `metadataReadbackCount` (1),
+  `completedWithoutSampleCount.RECOVERED_FROM_ROWS` (1, W4), and the delivery section's
+  `participantRequestMs.*` (7). [V]
 - Node collection entry: ANSWERED (answer), UNREACHABLE (errorCode), TIMED_OUT (deadlineMs;
   the request is aborted), HTTP_REFUSED (httpStatus, and the cursor refusal's reason when
   the node named one), MALFORMED (reason, including NODE_ID_MISMATCH). One entry per node,
@@ -260,19 +279,48 @@ Requests = {state: 'measured', entries: [{partitionId, truncated?, truncatedByte
 
 Not applicable: telemetry is volatile, never persisted, and adds no durable write. The
 production-defaults probe (`test/bootstrap/transaction-telemetry-production-defaults.test.js`)
-proves, for four one-participant scenarios (committed write, rolled-back write, refused
-PREPARE, client ROLLBACK whose fan-out fails followed by COMMIT), that the gateway mutation
-sequence, the router delivery sequence, the answer fields a client reads, the host timers
-armed through the globals or `node:timers`, async hook creations, the promises the scenario
-causes, metrics tags and the decision trace equal the base measurement. Raft journal writes
-are not observed (participants answer through a recording router); their identity follows by
-inference only: no file under `src/raft`, `src/partition`, `src/control-plane`,
-`src/transport` or `src/workflow` changes, and the delivery sequence into them is identical.
+proves, for five one-participant scenarios (committed write, rolled-back write, refused
+PREPARE, client ROLLBACK whose fan-out fails followed by COMMIT, and RECOVERED_COMMIT), that
+the gateway mutation sequence, the router delivery sequence, the answer fields a client reads,
+the host timers armed through the globals or `node:timers`, async hook creations, the promises
+the scenario causes, metrics tags and the decision trace equal the pinned baseline
+(`test/bootstrap/transaction-telemetry-production-baseline.js`), plus a dedicated B1 dual
+regression witness pinning client `COMMIT` `stage === 'ROLLED_BACK'` (and PG-wire
+`pgwire-transaction-outcome.js` projection) simultaneously with telemetry
+`failure.stage === 'ROLLING_BACK'`. Raft journal writes are not observed (participants answer
+through a recording router); their identity follows by inference only: no file under
+`src/raft`, `src/partition`, `src/control-plane`, `src/transport` or `src/workflow` changes
+in this quest, and the delivery sequence into them is identical.
+
+### Post-seal baseline and contract supersessions (R09)
+
+Subsequent OLTP/TX1 changes intentionally altered the transaction persistence sequence and
+therefore superseded the one shared fixture
+`test/bootstrap/transaction-telemetry-production-baseline.js` (and the affected telemetry
+catalogue entries) without reinterpreting this quest's seal:
+
+- `db97b9596`: integrated T-D (no ACTIVE participant row), Lever 1 (coordinator-row CDC
+  propagation stop), and PO-2 (PREPARE evidence carried in the decision record) on
+  `bench/control-20261128` (`53c813219`).
+- `8ab28309d`: PO-1 deferred ordinary write participant-set persistence until manifest freeze.
+- `e10914d15`: combined PO-1 deferred participant admission with COMMIT bookkeeping reduction
+  and removed `PREPARED_STATUS` from `TRANSACTION_SUB_PHASE` (7 to 6 sub-phases; 6 to 5 for a
+  committed COMMIT; 42 to 41 catalogue entries).
+- `e79a52bca`: Final Wave B transaction recovery, TX1 PO-2 witnesses and workflow ownership
+  alignment (re-measured baseline `promiseCreations`).
+- `0ff056532`: Wave 1 A2 (`scenario-a-observational-bookkeeping-detachment`) deleted
+  transactional `sql_write_operations` observational bookkeeping and retired
+  `TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME` (7 to 6 purposes; 41 to 40
+  catalogue entries; harness ingestion retirement completed in Wave 2 A1/A6 `c76636a99`).
+- `f4058b0a6`: Wave 2 A2R (`scenario-a-read-only-obligation-lifecycle`) deferred
+  `sql_transactions` registration to first authoritative enlistment for read-only transactions
+  (preserving `COMMIT_ONE_WRITE` mutations, deliveries, answers, decision trace and purpose
+  counts; re-measured baseline `promiseCreations`).
 
 ## 7. Bounds
 
 - Rings: 512 samples of at most 64 operations, 128 transactions without a sample, 16384
-  request records; 23 buckets per histogram; 42 node observations. Evictions are counted
+  request records; 23 buckets per histogram; 40 node observations. Evictions are counted
   (`droppedCount`, `operationsOmittedCount`, EVICTED).
 - Retained memory at full rings (2026-11-28): the verifier measured about 9.5 MB with
   new_order-like samples (47 operations, 55 requests each) and 11 MB at 64 operations; the
@@ -329,7 +377,9 @@ inference only: no file under `src/raft`, `src/partition`, `src/control-plane`,
   `test/diagnostics/transaction-telemetry-without-sample-ring.test.js`: 168 restored
   transactions end, the answer keeps the newest 128 in completion order with
   `droppedCount` 40, and the counter counts 168 (F1; the verifier's unbounded-ring plant
-  fails it). The same file witnesses F5 (below).
+  fails it). The same file witnesses F5 (below) and end-to-end `recoverFromSystemTables` +
+  `runRecoverySweep` on a real `SQLQueryEngine` for both recorded `COMMIT` and recorded
+  `ROLLBACK` through `GET /api/admin/diagnostics/transactions`.
 - Cost per one-write commit: 50 clock reads against 29 on the base, 43 sample observations;
   `recordTelemetryHistogram` about 6 ns and a clock read about 22 ns (stage 3). No
   recording sits in a loop over rows.
