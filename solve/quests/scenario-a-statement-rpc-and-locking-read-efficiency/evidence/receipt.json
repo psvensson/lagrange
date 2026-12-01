@@ -1,0 +1,55 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-a-statement-rpc-and-locking-read-efficiency",
+  "status": "fail",
+  "testFileDigests": {
+    "test/index-management/global-index-tx1-write-rpc-efficiency.test.js": "d7b9050136bbe99b265a1d751ef47e8901890b7251ad15728d7d7d7c0f14677d"
+  },
+  "generatedAt": "2026-12-01T07:16:13.477Z",
+  "receipts": [
+    {
+      "id": "statement-rpc-graph-and-first-divergence",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R1 statement-rpc-graph-and-first-divergence:.*$\" test/index-management/global-index-tx1-write-rpc-efficiency.test.js",
+      "detail": "Measures complete-table system reads per transactional write on indexed orders vs unindexed control when catalog generation is unchanged.",
+      "testFile": "test/index-management/global-index-tx1-write-rpc-efficiency.test.js"
+    },
+    {
+      "id": "locking-read-selection-reservation-parity",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R4 locking-read-selection-reservation-parity:.*$\" test/index-management/global-index-tx1-write-rpc-efficiency.test.js",
+      "detail": "Verifies Scenario A adapter remains in snapshot-write-conflict mode stripping FOR UPDATE and retains the ruled-out locking-read fusion finding.",
+      "testFile": "test/index-management/global-index-tx1-write-rpc-efficiency.test.js"
+    },
+    {
+      "id": "actual-distributed-rpc-reduction",
+      "passed": false,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R2 actual-distributed-rpc-reduction:.*$\" test/index-management/global-index-tx1-write-rpc-efficiency.test.js",
+      "detail": "Measures elimination of ORDER_INSERT post-write readback and non-indexed DELIVERY_SET_CARRIER before/after base SELECT readbacks.",
+      "failure": "1 test(s) failed",
+      "testFile": "test/index-management/global-index-tx1-write-rpc-efficiency.test.js"
+    },
+    {
+      "id": "stale-route-generation-and-conflict-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^R3 stale-route-generation-and-conflict-controls:.*$\" test/index-management/global-index-tx1-write-rpc-efficiency.test.js",
+      "detail": "Verifies peer concurrent CREATE GLOBAL INDEX (CDC-converged and lagging-cache negative control) and indexed-column UPDATE/ROLLBACK atomicity.",
+      "testFile": "test/index-management/global-index-tx1-write-rpc-efficiency.test.js"
+    },
+    {
+      "id": "same-workload-and-public-protocol-proof",
+      "passed": false,
+      "command": "node scripts/quest-evidence/scenario-a-statement-rpc-and-locking-read-efficiency.js --check-public-protocol-proof",
+      "detail": "Requires retained physical-lab / PG-wire Scenario A proof artifact bound to exact candidate HEAD.",
+      "failure": "Missing retained public-protocol proof artifact: solve/quests/scenario-a-statement-rpc-and-locking-read-efficiency/evidence/public-protocol-proof.json (requires physical 3-host lab / PG-wire Scenario A execution by integration owner).\n",
+      "testFile": null
+    },
+    {
+      "id": "independent-owner-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-a-statement-rpc-and-locking-read-efficiency.js --check-verification",
+      "detail": "Requires approving independent subagent verification recorded after the last attempt.",
+      "testFile": null
+    }
+  ]
+}

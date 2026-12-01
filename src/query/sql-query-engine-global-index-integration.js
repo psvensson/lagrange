@@ -5,6 +5,7 @@
  * exist on the target table.
  */
 
+import {TABLES} from '../constants/index.js';
 import {EXPR_TYPE} from './parser-constants.js';
 import {QUERY_AST_TYPE, QUERY_OPERATION} from './query-constants.js';
 import {renderSqliteIdentifier} from './sqlite-identifier.js';
@@ -15,6 +16,8 @@ import {
   GLOBAL_INDEX_ERROR_MSG,
 } from '../index-management/index-constants.js';
 import {
+  EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD,
+  computeActiveGlobalIndexSignature,
   maintainsOnWrite,
 } from '../index-management/global-index-catalog-contract.js';
 import {
@@ -22,6 +25,7 @@ import {
 } from '../index-management/global-index-lifecycle-coordinator.js';
 import {
   applyGlobalIndexWriteViaTx,
+  isDisjointNonIndexedUpdate,
 } from './sql-query-engine-global-index-tx1.js';
 import {
   applyAstLimit,
@@ -40,13 +44,29 @@ const LOCAL_STR_SQL_AND = ' AND ';
 const LOCAL_STR_SQL_BEGIN = 'BEGIN IMMEDIATE';
 const NS_PER_MS = 1e6;
 
+function syncGlobalIndexesFromCacheIfChanged(indexService) {
+  if (!indexService?.syncGlobalIndexesFromCache) {
+    return;
+  }
+  const cache = indexService.systemTableCache;
+  const version = cache?.getTableMutationVersion?.(TABLES.INDICES);
+  if (version !== undefined &&
+      indexService._writeSyncCache === cache &&
+      indexService._writeSyncIndicesVersion === version) {
+    return;
+  }
+  indexService.syncGlobalIndexesFromCache();
+  if (version !== undefined) {
+    indexService._writeSyncCache = cache;
+    indexService._writeSyncIndicesVersion = version;
+  }
+}
+
 function findTableGlobalIndexes(indexService, tableName) {
   if (!indexService || !tableName) {
     return [];
   }
-  if (indexService.syncGlobalIndexesFromCache) {
-    indexService.syncGlobalIndexesFromCache();
-  }
+  syncGlobalIndexesFromCacheIfChanged(indexService);
   if (indexService.globalIndexCoordinator) {
     return indexService.globalIndexCoordinator.getIndexesForTable(tableName);
   }
@@ -460,38 +480,49 @@ function resolveGlobalIndexWriteSchemaPks(coordinator, tableName) {
   return [LOCAL_STR_ID];
 }
 
-/**
- * Execute a distributed write statement with synchronous global index
- * maintenance when active global indexes exist on the target table.
- * @param {Object} engine - SQLQueryEngine instance.
- * @param {Object} context - Write execution context.
- * @return {Promise<Object>} Aggregated write result.
- */
-async function executeEngineWriteWithGlobalIndexes(engine, context) {
-  const {statement, writePlan, params, writeExecutionOptions, executionSessionId,
-    transactionIdentity} = context;
-  const baseExecuteFn = () => engine.distributedWriteCoordinator.executePlan(
-    writePlan,
-    params,
-    {...writeExecutionOptions, sessionId: executionSessionId, transactionIdentity},
+function canFenceWriteIndexCatalog(engine, tableName) {
+  return Boolean(
+    engine?.indexService?.initialized === true &&
+    engine.systemCache &&
+    !engine.isSystemTable?.(tableName),
   );
+}
+
+function buildFencedBaseExecuteFn(engine, context, expectedSignature) {
+  const {writePlan, params, writeExecutionOptions, executionSessionId, transactionIdentity} =
+    context;
+  const execOptions = expectedSignature !== null ?
+    {
+      ...writeExecutionOptions,
+      [EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD]: expectedSignature,
+      sessionId: executionSessionId,
+      transactionIdentity,
+    } :
+    {...writeExecutionOptions, sessionId: executionSessionId, transactionIdentity};
+  return () => engine.distributedWriteCoordinator.executePlan(writePlan, params, execOptions);
+}
+
+function recordGlobalIndexWriteMetrics(coordinator, tableName, activeIndexCount, participants,
+  startTimeNs) {
+  const latencyMs = Number(process.hrtime.bigint() - startTimeNs) / NS_PER_MS;
+  coordinator._recordWriteMetric(tableName, activeIndexCount, participants.size, latencyMs);
+}
+
+async function executeMaintainedGlobalIndexWrite(engine, coordinator, writeCtx) {
+  const {statement, writePlan, params, writeExecutionOptions, executionSessionId,
+    transactionIdentity, basePartitionIds, basePrimaryKeyColumns, activeIndexes,
+    tableId, expectedSignature, baseExecuteFn, startTimeNs} = writeCtx;
   const tableName = statement.tableName;
-  if (findTableGlobalIndexes(engine.indexService, tableName).length === 0) {
-    return baseExecuteFn();
-  }
 
-  const coordinator = engine.indexService.getGlobalIndexCoordinator();
-  if (coordinator.refreshCatalogPartitions) {
-    await coordinator.refreshCatalogPartitions();
+  if (isDisjointNonIndexedUpdate(statement, writePlan, activeIndexes, basePrimaryKeyColumns)) {
+    const result = await baseExecuteFn();
+    if (result?.success === true) {
+      recordGlobalIndexWriteMetrics(
+        coordinator, tableName, activeIndexes.length, new Set(basePartitionIds), startTimeNs,
+      );
+    }
+    return result;
   }
-  const activeIndexes = coordinator.writeMaintenance.getActiveIndexesForTable(tableName);
-  if (activeIndexes.length === 0) {
-    return baseExecuteFn();
-  }
-
-  const startTimeNs = process.hrtime.bigint();
-  const basePartitionIds = resolveBasePartitionIds(writePlan);
-  const basePrimaryKeyColumns = resolveGlobalIndexWriteSchemaPks(coordinator, tableName);
 
   if (!transactionIdentity) {
     if (engine.queryExecutor) {
@@ -524,21 +555,59 @@ async function executeEngineWriteWithGlobalIndexes(engine, context) {
     basePartitionIds,
     basePrimaryKeyColumns,
     baseExecuteFn,
+    activeIndexes,
+    tableId,
+    expectedIndexSignature: expectedSignature,
   });
   if (outcome.result?.success === true) {
     const allParticipants = new Set([
       ...basePartitionIds,
       ...outcome.enlistedIndexPartitions,
     ]);
-    const latencyMs = Number(process.hrtime.bigint() - startTimeNs) / NS_PER_MS;
-    coordinator._recordWriteMetric(
-      tableName,
-      activeIndexes.length,
-      allParticipants.size,
-      latencyMs,
+    recordGlobalIndexWriteMetrics(
+      coordinator, tableName, activeIndexes.length, allParticipants, startTimeNs,
     );
   }
   return outcome.result;
+}
+
+/**
+ * Execute a distributed write statement with synchronous global index
+ * maintenance when active global indexes exist on the target table.
+ * @param {Object} engine - SQLQueryEngine instance.
+ * @param {Object} context - Write execution context.
+ * @return {Promise<Object>} Aggregated write result.
+ */
+async function executeEngineWriteWithGlobalIndexes(engine, context) {
+  const tableName = context.statement.tableName;
+  const tableId = engine.getTableInfo?.(tableName)?.table_id || tableName;
+  const fenceEnabled = canFenceWriteIndexCatalog(engine, tableName);
+
+  if (findTableGlobalIndexes(engine.indexService, tableName).length === 0) {
+    return buildFencedBaseExecuteFn(engine, context, fenceEnabled ? '' : null)();
+  }
+
+  const coordinator = engine.indexService.getGlobalIndexCoordinator();
+  const activeIndexes = coordinator.writeMaintenance.getActiveIndexesForTable(tableName);
+  const expectedSignature = fenceEnabled ?
+    computeActiveGlobalIndexSignature(activeIndexes, tableId, tableName) :
+    null;
+  const baseExecuteFn = buildFencedBaseExecuteFn(engine, context, expectedSignature);
+
+  if (activeIndexes.length === 0) {
+    return baseExecuteFn();
+  }
+
+  return executeMaintainedGlobalIndexWrite(engine, coordinator, {
+    ...context,
+    tableId,
+    activeIndexes,
+    expectedSignature,
+    baseExecuteFn,
+    basePartitionIds: resolveBasePartitionIds(context.writePlan),
+    basePrimaryKeyColumns: resolveGlobalIndexWriteSchemaPks(coordinator, tableName),
+    startTimeNs: process.hrtime.bigint(),
+  });
 }
 
 function isSelectGsiCandidateAst(engine, ast, transactionRead) {

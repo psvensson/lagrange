@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2880,
+    "ordinary": 2881,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-839ac90f",
+  "censusSize": 2907,
+  "digest": "fnv1a32-03b53232",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1135,6 +1135,7 @@
     "test/index-management/global-index-production-construction.test.js": "ordinary",
     "test/index-management/global-index-production-tx1-distributed.test.js": "ordinary",
     "test/index-management/global-index-recovery-exhaustion.test.js": "ordinary",
+    "test/index-management/global-index-tx1-write-rpc-efficiency.test.js": "ordinary",
     "test/index-management/global-secondary-index-lifecycle.test.js": "ordinary",
     "test/index-management/global-secondary-index-routing.test.js": "ordinary",
     "test/index-management/index-maintenance-consistency.property.test.js": "ordinary",

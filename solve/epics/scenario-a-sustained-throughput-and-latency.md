@@ -27,6 +27,7 @@ quests:
 authorizes:
   - architecture
   - src/query
+  - src/index-management
   - src/partition
   - src/raft
   - src/workflow

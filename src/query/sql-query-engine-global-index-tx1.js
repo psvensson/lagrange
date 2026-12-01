@@ -5,10 +5,14 @@
  */
 
 import {EXPR_TYPE} from './parser-constants.js';
-import {QUERY_AST_TYPE} from './query-constants.js';
+import {QUERY_AST_TYPE, QUERY_ERROR_CODE} from './query-constants.js';
 import {renderSqliteIdentifier} from './sqlite-identifier.js';
 import {renderExpressionWithParameters} from './sql-statement-renderer.js';
 import {GLOBAL_INDEX_ERROR_CODE} from '../index-management/index-constants.js';
+import {
+  EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD,
+  computeActiveGlobalIndexSignature,
+} from '../index-management/global-index-catalog-contract.js';
 import {
   planGlobalIndexWriteOperations,
 } from '../index-management/global-index-lifecycle-coordinator.js';
@@ -54,6 +58,7 @@ function throwTxPartitionFailure(partitionId, rawRes) {
 function buildTxPartitionExecOptions(engine, baseOptions, tableName, forRead) {
   const cleaned = {...baseOptions, tableName};
   delete cleaned.entryId;
+  delete cleaned[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD];
   if (!forRead && engine.resolveWriteFencePartitionVersion) {
     const tableInfo = engine.getTableInfo ? engine.getTableInfo(tableName) : null;
     cleaned.expectedPartitionVersion = engine.resolveWriteFencePartitionVersion(tableInfo);
@@ -466,13 +471,82 @@ async function enlistAndStageIndexOperationsViaTx(
   }
 }
 
+const LOCAL_STR_STRING = 'string';
+const STALE_INDEX_CATALOG_DURING_WRITE_MSG =
+  'Active global index catalog signature changed during transactional write';
+
+function addLowercasedColumnNames(targetSet, columns) {
+  if (!Array.isArray(columns)) {
+    return;
+  }
+  for (const col of columns) {
+    if (typeof col === LOCAL_STR_STRING && col.length > 0) {
+      targetSet.add(col.toLowerCase());
+    }
+  }
+}
+
+function resolveIndexColumnsForCheck(idx) {
+  return Array.isArray(idx?.columnNames) ? idx.columnNames : idx?.column_names;
+}
+
+function collectMaintainedColumns(activeIndexes, basePrimaryKeyColumns) {
+  const maintained = new Set();
+  addLowercasedColumnNames(maintained, basePrimaryKeyColumns);
+  for (const idx of activeIndexes || []) {
+    addLowercasedColumnNames(maintained, resolveIndexColumnsForCheck(idx));
+  }
+  return maintained;
+}
+
+function isDisjointNonIndexedUpdate(statement, writePlan, activeIndexes, basePrimaryKeyColumns) {
+  if (statement?.statementType !== QUERY_AST_TYPE.UPDATE) {
+    return false;
+  }
+  const assignments = writePlan?.ast?.assignments;
+  if (!Array.isArray(assignments) || assignments.length === 0) {
+    return false;
+  }
+  const maintained = collectMaintainedColumns(activeIndexes, basePrimaryKeyColumns);
+  for (const assignment of assignments) {
+    const col = assignment?.column;
+    if (typeof col !== LOCAL_STR_STRING || col.trim().length === 0) {
+      return false;
+    }
+    if (maintained.has(col.trim().toLowerCase())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function assertExpectedIndexSignatureUnchanged(coordinator, tableName, tableId, expectedSignature) {
+  if (typeof expectedSignature !== LOCAL_STR_STRING) {
+    return;
+  }
+  const liveActive = coordinator.writeMaintenance.getActiveIndexesForTable(tableName);
+  const liveSignature = computeActiveGlobalIndexSignature(liveActive, tableId, tableName);
+  if (liveSignature !== expectedSignature) {
+    const err = new Error(STALE_INDEX_CATALOG_DURING_WRITE_MSG);
+    err.code = QUERY_ERROR_CODE.STALE_INDEX_CATALOG;
+    err.errorCode = QUERY_ERROR_CODE.STALE_INDEX_CATALOG;
+    throw err;
+  }
+}
+
 export {
   applyGlobalIndexWriteViaTx,
+  isDisjointNonIndexedUpdate,
 };
 
 async function applyGlobalIndexWriteViaTx(engine, coordinator, context) {
   const {statement, writePlan, params, writeExecutionOptions, executionSessionId,
-    transactionIdentity, basePartitionIds, basePrimaryKeyColumns, baseExecuteFn} = context;
+    transactionIdentity, basePartitionIds, basePrimaryKeyColumns, baseExecuteFn,
+    activeIndexes, tableId = null, expectedIndexSignature = null} = context;
+  if (isDisjointNonIndexedUpdate(statement, writePlan, activeIndexes, basePrimaryKeyColumns)) {
+    const result = await baseExecuteFn();
+    return {result, enlistedIndexPartitions: []};
+  }
   const txOptions = {
     ...writeExecutionOptions,
     sessionId: executionSessionId,
@@ -492,6 +566,12 @@ async function applyGlobalIndexWriteViaTx(engine, coordinator, context) {
   if (result?.success !== true) {
     return {result, enlistedIndexPartitions: []};
   }
+  assertExpectedIndexSignatureUnchanged(
+    coordinator,
+    statement.tableName,
+    tableId,
+    expectedIndexSignature,
+  );
 
   const {allOperations, enlistedIndexPartitions} = await planAllIndexOperationsViaTx(
     engine,
