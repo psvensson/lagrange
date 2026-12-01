@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2886,
+    "ordinary": 2888,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2912,
-  "digest": "fnv1a32-ba5ba4ee",
+  "censusSize": 2914,
+  "digest": "fnv1a32-bf64ef72",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1528,6 +1528,7 @@
     "test/partition/partition-participant-transaction-staging.test.js": "ordinary",
     "test/partition/partition-participant-transaction-topology.test.js": "ordinary",
     "test/partition/partition-port-refusal-outcomes.test.js": "ordinary",
+    "test/partition/partition-prefix-span-regression.test.js": "ordinary",
     "test/partition/partition-rebalancer-dependency-wiring-characterization.test.js": "ordinary",
     "test/partition/partition-rebalancer-leadership-readiness-hysteresis.test.js": "ordinary",
     "test/partition/partition-registration-exact-birth.test.js": "ordinary",
@@ -1614,6 +1615,7 @@
     "test/partition/replicated-sql-determinism-three-replica.test.js": "ordinary",
     "test/partition/retiring-source-resume-refusal.test.js": "ordinary",
     "test/partition/routing-key-comparator.test.js": "ordinary",
+    "test/partition/scenario-a-conflict-footprint-and-retry-cost.test.js": "ordinary",
     "test/partition/scenario-a-incremental-staging-validation.test.js": "ordinary",
     "test/partition/seed-single-replica-raft-scheduling.test.js": "ordinary",
     "test/partition/settled-replay-preserves-result.test.js": "ordinary",
