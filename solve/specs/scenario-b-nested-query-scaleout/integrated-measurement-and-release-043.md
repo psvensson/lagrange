@@ -50,6 +50,159 @@ publish each bounded repair promptly. T4/T5 only if valid/measured.
 Until a new mechanism is actually implemented and admitted, current
 gates remain. Never cite PR #243 as executed proof.
 
+## Adversarial execution clarifications (2026-12-01)
+
+Apply these refinements within the already assigned Quests; they supersede
+ambiguous planning estimates and do not change any sealed acceptance.
+
+**Integration and proof.** Confirm the outgoing root's handoff of current
+source, uncommitted changes, invocation/resource identities, cleanup duties,
+evidence locations and writer/host custody (never credentials). Do not
+discard active work. A successful merge and historical solved record do not
+prove the composed source. Recheck A2/A2R settlement, A5C footprint, A6
+clock/diagnostics, B slot lifecycle, A/B adapter dispatch and fail-closed
+admission at the new baseline. Preserve closed records, re-establish proof
+applicability, regenerate from the composed owners, and invalidate only
+unsupported claims. T1 actual-execution integrity precedes any new proof
+reuse; do not treat a planned test list as completed execution. Adopt T1/T2/T3
+incrementally; T4/T5 are not unconditional prerequisites to product work.
+Publish small qualified batches, and freeze the candidate at publication.
+
+**B-R1/R2/R3.** Distinguish issued, queued, running, completed and cancelled
+children. Prove simultaneous useful execution on independent actual partition
+owners using producer/receiver events or a real barrier-controlled overlap
+witness; a response header, parent interval, unsynchronized host clocks or
+submitted-key count is not that proof. Use a known-serial negative control and
+a genuine descendant-origin positive control. Conserve request-wide work,
+byte and concurrency reservations across forks, retries and cancellation;
+prove deterministic dedup/reduction independent of completion order, correct
+cycle/depth/truncation semantics, and progress under saturated parent/child
+pools. Preserve read-view/authority guarantees; immutable-history correctness
+does not establish global transactional snapshots under concurrent writes.
+Record useful rows/bytes and memory residency: 1 GiB is an initial partitioned
+working set on seven nodes, not an out-of-core claim. No artificial fan-out,
+padding, or weakened comparator. Use actual profiling to select the next
+bounded repair; do not keep optimizing until the product wins.
+
+**B-R4 / A7 / Q5: executable preflight before spending.** At the inspected
+main, oltp-paired-sweep-plan.js requires at least two increasing offered
+rates and repetitions a positive multiple of lcm(number of systems, 2).
+The B multi-configuration manifest also rotates targets/rates and enumerates
+fresh deployments. For a design aiming at >=3 repetitions, two arms use
+four, three arms six, four arms four. Read the actual ordered manifest:
+two arms x two rates x four repetitions = 16 measured runs, plus preflight
+and other phases. The old Q4 budget builder computes targets x three
+repetitions and omits the sweep-rate multiplier. Derive and verify costs
+from the actual canonical manifest, including all rates, graph variants,
+repetitions, phases, roles and failed attempts. Do not equate run count with
+VM creation count: budget fresh deployments unless lawful fleet reuse and
+reset/cold-warm identity are proven. Correct the existing planner/budget
+owner before requesting refreshed approval; no separate drifting formula.
+
+Bind approval to the actual project/account, zone, candidate/artifacts,
+unique campaign allocation identity and complete manifest bytes. Do not
+trust caller-supplied digest/cost fields. Test mutation with unchanged digest,
+repeated/concurrent/restarted invocation of one approval, partial allocation
+and expired/exhausted approval before any provider mutation. Reserve and
+reconcile aggregate resources/attempts through the existing owner; no
+double-spend or reuse of another run's prefix. Expiry/refusal never prevents
+cleanup of already-owned resources. Enforce hard VM lifetimes/resource/attempt
+limits; dollars are a conservative estimate, not guaranteed final billing.
+
+**Admission and capacity, before the first paid run.** At inspected main,
+comparative-capacity-sufficiency-v1 requires >=100 committed requests per
+run and >=2 repetitions per rate. It is a minimum metric sufficiency rule,
+not proof of sustainable service. A valid-observed cell or non-null
+capacity.byRate alone is not an SLO pass or a capacity limit. Preregister
+current profile SLO (A p99 2000 ms / error 0.05, B p99 100 ms / error 0.01
+at inspection), duration, rates, adequate tail sample, error denominator,
+queue/drain criterion, retry policy and estimator. Do not relax SLO or omit
+unsuccessful runs after seeing results. Version a legitimate changed profile
+before its campaign. Measure correct committed throughput over the canonical
+window, all offered outcomes and terminal completions separately. Establish
+bounded queue/drain behavior. Report highest tested SLO-eligible rate,
+not a theoretical maximum: keeping up at maximum offered load is a lower
+bound; failing every tested SLO means no demonstrated eligible rate (show
+observed throughput/latency and failure separately). A 100-commit empirical
+p99 has little tail information; use adequate longer samples for meaningful
+tail claims. Never repeat/cherry-pick attempts simply to qualify a result.
+
+At inspected benchmark-claim-admission.js, matchesClaimRunSelection matches
+targetId/subkind and optionally revision; checkRunSet refuses mixed campaignId,
+profile and duplicate claims. Appending a new campaign can therefore spoil
+previously valid cells unless the owner explicitly selects the intended
+campaign/profile/cohort. Prove that old and new valid cohorts coexist, that
+cross-arm membership/rates/repetitions/identity are matched, and that partial,
+failed or invalidated newest campaigns are handled honestly BEFORE spending.
+Do not invalidate a valid old observation merely because it is old.
+Distinguish newest attempted cohort from last complete comparable cohort;
+never choose fastest or silently hide a newer failure.
+
+Freeze the minimum useful A/B comparison coverage in the spend proposal:
+A Lagrange/TiDB plus the stated PostgreSQL controls; B seven-node Lagrange/TiDB
+and the strong PostgreSQL/native comparator in the next approved tranche.
+Full Q6 and future scale/RTT/movement are not patch release requirements.
+If agreed coverage cannot be admitted, report the blocker and obtain an
+explicit scope decision before tagging; a smoke/research-only run is not
+a completed comparison. A valid slower result or missed SLO is not cause
+to hide the data or keep running until a win.
+
+**Presentation.** Use paired/cohort metric aggregation, not a ratio of
+unrelated maxima or best repetitions. Preserve actual denominators, units,
+sample sizes, estimator and dispersion/uncertainty. Distinguish offered
+load, achieved rate, lower-bound capacity and SLO miss; incompatible claims
+get no ratio. GitHub Markdown with embedded relative SVGs is the primary
+view; matching HTML optional. Label conceptual diagrams as conceptual.
+Keep setup, error and coverage limitations visible through details. Audit
+README and every affected product/detail SVG/Markdown/HTML page. In a
+scratch falsifier append an invalidation and verify affected headline
+numbers disappear throughout the recomputation chain. Inspect actual
+rendered labels, contrast, legend, units and navigation.
+
+**Release readiness versus completion.** Prefer preparing the intended
+0.4.3 version before freezing paid product measurements once the implementation
+is ready, without tagging. Preserve exact measured source/image/version;
+later regenerated pages/notes cannot relabel a measurement. Reconcile
+artifact equivalence through its existing owner or retain source-specific
+claims/re-measure affected behavior. Confirm current npm version/tag
+availability and all release version authorities at preflight.
+
+The existing R Quest intentionally requires a post-publication registry
+receipt; it cannot be marked solved as a precondition to tag. Its pre-tag
+gate is actual candidate artifact checks plus applicable publication/corpus,
+durable release proof, publishability and explicit operator approval.
+Its terminal closure is AFTER the authorized tag workflow and fresh
+registry install/pull proof. No fabricated receipt and no deadlock.
+
+Exercise documented installed commands in clean supported consumer
+environments (no checkout resolution, NODE_PATH/dev dependencies or
+ambient test mode). Use actual public SQL including PG-wire where advertised,
+commit/rollback, fresh client, real restart with preserved storage and
+correct readback; test installed service generation/build/publish/install/
+invoke on the production supported path for any Scenario B capability
+claimed in 0.4.3. A useful npm-authoring-to-Docker-runtime journey can cover
+shared service roles without another compiler path; standalone npm and
+Docker SQL startup must each work. Verify normal non-root image/default
+startup, supported platform and storage path; document real prerequisites
+and correct quickstart commands. No health-only substitute or unadvertised
+internal bypass. Reuse existing artifact test owners; check existing required
+SEA/CLI/Helm assets and digests before public mutation, not new release
+framework or broad Helm certification.
+
+Pre-tag checks may test candidate artifacts locally; on tag, the release
+producer must bind the actual tarball integrity and OCI config/platform/
+manifest identity to the bytes verified and promoted. If the tag workflow
+rebuilds, repeat its artifact smoke on those actual bytes BEFORE npm or
+Docker mutation; source proof is not artifact identity. Do not equate an
+image ID to a registry manifest digest. Keep existing channel/tag semantics
+unless separately reviewed. After publishing, independently fetch the
+exact registry package version/integrity and image digest using clean
+consumer credentials/cache (public access as documented); rerun the useful
+journey and verify channel/asset observations. Report a partial release as
+partial, preserve failures and repair forward per existing release policy;
+never move a tag, overwrite bytes or declare success from registry metadata
+alone.
+
 ## 1. Scenario B residual work: first the product and evidence, then cloud
 
 Read the original [requirements](requirements.md); this continuation
@@ -159,8 +312,8 @@ owners in cloud reproduction guide. No new scripts for improvised partial
 runs. Separate setup/formation/load/warmup from measurement and cleanup;
 reuse warm fleets where the canonical cohort/reset protocol permits, not
 different datasets silently. Validate sample sizes via existing capacity
-sufficiency, at least three counterbalanced paired repetitions as a
-starting research design, more when required, not a few 100-op smoke
+sufficiency and the actual balanced repetition period described above,
+more when required, not a few 100-op smoke
 runs presented as capacity. Sustainable correct throughput at same
 queue-inclusive SLO/error/retry budget and actual offered load, confidence/
 dispersion and all failures/unissued/unresolved. A rates 0.6/2/5/10/20+
@@ -178,8 +331,8 @@ cost/VM-hour ceiling, actual region and price source/date, per-role lifetime,
 absolute campaign deadline, maximum attempts (zero automatic billable
 retry), provider expiry, setup/warmup/drain/cleanup reserves, disk/network/
 external role costs, quota and cleanup plan. Prior B estimates P1 $2.13
-(8 VM-hours) / P2 $22.64 (96 VM-hours) are obsolete once plan/profile changes;
-recompute, do not reuse old digest or consent. No spending authorization
+(8 VM-hours) / P2 $22.64 (96 VM-hours) are obsolete once plan/profile changes (and omit the sweep-rate multiplier);
+recompute from the actual manifest, do not reuse old digest or consent. No spending authorization
 is inferred from requesting the roadmap. Present a single compact A+B
 budget proposal with staged P1 and paired tranches; operator approves
 exact plan before any billable provider mutation. Stop early on semantic,
