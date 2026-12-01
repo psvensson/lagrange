@@ -28,6 +28,10 @@ if [ "${LAGRANGE_SOLVER_LANDING:-}" = "1" ]; then
 fi
 
 if [ -n "${LAGRANGE_SKIP_PRECOMMIT:-}" ]; then
+  if [ "$SOLVER_AUTHORIZED" = "1" ]; then
+    echo "pre-commit: FAIL - LAGRANGE_SKIP_PRECOMMIT is forbidden during Solver landing"
+    exit 1
+  fi
   echo "pre-commit: LAGRANGE_SKIP_PRECOMMIT set - skipping staged checks"
   exit 0
 fi
@@ -69,21 +73,26 @@ done
 # Any test change (including deletion) can change the three manifests. Tests
 # also inherit observation surfaces from helpers under test/ and scripts/, so
 # helper edits must refresh the subsystem observation census too.
-if [ ! -f "scripts/checks/check-pushed-benchmark-freshness.js" ]; then
-  echo "pre-commit: FAIL - missing required scripts/checks/check-pushed-benchmark-freshness.js"
-  exit 1
-fi
-mapfile -t BENCHMARK_PUBLICATION_PRODUCER_PATHS < <(
-  node scripts/checks/check-pushed-benchmark-freshness.js --list-producers
-)
-if [ "${#BENCHMARK_PUBLICATION_PRODUCER_PATHS[@]}" -eq 0 ]; then
-  echo "pre-commit: FAIL - check-pushed-benchmark-freshness.js returned an empty producer path set"
-  exit 1
-fi
+# Benchmark producer discovery is only consumed by the direct-commit benchmark
+# regeneration block below, which Solver landings skip (SOLVER_AUTHORIZED=1).
+BENCHMARK_PUBLICATION_PRODUCER_PATHS=()
 declare -A BENCHMARK_PRODUCER_SET=()
-for producer_path in "${BENCHMARK_PUBLICATION_PRODUCER_PATHS[@]}"; do
-  BENCHMARK_PRODUCER_SET["$producer_path"]=1
-done
+if [ "$SOLVER_AUTHORIZED" = "0" ] && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]; then
+  if [ ! -f "scripts/checks/check-pushed-benchmark-freshness.js" ]; then
+    echo "pre-commit: FAIL - missing required scripts/checks/check-pushed-benchmark-freshness.js"
+    exit 1
+  fi
+  mapfile -t BENCHMARK_PUBLICATION_PRODUCER_PATHS < <(
+    node scripts/checks/check-pushed-benchmark-freshness.js --list-producers
+  )
+  if [ "${#BENCHMARK_PUBLICATION_PRODUCER_PATHS[@]}" -eq 0 ]; then
+    echo "pre-commit: FAIL - check-pushed-benchmark-freshness.js returned an empty producer path set"
+    exit 1
+  fi
+  for producer_path in "${BENCHMARK_PUBLICATION_PRODUCER_PATHS[@]}"; do
+    BENCHMARK_PRODUCER_SET["$producer_path"]=1
+  done
+fi
 
 for f in "${STAGED_METADATA[@]}"; do
   case "$f" in
@@ -132,7 +141,7 @@ if [ "${#JS_FILES[@]}" -gt 0 ]; then
   # and thrashed by concurrent sessions).
   ESLINT_CACHE_DIR="$(git rev-parse --git-path eslint-cache)/"
   run_check "eslint (staged files)" \
-    npx eslint --cache --cache-location "${ESLINT_CACHE_DIR}" \
+    node node_modules/eslint/bin/eslint.js --cache --cache-location "${ESLINT_CACHE_DIR}" \
       --no-warn-ignored "${JS_FILES[@]}"
   run_check "literal guideline (staged files)" \
     node scripts/check-guideline-literals.js "${JS_FILES[@]}"

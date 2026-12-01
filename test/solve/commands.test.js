@@ -4,6 +4,7 @@
 // altitude budget and the epic scope, then commits and records solved.
 
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1182,4 +1183,293 @@ test('independent candidate review digest refuses mutated proof input and admits
   approve(root);
   const landed = land(root, {id: QUEST_ID, skipProof: true});
   assert.match(landed.commit, /^[0-9a-f]{40}$/u);
+});
+
+const SIX_STAGED_JS_CHECKERS = Object.freeze([
+  ['eslint', 'node_modules/eslint/bin/eslint.js'],
+  ['literals', 'scripts/check-guideline-literals.js'],
+  ['decision-boundaries', 'scripts/check-guideline-decision-boundaries.js'],
+  ['ambient-intrinsics', 'scripts/check-guideline-ambient-intrinsics.js'],
+  ['silent-catch', 'scripts/check-guideline-silent-catch.js'],
+  ['navigability', 'scripts/check-guideline-navigability.js'],
+]);
+
+function installSixCheckerStubs(root, logPath, failName = null) {
+  for (const [name, scriptPath] of SIX_STAGED_JS_CHECKERS) {
+    const body = [
+      'const fs = require("node:fs");',
+      'const cp = require("node:child_process");',
+      'const staged = cp.execSync("git diff --cached --name-only", {encoding: "utf8"}).trim();',
+      `fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({`,
+      `  name: ${JSON.stringify(name)},`,
+      '  args: process.argv.slice(2),',
+      '  landing: process.env.LAGRANGE_SOLVER_LANDING || "",',
+      '  staged: staged ? staged.split("\\n") : [],',
+      '}) + "\\n");',
+      ...(failName === name ?
+        [`process.stderr.write(${JSON.stringify(`${name} failed\\n`)});`, 'process.exit(1);'] :
+        []),
+    ].join('\n');
+    write(root, scriptPath, `${body}\n`);
+  }
+}
+
+function installStagedSixCheckerHook(root, hookLogPath = null) {
+  const lines = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    ...(hookLogPath ? [`printf "hook\\n" >> ${JSON.stringify(hookLogPath)}`] : []),
+    'mapfile -d "" -t STAGED < <(git diff --cached --name-only -z --diff-filter=ACMR)',
+    'JS_FILES=()',
+    'for f in "${STAGED[@]}"; do',
+    '  [ -f "$f" ] || continue',
+    '  case "$f" in *.js|*.mjs|*.cjs) JS_FILES+=("$f") ;; esac',
+    'done',
+    'if [ "${#JS_FILES[@]}" -gt 0 ]; then',
+    '  node node_modules/eslint/bin/eslint.js --no-warn-ignored "${JS_FILES[@]}"',
+    '  node scripts/check-guideline-literals.js "${JS_FILES[@]}"',
+    '  node scripts/check-guideline-decision-boundaries.js "${JS_FILES[@]}"',
+    '  node scripts/check-guideline-ambient-intrinsics.js "${JS_FILES[@]}"',
+    '  node scripts/check-guideline-silent-catch.js "${JS_FILES[@]}"',
+    '  node scripts/check-guideline-navigability.js "${JS_FILES[@]}"',
+    'fi',
+  ];
+  write(root, '.githooks/pre-commit', `${lines.join('\n')}\n`);
+}
+
+function readJsonLines(file) {
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+test('landing invokes each of the 6 overlapping JS static checkers exactly once across add/edit/delete paths', (t) => {
+  const root = repo(t, {legacy: true});
+  write(root, '.gitignore', 'checker-log.ndjson\n');
+  write(root, 'src/edited.js', 'export const v = 1;\n');
+  write(root, 'src/removed.js', 'export const gone = 1;\n');
+  write(root, 'src/old-name.js', 'export const moved = 1;\n');
+  const logPath = path.join(root, 'checker-log.ndjson');
+  installSixCheckerStubs(root, logPath);
+  installStagedSixCheckerHook(root);
+  git(root, ['add', '.gitignore', 'src/edited.js', 'src/removed.js', 'src/old-name.js',
+    '.githooks/pre-commit', ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+  git(root, ['commit', '-q', '-m', 'seed checkers and source']);
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, 'src/added.js', 'export const a = 1;\n');
+  write(root, 'src/edited.js', 'export const v = 2;\n');
+  git(root, ['mv', 'src/old-name.js', 'src/renamed.js']);
+  git(root, ['rm', '--quiet', 'src/removed.js']);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(root);
+  land(root, {id: QUEST_ID, runProof: () => {}});
+  const calls = readJsonLines(logPath);
+  assert.equal(calls.length, 6,
+    `expected 6 single-owner checker invocations, got ${calls.length}`);
+  assert.deepEqual(calls.map((c) => c.name), SIX_STAGED_JS_CHECKERS.map(([name]) => name));
+  for (const call of calls) {
+    assert.ok(call.args.includes('src/added.js'), `${call.name} checked added file`);
+    assert.ok(call.args.includes('src/edited.js'), `${call.name} checked edited file`);
+    assert.ok(call.args.includes('src/renamed.js'), `${call.name} checked renamed destination`);
+    assert.ok(!call.args.includes('src/old-name.js'), `${call.name} skipped old renamed source`);
+    assert.ok(!call.args.includes('src/removed.js'), `${call.name} skipped deleted file`);
+  }
+  assert.equal(git(root, ['ls-files', 'src/removed.js']).trim(), '', 'deletion committed');
+  assert.equal(git(root, ['ls-files', 'src/renamed.js']).trim(), 'src/renamed.js');
+});
+
+test('staged hook is sole static-quality owner on normal land while fixture repos without hook retain staticQualityProblems', (t) => {
+  const root = repo(t, {legacy: true});
+  write(root, '.gitignore', 'checker-log.ndjson\n');
+  const logPath = path.join(root, 'checker-log.ndjson');
+  installSixCheckerStubs(root, logPath);
+  installStagedSixCheckerHook(root);
+  git(root, ['add', '.gitignore', '.githooks/pre-commit',
+    ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+  git(root, ['commit', '-q', '-m', 'seed hook and checkers']);
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, SRC_FILE, 'export const ok = 1;\n');
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(root);
+  land(root, {id: QUEST_ID, runProof: () => {}});
+  const calls = readJsonLines(logPath);
+  assert.equal(calls.length, 6);
+  for (const call of calls) {
+    assert.equal(call.landing, '1', `${call.name} ran inside staged landing hook`);
+    assert.ok(call.staged.includes(SRC_FILE), `${call.name} observed staged ${SRC_FILE}`);
+  }
+
+  // Fixture repository without .githooks/pre-commit still enforces staticQualityProblems.
+  const noHookRoot = repo(t, {legacy: true});
+  write(noHookRoot, 'node_modules/eslint/bin/eslint.js',
+    'process.stderr.write("lint fail\\n"); process.exit(1);\n');
+  git(noHookRoot, ['add', 'node_modules/eslint/bin/eslint.js']);
+  git(noHookRoot, ['commit', '-q', '-m', 'seed eslint stub']);
+  start(noHookRoot, {id: QUEST_ID});
+  goGreen(noHookRoot);
+  write(noHookRoot, SRC_FILE, 'export const bad = 1;\n');
+  note(noHookRoot, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(noHookRoot);
+  refuses(() => land(noHookRoot, {id: QUEST_ID, runProof: () => {}}),
+    /static-quality eslint failed/u);
+});
+
+test('each of the 6 staged JS quality checker failures refuses landing before proof and unstages index', (t) => {
+  for (const [failingName] of SIX_STAGED_JS_CHECKERS) {
+    const root = repo(t, {legacy: true});
+    write(root, '.gitignore', 'checker-log.ndjson\n');
+    const logPath = path.join(root, 'checker-log.ndjson');
+    installSixCheckerStubs(root, logPath, failingName);
+    installStagedSixCheckerHook(root);
+    git(root, ['add', '.gitignore', '.githooks/pre-commit',
+      ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+    git(root, ['commit', '-q', '-m', 'seed failing checker']);
+    start(root, {id: QUEST_ID});
+    goGreen(root);
+    write(root, SRC_FILE, 'export const broken = 1;\n');
+    note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+    approve(root);
+    let proofRan = false;
+    refuses(() => land(root, {id: QUEST_ID, runProof: () => {
+      proofRan = true;
+    }}), new RegExp(`commit-time checks refused[\\s\\S]*${failingName} failed`, 'u'));
+    assert.equal(proofRan, false, `${failingName} failure prevented proof execution`);
+    assert.equal(git(root, ['diff', '--cached', '--name-only']).trim(), '',
+      `${failingName} failure unstaged index`);
+    assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
+  }
+});
+
+test('mutation during staged pre-commit check refuses landing before proof or commit', (t) => {
+  const root = repo(t, {legacy: true});
+  write(root, '.githooks/pre-commit',
+    `#!/usr/bin/env bash\necho "// mutated" >> ${SRC_FILE}\nexit 0\n`);
+  git(root, ['add', '.githooks/pre-commit']);
+  git(root, ['commit', '-q', '-m', 'add mutating hook']);
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, SRC_FILE, 'export const clean = 1;\n');
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(root);
+  let proofRan = false;
+  refuses(() => land(root, {id: QUEST_ID, runProof: () => {
+    proofRan = true;
+  }}), /candidate digest does not match|staged candidate changed/u);
+  assert.equal(proofRan, false, 'mutated candidate never reached proof');
+  assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
+});
+
+test('real pre-commit hook skips benchmark producer discovery under LAGRANGE_SOLVER_LANDING=1 and runs cached node eslint directly', (t) => {
+  const realHook = fs.readFileSync(path.resolve('.githooks/pre-commit'), 'utf8');
+  assert.equal(realHook.includes('npx eslint'), false,
+    'real .githooks/pre-commit must invoke node_modules/eslint/bin/eslint.js directly instead of npx');
+  const root = repo(t, {legacy: true});
+  const logPath = path.join(root, 'hook-trace.ndjson');
+  write(root, '.gitignore', 'hook-trace.ndjson\n');
+  write(root, '.githooks/pre-commit', realHook);
+  write(root, 'package.json', JSON.stringify({
+    name: 'hook-fixture',
+    scripts: {'audit:guideline:hot-path-diagnostics': 'exit 0'},
+  }));
+  installSixCheckerStubs(root, logPath);
+  for (const stub of [
+    'scripts/checks/check-solve-binary-guard.js',
+    'scripts/check-file-size-thresholds.js',
+    'scripts/check-staged-constant-names.js',
+    'scripts/check-complexity.js',
+  ]) {
+    write(root, stub, 'process.exit(0);\n');
+  }
+  write(root, 'scripts/checks/check-pushed-benchmark-freshness.js', [
+    'const fs = require("node:fs");',
+    `fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({name: "benchmark-freshness", args: process.argv.slice(2)}) + "\\n");`,
+    'process.stdout.write("scripts/benchmark-producer.js\\n");',
+  ].join('\n') + '\n');
+  git(root, ['add', '.']);
+  git(root, ['commit', '-q', '-m', 'seed real hook fixture']);
+  write(root, SRC_FILE, 'export const x = 1;\n');
+  git(root, ['add', SRC_FILE]);
+
+  const landingRun = spawnSync('bash', ['.githooks/pre-commit'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {...process.env, LAGRANGE_SOLVER_LANDING: '1'},
+  });
+  assert.equal(landingRun.status, 0, landingRun.stdout + landingRun.stderr);
+  const landingCalls = readJsonLines(logPath);
+  assert.equal(landingCalls.some((c) => c.name === 'benchmark-freshness'), false,
+    'LAGRANGE_SOLVER_LANDING=1 must skip --list-producers benchmark discovery');
+  const eslintCall = landingCalls.find((c) => c.name === 'eslint');
+  assert.ok(eslintCall && eslintCall.args.includes('--cache'),
+    'cached node eslint must run directly under landing');
+
+  fs.rmSync(logPath, {force: true});
+  const directEnv = {...process.env};
+  delete directEnv.LAGRANGE_SOLVER_LANDING;
+  delete directEnv.LAGRANGE_SKIP_INVENTORY_REGEN;
+  const directRun = spawnSync('bash', ['.githooks/pre-commit'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: directEnv,
+  });
+  assert.equal(directRun.status, 0, directRun.stdout + directRun.stderr);
+  const directCalls = readJsonLines(logPath);
+  assert.equal(directCalls.some((c) => c.name === 'benchmark-freshness' &&
+    c.args.includes('--list-producers')), true,
+  'direct commit must preserve benchmark producer discovery');
+
+  // Direct hook invocation with both LAGRANGE_SOLVER_LANDING=1 and LAGRANGE_SKIP_PRECOMMIT=1 fails closed.
+  const bypassHook = spawnSync('bash', ['.githooks/pre-commit'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {...process.env, LAGRANGE_SOLVER_LANDING: '1', LAGRANGE_SKIP_PRECOMMIT: '1'},
+  });
+  assert.notEqual(bypassHook.status, 0, 'hook refuses LAGRANGE_SKIP_PRECOMMIT during landing');
+
+  // End-to-end land() against real .githooks/pre-commit strips LAGRANGE_SKIP_PRECOMMIT and refuses broken JS.
+  git(root, ['reset', '-q', 'HEAD', '--', SRC_FILE]);
+  fs.rmSync(path.join(root, SRC_FILE), {force: true});
+  installSixCheckerStubs(root, logPath, 'eslint');
+  git(root, ['add', 'node_modules/eslint/bin/eslint.js']);
+  git(root, ['commit', '-q', '-m', 'make eslint fail']);
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, SRC_FILE, 'export const bad = 1;\n');
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(root);
+  const priorSkip = process.env.LAGRANGE_SKIP_PRECOMMIT;
+  process.env.LAGRANGE_SKIP_PRECOMMIT = '1';
+  try {
+    refuses(() => land(root, {id: QUEST_ID, runProof: () => {}}),
+      /commit-time checks refused[\s\S]*eslint failed/u);
+  } finally {
+    if (priorSkip === undefined) delete process.env.LAGRANGE_SKIP_PRECOMMIT;
+    else process.env.LAGRANGE_SKIP_PRECOMMIT = priorSkip;
+  }
+});
+
+test('doc-only and proof-only landings execute zero JS quality checkers while still running staged pre-commit hook', (t) => {
+  for (const mode of ['doc-only', 'proof-only']) {
+    const root = repo(t, {legacy: true});
+    write(root, '.gitignore', 'checker-log.ndjson\nhook-log.txt\n');
+    const logPath = path.join(root, 'checker-log.ndjson');
+    const hookLogPath = path.join(root, 'hook-log.txt');
+    installSixCheckerStubs(root, logPath);
+    installStagedSixCheckerHook(root, hookLogPath);
+    git(root, ['add', '.gitignore', '.githooks/pre-commit',
+      ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+    git(root, ['commit', '-q', '-m', `seed ${mode} fixture`]);
+    start(root, {id: QUEST_ID});
+    goGreen(root);
+    if (mode === 'doc-only') write(root, DOC_FILE, TEXT);
+    note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+    approve(root);
+    const landed = land(root, {id: QUEST_ID, runProof: () => {}});
+    assert.match(landed.commit, /^[0-9a-f]{40}$/u);
+    assert.equal(readJsonLines(logPath).length, 0, `${mode} land ran zero JS checkers`);
+    assert.equal(fs.readFileSync(hookLogPath, 'utf8').trim(), 'hook',
+      `${mode} staged pre-commit hook still ran once`);
+  }
 });

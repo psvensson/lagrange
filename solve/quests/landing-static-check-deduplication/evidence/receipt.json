@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "landing-static-check-deduplication",
+  "status": "pass",
+  "testFileDigests": {
+    "test/solve/commands.test.js": "77a42427c5af715a96befa27dc4cf0c5464c04c7b88362722bfe7a43777829ae"
+  },
+  "generatedAt": "2026-12-01T19:27:58.506Z",
+  "receipts": [
+    {
+      "id": "baseline-duplicate-invocation-census",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^landing invokes each of the 6 overlapping JS static checkers exactly once across add/edit/delete paths$\" test/solve/commands.test.js",
+      "detail": "All 6 overlapping JS static checkers execute once per landing across added, edited, renamed, and deleted files",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "one-owner-staged-static-execution",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^staged hook is sole static-quality owner on normal land while fixture repos without hook retain staticQualityProblems$\" test/solve/commands.test.js",
+      "detail": "Normal land routes staged JS checks through .githooks/pre-commit alone while hookless fixture repos retain staticQualityProblems",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "all-original-failures-refused",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^each of the 6 staged JS quality checker failures refuses landing before proof and unstages index$\" test/solve/commands.test.js",
+      "detail": "Every failing JS static checker still refuses landing before proof and unstages the index",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "generated-input-and-mutation-controls",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^mutation during staged pre-commit check refuses landing before proof or commit$\" test/solve/commands.test.js",
+      "detail": "Mutating a reviewed file during staged pre-commit check refuses landing before proof or commit",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "direct-hook-and-landing-parity",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^real pre-commit hook skips benchmark producer discovery under LAGRANGE_SOLVER_LANDING=1 and runs cached node eslint directly$\" test/solve/commands.test.js",
+      "detail": "Real .githooks/pre-commit skips benchmark producer discovery under LAGRANGE_SOLVER_LANDING=1, runs cached node eslint directly, refuses LAGRANGE_SKIP_PRECOMMIT during landing, and preserves direct-commit parity",
+      "testFile": "test/solve/commands.test.js"
+    },
+    {
+      "id": "independent-coverage-and-savings-review",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^doc-only and proof-only landings execute zero JS quality checkers while still running staged pre-commit hook$\" test/solve/commands.test.js",
+      "detail": "Both doc-only and proof-only landings execute zero JS quality checkers while still running staged pre-commit hook",
+      "testFile": "test/solve/commands.test.js"
+    }
+  ]
+}

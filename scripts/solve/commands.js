@@ -49,6 +49,7 @@ const ALTITUDE_BUDGET = 3;
 const RECENT_ENTRIES = 3;
 const LANDING_MARKER_ENV = 'LAGRANGE_SOLVER_LANDING';
 const LANDING_MARKER_VALUE = '1';
+const SKIP_PRECOMMIT_ENV = 'LAGRANGE_SKIP_PRECOMMIT';
 const NPM = 'npm';
 const NPM_TEST_ARGUMENTS = Object.freeze(['test']);
 const NPM_TEST_FALLBACK_ARGUMENTS = Object.freeze(['run', 'test:safety-pregate']);
@@ -480,8 +481,14 @@ function unstageLanding(root, quest, paths) {
     ...paths, questDir(root, quest.id)], {allowFailure: true});
 }
 
+function usesStagedPreCommitOwner(root, options) {
+  return !options.skipProof && fs.existsSync(path.join(root, PRE_COMMIT_HOOK));
+}
+function preLandingStaticProblems(root, paths, options) {
+  return usesStagedPreCommitOwner(root, options) ? [] : staticQualityProblems(root, paths);
+}
 function runStagedPreCommitCheck(root, quest, paths, options) {
-  if (options.skipProof || !fs.existsSync(path.join(root, PRE_COMMIT_HOOK))) return false;
+  if (!usesStagedPreCommitOwner(root, options)) return false;
   const hookProblem = preCommitProblem(root);
   if (hookProblem) {
     unstageLanding(root, quest, paths);
@@ -520,15 +527,14 @@ function proveLanding(root, quest, paths, options, candidate) {
   }
 }
 
-// The pre-commit hook against the staged index, with the landing marker the
-// commit itself will carry; absent hook (a fixture repository) means nothing
-// to check. Returns the refusal text or null.
+// Staged pre-commit hook with landing marker; strips LAGRANGE_SKIP_PRECOMMIT.
 function preCommitProblem(root) {
   const hook = path.join(root, PRE_COMMIT_HOOK);
   if (!fs.existsSync(hook)) return null;
+  const env = {...process.env, [LANDING_MARKER_ENV]: LANDING_MARKER_VALUE};
+  delete env[SKIP_PRECOMMIT_ENV];
   const result = spawnSync(SHELL, [hook], {cwd: root, encoding: TEXT_ENCODING,
-    maxBuffer: SPAWN_MAX_BUFFER, timeout: PRE_COMMIT_TIMEOUT_MS,
-    env: {...process.env, [LANDING_MARKER_ENV]: LANDING_MARKER_VALUE}});
+    maxBuffer: SPAWN_MAX_BUFFER, timeout: PRE_COMMIT_TIMEOUT_MS, env});
   if (result.status === 0) return null;
   return `${MESSAGE.PRE_COMMIT_REFUSED}${LINE_SEPARATOR}` +
     `${result.stdout || ''}${result.stderr || ''}`;
@@ -806,7 +812,7 @@ function land(root, options) {
   problems.push(...altitudeProblems(state));
   problems.push(...epicScopeProblems(quest, epic, paths));
   problems.push(...coupledPairProblems(root, paths));
-  problems.push(...staticQualityProblems(root, paths));
+  problems.push(...preLandingStaticProblems(root, paths, options));
   if (problems.length > 0) {
     refuse(`${MESSAGE.LAND_REFUSED}${LINE_SEPARATOR}${MESSAGE.PROBLEM_BULLET}` +
       problems.join(`${LINE_SEPARATOR}${MESSAGE.PROBLEM_BULLET}`));
@@ -846,13 +852,6 @@ function land(root, options) {
 
 // --- evidence add ----------------------------------------------------------------
 
-/**
- * Upload a file to the evidence store, verify it, and record an evidence
- * finding carrying the sha256 reference and URL.
- * @param {string} root
- * @param {{id: string, file: string, tmpdir: string, run?: Function}} options
- * @return {Object}
- */
 /**
  * Remove one published evidence asset the operator authorized removing. The
  * quest record is not touched: a deletion undoes an upload that should not have
