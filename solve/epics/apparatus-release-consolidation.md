@@ -66,19 +66,31 @@ authorizes:
 The operator requests less repeated testing through author/review/land/publish/CI,
 with adversarial safeguards. The bounded plan and local start instructions are
 [proof execution economy](../specs/apparatus-release-consolidation/proof-execution-economy.md).
-Activate after the current Scenario A publication finishes. First census actual
-executions, then repair planned-scope-as-executed landing proof (existing WF1
-slot `candidate-review-evidence-binding`), consolidate duplicate staged checks,
-resume sealed `single-metric-production`, and only then validate exact-candidate
-continuation and narrow proven audit inputs. No generic cross-commit test cache;
-`test-file-content-receipts` remains superseded. Keep mandatory safety spine,
-independent review, current proof/CI/release gates, append-only evidence and
-existing budget. Do not edit the proof machinery on an in-flight publication.
-Four new records are unsealed proposals, not active assignments or proof.
-No new scripts or workflows. Existing `workflow-budget` and other obligations
-retain their scope; this plan does not close the epic. Scope note (R16,
-2026-12-01): `authorizes` explicitly includes the two deterministic derived
-inventories (`solve/changes/global-owner-debt-inventory/inventory.json`,
+Completed and published to `origin/main` (2026-12-01, zero new executable scripts
+or workflows, `test-file-content-receipts` remains superseded):
+- T1 (`candidate-review-evidence-binding`): solved & published at
+  `0093755562ac13dca5042cecf917d2d13b0af285` (removed unsafe planned-scope
+  `lagrange-land-proof.json` producer/consumer; hardened `proof-scope.json` to
+  post-pass-only writes).
+- T2 (`landing-static-check-deduplication`): solved & published at
+  `7463ad29f6695a8020a749f33371f2acc1011381` (consolidated staged JS checks to
+  `.githooks/pre-commit` once per landing, direct ESLint with `--cache`,
+  fail-closed `LAGRANGE_SKIP_PRECOMMIT` refusal; 13 -> 6 subprocesses, ~2.6s saved
+  per JS landing).
+- T3 (`single-metric-production`): solved & published at
+  `ffc8147f54ee837552ecb573f4bb2ec0765c1079` (sealed `fileSize` and
+  `unusedExports` in `metric-report-provenance`, added fail-closed `--from-report`
+  consumers across all 6 metric checkers, wired `audit:file-size:from-report` in
+  local pre-push and `test:static:from-reports` in CI: 3.21s vs ~230s live
+  recomputation, `duplicate_metric_productions = 0/0`).
+
+Remaining proposals (`publication-proof-exact-candidate-continuation` T4 and
+`proof-obligation-input-precision` T5) stay honestly open and unsealed, gated by
+measured benefit rather than treated as prerequisites to Scenario B / 0.4.3 work.
+Existing `workflow-budget` and other obligations retain their scope; this batch
+does not close the epic. Scope note (R16, 2026-12-01): `authorizes` explicitly
+includes the two deterministic derived inventories
+(`solve/changes/global-owner-debt-inventory/inventory.json`,
 `solve/changes/priority-recovery-owner-inventory/inventory.json`) that
 `solve land` refreshes automatically whenever `scripts/` or `test/` changes.
 

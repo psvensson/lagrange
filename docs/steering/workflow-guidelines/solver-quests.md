@@ -1,6 +1,6 @@
 ---
 audience: agent
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-01
 ---
 
 # Quest workflow
@@ -16,12 +16,15 @@ work. Rules R15 to R23 and R26 own the invariants. The generated
 2. Record the authorized scope, candidate/base, acceptance and exclusions. For
    a Quest, seal a genuine red probe and record its package assignment. Complete
    triggered transition and design review before dependent implementation.
-3. Implement the bounded change and measure it through the applicable proof
-   owners. Retain the original failures and record the attempt.
+3. Implement the bounded change and run the smallest discriminating witness plus
+   affected interaction proof; avoid blanket full-corpus or manual global-audit
+   loops after every edit. Retain the original failures and record the attempt.
 4. Prepare the complete candidate, including required generated outputs, and
    isolate unrelated work before review.
-5. Obtain required independent review of that content and its acceptance inputs;
-   repair findings and renew affected review when the candidate changes.
+5. Obtain required independent review of that content and its acceptance inputs
+   (focusing review on candidate integrity, actual evidence and adversarial or
+   missing cases rather than blindly rerunning every author test); repair
+   findings and renew affected review when the candidate changes.
 6. Land the Quest through `land`, or commit an eligible direct change with its
    applicable guards and review. Landing rechecks the actual collected bytes.
 7. Publish within existing task and destination authority, satisfying the
@@ -196,13 +199,17 @@ the [router](../router.md#known-owner-gap).
 ## Landing, publication and continuation
 
 `land` measures the sealed probe, applies the implemented scope, interaction and
-static guards, proves the staged change, commits and records `solved`. Review
-the actual collected candidate and isolate unrelated changes first; the tool
-does not select the assignment from a mixed worktree. The
+static guards (delegating staged JS checks once to `.githooks/pre-commit`),
+proves the staged change, commits and records `solved`. Review the actual
+collected candidate and isolate unrelated changes first; the tool does not
+select the assignment from a mixed worktree. The
 [validator owner](../../../docs/development/quest-validators.md) describes scope
-and review enforcement. `land` never pushes. After intended commits land,
-publish within existing authority through the exact-candidate gates (R22, R23).
-Neither repair acceptance nor an earlier receipt grants broader readiness.
+and review enforcement. `land` never pushes, and neither a planned test list nor
+a landing receipt substitutes for validated completed execution. After intended
+commits land, freeze the candidate, repair only demonstrated publication
+blockers, and publish small coherent batches within existing authority through
+the exact-candidate gates (R22, R23). Neither repair acceptance nor an earlier
+receipt grants broader readiness.
 
 For missing inputs, pending runs and terminal dispositions, follow
 [Quest Closure](../../development/quest-closure.md#blocked-exhausted-and-superseded).

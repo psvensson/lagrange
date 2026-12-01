@@ -138,11 +138,18 @@ state and prove the composed candidate through its existing gates.
 ## Proof Cost And Waiting For Capacity
 
 Use the smallest existing proof that discriminates the suspected owner defect,
-then the affected interaction proof. Reuse accepted evidence only when the
-existing selection and receipt rules establish its applicability, including
-dependencies, callers, configuration and environment. A passing old run or
-unchanged file name is insufficient. Run the missing or invalidated proof;
-retain exact-candidate final gates and the milestone's public scenario checks.
+then the affected interaction proof. Avoid blanket full-corpus or manual
+global-audit reruns after every edit. Reviewers should inspect the candidate,
+actual evidence, and adversarial or missing cases rather than automatically
+rerunning every author test. Reuse accepted evidence only when the existing
+selection and receipt rules establish its applicability, including dependencies,
+callers, configuration and environment (for example, provenance-bound
+`--from-report` metric reports produced earlier in the same stage). A passing
+old run, unchanged file name, or planned-test list (`proof-scope.json`) is
+insufficient. Freeze the candidate at publication, repair only demonstrated
+blockers, and publish small coherent batches instead of queueing an entire
+programme on one branch; retain exact-candidate final gates and the milestone's
+public scenario checks.
 
 Shared-runner waits are work state, not completion. Record the actual submitted
 request or run id, revision, workload, status and owner or mechanism that will
@@ -272,9 +279,11 @@ actual candidate; skipping a gate to obtain a green state is what R23 forbids.
 
 The pre-push hook is fast-fail ordered: unused files, tracked-file lint,
 duplication/file-size ratchets, cycles, unused exports, then the test stage
-(`npm run test:static` executes ~30 static checkers in parallel waves via
-`scripts/checks/run-static-audits.js`, while the pre-commit and pre-push
-preflight tiers remain the fastest inner-loop checks):
+(`npm run test:static:from-reports` in CI and `audit:file-size:from-report` in
+`test:static:postpush` consume provenance-bound reports produced earlier in the
+same stage rather than recomputing them, while `solve land` delegates staged JS
+checks once to `.githooks/pre-commit` with `LAGRANGE_SKIP_PRECOMMIT` refused
+under `SOLVER_AUTHORIZED=1`):
 the focused contracts and audits, and last the change proof - the same
 `npm test` selection CI runs, fed the remote sha of main as its base - or the
 whole corpus when that proof cannot stand for it (a refused selection, a change
