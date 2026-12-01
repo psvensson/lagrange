@@ -134,10 +134,10 @@ const NEWLINE = '\n';
 // clean measurements, so running them on a dirty tree either vacuously passes
 // (foreign files dilute the corpus) or false-fails (in-flight work counted).
 const CORPUS_GATE_COMMANDS = Object.freeze([
-  ['npm', ['run', '-s', 'test:duplication']],
-  // process.execPath so the file-size gate runs under the same node that is
+  // process.execPath so both corpus gates run under the same node that is
   // running this script, not whatever `node` first resolves on the pusher's
   // PATH (verifier observation: bare `node` is not hermetic).
+  [process.execPath, ['scripts/check-duplication.js']],
   [process.execPath, ['scripts/check-file-size-thresholds.js']],
 ]);
 const BENCHMARK_RAW_OBSERVATIONS_PATH = 'data/tidb-comparison/raw-observations.ndjson';

@@ -13,7 +13,10 @@
 
 import path from 'node:path';
 import {METRIC_REPORTS} from './metric-report-constants.js';
-import {beginMetricMeasurement, finishMetricMeasurement} from './metric-report-provenance.js';
+import {
+  FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
+  requireCurrentMetricReport,
+} from './metric-report-provenance.js';
 
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
@@ -315,6 +318,26 @@ const RATCHET_TARGETS = [
 const require = createRequire(import.meta.url);
 const {detectClones} = require(LOCAL_STR_JSCPD);
 const strict = process.argv.includes(STRICT_FLAG);
+const fromReport = process.argv.includes(FROM_REPORT_FLAG);
+
+function summarizeDuplicationReport(report, reportRelativePath) {
+  const sources = report?.statistics?.formats?.javascript?.sources;
+  const totals = report?.statistics?.total;
+  if (!sources || !totals) {
+    throw new Error(`Refusing ${FROM_REPORT_FLAG}: malformed duplication report (${reportRelativePath}).`);
+  }
+  const sourceStats =
+    Object.entries(sources)
+      .map(([filePath, stats]) => ({
+        filePath,
+        duplicatedLines: stats.duplicatedLines,
+        cloneCount: stats.clones,
+      }))
+      .filter((entry) => entry.duplicatedLines > LOCAL_NUM_ZERO)
+      .sort((left, right) => right.duplicatedLines - left.duplicatedLines)
+      .slice(LOCAL_NUM_ZERO, TOP_OFFENDER_COUNT);
+  return {totals, sourceStats, reportRelativePath};
+}
 
 /**
  * Run jscpd for one ratchet target and return its parsed report totals.
@@ -323,6 +346,11 @@ const strict = process.argv.includes(STRICT_FLAG);
  */
 async function measureTargetDuplication(target) {
   const descriptor = METRIC_REPORTS[target.metricId];
+  const reportRelativePath = descriptor.reportPath;
+  if (fromReport) {
+    const report = requireCurrentMetricReport(process.cwd(), target.metricId);
+    return summarizeDuplicationReport(report, reportRelativePath);
+  }
   const measurement = beginMetricMeasurement(target.metricId);
   await detectClones({
     path: descriptor.targets,
@@ -340,28 +368,13 @@ async function measureTargetDuplication(target) {
     // function of the checked-out source.
     cache: false,
   });
-  const reportRelativePath = descriptor.reportPath;
   const reportPath = path.join(measurement.root, reportRelativePath);
   if (!fs.existsSync(reportPath)) {
     throw new Error(`jscpd did not produce ${reportRelativePath}.`);
   }
   const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
   finishMetricMeasurement(measurement, report);
-  const sourceStats =
-    Object.entries(report.statistics.formats.javascript.sources)
-      .map(([filePath, stats]) => ({
-        filePath,
-        duplicatedLines: stats.duplicatedLines,
-        cloneCount: stats.clones,
-      }))
-      .filter((entry) => entry.duplicatedLines > LOCAL_NUM_ZERO)
-      .sort((left, right) => right.duplicatedLines - left.duplicatedLines)
-      .slice(LOCAL_NUM_ZERO, TOP_OFFENDER_COUNT);
-  return {
-    totals: report.statistics.total,
-    sourceStats,
-    reportRelativePath,
-  };
+  return summarizeDuplicationReport(report, reportRelativePath);
 }
 
 /**

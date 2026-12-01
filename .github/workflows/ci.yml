@@ -257,7 +257,7 @@ jobs:
         continue-on-error: true
         run: |
           npm run test:owner-debt:prepare
-          npm run test:static
+          npm run test:static:from-reports
           npm run model:contracts
 
       - name: Upload health evidence

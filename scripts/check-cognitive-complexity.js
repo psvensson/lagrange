@@ -7,7 +7,10 @@
  */
 
 import {METRIC_REPORTS} from './metric-report-constants.js';
-import {beginMetricMeasurement, finishMetricMeasurement} from './metric-report-provenance.js';
+import {
+  FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
+  requireCurrentMetricReport,
+} from './metric-report-provenance.js';
 
 import * as sonarjsNamespace from 'eslint-plugin-sonarjs';
 
@@ -59,6 +62,7 @@ const TARGET_THRESHOLD = 20;
 const BASELINE_COUNT = 141;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
+const METRIC_ID_COGNITIVE = 'cognitive';
 const ARG_SEPARATOR = '--';
 const SONAR_RULE_ID = 'sonarjs/cognitive-complexity';
 const SONAR_PLUGIN_NAME = 'sonarjs';
@@ -70,6 +74,7 @@ const PRINT_LIMIT = 40;
 const FILTERED_FLAGS = new Set([
   STRICT_FLAG,
   SCOPED_FLAG,
+  FROM_REPORT_FLAG,
   ARG_SEPARATOR,
 ]);
 const SONAR_PLUGIN =
@@ -92,7 +97,15 @@ const ESLINT_OVERRIDE_CONFIG = {
 const args = process.argv.slice(2);
 const strict = args.includes(STRICT_FLAG);
 const scoped = args.includes(SCOPED_FLAG);
+const fromReport = args.includes(FROM_REPORT_FLAG);
 const scopedTargets = args.filter((arg) => !FILTERED_FLAGS.has(arg));
+
+if (fromReport && (scoped || scopedTargets.length > 0)) {
+  console.error(
+    `Refusing ${FROM_REPORT_FLAG}: whole-tree report consumption cannot combine with scoped targets.`,
+  );
+  process.exit(1);
+}
 
 if (scoped && scopedTargets.length === 0) {
   console.error(
@@ -107,36 +120,53 @@ const reportRelativePath = scoped ?
   SCOPED_REPORT_RELATIVE_PATH :
   REPORT_RELATIVE_PATH;
 
-const eslint = new LegacyESLint({
-  cwd: process.cwd(),
-  useEslintrc: false,
-  plugins: {
-    [SONAR_PLUGIN_NAME]: SONAR_PLUGIN,
-  },
-  overrideConfig: ESLINT_OVERRIDE_CONFIG,
-});
-const measurement = beginMetricMeasurement('cognitive', {
-  targets: lintTargets, reportPath: reportRelativePath,
-});
-const results = await eslint.lintFiles(lintTargets);
-const scanCompleteness = collectScanCompleteness(results, {
-  ruleId: SONAR_RULE_ID,
-  targets: lintTargets,
-  analyzer: ANALYZER_ESLINT,
-});
-assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
-const violations = collectRuleViolations(results, SONAR_RULE_ID);
+let scanCompleteness;
+let violations;
+if (fromReport) {
+  try {
+    const report = requireCurrentMetricReport(process.cwd(), METRIC_ID_COGNITIVE);
+    scanCompleteness = report.scanCompleteness;
+    violations = Array.isArray(report.violations) ? report.violations : null;
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  if (!scanCompleteness || !violations) {
+    console.error(`Refusing ${FROM_REPORT_FLAG}: malformed cognitive-complexity report.`);
+    process.exit(1);
+  }
+  assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
+} else {
+  const eslint = new LegacyESLint({
+    cwd: process.cwd(),
+    useEslintrc: false,
+    plugins: {
+      [SONAR_PLUGIN_NAME]: SONAR_PLUGIN,
+    },
+    overrideConfig: ESLINT_OVERRIDE_CONFIG,
+  });
+  const measurement = beginMetricMeasurement(METRIC_ID_COGNITIVE, {
+    targets: lintTargets, reportPath: reportRelativePath,
+  });
+  const results = await eslint.lintFiles(lintTargets);
+  scanCompleteness = collectScanCompleteness(results, {
+    ruleId: SONAR_RULE_ID,
+    targets: lintTargets,
+    analyzer: ANALYZER_ESLINT,
+  });
+  assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
+  violations = collectRuleViolations(results, SONAR_RULE_ID);
+  finishMetricMeasurement(measurement, {
+    targetThreshold: TARGET_THRESHOLD,
+    baselineCount: BASELINE_COUNT,
+    scoped,
+    targets: lintTargets,
+    count: violations.length,
+    scanCompleteness,
+    violations,
+  });
+}
 const count = violations.length;
-
-finishMetricMeasurement(measurement, {
-  targetThreshold: TARGET_THRESHOLD,
-  baselineCount: BASELINE_COUNT,
-  scoped,
-  targets: lintTargets,
-  count,
-  scanCompleteness,
-  violations,
-});
 
 function printViolations(entries) {
   for (const violation of entries.slice(0, PRINT_LIMIT)) {

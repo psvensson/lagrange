@@ -15,6 +15,10 @@ import {main as runKnip} from 'knip';
 import {createOptions} from 'knip/session';
 
 import {printRatchetTighteningHint} from './metric-check-helpers.js';
+import {
+  FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
+  requireCurrentMetricReport,
+} from './metric-report-provenance.js';
 
 // 2026-08-03: tightened 1448 -> 1445 (un-exported the internal-only
 // call-cell and write-health surfaces; one-way-baseline rule).
@@ -36,6 +40,7 @@ const TOP_OFFENDER_COUNT = 10;
 const PRINT_LIMIT = 40;
 const UTF8_ENCODING = 'utf8';
 const WRITE_BASELINE_FLAG = '--write-baseline';
+const METRIC_ID_UNUSED_EXPORTS = 'unusedExports';
 const IDENTITY_SEPARATOR = '::';
 const SELF_REFERENCE = 'scripts/check-unused-exports.js';
 const BASELINE_LABEL = 'scripts/check-unused-exports.js baseline';
@@ -127,19 +132,48 @@ function writeBaselineIdentities(baselineFilePath, identities) {
 
 const args = process.argv.slice(2);
 const writeBaseline = args.includes(WRITE_BASELINE_FLAG);
-const issues = await collectKnipExportIssues();
-const perFile = issues
-  .filter((entry) => entry.unusedExportCount > ZERO_COUNT)
-  .sort((left, right) =>
-    right.unusedExportCount - left.unusedExportCount ||
-    left.filePath.localeCompare(right.filePath));
-const totalUnusedExports = perFile.reduce(
-  (sum, entry) => sum + entry.unusedExportCount,
-  ZERO_COUNT,
-);
-const currentIdentities = perFile
-  .flatMap((entry) => entry.identities)
-  .sort((left, right) => left.localeCompare(right));
+const fromReport = args.includes(FROM_REPORT_FLAG);
+if (fromReport && writeBaseline) {
+  console.error(`Refusing ${FROM_REPORT_FLAG}: cannot combine with ${WRITE_BASELINE_FLAG}.`);
+  process.exit(EXIT_FAILURE);
+}
+
+let perFile;
+let totalUnusedExports;
+let currentIdentities;
+if (fromReport) {
+  try {
+    const report = requireCurrentMetricReport(process.cwd(), METRIC_ID_UNUSED_EXPORTS);
+    perFile = Array.isArray(report.perFile) ? report.perFile : null;
+    totalUnusedExports = Number.isInteger(report.totalUnusedExports) ?
+      report.totalUnusedExports : null;
+    currentIdentities = Array.isArray(report.currentIdentities) ?
+      report.currentIdentities : null;
+  } catch (error) {
+    console.error(error.message);
+    process.exit(EXIT_FAILURE);
+  }
+  if (!perFile || totalUnusedExports === null || !currentIdentities) {
+    console.error(`Refusing ${FROM_REPORT_FLAG}: malformed unused-exports report.`);
+    process.exit(EXIT_FAILURE);
+  }
+} else {
+  const measurement = beginMetricMeasurement(METRIC_ID_UNUSED_EXPORTS);
+  const issues = await collectKnipExportIssues();
+  perFile = issues
+    .filter((entry) => entry.unusedExportCount > ZERO_COUNT)
+    .sort((left, right) =>
+      right.unusedExportCount - left.unusedExportCount ||
+      left.filePath.localeCompare(right.filePath));
+  totalUnusedExports = perFile.reduce(
+    (sum, entry) => sum + entry.unusedExportCount,
+    ZERO_COUNT,
+  );
+  currentIdentities = perFile
+    .flatMap((entry) => entry.identities)
+    .sort((left, right) => left.localeCompare(right));
+  finishMetricMeasurement(measurement, {perFile, totalUnusedExports, currentIdentities});
+}
 const baselineFilePath = path.resolve(process.cwd(), BASELINE_RELATIVE_PATH);
 
 if (writeBaseline) {

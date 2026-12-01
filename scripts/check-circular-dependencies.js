@@ -7,7 +7,10 @@
  */
 
 import {METRIC_REPORTS} from './metric-report-constants.js';
-import {beginMetricMeasurement, finishMetricMeasurement} from './metric-report-provenance.js';
+import {
+  FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
+  requireCurrentMetricReport,
+} from './metric-report-provenance.js';
 
 import {analyzeMetricCycles} from './metric-cycle-analyzer.js';
 
@@ -22,16 +25,32 @@ const LOCAL_STR_SCRIPTS_CHECK_CIRCULAR_DEPENDENCIES_JS = 'scripts/check-circular
 // Circular imports are an owner-boundary violation, so the ratchet is strict.
 const BASELINE_CYCLE_GROUP_COUNT = 0;
 const STRICT_FLAG = '--strict';
+const METRIC_ID_CYCLES = 'cycles';
 const SOURCE_DIRECTORIES = METRIC_REPORTS.cycles.targets;
 const REPORT_RELATIVE_PATH = METRIC_REPORTS.cycles.reportPath;
 const strict = process.argv.includes(STRICT_FLAG);
+const fromReport = process.argv.includes(FROM_REPORT_FLAG);
 
-const measurement = beginMetricMeasurement('cycles');
-const {analysis, inputs} = await analyzeMetricCycles(measurement.root, SOURCE_DIRECTORIES);
-const cycleGroups = analysis.circular();
+let cycleGroups;
+if (fromReport) {
+  try {
+    const report = requireCurrentMetricReport(process.cwd(), METRIC_ID_CYCLES);
+    cycleGroups = Array.isArray(report.cycleGroups) ? report.cycleGroups : null;
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  if (!cycleGroups) {
+    console.error(`Refusing ${FROM_REPORT_FLAG}: malformed circular-dependency report.`);
+    process.exit(1);
+  }
+} else {
+  const measurement = beginMetricMeasurement(METRIC_ID_CYCLES);
+  const {analysis, inputs} = await analyzeMetricCycles(measurement.root, SOURCE_DIRECTORIES);
+  cycleGroups = analysis.circular();
+  finishMetricMeasurement(measurement, {cycleGroups}, inputs);
+}
 const cycleGroupCount = cycleGroups.length;
-
-finishMetricMeasurement(measurement, {cycleGroups}, inputs);
 
 if (strict) {
   if (cycleGroupCount > 0) {

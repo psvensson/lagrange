@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {cycleInputsAreCurrent} from './metric-cycle-input-facts.js';
-import {METRIC_CYCLE_DISCOVERY, METRIC_REPORTS} from './metric-report-constants.js';
+import {
+  FROM_REPORT_FLAG, METRIC_CYCLE_DISCOVERY, METRIC_REPORTS, OWNER_DEBT_METRIC_IDS,
+} from './metric-report-constants.js';
 import {captureMetricInputs, metricDigest} from './metric-report-inputs.js';
 
 const JSON_ENCODING = 'utf8';
 const MISSING_FILE = 'ENOENT';
 const SCHEMA = 'metric-report-provenance-v2';
+export {FROM_REPORT_FLAG};
 
 export function metricReportPayload(payload) {
   const copy = {...payload};
@@ -72,9 +75,22 @@ export function readCurrentMetricReport(root, id) {
   return JSON.stringify(seal.inputs) === JSON.stringify(inputs) ? report : null;
 }
 
-export function ensureMetricReports(root) {
+export function requireCurrentMetricReport(root, id) {
+  const report = readCurrentMetricReport(root, id);
+  if (!report) {
+    const descriptor = METRIC_REPORTS[id];
+    const reportPath = descriptor ? descriptor.reportPath : id;
+    throw new Error(
+      `Refusing ${FROM_REPORT_FLAG}: missing or stale metric report for ${id} (${reportPath})`,
+    );
+  }
+  return report;
+}
+
+export function ensureMetricReports(root, ids = OWNER_DEBT_METRIC_IDS) {
   const reports = {};
-  for (const [id, descriptor] of Object.entries(METRIC_REPORTS)) {
+  for (const id of ids) {
+    const descriptor = METRIC_REPORTS[id];
     reports[id] = readCurrentMetricReport(root, id);
     if (reports[id]) continue;
     const result = spawnSync(process.execPath, descriptor.command,

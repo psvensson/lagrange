@@ -8,15 +8,17 @@ import {buildInventory as buildPriorityRecoveryInventory} from
   '../../scripts/generate-priority-recovery-owner-inventory.js';
 import {listJavaScriptFiles} from
   '../../scripts/global-owner-debt-inventory/helpers.js';
-import {METRIC_REPORTS} from '../../scripts/metric-report-constants.js';
-import {beginMetricMeasurement, finishMetricMeasurement, readCurrentMetricReport,
-  ensureMetricReports} from '../../scripts/metric-report-provenance.js';
+import {METRIC_REPORTS, OWNER_DEBT_METRIC_IDS} from '../../scripts/metric-report-constants.js';
+import {
+  FROM_REPORT_FLAG, beginMetricMeasurement, ensureMetricReports,
+  finishMetricMeasurement, readCurrentMetricReport,
+} from '../../scripts/metric-report-provenance.js';
 import {addComplexTest, createMetricFixture, PRODUCERS, runMetricProducer} from
   './metric-report-fixture.js';
 
 function reportFiles(root) {
-  return Object.fromEntries(Object.entries(METRIC_REPORTS).map(([id, descriptor]) => {
-    const filename = path.join(root, descriptor.reportPath);
+  return Object.fromEntries(OWNER_DEBT_METRIC_IDS.map((id) => {
+    const filename = path.join(root, METRIC_REPORTS[id].reportPath);
     return [id, {bytes: fs.readFileSync(filename, 'utf8'), ino: fs.statSync(filename).ino}];
   }));
 }
@@ -39,12 +41,12 @@ test('fresh graph cannot authorize metrics from previous source bytes', async (t
   for (const id of ['cognitive', 'duplicationSource']) {
     assert.deepEqual(changedReports[id], previousReports[id], `${id} was not regenerated`);
   }
-  for (const id of ['complexity', 'cycles', 'duplicationTest']) {
+  for (const id of ['complexity', 'cycles', 'duplicationTest', 'fileSize']) {
     assert.notEqual(changedReports[id].bytes, previousReports[id].bytes, `${id} refreshes its seal`);
   }
   ensureMetricReports(root);
   assert.deepEqual(reportFiles(root), changedReports, 'matching inputs neither rewrite nor replace reports');
-  for (const id of Object.keys(METRIC_REPORTS)) {
+  for (const id of OWNER_DEBT_METRIC_IDS) {
     assert.ok(readCurrentMetricReport(root, id), `${id} producer seals the current measurement`);
   }
   fs.writeFileSync(path.join(root, 'src/cycle-a.js'), 'import \'./cycle-b.js\';\n');
@@ -153,3 +155,92 @@ test('import-graph and priority-recovery generators cruise sibling roots sharing
       fs.rmSync(siblingRoot, {recursive: true, force: true});
     }
   });
+
+test('all 6 metric checkers refuse missing/stale/tampered reports in --from-report mode and enforce identical ratchets', (t) => {
+  const root = createMetricFixture();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const checkers = [
+    {script: 'check-complexity.js', ids: ['complexity'], mutate: 'test/subject.test.js'},
+    {script: 'check-cognitive-complexity.js', ids: ['cognitive'], mutate: 'src/subject.js'},
+    {script: 'check-circular-dependencies.js', ids: ['cycles'], mutate: 'src/subject.js'},
+    {script: 'check-duplication.js', ids: ['duplicationSource', 'duplicationTest'], mutate: 'src/subject.js'},
+    {script: 'check-file-size-thresholds.js', ids: ['fileSize'], mutate: 'src/subject.js'},
+    {script: 'check-unused-exports.js', ids: ['unusedExports'], mutate: 'src/subject.js'},
+  ];
+
+  // 1. Producer-before-consumer: running --from-report before producer refuses (exit 1).
+  for (const {script} of checkers) {
+    const missing = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+    assert.equal(missing.status, 1, `${script} --from-report must refuse when report is absent`);
+    assert.match(`${missing.stdout}${missing.stderr}`, /Refusing --from-report/u);
+  }
+
+  // 2. Run every producer to seal valid bound reports, then verify --from-report passes cleanly.
+  for (const {script, ids} of checkers) {
+    const produced = runMetricProducer(root, script);
+    assert.equal(produced.status, 0, `${script} producer passed: ${produced.stdout}${produced.stderr}`);
+    for (const id of ids) {
+      assert.ok(readCurrentMetricReport(root, id), `${id} report sealed and bound to live tree`);
+    }
+    const consumed = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+    assert.equal(consumed.status, 0, `${script} --from-report passed: ${consumed.stdout}${consumed.stderr}`);
+  }
+
+  // 3. Tampered report payload fails closed (digest mismatch) on --from-report.
+  for (const {script, ids} of checkers) {
+    const reportPath = path.join(root, METRIC_REPORTS[ids[0]].reportPath);
+    const saved = fs.readFileSync(reportPath, 'utf8');
+    const tampered = JSON.parse(saved);
+    tampered.tampered = true;
+    fs.writeFileSync(reportPath, JSON.stringify(tampered));
+    const refused = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+    assert.equal(refused.status, 1, `${script} --from-report must refuse tampered report`);
+    fs.writeFileSync(reportPath, saved);
+  }
+
+  // 4. Stale live source invalidates --from-report across all 6 checkers.
+  fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 2;\n');
+  fs.writeFileSync(path.join(root, 'test/subject.test.js'), 'export const changed = 1;\n');
+  for (const {script} of checkers) {
+    const stale = runMetricProducer(root, script, [FROM_REPORT_FLAG]);
+    assert.equal(stale.status, 1, `${script} --from-report must refuse stale source digest`);
+  }
+
+  // 5. No weakened ratchet: a real red cycle fails in BOTH producer and --from-report consumer.
+  fs.writeFileSync(path.join(root, 'src/cycle-a.js'), 'import \'./cycle-b.js\';\nexport const a = 1;\n');
+  fs.writeFileSync(path.join(root, 'src/cycle-b.js'), 'import \'./cycle-a.js\';\nexport const b = 1;\n');
+  const redProducer = runMetricProducer(root, 'check-circular-dependencies.js');
+  assert.equal(redProducer.status, 1, 'real cycle fails producer');
+  assert.ok(readCurrentMetricReport(root, 'cycles'), 'red cycle still seals fresh bound report');
+  const redConsumer = runMetricProducer(root, 'check-circular-dependencies.js', [FROM_REPORT_FLAG]);
+  assert.equal(redConsumer.status, 1, 'real cycle fails --from-report consumer identically');
+
+  // 6. Knip entry/project roots outside src/scripts/test (examples/ and docs/benchmarks/cloud/)
+  // invalidate unusedExports report custody so --from-report cannot false-green on stale imports.
+  fs.mkdirSync(path.join(root, 'examples/demo'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'docs/benchmarks/cloud'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'src/index.js'), 'import {value} from \'./subject.js\';\nexport const main = value;\n');
+  fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 1;\nexport const exampleOnly = 2;\n');
+  fs.writeFileSync(path.join(root, 'examples/demo/app.js'), 'import {exampleOnly} from \'../../src/subject.js\';\nconsole.log(exampleOnly);\n');
+  fs.writeFileSync(path.join(root, 'docs/benchmarks/cloud/run-comparative-benchmarks.mjs'), 'export const ok = true;\n');
+  fs.writeFileSync(path.join(root, 'scripts/baselines/unused-exports-ratchet-baseline.json'), '[]\n');
+  const unusedOk = runMetricProducer(root, 'check-unused-exports.js');
+  assert.equal(unusedOk.status, 0, unusedOk.stdout + unusedOk.stderr);
+  assert.equal(runMetricProducer(root, 'check-unused-exports.js', [FROM_REPORT_FLAG]).status, 0);
+  // Drop the import in examples/demo/app.js -> introduces real unused export src/subject.js::exampleOnly.
+  fs.writeFileSync(path.join(root, 'examples/demo/app.js'), 'console.log(0);\n');
+  assert.equal(readCurrentMetricReport(root, 'unusedExports'), null,
+    'mutating examples/ invalidates unusedExports report digest');
+  assert.equal(runMetricProducer(root, 'check-unused-exports.js', [FROM_REPORT_FLAG]).status, 1,
+    '--from-report refuses stale unusedExports report after examples/ edit');
+  assert.equal(runMetricProducer(root, 'check-unused-exports.js').status, 1,
+    'live producer detects newly unused src/subject.js::exampleOnly');
+  // Restore examples/ import, re-seal, then mutate docs/benchmarks/cloud/.
+  fs.writeFileSync(path.join(root, 'examples/demo/app.js'), 'import {exampleOnly} from \'../../src/subject.js\';\nconsole.log(exampleOnly);\n');
+  assert.equal(runMetricProducer(root, 'check-unused-exports.js').status, 0);
+  fs.writeFileSync(path.join(root, 'docs/benchmarks/cloud/run-comparative-benchmarks.mjs'), 'export const ok = false;\n');
+  assert.equal(readCurrentMetricReport(root, 'unusedExports'), null,
+    'mutating docs/benchmarks/cloud/ invalidates unusedExports report digest');
+  assert.equal(runMetricProducer(root, 'check-unused-exports.js', [FROM_REPORT_FLAG]).status, 1,
+    '--from-report refuses stale unusedExports report after docs/benchmarks/cloud/ edit');
+});

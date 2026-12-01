@@ -32,8 +32,8 @@
     },
     {
       "id": "npm-run-audit-file-size",
-      "command": "npm run audit:file-size",
-      "scriptName": "audit:file-size",
+      "command": "npm run audit:file-size:from-report",
+      "scriptName": "audit:file-size:from-report",
       "staticAudit": true,
       "priority": false,
       "inputs": [

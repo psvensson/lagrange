@@ -28,7 +28,7 @@
   "censusSize": 2914,
   "digest": "fnv1a32-13ae8952",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-93297821",
+  "observationDigest": "fnv1a32-bb0b48c8",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -28812,7 +28812,6 @@
         "scripts/checks/run-static-audits.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
-        "scripts/global-owner-debt-inventory/constants.js",
         "scripts/run-test-files.js",
         "test/distributed/config/convergence-sealed-bars.json",
         "test/manifests/ci-resource-plan.json",
@@ -29381,6 +29380,7 @@
     "test/scripts/check-file-size-thresholds.test.js": {
       "files": [
         "README.md",
+        "package.json",
         "scripts/check-file-size-thresholds.js",
         "scripts/checks/file-size-change-ratchet.js",
         "src/rebalancer/operation-workflow-owner.js"
@@ -29388,6 +29388,13 @@
       "directories": [
         "src",
         "test"
+      ],
+      "env": [
+        "LANG",
+        "LC_ALL",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "TZ"
       ]
     },
     "test/scripts/check-guideline-ambient-intrinsics.test.js": {
@@ -30554,7 +30561,9 @@
     },
     "test/scripts/metric-cycle-custody.test.js": {
       "files": [
+        ".gitignore",
         "dependency-cruiser.config.cjs",
+        "knip.json",
         "package-lock.json",
         "package.json",
         "scripts/metric-cycle-input-facts.js"
@@ -30575,7 +30584,9 @@
     },
     "test/scripts/metric-cycle-resolution.test.js": {
       "files": [
+        ".gitignore",
         "dependency-cruiser.config.cjs",
+        "knip.json",
         "package-lock.json",
         "package.json"
       ],
@@ -30594,7 +30605,9 @@
     },
     "test/scripts/metric-duplication-inputs.test.js": {
       "files": [
+        ".gitignore",
         "dependency-cruiser.config.cjs",
+        "knip.json",
         "package-lock.json",
         "package.json"
       ],
@@ -30619,8 +30632,10 @@
     },
     "test/scripts/metric-report-inputs.test.js": {
       "files": [
+        ".gitignore",
         "README.md",
         "dependency-cruiser.config.cjs",
+        "knip.json",
         "package-lock.json",
         "package.json",
         "scripts/check-file-size-thresholds.js",
@@ -30650,9 +30665,13 @@
     },
     "test/scripts/metric-report-provenance.test.js": {
       "files": [
+        ".gitignore",
         "dependency-cruiser.config.cjs",
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "knip.json",
         "package-lock.json",
         "package.json",
+        "scripts/baselines/unused-exports-ratchet-baseline.json",
         "scripts/check-complexity.js",
         "scripts/check-file-size-thresholds.js",
         "scripts/checks/file-size-change-ratchet.js",
@@ -30660,12 +30679,13 @@
         "scripts/generate-priority-recovery-owner-inventory.js",
         "scripts/global-owner-debt-inventory/helpers.js",
         "scripts/inventory-ordinal-segments.js",
-        "scripts/metric-report-provenance.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "solve/changes/priority-recovery-owner-inventory/inventory.json",
+        "src/index.js",
         "test/scripts/metric-report-fixture.js"
       ],
       "directories": [
+        "docs/benchmarks/cloud",
         "scripts",
         "solve/quests",
         "src",

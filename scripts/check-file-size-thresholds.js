@@ -4,6 +4,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
+import {
+  FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
+  requireCurrentMetricReport,
+} from './metric-report-provenance.js';
 
 const ENCODING_UTF8 = 'utf8';
 const NUM_ZERO = 0;
@@ -47,6 +51,7 @@ const FILE_SIZE_BASELINES = Object.freeze({
 });
 const CHECKED_JAVASCRIPT_PATH = /^(?:src|test|scripts)\/[\s\S]+\.(?:js|mjs|cjs)$/u;
 const CHANGE_RATCHET_MODULE = './checks/file-size-change-ratchet.js';
+const METRIC_ID_FILE_SIZE = 'fileSize';
 
 function parseComparisonBase(args) {
   const index = args.indexOf(CLI_FLAG_BASE);
@@ -237,22 +242,47 @@ function printOwnerBoundaryGuidance(entries) {
   );
 }
 
+async function resolveFileSizeEntries(explicitFilePaths, fromReport) {
+  if (fromReport) {
+    if (explicitFilePaths.length > NUM_ZERO) {
+      throw new Error(
+        `Refusing ${FROM_REPORT_FLAG}: whole-tree report consumption cannot combine with explicit file paths`,
+      );
+    }
+    const report = requireCurrentMetricReport(process.cwd(), METRIC_ID_FILE_SIZE);
+    if (!Array.isArray(report.sourceEntries) || !Array.isArray(report.testEntries)) {
+      throw new Error(`Refusing ${FROM_REPORT_FLAG}: malformed file-size report`);
+    }
+    return {sourceEntries: report.sourceEntries, testEntries: report.testEntries};
+  }
+  if (explicitFilePaths.length > NUM_ZERO) {
+    const explicitEntries = await buildExplicitFileSizeEntries(explicitFilePaths);
+    return {
+      sourceEntries: explicitEntries.filter((entry) => entry.scope === FILE_SIZE_SCOPE.SOURCE),
+      testEntries: explicitEntries.filter((entry) => entry.scope === FILE_SIZE_SCOPE.TEST),
+    };
+  }
+  const measurement = beginMetricMeasurement(METRIC_ID_FILE_SIZE);
+  const sourceEntries = await buildFileSizeEntries(FILE_SIZE_SCOPE.SOURCE, DIRECTORY_SRC);
+  const testEntries = await buildFileSizeEntries(FILE_SIZE_SCOPE.TEST, DIRECTORY_TEST);
+  finishMetricMeasurement(measurement, {
+    sourceEntries,
+    testEntries,
+    thresholds: FILE_SIZE_THRESHOLDS,
+    baselines: FILE_SIZE_BASELINES,
+  });
+  return {sourceEntries, testEntries};
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const strictMode = args.includes(CLI_FLAG_STRICT);
+  const fromReport = args.includes(FROM_REPORT_FLAG);
   const ownerBoundaryGuidance = args.includes(CLI_FLAG_OWNER_BOUNDARY_GUIDANCE);
   const topCount = parseTopCount(args);
   const base = parseComparisonBase(args);
   const explicitFilePaths = parseExplicitFilePaths(args);
-  const explicitEntries = explicitFilePaths.length > NUM_ZERO ?
-    await buildExplicitFileSizeEntries(explicitFilePaths) :
-    [];
-  const sourceEntries = explicitFilePaths.length > NUM_ZERO ?
-    explicitEntries.filter((entry) => entry.scope === FILE_SIZE_SCOPE.SOURCE) :
-    await buildFileSizeEntries(FILE_SIZE_SCOPE.SOURCE, DIRECTORY_SRC);
-  const testEntries = explicitFilePaths.length > NUM_ZERO ?
-    explicitEntries.filter((entry) => entry.scope === FILE_SIZE_SCOPE.TEST) :
-    await buildFileSizeEntries(FILE_SIZE_SCOPE.TEST, DIRECTORY_TEST);
+  const {sourceEntries, testEntries} = await resolveFileSizeEntries(explicitFilePaths, fromReport);
   printSummary(sourceEntries, testEntries, topCount);
   if (ownerBoundaryGuidance) {
     printOwnerBoundaryGuidance([...sourceEntries, ...testEntries]);
@@ -290,7 +320,6 @@ if (isDirectRun()) {
 
 export {
   buildExplicitFileSizeEntries,
-  buildFileSizeEntries,
   buildOwnerBoundaryGuidanceEntries,
   FILE_SIZE_BASELINES,
   FILE_SIZE_SCOPE,

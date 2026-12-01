@@ -3,11 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
+import {spawnGit} from '../../scripts/checks/git-invocation.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 export const PRODUCERS = [
   'check-complexity.js', 'check-cognitive-complexity.js',
   'check-circular-dependencies.js', 'check-duplication.js',
+  'check-file-size-thresholds.js',
 ];
 
 export function createMetricFixture() {
@@ -17,12 +19,20 @@ export function createMetricFixture() {
   }
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(root, 'node_modules'));
   for (const name of ['package.json', 'package-lock.json',
-    'dependency-cruiser.config.cjs', 'dependency-policy.json']) {
+    'dependency-cruiser.config.cjs', 'dependency-policy.json', 'knip.json']) {
     fs.copyFileSync(path.join(ROOT, name), path.join(root, name));
   }
-  const scripts = [...PRODUCERS, 'check-file-size-thresholds.js',
+  const scripts = [...PRODUCERS, 'check-unused-exports.js',
     'baselines/complexity-ratchet-baseline.json',
-    'inventory-ordinal-segments.js', 'checks/impact-proof-cone-constants.js',
+    'baselines/unused-exports-ratchet-baseline.json',
+    'inventory-ordinal-segments.js',
+    'checks/change-proof-string-collections.js',
+    'checks/change-selection-constants.js',
+    'checks/changed-paths.js',
+    'checks/file-size-change-ratchet.js',
+    'checks/git-invocation.js',
+    'checks/git-process-environment.js',
+    'checks/impact-proof-cone-constants.js',
     'checks/test-primary-classification-constants.js',
     'checks/test-resource-classification-constants.js',
     'checks/test-subsystem-classification-constants.js', ...fs.readdirSync(path.join(ROOT, 'scripts'))
@@ -31,12 +41,18 @@ export function createMetricFixture() {
     fs.mkdirSync(path.dirname(path.join(root, 'scripts', name)), {recursive: true});
     fs.copyFileSync(path.join(ROOT, 'scripts', name), path.join(root, 'scripts', name));
   }
+  fs.writeFileSync(path.join(root, '.gitignore'), 'node_modules/\ntest-output/\n');
   fs.writeFileSync(path.join(root, 'dependency-policy.json'),
     JSON.stringify({optionalExternals: {}}));
   fs.writeFileSync(path.join(root, 'eslint.config.js'), 'export default [];\n');
   fs.writeFileSync(path.join(root, 'src/subject.js'), 'export const value = 1;\n');
   fs.writeFileSync(path.join(root, 'test/subject.test.js'),
     Array.from({length: 30}, (_, index) => `export const value${index} = ${index};`).join('\n'));
+  spawnGit(['init', '--quiet'], {cwd: root});
+  spawnGit(['config', 'user.name', 'fixture'], {cwd: root});
+  spawnGit(['config', 'user.email', 'fixture@example.invalid'], {cwd: root});
+  spawnGit(['add', '.'], {cwd: root});
+  spawnGit(['commit', '--quiet', '-m', 'seed metric fixture'], {cwd: root});
   return root;
 }
 

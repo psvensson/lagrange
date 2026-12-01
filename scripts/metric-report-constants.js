@@ -12,6 +12,7 @@ export const METRIC_GENERATED_OUTPUTS = new Set([
 
 // One catalogue for producer scope, report locations and inventory refresh.
 export const METRIC_CYCLE_DISCOVERY = 'madge-resolution';
+export const FROM_REPORT_FLAG = '--from-report';
 const ANALYSIS = 'test-output/analysis';
 export const METRIC_REPORTS = Object.freeze({
   complexity: {
@@ -40,4 +41,19 @@ export const METRIC_REPORTS = Object.freeze({
     command: ['scripts/check-duplication.js', '--target', 'test'],
     reportPath: `${ANALYSIS}/jscpd-test/jscpd-report.json`,
   },
+  fileSize: {
+    targets: ['src', 'test'], tools: [],
+    command: ['scripts/check-file-size-thresholds.js'],
+    reportPath: `${ANALYSIS}/file-size-src-test.json`,
+  },
+  unusedExports: {
+    targets: ['src', 'scripts', 'test', 'examples', 'docs/benchmarks/cloud'], tools: ['knip'],
+    command: ['scripts/check-unused-exports.js'],
+    reportPath: `${ANALYSIS}/unused-exports.json`,
+  },
 });
+
+export const OWNER_DEBT_METRIC_IDS = Object.freeze([
+  'complexity', 'cognitive', 'cycles', 'duplicationSource', 'duplicationTest',
+  'fileSize',
+]);

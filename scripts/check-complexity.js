@@ -26,8 +26,10 @@ import {
 } from './metric-check-helpers.js';
 import {METRIC_REPORTS} from './metric-report-constants.js';
 import {
+  FROM_REPORT_FLAG,
   beginMetricMeasurement,
   finishMetricMeasurement,
+  requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
 const TARGET_THRESHOLD = 12;
@@ -71,6 +73,7 @@ const FILTERED_FLAGS = new Set([
   STRICT_FLAG,
   SCOPED_FLAG,
   WRITE_BASELINE_FLAG,
+  FROM_REPORT_FLAG,
   ARG_SEPARATOR,
 ]);
 const ESLINT_OVERRIDE_CONFIG = {
@@ -92,7 +95,15 @@ const args = process.argv.slice(2);
 const strict = args.includes(STRICT_FLAG);
 const scoped = args.includes(SCOPED_FLAG);
 const writeBaseline = args.includes(WRITE_BASELINE_FLAG);
+const fromReport = args.includes(FROM_REPORT_FLAG);
 const scopedTargets = args.filter((arg) => !FILTERED_FLAGS.has(arg));
+
+if (fromReport && (scoped || writeBaseline || scopedTargets.length > ZERO_COUNT)) {
+  console.error(
+    `Refusing ${FROM_REPORT_FLAG}: whole-tree report consumption cannot combine with scoped targets or --write-baseline.`,
+  );
+  process.exit(EXIT_FAILURE);
+}
 
 if (scoped && scopedTargets.length === ZERO_COUNT) {
   console.error(
@@ -106,38 +117,54 @@ const reportRelativePath = scoped ?
   SCOPED_REPORT_RELATIVE_PATH :
   REPORT_RELATIVE_PATH;
 
-// Self-contained like check-cognitive-complexity.js: without this, the
-// checker resolves a repo eslintrc that no longer exists and silently lints
-// nothing, emptying the complexity report the owner-debt inventory pins.
-const eslint = new LegacyESLint({
-  cwd: process.cwd(),
-  useEslintrc: false,
-  overrideConfig: ESLINT_OVERRIDE_CONFIG,
-});
-const measurement = beginMetricMeasurement(LOCAL_STR_COMPLEXITY, {
-  targets: lintTargets,
-  reportPath: reportRelativePath,
-});
-const results = await eslint.lintFiles(lintTargets);
-const scanCompleteness = collectScanCompleteness(results, {
-  ruleId: LOCAL_STR_COMPLEXITY,
-  targets: lintTargets,
-  analyzer: ANALYZER_ESLINT,
-});
-assertScanCompleteness(scanCompleteness, LOCAL_STR_COMPLEXITY);
-
-const violations = collectRuleViolations(results, LOCAL_STR_COMPLEXITY);
+let scanCompleteness;
+let violations;
+if (fromReport) {
+  try {
+    const report = requireCurrentMetricReport(process.cwd(), LOCAL_STR_COMPLEXITY);
+    scanCompleteness = report.scanCompleteness;
+    violations = Array.isArray(report.violations) ? report.violations : null;
+  } catch (error) {
+    console.error(error.message);
+    process.exit(EXIT_FAILURE);
+  }
+  if (!scanCompleteness || !violations) {
+    console.error(`Refusing ${FROM_REPORT_FLAG}: malformed complexity report.`);
+    process.exit(EXIT_FAILURE);
+  }
+  assertScanCompleteness(scanCompleteness, LOCAL_STR_COMPLEXITY);
+} else {
+  // Self-contained like check-cognitive-complexity.js: without this, the
+  // checker resolves a repo eslintrc that no longer exists and silently lints
+  // nothing, emptying the complexity report the owner-debt inventory pins.
+  const eslint = new LegacyESLint({
+    cwd: process.cwd(),
+    useEslintrc: false,
+    overrideConfig: ESLINT_OVERRIDE_CONFIG,
+  });
+  const measurement = beginMetricMeasurement(LOCAL_STR_COMPLEXITY, {
+    targets: lintTargets,
+    reportPath: reportRelativePath,
+  });
+  const results = await eslint.lintFiles(lintTargets);
+  scanCompleteness = collectScanCompleteness(results, {
+    ruleId: LOCAL_STR_COMPLEXITY,
+    targets: lintTargets,
+    analyzer: ANALYZER_ESLINT,
+  });
+  assertScanCompleteness(scanCompleteness, LOCAL_STR_COMPLEXITY);
+  violations = collectRuleViolations(results, LOCAL_STR_COMPLEXITY);
+  finishMetricMeasurement(measurement, {
+    targetThreshold: TARGET_THRESHOLD,
+    baselineCount: BASELINE_COUNT,
+    scoped,
+    targets: lintTargets,
+    count: violations.length,
+    scanCompleteness,
+    violations,
+  });
+}
 const count = violations.length;
-
-finishMetricMeasurement(measurement, {
-  targetThreshold: TARGET_THRESHOLD,
-  baselineCount: BASELINE_COUNT,
-  scoped,
-  targets: lintTargets,
-  count,
-  scanCompleteness,
-  violations,
-});
 
 function printViolations(entries) {
   for (const violation of entries.slice(ZERO_COUNT, PRINT_LIMIT)) {

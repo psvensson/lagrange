@@ -53,6 +53,7 @@ const stringMatchAll = Function.call.bind(String.prototype.matchAll);
 const stringIndexOf = Function.call.bind(String.prototype.indexOf);
 const arraySome = Function.call.bind(Array.prototype.some);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringIncludes = Function.call.bind(String.prototype.includes);
 const stringPadEnd = Function.call.bind(String.prototype.padEnd);
 const stringPadStart = Function.call.bind(String.prototype.padStart);
@@ -97,10 +98,8 @@ const RECEIPT_DIGESTS_FIELD = 'testFileDigests';
 const PACKAGE_SCRIPTS_MANIFEST = 'package.json';
 const PRE_COMMIT_HOOK = '.githooks/pre-commit';
 const PRE_PUSH_HOOK = '.githooks/pre-push';
-const STATIC_AUDITS_MODULE = 'scripts/checks/run-static-audits.js';
 const CORPUS_WORKTREE_MODULE = 'scripts/checks/push-gate-corpus-worktree.js';
 const FAST_STATIC_MODULE = 'scripts/check-fast-static.js';
-const OWNER_DEBT_CONSTANTS = 'scripts/global-owner-debt-inventory/constants.js';
 const POSTPUSH_MANIFEST =
   'test/manifests/project-hardening-proof-postpush-manifest.json';
 const SAFETY_SPINE = 'test/shards/safety-spine.json';
@@ -118,13 +117,16 @@ const METRIC_CHECKERS = Object.freeze([
   'check-file-size-thresholds.js',
   'check-unused-exports.js',
 ]);
-// A run that measures only the changed files is not a production of the
-// whole-tree metric.
-const SCOPED_MARKERS = Object.freeze(['--scoped', 'check-scoped-ratchets.js']);
+// Scoped runs and report-consuming runs are distinguishable from whole-tree
+// metric productions so the budget counts only producing executions.
+const NON_PRODUCING_MARKERS = Object.freeze([
+  '--scoped',
+  '--from-report',
+  'check-scoped-ratchets.js',
+  '--base ',
+]);
+const COMMENT_PREFIX = '#';
 const NPM_RUN_PATTERN = /npm run (?:-s )?([A-Za-z0-9:_-]+)/gu;
-const STATIC_AUDIT_LIST_PATTERN =
-  /STATIC_AUDIT_SCRIPTS = Object\.freeze\(\[([\s\S]*?)\]\)/u;
-const QUOTED_PATTERN = /'([^']+)'/gu;
 const SEAL_READER_MARKERS = Object.freeze(['IMPORT_GRAPH_SEAL_PATH', 'snapshotDigest']);
 // The one owner of the seal-binds-graph predicate; a module that consumes it
 // reads the seal through that owner and is not a second reader.
@@ -355,54 +357,57 @@ function surfaceText(scripts, text) {
 }
 
 function staticAuditScripts(root) {
-  const match = STATIC_AUDIT_LIST_PATTERN.exec(readText(root, STATIC_AUDITS_MODULE));
-  if (!match) return [];
-  const names = [];
-  for (const quoted of stringMatchAll(match[1], QUOTED_PATTERN)) {
-    names.push(quoted[1]);
-  }
-  return names;
+  const obligations = readJsonOrNull(root, PROOF_OBLIGATIONS)?.obligations;
+  if (!Array.isArray(obligations)) return [];
+  return arrayMap(
+    arrayFilter(obligations, (o) => o?.staticAudit === true && typeof o.scriptName === 'string'),
+    (o) => o.scriptName);
 }
 
 function packageScripts(root) {
-  const manifest = readJsonOrNull(root, PACKAGE_SCRIPTS_MANIFEST);
-  return manifest && manifest.scripts && typeof manifest.scripts === 'object' ?
-    manifest.scripts : {};
+  const scripts = readJsonOrNull(root, PACKAGE_SCRIPTS_MANIFEST)?.scripts;
+  return scripts && typeof scripts === 'object' ? scripts : {};
 }
 
-// The per-push-cycle surfaces that may execute a whole-tree checker: the two
-// hooks (with the modules the push hook delegates to), the post-push static
-// audits, the owner-debt refresh, the fast-static layer ci runs, and each
-// workflow. Scoped runs are dropped before counting.
-function metricSurfaces(root) {
-  const scripts = packageScripts(root);
-  const audits = staticAuditScripts(root);
-  const surfaces = [
-    readText(root, PRE_COMMIT_HOOK),
-    readText(root, PRE_PUSH_HOOK) + NEWLINE + readText(root, CORPUS_WORKTREE_MODULE),
-    arrayJoin(arrayMap(audits, (name) => `npm run ${name}`), NEWLINE),
-    readText(root, OWNER_DEBT_CONSTANTS),
-    readText(root, FAST_STATIC_MODULE),
-  ];
-  const workflows = filesUnder(root, WORKFLOWS_DIR);
-  for (const workflow of workflows) {
-    if (stringEndsWith(workflow, WORKFLOW_SUFFIX)) surfaces.push(readText(root, workflow));
-  }
-  return arrayMap(surfaces, (text) => {
-    const lines = arrayFilter(stringSplit(surfaceText(scripts, text), NEWLINE),
-      (line) => !arraySome(SCOPED_MARKERS, (marker) => stringIncludes(line, marker)));
-    return arrayJoin(lines, NEWLINE);
-  });
+function isProducingLine(line) {
+  const trimmed = stringTrim(line);
+  return trimmed.length > 0 && !stringStartsWith(trimmed, COMMENT_PREFIX) &&
+    !arraySome(NON_PRODUCING_MARKERS, (marker) => stringIncludes(line, marker));
 }
 
-// Sum over metrics of productions beyond the first.
-function duplicateMetricProductions(root) {
-  const surfaces = metricSurfaces(root);
+function producingSurfaceText(scripts, text) {
+  const expanded = stringSplit(surfaceText(scripts, text), NEWLINE);
+  return arrayJoin(arrayFilter(expanded, isProducingLine), NEWLINE);
+}
+
+function duplicateProductionsInSurfaces(surfaces) {
   let duplicates = 0;
   for (const checker of METRIC_CHECKERS) {
-    const productions = arrayFilter(surfaces,
-      (text) => stringIncludes(text, checker)).length;
+    const productions = arrayFilter(surfaces, (text) => stringIncludes(text, checker)).length;
     if (productions > 1) duplicates += productions - 1;
+  }
+  return duplicates;
+}
+
+// Per-substrate duplicate whole-tree metric productions (local push cycle vs each CI workflow).
+function duplicateMetricProductions(root) {
+  const scripts = packageScripts(root);
+  const audits = staticAuditScripts(root);
+  const localSurfaces = arrayMap([
+    readText(root, PRE_COMMIT_HOOK),
+    readText(root, PRE_PUSH_HOOK),
+    readText(root, CORPUS_WORKTREE_MODULE),
+    arrayJoin(arrayMap(audits, (name) => `npm run ${name}`), NEWLINE),
+    readText(root, FAST_STATIC_MODULE),
+  ], (text) => producingSurfaceText(scripts, text));
+  let duplicates = duplicateProductionsInSurfaces(localSurfaces);
+  for (const workflow of filesUnder(root, WORKFLOWS_DIR)) {
+    if (!stringEndsWith(workflow, WORKFLOW_SUFFIX)) continue;
+    const steps = arrayFilter(
+      arrayMap(arrayFilter(stringSplit(readText(root, workflow), NEWLINE), isProducingLine),
+        (line) => producingSurfaceText(scripts, line)),
+      (expanded) => expanded.length > 0);
+    duplicates += duplicateProductionsInSurfaces(steps);
   }
   return duplicates;
 }

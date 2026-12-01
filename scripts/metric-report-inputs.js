@@ -119,6 +119,9 @@ function collectToolPackage(directory, packages, modulesRoot) {
 }
 
 function toolsDigest(root, names) {
+  if (names.length === 0) {
+    return metricDigest(JSON.stringify({roots: [], packages: []}));
+  }
   const packages = new Map();
   const request = createRequire(path.join(root, PACKAGE_MANIFEST));
   const modulesRoot = fs.realpathSync(path.join(root, MODULES_DIRECTORY));

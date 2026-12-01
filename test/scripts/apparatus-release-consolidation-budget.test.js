@@ -196,7 +196,8 @@ function metFixture() {
     ]})}\n`);
   write(root, 'test/manifests/proof-obligations.json', `${JSON.stringify({
     obligations: [
-      {id: 'complexity', command: 'npm run test:complexity', inputs: ['src/**']},
+      {id: 'complexity', command: 'npm run test:complexity',
+        scriptName: 'test:complexity', staticAudit: true, inputs: ['src/**']},
       {id: 'model', command: 'npm run model:contracts', inputs: ['architecture/**']},
     ],
   })}\n`);
@@ -258,7 +259,7 @@ function offendingFixture() {
   write(root, '.githooks/pre-push',
     '#!/usr/bin/env bash\nstage "lint" "tracked-files lint"\n' +
     'git ls-files -z | xargs -0 npx eslint\n' +
-    'stage "corpus-ratchets" "ratchets"\n');
+    'stage "corpus-ratchets" "ratchets"\nnode scripts/check-complexity.js\n');
   write(root, 'scripts/checks/run-static-audits.js',
     'const STATIC_AUDIT_SCRIPTS = Object.freeze([\n  \'test:complexity\',\n]);\n');
   write(root, 'scripts/checks/helper-import-closure.js',
@@ -276,7 +277,8 @@ function offendingFixture() {
     ]})}\n`);
   write(root, 'test/manifests/proof-obligations.json', `${JSON.stringify({
     obligations: [
-      {id: 'complexity', command: 'npm run test:complexity', inputs: ['src/**']},
+      {id: 'complexity', command: 'npm run test:complexity',
+        scriptName: 'test:complexity', staticAudit: true, inputs: ['src/**']},
     ],
   })}\n`);
   write(root, '.github/workflows/repository-health.yml',
@@ -410,6 +412,32 @@ test('receipts order by version core, a prerelease before its final', () => {
   assert.equal(newestReleaseReceipt(root).tag, 'v0.2.10');
   const observed = reobserveNext(root, () => ({latest: '0.2.10', next: '0.2.10'}));
   assert.equal(observed.file, 'data/releases/v0.2.10.json', 'the owner\'s move lands on the newest release');
+});
+
+test('duplicate_metric_productions distinguishes --from-report consumers from duplicate producers per substrate', () => {
+  const root = metFixture();
+  write(root, 'package.json', `${JSON.stringify({
+    scripts: {
+      'check': 'node scripts/check-fast-static.js',
+      'test:complexity': 'node scripts/check-complexity.js',
+      'test:complexity:from-report': 'node scripts/check-complexity.js --from-report',
+    },
+    dependencies: {},
+  })}\n`);
+  write(root, '.github/workflows/release.yml',
+    'on: push\nconcurrency:\n  group: release\njobs:\n  publish:\n' +
+    '    runs-on: ubuntu-24.04\n    timeout-minutes: 60\n    steps:\n' +
+    '      - name: produce\n        run: npm run test:complexity\n' +
+    '      - name: consume\n        run: npm run test:complexity:from-report\n');
+  assert.equal(byName(measureConsolidationBudget(root)).get('duplicate metric productions').value, 0,
+    'independent CI substrate producing once and consuming via --from-report has zero duplicates');
+  write(root, '.github/workflows/release.yml',
+    'on: push\nconcurrency:\n  group: release\njobs:\n  publish:\n' +
+    '    runs-on: ubuntu-24.04\n    timeout-minutes: 60\n    steps:\n' +
+    '      - name: produce-1\n        run: npm run test:complexity\n' +
+    '      - name: produce-2\n        run: npm run test:complexity\n');
+  assert.equal(byName(measureConsolidationBudget(root)).get('duplicate metric productions').value, 1,
+    'a second producing run inside the same workflow is caught as a duplicate');
 });
 
 

@@ -9,9 +9,7 @@ import {cruise} from 'dependency-cruiser';
 import {ensureMetricReports, metricReportPayload} from './metric-report-provenance.js';
 
 import {
-  buildFileSizeEntries,
   FILE_SIZE_BASELINES,
-  FILE_SIZE_SCOPE,
   FILE_SIZE_THRESHOLDS,
 } from './check-file-size-thresholds.js';
 import {
@@ -1062,13 +1060,7 @@ function readImportGraphReport(root, files) {
 
 async function collectLiveInputs(root) {
   const files = listJavaScriptFiles(root);
-  const [sourceSizes, testSizes, lintExclusions] = await Promise.all([
-    buildFileSizeEntries(FILE_SIZE_SCOPE.SOURCE,
-      path.join(root, OWNER_DEBT.sourceDirectory)),
-    buildFileSizeEntries(FILE_SIZE_SCOPE.TEST,
-      path.join(root, OWNER_DEBT.testDirectory)),
-    loadLintExclusions(root, files),
-  ]);
+  const lintExclusions = await loadLintExclusions(root, files);
   const importGraph = readImportGraphReport(root, files);
   const metrics = ensureMetricReports(root);
   const {duplicationSource, duplicationTest} = metrics;
@@ -1080,7 +1072,7 @@ async function collectLiveInputs(root) {
     complexity: metrics.complexity,
     cognitive: metrics.cognitive,
     cycles: metrics.cycles,
-    fileSizes: [...sourceSizes, ...testSizes],
+    fileSizes: [...metrics.fileSize.sourceEntries, ...metrics.fileSize.testEntries],
     duplication: [
       {name: OWNER_DEBT.sourceDuplicationTarget, identity: duplicationSourceIdentity,
         total: duplicationSource.statistics.total,
