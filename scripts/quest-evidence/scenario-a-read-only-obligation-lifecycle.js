@@ -32,9 +32,9 @@ const receipts = Object.freeze([
   Object.freeze({
     id: 'read-to-write-and-locking-promotion-fence',
     testFile: WITNESS_FILE,
-    testNamePattern: '^A2R-Control-P([1-3]|1-Explicit): .*$',
-    expectedTests: 4,
-    detail: 'Proves SELECT FOR UPDATE (durableBeforePrepare), read-to-write promotion (preserving BEGIN-minted epoch and begin gate), direct AUTHORITATIVE enlistment, and NEW_ORDER/PAYMENT write shapes preserve durable registration, manifest freeze, and decision fences.',
+    testNamePattern: '^A2R-Control-P([1-4]|1-Explicit): .*$',
+    expectedTests: 5,
+    detail: 'Proves SELECT FOR UPDATE (durableBeforePrepare), read-to-write promotion (preserving BEGIN-minted epoch and begin gate), direct AUTHORITATIVE enlistment, concurrent single-flight registration deduplication, and NEW_ORDER/PAYMENT write shapes preserve durable registration, manifest freeze, and decision fences.',
   }),
   Object.freeze({
     id: 'isolation-and-public-outcome-parity',
@@ -46,9 +46,9 @@ const receipts = Object.freeze([
   Object.freeze({
     id: 'failure-release-and-recovery',
     testFile: WITNESS_FILE,
-    testNamePattern: '^A2R-Control-F[1-3]: .*$',
-    expectedTests: 3,
-    detail: 'Proves closed/aborted BEGIN disposal, unwired persistence refusal, crash/restart and expired-budget sweep cleanup, and deferred registration ID-collision/persistence-failure fail-closed abort without re-minting.',
+    testNamePattern: '^A2R-Control-F[1-4]: .*$',
+    expectedTests: 4,
+    detail: 'Proves closed/aborted BEGIN disposal, unwired persistence refusal, crash/restart and expired-budget sweep cleanup, deferred registration ID-collision/persistence-failure fail-closed abort without re-minting, and advancedTransactionRow promotion handoff without commit-point poisoning.',
   }),
   Object.freeze({
     id: 'independent-lifecycle-review',

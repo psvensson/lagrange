@@ -59,8 +59,11 @@ test('R2 set authority (PO-1 C1 & C2): ordinary writes defer participant-set per
     const coordinator = engine.transactionCoordinator;
     const begun = await coordinator.begin('set');
     assert.equal(begun.success, true);
-    assert.equal(gateway.rows('sql_transactions')[0].participant_set_text, '[]',
-      'only a newly inserted transaction owns a known empty set');
+    // Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+    // sql_transactions INSERT is deferred from BEGIN to the first AUTHORITATIVE
+    // enlistment, strictly before retainParticipantSet and participant BEGIN.
+    assert.equal(gateway.rows('sql_transactions').length, 0,
+      'BEGIN defers sql_transactions insert until first authoritative enlistment');
     const beginCalls = [];
     const prepareCalls = [];
     coordinator.beginParticipant = async (_session, partition, identity) => {
@@ -626,7 +629,11 @@ test('abortTimedOutTransaction freezes and records ROLLBACK before status transi
     assert.equal(finalRow.status, 'ROLLED_BACK');
   });
 
-test('Optimization 5C: zero-participant COMMIT persists COMMITTED atomically with decision',
+// Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+// pure read-only transactions hold zero durable participant obligations, so
+// they emit zero sql_transactions mutations while still releasing volatile
+// read-only participants cleanly on COMMIT.
+test('Optimization 5C (superseded by A2R): pure read-only COMMIT releases volatile participants with zero sql_transactions mutations',
   async (t) => {
     const gateway = createTransactionPersistenceGateway();
     t.after(() => gateway.db.close());
@@ -654,13 +661,13 @@ test('Optimization 5C: zero-participant COMMIT persists COMMITTED atomically wit
     assert.deepEqual(rollbacks, ['p-ro']);
 
     const txMutations = gateway.mutations.filter((m) => m.tableName === 'sql_transactions');
-    assert.equal(txMutations.length, 3,
-      'zero-participant COMMIT performs INSERT + FREEZE + atomic DECIDE/COMMITTED (no 4th update)');
-    assert.equal(txMutations[2].data.decision, 'COMMIT');
-    assert.equal(txMutations[2].data.status, 'COMMITTED');
+    assert.equal(txMutations.length, 0,
+      'pure read-only COMMIT performs zero sql_transactions mutations under A2R');
     const submissions =
       transactionSampleOf(engine, begun.transactionId).metadata.submissionCountByPurpose;
-    assert.equal(submissions.decisionAndCommitting, 1);
+    assert.equal(submissions.registration, 0);
+    assert.equal(submissions.manifestFreeze, 0);
+    assert.equal(submissions.decisionAndCommitting, 0);
     assert.equal(submissions.settlement, 0);
   });
 

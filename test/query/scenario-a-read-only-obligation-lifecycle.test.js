@@ -7,6 +7,10 @@ import {
   PARTICIPANT_ENLISTMENT_MODE,
   TRANSACTION_ID_COLLISION_CODE,
 } from '../../src/query/distributed/distributed-transaction-coordinator-constants.js';
+import {buildTransactionDecisionRecord} from
+  '../../src/query/distributed/distributed-transaction-decision.js';
+import {participantSetTextOf} from
+  '../../src/query/distributed/distributed-transaction-participant-manifest.js';
 import {QUERY_ERROR_CODE, QUERY_OPERATION} from '../../src/query/query-constants.js';
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {createCommittedServeEligibilityOwner} from
@@ -577,28 +581,58 @@ test('A2R-Control-F2: coordinator crash during active read-only tx leaves zero d
       ['c-crash'],
       {sessionId: 'crash-ro', expectedTransactionId: crashBegin.transactionId},
     )).success, true);
+    assert.equal(
+      world.transactionRow(crashBegin.transactionId),
+      null,
+      'pure read-only tx leaves no sql_transactions row on crash',
+    );
 
     world.advancePastDeadline();
     const {engine: restarted} = world.createEngine({recoverRows: true});
     const replay = await restarted.activateDistributedTransactionRecovery();
+    assert.equal(replay.totalRecovered, 0);
     assert.equal(replay.failed, 0);
     assert.deepEqual(world.ledger.violations, []);
     assert.equal(world.ledger.entries().every((entry) => entry.state !== 'PREPARED'), true);
 
     // (b) Live coordinator recovery sweep expires an abandoned read-only tx and releases sessions:
-    const {engine: sweepEngine} = world.createEngine();
+    const {engine: sweepEngine, gateway: sweepGateway} = world.createEngine();
     const abandonedBegin = await sweepEngine.executeQuery('BEGIN', [], {sessionId: 'sweep-ro'});
     assert.equal((await sweepEngine.executeQuery(
       'SELECT id FROM customer WHERE id = ?',
       ['c-sweep'],
       {sessionId: 'sweep-ro', expectedTransactionId: abandonedBegin.transactionId},
     )).success, true);
-    world.advancePastDeadline();
+    const abandonedParticipantId = `${abandonedBegin.transactionId}:${world.layout.partitionOf.customer}`;
+    // Advance clock directly WITHOUT sweeping ledger sessions so runRecoverySweep itself must release:
+    world.clock.nowMs += 120_000;
+    assert.equal(
+      world.ledger.entries().find((entry) => entry.participantId === abandonedParticipantId)?.state,
+      'ACTIVE',
+      'volatile participant session is still ACTIVE before recovery sweep runs',
+    );
+    const timelineBeforeSweep = world.timeline.length;
     const sweep = await sweepEngine.transactionCoordinator.runRecoverySweep();
     assert.equal(sweep.swept, 1);
     assert.equal(sweep.resolved, 1);
     assert.equal(sweep.failed, 0);
     assert.equal(sweepEngine.hasActiveTransaction('sweep-ro'), false);
+    assert.equal(
+      world.ledger.entries().find((entry) => entry.participantId === abandonedParticipantId)?.state,
+      'ABSENT',
+      'recovery sweep must transition volatile read-only participant session to ABSENT',
+    );
+    assert.equal(
+      world.timeline.slice(timelineBeforeSweep).some(
+        (event) => event.kind === 'delivery' && event.operation === QUERY_OPERATION.ROLLBACK,
+      ),
+      true,
+      'recovery sweep must deliver unbound ROLLBACK to release volatile read-only session',
+    );
+    assert.equal(sweepGateway.mutations.length, 0,
+      'sweeping an expired read-only tx must emit zero sql_transactions mutations');
+    assert.equal(sweepEngine.transactionCoordinator.workflowCoordinator.workflowsById.size, 0,
+      'sweeping an expired read-only tx must evict it from workflowsById');
     const lateCommit = await sweepEngine.executeQuery('COMMIT', [], {
       sessionId: 'sweep-ro',
       expectedTransactionId: abandonedBegin.transactionId,
@@ -731,6 +765,144 @@ test('A2R-Control-P1-Explicit: direct AUTHORITATIVE enlistment without prior rea
     assert.equal(enlisted.success, true);
     assert.equal(durableAtParticipantBegin, true);
     assert.equal((await coordinator.rollback('direct-auth')).success, true);
+  } finally {
+    await world.close();
+  }
+});
+
+test('A2R-Control-P4: concurrent direct enlistParticipantsOwned calls deduplicate deferred registration into one insertOnce', async () => {
+  const world = createProgressWriteWorld({tables: ['customer', 'orders']});
+  try {
+    const {engine, gateway} = world.createEngine();
+    const coordinator = engine.transactionCoordinator;
+    let releaseInsert = null;
+    const insertEntered = new Promise((resolve) => {
+      const origPersist = coordinator.persistTransaction.bind(coordinator);
+      coordinator.persistTransaction = async (record, opts) => {
+        if (opts?.insertOnce === true) {
+          resolve();
+          await new Promise((r) => {
+            releaseInsert = r;
+          });
+        }
+        return origPersist(record, opts);
+      };
+    });
+
+    const begun = await coordinator.begin('concurrent-direct-enlist');
+    assert.equal(begun.success, true);
+    const enlistA = coordinator.enlistParticipantsOwned(
+      'concurrent-direct-enlist',
+      [world.layout.partitionOf.customer],
+      PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE,
+    );
+    await insertEntered;
+    const enlistB = coordinator.enlistParticipantsOwned(
+      'concurrent-direct-enlist',
+      [world.layout.partitionOf.orders],
+      PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE,
+    );
+    releaseInsert();
+    const [resA, resB] = await Promise.all([enlistA, enlistB]);
+    assert.equal(resA.success, true);
+    assert.equal(resB.success, true);
+    const inserts = gateway.mutations.filter(
+      (m) => m.tableName === 'sql_transactions' && m.operation === 'insert',
+    );
+    assert.equal(inserts.length, 1,
+      'concurrent direct enlistParticipantsOwned calls must perform exactly one insertOnce');
+    assert.equal((await coordinator.commit('concurrent-direct-enlist')).success, true);
+  } finally {
+    await world.close();
+  }
+});
+
+test('A2R-Control-F4: advancedTransactionRow handoff at promotion preserves recovery commit and never poisons endedTransactions with commitPointReached=false', async () => {
+  const world = createProgressWriteWorld({tables: ['customer', 'orders']});
+  try {
+    const {engine, gateway} = world.createEngine();
+    const coordinator = engine.transactionCoordinator;
+    const origSubmit = gateway.submitMutation.bind(gateway);
+    let interceptedId = null;
+    gateway.submitMutation = async (mutation, opts) => {
+      const result = await origSubmit(mutation, opts);
+      if (interceptedId === null &&
+          mutation.tableName === 'sql_transactions' &&
+          mutation.operation === 'insert') {
+        interceptedId = mutation.row.transaction_id;
+        const ordersPid = world.layout.partitionOf.orders;
+        const evidence = {
+          preparedDigest: 'e'.repeat(64),
+          prepareIndex: 1,
+          prepareTerm: 1,
+        };
+        const decision = buildTransactionDecisionRecord({
+          transactionId: interceptedId,
+          participants: new Map([[ordersPid, {partitionId: ordersPid, ...evidence}]]),
+        }, 'COMMIT');
+        gateway.db.prepare(
+          'UPDATE sql_transactions SET status = ?, participant_set_state = ?, ' +
+          'participant_set_text = ?, commit_mode = ?, frozen_participant_count = ?, ' +
+          'decision = ?, decision_text = ?, decision_digest = ?, updated_at = updated_at + 1 ' +
+          'WHERE transaction_id = ?',
+        ).run(
+          'COMMITTING',
+          'FROZEN',
+          participantSetTextOf(interceptedId, [ordersPid]),
+          'TWO_PHASE_COMMIT',
+          1,
+          decision.decision,
+          decision.decisionText,
+          decision.decisionDigest,
+          interceptedId,
+        );
+        return {success: false, error: 'simulated lost INSERT answer at promotion'};
+      }
+      return result;
+    };
+
+    const sessionId = 'f4-advanced-handoff';
+    const begun = await engine.executeQuery('BEGIN', [], {sessionId});
+    assert.equal(begun.success, true);
+    assert.equal((await engine.executeQuery(
+      'SELECT id FROM customer WHERE id = ?',
+      ['c-1'],
+      {sessionId, expectedTransactionId: begun.transactionId},
+    )).success, true);
+
+    const writeRes = await engine.executeQuery(
+      'INSERT INTO orders (id, name) VALUES (?, ?)',
+      ['o-1', 'v'],
+      {sessionId, expectedTransactionId: begun.transactionId},
+    );
+    assert.equal(writeRes.success, false);
+    assert.equal(writeRes.errorCode, QUERY_ERROR_CODE.TRANSACTION_RECOVERY_INCOMPLETE);
+    assert.equal(engine.hasActiveTransaction(sessionId), false);
+    assert.ok(coordinator.getRecoveryObligation(begun.transactionId) !== null,
+      'advanced row must be installed in recovery owner after volatile workflow eviction');
+
+    // While recovery holds the obligation, late COMMIT answers IN_DOUBT (never commitPointReached=false):
+    const heldCommit = await engine.executeQuery('COMMIT', [], {
+      sessionId,
+      expectedTransactionId: begun.transactionId,
+    });
+    assert.equal(heldCommit.success, false);
+    assert.equal(heldCommit.errorCode, QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT);
+    assert.notEqual(heldCommit.commitPointReached, false);
+
+    // After recovery resumes and settles the COMMIT, a late COMMIT must still NEVER report commitPointReached=false:
+    const replay = await coordinator.resumeRecoveredTransactions();
+    assert.equal(replay.resumed, 1);
+    assert.equal(replay.failed, 0);
+    assert.equal(world.transactionRow(begun.transactionId)?.status, 'COMMITTED');
+    const postRecoveryCommit = await engine.executeQuery('COMMIT', [], {
+      sessionId,
+      expectedTransactionId: begun.transactionId,
+    });
+    assert.equal(postRecoveryCommit.success, false);
+    assert.equal(postRecoveryCommit.errorCode, QUERY_ERROR_CODE.NO_TRANSACTION);
+    assert.equal(Object.hasOwn(postRecoveryCommit, 'commitPointReached'), false,
+      'advancedTransactionRow handoff must not poison endedTransactions with commitPointReached=false');
   } finally {
     await world.close();
   }

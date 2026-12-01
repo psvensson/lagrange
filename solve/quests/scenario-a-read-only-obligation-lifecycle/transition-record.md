@@ -163,11 +163,37 @@ Durability state is tracked by the existing canonical flag `tx.transactionRowIns
 | `test/query/transaction-review-adversarial.test.js` | Lines 265–478 (`C56-6` tests 1–4) | Triggers lost-INSERT, conflicting creation, advanced-row readback, and max-safe-epoch row inspection immediately at `BEGIN`. | Invalid epoch refusal stays at `BEGIN`; lost-INSERT / conflicting creation / advanced-row readback / durable row epoch inspection occur at first `AUTHORITATIVE` enlistment. |
 | `test/query/transaction-review-adversarial.test.js` | Lines 480–576 (`Pending-BEGIN identity vs session closure`) | Pauses `BEGIN` inside `persistTransaction` to race stale `ROLLBACK` / `closeSession`. | `BEGIN` no longer calls `persistTransaction`; pause `BEGIN` on the session FIFO lane behind an in-flight read to test identical pending-BEGIN vs stale `ROLLBACK` and `closeSession` disposal (with 0 `sql_transactions` writes for empty `BEGIN`). |
 | `test/query/transaction-session-reads.test.js` | Line 118 (`TX1 query admission refuses its own coordinator table`) | Asserts `gateway.rows('sql_transactions')[0].participant_set_text === '[]'` after `BEGIN` + refused statements. | Superseded by A2R: `gateway.rows('sql_transactions')` is `[]` (0 rows persisted) when no authoritative participant was ever enlisted. |
-| `test/bootstrap/transaction-telemetry-production-baseline.js` | `promiseCreations` (lines 74, 113, 141, 170) | Pins exact `promiseCreations` for the 4 write scenarios (`gatewayMutations`, `deliveries`, `answers`, `decisionTrace`, `submissionCountByPurpose` are **100% unchanged**). | Re-measure `promiseCreations` via `observeProductionScenario` in Phase 2 if deferred registration changes async resource count (same procedure as A2). |
+| `test/query/sql-query-engine-execution-test-cases.js` | Lines 932–976 (`sql_transactions` critical persistence vs `sql_write_operations` zero persistence) | Called `begin('session-1')` then `recordWriteOperation` directly without calling `enlistParticipants`. | Caught by independent design review (`subagent:cbc0ff01`): stub `beginParticipant` and call `enlistParticipants('session-1', ['users-p1'])` so critical-lane `sql_transactions` persistence is exercised at the authoritative enlistment fence while `sql_write_operations` stays 0. |
+| `test/query/distributed-transaction-coordinator.property.test.js` | Lines 341–349 (`Property 8: persisted transaction epoch is restored during recovery`) | Called `begin(sessionId)` without enlisting an authoritative participant, then read `persistedTransactions`. | Caught by full 37-suite transaction sweep: enlist `['p1']` right after `begin` so deferred registration persists `transactionEpoch` and recovery restores it identically. |
+| `test/query/transaction-recovery-ownership.test.js` | Lines 131–133 (`TX1 Q4: an ended transaction projection never replaces a newer live session owner`) | Called `begin('reused')` without enlisting a participant, then read `rows.at(-1)`. | Caught by full 37-suite transaction sweep: enlist `['p1']` after `begin` so a real durable row exists to test stale-projection non-resurrection. |
+| `test/query/sql-query-engine-distributed-transactions.test.js` | Lines 1428–1438 (`persistTransactionDecision` failure on read-only COMMIT) | Threw `decision_write_unavailable` during pure read-only `SELECT` + `COMMIT` and expected `COMMIT` to fail. | Superseded by A2R: pure read-only `COMMIT` now succeeds without calling `persistTransactionDecision`, while `SELECT ... FOR UPDATE` + `COMMIT` still fails closed when `persistTransactionDecision` throws. |
+| `test/bootstrap/transaction-telemetry-production-baseline.js` | `promiseCreations` (lines 74, 113, 141, 170) | Pins exact `promiseCreations` for the 4 write scenarios (`gatewayMutations`, `deliveries`, `answers`, `decisionTrace`, `submissionCountByPurpose` are **100% unchanged**). | Re-measured via `observeProductionScenario` in Phase 2 (`+2` single-flight wrapper promises: 301->303, 250->252, 309->311, 329->331; `RECOVERED_COMMIT` unchanged at 125). |
 
 ---
 
-## 4. Planned Phase 2 Writable Files, Line Counts & Ratchet Headroom
+## 4. Independent Design Review Modifications (`subagent:cbc0ff01`, `APPROVE_WITH_MODIFICATIONS`)
+
+All five required modifications from `subagent:cbc0ff01` are incorporated in Phase 2:
+
+1. **M1 — Prevent `commitPointReached: false` poisoning on `advancedTransactionRow` handoff:**
+   - Export `endTransaction(coordinator, tx, options = {})` with `{recordEnded = true}` from `distributed-transaction-decision-protocol.js`, gating workflow eviction on exact identity match (`coordinator.workflowCoordinator.getWorkflowById(tx.workflowId) === tx`).
+   - On `TRANSACTION_RECOVERY_INCOMPLETE` with `advancedTransactionRow`, set `tx.status = TRANSACTION_STATUS.FAILED`, call `endTransaction(coordinator, tx, {recordEnded: false})`, and ONLY THEN invoke `retainAdvancedTransactionReadback(advancedRow)`.
+   - On non-advanced failures (collision / persistence unavailable / persist failed), set `tx.status = TRANSACTION_STATUS.ROLLED_BACK`, `tx[COMMIT_POINT_REACHED_FIELD] = false`, and call `endTransaction(coordinator, tx)`.
+2. **M2 — Single-flight deferred registration & local `workflowsById` minting check:**
+   - Guard `ensureTransactionDurablyRegistered(tx)` (placed in `distributed-transaction-participant-set.js` to keep `distributed-transaction-coordinator.js <= 800` lines) with `tx.inFlightDurableRegistrationPromise`, cleared in `finally`.
+   - Preserve exact `beginOwned` refusal precedence (`admitExpectedTransaction` -> `transactionsBySession.has` -> `epochSource`/`isCanonicalTransactionEpoch` -> `canPersistTransactionState()`), mint with local `workflowsById` uniqueness check up to `TRANSACTION_ID_MINT_ATTEMPTS`, and wire `canPersistTransactionState: () => engine.canPersistDistributedTransactionState()` in `sql-query-engine-instance-initializer.js`.
+3. **M3 — Dedicated synchronous `DurableWorkflowCoordinator.registerDeferredWorkflow(record)` (R11):**
+   - Leave `async registerWorkflow(record)` untouched (strictly durable for all other workflow owners); add synchronous `registerDeferredWorkflow(record)` pairing with `persistWorkflowState(workflowId)`.
+4. **M4 — All R09-superseded existing test files updated:**
+   - Updated the 7 files approved in design review (including `sql-query-engine-execution-test-cases.js:932-976`, `S4c`, and `C56-6` test 3 late-`COMMIT` check) plus the 3 additional BEGIN-persistence/read-only-decision files caught by the full 37-suite transaction sweep (`distributed-transaction-coordinator.property.test.js:341`, `transaction-recovery-ownership.test.js:131`, `sql-query-engine-distributed-transactions.test.js:1428`).
+5. **M5 — Tightened A2R witnesses & telemetry sub-phase accounting:**
+   - `A2R-Control-F2`: assert `world.transactionRow(...) === null` and `replay.totalRecovered === 0` on crash; advance `world.clock.nowMs` directly without `ledger.sweepExpiredSessions()` to prove `runRecoverySweep()` itself delivers unbound `ROLLBACK` and transitions `ACTIVE -> ABSENT` with 0 mutations and 0 retained workflows.
+   - Added `A2R-Control-P4` (concurrent direct `enlistParticipantsOwned` single-flight deduplication) and `A2R-Control-F4` (`advancedTransactionRow` promotion handoff without `commitPointReached: false` poisoning).
+   - Wrapped `releaseReadOnlyParticipants(tx)` in `noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs)` on both unregistered read-only COMMIT and ROLLBACK, with `completeUnregisteredReadOnlyCommit` inside `commitOwned`'s `try/catch`.
+
+---
+
+## 5. Planned Phase 2 Writable Files, Line Counts & Ratchet Headroom
 
 | File | Current Lines | 800-Line Headroom | Complexity Ratchet Baselines (`scripts/baselines/complexity-ratchet-baseline.json`) | Planned Phase 2 Change |
 | --- | ---: | ---: | --- | --- |

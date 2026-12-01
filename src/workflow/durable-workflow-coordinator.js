@@ -80,6 +80,18 @@ class DurableWorkflowCoordinator {
   }
 
   /**
+   * Register one workflow record in memory without persisting it yet; pair
+   * with persistWorkflowState(workflowId) at the first durable obligation.
+   * @param {Object} record - Workflow record.
+   * @return {Object} Normalized workflow state.
+   */
+  registerDeferredWorkflow(record) {
+    const workflow = this.createWorkflowRecord(record);
+    this.setWorkflowState(workflow);
+    return workflow;
+  }
+
+  /**
    * Update and persist one workflow state record.
    *
    * The candidate is persisted BEFORE the in-memory record advances, and

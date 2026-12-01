@@ -53,7 +53,13 @@ function decisionFields(transactionId) {
   };
 }
 
-test('BEGIN insert owner adopts an exact lost-answer row without reminting or ' +
+// Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+// insert-once sql_transactions registration is deferred from BEGIN to the first
+// AUTHORITATIVE enlistment (ensureTransactionDurablyRegistered), strictly before
+// any participant BEGIN or fanout. Lost-answer readback still adopts the exact
+// initial row, and a foreign primary-key collision fails closed without reminting
+// because BEGIN already returned transactionId to the caller.
+test('Deferred registration insert owner adopts an exact lost-answer row without reminting or ' +
   'participant fanout', async (t) => {
   const gateway = createTransactionPersistenceGateway();
   const submit = gateway.submitMutation.bind(gateway);
@@ -76,32 +82,39 @@ test('BEGIN insert owner adopts an exact lost-answer row without reminting or ' 
     return read(tableName, sql, params);
   };
   const {deliveries, engine} = createHarness(gateway, [FIRST_ID, SECOND_ID]);
+  engine.transactionCoordinator.beginParticipant = async () => {};
   t.after(async () => {
     await engine.shutdown();
     gateway.db.close();
   });
 
   const begun = await engine.executeQuery('BEGIN', [], {sessionId: SESSION_ID});
-  const afterBegin = cloneRow(gateway, FIRST_ID);
-
-  assert.equal(begun.success, true,
-    'the exact durable row resolves the lost answer as the original BEGIN');
+  assert.equal(begun.success, true);
   assert.equal(begun.transactionId, FIRST_ID);
+  assert.equal(candidateInsertAttempts, 0);
+
+  const enlisted = await engine.transactionCoordinator.enlistParticipants(
+    SESSION_ID, ['p1'], begun.transactionId,
+  );
+  const afterEnlist = cloneRow(gateway, FIRST_ID);
+
+  assert.equal(enlisted.success, true,
+    'the exact durable row resolves the lost answer on deferred registration');
   assert.equal(candidateInsertAttempts, 1,
     'an exact authoritative readback does not mint another candidate');
   assert.equal(engine.transactionCoordinator.getTransaction(SESSION_ID)?.transactionId,
     FIRST_ID);
   assert.equal(beforeReadback.length, 1);
-  assert.deepEqual(beforeReadback[0], afterBegin,
-    'BEGIN preserves every durable initial-row byte across lost-answer readback');
-  assert.equal(afterBegin.status, 'ACTIVE');
-  assert.equal(afterBegin.decision, null);
+  assert.deepEqual(beforeReadback[0], afterEnlist,
+    'deferred registration preserves every durable initial-row byte across lost-answer readback');
+  assert.equal(afterEnlist.status, 'ACTIVE');
+  assert.equal(afterEnlist.decision, null);
   assert.deepEqual(deliveries, [],
-    'BEGIN collision resolution cannot send participant operations');
+    'collision resolution cannot send participant operations');
 });
 
-test('BEGIN insert owner preserves a conflicting durable COMMIT and remints only ' +
-  'the new candidate', async (t) => {
+test('Deferred registration insert owner preserves a conflicting durable COMMIT and fails ' +
+  'closed without reminting', async (t) => {
   const gateway = createTransactionPersistenceGateway();
   const submit = gateway.submitMutation.bind(gateway);
   const read = gateway.readAuthoritativeRows.bind(gateway);
@@ -166,34 +179,40 @@ test('BEGIN insert owner preserves a conflicting durable COMMIT and remints only
     return read(tableName, sql, params);
   };
   const {deliveries, engine} = createHarness(gateway, [FIRST_ID, SECOND_ID]);
+  engine.transactionCoordinator.beginParticipant = async () => {};
   t.after(async () => {
     await engine.shutdown();
     gateway.db.close();
   });
 
   const begun = await engine.executeQuery('BEGIN', [], {sessionId: SESSION_ID});
-  const afterBegin = cloneRow(gateway, FIRST_ID);
+  assert.equal(begun.success, true);
+  assert.equal(begun.transactionId, FIRST_ID);
+
+  const enlisted = await engine.transactionCoordinator.enlistParticipants(
+    SESSION_ID, ['p1'], begun.transactionId,
+  );
+  const afterEnlist = cloneRow(gateway, FIRST_ID);
   const allRows = gateway.rows(TABLES.SQL_TRANSACTIONS)
     .sort((left, right) => left.transaction_id.localeCompare(right.transaction_id));
 
-  assert.equal(begun.success, true,
-    'a conflicting durable identity must remain a collision so BEGIN remints');
-  assert.equal(begun.transactionId, SECOND_ID,
-    'only the new BEGIN candidate is reminted after the conflicting identity');
-  assert.equal(candidateInsertAttempts, 2);
+  assert.equal(enlisted.success, false,
+    'a conflicting durable identity on deferred registration must fail closed without reminting');
+  assert.equal(enlisted.errorCode, 'SQLITE_CONSTRAINT_PRIMARYKEY');
+  assert.equal(candidateInsertAttempts, 1,
+    'deferred registration must never remint after BEGIN returned transactionId');
   assert.equal(foreignInsertCount, 1);
   assert.equal(foreignAdvanceCount, 1);
   assert.equal(beforeReadback.length, 1);
-  assert.deepEqual(beforeReadback[0], afterBegin,
-    'the complete foreign row is byte-exact before readback and after BEGIN');
-  assert.equal(afterBegin.session_id, 'foreign-session');
-  assert.equal(afterBegin.status, 'COMMITTED');
-  assert.equal(afterBegin.decision, 'COMMIT');
-  assert.equal(engine.transactionCoordinator.getTransaction(SESSION_ID)?.transactionId,
-    SECOND_ID, 'the conflicting row is neither adopted nor installed in the session');
+  assert.deepEqual(beforeReadback[0], afterEnlist,
+    'the complete foreign row is byte-exact before readback and after failed promotion');
+  assert.equal(afterEnlist.session_id, 'foreign-session');
+  assert.equal(afterEnlist.status, 'COMMITTED');
+  assert.equal(afterEnlist.decision, 'COMMIT');
+  assert.equal(engine.transactionCoordinator.getTransaction(SESSION_ID), null,
+    'failed deferred registration aborts and clears the session without installing foreign row');
   assert.deepEqual(allRows.map((row) => [row.transaction_id, row.status, row.decision]), [
     [FIRST_ID, 'COMMITTED', 'COMMIT'],
-    [SECOND_ID, 'ACTIVE', null],
   ]);
   assert.equal(deliveries.filter((message) =>
     message.operation === 'COMMIT' || message.operation === 'ROLLBACK').length, 0,
@@ -201,6 +220,6 @@ test('BEGIN insert owner preserves a conflicting durable COMMIT and remints only
   assert.deepEqual(deliveries, []);
 
   // The distinct same-creation advanced-row control remains owned by
-  // transaction-review-adversarial.test.js: BEGIN keeps its FIFO lane while
-  // normal recovery advances COMMITTING/COMMIT to COMMITTED/COMMIT.
+  // transaction-review-adversarial.test.js: promotion hands off to normal
+  // recovery which advances COMMITTING/COMMIT to COMMITTED/COMMIT.
 });

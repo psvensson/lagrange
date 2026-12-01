@@ -115,7 +115,9 @@ test('TX1 query admission refuses its own coordinator table before participant e
       assert.equal(result.failureCode, 'transaction_coordinator_participant_unsupported');
     }
     assert.equal(messages.length, 0, 'no participant BEGIN, PREPARE or statement is dispatched');
-    assert.equal(gateway.rows('sql_transactions')[0].participant_set_text, '[]');
+    // Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+    // zero authoritative enlistments means zero sql_transactions rows are persisted.
+    assert.equal(gateway.rows('sql_transactions').length, 0);
   });
 
 test('TX1 Q5: the real participant SELECT sees its staged write', async (t) => {

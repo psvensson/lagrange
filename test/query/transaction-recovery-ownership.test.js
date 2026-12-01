@@ -128,7 +128,10 @@ test('TX1 Q4: an ended transaction projection never replaces a newer live ' +
     persistTransaction: async (row) => {
       rows.push({...row});
     }});
-  await coordinator.begin('reused');
+  const begun = await coordinator.begin('reused');
+  // Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+  // durable sql_transactions registration occurs at first AUTHORITATIVE enlistment.
+  await coordinator.enlistParticipants('reused', ['p1'], begun.transactionId);
   const stale = rows.at(-1);
   await coordinator.rollback('reused');
   const next = await coordinator.begin('reused');

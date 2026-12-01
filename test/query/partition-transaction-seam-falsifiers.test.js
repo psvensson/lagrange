@@ -94,11 +94,18 @@ test('TX1 seam W10a: two coordinators on the same node, in the same incarnation,
   'no node, incarnation, sequence, session or clock component (seam B)');
 });
 
-test('TX1 seam W10c: BEGIN persists the identity insert-once before any fanout, re-mints only ' +
-  'on a primary-key collision, and refuses typed on any other persistence error', async () => {
-  const beginWith = async (failFirst) => {
+// Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+// insert-once sql_transactions registration is deferred from BEGIN to the first
+// AUTHORITATIVE enlistment (before any participant fanout), and primary-key
+// collision fails closed without re-minting because BEGIN already returned
+// transactionId to the caller.
+test('TX1 seam W10c (superseded by A2R): first authoritative enlistment persists the identity ' +
+  'insert-once before any fanout with no coalescing key, and refuses typed on collision or error ' +
+  'without re-minting', async () => {
+  const enlistWith = async (failFirst) => {
     const calls = [];
     const coordinator = new DistributedTransactionCoordinator({
+      beginParticipant: async () => {},
       persistTransaction: async (record, options) => {
         calls.push({id: record.transactionId, insertOnce: options?.insertOnce === true});
         if (calls.length === 1) {
@@ -106,10 +113,11 @@ test('TX1 seam W10c: BEGIN persists the identity insert-once before any fanout, 
         }
       },
     });
-    const begun = await coordinator.begin('w10c').catch((error) => ({thrown: error.message}));
-    return {success: begun.success === true, attempts: calls.length,
-      insertOnce: calls.map((call) => call.insertOnce),
-      remintedDistinct: calls.length === 2 && calls[0].id !== calls[1].id};
+    const begun = await coordinator.begin('w10c');
+    assert.equal(begun.success, true);
+    const enlisted = await coordinator.enlistParticipants('w10c', ['p1'], begun.transactionId);
+    return {success: enlisted.success === true, errorCode: enlisted.errorCode ?? null,
+      attempts: calls.length, insertOnce: calls.map((call) => call.insertOnce)};
   };
   // The engine's own persistence of the row, through a gateway that records it.
   const submitted = [];
@@ -124,16 +132,21 @@ test('TX1 seam W10c: BEGIN persists the identity insert-once before any fanout, 
           coalescingKey: options?.coalescingKey ?? null});
         return {success: true};
       }}});
-  await engine.transactionCoordinator.begin('w10c-key');
-  const facts = {collision: await beginWith(PRIMARY_KEY_COLLISION),
-    otherError: await beginWith({code: 'GATEWAY_UNAVAILABLE', message: 'gateway down'}),
+  engine.transactionCoordinator.beginParticipant = async () => {};
+  const keyBegun = await engine.transactionCoordinator.begin('w10c-key');
+  await engine.transactionCoordinator.enlistParticipants('w10c-key', ['p1'],
+    keyBegun.transactionId);
+  const facts = {collision: await enlistWith(PRIMARY_KEY_COLLISION),
+    otherError: await enlistWith({code: 'GATEWAY_UNAVAILABLE', message: 'gateway down'}),
     engineRow: submitted.find((entry) => entry.tableName === 'sql_transactions') ?? null};
   assert.deepEqual(facts, {
-    collision: {success: true, attempts: 2, insertOnce: [true, true], remintedDistinct: true},
-    otherError: {success: false, attempts: 1, insertOnce: [true], remintedDistinct: false},
+    collision: {success: false, errorCode: 'SQLITE_CONSTRAINT_PRIMARYKEY', attempts: 1,
+      insertOnce: [true]},
+    otherError: {success: false, errorCode: 'GATEWAY_UNAVAILABLE', attempts: 1,
+      insertOnce: [true]},
     engineRow: {tableName: 'sql_transactions', operation: 'insert', coalescingKey: null}},
-  'only the sql_transactions primary-key collision class re-mints, and the insert-once row ' +
-  'carries no coalescing key a pending UPSERT could replace (sql-query-engine.js:142-144)');
+  'deferred registration fails closed without re-minting, and the insert-once row ' +
+  'carries no coalescing key a pending UPSERT could replace');
 });
 
 // --- the decision (seams C, C', U, G) ---
@@ -310,11 +323,24 @@ test('TX1 seam S4b: an engine that cannot persist transaction state refuses an e
 
 // Drive the real executeCutoverTransaction through `engine`: its BEGIN, COMMIT and ROLLBACK
 // reach the engine; its two row UPDATEs (tables-p1 and schema_migration_partitions-p1)
-// are answered without routing. Returns the control statements' answers.
+// enlist an authoritative participant on the real coordinator (matching real cutover writes
+// under A2R deferred registration, R09) while participant transport stays stubbed.
 async function cutoverThrough(engine) {
   const control = [];
+  engine.transactionCoordinator.beginParticipant = async () => {};
+  engine.transactionCoordinator.prepareParticipant = async (_sessionId, partitionId) => ({
+    preparedDigest: `digest-${partitionId}`.padEnd(64, '0'),
+    prepareIndex: 1,
+    prepareTerm: 1,
+  });
+  engine.transactionCoordinator.commitParticipant = async () => {};
+  engine.transactionCoordinator.rollbackParticipant = async () => {};
   const sqlCore = {executeQuery: async (sql, params, options) => {
     if (!/^(BEGIN|COMMIT|ROLLBACK)$/u.test(sql)) {
+      if (options?.sessionId &&
+          engine.transactionCoordinator.hasActiveTransaction(options.sessionId)) {
+        await engine.transactionCoordinator.enlistParticipants(options.sessionId, ['tables-p1']);
+      }
       return {success: true, rows: []};
     }
     const answer = await engine.executeQuery(sql, params, options);
