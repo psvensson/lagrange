@@ -8,6 +8,9 @@
  * and post-window pages are collected right after the workload window, paging
  * forward while `samples.moreFollows === true`.
  */
+import {
+  TRANSACTION_METADATA_PERSIST_PURPOSE,
+} from '../../../src/diagnostics/transaction-telemetry-collection.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
 import {
   AGGREGATION_METHOD_MEDIAN,
@@ -20,6 +23,20 @@ import {
   orderedOperationKindsPresent,
   summarizeClientStatementsAndRetries,
 } from './raw-observation-transaction-telemetry-join.js';
+import {
+  RAFT_DURABILITY_REASON,
+  aggregateStrategyRaftDurability,
+  aggregateStrategyResourceDiagnostics,
+  buildMeasuredResourceDiagnostics,
+  buildNodeRaftDurabilityWindowDelta,
+  buildUnavailableResourceDiagnostics,
+  buildUnreachableRaftDurabilitySnapshot,
+  extractNodeRaftDurabilitySnapshot,
+  summarizeTrialRaftDurability,
+  summarizeTrialResourceDiagnostics,
+  validateNodeRaftDurability,
+  validateNodeResourceDiagnostics,
+} from './raw-observation-transaction-telemetry-services.js';
 import {
   DateConstructor, MapConstructor, arrayFilter, arrayFind, arrayIncludes, arrayIsArray,
   arrayMap, arrayPush, dateNow, dateToISOString, mapGet, mapSet, numberIsFinite,
@@ -76,10 +93,9 @@ const COMMIT_SUB_PHASE_NAMES = Object.freeze([
 
 const COMMIT_UNATTRIBUTED_KEY = 'commitUnattributedMs';
 const COMMIT_SUB_PHASE_KEYS = Object.freeze([...COMMIT_SUB_PHASE_NAMES, COMMIT_UNATTRIBUTED_KEY]);
-const METADATA_PERSIST_PURPOSES = Object.freeze([
-  'registration', 'participantAdmission', 'statementOutcome',
-  'manifestFreeze', 'preparing', 'decisionAndCommitting', 'settlement',
-]);
+const METADATA_PERSIST_PURPOSES = Object.freeze(
+  Object.values(TRANSACTION_METADATA_PERSIST_PURPOSE),
+);
 
 function round(value, digits = METRIC_DIGITS) {
   return value === null || !numberIsFinite(value) ? null : Number(numberToFixed(value, digits));
@@ -235,51 +251,36 @@ function emptyPreWindowCursorFields() {
     lastWithoutSampleSequence: 0, answerBuildMs: 0, answer: null};
 }
 
-function buildUnavailableResourceDiagnostics(classified) {
-  return {
-    status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
-    state: classified.state,
-    ...(classified.httpStatus !== undefined ? {httpStatus: classified.httpStatus} : {}),
-    ...(classified.reason ? {reason: classified.reason} : {}),
-    ...(classified.error ? {error: classified.error} : {}),
-  };
+function classifyServiceDiagnosticsResponse(base, res) {
+  const latest = extractResponseBody(res)?.diagnostics?.resources?.latest;
+  const httpStatusOk = res?.status === HTTP_OK;
+  const hasProcess = Boolean(httpStatusOk && latest?.process);
+  const classified = hasProcess ? null : classifyFailedFetchResponse(base, res);
+  const resourceDiagnostics = hasProcess ?
+    buildMeasuredResourceDiagnostics(latest) :
+    buildUnavailableResourceDiagnostics(classified);
+  const raftDurabilitySnapshot = extractNodeRaftDurabilitySnapshot(
+    latest, classified, {httpStatusOk},
+  );
+  return {resourceDiagnostics, raftDurabilitySnapshot};
 }
 
-function buildMeasuredResourceDiagnostics(latest) {
-  const p = latest.process;
-  const io = latest.io || {};
-  return {
-    status: TRANSACTION_TELEMETRY_STATUS.MEASURED,
-    state: TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED,
-    sampleId: latest.sampleId ?? null,
-    sampleIntervalMs: round(p.sampleIntervalMs),
-    eventLoopDelayMs: round(p.eventLoopDelayMs),
-    eventLoopUtilizationPercent: round(p.eventLoopUtilizationPercent),
-    mainThreadCpuPercent: round(p.mainThreadCpuPercent),
-    processCpuCores: round(p.processCpuCores),
-    hostCpuUtilizationPercent: round(p.hostCpuUtilizationPercent),
-    writeBytesDelta: numberIsFinite(io.writeBytesDelta) ? io.writeBytesDelta : null,
-    writeBytesPerSec: round(io.writeBytesPerSec),
-  };
-}
-
-async function fetchNodeResourceDiagnostics(address, nodeId, {
+async function fetchNodeServiceDiagnostics(address, nodeId, {
   fetchHttpJson, port, signal, timeoutMs,
 }) {
   const url = `http://${address}:${port}${SERVICE_DIAGNOSTICS_ADMIN_PATH}`;
   const base = {nodeId, address};
   try {
     const res = await fetchHttpJson({nodeId, address, url, signal, timeoutMs});
-    const latest = extractResponseBody(res)?.diagnostics?.resources?.latest;
-    if (res?.status !== HTTP_OK || !latest?.process) {
-      return buildUnavailableResourceDiagnostics(classifyFailedFetchResponse(base, res));
-    }
-    return buildMeasuredResourceDiagnostics(latest);
+    return classifyServiceDiagnosticsResponse(base, res);
   } catch (error) {
     return {
-      status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
-      state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
-      error: String(error?.message || error),
+      resourceDiagnostics: {
+        status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
+        state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
+        error: String(error?.message || error),
+      },
+      raftDurabilitySnapshot: buildUnreachableRaftDurabilitySnapshot(error),
     };
   }
 }
@@ -312,15 +313,22 @@ async function capturePreWindowNodeCursor(role, index, {
       error: String(error?.message || error), ...emptyPreWindowCursorFields()};
   }
   const classified = classifySingleTelemetryPage(base, response);
-  if (classified.state !== TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) {
-    return {...classified, ...emptyPreWindowCursorFields()};
+  const answered = classified.state === TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED;
+  const cursor = answered ?
+    extractAnsweredPreWindowCursor(classified, address) :
+    {...classified, ...emptyPreWindowCursorFields()};
+  if (!collectServiceDiagnostics ||
+      (!answered && classified.state !== TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE)) {
+    return cursor;
   }
-  const cursor = extractAnsweredPreWindowCursor(classified, address);
-  if (!collectServiceDiagnostics) return cursor;
-  const preWindowResourceDiagnostics = await fetchNodeResourceDiagnostics(
-    address, classified.nodeId, {fetchHttpJson, port, signal, timeoutMs},
+  const serviceDiag = await fetchNodeServiceDiagnostics(
+    address, cursor.nodeId, {fetchHttpJson, port, signal, timeoutMs},
   );
-  return {...cursor, preWindowResourceDiagnostics};
+  return {
+    ...cursor,
+    preWindowResourceDiagnostics: serviceDiag.resourceDiagnostics,
+    preWindowRaftDurabilitySnapshot: serviceDiag.raftDurabilitySnapshot,
+  };
 }
 
 function normalizeTelemetryNodeRoles(telemetryNodes) {
@@ -394,12 +402,12 @@ async function captureWindowAlignedPreMeasurementCursor(telemetryNodes, runtime 
   };
 }
 
-function indexPostResourceDiagnostics(postEntries) {
+function indexPostNodeField(postEntries, field) {
   const map = {};
   for (const entry of postEntries) {
-    if (!entry.resourceDiagnostics) continue;
-    if (entry.address) map[entry.address] = entry.resourceDiagnostics;
-    if (entry.nodeId) map[entry.nodeId] = entry.resourceDiagnostics;
+    if (!entry[field]) continue;
+    if (entry.address) map[entry.address] = entry[field];
+    if (entry.nodeId) map[entry.nodeId] = entry[field];
   }
   return map;
 }
@@ -417,17 +425,20 @@ async function captureWindowAlignedPostMeasurementDiagnostics(preAligned, runtim
       const preNode = preAligned.preMeasurementNodes?.[index];
       const nodeId = preNode?.nodeId || fallbackNodeIdOf(role, index);
       const address = roleAddressOf(role);
-      const resourceDiagnostics = await fetchNodeResourceDiagnostics(address, nodeId, {
+      const serviceDiag = await fetchNodeServiceDiagnostics(address, nodeId, {
         fetchHttpJson, port, timeoutMs,
       });
-      return {nodeId, address, resourceDiagnostics};
+      return {nodeId, address, ...serviceDiag};
     }),
   );
   return {
     capturedAt: preAligned.capturedAt,
     preWindowCaptureElapsedMs: preAligned.preWindowCaptureElapsedMs,
     preMeasurementNodes: preAligned.preMeasurementNodes,
-    postMeasurementResourceDiagnostics: indexPostResourceDiagnostics(postEntries),
+    postMeasurementResourceDiagnostics: indexPostNodeField(postEntries, 'resourceDiagnostics'),
+    postMeasurementRaftDurabilitySnapshots: indexPostNodeField(
+      postEntries, 'raftDurabilitySnapshot',
+    ),
   };
 }
 
@@ -623,19 +634,46 @@ function lookupWindowAlignedNodeDiagnostics(nodeResult, alignedDiagMap) {
   return alignedDiagMap[nodeResult.address] ?? alignedDiagMap[nodeResult.nodeId] ?? null;
 }
 
-async function attachOptionalResourceDiagnostics(
+async function resolvePostWindowServiceDiagnostics(
   nodeResult,
   collectServiceDiagnostics,
   opts,
-  alignedDiagMap = null,
+  alignedMaps,
 ) {
-  const preCaptured = lookupWindowAlignedNodeDiagnostics(nodeResult, alignedDiagMap);
-  if (preCaptured) return {...nodeResult, resourceDiagnostics: preCaptured};
-  if (!collectServiceDiagnostics) return nodeResult;
-  const resourceDiagnostics = await fetchNodeResourceDiagnostics(
-    nodeResult.address, nodeResult.nodeId, opts,
+  const preCapturedDiag = lookupWindowAlignedNodeDiagnostics(
+    nodeResult, alignedMaps.alignedDiagMap,
   );
-  return resourceDiagnostics ? {...nodeResult, resourceDiagnostics} : nodeResult;
+  const preCapturedRaft = lookupWindowAlignedNodeDiagnostics(
+    nodeResult, alignedMaps.alignedRaftMap,
+  );
+  if (preCapturedDiag || !collectServiceDiagnostics) {
+    return {resourceDiagnostics: preCapturedDiag, postRaftSnap: preCapturedRaft};
+  }
+  const fetched = await fetchNodeServiceDiagnostics(nodeResult.address, nodeResult.nodeId, opts);
+  return {
+    resourceDiagnostics: fetched.resourceDiagnostics,
+    postRaftSnap: preCapturedRaft ?? fetched.raftDurabilitySnapshot,
+  };
+}
+
+async function attachOptionalServiceDiagnostics(
+  nodeResult,
+  preNode,
+  collectServiceDiagnostics,
+  opts,
+  alignedMaps = {},
+) {
+  const {resourceDiagnostics, postRaftSnap} = await resolvePostWindowServiceDiagnostics(
+    nodeResult, collectServiceDiagnostics, opts, alignedMaps,
+  );
+  const preRaftSnap = preNode?.preWindowRaftDurabilitySnapshot ?? null;
+  const raftDurability = postRaftSnap || preRaftSnap ?
+    buildNodeRaftDurabilityWindowDelta(preRaftSnap, postRaftSnap) : null;
+  return {
+    ...nodeResult,
+    ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
+    ...(raftDurability ? {raftDurability} : {}),
+  };
 }
 
 async function collectPostWindowNodeTelemetry(role, index, preNode, {
@@ -645,14 +683,16 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
   timeoutMs,
   collectServiceDiagnostics = false,
   alignedDiagMap = null,
+  alignedRaftMap = null,
 }) {
   const address = roleAddressOf(role);
   const base = {nodeId: preNode?.nodeId || fallbackNodeIdOf(role, index), address};
   const diagOpts = {fetchHttpJson, port, signal, timeoutMs};
+  const alignedMaps = {alignedDiagMap, alignedRaftMap};
   if (preNode?.state === TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE) {
-    return attachOptionalResourceDiagnostics(buildUnansweredNodeResult({
+    return attachOptionalServiceDiagnostics(buildUnansweredNodeResult({
       ...base, state: TRANSACTION_TELEMETRY_NODE_STATE.UNAVAILABLE, httpStatus: HTTP_NOT_FOUND,
-    }, preNode, 0), collectServiceDiagnostics, diagOpts, alignedDiagMap);
+    }, preNode, 0), preNode, collectServiceDiagnostics, diagOpts, alignedMaps);
   }
   let cursor = initialPostWindowCursor(preNode);
   const pages = [];
@@ -660,17 +700,17 @@ async function collectPostWindowNodeTelemetry(role, index, preNode, {
     const url = buildTransactionTelemetryUrl(address, {...cursor, port});
     const classified = await fetchOnePostWindowPage(base, url, {fetchHttpJson, signal, timeoutMs});
     if (classified.state !== TRANSACTION_TELEMETRY_NODE_STATE.ANSWERED) {
-      return attachOptionalResourceDiagnostics(
+      return attachOptionalServiceDiagnostics(
         buildUnansweredNodeResult(classified, preNode, pages.length),
-        collectServiceDiagnostics, diagOpts, alignedDiagMap,
+        preNode, collectServiceDiagnostics, diagOpts, alignedMaps,
       );
     }
     arrayPush(pages, classified.answer);
     cursor = nextCursorFromPage(cursor, classified.answer);
   }
   const answered = buildAnsweredNodeTelemetryResult({base, preNode, pages});
-  return attachOptionalResourceDiagnostics(
-    answered, collectServiceDiagnostics, diagOpts, alignedDiagMap,
+  return attachOptionalServiceDiagnostics(
+    answered, preNode, collectServiceDiagnostics, diagOpts, alignedMaps,
   );
 }
 
@@ -738,6 +778,16 @@ function resolveEffectivePreWindowCursor(preWindowCursor, windowAlignedTelemetry
   return preWindowCursor;
 }
 
+function resolveAlignedServiceMaps(windowAlignedTelemetry, preWindowCursor) {
+  const src = windowAlignedTelemetry || preWindowCursor || null;
+  return {
+    alignedDiagMap: windowAlignedTelemetry?.postMeasurementResourceDiagnostics ??
+      src?.postMeasurementResourceDiagnostics ?? null,
+    alignedRaftMap: windowAlignedTelemetry?.postMeasurementRaftDurabilitySnapshots ??
+      src?.postMeasurementRaftDurabilitySnapshots ?? null,
+  };
+}
+
 function createTransactionTelemetryCollectors({
   fetchHttpJson,
   now = dateNow,
@@ -768,15 +818,17 @@ function createTransactionTelemetryCollectors({
       preWindowCursor,
       windowAlignedTelemetry,
     );
-    const alignedDiagMap = windowAlignedTelemetry?.postMeasurementResourceDiagnostics ??
-      preWindowCursor?.postMeasurementResourceDiagnostics ?? null;
+    const {alignedDiagMap, alignedRaftMap} = resolveAlignedServiceMaps(
+      windowAlignedTelemetry, preWindowCursor,
+    );
     const roles = lagrangeNodeRolesOf(deployment);
     const startedAtMs = clock();
     const nodeResults = await Promise.all(
       arrayMap(roles, (role, index) => {
         const preNode = findPreNodeForRole(effectiveCursor, role, index);
         return collectPostWindowNodeTelemetry(role, index, preNode, {
-          fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics, alignedDiagMap,
+          fetchHttpJson, port, signal, timeoutMs, collectServiceDiagnostics,
+          alignedDiagMap, alignedRaftMap,
         });
       }),
     );
@@ -788,25 +840,6 @@ function createTransactionTelemetryCollectors({
   }
 
   return {captureTransactionTelemetryCursor, collectTransactionTelemetryWindow};
-}
-
-function validateNodeResourceDiagnostics(checks, resourceDiagnostics, at) {
-  if (resourceDiagnostics === undefined) return;
-  const obj = checks.requireObject(resourceDiagnostics, at);
-  const status = checks.requireText(obj.status, `${at}.status`);
-  if (!arrayIncludes(VALID_TELEMETRY_STATUSES, status)) {
-    checks.reject(
-      checks.invalidTiming,
-      `${at}.status must be one of ${VALID_TELEMETRY_STATUSES.join('|')}`,
-    );
-  }
-  const state = checks.requireText(obj.state, `${at}.state`);
-  if (!arrayIncludes(VALID_TELEMETRY_NODE_STATES, state)) {
-    checks.reject(
-      checks.invalidTiming,
-      `${at}.state must be one of ${VALID_TELEMETRY_NODE_STATES.join('|')}`,
-    );
-  }
 }
 
 function validateTransactionTelemetryObservation(
@@ -845,6 +878,13 @@ function validateTransactionTelemetryObservation(
       checks,
       node.resourceDiagnostics,
       `${nodeAt}.resourceDiagnostics`,
+      VALID_TELEMETRY_NODE_STATES,
+    );
+    validateNodeRaftDurability(
+      checks,
+      node.raftDurability,
+      `${nodeAt}.raftDurability`,
+      VALID_TELEMETRY_NODE_STATES,
     );
   });
   if (obj.samples !== undefined) {
@@ -1104,63 +1144,6 @@ function summarizeObserverOverhead(txTelemetry, allSamples) {
   };
 }
 
-function isMeasuredResourceDiagnostics(diag) {
-  return Boolean(diag && diag.status === TRANSACTION_TELEMETRY_STATUS.MEASURED);
-}
-
-function selectCoordinatorResourceNode(withDiag) {
-  let coordinator = withDiag[0];
-  for (const node of withDiag) {
-    if ((node.sampleCount ?? 0) > (coordinator.sampleCount ?? 0)) coordinator = node;
-  }
-  return coordinator;
-}
-
-function extractCoordinatorResourceFields(coordinator) {
-  const c = coordinator.resourceDiagnostics;
-  if (!isMeasuredResourceDiagnostics(c)) {
-    return {
-      coordinatorNodeId: coordinator.nodeId,
-      coordinatorSampleIntervalMs: null,
-      coordinatorEventLoopDelayMs: null,
-      coordinatorEventLoopUtilizationPercent: null,
-      coordinatorMainThreadCpuPercent: null,
-      coordinatorWriteBytesDelta: null,
-    };
-  }
-  return {
-    coordinatorNodeId: coordinator.nodeId,
-    coordinatorSampleIntervalMs: c.sampleIntervalMs ?? null,
-    coordinatorEventLoopDelayMs: c.eventLoopDelayMs ?? null,
-    coordinatorEventLoopUtilizationPercent: c.eventLoopUtilizationPercent ?? null,
-    coordinatorMainThreadCpuPercent: c.mainThreadCpuPercent ?? null,
-    coordinatorWriteBytesDelta: c.writeBytesDelta ?? null,
-  };
-}
-
-function summarizeTrialResourceDiagnostics(nodes) {
-  const withDiag = arrayFilter(nodes || [], (n) => n?.resourceDiagnostics);
-  if (withDiag.length === 0) return null;
-  const coordinator = selectCoordinatorResourceNode(withDiag);
-  const measuredNodes = arrayFilter(
-    withDiag, (n) => isMeasuredResourceDiagnostics(n.resourceDiagnostics),
-  );
-  return {
-    status: measuredNodes.length > 0 ?
-      TRANSACTION_TELEMETRY_STATUS.MEASURED :
-      TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
-    ...extractCoordinatorResourceFields(coordinator),
-    clusterMeanEventLoopDelayMs: numericMean(
-      arrayMap(measuredNodes, (n) => n.resourceDiagnostics.eventLoopDelayMs)),
-    clusterMeanEventLoopUtilizationPercent: numericMean(
-      arrayMap(measuredNodes, (n) => n.resourceDiagnostics.eventLoopUtilizationPercent)),
-    unavailableNodeCount: withDiag.length - measuredNodes.length,
-    nodes: arrayMap(withDiag, (n) => ({
-      nodeId: n.nodeId, sampleCount: n.sampleCount ?? 0, ...n.resourceDiagnostics,
-    })),
-  };
-}
-
 function summarizeTrialTransactionTelemetry(observations) {
   const txTelemetry = observations?.transactionTelemetry;
   if (!txTelemetry || typeof txTelemetry !== 'object') return null;
@@ -1168,6 +1151,7 @@ function summarizeTrialTransactionTelemetry(observations) {
   const joined = joinClientRequestsToServerTelemetry(observations);
   const observerOverhead = summarizeObserverOverhead(txTelemetry, allSamples);
   const resourceDiagnostics = summarizeTrialResourceDiagnostics(txTelemetry.nodes);
+  const raftDurability = summarizeTrialRaftDurability(txTelemetry.nodes);
   if (txTelemetry.status === TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE) {
     return {
       status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE, observerOverhead,
@@ -1175,6 +1159,7 @@ function summarizeTrialTransactionTelemetry(observations) {
       metadataPersistMsPerCommittedTx: null, phaseTimingsMs: null,
       commitSubPhaseTimingsMs: null, byOperationKind: {},
       ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
+      ...(raftDurability ? {raftDurability} : {}),
     };
   }
   const committedSamples = arrayFilter(
@@ -1189,6 +1174,7 @@ function summarizeTrialTransactionTelemetry(observations) {
     commitSubPhaseTimingsMs: summarizeCommitSubPhases(joined.measurementSamples),
     byOperationKind: summarizeJoinedByOperationKind(joined.joinedPairs, observations?.requests),
     ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
+    ...(raftDurability ? {raftDurability} : {}),
   };
 }
 
@@ -1368,44 +1354,6 @@ function aggregateObserverOverhead(telemetries) {
   };
 }
 
-function aggregateStrategyResourceDiagnostics(telemetries) {
-  const entries = arrayFilter(
-    arrayMap(telemetries, (t) => t.resourceDiagnostics), Boolean);
-  if (entries.length === 0) return null;
-  const measuredEntries = arrayFilter(entries, isMeasuredResourceDiagnostics);
-  const unavailableTrialCount = entries.length - measuredEntries.length;
-  if (measuredEntries.length === 0) {
-    return {
-      status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE,
-      unavailableTrialCount,
-      coordinatorEventLoopDelayMs: {mean: null, p50: null},
-      coordinatorEventLoopUtilizationPercent: {mean: null, p50: null},
-      coordinatorMainThreadCpuPercent: {mean: null, p50: null},
-      coordinatorWriteBytesDeltaMean: null,
-      clusterMeanEventLoopDelayMs: null,
-      clusterMeanEventLoopUtilizationPercent: null,
-    };
-  }
-  const delayVals = arrayMap(measuredEntries, (e) => e.coordinatorEventLoopDelayMs);
-  const eluVals = arrayMap(measuredEntries, (e) => e.coordinatorEventLoopUtilizationPercent);
-  const cpuVals = arrayMap(measuredEntries, (e) => e.coordinatorMainThreadCpuPercent);
-  return {
-    status: TRANSACTION_TELEMETRY_STATUS.MEASURED,
-    unavailableTrialCount,
-    coordinatorEventLoopDelayMs: {mean: numericMean(delayVals), p50: numericMedian(delayVals)},
-    coordinatorEventLoopUtilizationPercent: {
-      mean: numericMean(eluVals), p50: numericMedian(eluVals),
-    },
-    coordinatorMainThreadCpuPercent: {mean: numericMean(cpuVals), p50: numericMedian(cpuVals)},
-    coordinatorWriteBytesDeltaMean: numericMean(
-      arrayMap(measuredEntries, (e) => e.coordinatorWriteBytesDelta)),
-    clusterMeanEventLoopDelayMs: numericMean(
-      arrayMap(measuredEntries, (e) => e.clusterMeanEventLoopDelayMs)),
-    clusterMeanEventLoopUtilizationPercent: numericMean(
-      arrayMap(measuredEntries, (e) => e.clusterMeanEventLoopUtilizationPercent)),
-  };
-}
-
 function summarizeStrategyTransactionTelemetry(completedTrials) {
   const telemetries = arrayFilter(
     arrayMap(completedTrials, (t) => t?.transactionTelemetry), Boolean,
@@ -1417,12 +1365,14 @@ function summarizeStrategyTransactionTelemetry(completedTrials) {
   const observerOverhead = aggregateObserverOverhead(telemetries);
   const joinSummary = sumJoinSummaries(telemetries);
   const resourceDiagnostics = aggregateStrategyResourceDiagnostics(telemetries);
+  const raftDurability = aggregateStrategyRaftDurability(telemetries);
   if (measured.length === 0) {
     return {
       status: TRANSACTION_TELEMETRY_STATUS.UNAVAILABLE, observerOverhead, joinSummary,
       metadataSubmissionsPerCommittedTx: null, metadataPersistMsPerCommittedTx: null,
       phaseTimingsMs: null, commitSubPhaseTimingsMs: null, byOperationKind: {},
       ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
+      ...(raftDurability ? {raftDurability} : {}),
     };
   }
   return {
@@ -1432,12 +1382,14 @@ function summarizeStrategyTransactionTelemetry(completedTrials) {
     commitSubPhaseTimingsMs: aggregateStrategyCommitSubPhases(measured),
     byOperationKind: aggregateStrategyByOperationKind(measured),
     ...(resourceDiagnostics ? {resourceDiagnostics} : {}),
+    ...(raftDurability ? {raftDurability} : {}),
   };
 }
 
 export {
   AGGREGATION_METHOD_MEDIAN,
   COMMIT_SUB_PHASE_KEYS,
+  RAFT_DURABILITY_REASON,
   aggregateStrategyClientStatementsAndRetries,
   aggregateStrategyExecutionLatencyByKind,
   captureWindowAlignedPostMeasurementDiagnostics,

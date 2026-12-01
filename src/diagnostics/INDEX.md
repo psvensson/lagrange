@@ -26,7 +26,7 @@ documentClass: generated
 - [invariant-review.js](invariant-review.js) - No leading comment; first export: reviewInvariants. (importers: few)
 - [placement-resource-sample.js](placement-resource-sample.js) - No leading comment; first export: PLACEMENT_RESOURCE_COLUMNS. (importers: many)
 - [raft-churn-sync-sections.js](raft-churn-sync-sections.js) - Sync-section site names + thin wrappers for the raft-formation churn burst attribution (quest... (importers: many)
-- [raft-durability-census.js](raft-durability-census.js) - Bounded, zero-allocation host-level Raft durability and scheduling census (quest... (importers: few)
+- [raft-durability-census.js](raft-durability-census.js) - Bounded, zero-allocation host-level Raft durability and scheduling census (quest... (importers: many)
 - [raft-formation-attribution.js](raft-formation-attribution.js) - Raft/formation-diagnostics interaction contract. (importers: few)
 - [resource-cpu-capacity.js](resource-cpu-capacity.js) - No leading comment; first export: effectiveCpuCores. (importers: few)
 - [resource-diagnostics-sampler.js](resource-diagnostics-sampler.js) - Runtime resource diagnostics sampler. (importers: many)
