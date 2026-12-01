@@ -1,8 +1,13 @@
+import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
+import {
+  recordRaftApplySlice, recordRaftGroupClosed, recordRaftGroupOpened,
+  recordRaftInboundDrainTurn, recordRaftInboundEnvelopeStepped,
+  recordRaftInboundReady, recordRaftProposalBatch,
+} from '../diagnostics/raft-durability-census.js';
 import {readStateField} from '../utils/state-field-read.js';
 import {
-  COMMITTED_MEMBERSHIP_ANSWER_KIND,
-  COMMITTED_MEMBERSHIP_READ_PURPOSE,
+  COMMITTED_MEMBERSHIP_ANSWER_KIND, COMMITTED_MEMBERSHIP_READ_PURPOSE,
 } from './raft-committed-membership-constants.js';
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
@@ -35,12 +40,13 @@ import {RAFT_RS_INITIAL_APPLIED, RAFT_RS_READY_DRAIN_MAX_CYCLES} from './raft-rs
 import {RAFT_RS_PEER_IDENTITY_RESOLUTION} from './raft-rs-peer-identity-constants.js';
 import {
   CONF_STATE_NOT_ANNOUNCED, CORE_CALL_WITHOUT_HANDLE, CORE_OPERATION,
-  CORE_REFUSAL_KIND, DURABLE_PROGRESS_OBSERVATION,
-  FOLLOWER_RAFT_STATE, HEALTHY, INBOUND_DRAIN_DELAY_MS, INBOUND_WAKE_DEBT,
-  ENTRY_APPLY_DURABLE_OK, MAX_SCHEDULED_INBOUND_DRAIN_BATCH, NO_LEADER, NO_REPLACEMENT_FAILURE,
-  NO_STATUS_OBSERVATION, PERSISTENCE_ADMISSION_WAIT, RECOVERY_REQUIRED, REPLACING,
-  ROLE, ROLE_LEADER, RUNTIME_COMMAND, RUNTIME_FAULT_REPORT, RUNTIME_EVENT,
-  RUNTIME_PHASE, RUNTIME_REASON, RUNTIME_RESUME_DELAY_MS, UNHEALTHY, USABLE,
+  CORE_REFUSAL_KIND, DURABLE_PROGRESS_OBSERVATION, FOLLOWER_RAFT_STATE,
+  HEALTHY, INBOUND_DRAIN_DELAY_MS, INBOUND_WAKE_DEBT, ENTRY_APPLY_DURABLE_OK,
+  MAX_SCHEDULED_INBOUND_DRAIN_BATCH, NO_LEADER, NO_REPLACEMENT_FAILURE,
+  NO_STATUS_OBSERVATION, PERSISTENCE_ADMISSION_WAIT, RECOVERY_REQUIRED,
+  REPLACING, ROLE, ROLE_LEADER, RUNTIME_COMMAND, RUNTIME_FAULT_REPORT,
+  RUNTIME_EVENT, RUNTIME_PHASE, RUNTIME_REASON, RUNTIME_RESUME_DELAY_MS,
+  UNHEALTHY, USABLE,
 } from './raft-rs-runtime-owner-constants.js';
 import {groupCoreTiming, recoveryRetryWindowMsOf, tuningOf} from './raft-rs-runtime-tuning.js';
 import {
@@ -50,14 +56,9 @@ import {
 } from './raft-rs-status-observation.js';
 import {countedTick, observeCurrentAuthority} from './raft-rs-current-authority.js';
 import {PROPOSE_COMMAND, proposeUnderSubmittedTerm, withSubmittedTerm} from './raft-rs-proposal-term.js';
+import {confChangeSettlement, evaluateTenureCatchUpOnDrain} from './raft-rs-conf-change-admission.js';
 import {
-  confChangeSettlement,
-  evaluateTenureCatchUpOnDrain,
-} from './raft-rs-conf-change-admission.js';
-import {
-  answerConfChangeRefusal,
-  executeTypedConfChangeOperation,
-  refusedConfChange,
+  answerConfChangeRefusal, executeTypedConfChangeOperation, refusedConfChange,
 } from './raft-rs-conf-change-refusal-answer.js';
 import {raftRsConfStateKey} from './raft-rs-conf-state-key.js';
 import {
@@ -73,8 +74,7 @@ import {
 } from './raft-rs-committed-membership-read.js';
 import {committedMembershipContext} from './raft-rs-committed-membership-context.js';
 import {
-  MAX_NORMAL_APPLY_SLICE, applyCommittedEntrySliceTransaction,
-  nextCommittedEntrySlice,
+  MAX_NORMAL_APPLY_SLICE, applyCommittedEntrySliceTransaction, nextCommittedEntrySlice,
 } from './raft-rs-application-transaction-owner.js';
 import {persistenceAdmitted, whenPersistenceAdmitted} from './raft-rs-persistence-admission.js';
 import {deepFreeze} from './raft-operation-port.js';
@@ -119,6 +119,9 @@ function reportNativeInboundStage(group, stage) {
 // production.
 let coreFaultInjector = null;
 const groups = new Map();
+function removeRegisteredGroup(group) {
+  if (groups.delete(group.key)) recordRaftGroupClosed();
+}
 
 function outcome(outcomeName, fields = {}) {
   return deepFreeze({outcome: outcomeName, ...fields});
@@ -657,7 +660,7 @@ function releaseClosedReplacementGroups() {
       if (!freed.ok) return freed.result;
     }
     group.handle = null;
-    groups.delete(group.key);
+    removeRegisteredGroup(group);
   }
   return outcome(CORE_OK);
 }
@@ -710,7 +713,7 @@ function settleAbandonedReplacement() {
   if (runtimeHealth !== REPLACING) return;
   runtimeHealth = UNHEALTHY;
   for (const group of groups.values()) {
-    if (group.closed) groups.delete(group.key);
+    if (group.closed) removeRegisteredGroup(group);
   }
   if (groups.size === 0) {
     core = null; runtimeRecovery = null; runtimeHealth = HEALTHY;
@@ -1121,6 +1124,7 @@ function applyEntrySliceFailure(group, error) {
 
 function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
   nextMembershipGeneration, admitted}) {
+  const startMs = performance.now();
   try {
     applyCommittedEntrySliceTransaction({
       store: group.store, groupId: group.groupId, entries,
@@ -1131,6 +1135,7 @@ function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
       applyCommittedMembershipContext: group.applyCommittedMembershipContext,
       runApplySlice: group.runApplySlice,
     });
+    recordRaftApplySlice(entries.length, performance.now() - startMs);
     return ENTRY_APPLY_DURABLE_OK;
   } catch (error) {
     group.applyTransactionRolledBack?.();
@@ -1174,9 +1179,7 @@ function applyEntries(group, expectedGeneration, entries) {
       entries, offset, MAX_NORMAL_APPLY_SLICE);
     offset += slice.length;
     const applied = applyCommittedSlice(group, expectedGeneration, slice);
-    if (!applied.ok) {
-      return applied.result;
-    }
+    if (!applied.ok) return applied.result;
   }
   return outcome(CORE_OK, {reason: RUNTIME_REASON.ENTRIES_APPLIED});
 }
@@ -1194,49 +1197,34 @@ function persistMemCommitIndex(group, expectedGeneration, ready, lightValue) {
 }
 
 function finishReady(group, expectedGeneration, ready, drainState) {
-  const persisted = invokeCoreAt(
-    group, expectedGeneration, 'persist_ready');
-  if (!persisted.ok) {
-    return settledTurn(persisted.result);
-  }
+  const persisted = invokeCoreAt(group, expectedGeneration, 'persist_ready');
+  if (!persisted.ok) return settledTurn(persisted.result);
   // Sends never fail the Ready: each peer's delivery is its own outcome.
   const sent = sendMessages(group, [
     ...(ready.messages || []),
     ...(ready.persistedMessages || []),
   ]);
   const continuation = continueTurn(sent, () => whenPersistenceAdmitted(group, () => {
-    const applied = applyEntries(
-      group, expectedGeneration, ready.committedEntries || []);
-    if (applied.outcome !== CORE_OK) {
-      return settledTurn(applied);
-    }
+    const applied = applyEntries(group, expectedGeneration, ready.committedEntries || []);
+    if (applied.outcome !== CORE_OK) return settledTurn(applied);
     const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
-    if (!light.ok) {
-      return settledTurn(light.result);
-    }
+    if (!light.ok) return settledTurn(light.result);
     if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
     try {
       if (light.value.commitIndex !== undefined) {
         group.store.putCommitIndex(group.groupId, light.value.commitIndex);
       }
     } catch (error) {
-      return settledTurn(
-        groupHostFailure(group, 'light-ready-persistence', error));
+      return settledTurn(groupHostFailure(group, 'light-ready-persistence', error));
     }
-    const memCommitted = persistMemCommitIndex(
-      group, expectedGeneration, ready, light.value);
-    if (!memCommitted.ok) {
-      return settledTurn(memCommitted.result);
-    }
+    const memCommitted = persistMemCommitIndex(group, expectedGeneration, ready, light.value);
+    if (!memCommitted.ok) return settledTurn(memCommitted.result);
     const lightSent = sendMessages(group, light.value.messages || []);
     return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => {
       const lightApplied = applyEntries(
         group, expectedGeneration, light.value.committedEntries || []);
-      if (lightApplied.outcome !== CORE_OK) {
-        return settledTurn(lightApplied);
-      }
-      const advanced = invokeCoreAt(
-        group, expectedGeneration, 'advance_apply');
+      if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
+      const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
       return settledTurn(advanced.ok ?
         outcome(CORE_OK, {reason: 'ready-advanced'}) : advanced.result);
     }, admissionWaitOutcomes(group)));
@@ -1279,9 +1267,8 @@ function processReadyCycle(group, expectedGeneration, drainState) {
     return {done: true, result: outcome(CORE_OK, {reason: RUNTIME_REASON.READY_DEFERRED})};
   }
   const taken = invokeCoreAt(group, expectedGeneration, 'take_ready');
-  if (!taken.ok) {
-    return {done: true, result: taken.result};
-  }
+  if (!taken.ok) return {done: true, result: taken.result};
+  if (drainState?.inbound === true) recordRaftInboundReady();
   if (drainState && readyChangesStatus(taken.value)) drainState.readyChanged = true;
   try {
     group.store.persistReady(group.groupId, taken.value);
@@ -1729,8 +1716,12 @@ const COMMANDS_BEFORE_IDENTITY_RECORD = new Set([
   RUNTIME_COMMAND.DRAIN_INBOUND]);
 
 function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) {
-  if (Array.isArray(command.extraBatch) && command.extraBatch.length > 0) {
-    return finishBatchedPropose(group, expectedGeneration, invoked, command.extraBatch);
+  if (command.type === PROPOSE_COMMAND) {
+    const extra = Array.isArray(command.extraBatch) ? command.extraBatch : null;
+    recordRaftProposalBatch(extra ? 1 + extra.length : 1);
+    if (extra && extra.length > 0) {
+      return finishBatchedPropose(group, expectedGeneration, invoked, extra);
+    }
   }
   if (invoked.ok) {
     return drainReady(group, expectedGeneration, 0, true, command.type === TICK_COMMAND ?
@@ -1850,16 +1841,16 @@ function stepOneInbound(group, expectedGeneration, envelope) {
   if (snapFailure !== null) {
     return {done: true, result: snapFailure};
   }
+  recordRaftInboundEnvelopeStepped();
   const stepped = invokeCoreAt(group, expectedGeneration, 'step', envelope.message);
   if (!stepped.ok) {
-    if (stepped.result.outcome !== CORE_REFUSED) {
-      return {done: true, result: stepped.result};
-    }
+    if (stepped.result.outcome !== CORE_REFUSED) return {done: true, result: stepped.result};
     recordInboundStepRefusal(group, envelope, stepped.result);
   }
   return {done: false, ready: drainReady(group, expectedGeneration, 0, true, {
     readyChanged: false,
     steppedLeaderProgress: messageMayChangeLeaderProgress(envelope.message),
+    inbound: true,
   })};
 }
 
@@ -1925,8 +1916,10 @@ function perform(group, command) {
     const expectedGeneration = runtimeGeneration;
     // Capture only after reconstruction admits execution. Scheduled inbound
     // drains cap each turn to yield to the event loop.
+    const initialQueueLength = inboundQueueLength(group);
+    if (initialQueueLength > 0) recordRaftInboundDrainTurn(initialQueueLength);
     const budget = createGroupInboundDrainBudget({
-      clockSource: group.timers, queueLength: inboundQueueLength(group),
+      clockSource: group.timers, queueLength: initialQueueLength,
       isScheduledDrain: command.type === RUNTIME_COMMAND.DRAIN_INBOUND,
       maxBatchSteps: MAX_SCHEDULED_INBOUND_DRAIN_BATCH, passBudget: command.passBudget ?? null,
       hasQueuedInbound: () => inboundQueueLength(group) > 0,
@@ -2091,7 +2084,7 @@ function releaseGroupDispatcher(group, enterCore) {
   if (runtimeHealth === REPLACING) {
     return complete(outcome(CORE_OK, {reason: RUNTIME_REASON.CLOSED_WITHOUT_CORE_ENTRY}));
   }
-  groups.delete(group.key);
+  removeRegisteredGroup(group);
   if (groups.size === 0 && runtimeHealth !== HEALTHY) {
     core = null; runtimeRecovery = null; runtimeHealth = HEALTHY; group.handle = null;
   } else if (runtimeHealth === UNHEALTHY && groups.size > 0) {
@@ -2141,7 +2134,6 @@ function createRuntimeDispatcher(request) {
     const refused = runtimeRecoveryOutcome(request);
     throw Object.assign(new Error(refused.reason), {consensus: refused});
   }
-  const store = new RaftRsDurableStore(request.database, {clock: request.timers});
   const group = {
     key: nextGroupKey++,
     groupId: request.groupId,
@@ -2165,7 +2157,7 @@ function createRuntimeDispatcher(request) {
     gateOpen: false,
     timing: request.timing,
     timers: request.timers,
-    store,
+    store: null,
     sendToPeer: request.sendToPeer,
     resolvePeerAddress: request.resolvePeerAddress,
     resolvePeerIdentity: request.resolvePeerIdentity,
@@ -2220,7 +2212,12 @@ function createRuntimeDispatcher(request) {
     inboundRefusalReports: new Map(),
     closed: false,
   };
+  group.store = new RaftRsDurableStore(request.database, {
+    clock: request.timers, runPersistReady: request.runPersistReady,
+    readRaftState: () => group.lastStatus?.raftState,
+  });
   groups.set(group.key, group);
+  recordRaftGroupOpened();
   openRegisteredGroupOrThrow(group);
   return Object.freeze({
     enqueueStep: Object.freeze((envelope) => {

@@ -8,6 +8,7 @@
 import {isMainThread} from 'node:worker_threads';
 import {effectiveCpuCores, hostBusyPercent, hostCpus, hostTicks} from './resource-cpu-capacity.js';
 import {resourceSampleFields} from './placement-resource-sample.js';
+import {readRaftDurabilityCensusSnapshot} from './raft-durability-census.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import {monitorEventLoopDelay, performance} from 'node:perf_hooks';
@@ -523,6 +524,7 @@ class ResourceDiagnosticsSampler {
     if (typeof logsTableService?.getStats === LOCAL_STR_FUNCTION) {
       stats.logsTable = logsTableService.getStats();
     }
+    stats.raftDurability = readRaftDurabilityCensusSnapshot();
     if (this.owner && typeof this.owner === LOCAL_STR_OBJECT) {
       for (const component of RESOURCE_DIAGNOSTICS_OWNER_COMPONENT) {
         const componentRef = this.owner[component.field];

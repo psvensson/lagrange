@@ -3,6 +3,7 @@ import {
   runRaftApplySlice,
   runRaftProtocolActivity,
 } from '../diagnostics/raft-formation-attribution.js';
+import {trackRaftReadyPersist} from '../diagnostics/raft-churn-sync-sections.js';
 import {createRaftOperationPort, deepFreeze} from './raft-operation-port.js';
 import {
   continueTurn,
@@ -566,6 +567,7 @@ function createRaftRsOperationPort(request) {
     // formation-attribution apply slice; injected, so the runtime owner's
     // import closure stays free of diagnostics (restore-path fence).
     runApplySlice: runRaftApplySlice,
+    runPersistReady: trackRaftReadyPersist,
     // A core entry the runtime schedules itself (the drain of delivered
     // inbound) is admitted by this replica's lifecycle owner like every
     // operation the port is asked for, inside the same containment.
