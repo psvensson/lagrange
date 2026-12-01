@@ -8,14 +8,16 @@
  * physical-lab evidence is produced and evaluated.
  */
 import {runQuestEvidenceHarness} from './harness-runtime.js';
-import {CHECK_VERIFICATION_FLAG, exitWithQuestVerification} from './verification-check.js';
+import {
+  CHECK_VERIFICATION_FLAG,
+  NOT_YET_MEASURED_FLAG,
+  exitIfNotYetMeasured,
+  exitWithQuestVerification,
+} from './verification-check.js';
 
 const QUEST_ID = 'scenario-a-raft-durability-and-scheduling-efficiency';
 const OUTPUT_FILE = `solve/quests/${QUEST_ID}/evidence/receipt.json`;
 const SCRIPT = `scripts/quest-evidence/${QUEST_ID}.js`;
-const NOT_YET_MEASURED_FLAG = '--not-yet-measured';
-const EXIT_NOT_MEASURED = 1;
-const EXIT_UNKNOWN_RECEIPT = 2;
 
 const NOT_YET_MEASURED = Object.freeze({
   'measured-batching-or-scheduling-reduction':
@@ -28,17 +30,7 @@ const NOT_YET_MEASURED = Object.freeze({
 if (process.argv.includes(CHECK_VERIFICATION_FLAG)) {
   exitWithQuestVerification(QUEST_ID);
 }
-
-const notMeasuredIndex = process.argv.indexOf(NOT_YET_MEASURED_FLAG);
-if (notMeasuredIndex >= 0) {
-  const id = process.argv[notMeasuredIndex + 1];
-  if (!Object.hasOwn(NOT_YET_MEASURED, id)) {
-    process.stderr.write(`${id}: not a not-yet-measured receipt of ${QUEST_ID}\n`);
-    process.exit(EXIT_UNKNOWN_RECEIPT);
-  }
-  process.stderr.write(`${id}: not yet measured (${NOT_YET_MEASURED[id]})\n`);
-  process.exit(EXIT_NOT_MEASURED);
-}
+exitIfNotYetMeasured(QUEST_ID, NOT_YET_MEASURED);
 
 const receipts = Object.freeze([
   Object.freeze({

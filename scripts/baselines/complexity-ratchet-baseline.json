@@ -666,7 +666,7 @@
   "src/query/distributed/distributed-select-fanout-plan.js::Function 'buildSelectFanoutPlan'#1": 14,
   "src/query/distributed/distributed-select-fanout-soundness.js::Function 'classifySingleTableStatement'#1": 15,
   "src/query/distributed/distributed-transaction-coordinator.js::Async method 'registerUniqueTransaction'#1": 19,
-  "src/query/distributed/distributed-transaction-coordinator.js::Constructor#1": 27,
+  "src/query/distributed/distributed-transaction-coordinator.js::Constructor#1": 25,
   "src/query/distributed/distributed-transaction-decision-protocol.js::Async method 'runRollbackStage'#1": 14,
   "src/query/distributed/distributed-transaction-recovery-authority.js::Async function 'redriveAuthoritativeRecovery'#1": 13,
   "src/query/distributed/distributed-transaction-recovery-authority.js::Function 'authorityCandidate'#1": 23,

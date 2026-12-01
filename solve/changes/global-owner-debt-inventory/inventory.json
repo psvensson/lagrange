@@ -24,7 +24,7 @@
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4104508,
-        "sha256": "d94dfbff74ada8beab418ac8b2134d6fce79e58436b14f53685d579712cb9682"
+        "sha256": "f58326c0861d87103196bcd00b752b4ab3ddee6ed0a9333ebd9650fd31a4a93e"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "626590c15292523604bd3d1b36cf6dc8caaaa0d4074bfe77b2b0c392e6f988f2"
+        "sha256": "7a7b1536c3d0caf8be4eb3713a6bfd2c94b1d760664e92fd29076a0b999a5bc3"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "d34b57b6dcd0654568edf878fec89eb9f7cc6c92e5304b5b76f2a5fba2b7213c"
+    "inputDigest": "186b72a87de84f7cb931f9640149fa75b3649e20b6c6dcedff16de2a361735fc"
   },
   "reconciliation": {
     "complexity": {
@@ -117,13 +117,13 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "626590c15292523604bd3d1b36cf6dc8caaaa0d4074bfe77b2b0c392e6f988f2"
+          "sha256": "7a7b1536c3d0caf8be4eb3713a6bfd2c94b1d760664e92fd29076a0b999a5bc3"
         },
-        "cloneGroups": 33,
-        "duplicatedLines": 1045,
-        "sourceCloneTouches": 66,
-        "sourceDuplicatedLineTouches": 2090,
-        "nonzeroSourceCount": 47,
+        "cloneGroups": 32,
+        "duplicatedLines": 1025,
+        "sourceCloneTouches": 64,
+        "sourceDuplicatedLineTouches": 2050,
+        "nonzeroSourceCount": 45,
         "touchMultiplicity": 2
       },
       {
@@ -174,37 +174,37 @@
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4104508,
-        "sha256": "d94dfbff74ada8beab418ac8b2134d6fce79e58436b14f53685d579712cb9682"
+        "sha256": "f58326c0861d87103196bcd00b752b4ab3ddee6ed0a9333ebd9650fd31a4a93e"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "cecdd96a1ae8bfac2a86fb6f7cc0d41826f7826a7e6ae38b73e61197774756ac",
+      "sourceDigest": "696f5be4f27dbac612c49cdce1a90ae1af2b334d52d7cb79cbee0eb007795f6e",
       "moduleCount": 6718,
       "edgeCount": 42049,
       "unresolvedCount": 41
     }
   },
   "assignment": {
-    "sourceSignalCount": 2241,
-    "assignedSignalCount": 2241,
-    "uniqueAssignmentCount": 2241,
-    "digest": "3e29181fa762adec169acd6981c763a44c1fc45143b393a013b9d5ac99743d6c"
+    "sourceSignalCount": 2239,
+    "assignedSignalCount": 2239,
+    "uniqueAssignmentCount": 2239,
+    "digest": "51337d7b29f172e39e4a2ba1a70bde5e6665e3a4cd45a8f645c45755e68badad"
   },
   "signalCounts": {
     "cognitive": 141,
     "complexity": 1580,
-    "duplication": 440,
+    "duplication": 438,
     "fileSize": 40,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1231,
-    "rankedBoundaryCount": 110,
+    "filesWithDebt": 1229,
+    "rankedBoundaryCount": 109,
     "semanticBoundaryCount": 19,
-    "fallbackBoundaryCount": 91,
+    "fallbackBoundaryCount": 90,
     "declaredLogicalOwnerCount": 18,
     "unownedSourceBoundaryCount": 32,
     "unownedSourceFileCount": 410,
@@ -3490,31 +3490,6 @@
       "score": 4.2,
       "topPaths": [
         "test/topology/cdc-recipient-domain-and-retained-debt.test.js"
-      ]
-    },
-    {
-      "key": "area:scripts/quest-evidence",
-      "owner": null,
-      "boundary": "scripts/quest-evidence",
-      "classification": "tool-owner-area",
-      "ownerAreas": [
-        "scripts/quest-evidence"
-      ],
-      "fileCount": 2,
-      "signalCount": 2,
-      "complexity": 0,
-      "cognitive": 0,
-      "oversizedFiles": 0,
-      "duplicatedLines": 40,
-      "cloneTouches": 2,
-      "cycleGroups": 0,
-      "lintExclusions": 0,
-      "importIn": 0,
-      "importOut": 4,
-      "score": 4,
-      "topPaths": [
-        "scripts/quest-evidence/scenario-a-raft-durability-and-scheduling-efficiency.js",
-        "scripts/quest-evidence/scenario-a-transaction-cost-attribution.js"
       ]
     },
     {
