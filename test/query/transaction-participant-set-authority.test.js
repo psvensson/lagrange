@@ -739,7 +739,7 @@ test('Optimization 5C: executeWriteStatement writes no participant row, persists
     // Mixed read+write COMMIT must persist status='COMMITTED' concurrently while p-ro rollback RPC is blocked.
     const commitPromise = coordinator.commit('overlap-tx');
     await roReleaseStarted.promise;
-    assert.equal(gateway.rows('sql_write_operations')[0].status, 'SUCCEEDED');
+    assert.equal(gateway.rows('sql_write_operations').length, 0);
     assert.equal(gateway.rows('sql_transactions')[0].status, 'COMMITTED',
       'COMMITTED status update must overlap with releaseReadOnlyParticipants without waiting for p-ro RPC');
     releaseRoRollback.resolve();

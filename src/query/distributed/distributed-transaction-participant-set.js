@@ -210,7 +210,6 @@ const distributedTransactionParticipantSetMethods = {
       noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
     } catch (error) {
       noteMetadataPersistElapsed(this, tx, purpose, readTelemetryClockMs() - startedAtMs);
-      await this.awaitPendingTransactionRecordWork(tx);
       // Another admission/freeze or a lost answer may own the row. Keep this
       // exact ID on the existing authoritative recovery path, never old bytes.
       tx.recoveryDiscovered = true;
@@ -247,11 +246,9 @@ const distributedTransactionParticipantSetMethods = {
 
   async freezeParticipantSet(tx, options = {}) {
     const freezeStartedAtMs = readTelemetryClockMs();
-    this.schedulePendingWriteOperationFlush(tx);
     const pairs = readParticipantSet(tx.transactionId, tx.participantSetText);
     if (!pairs || pairs.length !== tx.participants.size ||
         pairs.some((pair) => !tx.participants.has(pair[1]))) {
-      await this.awaitPendingTransactionRecordWork(tx);
       throw incompleteParticipantSet();
     }
     if (tx.participantSetState === PARTICIPANT_SET_STATE.FROZEN) {

@@ -480,19 +480,6 @@ function noteMetadataPersistElapsed(coordinator, tx, purpose, elapsedMs) {
 }
 
 /**
- * Record a metadata persistence span by transaction ID under the purpose
- * its site names.
- * @param {Object} coordinator - The engine's transaction coordinator.
- * @param {string} transactionId
- * @param {string} purpose
- * @param {number} elapsedMs
- */
-function noteHeldMetadataPersistElapsed(coordinator, transactionId, purpose, elapsedMs) {
-  noteMetadataPersistElapsed(coordinator, heldTransactionOf(coordinator, transactionId),
-    purpose, elapsedMs);
-}
-
-/**
  * Record the persistence span of a transaction-row write under the purpose
  * its status-write caller handed.
  * @param {Object} coordinator
@@ -685,7 +672,6 @@ export {
   handParticipantWritePurpose,
   handTransactionStatusWritePurpose,
   noteElidedParticipantRowMutation,
-  noteHeldMetadataPersistElapsed,
   noteMetadataMutation,
   noteMetadataPersistElapsed,
   noteMetadataReadback,

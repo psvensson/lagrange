@@ -325,16 +325,18 @@ test('Stage 2b + settlement batching: multi-partition COMMIT and ROLLBACK ' +
     });
     assert.equal(commitFacts.success, true);
     assert.equal(commitFacts.labels.includes('status:PREPARED'), false);
+    // Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+    // transactional sql_write_operations persistence and unproduced statementOutcome
+    // purpose deleted (mutations 6 -> 5).
     assert.deepEqual(commitFacts.submissionCountByPurpose, {
       registration: 1,
       participantAdmission: 0,
-      statementOutcome: 1,
       manifestFreeze: 1,
       preparing: 0,
       decisionAndCommitting: 1,
       settlement: 2,
     });
-    assert.equal(commitFacts.mutations.length, 6);
+    assert.equal(commitFacts.mutations.length, 5);
     const participantBatches = commitFacts.mutations.filter(
       (m) => m.tableName === 'sql_transaction_participants',
     );

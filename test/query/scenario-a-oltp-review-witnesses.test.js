@@ -142,21 +142,20 @@ test('Review Witness 2: write-operation batching flushes intermediate UPSERT_BAT
     );
     assert.equal(res.success, true);
   }
+  // Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+  // transactional sql_write_operations persistence/batching deleted (no authoritative consumer).
   const midWriteBatches = gateway.mutations.filter(
-    (m) => m.tableName === 'sql_write_operations' && m.operation === 'upsert_batch',
+    (m) => m.tableName === 'sql_write_operations',
   );
-  assert.equal(midWriteBatches.length, 1, 'reaching 32 buffered write operations must flush one intermediate upsert_batch');
-  assert.equal(midWriteBatches[0].rows.length, 32);
+  assert.equal(midWriteBatches.length, 0, 'interactive writes emit zero sql_write_operations mutations');
 
   const committed = await coordinator.commit('batch-threshold-session');
   assert.equal(committed.success, true);
   const allWriteBatches = gateway.mutations.filter(
-    (m) => m.tableName === 'sql_write_operations' && m.operation === 'upsert_batch',
+    (m) => m.tableName === 'sql_write_operations',
   );
-  assert.equal(allWriteBatches.length, 2);
-  assert.equal(allWriteBatches[0].rows.length, 32);
-  assert.equal(allWriteBatches[1].rows.length, 3);
-  assert.equal(gateway.rows('sql_write_operations').length, 35);
+  assert.equal(allWriteBatches.length, 0);
+  assert.equal(gateway.rows('sql_write_operations').length, 0);
 });
 
 test('Review Witness 3: production-default shorter conflict wait (600 ms with staged writes) expires boundedly, rolls back cleanly, and lets subsequent transactions progress', async () => {
@@ -360,20 +359,24 @@ function createDeferred() {
   return {promise, resolve};
 }
 
-test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes do not block subsequent interactive writes or MANIFEST_FREEZE/PREPARE/DECISION/COMMIT_FANOUT, and drain boundedly at terminal SETTLEMENT and shutdown', async (t) => {
+// Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+// transactional sql_write_operations persistence and terminal drain waits deleted;
+// COMMIT and ROLLBACK never emit or wait on sql_write_operations mutations.
+test('Review Witness 5 (3B): transactional writes, COMMIT, and ROLLBACK emit zero sql_write_operations mutations and never block on held sql_write_operations persistence', async (t) => {
   const holdWriteOps = createDeferred();
-  const writeOpBatchStarted = createDeferred();
   let heldBatchCount = 0;
   const gateway = createTransactionPersistenceGateway({
     beforeMutation: async (mutation) => {
       if (mutation.tableName === 'sql_write_operations') {
         heldBatchCount += 1;
-        writeOpBatchStarted.resolve();
         await holdWriteOps.promise;
       }
     },
   });
-  t.after(() => gateway.db.close());
+  t.after(() => {
+    holdWriteOps.resolve();
+    gateway.db.close();
+  });
 
   const engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
@@ -385,7 +388,6 @@ test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes d
   const coordinator = engine.transactionCoordinator;
 
   const events = [];
-  const commitFanoutDone = createDeferred();
   coordinator.beginParticipant = async (_s, pid) => {
     events.push(`begin:${pid}`);
   };
@@ -395,16 +397,12 @@ test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes d
   };
   coordinator.commitParticipant = async (_s, pid) => {
     events.push(`commit:${pid}`);
-    commitFanoutDone.resolve();
   };
 
   const sessionId = 'non-blocking-bookkeeping-sess';
   const begun = await coordinator.begin(sessionId);
   assert.equal(begun.success, true);
 
-  // Execute 35 writes: statement 32 triggers a 32-row UPSERT_BATCH on sql_write_operations
-  // which is held by holdWriteOps.promise. Statements 33..35 must complete without waiting
-  // on holdWriteOps because in-flight batches (1) < MAX_IN_FLIGHT_TX_WRITE_OPERATION_BATCHES (4).
   for (let i = 1; i <= 35; i += 1) {
     const res = await coordinator.executeWriteStatement(
       sessionId,
@@ -417,37 +415,18 @@ test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes d
     );
     assert.equal(res.success, true);
   }
-  await writeOpBatchStarted.promise;
-  assert.equal(heldBatchCount, 1, 'first 32-row batch is in flight while statements 33..35 completed');
-  assert.equal(coordinator.inFlightWriteOperationPersists.size, 1);
+  assert.equal(heldBatchCount, 0, 'zero transactional sql_write_operations mutations emitted');
+  assert.equal(coordinator.inFlightWriteOperationPersists.size, 0);
 
-  // Start COMMIT while holdWriteOps is still held:
-  // freezeParticipantSet flushes the remaining 3 rows (second batch) and MANIFEST_FREEZE,
-  // PREPARE_FANOUT, DECISION, and COMMIT_FANOUT all proceed without waiting for sql_write_operations!
-  let commitSettled = false;
-  const commitPromise = coordinator.commit(sessionId).then((res) => {
-    commitSettled = true;
-    return res;
-  });
-
-  await commitFanoutDone.promise;
-  assert.equal(heldBatchCount, 2, 'second 3-row batch was flushed at freeze');
-  assert.deepEqual(events, ['begin:stock-p1', 'prepare:stock-p1', 'commit:stock-p1'],
-    'MANIFEST_FREEZE, PREPARE_FANOUT, DECISION, and COMMIT_FANOUT all completed while sql_write_operations was still in flight');
-  assert.equal(commitSettled, false,
-    'terminal COMMIT settlement waits for in-flight sql_write_operations batches before resolving');
-
-  holdWriteOps.resolve();
-  const committed = await commitPromise;
+  const committed = await coordinator.commit(sessionId);
   assert.equal(committed.success, true);
-  assert.equal(commitSettled, true);
-  assert.equal(coordinator.inFlightWriteOperationPersists.size, 0,
-    'all in-flight bookkeeping promises are drained and removed on completion');
-  assert.equal(gateway.rows('sql_write_operations').length, 35);
+  assert.deepEqual(events, ['begin:stock-p1', 'prepare:stock-p1', 'commit:stock-p1']);
+  assert.equal(heldBatchCount, 0);
+  assert.equal(coordinator.inFlightWriteOperationPersists.size, 0);
+  assert.equal(gateway.rows('sql_write_operations').length, 0);
 
-  // Failed interactive write statement in an active transaction buffers its FAILED outcome
-  // without synchronously blocking the statement return on sql_write_operations Raft
-  // persistence, and flushes/drains it at rollback():
+  // Failed interactive write statement records its FAILED status in bounded
+  // in-memory tx.writeOperations without persisting sql_write_operations rows.
   coordinator.rollbackParticipant = async () => ({
     success: true,
     state: 'ROLLED_BACK',
@@ -482,22 +461,14 @@ test('Review Witness 5 (3B): non-decision-bearing sql_write_operations flushes d
     }),
   );
   assert.equal(failedConflictWrite.success, false);
-  assert.equal(
-    gateway.rows('sql_write_operations').length,
-    35,
-    'failed interactive write statement must buffer its FAILED outcome without synchronous sql_write_operations persistence',
-  );
+  assert.equal(gateway.rows('sql_write_operations').length, 0);
   const activeTx = coordinator.transactionsBySession.get(failedSessionId);
-  assert.equal(activeTx.pendingWriteOperationRecords.length, 2);
-  assert.equal(activeTx.pendingWriteOperationRecords[1].status, 'FAILED');
+  assert.equal(activeTx.writeOperations.length, 2);
+  assert.equal(activeTx.writeOperations[1].status, 'FAILED');
 
   const rolledBack = await coordinator.rollback(failedSessionId);
   assert.equal(rolledBack.success, true);
-  assert.equal(gateway.rows('sql_write_operations').length, 37);
-  const persistedFailedRow = gateway.rows('sql_write_operations').find(
-    (row) => row.operation_id === 'nb-fail-op-2',
-  );
-  assert.equal(persistedFailedRow?.status, 'FAILED');
+  assert.equal(gateway.rows('sql_write_operations').length, 0);
 });
 
 test('Review Witness 6 (3C): SqlParseCache shares cloneAstValue with _paramMapping and template isolation, and PG SELECT column descriptors are memoized with exact catalog schema validation and DDL invalidation', async (t) => {
@@ -769,9 +740,10 @@ test('Review Witness 7: routine wire auth, service dispatch, queries, conflict r
     operation: m.operation,
     purpose: classifyTransactionMutationPurpose(m),
   }));
+  // Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+  // transactional sql_write_operations bookkeeping mutation deleted (5 mutations total).
   assert.deepEqual(classified, [
     {tableName: 'sql_transactions', operation: 'insert', purpose: 'recovery'},
-    {tableName: 'sql_write_operations', operation: 'upsert_batch', purpose: 'bookkeeping'},
     {tableName: 'sql_transactions', operation: 'update', purpose: 'correctness'},
     {tableName: 'sql_transactions', operation: 'update', purpose: 'correctness'},
     {tableName: 'sql_transaction_participants', operation: 'upsert_batch', purpose: 'recovery'},

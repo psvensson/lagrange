@@ -59,7 +59,6 @@ const {
   ManagedSplitWorkflow,
   MigrationCoordinator,
   MigrationPipeline,
-  PRESSURE_WORK_CLASS,
   PartitionResolver,
   QUERY_CONFIG_KEY,
   QUERY_DEFAULTS,
@@ -351,18 +350,6 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
         engine.persistDistributedTransactionParticipantRow(record),
       persistParticipantsBatch: async (records) =>
         engine.persistDistributedTransactionParticipantRowsBatch(records),
-      persistWriteOperation: async (record) =>
-        engine.persistDistributedWriteOperationRow({
-          ...record,
-          workClass: PRESSURE_WORK_CLASS.CRITICAL,
-        }),
-      persistWriteOperationsBatch: async (records) =>
-        engine.persistDistributedWriteOperationRowsBatch(
-          records.map((record) => ({
-            ...record,
-            workClass: PRESSURE_WORK_CLASS.CRITICAL,
-          })),
-        ),
       persistTransactionDecision: async (record) =>
         engine.persistDistributedTransactionDecision(record),
       persistTransactionParticipantSet: async (record, previousText) =>

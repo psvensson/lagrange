@@ -336,8 +336,8 @@ test('DistributedTransactionCoordinator - emits persistence callbacks', async (t
   t.ok(persistedTransactions.includes(TRANSACTION_STATUS.COMMITTED));
   t.ok(persistedParticipants.some((entry) =>
     entry.partitionId === 'p1' && entry.status === 'COMMITTED'));
-  t.ok(persistedWriteOperations.some((entry) =>
-    entry.operationId === 'op-1' && entry.status === 'SUCCEEDED'));
+  t.equal(persistedWriteOperations.length, 0,
+    'transactional write operations are tracked in memory without sql_write_operations persistence');
 });
 
 test('DistributedTransactionCoordinator - recovers from canonical system table rows',

@@ -21,11 +21,6 @@ import {TRANSACTION_OPERATION_KIND} from
 
 const LOCAL_STR_TYPED_CANCELLED = 'typed_transaction_cancelled';
 const ROW_KEY_WAIT_CYCLE_DETECTED = 'ROW_KEY_WAIT_CYCLE_DETECTED';
-const SETTLED_STATUS_REJECTED = 'rejected';
-
-function resolveWriteBackpressurePromise(coordinator, tx) {
-  return coordinator.applyWriteOperationPersistBackpressure(tx) ?? Promise.resolve();
-}
 
 function settledCycleRollbacksOf(coordinator) {
   if (coordinator.settledCycleRollbacksBySession === undefined) {
@@ -178,24 +173,15 @@ const distributedTransactionStatementMethods = {
       if (enlistResult.success !== true) {
         return enlistResult;
       }
-      await this.recordWriteOperation(sessionId, operation, {
-        deferPersistence: true,
-      });
+      await this.recordWriteOperation(sessionId, operation);
       const tx = this.transactionsBySession.get(sessionId);
-      const [, writeSettled] = await Promise.allSettled([
-        resolveWriteBackpressurePromise(this, tx),
-        Promise.resolve().then(() =>
-          executeWrite(tx ? statementTransactionIdentityOf(tx) : null)),
-      ]);
-      if (writeSettled.status === SETTLED_STATUS_REJECTED) {
-        throw writeSettled.reason;
-      }
-      const result = writeSettled.value;
+      const result = await executeWrite(
+        tx ? statementTransactionIdentityOf(tx) : null,
+      );
       await this.markWriteOperationResult(
         sessionId,
         operation.operationId,
         result,
-        {deferPersistenceAwait: true},
       );
       return settleCycleVictimTransaction(this, sessionId, tx, result);
     });

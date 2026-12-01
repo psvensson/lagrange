@@ -1,7 +1,6 @@
 import {
   QUERY_ERROR_CODE,
   QUERY_ERROR_MSG,
-  QUERY_LOG_MSG,
   QUERY_OPERATION,
 } from '../query-constants.js';
 import {
@@ -57,10 +56,7 @@ import {
   persistParticipantRecord,
   persistWorkflowParticipant,
   persistWorkflowParticipantsBatch,
-  persistWriteOperationRecord,
-  persistWriteOperationRecordsBatch,
   createParticipantId,
-  createWritePayloadHash,
   parseJsonArrayField,
   resolveFiniteNumberField,
   getOrderedParticipantIds,
@@ -74,12 +70,14 @@ import {
 import {distributedTransactionStatementMethods} from
   './distributed-transaction-statement.js';
 import {createCoordinatorTelemetryStore, createTransactionTelemetry,
-  distributedTransactionTelemetryReadMethods, noteMetadataMutation,
+  distributedTransactionTelemetryReadMethods,
   noteTransactionRowMutation} from './distributed-transaction-telemetry.js';
-import {TRANSACTION_METADATA_PERSIST_PURPOSE, TRANSACTION_OPERATION_KIND} from
+import {TRANSACTION_OPERATION_KIND} from
   '../../diagnostics/transaction-telemetry-collection.js';
 import {admitExpectedTransaction, STATEMENT_ADMISSION} from
   '../sql-query-engine-statement-admission.js';
+
+const MAX_IN_MEMORY_WRITE_OPERATIONS = 64;
 
 
 function positiveIntOptionOr(value, configured) {
@@ -99,15 +97,6 @@ class DistributedTransactionCoordinator {
     this.persistParticipant = options.persistParticipant || (async () => {});
     this.persistParticipantsBatch = options.persistParticipantsBatch || null;
     this.hasBatchParticipantPersistence = Boolean(options.persistParticipantsBatch);
-    this.persistWriteOperation =
-      options.persistWriteOperation || (async () => {});
-    this.persistWriteOperationsBatch =
-      options.persistWriteOperationsBatch ||
-      (async (records) => {
-        for (const record of records) {
-          await this.persistWriteOperation(record);
-        }
-      });
     this.persistTransactionParticipantSet = options.persistTransactionParticipantSet ||
       (async () => {});
     this.readTransactionRecoveryState = options.readTransactionRecoveryState || null;
@@ -393,9 +382,6 @@ class DistributedTransactionCoordinator {
       participants: new Map(),
       readOnlyParticipants: new Map(),
       writeOperations: [],
-      pendingWriteOperationRecords: [],
-      pendingWriteOperationBytes: 0,
-      pendingWriteOperationPersists: [],
       telemetry: createTransactionTelemetry(this, transactionId, sessionId, transactionEpoch),
       createdAt: now,
       updatedAt: now,
@@ -430,7 +416,7 @@ class DistributedTransactionCoordinator {
     );
   }
 
-  async recordWriteOperation(sessionId, operation, options = {}) {
+  async recordWriteOperation(sessionId, operation) {
     const tx = this.transactionsBySession.get(sessionId);
     if (!tx) {
       return;
@@ -444,21 +430,18 @@ class DistributedTransactionCoordinator {
         [...operation.partitionIds] :
         [],
       idempotencyKey: operation.idempotencyKey || operation.operationId,
-      payloadHash:
-        operation.payloadHash || this.createWritePayloadHash(operation),
+      payloadHash: operation.payloadHash ?? null,
       status: WRITE_OPERATION_STATUS.PENDING,
       retryCount: 0,
       lastError: null,
       createdAt: now,
       updatedAt: now,
     };
+    if (tx.writeOperations.length >= MAX_IN_MEMORY_WRITE_OPERATIONS) {
+      tx.writeOperations.shift();
+    }
     tx.writeOperations.push(normalized);
     tx.updatedAt = now;
-
-    if (options?.deferPersistence !== true) {
-      noteMetadataMutation(tx, TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME);
-      await this.persistWriteOperationRecord(tx, normalized);
-    }
   }
 
   applyWriteOperationOutcome(operation, result, nowMs) {
@@ -476,42 +459,19 @@ class DistributedTransactionCoordinator {
     operation.updatedAt = nowMs;
   }
 
-  async markWriteOperationResult(sessionId, operationId, result, options = {}) {
+  async markWriteOperationResult(sessionId, operationId, result) {
     const tx = this.transactionsBySession.get(sessionId);
-    const operation = tx?.writeOperations.find(
-      (entry) => entry.operationId === operationId,
-    );
+    if (!tx) return;
+    let operation = null;
+    for (let i = tx.writeOperations.length - 1; i >= 0; i -= 1) {
+      if (tx.writeOperations[i].operationId === operationId) {
+        operation = tx.writeOperations[i];
+        break;
+      }
+    }
     if (!operation) return;
     this.applyWriteOperationOutcome(operation, result, this.now());
     tx.updatedAt = operation.updatedAt;
-    if (options.deferPersistenceAwait === true) {
-      if (this.enqueueBufferedWriteOperationRecord(tx, operation)) {
-        this.enqueueDeferredWriteOperationPersist(
-          tx,
-          this.flushPendingWriteOperationRecords(tx),
-        );
-      }
-      return;
-    }
-    if (Array.isArray(tx.pendingWriteOperationRecords) &&
-        tx.pendingWriteOperationRecords.length > 0) {
-      this.enqueueBufferedWriteOperationRecord(tx, operation);
-      this.schedulePendingWriteOperationFlush(tx);
-      await this.awaitPendingTransactionRecordWork(tx);
-      return;
-    }
-    noteMetadataMutation(tx, TRANSACTION_METADATA_PERSIST_PURPOSE.STATEMENT_OUTCOME);
-    const singlePersistPromise = Promise.resolve(
-      this.persistWriteOperationRecord(tx, operation),
-    ).catch((persistErr) => {
-      this.logger?.warn?.(QUERY_LOG_MSG.DISTRIBUTED_TX_METADATA_PERSIST_WARN, {
-        transactionId: tx.transactionId,
-        operationId,
-        error: persistErr?.message || String(persistErr),
-      });
-    });
-    this.enqueueDeferredWriteOperationPersist(tx, singlePersistPromise);
-    await this.awaitPendingTransactionRecordWork(tx);
   }
 
 
@@ -553,10 +513,7 @@ class DistributedTransactionCoordinator {
       await this.freezeParticipantSet(tx);
       return withCommitPoint(await this.runCommitProtocol(tx), tx);
     } catch (error) {
-      await Promise.allSettled([
-        this.releaseReadOnlyParticipants(tx),
-        this.awaitPendingTransactionRecordWork(tx),
-      ]);
+      await this.releaseReadOnlyParticipants(tx).catch(() => {});
       throw stampThrownCommitPoint(error, tx);
     }
   }
@@ -612,12 +569,7 @@ class DistributedTransactionCoordinator {
       }
       return this.recoveryObligationStageRefusal(tx, QUERY_OPERATION.ROLLBACK);
     }
-    try {
-      return await this.runRollbackProtocol(tx);
-    } catch (error) {
-      await this.awaitPendingTransactionRecordWork(tx);
-      throw error;
-    }
+    return this.runRollbackProtocol(tx);
   }
 
   getTransaction(sessionId) {
@@ -724,20 +676,8 @@ class DistributedTransactionCoordinator {
     return persistParticipantRecord.call(this, tx, participant);
   }
 
-  async persistWriteOperationRecord(tx, operation) {
-    return persistWriteOperationRecord.call(this, tx, operation);
-  }
-
-  async persistWriteOperationRecordsBatch(tx, operations) {
-    return persistWriteOperationRecordsBatch.call(this, tx, operations);
-  }
-
   createParticipantId(transactionId, partitionId) {
     return createParticipantId.call(this, transactionId, partitionId);
-  }
-
-  createWritePayloadHash(operation) {
-    return createWritePayloadHash.call(this, operation);
   }
 
   parseJsonArrayField(value) {
@@ -776,8 +716,6 @@ const {
   persistTransactionRecord: _persistTransactionRecord,
   persistParticipants: _persistParticipants,
   persistParticipantRecord: _persistParticipantRecord,
-  persistWriteOperationRecord: _persistWriteOperationRecord,
-  persistWriteOperationRecordsBatch: _persistWriteOperationRecordsBatch,
   ...remainingRecordMethods
 } = distributedTransactionRecordMethods;
 Object.assign(DistributedTransactionCoordinator.prototype,

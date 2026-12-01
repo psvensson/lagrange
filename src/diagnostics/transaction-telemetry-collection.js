@@ -164,7 +164,6 @@ const OWNER = Object.freeze({
 const TRANSACTION_METADATA_PERSIST_PURPOSE = Object.freeze({
   REGISTRATION: 'registration',
   PARTICIPANT_ADMISSION: 'participantAdmission',
-  STATEMENT_OUTCOME: 'statementOutcome',
   MANIFEST_FREEZE: 'manifestFreeze',
   PREPARING: 'preparing',
   DECISION_AND_COMMITTING: 'decisionAndCommitting',

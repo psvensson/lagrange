@@ -47,9 +47,11 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
   baseCommit: '53c81321910aa69230f4de377776673dc63dd8e1',
   scenarios: Object.freeze({
     COMMIT_ONE_WRITE: scenario({
+      // Superseded by quest scenario-a-observational-bookkeeping-detachment (A2, R09):
+      // transactional sql_write_operations persistence and unproduced statementOutcome
+      // purpose deleted; promiseCreations re-measured via observeProductionScenario.
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
         ['sql_transactions', 'update', 'COMMITTING', null, 'COMMIT', null],
         ['sql_transaction_participants', 'upsert', 'COMMITTED', null, null, null],
@@ -69,7 +71,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 333,
+      promiseCreations: 301,
       asyncHookCreations: 0,
       metricsTags: [],
       // The decision trace of the last answer that carries one, without timestamps.
@@ -81,7 +83,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       submissionCountByPurpose: Object.freeze({
         registration: 1,
         participantAdmission: 0,
-        statementOutcome: 1,
         manifestFreeze: 1,
         preparing: 0,
         decisionAndCommitting: 1,
@@ -91,7 +92,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
     ROLLBACK_ONE_WRITE: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', null, 'FROZEN', null, null],
         ['sql_transactions', 'update', 'ROLLING_BACK', null, 'ROLLBACK', null],
         ['sql_transaction_participants', 'upsert', 'ROLLED_BACK', null, null, null],
@@ -110,7 +110,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 282,
+      promiseCreations: 250,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -118,7 +118,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
     REFUSED_PREPARE: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', 'PREPARING', 'FROZEN', null, null],
         ['sql_transaction_participants', 'upsert', 'FAILED', null, null, null],
         ['sql_transactions', 'update', 'ROLLING_BACK', null, 'ROLLBACK', null],
@@ -139,7 +138,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 341,
+      promiseCreations: 309,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -147,7 +146,6 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
     ROLLBACK_FANOUT_FAILED_THEN_COMMIT: scenario({
       gatewayMutations: mutations([
         ['sql_transactions', 'insert', 'ACTIVE', null, null, null],
-        ['sql_write_operations', 'upsert', 'SUCCEEDED', null, null, null],
         ['sql_transactions', 'update', null, 'FROZEN', null, null],
         ['sql_transactions', 'update', 'ROLLING_BACK', null, 'ROLLBACK', null],
         ['sql_transaction_participants', 'upsert', 'FAILED', null, null, null],
@@ -169,7 +167,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 367,
+      promiseCreations: 329,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
@@ -189,7 +187,7 @@ const TRANSACTION_TELEMETRY_PRODUCTION_BASELINE = Object.freeze({
       ]),
       // Host timers armed through the globals or node:timers, in order.
       armedHostPrimitives: [],
-      promiseCreations: 127,
+      promiseCreations: 125,
       asyncHookCreations: 0,
       metricsTags: [],
       decisionTrace: null,
