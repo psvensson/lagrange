@@ -12,12 +12,22 @@
  * (reports/r1-commit-path.md section 2): consensus rounds in sequence and
  * proposals per write transaction, one partition per table.
  *
+ * Monotonic budget tightening history (all thresholds tightened downward only):
+ * - original seal budget (T-D ACTIVE-row removal + PO-2 evidence-in-decision,
+ *   db97b9596): 14/13/31/26 (down from unchanged tree 19/17/36/30);
+ * - PO-1 deferred participant-set persistence (8ab28309d): 9/9/22/19;
+ * - strict executable TARGET below (Stage 2b PREPARED status removal +
+ *   settlement batching, e10914d15): 7/7/16/14 (currently measuring
+ *   7/7/15/13 after Wave 1 A2 0ff056532, preserved by Wave 2 A2R f4058b0a6):
  *   row 1 new_order-shaped transaction (reads item, writes five tables):
- *         sequential consensus rounds <= 14 (unchanged tree: 19 = 9 + 2P)
+ *         sequential consensus rounds <= 7 (original seal <= 14; PO-1 <= 9;
+ *         unchanged tree: 19 = 9 + 2P)
  *   row 2 payment-shaped transaction (writes four tables):
- *         sequential consensus rounds <= 13 (unchanged tree: 17)
- *   row 3 proposals per transaction: new_order <= 31 and payment <= 26
- *         (unchanged tree: 36 and 30 = 6 + 6P)
+ *         sequential consensus rounds <= 7 (original seal <= 13; PO-1 <= 9;
+ *         unchanged tree: 17)
+ *   row 3 proposals per transaction: new_order <= 16 and payment <= 14
+ *         (original seal <= 31 and <= 26; PO-1 <= 22 and <= 19;
+ *         unchanged tree: 36 and 30 = 6 + 6P; current measured: 15 and 13)
  *
  * It reads the tree only and starts nothing (no cluster, no network). It
  * measures no latency: latency claims come only from measured runs on the

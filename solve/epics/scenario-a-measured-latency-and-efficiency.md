@@ -60,10 +60,17 @@ measuring owner its quests share (`measureTransactionShape` in
 `test/query/transaction-progress-write-witness-support.js`), it runs a new_order-shaped
 and a payment-shaped write transaction through the real `SQLQueryEngine` and transaction
 coordinator over the coordinator-table gateway double, with every consensus round taking
-one tick of a virtual round clock. It prints the number of unmet rows of a budget:
-row 1, new_order sequential rounds at most 14 (today 19); row 2, payment sequential
-rounds at most 13 (today 17); row 3, proposals per transaction at most 31 for new_order
-and 26 for payment (today 36 and 30). Zero means the commit path does at most this much
+one tick of a virtual round clock. It prints the number of unmet rows of a budget that has been monotonically tightened
+from its original seal budget of `14/13/31/26` (T-D ACTIVE-row removal + PO-2
+evidence-in-decision, `db97b9596`, down from baseline `19/17/36/30`) -> `9/9/22/19`
+(PO-1 deferred participant-set persistence, `8ab28309d`) -> the strict executable
+`TARGET` of `7/7/16/14` (Stage 2b `PREPARED` status removal + settlement batching,
+`e10914d15`), currently measuring `7/7/15/13` after Wave 1 A2 (`0ff056532`) and
+preserved by Wave 2 A2R (`f4058b0a6`):
+row 1, new_order sequential rounds at most 7 (original seal 14; PO-1 9; baseline 19);
+row 2, payment sequential rounds at most 7 (original seal 13; PO-1 9; baseline 17);
+row 3, proposals per transaction at most 16 for new_order and 14 for payment
+(original seal 31 and 26; PO-1 22 and 19; baseline 36 and 30; currently 15 and 13). Zero means the commit path does at most this much
 sequential and total consensus work, which is the structure the epic set out to reduce.
 It reads the tree only, starts nothing, and fails closed (no number, exit 2) when it
 cannot measure. It measures no time: latency claims of this epic are made only from

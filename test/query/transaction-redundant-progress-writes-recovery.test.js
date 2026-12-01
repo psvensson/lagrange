@@ -34,10 +34,22 @@
  */
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {TABLES} from '../../src/constants/index.js';
+import {COMMIT_MODE} from '../../src/constants/transactions.js';
+import {QUERY_OPERATION} from '../../src/query/query-constants.js';
+import {
+  hasParticipantSession,
+  sweepParticipantTransactionHolds,
+} from '../../src/partition/partition-participant-transaction-session.js';
+import * as fixture from '../test-helpers/participant-transaction-fixture.js';
 import {
   RECOVERY_ENTRY,
+  SESSION_LOSS_INSERT,
+  SESSION_LOSS_TABLE,
+  commitEveryProposal,
   isDecisionWrite,
   nthParticipantDelivery,
+  onRealParticipant,
   participantDeliveryOf,
   runBeginNotDeliveredCrashScenario,
   runCrashScenario,
@@ -205,3 +217,132 @@ for (const stop of ACTIVE_ROW_STOPS) {
     });
   }
 }
+
+const PO1_CRASH_START_CLOCK_MS = 1_000_000;
+const PO1_CRASH_PAST_DEADLINE_MS = 120_000;
+const PO1_FAKE_PREPARED_DIGEST = 'a'.repeat(64);
+
+test('PO-1 real-participant crash after BEGIN and staged writes before ' +
+  'manifestFreeze: recovery freezes and rolls back empty manifest, real ' +
+  'hold sweep discards orphaned session with zero applied rows, and late ' +
+  'PREPARE/COMMIT are refused fail-closed', async () => {
+  let clockMs = PO1_CRASH_START_CLOCK_MS;
+  await onRealParticipant(async ({leader, proposed, engine, gateway, answers, createEngine}) => {
+    const pump = commitEveryProposal(leader, proposed);
+    try {
+      const sessionId = 'po1-real-participant-crash';
+      const begun = await engine.executeQuery('BEGIN', [], {sessionId});
+      assert.equal(begun.success, true, begun.error);
+      const txId = begun.transactionId;
+
+      const write1 = await engine.executeQuery(
+        SESSION_LOSS_INSERT, ['orphan-1', 'staged-v1'], {sessionId});
+      const write2 = await engine.executeQuery(
+        SESSION_LOSS_INSERT, ['orphan-2', 'staged-v2'], {sessionId});
+      assert.equal(write1.success, true, write1.error);
+      assert.equal(write2.success, true, write2.error);
+      assert.equal(
+        answers.filter((entry) => entry.operation === QUERY_OPERATION.BEGIN).length,
+        1,
+        'real participant received BEGIN once',
+      );
+      assert.equal(
+        hasParticipantSession(leader),
+        true,
+        'real participant holds active volatile session with staged writes',
+      );
+
+      // Coordinator crashes before manifestFreeze: sql_transactions is OPEN
+      // with empty manifest under PO-1 deferred admission.
+      const preCrashRow = gateway.rows(TABLES.SQL_TRANSACTIONS)
+        .find((row) => row.transaction_id === txId);
+      assert.equal(preCrashRow?.participant_set_state, 'OPEN');
+      assert.equal(preCrashRow?.participant_set_text, '[]');
+      assert.equal(preCrashRow?.decision, null);
+      assert.deepEqual(
+        gateway.rows(TABLES.SQL_TRANSACTION_PARTICIPANTS)
+          .filter((row) => row.transaction_id === txId),
+        [],
+      );
+      const txEpoch = preCrashRow.transaction_epoch;
+      await engine.shutdown();
+      assert.equal(
+        hasParticipantSession(leader),
+        true,
+        'orphaned volatile session remains on real participant after coordinator crash',
+      );
+
+      // New coordinator recovers past deadline: freezes empty manifest and rolls back.
+      clockMs += PO1_CRASH_PAST_DEADLINE_MS;
+      const recovered = createEngine({recoverRows: true});
+      const replay = await recovered.engine.activateDistributedTransactionRecovery();
+      assert.deepEqual(
+        {totalRecovered: replay?.totalRecovered, resumed: replay?.resumed,
+          failed: replay?.failed},
+        RECOVERED_ONCE,
+      );
+      const postRecoveryRow = recovered.gateway.rows(TABLES.SQL_TRANSACTIONS)
+        .find((row) => row.transaction_id === txId);
+      assert.equal(postRecoveryRow?.participant_set_state, 'FROZEN');
+      assert.equal(postRecoveryRow?.participant_set_text, '[]');
+      assert.equal(postRecoveryRow?.status, 'ROLLED_BACK');
+      assert.equal(postRecoveryRow?.decision, 'ROLLBACK');
+      assert.deepEqual(
+        recovered.gateway.rows(TABLES.SQL_TRANSACTION_PARTICIPANTS)
+          .filter((row) => row.transaction_id === txId),
+        [],
+      );
+
+      // 1. Real participant hold sweep expires and discards orphaned volatile session.
+      const expiredNowMs = leader.timeSource.now() + leader.preparedStateHoldTimeoutMs + 1000;
+      const discardedCount = sweepParticipantTransactionHolds(leader, expiredNowMs);
+      assert.equal(discardedCount, 1, 'hold sweep discards orphaned volatile session');
+      assert.equal(hasParticipantSession(leader), false, 'no volatile session remains');
+      assert.equal(
+        leader.db.prepare(`SELECT COUNT(*) AS n FROM ${SESSION_LOSS_TABLE}`).get().n,
+        0,
+        'zero staged rows applied to SQLite',
+      );
+      assert.deepEqual(
+        leader.db.prepare(
+          'SELECT state, decision FROM _participant_transactions WHERE transaction_id = ?',
+        ).all(txId),
+        [],
+      );
+
+      // 2. Late PREPARE and late COMMIT for that transaction ID are refused fail-closed.
+      const identity = {
+        sessionId,
+        transactionId: txId,
+        participantId: `${txId}:${leader.partitionId}`,
+        commitMode: COMMIT_MODE.TWO_PHASE_COMMIT,
+        transactionEpoch: txEpoch,
+      };
+      const latePrepare = await leader.handleApplicationMessage(
+        fixture.prepareMessage(identity),
+      );
+      assert.equal(latePrepare.success, false, 'late PREPARE must be refused');
+      assert.equal(latePrepare.failureCode, fixture.V3.CODE.NOT_ACTIVE);
+
+      const lateCommit = await leader.handleApplicationMessage(
+        fixture.commitMessage(identity, PO1_FAKE_PREPARED_DIGEST),
+      );
+      assert.equal(lateCommit.success, false, 'late COMMIT must be refused fail-closed');
+      assert.equal(lateCommit.failureCode, 'participant_transaction_not_prepared');
+
+      assert.equal(
+        leader.db.prepare(`SELECT COUNT(*) AS n FROM ${SESSION_LOSS_TABLE}`).get().n,
+        0,
+        'still zero rows applied in SQLite after late PREPARE/COMMIT attempts',
+      );
+      assert.deepEqual(
+        leader.db.prepare(
+          'SELECT state, decision FROM _participant_transactions WHERE transaction_id = ?',
+        ).all(txId),
+        [],
+      );
+    } finally {
+      await pump.stop();
+    }
+  }, {nowFn: () => clockMs});
+});

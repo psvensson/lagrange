@@ -38,13 +38,42 @@
  * World: test/query/transaction-progress-write-witness-support.js.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
+import {ConfigurationManager} from '../../src/config/configuration-manager.js';
+import {LoggingService} from '../../src/logging/logging-service.js';
+import {TABLES} from '../../src/constants/index.js';
+import {CACHE_CDC_OPERATIONS} from '../../src/cache/cache-constants.js';
+import {PartitionService} from '../../src/partition/partition-service.js';
+import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
+import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
+import {QUERY_OPERATION} from '../../src/query/query-constants.js';
+import {waitForCondition} from '../partition/partition-service-test-support.js';
+import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
+import {
+  resumeFixtureParticipantAdmission,
+} from '../test-helpers/participant-transaction-fixture.js';
+import {
+  createCommittedServeEligibilityOwner,
+} from '../control-plane/serve-eligibility-test-support.js';
+import {
+  createSeededSchemaAwareGateway,
+  createTargetRouter,
+  seedRealSystemTableCache,
+} from '../index-management/global-index-founding-witness-support.js';
 import {
   BEGIN_GATE_SCENARIO,
   REAL_PARTICIPANT_SCENARIO,
+  SESSION_LOSS_INSERT,
+  SESSION_LOSS_TABLE,
+  classifyCoordinatorMutation,
+  commitEveryProposal,
   createProgressWriteWorld,
   measureBeginGate,
   measureWriteTransaction,
+  onRealParticipant,
   runHeldObligationScenario,
   runParticipantSessionLossScenario,
   runRealParticipantScenario,
@@ -424,4 +453,383 @@ test('Settlement batching partial failure: when one participant fails during ' +
   } finally {
     await world.close();
   }
+});
+
+test('kept: real locking-read producer (SELECT ... FOR UPDATE) preserves ' +
+  'pre-prepare durable manifest persistence under PO-1 and sends BEGIN at ' +
+  'most once across subsequent writes', async () => {
+  await onRealParticipant(async ({leader, proposed, engine, gateway, answers}) => {
+    const pump = commitEveryProposal(leader, proposed);
+    try {
+      const seeded = await engine.executeQuery(SESSION_LOSS_INSERT, ['lock-1', 'v0']);
+      assert.equal(seeded.success, true, seeded.error);
+
+      const sessionId = 'locking-read-producer';
+      const mutStart = gateway.mutations.length;
+      const ansStart = answers.length;
+      const begun = await engine.executeQuery('BEGIN', [], {sessionId});
+      assert.equal(begun.success, true, begun.error);
+
+      const locked = await engine.executeQuery(
+        `SELECT id, value FROM ${SESSION_LOSS_TABLE} WHERE id = ? FOR UPDATE`,
+        ['lock-1'],
+        {sessionId},
+      );
+      assert.equal(locked.success, true, locked.error);
+      assert.deepEqual(locked.rows, [{id: 'lock-1', value: 'v0'}]);
+
+      const preFreezeRow = gateway.rows(TABLES.SQL_TRANSACTIONS)
+        .find((row) => row.transaction_id === begun.transactionId);
+      assert.equal(preFreezeRow?.participant_set_state, 'OPEN');
+      assert.deepEqual(
+        JSON.parse(preFreezeRow?.participant_set_text ?? '[]'),
+        [[`${begun.transactionId}:${leader.partitionId}`, leader.partitionId]],
+        'locking read must durably persist participant manifest before PREPARE',
+      );
+      const preFreezeMutations = gateway.mutations.slice(mutStart);
+      assert.equal(
+        preFreezeMutations.filter((m) =>
+          classifyCoordinatorMutation(m).kind === 'manifestAppend').length,
+        1,
+        'durableBeforePrepare locking read submits one manifestAppend before freeze',
+      );
+      assert.deepEqual(
+        preFreezeMutations.filter((m) =>
+          m.tableName === TABLES.SQL_TRANSACTION_PARTICIPANTS),
+        [],
+        'no ACTIVE participant row is written on locking-read enlistment',
+      );
+      const beginsAfterLock = answers.slice(ansStart)
+        .filter((entry) => entry.operation === QUERY_OPERATION.BEGIN).length;
+      assert.equal(beginsAfterLock, 1, 'locking read sends BEGIN once');
+
+      const updated = await engine.executeQuery(
+        `UPDATE ${SESSION_LOSS_TABLE} SET value = ? WHERE id = ?`,
+        ['v1', 'lock-1'],
+        {sessionId},
+      );
+      assert.equal(updated.success, true, updated.error);
+      const inserted = await engine.executeQuery(
+        SESSION_LOSS_INSERT,
+        ['lock-2', 'v2'],
+        {sessionId},
+      );
+      assert.equal(inserted.success, true, inserted.error);
+      const beginsAfterWrites = answers.slice(ansStart)
+        .filter((entry) => entry.operation === QUERY_OPERATION.BEGIN).length;
+      assert.equal(
+        beginsAfterWrites,
+        1,
+        'subsequent writes on the same partition must not send a second BEGIN',
+      );
+
+      const committed = await engine.executeQuery('COMMIT', [], {
+        sessionId,
+        expectedTransactionId: begun.transactionId,
+      });
+      assert.equal(committed.success, true, committed.error);
+      assert.equal(
+        answers.slice(ansStart).filter((e) => e.operation === QUERY_OPERATION.BEGIN).length,
+        1,
+      );
+      const participantRows = gateway.rows(TABLES.SQL_TRANSACTION_PARTICIPANTS)
+        .filter((row) => row.transaction_id === begun.transactionId)
+        .map((row) => row.status);
+      assert.deepEqual(participantRows, ['COMMITTED']);
+      const storedRows = leader.db.prepare(
+        `SELECT id, value FROM ${SESSION_LOSS_TABLE} ORDER BY id`,
+      ).all();
+      assert.deepEqual(storedRows, [
+        {id: 'lock-1', value: 'v1'},
+        {id: 'lock-2', value: 'v2'},
+      ]);
+    } finally {
+      await pump.stop();
+    }
+  });
+});
+
+const GI_NODE_ID = 'gi-producer-node';
+const GI_TABLE = 'gi_users';
+const GI_PARTITION_ID = 'gi_users_p0';
+const GI_INDEX_NAME = 'idx_gi_users_email';
+const GI_SCHEMA = Object.freeze({
+  columns: [
+    {name: 'id', type: 'TEXT', primaryKey: true},
+    {name: 'email', type: 'TEXT'},
+    {name: 'name', type: 'TEXT'},
+  ],
+  primaryKey: ['id'],
+  tableConstraints: [],
+});
+
+async function startGlobalIndexLeaderPartition(dir, {partitionId, tableName, schema, systemCache}) {
+  const service = new PartitionService(withFoundingStamp({
+    partitionId,
+    tableId: tableName,
+    tableName,
+    replicaId: `${partitionId}-r1`,
+    replicaIds: [`${partitionId}-r1`],
+    nodeId: GI_NODE_ID,
+    systemTableCache: systemCache,
+    dbPath: path.join(dir, `${partitionId}.db`),
+    keyRange: {start: null, end: null},
+    schema,
+  }));
+  await service.initialize();
+  service.startElection();
+  await turnChainValue(service.raft.campaign());
+  await waitForCondition(() => service.role === 'leader', 3000, 5);
+  await resumeFixtureParticipantAdmission(service);
+  return service;
+}
+
+async function withGlobalIndexProducerWorld(run) {
+  ConfigurationManager.resetInstance();
+  LoggingService.resetInstance();
+  ConfigurationManager.getInstance().initialize({node: {id: GI_NODE_ID}});
+  LoggingService.getInstance().initialize({level: 'fatal'});
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'progress-writes-gi-'));
+  const tables = [{
+    table_id: GI_TABLE,
+    table_name: GI_TABLE,
+    partition_key: 'id',
+    primaryKey: ['id'],
+    partition_key_type: 'TEXT',
+    active_partition_version: 1,
+    schema: GI_SCHEMA,
+  }];
+  const partitions = [{
+    partition_id: GI_PARTITION_ID,
+    table_id: GI_TABLE,
+    table_name: GI_TABLE,
+    partition_key: 'id',
+    partition_key_start: null,
+    partition_key_end: null,
+    partition_key_type: 'TEXT',
+    leader_node_id: GI_NODE_ID,
+  }];
+  const systemCache = seedRealSystemTableCache(tables, partitions, GI_NODE_ID);
+  const {gateway, cdcService} = createSeededSchemaAwareGateway(
+    path.join(tmpDir, 'catalog.db'),
+    tables,
+    partitions,
+    systemCache,
+  );
+  const basePartition = await startGlobalIndexLeaderPartition(tmpDir, {
+    partitionId: GI_PARTITION_ID,
+    tableName: GI_TABLE,
+    schema: GI_SCHEMA,
+    systemCache,
+  });
+  const partitionServices = new Map([[basePartition.replicaId, basePartition]]);
+  const innerRouter = createTargetRouter(partitionServices);
+  const beginDeliveries = [];
+  const messageRouter = {
+    async deliver(address, message) {
+      if (message?.type === QUERY_OPERATION.TRANSACTION &&
+          message?.operation === QUERY_OPERATION.BEGIN) {
+        const parts = address.split('/');
+        const targetId = parts[1] === 'partition' ? parts[2] : parts[1];
+        beginDeliveries.push({partitionId: targetId, transactionId: message.transactionId});
+      }
+      return innerRouter.deliver(address, message);
+    },
+  };
+  let indexPartition = null;
+  const provisioner = async (ctx) => {
+    const ps = await startGlobalIndexLeaderPartition(tmpDir, {
+      partitionId: ctx.partitionId,
+      tableName: ctx.tableName,
+      schema: ctx.schema,
+      systemCache,
+    });
+    indexPartition = ps;
+    partitionServices.set(ps.replicaId, ps);
+    const partRow = {
+      partition_id: ctx.partitionId,
+      table_id: ctx.tableId || ctx.tableName,
+      table_name: ctx.tableName,
+      partition_key_start: null,
+      partition_key_end: null,
+      partition_key_type: 'TEXT',
+      partition_version: 1,
+      state: 'NORMAL',
+      ...(ctx.partitionMetadata || {}),
+      leader_node_id: GI_NODE_ID,
+    };
+    await gateway.insertSystemTableRow(TABLES.PARTITIONS, partRow);
+    systemCache.applySystemTableChange(TABLES.PARTITIONS, CACHE_CDC_OPERATIONS.UPSERT, partRow);
+    systemCache.applySystemTableChange(TABLES.SERVICES, CACHE_CDC_OPERATIONS.INSERT, {
+      service_id: ps.replicaId,
+      service_type: 'partition',
+      partition_id: ctx.partitionId,
+      node_id: GI_NODE_ID,
+      raft_role: 'leader',
+      address: `${GI_NODE_ID}/partition/${ctx.partitionId}`,
+      status: 'active',
+    });
+    return {
+      partitionId: ctx.partitionId,
+      replicaIds: [ps.replicaId],
+      committedReplicaCount: 1,
+      routableReplicaCount: 1,
+    };
+  };
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache,
+    messageRouter,
+    cdcIntegrationService: cdcService,
+    controlPlaneSystemTableGateway: gateway,
+    tablePartitionProvisioner: provisioner,
+    autoStartDistributedTransactionRecovery: false,
+    migrationAutoWire: false,
+  });
+  engine.queryExecutor.leaderRetryDelayMs = 5;
+  engine.queryExecutor.queryTimeoutMs = 2500;
+  try {
+    await engine.indexService.initialize();
+    const created = await engine.executeQuery(
+      `CREATE GLOBAL INDEX ${GI_INDEX_NAME} ON ${GI_TABLE} (email)`,
+    );
+    assert.equal(created.success, true, JSON.stringify(created));
+    assert.ok(indexPartition, 'global index partition provisioned');
+    return await run({
+      engine,
+      gateway,
+      basePartition,
+      indexPartition,
+      beginDeliveries,
+    });
+  } finally {
+    await engine.shutdown();
+    for (const ps of partitionServices.values()) {
+      await ps.shutdown();
+    }
+    gateway.close();
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+    ConfigurationManager.resetInstance();
+    LoggingService.resetInstance();
+  }
+}
+
+test('kept: real global-index write maintenance producer ' +
+  '(enlistAndStageIndexOperationsViaTx) obeys the begin-gate and preserves ' +
+  'durable commit and rollback semantics', async () => {
+  await withGlobalIndexProducerWorld(async ({
+    engine,
+    gateway,
+    basePartition,
+    indexPartition,
+    beginDeliveries,
+  }) => {
+    const countBegins = (txId, partitionId) => beginDeliveries.filter(
+      (entry) => entry.transactionId === txId && entry.partitionId === partitionId,
+    ).length;
+    const readParticipantRows = async (txId) => {
+      const res = await gateway.readAuthoritativeRows(
+        TABLES.SQL_TRANSACTION_PARTICIPANTS,
+        `SELECT partition_id, status FROM ${TABLES.SQL_TRANSACTION_PARTICIPANTS} ` +
+          'WHERE transaction_id = ?',
+        [txId],
+      );
+      assert.equal(res.success, true);
+      return res.rows;
+    };
+    const indexTableName = indexPartition.tableName;
+
+    // 1. Multi-write COMMIT: enlistAndStageIndexOperationsViaTx runs twice on
+    //    the same index partition; BEGIN must be delivered exactly once.
+    const commitSession = 'gi-commit-session';
+    const commitBegun = await engine.executeQuery('BEGIN', [], {sessionId: commitSession});
+    assert.equal(commitBegun.success, true, commitBegun.error);
+    const ins1 = await engine.executeQuery(
+      `INSERT INTO ${GI_TABLE} (id, email, name) VALUES (?, ?, ?)`,
+      ['u-1', 'alice@example.com', 'Alice'],
+      {sessionId: commitSession},
+    );
+    assert.equal(ins1.success, true, JSON.stringify(ins1));
+    const ins2 = await engine.executeQuery(
+      `INSERT INTO ${GI_TABLE} (id, email, name) VALUES (?, ?, ?)`,
+      ['u-2', 'bob@example.com', 'Bob'],
+      {sessionId: commitSession},
+    );
+    assert.equal(ins2.success, true, ins2.error);
+    assert.equal(
+      countBegins(commitBegun.transactionId, GI_PARTITION_ID),
+      1,
+      'base partition begun once across two writes',
+    );
+    assert.equal(
+      countBegins(commitBegun.transactionId, indexPartition.partitionId),
+      1,
+      'global index partition begun once across two enlistAndStageIndexOperationsViaTx calls',
+    );
+    assert.deepEqual(
+      await readParticipantRows(commitBegun.transactionId),
+      [],
+      'no ACTIVE participant row persisted before PREPARE/settlement',
+    );
+    const committed = await engine.executeQuery('COMMIT', [], {
+      sessionId: commitSession,
+      expectedTransactionId: commitBegun.transactionId,
+    });
+    assert.equal(committed.success, true, committed.error);
+    assert.equal(countBegins(commitBegun.transactionId, indexPartition.partitionId), 1);
+    assert.deepEqual(
+      (await readParticipantRows(commitBegun.transactionId))
+        .map((row) => [row.partition_id, row.status])
+        .sort(),
+      [
+        [GI_PARTITION_ID, 'COMMITTED'],
+        [indexPartition.partitionId, 'COMMITTED'],
+      ].sort(),
+    );
+    assert.equal(
+      basePartition.db.prepare(`SELECT COUNT(*) AS n FROM ${GI_TABLE}`).get().n,
+      2,
+    );
+    assert.equal(
+      indexPartition.db.prepare(`SELECT COUNT(*) AS n FROM "${indexTableName}"`).get().n,
+      2,
+    );
+
+    // 2. ROLLBACK: enlisted index partition discards staged writes cleanly.
+    const rbSession = 'gi-rollback-session';
+    const rbBegun = await engine.executeQuery('BEGIN', [], {sessionId: rbSession});
+    assert.equal(rbBegun.success, true, rbBegun.error);
+    const ins3 = await engine.executeQuery(
+      `INSERT INTO ${GI_TABLE} (id, email, name) VALUES (?, ?, ?)`,
+      ['u-3', 'carol@example.com', 'Carol'],
+      {sessionId: rbSession},
+    );
+    assert.equal(ins3.success, true, ins3.error);
+    assert.equal(countBegins(rbBegun.transactionId, GI_PARTITION_ID), 1);
+    assert.equal(countBegins(rbBegun.transactionId, indexPartition.partitionId), 1);
+    const rolledBack = await engine.executeQuery('ROLLBACK', [], {
+      sessionId: rbSession,
+      expectedTransactionId: rbBegun.transactionId,
+    });
+    assert.equal(rolledBack.success, true, rolledBack.error);
+    assert.deepEqual(
+      (await readParticipantRows(rbBegun.transactionId))
+        .map((row) => [row.partition_id, row.status])
+        .sort(),
+      [
+        [GI_PARTITION_ID, 'ROLLED_BACK'],
+        [indexPartition.partitionId, 'ROLLED_BACK'],
+      ].sort(),
+    );
+    assert.equal(
+      basePartition.db.prepare(`SELECT COUNT(*) AS n FROM ${GI_TABLE}`).get().n,
+      2,
+      'rolled-back base row is not applied',
+    );
+    assert.equal(
+      indexPartition.db.prepare(`SELECT COUNT(*) AS n FROM "${indexTableName}"`).get().n,
+      2,
+      'rolled-back global index entry is not applied',
+    );
+  });
 });
