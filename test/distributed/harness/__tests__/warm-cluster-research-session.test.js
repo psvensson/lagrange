@@ -1144,15 +1144,13 @@ describe('warm-cluster research session loop', () => {
         readStatementCount: spec.rCount, readStatementsMs: spec.rMs * factor,
         metadata: {
           submissionCountByPurpose: {
-            registration: 1, participantAdmission: spec.pCount,
-            statementOutcome: fast ? 2 : spec.wCount, manifestFreeze: 1,
-            preparing: 1, decisionAndCommitting: 1, settlement: 1,
+            registration: 1, participantAdmission: fast ? 1 : spec.pCount,
+            manifestFreeze: 1, preparing: 1, decisionAndCommitting: 1, settlement: 1,
           },
           persistMsByPurpose: {
             registration: 1.0 * factor, participantAdmission: spec.pCount * factor,
-            statementOutcome: spec.sMs * factor, manifestFreeze: 1.2 * factor,
-            preparing: 1.1 * factor, decisionAndCommitting: 1.8 * factor,
-            settlement: 0.9 * factor,
+            manifestFreeze: 1.2 * factor, preparing: 1.1 * factor,
+            decisionAndCommitting: 1.8 * factor, settlement: 0.9 * factor,
           },
           readbackCount: 0, skippedParticipantSetMutationCount: fast ? 2 : 0,
         },
@@ -1316,6 +1314,10 @@ describe('warm-cluster research session loop', () => {
     assert.ok(tt1.metadataSubmissionsPerCommittedTx.mean >
       t2.transactionTelemetry.metadataSubmissionsPerCommittedTx.mean);
     assert.equal(tt1.metadataSubmissionsPerCommittedTx.byPurposeMean.registration, 1);
+    assert.equal(
+      Object.hasOwn(tt1.metadataSubmissionsPerCommittedTx.byPurposeMean, 'statementOutcome'),
+      false,
+    );
     assert.ok(tt1.metadataPersistMsPerCommittedTx.meanTotalMs >
       t2.transactionTelemetry.metadataPersistMsPerCommittedTx.meanTotalMs);
     assert.equal(tt1.phaseTimingsMs.COMMIT.samples, reqCountPerTrial);
