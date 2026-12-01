@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T16:25:22.374Z",
-  "rawViolationCount": 1609,
+  "generatedAt": "2026-12-01T10:24:27.007Z",
+  "rawViolationCount": 1607,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -6062,7 +6062,7 @@
     },
     {
       "filePath": "src/index-management/global-index-catalog-contract.js",
-      "line": 207,
+      "line": 216,
       "column": 16,
       "functionName": "createGlobalIndexRecord",
       "kind": "two_source_fallback_reads",
@@ -6071,7 +6071,7 @@
     },
     {
       "filePath": "src/index-management/global-index-catalog-contract.js",
-      "line": 210,
+      "line": 219,
       "column": 11,
       "functionName": "createGlobalIndexRecord",
       "kind": "two_source_fallback_reads",
@@ -6080,7 +6080,7 @@
     },
     {
       "filePath": "src/index-management/global-index-catalog-contract.js",
-      "line": 284,
+      "line": 293,
       "column": 15,
       "functionName": "normalizeGlobalIndexRecord",
       "kind": "two_source_fallback_reads",
@@ -6089,7 +6089,7 @@
     },
     {
       "filePath": "src/index-management/global-index-catalog-contract.js",
-      "line": 287,
+      "line": 296,
       "column": 11,
       "functionName": "normalizeGlobalIndexRecord",
       "kind": "two_source_fallback_reads",
@@ -6224,7 +6224,7 @@
     },
     {
       "filePath": "src/index-management/index-service.js",
-      "line": 425,
+      "line": 426,
       "column": 15,
       "functionName": "persistIndexMetadata",
       "kind": "two_source_fallback_reads",
@@ -7826,7 +7826,7 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-staging.js",
-      "line": 451,
+      "line": 456,
       "column": 18,
       "functionName": "doomSession",
       "kind": "two_source_fallback_reads",
@@ -7835,7 +7835,7 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-staging.js",
-      "line": 453,
+      "line": 458,
       "column": 20,
       "functionName": "doomSession",
       "kind": "two_source_fallback_reads",
@@ -8546,7 +8546,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 233,
+      "line": 227,
       "column": 34,
       "functionName": "begin",
       "kind": "two_source_fallback_reads",
@@ -8555,25 +8555,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 346,
-      "column": 17,
-      "functionName": "registerUniqueTransaction",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 347,
-      "column": 21,
-      "functionName": "registerUniqueTransaction",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 442,
+      "line": 432,
       "column": 21,
       "functionName": "recordWriteOperation",
       "kind": "two_source_fallback_reads",
@@ -8582,7 +8564,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-coordinator.js",
-      "line": 528,
+      "line": 492,
       "column": 34,
       "functionName": "commit",
       "kind": "two_source_fallback_reads",
@@ -8591,7 +8573,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-decision-protocol.js",
-      "line": 464,
+      "line": 501,
       "column": 13,
       "functionName": "driveTransactionDecision",
       "kind": "two_source_fallback_reads",
@@ -9239,7 +9221,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 150,
+      "line": 149,
       "column": 18,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -9248,7 +9230,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 152,
+      "line": 151,
       "column": 4,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -9257,7 +9239,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 164,
+      "line": 163,
       "column": 4,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -9266,7 +9248,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 168,
+      "line": 167,
       "column": 4,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -9482,7 +9464,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-transaction-persistence-methods.js",
-      "line": 271,
+      "line": 268,
       "column": 6,
       "functionName": "assertDistributedTransactionMutationSucceeded",
       "kind": "two_source_fallback_reads",
@@ -9491,7 +9473,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-transaction-persistence-methods.js",
-      "line": 275,
+      "line": 272,
       "column": 6,
       "functionName": "assertDistributedTransactionMutationSucceeded",
       "kind": "two_source_fallback_reads",
@@ -9500,7 +9482,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-transaction-persistence-methods.js",
-      "line": 372,
+      "line": 369,
       "column": 8,
       "functionName": "insertDistributedTransactionRowOnce",
       "kind": "two_source_fallback_reads",
@@ -9680,7 +9662,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-operation-port.js",
-      "line": 710,
+      "line": 712,
       "column": 17,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -9725,7 +9707,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 296,
+      "line": 299,
       "column": 23,
       "functionName": "coreCallFailure",
       "kind": "two_source_fallback_reads",
@@ -9734,7 +9716,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 539,
+      "line": 542,
       "column": 12,
       "functionName": "runtimeRecoveryOutcome",
       "kind": "two_source_fallback_reads",
@@ -9743,7 +9725,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 785,
+      "line": 788,
       "column": 29,
       "functionName": "triggerAnswerAfterReplacement",
       "kind": "two_source_fallback_reads",
@@ -9752,7 +9734,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 855,
+      "line": 858,
       "column": 27,
       "functionName": "settleReconstruction",
       "kind": "two_source_fallback_reads",
@@ -14387,7 +14369,7 @@
     },
     {
       "filePath": "src/workflow/durable-workflow-coordinator.js",
-      "line": 403,
+      "line": 415,
       "column": 20,
       "functionName": "recover",
       "kind": "two_source_fallback_reads",
@@ -14396,7 +14378,7 @@
     },
     {
       "filePath": "src/workflow/durable-workflow-coordinator.js",
-      "line": 536,
+      "line": 548,
       "column": 6,
       "functionName": "createParticipantRecord",
       "kind": "two_source_fallback_reads",

@@ -342,6 +342,16 @@ test(
           if (!beginResult.success) {
             return false;
           }
+          // Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+          // durable registration occurs at first AUTHORITATIVE enlistment.
+          const enlistResult = await sourceCoordinator.enlistParticipants(
+            sessionId,
+            ['p1'],
+            beginResult.transactionId,
+          );
+          if (!enlistResult.success) {
+            return false;
+          }
 
           const persisted = persistedTransactions[persistedTransactions.length - 1];
           if (!persisted) {

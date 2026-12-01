@@ -262,7 +262,11 @@ test('C56-4: live delivery binds the processed response to the exact request',
       'BEGIN', {transactionId, participantId})).state, 'ACTIVE');
   });
 
-test('C56-6: uncertain BEGIN accepts an exact lost INSERT answer',
+// Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+// insert-once sql_transactions registration is deferred from BEGIN to the first
+// AUTHORITATIVE enlistment, where lost-INSERT readback adoption, conflicting
+// immutable-creation refusal, and advanced-row recovery handoff execute.
+test('C56-6 (superseded by A2R): uncertain deferred registration accepts an exact lost INSERT answer',
   async (t) => {
     let submitted = null;
     let inserts = 0;
@@ -284,16 +288,20 @@ test('C56-6: uncertain BEGIN accepts an exact lost INSERT answer',
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       controlPlaneSystemTableGateway: gateway,
       autoStartDistributedTransactionRecovery: false});
+    engine.transactionCoordinator.beginParticipant = async () => {};
     t.after(() => engine.shutdown());
     const begun = await engine.executeQuery('BEGIN', [], {sessionId: 'exact'});
-    assert.deepEqual({success: begun.success, inserts,
+    assert.equal(begun.success, true);
+    const enlisted = await engine.transactionCoordinator.enlistParticipants(
+      'exact', ['p1'], begun.transactionId);
+    assert.deepEqual({success: enlisted.success, inserts,
       heldId: engine.transactionCoordinator.getTransaction('exact')?.transactionId,
       begunId: begun.transactionId},
     {success: true, inserts: 1, heldId: begun.transactionId,
       begunId: begun.transactionId});
   });
 
-test('C56-6: uncertain BEGIN refuses conflicting immutable creation content',
+test('C56-6 (superseded by A2R): uncertain deferred registration refuses conflicting immutable creation content',
   async (t) => {
     let submitted = null;
     const gateway = {
@@ -315,15 +323,19 @@ test('C56-6: uncertain BEGIN refuses conflicting immutable creation content',
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       controlPlaneSystemTableGateway: gateway,
       autoStartDistributedTransactionRecovery: false});
+    engine.transactionCoordinator.beginParticipant = async () => {};
     t.after(() => engine.shutdown());
     const begun = await engine.executeQuery('BEGIN', [], {sessionId: 'readback'});
-    assert.deepEqual({success: begun.success,
+    assert.equal(begun.success, true);
+    const enlisted = await engine.transactionCoordinator.enlistParticipants(
+      'readback', ['p1'], begun.transactionId);
+    assert.deepEqual({success: enlisted.success,
       held: engine.transactionCoordinator.getTransaction('readback')},
     {success: false, held: null});
   });
 
-test('C56-6: matching advanced readback is left to durable recovery without ' +
-  'reminting or resetting it to ACTIVE', async (t) => {
+test('C56-6 (superseded by A2R): matching advanced readback on deferred registration is left to ' +
+  'durable recovery without reminting, resetting to ACTIVE, or poisoning commitPointReached', async (t) => {
   const gateway = createTransactionPersistenceGateway();
   t.after(() => gateway.db.close());
   const submit = gateway.submitMutation.bind(gateway);
@@ -383,25 +395,34 @@ test('C56-6: matching advanced readback is left to durable recovery without ' +
   t.after(() => engine.shutdown());
   await engine.waitForDistributedTransactionRecoveryReplay();
   const begun = await engine.executeQuery('BEGIN', [], {sessionId: 'advanced'});
+  assert.equal(begun.success, true);
+  const enlisted = await engine.transactionCoordinator.enlistParticipants(
+    'advanced', ['p1'], begun.transactionId);
   await commitEntered.promise;
   const before = gateway.rows('sql_transactions');
-  // The refused BEGIN leaves its session without a transaction; the advanced
+  // The refused promotion leaves its session without a transaction; the advanced
   // row is the recovery owner's obligation, read by its exact ID.
-  const sessionAfterBegin =
+  const sessionAfterEnlist =
     engine.transactionCoordinator.getTransaction('advanced');
-  const heldAfterBegin =
+  const heldAfterEnlist =
     engine.transactionCoordinator.getRecoveryObligation(insertedId);
   releaseCommit.resolve();
   const replay = await engine.waitForDistributedTransactionRecoveryReplay();
   const after = gateway.rows('sql_transactions');
   const participantAfter = gateway.rows('sql_transaction_participants')[0];
+  // Late COMMIT must NEVER see commitPointReached: false for the handed-off tx:
+  const lateCommit = await engine.executeQuery('COMMIT', [], {
+    sessionId: 'advanced', expectedTransactionId: insertedId});
+  assert.equal(lateCommit.success, false);
+  assert.equal(Object.hasOwn(lateCommit, 'commitPointReached'), false,
+    'advancedTransactionRow handoff must not poison endedTransactions with commitPointReached=false');
   // Superseded (PO-2): prepared digest bindings live on the durable decision
   // record and COMMIT delivery; settled participant rows record COMMITTED
   // without redundant evidence columns.
-  assert.deepEqual({beginSuccess: begun.success,
-    beginError: begun.errorCode, insertedId, sessionAfterBegin,
-    heldAfterBegin: heldAfterBegin && [heldAfterBegin.transactionId,
-      heldAfterBegin.status],
+  assert.deepEqual({enlistSuccess: enlisted.success,
+    enlistError: enlisted.errorCode, insertedId, sessionAfterEnlist,
+    heldAfterEnlist: heldAfterEnlist && [heldAfterEnlist.transactionId,
+      heldAfterEnlist.status],
     rowsBefore: before.map((row) => [row.transaction_id, row.status, row.decision,
       row.frozen_participant_count]),
     replay: {resumed: replay.resumed, failed: replay.failed},
@@ -415,8 +436,8 @@ test('C56-6: matching advanced readback is left to durable recovery without ' +
       participantAfter.prepare_term],
     inserts: gateway.mutations.filter((entry) =>
       entry.tableName === 'sql_transactions' && entry.operation === 'insert').length},
-  {beginSuccess: false, beginError: 'TRANSACTION_RECOVERY_INCOMPLETE', insertedId,
-    sessionAfterBegin: null, heldAfterBegin: [insertedId, 'COMMITTING'],
+  {enlistSuccess: false, enlistError: 'TRANSACTION_RECOVERY_INCOMPLETE', insertedId,
+    sessionAfterEnlist: null, heldAfterEnlist: [insertedId, 'COMMITTING'],
     rowsBefore: [[insertedId, 'COMMITTING', 'COMMIT', 1]],
     replay: {resumed: 1, failed: 0},
     rowsAfter: [[insertedId, 'COMMITTED', 'COMMIT', 1]],
@@ -460,10 +481,14 @@ test('C56-6: BEGIN admits only the canonical recovery epoch domain before ' +
     controlPlaneSystemTableGateway: gateway,
     autoStartDistributedTransactionRecovery: false,
     transactionEpochSource: () => Number.MAX_SAFE_INTEGER});
+  engine.transactionCoordinator.beginParticipant = async () => {};
   t.after(() => engine.shutdown());
   const begun = await engine.executeQuery('BEGIN', [],
     {sessionId: 'max-safe-epoch'});
   assert.equal(begun.success, true);
+  assert.equal(begun.transactionEpoch, Number.MAX_SAFE_INTEGER);
+  assert.equal((await engine.transactionCoordinator.enlistParticipants(
+    'max-safe-epoch', ['p1'], begun.transactionId)).success, true);
   assert.equal(gateway.rows('sql_transactions')[0].transaction_epoch,
     Number.MAX_SAFE_INTEGER);
   const recovery = new DistributedTransactionCoordinator({logger});
@@ -477,27 +502,22 @@ test('C56-6: BEGIN admits only the canonical recovery epoch domain before ' +
   }], participants: [], writeOperations: []}));
 });
 
-test('Pending-BEGIN identity vs session closure: stale ROLLBACK for old tx A ' +
+// Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+// BEGIN no longer calls persistTransaction; queue BEGIN behind a paused prior
+// session-lane read to race stale ROLLBACK(oldTxA) and closeSession, verifying
+// identical pending-BEGIN disposal with zero sql_transactions writes.
+test('Pending-BEGIN identity vs session closure (superseded by A2R): stale ROLLBACK for old tx A ' +
   'leaves in-flight BEGIN B intact while closeSession disposes in-flight BEGIN C',
 async () => {
   const persistedByTxId = new Map();
-  let gateNextInsert = false;
-  let persistEntered = null;
-  let releasePersist = null;
   const coordinator = new DistributedTransactionCoordinator({
     logger,
-    async persistTransaction(row, options = {}) {
+    async persistTransaction(row) {
       persistedByTxId.set(row.transactionId, {...row});
-      if (gateNextInsert && options.insertOnce === true) {
-        gateNextInsert = false;
-        persistEntered.resolve(row.transactionId);
-        await releasePersist.promise;
-      }
     },
   });
 
   const sessionId = 'pending-begin-identity-vs-closure';
-  // Establish and roll back transaction A so A is now a stale transaction ID.
   const txA = await coordinator.begin(sessionId);
   assert.equal(txA.success, true);
   const rolledBackA = await coordinator.rollback(sessionId, {
@@ -506,73 +526,74 @@ async () => {
   assert.equal(rolledBackA.success, true);
   assert.equal(coordinator.getTransaction(sessionId), null);
 
-  // (a) Start BEGIN B and pause it inside persistTransaction. While B is in
-  // flight, issue a stale rollback naming old transaction A.
-  gateNextInsert = true;
-  persistEntered = deferred();
-  releasePersist = deferred();
+  // (a) Queue BEGIN B behind a paused lane operation; issue stale ROLLBACK(txA) while queued:
+  const gateBEntered = deferred();
+  const releaseGateB = deferred();
+  const blockerB = coordinator.executeReadStatement(sessionId, undefined, async () => {
+    gateBEntered.resolve();
+    await releaseGateB.promise;
+    return {success: true};
+  });
+  await gateBEntered.promise;
   const beginBPromise = coordinator.begin(sessionId);
-  const txBId = await persistEntered.promise;
-  assert.notEqual(txBId, txA.transactionId);
-
   const staleRollbackPromise = coordinator.rollback(sessionId, {
     expectedTransactionId: txA.transactionId,
   });
   await ticks();
-  releasePersist.resolve();
+  releaseGateB.resolve();
 
-  const [txB, staleRollbackResult] = await Promise.all([
+  const [, txB, staleRollbackResult] = await Promise.all([
+    blockerB,
     beginBPromise,
     staleRollbackPromise,
   ]);
   assert.equal(txB.success, true);
-  assert.equal(txB.transactionId, txBId);
+  assert.notEqual(txB.transactionId, txA.transactionId);
   assert.equal(staleRollbackResult.success, false);
   assert.equal(staleRollbackResult.errorCode, 'NO_TRANSACTION');
   assert.equal(
     coordinator.getTransaction(sessionId)?.transactionId,
-    txBId,
+    txB.transactionId,
     'stale rollback naming tx A must leave in-flight BEGIN B active and intact',
   );
-  assert.equal(
-    persistedByTxId.get(txBId)?.status,
-    'ACTIVE',
-    'tx B durable status must remain ACTIVE after stale rollback for tx A',
-  );
+  assert.equal(persistedByTxId.size, 0,
+    'empty/read-only BEGIN emits zero sql_transactions mutations under A2R');
 
-  // Cleanly end tx B before testing actual session closure on BEGIN C.
   const rolledBackB = await coordinator.rollback(sessionId, {
-    expectedTransactionId: txBId,
+    expectedTransactionId: txB.transactionId,
   });
   assert.equal(rolledBackB.success, true);
   assert.equal(coordinator.getTransaction(sessionId), null);
 
-  // (b) Start BEGIN C and pause it inside persistTransaction. While C is in
-  // flight, close the session explicitly via closeSession(sessionId).
-  gateNextInsert = true;
-  persistEntered = deferred();
-  releasePersist = deferred();
+  // (b) Queue BEGIN C behind a paused lane operation; call closeSession while C is queued:
+  const gateCEntered = deferred();
+  const releaseGateC = deferred();
+  const blockerC = coordinator.executeReadStatement(sessionId, undefined, async () => {
+    gateCEntered.resolve();
+    await releaseGateC.promise;
+    return {success: true};
+  });
+  await gateCEntered.promise;
   const beginCPromise = coordinator.begin(sessionId);
-  const txCId = await persistEntered.promise;
-  assert.notEqual(txCId, txBId);
-
   const closePromise = coordinator.closeSession(sessionId);
   await ticks();
-  releasePersist.resolve();
+  releaseGateC.resolve();
 
-  const [txC] = await Promise.all([beginCPromise, closePromise]);
+  const [, txC] = await Promise.all([blockerC, beginCPromise, closePromise]);
   assert.equal(txC.success, true);
-  assert.equal(txC.transactionId, txCId);
+  assert.notEqual(txC.transactionId, txB.transactionId);
   assert.equal(
     coordinator.getTransaction(sessionId),
     null,
     'closeSession during in-flight BEGIN C must dispose and remove tx C',
   );
   assert.equal(
-    persistedByTxId.get(txCId)?.status,
-    'ROLLED_BACK',
-    'closeSession during in-flight BEGIN C must roll back tx C durably',
+    coordinator.workflowCoordinator.getWorkflowById(txC.transactionId),
+    null,
+    'disposed unregistered BEGIN C must be evicted from workflowsById',
   );
+  assert.equal(persistedByTxId.size, 0,
+    'closeSession of unregistered BEGIN C emits zero sql_transactions mutations under A2R');
 });
 
 test('review payment-25P04: participant BEGIN, unbound ROLLBACK, and TRANSACTION_OUTCOME carry deterministic entryIds and redeliver after a 5s delivery timeout',

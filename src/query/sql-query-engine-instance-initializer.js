@@ -344,6 +344,8 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
         );
         return transactionOutcomeAnswerOf(result).outcome;
       },
+      canPersistTransactionState: () =>
+        engine.canPersistDistributedTransactionState(),
       persistTransaction: async (record, persistOptions) =>
         engine.persistDistributedTransactionRow(record, persistOptions),
       persistParticipant: async (record) =>

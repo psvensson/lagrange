@@ -1428,13 +1428,21 @@ test('volatile readOnly fast-path and zero-write commit safety', async (t) => {
   engine.transactionCoordinator.persistTransactionDecision = async () => {
     throw new Error('decision_write_unavailable');
   };
+  // Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+  // pure read-only COMMIT has zero durable obligations and skips decision persistence
+  // completely; a promoted locking-read / write COMMIT still fails closed when
+  // persistTransactionDecision throws.
+  await engine.executeQuery('BEGIN', [], {sessionId: 'ro-ok'});
+  await engine.executeQuery('SELECT id FROM warehouse', [], {sessionId: 'ro-ok'});
+  const committedRo = await engine.executeQuery('COMMIT', [], {sessionId: 'ro-ok'});
+  t.equal(committedRo.success, true);
+  t.equal(engine.hasActiveTransaction('ro-ok'), false);
   await engine.executeQuery('BEGIN', [], {sessionId: 'ro-fail'});
-  await engine.executeQuery('SELECT id FROM warehouse', [], {sessionId: 'ro-fail'});
-  const failedRo = await engine.executeQuery('COMMIT', [], {sessionId: 'ro-fail'});
-  t.equal(failedRo.success, false);
-  t.equal(failedRo.commitPointReached, false);
-  t.equal((await engine.executeQuery('ROLLBACK', [], {sessionId: 'ro-fail'})).success, true);
-  t.equal(engine.hasActiveTransaction('ro-fail'), false);
+  await engine.executeQuery('SELECT id FROM warehouse FOR UPDATE', [], {sessionId: 'ro-fail'});
+  const failedAuth = await engine.executeQuery('COMMIT', [], {sessionId: 'ro-fail'});
+  t.equal(failedAuth.success, false);
+  t.equal(failedAuth.commitPointReached, true);
+  t.equal(engine.hasActiveTransaction('ro-fail'), true);
   await engine.shutdown();
 });
 

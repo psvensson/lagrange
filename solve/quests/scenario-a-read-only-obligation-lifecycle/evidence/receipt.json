@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-a-read-only-obligation-lifecycle",
+  "status": "pass",
+  "testFileDigests": {
+    "test/query/scenario-a-read-only-obligation-lifecycle.test.js": "fbbca3807ba8cdc83bb80d5d043abfe31ce61dbaeace272615a76e9543693244"
+  },
+  "generatedAt": "2026-12-01T10:39:32.745Z",
+  "receipts": [
+    {
+      "id": "read-only-durable-obligation-census",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2R-Census: .*$\" test/query/scenario-a-read-only-obligation-lifecycle.test.js",
+      "detail": "Proves pure read-only transactions hold zero durable participant obligations and emit zero sql_transactions mutations while writes and locking reads retain durable obligations.",
+      "testFile": "test/query/scenario-a-read-only-obligation-lifecycle.test.js"
+    },
+    {
+      "id": "reduced-read-only-replicated-work",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2R-W1[a-c]: .*$\" test/query/scenario-a-read-only-obligation-lifecycle.test.js",
+      "detail": "Proves order_status, stock_level, empty BEGIN/COMMIT, and read-only ROLLBACK execute with zero coordinator-table proposals, zero consensus rounds, and bounded coordinator workflow eviction.",
+      "testFile": "test/query/scenario-a-read-only-obligation-lifecycle.test.js"
+    },
+    {
+      "id": "read-to-write-and-locking-promotion-fence",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2R-Control-P([1-4]|1-Explicit): .*$\" test/query/scenario-a-read-only-obligation-lifecycle.test.js",
+      "detail": "Proves SELECT FOR UPDATE (durableBeforePrepare), read-to-write promotion (preserving BEGIN-minted epoch and begin gate), direct AUTHORITATIVE enlistment, concurrent single-flight registration deduplication, and NEW_ORDER/PAYMENT write shapes preserve durable registration, manifest freeze, and decision fences.",
+      "testFile": "test/query/scenario-a-read-only-obligation-lifecycle.test.js"
+    },
+    {
+      "id": "isolation-and-public-outcome-parity",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2R-Control-I[1-2]: .*$\" test/query/scenario-a-read-only-obligation-lifecycle.test.js",
+      "detail": "Proves exact public COMMIT/ROLLBACK/telemetry parity, expired-budget TIMEOUT fail-closed behavior, real-participant isolation, and immediate volatile read-only session release across COMMIT, ROLLBACK, cancel, and closeSession.",
+      "testFile": "test/query/scenario-a-read-only-obligation-lifecycle.test.js"
+    },
+    {
+      "id": "failure-release-and-recovery",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^A2R-Control-F[1-4]: .*$\" test/query/scenario-a-read-only-obligation-lifecycle.test.js",
+      "detail": "Proves closed/aborted BEGIN disposal, unwired persistence refusal, crash/restart and expired-budget sweep cleanup, deferred registration ID-collision/persistence-failure fail-closed abort without re-minting, and advancedTransactionRow promotion handoff without commit-point poisoning.",
+      "testFile": "test/query/scenario-a-read-only-obligation-lifecycle.test.js"
+    },
+    {
+      "id": "independent-lifecycle-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-a-read-only-obligation-lifecycle.js --check-verification",
+      "detail": "An approving independent subagent verification newer than the last attempt.",
+      "testFile": null
+    }
+  ]
+}

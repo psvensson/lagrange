@@ -54,6 +54,7 @@ import {
   recordTransactionDecision,
 } from './distributed-transaction-decision.js';
 import {participantIdentityOf} from './distributed-transaction-identity.js';
+import {buildFrozenTransactionDecision} from './distributed-transaction-commit-mode.js';
 import {
   COMMIT_POINT_REACHED_FIELD,
   noteCommitPoint,
@@ -211,7 +212,16 @@ function commitSuccessResult(coordinator, tx) {
   };
 }
 
-function endTransaction(coordinator, tx) {
+function isUnregisteredReadOnlyTransaction(tx) {
+  return Boolean(
+    tx &&
+    tx.recoveryDiscovered !== true &&
+    tx.transactionRowInserted !== true &&
+    tx.participants.size === 0,
+  );
+}
+
+function endTransaction(coordinator, tx, options = {}) {
   finalizeTransactionTelemetry(coordinator, tx, tx.status);
   if (coordinator.transactionsBySession.get(tx.sessionId) === tx) {
     if (tx.recoveryDiscovered === true &&
@@ -219,24 +229,60 @@ function endTransaction(coordinator, tx) {
       coordinator.recordSettledRecoveryRollback?.(tx);
     }
     coordinator.transactionsBySession.delete(tx.sessionId);
-    coordinator.endedTransactions?.record(tx);
+    if (options.recordEnded !== false) {
+      coordinator.endedTransactions?.record(tx);
+    }
+  }
+  if (tx.transactionRowInserted !== true &&
+      coordinator.workflowCoordinator.getWorkflowById(tx.workflowId) === tx) {
+    coordinator.workflowCoordinator.removeWorkflow(tx.workflowId);
   }
   clearTransactionMemoryReservations(tx.transactionId);
+}
+
+function zeroRollbackResult(coordinator, tx) {
+  return {
+    success: true,
+    operation: QUERY_OPERATION.ROLLBACK,
+    transactionId: tx.transactionId,
+    participants: coordinator.getOrderedParticipantIds(tx),
+    failedParticipants: NO_PARTICIPANT_FAILURES,
+    participantFailures: NO_PARTICIPANT_FAILURES,
+    firstFailedParticipant: null,
+  };
+}
+
+async function completeUnregisteredReadOnlyRollback(coordinator, tx) {
+  const settlementStartedAtMs = readTelemetryClockMs();
+  await coordinator.releaseReadOnlyParticipants(tx);
+  tx.status = TRANSACTION_STATUS.ROLLED_BACK;
+  tx.updatedAt = coordinator.now();
+  tx[COMMIT_POINT_REACHED_FIELD] = false;
+  noteTransactionSubPhase(coordinator, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
+  endTransaction(coordinator, tx);
+  return zeroRollbackResult(coordinator, tx);
+}
+
+function resolveRollbackDecision(coordinator, tx) {
+  if (tx.decision?.decision === COMMIT) {
+    return coordinator.completeCommitDecision(tx).then(() => ({
+      ...zeroRollbackResult(coordinator, tx),
+      success: false,
+      errorCode: QUERY_ERROR_CODE.TRANSACTION_COMMIT_DECIDED,
+      error: QUERY_ERROR_MSG.TRANSACTION_COMMIT_DECIDED,
+    }));
+  }
+  return tx.decision ?
+    coordinator.completeRollbackDecision(tx) :
+    coordinator.runRollbackStage(tx, (partitionId) =>
+      participantIdentityOf(tx, partitionId));
 }
 
 async function settleInDoubtRollback(coordinator, tx) {
   await coordinator.releaseReadOnlyParticipants(tx);
   if (tx.participants.size === 0) {
     endTransaction(coordinator, tx);
-    return {
-      success: true,
-      operation: QUERY_OPERATION.ROLLBACK,
-      transactionId: tx.transactionId,
-      participants: coordinator.getOrderedParticipantIds(tx),
-      failedParticipants: NO_PARTICIPANT_FAILURES,
-      participantFailures: NO_PARTICIPANT_FAILURES,
-      firstFailedParticipant: null,
-    };
+    return zeroRollbackResult(coordinator, tx);
   }
   return {
     ...coordinator.buildDecisionInDoubtResult(tx),
@@ -457,6 +503,43 @@ const distributedTransactionDecisionProtocolMethods = {
     };
   },
 
+  async completeUnregisteredReadOnlyCommit(tx) {
+    const settlementStartedAtMs = readTelemetryClockMs();
+    if (this.isTransactionBudgetExceeded(tx)) {
+      const stage = tx.status;
+      reportTransactionBudgetSpent(this, tx, stage);
+      noteTransactionFailure(tx, {
+        stage,
+        refusalCause: TRANSACTION_FAILURE_REFUSAL.NOT_REFUSED,
+        errorCode: QUERY_ERROR_CODE.TIMEOUT,
+      });
+      await this.releaseReadOnlyParticipants(tx);
+      noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
+      tx.status = TRANSACTION_STATUS.ROLLED_BACK;
+      tx.updatedAt = this.now();
+      tx[COMMIT_POINT_REACHED_FIELD] = false;
+      endTransaction(this, tx);
+      return {
+        success: false, operation: QUERY_OPERATION.COMMIT, transactionId: tx.transactionId,
+        participants: this.getOrderedParticipantIds(tx),
+        failedParticipants: NO_PARTICIPANT_FAILURES,
+        participantFailures: NO_PARTICIPANT_FAILURES,
+        firstFailedParticipant: null, rollbackFailedParticipants: NO_PARTICIPANT_FAILURES,
+        stage, errorCode: QUERY_ERROR_CODE.TIMEOUT, error: QUERY_ERROR_MSG.QUERY_TIMEOUT,
+      };
+    }
+    Object.assign(tx, buildFrozenTransactionDecision({
+      transactionMode: tx.transactionMode, participantCount: 0, decidedAt: this.now(),
+    }));
+    tx[COMMIT_POINT_REACHED_FIELD] = false;
+    await this.releaseReadOnlyParticipants(tx);
+    tx.status = TRANSACTION_STATUS.COMMITTED;
+    tx.updatedAt = this.now();
+    noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
+    endTransaction(this, tx);
+    return commitSuccessResult(this, tx);
+  },
+
   /**
    * Complete a recorded COMMIT: the commit point is reached, every
    * participant not yet COMMITTED is sent the COMMIT bound to the decision,
@@ -584,15 +667,7 @@ const distributedTransactionDecisionProtocolMethods = {
       await settleAllOrThrow(pendingZeroRollback);
       noteTransactionSubPhase(this, tx, TRANSACTION_SUB_PHASE.SETTLEMENT, settlementStartedAtMs);
       endTransaction(this, tx);
-      return {
-        success: true,
-        operation: QUERY_OPERATION.ROLLBACK,
-        transactionId: tx.transactionId,
-        participants: this.getOrderedParticipantIds(tx),
-        failedParticipants: NO_PARTICIPANT_FAILURES,
-        participantFailures: NO_PARTICIPANT_FAILURES,
-        firstFailedParticipant: null,
-      };
+      return zeroRollbackResult(this, tx);
     }
     if (
       tx.status !== TRANSACTION_STATUS.ROLLING_BACK &&
@@ -667,6 +742,9 @@ const distributedTransactionDecisionProtocolMethods = {
    * @return {Promise<Object>} Rollback result.
    */
   async runRollbackProtocol(tx) {
+    if (isUnregisteredReadOnlyTransaction(tx)) {
+      return completeUnregisteredReadOnlyRollback(this, tx);
+    }
     if (!tx.decision && (tx.status === TRANSACTION_STATUS.COMMITTING ||
         tx[COMMIT_POINT_REACHED_FIELD])) {
       if (await adoptRecordedTransactionDecision(this, tx) !==
@@ -684,25 +762,7 @@ const distributedTransactionDecisionProtocolMethods = {
           TRANSACTION_DECISION_RECORDING.RECORDED) {
       return settleInDoubtRollback(this, tx);
     }
-    if (tx.decision?.decision === COMMIT) {
-      await this.completeCommitDecision(tx);
-      return {
-        success: false,
-        operation: QUERY_OPERATION.ROLLBACK,
-        transactionId: tx.transactionId,
-        participants: this.getOrderedParticipantIds(tx),
-        failedParticipants: NO_PARTICIPANT_FAILURES,
-        participantFailures: NO_PARTICIPANT_FAILURES,
-        firstFailedParticipant: null,
-        errorCode: QUERY_ERROR_CODE.TRANSACTION_COMMIT_DECIDED,
-        error: QUERY_ERROR_MSG.TRANSACTION_COMMIT_DECIDED,
-      };
-    }
-    if (tx.decision) {
-      return this.completeRollbackDecision(tx);
-    }
-    return this.runRollbackStage(tx, (partitionId) =>
-      participantIdentityOf(tx, partitionId));
+    return resolveRollbackDecision(this, tx);
   },
 
   /**
@@ -730,4 +790,8 @@ const distributedTransactionDecisionProtocolMethods = {
   },
 };
 
-export {distributedTransactionDecisionProtocolMethods};
+export {
+  distributedTransactionDecisionProtocolMethods,
+  endTransaction,
+  isUnregisteredReadOnlyTransaction,
+};

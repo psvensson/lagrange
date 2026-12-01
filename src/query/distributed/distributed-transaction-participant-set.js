@@ -3,17 +3,24 @@
  * NULL is unknown legacy authority, never an empty set. */
 import {PARTICIPANT_SET_STATE} from '../../constants/index.js';
 import {QUERY_ERROR_CODE, QUERY_ERROR_MSG} from '../query-constants.js';
-import {participantIdOf, participantIdentityOf} from
-  './distributed-transaction-identity.js';
+import {
+  isTransactionIdCollision,
+  participantIdOf,
+  participantIdentityOf,
+} from './distributed-transaction-identity.js';
 import {buildFrozenTransactionDecision} from './distributed-transaction-commit-mode.js';
+import {COMMIT_POINT_REACHED_FIELD} from './distributed-transaction-commit-point.js';
+import {endTransaction} from './distributed-transaction-decision-protocol.js';
 import {
   PARTICIPANT_ANSWER_DISPOSITION,
   PARTICIPANT_ANSWER_DISPOSITION_FIELD,
   PARTICIPANT_ENLISTMENT_MODE,
   PARTICIPANT_STATUS,
+  TRANSACTION_ID_COLLISION_CODE,
   TRANSACTION_STATUS,
 } from './distributed-transaction-coordinator-constants.js';
 import {
+  handTransactionStatusWritePurpose,
   noteMetadataMutation,
   noteMetadataPersistElapsed,
   noteSkippedParticipantSetMutation,
@@ -29,6 +36,70 @@ import {participantSetTextOf, readParticipantSet} from
   './distributed-transaction-participant-manifest.js';
 
 const SETTLED_STATUS_REJECTED = 'rejected';
+
+function isAdvancedRecoveryReadbackError(error) {
+  const code = error?.code ?? error?.errorCode;
+  return code === QUERY_ERROR_CODE.TRANSACTION_RECOVERY_INCOMPLETE &&
+    Boolean(error?.advancedTransactionRow);
+}
+
+function errorCodeOf(error) {
+  if (isTransactionIdCollision(error)) {
+    return TRANSACTION_ID_COLLISION_CODE;
+  }
+  if (error?.code) {
+    return error.code;
+  }
+  if (error?.errorCode) {
+    return error.errorCode;
+  }
+  return QUERY_ERROR_CODE.TRANSACTION_STATE_PERSIST_FAILED;
+}
+
+function registrationFailureOf(error) {
+  const errorMessage = error?.message;
+  return {
+    success: false,
+    error: errorMessage ? errorMessage : QUERY_ERROR_MSG.TRANSACTION_STATE_PERSIST_FAILED,
+    errorCode: errorCodeOf(error),
+  };
+}
+
+function handoffAdvancedTransactionReadback(coordinator, transactionId, advancedRow) {
+  if (coordinator.retainAdvancedTransactionReadback === null) return;
+  try {
+    coordinator.retainAdvancedTransactionReadback(advancedRow);
+  } catch (recoveryError) {
+    coordinator.logger?.warn?.(QUERY_ERROR_MSG.TRANSACTION_RECOVERY_INCOMPLETE,
+      {transactionId, error: recoveryError?.message});
+  }
+}
+
+async function abortFailedDeferredRegistration(coordinator, tx, error) {
+  await coordinator.releaseReadOnlyParticipants(tx).catch(() => {});
+  if (isAdvancedRecoveryReadbackError(error)) {
+    tx.status = TRANSACTION_STATUS.FAILED;
+    tx.updatedAt = coordinator.now();
+    endTransaction(coordinator, tx, {recordEnded: false});
+    handoffAdvancedTransactionReadback(coordinator, tx.transactionId, error.advancedTransactionRow);
+    return;
+  }
+  tx.status = TRANSACTION_STATUS.ROLLED_BACK;
+  tx.updatedAt = coordinator.now();
+  tx[COMMIT_POINT_REACHED_FIELD] = false;
+  endTransaction(coordinator, tx);
+}
+
+async function persistDeferredTransactionRegistration(coordinator, tx) {
+  handTransactionStatusWritePurpose(tx, TRANSACTION_METADATA_PERSIST_PURPOSE.REGISTRATION);
+  try {
+    await coordinator.workflowCoordinator.persistWorkflowState(tx.workflowId);
+    return {success: true};
+  } catch (error) {
+    await abortFailedDeferredRegistration(coordinator, tx, error);
+    return registrationFailureOf(error);
+  }
+}
 
 async function settleAllOrThrow(promises) {
   const settled = await Promise.allSettled(promises);
@@ -194,6 +265,24 @@ function shouldAdvanceFrozenSetToPreparing(coordinator, tx, participantCount, op
 }
 
 const distributedTransactionParticipantSetMethods = {
+  async ensureTransactionDurablyRegistered(tx) {
+    if (tx.transactionRowInserted === true) {
+      return {success: true};
+    }
+    if (tx.inFlightDurableRegistrationPromise) {
+      return tx.inFlightDurableRegistrationPromise;
+    }
+    const registrationPromise = persistDeferredTransactionRegistration(this, tx);
+    tx.inFlightDurableRegistrationPromise = registrationPromise;
+    try {
+      return await registrationPromise;
+    } finally {
+      if (tx.inFlightDurableRegistrationPromise === registrationPromise) {
+        tx.inFlightDurableRegistrationPromise = null;
+      }
+    }
+  },
+
   async persistAdmittedParticipantSet(tx, intended) {
     const purpose = intended?.participantSetState === PARTICIPANT_SET_STATE.FROZEN ?
       TRANSACTION_METADATA_PERSIST_PURPOSE.MANIFEST_FREEZE :
@@ -288,6 +377,10 @@ const distributedTransactionParticipantSetMethods = {
     const requested = Array.from(new Set(partitionIds || []));
     if (enlistmentMode === PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ) {
       return enlistReadOnlyParticipants(this, tx, sessionId, requested);
+    }
+    const registered = await this.ensureTransactionDurablyRegistered(tx);
+    if (registered.success !== true) {
+      return registered;
     }
     await this.retainParticipantSet(tx, requested, options);
     const begun = collectPromotedActiveParticipants(tx, requested);

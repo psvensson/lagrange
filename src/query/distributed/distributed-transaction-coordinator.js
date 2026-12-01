@@ -17,6 +17,7 @@ import {
 import {
   PARTICIPANT_RETRY_DEFAULT,
   RECOVERY_SWEEP_DEFAULT_INTERVAL_MS,
+  TRANSACTION_ID_COLLISION_CODE,
   TRANSACTION_ID_MINT_ATTEMPTS,
   TRANSACTION_STATUS,
   WRITE_OPERATION_STATUS,
@@ -42,8 +43,10 @@ import {
   emitParticipantRetryDiagnostic,
   calculateParticipantRetryDelay,
 } from './distributed-transaction-protocol.js';
-import {distributedTransactionDecisionProtocolMethods} from
-  './distributed-transaction-decision-protocol.js';
+import {
+  distributedTransactionDecisionProtocolMethods,
+  isUnregisteredReadOnlyTransaction,
+} from './distributed-transaction-decision-protocol.js';
 import {
   createEndedTransactionRecords,
   stampThrownCommitPoint,
@@ -64,9 +67,6 @@ import {
 } from './distributed-transaction-records.js';
 import {distributedTransactionParticipantSetMethods} from
   './distributed-transaction-participant-set.js';
-import {
-  isTransactionIdCollision,
-} from './distributed-transaction-identity.js';
 import {distributedTransactionStatementMethods} from
   './distributed-transaction-statement.js';
 import {createCoordinatorTelemetryStore, createTransactionTelemetry,
@@ -82,6 +82,10 @@ const MAX_IN_MEMORY_WRITE_OPERATIONS = 64;
 
 function positiveIntOptionOr(value, configured) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : configured;
+}
+
+function optionalHook(fn) {
+  return fn ?? null;
 }
 
 /**
@@ -141,6 +145,7 @@ class DistributedTransactionCoordinator {
       typeof options.retainAdvancedTransactionReadback === 'function' ?
         options.retainAdvancedTransactionReadback :
         null;
+    this.canPersistTransactionState = optionalHook(options.canPersistTransactionState);
     this.recoverySweepIntervalMs = positiveIntOptionOr(
       options.recoverySweepIntervalMs, RECOVERY_SWEEP_DEFAULT_INTERVAL_MS);
     this.recoverySweepTimer = null;
@@ -274,6 +279,14 @@ class DistributedTransactionCoordinator {
         errorCode: QUERY_ERROR_CODE.INTERNAL_ERROR,
       };
     }
+    if (this.canPersistTransactionState !== null &&
+        this.canPersistTransactionState() !== true) {
+      return {
+        success: false,
+        error: QUERY_ERROR_MSG.TRANSACTION_STATE_PERSISTENCE_UNAVAILABLE,
+        errorCode: QUERY_ERROR_CODE.TRANSACTION_STATE_PERSISTENCE_UNAVAILABLE,
+      };
+    }
 
     const timeoutBudget = createTopLevelOperationBudget({
       configuredBudgetMs: this.transactionBudgetMs,
@@ -286,7 +299,7 @@ class DistributedTransactionCoordinator {
       options.transactionMode === TRANSACTION_MODE.AUTOCOMMIT ?
         TRANSACTION_MODE.AUTOCOMMIT :
         TRANSACTION_MODE.EXPLICIT;
-    return this.registerUniqueTransaction(sessionId, {
+    return this.registerDeferredTransaction(sessionId, {
       abortSignal: options.abortSignal,
       beginState: options.beginState,
       transactionEpoch,
@@ -301,65 +314,54 @@ class DistributedTransactionCoordinator {
     }
   }
 
-  async registerUniqueTransaction(sessionId, fields) {
-    const {transactionEpoch, timeoutBudget, transactionMode} = fields;
-    for (let attempt = 1; ; attempt += 1) {
-      const transactionId = this.createTransactionId(sessionId);
-      try {
-        await this.registerTransaction(sessionId, transactionId, {
-          transactionEpoch,
-          timeoutBudget,
-          transactionMode,
-        });
-      } catch (error) {
-        if (error?.code === QUERY_ERROR_CODE.TRANSACTION_RECOVERY_INCOMPLETE &&
-            error.advancedTransactionRow &&
-            this.retainAdvancedTransactionReadback !== null) {
-          try {
-            this.retainAdvancedTransactionReadback(
-              error.advancedTransactionRow,
-            );
-          } catch (recoveryError) {
-            this.logger?.warn?.(QUERY_ERROR_MSG.TRANSACTION_RECOVERY_INCOMPLETE,
-              {transactionId, error: recoveryError?.message});
-          }
-        }
-        // Only a confirmed collision of the minted identity re-mints; any
-        // other persistence failure is a typed BEGIN failure (seam B/S).
-        if (isTransactionIdCollision(error) &&
-            attempt < TRANSACTION_ID_MINT_ATTEMPTS) {
-          continue;
-        }
-        return {
-          success: false,
-          error: error?.message || QUERY_ERROR_MSG.BEGIN_FAILED,
-          errorCode: error?.code || error?.errorCode ||
-            QUERY_ERROR_CODE.TRANSACTION_STATE_PERSIST_FAILED,
-        };
+  mintUniqueLocalTransactionId(sessionId) {
+    for (let attempt = 1; attempt <= TRANSACTION_ID_MINT_ATTEMPTS; attempt += 1) {
+      const candidate = this.createTransactionId(sessionId);
+      if (this.workflowCoordinator.getWorkflowById(candidate) === null) {
+        return candidate;
       }
-      await this.disposeClosedSessionBegin(sessionId, transactionId, fields);
+    }
+    return null;
+  }
+
+  async registerDeferredTransaction(sessionId, fields) {
+    const {transactionEpoch, timeoutBudget, transactionMode} = fields;
+    const transactionId = this.mintUniqueLocalTransactionId(sessionId);
+    if (transactionId === null) {
       return {
-        success: true,
-        operation: QUERY_OPERATION.BEGIN_TRANSACTION,
-        sessionId,
-        transactionId,
-        transactionEpoch,
-        transactionMode,
+        success: false,
+        error: QUERY_ERROR_MSG.BEGIN_FAILED,
+        errorCode: TRANSACTION_ID_COLLISION_CODE,
       };
     }
+    this.registerTransaction(sessionId, transactionId, {
+      transactionEpoch,
+      timeoutBudget,
+      transactionMode,
+    });
+    await this.disposeClosedSessionBegin(sessionId, transactionId, fields);
+    return {
+      success: true,
+      operation: QUERY_OPERATION.BEGIN_TRANSACTION,
+      sessionId,
+      transactionId,
+      transactionEpoch,
+      transactionMode,
+    };
   }
 
   /**
-   * Insert the transaction's row once, before any participant work, and
-   * hold the transaction for its session.
+   * Register the transaction in coordinator memory at BEGIN without writing a
+   * sql_transactions row yet; durable insert-once persistence is fenced at the
+   * first AUTHORITATIVE enlistment via ensureTransactionDurablyRegistered.
    * @param {string} sessionId - Session ID.
    * @param {string} transactionId - The minted identity.
    * @param {Object} fields - {transactionEpoch, timeoutBudget,
    *   transactionMode}.
-   * @return {Promise<void>}
+   * @return {Object} The registered transaction workflow.
    * @private
    */
-  async registerTransaction(sessionId, transactionId, fields) {
+  registerTransaction(sessionId, transactionId, fields) {
     const {transactionEpoch, timeoutBudget, transactionMode} = fields;
     const now = this.now();
     const tx = {
@@ -382,11 +384,13 @@ class DistributedTransactionCoordinator {
       participants: new Map(),
       readOnlyParticipants: new Map(),
       writeOperations: [],
+      transactionRowInserted: false,
+      inFlightDurableRegistrationPromise: null,
       telemetry: createTransactionTelemetry(this, transactionId, sessionId, transactionEpoch),
       createdAt: now,
       updatedAt: now,
     };
-    await this.workflowCoordinator.registerWorkflow(tx);
+    return this.workflowCoordinator.registerDeferredWorkflow(tx);
   }
 
   /**
@@ -510,6 +514,9 @@ class DistributedTransactionCoordinator {
     const held = this.recoveryObligationStageRefusal(tx, QUERY_OPERATION.COMMIT);
     if (held) return held;
     try {
+      if (isUnregisteredReadOnlyTransaction(tx)) {
+        return withCommitPoint(await this.completeUnregisteredReadOnlyCommit(tx), tx);
+      }
       await this.freezeParticipantSet(tx);
       return withCommitPoint(await this.runCommitProtocol(tx), tx);
     } catch (error) {

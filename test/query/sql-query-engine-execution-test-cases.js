@@ -929,7 +929,14 @@ function registerSqlQueryEngineExecutionTestCases({
       },
     });
 
+    // Superseded by quest scenario-a-read-only-obligation-lifecycle (A2R, R09):
+    // sql_transactions registration is deferred from BEGIN to the first
+    // AUTHORITATIVE enlistment; enlist the write partition so authoritative
+    // critical-lane sql_transactions persistence is exercised while
+    // sql_write_operations remains 0.
+    engine.transactionCoordinator.beginParticipant = async () => {};
     await engine.transactionCoordinator.begin('session-1');
+    await engine.transactionCoordinator.enlistParticipants('session-1', ['users-p1']);
     await engine.transactionCoordinator.recordWriteOperation('session-1', {
       operationId: 'write-op-1',
       statementType: 'UPDATE',
