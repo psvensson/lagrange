@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2880,
+    "ordinary": 2881,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2906,
-  "digest": "fnv1a32-839ac90f",
+  "censusSize": 2907,
+  "digest": "fnv1a32-731bab33",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1612,6 +1612,7 @@
     "test/partition/replicated-sql-determinism-three-replica.test.js": "ordinary",
     "test/partition/retiring-source-resume-refusal.test.js": "ordinary",
     "test/partition/routing-key-comparator.test.js": "ordinary",
+    "test/partition/scenario-a-incremental-staging-validation.test.js": "ordinary",
     "test/partition/seed-single-replica-raft-scheduling.test.js": "ordinary",
     "test/partition/settled-replay-preserves-result.test.js": "ordinary",
     "test/partition/split-abort-fence-parity.test.js": "ordinary",

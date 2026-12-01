@@ -52,6 +52,7 @@ import {
 } from './partition-participant-transaction-constants.js';
 import {
   canAdvanceRowKeySessionGeneration,
+  canAdvanceSessionValidation,
   canRebaseEmptyWaitingSession,
   sessionReadDependenciesCurrent,
   checkAndRecordSessionRowKey,
@@ -287,6 +288,8 @@ function replayStatsOf(service) {
       disjointDirectValidations: ZERO,
       disjointDirectReads: ZERO,
       emptyReadDirectExecutions: ZERO,
+      directStatementExecutions: ZERO,
+      avoidedReplayOperations: ZERO,
       fastReplayedOperations: ZERO,
       fullReplayedOperations: ZERO,
     };
@@ -366,9 +369,10 @@ function replayStagedOperations(service, session, validationState = null) {
   const currentSchema = validationState !== null ?
     validationState.schemaVersion : readSchemaVersion(service.db);
   const canFastReplay =
-    currentGen === session.lastValidatedGeneration &&
     currentSchema === session.lastValidatedSchemaVersion &&
-    Array.isArray(session.compiledOperations);
+    Array.isArray(session.compiledOperations) &&
+    canAdvanceSessionValidation(
+      service, session, session.lastValidatedGeneration, currentGen, currentSchema);
   for (let index = ZERO; index < session.operations.length; index += ONE) {
     replayOneStagedOperation(
       service,
@@ -418,13 +422,14 @@ function validateDirectDisjointWrite(service, session, run) {
   if (stopped === VALIDATION_COMPLETE) {
     const stats = replayStatsOf(service);
     stats.disjointDirectValidations += ONE;
-    stats.fastReplayedOperations += session.operations.length;
+    stats.directStatementExecutions += ONE;
+    stats.avoidedReplayOperations += session.operations.length;
     return {ran};
   }
   return {failure: stopped};
 }
 
-function canDirectValidateDisjoint(session, rowKeyCheck, validationState) {
+function canDirectValidateDisjoint(service, session, rowKeyCheck, validationState) {
   if (session.operations.length === ZERO ||
       session.hasUnscopedWrite === true ||
       rowKeyCheck.scoped !== true ||
@@ -432,9 +437,9 @@ function canDirectValidateDisjoint(session, rowKeyCheck, validationState) {
       rowKeyCheck.rowKey === null) {
     return false;
   }
-  return validationState.generation === session.lastValidatedGeneration &&
-    (session.lastValidatedSchemaVersion === null ||
-      validationState.schemaVersion === session.lastValidatedSchemaVersion);
+  return canAdvanceSessionValidation(
+    service, session, session.lastValidatedGeneration,
+    validationState.generation, validationState.schemaVersion);
 }
 
 // A replay that no longer runs (committed state changed under the staged
@@ -546,7 +551,7 @@ function validateAndCommitStagedOperation(
   }
   const runWithSequentialLockCheck =
     createSequentialLockCheckRunner(service, session, operation);
-  const outcome = canDirectValidateDisjoint(session, rowKeyCheck, validationState) ?
+  const outcome = canDirectValidateDisjoint(service, session, rowKeyCheck, validationState) ?
     validateDirectDisjointWrite(service, session, runWithSequentialLockCheck) :
     validateOverReplay(service, session, runWithSequentialLockCheck, validationState);
   if (outcome.failure !== undefined) {
@@ -609,10 +614,15 @@ function buildSessionReadAnswer(service, collected) {
   };
 }
 
-function executeDirectRead(service, statement, params, rowBudgetOptions, statField) {
+function executeDirectRead(service, session, statement, params, rowBudgetOptions, statField) {
   try {
     const collected = collectBoundedTypedRowSet(statement, params, rowBudgetOptions);
-    replayStatsOf(service)[statField] += ONE;
+    const stats = replayStatsOf(service);
+    stats[statField] += ONE;
+    stats.directStatementExecutions += ONE;
+    if (statField === STAT_DISJOINT_DIRECT_READS) {
+      stats.avoidedReplayOperations += session.operations.length;
+    }
     return buildSessionReadAnswer(service, collected);
   } catch (directReadError) {
     return refused(CODE.STATEMENT_FAILED, {
@@ -635,31 +645,36 @@ function hasScopedDisjointReadAndStagedWrites(session, queryReadFootprint) {
   return !queryReadFootprint.rowKeys.some((rk) => session.touchedRowKeys.has(rk));
 }
 
-function isSessionValidationCurrent(service, session) {
-  const currentGen = readPartitionWriteGeneration(service.db);
-  const currentSchema = readSchemaVersion(service.db);
-  return currentGen === session.lastValidatedGeneration &&
-    (session.lastValidatedSchemaVersion === null ||
-      currentSchema === session.lastValidatedSchemaVersion);
+function isSessionValidationCurrent(service, session, validationState) {
+  return canAdvanceSessionValidation(
+    service, session, session.lastValidatedGeneration,
+    validationState.generation, validationState.schemaVersion);
 }
 
-function canDirectExecuteDisjointRead(service, session, queryReadFootprint) {
+function canDirectExecuteDisjointRead(service, session, queryReadFootprint, validationState) {
   return isRowKeyConcurrencyEnabled(service) &&
     hasScopedDisjointReadAndStagedWrites(session, queryReadFootprint) &&
-    isSessionValidationCurrent(service, session);
+    isSessionValidationCurrent(service, session, validationState);
 }
 
-function resolveDirectSessionReadStatField(service, session, queryReadFootprint) {
+function resolveDirectSessionReadStatField(
+  service, session, queryReadFootprint, validationState,
+) {
   if (session.operations.length === ZERO) return STAT_EMPTY_READ_DIRECT;
-  return canDirectExecuteDisjointRead(service, session, queryReadFootprint) ?
+  return canDirectExecuteDisjointRead(service, session, queryReadFootprint, validationState) ?
     STAT_DISJOINT_DIRECT_READS : null;
 }
 
+function recordSessionValidationState(session, validationState) {
+  session.lastValidatedGeneration = validationState.generation;
+  session.lastValidatedSchemaVersion = validationState.schemaVersion;
+}
+
 function executeReplayedSessionRead(
-  service, session, statement, params, rowBudgetOptions, queryReadFootprint,
+  service, session, statement, params, rowBudgetOptions, queryReadFootprint, validationState,
 ) {
   const outcome = validateOverReplay(service, session, () =>
-    collectBoundedTypedRowSet(statement, params, rowBudgetOptions));
+    collectBoundedTypedRowSet(statement, params, rowBudgetOptions), validationState);
   const failure = outcome.failure;
   if (failure?.replayDiverged === true) {
     return doomSession(service, session, failure);
@@ -669,6 +684,7 @@ function executeReplayedSessionRead(
       error: String(failure?.message ?? failure),
       errorCode: failure?.code ?? null});
   }
+  recordSessionValidationState(session, validationState);
   applyQueryReadFootprintToSession(service, session, queryReadFootprint);
   return buildSessionReadAnswer(service, outcome.ran);
 }
@@ -684,19 +700,24 @@ function readInSession(service, session, request, params) {
     maxBytes: request[QUERY_RESULT_REQUEST_FIELD.MAX_BYTES],
     maxRows: request[QUERY_RESULT_REQUEST_FIELD.MAX_ROWS],
   };
+  const validationState = readValidationState(service.db);
   const queryReadFootprint = extractQueryReadFootprint(service, request.sql, params);
   const directStatField = resolveDirectSessionReadStatField(
-    service, session, queryReadFootprint);
+    service, session, queryReadFootprint, validationState);
   if (directStatField !== null) {
     const directRead = executeDirectRead(
-      service, classified.statement, params, rowBudgetOptions, directStatField);
+      service, session, classified.statement, params, rowBudgetOptions, directStatField);
     if (directRead?.success === true) {
       applyQueryReadFootprintToSession(service, session, queryReadFootprint);
+      if (directStatField === STAT_DISJOINT_DIRECT_READS) {
+        recordSessionValidationState(session, validationState);
+      }
     }
     return directRead;
   }
   return executeReplayedSessionRead(
-    service, session, classified.statement, params, rowBudgetOptions, queryReadFootprint);
+    service, session, classified.statement, params, rowBudgetOptions,
+    queryReadFootprint, validationState);
 }
 
 /**

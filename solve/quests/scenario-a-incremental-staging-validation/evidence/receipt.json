@@ -1,0 +1,53 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-a-incremental-staging-validation",
+  "status": "pass",
+  "testFileDigests": {
+    "test/partition/scenario-a-incremental-staging-validation.test.js": "a91187ed3e6bfb1b3bd8927c97c3be3b3ed8ab8c56974822e37509a43995516c"
+  },
+  "generatedAt": "2026-12-01T06:53:29.872Z",
+  "receipts": [
+    {
+      "id": "actual-stage-prepare-apply-execution-census",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^actual-stage-prepare-apply-execution-census: .*$\" test/partition/scenario-a-incremental-staging-validation.test.js",
+      "detail": "Counts real better-sqlite3 Statement executions across staging, PREPARE dry run, and COMMIT apply; verifies fastReplayedOperations fidelity against observed compiled runs and reports staged-SQL AST re-parse counts for A1.",
+      "testFile": "test/partition/scenario-a-incremental-staging-validation.test.js"
+    },
+    {
+      "id": "nonquadratic-or-measured-replay-reduction",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^nonquadratic-or-measured-replay-reduction: .*$\" test/partition/scenario-a-incremental-staging-validation.test.js",
+      "detail": "Proves staging SQLite executions stay linear (<= 2N + c) for N=10 disjoint stock updates and read+update loops with interleaved disjoint commits.",
+      "testFile": "test/partition/scenario-a-incremental-staging-validation.test.js"
+    },
+    {
+      "id": "dependent-and-disjoint-read-own-writes",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^dependent-and-disjoint-read-own-writes: .*$\" test/partition/scenario-a-incremental-staging-validation.test.js",
+      "detail": "Preserves read-your-own-writes on dependent rows and advances lastValidatedGeneration after successful replayed reads.",
+      "testFile": "test/partition/scenario-a-incremental-staging-validation.test.js"
+    },
+    {
+      "id": "schema-generation-and-replay-divergence",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^schema-generation-and-replay-divergence: .*$\" test/partition/scenario-a-incremental-staging-validation.test.js",
+      "detail": "Interleaved conflicting commits, schema changes, and unscoped commits force canonical full replay and preserve STALE_READ and REPLAY_DIVERGED.",
+      "testFile": "test/partition/scenario-a-incremental-staging-validation.test.js"
+    },
+    {
+      "id": "bounded-resource-and-recovery-proof",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test-reporter=tap --test-name-pattern=\"^bounded-resource-and-recovery-proof: .*$\" test/partition/scenario-a-incremental-staging-validation.test.js",
+      "detail": "Bounded generation history eviction falls back to full replay, staging replay bounds hold, and file-backed SQLite reopen commits linearly.",
+      "testFile": "test/partition/scenario-a-incremental-staging-validation.test.js"
+    },
+    {
+      "id": "independent-staging-review",
+      "passed": true,
+      "command": "node scripts/quest-evidence/scenario-a-incremental-staging-validation.js --check-verification",
+      "detail": "An approving subagent verification newer than the last attempt, read through the solve store owner.",
+      "testFile": null
+    }
+  ]
+}
