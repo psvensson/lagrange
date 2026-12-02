@@ -21,11 +21,18 @@ import {
 } from '../../src/node/runtime-service-call-cell-handler.js';
 import {
   CALL_CELL_PARTIAL_KEY_PREFIX,
+  CALL_CELL_ROUTE_CLASSIFICATION,
+  CALL_CELL_ROUTE_ERROR_CODE,
+  createCallRoutingFailure,
+  recordInvocationExecutionStarted,
 } from '../../src/service/call-cell-routing-contract.js';
 import {CallCellInvoker} from '../../src/service/call-cell-invoker.js';
 import {
   CallCellStatementAdapter,
 } from '../../src/service/call-cell-statement-adapter.js';
+import {
+  readInvokerExecutionCustody,
+} from '../../src/service/call-nested-invocation-custody.js';
 import {
   buildKeysetPageCursor,
 } from '../../src/service/call-shard-read-view-cursor.js';
@@ -35,6 +42,7 @@ import {
 import {
   SECURITY_CONTEXT,
   createTwoNodeCluster,
+  makeInvokerFixture,
 } from './call-cell-authority-custody-fixture.js';
 
 function makeMinimalCoordinator() {
@@ -470,4 +478,307 @@ test('R-B2: 2-page paged Call Cell invokes distinct nested children on both ' +
     HOST_CALL_ERROR_CODE.RECURSION_REFUSED,
     'root paged shard refuses call exceeding conserved cross-page budget',
   );
+});
+
+test('R-B3: multi-shard demand activation retries cold HOST_CELL_UNAVAILABLE ' +
+  'after a sibling shard ran, without re-running sibling or hiding ' +
+  'invocationExecutionStarted on timeout', async () => {
+  let p1Runs = 0;
+  let p2Attempts = 0;
+  const multiActivation = makeInvokerFixture({
+    activationWaitMs: 2000,
+    maxConcurrentShardRuns: 1,
+    shards: [
+      {partitionId: 'p1'},
+      {partitionId: 'p2'},
+    ],
+    adapterInvoke: async (req) => {
+      if (req.exportName === 'reduce') {
+        return {componentResult: '{"multiActivated":true}', replicaId: 'rep-1'};
+      }
+      if (req.partitionId === 'p1') {
+        p1Runs += 1;
+        return {
+          componentResult: '{"done":true}',
+          partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}p1`, partial: '1'}],
+          replicaId: 'rep-1',
+        };
+      }
+      p2Attempts += 1;
+      if (p2Attempts === 1) {
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+          'cold host node-p2 needs activation',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+        );
+      }
+      return {
+        componentResult: '{"done":true}',
+        partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}p2`, partial: '2'}],
+        replicaId: 'rep-2',
+      };
+    },
+  });
+  const multiRes = await multiActivation.invoker.invoke({
+    argumentsJson: '{}',
+    name: 'op-a',
+    securityContext: SECURITY_CONTEXT,
+  });
+  assert.equal(multiRes, '{"multiActivated":true}');
+  assert.equal(p1Runs, 1, 'shard 1 must run exactly once');
+  assert.equal(p2Attempts, 2, 'cold shard 2 activates after sibling shard 1 ran');
+  assert.equal(multiActivation.leasesPublished.length, 1);
+  assert.equal(multiActivation.leasesPublished[0].hostNodeId, 'node-p2');
+
+  let expiredP2Attempts = 0;
+  const timedOutActivation = makeInvokerFixture({
+    activationWaitMs: 5,
+    maxConcurrentShardRuns: 1,
+    shards: [
+      {partitionId: 'p1'},
+      {partitionId: 'p2'},
+    ],
+    adapterInvoke: async (req) => {
+      if (req.partitionId === 'p1') {
+        return {
+          componentResult: '{"done":true}',
+          partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}p1`, partial: '1'}],
+          replicaId: 'rep-1',
+        };
+      }
+      expiredP2Attempts += 1;
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+        'node-p2 never activated',
+        {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+      );
+    },
+  });
+  await assert.rejects(
+    () => timedOutActivation.invoker.invoke({
+      argumentsJson: '{}',
+      name: 'op-a',
+      securityContext: SECURITY_CONTEXT,
+    }),
+    (err) => {
+      assert.equal(err.code, CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE);
+      assert.equal(err.invocationExecutionStarted, true,
+        'failed activation after sibling ran must surface invocationExecutionStarted=true');
+      return true;
+    },
+  );
+  assert.ok(expiredP2Attempts >= 1);
+  assert.ok(timedOutActivation.leasesPublished.length >= 1);
+
+  // Concurrent sibling failure aborts cold shard's HOST_CELL_UNAVAILABLE
+  // activation wait immediately instead of polling until activationWaitMs (30s)
+  // or launching fresh guest work for an already-doomed invocation.
+  let concurrentP2Attempts = 0;
+  let concurrentP2Executed = false;
+  let releaseShard1Failure = null;
+  const shard2PublishedLease = new Promise((resolve) => {
+    releaseShard1Failure = resolve;
+  });
+  const startedAt = Date.now();
+  const concurrentFailFixture = makeInvokerFixture({
+    activationLeases: {
+      publishActivationLease: async () => {
+        releaseShard1Failure();
+      },
+    },
+    activationRetryIntervalMs: 50,
+    activationWaitMs: 30000,
+    maxConcurrentShardRuns: 2,
+    shards: [
+      {partitionId: 'p1'},
+      {partitionId: 'p2'},
+    ],
+    adapterInvoke: async (req) => {
+      if (req.partitionId === 'p1') {
+        await shard2PublishedLease;
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED,
+          'shard 1 failed mid-execution',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL, invoked: true},
+        );
+      }
+      concurrentP2Attempts += 1;
+      if (concurrentP2Attempts === 1) {
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+          'cold host node-p2',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+        );
+      }
+      concurrentP2Executed = true;
+      return {
+        componentResult: '{"done":true}',
+        partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}p2`, partial: '2'}],
+        replicaId: 'rep-2',
+      };
+    },
+  });
+  await assert.rejects(
+    () => concurrentFailFixture.invoker.invoke({
+      argumentsJson: '{}',
+      name: 'op-a',
+      securityContext: SECURITY_CONTEXT,
+    }),
+    (err) => err.code === CALL_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED &&
+      err.invocationExecutionStarted === true,
+  );
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(concurrentP2Attempts, 1,
+    'cold shard 2 must not re-attempt activation after concurrent shard 1 failed');
+  assert.equal(concurrentP2Executed, false,
+    'cold shard 2 must never execute guest code for an already-failed invocation');
+  assert.ok(elapsedMs < 5000,
+    `failed concurrent sibling must stop activation wait promptly (took ${elapsedMs}ms)`);
+});
+
+test('R-B3b: paged Page 0 activates cleanly while Page 1 and non-retryable ' +
+  'HOST_CELL_UNAVAILABLE refuse with zero retries and zero leases', async () => {
+  // Paged shard activation boundary: Page 0 on a cold host activates cleanly,
+  // whereas Page 1 HOST_CELL_UNAVAILABLE (after Page 0 pinned the reduce lease)
+  // refuses immediately with 0 retries, 0 leases, and invocationExecutionStarted=true.
+  let page0Attempts = 0;
+  let page1Attempts = 0;
+  const page0ActivateFixture = makeInvokerFixture({
+    activationWaitMs: 2000,
+    pagedExecution: true,
+    shards: [{partitionId: 'p1'}],
+    adapterInvoke: async (req) => {
+      if (req.exportName === 'reduce') {
+        return {componentResult: '{"pagedActivated":true}', replicaId: 'rep-1'};
+      }
+      if (req.pageRequest?.pageIndex === 0) {
+        page0Attempts += 1;
+        if (page0Attempts === 1) {
+          throw createCallRoutingFailure(
+            CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+            'cold host before page 0',
+            {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+          );
+        }
+        return {
+          componentResult: JSON.stringify({
+            __lagrangePagedOutcome: 'stepped',
+            stateJson: '{"pageIndex":0}',
+          }),
+          delegationUsage: {consumedCalls: 1, consumedPartialBytes: 10},
+          pageMeta: {
+            hasMore: true,
+            inputDigest: 'd1',
+            keyColumns: ['id'],
+            nextCursor: buildKeysetPageCursor({
+              keyColumns: ['id'],
+              lastKeyTuple: [1],
+              pageIndex: 0,
+              readViewId: 'rv-1',
+            }),
+            pageBytes: 16,
+            readViewId: 'rv-1',
+            rowCount: 1,
+          },
+          partials: [],
+          replicaId: 'rep-1',
+        };
+      }
+      page1Attempts += 1;
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+        'replica lost mid-shard before page 1',
+        {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+      );
+    },
+  });
+  const pagedInvokeRequest = {
+    argumentsJson: '{}',
+    callCellDelegation: {
+      ancestorSignatures: [],
+      delegated: true,
+      maxConcurrentChildren: 2,
+      maxNestedDepth: 4,
+      nestedCallBudget: 3,
+      remainingPartialBytes: 100,
+    },
+    name: 'op-a',
+    pagedExecution: true,
+    securityContext: SECURITY_CONTEXT,
+  };
+  await assert.rejects(
+    () => page0ActivateFixture.invoker.invoke(pagedInvokeRequest),
+    (err) => err.code === CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE &&
+      err.invocationExecutionStarted === true,
+  );
+  assert.deepEqual(
+    readInvokerExecutionCustody(pagedInvokeRequest)?.delegationUsage,
+    {consumedCalls: 1, consumedPartialBytes: 10},
+    'Page 0 consumed calls/bytes are conserved when Page 1 refuses pre-execution',
+  );
+  assert.equal(page0Attempts, 2, 'cold Page 0 activates cleanly');
+  assert.equal(page1Attempts, 1, 'mid-shard Page 1 refuses with zero retries');
+  assert.equal(page0ActivateFixture.leasesPublished.length, 1,
+    'only Page 0 published an activation lease; Page 1 published zero');
+
+  // HOST_CELL_UNAVAILABLE refuses with 0 retries and 0 leases when execution
+  // non-occurrence is unproven or caller signal is aborted.
+  const hostUnavailableNoRetryCases = [
+    ['invoked=true', () => createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE, 'after invoke',
+      {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE, invoked: true},
+    )],
+    ['invocationExecutionStarted=true', () => recordInvocationExecutionStarted(
+      createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE, 'started',
+        {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+      ),
+    )],
+    ['AMBIGUOUS', () => createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE, 'ambiguous',
+      {classification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS},
+    )],
+    ['TERMINAL', () => createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE, 'terminal',
+      {classification: CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL},
+    )],
+  ];
+  for (const [label, makeErr] of hostUnavailableNoRetryCases) {
+    let tries = 0;
+    const fx = makeInvokerFixture({
+      adapterInvoke: async () => {
+        tries += 1;
+        throw makeErr();
+      },
+    });
+    await assert.rejects(() => fx.invoker.invoke({
+      argumentsJson: '{}', name: 'op-a', securityContext: SECURITY_CONTEXT,
+    }));
+    assert.equal(tries, 1, `HOST_CELL_UNAVAILABLE (${label}): 0 retries`);
+    assert.equal(fx.leasesPublished.length, 0,
+      `HOST_CELL_UNAVAILABLE (${label}): 0 activation leases`);
+  }
+  const abortCtrl = new AbortController();
+  let abortedTries = 0;
+  const abortedFx = makeInvokerFixture({
+    adapterInvoke: async () => {
+      abortedTries += 1;
+      abortCtrl.abort(createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED, 'cancelled',
+      ));
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE, 'cold',
+        {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+      );
+    },
+  });
+  await assert.rejects(() => abortedFx.invoker.invoke({
+    argumentsJson: '{}',
+    name: 'op-a',
+    securityContext: SECURITY_CONTEXT,
+    signal: abortCtrl.signal,
+  }));
+  assert.equal(abortedTries, 1, 'HOST_CELL_UNAVAILABLE (aborted): 0 retries');
+  assert.equal(abortedFx.leasesPublished.length, 0,
+    'HOST_CELL_UNAVAILABLE (aborted): 0 activation leases');
 });

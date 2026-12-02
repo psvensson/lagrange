@@ -15,7 +15,7 @@ documentClass: generated
 - [managed-timers.js](managed-timers.js) - Teardown-registered timers for tests. (importers: many)
 - [port-allocator-constants.js](port-allocator-constants.js) - Constants for the test port allocator. (importers: one)
 - [port-allocator.js](port-allocator.js) - Centralized port allocator for tests. (importers: hub)
-- [probe-guard.js](probe-guard.js) - R27: a probe measures, it never acts. (importers: many)
+- [probe-guard.js](probe-guard.js) - R27: a probe measures, it never acts. (importers: hub)
 - [run-entrypoint.js](run-entrypoint.js) - Run a JS entrypoint in a worker thread and capture stdout/stderr. (importers: few)
 - [tap.js](tap.js) - Shared tap exports for repository tests. (importers: hub)
 - [test-timeout-constants.js](test-timeout-constants.js) - Test timeout constants in milliseconds. (importers: one)

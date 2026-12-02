@@ -9,6 +9,7 @@ documentClass: generated
 
 - [budget-timeout-accounting-helpers.js](budget-timeout-accounting-helpers.js) - No leading comment; first export: budgetRatio. (importers: one)
 - [budget-timeout-accounting.js](budget-timeout-accounting.js) - No leading comment; first export: accountBudgets. (importers: few)
+- [call-cell-telemetry.js](call-cell-telemetry.js) - Per-call cost attribution telemetry owner for Call Cell invocations and replicated reduce coordination (quest... (importers: few)
 - [causal-analysis-schema.js](causal-analysis-schema.js) - No leading comment; first export: ABSENT_VALUE. (importers: many)
 - [causal-graph-builder.js](causal-graph-builder.js) - No leading comment; first export: buildCausalGraph. (importers: few)
 - [comparative-efficiency-opportunity-calculator.js](comparative-efficiency-opportunity-calculator.js) - No leading comment; first export: OPPORTUNITY_CALCULATOR_EVIDENCE_CLASS. (importers: few)

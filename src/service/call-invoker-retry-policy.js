@@ -81,11 +81,16 @@ function sleepAbortable(delayMs, signal) {
   });
 }
 
-function isRetryablePreExecutionFailure(error, executionEvidence, signal) {
+function isShardFailurePreExecutionRetryable(error, executionEvidence, signal) {
   return callFailureProvesNoExecution(error) === true &&
     error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE &&
-    !executionEvidence?.started &&
+    !executionEvidence?.failed &&
     !signal?.aborted;
+}
+
+function isRetryablePreExecutionFailure(error, executionEvidence, signal) {
+  return isShardFailurePreExecutionRetryable(error, executionEvidence, signal) &&
+    !executionEvidence?.started;
 }
 
 function canRetryPreExecutionRouteUnavailable(error, context) {
@@ -102,11 +107,22 @@ function canRetryPreExecutionRouteUnavailable(error, context) {
     nowMs + context.retryIntervalMs <= context.activationDeadline;
 }
 
+// Demand-driven host-Cell activation (`HOST_CELL_UNAVAILABLE`) retries this
+// cold shard host independently of sibling shards that already ran on other
+// nodes: `callFailureProvesNoExecution(error)` proves this shard never entered
+// its component, and retrying this shard never re-executes sibling shards.
+// Mid-shard paged turns (`pageIndex > 0`) and invocations where a concurrent
+// sibling shard has already failed (`executionEvidence.failed`) refuse
+// activation immediately so a pinned reduce lease or doomed invocation never
+// waits or launches fresh guest work.
 function canRetryHostCellActivation(error, context) {
   if (error?.code !== CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE) {
     return false;
   }
-  if (!isRetryablePreExecutionFailure(
+  if (Number.isInteger(context.pageIndex) && context.pageIndex > 0) {
+    return false;
+  }
+  if (!isShardFailurePreExecutionRetryable(
     error, context.executionEvidence, context.signal,
   )) {
     return false;
@@ -178,7 +194,7 @@ function buildShardDispatchPayload(request, defaultCallCell, executionEvidence) 
     bindingVersionId: request.resolution.bindingVersionId,
     callCell: request.callCell || defaultCallCell,
     callerServiceId: request.callerServiceId,
-    canRetry: () => !executionEvidence?.started,
+    canRetry: () => !executionEvidence?.started && !executionEvidence?.failed,
     deadlineMs: request.deadlineMs,
     exportName: RUN_EXPORT,
     hostNodeId: hostTopology?.hostNodeId,
@@ -239,7 +255,7 @@ async function handleShardDispatchFailure(
   })) {
     loopState.routeRetries += 1;
     await sleepAbortable(retryMs, request.signal);
-    if (executionEvidence?.started) throw error;
+    if (executionEvidence?.started || executionEvidence?.failed) throw error;
     assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
     return;
   }
@@ -247,10 +263,11 @@ async function handleShardDispatchFailure(
     activationLeases: deps.activationLeases,
     executionEvidence,
     hostNodeId: request.shard.hostTopology?.hostNodeId,
+    pageIndex: request.pageRequest?.pageIndex,
     signal: request.signal,
   })) {
     await waitActivationLeaseOrThrow(error, request, loopState, deps);
-    if (executionEvidence?.started) throw error;
+    if (executionEvidence?.failed) throw error;
     assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
     return;
   }

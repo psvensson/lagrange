@@ -230,11 +230,6 @@ class WasmComponentDriver extends RuntimeDriver {
       resolveRequestCallBridgeCompletion(bridgeInvoke, lifecycle);
   }
 
-  completeInvocation(invocationId) {
-    return completeRequestCallSafely(
-      this._completeRequestCallInvocation, invocationId, false);
-  }
-
   requiresRuntimeReconciliation(definition) {
     return isRequestCellDefinition(definition);
   }

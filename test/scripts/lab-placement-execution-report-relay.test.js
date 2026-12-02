@@ -10,13 +10,13 @@
  */
 
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
+import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {PROOF_CHECKOUT_GENERATORS} from '../../scripts/checks/proof-checkout-preparation.js';
 import {
@@ -47,7 +47,7 @@ const IMPORT_GRAPH_PRODUCER = PROOF_CHECKOUT_GENERATORS[0].producer;
 const PRODUCER_STUB = 'process.exit(0);\n';
 
 function git(cwd, ...args) {
-  const result = spawnSync('git', args, {cwd, encoding: 'utf8', env: gitProcessEnvironment()});
+  const result = spawnGit(args, {cwd, encoding: 'utf8', env: gitProcessEnvironment()});
   if (result.status !== 0) {
     throw new Error(`git ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
   }
@@ -89,6 +89,10 @@ function createRelayFixture(t) {
   const env = gitProcessEnvironment();
   delete env.NODE_TEST_CONTEXT;
   delete env[EXECUTION_SECTIONS_ENV];
+  delete env.LAGRANGE_PLACEMENT;
+  delete env.LAGRANGE_PLACEMENT_FILES;
+  delete env.LAGRANGE_PLACEMENT_COMMIT;
+  delete env.LAGRANGE_SOLVER_LANDING;
   env.LAB_LOCK_DIR = labLockDir;
 
   const machine = {

@@ -385,6 +385,9 @@ class CallCellInvoker {
         reduceCoordinator: this._reduceCoordinator, request, telemetry,
       });
       return outcome.slotId;
+    } catch (error) {
+      executionEvidence.failed = true;
+      throw error;
     } finally {
       releasePagedShardLease(
         delegationPool, lease, tracker, callFailureProvesNoExecution,
@@ -440,6 +443,7 @@ class CallCellInvoker {
       return request.slotId;
     } catch (error) {
       executionProvenAbsent = callFailureProvesNoExecution(error);
+      executionEvidence.failed = true;
       if (!executionProvenAbsent) executionEvidence.started = true;
       if (error?.delegationUsage !== undefined) {
         shardUsage = error.delegationUsage;
@@ -467,7 +471,7 @@ class CallCellInvoker {
       selectedPartitionCount: 0,
       shardDispatchMs: 0,
     };
-    const executionEvidence = {shardTraces: [], started: false};
+    const executionEvidence = {failed: false, shardTraces: [], started: false};
     try {
       return await executeWithDirectCallReplay({
         executionEvidence,
