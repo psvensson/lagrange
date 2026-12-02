@@ -13,7 +13,6 @@
  */
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
-import process from 'node:process';
 
 import {
   BENCHMARK_OPERATION_FAMILY,
@@ -68,13 +67,7 @@ import {
   describeScenarioBWorkloadIdentity,
 } from './scenario-b-run.js';
 import {
-  CAMPAIGN_SPEND_PREFLIGHT_SCHEMA,
-  CAMPAIGN_SPEND_REFUSAL,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
-  SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
-  SEVEN_NODE_BUDGET_REFUSAL,
-  SEVEN_NODE_CAMPAIGN_STAGE,
-  SPEND_LEDGER_SCHEMA,
   VM_PROVISIONING_MODE,
   buildCampaignSpendPreflight,
   buildSevenNodeCampaignBudgetPreflight,
@@ -865,7 +858,22 @@ function readRunnerSpendJson(filePath, label, deploymentFailure) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
-function enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure}) {
+function buildRunnerRuntimeContext(opts, manifest, gitCommit) {
+  const candidate = gitCommit ? {
+    productCommitSha: opts.lagrangeRevision || manifest.plan?.product?.gitCommit || gitCommit,
+    harnessCommitSha: gitCommit,
+    artifactIdentity: opts.lagrangeImage,
+  } : undefined;
+  return {
+    project: opts.gcpProject || undefined,
+    account: opts.gcpAccount || undefined,
+    zone: opts.gcpZone || undefined,
+    clusterPrefix: opts.clusterPrefix || undefined,
+    ...(candidate ? {candidate} : {}),
+  };
+}
+
+function enforceRunnerGcpSpendAdmission({opts, manifest, gitCommit = null, deploymentFailure}) {
   const approval = readRunnerSpendJson(
     opts.spendApprovalFile, 'GCP_SPEND_APPROVAL_FILE', deploymentFailure,
   );
@@ -887,13 +895,8 @@ function enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure}) {
     plan,
     approval,
     quota,
-    runtimeContext: {
-      project: opts.gcpProject || undefined,
-      account: opts.gcpAccount || undefined,
-      zone: opts.gcpZone || undefined,
-      clusterPrefix: opts.clusterPrefix || undefined,
-    },
-    nowMs: process.env.GCP_SPEND_NOW_MS ? Number(process.env.GCP_SPEND_NOW_MS) : Date.now(),
+    runtimeContext: buildRunnerRuntimeContext(opts, manifest, gitCommit),
+    nowMs: Date.now(),
   });
   if (!decision.admitted) {
     throw deploymentFailure(decision.refusalCode, decision.reason, {
@@ -905,8 +908,6 @@ function enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure}) {
 }
 
 export {
-  CAMPAIGN_SPEND_PREFLIGHT_SCHEMA,
-  CAMPAIGN_SPEND_REFUSAL,
   COMPARATIVE_CAPACITY_PROFILE,
   COMPARATIVE_PROFILES_BY_ID,
   COMPARATIVE_RESEARCH_PROFILE,
@@ -914,11 +915,7 @@ export {
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
   COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
-  SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
-  SEVEN_NODE_BUDGET_REFUSAL,
-  SEVEN_NODE_CAMPAIGN_STAGE,
   SPEND_CUSTODY_VALUE_FLAGS,
-  SPEND_LEDGER_SCHEMA,
   STRATEGY_TRANSITION_KIND,
   VM_PROVISIONING_MODE,
   buildCampaignSpendPreflight,

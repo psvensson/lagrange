@@ -179,6 +179,9 @@ function buildSpendCustodyEnv(dir, envOverrides = {}) {
     manifest,
     project,
     zone,
+    machineType: envOverrides.MACHINE_TYPE ?? 'e2-standard-4',
+    bootDiskSize: envOverrides.BOOT_DISK_SIZE ?? '50GB',
+    bootDiskType: envOverrides.BOOT_DISK_TYPE ?? 'pd-ssd',
     clusterPrefix,
     campaignAllocationId: `${manifest.campaignId}:${clusterPrefix}`,
     candidate: TEST_CANDIDATE,
@@ -729,7 +732,7 @@ test('R4 eight-VM provision-gcp.sh and budget preflight consume the shared gcp-v
     candidate: TEST_CANDIDATE,
   });
   assert.deepEqual(
-    plan.providerLifetimeContract.gcloudArgs,
+    plan.providerLifetimeContract.providerLifetimeFlags,
     gcpVmLifetimeGcloudArgs(
       plan.providerLifetimeContract.vmMaxRunDurationSeconds,
       'VM_MAX_RUN_DURATION_SECONDS',

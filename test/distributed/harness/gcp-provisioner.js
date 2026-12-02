@@ -471,6 +471,7 @@ class GCPProvisioner {
       approval: spendCustody.approval,
       quota: spendCustody.quota,
       runtimeContext: {
+        requireVmCreateSpec: true,
         project: this._project,
         account: spendCustody.account,
         zone: this._zone,
@@ -478,6 +479,11 @@ class GCPProvisioner {
         campaignAllocationId: this._campaignAllocationId,
         stageId: spendCustody.stageId,
         candidate: spendCustody.candidate,
+        machineType: this._machineType,
+        bootDiskSizeGb: DISK_SIZE_GB,
+        bootDiskType: DISK_TYPE,
+        vmCount: this._vmCount,
+        vmMaxRunDurationSeconds: this._lifetime.scheduling.maxRunDuration.seconds,
       },
       nowMs: spendCustody.nowMs,
     });
@@ -485,26 +491,6 @@ class GCPProvisioner {
       throw Object.assign(
         new Error(`${decision.refusalCode}: ${decision.reason}`),
         {code: decision.refusalCode, decision},
-      );
-    }
-    const plannedVms = decision.recomputedPlan.topology.totalClusterVmCount;
-    const plannedLifetime =
-      decision.recomputedPlan.providerLifetimeContract.vmMaxRunDurationSeconds;
-    const actualLifetime = this._lifetime.scheduling.maxRunDuration.seconds;
-    if (this._vmCount !== plannedVms || actualLifetime !== plannedLifetime) {
-      reconcileCampaignSpendAllocation({
-        ledgerPath: spendCustody.ledgerPath,
-        reservationId: decision.reservation.reservationId,
-        outcome: 'provisioner-plan-mismatch-aborted',
-        cleanupVerified: true,
-        note: `vmCount=${this._vmCount} (planned ${plannedVms}), lifetime=${actualLifetime} (planned ${plannedLifetime})`,
-      });
-      throw Object.assign(
-        new Error(
-          'refused_plan_integrity_mismatch: provisioner vmCount/lifetime does not match ' +
-          'approved spend plan',
-        ),
-        {code: 'refused_plan_integrity_mismatch'},
       );
     }
     this._spendReservation = {
@@ -545,40 +531,47 @@ class GCPProvisioner {
   }
 
   async provision(options = {}) {
-    this._admitAndReserveSpend(options.spendCustody ?? this._spendCustody);
-    // Validate machine type pricing up front so unpriced machine types fail closed.
+    // Validate machine type pricing up front BEFORE reserving spend so unpriced
+    // machine types fail closed without burning an attempt or reservation.
     resolveMachineTypeOnDemandUsdPerHour(this._machineType, this._onDemandUsdPerHour);
+    this._admitAndReserveSpend(options.spendCustody ?? this._spendCustody);
 
-    this._pulumiDeps = await loadPulumiDeps();
-    const {pulumi} = this._pulumiDeps;
-    this._configureLocalBackend();
+    let result;
+    try {
+      this._pulumiDeps = await loadPulumiDeps();
+      const {pulumi} = this._pulumiDeps;
+      this._configureLocalBackend();
 
-    // Ephemeral PKI for this provisioning run, in a 0700 temp dir.
-    this._certDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'lagrange-gcp-docker-tls-'));
-    fs.chmodSync(this._certDir, 0o700);
-    this._generateCa();
+      // Ephemeral PKI for this provisioning run, in a 0700 temp dir.
+      this._certDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'lagrange-gcp-docker-tls-'));
+      fs.chmodSync(this._certDir, 0o700);
+      this._generateCa();
 
-    const project = this._project;
-    const zone = this._zone;
-    const program = harnessStackProgram(this._pulumiDeps, {
-      project,
-      zone,
-      machineType: this._machineType,
-      vmCount: this._vmCount,
-      preemptible: this._preemptible,
-      lifetime: this._lifetime,
-      dockerSourceRanges: this._runnerSourceRanges(),
-      clusterPrefix: this._clusterPrefix,
-    });
+      const project = this._project;
+      const zone = this._zone;
+      const program = harnessStackProgram(this._pulumiDeps, {
+        project,
+        zone,
+        machineType: this._machineType,
+        vmCount: this._vmCount,
+        preemptible: this._preemptible,
+        lifetime: this._lifetime,
+        dockerSourceRanges: this._runnerSourceRanges(),
+        clusterPrefix: this._clusterPrefix,
+      });
 
-    const stack = await pulumi.automation.LocalWorkspace.createOrSelectStack({
-      stackName: this._stackName,
-      projectName: STACK_PROJECT_NAME,
-      program,
-    });
+      const stack = await pulumi.automation.LocalWorkspace.createOrSelectStack({
+        stackName: this._stackName,
+        projectName: STACK_PROJECT_NAME,
+        program,
+      });
 
-    const result = await this._updateStack(stack, project, zone);
+      result = await this._updateStack(stack, project, zone);
+    } catch (err) {
+      await this._cleanupAfterProvisionFailure(err);
+      throw err;
+    }
 
     const ips = result.outputs.externalIps.value;
     const internalIps = result.outputs.internalIps.value;
@@ -895,5 +888,4 @@ export {
   GCPProvisioner,
   harnessImageSource,
   harnessStackProgram,
-  resolveMachineTypeOnDemandUsdPerHour,
 };

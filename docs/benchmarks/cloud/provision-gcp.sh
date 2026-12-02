@@ -102,6 +102,9 @@ IMAGE_PROJECT="${IMAGE_PROJECT:-${DEFAULT_IMAGE_PROJECT}}"
 ZONE="${ZONE:-us-central1-a}"
 MACHINE_TYPE="${MACHINE_TYPE:-e2-standard-4}"
 CLUSTER_PREFIX="${CLUSTER_PREFIX:-lagrange-bench}"
+if [[ ! "${CLUSTER_PREFIX}" =~ ^[a-z][-a-z0-9]*$ ]]; then
+  usage "CLUSTER_PREFIX must match ^[a-z][-a-z0-9]*$, got '${CLUSTER_PREFIX}'"
+fi
 NETWORK="${NETWORK:-default}"
 BOOT_DISK_SIZE="${BOOT_DISK_SIZE:-50GB}"
 BOOT_DISK_TYPE="${BOOT_DISK_TYPE:-pd-ssd}"
@@ -186,7 +189,7 @@ cleanup_created_prefix() {
   local remaining=""
   if present="$(campaign_instances 2>/dev/null)"; then
     for node in "${NODES[@]}"; do
-      if printf '%s\n' "${present}" | grep -qx "${node}"; then
+      if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
         if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
           echo "[gcp] partial-create cleanup: deleted VM ${node}" >&2
         else
@@ -231,7 +234,7 @@ if [ "${1:-}" = "--teardown" ]; then
     fail "could not ask which VMs of ${CLUSTER_PREFIX} exist in ${PROJECT_ID}/${ZONE}; nothing was deleted; ${NODES[*]} may still be billed"
   failed=()
   for node in "${NODES[@]}"; do
-    if printf '%s\n' "${present}" | grep -qx "${node}"; then
+    if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
       if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
         echo "[gcp] deleted VM ${node}"
       else
@@ -257,7 +260,9 @@ if [ "${1:-}" = "--teardown" ]; then
     failed+=("firewall rule ${FIREWALL_RULE} (could not ask whether it exists)")
   fi
   if remaining="$(campaign_instances)"; then
-    for node in ${remaining}; do failed+=("VM ${node} (still present)"); done
+    while IFS= read -r node; do
+      [ -n "${node}" ] && failed+=("VM ${node} (still present)")
+    done <<< "${remaining}"
   else
     failed+=("VMs ${NODES[*]} (could not confirm they are gone)")
   fi
@@ -296,10 +301,6 @@ done
 
 print_account
 
-ADMIT_EXTRA_ARGS=()
-if [ -n "${GCP_SPEND_NOW_MS:-}" ]; then
-  ADMIT_EXTRA_ARGS+=(--now-ms "${GCP_SPEND_NOW_MS}")
-fi
 SPEND_RESERVATION_ID="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
   --admit \
   --print-reservation-id \
@@ -312,9 +313,11 @@ SPEND_RESERVATION_ID="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admis
   --account "${ACTIVE_ACCOUNT}" \
   --zone "${ZONE}" \
   --cluster-prefix "${CLUSTER_PREFIX}" \
+  --machine-type "${MACHINE_TYPE}" \
+  --boot-disk-size "${BOOT_DISK_SIZE}" \
+  --boot-disk-type "${BOOT_DISK_TYPE}" \
   --vm-count "${CLUSTER_VM_COUNT}" \
-  --vm-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
-  "${ADMIT_EXTRA_ARGS[@]}")" || exit
+  --vm-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}")" || exit
 
 echo "[gcp] spend custody admitted: reservation ${SPEND_RESERVATION_ID}"
 echo "[gcp] project ${PROJECT_ID}, zone ${ZONE}, machine type ${MACHINE_TYPE}, prefix ${CLUSTER_PREFIX}, network ${NETWORK}"
@@ -336,17 +339,21 @@ fi
 
 TMP_META=""
 CREATE_IN_PROGRESS=1
+CLEANUP_DONE=0
 on_create_exit() {
   local status=$?
-  if [ "${CREATE_IN_PROGRESS}" -eq 1 ]; then
-    cleanup_created_prefix
-  fi
-  if [ -n "${TMP_META}" ]; then
-    rm -f "${TMP_META}"
+  if [ "${CLEANUP_DONE}" -eq 0 ]; then
+    CLEANUP_DONE=1
+    if [ "${CREATE_IN_PROGRESS}" -eq 1 ]; then
+      cleanup_created_prefix
+    fi
+    if [ -n "${TMP_META}" ]; then
+      rm -f "${TMP_META}"
+    fi
   fi
   exit "${status}"
 }
-trap on_create_exit EXIT
+trap on_create_exit EXIT INT TERM
 
 echo "[gcp] Creating internal benchmark firewall rule ${FIREWALL_RULE} in ${PROJECT_ID}..."
 gcloud compute firewall-rules create "${FIREWALL_RULE}" \

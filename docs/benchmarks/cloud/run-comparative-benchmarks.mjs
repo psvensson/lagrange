@@ -600,13 +600,13 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
 // check for, placed and verified on its hosts. The harness commit is the
 // controller's HEAD (the commit the campaign records), pushed over the same ssh.
 async function provisionGcpHosts({opts, manifest, dataHostCount}) {
-  enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure});
   const hosts = gcpHosts(opts, dataHostCount);
   if (manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
     opts.lagrangeImage = resolveLagrangeContainerImage(opts);
   }
   // The same harness identity the campaign records (awaited, as runCampaign does).
   const {gitCommit} = await harnessIdentity(manifest);
+  enforceRunnerGcpSpendAdmission({opts, manifest, gitCommit, deploymentFailure});
   const plan = comparativeProvisioningPlan({targets: manifest.targets,
     lagrangeImage: opts.lagrangeImage, harnessCommit: gitCommit,
     referenceClientLock: readReferenceClientLock(REPO_ROOT, gitCommit),
@@ -717,15 +717,11 @@ function buildMainManifest(opts, product) {
 }
 
 async function runLiveCampaignForTarget({opts, manifest, dataHostCount}) {
-  if (opts.executionTarget === TARGET.LAB) {
-    return runLabCampaign({opts, manifest, dataHostCount});
-  }
-  enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure});
+  if (opts.executionTarget === TARGET.LAB) return runLabCampaign({opts, manifest, dataHostCount});
+  const {gitCommit} = await harnessIdentity(manifest);
+  enforceRunnerGcpSpendAdmission({opts, manifest, gitCommit, deploymentFailure});
   return runCampaign({
-    opts,
-    manifest,
-    hosts: gcpHosts(opts, dataHostCount),
-    physicalExtras: {},
+    opts, manifest, hosts: gcpHosts(opts, dataHostCount), physicalExtras: {},
   });
 }
 

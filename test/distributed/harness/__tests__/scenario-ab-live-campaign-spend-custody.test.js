@@ -76,6 +76,7 @@ import {
   teardownGcpProvisioner,
 } from '../../gcp-run-orchestration.js';
 import {deriveRunMetrics} from '../raw-observation-metrics.js';
+import {deriveAdmittedMeasurementsFromRawObservations} from '../raw-observation-store.js';
 import {
   DEFAULT_US_CENTRAL1_PRICE_TABLE,
   SEVEN_NODE_BUDGET_REFUSAL,
@@ -84,6 +85,7 @@ import {
 import {createHash} from 'node:crypto';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySome = Function.call.bind(Array.prototype.some);
@@ -111,32 +113,34 @@ const VALID_QUOTA = Object.freeze({
 });
 const BASE_NOW_MS = Date.parse('2026-11-30T18:00:00Z');
 
+const FUTURE_EXPIRES_AT = new Date(Date.now() + 3600_000).toISOString();
+const PAST_EXPIRES_AT = new Date(Date.now() - 60_000).toISOString();
+
 const DEFAULT_BUNDLE_OPTIONS = Object.freeze({
   project: 'bench-project',
   account: ACTIVE_ACCOUNT,
   zone: 'europe-north1-a',
+  machineType: 'e2-standard-4',
+  bootDiskSizeGb: 50,
+  bootDiskType: 'pd-ssd',
   clusterPrefix: 'lagrange-ab-01',
   campaignAllocationId: 'alloc-ab-01',
   candidate: CANDIDATE,
   maxAttempts: 1,
   priceTable: undefined,
   vmMaxRunDurationSeconds: undefined,
-  expiresAt: '2026-12-02T18:00:00Z',
+  expiresAt: FUTURE_EXPIRES_AT,
 });
 
 function buildApprovalBundle(options) {
   const {
-    manifest, project, account, zone, clusterPrefix, campaignAllocationId,
-    candidate, maxAttempts, priceTable, vmMaxRunDurationSeconds, expiresAt,
+    manifest, project, account, zone, machineType, bootDiskSizeGb, bootDiskType,
+    clusterPrefix, campaignAllocationId, candidate, maxAttempts, priceTable,
+    vmMaxRunDurationSeconds, expiresAt,
   } = {...DEFAULT_BUNDLE_OPTIONS, ...options};
   const plan = buildCampaignSpendPreflight({
-    manifest,
-    project,
-    zone,
-    clusterPrefix,
-    campaignAllocationId,
-    candidate,
-    maxAttempts,
+    manifest, project, zone, machineType, bootDiskSizeGb, bootDiskType,
+    clusterPrefix, campaignAllocationId, candidate, maxAttempts,
     ...(priceTable ? {priceTable} : {}),
     ...(vmMaxRunDurationSeconds ? {vmMaxRunDurationSeconds} : {}),
   });
@@ -162,13 +166,11 @@ function buildApprovalBundle(options) {
     allowAutomaticBillableRetries: false,
   };
   const runtimeContext = {
-    project,
-    account,
-    zone: plan.zone,
-    clusterPrefix: plan.topology.clusterPrefix,
-    campaignAllocationId: plan.campaignAllocationId,
-    stageId: plan.stageId,
-    candidate,
+    project, account, zone: plan.zone, clusterPrefix: plan.topology.clusterPrefix,
+    campaignAllocationId: plan.campaignAllocationId, stageId: plan.stageId, candidate,
+    machineType: plan.machineType, bootDiskSizeGb: plan.topology.bootDiskSizeGb,
+    bootDiskType: plan.topology.bootDiskType, vmCount: plan.topology.totalClusterVmCount,
+    vmMaxRunDurationSeconds: plan.providerLifetimeContract.vmMaxRunDurationSeconds,
   };
   return {manifest, plan, approval, runtimeContext};
 }
@@ -463,7 +465,53 @@ test('3. file-locked spend ledger blocks repeated, concurrent, restarted invocat
   assert.equal(second.admitted, false);
   assert.equal(second.refusalCode, SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_ATTEMPTS_EXHAUSTED);
 
-  // Concurrent multi-process race on gcp-spend-admission.mjs: EXACTLY ONE succeeds
+  // Finding 3: mutating or deleting approvalId on an exhausted plan/allocation NEVER resets caps!
+  const mutatedId = reserveCampaignSpendAllocation({
+    ledgerPath, ...bundle,
+    approval: {...bundle.approval, approvalId: 'appr-forged-new-id'},
+    quota: VALID_QUOTA, nowMs: BASE_NOW_MS + 3000,
+  });
+  assert.equal(mutatedId.admitted, false);
+  assert.equal(mutatedId.refusalCode, SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_ATTEMPTS_EXHAUSTED);
+  const deletedIdApproval = {...bundle.approval};
+  delete deletedIdApproval.approvalId;
+  const deletedId = reserveCampaignSpendAllocation({
+    ledgerPath, ...bundle, approval: deletedIdApproval,
+    quota: VALID_QUOTA, nowMs: BASE_NOW_MS + 4000,
+  });
+  assert.equal(deletedId.admitted, false);
+  assert.equal(deletedId.refusalCode, SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_ATTEMPTS_EXHAUSTED);
+
+  // Finding 8: stale .lock from a dead PID is automatically broken without wedging the ledger!
+  const staleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-ledger-stale-'));
+  t.after(() => fs.rmSync(staleDir, {recursive: true, force: true}));
+  const staleLedger = path.join(staleDir, 'spend-ledger.json');
+  fs.writeFileSync(`${staleLedger}.lock`, JSON.stringify({pid: 99999999, startedAt: '2026-01-01T00:00:00Z'}));
+  const staleRes = reserveCampaignSpendAllocation({
+    ledgerPath: staleLedger, ...bundle, quota: VALID_QUOTA, nowMs: BASE_NOW_MS,
+  });
+  assert.equal(staleRes.admitted, true);
+
+  // Finding 1 & 8: mismatched machineType/disk/vmCount refuses BEFORE reserving (zero attempt burn!)
+  const preBurnDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-ledger-noburn-'));
+  t.after(() => fs.rmSync(preBurnDir, {recursive: true, force: true}));
+  const preBurnLedger = path.join(preBurnDir, 'spend-ledger.json');
+  const badMachine = reserveCampaignSpendAllocation({
+    ledgerPath: preBurnLedger, ...bundle,
+    runtimeContext: {...bundle.runtimeContext, requireVmCreateSpec: true, machineType: 'c2-standard-16'},
+    quota: VALID_QUOTA, nowMs: BASE_NOW_MS,
+  });
+  assert.equal(badMachine.admitted, false);
+  assert.equal(badMachine.refusalCode, SEVEN_NODE_BUDGET_REFUSAL.PLAN_INTEGRITY_MISMATCH);
+  const badDisk = reserveCampaignSpendAllocation({
+    ledgerPath: preBurnLedger, ...bundle,
+    runtimeContext: {...bundle.runtimeContext, requireVmCreateSpec: true, bootDiskSizeGb: 500},
+    quota: VALID_QUOTA, nowMs: BASE_NOW_MS,
+  });
+  assert.equal(badDisk.admitted, false);
+  assert.equal(readCampaignSpendLedger(preBurnLedger).plans[bundle.plan.planDigest], undefined);
+
+  // Concurrent multi-process race on gcp-spend-admission.mjs: EXACTLY ONE succeeds (real wall clock, no --now-ms!)
   const raceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-ledger-race-'));
   t.after(() => fs.rmSync(raceDir, {recursive: true, force: true}));
   const raceBundle = buildApprovalBundle({
@@ -471,25 +519,30 @@ test('3. file-locked spend ledger blocks repeated, concurrent, restarted invocat
     clusterPrefix: 'lagrange-race-01',
     campaignAllocationId: 'alloc-race-01',
     maxAttempts: 1,
+    expiresAt: FUTURE_EXPIRES_AT,
   });
   const files = writeBundleFiles(raceDir, raceBundle);
+  // Finding 2: --now-ms is rejected as an unknown argument!
+  const rejectedClock = spawnSync(process.execPath, [
+    ADMISSION_CLI, '--admit', '--now-ms', String(BASE_NOW_MS),
+  ], {encoding: 'utf8'});
+  assert.equal(rejectedClock.status, 2);
+  assert.match(rejectedClock.stderr, /unknown or incomplete argument --now-ms/u);
+
   const spawnAdmit = () => new Promise((resolve) => {
     const child = spawn(process.execPath, [
-      ADMISSION_CLI,
-      '--admit',
-      '--approval-file', files.approvalFile,
-      '--plan-file', files.planFile,
-      '--manifest-file', files.manifestFile,
-      '--quota-file', files.quotaFile,
+      ADMISSION_CLI, '--admit',
+      '--approval-file', files.approvalFile, '--plan-file', files.planFile,
+      '--manifest-file', files.manifestFile, '--quota-file', files.quotaFile,
       '--ledger-file', files.ledgerFile,
-      '--project', raceBundle.runtimeContext.project,
-      '--account', raceBundle.runtimeContext.account,
-      '--zone', raceBundle.runtimeContext.zone,
-      '--cluster-prefix', raceBundle.runtimeContext.clusterPrefix,
+      '--project', raceBundle.runtimeContext.project, '--account', raceBundle.runtimeContext.account,
+      '--zone', raceBundle.runtimeContext.zone, '--cluster-prefix', raceBundle.runtimeContext.clusterPrefix,
+      '--machine-type', raceBundle.plan.machineType,
+      '--boot-disk-size', `${raceBundle.plan.topology.bootDiskSizeGb}GB`,
+      '--boot-disk-type', raceBundle.plan.topology.bootDiskType,
       '--vm-count', String(raceBundle.plan.topology.totalClusterVmCount),
       '--vm-max-run-duration-seconds',
       String(raceBundle.plan.providerLifetimeContract.vmMaxRunDurationSeconds),
-      '--now-ms', String(BASE_NOW_MS),
     ], {encoding: 'utf8'});
     child.on('close', (code) => resolve(code));
   });
@@ -497,7 +550,8 @@ test('3. file-locked spend ledger blocks repeated, concurrent, restarted invocat
   assert.equal(arrayFilter(codes, (c) => c === 0).length, 1, `codes=${JSON.stringify(codes)}`);
   assert.equal(arrayFilter(codes, (c) => c === 2).length, 2, `codes=${JSON.stringify(codes)}`);
   const finalLedger = readCampaignSpendLedger(files.ledgerFile);
-  assert.equal(finalLedger.approvals[raceBundle.approval.approvalId].attemptsUsed, 1);
+  assert.equal(finalLedger.plans[raceBundle.plan.planDigest].attemptsUsed, 1);
+  assert.equal(finalLedger.allocations[raceBundle.plan.campaignAllocationId].attemptsUsed, 1);
 });
 
 const PARTIAL_CREATE_GCLOUD = `#!/bin/sh
@@ -572,6 +626,7 @@ test('4. provision-gcp.sh partial-create & readback-failure trigger scoped clean
   });
   const runScenario = ({
     flags = [], extraArgs = [], extraEnv = {}, seedInstances = [], seedFw = {},
+    expiresAt = FUTURE_EXPIRES_AT,
   }) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-partial-'));
     t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
@@ -587,40 +642,25 @@ test('4. provision-gcp.sh partial-create & readback-failure trigger scoped clean
     const key = path.join(dir, 'bench.pub');
     fs.writeFileSync(key, 'ssh-ed25519 AAAAC3Nza bench@controller\n');
     const bundle = buildApprovalBundle({
-      manifest,
-      project: 'bench-project',
-      zone: 'europe-north1-a',
-      clusterPrefix: 'lagrange-part',
-      campaignAllocationId: 'alloc-part-1',
-      vmMaxRunDurationSeconds: 3600,
+      manifest, project: 'bench-project', zone: 'europe-north1-a',
+      clusterPrefix: 'lagrange-part', campaignAllocationId: 'alloc-part-1',
+      vmMaxRunDurationSeconds: 3600, expiresAt,
     });
     const files = writeBundleFiles(dir, bundle);
     const res = spawnSync(BASH, [PROVISION_SCRIPT, ...extraArgs], {
       encoding: 'utf8',
       env: {
-        PATH: `${bin}:${process.env.PATH}`,
-        HOME: dir,
-        GCLOUD_STATE: state,
-        PROJECT_ID: 'bench-project',
-        ZONE: 'europe-north1-a',
-        CLUSTER_PREFIX: 'lagrange-part',
-        CLUSTER_VM_COUNT: '4',
-        SSH_USER: 'bench',
-        SSH_PUBLIC_KEY_FILE: key,
-        VM_MAX_RUN_DURATION_SECONDS: '3600',
-        GCP_SPEND_APPROVAL_FILE: files.approvalFile,
-        GCP_SPEND_PLAN_FILE: files.planFile,
-        GCP_SPEND_MANIFEST_FILE: files.manifestFile,
-        GCP_SPEND_QUOTA_FILE: files.quotaFile,
-        GCP_SPEND_LEDGER_FILE: files.ledgerFile,
-        GCP_SPEND_NOW_MS: String(BASE_NOW_MS),
-        ...extraEnv,
+        PATH: `${bin}:${process.env.PATH}`, HOME: dir, GCLOUD_STATE: state,
+        PROJECT_ID: 'bench-project', ZONE: 'europe-north1-a',
+        CLUSTER_PREFIX: 'lagrange-part', CLUSTER_VM_COUNT: '4',
+        SSH_USER: 'bench', SSH_PUBLIC_KEY_FILE: key, VM_MAX_RUN_DURATION_SECONDS: '3600',
+        GCP_SPEND_APPROVAL_FILE: files.approvalFile, GCP_SPEND_PLAN_FILE: files.planFile,
+        GCP_SPEND_MANIFEST_FILE: files.manifestFile, GCP_SPEND_QUOTA_FILE: files.quotaFile,
+        GCP_SPEND_LEDGER_FILE: files.ledgerFile, ...extraEnv,
       },
     });
     return {
-      status: res.status,
-      stdout: res.stdout,
-      stderr: res.stderr,
+      status: res.status, stdout: res.stdout, stderr: res.stderr,
       instances: fs.readdirSync(path.join(state, 'instances')).sort(),
       firewall: fs.readdirSync(path.join(state, 'firewall')).sort(),
       ledger: readCampaignSpendLedger(files.ledgerFile),
@@ -651,10 +691,20 @@ test('4. provision-gcp.sh partial-create & readback-failure trigger scoped clean
   assert.deepEqual(badReadback.instances, ['unrelated-prod-vm-1']);
   assert.deepEqual(badReadback.firewall, ['unrelated-prod-fw']);
 
-  // Expired approval refuses create BEFORE any firewall/instance create call
-  const expired = runScenario({
-    extraEnv: {GCP_SPEND_NOW_MS: String(Date.parse('2027-01-01T00:00:00Z'))},
-  });
+  // Finding 1 & 9: mismatched MACHINE_TYPE or invalid CLUSTER_PREFIX refused BEFORE any gcloud call (zero attempt burn!)
+  const wrongMachine = runScenario({extraEnv: {MACHINE_TYPE: 'c2-standard-16'}});
+  assert.equal(wrongMachine.status, 2);
+  assert.match(wrongMachine.stderr, /refused_plan_integrity_mismatch/u);
+  assert.equal(arraySome(wrongMachine.calls, (c) => / create /u.test(c)), false);
+  assert.deepEqual(wrongMachine.ledger.reservations, {});
+
+  const badPrefix = runScenario({extraEnv: {CLUSTER_PREFIX: 'BAD_PREFIX!'}});
+  assert.equal(badPrefix.status, 2);
+  assert.match(badPrefix.stderr, /CLUSTER_PREFIX must match/u);
+  assert.equal(badPrefix.calls.length, 0);
+
+  // Expired approval (real wall clock, no clock override!) refuses create BEFORE any firewall/instance create call
+  const expired = runScenario({expiresAt: PAST_EXPIRES_AT});
   assert.equal(expired.status, 2);
   assert.match(expired.stderr, /refused_approval_expired/u);
   assert.equal(arraySome(expired.calls, (c) => / create /u.test(c)), false);
@@ -892,10 +942,70 @@ test('7. cohort coexistence preserves valid older campaigns, exposes newestAttem
   ]);
   assert.ok(arrayIncludes(mixedSetReasons, ADMISSION_REASON.MIXED_CAMPAIGN));
 
-  // supersedePriorCampaignRuns no longer auto-invalidates valid older campaigns
+  // Finding 4: production raw-observation-store path preserves coexisting campaigns without MIXED_CAMPAIGN
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'supersede-coexist-'));
   t.after(() => fs.rmSync(tmpRoot, {recursive: true, force: true}));
-  writeFixtureRoot(tmpRoot, {rawRecords: [h1, ...camp1All, h2, ...camp2All]});
+  writeFixtureRoot(tmpRoot, {rawRecords: [h1, ...camp1All, h2, ...camp2All, h3, ...camp3All]});
+  const admitted = deriveAdmittedMeasurementsFromRawObservations(tmpRoot);
+  const lagrangeCell = arrayFind(admitted.cells, (c) => c.claimKey === 'lagrange/scenarioA/main');
+  assert.equal(lagrangeCell.status, CLAIM_CELL_STATUS.VALID_OBSERVED);
+  assert.equal(lagrangeCell.cohorts.length, 3);
+  assert.equal(lagrangeCell.newestAttemptedCohort.campaignId, 'camp-03-partial');
+  assert.equal(lagrangeCell.lastCompleteComparableCohort.campaignId, 'camp-02');
+
+  // Finding 5: verifyCrossArmCohortComparability rejects single-arm, dirty 2nd run, failed arm, smoke, and invalidated runs
+  const singleArmNoHeader = verifyCrossArmCohortComparability({
+    campaignId: 'camp-03-partial', runs: allEntries,
+  });
+  assert.equal(singleArmNoHeader.comparable, false);
+  assert.ok(arrayIncludes(singleArmNoHeader.reasons, 'insufficient_arms_for_comparison'));
+
+  const dirtyRun2 = buildSloCapacityRun({
+    campaignId: 'camp-dirty', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 2,
+  });
+  dirtyRun2.identity.harness.checkoutDirty = true;
+  const dirtyComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-dirty',
+    runs: [
+      buildSloCapacityRun({campaignId: 'camp-dirty', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1}),
+      dirtyRun2,
+      buildSloCapacityRun({campaignId: 'camp-dirty', targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 1}),
+      buildSloCapacityRun({campaignId: 'camp-dirty', targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 2}),
+    ],
+  });
+  assert.equal(dirtyComp.comparable, false);
+  assert.ok(arrayIncludes(dirtyComp.reasons, 'profile_or_identity_mismatch'));
+
+  const failedArmRun = buildSloCapacityRun({
+    campaignId: 'camp-fail-arm', targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 1,
+  });
+  failedArmRun.observations.runStatus = 'setup_failed';
+  const failedArmComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-fail-arm',
+    runs: [
+      buildSloCapacityRun({campaignId: 'camp-fail-arm', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1}),
+      failedArmRun,
+    ],
+  });
+  assert.equal(failedArmComp.comparable, false);
+  assert.ok(arrayIncludes(failedArmComp.reasons, 'arm_run_not_completed'));
+
+  const smokeRunA = buildFixtureRun({campaignId: 'camp-smoke', targetId: 'lagrange', subkind: 'smoke', repetition: 1});
+  const smokeRunB = buildFixtureRun({campaignId: 'camp-smoke', targetId: 'tidb-tikv', subkind: 'smoke', repetition: 1});
+  const smokeComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-smoke', runs: [smokeRunA, smokeRunB],
+  });
+  assert.equal(smokeComp.comparable, false);
+  assert.ok(arrayIncludes(smokeComp.reasons, 'non_comparable_profile_class'));
+
+  const invComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-02', runs: allEntries,
+    invalidatedRunIds: [camp2All[2].runId, camp2All[3].runId],
+  });
+  assert.equal(invComp.comparable, false);
+  assert.ok(arrayIncludes(invComp.reasons, 'insufficient_arms_for_comparison'));
+
+  // supersedePriorCampaignRuns no longer auto-invalidates valid older campaigns
   const autoResult = supersedePriorCampaignRuns(tmpRoot, 'camp-02');
   assert.equal(autoResult.skippedReason, 'auto_supersession_disabled');
   assert.deepEqual(autoResult.supersededRunIds, []);
@@ -925,7 +1035,7 @@ test('8. A1 shifted-by-one transaction identity fix captures exact tx-1, tx-2, t
       },
       async query(sql) {
         const upper = stringToUpperCase(stringTrim(String(sql)));
-        if (stringStartsWith(upper, 'BEGIN')) {
+        if (stringStartsWith(upper, 'BEGIN') || stringStartsWith(upper, 'START TRANSACTION')) {
           nextTxSeq += 1;
           const txId = `tx-${nextTxSeq}`;
           // Emit parameterStatus via setImmediate to simulate TCP socket callback outside ALS
@@ -940,7 +1050,7 @@ test('8. A1 shifted-by-one transaction identity fix captures exact tx-1, tx-2, t
           });
           return {command: 'BEGIN', rowCount: 0, rows: []};
         }
-        if (upper === 'SELECT FAIL') {
+        if (upper === 'SELECT FAIL' || upper === 'COMMIT FAIL') {
           throw Object.assign(new Error('serialization failure'), {code: '40001'});
         }
         return {command: upper, rowCount: 1, rows: [{ok: 1}]};
@@ -956,19 +1066,17 @@ test('8. A1 shifted-by-one transaction identity fix captures exact tx-1, tx-2, t
 
   const adapter = createBenchmarkOutcomeAdapter({
     async executeTransaction(op) {
-      await client.query('BEGIN');
-      if (op.fail) {
-        await client.query('SELECT FAIL');
-      }
+      await client.query(op.useStartTransaction ? 'START TRANSACTION' : 'BEGIN');
+      if (op.fail) await client.query('SELECT FAIL');
       await client.query('SELECT 1');
-      await client.query('COMMIT');
+      await client.query(op.failCommit ? 'COMMIT FAIL' : 'COMMIT');
       return {ok: true};
     },
   }, registry);
 
   const r1 = await adapter.executeTransaction({id: 1});
   const r2 = await adapter.executeTransaction({id: 2});
-  const r3 = await adapter.executeTransaction({id: 3});
+  const r3 = await adapter.executeTransaction({id: 3, useStartTransaction: true});
   assert.equal(r1.attemptEvidence.transactionId, 'tx-1');
   assert.equal(r2.attemptEvidence.transactionId, 'tx-2');
   assert.equal(r3.attemptEvidence.transactionId, 'tx-3');
@@ -976,7 +1084,7 @@ test('8. A1 shifted-by-one transaction identity fix captures exact tx-1, tx-2, t
   assert.equal(r2.attemptEvidence.sessionId, 'sess-reused-1');
   assert.equal(r3.attemptEvidence.sessionId, 'sess-reused-1');
 
-  // Even an un-rolled-back failed transaction (tx-4) never bleeds into tx-5!
+  // Failed statement (tx-4) and failed COMMIT (tx-5) never bleed into tx-6!
   let failedErr = null;
   try {
     await adapter.executeTransaction({id: 4, fail: true});
@@ -985,6 +1093,14 @@ test('8. A1 shifted-by-one transaction identity fix captures exact tx-1, tx-2, t
   }
   assert.ok(failedErr);
   assert.equal(failedErr.benchmarkAttemptEvidence.transactionId, 'tx-4');
-  const r5 = await adapter.executeTransaction({id: 5});
-  assert.equal(r5.attemptEvidence.transactionId, 'tx-5');
+  let commitErr = null;
+  try {
+    await adapter.executeTransaction({id: 5, useStartTransaction: true, failCommit: true});
+  } catch (err) {
+    commitErr = err;
+  }
+  assert.ok(commitErr);
+  assert.equal(commitErr.benchmarkAttemptEvidence.transactionId, 'tx-5');
+  const r6 = await adapter.executeTransaction({id: 6, useStartTransaction: true});
+  assert.equal(r6.attemptEvidence.transactionId, 'tx-6');
 });

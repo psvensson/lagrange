@@ -12,6 +12,7 @@ import {
   ADMISSION_REASON,
   CLAIM_CELL_STATUS,
   campaignOutcomeOfCells,
+  checkRunSet,
 } from '../benchmark-claim-admission.js';
 import {BENCHMARK_PROFILE_CLASS} from '../benchmark-workload-dispatch.js';
 import {fixtureProductIdentity} from '../comparative-benchmark-fixtures.js';
@@ -286,8 +287,24 @@ async function caseJ13PublicationVerification() {
     chain.append([foreignHeader, ...other]);
     const mixed = await chain.recompute();
     assert.equal(mixed.ok, false, 'a foreign campaign appended after publication is detected');
+    assert.equal(
+      arrayIncludes(
+        checkRunSet([{file: RAW_FILE, run: lagrange[0]}, {file: RAW_FILE, run: other[0]}]),
+        ADMISSION_REASON.MIXED_CAMPAIGN,
+      ),
+      true,
+      'J13 mixed campaign within one cohort selection still fires MIXED_CAMPAIGN',
+    );
     await chain.publish();
-    assertRefused(smokeCell(chain, LAGRANGE), ADMISSION_REASON.MIXED_CAMPAIGN, 'J13 campaign');
+    const admitted = JSON.parse(
+      fs.readFileSync(chain.path('data/tidb-comparison/admitted-lab-measurements.json'), 'utf8'),
+    );
+    const smoke = arrayFind(admitted.cells, (c) => c.claimKey === `${LAGRANGE}/scenarioA/smoke`);
+    assert.equal(smoke.cohorts.length, 2, 're-publishing separates campaigns into 2 cohorts');
+    assert.equal(smoke.cohorts[0].cell.status, CLAIM_CELL_STATUS.VALID_OBSERVED,
+      'original valid campaign stays valid-observed without MIXED_CAMPAIGN');
+    assert.equal(arrayIncludes(smoke.reasons, ADMISSION_REASON.MIXED_CAMPAIGN), false);
+    assert.equal(smoke.newestAttemptedCohort.campaignId, foreignHeader.campaignId);
   });
   const mainA = await drivePair({targetId: LAGRANGE, subkind: 'main'});
   const mainB = await drivePair({targetId: LAGRANGE, subkind: 'main',

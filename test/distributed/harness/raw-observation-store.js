@@ -97,6 +97,7 @@ function deriveAdmittedMeasurementsFromRawObservations(rootDir = REPO_ROOT) {
   const cells = arrayMap(listManifestClaims(manifest), (claim) => admitClaim({
     claim, runs: raw.runs, campaignHeaders: raw.campaignHeaders,
     retainedReferences: raw.retainedReferences, invalidations,
+    allCampaignRuns: raw.runs, cohortMode: 'coexist',
   }));
   return {
     schema: ADMITTED_CLAIM_CELLS_SCHEMA,

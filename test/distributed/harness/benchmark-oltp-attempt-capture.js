@@ -19,7 +19,9 @@ const stringToUpperCase = Function.call.bind(String.prototype.toUpperCase);
 const stringTrim = Function.call.bind(String.prototype.trim);
 
 const STATEMENT_STATUS = Object.freeze({PENDING: 'pending', OK: 'ok', ERROR: 'error'});
-const TRANSACTION_CONTROL = Object.freeze({BEGIN: 'BEGIN', COMMIT: 'COMMIT', ROLLBACK: 'ROLLBACK'});
+const TRANSACTION_CONTROL = Object.freeze({
+  BEGIN: 'BEGIN', START_TRANSACTION: 'START TRANSACTION', COMMIT: 'COMMIT', ROLLBACK: 'ROLLBACK',
+});
 const DESTROYED_CONNECTION_MESSAGE =
   'Connection destroyed after an unresolved or failed transaction';
 const DESTROYING_FAILURE_CLASSES = Object.freeze(new Set([
@@ -68,6 +70,10 @@ function isTransactionControl(word, control) {
   return word === control ||
     stringStartsWith(word, `${control} `) ||
     stringStartsWith(word, `${control};`);
+}
+function isTransactionBeginWord(word) {
+  return isTransactionControl(word, TRANSACTION_CONTROL.BEGIN) ||
+    isTransactionControl(word, TRANSACTION_CONTROL.START_TRANSACTION);
 }
 function isTransactionEndWord(word) {
   return isTransactionControl(word, TRANSACTION_CONTROL.COMMIT) ||
@@ -196,7 +202,7 @@ async function traceStatement(connection, sql, send) {
     endpoint: connection.endpoint, serverConnectionId: connection.serverConnectionId,
   });
   const word = controlWord(sql);
-  if (isTransactionControl(word, TRANSACTION_CONTROL.BEGIN)) {
+  if (isTransactionBeginWord(word)) {
     connection.currentTransactionId = null;
   }
   syncTraceIds(connection, trace);
@@ -260,14 +266,14 @@ function createLifecycle(registry, family, open, closeInner, destroyInner) {
     currentTransactionId: null, emulatedProduct: false, driverProvenance: null,
     async ensureOpen(word) {
       if (connection.inner && !connection.destroyed) return;
-      if (connection.destroyed && word !== TRANSACTION_CONTROL.BEGIN) {
+      if (connection.destroyed && !isTransactionBeginWord(word)) {
         throw destroyedConnectionError();
       }
       await open(connection);
       connection.destroyed = false;
     },
     track(word) {
-      if (isTransactionControl(word, TRANSACTION_CONTROL.BEGIN)) connection.inTransaction = true;
+      if (isTransactionBeginWord(word)) connection.inTransaction = true;
       if (isTransactionEndWord(word)) {
         connection.inTransaction = false;
         connection.currentTransactionId = null;
@@ -353,7 +359,7 @@ function createTrackedPgClientFactory(baseFactory, registry) {
       connect: () => connection.ensureOpen(TRANSACTION_CONTROL.BEGIN),
       async query(sql, parameters) {
         const word = controlWord(sql);
-        const isBegin = isTransactionControl(word, TRANSACTION_CONTROL.BEGIN);
+        const isBegin = isTransactionBeginWord(word);
         if (isBegin) connection.currentTransactionId = null;
         return (await traceStatement(connection, sql, async () => {
           await connection.ensureOpen(word);
@@ -728,6 +734,10 @@ function createBenchmarkOutcomeAdapter(adapter, registry) {
         failure.benchmarkAttemptEvidence = attemptEvidenceOf(trace, registry);
         throw failure;
       } finally {
+        for (const connection of trace.connections) {
+          connection.inTransaction = false;
+          connection.currentTransactionId = null;
+        }
         registry.inFlight.delete(trace);
       }
     },

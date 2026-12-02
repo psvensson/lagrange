@@ -18,7 +18,6 @@ import {
 import {
   arrayFind,
   arrayIsArray,
-  numberIsFinite,
   numberIsSafeInteger,
   stringTrim,
 } from '../../../test/distributed/harness/real-product-captured-intrinsics.js';
@@ -36,9 +35,11 @@ const FLAG_MAP = Object.freeze({
   '--account': 'account',
   '--zone': 'zone',
   '--cluster-prefix': 'clusterPrefix',
+  '--machine-type': 'machineType',
+  '--boot-disk-size': 'bootDiskSize',
+  '--boot-disk-type': 'bootDiskType',
   '--vm-count': 'vmCount',
   '--vm-max-run-duration-seconds': 'vmMaxRunDurationSeconds',
-  '--now-ms': 'nowMs',
   '--reservation-id': 'reservationId',
   '--outcome': 'outcome',
   '--cleanup-verified': 'cleanupVerified',
@@ -117,41 +118,8 @@ function loadAdmitBundle(opts) {
   };
 }
 
-function checkRuntimeVmCountAndLifetime(opts, decision, ledgerPath, nowMs) {
-  const plannedVms = decision.recomputedPlan.topology.totalClusterVmCount;
-  if (opts.vmCount !== undefined && Number(opts.vmCount) !== plannedVms) {
-    reconcileCampaignSpendAllocation({
-      ledgerPath,
-      reservationId: decision.reservation.reservationId,
-      outcome: 'vm-count-mismatch-aborted',
-      cleanupVerified: true,
-      note: `CLUSTER_VM_COUNT ${opts.vmCount} != planned ${plannedVms}`,
-      nowMs,
-    });
-    return `refused_plan_integrity_mismatch: CLUSTER_VM_COUNT (${opts.vmCount}) ` +
-      `does not match planned cluster VM count (${plannedVms})`;
-  }
-  const plannedLifetime = decision.recomputedPlan.providerLifetimeContract.vmMaxRunDurationSeconds;
-  if (opts.vmMaxRunDurationSeconds !== undefined &&
-      Number(opts.vmMaxRunDurationSeconds) !== plannedLifetime) {
-    reconcileCampaignSpendAllocation({
-      ledgerPath,
-      reservationId: decision.reservation.reservationId,
-      outcome: 'lifetime-mismatch-aborted',
-      cleanupVerified: true,
-      note: `VM_MAX_RUN_DURATION_SECONDS ${opts.vmMaxRunDurationSeconds} != ${plannedLifetime}`,
-      nowMs,
-    });
-    return 'refused_over_budget_lifetime: VM_MAX_RUN_DURATION_SECONDS ' +
-      `(${opts.vmMaxRunDurationSeconds}) does not match planned lifetime (${plannedLifetime})`;
-  }
-  return null;
-}
-
 function runAdmit(opts) {
   const {approval, plan, manifest, quota, ledgerPath} = loadAdmitBundle(opts);
-  const parsedNow = opts.nowMs !== undefined ? Number(opts.nowMs) : Date.now();
-  const nowMs = numberIsFinite(parsedNow) ? parsedNow : Date.now();
   const decision = reserveCampaignSpendAllocation({
     ledgerPath,
     manifest,
@@ -159,21 +127,21 @@ function runAdmit(opts) {
     approval,
     quota,
     runtimeContext: {
+      requireVmCreateSpec: true,
       project: opts.project,
       account: opts.account,
       zone: opts.zone,
       clusterPrefix: opts.clusterPrefix,
+      machineType: opts.machineType,
+      bootDiskSize: opts.bootDiskSize,
+      bootDiskType: opts.bootDiskType,
+      vmCount: opts.vmCount,
+      vmMaxRunDurationSeconds: opts.vmMaxRunDurationSeconds,
     },
-    nowMs,
+    nowMs: Date.now(),
   });
   if (!decision.admitted) {
     process.stderr.write(`Error: ${decision.refusalCode}: ${decision.reason}\n`);
-    process.exitCode = USAGE_EXIT_CODE;
-    return;
-  }
-  const mismatch = checkRuntimeVmCountAndLifetime(opts, decision, ledgerPath, nowMs);
-  if (mismatch) {
-    process.stderr.write(`Error: ${mismatch}\n`);
     process.exitCode = USAGE_EXIT_CODE;
     return;
   }

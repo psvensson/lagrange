@@ -22,6 +22,7 @@ import {
   arrayMap,
   arraySome,
   stringIncludes,
+  stringReplace,
   stringSplit,
   stringTrim,
 } from '../real-product-captured-intrinsics.js';
@@ -155,15 +156,23 @@ function nodeStandIn(nodeArgv) {
     'args, {stdio: \'inherit\'}).status;\n}\n';
 }
 
+function parseFixtureLifetimeSeconds(raw) {
+  const parsed = /^[1-9][0-9]*$/u.test(String(raw)) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 25200;
+}
+
 function writeSpendCustodyFixtures(dir, envOverrides = {}) {
   const project = envOverrides.PROJECT_ID ?? 'bench-project';
   const zone = envOverrides.ZONE ?? 'us-central1-a';
+  const region = stringReplace(zone, /-[^-]+$/u, '');
+  const machineType = envOverrides.MACHINE_TYPE ?? 'e2-standard-4';
+  const bootDiskSize = envOverrides.BOOT_DISK_SIZE ?? '50GB';
+  const bootDiskType = envOverrides.BOOT_DISK_TYPE ?? 'pd-ssd';
   const clusterPrefix = envOverrides.CLUSTER_PREFIX ?? 'lagrange-bench';
   const vmCount = Number(envOverrides.CLUSTER_VM_COUNT ?? 6);
-  const rawLifetime = envOverrides.VM_MAX_RUN_DURATION_SECONDS ?? LIFETIME_SECONDS;
-  const parsedLifetime = /^[1-9][0-9]*$/u.test(String(rawLifetime)) ? Number(rawLifetime) : NaN;
-  const lifetimeSeconds = Number.isSafeInteger(parsedLifetime) && parsedLifetime > 0 ?
-    parsedLifetime : 25200;
+  const lifetimeSeconds = parseFixtureLifetimeSeconds(
+    envOverrides.VM_MAX_RUN_DURATION_SECONDS ?? LIFETIME_SECONDS,
+  );
   const candidate = {
     productCommitSha: 'a'.repeat(40),
     harnessCommitSha: 'b'.repeat(40),
@@ -178,10 +187,13 @@ function writeSpendCustodyFixtures(dir, envOverrides = {}) {
     manifest,
     project,
     zone,
+    machineType,
+    bootDiskSize,
+    bootDiskType,
     clusterPrefix,
     campaignAllocationId: `${manifest.campaignId}:${clusterPrefix}`,
     candidate,
-    priceTable: {...DEFAULT_US_CENTRAL1_PRICE_TABLE, zone},
+    priceTable: {...DEFAULT_US_CENTRAL1_PRICE_TABLE, region, zone, machineType},
     dataNodeVmCount: Math.max(5, vmCount - 1),
     dedicatedLoadGeneratorVmCount: 1,
     vmMaxRunDurationSeconds: lifetimeSeconds,

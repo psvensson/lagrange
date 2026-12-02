@@ -126,8 +126,7 @@ const DEFAULT_REGION = 'europe-north1';
 const DEFAULT_ZONE = 'europe-north1-a';
 const DEFAULT_MACHINE_TYPE = 'e2-standard-4';
 const DEFAULT_CLUSTER_PREFIX = 'lagrange-bench';
-const VCPU_PER_VM = 4;
-const MEMORY_GIB_PER_VM = 16;
+const DEFAULT_BOOT_DISK_TYPE = 'pd-ssd';
 const SEVEN_NODE_DATA_VM_COUNT = 7;
 const DEDICATED_LOAD_GENERATOR_VM_COUNT = 1;
 const REPLICATION_FACTOR = 3;
@@ -141,6 +140,21 @@ const CONTINGENCY_MULTIPLIER = 1.15;
 const LOCK_WAIT_STEP_MS = 10;
 const LOCK_WAIT_MAX_MS = 5000;
 const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+const MACHINE_TYPE_SPECS = objectFreeze({
+  'e2-standard-2': objectFreeze({vcpus: 2, memoryGib: 8}),
+  'e2-standard-4': objectFreeze({vcpus: 4, memoryGib: 16}),
+  'e2-standard-8': objectFreeze({vcpus: 8, memoryGib: 32}),
+  'e2-standard-16': objectFreeze({vcpus: 16, memoryGib: 64}),
+  'e2-highmem-4': objectFreeze({vcpus: 4, memoryGib: 32}),
+  'e2-highcpu-4': objectFreeze({vcpus: 4, memoryGib: 4}),
+  'n2-standard-4': objectFreeze({vcpus: 4, memoryGib: 16}),
+  'n2-standard-8': objectFreeze({vcpus: 8, memoryGib: 32}),
+  'n2-standard-16': objectFreeze({vcpus: 16, memoryGib: 64}),
+  'c2-standard-4': objectFreeze({vcpus: 4, memoryGib: 16}),
+  'c2-standard-8': objectFreeze({vcpus: 8, memoryGib: 32}),
+  'c2-standard-16': objectFreeze({vcpus: 16, memoryGib: 64}),
+});
 
 const DEFAULT_FINLAND_PRICE_TABLE = objectFreeze({
   region: DEFAULT_REGION,
@@ -171,47 +185,23 @@ const DEFAULT_US_CENTRAL1_PRICE_TABLE = objectFreeze({
 });
 
 const P1_PHASE_BREAKDOWN = objectFreeze({
-  provisioningSeconds: 300,
-  formationSeconds: 300,
-  datasetLoadSeconds: 600,
-  warmupSeconds: 300,
-  measurementSeconds: 1200,
-  drainSeconds: 300,
-  teardownSeconds: 600,
-  reservedRetryAllowanceSeconds: 0,
+  provisioningSeconds: 300, formationSeconds: 300, datasetLoadSeconds: 600,
+  warmupSeconds: 300, measurementSeconds: 1200, drainSeconds: 300,
+  teardownSeconds: 600, reservedRetryAllowanceSeconds: 0,
 });
-
 const P2_PHASE_BREAKDOWN = objectFreeze({
-  provisioningSeconds: 600,
-  formationSeconds: 300,
-  datasetLoadSeconds: 300,
-  warmupSeconds: 180,
-  measurementSeconds: 600,
-  drainSeconds: 180,
-  teardownSeconds: 600,
-  reservedRetryAllowanceSeconds: 0,
+  provisioningSeconds: 600, formationSeconds: 300, datasetLoadSeconds: 300,
+  warmupSeconds: 180, measurementSeconds: 600, drainSeconds: 180,
+  teardownSeconds: 600, reservedRetryAllowanceSeconds: 0,
 });
-
 const SCENARIO_A_PHASE_BREAKDOWN = objectFreeze({
-  provisioningSeconds: 300,
-  formationSeconds: 240,
-  datasetLoadSeconds: 180,
-  warmupSeconds: 60,
-  measurementSeconds: 300,
-  drainSeconds: 120,
-  teardownSeconds: 300,
-  reservedRetryAllowanceSeconds: 0,
+  provisioningSeconds: 300, formationSeconds: 240, datasetLoadSeconds: 180,
+  warmupSeconds: 60, measurementSeconds: 300, drainSeconds: 120,
+  teardownSeconds: 300, reservedRetryAllowanceSeconds: 0,
 });
-
 const PHASE_KEYS = objectFreeze([
-  'provisioningSeconds',
-  'formationSeconds',
-  'datasetLoadSeconds',
-  'warmupSeconds',
-  'measurementSeconds',
-  'drainSeconds',
-  'teardownSeconds',
-  'reservedRetryAllowanceSeconds',
+  'provisioningSeconds', 'formationSeconds', 'datasetLoadSeconds', 'warmupSeconds',
+  'measurementSeconds', 'drainSeconds', 'teardownSeconds', 'reservedRetryAllowanceSeconds',
 ]);
 
 function roundUsd(amount) {
@@ -344,7 +334,35 @@ function resolveTopologyCounts(targets, options = {}) {
   };
 }
 
-function buildArmTopologySummary(targetId, dataNodeVmCount, dedicatedLoadGeneratorVmCount) {
+function resolveMachineSpec(machineType, priceTable = null) {
+  if (numberIsSafeInteger(priceTable?.vcpus) && priceTable.vcpus > 0 &&
+      numberIsSafeInteger(priceTable?.memoryGib) && priceTable.memoryGib > 0) {
+    return {vcpus: priceTable.vcpus, memoryGib: priceTable.memoryGib};
+  }
+  if (nonEmptyString(machineType) &&
+      Object.prototype.hasOwnProperty.call(MACHINE_TYPE_SPECS, machineType)) {
+    return MACHINE_TYPE_SPECS[machineType];
+  }
+  throw new Error(
+    `Unknown GCP machine type "${machineType}"; provide explicit priceTable.vcpus/memoryGib`,
+  );
+}
+
+function parseBootDiskSizeGb(raw) {
+  if (numberIsSafeInteger(raw) && raw > 0) return raw;
+  if (typeof raw === 'string') {
+    const match = /^([1-9][0-9]*)(?:GB|gb)?$/u.exec(stringTrim(raw));
+    if (match) {
+      const parsed = Number(match[1]);
+      if (numberIsSafeInteger(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return null;
+}
+
+function buildArmTopologySummary(
+  targetId, dataNodeVmCount, dedicatedLoadGeneratorVmCount, machineSpec,
+) {
   const cfg = getScenarioBConfiguration(targetId);
   const nativeView = cfg.resourceAccounting.views[COMPARISON_VIEW.ARCHITECTURE_NATIVE];
   const matchedView = cfg.resourceAccounting.views[COMPARISON_VIEW.MATCHED_TOTAL_BUDGET];
@@ -365,17 +383,17 @@ function buildArmTopologySummary(targetId, dataNodeVmCount, dedicatedLoadGenerat
     matchedBudgetProductVmCount: dataNodeVmCount,
     dedicatedLoadGeneratorVmCount,
     totalClusterVmCount,
-    allocatedVcpuProduct: dataNodeVmCount * VCPU_PER_VM,
-    allocatedMemoryGibProduct: dataNodeVmCount * MEMORY_GIB_PER_VM,
-    allocatedVcpuWholeCluster: totalClusterVmCount * VCPU_PER_VM,
-    allocatedMemoryGibWholeCluster: totalClusterVmCount * MEMORY_GIB_PER_VM,
+    allocatedVcpuProduct: dataNodeVmCount * machineSpec.vcpus,
+    allocatedMemoryGibProduct: dataNodeVmCount * machineSpec.memoryGib,
+    allocatedVcpuWholeCluster: totalClusterVmCount * machineSpec.vcpus,
+    allocatedMemoryGibWholeCluster: totalClusterVmCount * machineSpec.memoryGib,
     accountingViews: objectFreeze({
       [COMPARISON_VIEW.ARCHITECTURE_NATIVE]: nativeView,
       [COMPARISON_VIEW.MATCHED_TOTAL_BUDGET]: objectFreeze({
         ...matchedView,
         matchedVmCount: dataNodeVmCount,
-        totalVcpu: dataNodeVmCount * VCPU_PER_VM,
-        totalMemoryGb: dataNodeVmCount * MEMORY_GIB_PER_VM,
+        totalVcpu: dataNodeVmCount * machineSpec.vcpus,
+        totalMemoryGb: dataNodeVmCount * machineSpec.memoryGib,
         totalDiskCapacityGb: dataNodeVmCount * PERSISTENT_DATA_DISK_SIZE_GB,
       }),
     }),
@@ -542,15 +560,54 @@ function resolveDatedPriceTableForZone(zone, machineType = DEFAULT_MACHINE_TYPE)
   return null;
 }
 
+function resolvePriceTableForPreflight(options) {
+  if (options.priceTable) return options.priceTable;
+  if (nonEmptyString(options.zone)) {
+    const machineType = options.machineType ?? DEFAULT_MACHINE_TYPE;
+    const found = resolveDatedPriceTableForZone(stringTrim(options.zone), machineType);
+    if (!found) {
+      throw new Error(
+        `No dated price table for zone ${options.zone} and machineType ${machineType}; ` +
+        'pass an explicit dated priceTable',
+      );
+    }
+    return found;
+  }
+  return DEFAULT_FINLAND_PRICE_TABLE;
+}
+
+function resolveBootDiskSpec(options) {
+  const bootDiskSizeGb = options.bootDiskSizeGb !== undefined ?
+    parseBootDiskSizeGb(options.bootDiskSizeGb) :
+    (options.bootDiskSize !== undefined ?
+      parseBootDiskSizeGb(options.bootDiskSize) : BOOT_DISK_SIZE_GB);
+  if (bootDiskSizeGb === null) {
+    throw new Error(`invalid bootDiskSizeGb: ${options.bootDiskSizeGb ?? options.bootDiskSize}`);
+  }
+  const bootDiskType = options.bootDiskType ?? DEFAULT_BOOT_DISK_TYPE;
+  if (!nonEmptyString(bootDiskType)) {
+    throw new Error(`invalid bootDiskType: ${bootDiskType}`);
+  }
+  return {bootDiskSizeGb, bootDiskType: stringTrim(bootDiskType)};
+}
+
 function resolvePreflightInputs(options, manifest, manifestSummary, topologyCounts) {
   const targets = [...manifest.targets];
   const stageId = options.stageId ??
     resolveDefaultStageId(targets, topologyCounts.dataNodeVmCount, manifestSummary.scenario);
   const clusterPrefix = options.clusterPrefix ?? DEFAULT_CLUSTER_PREFIX;
-  const priceTable = options.priceTable ?? DEFAULT_FINLAND_PRICE_TABLE;
-  if (!hasValidPriceTable(priceTable)) {
-    throw new Error('buildCampaignSpendPreflight requires a valid dated regional priceTable');
+  const priceTable = resolvePriceTableForPreflight(options);
+  const zone = nonEmptyString(options.zone) ? stringTrim(options.zone) : priceTable.zone;
+  const machineType = nonEmptyString(options.machineType) ?
+    stringTrim(options.machineType) : priceTable.machineType;
+  if (!hasValidPriceTable(priceTable, zone, machineType)) {
+    throw new Error(
+      'buildCampaignSpendPreflight requires a valid dated priceTable aligned with ' +
+      `zone ${zone} and machineType ${machineType}`,
+    );
   }
+  const machineSpec = resolveMachineSpec(machineType, priceTable);
+  const {bootDiskSizeGb, bootDiskType} = resolveBootDiskSpec(options);
   const phaseBreakdown = validatePhaseBreakdown(
     options.phaseBreakdown ?? resolveDefaultPhaseBreakdown(
       stageId, manifestSummary.scenario, manifestSummary.measuredRunCount,
@@ -558,15 +615,10 @@ function resolvePreflightInputs(options, manifest, manifestSummary, topologyCoun
   );
   const isSevenNode = topologyCounts.dataNodeVmCount === SEVEN_NODE_DATA_VM_COUNT;
   return {
-    targets,
-    stageId,
-    executionTarget: options.executionTarget ?? 'gcp',
-    clusterPrefix,
+    targets, stageId, executionTarget: options.executionTarget ?? 'gcp', clusterPrefix,
     campaignAllocationId: options.campaignAllocationId ?? `${manifest.campaignId}:${clusterPrefix}`,
     project: nonEmptyString(options.project) ? stringTrim(options.project) : null,
-    zone: options.zone ?? priceTable.zone,
-    priceTable,
-    phaseBreakdown,
+    zone, machineType, machineSpec, bootDiskSizeGb, bootDiskType, priceTable, phaseBreakdown,
     vmProvisioningMode: resolveVmProvisioningMode(options.vmProvisioningMode),
     maxAttempts: resolveMaxAttempts(options.maxAttempts),
     schema: options.schema ??
@@ -589,14 +641,15 @@ function buildCampaignSpendPreflight(options = {}) {
   const resolved = resolvePreflightInputs(options, manifest, manifestSummary, topologyCounts);
   const {
     targets, stageId, executionTarget, clusterPrefix, campaignAllocationId, project, zone,
-    priceTable, phaseBreakdown, vmProvisioningMode, maxAttempts, schema,
+    machineType, machineSpec, bootDiskSizeGb, bootDiskType, priceTable, phaseBreakdown,
+    vmProvisioningMode, maxAttempts, schema,
   } = resolved;
   const accounting = computeElapsedAndVmHours({
     manifestSummary, topologyCounts, phaseBreakdown, vmProvisioningMode, maxAttempts,
   });
   const vmMaxRunDurationSeconds =
     options.vmMaxRunDurationSeconds ?? mathCeil(accounting.singleAttemptElapsedSeconds);
-  const gcloudArgs = gcpVmLifetimeGcloudArgs(
+  const providerLifetimeFlags = gcpVmLifetimeGcloudArgs(
     vmMaxRunDurationSeconds,
     'VM_MAX_RUN_DURATION_SECONDS',
   );
@@ -604,7 +657,7 @@ function buildCampaignSpendPreflight(options = {}) {
     vmMaxRunDurationSeconds,
     'maxRunDurationSeconds',
   );
-  const totalBootDiskGb = topologyCounts.totalClusterVmCount * BOOT_DISK_SIZE_GB;
+  const totalBootDiskGb = topologyCounts.totalClusterVmCount * bootDiskSizeGb;
   const totalDataDiskGb = topologyCounts.dataNodeVmCount * PERSISTENT_DATA_DISK_SIZE_GB;
   const totalSsdGb = totalBootDiskGb + totalDataDiskGb;
   const singleAttemptCost = computeConservativeCostBreakdown({
@@ -628,6 +681,7 @@ function buildCampaignSpendPreflight(options = {}) {
         targetId,
         topologyCounts.dataNodeVmCount,
         topologyCounts.dedicatedLoadGeneratorVmCount,
+        machineSpec,
       ),
     ]),
   );
@@ -636,78 +690,51 @@ function buildCampaignSpendPreflight(options = {}) {
     (index) => `${clusterPrefix}-${index}`,
   );
   const body = {
-    schema,
-    campaignId: manifest.campaignId,
-    campaignAllocationId,
-    manifestDigest,
-    stageId,
-    executionTarget,
-    project,
+    schema, campaignId: manifest.campaignId, campaignAllocationId, manifestDigest,
+    stageId, executionTarget, project,
     authorizationStatus: 'planning-only-requires-explicit-operator-approval',
-    region: priceTable.region,
-    zone,
-    machineType: priceTable.machineType,
-    targets,
-    candidate: normalizeCandidateIdentity(options.candidate),
-    priceTable,
-    manifestSummary,
+    region: priceTable.region, zone, machineType, targets,
+    candidate: normalizeCandidateIdentity(options.candidate), priceTable, manifestSummary,
     topology: {
-      clusterPrefix,
-      totalClusterVmCount: topologyCounts.totalClusterVmCount,
+      clusterPrefix, totalClusterVmCount: topologyCounts.totalClusterVmCount,
       dataNodeVmCount: topologyCounts.dataNodeVmCount,
       dedicatedLoadGeneratorVmCount: topologyCounts.dedicatedLoadGeneratorVmCount,
-      replicationFactor: REPLICATION_FACTOR,
-      vmNames,
-      arms,
+      bootDiskSizeGb, bootDiskType, replicationFactor: REPLICATION_FACTOR, vmNames, arms,
     },
     phaseBreakdown,
     retryPolicy: {
-      automaticBillableRetries: 0,
-      autoRetrySpendingPermitted: false,
-      nightlyCloudPermitted: false,
-      maxAttempts,
+      automaticBillableRetries: 0, autoRetrySpendingPermitted: false,
+      nightlyCloudPermitted: false, maxAttempts,
     },
-    vmHourAccounting: {
-      ...accounting,
-      armCount: targets.length,
-    },
+    vmHourAccounting: {...accounting, armCount: targets.length},
     costEstimate: {
-      currency: priceTable.currency,
-      estimateOnly: true,
-      isBilledCost: false,
+      currency: priceTable.currency, estimateOnly: true, isBilledCost: false,
       costBasis: 'conservative-planning-upper-bound-estimate',
       singleAttemptExpectedComputeUsd: singleAttemptCost.expectedComputeUsd,
       singleAttemptConservativeUpperBoundUsd: singleAttemptCost.conservativeUpperBoundTotalUsd,
       ...totalCost,
-      note:
-        'Conservative planning upper-bound estimate derived from canonical manifest and dated ' +
-        'regional price table; not billed cost evidence.',
+      note: 'Conservative planning upper-bound estimate derived from canonical manifest and ' +
+        'dated regional price table; not billed cost evidence.',
     },
     quotaRequirements: {
       requiredVmCount: topologyCounts.totalClusterVmCount,
-      requiredVcpus: topologyCounts.totalClusterVmCount * VCPU_PER_VM,
-      requiredMemoryGib: topologyCounts.totalClusterVmCount * MEMORY_GIB_PER_VM,
+      requiredVcpus: topologyCounts.totalClusterVmCount * machineSpec.vcpus,
+      requiredMemoryGib: topologyCounts.totalClusterVmCount * machineSpec.memoryGib,
       requiredSsdGb: totalSsdGb,
     },
     providerLifetimeContract: {
       ownerQuestId: 'gcp-bounded-vm-lifetime',
       ownerModule: 'test/distributed/harness/gcp-vm-lifetime.js',
-      vmMaxRunDurationSeconds,
-      gcloudArgs,
-      pulumiInstanceArgs,
-      requireEffectiveTerminationReadback: true,
-      requireBootDiskAutoDeleteReadback: true,
+      vmMaxRunDurationSeconds, providerLifetimeFlags, pulumiInstanceArgs,
+      requireEffectiveTerminationReadback: true, requireBootDiskAutoDeleteReadback: true,
     },
     teardownPlan: {
       entrypoint: 'docs/benchmarks/cloud/provision-gcp.sh --teardown',
       env: {
-        CLUSTER_VM_COUNT: String(topologyCounts.totalClusterVmCount),
-        CLUSTER_PREFIX: clusterPrefix,
+        CLUSTER_VM_COUNT: String(topologyCounts.totalClusterVmCount), CLUSTER_PREFIX: clusterPrefix,
       },
-      expectedDeletedVms: vmNames,
-      expectedDeletedFirewallRule: `${clusterPrefix}-internal`,
-      projectScopedPrefixOnly: true,
-      unrelatedDeletionForbidden: true,
+      expectedDeletedVms: vmNames, expectedDeletedFirewallRule: `${clusterPrefix}-internal`,
+      projectScopedPrefixOnly: true, unrelatedDeletionForbidden: true,
     },
   };
   const planDigest = sha256Canonical(body);
@@ -731,9 +758,18 @@ function isNonNegativeFinite(value) {
   return numberIsFinite(value) && value >= 0;
 }
 
-function hasValidPriceTable(price) {
+function hasValidPriceTableHeader(price, expectedZone, expectedMachineType) {
   if (!price || typeof price !== 'object') return false;
   if (!nonEmptyString(price.currency) || !nonEmptyString(price.priceTableDate)) return false;
+  if (!nonEmptyString(price.region) || !nonEmptyString(price.zone) ||
+      !nonEmptyString(price.machineType)) return false;
+  if (!stringStartsWith(price.zone, `${price.region}-`)) return false;
+  if (expectedZone !== null && price.zone !== expectedZone) return false;
+  return expectedMachineType === null || price.machineType === expectedMachineType;
+}
+
+function hasValidPriceTable(price, expectedZone = null, expectedMachineType = null) {
+  if (!hasValidPriceTableHeader(price, expectedZone, expectedMachineType)) return false;
   return isPositiveFiniteRate(price.computeUsdPerVmHour) &&
     isPositiveFiniteRate(price.pdSsdUsdPerGbMonth) &&
     isNonNegativeFinite(price.networkEgressUsdPerGb) &&
@@ -807,6 +843,9 @@ function extractRecomputationOptions(manifest, plan) {
     executionTarget: plan.executionTarget,
     project: plan.project,
     zone: plan.zone,
+    machineType: plan.machineType,
+    bootDiskSizeGb: topology.bootDiskSizeGb,
+    bootDiskType: topology.bootDiskType,
     clusterPrefix: topology.clusterPrefix,
     campaignAllocationId: plan.campaignAllocationId,
     candidate: plan.candidate,
@@ -844,11 +883,11 @@ function validatePlanDigestAndInputs(manifest, plan) {
       ),
     };
   }
-  if (!hasValidPriceTable(plan.priceTable)) {
+  if (!hasValidPriceTable(plan.priceTable, plan.zone ?? null, plan.machineType ?? null)) {
     return {
       refusal: refuseSpend(
         SEVEN_NODE_BUDGET_REFUSAL.MISSING_PRICE_OR_QUOTA_INPUT,
-        'Dated regional price table or currency is missing or invalid',
+        'Dated regional price table is missing, invalid, or misaligned with zone/machineType',
         declaredPlanDigest,
         manifestDigest,
       ),
@@ -919,6 +958,56 @@ function checkProjectAndAccountBinding(recomputedPlan, approval, runtimeContext)
   return null;
 }
 
+function checkRuntimeVmAndLifetimeSpec(recomputedPlan, runtimeContext) {
+  const mustProvide = runtimeContext.requireVmCreateSpec === true;
+  const plannedVms = recomputedPlan.topology.totalClusterVmCount;
+  if (mustProvide || runtimeContext.vmCount !== undefined) {
+    const actualVms = Number(runtimeContext.vmCount);
+    if (!numberIsSafeInteger(actualVms) || actualVms !== plannedVms) {
+      return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.PLAN_INTEGRITY_MISMATCH,
+        `Runtime vmCount (${runtimeContext.vmCount}) does not match planned (${plannedVms})`);
+    }
+  }
+  const plannedLifetime = recomputedPlan.providerLifetimeContract.vmMaxRunDurationSeconds;
+  if (mustProvide || runtimeContext.vmMaxRunDurationSeconds !== undefined) {
+    const actualLifetime = Number(runtimeContext.vmMaxRunDurationSeconds);
+    if (!numberIsSafeInteger(actualLifetime) || actualLifetime !== plannedLifetime) {
+      return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_LIFETIME,
+        `Runtime vmMaxRunDurationSeconds (${runtimeContext.vmMaxRunDurationSeconds}) ` +
+          `does not match planned lifetime (${plannedLifetime})`);
+    }
+  }
+  return null;
+}
+
+function checkRuntimeMachineAndDiskSpec(recomputedPlan, runtimeContext) {
+  const mustProvide = runtimeContext.requireVmCreateSpec === true;
+  if (mustProvide || runtimeContext.machineType !== undefined) {
+    if (runtimeContext.machineType !== recomputedPlan.machineType) {
+      return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.PLAN_INTEGRITY_MISMATCH,
+        `Runtime machineType (${runtimeContext.machineType}) does not match planned ` +
+          `(${recomputedPlan.machineType})`);
+    }
+  }
+  const rawDiskSize = runtimeContext.bootDiskSizeGb ?? runtimeContext.bootDiskSize;
+  if (mustProvide || rawDiskSize !== undefined) {
+    const parsedGb = parseBootDiskSizeGb(rawDiskSize);
+    if (parsedGb !== recomputedPlan.topology.bootDiskSizeGb) {
+      return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.PLAN_INTEGRITY_MISMATCH,
+        `Runtime bootDiskSize (${rawDiskSize}) does not match planned ` +
+          `(${recomputedPlan.topology.bootDiskSizeGb}GB)`);
+    }
+  }
+  if (mustProvide || runtimeContext.bootDiskType !== undefined) {
+    if (runtimeContext.bootDiskType !== recomputedPlan.topology.bootDiskType) {
+      return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.PLAN_INTEGRITY_MISMATCH,
+        `Runtime bootDiskType (${runtimeContext.bootDiskType}) does not match planned ` +
+          `(${recomputedPlan.topology.bootDiskType})`);
+    }
+  }
+  return null;
+}
+
 function checkRuntimeAndApprovalBinding(recomputedPlan, approval, runtimeContext = {}) {
   const projectOrAccount = checkProjectAndAccountBinding(recomputedPlan, approval, runtimeContext);
   if (projectOrAccount) return projectOrAccount;
@@ -928,6 +1017,10 @@ function checkRuntimeAndApprovalBinding(recomputedPlan, approval, runtimeContext
     return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.ZONE_MISMATCH,
       `Approval zone (${approval.zone}) does not match planned/active zone (${effectiveZone})`);
   }
+  const vmOrLifetime = checkRuntimeVmAndLifetimeSpec(recomputedPlan, runtimeContext);
+  if (vmOrLifetime) return vmOrLifetime;
+  const machineOrDisk = checkRuntimeMachineAndDiskSpec(recomputedPlan, runtimeContext);
+  if (machineOrDisk) return machineOrDisk;
   return checkStageAllocationAndCandidateBinding(recomputedPlan, approval, runtimeContext);
 }
 
@@ -1074,50 +1167,68 @@ function sleepSyncMs(ms) {
   Atomics.wait(LOCK_SLEEP_ARRAY, 0, 0, ms);
 }
 
+function isProcessAlive(pid) {
+  if (!numberIsSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+}
+
+function tryBreakStaleLock(lockPath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    if (numberIsSafeInteger(parsed?.pid) && !isProcessAlive(parsed.pid)) {
+      fs.unlinkSync(lockPath);
+      return true;
+    }
+  } catch {
+    // Lock file disappeared or is mid-write; retry normally.
+  }
+  return false;
+}
+
 function acquireExclusiveLock(lockPath) {
   const deadline = Date.now() + LOCK_WAIT_MAX_MS;
   while (true) {
     try {
       const fd = fs.openSync(lockPath, 'wx');
-      const lockBody = JSON.stringify({pid: process.pid, acquiredAt: new Date().toISOString()});
-      fs.writeFileSync(fd, lockBody);
+      fs.writeFileSync(fd, JSON.stringify({pid: process.pid, startedAt: new Date().toISOString()}));
       fs.closeSync(fd);
       return;
     } catch (error) {
       if (error?.code !== 'EEXIST' || Date.now() >= deadline) {
         throw new Error(`could not acquire spend ledger lock ${lockPath}: ${error.message}`);
       }
-      sleepSyncMs(LOCK_WAIT_STEP_MS);
+      if (!tryBreakStaleLock(lockPath)) sleepSyncMs(LOCK_WAIT_STEP_MS);
     }
   }
 }
 
 function emptySpendLedger() {
-  return {
-    schema: SPEND_LEDGER_SCHEMA,
-    approvals: {},
-    prefixes: {},
-    reservations: {},
-  };
+  return {schema: SPEND_LEDGER_SCHEMA, plans: {}, allocations: {}, approvals: {}, prefixes: {},
+    reservations: {}};
 }
 
 function readCampaignSpendLedger(ledgerPath) {
-  if (!nonEmptyString(ledgerPath) || !fs.existsSync(ledgerPath)) {
-    return emptySpendLedger();
-  }
+  if (!nonEmptyString(ledgerPath) || !fs.existsSync(ledgerPath)) return emptySpendLedger();
   const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
   if (!parsed || parsed.schema !== SPEND_LEDGER_SCHEMA) {
     throw new Error(`corrupt or unknown spend ledger schema in ${ledgerPath}`);
   }
+  parsed.plans = parsed.plans ?? {};
+  parsed.allocations = parsed.allocations ?? {};
+  parsed.approvals = parsed.approvals ?? {};
+  parsed.prefixes = parsed.prefixes ?? {};
+  parsed.reservations = parsed.reservations ?? {};
   return parsed;
 }
 
 function writeSpendLedgerAtomic(ledgerPath, ledger) {
-  const dir = path.dirname(ledgerPath);
-  const tmpPath = path.join(
-    dir,
-    `.spend-ledger.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
-  );
+  const tmpPath = path.join(path.dirname(ledgerPath),
+    `.spend-ledger.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   fs.writeFileSync(tmpPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
   fs.renameSync(tmpPath, ledgerPath);
 }
@@ -1129,9 +1240,7 @@ function withSpendLedgerLock(ledgerPath, fn) {
   try {
     const ledger = readCampaignSpendLedger(ledgerPath);
     const result = fn(ledger);
-    if (result?.persist) {
-      writeSpendLedgerAtomic(ledgerPath, ledger);
-    }
+    if (result?.persist) writeSpendLedgerAtomic(ledgerPath, ledger);
     return result?.value;
   } finally {
     try {
@@ -1142,93 +1251,90 @@ function withSpendLedgerLock(ledgerPath, fn) {
   }
 }
 
-function checkLedgerCapacityAndPrefix(ledger, {
-  approvalKey, approval, recomputedPlan,
-}) {
-  const planDigest = recomputedPlan.planDigest;
-  const manifestDigest = recomputedPlan.manifestDigest;
-  const clusterPrefix = recomputedPlan.topology.clusterPrefix;
-  const allocationId = recomputedPlan.campaignAllocationId;
-  const prefixEntry = ledger.prefixes[clusterPrefix];
-  if (prefixEntry && (prefixEntry.active === true ||
-      prefixEntry.campaignAllocationId !== allocationId)) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.CLUSTER_PREFIX_IN_USE,
-      `Cluster prefix ${clusterPrefix} is already active or owned by ${prefixEntry.campaignAllocationId}`,
-      planDigest,
-      manifestDigest,
-    );
-  }
-  const entry = ledger.approvals[approvalKey] ?? {
-    attemptsUsed: 0,
-    activeReservationIds: [],
-    reservedVmHours: 0,
-    reservedConservativeUsd: 0,
-  };
+function checkLedgerBucket(scopeLabel, entry, approval, recomputedPlan) {
+  const {planDigest, manifestDigest} = recomputedPlan;
+  if (!entry) return null;
   if (entry.activeReservationIds.length > 0) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.CONCURRENT_OR_DUPLICATE_RESERVATION,
-      `Approval ${approvalKey} already has an active un-reconciled reservation ` +
-        `(${entry.activeReservationIds.join(', ')})`,
-      planDigest,
-      manifestDigest,
-    );
+    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.CONCURRENT_OR_DUPLICATE_RESERVATION,
+      `${scopeLabel} already has active un-reconciled reservation ` +
+        `(${entry.activeReservationIds.join(', ')})`, planDigest, manifestDigest);
   }
-  const nextAttempts = entry.attemptsUsed + 1;
-  if (nextAttempts > approval.approvedMaxAttempts) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_ATTEMPTS_EXHAUSTED,
-      `Approval ${approvalKey} attempts exhausted (${entry.attemptsUsed}/${approval.approvedMaxAttempts})`,
-      planDigest,
-      manifestDigest,
-    );
+  if (entry.attemptsUsed + 1 > approval.approvedMaxAttempts) {
+    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_ATTEMPTS_EXHAUSTED,
+      `${scopeLabel} attempts exhausted (${entry.attemptsUsed}/${approval.approvedMaxAttempts})`,
+      planDigest, manifestDigest);
   }
-  const attemptVmHours = recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours;
-  const nextVmHours = roundVmHours(entry.reservedVmHours + attemptVmHours);
+  const nextVmHours = roundVmHours(
+    entry.reservedVmHours + recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours,
+  );
   if (nextVmHours > approval.approvedMaxVmHours) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_VM_HOURS_EXHAUSTED,
-      `Aggregate reserved VM-hours (${nextVmHours}) exceed approved cap ${approval.approvedMaxVmHours}`,
-      planDigest,
-      manifestDigest,
-    );
+    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_VM_HOURS_EXHAUSTED,
+      `${scopeLabel} aggregate VM-hours (${nextVmHours}) exceed cap ${approval.approvedMaxVmHours}`,
+      planDigest, manifestDigest);
   }
   const attemptUsd = recomputedPlan.costEstimate.singleAttemptConservativeUpperBoundUsd;
   const nextUsd = roundUsd(entry.reservedConservativeUsd + attemptUsd);
   if (nextUsd > approval.approvedMaxUsd) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_USD_EXHAUSTED,
-      `Aggregate conservative USD (${nextUsd}) exceed approved cap ${approval.approvedMaxUsd}`,
-      planDigest,
-      manifestDigest,
-    );
+    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_USD_EXHAUSTED,
+      `${scopeLabel} aggregate USD (${nextUsd}) exceed cap ${approval.approvedMaxUsd}`,
+      planDigest, manifestDigest);
   }
   return null;
 }
 
-/**
- * Atomically verifies spend admission and reserves one attempt's budget and
- * clusterPrefix in the file-locked aggregate spend ledger before any cloud
- * resource creation.
- * @param {Object} input
- * @return {Object}
- */
+function checkLedgerCapacityAndPrefix(ledger, {approvalKey, approval, recomputedPlan}) {
+  const {planDigest, manifestDigest, campaignAllocationId: allocationId} = recomputedPlan;
+  const clusterPrefix = recomputedPlan.topology.clusterPrefix;
+  const prefixEntry = ledger.prefixes[clusterPrefix];
+  if (prefixEntry && (prefixEntry.active === true ||
+      prefixEntry.campaignAllocationId !== allocationId)) {
+    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.CLUSTER_PREFIX_IN_USE,
+      `Cluster prefix ${clusterPrefix} is active or owned by ${prefixEntry.campaignAllocationId}`,
+      planDigest, manifestDigest);
+  }
+  const scopes = [
+    [`Plan ${planDigest}`, ledger.plans[planDigest]],
+    [`Allocation ${allocationId}`, ledger.allocations[allocationId]],
+    [`Approval ${approvalKey}`, ledger.approvals[approvalKey]],
+  ];
+  for (const [label, bucket] of scopes) {
+    const refusal = checkLedgerBucket(label, bucket, approval, recomputedPlan);
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
+function debitLedgerBucket(map, key, {recomputedPlan, approval, reservationId, vmHours, usd}) {
+  const entry = map[key] ?? {
+    key, planDigest: recomputedPlan.planDigest, manifestDigest: recomputedPlan.manifestDigest,
+    approvedMaxAttempts: approval.approvedMaxAttempts,
+    approvedMaxVmHours: approval.approvedMaxVmHours, approvedMaxUsd: approval.approvedMaxUsd,
+    attemptsUsed: 0, activeReservationIds: [], reservedVmHours: 0, reservedConservativeUsd: 0,
+  };
+  entry.attemptsUsed += 1;
+  entry.reservedVmHours = roundVmHours(entry.reservedVmHours + vmHours);
+  entry.reservedConservativeUsd = roundUsd(entry.reservedConservativeUsd + usd);
+  entry.activeReservationIds.push(reservationId);
+  map[key] = entry;
+  return entry;
+}
+
+function releaseLedgerBucket(map, key, reservationId) {
+  const entry = map?.[key];
+  if (!entry) return;
+  entry.activeReservationIds = arrayFilter(
+    entry.activeReservationIds, (id) => id !== reservationId,
+  );
+}
+
 function reserveCampaignSpendAllocation({
-  ledgerPath,
-  manifest,
-  plan,
-  approval,
-  quota,
-  runtimeContext = {},
-  invocationId = null,
-  nowMs = Date.now(),
+  ledgerPath, manifest, plan, approval, quota,
+  runtimeContext = {}, invocationId = null, nowMs = Date.now(),
 }) {
   if (!nonEmptyString(ledgerPath)) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.LEDGER_PATH_REQUIRED,
+    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.LEDGER_PATH_REQUIRED,
       'An explicit spend reservation ledger path is required before any GCP resource creation',
-      typeof plan?.planDigest === 'string' ? plan.planDigest : null,
-    );
+      typeof plan?.planDigest === 'string' ? plan.planDigest : null);
   }
   const decision = evaluateCampaignSpendAdmission({
     manifest, plan, approval, quota, runtimeContext, nowMs,
@@ -1238,73 +1344,49 @@ function reserveCampaignSpendAllocation({
   const approvalKey = nonEmptyString(approval.approvalId) ?
     stringTrim(approval.approvalId) : recomputedPlan.planDigest;
   return withSpendLedgerLock(ledgerPath, (ledger) => {
-    const ledgerRefusal = checkLedgerCapacityAndPrefix(ledger, {
-      approvalKey, approval, recomputedPlan,
-    });
-    if (ledgerRefusal) return {persist: false, value: ledgerRefusal};
-    const entry = ledger.approvals[approvalKey] ?? {
-      approvalKey,
-      planDigest: recomputedPlan.planDigest,
-      manifestDigest: recomputedPlan.manifestDigest,
-      approvedMaxAttempts: approval.approvedMaxAttempts,
-      approvedMaxVmHours: approval.approvedMaxVmHours,
-      approvedMaxUsd: approval.approvedMaxUsd,
-      attemptsUsed: 0,
-      activeReservationIds: [],
-      reservedVmHours: 0,
-      reservedConservativeUsd: 0,
-    };
-    const attemptNumber = entry.attemptsUsed + 1;
+    const refusal = checkLedgerCapacityAndPrefix(ledger, {approvalKey, approval, recomputedPlan});
+    if (refusal) return {persist: false, value: refusal};
+    const priorAttempts = mathMax(
+      ledger.plans[recomputedPlan.planDigest]?.attemptsUsed ?? 0,
+      ledger.allocations[recomputedPlan.campaignAllocationId]?.attemptsUsed ?? 0,
+      ledger.approvals[approvalKey]?.attemptsUsed ?? 0,
+    );
+    const attemptNumber = priorAttempts + 1;
     const reservationId = invocationId ??
       `${recomputedPlan.campaignAllocationId}#a${attemptNumber}-${randomBytes(4).toString('hex')}`;
-    const attemptVmHours = recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours;
-    const attemptUsd = recomputedPlan.costEstimate.singleAttemptConservativeUpperBoundUsd;
-    entry.attemptsUsed = attemptNumber;
-    entry.reservedVmHours = roundVmHours(entry.reservedVmHours + attemptVmHours);
-    entry.reservedConservativeUsd = roundUsd(entry.reservedConservativeUsd + attemptUsd);
-    entry.activeReservationIds.push(reservationId);
-    ledger.approvals[approvalKey] = entry;
+    const vmHours = recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours;
+    const usd = recomputedPlan.costEstimate.singleAttemptConservativeUpperBoundUsd;
+    const debit = {recomputedPlan, approval, reservationId, vmHours, usd};
+    const planEntry = debitLedgerBucket(ledger.plans, recomputedPlan.planDigest, debit);
+    debitLedgerBucket(ledger.allocations, recomputedPlan.campaignAllocationId, debit);
+    debitLedgerBucket(ledger.approvals, approvalKey, debit);
     const clusterPrefix = recomputedPlan.topology.clusterPrefix;
+    const nowIso = new Date(nowMs).toISOString();
     ledger.prefixes[clusterPrefix] = {
-      clusterPrefix,
-      campaignAllocationId: recomputedPlan.campaignAllocationId,
-      approvalKey,
-      active: true,
-      lastReservationId: reservationId,
-      updatedAt: new Date(nowMs).toISOString(),
+      clusterPrefix, campaignAllocationId: recomputedPlan.campaignAllocationId, approvalKey,
+      planDigest: recomputedPlan.planDigest, active: true,
+      lastReservationId: reservationId, updatedAt: nowIso,
     };
     const reservation = {
-      reservationId,
-      approvalKey,
-      attemptNumber,
-      campaignId: recomputedPlan.campaignId,
-      campaignAllocationId: recomputedPlan.campaignAllocationId,
-      clusterPrefix,
-      project: runtimeContext.project ?? recomputedPlan.project,
-      account: runtimeContext.account,
-      zone: runtimeContext.zone ?? recomputedPlan.zone,
-      planDigest: recomputedPlan.planDigest,
-      manifestDigest: recomputedPlan.manifestDigest,
-      reservedVmHours: attemptVmHours,
-      reservedConservativeUsd: attemptUsd,
-      state: 'reserved',
-      reservedAt: new Date(nowMs).toISOString(),
-      reconciledAt: null,
-      cleanupVerified: false,
-      note: null,
+      reservationId, approvalKey, attemptNumber, campaignId: recomputedPlan.campaignId,
+      campaignAllocationId: recomputedPlan.campaignAllocationId, clusterPrefix,
+      project: runtimeContext.project ?? recomputedPlan.project, account: runtimeContext.account,
+      zone: runtimeContext.zone ?? recomputedPlan.zone, planDigest: recomputedPlan.planDigest,
+      manifestDigest: recomputedPlan.manifestDigest, reservedVmHours: vmHours,
+      reservedConservativeUsd: usd, state: 'reserved', reservedAt: nowIso,
+      reconciledAt: null, cleanupVerified: false, note: null,
     };
     ledger.reservations[reservationId] = reservation;
     return {
       persist: true,
       value: deepFreeze({
-        ...decision,
-        reservation,
+        ...decision, reservation,
         ledgerTotals: {
-          attemptsUsed: entry.attemptsUsed,
+          attemptsUsed: planEntry.attemptsUsed,
           approvedMaxAttempts: approval.approvedMaxAttempts,
-          reservedVmHours: entry.reservedVmHours,
+          reservedVmHours: planEntry.reservedVmHours,
           approvedMaxVmHours: approval.approvedMaxVmHours,
-          reservedConservativeUsd: entry.reservedConservativeUsd,
+          reservedConservativeUsd: planEntry.reservedConservativeUsd,
           approvedMaxUsd: approval.approvedMaxUsd,
         },
       }),
@@ -1312,22 +1394,9 @@ function reserveCampaignSpendAllocation({
   });
 }
 
-/**
- * Reconciles a spend reservation after teardown or partial-creation cleanup.
- * Unconditional with respect to approval expiry or budget state: cleanup and
- * reconciliation are NEVER blocked.
- * @param {Object} input
- * @return {Object}
- */
 function reconcileCampaignSpendAllocation({
-  ledgerPath,
-  reservationId = null,
-  clusterPrefix = null,
-  outcome = 'torn-down',
-  actualElapsedSeconds = null,
-  cleanupVerified = true,
-  note = null,
-  nowMs = Date.now(),
+  ledgerPath, reservationId = null, clusterPrefix = null, outcome = 'torn-down',
+  actualElapsedSeconds = null, cleanupVerified = true, note = null, nowMs = Date.now(),
 }) {
   if (!nonEmptyString(ledgerPath)) {
     throw new Error('reconcileCampaignSpendAllocation requires ledgerPath');
@@ -1347,76 +1416,45 @@ function reconcileCampaignSpendAllocation({
     rec.cleanupVerified = cleanupVerified === true;
     rec.actualElapsedSeconds = numberIsFinite(actualElapsedSeconds) ? actualElapsedSeconds : null;
     rec.note = note;
-    const approvalEntry = ledger.approvals[rec.approvalKey];
-    if (approvalEntry) {
-      approvalEntry.activeReservationIds = arrayFilter(
-        approvalEntry.activeReservationIds,
-        (id) => id !== resolvedId,
-      );
-    }
+    releaseLedgerBucket(ledger.plans, rec.planDigest, resolvedId);
+    releaseLedgerBucket(ledger.allocations, rec.campaignAllocationId, resolvedId);
+    releaseLedgerBucket(ledger.approvals, rec.approvalKey, resolvedId);
     const prefixEntry = ledger.prefixes[rec.clusterPrefix];
     if (prefixEntry && rec.cleanupVerified) {
       prefixEntry.active = false;
       prefixEntry.updatedAt = rec.reconciledAt;
     }
-    return {
-      persist: true,
-      value: deepFreeze({reconciled: true, reservation: rec}),
-    };
+    return {persist: true, value: deepFreeze({reconciled: true, reservation: rec})};
   });
 }
 
-/**
- * Verifies project-scoped closure of all campaign VMs, boot/persistent disks,
- * and the internal firewall rule after full or partial creation while confirming
- * that unrelated project resources were preserved.
- * @param {Object} input
- * @return {Object}
- */
 function verifyProjectScopedClusterCleanup({
   clusterPrefix = DEFAULT_CLUSTER_PREFIX,
   vmCount = SEVEN_NODE_DATA_VM_COUNT + DEDICATED_LOAD_GENERATOR_VM_COUNT,
-  instancesBefore = [],
-  instancesAfter = [],
-  disksAfter = [],
-  firewallRulesBefore = [],
-  firewallRulesAfter = [],
+  instancesBefore = [], instancesAfter = [], disksAfter = [],
+  firewallRulesBefore = [], firewallRulesAfter = [],
 }) {
   const campaignVmSet = new Set(
     arrayMap(Array.from({length: vmCount}, (_unused, idx) => idx + 1), (n) => `${clusterPrefix}-${n}`),
   );
   const campaignFirewallRule = `${clusterPrefix}-internal`;
-  const isCampaignDisk = (diskName) =>
-    arrayReduce(
-      [...campaignVmSet],
-      (acc, vmName) => acc || diskName === vmName || stringStartsWith(diskName, `${vmName}-`),
-      false,
-    );
-
+  const isCampaignDisk = (diskName) => arrayReduce([...campaignVmSet],
+    (acc, vmName) => acc || diskName === vmName || stringStartsWith(diskName, `${vmName}-`), false);
   const remainingVms = arrayFilter(instancesAfter, (name) => campaignVmSet.has(name));
   const remainingDisks = arrayFilter(disksAfter, isCampaignDisk);
-  const remainingFirewallRules = arrayFilter(
-    firewallRulesAfter,
-    (name) => name === campaignFirewallRule,
-  );
-
+  const remainingFirewallRules = arrayFilter(firewallRulesAfter, (n) => n === campaignFirewallRule);
   const unrelatedVmsBefore = arrayFilter(instancesBefore, (name) => !campaignVmSet.has(name));
-  const unrelatedFwBefore = arrayFilter(
-    firewallRulesBefore,
-    (name) => name !== campaignFirewallRule,
-  );
+  const unrelatedFwBefore = arrayFilter(firewallRulesBefore, (n) => n !== campaignFirewallRule);
   const unrelatedResourcesPreserved =
     arrayEvery(unrelatedVmsBefore, (name) => arrayIncludes(instancesAfter, name)) &&
     arrayEvery(unrelatedFwBefore, (name) => arrayIncludes(firewallRulesAfter, name));
-
   const remainingCampaignResources = [
     ...arrayMap(remainingVms, (name) => `vm:${name}`),
     ...arrayMap(remainingDisks, (name) => `disk:${name}`),
     ...arrayMap(remainingFirewallRules, (name) => `firewall:${name}`),
   ];
-  const complete = remainingCampaignResources.length === 0 && unrelatedResourcesPreserved;
   return objectFreeze({
-    complete,
+    complete: remainingCampaignResources.length === 0 && unrelatedResourcesPreserved,
     mayStillBeBilled: remainingCampaignResources.length > 0,
     unrelatedResourcesPreserved,
     remainingCampaignResources: objectFreeze(remainingCampaignResources),
@@ -1424,29 +1462,17 @@ function verifyProjectScopedClusterCleanup({
 }
 
 export {
-  CAMPAIGN_SPEND_PREFLIGHT_SCHEMA,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
-  DEFAULT_FINLAND_PRICE_TABLE,
   DEFAULT_US_CENTRAL1_PRICE_TABLE,
-  P1_PHASE_BREAKDOWN,
-  P2_PHASE_BREAKDOWN,
-  SCENARIO_A_PHASE_BREAKDOWN,
-  SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
   SEVEN_NODE_BUDGET_REFUSAL,
-  SEVEN_NODE_BUDGET_REFUSAL as CAMPAIGN_SPEND_REFUSAL,
-  SEVEN_NODE_CAMPAIGN_STAGE,
-  SPEND_LEDGER_SCHEMA,
   VM_PROVISIONING_MODE,
   buildCampaignSpendPreflight,
   buildSevenNodeCampaignBudgetPreflight,
   canonicalJson,
-  computeCanonicalManifestDigest,
-  computePlanBodyDigest,
   evaluateCampaignSpendAdmission,
   evaluateCampaignSpendAdmission as evaluateSevenNodeCampaignSpendAdmission,
   readCampaignSpendLedger,
   reconcileCampaignSpendAllocation,
   reserveCampaignSpendAllocation,
-  resolveDatedPriceTableForZone,
   verifyProjectScopedClusterCleanup,
 };

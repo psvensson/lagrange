@@ -1075,6 +1075,28 @@ function extractArmIdentitySummary(first) {
   };
 }
 
+function checkSingleArmRunOutcomes(run) {
+  const obs = run ? run.observations : null;
+  const acct = obs ? obs.accounting : null;
+  const gate = run && run.correctness ? run.correctness.semanticGate : null;
+  const issues = [];
+  if (!obs || obs.runStatus !== 'completed') issues.push('arm_run_not_completed');
+  if (!acct || !(acct.committed > 0)) issues.push('arm_run_product_failure');
+  if (!gate || gate.status !== 'passed') issues.push('arm_semantic_gate_not_passed');
+  return issues;
+}
+
+function checkSingleArmRunEligibility(run, baselineIdentity) {
+  const issues = checkSingleArmRunOutcomes(run);
+  if (!run || !run.plan || run.plan.profileClass !== 'capacity') {
+    issues.push('non_comparable_profile_class');
+  }
+  if (!armsHaveSameIdentity(extractArmIdentitySummary(run), baselineIdentity)) {
+    issues.push('profile_or_identity_mismatch');
+  }
+  return issues;
+}
+
 function armSignatureOfRuns(armRuns) {
   const rates = uniqueSorted(arrayMap(armRuns, (r) => r.plan?.offeredRatePerSec));
   const repsByRate = {};
@@ -1082,7 +1104,12 @@ function armSignatureOfRuns(armRuns) {
     const rateRuns = arrayFilter(armRuns, (r) => r.plan?.offeredRatePerSec === rate);
     repsByRate[rate] = uniqueSorted(arrayMap(rateRuns, (r) => r.plan?.repetition));
   }
-  return {rates, repsByRate, ...extractArmIdentitySummary(armRuns[0])};
+  const baselineIdentity = extractArmIdentitySummary(armRuns[0]);
+  const armIssues = [];
+  for (const run of armRuns) {
+    armIssues.push(...checkSingleArmRunEligibility(run, baselineIdentity));
+  }
+  return {rates, repsByRate, ...baselineIdentity, armIssues: uniqueSorted(armIssues)};
 }
 
 function armsHaveSameIdentity(sig, baseline) {
@@ -1109,6 +1136,7 @@ function compareArmAgainstBaseline(sig, baseline) {
 function checkCrossArmSignatures(armsByTarget, expectedTargets) {
   const reasons = [];
   const observedTargets = [...armsByTarget.keys()].sort();
+  if (observedTargets.length < 2) reasons.push('insufficient_arms_for_comparison');
   if (arrayIsArray(expectedTargets) && expectedTargets.length > 0) {
     const sortedExpected = [...new Set(expectedTargets)].sort();
     if (JSON.stringify(observedTargets) !== JSON.stringify(sortedExpected)) {
@@ -1116,6 +1144,7 @@ function checkCrossArmSignatures(armsByTarget, expectedTargets) {
     }
   }
   const signatures = arrayMap(observedTargets, (t) => [t, armSignatureOfRuns(armsByTarget.get(t))]);
+  for (const [, sig] of signatures) reasons.push(...sig.armIssues);
   if (signatures.length >= 2) {
     const [, baseline] = signatures[0];
     for (const [, sig] of signatures.slice(1)) {
@@ -1126,11 +1155,12 @@ function checkCrossArmSignatures(armsByTarget, expectedTargets) {
 }
 
 function verifyCrossArmCohortComparability({
-  campaignId, runs, header = null, expectedTargets = null,
+  campaignId, runs, header = null, expectedTargets = null, invalidatedRunIds = null,
 }) {
+  const invalidatedSet = invalidatedRunIds ? new Set(invalidatedRunIds) : null;
   const campaignRuns = arrayFilter(
     arrayMap(runs, (item) => (item?.run ? item.run : item)),
-    (r) => r && r.campaignId === campaignId,
+    (r) => r && r.campaignId === campaignId && !(invalidatedSet && invalidatedSet.has(r.runId)),
   );
   const armsByTarget = new Map();
   for (const run of campaignRuns) {
@@ -1207,8 +1237,6 @@ function dispersionByRate(runMetrics) {
 
 export {
   CAPACITY_BOUND_KIND,
-  SLO_SUSTAINABILITY_RULE,
-  cohortIdentityOf,
   countsOnlyRunMetrics,
   deriveRunMetrics,
   dispersionByRate,

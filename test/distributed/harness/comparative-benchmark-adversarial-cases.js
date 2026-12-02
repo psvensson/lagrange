@@ -11,6 +11,7 @@ import {
   ADMISSION_REASON,
   CLAIM_CELL_STATUS,
   REASON_PREFIX,
+  checkRunSet,
 } from './benchmark-claim-admission.js';
 import {
   buildFixtureHeader,
@@ -155,13 +156,26 @@ async function caseEditedObservations() {
     });
 }
 
-// J13: a mixed-campaign row, a duplicate claim and edited generated output fail.
+// J13: cohort coexistence keeps separate campaigns distinct without spoiling
+// older valid cohorts, while mixed campaigns inside one cohort selection, a
+// duplicate claim, and edited generated output still fail closed.
 async function caseMixedAndEditedPublication() {
   const runs = pair(LAGRANGE);
   const other = buildFixtureRun({campaignId: OTHER_CAMPAIGN, repetition: 3});
-  await withPublication([header(), header(OTHER_CAMPAIGN), ...runs, other], ({matrix}) => {
-    assertInvalid(fixtureTargetCell(matrix, LAGRANGE), ADMISSION_REASON.MIXED_CAMPAIGN,
-      'J13 mixed campaign');
+  assert.equal(
+    arrayIncludes(checkRunSet([{file: RAW_FILE, run: runs[0]}, {file: RAW_FILE, run: other}]),
+      ADMISSION_REASON.MIXED_CAMPAIGN),
+    true,
+    'J13 mixed campaign inside one cohort selection still refuses with MIXED_CAMPAIGN',
+  );
+  await withPublication([header(), header(OTHER_CAMPAIGN), ...runs, other], ({root}) => {
+    const admitted = JSON.parse(
+      fs.readFileSync(path.join(root, 'data/tidb-comparison/admitted-lab-measurements.json'), 'utf8'),
+    );
+    const cell = arrayFind(admitted.cells, (c) => c.claimKey === `${LAGRANGE}/scenarioA/main`);
+    assert.equal(cell.cohorts.length, 2, 'separate campaigns coexist as distinct cohorts');
+    assert.equal(cell.cohorts[0].cell.status, CLAIM_CELL_STATUS.VALID_OBSERVED);
+    assert.equal(cell.newestAttemptedCohort.campaignId, OTHER_CAMPAIGN);
   });
   const dup = buildFixtureRun({repetition: 1});
   dup.runId = `${dup.runId}-again`;

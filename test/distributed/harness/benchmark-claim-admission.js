@@ -68,8 +68,6 @@ import {
 } from './raw-observation-record.js';
 import {
   CAPACITY_BOUND_KIND,
-  SLO_SUSTAINABILITY_RULE,
-  cohortIdentityOf,
   countsOnlyRunMetrics as countsOnly,
   deriveRunMetrics,
   dispersionByRate,
@@ -1335,21 +1333,45 @@ function isCompleteComparableCohortRecord(cohortRecord) {
   return !cohortRecord.crossArmComparability || cohortRecord.crossArmComparability.comparable;
 }
 
+function verifyComparatorArmAdmission({
+  claim, group, liveCampaignEntries, campaignHeaders, retainedReferences, invalidations, comp,
+}) {
+  for (const targetId of arrayFilter(comp.observedTargets, (t) => t !== claim.targetId)) {
+    const armCell = admitClaimSingleCohort({
+      claim: {...claim, targetId, campaignId: group.campaignId, profileId: group.profileId,
+        cohortKey: group.cohortKey, cohortMode: null},
+      runs: liveCampaignEntries, campaignHeaders, retainedReferences, invalidations,
+    });
+    if (armCell.status !== CLAIM_CELL_STATUS.VALID_OBSERVED) {
+      return {...comp, comparable: false,
+        reasons: unique([...comp.reasons, 'comparator_arm_not_admitted'])};
+    }
+  }
+  return comp;
+}
+
 function evaluateSingleCohort({
   claim, group, campaignHeaders, retainedReferences, invalidations, allCampaignRuns,
 }) {
-  const scopedClaim = {
-    ...claim, campaignId: group.campaignId, profileId: group.profileId,
-    cohortKey: group.cohortKey, cohortMode: null,
-  };
   const cell = admitClaimSingleCohort({
-    claim: scopedClaim, runs: group.entries, campaignHeaders, retainedReferences, invalidations,
+    claim: {...claim, campaignId: group.campaignId, profileId: group.profileId,
+      cohortKey: group.cohortKey, cohortMode: null},
+    runs: group.entries, campaignHeaders, retainedReferences, invalidations,
   });
   const header = campaignHeaders?.get(group.campaignId) ?? null;
-  const crossArmComparability = allCampaignRuns ?
-    verifyCrossArmCohortComparability({
-      campaignId: group.campaignId, runs: allCampaignRuns, header,
-    }) : null;
+  let crossArmComparability = null;
+  if (allCampaignRuns) {
+    const cohortRuns = arrayFilter(allCampaignRuns,
+      (e) => e.run?.campaignId === group.campaignId && e.run?.subkind === claim.subkind);
+    const {live, invalidated} = partitionByLedger(cohortRuns, campaignHeaders, invalidations);
+    const comp = verifyCrossArmCohortComparability({
+      campaignId: group.campaignId, runs: live, header, invalidatedRunIds: invalidated.runIds,
+    });
+    crossArmComparability = comp.comparable ? verifyComparatorArmAdmission({
+      claim, group, liveCampaignEntries: live, campaignHeaders, retainedReferences,
+      invalidations, comp,
+    }) : comp;
+  }
   const record = {
     cohortKey: group.cohortKey, campaignId: group.campaignId, profileId: group.profileId,
     profileClass: group.profileClass, startedAt: group.startedAt, crossArmComparability, cell,
@@ -1384,9 +1406,7 @@ function admitClaimSingleCohort({
   const evidence = {
     runIds: arrayMap(live, (e) => e.run.runId),
     rawObservationsDigests: arrayMap(live, (e) => e.run.rawObservationsDigest),
-    invalidatedRunIds: invalidated.runIds,
-    forensic: forensic.pointers,
-    semanticProofIds,
+    invalidatedRunIds: invalidated.runIds, forensic: forensic.pointers, semanticProofIds,
   };
   const defectIds = [...forensic.defectIds, ...invalidated.defectIds];
   if (!arrayIncludes(ADMISSIBLE_CLAIM_KINDS, claim.claimKind)) {
@@ -1404,59 +1424,57 @@ function admitClaimSingleCohort({
       defectIds, evidence});
   }
   if (arraySome(reasons, (r) => !isNonBlockingReason(r))) {
-    return buildCell(claim, CLAIM_CELL_STATUS.INVALID_MEASUREMENT,
-      {reasons, defectIds, evidence});
+    return buildCell(claim, CLAIM_CELL_STATUS.INVALID_MEASUREMENT, {reasons, defectIds, evidence});
   }
   const notes = arrayFilter(unique(reasons), (r) => r !== ADMISSION_REASON.SEMANTIC_GATE_FAILED);
   return admittedCell(claim, live, evidence, defectIds, notes);
 }
 
-/**
- * Admit one claim.
- * When `cohortMode === 'coexist'` (or `claim.cohortMode === 'coexist'`), groups
- * runs by (`campaignId`, `profileId`) cohort so newer campaigns coexist without
- * spoiling older valid cohorts, exposing `cohorts`, `newestAttemptedCohort`,
- * and `lastCompleteComparableCohort`. Otherwise evaluates the selected run set
- * as a single cohort (refusing mixed campaigns with `MIXED_CAMPAIGN`).
- * @param {Object} input
- * @return {Object} The admission cell.
- */
 function admitClaimCoexisting(input) {
-  const cohortResult = admitClaimCohorts(input);
-  const preferred = cohortResult.lastCompleteComparableCohort ??
-    cohortResult.newestAttemptedCohort;
+  const entries = arrayFilter(input.runs,
+    (e) => matchesClaimRunSelection(e, input.claim, input.campaignHeaders));
+  const {live, invalidated} = partitionByLedger(
+    entries, input.campaignHeaders, input.invalidations,
+  );
+  if (live.length === 0) return admitClaimSingleCohort(input);
+  const liveGroups = groupEntriesByCohort(live, input.campaignHeaders);
+  if (liveGroups.length <= 1 && input.claim?.cohortMode !== 'coexist') {
+    return admitClaimSingleCohort(input);
+  }
+  const cohorts = arrayMap(liveGroups, (group) => evaluateSingleCohort({
+    claim: input.claim, group, campaignHeaders: input.campaignHeaders,
+    retainedReferences: input.retainedReferences, invalidations: input.invalidations,
+    allCampaignRuns: input.allCampaignRuns,
+  }));
+  const newestAttemptedCohort = cohorts[cohorts.length - 1] ?? null;
+  const completeComparable = arrayFilter(cohorts, (c) => c.completeComparable);
+  const lastCompleteComparableCohort = completeComparable[completeComparable.length - 1] ?? null;
+  const preferred = lastCompleteComparableCohort ?? newestAttemptedCohort;
   const activeCell = preferred ? preferred.cell : admitClaimSingleCohort(input);
+  const mergedEvidence = activeCell.evidence ? {
+    ...activeCell.evidence,
+    invalidatedRunIds: unique([
+      ...(activeCell.evidence.invalidatedRunIds ?? []), ...invalidated.runIds,
+    ]),
+  } : activeCell.evidence;
   return {
     ...activeCell,
-    cohorts: cohortResult.cohorts,
-    newestAttemptedCohort: cohortResult.newestAttemptedCohort,
-    lastCompleteComparableCohort: cohortResult.lastCompleteComparableCohort,
+    evidence: mergedEvidence,
+    defectIds: unique([...(activeCell.defectIds ?? []), ...invalidated.defectIds]),
+    cohorts, newestAttemptedCohort, lastCompleteComparableCohort,
   };
 }
 
 function admitClaim(input) {
   const normalized = {
-    claim: input.claim,
-    runs: input.runs,
-    campaignHeaders: input.campaignHeaders,
+    claim: input.claim, runs: input.runs, campaignHeaders: input.campaignHeaders,
     retainedReferences: input.retainedReferences ?? [],
-    invalidations: input.invalidations ?? [],
-    allCampaignRuns: input.allCampaignRuns ?? null,
+    invalidations: input.invalidations ?? [], allCampaignRuns: input.allCampaignRuns ?? null,
   };
-  const effectiveMode = input.cohortMode ?? input.claim?.cohortMode ?? null;
-  if (effectiveMode === 'coexist') {
-    return admitClaimCoexisting(normalized);
-  }
-  return admitClaimSingleCohort(normalized);
+  return (input.cohortMode ?? input.claim?.cohortMode ?? null) === 'coexist' ?
+    admitClaimCoexisting(normalized) : admitClaimSingleCohort(normalized);
 }
 
-/**
- * The outcome of a campaign from its cells: PASSED only when at least one cell is
- * valid-observed and every other cell is a declared blocked/unsupported entry; a
- * campaign of only non-valid cells never reads as passed.
- * @param {Array<Object>} cells
- * @return {string} One of SCENARIO_OUTCOME.
- */
 function campaignOutcomeOfCells(cells) {
   const statuses = arrayMap(cells, (c) => c.status);
   if (arraySome(statuses, (s) => s === CLAIM_CELL_STATUS.INVALID_MEASUREMENT ||
@@ -1469,30 +1487,10 @@ function campaignOutcomeOfCells(cells) {
 }
 
 export {
-  ADMISSIBLE_CLAIM_KINDS,
-  ADMISSION_REASON,
-  CAPACITY_BOUND_KIND,
-  CELL_STATUS_MAPPING,
-  CLAIM_CELL_STATUS,
-  CLAIM_KIND,
-  METRIC_BEARING_STATUSES,
-  REASON_PREFIX,
-  SLO_SUSTAINABILITY_RULE,
-  SUFFICIENCY_RULE,
-  admitClaim,
-  admitClaim as evaluateBenchmarkClaimAdmission,
-  admitClaimCohorts,
-  awardedProofIds,
-  campaignOutcomeOfCells,
-  checkRunSet,
-  checkSemanticGate,
-  cohortIdentityOf,
-  computeRawObservationRunDigest,
-  evaluateCapacitySloAdmission,
-  gateBindingHolds,
-  groupEntriesByCohort,
-  matchesClaimRunSelection,
-  validateCanonicalDurabilityCaseRecord,
-  validateCanonicalSemanticGateCaseRecord,
-  verifyCrossArmCohortComparability,
+  ADMISSIBLE_CLAIM_KINDS, ADMISSION_REASON, CAPACITY_BOUND_KIND, CELL_STATUS_MAPPING,
+  CLAIM_CELL_STATUS, CLAIM_KIND, METRIC_BEARING_STATUSES, REASON_PREFIX, SUFFICIENCY_RULE,
+  admitClaim, admitClaim as evaluateBenchmarkClaimAdmission, admitClaimCohorts,
+  awardedProofIds, campaignOutcomeOfCells, checkRunSet, checkSemanticGate,
+  computeRawObservationRunDigest, gateBindingHolds, validateCanonicalDurabilityCaseRecord,
+  validateCanonicalSemanticGateCaseRecord, verifyCrossArmCohortComparability,
 };
