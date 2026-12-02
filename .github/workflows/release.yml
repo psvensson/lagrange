@@ -231,26 +231,24 @@ jobs:
           npm install --global npm@11.7.0
           npm ci
 
-      # npm is the first release channel mutated. Verify both the npm tarball
-      # and the SEA CJS bundle (--dry-run) before mutating npm.
+      # Verify EVERY candidate artifact (npm tarball, SEA bundle/binaries, Helm
+      # chart, SHA256SUMS, and linux/amd64 non-root Docker image SQL+restart
+      # qualification) BEFORE the first irreversible registry mutation (npm).
       - name: Build and verify npm package
+        id: npm_candidate
         run: |
           set -euo pipefail
           VERSION="${{ steps.release.outputs.version }}"
+          NPM_RECEIPT="$RUNNER_TEMP/npm-candidate-receipt.json"
           npm run package:npm -- \
             --output dist/npm \
-            --git-head "${{ steps.release.outputs.tagged_commit }}"
+            --git-head "${{ steps.release.outputs.tagged_commit }}" \
+            --receipt-file "$NPM_RECEIPT"
           test -f "dist/npm/lagrange-server-${VERSION}.tgz"
+          TARBALL_SHA512="$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(r.tarballSha512||r.integrity||"")' "$NPM_RECEIPT")"
+          test -n "$TARBALL_SHA512"
+          echo "tarball_sha512=$TARBALL_SHA512" >> "$GITHUB_OUTPUT"
           npm run build:bundle
-
-      - name: Publish npm package
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.release.outputs.version }}"
-          npm run publish:npm -- \
-            --tarball "dist/npm/lagrange-server-${VERSION}.tgz" \
-            --authorize-version "$VERSION" \
-            --git-head "${{ steps.release.outputs.tagged_commit }}"
 
       - name: Install artifact tools
         run: |
@@ -265,7 +263,9 @@ jobs:
           sudo install linux-amd64/helm /usr/local/bin/helm
 
       - name: Build release artifacts
+        id: release_artifacts
         run: |
+          set -euo pipefail
           npm run build:sea
           helm package charts/lagrange-node --destination dist/
           VERSION="${{ steps.release.outputs.version }}"
@@ -273,11 +273,14 @@ jobs:
           ASSETS=(lagrange lagrange-cli "lagrange-node-${VERSION}.tgz" "npm/lagrange-server-${VERSION}.tgz")
           for asset in "${ASSETS[@]}"; do test -f "$asset"; done
           sha256sum "${ASSETS[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          SHA256SUMS_DIGEST="sha256:$(sha256sum SHA256SUMS | awk '{print $1}')"
+          echo "sha256sums_digest=$SHA256SUMS_DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
-      - name: Build and smoke-test Docker image
+      - name: Build candidate Docker image
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
           context: .
@@ -290,12 +293,39 @@ jobs:
             VCS_REF=${{ steps.release.outputs.tagged_commit }}
             BUILD_DATE=${{ steps.release.outputs.build_date }}
 
-      - name: Smoke-test Docker image
+      - name: Qualify candidate Docker image
+        id: docker_candidate
         run: |
           set -euo pipefail
           VERSION="${{ steps.release.outputs.version }}"
-          test "$(docker run --rm "$DOCKERHUB_IMAGE:$VERSION" src/index.js --version)" = "lagrange v$VERSION"
-          test "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$DOCKERHUB_IMAGE:$VERSION")" = "$VERSION"
+          TAGGED_COMMIT="${{ steps.release.outputs.tagged_commit }}"
+          DOCKER_RECEIPT="$RUNNER_TEMP/docker-candidate-receipt.json"
+          node scripts/release-docker-smoke.js \
+            --image "$DOCKERHUB_IMAGE:$VERSION" \
+            --version "$VERSION" \
+            --revision "$TAGGED_COMMIT" \
+            --mode local \
+            --json > "$DOCKER_RECEIPT"
+          cat "$DOCKER_RECEIPT"
+          IMAGE_ID="$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(r.artifactIdentity?.imageId||"")' "$DOCKER_RECEIPT")"
+          ROOTFS_DIGEST="$(node -e 'const fs=require("fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write(r.artifactIdentity?.rootFsDigest||"")' "$DOCKER_RECEIPT")"
+          test -n "$IMAGE_ID"
+          test -n "$ROOTFS_DIGEST"
+          echo "image_id=$IMAGE_ID" >> "$GITHUB_OUTPUT"
+          echo "rootfs_digest=$ROOTFS_DIGEST" >> "$GITHUB_OUTPUT"
+
+      # All candidate artifacts passed qualification above. npm remains the
+      # first irreversible registry mutation; exact verified bytes are bound
+      # via SHA-512 integrity (no rebuild before publish).
+      - name: Publish npm package
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.release.outputs.version }}"
+          npm run publish:npm -- \
+            --tarball "dist/npm/lagrange-server-${VERSION}.tgz" \
+            --authorize-version "$VERSION" \
+            --git-head "${{ steps.release.outputs.tagged_commit }}" \
+            --expected-integrity "${{ steps.npm_candidate.outputs.tarball_sha512 }}"
 
       - name: Log in to Docker Hub
         uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
@@ -306,9 +336,15 @@ jobs:
       - name: Push Docker images
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_IMAGE_ID: ${{ steps.docker_candidate.outputs.image_id }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.release.outputs.version }}"
+          ACTUAL_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$DOCKERHUB_IMAGE:$VERSION")"
+          test "$ACTUAL_IMAGE_ID" = "$EXPECTED_IMAGE_ID" || {
+            echo "::error::Docker image ID drifted before push: expected $EXPECTED_IMAGE_ID got $ACTUAL_IMAGE_ID"
+            exit 1
+          }
           retry() { local n=0; until "$@"; do n=$((n+1)); [ "$n" -ge 3 ] && return 1; sleep "$((n*5))"; done; }
           retry docker push "$DOCKERHUB_IMAGE:$VERSION"
           if [ "${{ steps.release.outputs.prerelease }}" = "true" ]; then
@@ -336,6 +372,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.release.outputs.version }}"
+          (cd dist && sha256sum --check SHA256SUMS)
           ASSETS=(dist/lagrange dist/lagrange-cli "dist/lagrange-node-${VERSION}.tgz" "dist/npm/lagrange-server-${VERSION}.tgz" dist/SHA256SUMS)
           NOTES="${{ steps.release.outputs.notes_dir }}/release-notes.md"
           CHANNEL_FLAGS=(--latest)
@@ -354,6 +391,10 @@ jobs:
           TAGGED_COMMIT: ${{ steps.release.outputs.tagged_commit }}
           PRERELEASE: ${{ steps.release.outputs.prerelease }}
           DIST_TAG: ${{ steps.release.outputs.dist_tag }}
+          NPM_TARBALL_SHA512: ${{ steps.npm_candidate.outputs.tarball_sha512 }}
+          DOCKER_IMAGE_ID: ${{ steps.docker_candidate.outputs.image_id }}
+          DOCKER_ROOTFS_DIGEST: ${{ steps.docker_candidate.outputs.rootfs_digest }}
+          SHA256SUMS_DIGEST: ${{ steps.release_artifacts.outputs.sha256sums_digest }}
         run: |
           set -euo pipefail
           # Observed, never intended: each fact below is re-read from the
@@ -392,13 +433,20 @@ jobs:
             version: env.VERSION,
             prerelease: env.PRERELEASE === 'true',
             intended: {distTag: env.DIST_TAG},
+            verifiedCandidate: {
+              npmTarballSha512: env.NPM_TARBALL_SHA512,
+              dockerImageId: env.DOCKER_IMAGE_ID,
+              dockerRootFsDigest: env.DOCKER_ROOTFS_DIGEST,
+              sha256sumsDigest: env.SHA256SUMS_DIGEST,
+            },
             observedAt: new Date().toISOString(),
             published: {
               "npm": {published: npmTagsAtVersion.length > 0, distTags: npmTagsAtVersion,
                 latest: distTags.latest || null,
                 next: distTags.next || null, nextLagging,
                 url: `https://www.npmjs.com/package/lagrange-server/v/${env.VERSION}`},
-              "docker": {published: env.DOCKER_VERSION_DIGEST !== '', digest: env.DOCKER_VERSION_DIGEST,
+              "docker": {published: env.DOCKER_VERSION_DIGEST !== '',
+                digest: env.DOCKER_VERSION_DIGEST,
                 latestDigest: env.DOCKER_LATEST_DIGEST || null,
                 latestIsThisRelease: env.DOCKER_LATEST_DIGEST !== '' && env.DOCKER_LATEST_DIGEST === env.DOCKER_VERSION_DIGEST,
                 url: `https://hub.docker.com/r/${image}/tags?name=${env.VERSION}`},

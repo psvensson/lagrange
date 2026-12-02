@@ -36,6 +36,7 @@ const stringReplace = Function.call.bind(String.prototype.replace);
 const stringTrim = Function.call.bind(String.prototype.trim);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const RELEASES_DIR = 'data/releases';
@@ -122,8 +123,25 @@ export function newestReleaseReceipt(root = REPO_ROOT) {
   }
 }
 
+const SHA512_INTEGRITY_PREFIX = 'sha512-';
+const SHA256_DIGEST_PREFIX = 'sha256:';
+
+function hasPrefixedString(value, prefix) {
+  return typeof value === 'string' && stringStartsWith(value, prefix);
+}
+
+function verifyCandidateBinding(receipt) {
+  const candidate = receipt?.verifiedCandidate;
+  if (!candidate) return true;
+  if (!hasPrefixedString(candidate.npmTarballSha512, SHA512_INTEGRITY_PREFIX)) return false;
+  if (!hasPrefixedString(candidate.dockerImageId, SHA256_DIGEST_PREFIX)) return false;
+  const registryDigest = receipt?.published?.docker?.digest;
+  return !registryDigest || registryDigest !== candidate.dockerImageId;
+}
+
 function artifactPublished(receipt, name) {
   if (!receipt || typeof receipt !== 'object') return false;
+  if (!verifyCandidateBinding(receipt)) return false;
   const published = receipt.published || receipt.artifacts || {};
   const entry = published[name];
   return entry === true || Boolean(entry && entry.published === true);
@@ -288,30 +306,39 @@ export function reobserveNext(root = REPO_ROOT, readDistTags = defaultDistTags) 
   return {file: path.relative(root, file), npm: receipt.published.npm};
 }
 
+function resolveOverviewFileArg(argv) {
+  const overviewIdx = arrayIndexOf(argv, DOCKERHUB_OVERVIEW_FILE_FLAG);
+  if (overviewIdx !== -1 && overviewIdx + 1 < argv.length) {
+    return argv[overviewIdx + 1];
+  }
+  return null;
+}
+
+function writeReceiptOutput(argv, receipt, rows, unpublished) {
+  if (arrayIncludes(argv, JSON_FLAG)) {
+    process.stdout.write(
+      `${JSON.stringify({receipt, rows, unpublished}, null, JSON_INDENT)}${LINE_SEPARATOR}`);
+    return;
+  }
+  if (arrayIncludes(argv, METRIC_FLAG)) return;
+  for (const row of rows) {
+    process.stdout.write(
+      `${row.published ? MET_MARK : UNMET_MARK} ${row.name}${LINE_SEPARATOR}`);
+  }
+}
+
 function main(argv) {
   if (arrayIncludes(argv, REOBSERVE_NEXT_FLAG)) {
     const observed = reobserveNext();
     process.stdout.write(`${JSON.stringify(observed, null, JSON_INDENT)}${LINE_SEPARATOR}`);
     return observed && observed.npm.nextLagging ? EXIT_UNPUBLISHED : EXIT_OK;
   }
-  let dockerHubOverviewFile = null;
-  const overviewIdx = arrayIndexOf(argv, DOCKERHUB_OVERVIEW_FILE_FLAG);
-  if (overviewIdx !== -1 && overviewIdx + 1 < argv.length) {
-    dockerHubOverviewFile = argv[overviewIdx + 1];
-  }
+  const dockerHubOverviewFile = resolveOverviewFileArg(argv);
   const {receipt, rows} = receiptVerdicts(REPO_ROOT, {
     dockerHubOverview: dockerHubOverviewFile,
   });
   const unpublished = arrayFilter(rows, (row) => !row.published).length;
-  if (arrayIncludes(argv, JSON_FLAG)) {
-    process.stdout.write(
-      `${JSON.stringify({receipt, rows, unpublished}, null, JSON_INDENT)}${LINE_SEPARATOR}`);
-  } else if (!arrayIncludes(argv, METRIC_FLAG)) {
-    for (const row of rows) {
-      process.stdout.write(
-        `${row.published ? MET_MARK : UNMET_MARK} ${row.name}${LINE_SEPARATOR}`);
-    }
-  }
+  writeReceiptOutput(argv, receipt, rows, unpublished);
   process.stdout.write(`${unpublished}${LINE_SEPARATOR}`);
   return unpublished === 0 ? EXIT_OK : EXIT_UNPUBLISHED;
 }

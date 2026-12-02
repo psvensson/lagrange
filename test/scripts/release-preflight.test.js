@@ -12,6 +12,8 @@ import {test} from '../../src/test-helpers/tap.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF} from '../../scripts/proof-authority.js';
 import {
   CHECK,
+  NPM_AVAILABILITY,
+  defaultNpmVersionChecker,
   evaluateReleasePreflight,
   gatherReleaseFacts,
   parseArguments,
@@ -34,8 +36,19 @@ function provenProof() {
   };
 }
 
+function availableNpm(overrides = {}) {
+  return {
+    outcome: NPM_AVAILABILITY.AVAILABLE,
+    packageName: 'lagrange-server',
+    version: VERSION,
+    existingCount: 5,
+    ...overrides,
+  };
+}
+
 function facts(overrides = {}) {
   return {
+    packageName: 'lagrange-server',
     version: VERSION,
     tag: `v${VERSION}`,
     remote: 'origin',
@@ -46,12 +59,13 @@ function facts(overrides = {}) {
     statusLines: [],
     releaseProof: provenProof(),
     versionSources: {
-      packageJson: VERSION, packageLock: VERSION, cli: VERSION,
-      entrypoint: VERSION, chart: VERSION, chartApp: VERSION,
+      packageJson: VERSION, packageLock: VERSION, packageLockRoot: VERSION,
+      cli: VERSION, entrypoint: VERSION, chart: VERSION, chartApp: VERSION,
     },
     changelog: {present: true, problem: ''},
     localTags: [],
     remoteTagLines: [],
+    npmAvailability: availableNpm(),
     ...overrides,
   };
 }
@@ -119,12 +133,12 @@ test('each fact blocks on its own', (t) => {
   t.match(unavailable.checks[2].detail, /authority unavailable: remote down/);
   const versions = evaluateReleasePreflight(facts({
     versionSources: {
-      packageJson: VERSION, packageLock: '0.1.1', cli: VERSION,
-      entrypoint: VERSION, chart: VERSION, chartApp: '',
+      packageJson: VERSION, packageLock: '0.1.1', packageLockRoot: '0.1.0',
+      cli: VERSION, entrypoint: VERSION, chart: VERSION, chartApp: '',
     },
   }));
   t.same(failing(versions), [CHECK.VERSIONS_AGREE]);
-  t.match(versions.checks[3].detail, /packageLock=0\.1\.1, chartApp=absent/);
+  t.match(versions.checks[3].detail, /packageLock=0\.1\.1, packageLockRoot=0\.1\.0, chartApp=absent/);
   const changelog = evaluateReleasePreflight(facts({
     changelog: {present: false, problem: 'CHANGELOG.md has no section'},
   }));
@@ -135,6 +149,22 @@ test('each fact blocks on its own', (t) => {
   t.same(failing(evaluateReleasePreflight(facts({
     remoteTagLines: [`${OTHER}\trefs/tags/v0.2.0`],
   }))), [CHECK.TAG_ABSENT]);
+  t.same(failing(evaluateReleasePreflight(facts({
+    npmAvailability: availableNpm({outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED}),
+  }))), [CHECK.NPM_VERSION_AVAILABLE]);
+  t.same(failing(evaluateReleasePreflight(facts({
+    npmAvailability: availableNpm({outcome: NPM_AVAILABILITY.UNAVAILABLE, because: 'network down'}),
+  }))), [CHECK.NPM_VERSION_AVAILABLE]);
+  t.same(failing(evaluateReleasePreflight(facts({
+    npmAvailability: defaultNpmVersionChecker({
+      packageName: 'lagrange-server', version: VERSION, offline: true,
+    }),
+  }))), [CHECK.NPM_VERSION_AVAILABLE],
+  'offline mode never fabricates npm version availability');
+  t.same(failing(evaluateReleasePreflight(facts({
+    npmAvailability: undefined,
+  }))), [CHECK.NPM_VERSION_AVAILABLE],
+  'absent npm availability fails closed');
   const blocked = renderPreflight(evaluateReleasePreflight(facts({
     localTags: ['v0.2.0'],
   })));
@@ -152,11 +182,15 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'release-preflight-'));
   fs.mkdirSync(path.join(root, 'charts/lagrange-node'), {recursive: true});
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name: 'lagrange-server',
     version: VERSION,
     repository: {url: 'git+https://github.com/psvensson/lagrange.git'},
   }));
-  fs.writeFileSync(path.join(root, 'package-lock.json'),
-    JSON.stringify({version: VERSION}));
+  fs.writeFileSync(path.join(root, 'package-lock.json'), JSON.stringify({
+    name: 'lagrange-server',
+    version: VERSION,
+    packages: {'': {name: 'lagrange-server', version: VERSION}},
+  }));
   fs.writeFileSync(path.join(root, 'charts/lagrange-node/Chart.yaml'),
     `version: ${VERSION}\nappVersion: "${VERSION}"\n`);
   fs.writeFileSync(path.join(root, 'CHANGELOG.md'),
@@ -178,19 +212,25 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     proofCalls.push(request);
     return provenProof();
   };
+  const npmCalls = [];
+  const npmVersionChecker = (request) => {
+    npmCalls.push(request);
+    return availableNpm();
+  };
   const gathered = gatherReleaseFacts({
-    root, git, proofResolver,
+    root, git, proofResolver, npmVersionChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
   });
   t.equal(gathered.repository, 'psvensson/lagrange');
   t.equal(gathered.headSha, HEAD);
   t.equal(gathered.releaseProof.outcome, PROOF_OUTCOME.PROVEN);
+  t.equal(gathered.npmAvailability.outcome, NPM_AVAILABILITY.AVAILABLE);
   t.same(gathered.statusLines, ['M solve/x.json'],
     'status output is reported verbatim; git itself applies the solve/ exclusion');
   t.equal(gathered.changelog.present, true);
   t.same(gathered.versionSources, {
-    packageJson: VERSION, packageLock: VERSION, cli: VERSION,
-    entrypoint: VERSION, chart: VERSION, chartApp: VERSION,
+    packageJson: VERSION, packageLock: VERSION, packageLockRoot: VERSION,
+    cli: VERSION, entrypoint: VERSION, chart: VERSION, chartApp: VERSION,
   });
   t.same(gitCalls, [
     'fetch --quiet origin',
@@ -207,9 +247,14 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     remote: 'origin',
     root,
   }]);
+  t.same(npmCalls, [{
+    packageName: 'lagrange-server',
+    version: VERSION,
+    offline: false,
+  }]);
   const lines = [];
   const run = runReleasePreflight({
-    root, git, proofResolver,
+    root, git, proofResolver, npmVersionChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
     log: (line) => lines.push(line),
   });
@@ -220,13 +265,14 @@ test('gatherReleaseFacts reads git and asks the proof authority once', (t) => {
     root,
     git: (args) => (args[0] === 'status' ? '' : git(args)),
     proofResolver,
+    npmVersionChecker,
     sourceVersions: {cli: VERSION, entrypoint: VERSION},
     json: true,
     log: (line) => asJson.push(line),
   });
   t.equal(JSON.parse(asJson[0]).ok, true);
-  t.same(parseArguments(['--json', '--remote', 'upstream']),
-    {json: true, remote: 'upstream'});
+  t.same(parseArguments(['--json', '--remote', 'upstream', '--offline']),
+    {json: true, remote: 'upstream', offline: true});
   fs.rmSync(root, {recursive: true, force: true});
   t.end();
 });

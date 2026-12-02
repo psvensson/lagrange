@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2892,
+    "ordinary": 2894,
     "cpu-heavy": 0,
     "external-toolchain": 23,
     "exclusive": 3
   },
-  "censusSize": 2918,
-  "digest": "fnv1a32-c8ce4d93",
+  "censusSize": 2920,
+  "digest": "fnv1a32-0acfa8cf",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2598,6 +2598,7 @@
     "test/scripts/proof-authority.test.js": "ordinary",
     "test/scripts/proof-checkout-preparation.test.js": "ordinary",
     "test/scripts/proof-cone-cli-output-completeness.test.js": "ordinary",
+    "test/scripts/proof-obligations-knip-coverage.test.js": "ordinary",
     "test/scripts/proof-receipt-execution-report.test.js": "ordinary",
     "test/scripts/prune-test-output.test.js": "ordinary",
     "test/scripts/publish-head-workspace-links.test.js": "ordinary",
@@ -2606,6 +2607,7 @@
     "test/scripts/push-gate-unused-files-reachability.test.js": "ordinary",
     "test/scripts/quest-evidence-harness-expected-tests.test.js": "ordinary",
     "test/scripts/release-content-digest.test.js": "ordinary",
+    "test/scripts/release-docker-smoke.test.js": "ordinary",
     "test/scripts/release-notes.test.js": "ordinary",
     "test/scripts/release-npm-package.test.js": "ordinary",
     "test/scripts/release-preflight.test.js": "ordinary",

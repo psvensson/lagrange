@@ -20,15 +20,15 @@
     "solver-tooling": 7,
     "storage-partition": 280,
     "storage-raft": 171,
-    "test-infrastructure": 177,
+    "test-infrastructure": 179,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2918,
-  "digest": "fnv1a32-66d8e9dc",
+  "censusSize": 2920,
+  "digest": "fnv1a32-c5d08d92",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-2519f50d",
+  "observationDigest": "fnv1a32-5f81a0cc",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2618,6 +2618,7 @@
     "test/scripts/proof-authority.test.js": "test-infrastructure",
     "test/scripts/proof-checkout-preparation.test.js": "test-infrastructure",
     "test/scripts/proof-cone-cli-output-completeness.test.js": "test-infrastructure",
+    "test/scripts/proof-obligations-knip-coverage.test.js": "test-infrastructure",
     "test/scripts/proof-receipt-execution-report.test.js": "test-infrastructure",
     "test/scripts/prune-test-output.test.js": "test-infrastructure",
     "test/scripts/publish-head-workspace-links.test.js": "test-infrastructure",
@@ -2626,6 +2627,7 @@
     "test/scripts/push-gate-unused-files-reachability.test.js": "test-infrastructure",
     "test/scripts/quest-evidence-harness-expected-tests.test.js": "test-infrastructure",
     "test/scripts/release-content-digest.test.js": "test-infrastructure",
+    "test/scripts/release-docker-smoke.test.js": "test-infrastructure",
     "test/scripts/release-notes.test.js": "test-infrastructure",
     "test/scripts/release-npm-package.test.js": "test-infrastructure",
     "test/scripts/release-preflight.test.js": "test-infrastructure",
@@ -31102,6 +31104,15 @@
         "test"
       ]
     },
+    "test/scripts/proof-obligations-knip-coverage.test.js": {
+      "files": [
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "knip.json",
+        "package-lock.json",
+        "package.json",
+        "test/manifests/proof-obligations.json"
+      ]
+    },
     "test/scripts/proof-receipt-execution-report.test.js": {
       "files": [
         "CHANGELOG.md",
@@ -31254,6 +31265,14 @@
         "scripts/quest-evidence",
         "solve/epics",
         "solve/quests"
+      ]
+    },
+    "test/scripts/release-docker-smoke.test.js": {
+      "files": [
+        "src/index.js"
+      ],
+      "env": [
+        "LAGRANGE_PROBE"
       ]
     },
     "test/scripts/release-notes.test.js": {

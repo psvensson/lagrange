@@ -453,6 +453,8 @@
       "staticAudit": false,
       "priority": true,
       "inputs": [
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "examples/**",
         "knip.json",
         "package-lock.json",
         "package.json",
@@ -468,6 +470,11 @@
       "staticAudit": false,
       "priority": true,
       "inputs": [
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "examples/**",
+        "knip.json",
+        "package-lock.json",
+        "package.json",
         "scripts/**",
         "src/**",
         "test/**"

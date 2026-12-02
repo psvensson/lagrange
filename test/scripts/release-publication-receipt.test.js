@@ -126,4 +126,46 @@ test('receiptVerdicts with dockerHubOverview option checks overview file', () =>
   const failingRow = failingVerdicts.rows.find((r) => r.name === 'dockerhub-overview');
   assert.ok(failingRow);
   assert.equal(failingRow.published, false);
+  fs.rmSync(tmpDir, {recursive: true, force: true});
+});
+
+test('receiptVerdicts enforces distinct verifiedCandidate dockerImageId vs registry manifest digest', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-binding-'));
+  fs.mkdirSync(path.join(tmpRoot, 'data/releases'), {recursive: true});
+  const baseReceipt = {
+    schema: 'release-publication-receipt/1',
+    tag: 'v0.4.3',
+    version: '0.4.3',
+    verifiedCandidate: {
+      npmTarballSha512: 'sha512-valid==',
+      dockerImageId: `sha256:${'a'.repeat(64)}`,
+    },
+    published: {
+      npm: {published: true},
+      docker: {published: true, digest: `sha256:${'b'.repeat(64)}`},
+      helm: {published: true},
+      github: {published: true},
+    },
+  };
+  fs.writeFileSync(
+    path.join(tmpRoot, 'data/releases/v0.4.3.json'),
+    JSON.stringify(baseReceipt),
+  );
+  const valid = receiptVerdicts(tmpRoot);
+  assert.equal(valid.rows.every((r) => r.published), true);
+
+  const conflated = {
+    ...baseReceipt,
+    verifiedCandidate: {
+      ...baseReceipt.verifiedCandidate,
+      dockerImageId: baseReceipt.published.docker.digest,
+    },
+  };
+  fs.writeFileSync(
+    path.join(tmpRoot, 'data/releases/v0.4.3.json'),
+    JSON.stringify(conflated),
+  );
+  const invalid = receiptVerdicts(tmpRoot);
+  assert.equal(invalid.rows.every((r) => r.published), false);
+  fs.rmSync(tmpRoot, {recursive: true, force: true});
 });

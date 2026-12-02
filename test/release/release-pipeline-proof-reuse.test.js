@@ -21,10 +21,29 @@ test('tag publication consumes durable exact-head proof instead of rerunning it'
     'tag publication never repeats the whole-system proof');
   t.notMatch(release, /self-hosted, gcp/u,
     'artifact publication does not run on the GCP proof runner');
-  t.ok(
-    release.indexOf('Publish npm package') < release.indexOf('Build release artifacts'),
-    'npm authentication is exercised before expensive artifact builds',
-  );
+  const idxNpmVerify = release.indexOf('name: Build and verify npm package');
+  const idxReleaseArtifacts = release.indexOf('name: Build release artifacts');
+  const idxDockerBuild = release.indexOf('name: Build candidate Docker image');
+  const idxDockerQualify = release.indexOf('name: Qualify candidate Docker image');
+  const idxNpmPublish = release.indexOf('name: Publish npm package');
+  const idxDockerPush = release.indexOf('name: Push Docker images');
+  const idxGhRelease = release.indexOf('name: Publish GitHub Release');
+  t.ok(idxNpmVerify > 0 && idxNpmVerify < idxReleaseArtifacts,
+    'npm package is built and verified before SEA/Helm artifact packaging');
+  t.ok(idxReleaseArtifacts < idxDockerBuild && idxDockerBuild < idxDockerQualify,
+    'SEA/Helm artifacts and candidate Docker image are built and qualified in sequence');
+  t.ok(idxDockerQualify < idxNpmPublish,
+    'every candidate artifact (npm, SEA, Helm, Docker) is qualified before first registry mutation');
+  t.ok(idxNpmPublish < idxDockerPush && idxDockerPush < idxGhRelease,
+    'npm remains the first irreversible registry mutation followed by Docker and GitHub Release');
+  t.match(release, /node scripts\/release-docker-smoke\.js/u,
+    'release workflow qualifies the candidate Docker image with the canonical non-root harness');
+  t.match(release, /--expected-integrity "\$\{\{ steps\.npm_candidate\.outputs\.tarball_sha512 \}\}"/u,
+    'npm publish binds exact verified tarball SHA-512 integrity');
+  t.match(release, /ACTUAL_IMAGE_ID.*EXPECTED_IMAGE_ID/u,
+    'Docker push binds exact verified OCI image ID without rebuild');
+  t.match(release, /sha256sum --check SHA256SUMS/u,
+    'release assets are checksum-verified before upload');
   t.match(release, /release-publishability\/\*\*/u,
     'pre-tag publication checks have their own exact-SHA ref');
   t.end();

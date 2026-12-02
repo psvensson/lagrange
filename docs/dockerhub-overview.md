@@ -149,7 +149,7 @@ Set via environment variables (`-e`):
 | `REST_API_PORT` | `8080` | REST base port (admin = +1; transport = +2) |
 | `ADMIN_WS_PORT` | `REST_API_PORT + 1` | Optional admin WebSocket override |
 | `TRANSPORT_WS_PORT` | `REST_API_PORT + 2` | Optional transport WebSocket override |
-| `DATA_DIR` | `./data` | Storage directory - `/app/data` inside the container |
+| `DATA_DIR` | `/data` | Storage directory - `/data` inside the container (writable by UID `10001`; source default outside the image is `./data`) |
 | `NODE_ID` | unset | Leave unset (UUID minted and persisted on first start) |
 | `LOG_LEVEL` / `LOG_PRETTY_PRINT` | `info` / `false` | Logging |
 
@@ -160,16 +160,24 @@ name is unset.
 ## Persistence
 
 All state - partition storage, Raft logs, and the node's durable identity -
-lives under `DATA_DIR` (`/app/data`). Mount a volume to survive container
-replacement:
+lives under `DATA_DIR` (`/data`, owned by UID `10001`). Mount a named volume
+at `/data` and keep `NODE_HOST_ID` set on every start:
 
 ```bash
-docker run -d -v lagrange-data:/app/data \
+docker run -d -v lagrange-data:/data \
+  -e NODE_HOST_ID="$(hostname)" \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
-  -p 8080:8080 -p 8081:8081 -p 8082:8082 \
+  -p 127.0.0.1:8080:8080 \
+  -p 127.0.0.1:8081:8081 \
+  -p 127.0.0.1:8082:8082 \
   psvensson/lagrange:latest
 ```
+
+To replace or rolling-restart a container on a preserved `/data` volume, run a
+multi-node cluster so a live peer can confirm cluster identity during automatic
+rejoin; an isolated single-node seed intentionally refuses unattended restart
+(`seed_recovery_proof_missing`) to prevent split-brain resurrection.
 
 ## Kubernetes
 
