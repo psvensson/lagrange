@@ -174,13 +174,25 @@ function buildPagedBridgeHarness({
     callBindingRouteResolver: {assertSelectedRoute: (_req, selected) => selected},
     cdcIntegrationService: {
       sqlQueryEngine: {
+        getTableInfo: (name) => ({active_partition_version: 1, table_name: name}),
         parse: (sql) => new SQLParser(sql).parse(),
         queryExecutor: {
           buildSelectSQL: (ast) => {
             const base = `SELECT id FROM ${ast.from.table}`;
             return ast.where ? `${base} WHERE id > 1` : base;
           },
+          getCanonicalPartitionLeaderRoutingState: (key) => ({
+            canonicalLeaderNodeId: partitionTables[key] ? 'node-1' : null,
+          }),
+          getPartitionRecord: (key) => partitionTables[key] ? {
+            leader_node_id: 'node-1',
+            partition_id: key,
+            partition_version: 1,
+            state: 'NORMAL',
+            table_name: partitionTables[key],
+          } : null,
         },
+        resolveActivePartitionVersion: (info) => info?.active_partition_version ?? null,
       },
     },
     localReplicas: new Map([

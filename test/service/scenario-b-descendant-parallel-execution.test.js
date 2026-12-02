@@ -254,8 +254,19 @@ function createMultiNodeCallMesh({
       callBindingRouteResolver: routeResolver,
       cdcIntegrationService: {
         sqlQueryEngine: {
+          getTableInfo: (name) => systemTableCache.get(SYSTEM_TABLE_NAME.TABLES, name) ||
+            {active_partition_version: 1, table_name: name},
           parse: (stmt) => new SQLParser(stmt).parse(),
-          queryExecutor: {buildSelectSQL: () => 'SELECT id FROM tbl'},
+          queryExecutor: {
+            buildSelectSQL: () => 'SELECT id FROM tbl',
+            getCanonicalPartitionLeaderRoutingState: (key) => ({
+              canonicalLeaderNodeId:
+                systemTableCache.get(SYSTEM_TABLE_NAME.PARTITIONS, key)?.leader_node_id ?? null,
+            }),
+            getPartitionRecord: (key) =>
+              systemTableCache.get(SYSTEM_TABLE_NAME.PARTITIONS, key) || null,
+          },
+          resolveActivePartitionVersion: (info) => info?.active_partition_version ?? null,
         },
       },
       localReplicas,

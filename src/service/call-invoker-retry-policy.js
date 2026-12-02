@@ -310,8 +310,46 @@ async function dispatchShardRunWithRetry(
   }
 }
 
+async function runShardPlanningAttempt(
+  planOnce, request, executionEvidence, deps, retryCount, planDeadline,
+) {
+  assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
+  try {
+    return planOnce();
+  } catch (error) {
+    const retryMs = CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.RETRY_INTERVAL_MS;
+    if (!canRetryPreExecutionRouteUnavailable(error, {
+      activationDeadline: planDeadline,
+      executionEvidence,
+      maxRetries: CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.MAX_RETRIES,
+      now: deps.now,
+      retryCount,
+      retryIntervalMs: retryMs,
+      signal: request.signal,
+    })) {
+      throw error;
+    }
+    await sleepAbortable(retryMs, request.signal);
+    return runShardPlanningAttempt(
+      planOnce, request, executionEvidence, deps, retryCount + 1, planDeadline,
+    );
+  }
+}
+
+async function planInvocationShardsWithRetry(
+  planOnce, request, executionEvidence, deps,
+) {
+  const planDeadline = Number.isFinite(request.deadlineMs) ?
+    request.deadlineMs :
+    Number.POSITIVE_INFINITY;
+  return runShardPlanningAttempt(
+    planOnce, request, executionEvidence, deps, 0, planDeadline,
+  );
+}
+
 export {
   assertNotExpiredOrAborted,
   createBoundedParameterFence,
   dispatchShardRunWithRetry,
+  planInvocationShardsWithRetry,
 };

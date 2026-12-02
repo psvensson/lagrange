@@ -944,8 +944,12 @@ describe('Q4 — Bounded structured partial aggregations', () => {
         callBindingRouteResolver: routeResolver,
         cdcIntegrationService: {
           sqlQueryEngine: {
+            getTableInfo: (name) =>
+              cache.get(SYSTEM_TABLE_NAME.TABLES, name) ||
+              {active_partition_version: 1, table_name: name},
             parse: (s) => new SQLParser(s).parse(),
             queryExecutor: routingFixture.queryExecutor,
+            resolveActivePartitionVersion: (info) => info?.active_partition_version ?? null,
           },
         },
         localReplicas: new Map([[replicaId, {

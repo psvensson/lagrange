@@ -71,7 +71,24 @@ function makeHandler(partitionRowOverrides = {}) {
       callBindingRouteResolver: {
         assertSelectedRoute: () => ({nodeId: NODE_ID}),
       },
-      cdcIntegrationService: {},
+      cdcIntegrationService: {
+        sqlQueryEngine: {
+          getTableInfo: () => ({
+            active_partition_version: 1,
+            table_id: TABLE_NAME,
+            table_name: TABLE_NAME,
+          }),
+          resolveActivePartitionVersion: (info) =>
+            info?.active_partition_version ?? null,
+          queryExecutor: {
+            getPartitionRecord: (id) =>
+              id === PARTITION_ID ? partitionRow : null,
+            getCanonicalPartitionLeaderRoutingState: () => ({
+              canonicalLeaderNodeId: partitionRow.leader_node_id ?? null,
+            }),
+          },
+        },
+      },
       localReplicas: new Map([[REPLICA_ID, {
         entityId: SERVICE_ID,
         replicaHandle: {serviceId: SERVICE_ID},
@@ -188,3 +205,69 @@ for (const [label, partitionRowOverrides, fenceOverrides] of [
         'nothing reached the component');
     });
 }
+
+test('canonical engine owner admits overlay partition and canonical leader ' +
+  'even when raw systemTableCache leader_node_id is stale or absent', async () => {
+  const {handler, route} = makeHandler({leader_node_id: null});
+  handler.systemTableCache = {get: () => null};
+  handler.cdcIntegrationService = {
+    sqlQueryEngine: {
+      getTableInfo: () => ({active_partition_version: 3, table_name: TABLE_NAME}),
+      resolveActivePartitionVersion: (info) => info?.active_partition_version ?? null,
+      queryExecutor: {
+        getPartitionRecord: (id) => id === PARTITION_ID ? {
+          leader_node_id: null,
+          partition_id: PARTITION_ID,
+          partition_version: 3,
+          state: 'NORMAL',
+          table_name: TABLE_NAME,
+        } : null,
+        getCanonicalPartitionLeaderRoutingState: () => ({
+          canonicalLeaderNodeId: NODE_ID,
+        }),
+      },
+    },
+  };
+  const response = await handleCallCellInvocation(
+    handler,
+    makeEnvelope(route, {
+      ...currentFence(),
+      activePartitionVersion: 3,
+      partitionVersion: 3,
+    }),
+  );
+  assert.equal(response.processed, true);
+  assert.equal(response.componentResult, CALL_RESULT);
+});
+
+test('canonical engine owner fails closed when canonical leader is absent ' +
+  'without falling back to raw systemTableCache leader_node_id', async () => {
+  const {handler, route} = makeHandler({leader_node_id: NODE_ID});
+  handler.cdcIntegrationService = {
+    sqlQueryEngine: {
+      getTableInfo: () => ({active_partition_version: 1, table_name: TABLE_NAME}),
+      resolveActivePartitionVersion: (info) => info?.active_partition_version ?? null,
+      queryExecutor: {
+        getPartitionRecord: () => ({
+          leader_node_id: NODE_ID,
+          partition_id: PARTITION_ID,
+          partition_version: 1,
+          state: 'NORMAL',
+          table_name: TABLE_NAME,
+        }),
+        getCanonicalPartitionLeaderRoutingState: () => ({
+          canonicalLeaderNodeId: null,
+        }),
+      },
+    },
+  };
+  const response = await handleCallCellInvocation(
+    handler, makeEnvelope(route, currentFence()),
+  );
+  assert.equal(response.processed, false);
+  assert.equal(
+    response.invocationOutcome.code,
+    CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+  );
+  assert.equal(response.invocationOutcome.invoked, false);
+});

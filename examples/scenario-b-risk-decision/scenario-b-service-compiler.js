@@ -475,31 +475,39 @@ function isMissingTableError(err) {
   return errCode === '42P01' || /no such table|table.*not found|does not exist/iu.test(errMsg);
 }
 
-async function awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients) {
-  const targetReplicas = 5 * Math.min(3, Math.max(1, httpClients.length));
+async function awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients, o = {}) {
+  const target = 5 * Math.min(3, Math.max(1, httpClients.length));
+  const maxAtt = Number.isInteger(o.placementMaxAttempts) && o.placementMaxAttempts > 0 ?
+    o.placementMaxAttempts : 180;
+  const pollMs = Number.isInteger(o.placementPollDelayMs) ? o.placementPollDelayMs : 500;
+  const settleMs = Number.isInteger(o.placementSettleDelayMs) ? o.placementSettleDelayMs : 2000;
   let lastError = null;
-  for (let attempt = 1; attempt <= 180; attempt += 1) {
+  let lastActiveCount = null;
+  for (let attempt = 1; attempt <= maxAtt; attempt += 1) {
     try {
       const res = await executeSql(
-        'SELECT COUNT(*) AS active_count FROM services ' +
-          'WHERE service_type = \'runtime_service\' AND status = \'active\' ' +
-          'AND service_id LIKE \'binding-service-%\'',
-        [],
+        'SELECT COUNT(*) AS active_count FROM services WHERE service_type = \'runtime_service\' ' +
+          'AND status = \'active\' AND service_id LIKE \'binding-service-%\'', [],
       );
       const rows = extractRowsArray(res);
       if (rows.length === 0 || !rows[0] || rows[0].active_count === undefined) return;
-      if (Number(rows[0].active_count) >= targetReplicas) {
-        await sleepDelayMs(2000);
+      lastError = null;
+      lastActiveCount = Number(rows[0].active_count);
+      if (lastActiveCount >= target) {
+        if (settleMs > 0) await sleepDelayMs(settleMs);
         return;
       }
     } catch (err) {
       if (isMissingTableError(err)) return;
-      if (!isTransientProvisioningError(err) || attempt === 180) throw err;
+      if (!isTransientProvisioningError(err) || attempt === maxAtt) throw err;
       lastError = err;
     }
-    await sleepDelayMs(500);
+    if (attempt < maxAtt && pollMs > 0) await sleepDelayMs(pollMs);
   }
   if (lastError) throw lastError;
+  if (lastActiveCount !== null && !(lastActiveCount >= target)) {
+    throw new Error(`Binding placement timed out: ${lastActiveCount}/${target} active`);
+  }
 }
 
 function resolvePrewarmProfileId(options) {
@@ -510,15 +518,11 @@ function resolvePrewarmProfileId(options) {
 
 function invokePrewarmCall(executeSql, bindingName, paramName, k) {
   let callAttempt = 0;
-  return executeWithProvisioningRetry(() => {
-    callAttempt += 1;
-    return executeSql('CALL BINDING $1', [JSON.stringify({
-      arguments: {[paramName]: `__prewarm_${k}__`},
-      idempotency_key: `prewarm-${bindingName}-${k}-a${callAttempt}`,
-      name: bindingName,
-      schema_version: 2,
-    })]);
-  }, 120, 500, `prewarm:${bindingName}:${k}`);
+  return executeWithProvisioningRetry(() => executeSql('CALL BINDING $1', [JSON.stringify({
+    arguments: {[paramName]: `__prewarm_${k}__`},
+    idempotency_key: `prewarm-${bindingName}-${k}-a${callAttempt += 1}`,
+    name: bindingName, schema_version: 2,
+  })]), 120, 500, `prewarm:${bindingName}:${k}`);
 }
 
 function invokePrewarmHttpDecision(hc, idx, slot, sampleAccountId, prewarmProfileId) {
@@ -539,10 +543,8 @@ function invokePrewarmHttpDecision(hc, idx, slot, sampleAccountId, prewarmProfil
 async function prewarmScenarioBCallBindings(
   executeSql, extractRowsArray, httpClients, options = {},
 ) {
-  if (!Array.isArray(httpClients) || typeof httpClients[0]?.postJson !== 'function') {
-    return;
-  }
-  await awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients);
+  if (!Array.isArray(httpClients) || typeof httpClients[0]?.postJson !== 'function') return;
+  await awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients, options);
   for (const [bindingName, paramName] of CALL_WARMUP_SPECS) {
     await Promise.all([
       invokePrewarmCall(executeSql, bindingName, paramName, 0),

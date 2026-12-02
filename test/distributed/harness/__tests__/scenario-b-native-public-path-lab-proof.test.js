@@ -241,6 +241,26 @@ describe('Quest Q3: Scenario B Native Public-Path Lab Proof', () => {
       );
     }
 
+    // Fail-closed binding placement: insufficient active replicas throws instead of silently returning
+    await assert.rejects(
+      () => deployAndAwaitLagrangeHttpServices(
+        async (sql) => {
+          if (stringStartsWith(sql, 'SELECT COUNT(*) AS active_count FROM services')) {
+            return {rows: [{active_count: 10}]};
+          }
+          return {rows: [{package_id: `service-package-${'a'.repeat(64)}`, readiness_state: 'ready'}]};
+        },
+        extractRowsArray,
+        createTypedError,
+        arrayMap([1, 2, 3], () => ({
+          getJson: async () => ({json: {ok: true, service: 'account-risk'}}),
+          postJson: async () => ({json: {decision: 'APPROVE'}}),
+        })),
+        {placementMaxAttempts: 2, placementPollDelayMs: 0, placementSettleDelayMs: 0},
+      ),
+      /Binding placement timed out: 10\/15 active/u,
+    );
+
     // Q3 Contract 4: live 3-node public HTTP ingress decisions & nested Call Cell traces
     const evidence = loadLabQualificationEvidence();
     const samples = evidence.publicIngressSample;

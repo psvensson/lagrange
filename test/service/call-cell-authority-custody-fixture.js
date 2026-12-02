@@ -254,10 +254,22 @@ function createTwoNodeCluster({
       },
       cdcIntegrationService: {
         sqlQueryEngine: {
+          getTableInfo: (name) => ({active_partition_version: 1, table_name: name}),
           parse: (sql) => new SQLParser(sql).parse(),
           queryExecutor: {
             buildSelectSQL: (ast) => `SELECT id FROM ${ast.from.table}`,
+            getCanonicalPartitionLeaderRoutingState: (key) => ({
+              canonicalLeaderNodeId: shardHosts[key]?.hostNodeId ?? null,
+            }),
+            getPartitionRecord: (key) => shardHosts[key]?.hostNodeId === nodeId ? {
+              leader_node_id: nodeId,
+              partition_id: key,
+              partition_version: 1,
+              state: 'NORMAL',
+              table_name: shardHosts[key].tableName,
+            } : null,
           },
+          resolveActivePartitionVersion: (info) => info?.active_partition_version ?? null,
         },
       },
       localReplicas: replicaMap,

@@ -52,6 +52,7 @@ import {
   assertNotExpiredOrAborted,
   createBoundedParameterFence,
   dispatchShardRunWithRetry,
+  planInvocationShardsWithRetry,
 } from './call-invoker-retry-policy.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 
@@ -521,17 +522,22 @@ class CallCellInvoker {
     const releaseFence = this._acquireInvocationParameterFence(
       invocationId, securityContext, resolution, normalizedParams, argumentsJson,
     );
-    const batches = plan.shards.map((shard) => ({
-      hostTopology: this._partitionTopology ?
-        this._partitionTopology.resolveShardHost(plan.tableName, shard.partitionId) : null,
-      partitionId: shard.partitionId,
-      tableName: plan.tableName,
-    }));
+    let batches;
+    try {
+      batches = plan.shards.map((shard) => ({
+        hostTopology: this._partitionTopology ?
+          this._partitionTopology.resolveShardHost(plan.tableName, shard.partitionId) : null,
+        partitionId: shard.partitionId,
+        tableName: plan.tableName,
+      }));
+    } catch (error) {
+      releaseFence();
+      throw error;
+    }
     if (batches.length === 0) {
       releaseFence();
       throw createCallRoutingFailure(
-        CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
-        CALL_INVOKER_MESSAGE.EMPTY_BATCH_SET,
+        CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE, CALL_INVOKER_MESSAGE.EMPTY_BATCH_SET,
       );
     }
     return {batches, normalizedParams, releaseFence};
@@ -669,11 +675,7 @@ class CallCellInvoker {
 
   async _invokeWithTelemetry(request, telemetry, executionEvidence) {
     const {
-      name,
-      argumentsJson,
-      callerServiceId,
-      securityContext,
-      deadlineMs,
+      name, argumentsJson, callerServiceId, securityContext, deadlineMs,
       invocationId: suppliedInvocationId,
     } = request;
     assertNotExpiredOrAborted(deadlineMs, request.signal, this._now);
@@ -681,26 +683,21 @@ class CallCellInvoker {
     const pagedExecution = Boolean(request.pagedExecution);
     const resolution = request._preResolvedRoute ||
       this._routeResolver.resolve({
-        callerServiceId,
-        invocationId: `${RESOLVE_PROBE_PREFIX}${name}`,
-        name,
-        securityContext,
+        callerServiceId, invocationId: `${RESOLVE_PROBE_PREFIX}${name}`, name, securityContext,
       });
     const invocationId = resolveBaseInvocationId(suppliedInvocationId, request);
-    const {batches, normalizedParams, releaseFence} = this._planInvocationShards(
-      invocationId, securityContext, resolution, argumentsJson,
-    );
+    const {batches, normalizedParams, releaseFence} =
+      await planInvocationShardsWithRetry(
+        () => this._planInvocationShards(
+          invocationId, securityContext, resolution, argumentsJson),
+        request, executionEvidence, {now: this._now},
+      );
     const effectiveDelegation = request.callCellDelegation ||
       buildRootCallDelegation(this._callCellBudgets);
     const effectiveShardLimit = resolveDelegatedShardLimit(
-      effectiveDelegation,
-      this._maxConcurrentShardRuns,
-    );
+      effectiveDelegation, this._maxConcurrentShardRuns);
     const delegationPool = createShardDelegationPool(
-      effectiveDelegation,
-      batches.length,
-      effectiveShardLimit,
-    );
+      effectiveDelegation, batches.length, effectiveShardLimit);
     try {
       const slotIds = batches.map((_, index) => index + 1);
       if (!String(invocationId).includes(NESTED_CALL_INVOCATION_MARKER)) {

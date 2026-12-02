@@ -3,8 +3,6 @@
  * parameter fence for Call Cell execution on the target node.
  */
 
-import {SYSTEM_TABLE_NAME} from
-  '../bootstrap/system-table-schemas-constants.js';
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
@@ -16,6 +14,10 @@ import {
 } from '../service/call-invoker-retry-policy.js';
 
 const PARTITION_STATE_NORMAL = 'NORMAL';
+const CALL_CELL_FENCE_DIAGNOSTIC = Object.freeze({
+  ABSENT: 'none',
+  PARTITION_ROW_MISSING: 'partition_row_missing',
+});
 const CALL_CELL_FENCE_MESSAGE = Object.freeze({
   PARAMETER_RETRY_CONFLICT:
     'Call Cell retry or slot dispatch changed selector parameters under an ' +
@@ -25,41 +27,10 @@ const CALL_CELL_FENCE_MESSAGE = Object.freeze({
     'dispatch',
 });
 
-function lookupFenceTableByKey(cache, key) {
-  if (!key) return null;
-  return cache.get?.(SYSTEM_TABLE_NAME.TABLES, key) || null;
-}
-
-function matchesFenceTableRow(row, tableId, tableName) {
-  if (!row) return false;
-  return (Boolean(tableId) && row.table_id === tableId) ||
-    (Boolean(tableName) && row.table_name === tableName);
-}
-
-function readFenceTableRow(cache, partitionRow) {
-  if (!partitionRow || !cache) return null;
-  const direct = lookupFenceTableByKey(cache, partitionRow.table_id) ||
-    lookupFenceTableByKey(cache, partitionRow.table_name);
-  if (direct) return direct;
-  return cache.find?.(
-    SYSTEM_TABLE_NAME.TABLES,
-    (row) => matchesFenceTableRow(
-      row, partitionRow.table_id, partitionRow.table_name,
-    ),
-  ) || null;
-}
-
-function resolveActivePartitionVersion(tableRow, fence) {
-  if (tableRow && tableRow.active_partition_version !== undefined) {
-    return Number(tableRow.active_partition_version);
-  }
-  return Number(fence.activePartitionVersion ?? 1);
-}
-
-function currentFenceShape(partitionRow, tableRow, fence) {
+function currentFenceShape(partitionRow, hostNodeId, activePartitionVersion) {
   return {
-    activePartitionVersion: resolveActivePartitionVersion(tableRow, fence),
-    hostNodeId: partitionRow?.leader_node_id ?? null,
+    activePartitionVersion,
+    hostNodeId,
     partitionRow,
     partitionState: String(
       partitionRow?.state ?? PARTITION_STATE_NORMAL,
@@ -68,12 +39,28 @@ function currentFenceShape(partitionRow, tableRow, fence) {
   };
 }
 
-function readCurrentPartitionFence(handler, payload, fence) {
-  const cache = handler.systemTableCache;
-  const partitionRow = cache?.get?.(
-    SYSTEM_TABLE_NAME.PARTITIONS, payload.partitionId) || null;
+function readFenceTableInfo(engine, partitionRow) {
+  if (!partitionRow) return null;
+  const tableRef = partitionRow.table_name || partitionRow.table_id;
+  return tableRef ? engine.getTableInfo(tableRef) || null : null;
+}
+
+function readCurrentPartitionFence(handler, payload) {
+  const engine = handler?.cdcIntegrationService?.sqlQueryEngine;
+  const queryExecutor = engine?.queryExecutor;
+  if (!queryExecutor) {
+    return currentFenceShape(null, null, null);
+  }
+  const partitionRow =
+    queryExecutor.getPartitionRecord(payload.partitionId) || null;
+  const leaderState =
+    queryExecutor.getCanonicalPartitionLeaderRoutingState(payload.partitionId);
+  const tableRow = readFenceTableInfo(engine, partitionRow);
   return currentFenceShape(
-    partitionRow, readFenceTableRow(cache, partitionRow), fence);
+    partitionRow,
+    leaderState?.canonicalLeaderNodeId ?? null,
+    engine.resolveActivePartitionVersion(tableRow),
+  );
 }
 
 function partitionFenceIsStale(handler, fence, current) {
@@ -86,15 +73,26 @@ function partitionFenceIsStale(handler, fence, current) {
       Number(fence.activePartitionVersion ?? 1);
 }
 
+function formatFenceMismatchDetail(handler, fence, current) {
+  if (!current.partitionRow) {
+    return CALL_CELL_FENCE_DIAGNOSTIC.PARTITION_ROW_MISSING;
+  }
+  const absent = CALL_CELL_FENCE_DIAGNOSTIC.ABSENT;
+  return `host=${current.hostNodeId ?? absent} fenceHost=${fence.hostNodeId ?? absent} ` +
+    `node=${handler.nodeId ?? absent} state=${current.partitionState} ` +
+    `ver=${current.partitionVersion}/${current.activePartitionVersion ?? absent} ` +
+    `fenceVer=${fence.partitionVersion ?? 1}/${fence.activePartitionVersion ?? 1}`;
+}
+
 function assertPartitionFenceCurrent(handler, payload) {
   const fence = payload?.partitionFence;
   if (!fence || typeof fence !== 'object') return;
-  const current = readCurrentPartitionFence(handler, payload, fence);
+  const current = readCurrentPartitionFence(handler, payload);
   if (partitionFenceIsStale(handler, fence, current)) {
     throw new CallCellRoutingError(
       CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
       `${CALL_CELL_FENCE_MESSAGE.PARTITION_FENCE_STALE}: ` +
-        `${payload.partitionId}`,
+        `${payload.partitionId} (${formatFenceMismatchDetail(handler, fence, current)})`,
       {
         classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
         preserveReplicaState: true,

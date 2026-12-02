@@ -855,7 +855,12 @@ function createScenarioBNodeHandlers({
       callBindingRouteResolver: routeResolver,
       cdcIntegrationService: {
         sqlQueryEngine: {
-          parse: (s) => new SQLParser(s).parse(), queryExecutor,
+          getTableInfo: (name) =>
+            systemCache.get(SYSTEM_TABLE_NAME.TABLES, name) ||
+            {active_partition_version: 1, table_name: name},
+          parse: (s) => new SQLParser(s).parse(),
+          queryExecutor,
+          resolveActivePartitionVersion: (info) => info?.active_partition_version ?? null,
         },
       },
       localReplicas: replicasByNode.get(nodeId), nodeId,

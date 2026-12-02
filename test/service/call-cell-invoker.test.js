@@ -620,3 +620,71 @@ test('a stale reduce lease holder after every shard ran is uncertain',
       CALL_OUTCOME_CLASS.OUTCOME_UNCERTAIN,
       'shards and reduce ran, so the invocation is not retry-safe');
   });
+
+test('transient retryable ROUTE_UNAVAILABLE during shard topology planning ' +
+  'releases the parameter fence and retries safely before execution', async (t) => {
+  let resolveAttempts = 0;
+  const collaborators = makeCollaborators({
+    partitionTopology: {
+      resolveShardHost: (tableName, partitionId) => {
+        resolveAttempts += 1;
+        if (resolveAttempts <= 2) {
+          throw createCallRoutingFailure(
+            CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+            `Call shard partition has no canonical leader host: ${partitionId}`,
+            {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+          );
+        }
+        return Object.freeze({
+          activePartitionVersion: 1,
+          hostNodeId: `node-${partitionId}`,
+          partitionId,
+          partitionReplicaId: `${partitionId}-r1`,
+          partitionState: 'NORMAL',
+          partitionVersion: 1,
+        });
+      },
+    },
+    planShards: () => ({shards: [{partitionId: 'p1'}], tableName: 'ratings'}),
+  });
+  const invoker = makeInvoker(collaborators);
+  const result = await invoker.invoke({
+    argumentsJson: ARGUMENTS,
+    invocationId: 'plan-retry-1',
+    name: CALL_NAME,
+    securityContext: SECURITY_CONTEXT,
+  });
+  t.equal(result, RESULT_JSON);
+  t.equal(resolveAttempts, 3,
+    'retried pre-execution ROUTE_UNAVAILABLE during shard planning');
+  t.equal(collaborators.calls.seeded.length, 1,
+    'coordination seeded only after topology planning succeeded');
+});
+
+test('non-retryable or TARGET_STALE planning failure releases the parameter ' +
+  'fence and refuses with zero retry', async (t) => {
+  let resolveAttempts = 0;
+  const collaborators = makeCollaborators({
+    partitionTopology: {
+      resolveShardHost: () => {
+        resolveAttempts += 1;
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+          'partition superseded',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+        );
+      },
+    },
+    planShards: () => ({shards: [{partitionId: 'p1'}], tableName: 'ratings'}),
+  });
+  const invoker = makeInvoker(collaborators);
+  const error = await invoker.invoke({
+    argumentsJson: ARGUMENTS,
+    invocationId: 'plan-stale-1',
+    name: CALL_NAME,
+    securityContext: SECURITY_CONTEXT,
+  }).then(() => null, (err) => err);
+  t.equal(error?.code, CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE);
+  t.equal(resolveAttempts, 1, 'TARGET_STALE does not retry during planning');
+  t.equal(collaborators.calls.seeded.length, 0);
+});
