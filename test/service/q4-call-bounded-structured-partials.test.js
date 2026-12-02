@@ -376,124 +376,40 @@ function computeOracleRollup() {
   }));
 }
 
-function extractQuotedString(sqlText, marker) {
-  const start = sqlText.indexOf(marker);
-  if (start < 0) return null;
-  let cursor = start + marker.length;
-  let value = '';
-  while (cursor < sqlText.length) {
-    const char = sqlText[cursor];
-    if (char !== '\'') {
-      value += char;
-      cursor += 1;
-      continue;
-    }
-    if (sqlText[cursor + 1] === '\'') {
-      value += '\'';
-      cursor += 2;
-      continue;
-    }
-    return value;
-  }
-  return value;
-}
-
-function whereValue(sqlText, marker) {
-  const match = sqlText.match(new RegExp(`${marker} = ('?)([^'\\s,]+)\\1`));
-  return match ? match[2] : null;
-}
-
-function applyCoordinationUpdate(store, sqlText) {
-  const whereIndex = sqlText.indexOf(' WHERE ');
-  const whereClause = whereIndex < 0 ? '' : sqlText.slice(whereIndex);
-  const slot = store.slots.find((row) =>
-    row.invocation_id === whereValue(whereClause, 'invocation_id') &&
-    row.slot_id === Number(whereValue(whereClause, 'slot_id')));
-  if (!slot) return;
-  const ownerGuard = extractQuotedString(whereClause, 'replica_id = \'');
-  if (ownerGuard !== null && slot.replica_id !== ownerGuard) return;
-  const expiryGuard = whereClause.match(/lease_expires_at <= (\d+)/);
-  if (expiryGuard && slot.lease_expires_at > Number(expiryGuard[1])) return;
-  const setClause = sqlText.slice(0, whereIndex < 0 ? undefined : whereIndex);
-  const claimOwner = ownerGuard === null ?
-    extractQuotedString(setClause, 'replica_id = \'') :
-    null;
-  if (claimOwner !== null) {
-    slot.replica_id = claimOwner;
-    slot.partial_json = '[]';
-    slot.computed_at = 0;
-  }
-  const partialJson = extractQuotedString(setClause, 'partial_json = \'');
-  if (partialJson !== null) {
-    slot.partial_json = partialJson;
-    slot.computed_at = Number(whereValue(setClause, 'computed_at'));
-  }
-  const leaseAssignment = whereValue(setClause, 'lease_expires_at');
-  if (leaseAssignment !== null) {
-    slot.lease_expires_at = Number(leaseAssignment);
-  }
-}
-
-function applyResultUpdate(store, sqlText) {
-  const row = store.results.find(
-    (entry) => entry.result_id === whereValue(sqlText, 'result_id'),
-  );
-  if (!row) return;
-  row.result_json = extractQuotedString(sqlText, 'result_json = \'');
-  row.computed_at = Number(whereValue(sqlText, 'computed_at'));
-  row.source_snapshot_json = extractQuotedString(
-    sqlText, 'source_snapshot_json = \'',
-  );
-}
-
-function parseInsert(sqlText) {
-  const match =
-    /^INSERT INTO ([a-z_]+) \(([^)]+)\) VALUES \((.+)\)$/u.exec(sqlText);
-  if (!match) return null;
-  const [, tableName, columnsFragment, valuesFragment] = match;
-  const columns = columnsFragment.split(',').map((column) => column.trim());
-  const values = valuesFragment.match(/'(?:[^']|'')*'|[^,\s]+/gu)
-    .map((value) => (value.startsWith('\'') ?
-      value.slice(1, -1).replace(/''/gu, '\'') :
-      Number(value)));
-  return {
-    row: Object.fromEntries(
-      columns.map((column, index) => [column, values[index]]),
-    ),
-    tableName,
-  };
-}
-
 function createInMemoryCoordinations(nowProvider = () => Date.now()) {
-  const store = {results: [], slots: []};
+  const db = new Database(':memory:');
+  db.exec(
+    `CREATE TABLE ${COORDINATION_TABLE} (` +
+    'invocation_id TEXT NOT NULL, ' +
+    'slot_id INTEGER NOT NULL, ' +
+    'replica_id TEXT NOT NULL, ' +
+    'lease_expires_at INTEGER NOT NULL, ' +
+    'partial_json TEXT NOT NULL, ' +
+    'computed_at INTEGER NOT NULL, ' +
+    'PRIMARY KEY (invocation_id, slot_id))',
+  );
+  db.exec(
+    `CREATE TABLE ${RESULT_TABLE} (` +
+    'result_id TEXT PRIMARY KEY, ' +
+    'result_json TEXT NOT NULL, ' +
+    'computed_at INTEGER NOT NULL, ' +
+    'source_snapshot_json TEXT NOT NULL)',
+  );
   const executeInternal = async (sqlText) => {
-    if (sqlText.startsWith('SELECT slot_id')) {
-      const invocationId = whereValue(sqlText, 'invocation_id');
-      return {
-        results: store.slots
-          .filter((row) => row.invocation_id === invocationId)
-          .map((row) => ({...row})),
-        success: true,
-      };
+    const trimmed = sqlText.trim();
+    if (trimmed.startsWith('SELECT ')) {
+      return {results: db.prepare(trimmed).all(), success: true};
     }
-    if (sqlText.startsWith(`UPDATE ${COORDINATION_TABLE}`)) {
-      applyCoordinationUpdate(store, sqlText);
-      return {success: true};
-    }
-    if (sqlText.startsWith(`UPDATE ${RESULT_TABLE}`)) {
-      applyResultUpdate(store, sqlText);
-      return {success: true};
-    }
-    const insert = parseInsert(sqlText);
-    if (insert?.tableName === COORDINATION_TABLE) {
-      store.slots.push(insert.row);
-      return {success: true};
-    }
-    if (insert?.tableName === RESULT_TABLE) {
-      store.results.push(insert.row);
-      return {success: true};
-    }
-    throw new Error(`Unsupported coordination SQL: ${sqlText}`);
+    const info = db.prepare(trimmed).run();
+    return {affectedRows: info.changes, changes: info.changes, success: true};
+  };
+  const store = {
+    get results() {
+      return db.prepare(`SELECT * FROM ${RESULT_TABLE}`).all();
+    },
+    get slots() {
+      return db.prepare(`SELECT * FROM ${COORDINATION_TABLE}`).all();
+    },
   };
   return {
     coordinator: createCallCellReduceCoordinator({

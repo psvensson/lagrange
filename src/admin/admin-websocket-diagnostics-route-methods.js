@@ -317,6 +317,32 @@ const ADMIN_WEBSOCKET_DIAGNOSTICS_ROUTE_METHODS = {
     }
   },
 
+  /**
+   * Answer this node's Call Cell invocation and coordination cost telemetry
+   * from memory: no I/O, no system cache, nothing changed by the read.
+   * Returns explicit typed unavailability when the Call Cell telemetry store
+   * is not composed on the SQL runtime, or 503 when the builder itself is
+   * uncomposed.
+   * @param {Object} reply
+   */
+  async handleCallCellDiagnostics(reply) {
+    if (!this.callCellTelemetryAnswerBuilder) {
+      reply.code(HTTP_STATUS.SERVICE_UNAVAILABLE)
+        .send({error: ADMIN_ERROR_MESSAGE.CALL_CELL_TELEMETRY_NOT_COMPOSED});
+      return;
+    }
+    try {
+      const built = this.callCellTelemetryAnswerBuilder({
+        sqlQueryEngine: this.sqlQueryEngine,
+      });
+      reply.code(HTTP_STATUS.OK).type(ADMIN_CONTENT_TYPE.JSON).send(built.body);
+    } catch (error) {
+      reply.code(HTTP_STATUS.SERVICE_UNAVAILABLE).send({
+        error: error.message,
+      });
+    }
+  },
+
   async handlePreflightCriticalPathSnapshot(reply) {
     try {
       const snapshot = await this.resolvePreflightCriticalPathSnapshot();

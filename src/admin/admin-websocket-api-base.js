@@ -171,8 +171,9 @@ class AdminWebSocketAPIBase {
     this.serviceDiagnosticsProvider =
       options.serviceDiagnosticsProvider || null;
     // Bound by the composition with the durable boot incarnation
-    // (admin-transaction-telemetry-answer.js).
+    // (admin-transaction-telemetry-answer.js, admin-call-cell-telemetry-answer.js).
     this.transactionTelemetryAnswerBuilder = options.transactionTelemetryAnswerBuilder;
+    this.callCellTelemetryAnswerBuilder = options.callCellTelemetryAnswerBuilder;
     this.partitionServicesProvider =
       typeof options.partitionServicesProvider === 'function' ?
         options.partitionServicesProvider :
@@ -431,6 +432,9 @@ class AdminWebSocketAPIBase {
     });
     this.fastify.get(ADMIN_ROUTE.TRANSACTION_DIAGNOSTICS, async (request, reply) => {
       return this.handleTransactionDiagnostics(request, reply);
+    });
+    this.fastify.get(ADMIN_ROUTE.CALL_CELL_DIAGNOSTICS, async (_request, reply) => {
+      return this.handleCallCellDiagnostics(reply);
     });
     this.fastify.get(
       ADMIN_ROUTE.PREFLIGHT_CRITICAL_PATH_SNAPSHOT,

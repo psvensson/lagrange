@@ -1,6 +1,8 @@
 import {attachArtifactPayloadStore} from './artifact-payload-store-setup.js';
 import {attachCallCellInvoker} from './call-cell-invocation-setup.js';
 import {CDCIntegrationSetup} from './cdc-integration-setup.js';
+import {createCallCellTelemetryStore} from
+  '../../diagnostics/call-cell-telemetry.js';
 import {
   bindServiceLifecycleCommandOwnerToSqlRuntime,
 } from './service-lifecycle-command-owner-binding.js';
@@ -48,6 +50,48 @@ function attachRuntimeAccessPolicyOwner(owner, sqlQueryEngine) {
   }
 }
 
+function createSystemTableCacheProvider(owner, options) {
+  return () => options.systemTableCache || owner.getSystemTableCache?.() || null;
+}
+
+function hasExistingCallCellInvoker(owner) {
+  return Boolean(owner.serviceLifecycleCommandOwner?.callCellInvoker);
+}
+
+function findExistingCallCellTelemetryStore(owner, sqlQueryEngine) {
+  if (sqlQueryEngine.callCellTelemetry) {
+    return sqlQueryEngine.callCellTelemetry;
+  }
+  return owner.callCellTelemetry || null;
+}
+
+function resolveCallCellTelemetryStore(existingStore) {
+  return existingStore || createCallCellTelemetryStore();
+}
+
+function resolveOwnerLogger(owner) {
+  return owner.logger || null;
+}
+
+function resolveWasmComponentDriver(owner) {
+  return owner.runtimeDrivers?.wasmComponentDriver || null;
+}
+
+function bindCallCellTelemetryStore(
+  owner,
+  sqlQueryEngine,
+  telemetryStore,
+  attachedInvoker,
+  hadExistingInvoker,
+  existingStore,
+) {
+  if (!attachedInvoker || (hadExistingInvoker && !existingStore)) {
+    return;
+  }
+  sqlQueryEngine.callCellTelemetry = telemetryStore;
+  owner.callCellTelemetry = telemetryStore;
+}
+
 /**
  * Attach the final runtime SQL engine to the canonical startup owner.
  *
@@ -75,17 +119,31 @@ function attachSqlRuntimeToStartupOwner(options) {
     owner.serviceLifecycleCommandOwner || null,
     sqlQueryEngine,
   );
-  attachCallCellInvoker({
+  const hadExistingCallCellInvoker = hasExistingCallCellInvoker(owner);
+  const existingCallCellTelemetry = findExistingCallCellTelemetryStore(owner, sqlQueryEngine);
+  const callCellTelemetry = resolveCallCellTelemetryStore(existingCallCellTelemetry);
+  const attachedCallCellInvoker = attachCallCellInvoker({
     serviceLifecycleCommandOwner: owner.serviceLifecycleCommandOwner || null,
     sqlQueryEngine,
-    systemTableCacheProvider: () => options.systemTableCache ||
-      owner.getSystemTableCache?.() || null,
+    systemTableCacheProvider: createSystemTableCacheProvider(owner, options),
     messageRouterProvider: () => options.messageRouter ||
       owner.messageRouter || null,
     runtimeAccessPolicyOwner: resolveRuntimeAccessPolicyOwner(owner),
+    logger: resolveOwnerLogger(owner),
+    onInvocationTelemetry: (record) => callCellTelemetry.recordInvocation(record),
+    onCoordinationMetric: (metric) =>
+      callCellTelemetry.recordCoordinationMetric(metric),
     tunables: options.callCellInvocationTunables,
-    wasmComponentDriver: owner.runtimeDrivers?.wasmComponentDriver || null,
+    wasmComponentDriver: resolveWasmComponentDriver(owner),
   });
+  bindCallCellTelemetryStore(
+    owner,
+    sqlQueryEngine,
+    callCellTelemetry,
+    attachedCallCellInvoker,
+    hadExistingCallCellInvoker,
+    existingCallCellTelemetry,
+  );
   attachArtifactPayloadStore({
     serviceLifecycleCommandOwner: owner.serviceLifecycleCommandOwner || null,
     deploymentBindingOwner:

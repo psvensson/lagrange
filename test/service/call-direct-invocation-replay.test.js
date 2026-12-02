@@ -220,26 +220,22 @@ describe('DirectCallReplayCoordinator durable authority', () => {
         );
 
         let nowMs = 10_000;
-        let slotInserts = 0;
         let injectedSeedFailure = false;
         const executeInternal = async (sqlText) => {
           const trimmed = sqlText.trim();
-          if (trimmed.startsWith('INSERT INTO call_cell_reduce_slots')) {
-            slotInserts += 1;
-            if (!injectedSeedFailure && slotInserts === 2) {
-              injectedSeedFailure = true;
-              throw createCallRoutingFailure(
-                CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
-                'injected failure after slot 1 insert before result row',
-                {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
-              );
-            }
+          if (trimmed.startsWith('INSERT INTO call_cell_reduce_results') && !injectedSeedFailure) {
+            injectedSeedFailure = true;
+            throw createCallRoutingFailure(
+              CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+              'injected failure after slot insert before result row',
+              {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+            );
           }
           if (trimmed.startsWith('SELECT ')) {
             return {results: db.prepare(trimmed).all(), success: true};
           }
           const info = db.prepare(trimmed).run();
-          return {changes: info.changes, success: true};
+          return {affectedRows: info.changes, changes: info.changes, success: true};
         };
 
         const reduceCoordinator = createCallCellReduceCoordinator({
@@ -296,16 +292,18 @@ describe('DirectCallReplayCoordinator durable authority', () => {
           });
         };
 
-        // Attempt 1 fails mid-seed after slot 1 is inserted, before slot 2 or result row exist.
+        // Attempt 1 fails mid-seed after slots are inserted, before result row exists.
         await assert.rejects(
           () => invokeOnce(),
           (err) => err.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
         );
         const partialSlots = db.prepare('SELECT * FROM call_cell_reduce_slots').all();
         const partialResults = db.prepare('SELECT * FROM call_cell_reduce_results').all();
-        assert.equal(partialSlots.length, 1, 'slot 1 remains from interrupted seed');
-        assert.equal(partialSlots[0].slot_id, 1);
+        assert.equal(partialSlots.length, 2, 'unowned slots remain from interrupted seed');
         assert.equal(partialResults.length, 0, 'result row was not inserted');
+        // Remove slot 2 to also prove reconciliation when only a subset of slots survived.
+        db.prepare('DELETE FROM call_cell_reduce_slots WHERE slot_id = 2').run();
+        assert.equal(db.prepare('SELECT * FROM call_cell_reduce_slots').all().length, 1);
 
         // Immediate retry at the exact same timestamp (no retention expiry) must succeed.
         const result = await invokeOnce();
