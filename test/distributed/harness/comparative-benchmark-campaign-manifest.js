@@ -858,14 +858,19 @@ function readRunnerSpendJson(filePath, label, deploymentFailure) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
-function buildRunnerRuntimeContext(opts, manifest, gitCommit) {
-  const productCommit = manifest.plan?.product?.declaredCommit ??
-    manifest.plan?.product?.gitCommit;
-  const candidate = gitCommit ? {
+function resolveRunnerCandidate(opts, manifest, gitCommit) {
+  if (!gitCommit) return undefined;
+  const planProduct = manifest.plan ? manifest.plan.product : null;
+  const productCommit = planProduct ? (planProduct.declaredCommit ?? planProduct.gitCommit) : null;
+  return {
     productCommitSha: opts.lagrangeRevision || productCommit || gitCommit,
     harnessCommitSha: gitCommit,
     artifactIdentity: opts.lagrangeImage,
-  } : undefined;
+  };
+}
+
+function buildRunnerRuntimeContext(opts, manifest, gitCommit) {
+  const candidate = resolveRunnerCandidate(opts, manifest, gitCommit);
   return {
     project: opts.gcpProject || undefined,
     account: opts.gcpAccount || undefined,

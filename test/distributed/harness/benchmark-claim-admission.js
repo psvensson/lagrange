@@ -1414,6 +1414,15 @@ function admitClaimSingleCohort({
   return admittedCell(claim, live, evidence, defectIds, notes);
 }
 
+function mergeInvalidatedEvidence(activeCell, invalidated) {
+  const prevInv = activeCell.evidence?.invalidatedRunIds ?? [];
+  const evidence = activeCell.evidence ?
+    {...activeCell.evidence, invalidatedRunIds: unique([...prevInv, ...invalidated.runIds])} :
+    activeCell.evidence;
+  const defectIds = unique([...(activeCell.defectIds ?? []), ...invalidated.defectIds]);
+  return {...activeCell, evidence, defectIds};
+}
+
 function admitClaimCoexisting(input) {
   const entries = arrayFilter(input.runs,
     (e) => matchesClaimRunSelection(e, input.claim, input.campaignHeaders));
@@ -1433,15 +1442,10 @@ function admitClaimCoexisting(input) {
   const newestAttemptedCohort = cohorts[cohorts.length - 1] ?? null;
   const comparable = arrayFilter(cohorts, (c) => c.completeComparable);
   const lastCompleteComparableCohort = comparable[comparable.length - 1] ?? null;
-  const activeCell = (lastCompleteComparableCohort ?? newestAttemptedCohort)?.cell ??
-    admitClaimSingleCohort(input);
-  const prevInv = activeCell.evidence?.invalidatedRunIds ?? [];
-  const evidence = activeCell.evidence ?
-    {...activeCell.evidence, invalidatedRunIds: unique([...prevInv, ...invalidated.runIds])} :
-    activeCell.evidence;
+  const preferred = lastCompleteComparableCohort ?? newestAttemptedCohort;
+  const activeCell = preferred ? preferred.cell : admitClaimSingleCohort(input);
   return {
-    ...activeCell, evidence,
-    defectIds: unique([...(activeCell.defectIds ?? []), ...invalidated.defectIds]),
+    ...mergeInvalidatedEvidence(activeCell, invalidated),
     cohorts, newestAttemptedCohort, lastCompleteComparableCohort,
   };
 }
