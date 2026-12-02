@@ -16,6 +16,7 @@ import {fileURLToPath} from 'node:url';
 
 import {readInvalidationLedger} from '../../test/distributed/harness/benchmark-invalidation-ledger.js';
 import {
+  CLAIM_CELL_STATUS,
   METRIC_BEARING_STATUSES,
   REASON_PREFIX,
 } from '../../test/distributed/harness/benchmark-claim-admission.js';
@@ -29,11 +30,16 @@ import {readRawObservationSources} from '../../test/distributed/harness/raw-obse
 import {
   BENCHMARK_PROFILE_CLASS,
 } from '../../test/distributed/harness/benchmark-workload-dispatch.js';
+import {
+  HEADLINE_STATE,
+  buildComparativeHeadlineViewModel,
+} from '../../test/distributed/harness/comparative-headline-view-model.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arraySome = Function.call.bind(Array.prototype.some);
 const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
+const stringIncludes = Function.call.bind(String.prototype.includes);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 
 const UTF8 = 'utf8';
@@ -48,6 +54,15 @@ const CAPACITY_RUN_FIELDS = Object.freeze([
 const DATA_DIR = 'data/tidb-comparison';
 const DOCS_DIR = 'docs/benchmarks';
 const MATRIX_PATH = `${DATA_DIR}/multi-system-matrix.json`;
+const README_FILENAME = 'README.md';
+const HTML_FILENAME = 'index.html';
+const OVERVIEW_SVG_FILENAME = 'comparative-overview.svg';
+const HTML_OVERVIEW_IMG_MARKER = `src="${OVERVIEW_SVG_FILENAME}"`;
+const SVG_ACCESSIBLE_ROLE_MARKER = 'role="img"';
+const HONEST_EMPTY_COHORT_MARKER = 'No admitted comparable capacity cohort yet';
+const HEADLINE_SCENARIO_KEYS = Object.freeze(['scenarioA', 'scenarioB']);
+const MISSING_OVERVIEW_EMBED_MESSAGE =
+  'reader-first overview artifacts missing required SVG embed or accessibility role';
 const PASS_MESSAGE = 'comparative-benchmark-recompute: PASS\n';
 const FORBIDDEN_KEYS = Object.freeze([
   'winningSystem', 'whyItWins', 'runnerUp', 'operatingBoundaryMap', 'completedSlices',
@@ -136,8 +151,53 @@ function eachCell(matrix, visit) {
   }
 }
 
+function isDisallowedHeadlineEntry(entry) {
+  if (entry.cellStatus !== CLAIM_CELL_STATUS.VALID_OBSERVED) return true;
+  if (entry.profileClass === BENCHMARK_PROFILE_CLASS.SMOKE) return true;
+  return arraySome(entry.cellReasons || [], (r) => stringStartsWith(r, REASON_PREFIX.INVALIDATED));
+}
+
+function carriesHeadlineCapacity(entry) {
+  return entry.capacity !== null ||
+    (Array.isArray(entry.runs) && entry.runs.length > 0) ||
+    Boolean(entry.completeComparable);
+}
+
+function checkHeadlineContextIntegrity(matrix) {
+  const byScenario = matrix.headlineContext ? matrix.headlineContext.cohortsByScenario : null;
+  if (!byScenario || typeof byScenario !== 'object') return;
+  for (const scenarioKey of HEADLINE_SCENARIO_KEYS) {
+    for (const entry of byScenario[scenarioKey] || []) {
+      if (isDisallowedHeadlineEntry(entry) && carriesHeadlineCapacity(entry)) {
+        differ(`headlineContext.${scenarioKey}/${entry.targetId}: non-admitted cohort carries capacity`);
+      }
+    }
+  }
+}
+
+function checkHeadlinePublicationConsistency(matrix, rootDir) {
+  const readme = fs.readFileSync(path.join(rootDir, DOCS_DIR, README_FILENAME), UTF8);
+  const html = fs.readFileSync(path.join(rootDir, DOCS_DIR, HTML_FILENAME), UTF8);
+  const svg = fs.readFileSync(path.join(rootDir, DOCS_DIR, OVERVIEW_SVG_FILENAME), UTF8);
+  if (!stringIncludes(readme, OVERVIEW_SVG_FILENAME) ||
+      !stringIncludes(html, HTML_OVERVIEW_IMG_MARKER) ||
+      !stringIncludes(svg, SVG_ACCESSIBLE_ROLE_MARKER)) {
+    differ(MISSING_OVERVIEW_EMBED_MESSAGE);
+  }
+  const vm = buildComparativeHeadlineViewModel(matrix);
+  for (const scenario of [vm.scenarioA, vm.scenarioB]) {
+    const marker = scenario.state === HEADLINE_STATE.NO_COMPARABLE_COHORT ?
+      HONEST_EMPTY_COHORT_MARKER : scenario.cohort.campaignId;
+    if (!stringIncludes(readme, marker) || !stringIncludes(html, marker) ||
+        !stringIncludes(svg, marker)) {
+      differ(`${scenario.scenarioKey}: MD/HTML/SVG disagree on headline marker ${marker}`);
+    }
+  }
+}
+
 function checkPublishedCells(matrix) {
   walkForbidden(matrix, JSON_ROOT);
+  checkHeadlineContextIntegrity(matrix);
   eachCell(matrix, (cell, where) => {
     const bearsMetrics = arrayIncludes(METRIC_BEARING_STATUSES, cell.status);
     if (!bearsMetrics && cell.metrics !== null) differ(`${where}: ${cell.status} carries metrics`);
@@ -182,7 +242,9 @@ async function recomputeComparativeBenchmarks(rootDir = REPO_ROOT) {
     copyInputs(rootDir, scratch);
     await regenerateAllBenchmarkArtifactsFromAdmitted(scratch);
     compareTrees(rootDir, scratch);
-    checkPublishedCells(JSON.parse(fs.readFileSync(path.join(rootDir, MATRIX_PATH), UTF8)));
+    const publishedMatrix = JSON.parse(fs.readFileSync(path.join(rootDir, MATRIX_PATH), UTF8));
+    checkPublishedCells(publishedMatrix);
+    checkHeadlinePublicationConsistency(publishedMatrix, rootDir);
     return {ok: true, difference: null};
   } catch (err) {
     return {ok: false, difference: err instanceof RecomputeDifference ? err.message :

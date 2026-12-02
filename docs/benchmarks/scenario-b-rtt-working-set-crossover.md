@@ -4,6 +4,8 @@
 
 Network delay is a controlled impairment of actual traffic and must be verified before and after a run; load variables stay fixed across delay points.
 
+![Scenario B under network delay and a heavy working set](scenario-b-rtt-working-set-crossover.svg)
+
 ## Scenario B under controlled network delay
 
 
@@ -29,8 +31,6 @@ Network delay is a controlled impairment of actual traffic and must be verified 
 | pg-plpgsql-sync-ha-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
 | yugabytedb-stored-proc | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
 | tidb-tikv | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-
-![Scenario B under network delay and a heavy working set](scenario-b-rtt-working-set-crossover.svg)
 
 ## Cell status vocabulary
 

@@ -1,20 +1,23 @@
-// Comparative benchmark overview (docs/benchmarks/README.md, index.html and the
-// overview SVG): one admission cell per advertised configuration and scenario,
-// with links to the detail pages. No winner, ranking or numeric default.
+// Reader-first comparative benchmark overview (docs/benchmarks/README.md,
+// docs/benchmarks/index.html, and docs/benchmarks/comparative-overview.svg):
+// renders headline Scenario A & B comparisons (or honest empty states) at the
+// top from the single shared view model, followed by smoke runs, phase timings,
+// segregated research summaries, and the full 14-row admission status matrix.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import {
+  BENCHMARK_OPERATION_FAMILY,
+  BENCHMARK_WORKLOAD_PROFILE,
+} from './benchmark-workload-dispatch.js';
+import {SMOKE_TARGETS} from './comparative-coverage-manifest.js';
+import {buildComparativeHeadlineViewModel} from './comparative-headline-view-model.js';
 import {
   buildExperimentSection,
   buildMeasurementBreakdownTable,
   buildTargetSection,
   writeClaimPageArtifacts,
 } from './comparative-landing-tables.js';
-import {
-  BENCHMARK_OPERATION_FAMILY,
-  BENCHMARK_WORKLOAD_PROFILE,
-} from './benchmark-workload-dispatch.js';
-import {SMOKE_TARGETS} from './comparative-coverage-manifest.js';
 import {
   ALL_TARGET_IDS, OVERVIEW_COLUMNS, SCENARIO_LINKS, SMOKE_COLUMNS,
 } from './comparative-page-columns.js';
@@ -24,6 +27,11 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 
 const SMOKE_PROFILE_ID =
   BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_A_SMOKE].id;
+
+const METHODOLOGY_LINKS = Object.freeze([
+  ...SCENARIO_LINKS.slice(0, 3),
+  Object.freeze({href: 'cloud-reproduction-guide.md', label: 'Reproduction guide'}),
+]);
 
 const DETAIL_LINKS = Object.freeze(arrayMap([
   ['tidb-comparison-progress.md', 'TiDB comparison history (forensic records)'],
@@ -41,48 +49,64 @@ const DETAIL_LINKS = Object.freeze(arrayMap([
 ], ([href, label]) => Object.freeze({href, label})));
 
 function buildComparativeLandingPage(matrix) {
+  const headlineViewModel = buildComparativeHeadlineViewModel(matrix);
+  const allBreakdowns = buildMeasurementBreakdownTable(matrix, {
+    heading: 'Latest comparative systems measurements (Scenario A)',
+    description: `Admitted v2 measurements for ${SMOKE_PROFILE_ID} across the four comparative ` +
+      'systems (per-request accounting and Scenario A semantic gate proof count).',
+    targetIds: SMOKE_TARGETS,
+    claimKey: 'scenarioA/smoke',
+  });
+  const smokeSection = buildTargetSection(matrix, {
+    heading: 'Scenario A smoke runs',
+    columns: SMOKE_COLUMNS,
+    targetIds: SMOKE_TARGETS,
+    description: `The named smoke profile ${SMOKE_PROFILE_ID}: the canonical workload ` +
+      'executed end to end with per-request correctness and complete accounting. A smoke ' +
+      'cell never carries throughput, latency quantiles or a ratio.',
+  });
+  const advertisedSection = buildTargetSection(matrix, {
+    heading: 'Advertised configurations',
+    columns: OVERVIEW_COLUMNS,
+    targetIds: ALL_TARGET_IDS,
+    description: 'Configuration labels describe what the deployer starts.',
+  });
+  const phaseSection = {
+    ...buildExperimentSection(matrix, 'scenario-setup-breakdown',
+      'Phase timings are admitted only from observed spans.'),
+    figureHref: 'scenario-setup-time-breakdown.svg',
+    figureAlt: 'Per-phase time breakdown',
+  };
   return {
     title: 'Comparative benchmarks',
     intro: [
-      'This page lists every comparative claim the benchmark pages have advertised, one cell ' +
-        'per configuration and scenario. A cell shows the admission status the evidence ' +
-        'supports and the reason codes behind it; a number appears only for a cell admitted ' +
-        'from retained observations. Separately labelled research tables report experimental ' +
-        'summaries that are not admitted comparative evidence.',
-      'Scenario definitions and the Scenario A semantic gate are contracts, not results: see ' +
-        'the related pages below.',
+      'Reader-first summary of admitted comparative benchmarks derived strictly from retained ' +
+        'raw observations and the invalidation ledger. Every headline number and directional ' +
+        'ratio comes from an admitted, complete, cross-arm comparable capacity cohort; missing, ' +
+        'withdrawn, or smoke-only cells render explicit non-numeric states.',
+      'Detailed phase timings, smoke accounting, segregated research summaries, and the full ' +
+        '14-configuration admission matrix appear below.',
     ],
-    measurementBreakdown: buildMeasurementBreakdownTable(matrix, {
-      heading: 'Latest comparative systems measurements (Scenario A)',
-      description: `Admitted v2 measurements for ${SMOKE_PROFILE_ID} across the four comparative ` +
-        'systems (per-request accounting and Scenario A semantic gate proof count).',
-      targetIds: SMOKE_TARGETS,
-      claimKey: 'scenarioA/smoke',
-    }),
-    sections: [
-      buildTargetSection(matrix, {heading: 'Scenario A smoke runs', columns: SMOKE_COLUMNS,
-        targetIds: SMOKE_TARGETS,
-        description: `The named smoke profile ${SMOKE_PROFILE_ID}: the canonical workload ` +
-          'executed end to end with per-request correctness and complete accounting. A smoke ' +
-          'cell never carries throughput, latency quantiles or a ratio.'}),
-      buildTargetSection(matrix, {heading: 'Advertised configurations', columns: OVERVIEW_COLUMNS,
-        targetIds: ALL_TARGET_IDS,
-        description: 'Configuration labels describe what the deployer starts.'}),
-      buildExperimentSection(matrix, 'scenario-setup-breakdown',
-        'Phase timings are admitted only from observed spans.'),
-    ],
+    headlineViewModel,
+    methodologyLinks: METHODOLOGY_LINKS,
+    detailLeadSections: [smokeSection],
+    admittedBreakdown: allBreakdowns.slice(0, 2),
+    phaseSections: [phaseSection],
+    researchBreakdown: allBreakdowns.slice(2),
+    sections: [advertisedSection],
+    svgSections: [smokeSection, advertisedSection],
     links: [...SCENARIO_LINKS.slice(0, 3), ...DETAIL_LINKS],
-    sources: matrix.sources, withdrawal: matrix.withdrawal,
+    sources: matrix.sources,
+    withdrawal: matrix.withdrawal,
     svgHref: 'comparative-overview.svg',
+    svgAlt: 'Comparative benchmark headline overview',
   };
 }
 
 async function writeComparativeLandingArtifacts({matrix, svgPath, setupBreakdownSvgPath,
   markdownPath, htmlPath}) {
   const page = buildComparativeLandingPage(matrix);
-  const rendered = await writeClaimPageArtifacts(
-    {...page, sections: page.sections.slice(0, 2)}, {svgPath});
-  await writeClaimPageArtifacts(page, {markdownPath, htmlPath});
+  const rendered = await writeClaimPageArtifacts(page, {svgPath, markdownPath, htmlPath});
   if (setupBreakdownSvgPath) {
     await fs.mkdir(path.dirname(setupBreakdownSvgPath), {recursive: true});
     await fs.writeFile(setupBreakdownSvgPath, renderScenarioSetupBreakdownSvg(matrix), 'utf8');

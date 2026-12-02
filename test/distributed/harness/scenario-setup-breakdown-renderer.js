@@ -5,7 +5,11 @@ import {buildExperimentSection, renderClaimPage} from './comparative-landing-tab
 
 function renderScenarioSetupBreakdownSvg(matrix) {
   return renderClaimPage({
-    title: 'Per-phase time breakdown', intro: [], sources: matrix.sources, withdrawal: matrix.withdrawal,
+    title: 'Per-phase time breakdown',
+    subtitle: 'Observed phase spans only; unmeasured or withdrawn spans remain explicit status cells.',
+    intro: [],
+    sources: matrix.sources,
+    withdrawal: matrix.withdrawal,
     sections: [buildExperimentSection(matrix, 'scenario-setup-breakdown', '')],
   }).svg;
 }
