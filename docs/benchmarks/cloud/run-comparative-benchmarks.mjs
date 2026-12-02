@@ -718,6 +718,9 @@ function buildMainManifest(opts, product) {
 
 async function runLiveCampaignForTarget({opts, manifest, dataHostCount}) {
   if (opts.executionTarget === TARGET.LAB) return runLabCampaign({opts, manifest, dataHostCount});
+  if (manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
+    opts.lagrangeImage = resolveLagrangeContainerImage(opts);
+  }
   const {gitCommit} = await harnessIdentity(manifest);
   enforceRunnerGcpSpendAdmission({opts, manifest, gitCommit, deploymentFailure});
   return runCampaign({

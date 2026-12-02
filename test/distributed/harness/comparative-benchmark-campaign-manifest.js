@@ -859,8 +859,10 @@ function readRunnerSpendJson(filePath, label, deploymentFailure) {
 }
 
 function buildRunnerRuntimeContext(opts, manifest, gitCommit) {
+  const productCommit = manifest.plan?.product?.declaredCommit ??
+    manifest.plan?.product?.gitCommit;
   const candidate = gitCommit ? {
-    productCommitSha: opts.lagrangeRevision || manifest.plan?.product?.gitCommit || gitCommit,
+    productCommitSha: opts.lagrangeRevision || productCommit || gitCommit,
     harnessCommitSha: gitCommit,
     artifactIdentity: opts.lagrangeImage,
   } : undefined;

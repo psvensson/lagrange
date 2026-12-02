@@ -1005,6 +1005,58 @@ test('7. cohort coexistence preserves valid older campaigns, exposes newestAttem
   assert.equal(invComp.comparable, false);
   assert.ok(arrayIncludes(invComp.reasons, 'insufficient_arms_for_comparison'));
 
+  // B1 regression: mixed-host paired campaign (lagrange 3-host + pg-single-primary 1-host,
+  // with requiredVersion/requiredRevision on lagrange claim) passes completeComparable=true!
+  const hMixed = buildFixtureHeader({
+    campaignId: 'camp-mixed-hosts', targetIds: ['lagrange', 'pg-single-primary'],
+    startedAt: '2026-11-30T15:00:00Z',
+  });
+  const mixedLagrange = [
+    buildSloCapacityRun({campaignId: 'camp-mixed-hosts', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1}),
+    buildSloCapacityRun({campaignId: 'camp-mixed-hosts', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 2}),
+  ];
+  const mixedPg = [
+    buildSloCapacityRun({campaignId: 'camp-mixed-hosts', targetId: 'pg-single-primary', offeredRatePerSec: 20, repetition: 1}),
+    buildSloCapacityRun({campaignId: 'camp-mixed-hosts', targetId: 'pg-single-primary', offeredRatePerSec: 20, repetition: 2}),
+  ];
+  const mixedEntries = arrayMap([...mixedLagrange, ...mixedPg], (run) => ({file, run}));
+  const mixedClaim = {
+    ...claim,
+    requiredVersion: mixedLagrange[0].identity.products[0].version,
+    requiredRevision: mixedLagrange[0].identity.products[0].gitCommit,
+  };
+  const mixedCohorts = admitClaimCohorts({
+    claim: mixedClaim,
+    runs: mixedEntries,
+    campaignHeaders: new Map([['camp-mixed-hosts', hMixed]]),
+    allCampaignRuns: mixedEntries,
+  });
+  assert.equal(mixedCohorts.cohorts.length, 1);
+  assert.equal(mixedCohorts.cohorts[0].completeComparable, true);
+  assert.equal(mixedCohorts.cohorts[0].crossArmComparability.comparable, true);
+
+  // B1 regression: comparator arm with INSUFFICIENT_SAMPLES (only 1 rep) fails comparability!
+  const hInsuff = buildFixtureHeader({
+    campaignId: 'camp-insuff-arm', targetIds: ['lagrange', 'pg-single-primary'],
+    startedAt: '2026-11-30T16:00:00Z',
+  });
+  const insuffEntries = arrayMap([
+    buildSloCapacityRun({campaignId: 'camp-insuff-arm', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1}),
+    buildSloCapacityRun({campaignId: 'camp-insuff-arm', targetId: 'pg-single-primary', offeredRatePerSec: 20, repetition: 1}),
+  ], (run) => ({file, run}));
+  const insuffCohorts = admitClaimCohorts({
+    claim,
+    runs: insuffEntries,
+    campaignHeaders: new Map([['camp-insuff-arm', hInsuff]]),
+    allCampaignRuns: insuffEntries,
+  });
+  assert.equal(insuffCohorts.cohorts[0].completeComparable, false);
+  assert.equal(insuffCohorts.cohorts[0].crossArmComparability.comparable, false);
+  assert.ok(arrayIncludes(
+    insuffCohorts.cohorts[0].crossArmComparability.reasons,
+    'comparator_arm_not_admitted',
+  ));
+
   // supersedePriorCampaignRuns no longer auto-invalidates valid older campaigns
   const autoResult = supersedePriorCampaignRuns(tmpRoot, 'camp-02');
   assert.equal(autoResult.skippedReason, 'auto_supersession_disabled');

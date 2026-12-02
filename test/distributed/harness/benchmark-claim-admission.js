@@ -7,75 +7,47 @@
 // metrics only for valid-observed and product-failure. Forensic records are never
 // admitted; they only explain why a previously published value is withdrawn.
 import {COMPARATIVE_PARITY_STATUS} from './comparative-efficiency-evidence-contract.js';
+import {SCENARIO_B_ADMISSION_REASON, checkScenarioB} from './scenario-b-claim-admission.js';
 import {
-  SCENARIO_B_ADMISSION_REASON,
-  checkScenarioB,
-} from './scenario-b-claim-admission.js';
+  getScenarioBConfiguration, isKnownScenarioBTargetId,
+} from './scenario-b-configuration-registry.js';
 import {resolveOltpBaselineConfig} from './oltp-baseline-workload.js';
 import {OLTP_OPEN_LOOP_PROFILE} from './oltp-open-loop-step-owner.js';
 import {OLTP_PAIRED_RETRY_POLICIES} from './oltp-paired-retry-owner.js';
 import {isImageId} from './real-product-deployment-contract.js';
 import {actualGitCommitOf, observedProductRevisionOf} from './real-product-identity.js';
 import {
-  CANONICAL_SCENARIO_A_CASE_PROOF_IDS,
-  CANONICAL_SCENARIO_A_PROOF_IDS,
-  OLTP_SCENARIO_A_SEMANTIC_GATE_STATUS as GATE_STATUS,
-  OLTP_SCENARIO_A_PROOF_FAILURE_KIND,
-  hasCanonicalScenarioACaseProofIds,
-  hasExactCanonicalScenarioAProofIdSet,
+  CANONICAL_SCENARIO_A_CASE_PROOF_IDS, CANONICAL_SCENARIO_A_PROOF_IDS,
+  OLTP_SCENARIO_A_SEMANTIC_GATE_STATUS as GATE_STATUS, OLTP_SCENARIO_A_PROOF_FAILURE_KIND,
+  hasCanonicalScenarioACaseProofIds, hasExactCanonicalScenarioAProofIdSet,
   isCanonicalScenarioAProofId,
 } from './oltp-scenario-a-semantic-gate.js';
 import {
-  OLTP_SCENARIO_A_SEMANTIC_PROFILES,
-  hashScenarioASemanticProfile,
+  OLTP_SCENARIO_A_SEMANTIC_PROFILES, hashScenarioASemanticProfile,
 } from './oltp-scenario-a-semantic-profile.js';
 import {
-  OLTP_DATASET_VERIFICATION_STATUS,
-  OLTP_RECONCILIATION_STATUS,
-  reconcileOltpTableRows,
+  OLTP_DATASET_VERIFICATION_STATUS, OLTP_RECONCILIATION_STATUS, reconcileOltpTableRows,
 } from './benchmark-oltp-state-reconciliation.js';
 import {
-  FAILURE_CLASS,
-  OPERATION_OUTCOME,
-  computeExecutedOperationsDigest,
+  FAILURE_CLASS, OPERATION_OUTCOME, computeExecutedOperationsDigest,
 } from './benchmark-operation-outcome.js';
 import {
-  BENCHMARK_RUN_STATUS,
-  describeBenchmarkWorkloadIdentity,
+  BENCHMARK_RUN_STATUS, describeBenchmarkWorkloadIdentity,
 } from './benchmark-scenario-a-run.js';
 import {
-  BENCHMARK_PROFILE_CLASS,
-  isBenchmarkDispatchRefusal,
-  resolveBenchmarkWorkloadProfile,
+  BENCHMARK_PROFILE_CLASS, isBenchmarkDispatchRefusal, resolveBenchmarkWorkloadProfile,
 } from './benchmark-workload-dispatch.js';
 import {
-  BENCHMARK_SCENARIO,
-  CLOSURE_STATUS,
-  DEPLOYMENT_EVENT_KIND,
-  EXECUTION_TARGET,
-  READINESS_STATE,
-  TARGET_DURABILITY_CONTRACT,
-  computeRawObservationRunDigest,
-  computeRunObservationsDigest,
-  hasDurabilityRestartEvidence,
-  hasPositiveFaultTargetDeploymentJoin,
-  isContentIdentity,
-  isDurabilityProofCase,
-  validateCampaignHeader,
-  validateCanonicalDurabilityCaseRecord,
-  validateCanonicalSemanticGateCaseRecord,
-  validateRunRecord,
+  BENCHMARK_SCENARIO, CLOSURE_STATUS, DEPLOYMENT_EVENT_KIND, EXECUTION_TARGET, READINESS_STATE,
+  TARGET_DURABILITY_CONTRACT, computeRawObservationRunDigest, computeRunObservationsDigest,
+  hasDurabilityRestartEvidence, hasPositiveFaultTargetDeploymentJoin, isContentIdentity,
+  isDurabilityProofCase, validateCampaignHeader, validateCanonicalDurabilityCaseRecord,
+  validateCanonicalSemanticGateCaseRecord, validateRunRecord,
 } from './raw-observation-record.js';
 import {
-  CAPACITY_BOUND_KIND,
-  countsOnlyRunMetrics as countsOnly,
-  deriveRunMetrics,
-  dispersionByRate,
-  evaluateCapacitySloAdmission,
-  groupEntriesByCohort,
-  matchesClaimRunSelection,
-  sumRunAccountings as sumAccounting,
-  verifyCrossArmCohortComparability,
+  CAPACITY_BOUND_KIND, countsOnlyRunMetrics as countsOnly, deriveRunMetrics, dispersionByRate,
+  evaluateCapacitySloAdmission, groupEntriesByCohort, matchesClaimRunSelection,
+  sumRunAccountings as sumAccounting, verifyCrossArmCohortComparability,
 } from './raw-observation-metrics.js';
 import {serializeJsonData} from '../../../src/utils/canonical-json-data.js';
 import {SCENARIO_OUTCOME} from './scenario-outcome.js';
@@ -1333,16 +1305,28 @@ function isCompleteComparableCohortRecord(cohortRecord) {
   return !cohortRecord.crossArmComparability || cohortRecord.crossArmComparability.comparable;
 }
 
+function resolveComparatorMinHosts(targetId, fallback) {
+  if (isKnownScenarioBTargetId(targetId)) {
+    return getScenarioBConfiguration(targetId).minDistinctHosts;
+  }
+  return targetId === 'lagrange-4node-rf3' ? 4 : fallback;
+}
+
 function verifyComparatorArmAdmission({
   claim, group, liveCampaignEntries, campaignHeaders, retainedReferences, invalidations, comp,
 }) {
   for (const targetId of arrayFilter(comp.observedTargets, (t) => t !== claim.targetId)) {
     const armCell = admitClaimSingleCohort({
-      claim: {...claim, targetId, campaignId: group.campaignId, profileId: group.profileId,
-        cohortKey: group.cohortKey, cohortMode: null},
+      claim: {
+        ...claim, targetId, declared: null, requiredVersion: null, requiredRevision: null,
+        minDistinctHosts: resolveComparatorMinHosts(targetId, claim.minDistinctHosts),
+        campaignId: group.campaignId, profileId: group.profileId,
+        cohortKey: group.cohortKey, cohortMode: null,
+      },
       runs: liveCampaignEntries, campaignHeaders, retainedReferences, invalidations,
     });
-    if (armCell.status !== CLAIM_CELL_STATUS.VALID_OBSERVED) {
+    if (armCell.status !== CLAIM_CELL_STATUS.VALID_OBSERVED ||
+        arrayIncludes(armCell.reasons, ADMISSION_REASON.INSUFFICIENT_SAMPLES)) {
       return {...comp, comparable: false,
         reasons: unique([...comp.reasons, 'comparator_arm_not_admitted'])};
     }
@@ -1447,19 +1431,16 @@ function admitClaimCoexisting(input) {
     allCampaignRuns: input.allCampaignRuns,
   }));
   const newestAttemptedCohort = cohorts[cohorts.length - 1] ?? null;
-  const completeComparable = arrayFilter(cohorts, (c) => c.completeComparable);
-  const lastCompleteComparableCohort = completeComparable[completeComparable.length - 1] ?? null;
-  const preferred = lastCompleteComparableCohort ?? newestAttemptedCohort;
-  const activeCell = preferred ? preferred.cell : admitClaimSingleCohort(input);
-  const mergedEvidence = activeCell.evidence ? {
-    ...activeCell.evidence,
-    invalidatedRunIds: unique([
-      ...(activeCell.evidence.invalidatedRunIds ?? []), ...invalidated.runIds,
-    ]),
-  } : activeCell.evidence;
+  const comparable = arrayFilter(cohorts, (c) => c.completeComparable);
+  const lastCompleteComparableCohort = comparable[comparable.length - 1] ?? null;
+  const activeCell = (lastCompleteComparableCohort ?? newestAttemptedCohort)?.cell ??
+    admitClaimSingleCohort(input);
+  const prevInv = activeCell.evidence?.invalidatedRunIds ?? [];
+  const evidence = activeCell.evidence ?
+    {...activeCell.evidence, invalidatedRunIds: unique([...prevInv, ...invalidated.runIds])} :
+    activeCell.evidence;
   return {
-    ...activeCell,
-    evidence: mergedEvidence,
+    ...activeCell, evidence,
     defectIds: unique([...(activeCell.defectIds ?? []), ...invalidated.defectIds]),
     cohorts, newestAttemptedCohort, lastCompleteComparableCohort,
   };
