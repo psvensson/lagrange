@@ -22,10 +22,19 @@ import {
   arrayMap,
   arraySome,
   stringIncludes,
+  stringReplace,
   stringSplit,
   stringTrim,
 } from '../real-product-captured-intrinsics.js';
 import {gcpVmLifetimeGcloudArgs} from '../gcp-vm-lifetime.js';
+import {
+  COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+  buildCampaignSpendPreflight,
+  buildComparativeCampaignManifest,
+} from '../comparative-benchmark-campaign-manifest.js';
+import {
+  DEFAULT_US_CENTRAL1_PRICE_TABLE,
+} from '../scenario-b-seven-node-budget-preflight.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const SCRIPT = path.join(ROOT, 'docs/benchmarks/cloud/provision-gcp.sh');
@@ -84,6 +93,17 @@ case "$1 $2 $3" in
     exit 0 ;;
   "compute instances describe")
     case "$*" in
+      *--format=json*)
+        name="$4"
+        lifetime="$(cat "$S/instances/$name" 2>/dev/null || true)"
+        secs="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--max-run-duration=\\([0-9]*\\)s$/\\1/p')"
+        action="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--instance-termination-action=\\(.*\\)$/\\1/p')"
+        auto_del="false"
+        case "$lifetime" in
+          *--boot-disk-auto-delete*) auto_del="true" ;;
+        esac
+        printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s}]}\n' \
+          "$name" "$secs" "$action" "$auto_del" ;;
       *natIP*) [ -e "$S/no-external-$4" ] || echo "34.0.0.\${4##*-}" ;;
       *) echo "10.128.0.\${4##*-}" ;;
     esac
@@ -136,6 +156,88 @@ function nodeStandIn(nodeArgv) {
     'args, {stdio: \'inherit\'}).status;\n}\n';
 }
 
+function parseFixtureLifetimeSeconds(raw) {
+  const parsed = /^[1-9][0-9]*$/u.test(String(raw)) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 25200;
+}
+
+function writeSpendCustodyFixtures(dir, envOverrides = {}) {
+  const project = envOverrides.PROJECT_ID ?? 'bench-project';
+  const zone = envOverrides.ZONE ?? 'us-central1-a';
+  const region = stringReplace(zone, /-[^-]+$/u, '');
+  const machineType = envOverrides.MACHINE_TYPE ?? 'e2-standard-4';
+  const bootDiskSize = envOverrides.BOOT_DISK_SIZE ?? '50GB';
+  const bootDiskType = envOverrides.BOOT_DISK_TYPE ?? 'pd-ssd';
+  const clusterPrefix = envOverrides.CLUSTER_PREFIX ?? 'lagrange-bench';
+  const vmCount = Number(envOverrides.CLUSTER_VM_COUNT ?? 6);
+  const lifetimeSeconds = parseFixtureLifetimeSeconds(
+    envOverrides.VM_MAX_RUN_DURATION_SECONDS ?? LIFETIME_SECONDS,
+  );
+  const candidate = {
+    productCommitSha: 'a'.repeat(40),
+    harnessCommitSha: 'b'.repeat(40),
+    artifactIdentity: `psvensson/lagrange@sha256:${'c'.repeat(64)}`,
+  };
+  const manifest = buildComparativeCampaignManifest({
+    campaignId: 'provision-gcp-script-test',
+    profile: COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+    targets: ['lagrange-5node-rf3'],
+  });
+  const plan = buildCampaignSpendPreflight({
+    manifest,
+    project,
+    zone,
+    machineType,
+    bootDiskSize,
+    bootDiskType,
+    clusterPrefix,
+    campaignAllocationId: `${manifest.campaignId}:${clusterPrefix}`,
+    candidate,
+    priceTable: {...DEFAULT_US_CENTRAL1_PRICE_TABLE, region, zone, machineType},
+    dataNodeVmCount: Math.max(5, vmCount - 1),
+    dedicatedLoadGeneratorVmCount: 1,
+    vmMaxRunDurationSeconds: lifetimeSeconds,
+  });
+  const approval = {
+    approvalId: `appr-${clusterPrefix}`,
+    approved: true,
+    approvedBy: 'operator:test',
+    approvedAt: '2026-11-30T00:00:00Z',
+    expiresAt: '2030-01-01T00:00:00Z',
+    approvedPlanDigest: plan.planDigest,
+    manifestDigest: manifest.manifestDigest,
+    project,
+    account: 'bench-operator@example.iam.gserviceaccount.com',
+    zone,
+    stageId: plan.stageId,
+    campaignAllocationId: plan.campaignAllocationId,
+    clusterPrefix,
+    candidate,
+    approvedMaxUsd: plan.costEstimate.conservativeUpperBoundTotalUsd + 5,
+    approvedMaxVmHours: plan.vmHourAccounting.totalClusterVmHours + 10,
+    approvedMaxLifetimeSeconds: lifetimeSeconds,
+    approvedMaxAttempts: 1,
+    allowAutomaticBillableRetries: false,
+  };
+  const quota = {availableCpus: 128, availableInstances: 32, availableSsdGb: 4096};
+  const approvalFile = path.join(dir, 'approval.json');
+  const planFile = path.join(dir, 'plan.json');
+  const manifestFile = path.join(dir, 'manifest.json');
+  const quotaFile = path.join(dir, 'quota.json');
+  const ledgerFile = path.join(dir, 'spend-ledger.json');
+  fs.writeFileSync(approvalFile, JSON.stringify(approval));
+  fs.writeFileSync(planFile, JSON.stringify(plan));
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+  fs.writeFileSync(quotaFile, JSON.stringify(quota));
+  return {
+    GCP_SPEND_APPROVAL_FILE: approvalFile,
+    GCP_SPEND_PLAN_FILE: planFile,
+    GCP_SPEND_MANIFEST_FILE: manifestFile,
+    GCP_SPEND_QUOTA_FILE: quotaFile,
+    GCP_SPEND_LEDGER_FILE: ledgerFile,
+  };
+}
+
 /**
  * Run the script once. `state` sets up the stand-in's cloud before the run:
  * instances present, firewall rules (name -> rule text) and flag files. Each
@@ -152,12 +254,14 @@ function runScript({args = [], env = {}, instances = [], firewall = {}, flags = 
   seedStandInState(dir, state, {instances, firewall, flags});
   const key = path.join(dir, 'bench.pub');
   fs.writeFileSync(key, 'ssh-ed25519 AAAAC3Nza bench@controller\n');
+  const spendEnv = args[0] === '--teardown' || args[0] === '--place' ?
+    {} : writeSpendCustodyFixtures(dir, env);
   const out = path.join(dir, 'out');
   const result = spawnSync(BASH, ['-c', `"$0" "$@" >> ${JSON.stringify(path.join(state, 'log'))} ` +
     `2>> ${JSON.stringify(out)}`, SCRIPT, ...args], {encoding: 'utf8',
     env: {PATH: `${bin}:${process.env.PATH}`, HOME: dir, GCLOUD_STATE: state, USER: 'probed-user',
       PROJECT_ID: 'bench-project', SSH_USER: 'bench', SSH_PUBLIC_KEY_FILE: key,
-      VM_MAX_RUN_DURATION_SECONDS: LIFETIME_SECONDS, ...env}});
+      VM_MAX_RUN_DURATION_SECONDS: LIFETIME_SECONDS, ...spendEnv, ...env}});
   const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
   const present = fs.readdirSync(path.join(state, 'instances')).sort();
   const lines = arrayFilter(stringSplit(read(path.join(state, 'log')), '\n'), Boolean);

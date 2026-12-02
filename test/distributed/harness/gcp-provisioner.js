@@ -24,6 +24,7 @@
  * `gcloud` CLI (for scp/ssh), and `openssl` (for certificates).
  */
 
+import {randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,6 +33,10 @@ import {execFile, execFileSync} from 'node:child_process';
 import {DOCKER_DEFAULTS} from './constants.js';
 import {fixedLocaleCommand} from './real-product-remote-shell.js';
 import {gcpVmLifetimeInstanceArgs} from './gcp-vm-lifetime.js';
+import {
+  reconcileCampaignSpendAllocation,
+  reserveCampaignSpendAllocation,
+} from './scenario-b-seven-node-budget-preflight.js';
 
 const arrayMap = Function.call.bind(Array.prototype.map);
 const stringTrim = Function.call.bind(String.prototype.trim);
@@ -41,7 +46,7 @@ const DEFAULT_ZONE = 'us-central1-a';
 const DEFAULT_MACHINE_TYPE = 'e2-standard-4';
 const DEFAULT_VM_COUNT = 1;
 const DEFAULT_PREEMPTIBLE = false;
-const STACK_NAME = 'ddb-distributed-test';
+const STACK_PROJECT_NAME = 'ddb-distributed-test';
 const NETWORK_NAME = 'ddb-test-vpc';
 const FIREWALL_INTERNAL_NAME = 'ddb-allow-internal';
 const FIREWALL_DOCKER_NAME = 'ddb-allow-docker';
@@ -77,7 +82,9 @@ const GCLOUD_TIMEOUT_MS = 180000;
 // On-demand Linux $/hr per machine type, us-central1, as of 2026. Curated
 // from https://cloud.google.com/compute/vm-instance-pricing — refresh manually
 // when adding a machine type. Used only to give the operator a rough cost
-// attribution; it is an ESTIMATE, never billed truth.
+// attribution; it is an ESTIMATE, never billed truth. No silent fallback:
+// unknown machine types fail closed unless an explicit onDemandUsdPerHour
+// rate is supplied.
 const MACHINE_TYPE_ON_DEMAND_USD_PER_HOUR = Object.freeze({
   'e2-standard-2': 0.067,
   'e2-standard-4': 0.134,
@@ -87,7 +94,6 @@ const MACHINE_TYPE_ON_DEMAND_USD_PER_HOUR = Object.freeze({
   'e2-highcpu-4': 0.098,
   'n2-standard-4': 0.194,
 });
-const FALLBACK_ON_DEMAND_USD_PER_HOUR = 0.134;
 // Spot/preemptible VMs are billed at a steep discount; ~31% of on-demand is a
 // conservative midpoint of the published 60-91% discount range.
 const PREEMPTIBLE_PRICE_FRACTION = 0.31;
@@ -183,11 +189,34 @@ async function loadPulumiDeps() {
  * @param {Object} run
  * @return {Function} the program for LocalWorkspace.createOrSelectStack
  */
+function resolveStackResourceNames(clusterPrefix) {
+  if (!clusterPrefix) {
+    return {
+      networkName: NETWORK_NAME,
+      firewallInternalName: FIREWALL_INTERNAL_NAME,
+      firewallDockerName: FIREWALL_DOCKER_NAME,
+      firewallIapSshName: FIREWALL_IAP_SSH_NAME,
+      networkTag: NETWORK_TAG,
+      vmNamePrefix: VM_NAME_PREFIX,
+    };
+  }
+  return {
+    networkName: `${clusterPrefix}-vpc`,
+    firewallInternalName: `${clusterPrefix}-allow-internal`,
+    firewallDockerName: `${clusterPrefix}-allow-docker`,
+    firewallIapSshName: `${clusterPrefix}-allow-iap-ssh`,
+    networkTag: `${clusterPrefix}-node`,
+    vmNamePrefix: `${clusterPrefix}-vm`,
+  };
+}
+
 function harnessStackProgram({pulumi, gcp}, {
   project, zone, machineType, vmCount, preemptible, lifetime, dockerSourceRanges,
+  clusterPrefix = null,
 }) {
+  const names = resolveStackResourceNames(clusterPrefix);
   return async () => {
-    const network = new gcp.compute.Network(NETWORK_NAME, {
+    const network = new gcp.compute.Network(names.networkName, {
       project,
       autoCreateSubnetworks: true,
     });
@@ -197,7 +226,7 @@ function harnessStackProgram({pulumi, gcp}, {
     // admin APIs over the host external IP, so the runner's own IP is
     // included (dockerSourceRanges already = internal + runner /32). Never
     // world-open.
-    new gcp.compute.Firewall(FIREWALL_INTERNAL_NAME, {
+    new gcp.compute.Firewall(names.firewallInternalName, {
       project,
       network: network.selfLink,
       allows: [{
@@ -208,10 +237,10 @@ function harnessStackProgram({pulumi, gcp}, {
         ],
       }],
       sourceRanges: dockerSourceRanges,
-      targetTags: [NETWORK_TAG],
+      targetTags: [names.networkTag],
     });
 
-    new gcp.compute.Firewall(FIREWALL_DOCKER_NAME, {
+    new gcp.compute.Firewall(names.firewallDockerName, {
       project,
       network: network.selfLink,
       allows: [{
@@ -219,11 +248,11 @@ function harnessStackProgram({pulumi, gcp}, {
         ports: [`${DOCKER_PORT}`],
       }],
       sourceRanges: dockerSourceRanges,
-      targetTags: [NETWORK_TAG],
+      targetTags: [names.networkTag],
     });
 
     // SSH only via IAP TCP forwarding + intra-VPC; never world-open.
-    new gcp.compute.Firewall(FIREWALL_IAP_SSH_NAME, {
+    new gcp.compute.Firewall(names.firewallIapSshName, {
       project,
       network: network.selfLink,
       allows: [{
@@ -231,7 +260,7 @@ function harnessStackProgram({pulumi, gcp}, {
         ports: [`${SSH_PORT}`],
       }],
       sourceRanges: [IAP_TCP_FORWARDING_RANGE, VPC_INTERNAL_RANGE],
-      targetTags: [NETWORK_TAG],
+      targetTags: [names.networkTag],
     });
 
     const externalIps = [];
@@ -239,13 +268,13 @@ function harnessStackProgram({pulumi, gcp}, {
     const instanceNames = [];
 
     for (let i = 0; i < vmCount; i++) {
-      const vmName = `${VM_NAME_PREFIX}-${i}`;
+      const vmName = `${names.vmNamePrefix}-${i}`;
 
       const instance = new gcp.compute.Instance(vmName, {
         project,
         zone,
         machineType,
-        tags: [NETWORK_TAG],
+        tags: [names.networkTag],
         bootDisk: {
           ...lifetime.bootDisk,
           initializeParams: {
@@ -289,6 +318,23 @@ function harnessStackProgram({pulumi, gcp}, {
   };
 }
 
+function generateUniqueClusterPrefix() {
+  return `ddb-dist-${randomBytes(4).toString('hex')}`;
+}
+
+function resolveMachineTypeOnDemandUsdPerHour(machineType, explicitRate) {
+  if (typeof explicitRate === 'number' && Number.isFinite(explicitRate) && explicitRate > 0) {
+    return explicitRate;
+  }
+  if (Object.prototype.hasOwnProperty.call(MACHINE_TYPE_ON_DEMAND_USD_PER_HOUR, machineType)) {
+    return MACHINE_TYPE_ON_DEMAND_USD_PER_HOUR[machineType];
+  }
+  throw new Error(
+    `Missing explicit on-demand pricing for GCP machine type "${machineType}"; ` +
+    'silent fallback pricing is forbidden',
+  );
+}
+
 class GCPProvisioner {
   /**
    * @param {Object} config
@@ -299,6 +345,10 @@ class GCPProvisioner {
    * @param {boolean} [config.preemptible] - Use preemptible VMs
    * @param {number} config.maxRunDurationSeconds - Whole seconds each VM may
    *   run before Compute Engine deletes it (required; no VM is unbounded)
+   * @param {string} [config.clusterPrefix] - Unique prefix for this allocation
+   * @param {string} [config.campaignAllocationId] - Unique allocation identifier
+   * @param {Object} [config.spendCustody] - Spend admission bundle required by provision()
+   * @param {number} [config.onDemandUsdPerHour] - Explicit hourly rate for unlisted machine types
    */
   constructor(config) {
     this._lifetime = gcpVmLifetimeInstanceArgs(
@@ -308,6 +358,12 @@ class GCPProvisioner {
     this._machineType = config.machineType || DEFAULT_MACHINE_TYPE;
     this._vmCount = config.vmCount || DEFAULT_VM_COUNT;
     this._preemptible = config.preemptible || DEFAULT_PREEMPTIBLE;
+    this._clusterPrefix = config.clusterPrefix || generateUniqueClusterPrefix();
+    this._campaignAllocationId = config.campaignAllocationId || this._clusterPrefix;
+    this._stackName = this._clusterPrefix;
+    this._spendCustody = config.spendCustody || null;
+    this._onDemandUsdPerHour = config.onDemandUsdPerHour;
+    this._spendReservation = null;
     this._stack = null;
     this._pulumiDeps = null;
     this._certDir = null;
@@ -398,6 +454,67 @@ class GCPProvisioner {
     return process.env[PULUMI_BACKEND_URL_ENV];
   }
 
+  _admitAndReserveSpend(spendCustody) {
+    if (!spendCustody || typeof spendCustody !== 'object') {
+      throw Object.assign(
+        new Error(
+          'refused_missing_operator_approval: GCPProvisioner.provision() requires explicit ' +
+          'spendCustody ({manifest, plan, approval, quota, ledgerPath, account}) before stack.up()',
+        ),
+        {code: 'refused_missing_operator_approval'},
+      );
+    }
+    const decision = reserveCampaignSpendAllocation({
+      ledgerPath: spendCustody.ledgerPath,
+      manifest: spendCustody.manifest,
+      plan: spendCustody.plan,
+      approval: spendCustody.approval,
+      quota: spendCustody.quota,
+      runtimeContext: {
+        requireVmCreateSpec: true,
+        project: this._project,
+        account: spendCustody.account,
+        zone: this._zone,
+        clusterPrefix: this._clusterPrefix,
+        campaignAllocationId: this._campaignAllocationId,
+        stageId: spendCustody.stageId,
+        candidate: spendCustody.candidate,
+        machineType: this._machineType,
+        bootDiskSizeGb: DISK_SIZE_GB,
+        bootDiskType: DISK_TYPE,
+        vmCount: this._vmCount,
+        vmMaxRunDurationSeconds: this._lifetime.scheduling.maxRunDuration.seconds,
+      },
+      nowMs: spendCustody.nowMs,
+    });
+    if (!decision.admitted) {
+      throw Object.assign(
+        new Error(`${decision.refusalCode}: ${decision.reason}`),
+        {code: decision.refusalCode, decision},
+      );
+    }
+    this._spendReservation = {
+      ledgerPath: spendCustody.ledgerPath,
+      reservationId: decision.reservation.reservationId,
+      clusterPrefix: this._clusterPrefix,
+    };
+    return decision;
+  }
+
+  _reconcileSpendReservation(outcome, cleanupVerified, note) {
+    if (!this._spendReservation) return;
+    const {ledgerPath, reservationId, clusterPrefix} = this._spendReservation;
+    reconcileCampaignSpendAllocation({
+      ledgerPath,
+      reservationId,
+      clusterPrefix,
+      outcome,
+      cleanupVerified,
+      note,
+    });
+    if (cleanupVerified) this._spendReservation = null;
+  }
+
   async _updateStack(stack, project, zone) {
     // Track the stack before any operation that can partially create cloud
     // resources. Pulumi can persist a partial update when a subset of VMs is
@@ -408,41 +525,53 @@ class GCPProvisioner {
       await stack.setConfig('gcp:zone', {value: zone});
       return await stack.up({refresh: STACK_REFRESH, onOutput: () => {}});
     } catch (error) {
-      await this._destroyQuietly();
+      await this._cleanupAfterProvisionFailure(error);
       throw error;
     }
   }
 
-  async provision() {
-    this._pulumiDeps = await loadPulumiDeps();
-    const {pulumi} = this._pulumiDeps;
-    this._configureLocalBackend();
+  async provision(options = {}) {
+    // Validate machine type pricing up front BEFORE reserving spend so unpriced
+    // machine types fail closed without burning an attempt or reservation.
+    resolveMachineTypeOnDemandUsdPerHour(this._machineType, this._onDemandUsdPerHour);
+    this._admitAndReserveSpend(options.spendCustody ?? this._spendCustody);
 
-    // Ephemeral PKI for this provisioning run, in a 0700 temp dir.
-    this._certDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'lagrange-gcp-docker-tls-'));
-    fs.chmodSync(this._certDir, 0o700);
-    this._generateCa();
+    let result;
+    try {
+      this._pulumiDeps = await loadPulumiDeps();
+      const {pulumi} = this._pulumiDeps;
+      this._configureLocalBackend();
 
-    const project = this._project;
-    const zone = this._zone;
-    const program = harnessStackProgram(this._pulumiDeps, {
-      project,
-      zone,
-      machineType: this._machineType,
-      vmCount: this._vmCount,
-      preemptible: this._preemptible,
-      lifetime: this._lifetime,
-      dockerSourceRanges: this._runnerSourceRanges(),
-    });
+      // Ephemeral PKI for this provisioning run, in a 0700 temp dir.
+      this._certDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'lagrange-gcp-docker-tls-'));
+      fs.chmodSync(this._certDir, 0o700);
+      this._generateCa();
 
-    const stack = await pulumi.automation.LocalWorkspace.createOrSelectStack({
-      stackName: STACK_NAME,
-      projectName: STACK_NAME,
-      program,
-    });
+      const project = this._project;
+      const zone = this._zone;
+      const program = harnessStackProgram(this._pulumiDeps, {
+        project,
+        zone,
+        machineType: this._machineType,
+        vmCount: this._vmCount,
+        preemptible: this._preemptible,
+        lifetime: this._lifetime,
+        dockerSourceRanges: this._runnerSourceRanges(),
+        clusterPrefix: this._clusterPrefix,
+      });
 
-    const result = await this._updateStack(stack, project, zone);
+      const stack = await pulumi.automation.LocalWorkspace.createOrSelectStack({
+        stackName: this._stackName,
+        projectName: STACK_PROJECT_NAME,
+        program,
+      });
+
+      result = await this._updateStack(stack, project, zone);
+    } catch (err) {
+      await this._cleanupAfterProvisionFailure(err);
+      throw err;
+    }
 
     const ips = result.outputs.externalIps.value;
     const internalIps = result.outputs.internalIps.value;
@@ -472,39 +601,53 @@ class GCPProvisioner {
     } catch (err) {
       // Cert distribution / readiness failed AFTER the VMs were created. Tear
       // the stack down here so a failed provision never leaks billable VMs,
-      // then rethrow so the caller sees the original error.
-      await this._destroyQuietly();
+      // surfacing any destroy closure failure on the thrown error.
+      await this._cleanupAfterProvisionFailure(err);
       throw err;
     }
   }
 
-  // Best-effort teardown used when provision() fails partway: destroys the
-  // stack and wipes certs, swallowing secondary errors so the original
-  // provisioning error is what propagates.
-  async _destroyQuietly() {
+  _wipeCertDir() {
+    if (!this._certDir) return;
+    try {
+      fs.rmSync(this._certDir, {recursive: true, force: true});
+    } catch (err) {
+      process.stderr.write(
+        'GCP provisioner: cert dir cleanup failed: ' +
+        String(err?.message || err) + '\n');
+    }
+    this._certDir = null;
+  }
+
+  // Unconditional teardown after a partial provisioning failure: destroys the
+  // stack, reconciles spend ledger, wipes certs, and surfaces any destroy
+  // failure on the original error rather than silently swallowing it.
+  async _cleanupAfterProvisionFailure(originalError) {
+    let destroyErr = null;
     try {
       if (this._stack) {
         await this._stack.destroy({refresh: STACK_REFRESH, onOutput: () => {}});
         this._destroyedAtMs = Date.now();
         this._stack = null;
       }
-    } catch (_err) {
-      // Swallow: the original provisioning error takes precedence.
+    } catch (err) {
+      destroyErr = err;
       process.stderr.write(
-        'GCP provisioner: best-effort stack destroy after provisioning ' +
-        'failure also failed (infra may leak): ' +
-        String(_err?.message || _err) + '\n');
+        'GCP provisioner: stack destroy after provisioning failure also failed ' +
+        '(infra may still be billed): ' +
+        String(err?.message || err) + '\n');
     }
-    if (this._certDir) {
-      try {
-        fs.rmSync(this._certDir, {recursive: true, force: true});
-      } catch (_err) {
-        // Best-effort.
-        process.stderr.write(
-          'GCP provisioner: cert dir cleanup failed: ' +
-          String(_err?.message || _err) + '\n');
-      }
-      this._certDir = null;
+    const outcome = destroyErr ? 'cleanup-incomplete' : 'partial-create-cleaned';
+    const note = destroyErr ?
+      String(destroyErr?.message || destroyErr) : 'partial provision destroyed';
+    this._reconcileSpendReservation(outcome, destroyErr === null, note);
+    this._wipeCertDir();
+    if (destroyErr && originalError && typeof originalError === 'object') {
+      Object.assign(originalError, {
+        destroyFailure: destroyErr,
+        closureIncomplete: true,
+        mayStillBeBilled: true,
+      });
     }
   }
 
@@ -662,7 +805,9 @@ class GCPProvisioner {
   }
 
   /**
-   * Tear down all provisioned GCP infrastructure and wipe local certificates.
+   * Unconditionally tear down all provisioned GCP infrastructure, reconcile
+   * spend ledger state, and wipe local certificates. Never blocked by approval
+   * expiry or refusal; surfaces destroy closure failures loudly.
    */
   async destroy() {
     if (!this._stack) {
@@ -678,18 +823,24 @@ class GCPProvisioner {
       stackError = err;
     }
     this._stack = null;
+    this._reconcileSpendReservation(
+      stackError ? 'cleanup-incomplete' : 'torn-down',
+      stackError === null,
+      stackError ? String(stackError?.message || stackError) : 'stack destroyed',
+    );
     if (this._certDir) {
       try {
         fs.rmSync(this._certDir, {recursive: true, force: true});
-      } catch (_err) {
-        // Best-effort cert cleanup.
+      } catch (err) {
         process.stderr.write(
           'GCP provisioner: cert dir cleanup failed: ' +
-          String(_err?.message || _err) + '\n');
+          String(err?.message || err) + '\n');
       }
       this._certDir = null;
     }
     if (stackError) {
+      stackError.closureIncomplete = true;
+      stackError.mayStillBeBilled = true;
       throw stackError;
     }
   }
@@ -698,7 +849,7 @@ class GCPProvisioner {
    * Estimate the total compute cost of the provisioned VMs for their uptime.
    * This is a coarse ESTIMATE from the curated price table — it covers VM
    * compute only (not disk, egress, or image storage) and is never billed
-   * truth. Returns null when nothing was provisioned.
+   * truth. Fails closed when machine type pricing is absent.
    * @returns {{totalUsd: number, uptimeMs: number, vmCount: number,
    *   machineType: string, usdPerHourPerVm: number, preemptible: boolean,
    *   estimated: true} | null}
@@ -711,11 +862,10 @@ class GCPProvisioner {
       this._destroyedAtMs :
       Date.now();
     const uptimeMs = Math.max(0, endMs - this._provisionedAtMs);
-    const onDemand = Object.prototype.hasOwnProperty.call(
-      MACHINE_TYPE_ON_DEMAND_USD_PER_HOUR, this._machineType,
-    ) ?
-      MACHINE_TYPE_ON_DEMAND_USD_PER_HOUR[this._machineType] :
-      FALLBACK_ON_DEMAND_USD_PER_HOUR;
+    const onDemand = resolveMachineTypeOnDemandUsdPerHour(
+      this._machineType,
+      this._onDemandUsdPerHour,
+    );
     const usdPerHourPerVm = this._preemptible ?
       onDemand * PREEMPTIBLE_PRICE_FRACTION :
       onDemand;

@@ -102,6 +102,9 @@ IMAGE_PROJECT="${IMAGE_PROJECT:-${DEFAULT_IMAGE_PROJECT}}"
 ZONE="${ZONE:-us-central1-a}"
 MACHINE_TYPE="${MACHINE_TYPE:-e2-standard-4}"
 CLUSTER_PREFIX="${CLUSTER_PREFIX:-lagrange-bench}"
+if [[ ! "${CLUSTER_PREFIX}" =~ ^[a-z][-a-z0-9]*$ ]]; then
+  usage "CLUSTER_PREFIX must match ^[a-z][-a-z0-9]*$, got '${CLUSTER_PREFIX}'"
+fi
 NETWORK="${NETWORK:-default}"
 BOOT_DISK_SIZE="${BOOT_DISK_SIZE:-50GB}"
 BOOT_DISK_TYPE="${BOOT_DISK_TYPE:-pd-ssd}"
@@ -146,11 +149,82 @@ firewall_rule_names() {
 }
 
 # The account gcloud acts as (the operator's gcloud configuration), printed with the project.
+ACTIVE_ACCOUNT=""
 print_account() {
   local account
   account="$(gcloud config get-value account)" || fail "could not read the active gcloud account"
   [ -n "${account}" ] || fail "no active gcloud account: run gcloud auth login"
+  ACTIVE_ACCOUNT="${account}"
   echo "[gcp] gcloud account ${account}, project ${PROJECT_ID}"
+}
+
+reconcile_spend_ledger() {
+  local outcome="$1"
+  local cleanup_verified="$2"
+  local note="${3:-}"
+  if [ -z "${GCP_SPEND_LEDGER_FILE:-}" ]; then
+    return 0
+  fi
+  local extra_args=()
+  if [ -n "${SPEND_RESERVATION_ID:-}" ]; then
+    extra_args+=(--reservation-id "${SPEND_RESERVATION_ID}")
+  else
+    extra_args+=(--cluster-prefix "${CLUSTER_PREFIX}")
+  fi
+  if [ -n "${note}" ]; then
+    extra_args+=(--note "${note}")
+  fi
+  node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+    --reconcile \
+    --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
+    --outcome "${outcome}" \
+    --cleanup-verified "${cleanup_verified}" \
+    "${extra_args[@]}" >/dev/null 2>&1 || true
+}
+
+cleanup_created_prefix() {
+  local cleanup_ok=1
+  local present=""
+  local rules=""
+  local remaining=""
+  if present="$(campaign_instances 2>/dev/null)"; then
+    for node in "${NODES[@]}"; do
+      if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
+        if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
+          echo "[gcp] partial-create cleanup: deleted VM ${node}" >&2
+        else
+          echo "[gcp] partial-create cleanup: FAILED to delete VM ${node}" >&2
+          cleanup_ok=0
+        fi
+      fi
+    done
+  else
+    cleanup_ok=0
+  fi
+  if rules="$(firewall_rule_names 2>/dev/null)"; then
+    if [ -n "${rules}" ]; then
+      if gcloud compute firewall-rules delete "${FIREWALL_RULE}" --project="${PROJECT_ID}" --quiet; then
+        echo "[gcp] partial-create cleanup: deleted firewall rule ${FIREWALL_RULE}" >&2
+      else
+        echo "[gcp] partial-create cleanup: FAILED to delete firewall rule ${FIREWALL_RULE}" >&2
+        cleanup_ok=0
+      fi
+    fi
+  else
+    cleanup_ok=0
+  fi
+  if remaining="$(campaign_instances 2>/dev/null)"; then
+    if [ -n "${remaining}" ]; then
+      cleanup_ok=0
+    fi
+  else
+    cleanup_ok=0
+  fi
+  if [ "${cleanup_ok}" -eq 1 ]; then
+    reconcile_spend_ledger "partial-create-cleaned" "true" "scoped partial-create cleanup succeeded"
+  else
+    reconcile_spend_ledger "cleanup-incomplete" "false" "scoped partial-create cleanup incomplete; may still be billed"
+  fi
 }
 
 if [ "${1:-}" = "--teardown" ]; then
@@ -160,7 +234,7 @@ if [ "${1:-}" = "--teardown" ]; then
     fail "could not ask which VMs of ${CLUSTER_PREFIX} exist in ${PROJECT_ID}/${ZONE}; nothing was deleted; ${NODES[*]} may still be billed"
   failed=()
   for node in "${NODES[@]}"; do
-    if printf '%s\n' "${present}" | grep -qx "${node}"; then
+    if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
       if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
         echo "[gcp] deleted VM ${node}"
       else
@@ -186,14 +260,18 @@ if [ "${1:-}" = "--teardown" ]; then
     failed+=("firewall rule ${FIREWALL_RULE} (could not ask whether it exists)")
   fi
   if remaining="$(campaign_instances)"; then
-    for node in ${remaining}; do failed+=("VM ${node} (still present)"); done
+    while IFS= read -r node; do
+      [ -n "${node}" ] && failed+=("VM ${node} (still present)")
+    done <<< "${remaining}"
   else
     failed+=("VMs ${NODES[*]} (could not confirm they are gone)")
   fi
   if [ "${#failed[@]}" -gt 0 ]; then
+    reconcile_spend_ledger "cleanup-incomplete" "false" "teardown incomplete"
     printf -v listed '%s; ' "${failed[@]}"
     fail "teardown incomplete; may still be billed: ${listed%; }"
   fi
+  reconcile_spend_ledger "torn-down" "true" "teardown verified complete"
   echo "[gcp] Teardown complete: no VM of ${CLUSTER_PREFIX} remains in ${PROJECT_ID}/${ZONE}."
   exit 0
 fi
@@ -211,7 +289,37 @@ read -r -a LIFETIME_ARGS <<< "${LIFETIME_TEXT}"
   usage "SSH_PUBLIC_KEY_FILE ${SSH_PUBLIC_KEY_FILE} does not exist, is not readable or is empty"
 SSH_PUB_KEY="$(cat "${SSH_PUBLIC_KEY_FILE}")"
 
+# Fail-closed spend custody inputs checked before any gcloud call.
+for spend_file_var in GCP_SPEND_APPROVAL_FILE GCP_SPEND_PLAN_FILE GCP_SPEND_MANIFEST_FILE GCP_SPEND_QUOTA_FILE; do
+  spend_file_val="${!spend_file_var:-}"
+  [ -n "${spend_file_val}" ] || usage "${spend_file_var} is not set: explicit operator spend admission is required before any GCP resource creation"
+  [ -f "${spend_file_val}" ] && [ -r "${spend_file_val}" ] && [ -s "${spend_file_val}" ] ||
+    usage "${spend_file_var} ${spend_file_val} does not exist, is not readable or is empty"
+done
+[ -n "${GCP_SPEND_LEDGER_FILE:-}" ] ||
+  usage "GCP_SPEND_LEDGER_FILE is not set: an explicit spend reservation ledger path is required before any GCP resource creation"
+
 print_account
+
+SPEND_RESERVATION_ID="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+  --admit \
+  --print-reservation-id \
+  --approval-file "${GCP_SPEND_APPROVAL_FILE}" \
+  --plan-file "${GCP_SPEND_PLAN_FILE}" \
+  --manifest-file "${GCP_SPEND_MANIFEST_FILE}" \
+  --quota-file "${GCP_SPEND_QUOTA_FILE}" \
+  --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
+  --project "${PROJECT_ID}" \
+  --account "${ACTIVE_ACCOUNT}" \
+  --zone "${ZONE}" \
+  --cluster-prefix "${CLUSTER_PREFIX}" \
+  --machine-type "${MACHINE_TYPE}" \
+  --boot-disk-size "${BOOT_DISK_SIZE}" \
+  --boot-disk-type "${BOOT_DISK_TYPE}" \
+  --vm-count "${CLUSTER_VM_COUNT}" \
+  --vm-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}")" || exit
+
+echo "[gcp] spend custody admitted: reservation ${SPEND_RESERVATION_ID}"
 echo "[gcp] project ${PROJECT_ID}, zone ${ZONE}, machine type ${MACHINE_TYPE}, prefix ${CLUSTER_PREFIX}, network ${NETWORK}"
 echo "[gcp] VM image: family ${IMAGE_FAMILY} in project ${IMAGE_PROJECT}"
 echo "[gcp] boot disk ${BOOT_DISK_SIZE} ${BOOT_DISK_TYPE}, firewall allows ${FIREWALL_ALLOW}"
@@ -220,9 +328,33 @@ echo "[gcp] VM lifetime: every VM is created with ${LIFETIME_ARGS[*]}"
 
 # The run creates its firewall rule; a rule of that name that already exists was not created
 # by this run and is never reused.
-rules="$(firewall_rule_names)" || fail "could not ask whether firewall rule ${FIREWALL_RULE} exists in ${PROJECT_ID}"
-[ -z "${rules}" ] ||
+if ! rules="$(firewall_rule_names)"; then
+  reconcile_spend_ledger "pre-create-aborted" "true" "could not list firewall rules"
+  fail "could not ask whether firewall rule ${FIREWALL_RULE} exists in ${PROJECT_ID}"
+fi
+if [ -n "${rules}" ]; then
+  reconcile_spend_ledger "pre-create-aborted" "true" "firewall rule already exists"
   fail "firewall rule ${FIREWALL_RULE} already exists in ${PROJECT_ID}; it is not reused: run ./docs/benchmarks/cloud/provision-gcp.sh --teardown (it deletes it), then create again"
+fi
+
+TMP_META=""
+CREATE_IN_PROGRESS=1
+CLEANUP_DONE=0
+on_create_exit() {
+  local status=$?
+  if [ "${CLEANUP_DONE}" -eq 0 ]; then
+    CLEANUP_DONE=1
+    if [ "${CREATE_IN_PROGRESS}" -eq 1 ]; then
+      cleanup_created_prefix
+    fi
+    if [ -n "${TMP_META}" ]; then
+      rm -f "${TMP_META}"
+    fi
+  fi
+  exit "${status}"
+}
+trap on_create_exit EXIT INT TERM
+
 echo "[gcp] Creating internal benchmark firewall rule ${FIREWALL_RULE} in ${PROJECT_ID}..."
 gcloud compute firewall-rules create "${FIREWALL_RULE}" \
   --project="${PROJECT_ID}" \
@@ -247,7 +379,6 @@ systemctl enable --now docker
 '
 
 TMP_META="$(mktemp)"
-trap 'rm -f "${TMP_META}"' EXIT
 printf '%s\n' "${STARTUP_SCRIPT}" > "${TMP_META}"
 
 META_ARGS=(--metadata-from-file="startup-script=${TMP_META}"
@@ -266,6 +397,19 @@ gcloud compute instances create "${NODES[@]}" \
   "${LIFETIME_ARGS[@]}" \
   "${META_ARGS[@]}"
 
+echo "[gcp] Verifying post-create provider lifetime and boot-disk auto-delete readback..."
+for node in "${NODES[@]}"; do
+  readback_json="$(gcloud compute instances describe "${node}" \
+    --project="${PROJECT_ID}" \
+    --zone="${ZONE}" \
+    --format=json)" || fail "could not read back created VM ${node} for lifetime verification"
+  printf '%s' "${readback_json}" | node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+    --verify-readback \
+    --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
+    --expected-instance "${node}" >/dev/null ||
+    fail "VM ${node} failed provider lifetime / bootDisk.autoDelete readback verification"
+done
+
 echo "[gcp] Resolving internal and external IP addresses..."
 INTERNAL_IPS=()
 EXTERNAL_IPS=()
@@ -283,6 +427,8 @@ for node in "${NODES[@]}"; do
   INTERNAL_IPS+=("${in_ip}")
   EXTERNAL_IPS+=("${ex_ip}")
 done
+
+CREATE_IN_PROGRESS=0
 
 HOSTS_CSV="$(IFS=,; echo "${INTERNAL_IPS[*]}")"
 SSH_HOSTS_CSV="$(IFS=,; echo "${EXTERNAL_IPS[*]}")"

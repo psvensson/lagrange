@@ -175,12 +175,12 @@ function collectCoveredRunIds(raw, ledger) {
   return coveredRunIds;
 }
 
-function collectRunsToSupersede(raw, currentCampaignId, newClaimPairs, coveredRunIds) {
+function collectExplicitRunsToSupersede(raw, currentCampaignId, targetRunIdSet, coveredRunIds) {
   const toSupersedeByCommit = new Map();
   for (const entry of raw.runs) {
     const run = entry.run;
     if (!run || run.campaignId === currentCampaignId || coveredRunIds.has(run.runId)) continue;
-    if (!newClaimPairs.has(`${run.targetId}/${run.subkind}`)) continue;
+    if (!targetRunIdSet.has(run.runId)) continue;
     const header = raw.campaignHeaders.get(run.campaignId);
     const gitCommit = header?.harness?.gitCommit ?? null;
     const list = toSupersedeByCommit.get(gitCommit) || [];
@@ -194,23 +194,18 @@ function formatInvId(num) {
   return `${INV_PREFIX}${stringPadStart(String(num), INV_ID_PAD, ZERO_PAD)}`;
 }
 
-function supersedePriorCampaignRuns(rootDir, currentCampaignId) {
-  const raw = readRawObservationSources(rootDir);
-  const ledger = readInvalidationLedger(rootDir);
-  const newRuns = arrayFilter(raw.runs, (e) => e.run?.campaignId === currentCampaignId);
-  if (newRuns.length === 0) return;
-  const newClaimPairs = new Set(arrayMap(newRuns, (e) => `${e.run.targetId}/${e.run.subkind}`));
-  const coveredRunIds = collectCoveredRunIds(raw, ledger);
-  const toSupersedeByCommit = collectRunsToSupersede(
-    raw, currentCampaignId, newClaimPairs, coveredRunIds);
-  if (toSupersedeByCommit.size === 0) return;
+function buildExplicitSupersessionEntries({
+  toSupersedeByCommit, ledger, currentCampaignId, reasons, defectIds, note,
+}) {
   let nextNum = ledger.length + 1;
   const existingIds = new Set(arrayMap(ledger, (e) => e.id));
   const entries = [];
+  const supersededRunIds = [];
   for (const [gitCommit, runIds] of toSupersedeByCommit.entries()) {
     while (existingIds.has(formatInvId(nextNum))) nextNum += 1;
     const id = formatInvId(nextNum);
     existingIds.add(id);
+    supersededRunIds.push(...runIds);
     arrayPush(entries, {
       id,
       recordedAt: new Date().toISOString(),
@@ -219,13 +214,54 @@ function supersedePriorCampaignRuns(rootDir, currentCampaignId) {
         campaignGitCommit: gitCommit,
         receiptIds: runIds,
       },
-      reasons: [ADMISSION_REASON.DUPLICATE_CLAIM],
-      defectIds: [],
-      note: `Superseded by newer campaign ${currentCampaignId} measuring the same target claim(s).`,
+      reasons,
+      defectIds,
+      note: note ??
+        `Explicitly superseded by campaign ${currentCampaignId} for named invalid/replaced runs.`,
       recordedBy: RECORDED_BY_RUNNER,
     });
   }
+  return {entries, supersededRunIds};
+}
+
+/**
+ * Explicitly supersede named invalid/replaced run IDs in the append-only
+ * invalidation ledger. Never auto-invalidates valid older campaigns merely
+ * because a newer campaign ran; cohort coexistence preserves valid history.
+ * @param {string} rootDir
+ * @param {string} currentCampaignId
+ * @param {Object} [options]
+ * @return {{supersededRunIds: Array<string>, appendedEntries: Array<Object>,
+ *   skippedReason: string|null}}
+ */
+function supersedePriorCampaignRuns(rootDir, currentCampaignId, options = {}) {
+  const {
+    explicit = false,
+    targetRunIds = [],
+    reasons = [ADMISSION_REASON.DUPLICATE_CLAIM],
+    defectIds = [],
+    note = null,
+  } = options;
+  if (explicit !== true || !arrayIsArray(targetRunIds) || targetRunIds.length === 0) {
+    return {
+      supersededRunIds: [],
+      appendedEntries: [],
+      skippedReason: 'auto_supersession_disabled',
+    };
+  }
+  const raw = readRawObservationSources(rootDir);
+  const ledger = readInvalidationLedger(rootDir);
+  const coveredRunIds = collectCoveredRunIds(raw, ledger);
+  const toSupersedeByCommit = collectExplicitRunsToSupersede(
+    raw, currentCampaignId, new Set(targetRunIds), coveredRunIds);
+  if (toSupersedeByCommit.size === 0) {
+    return {supersededRunIds: [], appendedEntries: [], skippedReason: 'no_matching_uncovered_runs'};
+  }
+  const {entries, supersededRunIds} = buildExplicitSupersessionEntries({
+    toSupersedeByCommit, ledger, currentCampaignId, reasons, defectIds, note,
+  });
   appendInvalidationEntries(path.resolve(rootDir, DEFAULT_INVALIDATIONS_PATH), entries);
+  return {supersededRunIds, appendedEntries: entries, skippedReason: null};
 }
 
 export {

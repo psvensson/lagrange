@@ -7,66 +7,48 @@
 // metrics only for valid-observed and product-failure. Forensic records are never
 // admitted; they only explain why a previously published value is withdrawn.
 import {COMPARATIVE_PARITY_STATUS} from './comparative-efficiency-evidence-contract.js';
+import {SCENARIO_B_ADMISSION_REASON, checkScenarioB} from './scenario-b-claim-admission.js';
 import {
-  SCENARIO_B_ADMISSION_REASON,
-  checkScenarioB,
-} from './scenario-b-claim-admission.js';
+  getScenarioBConfiguration, isKnownScenarioBTargetId,
+} from './scenario-b-configuration-registry.js';
 import {resolveOltpBaselineConfig} from './oltp-baseline-workload.js';
 import {OLTP_OPEN_LOOP_PROFILE} from './oltp-open-loop-step-owner.js';
 import {OLTP_PAIRED_RETRY_POLICIES} from './oltp-paired-retry-owner.js';
 import {isImageId} from './real-product-deployment-contract.js';
 import {actualGitCommitOf, observedProductRevisionOf} from './real-product-identity.js';
 import {
-  CANONICAL_SCENARIO_A_CASE_PROOF_IDS,
-  CANONICAL_SCENARIO_A_PROOF_IDS,
-  OLTP_SCENARIO_A_SEMANTIC_GATE_STATUS as GATE_STATUS,
-  OLTP_SCENARIO_A_PROOF_FAILURE_KIND,
-  hasCanonicalScenarioACaseProofIds,
-  hasExactCanonicalScenarioAProofIdSet,
+  CANONICAL_SCENARIO_A_CASE_PROOF_IDS, CANONICAL_SCENARIO_A_PROOF_IDS,
+  OLTP_SCENARIO_A_SEMANTIC_GATE_STATUS as GATE_STATUS, OLTP_SCENARIO_A_PROOF_FAILURE_KIND,
+  hasCanonicalScenarioACaseProofIds, hasExactCanonicalScenarioAProofIdSet,
   isCanonicalScenarioAProofId,
 } from './oltp-scenario-a-semantic-gate.js';
 import {
-  OLTP_SCENARIO_A_SEMANTIC_PROFILES,
-  hashScenarioASemanticProfile,
+  OLTP_SCENARIO_A_SEMANTIC_PROFILES, hashScenarioASemanticProfile,
 } from './oltp-scenario-a-semantic-profile.js';
 import {
-  OLTP_DATASET_VERIFICATION_STATUS,
-  OLTP_RECONCILIATION_STATUS,
-  reconcileOltpTableRows,
+  OLTP_DATASET_VERIFICATION_STATUS, OLTP_RECONCILIATION_STATUS, reconcileOltpTableRows,
 } from './benchmark-oltp-state-reconciliation.js';
 import {
-  FAILURE_CLASS,
-  OPERATION_OUTCOME,
-  computeExecutedOperationsDigest,
+  FAILURE_CLASS, OPERATION_OUTCOME, computeExecutedOperationsDigest,
 } from './benchmark-operation-outcome.js';
 import {
-  BENCHMARK_RUN_STATUS,
-  describeBenchmarkWorkloadIdentity,
+  BENCHMARK_RUN_STATUS, describeBenchmarkWorkloadIdentity,
 } from './benchmark-scenario-a-run.js';
 import {
-  BENCHMARK_PROFILE_CLASS,
-  isBenchmarkDispatchRefusal,
-  resolveBenchmarkWorkloadProfile,
+  BENCHMARK_PROFILE_CLASS, isBenchmarkDispatchRefusal, resolveBenchmarkWorkloadProfile,
 } from './benchmark-workload-dispatch.js';
 import {
-  BENCHMARK_SCENARIO,
-  CLOSURE_STATUS,
-  DEPLOYMENT_EVENT_KIND,
-  EXECUTION_TARGET,
-  READINESS_STATE,
-  TARGET_DURABILITY_CONTRACT,
-  computeRawObservationRunDigest,
-  computeRunObservationsDigest,
-  hasDurabilityRestartEvidence,
-  hasPositiveFaultTargetDeploymentJoin,
-  isContentIdentity,
-  isDurabilityProofCase,
-  validateCampaignHeader,
-  validateCanonicalDurabilityCaseRecord,
-  validateCanonicalSemanticGateCaseRecord,
-  validateRunRecord,
+  BENCHMARK_SCENARIO, CLOSURE_STATUS, DEPLOYMENT_EVENT_KIND, EXECUTION_TARGET, READINESS_STATE,
+  TARGET_DURABILITY_CONTRACT, computeRawObservationRunDigest, computeRunObservationsDigest,
+  hasDurabilityRestartEvidence, hasPositiveFaultTargetDeploymentJoin, isContentIdentity,
+  isDurabilityProofCase, validateCampaignHeader, validateCanonicalDurabilityCaseRecord,
+  validateCanonicalSemanticGateCaseRecord, validateRunRecord,
 } from './raw-observation-record.js';
-import {deriveRunMetrics} from './raw-observation-metrics.js';
+import {
+  CAPACITY_BOUND_KIND, countsOnlyRunMetrics as countsOnly, deriveRunMetrics, dispersionByRate,
+  evaluateCapacitySloAdmission, groupEntriesByCohort, matchesClaimRunSelection,
+  sumRunAccountings as sumAccounting, verifyCrossArmCohortComparability,
+} from './raw-observation-metrics.js';
 import {serializeJsonData} from '../../../src/utils/canonical-json-data.js';
 import {SCENARIO_OUTCOME} from './scenario-outcome.js';
 import {readinessDenialOf} from './benchmark-readiness-denial.js';
@@ -1167,32 +1149,6 @@ function checkRunSet(entries) {
 
 // ---- metrics and sufficiency ----
 
-// Sums run accountings field by field; every run carries the same fields
-// (validated by the outcome owner), so the first run fixes the shape.
-function sumAccounting(runMetrics) {
-  const first = runMetrics[0].accounting;
-  const total = {...first, terminalFailures: {...first.terminalFailures}};
-  for (const m of runMetrics.slice(1)) {
-    for (const [key, value] of Object.entries(m.accounting)) {
-      if (typeof value === 'number') total[key] += value;
-    }
-    for (const [cls, n] of Object.entries(m.accounting.terminalFailures)) {
-      total.terminalFailures[cls] += n;
-    }
-  }
-  return total;
-}
-
-// Counts-only view of a run: what a smoke or insufficient run may publish.
-function countsOnly(m) {
-  return {
-    runId: m.runId, runStatus: m.runStatus, offeredRatePerSec: m.offeredRatePerSec,
-    repetition: m.repetition, terminalCompleted: m.terminalCompleted,
-    accounting: m.accounting, drainOverrunMs: m.drainOverrunMs, maxLatencyMs: m.maxLatencyMs,
-    ...(m.timingsSec ? {timingsSec: m.timingsSec} : {}),
-  };
-}
-
 function isSufficient(runMetrics) {
   if (arraySome(runMetrics, (m) => m.accounting.committed < SUFFICIENCY_RULE.minCommittedPerRun)) {
     return false;
@@ -1205,50 +1161,6 @@ function isSufficient(runMetrics) {
   }
   return !arraySome([...repsByRate.values()],
     (reps) => reps.size < SUFFICIENCY_RULE.minRepetitionsPerRate);
-}
-
-function numericDispersion(values) {
-  const finite = arrayFilter(values, (v) => typeof v === 'number' && Number.isFinite(v));
-  if (finite.length === 0) return null;
-  return {
-    min: Math.min(...finite),
-    max: Math.max(...finite),
-    mean: Number((finite.reduce((a, b) => a + b, 0) / finite.length).toFixed(3)),
-  };
-}
-
-function summarizeRateBucketDenominators(runs) {
-  return {
-    windowBasis: 'max(scheduledMs,drainMs)',
-    offered: runs.reduce((sum, m) => sum + (m.accounting?.offered ?? 0), 0),
-    issued: runs.reduce((sum, m) => sum + (m.accounting?.issued ?? 0), 0),
-    terminalCompleted: runs.reduce((sum, m) => sum + (m.terminalCompleted ?? 0), 0),
-    committed: runs.reduce((sum, m) => sum + (m.accounting?.committed ?? 0), 0),
-    conflictExhausted: runs.reduce((sum, m) => sum + (m.accounting?.conflictExhausted ?? 0), 0),
-    runs: arrayMap(runs, (m) => ({
-      runId: m.runId,
-      repetition: m.repetition,
-      ...(m.rateDenominators || {}),
-    })),
-  };
-}
-
-function dispersionByRate(runMetrics) {
-  const byRate = new Map();
-  for (const m of runMetrics) {
-    byRate.set(m.offeredRatePerSec, [...(byRate.get(m.offeredRatePerSec) || []), m]);
-  }
-  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, runs]) => ({
-    offeredRatePerSec: rate,
-    repetitions: runs.length,
-    committedPerSec: numericDispersion(arrayMap(runs, (m) => m.committedPerSec)),
-    terminalCompletedPerSec: numericDispersion(arrayMap(runs, (m) => m.terminalCompletedPerSec)),
-    conflictExhaustedPerSec: numericDispersion(arrayMap(runs, (m) => m.conflictExhaustedPerSec)),
-    conflictExhaustedRate: numericDispersion(arrayMap(runs, (m) => m.conflictExhaustedRate)),
-    drainMs: numericDispersion(arrayMap(runs, (m) => m.drainMs)),
-    drainOverrunMs: numericDispersion(arrayMap(runs, (m) => m.drainOverrunMs)),
-    rateDenominators: summarizeRateBucketDenominators(runs),
-  }));
 }
 
 function buildCell(claim, status, {reasons = [], defectIds = [], evidence, metrics = null}) {
@@ -1327,8 +1239,22 @@ function admittedCell(claim, entries, evidence, defectIds, notes) {
       metrics: counts,
     });
   }
-  return buildCell(claim, CLAIM_CELL_STATUS.VALID_OBSERVED, {reasons: notes, defectIds, evidence,
-    metrics: {...counts, runs: runMetrics, capacity: {byRate: dispersionByRate(runMetrics)}}});
+  const sloAdmission = evaluateCapacitySloAdmission(entries, runMetrics);
+  return buildCell(claim, CLAIM_CELL_STATUS.VALID_OBSERVED, {
+    reasons: notes,
+    defectIds,
+    evidence,
+    metrics: {
+      ...counts,
+      runs: runMetrics,
+      capacity: {
+        byRate: dispersionByRate(runMetrics),
+        sloEligible: sloAdmission.sloEligible,
+        capacityBoundKind: sloAdmission.capacityBoundKind,
+        sloEvaluation: sloAdmission.sloEvaluation,
+      },
+    },
+  });
 }
 
 function cellWithoutLiveRuns(claim, forensic, extra) {
@@ -1372,24 +1298,91 @@ function partitionByLedger(entries, campaignHeaders, invalidations) {
   return {live, invalidated};
 }
 
-function matchesClaimRunSelection(entry, claim) {
-  const run = entry.run;
-  if (run?.targetId !== claim.targetId || run?.subkind !== claim.subkind) return false;
-  const requiredRevision = claim.requiredRevision ?? null;
-  return requiredRevision === null ||
-    observedProductRevisionOf(run?.identity?.products) === requiredRevision;
+function isCompleteComparableCohortRecord(cohortRecord) {
+  const cell = cohortRecord.cell;
+  if (cell.status !== CLAIM_CELL_STATUS.VALID_OBSERVED) return false;
+  if (arrayIncludes(cell.reasons, ADMISSION_REASON.INSUFFICIENT_SAMPLES)) return false;
+  return !cohortRecord.crossArmComparability || cohortRecord.crossArmComparability.comparable;
 }
 
-/**
- * Admit one claim.
- * @param {{claim: Object, runs: Array<{file: string, run: Object}>,
- *   campaignHeaders: Map<string, Object>, retainedReferences: Array<Object>,
- *   invalidations: Array<Object>}} input
- * @return {Object} The admission cell.
- */
-function admitClaim({claim, runs, campaignHeaders, retainedReferences, invalidations}) {
+function resolveComparatorMinHosts(targetId, fallback) {
+  if (isKnownScenarioBTargetId(targetId)) {
+    return getScenarioBConfiguration(targetId).minDistinctHosts;
+  }
+  return targetId === 'lagrange-4node-rf3' ? 4 : fallback;
+}
+
+function verifyComparatorArmAdmission({
+  claim, group, liveCampaignEntries, campaignHeaders, retainedReferences, invalidations, comp,
+}) {
+  for (const targetId of arrayFilter(comp.observedTargets, (t) => t !== claim.targetId)) {
+    const armCell = admitClaimSingleCohort({
+      claim: {
+        ...claim, targetId, declared: null, requiredVersion: null, requiredRevision: null,
+        minDistinctHosts: resolveComparatorMinHosts(targetId, claim.minDistinctHosts),
+        campaignId: group.campaignId, profileId: group.profileId,
+        cohortKey: group.cohortKey, cohortMode: null,
+      },
+      runs: liveCampaignEntries, campaignHeaders, retainedReferences, invalidations,
+    });
+    if (armCell.status !== CLAIM_CELL_STATUS.VALID_OBSERVED ||
+        arrayIncludes(armCell.reasons, ADMISSION_REASON.INSUFFICIENT_SAMPLES)) {
+      return {...comp, comparable: false,
+        reasons: unique([...comp.reasons, 'comparator_arm_not_admitted'])};
+    }
+  }
+  return comp;
+}
+
+function evaluateSingleCohort({
+  claim, group, campaignHeaders, retainedReferences, invalidations, allCampaignRuns,
+}) {
+  const cell = admitClaimSingleCohort({
+    claim: {...claim, campaignId: group.campaignId, profileId: group.profileId,
+      cohortKey: group.cohortKey, cohortMode: null},
+    runs: group.entries, campaignHeaders, retainedReferences, invalidations,
+  });
+  const header = campaignHeaders?.get(group.campaignId) ?? null;
+  let crossArmComparability = null;
+  if (allCampaignRuns) {
+    const cohortRuns = arrayFilter(allCampaignRuns,
+      (e) => e.run?.campaignId === group.campaignId && e.run?.subkind === claim.subkind);
+    const {live, invalidated} = partitionByLedger(cohortRuns, campaignHeaders, invalidations);
+    const comp = verifyCrossArmCohortComparability({
+      campaignId: group.campaignId, runs: live, header, invalidatedRunIds: invalidated.runIds,
+    });
+    crossArmComparability = comp.comparable ? verifyComparatorArmAdmission({
+      claim, group, liveCampaignEntries: live, campaignHeaders, retainedReferences,
+      invalidations, comp,
+    }) : comp;
+  }
+  const record = {
+    cohortKey: group.cohortKey, campaignId: group.campaignId, profileId: group.profileId,
+    profileClass: group.profileClass, startedAt: group.startedAt, crossArmComparability, cell,
+  };
+  return {...record, completeComparable: isCompleteComparableCohortRecord(record)};
+}
+
+function admitClaimCohorts({
+  claim, runs, campaignHeaders, retainedReferences = [], invalidations = [], allCampaignRuns = null,
+}) {
+  const entries = arrayFilter(runs, (e) => matchesClaimRunSelection(e, claim, campaignHeaders));
+  const groups = groupEntriesByCohort(entries, campaignHeaders);
+  const cohorts = arrayMap(groups, (group) => evaluateSingleCohort({
+    claim, group, campaignHeaders, retainedReferences, invalidations, allCampaignRuns,
+  }));
+  const newestAttemptedCohort = cohorts.length > 0 ? cohorts[cohorts.length - 1] : null;
+  const completeComparable = arrayFilter(cohorts, (c) => c.completeComparable);
+  const lastCompleteComparableCohort = completeComparable.length > 0 ?
+    completeComparable[completeComparable.length - 1] : null;
+  return {claimKey: claim.claimKey, cohorts, newestAttemptedCohort, lastCompleteComparableCohort};
+}
+
+function admitClaimSingleCohort({
+  claim, runs, campaignHeaders, retainedReferences, invalidations,
+}) {
   const forensic = forensicEvidence(claim, retainedReferences, invalidations);
-  const entries = arrayFilter(runs, (e) => matchesClaimRunSelection(e, claim));
+  const entries = arrayFilter(runs, (e) => matchesClaimRunSelection(e, claim, campaignHeaders));
   const {live, invalidated} = partitionByLedger(entries, campaignHeaders, invalidations);
   if (live.length === 0) return cellWithoutLiveRuns(claim, forensic, invalidated);
   const semanticProofIds = unique(arrayMap(live,
@@ -1397,9 +1390,7 @@ function admitClaim({claim, runs, campaignHeaders, retainedReferences, invalidat
   const evidence = {
     runIds: arrayMap(live, (e) => e.run.runId),
     rawObservationsDigests: arrayMap(live, (e) => e.run.rawObservationsDigest),
-    invalidatedRunIds: invalidated.runIds,
-    forensic: forensic.pointers,
-    semanticProofIds,
+    invalidatedRunIds: invalidated.runIds, forensic: forensic.pointers, semanticProofIds,
   };
   const defectIds = [...forensic.defectIds, ...invalidated.defectIds];
   if (!arrayIncludes(ADMISSIBLE_CLAIM_KINDS, claim.claimKind)) {
@@ -1417,20 +1408,58 @@ function admitClaim({claim, runs, campaignHeaders, retainedReferences, invalidat
       defectIds, evidence});
   }
   if (arraySome(reasons, (r) => !isNonBlockingReason(r))) {
-    return buildCell(claim, CLAIM_CELL_STATUS.INVALID_MEASUREMENT,
-      {reasons, defectIds, evidence});
+    return buildCell(claim, CLAIM_CELL_STATUS.INVALID_MEASUREMENT, {reasons, defectIds, evidence});
   }
   const notes = arrayFilter(unique(reasons), (r) => r !== ADMISSION_REASON.SEMANTIC_GATE_FAILED);
   return admittedCell(claim, live, evidence, defectIds, notes);
 }
 
-/**
- * The outcome of a campaign from its cells: PASSED only when at least one cell is
- * valid-observed and every other cell is a declared blocked/unsupported entry; a
- * campaign of only non-valid cells never reads as passed.
- * @param {Array<Object>} cells
- * @return {string} One of SCENARIO_OUTCOME.
- */
+function mergeInvalidatedEvidence(activeCell, invalidated) {
+  const prevInv = activeCell.evidence?.invalidatedRunIds ?? [];
+  const evidence = activeCell.evidence ?
+    {...activeCell.evidence, invalidatedRunIds: unique([...prevInv, ...invalidated.runIds])} :
+    activeCell.evidence;
+  const defectIds = unique([...(activeCell.defectIds ?? []), ...invalidated.defectIds]);
+  return {...activeCell, evidence, defectIds};
+}
+
+function admitClaimCoexisting(input) {
+  const entries = arrayFilter(input.runs,
+    (e) => matchesClaimRunSelection(e, input.claim, input.campaignHeaders));
+  const {live, invalidated} = partitionByLedger(
+    entries, input.campaignHeaders, input.invalidations,
+  );
+  if (live.length === 0) return admitClaimSingleCohort(input);
+  const liveGroups = groupEntriesByCohort(live, input.campaignHeaders);
+  if (liveGroups.length <= 1 && input.claim?.cohortMode !== 'coexist') {
+    return admitClaimSingleCohort(input);
+  }
+  const cohorts = arrayMap(liveGroups, (group) => evaluateSingleCohort({
+    claim: input.claim, group, campaignHeaders: input.campaignHeaders,
+    retainedReferences: input.retainedReferences, invalidations: input.invalidations,
+    allCampaignRuns: input.allCampaignRuns,
+  }));
+  const newestAttemptedCohort = cohorts[cohorts.length - 1] ?? null;
+  const comparable = arrayFilter(cohorts, (c) => c.completeComparable);
+  const lastCompleteComparableCohort = comparable[comparable.length - 1] ?? null;
+  const preferred = lastCompleteComparableCohort ?? newestAttemptedCohort;
+  const activeCell = preferred ? preferred.cell : admitClaimSingleCohort(input);
+  return {
+    ...mergeInvalidatedEvidence(activeCell, invalidated),
+    cohorts, newestAttemptedCohort, lastCompleteComparableCohort,
+  };
+}
+
+function admitClaim(input) {
+  const normalized = {
+    claim: input.claim, runs: input.runs, campaignHeaders: input.campaignHeaders,
+    retainedReferences: input.retainedReferences ?? [],
+    invalidations: input.invalidations ?? [], allCampaignRuns: input.allCampaignRuns ?? null,
+  };
+  return (input.cohortMode ?? input.claim?.cohortMode ?? null) === 'coexist' ?
+    admitClaimCoexisting(normalized) : admitClaimSingleCohort(normalized);
+}
+
 function campaignOutcomeOfCells(cells) {
   const statuses = arrayMap(cells, (c) => c.status);
   if (arraySome(statuses, (s) => s === CLAIM_CELL_STATUS.INVALID_MEASUREMENT ||
@@ -1443,21 +1472,10 @@ function campaignOutcomeOfCells(cells) {
 }
 
 export {
-  ADMISSIBLE_CLAIM_KINDS,
-  ADMISSION_REASON,
-  CELL_STATUS_MAPPING,
-  CLAIM_CELL_STATUS,
-  CLAIM_KIND,
-  METRIC_BEARING_STATUSES,
-  REASON_PREFIX,
-  SUFFICIENCY_RULE,
-  admitClaim,
-  admitClaim as evaluateBenchmarkClaimAdmission,
-  awardedProofIds,
-  campaignOutcomeOfCells,
-  checkSemanticGate,
-  computeRawObservationRunDigest,
-  gateBindingHolds,
-  validateCanonicalDurabilityCaseRecord,
-  validateCanonicalSemanticGateCaseRecord,
+  ADMISSIBLE_CLAIM_KINDS, ADMISSION_REASON, CAPACITY_BOUND_KIND, CELL_STATUS_MAPPING,
+  CLAIM_CELL_STATUS, CLAIM_KIND, METRIC_BEARING_STATUSES, REASON_PREFIX, SUFFICIENCY_RULE,
+  admitClaim, admitClaim as evaluateBenchmarkClaimAdmission, admitClaimCohorts,
+  awardedProofIds, campaignOutcomeOfCells, checkRunSet, checkSemanticGate,
+  computeRawObservationRunDigest, gateBindingHolds, validateCanonicalDurabilityCaseRecord,
+  validateCanonicalSemanticGateCaseRecord, verifyCrossArmCohortComparability,
 };

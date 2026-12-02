@@ -7,6 +7,9 @@
 
 import {ACTION, authorizeAction, isAuthorized} from '../../scripts/action-authority.js';
 import {GCPProvisioner} from './harness/gcp-provisioner.js';
+import {
+  evaluateCampaignSpendAdmission,
+} from './harness/scenario-b-seven-node-budget-preflight.js';
 
 // The configuration key says which project; the operator says whether hosts
 // may be created in it. A config file cannot authorize its own spend.
@@ -20,6 +23,51 @@ const GCP_IMAGE_INSTALL_LOG_PREFIX = 'GCP: installing image ';
 const GCP_IMAGE_INSTALL_LOG_SUFFIX = ' on provisioned hosts...\n';
 const GCP_TEARDOWN_FAILURE_PREFIX =
   'GCP: teardown failed (infra may leak): ';
+
+function requireGcpSpendCustody(gcpConfig, runConfig) {
+  const spendCustody = gcpConfig.spendCustody ?? runConfig.spendCustody ?? null;
+  if (!spendCustody || typeof spendCustody !== 'object') {
+    throw Object.assign(
+      new Error(
+        `GCP: provisioning hosts in ${gcpConfig.project} is refused_missing_operator_approval: ` +
+        'explicit spendCustody ({manifest, plan, approval, quota, ledgerPath, account}) is required',
+      ),
+      {code: 'refused_missing_operator_approval'},
+    );
+  }
+  const spendDecision = evaluateCampaignSpendAdmission({
+    manifest: spendCustody.manifest,
+    plan: spendCustody.plan,
+    approval: spendCustody.approval,
+    quota: spendCustody.quota,
+    runtimeContext: {
+      requireVmCreateSpec: true,
+      project: gcpConfig.project,
+      account: spendCustody.account,
+      zone: gcpConfig.zone || 'us-central1-a',
+      clusterPrefix: gcpConfig.clusterPrefix,
+      campaignAllocationId: gcpConfig.campaignAllocationId,
+      stageId: spendCustody.stageId,
+      candidate: spendCustody.candidate,
+      machineType: gcpConfig.machineType || 'e2-standard-4',
+      bootDiskSizeGb: 50,
+      bootDiskType: 'pd-standard',
+      vmCount: gcpConfig.vmCount || 1,
+      vmMaxRunDurationSeconds: gcpConfig.maxRunDurationSeconds,
+    },
+    nowMs: spendCustody.nowMs,
+  });
+  if (!spendDecision.admitted) {
+    throw Object.assign(
+      new Error(
+        `GCP: provisioning hosts in ${gcpConfig.project} is ` +
+        `${spendDecision.refusalCode}: ${spendDecision.reason}`,
+      ),
+      {code: spendDecision.refusalCode, decision: spendDecision},
+    );
+  }
+  return spendCustody;
+}
 
 // When a config carries a `gcp` block but no explicit docker.hosts, provision
 // the VMs now and inject their daemon addresses (plus client TLS material) as
@@ -50,10 +98,11 @@ async function provisionGcpDockerHosts(runConfig, verbose) {
     throw new Error(`GCP: provisioning hosts in ${gcpConfig.project} is ` +
       `${decision.outcome}: ${decision.because}`);
   }
+  const spendCustody = requireGcpSpendCustody(gcpConfig, runConfig);
   if (verbose) {
     process.stdout.write(GCP_PROVISION_LOG_PREFIX);
   }
-  const provisioner = new GCPProvisioner(gcpConfig);
+  const provisioner = new GCPProvisioner({...gcpConfig, spendCustody});
   const {hosts, hostInfo, tls} = await provisioner.provision();
   if (verbose) {
     process.stdout.write(GCP_PROVISIONED_LOG_PREFIX + hosts.join(', ') + '\n');
@@ -82,9 +131,9 @@ async function installGcpImage(provisioner, image, verbose) {
   await provisioner.installImage(image);
 }
 
-// Tear down provisioned GCP infra. Called on both success and failure paths
-// so a crashed run never leaks billable VMs; a teardown failure must not mask
-// an earlier error, so it is reported to stderr and swallowed.
+// Unconditionally tear down provisioned GCP infra. Never blocked by approval
+// expiry or refusal; surfaces destroy closure failures instead of silently
+// swallowing them so leaked billable resources are never masked.
 async function teardownGcpProvisioner(provisioner, verbose) {
   if (!provisioner) {
     return;
@@ -95,9 +144,11 @@ async function teardownGcpProvisioner(provisioner, verbose) {
   try {
     await provisioner.destroy();
   } catch (teardownErr) {
-    process.stderr.write(
-      GCP_TEARDOWN_FAILURE_PREFIX +
-      String(teardownErr?.message || teardownErr) + '\n',
+    const detail = String(teardownErr?.message || teardownErr);
+    process.stderr.write(GCP_TEARDOWN_FAILURE_PREFIX + detail + '\n');
+    throw Object.assign(
+      new Error(`${GCP_TEARDOWN_FAILURE_PREFIX}${detail}`, {cause: teardownErr}),
+      {closureIncomplete: true, mayStillBeBilled: true},
     );
   }
 }
