@@ -1,6 +1,8 @@
 # Documentation
 
-Use the shortest path that answers the question in front of you.
+New to Lagrange? [Start here](start-here.md) for the product idea and local
+installation exercise. The guides below cover different stages of evaluation;
+check the capability declaration and release identity before running examples.
 
 ## Decide whether to evaluate it
 
@@ -16,23 +18,23 @@ Use the shortest path that answers the question in front of you.
 - [Operations readiness](operations-readiness.md) - topology, recovery,
   upgrades, backups, observability, and pilot drills
 
-## Run the current service path
+## Explore service development
 
-- [First hour](tutorials/first-hour.md) - run the code-first account-summary
-  proof and scaffold a service
+- [First hour](tutorials/first-hour.md) - earlier service walkthrough; requires
+  reconciliation with the successor Fetch/Hono interface before it can serve as
+  a verified installed-consumer guide
 - [Deploy on Kubernetes and run cloud benchmarks](kubernetes-and-cloud-benchmarks.md) -
   deploy via Helm to an existing k8s cluster, configure credentials, and run cloud comparison suites
 - [Account-summary example](../examples/call-binding-account-summary/README.md)
-  - one HTTP endpoint, one distributed operation, two partitions, authorization,
-  and replay
+  - the earlier code-first execution example: endpoint, local work and reduction
 - [Examples](../examples/README.md) - public service examples, compatibility
   examples, comparison studies, and legacy internals
 
 ## Build a service
 
-- [Programming model](native-programming-model.md) - `defineService`, handlers,
-  distributed operations, reducers, generated deployment records, and current
-  limits
+- [Programming model](native-programming-model.md) - service definitions,
+  distributed operations and reducers; older interface details are being
+  reconciled with the current capability declaration
 - [Execution semantics](execution-semantics.md) - retries, idempotency,
   consistency, partial failure, movement, and budgets
 - [Building and deploying a service](service-deployment-guide.md) - scaffold,
@@ -91,7 +93,7 @@ application and evaluation surfaces first:
 | Directory | Audience | What is inside |
 | --- | --- | --- |
 | [`examples/`](../examples/README.md) | Application & platform evaluators | Runnable services (`call-binding-account-summary`, `service-data-affinity`) and cluster examples |
-| `src/authoring/` | Service authors | The four guest-safe authoring helpers (`defineService`, `distributed`, `http`, `sql`) |
+| `src/authoring/` | Service authors | Service descriptors and SQL authoring helpers |
 | `src/service/` & `src/cli/` | Service toolchain | Compiler, IR normalizer, deployment-record generator, and `lagrange service` CLI |
 | `src/runtime/`, `src/query/`, `src/raft/` | Runtime engineers | Partition SQL engine, parallel `run`/`reduce` coordinator, and Rust/WASM Raft replication |
 | [`architecture/`](../architecture/INDEX.md) & `test/` | Contributors & auditors | Formal system model, TLA+/Alloy specifications, and unit/integration/distributed test suites |

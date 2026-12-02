@@ -15,12 +15,13 @@
 
 # Lagrange
 
-Lagrange is a distributed runtime for data-intensive services. A cluster of
-equal nodes stores partitioned, Raft-replicated SQL tables; services deploy
-as WASM, and Lagrange runs each part of a request on the nodes holding the
-relevant data, so only reduced results cross the network.
+**Build one service. Run it across the data.**
 
-> Logically one ordinary service. Physically distributed across the data.
+Lagrange is an open-source distributed runtime for data-intensive services. It
+combines partitioned, Raft-replicated SQL storage and WebAssembly execution.
+A service can run selected data-heavy functions on the nodes holding the
+relevant data and combine their results, reducing the need to transfer
+intermediate data to an application server. Benefits depend on the workload.
 
 > Read [Evaluating Lagrange](https://github.com/psvensson/lagrange/blob/main/docs/evaluate.md)
   before treating the image as more than a local or private-network,
