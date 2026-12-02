@@ -357,3 +357,77 @@ test('startup SQL runtime handoff composes callCellTelemetry into invoker, coord
     'telemetry stays uncomposed when CallCellInvoker was not attached');
   t.end();
 });
+
+test('two-handoff seed-node sequence carries live CallCellTelemetryStore from engine1 to engine2 ' +
+  'while keeping pre-injected uncomposed invokers fail-closed', async (t) => {
+  const engine1 = makeSqlEngineStub([]);
+  const engine2 = makeSqlEngineStub([]);
+  const commandOwner = {
+    catalogOwner: {getGateway: () => ({setSqlQueryEngine() {}})},
+  };
+  const startupOwner = {serviceLifecycleCommandOwner: commandOwner};
+  const sharedDeps = {
+    systemTableCache: {get: () => null, getAll: () => []},
+    messageRouter: {deliver: async () => ({success: true})},
+  };
+
+  // Seed handoff 1: attaches invoker1 and creates store1 on engine1 + startupOwner.
+  attachSqlRuntimeToStartupOwner({owner: startupOwner, sqlQueryEngine: engine1, ...sharedDeps});
+  const firstInvoker = commandOwner.callCellInvoker;
+  const firstStore = engine1.callCellTelemetry;
+  t.ok(firstInvoker, 'first handoff attaches CallCellInvoker');
+  t.ok(firstStore, 'first handoff attaches CallCellTelemetryStore');
+  t.equal(startupOwner.callCellTelemetry, firstStore);
+
+  // Seed handoff 2: final runtime engine2 has no callCellTelemetry yet; Admin binds to engine2.
+  t.equal(engine2.callCellTelemetry, undefined, 'engine2 starts without callCellTelemetry');
+  attachSqlRuntimeToStartupOwner({owner: startupOwner, sqlQueryEngine: engine2, ...sharedDeps});
+  t.equal(commandOwner.callCellInvoker, firstInvoker, 'second handoff keeps original invoker');
+  t.equal(engine2.callCellTelemetry, firstStore,
+    'second handoff carries live CallCellTelemetryStore onto final engine2');
+  t.equal(startupOwner.callCellTelemetry, firstStore);
+
+  // Record metrics through the live invoker/coordinator wired during handoff 1.
+  await firstInvoker._reduceCoordinator.seedInvocation('inv-seed-handoff-2', [1]);
+  firstInvoker._onInvocationTelemetry({
+    activationLeasesPublished: 1,
+    bytesEmittedAsPartials: 48,
+    configuredConcurrency: 4,
+    failureCode: 'none',
+    peakConcurrentShardRuns: 1,
+    readyCellHits: 0,
+    reduceMs: 3,
+    selectedPartitionCount: 1,
+    shardDispatchMs: 7,
+  });
+
+  // Admin diagnostics reading from engine2 sees the exact live telemetry written by invoker1.
+  const answerBuilder = createCallCellTelemetryAnswerBuilder({
+    nodeId: NODE_ID,
+    bootIncarnation: BOOT_INCARNATION,
+  });
+  const built = answerBuilder({sqlQueryEngine: engine2});
+  const body = JSON.parse(built.body);
+  t.equal(built.answer.availability.state, CALL_CELL_TELEMETRY_AVAILABILITY.MEASURED);
+  t.equal(body.availability.state, CALL_CELL_TELEMETRY_AVAILABILITY.MEASURED);
+  t.equal(body.invocations.totalInvocations, 1);
+  t.equal(body.invocations.succeeded, 1);
+  t.equal(body.coordination.writes.seedWrites, 2);
+
+  // Pre-injected invoker with no telemetry store on owner or engine stays fail-closed.
+  const stubEngine = makeSqlEngineStub([]);
+  const stubOwner = {
+    serviceLifecycleCommandOwner: {
+      catalogOwner: {getGateway: () => ({setSqlQueryEngine() {}})},
+      callCellInvoker: {invoke: async () => ({})},
+    },
+  };
+  attachSqlRuntimeToStartupOwner({owner: stubOwner, sqlQueryEngine: stubEngine, ...sharedDeps});
+  t.equal(stubEngine.callCellTelemetry, undefined,
+    'pre-injected invoker without telemetry store does not fabricate a store');
+  const stubBuilt = answerBuilder({sqlQueryEngine: stubEngine});
+  const stubBody = JSON.parse(stubBuilt.body);
+  t.equal(stubBody.availability.state, CALL_CELL_TELEMETRY_AVAILABILITY.UNAVAILABLE);
+  t.equal(stubBody.availability.reason, CALL_CELL_TELEMETRY_UNAVAILABLE_REASON.NOT_COMPOSED);
+  t.end();
+});

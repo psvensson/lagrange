@@ -2923,7 +2923,7 @@ async function settleLabShares(shares, {root, write, executionReportFile = EMPTY
   for (const share of shares) {
     const outcome = await share.run.done;
     const exit = typeof outcome === 'object' ? outcome.status : outcome;
-    relayRemoteShareExecutionReport(share, executionReportFile);
+    relayRemoteShareExecutionReport(share, executionReportFile, root);
     const {green, red, assertions, unreported} = logVerdicts(share.files,
       share.lines.join(PLACEMENT_NEWLINE));
     const summary = {
@@ -2964,6 +2964,7 @@ async function settleLabShares(shares, {root, write, executionReportFile = EMPTY
 export async function runLabTest({plan, costs = [], commit, checkBase, on = null,
   split = false, root, results = LAB_TEST_RESULTS_FILE, env = process.env,
   write = (line) => process.stdout.write(`${line}${PLACEMENT_NEWLINE}`)}, deps) {
+  const executionReportFile = executionReportFileOf(env, root);
   let shares = [];
   try {
     const {fleet = [], machines, held = []} = await deps.discover(commit.sha);
@@ -2977,7 +2978,6 @@ export async function runLabTest({plan, costs = [], commit, checkBase, on = null
       throw new Error(`${LAB_TEST_TEXT.CONTROLLER_TREE}${commit.sha}`);
     }
     const costOf = new Map(costs.map((cost) => [cost.file, cost.ms / cost.jobs]));
-    const executionReportFile = executionReportFileOf(env);
     const context = {commit, deps, forward: forwardedPolicy(env, checkBase), results,
       executionReportFile, costOf, write};
     shares = assignments.map((assignment) => startLabShare(assignment, context));
@@ -2990,7 +2990,7 @@ export async function runLabTest({plan, costs = [], commit, checkBase, on = null
   } finally {
     release();
   }
-  return settleLabShares(shares, {root, write, executionReportFile: executionReportFileOf(env)});
+  return settleLabShares(shares, {root, write, executionReportFile});
 }
 
 /**

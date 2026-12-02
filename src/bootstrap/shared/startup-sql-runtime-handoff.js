@@ -58,8 +58,15 @@ function hasExistingCallCellInvoker(owner) {
   return Boolean(owner.serviceLifecycleCommandOwner?.callCellInvoker);
 }
 
-function resolveCallCellTelemetryStore(sqlQueryEngine) {
-  return sqlQueryEngine.callCellTelemetry || createCallCellTelemetryStore();
+function findExistingCallCellTelemetryStore(owner, sqlQueryEngine) {
+  if (sqlQueryEngine.callCellTelemetry) {
+    return sqlQueryEngine.callCellTelemetry;
+  }
+  return owner.callCellTelemetry || null;
+}
+
+function resolveCallCellTelemetryStore(existingStore) {
+  return existingStore || createCallCellTelemetryStore();
 }
 
 function resolveOwnerLogger(owner) {
@@ -76,8 +83,9 @@ function bindCallCellTelemetryStore(
   telemetryStore,
   attachedInvoker,
   hadExistingInvoker,
+  existingStore,
 ) {
-  if (!attachedInvoker || (hadExistingInvoker && !sqlQueryEngine.callCellTelemetry)) {
+  if (!attachedInvoker || (hadExistingInvoker && !existingStore)) {
     return;
   }
   sqlQueryEngine.callCellTelemetry = telemetryStore;
@@ -112,7 +120,8 @@ function attachSqlRuntimeToStartupOwner(options) {
     sqlQueryEngine,
   );
   const hadExistingCallCellInvoker = hasExistingCallCellInvoker(owner);
-  const callCellTelemetry = resolveCallCellTelemetryStore(sqlQueryEngine);
+  const existingCallCellTelemetry = findExistingCallCellTelemetryStore(owner, sqlQueryEngine);
+  const callCellTelemetry = resolveCallCellTelemetryStore(existingCallCellTelemetry);
   const attachedCallCellInvoker = attachCallCellInvoker({
     serviceLifecycleCommandOwner: owner.serviceLifecycleCommandOwner || null,
     sqlQueryEngine,
@@ -133,6 +142,7 @@ function attachSqlRuntimeToStartupOwner(options) {
     callCellTelemetry,
     attachedCallCellInvoker,
     hadExistingCallCellInvoker,
+    existingCallCellTelemetry,
   );
   attachArtifactPayloadStore({
     serviceLifecycleCommandOwner: owner.serviceLifecycleCommandOwner || null,

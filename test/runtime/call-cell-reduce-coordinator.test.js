@@ -776,3 +776,108 @@ test('resolveCompletePartialSet fails closed when merged partials across ' +
   store.db.close();
   t.end();
 });
+
+test('seedInvocation handles real DistributedWriteCoordinator participant failure envelopes ' +
+  'for interrupted recovery, owned duplicate refusal, and mixed transport failure', async (t) => {
+  const nowRef = {now: 400_000};
+  const {store, executeInternal} = createSqlStore({empty: true});
+  const distributedUniqueEnvelope = (detail) => ({
+    success: false,
+    errorCode: 'DISTRIBUTED_PARTICIPANT_FAILURE',
+    error: 'Distributed operation failed due to participant failures',
+    firstFailedParticipant: {
+      failureCode: 'SQLITE_CONSTRAINT_UNIQUE',
+      error: detail,
+    },
+    participantFailures: [
+      {failureCode: 'SQLITE_CONSTRAINT_UNIQUE', error: detail},
+    ],
+  });
+  let interceptMode = 'unique-envelope';
+  let sawReconcileSelect = false;
+  const wrappedExecute = async (sql, params) => {
+    const trimmed = sql.trim();
+    if (/^SELECT\b/iu.test(trimmed)) sawReconcileSelect = true;
+    if (/^INSERT INTO call_cell_reduce_slots\b/iu.test(trimmed) && interceptMode !== 'passthrough') {
+      try {
+        return await executeInternal(sql, params);
+      } catch (err) {
+        if (interceptMode === 'mixed-envelope') {
+          return {
+            success: false,
+            errorCode: 'DISTRIBUTED_PARTICIPANT_FAILURE',
+            error: 'Distributed operation failed due to participant failures',
+            firstFailedParticipant: {
+              failureCode: 'SQLITE_CONSTRAINT_UNIQUE',
+              error: err.message,
+            },
+            participantFailures: [
+              {failureCode: 'SQLITE_CONSTRAINT_UNIQUE', error: err.message},
+              {failureCode: 'TRANSPORT_TIMEOUT', error: 'peer timed out'},
+            ],
+          };
+        }
+        return distributedUniqueEnvelope(err.message);
+      }
+    }
+    return executeInternal(sql, params);
+  };
+  const coordinator = createCoordinator(wrappedExecute, nowRef);
+
+  // 1) Interrupted seed (slot 1 unowned): recovers through DistributedWriteCoordinator envelope.
+  store.db.prepare(
+    `INSERT INTO ${COORDINATION_TABLE} ` +
+    '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('inv-dist-recover', 1, '', nowRef.now, '[]', 0);
+  await coordinator.seedInvocation('inv-dist-recover', [1, 2]);
+  t.same(
+    store.slots.filter((row) => row.invocation_id === 'inv-dist-recover')
+      .map((row) => Number(row.slot_id)),
+    [1, 2],
+    'interrupted unowned seed recovers missing slot 2 under DistributedWriteCoordinator envelope',
+  );
+  t.equal(
+    store.results.filter((row) => row.result_id === 'inv-dist-recover').length,
+    1,
+    'result row is inserted after interrupted-seed recovery',
+  );
+
+  // 2) Owned duplicate slot: fails loudly under DistributedWriteCoordinator envelope.
+  await coordinator.acquireReduceLease('inv-dist-recover', REPLICA_ONE, 1);
+  await coordinator.seedInvocation('inv-dist-recover', [1, 2]).then(
+    () => t.fail('owned duplicate seed must reject loudly'),
+    (error) => {
+      t.equal(error.code, 'DISTRIBUTED_PARTICIPANT_FAILURE');
+      t.equal(error.firstFailedParticipant?.failureCode, 'SQLITE_CONSTRAINT_UNIQUE');
+      t.equal(error.participantFailures?.length, 1);
+    },
+  );
+
+  // 3) Mixed unique + transport failure must NOT be misclassified as unique-only reconciliation.
+  store.db.prepare(
+    `INSERT INTO ${COORDINATION_TABLE} ` +
+    '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('inv-dist-mixed', 1, '', nowRef.now, '[]', 0);
+  interceptMode = 'mixed-envelope';
+  sawReconcileSelect = false;
+  await coordinator.seedInvocation('inv-dist-mixed', [1, 2]).then(
+    () => t.fail('mixed transport + unique failure must not be reconciled as unique-only'),
+    (error) => {
+      t.equal(error.code, 'DISTRIBUTED_PARTICIPANT_FAILURE');
+      t.equal(error.participantFailures?.length, 2);
+      t.equal(sawReconcileSelect, false,
+        'mixed failure aborts immediately without running reconciliation SELECT');
+    },
+  );
+  t.same(
+    store.slots.filter((row) => row.invocation_id === 'inv-dist-mixed')
+      .map((row) => Number(row.slot_id)),
+    [1],
+    'mixed failure never inserts missing slot 2 during aborted seed',
+  );
+
+  store.db.close();
+  t.end();
+});

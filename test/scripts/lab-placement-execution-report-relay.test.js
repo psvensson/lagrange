@@ -22,6 +22,7 @@ import {PROOF_CHECKOUT_GENERATORS} from '../../scripts/checks/proof-checkout-pre
 import {
   PLACEMENT_EXECUTION_REPORT_PREFIX,
   PLACEMENT_MIN_PLAN_MS,
+  placementScript,
   relayExecutionReportLines,
   runLabTest,
   runPlacedTestFiles,
@@ -287,3 +288,52 @@ test('runLabTest relays remote execution sections and strips relay frames from o
     });
     assert.deepEqual(executionReportProblems(report, {sha, tree}).problems, []);
   });
+
+test('runLabTest resolves relative LAGRANGE_EXECUTION_REPORT against root and starts relay on a ' +
+  'fresh line', async (t) => {
+  const {controller, env, machine, sha, tree, basis} = createRelayFixture(t);
+  const relativeSectionsPath = 'test-output/reports/relative-lab-sections.ndjson';
+  const resolvedSectionsFile = openExecutionSections(path.join(controller, relativeSectionsPath));
+  const written = [];
+  const labEnv = {...env, [EXECUTION_SECTIONS_ENV]: relativeSectionsPath};
+
+  // Verify the generated remote shell script separates relayed sections with a leading newline.
+  const renderedScript = placementScript([REMOTE_PASS_TEST]);
+  assert.match(renderedScript, /printf '\\n'; sed /u,
+    'relay line emits a leading newline before sed so non-newline-terminated stdout never glues');
+
+  const status = await runLabTest({
+    plan: [{resourceClass: 'ordinary', files: [REMOTE_PASS_TEST]}],
+    costs: [{file: REMOTE_PASS_TEST, ms: 5000, jobs: 1}],
+    commit: {sha, gitRoot: controller, release: () => {}},
+    checkBase: basis,
+    on: machine.name,
+    root: controller,
+    env: labEnv,
+    write: (line) => written.push(line),
+  }, {
+    discover: async () => ({fleet: [{machine}], machines: [machine], held: []}),
+    runRemote: (shard, options) => startRemoteShard(shard, {
+      ...options,
+      root: controller,
+      env: labEnv,
+    }),
+    runLocalChild: () => {
+      throw new Error('expected remote machine run');
+    },
+    commitAt: () => sha,
+  });
+
+  assert.equal(status, 0, written.join('\n'));
+  const runs = readExecutionRuns(resolvedSectionsFile);
+  assert.equal(runs.length, 1, 'relative path resolved against root receives relayed remote run');
+  assert.equal(runs[0].complete, true);
+  const report = buildExecutionReport({
+    candidate: {sha, tree, clean: true},
+    producer: {kind: 'lab-test-relative', id: 'lab-rel-1'},
+    commands: [{label: 'lab-test', exitStatus: 0}],
+    planned: [REMOTE_PASS_TEST],
+    runs,
+  });
+  assert.deepEqual(executionReportProblems(report, {sha, tree}).problems, []);
+});

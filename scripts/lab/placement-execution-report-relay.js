@@ -10,6 +10,8 @@
  * when a remote line is malformed or truncated.
  */
 
+import path from 'node:path';
+
 import {relayedLine} from '../run-test-files.js';
 import {
   EXECUTION_SECTIONS_ENV,
@@ -31,10 +33,12 @@ const PLACEMENT_EXECUTION_REPORT_SETUP_LINE =
 
 const PLACEMENT_EXECUTION_REPORT_RELAY_LINE =
   'if [ -n "$exec_report" ] && [ -f "$wt/$exec_report" ]; then ' +
-  `sed 's/^/${PLACEMENT_EXECUTION_REPORT_PREFIX}/' "$wt/$exec_report"; fi`;
+  `printf '\\n'; sed 's/^/${PLACEMENT_EXECUTION_REPORT_PREFIX}/' "$wt/$exec_report"; fi`;
 
-function executionReportFileOf(env) {
-  return env[EXECUTION_SECTIONS_ENV] || EMPTY;
+function executionReportFileOf(env, root = EMPTY) {
+  const configured = env[EXECUTION_SECTIONS_ENV] || EMPTY;
+  if (!configured) return EMPTY;
+  return root ? path.resolve(root, configured) : configured;
 }
 
 function executionReportOption(executionReportFile) {
@@ -104,9 +108,10 @@ function relayOutcomeExecutionReport(outcome, executionReportFile) {
   }
 }
 
-function relayRemoteShareExecutionReport(share, executionReportFile) {
+function relayRemoteShareExecutionReport(share, executionReportFile, root = EMPTY) {
   if (executionReportFile && !share.machine.controller) {
-    relayExecutionReportLines(share.lines, executionReportFile);
+    const destination = root ? path.resolve(root, executionReportFile) : executionReportFile;
+    relayExecutionReportLines(share.lines, destination);
   }
 }
 

@@ -9,22 +9,13 @@
  */
 
 import {performance} from 'node:perf_hooks';
-import {
-  CALL_CELL_COORDINATION_OP,
-  CALL_CELL_COORDINATION_PHASE,
-} from '../diagnostics/call-cell-telemetry.js';
-import {
-  CALL_CELL_ROUTE_CLASSIFICATION,
-  CALL_CELL_ROUTE_ERROR_CODE,
-  createCallRoutingFailure,
-} from '../service/call-cell-routing-contract.js';
-import {
-  PARTIAL_CODEC_ERROR_CODE,
-  compareCanonicalStrings,
-  encodeCanonicalPartialValue,
-  isWellFormedUnicode,
-  validateCanonicalPartialValue,
-} from '../service/call-canonical-partial-codec.js';
+import {CALL_CELL_COORDINATION_OP, CALL_CELL_COORDINATION_PHASE}
+  from '../diagnostics/call-cell-telemetry.js';
+import {CALL_CELL_ROUTE_CLASSIFICATION, CALL_CELL_ROUTE_ERROR_CODE, createCallRoutingFailure}
+  from '../service/call-cell-routing-contract.js';
+import {PARTIAL_CODEC_ERROR_CODE, compareCanonicalStrings, encodeCanonicalPartialValue,
+  isWellFormedUnicode, validateCanonicalPartialValue}
+  from '../service/call-canonical-partial-codec.js';
 
 const PHASE = CALL_CELL_COORDINATION_PHASE;
 const OP = CALL_CELL_COORDINATION_OP;
@@ -49,20 +40,14 @@ const SEED_RESULT_INSERT_COLUMNS =
   `(result_id, result_json, computed_at, ${RESULT_SNAPSHOT_WITNESS_COLUMN}) VALUES `;
 
 const CALL_CELL_REDUCE_SNAPSHOT_STATE = Object.freeze({
-  AVAILABLE: 'available',
-  INVALID: 'invalid',
-  UNAVAILABLE: 'unavailable',
+  AVAILABLE: 'available', INVALID: 'invalid', UNAVAILABLE: 'unavailable',
 });
 
 const CALL_CELL_REDUCE_INCOMPLETE_REASON = Object.freeze({
-  DELIVERY_CONFLICT: 'delivery_conflict',
-  PARTIAL_INVALID: 'partial_invalid',
-  PARTIAL_STALE: 'partial_stale',
-  PARTIAL_UNBOUNDED: 'partial_unbounded',
-  SHARD_OVERLAP: 'shard_overlap',
-  SLOT_LEASE_EXPIRED: 'slot_lease_expired',
-  SLOT_SET_INCOMPLETE: 'slot_set_incomplete',
-  SLOT_UNAVAILABLE: 'slot_unavailable',
+  DELIVERY_CONFLICT: 'delivery_conflict', PARTIAL_INVALID: 'partial_invalid',
+  PARTIAL_STALE: 'partial_stale', PARTIAL_UNBOUNDED: 'partial_unbounded',
+  SHARD_OVERLAP: 'shard_overlap', SLOT_LEASE_EXPIRED: 'slot_lease_expired',
+  SLOT_SET_INCOMPLETE: 'slot_set_incomplete', SLOT_UNAVAILABLE: 'slot_unavailable',
   STALE_DELIVERY: 'stale_delivery',
 });
 
@@ -141,6 +126,13 @@ function assertQuerySuccess(result) {
   if (result?.success === false) {
     const error = new Error(result.error || COORDINATION_QUERY_FAILED);
     if (isNonEmptyString(result.errorCode)) error.code = result.errorCode;
+    if (isNonEmptyString(result.failureCode)) error.failureCode = result.failureCode;
+    if (result.firstFailedParticipant && typeof result.firstFailedParticipant === 'object') {
+      error.firstFailedParticipant = result.firstFailedParticipant;
+    }
+    if (Array.isArray(result.participantFailures)) {
+      error.participantFailures = result.participantFailures;
+    }
     throw error;
   }
   return result;
@@ -151,10 +143,29 @@ function extractAffectedRows(result) {
   return Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
 }
 
+function matchesUniqueConstraintCode(value) {
+  return isNonEmptyString(value) && value.startsWith(UNIQUE_CONSTRAINT_CODE_PREFIX);
+}
+
+function matchesUniqueConstraintText(value) {
+  return isNonEmptyString(value) && UNIQUE_CONSTRAINT_MESSAGE_PATTERN.test(value);
+}
+
+function isUniqueConstraintRecord(record) {
+  if (!record || typeof record !== 'object') return false;
+  return matchesUniqueConstraintCode(record.code) ||
+    matchesUniqueConstraintCode(record.errorCode) ||
+    matchesUniqueConstraintCode(record.failureCode) ||
+    matchesUniqueConstraintText(record.message) ||
+    matchesUniqueConstraintText(record.error);
+}
+
 function isUniqueConstraintError(error) {
-  const code = String(error?.code ?? error?.errorCode ?? '');
-  return code.startsWith(UNIQUE_CONSTRAINT_CODE_PREFIX) ||
-    UNIQUE_CONSTRAINT_MESSAGE_PATTERN.test(String(error?.message ?? ''));
+  if (isUniqueConstraintRecord(error)) return true;
+  if (Array.isArray(error?.participantFailures) && error.participantFailures.length > 0) {
+    return error.participantFailures.every(isUniqueConstraintRecord);
+  }
+  return isUniqueConstraintRecord(error?.firstFailedParticipant);
 }
 
 function formatSeedSlotTuples(invocationId, slotIds, seededAt) {
@@ -197,14 +208,10 @@ function hasValidOptionalMetricSink(onCoordinationMetric) {
 }
 
 function assertValidConfig(config) {
-  const valid = typeof config?.executeInternal === 'function' &&
-    hasValidConfigTables(config) &&
-    hasValidConfigBounds(config) &&
-    typeof config?.nowProvider === 'function' &&
+  const valid = typeof config?.executeInternal === 'function' && hasValidConfigTables(config) &&
+    hasValidConfigBounds(config) && typeof config?.nowProvider === 'function' &&
     hasValidOptionalMetricSink(config?.onCoordinationMetric);
-  if (!valid) {
-    throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.CONSTRUCTOR_REQUIRES);
-  }
+  if (!valid) throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.CONSTRUCTOR_REQUIRES);
 }
 
 function normalizeExpectedSlotIds(expectedSlotIds, config) {
@@ -710,11 +717,9 @@ function createCallCellReduceCoordinator(options) {
 
   function resolveEffectiveByteLimit(byteLimit) {
     const rawLimit = typeof byteLimit === 'object' && byteLimit !== null ?
-      byteLimit.byteLimit :
-      byteLimit;
+      byteLimit.byteLimit : byteLimit;
     const resolved = rawLimit === undefined ?
-      (config.maxPartialBytes ?? DEFAULT_MAX_PARTIAL_BYTES) :
-      rawLimit;
+      (config.maxPartialBytes ?? DEFAULT_MAX_PARTIAL_BYTES) : rawLimit;
     if (!isValidLimit(resolved)) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.RESOLVE_REQUIRES_BYTE_LIMIT);
     }
@@ -764,20 +769,15 @@ function createCallCellReduceCoordinator(options) {
     } catch {
       return {state: CALL_CELL_REDUCE_SNAPSHOT_STATE.INVALID};
     }
-    if (!parsed || typeof parsed !== 'object') {
-      return {state: CALL_CELL_REDUCE_SNAPSHOT_STATE.INVALID};
-    }
-    const headerValid =
+    const headerValid = parsed && typeof parsed === 'object' &&
       parsed.schemaVersion === RESULT_SNAPSHOT_SCHEMA_VERSION &&
-      Array.isArray(parsed.slots) &&
-      parsed.slots.length === slotIds.length;
+      Array.isArray(parsed.slots) && parsed.slots.length === slotIds.length;
     if (!headerValid) return {state: CALL_CELL_REDUCE_SNAPSHOT_STATE.INVALID};
     const slots = parseWitnessSlotEntries(parsed.slots, slotIds, limit);
     if (!slots) return {state: CALL_CELL_REDUCE_SNAPSHOT_STATE.INVALID};
     return {
       state: CALL_CELL_REDUCE_SNAPSHOT_STATE.AVAILABLE,
-      schemaVersion: RESULT_SNAPSHOT_SCHEMA_VERSION,
-      slots,
+      schemaVersion: RESULT_SNAPSHOT_SCHEMA_VERSION, slots,
     };
   }
 
