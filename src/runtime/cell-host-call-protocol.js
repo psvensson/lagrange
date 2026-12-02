@@ -334,6 +334,12 @@ function createWorkerHostCallClient(options) {
   let outstanding = 0;
   return Object.freeze({
     call(name, argumentsJson) {
+      if (deadlineMs <= now()) {
+        throw createHostCallFailure(hostCallFailureRecord(
+          HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED,
+          HOST_CALL_FAILURE_MESSAGE.DEADLINE_EXHAUSTED,
+        ));
+      }
       if (outstanding >= MAX_OUTSTANDING_HOST_CALLS) {
         throw createHostCallFailure(hostCallFailureRecord(
           HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY,

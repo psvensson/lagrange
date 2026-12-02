@@ -15,6 +15,7 @@ const DEFAULT_DEADLINE_MS = 5_000; // ends-on: the cell dispatch response arrive
 const DEFAULT_MAX_ATTEMPTS = 2;
 const DEFAULT_MAX_IN_FLIGHT = 128;
 const DEFAULT_MAX_IN_FLIGHT_PER_TARGET = 32;
+const RETRYABLE_CLASSIFICATION = 'retryable';
 const ROUTE_MATCH_FIELDS = Object.freeze([
   'bindingVersionId',
   'replicaId',
@@ -74,29 +75,38 @@ function createRequestCancellationAwaiter(createShutdownFailure) {
   };
 }
 
+function isAttemptRetryable(failure, attempt, maxAttempts, options) {
+  if (attempt >= maxAttempts || options.signal?.aborted) {
+    return false;
+  }
+  if (!failure.retryable ||
+      failure.classification !== RETRYABLE_CLASSIFICATION ||
+      failure.invoked ||
+      failure.invocationExecutionStarted) {
+    return false;
+  }
+  return options.canRetry ? options.canRetry(failure) === true : true;
+}
+
 class CellDispatchAttemptOwner {
   constructor(maxAttempts, normalizeError) {
     this._maxAttempts = maxAttempts;
     this._normalizeError = normalizeError;
   }
 
-  async run(executeAttempt) {
-    return this._runAttempt(executeAttempt, 1);
+  async run(executeAttempt, options = {}) {
+    return this._runAttempt(executeAttempt, 1, options);
   }
 
-  async _runAttempt(executeAttempt, attempt) {
+  async _runAttempt(executeAttempt, attempt, options = {}) {
     try {
       return await executeAttempt(attempt);
     } catch (error) {
       const failure = this._normalizeError(error);
-      if (
-        !failure.retryable ||
-        failure.invoked ||
-        attempt >= this._maxAttempts
-      ) {
+      if (!isAttemptRetryable(failure, attempt, this._maxAttempts, options)) {
         throw failure;
       }
-      return this._runAttempt(executeAttempt, attempt + 1);
+      return this._runAttempt(executeAttempt, attempt + 1, options);
     }
   }
 }

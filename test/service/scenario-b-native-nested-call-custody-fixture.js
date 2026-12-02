@@ -1043,7 +1043,7 @@ async function createScenarioBClusterHarness(options = {}) {
 
   const childTraces = [];
   const bridge = createScenarioBBridge(options, invoker, nowProvider, childTraces);
-  driver.setRequestCallBridge((call) => bridge.invoke(call));
+  driver.setRequestCallBridge((call) => bridge.invoke(call), bridge);
 
   return {
     bridge, cellRuntime, childTraces,

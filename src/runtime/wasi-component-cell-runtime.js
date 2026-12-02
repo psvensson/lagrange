@@ -15,6 +15,7 @@ import {
   CELL_EMIT_BUFFER_META_SLOTS,
   DEFAULT_CELL_EMIT_BUFFER_BYTES as CELL_EMIT_BUFFER_BYTES,
   WasiComponentCellPressureTracker,
+  createInvocationSignalWatcher,
   normalizeCallInvokeOptions, prepareCallEmitPayload,
 } from './wasi-component-cell-pressure-tracker.js';
 import {
@@ -534,19 +535,26 @@ class WasiComponentCellRuntime {
       ),
       state,
     );
-    const initialCpu = await state.worker.cpuUsage();
-    if (typeof options.beforeComponentInvoke === 'function') {
-      options.beforeComponentInvoke();
-    }
-    const cpuMonitor = this.monitorCpuBudget(
-      state, initialCpu, state.cell.budgets.cpu_time_ms,
-    );
-    state.hostCallResponder =
-      attachInvocationHostCall(state, payload, options);
-    let result;
     try {
+      const initialCpu = await state.worker.cpuUsage();
+      if (typeof options.beforeComponentInvoke === 'function') {
+        options.beforeComponentInvoke();
+      }
+      const cpuMonitor = this.monitorCpuBudget(
+        state, initialCpu, state.cell.budgets.cpu_time_ms,
+      );
+      state.hostCallResponder =
+        attachInvocationHostCall(state, payload, options);
+      const signalWatcher = createInvocationSignalWatcher(
+        options.signal,
+        () => {
+          releaseInvocationHostCall(state);
+          releaseEmitBuffer();
+        },
+      );
+      let result;
       try {
-        result = await Promise.race([
+        const racers = [
           this.send(
             state, CELL_MESSAGE.INVOKE, payload,
             this.remainingWallBudgetMs(
@@ -555,8 +563,11 @@ class WasiComponentCellRuntime {
             wallBudget.configuredBudgetMs,
           ),
           cpuMonitor.promise,
-        ]);
+        ];
+        if (signalWatcher.promise) racers.push(signalWatcher.promise);
+        result = await Promise.race(racers);
       } finally {
+        signalWatcher.cancel();
         cpuMonitor.cancel();
         // Late host-call responses after the invocation settles are
         // dropped: retiring the responder closes the shared channel.

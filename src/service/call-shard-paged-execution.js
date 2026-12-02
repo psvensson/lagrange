@@ -11,6 +11,7 @@
  */
 
 import {
+  CallCellRoutingError,
   normalizeEmittedPartialEntries,
 } from './call-cell-routing-contract.js';
 import {
@@ -603,17 +604,19 @@ async function finalizeShardSlotPartials({
 }
 
 async function assertPageDeadlineNotExpired(request, attemptId, progressTracker) {
-  if (Number.isFinite(request.deadlineMs) && Date.now() >= request.deadlineMs) {
-    await progressTracker.discardAttempt(
-      request.invocationId,
-      attemptId,
-      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
-    );
-    throw createPagedRoutingError(
-      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
-      PROGRESS_ERROR_MSG.DEADLINE_DURING_PAGE,
-    );
-  }
+  const aborted = Boolean(request.signal?.aborted);
+  const expired = Number.isFinite(request.deadlineMs) && Date.now() >= request.deadlineMs;
+  if (!aborted && !expired) return;
+  await progressTracker.discardAttempt(
+    request.invocationId, attemptId, PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
+  );
+  const reason = aborted ? request.signal.reason : undefined;
+  if (reason instanceof CallCellRoutingError) throw reason;
+  throw createPagedRoutingError(
+    PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
+    PROGRESS_ERROR_MSG.DEADLINE_DURING_PAGE,
+    reason instanceof Error ? {cause: reason} : {},
+  );
 }
 
 async function validateAndParsePageOutcome({

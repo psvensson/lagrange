@@ -35,6 +35,7 @@ const SHARD_ADMISSION_STOP = Object.freeze({
   NONE: 'none',
   FAILURE: 'failure',
   DEADLINE: 'deadline',
+  CANCELLED: 'cancelled',
 });
 
 const SHARD_POOL_ARGUMENT_MESSAGE = Object.freeze({
@@ -108,6 +109,7 @@ async function runBoundedShardDispatch(options) {
   const deadlineMs = Number.isFinite(options.deadlineMs) ?
     options.deadlineMs :
     Number.POSITIVE_INFINITY;
+  const signal = options.signal || null;
   const admissionKeys = slots.map((slot, index) =>
     resolveAdmissionKey(options.admissionKeyOf, slot, index));
   const settled = [];
@@ -141,6 +143,10 @@ async function runBoundedShardDispatch(options) {
   function admitNext() {
     while (admissionStop === SHARD_ADMISSION_STOP.NONE &&
         inFlight.size < limit && pendingIndexes.length > 0) {
+      if (signal?.aborted) {
+        admissionStop = SHARD_ADMISSION_STOP.CANCELLED;
+        return;
+      }
       if (now() >= deadlineMs) {
         admissionStop = SHARD_ADMISSION_STOP.DEADLINE;
         return;
