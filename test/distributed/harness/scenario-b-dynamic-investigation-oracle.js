@@ -5,13 +5,18 @@
  */
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
-import {SCENARIO_B_STAGE_ROWS_SQL} from '../scenarios/tidb-scenario-b-decision-journey.js';
+import {
+  SCENARIO_B_STAGE_ROWS_SQL,
+  buildScenarioBBatchedLevelQueries,
+} from '../scenarios/tidb-scenario-b-decision-journey.js';
 import {
   DEFAULT_TIME_CUTOFF_EPOCH_SEC,
   SCENARIO_B_V2_GRAPH_SHAPE,
   SCENARIO_B_WORKLOAD_VERSION,
   computeV2PayloadChecksumBps,
+  generateSingleEntityStageEvents,
   getScenarioBV2ProfileConfig,
+  resolveV2EffectiveConfig,
 } from './scenario-b-dynamic-investigation-dataset.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -362,6 +367,34 @@ function computeGraphTraceDigest({
   })).digest('hex');
 }
 
+function buildObservedPartitionPlacement({
+  distinctNodesEngaged,
+  distinctPartitionsTouched,
+  partitionLeadersByTable = null,
+} = {}) {
+  if (!Array.isArray(distinctNodesEngaged) || distinctNodesEngaged.length === 0) {
+    throw createTypedOracleError(
+      'SCENARIO_B_OBSERVED_PLACEMENT_INVALID',
+      'observedPartitionPlacement requires non-empty distinctNodesEngaged from live cluster',
+    );
+  }
+  if (!Array.isArray(distinctPartitionsTouched) || distinctPartitionsTouched.length === 0) {
+    throw createTypedOracleError(
+      'SCENARIO_B_OBSERVED_PLACEMENT_INVALID',
+      'observedPartitionPlacement requires non-empty distinctPartitionsTouched from live cluster',
+    );
+  }
+  return objectFreeze({
+    distinctNodesEngaged: objectFreeze([...new Set(distinctNodesEngaged)].sort(compareAsc)),
+    distinctPartitionsTouched: objectFreeze(
+      [...new Set(distinctPartitionsTouched)].sort(compareAsc),
+    ),
+    partitionLeadersByTable: partitionLeadersByTable ?
+      objectFreeze({...partitionLeadersByTable}) : null,
+    source: 'live-cluster-observation',
+  });
+}
+
 function buildScenarioBV2DecisionFromInvestigation({
   budget,
   budgetPrunedBranches,
@@ -369,6 +402,7 @@ function buildScenarioBV2DecisionFromInvestigation({
   deduplicatedBranches,
   discoveredChildren,
   maxObservedDepth,
+  observedPartitionPlacement = null,
   requestId,
   stages,
 }) {
@@ -419,6 +453,13 @@ function buildScenarioBV2DecisionFromInvestigation({
   }
   const oracleDigest = createHash('sha256').update(JSON.stringify(decisionPayload)).digest('hex');
   const placement = computeDistinctPlacementEngagement(stages, budget);
+  const estimatedPartitionPlacement = objectFreeze({
+    distinctNodesEngaged: placement.distinctNodesEngaged,
+    distinctPartitionsTouched: placement.distinctPartitionsTouched,
+    source: 'deterministic-oracle-estimate',
+  });
+  const normalizedObservedPlacement = observedPartitionPlacement ?
+    buildObservedPartitionPlacement(observedPartitionPlacement) : null;
   const investigationTrace = objectFreeze({
     budgetPrunedBranches: objectFreeze([...budgetPrunedBranches]),
     budgetPrunedCount,
@@ -429,8 +470,12 @@ function buildScenarioBV2DecisionFromInvestigation({
     discoveredChildren: objectFreeze([...discoveredChildren]),
     distinctNodesEngaged: placement.distinctNodesEngaged,
     distinctPartitionsTouched: placement.distinctPartitionsTouched,
+    estimatedPartitionPlacement,
     graphTraceDigest,
     maxObservedDepth,
+    observedPartitionPlacement: normalizedObservedPlacement,
+    placementAuthority: normalizedObservedPlacement ?
+      'observed-live-cluster' : 'oracle-deterministic-estimate-only',
     visitedStageCount,
   });
 
@@ -758,13 +803,279 @@ async function runStageRowsScanQuery(
   };
 }
 
+const STAGE_ENTITY_ID_PREFIX = objectFreeze({
+  'account': 'acc-',
+  'device': 'dev-',
+  'merchant': 'mer-',
+  'related-account': 'rel-',
+});
+
+function parseStreamingStageEntityIndex(stageName, entityId, entityCount) {
+  const prefix = STAGE_ENTITY_ID_PREFIX[stageName];
+  if (!prefix || typeof entityId !== 'string' || !stringStartsWith(entityId, prefix)) {
+    throw createTypedOracleError(
+      'SCENARIO_B_INVALID_ENTITY_ID',
+      `Invalid entityId "${entityId}" for stage "${stageName}"`,
+    );
+  }
+  const idNum = Number(stringSlice(entityId, prefix.length));
+  if (!Number.isInteger(idNum) || idNum < 1 || idNum > entityCount) {
+    throw createTypedOracleError(
+      'SCENARIO_B_STAGE_EMPTY',
+      `Entity "${entityId}" out of range [1..${entityCount}] for stage "${stageName}"`,
+    );
+  }
+  return idNum - 1;
+}
+
+function resolveV3OracleProfileAndSeed(profileConfigOrDataset, request, options = {}) {
+  if (profileConfigOrDataset?.profileConfig) {
+    const seed = Number.isInteger(options.seed) ?
+      options.seed :
+      (Number.isInteger(profileConfigOrDataset.seed) ? profileConfigOrDataset.seed : 20261130);
+    return {cfg: profileConfigOrDataset.profileConfig, seed};
+  }
+  const profileInput = profileConfigOrDataset || request?.profileId || 'b1-primary-v3';
+  const cfg = resolveV2EffectiveConfig(profileInput, options);
+  const seed = Number.isInteger(options.seed) ? options.seed : 20261130;
+  return {cfg, seed};
+}
+
+function evaluateScenarioBV3RequestOracle(profileConfig, request, options = {}) {
+  if (!request || !request.accountId) throw new Error('request.accountId is required');
+  const {cfg, seed} = resolveV3OracleProfileAndSeed(profileConfig, request, options);
+  const budget = resolveV2InvestigationBudget(cfg, request);
+  const rootKey = `account:${request.accountId}`;
+  const generatedEntities = new Set();
+  const state = {
+    budgetPrunedBranches: [],
+    currentStageScoreBps: 0,
+    cycleRefusals: [],
+    deduplicatedBranches: [],
+    discoveredChildren: [],
+    maxObservedDepth: 1,
+    stages: [],
+    totalChildCallsIssued: 0,
+    visitedEntityKeys: new Set([rootKey]),
+  };
+
+  function reduceOnDemandStage(stageName, entityId) {
+    const idx = parseStreamingStageEntityIndex(stageName, entityId, cfg.entityCount);
+    generatedEntities.add(`${stageName}:${entityId}`);
+    const rows = generateSingleEntityStageEvents(stageName, idx, cfg, seed);
+    return verifyAndAggregateV2StageRows(stageName, entityId, rows, budget.timeCutoffEpochSeconds);
+  }
+
+  function expandOnDemandNode(stageName, entityId, stageOut, depth, activeAncestors) {
+    state.currentStageScoreBps = stageOut.stage.scoreBps;
+    const admitted = filterStageCandidateLinks({
+      activeAncestors, budget, depth,
+      discoveredLinks: stageOut.discoveredLinks,
+      entityId, stageName, state,
+    });
+    const scannedChildren = arrayMap(admitted, (edge) => ({
+      edge,
+      out: reduceOnDemandStage(edge.childStage, edge.childEntityId),
+    }));
+    for (let i = 0; i < scannedChildren.length; i += 1) {
+      const {edge, out} = scannedChildren[i];
+      state.stages.push(out.stage);
+      state.discoveredChildren.push(objectFreeze({
+        ...edge,
+        stageDigest: out.stage.stageDigest,
+      }));
+      const nextAncestors = new Set(activeAncestors);
+      nextAncestors.add(`${edge.childStage}:${edge.childEntityId}`);
+      expandOnDemandNode(edge.childStage, edge.childEntityId, out, edge.depth, nextAncestors);
+    }
+  }
+
+  const rootOut = reduceOnDemandStage('account', request.accountId);
+  state.stages.push(rootOut.stage);
+  expandOnDemandNode('account', request.accountId, rootOut, 1, new Set([rootKey]));
+
+  return buildScenarioBV2DecisionFromInvestigation({
+    budget,
+    budgetPrunedBranches: state.budgetPrunedBranches,
+    cycleRefusals: state.cycleRefusals,
+    deduplicatedBranches: state.deduplicatedBranches,
+    discoveredChildren: state.discoveredChildren,
+    maxObservedDepth: state.maxObservedDepth,
+    observedPartitionPlacement: options.observedPartitionPlacement || null,
+    requestId: request.requestId,
+    stages: state.stages,
+  });
+}
+
+function groupRowsByEntityColumn(rows, entityCol) {
+  const byEntity = new Map();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const eid = String(row?.[entityCol] ?? '');
+    let list = byEntity.get(eid);
+    if (!list) {
+      list = [];
+      byEntity.set(eid, list);
+    }
+    list.push(row);
+  }
+  return byEntity;
+}
+
+async function fetchBatchedLevelIntoCache({
+  cache, cutoffSec, dialect, executeSql, extractRowsArray, frontierNodes, metrics,
+}) {
+  const uncached = [];
+  const seen = new Set();
+  for (let i = 0; i < frontierNodes.length; i += 1) {
+    const node = frontierNodes[i];
+    const key = `${node.stageName}:${node.entityId}`;
+    if (!cache.has(key) && !seen.has(key)) {
+      seen.add(key);
+      uncached.push(node);
+    }
+  }
+  if (uncached.length === 0) return;
+  const queries = buildScenarioBBatchedLevelQueries({dialect, frontierNodes: uncached});
+  metrics.levelRoundTrips += 1;
+  metrics.sqlQueryCount += queries.length;
+  const results = await Promise.all(
+    arrayMap(queries, async (q) => ({
+      query: q,
+      rows: extractRowsArray(await executeSql(q.sql, q.params)),
+    })),
+  );
+  for (let i = 0; i < results.length; i += 1) {
+    const {query, rows} = results[i];
+    const grouped = groupRowsByEntityColumn(rows, query.entityCol);
+    for (let j = 0; j < query.entityIds.length; j += 1) {
+      const entityId = query.entityIds[j];
+      const entityRows = grouped.get(entityId) || [];
+      const reduced = verifyAndAggregateV2StageRows(
+        query.stageName, entityId, entityRows, cutoffSec,
+      );
+      cache.set(`${query.stageName}:${entityId}`, reduced);
+    }
+  }
+}
+
+function collectAdmittedNextWave(currentWave, cache, budget, waveState) {
+  const nextWave = [];
+  for (let i = 0; i < currentWave.length; i += 1) {
+    const node = currentWave[i];
+    const stageOut = cache.get(`${node.stageName}:${node.entityId}`);
+    if (!stageOut) continue;
+    waveState.currentStageScoreBps = stageOut.stage.scoreBps;
+    const admitted = filterStageCandidateLinks({
+      activeAncestors: node.activeAncestors,
+      budget,
+      depth: node.depth,
+      discoveredLinks: stageOut.discoveredLinks,
+      entityId: node.entityId,
+      stageName: node.stageName,
+      state: waveState,
+    });
+    for (let j = 0; j < admitted.length; j += 1) {
+      const edge = admitted[j];
+      const nextAncestors = new Set(node.activeAncestors);
+      nextAncestors.add(`${edge.childStage}:${edge.childEntityId}`);
+      nextWave.push({
+        activeAncestors: nextAncestors,
+        depth: edge.depth,
+        entityId: edge.childEntityId,
+        stageName: edge.childStage,
+      });
+    }
+  }
+  return nextWave;
+}
+
+async function executeBatchedLevelDynamicInvestigation({
+  dialect = 'mysql',
+  executeSql,
+  extractRowsArray,
+  profileConfig = {},
+  request,
+}) {
+  const budget = resolveV2InvestigationBudget(profileConfig, request);
+  const cache = new Map();
+  const metrics = {levelRoundTrips: 0, sqlQueryCount: 0};
+  const rootKey = `account:${request.accountId}`;
+  const waveState = {
+    budgetPrunedBranches: [],
+    currentStageScoreBps: 0,
+    cycleRefusals: [],
+    deduplicatedBranches: [],
+    maxObservedDepth: 1,
+    totalChildCallsIssued: 0,
+    visitedEntityKeys: new Set([rootKey]),
+  };
+  let wave = [{
+    activeAncestors: new Set([rootKey]),
+    depth: 1,
+    entityId: request.accountId,
+    stageName: 'account',
+  }];
+
+  for (let depth = 1; depth <= budget.stageDepthCap && wave.length > 0; depth += 1) {
+    await fetchBatchedLevelIntoCache({
+      cache,
+      cutoffSec: budget.timeCutoffEpochSeconds,
+      dialect,
+      executeSql,
+      extractRowsArray,
+      frontierNodes: wave,
+      metrics,
+    });
+    if (depth < budget.stageDepthCap) {
+      wave = collectAdmittedNextWave(wave, cache, budget, waveState);
+    }
+  }
+
+  const workflow = await executeDynamicInvestigationWorkflow({
+    profileConfig,
+    readStageWithLinks: async (stageName, entityId, slotIndex = 0, cutoffSec) => {
+      const key = `${stageName}:${entityId}`;
+      if (!cache.has(key)) {
+        await fetchBatchedLevelIntoCache({
+          cache,
+          cutoffSec,
+          dialect,
+          executeSql,
+          extractRowsArray,
+          frontierNodes: [{entityId, stageName}],
+          metrics,
+        });
+      }
+      const reduced = cache.get(key);
+      return {
+        discoveredLinks: reduced.discoveredLinks,
+        span: objectFreeze({entityId, slotIndex, stageName}),
+        stage: reduced.stage,
+      };
+    },
+    request,
+  });
+
+  return objectFreeze({
+    ...workflow,
+    levelRoundTrips: metrics.levelRoundTrips,
+    sqlQueryCount: metrics.sqlQueryCount,
+    strategyId: dialect === 'mysql' ?
+      'tidb-batched-level-pushdown-v2' : 'pg-batched-level-pushdown-v2',
+  });
+}
+
 export {
   STAGE_PRIORITY,
+  buildObservedPartitionPlacement,
   buildScenarioBV2DecisionFromInvestigation,
   classifyV2GraphShape,
   computeGraphTraceDigest,
   computeRolledStageDigests,
   evaluateScenarioBDynamicInvestigationOracle,
+  evaluateScenarioBV3RequestOracle,
+  executeBatchedLevelDynamicInvestigation,
   executeDynamicInvestigationWorkflow,
   filterStageCandidateLinks,
   parseLinkToken,

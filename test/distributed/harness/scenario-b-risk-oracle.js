@@ -6,13 +6,26 @@ import {
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {benchmarkCanonicalDigest} from './benchmark-operation-outcome.js';
 import {SCENARIO_B_TARGET_ID} from './scenario-b-configuration-registry.js';
-import {SCENARIO_B_WORKLOAD_VERSION} from './scenario-b-dynamic-investigation-dataset.js';
 import {
-  evaluateScenarioBDynamicInvestigationOracle, verifyScenarioBDynamicInvestigationResult,
+  SCENARIO_B_WORKLOAD_VERSION,
+  STREAMING_TABLE_READBACK_SPECS,
+  computeStreamingDatasetDigest,
+  computeV2PayloadChecksumBps,
+  normalizeRowForStreamingDigest,
+} from './scenario-b-dynamic-investigation-dataset.js';
+import {
+  evaluateScenarioBDynamicInvestigationOracle,
+  evaluateScenarioBV3RequestOracle,
+  verifyScenarioBDynamicInvestigationResult,
 } from './scenario-b-dynamic-investigation-oracle.js';
 import {
-  SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL, SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
-  SCENARIO_B_DDL_STATEMENTS, SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
+  SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL,
+  SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
+  SCENARIO_B_CITUS_V2_DISTRIBUTED_FUNCTION_SQL,
+  SCENARIO_B_DDL_STATEMENTS,
+  SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
+  SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL,
+  buildScenarioBDdlStatements,
 } from '../scenarios/tidb-scenario-b-decision-journey.js';
 const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -564,10 +577,17 @@ export function buildScenarioBDecisionFromStages(requestId, actualGraphShape, st
   });
   return objectFreeze(result);
 }
+function isDynamicOracleDispatch(dataset, request) {
+  return dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+    request?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
+    !request?.merchantId;
+}
+
 export function evaluateScenarioBRequestOracle(dataset, request) {
-  if (dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
-      request?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION ||
-      !request?.merchantId) {
+  if (dataset?.materialized === false) {
+    return evaluateScenarioBV3RequestOracle(dataset, request);
+  }
+  if (isDynamicOracleDispatch(dataset, request)) {
     return evaluateScenarioBDynamicInvestigationOracle(dataset, request);
   }
   const accountStage = reduceScenarioBEntityStage(dataset, 'account', request.accountId);
@@ -788,5 +808,522 @@ export function summarizeScenarioBSystemRun(options = {}) {
     avgSequentialRemoteRounds: runCount > 0 ? totalSequentialRemoteRounds / runCount : 0,
     totalCoordinatorCpuMs, errorRate: 0, sloP99Ms, maxErrorRate, sloMet: p99 <= sloP99Ms,
     perShape: objectFreeze(buildPerShapeSummary(shapeStats)),
+  });
+}
+
+const STREAMING_INSERT_SPECS_BY_SQL_TABLE = objectFreeze({
+  accounts: objectFreeze({
+    insertSql: 'INSERT INTO accounts (account_id, related_account_id)',
+    sqlTable: 'accounts',
+    stageName: null,
+    toVals: (r) => [r.accountId ?? r.account_id, r.relatedAccountId ?? r.related_account_id],
+  }),
+  account_events: objectFreeze({
+    entityIdField: 'accountId',
+    insertSql:
+      'INSERT INTO account_events (event_id, account_id, amount_cents, risk_points, flagged, ' +
+      'cross_entity_alert, payload_checksum, event_payload, byte_size)',
+    sqlTable: 'account_events',
+    stageName: 'account',
+    toVals: (r) => [
+      r.eventId ?? r.event_id, r.accountId ?? r.account_id,
+      r.amountCents ?? r.amount_cents, r.riskPoints ?? r.risk_points,
+      r.flagged, r.crossEntityAlert ?? r.cross_entity_alert,
+      r.payloadChecksum ?? r.payload_checksum, r.eventPayload ?? r.event_payload,
+      r.byteSize ?? r.byte_size,
+    ],
+  }),
+  merchants: objectFreeze({
+    insertSql: 'INSERT INTO merchants (merchant_id, category_code)',
+    sqlTable: 'merchants',
+    stageName: null,
+    toVals: (r) => [r.merchantId ?? r.merchant_id, r.categoryCode ?? r.category_code],
+  }),
+  merchant_events: objectFreeze({
+    entityIdField: 'merchantId',
+    insertSql:
+      'INSERT INTO merchant_events (event_id, merchant_id, amount_cents, risk_points, ' +
+      'chargeback_flag, payload_checksum, event_payload, byte_size)',
+    sqlTable: 'merchant_events',
+    stageName: 'merchant',
+    toVals: (r) => [
+      r.eventId ?? r.event_id, r.merchantId ?? r.merchant_id,
+      r.amountCents ?? r.amount_cents, r.riskPoints ?? r.risk_points,
+      r.chargebackFlag ?? r.chargeback_flag, r.payloadChecksum ?? r.payload_checksum,
+      r.eventPayload ?? r.event_payload, r.byteSize ?? r.byte_size,
+    ],
+  }),
+  devices: objectFreeze({
+    insertSql: 'INSERT INTO devices (device_id, os_family)',
+    sqlTable: 'devices',
+    stageName: null,
+    toVals: (r) => [r.deviceId ?? r.device_id, r.osFamily ?? r.os_family],
+  }),
+  device_events: objectFreeze({
+    entityIdField: 'deviceId',
+    insertSql:
+      'INSERT INTO device_events (event_id, device_id, risk_points, failed_auth_count, ' +
+      'payload_checksum, event_payload, byte_size)',
+    sqlTable: 'device_events',
+    stageName: 'device',
+    toVals: (r) => [
+      r.eventId ?? r.event_id, r.deviceId ?? r.device_id,
+      r.riskPoints ?? r.risk_points, r.failedAuthCount ?? r.failed_auth_count,
+      r.payloadChecksum ?? r.payload_checksum, r.eventPayload ?? r.event_payload,
+      r.byteSize ?? r.byte_size,
+    ],
+  }),
+  related_accounts: objectFreeze({
+    insertSql: 'INSERT INTO related_accounts (related_account_id, linked_account_id)',
+    sqlTable: 'related_accounts',
+    stageName: null,
+    toVals: (r) => [
+      r.relatedAccountId ?? r.related_account_id, r.linkedAccountId ?? r.linked_account_id,
+    ],
+  }),
+  related_account_events: objectFreeze({
+    entityIdField: 'relatedAccountId',
+    insertSql:
+      'INSERT INTO related_account_events (event_id, related_account_id, risk_points, flagged, ' +
+      'payload_checksum, event_payload, byte_size)',
+    sqlTable: 'related_account_events',
+    stageName: 'related-account',
+    toVals: (r) => [
+      r.eventId ?? r.event_id, r.relatedAccountId ?? r.related_account_id,
+      r.riskPoints ?? r.risk_points, r.flagged,
+      r.payloadChecksum ?? r.payload_checksum, r.eventPayload ?? r.event_payload,
+      r.byteSize ?? r.byte_size,
+    ],
+  }),
+});
+
+const DS_KEY_TO_SQL_TABLE = objectFreeze(Object.fromEntries(
+  arrayMap(STREAMING_TABLE_READBACK_SPECS, (s) => [s.dsKey, s.sqlTable]),
+));
+
+const STREAMING_SPEC_BY_SQL_TABLE = objectFreeze(Object.fromEntries(
+  arrayMap(STREAMING_TABLE_READBACK_SPECS, (s) => [s.sqlTable, s]),
+));
+
+function resolveChunkSqlTable(chunk) {
+  if (chunk?.sqlTable && STREAMING_INSERT_SPECS_BY_SQL_TABLE[chunk.sqlTable]) {
+    return chunk.sqlTable;
+  }
+  const mapped = DS_KEY_TO_SQL_TABLE[chunk?.tableName];
+  if (mapped && STREAMING_INSERT_SPECS_BY_SQL_TABLE[mapped]) {
+    return mapped;
+  }
+  throw new Error(`Unsupported Scenario B streaming chunk table: ${chunk?.tableName}`);
+}
+
+async function applyStreamingDdlStatements(executeSql, options) {
+  if (options.installDdl === false) return;
+  const engine = options.engine || options.config?.engineFamily || 'postgresql';
+  const ddlStatements = buildScenarioBDdlStatements({
+    engine,
+    includeCitusDistributedFunction: false,
+    includeV2PlpgsqlFunction: false,
+    partitionPolicies: options.partitionPolicies || null,
+  });
+  const runner = engine === 'lagrange' ?
+    (ddl) => ensureLagrangeScenarioBTable(executeSql, ddl) :
+    (ddl) => executeSql(ddl, []);
+  for (let i = 0; i < ddlStatements.length; i += 1) {
+    await runner(ddlStatements[i]);
+  }
+}
+
+async function installStreamingServerProcedures(executeSql, options) {
+  const shouldInstall = options.installV2ServerProcedure === true ||
+    options.config?.adapters?.requiresServerProcedureInstall === true;
+  if (!shouldInstall) return;
+  await executeSql(SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL, []);
+  if (options.config?.targetId === SCENARIO_B_TARGET_ID.CITUS_DISTRIBUTED_FUNCTION) {
+    await executeSql(SCENARIO_B_CITUS_V2_DISTRIBUTED_FUNCTION_SQL, []);
+  }
+}
+
+function initStreamingTableTrackers() {
+  const hashers = {};
+  const tableRowCounts = {};
+  const tableLogicalBytes = {};
+  for (let i = 0; i < STREAMING_TABLE_READBACK_SPECS.length; i += 1) {
+    const sqlTable = STREAMING_TABLE_READBACK_SPECS[i].sqlTable;
+    hashers[sqlTable] = createHash('sha256');
+    tableRowCounts[sqlTable] = 0;
+    tableLogicalBytes[sqlTable] = 0;
+  }
+  return {hashers, tableLogicalBytes, tableRowCounts};
+}
+
+function hashInsertedChunkRows(rows, readbackSpec, hasher) {
+  let bytes = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const norm = normalizeRowForStreamingDigest(rows[i], readbackSpec, true);
+    hasher.update(`${JSON.stringify(norm)}\n`);
+    bytes += readbackSpec.isEventTable ? Number(norm.byte_size || 64) : 64;
+  }
+  return bytes;
+}
+
+function finalizeStreamingLoadSummary({
+  chunksProcessed, hashers, observedProfileId, seed,
+  tableLogicalBytes, tableRowCounts, totalLoadedLogicalBytes, totalLoadedRows,
+}) {
+  const tableDigests = {};
+  for (let i = 0; i < STREAMING_TABLE_READBACK_SPECS.length; i += 1) {
+    const sqlTable = STREAMING_TABLE_READBACK_SPECS[i].sqlTable;
+    tableDigests[sqlTable] = hashers[sqlTable].digest('hex');
+  }
+  const datasetDigest = computeStreamingDatasetDigest({
+    profileId: observedProfileId, seed, tableDigests, tableLogicalBytes, tableRowCounts,
+  });
+  return objectFreeze({
+    chunksProcessed,
+    datasetDigest,
+    profileId: observedProfileId,
+    seed: Number.isInteger(seed) ? seed : null,
+    tableDigests: objectFreeze(tableDigests),
+    tableLogicalBytes: objectFreeze(tableLogicalBytes),
+    tableRowCounts: objectFreeze(tableRowCounts),
+    totalLoadedLogicalBytes,
+    totalLoadedRows,
+    verificationMethod: 'streaming-incremental-sha256-v3',
+  });
+}
+
+function buildChunkEventHook(onEventInserted, insertSpec) {
+  if (!onEventInserted || !insertSpec.stageName) return null;
+  return (r) => onEventInserted(insertSpec.stageName, r[insertSpec.entityIdField], r);
+}
+
+async function loadSingleStreamingChunk(ctx, chunk) {
+  const rows = Array.isArray(chunk?.rows) ? chunk.rows : [];
+  if (rows.length === 0) return;
+  const sqlTable = resolveChunkSqlTable(chunk);
+  const insertSpec = STREAMING_INSERT_SPECS_BY_SQL_TABLE[sqlTable];
+  const readbackSpec = STREAMING_SPEC_BY_SQL_TABLE[sqlTable];
+  if (!ctx.observedProfileId && chunk.profileId) ctx.observedProfileId = chunk.profileId;
+
+  await insertBatchedScenarioBRows(
+    ctx.executeSql, ctx.param, insertSpec.insertSql, rows, insertSpec.toVals,
+    buildChunkEventHook(ctx.onEventInserted, insertSpec),
+  );
+  const chunkBytes = hashInsertedChunkRows(rows, readbackSpec, ctx.hashers[sqlTable]);
+  ctx.tableLogicalBytes[sqlTable] += chunkBytes;
+  ctx.tableRowCounts[sqlTable] += rows.length;
+  ctx.totalLoadedLogicalBytes += chunkBytes;
+  ctx.totalLoadedRows += rows.length;
+  ctx.chunksProcessed += 1;
+  if (ctx.onChunkLoaded) {
+    await ctx.onChunkLoaded({
+      chunksProcessed: ctx.chunksProcessed,
+      sqlTable,
+      totalLoadedRows: ctx.totalLoadedRows,
+    });
+  }
+}
+
+export async function populateScenarioBSqlTablesStreaming(
+  executeSql, chunkStream, options = {},
+) {
+  if (typeof executeSql !== 'function') throw new Error('executeSql function is required');
+  await applyStreamingDdlStatements(executeSql, options);
+  const {hashers, tableLogicalBytes, tableRowCounts} = initStreamingTableTrackers();
+  const ctx = {
+    chunksProcessed: 0,
+    executeSql,
+    hashers,
+    observedProfileId: options.profileId || null,
+    onChunkLoaded: typeof options.onChunkLoaded === 'function' ? options.onChunkLoaded : null,
+    onEventInserted: typeof options.onEventInserted === 'function' ? options.onEventInserted : null,
+    param: (idx) => (options.dialect === 'mysql' || options.dialect === 'sqlite' ? '?' : `$${idx}`),
+    tableLogicalBytes,
+    tableRowCounts,
+    totalLoadedLogicalBytes: 0,
+    totalLoadedRows: 0,
+  };
+  for await (const chunk of chunkStream) {
+    await loadSingleStreamingChunk(ctx, chunk);
+  }
+  await installStreamingServerProcedures(executeSql, options);
+  return finalizeStreamingLoadSummary({
+    chunksProcessed: ctx.chunksProcessed,
+    hashers,
+    observedProfileId: ctx.observedProfileId,
+    seed: options.seed,
+    tableLogicalBytes,
+    tableRowCounts,
+    totalLoadedLogicalBytes: ctx.totalLoadedLogicalBytes,
+    totalLoadedRows: ctx.totalLoadedRows,
+  });
+}
+
+function formatOrderByClause(pkCols, isPg) {
+  const suffix = isPg ? ' COLLATE "C" ASC' : ' ASC';
+  return arrayMap(pkCols, (col) => `${col}${suffix}`).join(', ');
+}
+
+function buildPgKeysetWhere(pkCols, lastCursor) {
+  if (pkCols.length === 1) {
+    return {
+      params: [lastCursor[0]],
+      whereSql: `${pkCols[0]} COLLATE "C" > $1 COLLATE "C"`,
+    };
+  }
+  return {
+    params: [lastCursor[0], lastCursor[1]],
+    whereSql:
+      `(${pkCols[0]} COLLATE "C", ${pkCols[1]} COLLATE "C") > ` +
+      '($1 COLLATE "C", $2 COLLATE "C")',
+  };
+}
+
+function buildBinaryKeysetWhere(pkCols, dialect, lastCursor) {
+  const isPositional = dialect === 'lagrange';
+  if (pkCols.length === 1) {
+    return {
+      params: [lastCursor[0]],
+      whereSql: `${pkCols[0]} > ${isPositional ? '$1' : '?'}`,
+    };
+  }
+  const p1 = isPositional ? '$1' : '?';
+  const p2 = isPositional ? '$2' : '?';
+  const p3 = isPositional ? '$3' : '?';
+  return {
+    params: [lastCursor[0], lastCursor[0], lastCursor[1]],
+    whereSql: `(${pkCols[0]} > ${p1}) OR (${pkCols[0]} = ${p2} AND ${pkCols[1]} > ${p3})`,
+  };
+}
+
+function buildKeysetReadbackQuery(spec, dialect, pageSize, lastCursor) {
+  const colList = arrayMap(spec.columns, ([col]) => col).join(', ');
+  const isPg = dialect === 'pg';
+  const pkCols = spec.pkCols || [spec.pkCol];
+  const orderBy = formatOrderByClause(pkCols, isPg);
+  if (lastCursor === null) {
+    return {
+      params: [],
+      sql: `SELECT ${colList} FROM ${spec.sqlTable} ORDER BY ${orderBy} LIMIT ${pageSize}`,
+    };
+  }
+  const predicate = isPg ?
+    buildPgKeysetWhere(pkCols, lastCursor) :
+    buildBinaryKeysetWhere(pkCols, dialect, lastCursor);
+  return {
+    params: predicate.params,
+    sql:
+      `SELECT ${colList} FROM ${spec.sqlTable} ` +
+      `WHERE ${predicate.whereSql} ORDER BY ${orderBy} LIMIT ${pageSize}`,
+  };
+}
+
+function compareCursorAsc(left, right) {
+  for (let i = 0; i < left.length; i += 1) {
+    const diff = compareAsc(left[i], right[i]);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function extractRowCursor(normalizedRow, spec) {
+  const pkCols = spec.pkCols || [spec.pkCol];
+  return arrayMap(pkCols, (col) => normalizedRow[col]);
+}
+
+function checkEventRowChecksum(spec, normalizedRow, corruptedRowsSample) {
+  if (!spec.isEventTable) return true;
+  const expectedChecksum = computeV2PayloadChecksumBps(normalizedRow.event_payload);
+  if (Number(normalizedRow.payload_checksum) === expectedChecksum) return true;
+  if (corruptedRowsSample.length < 10) {
+    corruptedRowsSample.push(objectFreeze({
+      expectedChecksum,
+      observedChecksum: Number(normalizedRow.payload_checksum),
+      pk: normalizedRow[spec.pkCol],
+      table: spec.sqlTable,
+    }));
+  }
+  return false;
+}
+
+function assertAscendingKeysetCursor(sqlTable, lastCursor, cursor) {
+  if (lastCursor !== null && compareCursorAsc(lastCursor, cursor) >= 0) {
+    throw createTypedError(
+      'SCENARIO_B_STREAMING_READBACK_ORDER_VIOLATION',
+      `Non-ascending keyset pagination on ${sqlTable}: ` +
+        `"${lastCursor.join('|')}" -> "${cursor.join('|')}"`,
+    );
+  }
+}
+
+function processStreamingReadbackPage(rows, spec, state, verifyRowChecksums) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const norm = normalizeRowForStreamingDigest(rows[i], spec, false);
+    const cursor = extractRowCursor(norm, spec);
+    assertAscendingKeysetCursor(spec.sqlTable, state.lastCursor, cursor);
+    if (verifyRowChecksums && !checkEventRowChecksum(spec, norm, state.corruptedRowsSample)) {
+      state.corruptedRowCount += 1;
+    }
+    state.hasher.update(`${JSON.stringify(norm)}\n`);
+    state.rowCount += 1;
+    state.logicalBytes += spec.isEventTable ? Number(norm.byte_size || 64) : 64;
+    state.lastCursor = cursor;
+  }
+}
+
+async function scanSingleTableStreaming(executeSql, spec, options) {
+  const {dialect, pageSize, verifyRowChecksums} = options;
+  const state = {
+    corruptedRowCount: 0,
+    corruptedRowsSample: [],
+    hasher: createHash('sha256'),
+    lastCursor: null,
+    logicalBytes: 0,
+    pagesRead: 0,
+    rowCount: 0,
+  };
+
+  for (;;) {
+    const query = buildKeysetReadbackQuery(spec, dialect, pageSize, state.lastCursor);
+    const rows = extractRowsArray(await executeSql(query.sql, query.params));
+    if (rows.length === 0) break;
+    state.pagesRead += 1;
+    processStreamingReadbackPage(rows, spec, state, verifyRowChecksums);
+    if (rows.length < pageSize) break;
+  }
+
+  return {
+    corruptedRowCount: state.corruptedRowCount,
+    corruptedRowsSample: state.corruptedRowsSample,
+    digest: state.hasher.digest('hex'),
+    logicalBytes: state.logicalBytes,
+    pagesRead: state.pagesRead,
+    rowCount: state.rowCount,
+  };
+}
+
+function appendSingleTableMismatchReasons(
+  mismatchReasons, sqlTable, expectedVerification, observed,
+) {
+  const expCount = expectedVerification.tableRowCounts?.[sqlTable];
+  const obsCount = observed.tableRowCounts[sqlTable];
+  if (obsCount !== expCount) {
+    mismatchReasons.push(`${sqlTable}:rowCount(expected=${expCount},observed=${obsCount})`);
+  }
+  const expBytes = expectedVerification.tableLogicalBytes?.[sqlTable];
+  const obsBytes = observed.tableLogicalBytes[sqlTable];
+  if (expectedVerification.tableLogicalBytes && obsBytes !== expBytes) {
+    mismatchReasons.push(`${sqlTable}:logicalBytes(expected=${expBytes},observed=${obsBytes})`);
+  }
+  if (observed.tableDigests[sqlTable] !== expectedVerification.tableDigests?.[sqlTable]) {
+    mismatchReasons.push(`${sqlTable}:sha256_mismatch`);
+  }
+}
+
+function collectStreamingVerificationMismatches({
+  corruptedRowCount,
+  expectedVerification,
+  observedDatasetDigest,
+  observedTableDigests,
+  observedTableLogicalBytes,
+  observedTableRowCounts,
+}) {
+  const mismatchReasons = [];
+  const observed = {
+    tableDigests: observedTableDigests,
+    tableLogicalBytes: observedTableLogicalBytes,
+    tableRowCounts: observedTableRowCounts,
+  };
+  for (let i = 0; i < STREAMING_TABLE_READBACK_SPECS.length; i += 1) {
+    appendSingleTableMismatchReasons(
+      mismatchReasons, STREAMING_TABLE_READBACK_SPECS[i].sqlTable, expectedVerification, observed,
+    );
+  }
+  if (observedDatasetDigest !== expectedVerification.datasetDigest) {
+    mismatchReasons.push('datasetDigest:mismatch');
+  }
+  if (corruptedRowCount > 0) {
+    mismatchReasons.push(`payloadChecksum:corrupted_rows=${corruptedRowCount}`);
+  }
+  return objectFreeze(mismatchReasons);
+}
+
+function appendCorruptedSamples(target, source) {
+  for (let j = 0; j < source.length && target.length < 10; j += 1) {
+    target.push(source[j]);
+  }
+}
+
+function resolveStreamingReadbackOptions(executeSql, expectedVerification, options) {
+  if (typeof executeSql !== 'function') throw new Error('executeSql function is required');
+  if (!expectedVerification?.datasetDigest) {
+    throw new Error('expectedVerification with datasetDigest is required');
+  }
+  const pageSize = Number.isInteger(options.pageSize) && options.pageSize > 0 ?
+    options.pageSize : 1000;
+  return {
+    dialect: options.dialect || 'pg',
+    pageSize,
+    verifyRowChecksums: options.verifyRowChecksums !== false,
+  };
+}
+
+export async function verifyObservedDatasetSnapshotStreaming(
+  executeSql, expectedVerification, options = {},
+) {
+  const scanOpts = resolveStreamingReadbackOptions(executeSql, expectedVerification, options);
+  const observedTableRowCounts = {};
+  const observedTableLogicalBytes = {};
+  const observedTableDigests = {};
+  const pagesReadByTable = {};
+  let totalObservedRows = 0;
+  let totalObservedLogicalBytes = 0;
+  let corruptedRowCount = 0;
+  const corruptedRowsSample = [];
+
+  for (let i = 0; i < STREAMING_TABLE_READBACK_SPECS.length; i += 1) {
+    const spec = STREAMING_TABLE_READBACK_SPECS[i];
+    const tableOut = await scanSingleTableStreaming(executeSql, spec, scanOpts);
+    observedTableRowCounts[spec.sqlTable] = tableOut.rowCount;
+    observedTableLogicalBytes[spec.sqlTable] = tableOut.logicalBytes;
+    observedTableDigests[spec.sqlTable] = tableOut.digest;
+    pagesReadByTable[spec.sqlTable] = tableOut.pagesRead;
+    totalObservedRows += tableOut.rowCount;
+    totalObservedLogicalBytes += tableOut.logicalBytes;
+    corruptedRowCount += tableOut.corruptedRowCount;
+    appendCorruptedSamples(corruptedRowsSample, tableOut.corruptedRowsSample);
+  }
+
+  const observedDatasetDigest = computeStreamingDatasetDigest({
+    profileId: expectedVerification.profileId,
+    seed: expectedVerification.seed,
+    tableDigests: observedTableDigests,
+    tableLogicalBytes: observedTableLogicalBytes,
+    tableRowCounts: observedTableRowCounts,
+  });
+  const mismatchReasons = collectStreamingVerificationMismatches({
+    corruptedRowCount, expectedVerification, observedDatasetDigest,
+    observedTableDigests, observedTableLogicalBytes, observedTableRowCounts,
+  });
+  return objectFreeze({
+    checksumSource: 'observed-storage-readback',
+    corruptedRowCount,
+    corruptedRowsSample: objectFreeze(corruptedRowsSample),
+    expectedDatasetDigest: expectedVerification.datasetDigest,
+    expectedTableDigests: expectedVerification.tableDigests,
+    expectedTableLogicalBytes: expectedVerification.tableLogicalBytes || null,
+    expectedTableRowCounts: expectedVerification.tableRowCounts,
+    method: 'scenario-b-streaming-keyset-incremental-sha256',
+    mismatchReasons,
+    observedDatasetDigest,
+    observedTableDigests: objectFreeze(observedTableDigests),
+    observedTableLogicalBytes: objectFreeze(observedTableLogicalBytes),
+    observedTableRowCounts: objectFreeze(observedTableRowCounts),
+    pageSize: scanOpts.pageSize,
+    pagesReadByTable: objectFreeze(pagesReadByTable),
+    status: mismatchReasons.length === 0 ?
+      OLTP_DATASET_VERIFICATION_STATUS.VERIFIED : OLTP_DATASET_VERIFICATION_STATUS.MISMATCH,
+    totalObservedLogicalBytes,
+    totalObservedRows,
   });
 }

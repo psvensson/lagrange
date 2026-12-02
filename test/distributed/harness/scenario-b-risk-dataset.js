@@ -4,12 +4,15 @@ import {
   SCENARIO_B_V2_GRAPH_SHAPE_LADDER,
   SCENARIO_B_V2_INVESTIGATION_PROFILE,
   SCENARIO_B_V2_WORKLOAD_MANIFEST,
+  SCENARIO_B_V3_REALIZED_PROFILE,
   SCENARIO_B_WORKLOAD_VERSION,
   V2_FORBIDDEN_CALLER_FIELDS,
   createScenarioBRiskDatasetChunkStream,
+  createStreamingScenarioBV3Dataset,
   generateScenarioBV2RiskDataset,
   getScenarioBV2ProfileConfig,
   isScenarioBV2ProfileId,
+  isScenarioBV3ProfileId,
   resolveV2CandidateAccounts,
 } from './scenario-b-dynamic-investigation-dataset.js';
 
@@ -29,7 +32,9 @@ const SCENARIO_B_DATA_PROFILE = objectFreeze({
   HEAVY_CORRELATION: 'heavy-correlation',
   HEAVY_WORKING_SET: 'heavy-working-set',
   B0_SMOKE: SCENARIO_B_V2_INVESTIGATION_PROFILE.B0_SMOKE,
+  B0_LAB_PARTITIONED_V3: SCENARIO_B_V3_REALIZED_PROFILE.B0_LAB_PARTITIONED_V3,
   B1_PRIMARY: SCENARIO_B_V2_INVESTIGATION_PROFILE.B1_PRIMARY,
+  B1_PRIMARY_V3: SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3,
   B2_LARGE: SCENARIO_B_V2_INVESTIGATION_PROFILE.B2_LARGE,
   B3_EXTENDED: SCENARIO_B_V2_INVESTIGATION_PROFILE.B3_EXTENDED,
 });
@@ -440,9 +445,9 @@ function generateScenarioBRiskDataset(options = {}) {
   });
 }
 
-function resolveCandidateAccounts(dataset, rawShape) {
+function resolveCandidateAccounts(dataset, rawShape, desiredCount) {
   if (dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION) {
-    return resolveV2CandidateAccounts(dataset, rawShape);
+    return resolveV2CandidateAccounts(dataset, rawShape, desiredCount);
   }
   if (!rawShape || rawShape === 'aggregate-mix' || rawShape === 'main' || rawShape === 'smoke') {
     return dataset.tables.accounts;
@@ -681,7 +686,9 @@ function buildScenarioBWorkloadPlan(options = {}) {
   const rawShape = typeof options.targetGraphShape === 'string' ?
     stringTrim(options.targetGraphShape) : '';
 
-  const candidateAccounts = resolveCandidateAccounts(dataset, rawShape);
+  const candidateAccounts = resolveCandidateAccounts(
+    dataset, rawShape, Math.max(requestCount, warmupCount),
+  );
   const {requests, productRequests, harnessExpectations} = buildPlanRequests(
     candidateAccounts, requestCount, workers, dataset,
   );
@@ -728,8 +735,10 @@ export {
   assertScenarioBProductRequestClean,
   buildScenarioBWorkloadPlan,
   createScenarioBRiskDatasetChunkStream,
+  createStreamingScenarioBV3Dataset,
   generateScenarioBRiskDataset,
   getScenarioBProfileConfig,
   isScenarioBV2ProfileId,
+  isScenarioBV3ProfileId,
   toScenarioBProductRequestPayload,
 };
