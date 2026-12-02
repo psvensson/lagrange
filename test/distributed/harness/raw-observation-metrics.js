@@ -1075,14 +1075,31 @@ function extractArmIdentitySummary(first) {
   };
 }
 
+function isScenarioBArmRun(run) {
+  if (run?.scenario === 'scenarioB' || run?.subkind === 'scenarioB') return true;
+  return !run?.scenario && Boolean(run?.correctness?.scenarioBVerification);
+}
+
+function checkArmCorrectnessIssue(run) {
+  const corr = run ? run.correctness : null;
+  if (isScenarioBArmRun(run)) {
+    return corr?.scenarioBVerification?.status === VERIFIED_STATUS ?
+      null :
+      'arm_scenario_b_verification_not_verified';
+  }
+  return corr?.semanticGate?.status === 'passed' ?
+    null :
+    'arm_semantic_gate_not_passed';
+}
+
 function checkSingleArmRunOutcomes(run) {
   const obs = run ? run.observations : null;
   const acct = obs ? obs.accounting : null;
-  const gate = run && run.correctness ? run.correctness.semanticGate : null;
   const issues = [];
-  if (!obs || obs.runStatus !== 'completed') issues.push('arm_run_not_completed');
+  if (!obs || obs.runStatus !== COMPLETED_STATUS) issues.push('arm_run_not_completed');
   if (!acct || !(acct.committed > 0)) issues.push('arm_run_product_failure');
-  if (!gate || gate.status !== 'passed') issues.push('arm_semantic_gate_not_passed');
+  const correctnessIssue = checkArmCorrectnessIssue(run);
+  if (correctnessIssue) issues.push(correctnessIssue);
   return issues;
 }
 

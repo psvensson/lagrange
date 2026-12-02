@@ -86,6 +86,18 @@ import {createRequestCellRoutingSurface} from
 const LOCAL_STR_BOOTSTRAPAPI = 'BootstrapAPI';
 const LOCAL_STR_FUNCTION = 'function';
 
+function resolvePositiveIntegerOption(value, defaultValue) {
+  return Number.isFinite(value) && value > 0 ?
+    Math.floor(value) :
+    defaultValue;
+}
+
+function resolveMinimumOneIntegerOption(value, defaultValue) {
+  return Number.isFinite(value) ?
+    Math.max(1, Math.floor(value)) :
+    defaultValue;
+}
+
 /**
  * Bootstrap response strategies.
  */
@@ -159,37 +171,34 @@ class BootstrapAPI {
       }).controlPlaneSystemTableGateway;
     this.authoritativeControlPlaneView =
       options.authoritativeControlPlaneView || null;
-    this.maxConcurrentBootstrapRequests =
-      Number.isFinite(options.maxConcurrentBootstrapRequests) &&
-        options.maxConcurrentBootstrapRequests > 0 ?
-        Math.floor(options.maxConcurrentBootstrapRequests) :
-        BOOTSTRAP_API_DEFAULT.MAX_CONCURRENT_BOOTSTRAP_REQUESTS;
-    this.bootstrapAdmissionRetryAfterMs =
-      Number.isFinite(options.bootstrapAdmissionRetryAfterMs) &&
-        options.bootstrapAdmissionRetryAfterMs > 0 ?
-        Math.floor(options.bootstrapAdmissionRetryAfterMs) :
-        BOOTSTRAP_API_DEFAULT.BOOTSTRAP_ADMISSION_RETRY_AFTER_MS;
-    this.bootstrapAdmissionLeaseMs =
-      Number.isFinite(options.bootstrapAdmissionLeaseMs) &&
-        options.bootstrapAdmissionLeaseMs > 0 ?
-        Math.floor(options.bootstrapAdmissionLeaseMs) :
-        BOOTSTRAP_API_DEFAULT.BOOTSTRAP_ADMISSION_LEASE_MS;
-    this.bootstrapRequestExecutionBudgetMs =
-      Number.isFinite(options.bootstrapRequestExecutionBudgetMs) &&
-        options.bootstrapRequestExecutionBudgetMs > 0 ?
-        Math.floor(options.bootstrapRequestExecutionBudgetMs) :
-        BOOTSTRAP_API_DEFAULT.BOOTSTRAP_REQUEST_EXECUTION_BUDGET_MS;
+    this.maxConcurrentBootstrapRequests = resolvePositiveIntegerOption(
+      options.maxConcurrentBootstrapRequests,
+      BOOTSTRAP_API_DEFAULT.MAX_CONCURRENT_BOOTSTRAP_REQUESTS,
+    );
+    this.bootstrapAdmissionRetryAfterMs = resolvePositiveIntegerOption(
+      options.bootstrapAdmissionRetryAfterMs,
+      BOOTSTRAP_API_DEFAULT.BOOTSTRAP_ADMISSION_RETRY_AFTER_MS,
+    );
+    this.bootstrapAdmissionLeaseMs = resolvePositiveIntegerOption(
+      options.bootstrapAdmissionLeaseMs,
+      BOOTSTRAP_API_DEFAULT.BOOTSTRAP_ADMISSION_LEASE_MS,
+    );
+    this.bootstrapRequestExecutionBudgetMs = resolvePositiveIntegerOption(
+      options.bootstrapRequestExecutionBudgetMs,
+      BOOTSTRAP_API_DEFAULT.BOOTSTRAP_REQUEST_EXECUTION_BUDGET_MS,
+    );
     this.inFlightBootstrapRequestCount = 0;
     this.bootstrapAdmissionLeases = new Map();
     this.bootstrapAdmissionPeerHints = new Map();
     this.bootstrapAdmissionSequence = 0;
-    this.moveReplicaAssignmentLeaseMs = Number.isFinite(options.moveReplicaAssignmentLeaseMs) ?
-      Math.max(1, Math.floor(options.moveReplicaAssignmentLeaseMs)) :
-      BOOTSTRAP_API_DEFAULT.MOVE_REPLICA_ASSIGNMENT_LEASE_MS;
-    this.moveReplicaAssignmentSweepIntervalMs =
-      Number.isFinite(options.moveReplicaAssignmentSweepIntervalMs) ?
-        Math.max(1, Math.floor(options.moveReplicaAssignmentSweepIntervalMs)) :
-        BOOTSTRAP_API_DEFAULT.MOVE_REPLICA_ASSIGNMENT_SWEEP_INTERVAL_MS;
+    this.moveReplicaAssignmentLeaseMs = resolveMinimumOneIntegerOption(
+      options.moveReplicaAssignmentLeaseMs,
+      BOOTSTRAP_API_DEFAULT.MOVE_REPLICA_ASSIGNMENT_LEASE_MS,
+    );
+    this.moveReplicaAssignmentSweepIntervalMs = resolveMinimumOneIntegerOption(
+      options.moveReplicaAssignmentSweepIntervalMs,
+      BOOTSTRAP_API_DEFAULT.MOVE_REPLICA_ASSIGNMENT_SWEEP_INTERVAL_MS,
+    );
     this.ownsMoveReplicaAssignmentLifecycle =
       typeof options.ownsMoveReplicaAssignmentLifecycle === 'boolean' ?
         options.ownsMoveReplicaAssignmentLifecycle :

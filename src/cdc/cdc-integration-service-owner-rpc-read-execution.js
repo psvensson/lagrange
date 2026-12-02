@@ -403,6 +403,15 @@ function buildOwnerRpcReadResult({
   };
 }
 
+function shouldPreferLeaderForOwnerRpcRead(readAuthority) {
+  return readAuthority.leaderMode !== CONTROL_PLANE_READ_LEADER_MODE.ANY ||
+    readAuthority.authoritativeReadMode ===
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+        .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC ?
+    true :
+    AUTHORITATIVE_OWNER_RPC_READ_PREFER_LEADER;
+}
+
 async function executeAuthoritativeOwnerRpcRead(
   service,
   tableName,
@@ -464,12 +473,7 @@ async function executeAuthoritativeOwnerRpcRead(
   // a success without the serving replica's current leader witness. The routing
   // readiness dimension remains CONTROL_PLANE_RECOVERY_ELIGIBLE, so a
   // recovery-pending leader can still serve the readiness-owned interaction.
-  const preferLeader =
-    readAuthority.leaderMode !== CONTROL_PLANE_READ_LEADER_MODE.ANY ||
-    readAuthority.authoritativeReadMode ===
-      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
-        .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC ?
-      true : AUTHORITATIVE_OWNER_RPC_READ_PREFER_LEADER;
+  const preferLeader = shouldPreferLeaderForOwnerRpcRead(readAuthority);
 
   const issueOwnerRpcRead = () => issueAuthoritativeReadStage(service,
     CDC_TERMINAL_STAGE.OWNER_RPC_READ,

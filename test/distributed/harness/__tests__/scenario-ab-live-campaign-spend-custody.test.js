@@ -1069,6 +1069,104 @@ test('7. cohort coexistence preserves valid older campaigns, exposes newestAttem
   assert.deepEqual(explicitResult.supersededRunIds, [camp1All[0].runId]);
 });
 
+test('7b. R17 Scenario B cross-arm comparability admits semanticGate: null with verified scenarioBVerification and refuses failed/unverified or spoofed Scenario A runs', () => {
+  const buildScenarioBArmRun = ({
+    campaignId, targetId, repetition, verificationStatus, subkind = 'fan-out',
+  }) => {
+    const run = buildSloCapacityRun({
+      campaignId, targetId, offeredRatePerSec: 20, repetition, latencyMs: 18,
+    });
+    run.scenario = 'scenarioB';
+    run.subkind = subkind;
+    run.correctness = {
+      semanticGate: null,
+      scenarioBVerification: verificationStatus === null ? null : {status: verificationStatus},
+    };
+    return sealFixtureRun(run);
+  };
+
+  // Paired Scenario B capacity cohort with semanticGate: null + verified scenarioBVerification
+  const verifiedRuns = [
+    buildScenarioBArmRun({
+      campaignId: 'camp-sb-ok', targetId: 'lagrange', repetition: 1, verificationStatus: 'verified',
+    }),
+    buildScenarioBArmRun({
+      campaignId: 'camp-sb-ok', targetId: 'lagrange', repetition: 2, verificationStatus: 'verified',
+    }),
+    buildScenarioBArmRun({
+      campaignId: 'camp-sb-ok', targetId: 'tidb-tikv', repetition: 1,
+      verificationStatus: 'verified',
+    }),
+    buildScenarioBArmRun({
+      campaignId: 'camp-sb-ok', targetId: 'tidb-tikv', repetition: 2,
+      verificationStatus: 'verified',
+    }),
+  ];
+  const compOk = verifyCrossArmCohortComparability({
+    campaignId: 'camp-sb-ok',
+    runs: verifiedRuns,
+    expectedTargets: ['lagrange', 'tidb-tikv'],
+  });
+  assert.equal(compOk.comparable, true);
+  assert.deepEqual(compOk.reasons, []);
+
+  // Failed scenarioBVerification on one arm is refused fail-closed
+  const failedRuns = [
+    buildScenarioBArmRun({
+      campaignId: 'camp-sb-fail', targetId: 'lagrange', repetition: 1,
+      verificationStatus: 'verified',
+    }),
+    buildScenarioBArmRun({
+      campaignId: 'camp-sb-fail', targetId: 'tidb-tikv', repetition: 1,
+      verificationStatus: 'failed',
+    }),
+  ];
+  const compFailed = verifyCrossArmCohortComparability({
+    campaignId: 'camp-sb-fail',
+    runs: failedRuns,
+    expectedTargets: ['lagrange', 'tidb-tikv'],
+  });
+  assert.equal(compFailed.comparable, false);
+  assert.ok(arrayIncludes(compFailed.reasons, 'arm_scenario_b_verification_not_verified'));
+
+  // Missing scenarioBVerification on a Scenario B run is also refused
+  const missingVerComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-sb-missing',
+    runs: [
+      buildScenarioBArmRun({
+        campaignId: 'camp-sb-missing', targetId: 'lagrange', repetition: 1,
+        verificationStatus: 'verified',
+      }),
+      buildScenarioBArmRun({
+        campaignId: 'camp-sb-missing', targetId: 'tidb-tikv', repetition: 1,
+        verificationStatus: null,
+      }),
+    ],
+  });
+  assert.equal(missingVerComp.comparable, false);
+  assert.ok(arrayIncludes(missingVerComp.reasons, 'arm_scenario_b_verification_not_verified'));
+
+  // Scenario A run cannot bypass semanticGate by attaching scenarioBVerification
+  const spoofedScenarioA = buildSloCapacityRun({
+    campaignId: 'camp-sa-spoof', targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 1,
+  });
+  spoofedScenarioA.correctness = {
+    semanticGate: null,
+    scenarioBVerification: {status: 'verified'},
+  };
+  const spoofedComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-sa-spoof',
+    runs: [
+      buildSloCapacityRun({
+        campaignId: 'camp-sa-spoof', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1,
+      }),
+      sealFixtureRun(spoofedScenarioA),
+    ],
+  });
+  assert.equal(spoofedComp.comparable, false);
+  assert.ok(arrayIncludes(spoofedComp.reasons, 'arm_semantic_gate_not_passed'));
+});
+
 test('8. A1 shifted-by-one transaction identity fix captures exact tx-1, tx-2, tx-3, tx-4 on one reused PG connection', async () => {
   const registry = createBenchmarkConnectionRegistry();
   let nextTxSeq = 0;

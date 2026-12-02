@@ -88,6 +88,21 @@ async function enlistTransactionSelectParticipants(
   return enlisted.success === true ? null : enlisted;
 }
 
+const ADMISSIBLE_SYSTEM_TABLE_SELECT_READ_MODES = Object.freeze([
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY,
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+    .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC,
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
+]);
+
+function resolveSuppliedSystemTableReadAuthority(queryOptions) {
+  const candidate = queryOptions?.readAuthority;
+  return candidate && Object.isFrozen(candidate) === true &&
+    ADMISSIBLE_SYSTEM_TABLE_SELECT_READ_MODES.includes(
+      candidate.authoritativeReadMode,
+    ) ? candidate : null;
+}
+
 function isRoutableJoinPlan(joinPlan) {
   return Boolean(
     joinPlan &&
@@ -517,17 +532,7 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
     const confirmEmptyLocalReadWithOwnerRpc =
       this.shouldConfirmEmptyAuthoritativeSystemTableRead(tableName, ast);
     const suppliedReadAuthority =
-      queryOptions?.readAuthority &&
-      Object.isFrozen(queryOptions.readAuthority) === true &&
-      (queryOptions.readAuthority.authoritativeReadMode ===
-        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY ||
-        queryOptions.readAuthority.authoritativeReadMode ===
-          CONTROL_PLANE_AUTHORITATIVE_READ_MODE
-            .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC ||
-        queryOptions.readAuthority.authoritativeReadMode ===
-          CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED) ?
-        queryOptions.readAuthority :
-        null;
+      resolveSuppliedSystemTableReadAuthority(queryOptions);
     const readAuthority = suppliedReadAuthority ||
       buildControlPlaneReadAuthority({
         authoritativeReadMode: confirmEmptyLocalReadWithOwnerRpc ?

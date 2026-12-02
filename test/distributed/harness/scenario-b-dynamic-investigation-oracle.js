@@ -1067,23 +1067,12 @@ async function executeBatchedLevelDynamicInvestigation({
 }
 
 export {
-  STAGE_PRIORITY,
   buildObservedPartitionPlacement,
-  buildScenarioBV2DecisionFromInvestigation,
-  classifyV2GraphShape,
-  computeGraphTraceDigest,
-  computeRolledStageDigests,
   evaluateScenarioBDynamicInvestigationOracle,
   evaluateScenarioBV3RequestOracle,
   executeBatchedLevelDynamicInvestigation,
   executeDynamicInvestigationWorkflow,
-  filterStageCandidateLinks,
-  parseLinkToken,
-  parseV2EventPayloadLinks,
-  resolveV2InvestigationBudget,
   runStageRowsScanQuery,
-  shouldV2StagePropagate,
-  sortDiscoveredLinkTokens,
   verifyAndAggregateV2StageRows,
   verifyScenarioBDynamicInvestigationResult,
 };
