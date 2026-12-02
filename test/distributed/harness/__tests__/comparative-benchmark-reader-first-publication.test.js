@@ -191,8 +191,9 @@ const SYNTHETIC_DEFAULTS = Object.freeze({
 });
 
 function buildSyntheticCapacity(cfg) {
-  const isMiss = cfg.capacityBoundKind === CAPACITY_BOUND_KIND.NO_ELIGIBLE_RATE;
-  const sloEligible = isMiss ? null : {
+  const noSlo = cfg.capacityBoundKind === CAPACITY_BOUND_KIND.NO_ELIGIBLE_RATE ||
+    cfg.capacityBoundKind === CAPACITY_BOUND_KIND.SLO_NOT_PREREGISTERED;
+  const sloEligible = noSlo ? null : {
     offeredRatePerSec: cfg.rate,
     observedCommittedPerSec: {
       min: cfg.committedPerSec, max: cfg.committedPerSec, mean: cfg.committedPerSec,
@@ -200,6 +201,8 @@ function buildSyntheticCapacity(cfg) {
     observedMaxP99Ms: cfg.p99,
     observedMaxErrorRate: 0,
   };
+  const sloObj = cfg.capacityBoundKind === CAPACITY_BOUND_KIND.SLO_NOT_PREREGISTERED ?
+    null : {p99Ms: 100, maxErrorRate: 0.01};
   return {
     byRate: [{
       offeredRatePerSec: cfg.rate,
@@ -219,14 +222,15 @@ function buildSyntheticCapacity(cfg) {
     capacityBoundKind: cfg.capacityBoundKind,
     sloEvaluation: {
       ruleId: 'comparative-capacity-slo-sustainability-v1',
-      slo: {p99Ms: 100, maxErrorRate: 0.01},
+      slo: sloObj,
       highestTestedRatePerSec: cfg.rate,
       firstFailingHigherRatePerSec:
         cfg.capacityBoundKind === CAPACITY_BOUND_KIND.BOUNDED_CEILING ? cfg.rate * 2 : null,
       byRate: [{
         offeredRatePerSec: cfg.rate,
-        eligible: !isMiss,
-        reasons: isMiss ? ['p99_exceeds_slo'] : [],
+        eligible: !noSlo,
+        reasons: noSlo ? [cfg.capacityBoundKind === CAPACITY_BOUND_KIND.SLO_NOT_PREREGISTERED ?
+          'slo_not_preregistered' : 'p99_exceeds_slo'] : [],
         observedMaxP99Ms: cfg.p99,
         observedMaxErrorRate: 0,
       }],
@@ -256,7 +260,8 @@ function makeSyntheticCohortEntry(overrides) {
   return {
     targetId: cfg.targetId,
     claimColumn: cfg.claimColumn,
-    cohortKey: `${cfg.campaignId}::${cfg.profileId}`,
+    cohortKey: overrides.cohortKey !== undefined ?
+      overrides.cohortKey : `${cfg.campaignId}::${cfg.profileId}`,
     campaignId: cfg.campaignId,
     profileId: cfg.profileId,
     profileClass: cfg.profileClass,
@@ -283,7 +288,7 @@ function makeSyntheticCohortEntry(overrides) {
     budgetScope: cfg.budgetScope,
     unit: cfg.unit,
     capacity: overrides.capacity === null ? null : buildSyntheticCapacity(cfg),
-    runs: arrayMap(cfg.reps, makeRun),
+    runs: overrides.runs !== undefined ? overrides.runs : arrayMap(cfg.reps, makeRun),
   };
 }
 
@@ -373,7 +378,13 @@ describe('reader-first comparative benchmark publication', () => {
       }
       assert.equal(stringIncludes(svg, campaignId), true);
       assert.equal(stringIncludes(svg, vsTidb.sustainableThroughputRatio.display), true);
+      assert.equal(stringIncludes(svg, '[lower_bound_not_saturated]'), true);
+      assert.equal(stringIncludes(svg, '[Single primary]'), true);
+      assert.equal(stringIncludes(svg, '[HA (RF=3)]'), true);
       assert.equal(stringIncludes(svg, vsTidb.p95LatencyRatio.display), true);
+      assert.equal(stringIncludes(svg, 'stroke:var(--bar-miss-stroke)'), true);
+      assert.equal(stringIncludes(svg, '--bar-miss-stroke:#c2410c'), true);
+      assert.equal(stringIncludes(svg, '--bar-miss-stroke:#f0883e'), true);
       assert.equal(stringIncludes(svg, 'role="img"'), true);
       assert.equal(stringIncludes(svg, 'aria-labelledby="svg-title svg-desc"'), true);
       assert.equal(stringIncludes(svg, '<title id="svg-title">'), true);
@@ -381,11 +392,20 @@ describe('reader-first comparative benchmark publication', () => {
       assert.equal(stringIncludes(svg, 'prefers-color-scheme:dark'), true);
       assert.equal(stringIncludes(setupSvg, 'role="img"'), true);
 
-      // HTML parity: embeds both SVGs and rewrites generated sibling links to .html while keeping contract .md links
+      // HTML parity: embeds both SVGs, dark-mode WCAG status CSS vars, and sibling links
       assert.equal(stringIncludes(html, '<img src="comparative-overview.svg"'), true);
       assert.equal(stringIncludes(html, '<img src="scenario-setup-time-breakdown.svg"'), true);
       assert.equal(stringIncludes(html, 'href="postgresql-comparison-progress.html"'), true);
       assert.equal(stringIncludes(html, 'href="tidb-reference-scenarios.md"'), true);
+      for (const cssToken of [
+        '--st-blocked:#d2a8ff',
+        '--st-invalid:#ff7b72',
+        '--st-unsupported:#a5b4c4',
+        '--st-research:#a5b4c4',
+        '.blocked{color:var(--st-blocked)}',
+      ]) {
+        assert.equal(stringIncludes(html, cssToken), true, `HTML dark-mode CSS includes ${cssToken}`);
+      }
 
       // Recompute passes 100% deterministically
       const recompute = await recomputeComparativeBenchmarks(root);
@@ -499,7 +519,7 @@ describe('reader-first comparative benchmark publication', () => {
       assert.equal(stringIncludes(renderedB.svg, 'camp-scen-b-01'), true);
       assert.equal(stringIncludes(renderedB.svg, '640.0 B/dec'), true);
 
-      // Part C: tail-unqualified p99 (fewer than 200 total samples) & non-measured wire bytes refuse ratio
+      // Part C: tail-unqualified p99 reasons, costBasis mismatch, slo_not_preregistered wording
       const unqualMatrix = buildEmptyBaseMatrix();
       unqualMatrix.headlineContext = {
         latestObservedAt: '2026-12-01T14:00:00.000Z',
@@ -508,21 +528,76 @@ describe('reader-first comparative benchmark publication', () => {
           scenarioA: [],
           scenarioB: [
             makeSyntheticCohortEntry({
-              targetId: 'lagrange', samples: 60,
-              runExtras: {wireBytesSource: 'not-measured', wireBytesPerDecision: 640},
+              targetId: 'lagrange',
+              reps: [1, 2, 3],
+              samples: 80, // total 240 >= 200, but < 100 per run -> run_samples_below_100
+              capacityBoundKind: CAPACITY_BOUND_KIND.SLO_NOT_PREREGISTERED,
+              runExtras: {
+                wireBytesSource: 'not-measured',
+                wireBytesPerDecision: 640,
+                costPerMillionDecisionsUsd: 2.5,
+                costBasis: 'gcp-observed-vm-hours',
+              },
             }),
             makeSyntheticCohortEntry({
-              targetId: 'tidb-tikv', samples: 60,
-              runExtras: {wireBytesSource: 'not-measured', wireBytesPerDecision: 1920},
+              targetId: 'tidb-tikv',
+              reps: [1, 2, 3],
+              samples: 80,
+              capacityBoundKind: CAPACITY_BOUND_KIND.SLO_NOT_PREREGISTERED,
+              runExtras: {
+                wireBytesSource: 'not-measured',
+                wireBytesPerDecision: 1920,
+                costPerMillionDecisionsUsd: 5.0,
+                costBasis: 'lab-power-estimate',
+              },
             }),
           ],
         },
       };
       const vmUnqual = buildComparativeHeadlineViewModel(unqualMatrix);
-      assert.equal(vmUnqual.scenarioB.lagrangeArm.observedAtMatchedRate.p99Qualified, false);
+      const unqualObs = vmUnqual.scenarioB.lagrangeArm.observedAtMatchedRate;
+      assert.equal(unqualObs.p99Qualified, false);
+      assert.equal(unqualObs.p99UnqualifiedReason, 'run_samples_below_100');
       assert.equal(vmUnqual.scenarioB.comparisons[0].p99LatencyRatio.reason, 'p99_tail_unqualified');
       assert.equal(vmUnqual.scenarioB.comparisons[0].wireBytesRatio.reason, 'wire_bytes_not_measured');
-      assert.equal(vmUnqual.scenarioB.comparisons[0].costRatio.reason, 'cost_not_measured');
+      assert.equal(vmUnqual.scenarioB.comparisons[0].costRatio.reason, 'cost_basis_mismatch');
+      assert.equal(vmUnqual.scenarioB.comparisons[0].costRatio.ratio, null);
+      assert.equal(
+        vmUnqual.scenarioB.comparisons[0].sustainableThroughputRatio.reason,
+        'slo_not_preregistered',
+      );
+      const renderedUnqual = await writeComparativeLandingArtifacts({
+        matrix: unqualMatrix,
+        svgPath: path.join(root, 'unqual-overview.svg'),
+        markdownPath: path.join(root, 'unqual-readme.md'),
+        htmlPath: path.join(root, 'unqual-index.html'),
+      });
+      for (const surf of [renderedUnqual.markdown, renderedUnqual.html, renderedUnqual.svg]) {
+        assert.equal(stringIncludes(surf, 'SLO not preregistered'), true);
+        assert.equal(stringIncludes(surf, 'No demonstrated SLO-eligible rate'), false);
+        assert.equal(stringIncludes(surf, 'unqualified (run_samples_below_100)'), true);
+        assert.equal(stringIncludes(surf, 'n<200'), false);
+      }
+
+      // Also verify 1 run x 250 samples (>=200 total, <2 runs) reports fewer_than_2_runs
+      const oneRunMatrix = buildEmptyBaseMatrix();
+      oneRunMatrix.headlineContext = {
+        latestObservedAt: '2026-12-01T14:30:00.000Z',
+        observedHarnessCommits: ['1'.repeat(40)],
+        cohortsByScenario: {
+          scenarioA: [],
+          scenarioB: [
+            makeSyntheticCohortEntry({targetId: 'lagrange', reps: [1], samples: 250}),
+            makeSyntheticCohortEntry({targetId: 'tidb-tikv', reps: [1], samples: 250}),
+          ],
+        },
+      };
+      const vmOneRun = buildComparativeHeadlineViewModel(oneRunMatrix);
+      assert.equal(vmOneRun.scenarioB.lagrangeArm.observedAtMatchedRate.p99Qualified, false);
+      assert.equal(
+        vmOneRun.scenarioB.lagrangeArm.observedAtMatchedRate.p99UnqualifiedReason,
+        'fewer_than_2_runs',
+      );
     });
   });
 
@@ -573,6 +648,21 @@ describe('reader-first comparative benchmark publication', () => {
         {targetId: 'lagrange', observedTargets: ['lagrange'], completeComparable: false,
           crossArmComparability: {comparable: false, reasons: ['insufficient_arms_for_comparison'], observedTargets: ['lagrange']}},
         null],
+      ['null manifestDigest bypass (null === null)',
+        {targetId: 'lagrange', manifestDigest: null},
+        {targetId: 'tidb-tikv', manifestDigest: null}],
+      ['null executionTarget bypass (null === null)',
+        {targetId: 'lagrange', executionTarget: null},
+        {targetId: 'tidb-tikv', executionTarget: null}],
+      ['empty harnessGitCommit bypass',
+        {targetId: 'lagrange', harnessGitCommit: ''},
+        {targetId: 'tidb-tikv', harnessGitCommit: ''}],
+      ['null semanticProfileId bypass (null === null)',
+        {targetId: 'lagrange', semanticProfileId: null},
+        {targetId: 'tidb-tikv', semanticProfileId: null}],
+      ['empty offered rates bypass ([] === [])',
+        {targetId: 'lagrange', runs: []},
+        {targetId: 'tidb-tikv', runs: []}],
     ];
     for (const [label, lagOver, compOver] of incompatibleCases) {
       const m = buildEmptyBaseMatrix();
@@ -592,6 +682,56 @@ describe('reader-first comparative benchmark publication', () => {
       assert.deepEqual(vm.scenarioB.arms, [], `${label}: zero headline arms`);
       assert.equal(vm.scenarioB.comparisons.length, 0, `${label}: zero headline ratios`);
     }
+
+    // Invalidated cohort timestamps are excluded from scope.latestObservedAt
+    const tsMatrix = buildEmptyBaseMatrix();
+    tsMatrix.headlineContext = {
+      latestObservedAt: null,
+      observedHarnessCommits: [],
+      cohortsByScenario: {
+        scenarioA: [],
+        scenarioB: [
+          makeSyntheticCohortEntry({
+            targetId: 'lagrange', campaignId: 'camp-old', startedAt: '2026-11-28T10:00:00.000Z',
+          }),
+          makeSyntheticCohortEntry({
+            targetId: 'tidb-tikv', campaignId: 'camp-old', startedAt: '2026-11-28T10:00:00.000Z',
+          }),
+          makeSyntheticCohortEntry({
+            targetId: 'lagrange',
+            campaignId: 'camp-inv-new',
+            startedAt: '2026-12-01T18:00:00.000Z',
+            cellStatus: CLAIM_CELL_STATUS.INVALID_MEASUREMENT,
+            cellReasons: ['invalidated:inv-99'],
+          }),
+        ],
+      },
+    };
+    const vmTs = buildComparativeHeadlineViewModel(tsMatrix);
+    assert.equal(vmTs.scope.latestObservedAt, '2026-11-28T10:00:00.000Z');
+
+    // Transitive compareCohortTime: missing startedAt sorts before timestamped cohorts regardless of input order
+    const orderA = buildEmptyBaseMatrix();
+    const noTs = makeSyntheticCohortEntry({targetId: 'lagrange', campaignId: 'camp-no-ts', startedAt: null});
+    const early = makeSyntheticCohortEntry({targetId: 'lagrange', campaignId: 'camp-early', startedAt: '2026-11-01T00:00:00.000Z'});
+    const late = makeSyntheticCohortEntry({targetId: 'lagrange', campaignId: 'camp-late', startedAt: '2026-12-01T00:00:00.000Z'});
+    orderA.headlineContext = {
+      latestObservedAt: null, observedHarnessCommits: [],
+      cohortsByScenario: {scenarioA: [], scenarioB: [late, noTs, early]},
+    };
+    const orderB = buildEmptyBaseMatrix();
+    orderB.headlineContext = {
+      latestObservedAt: null, observedHarnessCommits: [],
+      cohortsByScenario: {scenarioA: [], scenarioB: [early, late, noTs]},
+    };
+    const idsA = arrayMap(
+      buildComparativeHeadlineViewModel(orderA).scenarioB.cohorts, (c) => c.campaignId,
+    );
+    const idsB = arrayMap(
+      buildComparativeHeadlineViewModel(orderB).scenarioB.cohorts, (c) => c.campaignId,
+    );
+    assert.deepEqual(idsA, ['camp-no-ts', 'camp-early', 'camp-late']);
+    assert.deepEqual(idsB, ['camp-no-ts', 'camp-early', 'camp-late']);
   });
 
   it('4. cohort coexistence shows newest attempted partial/failed cohort alongside last complete comparable cohort without picking fastest', async () => {
@@ -669,7 +809,8 @@ describe('reader-first comparative benchmark publication', () => {
       }
       assert.equal((await recomputeComparativeBenchmarks(scratch)).ok, true);
 
-      // Also verify direct Wave 1C cell.cohorts ingestion when headlineContext is absent
+      // Single canonical contract: without matrix.headlineContext, even populated cell.cohorts
+      // MUST NOT fall back to a dual-source read.
       const cellOnlyMatrix = structuredClone(before.matrix);
       delete cellOnlyMatrix.headlineContext;
       const lagTarget = arrayFind(cellOnlyMatrix.targets, (t) => t.targetId === 'lagrange');
@@ -699,9 +840,10 @@ describe('reader-first comparative benchmark publication', () => {
         crossArmComparability: directComp,
         cell: tidbCell,
       }];
-      const vmDirect = buildComparativeHeadlineViewModel(cellOnlyMatrix);
-      assert.equal(vmDirect.scenarioA.state, HEADLINE_STATE.LOWER_BOUND);
-      assert.equal(vmDirect.scenarioA.comparisons[0].p95LatencyRatio.display, '2.00x');
+      const vmWithoutContext = buildComparativeHeadlineViewModel(cellOnlyMatrix);
+      assert.equal(vmWithoutContext.scenarioA.state, HEADLINE_STATE.NO_COMPARABLE_COHORT);
+      assert.deepEqual(vmWithoutContext.scenarioA.arms, []);
+      assert.deepEqual(vmWithoutContext.scenarioA.comparisons, []);
       assert.equal(stringIncludes(before.readme, '>= '), true, 'lower_bound renders >= prefix in MD');
       assert.equal(stringIncludes(before.svg, '&gt;= '), true, 'lower_bound renders XML-escaped >= prefix in SVG');
 
@@ -775,5 +917,161 @@ describe('reader-first comparative benchmark publication', () => {
     assert.equal(stringIncludes(svg, 'prefers-color-scheme:dark'), true);
     assert.equal(stringIncludes(setupSvg, 'role="img"'), true);
     assert.equal((await recomputeComparativeBenchmarks(REPO_ROOT)).ok, true);
+  });
+
+  it('7. enforces one cohort-wide matchedRate across 3-arm asymmetric-SLO cohorts and refuses header cost division', async () => {
+    await withTempRoot(async (root) => {
+      const campaignId = 'camp-3arm-asym-slo';
+      const header = {
+        ...buildFixtureHeader({
+          campaignId,
+          targetIds: ['lagrange', 'tidb-tikv', 'pg-single-primary'],
+        }),
+        startedAt: '2026-12-01T18:00:00.000Z',
+        observedCost: {observedCostUsd: 42.5, basis: 'gcp-campaign-total'},
+      };
+      // lagrange passes 20 (20ms) and 50 (40ms);
+      // tidb-tikv passes 20 (10ms), fails 50 (180ms > 100ms p99 SLO);
+      // pg-single-primary passes 20 (5ms) and 50 (80ms).
+      // Cohort-wide mutually SLO-eligible matchedRate MUST be 20/s for EVERY arm and ratio!
+      const runs = [
+        buildSloCapacityRun({campaignId, targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1, latencyMs: 20}),
+        buildSloCapacityRun({campaignId, targetId: 'lagrange', offeredRatePerSec: 20, repetition: 2, latencyMs: 20}),
+        buildSloCapacityRun({campaignId, targetId: 'lagrange', offeredRatePerSec: 50, repetition: 1, latencyMs: 40}),
+        buildSloCapacityRun({campaignId, targetId: 'lagrange', offeredRatePerSec: 50, repetition: 2, latencyMs: 40}),
+        buildSloCapacityRun({campaignId, targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 1, latencyMs: 10}),
+        buildSloCapacityRun({campaignId, targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 2, latencyMs: 10}),
+        buildSloCapacityRun({campaignId, targetId: 'tidb-tikv', offeredRatePerSec: 50, repetition: 1, latencyMs: 180}),
+        buildSloCapacityRun({campaignId, targetId: 'tidb-tikv', offeredRatePerSec: 50, repetition: 2, latencyMs: 180}),
+        buildSloCapacityRun({campaignId, targetId: 'pg-single-primary', offeredRatePerSec: 20, repetition: 1, latencyMs: 5}),
+        buildSloCapacityRun({campaignId, targetId: 'pg-single-primary', offeredRatePerSec: 20, repetition: 2, latencyMs: 5}),
+        buildSloCapacityRun({campaignId, targetId: 'pg-single-primary', offeredRatePerSec: 50, repetition: 1, latencyMs: 80}),
+        buildSloCapacityRun({campaignId, targetId: 'pg-single-primary', offeredRatePerSec: 50, repetition: 2, latencyMs: 80}),
+      ];
+      writeFixtureRoot(root, {rawRecords: [header, ...runs]});
+      await regenerateAllBenchmarkArtifactsFromAdmitted(root);
+
+      const {matrix, readme, html, svg} = readPublishedSurface(root);
+      const vm = buildComparativeHeadlineViewModel(matrix);
+      assert.equal(vm.scenarioA.matchedRatePerSec, 20);
+      for (const arm of vm.scenarioA.arms) {
+        assert.equal(arm.matchedRatePerSec, 20, `${arm.targetId} uses cohort matchedRate 20/s`);
+      }
+      const lagArm = arrayFind(vm.scenarioA.arms, (a) => a.targetId === 'lagrange');
+      const tidbArm = arrayFind(vm.scenarioA.arms, (a) => a.targetId === 'tidb-tikv');
+      const pgArm = arrayFind(vm.scenarioA.arms, (a) => a.targetId === 'pg-single-primary');
+      assert.equal(lagArm.observedAtMatchedRate.p95Ms.median, 20);
+      assert.equal(tidbArm.observedAtMatchedRate.p95Ms.median, 10);
+      assert.equal(pgArm.observedAtMatchedRate.p95Ms.median, 5);
+
+      const vsTidb = arrayFind(vm.scenarioA.comparisons, (c) => c.comparatorTargetId === 'tidb-tikv');
+      const vsPg = arrayFind(vm.scenarioA.comparisons, (c) => c.comparatorTargetId === 'pg-single-primary');
+      assert.equal(vsTidb.matchedRatePerSec, 20);
+      assert.equal(vsPg.matchedRatePerSec, 20);
+      assert.equal(vsTidb.p95LatencyRatio.ratio, 0.5);
+      assert.equal(vsTidb.p95LatencyRatio.display, '0.50x');
+      // 5 / 20 = 0.25x (at cohort matched 20/s), NEVER 80 / 40 = 2.00x (at 50/s)!
+      assert.equal(vsPg.p95LatencyRatio.ratio, 0.25);
+      assert.equal(vsPg.p95LatencyRatio.display, '0.25x');
+      assert.equal(vsPg.costRatio.reason, 'cost_not_measured');
+      for (const surface of [readme, html, svg]) {
+        assert.equal(stringIncludes(surface, '0.25x'), true);
+        assert.equal(stringIncludes(surface, '0.50x'), true);
+        assert.equal(stringIncludes(surface, '2.00x'), false);
+      }
+      assert.equal((await recomputeComparativeBenchmarks(root)).ok, true);
+    });
+  });
+
+  it('8. never silently omits failing comparator arms or secondary Lagrange arms in a cohort', async () => {
+    await withTempRoot(async (root) => {
+      // Part A: failing 3rd comparator arm invalidates the ENTIRE cohort (never silently dropped)
+      const failThird = buildEmptyBaseMatrix();
+      failThird.headlineContext = {
+        latestObservedAt: '2026-12-01T19:00:00.000Z',
+        observedHarnessCommits: ['1'.repeat(40)],
+        cohortsByScenario: {
+          scenarioA: [],
+          scenarioB: [
+            makeSyntheticCohortEntry({
+              targetId: 'lagrange',
+              observedTargets: ['lagrange', 'tidb-tikv', 'pg-single-primary'],
+            }),
+            makeSyntheticCohortEntry({
+              targetId: 'tidb-tikv',
+              observedTargets: ['lagrange', 'tidb-tikv', 'pg-single-primary'],
+            }),
+            makeSyntheticCohortEntry({
+              targetId: 'pg-single-primary',
+              observedTargets: ['lagrange', 'tidb-tikv', 'pg-single-primary'],
+              cellStatus: CLAIM_CELL_STATUS.INVALID_MEASUREMENT,
+              cellReasons: [ADMISSION_REASON.PRODUCT_IDENTITY_MISMATCH],
+            }),
+          ],
+        },
+      };
+      const vmFailThird = buildComparativeHeadlineViewModel(failThird);
+      assert.equal(vmFailThird.scenarioB.state, HEADLINE_STATE.NO_COMPARABLE_COHORT);
+      assert.equal(vmFailThird.scenarioB.cohorts[0].completeComparable, false);
+      assert.deepEqual(vmFailThird.scenarioB.arms, []);
+
+      // Part B: multiple Lagrange arms (lagrange + lagrange-5node-rf3 + tidb-tikv) all valid -> all 3 preserved
+      const multiLag = buildEmptyBaseMatrix();
+      multiLag.headlineContext = {
+        latestObservedAt: '2026-12-01T19:30:00.000Z',
+        observedHarnessCommits: ['1'.repeat(40)],
+        cohortsByScenario: {
+          scenarioA: [],
+          scenarioB: [
+            makeSyntheticCohortEntry({
+              targetId: 'lagrange',
+              committedPerSec: 40,
+              p95: 20,
+              observedTargets: ['lagrange', 'lagrange-5node-rf3', 'tidb-tikv'],
+            }),
+            makeSyntheticCohortEntry({
+              targetId: 'lagrange-5node-rf3',
+              committedPerSec: 80,
+              p95: 10,
+              observedTargets: ['lagrange', 'lagrange-5node-rf3', 'tidb-tikv'],
+            }),
+            makeSyntheticCohortEntry({
+              targetId: 'tidb-tikv',
+              committedPerSec: 20,
+              p95: 40,
+              observedTargets: ['lagrange', 'lagrange-5node-rf3', 'tidb-tikv'],
+            }),
+          ],
+        },
+      };
+      const vmMulti = buildComparativeHeadlineViewModel(multiLag);
+      assert.equal(vmMulti.scenarioB.state, HEADLINE_STATE.BOUNDED_CEILING);
+      assert.equal(vmMulti.scenarioB.arms.length, 3);
+      assert.equal(vmMulti.scenarioB.comparisons.length, 2);
+      const vsLag5 = arrayFind(
+        vmMulti.scenarioB.comparisons, (c) => c.comparatorTargetId === 'lagrange-5node-rf3',
+      );
+      assert.equal(vsLag5.comparable, true);
+      assert.equal(vsLag5.sustainableThroughputRatio.ratio, 0.5);
+      const renderedMulti = await writeComparativeLandingArtifacts({
+        matrix: multiLag,
+        svgPath: path.join(root, 'multi-overview.svg'),
+        markdownPath: path.join(root, 'multi-readme.md'),
+        htmlPath: path.join(root, 'multi-index.html'),
+      });
+      for (const surface of [renderedMulti.markdown, renderedMulti.html, renderedMulti.svg]) {
+        assert.equal(stringIncludes(surface, '5 nodes, RF=3 configured'), true);
+        assert.equal(stringIncludes(surface, '0.50x'), true);
+        assert.equal(stringIncludes(surface, '2.00x'), true);
+      }
+
+      // Part C: failing secondary Lagrange arm invalidates the ENTIRE cohort (never silently ignored)
+      const failLag5 = structuredClone(multiLag);
+      failLag5.headlineContext.cohortsByScenario.scenarioB[1].cellStatus =
+        CLAIM_CELL_STATUS.PRODUCT_FAILURE;
+      const vmFailLag5 = buildComparativeHeadlineViewModel(failLag5);
+      assert.equal(vmFailLag5.scenarioB.state, HEADLINE_STATE.NO_COMPARABLE_COHORT);
+      assert.equal(vmFailLag5.scenarioB.cohorts[0].completeComparable, false);
+    });
   });
 });

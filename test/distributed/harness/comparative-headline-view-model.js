@@ -3,12 +3,16 @@
 // (docs/benchmarks/index.html) and accessible SVG (comparative-overview.svg).
 //
 // Invariants:
+// - Single canonical input contract: matrix.headlineContext.cohortsByScenario
+//   (zero dual-source fallback reads).
 // - Paired/cohort aggregation only within the exact same admitted, complete,
-//   cross-arm comparable cohort (matching campaignId, profileId, executionTarget,
-//   manifestDigest, harnessGitCommit, semanticProfileId, budgetScope, units,
-//   offered rates, and repetitions).
-// - Zero ratios across incompatible cohorts, smoke cells, invalid/withdrawn
-//   cells, single-arm partial campaigns, or unrelated maxima/best repetitions.
+//   cross-arm comparable cohort (requiring non-empty string identity fields,
+//   matching campaignId, profileId, claimColumn, executionTarget, manifestDigest,
+//   harnessGitCommit, semanticProfileId, budgetScope, unit, non-empty offered
+//   rates, and repetitions).
+// - One cohort-wide matchedRate shared across all arms and pairwise comparisons
+//   so displayed latencies and ratios never contradict each other.
+// - Zero silent omission of failing comparator arms or secondary Lagrange arms.
 // - Explicit named states: lower_bound, bounded_ceiling, no_eligible_rate,
 //   slo_not_preregistered, and no_comparable_cohort.
 // - Zero/missing/non-finite denominator -> {ratio: null, status: 'unavailable'}.
@@ -32,6 +36,7 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySome = Function.call.bind(Array.prototype.some);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
+const stringTrim = Function.call.bind(String.prototype.trim);
 const numberIsFinite = Number.isFinite;
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
 const dateParse = Date.parse;
@@ -127,6 +132,10 @@ const PAIR_IDENTITY_FIELDS = Object.freeze([
 
 function orNull(value) {
   return value === undefined ? null : value;
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && stringTrim(value) !== '';
 }
 
 function isPositiveFinite(value) {
@@ -280,7 +289,10 @@ function claimColumnPriority(claimColumn) {
 function compareCohortTime(a, b) {
   const aMs = a.startedAt ? dateParse(a.startedAt) : Number.NaN;
   const bMs = b.startedAt ? dateParse(b.startedAt) : Number.NaN;
-  if (numberIsFinite(aMs) && numberIsFinite(bMs) && aMs !== bMs) return aMs - bMs;
+  const aFinite = numberIsFinite(aMs);
+  const bFinite = numberIsFinite(bMs);
+  if (aFinite !== bFinite) return aFinite ? 1 : -1;
+  if (aFinite && aMs !== bMs) return aMs - bMs;
   if (a.cohortKey !== b.cohortKey) return a.cohortKey < b.cohortKey ? -1 : 1;
   return claimColumnPriority(b.claimColumn) - claimColumnPriority(a.claimColumn);
 }
@@ -303,12 +315,12 @@ function buildNormalizedArmCohort(target, fields, defaultUnit) {
   return {
     targetId: target.targetId,
     label: target.label,
-    claimColumn: fields.claimColumn,
+    claimColumn: orNull(fields.claimColumn),
     availabilityScope: availabilityScopeOf(target.targetId),
     availabilityScopeLabel: availabilityScopeLabelOf(target.targetId),
-    cohortKey: fields.cohortKey,
-    campaignId: fields.campaignId,
-    profileId: fields.profileId,
+    cohortKey: orNull(fields.cohortKey),
+    campaignId: orNull(fields.campaignId),
+    profileId: orNull(fields.profileId),
     profileClass: orNull(fields.profileClass),
     startedAt: orNull(fields.startedAt),
     completeComparable: Boolean(fields.completeComparable),
@@ -320,10 +332,10 @@ function buildNormalizedArmCohort(target, fields, defaultUnit) {
     executionTarget: orNull(fields.executionTarget),
     manifestDigest: orNull(fields.manifestDigest),
     harnessGitCommit: orNull(fields.harnessGitCommit),
-    workloadProfileId: fields.workloadProfileId || fields.profileId || null,
+    workloadProfileId: orNull(fields.workloadProfileId),
     semanticProfileId: orNull(fields.semanticProfileId),
     budgetScope: orNull(fields.budgetScope),
-    unit: fields.unit || defaultUnit,
+    unit: fields.unit === undefined ? defaultUnit : fields.unit,
     rates,
     repsByRate,
     capacity: orNull(fields.capacity),
@@ -331,55 +343,17 @@ function buildNormalizedArmCohort(target, fields, defaultUnit) {
   };
 }
 
-function normalizeArmCohortFromCell(target, claimColumn, rec, unit) {
-  const cell = rec.cell || {};
-  const metrics = cell.metrics || null;
-  const obsId = metrics ? metrics.observedIdentity : null;
-  return buildNormalizedArmCohort(target, {
-    claimColumn,
-    cohortKey: rec.cohortKey,
-    campaignId: rec.campaignId,
-    profileId: rec.profileId,
-    profileClass: rec.profileClass || (metrics ? metrics.profileClass : null),
-    startedAt: rec.startedAt,
-    completeComparable: rec.completeComparable,
-    crossArmComparability: rec.crossArmComparability,
-    cellStatus: cell.status,
-    cellReasons: cell.reasons,
-    evidenceRunIds: cell.evidence ? cell.evidence.runIds : [],
-    observedIdentity: obsId,
-    executionTarget: rec.executionTarget,
-    manifestDigest: rec.manifestDigest,
-    harnessGitCommit: rec.harnessGitCommit || (obsId ? obsId.harnessGitCommit : null),
-    workloadProfileId: rec.workloadProfileId,
-    semanticProfileId: rec.semanticProfileId,
-    budgetScope: rec.budgetScope,
-    unit: rec.unit,
-    capacity: metrics ? metrics.capacity : null,
-    runs: metrics ? metrics.runs : [],
-  }, unit);
-}
-
-function collectScenarioArmCohorts(matrix, scenarioKey, claimColumns, unit) {
+// Single canonical input contract: matrix.headlineContext.cohortsByScenario.
+function collectScenarioArmCohorts(matrix, scenarioKey, unit) {
   const targets = matrix.targets || [];
   const targetsById = new Map(arrayMap(targets, (t) => [t.targetId, t]));
   const ctx = matrix.headlineContext ? matrix.headlineContext.cohortsByScenario : null;
   const ctxRecords = ctx ? ctx[scenarioKey] : null;
-  if (Array.isArray(ctxRecords)) {
-    return arrayFilter(arrayMap(ctxRecords, (entry) => {
-      const target = targetsById.get(entry.targetId);
-      return target ? buildNormalizedArmCohort(target, entry, unit) : null;
-    }), Boolean);
-  }
-  const out = [];
-  for (const target of targets) {
-    for (const col of claimColumns) {
-      const cell = target.claims ? target.claims[col] : null;
-      if (!cell || !Array.isArray(cell.cohorts)) continue;
-      for (const rec of cell.cohorts) out.push(normalizeArmCohortFromCell(target, col, rec, unit));
-    }
-  }
-  return out;
+  if (!Array.isArray(ctxRecords)) return [];
+  return arrayFilter(arrayMap(ctxRecords, (entry) => {
+    const target = targetsById.get(entry.targetId);
+    return target ? buildNormalizedArmCohort(target, entry, unit) : null;
+  }), Boolean);
 }
 
 function hasNonEmptyCapacity(arm) {
@@ -387,8 +361,17 @@ function hasNonEmptyCapacity(arm) {
     arm.capacity.byRate.length > 0);
 }
 
+function collectMissingArmIdentityFields(arm) {
+  const missing = [];
+  for (const [field] of PAIR_IDENTITY_FIELDS) {
+    if (!isNonEmptyString(arm[field])) missing.push(`missing_${field}`);
+  }
+  if (arm.rates.length === 0) missing.push('missing_offered_rates');
+  return missing;
+}
+
 function checkArmAdmissionEligibility(arm) {
-  const reasons = [];
+  const reasons = collectMissingArmIdentityFields(arm);
   if (arm.cellStatus !== CLAIM_CELL_STATUS.VALID_OBSERVED) {
     reasons.push(`arm_status_${arm.cellStatus}`);
   }
@@ -408,12 +391,18 @@ function checkArmAdmissionEligibility(arm) {
 function checkPairIdentityMismatches(lagrangeArm, compArm) {
   const reasons = [];
   for (const [field, reason] of PAIR_IDENTITY_FIELDS) {
-    if (lagrangeArm[field] !== compArm[field]) reasons.push(reason);
+    if (!isNonEmptyString(lagrangeArm[field]) || !isNonEmptyString(compArm[field])) {
+      reasons.push(`missing_${field}`);
+    } else if (lagrangeArm[field] !== compArm[field]) {
+      reasons.push(reason);
+    }
   }
   if (jsonStringify(lagrangeArm.budgetScope) !== jsonStringify(compArm.budgetScope)) {
     reasons.push('budget_mismatch');
   }
-  if (jsonStringify(lagrangeArm.rates) !== jsonStringify(compArm.rates) ||
+  if (lagrangeArm.rates.length === 0 || compArm.rates.length === 0) {
+    reasons.push('missing_offered_rates');
+  } else if (jsonStringify(lagrangeArm.rates) !== jsonStringify(compArm.rates) ||
       jsonStringify(lagrangeArm.repsByRate) !== jsonStringify(compArm.repsByRate)) {
     reasons.push('offered_rate_or_repetition_mismatch');
   }
@@ -439,16 +428,16 @@ function checkPairwiseArmCompatibility(lagrangeArm, compArm) {
   return [...new Set(reasons)].sort();
 }
 
-function isTailQualifiedAtRate(runs) {
-  if (!Array.isArray(runs) || runs.length < 2) return false;
+function tailUnqualifiedReason(runs) {
+  if (!Array.isArray(runs) || runs.length < 2) return 'fewer_than_2_runs';
   let totalSamples = 0;
   for (const run of runs) {
     const lat = run.latencyMs;
-    if (!lat || !numberIsFinite(lat.p99)) return false;
-    if ((lat.samples || 0) < TAIL_QUALIFIED_MIN_RUN_SAMPLES) return false;
+    if (!lat || !numberIsFinite(lat.p99)) return 'missing_p99';
+    if ((lat.samples || 0) < TAIL_QUALIFIED_MIN_RUN_SAMPLES) return 'run_samples_below_100';
     totalSamples += lat.samples;
   }
-  return totalSamples >= TAIL_QUALIFIED_MIN_TOTAL_SAMPLES;
+  return totalSamples < TAIL_QUALIFIED_MIN_TOTAL_SAMPLES ? 'total_samples_below_200' : null;
 }
 
 function sumRunField(runs, getter) {
@@ -468,12 +457,20 @@ function isMeasuredWireBytesRun(run) {
 
 function isMeasuredCostRun(run) {
   return typeof run.costPerMillionDecisionsUsd === 'number' &&
-    numberIsFinite(run.costPerMillionDecisionsUsd);
+    numberIsFinite(run.costPerMillionDecisionsUsd) &&
+    isNonEmptyString(run.costBasis) &&
+    run.costBasis !== 'not-measured';
+}
+
+function resolveUniformCostBasis(runs) {
+  if (runs.length === 0 || !arrayEvery(runs, isMeasuredCostRun)) return null;
+  const basis = runs[0].costBasis;
+  return arrayEvery(runs, (r) => r.costBasis === basis) ? basis : null;
 }
 
 function summarizeScenarioBTelemetryAtRate(runs, committedTotal) {
   const allWire = runs.length > 0 && arrayEvery(runs, isMeasuredWireBytesRun);
-  const allCost = runs.length > 0 && arrayEvery(runs, isMeasuredCostRun);
+  const costBasis = resolveUniformCostBasis(runs);
   const parallelismVals = finiteNumbers(arrayMap(runs, (r) => r.observedMaxParallelism));
   return {
     wireBytesPerDecision: allWire ? summarizePairedDistribution(
@@ -481,11 +478,11 @@ function summarizeScenarioBTelemetryAtRate(runs, committedTotal) {
       {unit: 'B/decision', nRuns: runs.length, committedTotal},
     ) : null,
     wireBytesSource: allWire ? 'measured-transport-counters' : 'not-measured',
-    costPerMillionDecisionsUsd: allCost ? summarizePairedDistribution(
+    costPerMillionDecisionsUsd: costBasis ? summarizePairedDistribution(
       arrayMap(runs, (r) => r.costPerMillionDecisionsUsd),
       {unit: 'USD/1M decisions', nRuns: runs.length, committedTotal},
     ) : null,
-    costBasis: allCost ? (runs[0].costBasis || 'observed') : 'not-measured',
+    costBasis: costBasis || 'not-measured',
     observedMaxParallelism: parallelismVals.length > 0 ? Math.max(...parallelismVals) : null,
     overlappingExecutionProven: runs.length > 0 &&
       arrayEvery(runs, (r) => r.overlappingExecutionProven === true),
@@ -522,7 +519,8 @@ function maxFiniteOrNull(values, digits = METRIC_DIGITS) {
 }
 
 function summarizeRateLatencyBlock(rateRuns, baseMeta, sloBucket) {
-  const p99Qualified = isTailQualifiedAtRate(rateRuns);
+  const p99UnqualifiedReason = tailUnqualifiedReason(rateRuns);
+  const p99Qualified = p99UnqualifiedReason === null;
   const p50Vals = arrayMap(rateRuns, (r) => r.latencyMs && r.latencyMs.p50);
   const p95Vals = arrayMap(rateRuns, (r) => r.latencyMs && r.latencyMs.p95);
   const p99Vals = arrayMap(rateRuns, (r) => r.latencyMs && r.latencyMs.p99);
@@ -532,6 +530,7 @@ function summarizeRateLatencyBlock(rateRuns, baseMeta, sloBucket) {
     p50Ms: summarizePairedDistribution(p50Vals, msMeta),
     p95Ms: summarizePairedDistribution(p95Vals, msMeta),
     p99Qualified,
+    p99UnqualifiedReason,
     p99Ms: p99Qualified ? summarizePairedDistribution(p99Vals, msMeta) : null,
     observedMaxP99Ms: sloBucket ? sloBucket.observedMaxP99Ms : maxFiniteOrNull(p99Vals),
     observedMaxErrorRate: sloBucket ? sloBucket.observedMaxErrorRate :
@@ -655,12 +654,20 @@ function sloEligibilityMapOf(arm) {
   return new Map(arrayMap(byRate, (b) => [b.offeredRatePerSec, Boolean(b.eligible)]));
 }
 
-function selectMatchedComparisonRate(lagrangeArm, compArm) {
-  const commonRates = arrayFilter(lagrangeArm.rates, (r) => arrayIncludes(compArm.rates, r));
+// One cohort-wide matched offered rate across every arm in the cohort:
+// highest rate mutually SLO-eligible across ALL arms, else lowest common rate.
+function selectCohortMatchedRate(arms) {
+  if (!Array.isArray(arms) || arms.length === 0) return null;
+  const commonRates = arrayFilter(
+    arms[0].rates,
+    (r) => arrayEvery(arms.slice(1), (a) => arrayIncludes(a.rates, r)),
+  );
   if (commonRates.length === 0) return null;
-  const lSloMap = sloEligibilityMapOf(lagrangeArm);
-  const cSloMap = sloEligibilityMapOf(compArm);
-  const mutuallyEligible = arrayFilter(commonRates, (r) => lSloMap.get(r) && cSloMap.get(r));
+  const sloMaps = arrayMap(arms, sloEligibilityMapOf);
+  const mutuallyEligible = arrayFilter(
+    commonRates,
+    (r) => arrayEvery(sloMaps, (m) => m.get(r) === true),
+  );
   return mutuallyEligible.length > 0 ?
     mutuallyEligible[mutuallyEligible.length - 1] : commonRates[0];
 }
@@ -727,6 +734,30 @@ function optionalLowerBetterRatio(baseMeta, unit, missingReason, lVal, cVal) {
   });
 }
 
+function computeCostRatio(baseMeta, lTel, cTel) {
+  const lCost = lTel && lTel.costPerMillionDecisionsUsd ?
+    lTel.costPerMillionDecisionsUsd.median : null;
+  const cCost = cTel && cTel.costPerMillionDecisionsUsd ?
+    cTel.costPerMillionDecisionsUsd.median : null;
+  if (lCost === null || cCost === null) {
+    return unavailableRatio('cost_not_measured', {
+      ...baseMeta, direction: RATIO_DIRECTION.LOWER_IS_BETTER, unit: 'USD/1M decisions',
+    });
+  }
+  if (lTel.costBasis !== cTel.costBasis) {
+    return unavailableRatio('cost_basis_mismatch', {
+      ...baseMeta, direction: RATIO_DIRECTION.LOWER_IS_BETTER, unit: 'USD/1M decisions',
+    });
+  }
+  return computeDirectionalRatio({
+    ...baseMeta,
+    lagrangeValue: lCost,
+    comparatorValue: cCost,
+    direction: RATIO_DIRECTION.LOWER_IS_BETTER,
+    unit: 'USD/1M decisions',
+  });
+}
+
 function medianOfField(summary, field) {
   const dist = summary ? summary[field] : null;
   return dist ? dist.median : null;
@@ -738,7 +769,7 @@ function medianOfScenarioBField(summary, field) {
   return dist ? dist.median : null;
 }
 
-function buildPairwiseComparison(lagrangeArm, compArm) {
+function buildPairwiseComparison(lagrangeArm, compArm, cohortMatchedRate) {
   const baseMeta = {
     comparatorTargetId: compArm.targetId,
     comparatorLabel: compArm.label,
@@ -748,12 +779,13 @@ function buildPairwiseComparison(lagrangeArm, compArm) {
     campaignId: compArm.campaignId,
   };
   const incompatibilities = checkPairwiseArmCompatibility(lagrangeArm, compArm);
-  if (incompatibilities.length > 0) {
-    return buildIncompatibleComparison(baseMeta, compArm.unit, incompatibilities);
+  if (incompatibilities.length > 0 || cohortMatchedRate === null) {
+    const reasons = incompatibilities.length > 0 ?
+      incompatibilities : ['missing_common_offered_rate'];
+    return buildIncompatibleComparison(baseMeta, compArm.unit, reasons);
   }
-  const matchedRate = selectMatchedComparisonRate(lagrangeArm, compArm);
-  const lSum = buildArmHeadlineSummary(lagrangeArm, matchedRate);
-  const cSum = buildArmHeadlineSummary(compArm, matchedRate);
+  const lSum = buildArmHeadlineSummary(lagrangeArm, cohortMatchedRate);
+  const cSum = buildArmHeadlineSummary(compArm, cohortMatchedRate);
   const lAt = lSum.observedAtMatchedRate;
   const cAt = cSum.observedAtMatchedRate;
   const p99Qualified = Boolean(lAt && lAt.p99Qualified && cAt && cAt.p99Qualified);
@@ -761,7 +793,7 @@ function buildPairwiseComparison(lagrangeArm, compArm) {
     ...baseMeta,
     comparable: true,
     incompatibilityReasons: [],
-    matchedRatePerSec: matchedRate,
+    matchedRatePerSec: cohortMatchedRate,
     sustainableThroughputRatio: computeSustainableRatio(lSum, cSum, compArm),
     matchedThroughputRatio: computeDirectionalRatio({
       ...baseMeta,
@@ -798,17 +830,26 @@ function buildPairwiseComparison(lagrangeArm, compArm) {
       medianOfScenarioBField(lAt, 'wireBytesPerDecision'),
       medianOfScenarioBField(cAt, 'wireBytesPerDecision'),
     ),
-    costRatio: optionalLowerBetterRatio(
-      baseMeta, 'USD/1M decisions', 'cost_not_measured',
-      medianOfScenarioBField(lAt, 'costPerMillionDecisionsUsd'),
-      medianOfScenarioBField(cAt, 'costPerMillionDecisionsUsd'),
+    costRatio: computeCostRatio(
+      baseMeta,
+      lAt ? lAt.scenarioBTelemetry : null,
+      cAt ? cAt.scenarioBTelemetry : null,
     ),
   };
 }
 
-function collectGroupReasons(group, lagrangeArm, comparatorArms) {
+function selectPrimaryLagrangeArm(lagrangeArms) {
+  if (lagrangeArms.length === 0) return null;
+  const canonical = arrayFind(lagrangeArms, (a) => a.targetId === TARGET_ID.LAGRANGE);
+  if (canonical) return canonical;
+  const sorted = [...lagrangeArms];
+  arraySort(sorted, (a, b) => (a.targetId < b.targetId ? -1 : 1));
+  return sorted[0];
+}
+
+function collectGroupReasons(group, primaryLagrangeArm, comparatorArms, comparisons) {
   const reasons = [];
-  if (!lagrangeArm) reasons.push('missing_lagrange_arm');
+  if (!primaryLagrangeArm) reasons.push('missing_lagrange_arm');
   if (comparatorArms.length === 0) reasons.push('missing_comparator_arm');
   for (const arm of group.arms) {
     reasons.push(...checkArmAdmissionEligibility(arm));
@@ -816,25 +857,40 @@ function collectGroupReasons(group, lagrangeArm, comparatorArms) {
       reasons.push(...(arm.crossArmComparability.reasons || []));
     }
   }
+  for (const comp of comparisons) {
+    if (!comp.comparable) reasons.push(...comp.incompatibilityReasons);
+  }
   return [...new Set(reasons)].sort();
 }
 
 function evaluateCohortGroup(group) {
-  const lagrangeArm = arrayFind(group.arms, (a) => isLagrangeTarget(a.targetId)) || null;
+  const lagrangeArms = arrayFilter(group.arms, (a) => isLagrangeTarget(a.targetId));
+  const primaryLagrangeArm = selectPrimaryLagrangeArm(lagrangeArms);
+  const secondaryLagrangeArms = primaryLagrangeArm ?
+    arrayFilter(lagrangeArms, (a) => a.targetId !== primaryLagrangeArm.targetId) : [];
   const comparatorArms = arrayFilter(group.arms, (a) => !isLagrangeTarget(a.targetId));
-  const comparisons = lagrangeArm ?
-    arrayMap(comparatorArms, (c) => buildPairwiseComparison(lagrangeArm, c)) : [];
+  const peerArms = [...secondaryLagrangeArms, ...comparatorArms];
+  const cohortMatchedRate = selectCohortMatchedRate(group.arms);
+  const comparisons = primaryLagrangeArm ?
+    arrayMap(peerArms, (peer) => buildPairwiseComparison(
+      primaryLagrangeArm, peer, cohortMatchedRate,
+    )) : [];
   const comparableComparisons = arrayFilter(comparisons, (c) => c.comparable);
-  const completeComparable = Boolean(lagrangeArm) && comparableComparisons.length > 0 &&
-    checkArmAdmissionEligibility(lagrangeArm).length === 0;
+  const allArmsEligible = group.arms.length >= 2 &&
+    arrayEvery(group.arms, (a) => checkArmAdmissionEligibility(a).length === 0);
+  const completeComparable = Boolean(primaryLagrangeArm) && comparatorArms.length > 0 &&
+    allArmsEligible && cohortMatchedRate !== null &&
+    comparableComparisons.length === peerArms.length;
   return {
     ...group,
+    cohortMatchedRate,
     completeComparable,
-    comparabilityReasons: collectGroupReasons(group, lagrangeArm, comparatorArms),
-    lagrangeArm,
-    comparatorArms,
+    comparabilityReasons: collectGroupReasons(
+      group, primaryLagrangeArm, comparatorArms, comparisons,
+    ),
+    lagrangeArm: primaryLagrangeArm,
+    peerArms,
     comparisons,
-    comparableComparisons,
     armStatuses: arrayMap(group.arms, (a) => ({
       targetId: a.targetId, label: a.label, status: a.cellStatus, reasons: a.cellReasons,
     })),
@@ -844,7 +900,7 @@ function evaluateCohortGroup(group) {
 function groupScenarioCohorts(armCohorts) {
   const byKey = new Map();
   for (const arm of armCohorts) {
-    const key = `${arm.cohortKey}::${arm.claimColumn}`;
+    const key = `${arm.cohortKey || 'missing'}::${arm.claimColumn || 'missing'}`;
     const existing = byKey.get(key);
     if (existing) {
       existing.arms.push(arm);
@@ -912,14 +968,13 @@ function buildCohortNotice(newest, lastComplete, scenarioLabel) {
     `${reasons}.${completePart}`;
 }
 
-function buildPopulatedScenarioHeadline(config, shared, lastComplete) {
-  const matchedRate = lastComplete.comparableComparisons[0].matchedRatePerSec;
+function buildPopulatedScenarioHeadline(shared, lastComplete) {
+  const matchedRate = lastComplete.cohortMatchedRate;
   const lagrangeSummary = buildArmHeadlineSummary(lastComplete.lagrangeArm, matchedRate);
-  const compMap = new Map(arrayMap(lastComplete.comparatorArms, (a) => [a.targetId, a]));
-  const compSummaries = arrayFilter(arrayMap(lastComplete.comparableComparisons, (c) => {
-    const arm = compMap.get(c.comparatorTargetId);
-    return arm ? buildArmHeadlineSummary(arm, matchedRate) : null;
-  }), Boolean);
+  const peerSummaries = arrayMap(
+    lastComplete.peerArms,
+    (arm) => buildArmHeadlineSummary(arm, matchedRate),
+  );
   const sloEval = lastComplete.lagrangeArm.capacity ?
     lastComplete.lagrangeArm.capacity.sloEvaluation : null;
   return {
@@ -927,19 +982,18 @@ function buildPopulatedScenarioHeadline(config, shared, lastComplete) {
     unit: lastComplete.unit,
     state: lagrangeSummary.capacityBoundKind,
     emptyReason: null,
+    matchedRatePerSec: matchedRate,
     slo: sloEval ? sloEval.slo : null,
     cohort: buildCohortDescriptor(lastComplete),
     lastCompleteComparableCohort: buildCohortDescriptor(lastComplete),
     lagrangeArm: lagrangeSummary,
-    arms: [lagrangeSummary, ...compSummaries],
+    arms: [lagrangeSummary, ...peerSummaries],
     comparisons: lastComplete.comparisons,
   };
 }
 
 function buildScenarioHeadline(matrix, config) {
-  const armCohorts = collectScenarioArmCohorts(
-    matrix, config.scenarioKey, config.claimColumns, config.unit,
-  );
+  const armCohorts = collectScenarioArmCohorts(matrix, config.scenarioKey, config.unit);
   const grouped = groupScenarioCohorts(armCohorts);
   const newestAttempted = grouped.length > 0 ? grouped[grouped.length - 1] : null;
   const completeGroups = arrayFilter(grouped, (g) => g.completeComparable);
@@ -960,12 +1014,13 @@ function buildScenarioHeadline(matrix, config) {
       matrix, config.showcaseTargetIds, config.defaultColumn,
     ),
   };
-  if (lastComplete) return buildPopulatedScenarioHeadline(config, shared, lastComplete);
+  if (lastComplete) return buildPopulatedScenarioHeadline(shared, lastComplete);
   return {
     ...shared,
     state: HEADLINE_STATE.NO_COMPARABLE_COHORT,
     emptyReason: newestAttempted ?
       'newest_cohort_not_complete_comparable' : 'no_admitted_comparable_cohort',
+    matchedRatePerSec: null,
     slo: null,
     cohort: null,
     lastCompleteComparableCohort: null,
@@ -1034,6 +1089,14 @@ function collectObservedVersions(matrix) {
   return arrayFilter(arrayMap(matrix.targets || [], extractObservedVersionEntry), Boolean);
 }
 
+function isCohortInvalidated(cohortDescriptor) {
+  if (arrayIncludes(cohortDescriptor.comparabilityReasons || [], 'arm_invalidated')) return true;
+  return arraySome(
+    cohortDescriptor.armStatuses || [],
+    (arm) => hasInvalidatedReason(arm.reasons),
+  );
+}
+
 function resolveLatestObservedAt(matrix, scenarioA, scenarioB) {
   const candidates = [];
   if (matrix.headlineContext && matrix.headlineContext.latestObservedAt) {
@@ -1041,7 +1104,7 @@ function resolveLatestObservedAt(matrix, scenarioA, scenarioB) {
   }
   for (const s of [scenarioA, scenarioB]) {
     for (const c of s.cohorts) {
-      if (c.startedAt) candidates.push(c.startedAt);
+      if (c.startedAt && !isCohortInvalidated(c)) candidates.push(c.startedAt);
     }
   }
   const sorted = arrayFilter(candidates, (ts) => numberIsFinite(dateParse(ts)))
@@ -1086,7 +1149,6 @@ function buildComparativeHeadlineViewModel(matrix) {
   const scenarioA = buildScenarioHeadline(matrix, {
     scenarioKey: 'scenarioA',
     label: 'Scenario A (Conventional OLTP)',
-    claimColumns: ['scenarioA'],
     defaultColumn: 'scenarioA',
     unit: 'tx/s',
     showcaseTargetIds: SCENARIO_A_HEADLINE_TARGETS,
@@ -1094,7 +1156,6 @@ function buildComparativeHeadlineViewModel(matrix) {
   const scenarioB = buildScenarioHeadline(matrix, {
     scenarioKey: 'scenarioB',
     label: 'Scenario B (Data-Local Nested Decisions)',
-    claimColumns: SCENARIO_B_COLUMN_ORDER,
     defaultColumn: 'scenarioB/one-remote-stage',
     unit: 'decisions/s',
     showcaseTargetIds: SCENARIO_B_HEADLINE_TARGETS,

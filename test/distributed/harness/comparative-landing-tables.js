@@ -62,10 +62,13 @@ const HTML_SIBLING_MAP = Object.freeze({
 
 const HTML_PAGE_CSS =
   ':root{--bg:#ffffff;--card:#f8fafc;--border:#cbd5e1;--fg:#0f172a;--muted:#475569;' +
-  '--link:#1d4ed8;--warn-bg:#fffbeb;--warn-bd:#d97706;--warn-fg:#92400e}' +
+  '--link:#1d4ed8;--warn-bg:#fffbeb;--warn-bd:#d97706;--warn-fg:#92400e;' +
+  '--st-valid:#15803d;--st-failure:#c2410c;--st-invalid:#b91c1c;--st-blocked:#6d28d9;' +
+  '--st-unsupported:#475569;--st-not-measured:#475569;--st-research:#475569}' +
   '@media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161b22;--border:#30363d;' +
-  '--fg:#f0f6fc;--muted:#8b949e;--link:#58a6ff;--warn-bg:#2d1f06;--warn-bd:#f0883e;' +
-  '--warn-fg:#ffd28e}}' +
+  '--fg:#f0f6fc;--muted:#9eaab8;--link:#58a6ff;--warn-bg:#2d1f06;--warn-bd:#f0883e;' +
+  '--warn-fg:#ffd28e;--st-valid:#3fb950;--st-failure:#ffa657;--st-invalid:#ff7b72;' +
+  '--st-blocked:#d2a8ff;--st-unsupported:#a5b4c4;--st-not-measured:#a5b4c4;--st-research:#a5b4c4}}' +
   'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;' +
   'max-width:1280px;margin:2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg);' +
   'line-height:1.5}a{color:var(--link)}' +
@@ -79,9 +82,10 @@ const HTML_PAGE_CSS =
   '.notice{background:var(--warn-bg);border:1px solid var(--warn-bd);color:var(--warn-fg);' +
   'border-radius:6px;padding:0.6rem 0.85rem;margin:0.75rem 0;font-size:13px}' +
   '.muted{color:var(--muted);font-size:12px}' +
-  '.invalid-measurement{color:#b91c1c}.product-failure{color:#c2410c}' +
-  '.valid-observed{color:#15803d}.blocked{color:#6d28d9}' +
-  '.unsupported{color:#475569}.not-measured{color:#64748b}.research-only{color:#475569}';
+  '.invalid-measurement{color:var(--st-invalid)}.product-failure{color:var(--st-failure)}' +
+  '.valid-observed{color:var(--st-valid)}.blocked{color:var(--st-blocked)}' +
+  '.unsupported{color:var(--st-unsupported)}.not-measured{color:var(--st-not-measured)}' +
+  '.research-only{color:var(--st-research)}';
 
 function resolveHtmlSiblingHref(href) {
   const parts = stringSplit(String(href || ''), '#');
@@ -406,9 +410,18 @@ function formatLatencyCell(obs) {
   if (!obs) return CLAIM_CELL_STATUS.NOT_MEASURED;
   const p50 = obs.p50Ms ? formatNum(obs.p50Ms.median) : CLAIM_CELL_STATUS.NOT_MEASURED;
   const p95 = obs.p95Ms ? formatNum(obs.p95Ms.median) : CLAIM_CELL_STATUS.NOT_MEASURED;
+  const reason = obs.p99UnqualifiedReason || 'tail_unqualified';
   const p99 = obs.p99Qualified && obs.p99Ms ?
-    `${formatNum(obs.p99Ms.median)} ms` : 'unqualified (n<200)';
+    `${formatNum(obs.p99Ms.median)} ms` : `unqualified (${reason})`;
   return `p50 ${p50} ms / p95 ${p95} ms / p99 ${p99}`;
+}
+
+function formatSustainableThroughputCell(arm) {
+  if (arm.sustainableThroughput) return formatDistributionCell(arm.sustainableThroughput);
+  if (arm.capacityBoundKind === HEADLINE_STATE.SLO_NOT_PREREGISTERED) {
+    return 'SLO not preregistered';
+  }
+  return 'No demonstrated SLO-eligible rate';
 }
 
 function formatRatioCell(ratioObj, isBaseline) {
@@ -473,8 +486,7 @@ function buildScenarioAPopulatedRow(arm, comparisons, isBaseline) {
       arm.label,
       arm.availabilityScopeLabel,
       arm.capacityStateLabel,
-      arm.sustainableThroughput ? formatDistributionCell(arm.sustainableThroughput) :
-        'No demonstrated SLO-eligible rate',
+      formatSustainableThroughputCell(arm),
       formatDistributionCell(obs ? obs.committedPerSec : null),
       formatLatencyCell(obs),
       `max err ${errVal}; conflict-exhausted ${conflicts}`,
@@ -485,7 +497,9 @@ function buildScenarioAPopulatedRow(arm, comparisons, isBaseline) {
 }
 
 function buildScenarioAPopulatedTable(scenario) {
-  const matchedRate = scenario.lagrangeArm ? scenario.lagrangeArm.matchedRatePerSec : null;
+  const matchedRate = scenario.matchedRatePerSec ??
+    (scenario.lagrangeArm ? scenario.lagrangeArm.matchedRatePerSec : null);
+  const primaryId = scenario.lagrangeArm ? scenario.lagrangeArm.targetId : null;
   const runIds = arrayMap(scenario.arms, (a) => `${a.targetId}: ${arrayJoin(a.evidenceRunIds, ', ')}`);
   return {
     heading: 'Scenario A headline (Conventional OLTP)',
@@ -500,8 +514,8 @@ function buildScenarioAPopulatedTable(scenario) {
       'Throughput Ratio (L/C, >1x favors L)',
       'Latency p95 Ratio (C/L, >1x favors L)',
     ],
-    rows: arrayMap(scenario.arms, (arm, idx) =>
-      buildScenarioAPopulatedRow(arm, scenario.comparisons, idx === 0)),
+    rows: arrayMap(scenario.arms, (arm) =>
+      buildScenarioAPopulatedRow(arm, scenario.comparisons, arm.targetId === primaryId)),
     provenanceNote: 'Estimator: paired-cohort-median; window basis: max(scheduledMs,drainMs); ' +
       `run IDs: ${arrayJoin(runIds, '; ')}.`,
   };
@@ -570,8 +584,7 @@ function buildScenarioBPopulatedRow(arm, comparisons, isBaseline) {
       arm.label,
       arm.availabilityScopeLabel,
       arm.capacityStateLabel,
-      arm.sustainableThroughput ? formatDistributionCell(arm.sustainableThroughput) :
-        'No demonstrated SLO-eligible rate',
+      formatSustainableThroughputCell(arm),
       formatLatencyCell(obs),
       wireText,
       formatScenarioBParallelismAndRtt(tel),
@@ -582,6 +595,9 @@ function buildScenarioBPopulatedRow(arm, comparisons, isBaseline) {
 }
 
 function buildScenarioBPopulatedTable(scenario) {
+  const matchedRate = scenario.matchedRatePerSec ??
+    (scenario.lagrangeArm ? scenario.lagrangeArm.matchedRatePerSec : null);
+  const primaryId = scenario.lagrangeArm ? scenario.lagrangeArm.targetId : null;
   const runIds = arrayMap(scenario.arms, (a) => `${a.targetId}: ${arrayJoin(a.evidenceRunIds, ', ')}`);
   return {
     heading: 'Scenario B headline (Data-Local Nested Decisions)',
@@ -589,12 +605,13 @@ function buildScenarioBPopulatedTable(scenario) {
     notice: scenario.cohortNotice,
     headers: [
       'Configuration', 'Availability Scope', 'Capacity State',
-      'Correct Decisions/s (at SLO)', 'Queue-Inclusive Latency',
+      'Correct Decisions/s (at SLO)',
+      `Queue-Inclusive Latency at ${matchedRate ?? '-'}/s`,
       'Measured Wire Bytes / Decision', 'Observed Parallelism & RTT',
       'Cost Efficiency', 'Relative Ratios (>1x favors L)',
     ],
-    rows: arrayMap(scenario.arms, (arm, idx) =>
-      buildScenarioBPopulatedRow(arm, scenario.comparisons, idx === 0)),
+    rows: arrayMap(scenario.arms, (arm) =>
+      buildScenarioBPopulatedRow(arm, scenario.comparisons, arm.targetId === primaryId)),
     provenanceNote: 'Estimator: paired-cohort-median; window basis: max(scheduledMs,drainMs); ' +
       `run IDs: ${arrayJoin(runIds, '; ')}.`,
   };

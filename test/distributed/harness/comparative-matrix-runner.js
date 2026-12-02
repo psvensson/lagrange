@@ -117,21 +117,26 @@ function extractMeasuredWireBytesPerDecision(rawRun, committed) {
     {wireBytesPerDecision: null, wireBytesSource: 'not-measured'};
 }
 
-function resolveObservedCostSource(rawRun, header) {
-  const runCost = rawRun && rawRun.observations ? rawRun.observations.cost : null;
-  if (runCost) return runCost;
-  return header ? header.observedCost || null : null;
+function validPositiveCostUsd(cost) {
+  return Boolean(cost && typeof cost.observedCostUsd === 'number' &&
+    numberIsFinite(cost.observedCostUsd) && cost.observedCostUsd > 0);
 }
 
-function extractMeasuredCostPerMillion(rawRun, header, committed) {
-  const cost = resolveObservedCostSource(rawRun, header);
-  const usd = cost && typeof cost.observedCostUsd === 'number' ? cost.observedCostUsd : null;
-  if (usd === null || !numberIsFinite(usd) || usd <= 0 || !(committed > 0)) {
+function validCostBasis(cost) {
+  return Boolean(cost && typeof cost.basis === 'string' && cost.basis !== '');
+}
+
+// Per-run cost attribution ONLY: never divide a campaign-level header cost by a
+// single run's commit count.
+function extractMeasuredCostPerMillion(rawRun, committed) {
+  const obs = rawRun ? rawRun.observations : null;
+  const cost = obs ? obs.cost : null;
+  if (!validPositiveCostUsd(cost) || !validCostBasis(cost) || !(committed > 0)) {
     return {costPerMillionDecisionsUsd: null, costBasis: 'not-measured'};
   }
   return {
-    costPerMillionDecisionsUsd: roundTo((usd / committed) * MILLION, 4),
-    costBasis: cost.basis || 'observed',
+    costPerMillionDecisionsUsd: roundTo((cost.observedCostUsd / committed) * MILLION, 4),
+    costBasis: cost.basis,
   };
 }
 
@@ -173,7 +178,7 @@ function extractScenarioBEffectTelemetry(rawRun) {
   };
 }
 
-function summarizeCompactRun(runMetric, rawRun, header, isScenarioB) {
+function summarizeCompactRun(runMetric, rawRun, isScenarioB) {
   const committed = runMetric.accounting ? runMetric.accounting.committed : 0;
   const base = {
     runId: runMetric.runId,
@@ -192,7 +197,7 @@ function summarizeCompactRun(runMetric, rawRun, header, isScenarioB) {
   return {
     ...base,
     ...extractMeasuredWireBytesPerDecision(rawRun, committed),
-    ...extractMeasuredCostPerMillion(rawRun, header, committed),
+    ...extractMeasuredCostPerMillion(rawRun, committed),
     ...extractScenarioBEffectTelemetry(rawRun),
     observedRttMedianMs: extractObservedRttMedianMs(rawRun),
   };
@@ -251,7 +256,7 @@ function buildCohortContextEntry({
   const header = campaignHeaders.get(cohortRecord.campaignId) || null;
   const compactRuns = admittedCapacity ? arrayMap(
     cell.metrics.runs || [],
-    (rm) => summarizeCompactRun(rm, runsById.get(rm.runId) || null, header, isScenarioB),
+    (rm) => summarizeCompactRun(rm, runsById.get(rm.runId) || null, isScenarioB),
   ) : [];
   return {
     targetId,

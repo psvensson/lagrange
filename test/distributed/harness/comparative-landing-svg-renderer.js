@@ -33,25 +33,29 @@ const ROW_HEIGHT = 26;
 const HEADER_HEIGHT = 84;
 const SECTION_GAP = 30;
 const PAD = 20;
-const OVERVIEW_WIDTH = 1120;
+const OVERVIEW_WIDTH = 1240;
 const BAR_TRACK_WIDTH = 340;
 const BAR_LABEL_X = 36;
-const BAR_TRACK_X = 360;
-const BAR_VALUE_X = BAR_TRACK_X + BAR_TRACK_WIDTH + 12;
+const BAR_TRACK_X = 370;
+const BAR_VALUE_X = BAR_TRACK_X + BAR_TRACK_WIDTH + 14;
+const THROUGHPUT_ROW_STEP = 48;
+const LATENCY_ROW_STEP = 44;
 
 const THEME_CSS =
   ':root{' +
   '--bg:#ffffff;--card:#f8fafc;--border:#cbd5e1;--track:#e2e8f0;' +
   '--fg:#0f172a;--fg2:#334155;--muted:#475569;--warn-bg:#fffbeb;--warn-bd:#d97706;--warn-fg:#92400e;' +
-  '--bar-lagrange:#1d4ed8;--bar-tidb:#0f766e;--bar-pg-ha:#6d28d9;--bar-pg-single:#b45309;--bar-other:#475569;' +
+  '--bar-lagrange:#1d4ed8;--bar-tidb:#0f766e;--bar-pg-ha:#6d28d9;--bar-pg-single:#b45309;' +
+  '--bar-other:#475569;--bar-miss-stroke:#c2410c;' +
   '--st-valid:#15803d;--st-failure:#c2410c;--st-invalid:#b91c1c;--st-blocked:#6d28d9;' +
-  '--st-unsupported:#475569;--st-not-measured:#64748b}' +
+  '--st-unsupported:#475569;--st-not-measured:#475569}' +
   '@media(prefers-color-scheme:dark){:root{' +
   '--bg:#0d1117;--card:#161b22;--border:#30363d;--track:#21262d;' +
-  '--fg:#f0f6fc;--fg2:#c9d1d9;--muted:#8b949e;--warn-bg:#2d1f06;--warn-bd:#f0883e;--warn-fg:#ffd28e;' +
-  '--bar-lagrange:#58a6ff;--bar-tidb:#2dd4bf;--bar-pg-ha:#bc8cff;--bar-pg-single:#f2cc60;--bar-other:#94a3b8;' +
-  '--st-valid:#3fb950;--st-failure:#f0883e;--st-invalid:#f85149;--st-blocked:#bc8cff;' +
-  '--st-unsupported:#94a3b8;--st-not-measured:#8b949e}}' +
+  '--fg:#f0f6fc;--fg2:#c9d1d9;--muted:#9eaab8;--warn-bg:#2d1f06;--warn-bd:#f0883e;--warn-fg:#ffd28e;' +
+  '--bar-lagrange:#58a6ff;--bar-tidb:#2dd4bf;--bar-pg-ha:#bc8cff;--bar-pg-single:#f2cc60;' +
+  '--bar-other:#94a3b8;--bar-miss-stroke:#f0883e;' +
+  '--st-valid:#3fb950;--st-failure:#ffa657;--st-invalid:#ff7b72;--st-blocked:#d2a8ff;' +
+  '--st-unsupported:#a5b4c4;--st-not-measured:#a5b4c4}}' +
   '.bg{fill:var(--bg)}.card{fill:var(--card);stroke:var(--border);stroke-width:1}' +
   '.warn{fill:var(--warn-bg);stroke:var(--warn-bd);stroke-width:1.2}' +
   '.warn-tx{fill:var(--warn-fg)}.fg{fill:var(--fg)}.fg2{fill:var(--fg2)}.muted{fill:var(--muted)}' +
@@ -65,7 +69,7 @@ const THEME_CSS =
   '.pill{fill-opacity:0.14;stroke-width:1}.bar-lagrange{fill:var(--bar-lagrange)}' +
   '.bar-tidb{fill:var(--bar-tidb)}.bar-pg-ha{fill:var(--bar-pg-ha)}' +
   '.bar-pg-single{fill:var(--bar-pg-single)}.bar-other{fill:var(--bar-other)}' +
-  '.bar-miss{fill-opacity:0.22;stroke-dasharray:4 2;stroke-width:1.4}';
+  '.bar-miss{fill-opacity:0.22;stroke:var(--bar-miss-stroke);stroke-dasharray:4 2;stroke-width:1.5}';
 
 function escapeXml(value) {
   const xmlMap = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;'};
@@ -231,11 +235,11 @@ function renderEmptyScenarioCard(scenario, top) {
     const cls = statusClassFor(row.cellStatus);
     parts.push(
       `<text x="${PAD + 16}" y="${y}" font-size="11" class="fg">` +
-        `${escapeXml(truncateText(`${row.label} [${row.availabilityScopeLabel}]`, 72))}</text>`,
-      `<rect x="610" y="${y - 13}" width="175" height="18" rx="4" class="pill ${cls}"/>`,
-      `<text x="697.5" y="${y}" text-anchor="middle" font-size="10.5" class="${cls}" stroke="none">` +
+        `${escapeXml(`${row.label} [${row.availabilityScopeLabel}]`)}</text>`,
+      `<rect x="680" y="${y - 13}" width="190" height="18" rx="4" class="pill ${cls}"/>`,
+      `<text x="775" y="${y}" text-anchor="middle" font-size="10.5" class="${cls}" stroke="none">` +
         `${escapeXml(row.cellStatus)}</text>`,
-      `<text x="800" y="${y}" font-size="10.5" class="muted">` +
+      `<text x="886" y="${y}" font-size="10.5" class="muted">` +
         'No admitted comparable cohort</text>',
     );
   });
@@ -258,7 +262,10 @@ function findComparatorRatio(comparisons, targetId, ratioKey) {
 
 function formatRatioBadge(ratioObj, prefix) {
   if (!ratioObj) return '';
-  if (ratioObj.status === 'available') return `${prefix}: ${ratioObj.display}`;
+  if (ratioObj.status === 'available') {
+    const qual = ratioObj.boundQualification ? ` [${ratioObj.boundQualification}]` : '';
+    return `${prefix}: ${ratioObj.display}${qual}`;
+  }
   return `${prefix}: unavailable (${ratioObj.reason})`;
 }
 
@@ -266,63 +273,94 @@ function formatDispersionNote(dist) {
   if (!dist) return 'no samples';
   const iqrPart = dist.iqr !== null ? ` | IQR ${formatNum(dist.iqr)}` : '';
   return `min ${formatNum(dist.min)} - max ${formatNum(dist.max)}${iqrPart} | ` +
-    `n=${dist.nRuns} runs (${dist.committedTotal} commits)`;
+    `n=${dist.nRuns} (${dist.committedTotal} commits)`;
 }
 
-function renderThroughputBarRow({arm, maxVal, y, comparisons}) {
+function formatThroughputValueLabel(arm, val) {
+  if (arm.capacityBoundKind === HEADLINE_STATE.NO_ELIGIBLE_RATE) {
+    return `No SLO-eligible rate (obs ${formatNum(val)} ${arm.unit})`;
+  }
+  if (arm.capacityBoundKind === HEADLINE_STATE.SLO_NOT_PREREGISTERED) {
+    return `SLO not preregistered (obs ${formatNum(val)} ${arm.unit})`;
+  }
+  if (arm.capacityBoundKind === HEADLINE_STATE.LOWER_BOUND) {
+    return `>= ${formatNum(val)} ${arm.unit} (lower bound)`;
+  }
+  return `${formatNum(val)} ${arm.unit} (${arm.capacityBoundKind})`;
+}
+
+function isDashedThroughputBar(boundKind) {
+  return boundKind === HEADLINE_STATE.NO_ELIGIBLE_RATE ||
+    boundKind === HEADLINE_STATE.SLO_NOT_PREREGISTERED;
+}
+
+function renderThroughputBarRow({arm, maxVal, y, comparisons, isPrimary}) {
   const val = throughputValueForBar(arm);
-  const ratio = findComparatorRatio(comparisons, arm.targetId, 'sustainableThroughputRatio');
-  const isMiss = arm.capacityBoundKind === HEADLINE_STATE.NO_ELIGIBLE_RATE;
+  const ratio = isPrimary ?
+    null : findComparatorRatio(comparisons, arm.targetId, 'sustainableThroughputRatio');
   const barWidth = val !== null && maxVal > 0 ?
     Math.max(4, Math.round((val / maxVal) * BAR_TRACK_WIDTH)) : 0;
-  const barCls = `${barClassForTarget(arm.targetId)}${isMiss ? ' bar-miss' : ''}`;
-  const label = truncateText(`${arm.label} [${arm.availabilityScopeLabel}]`, 45);
-  const valLabel = isMiss ?
-    `No SLO-eligible rate (obs ${formatNum(val)} ${arm.unit})` :
-    (arm.capacityBoundKind === HEADLINE_STATE.LOWER_BOUND ?
-      `>= ${formatNum(val)} ${arm.unit} (lower bound)` :
-      `${formatNum(val)} ${arm.unit} (${arm.capacityBoundKind})`);
-  const ratioText = ratio ? ` | ${formatRatioBadge(ratio, 'L/C')}` : '';
+  const barCls = `${barClassForTarget(arm.targetId)}` +
+    `${isDashedThroughputBar(arm.capacityBoundKind) ? ' bar-miss' : ''}`;
+  const valLabel = formatThroughputValueLabel(arm, val);
+  const ratioLine = isPrimary ? 'Baseline (Lagrange)' : formatRatioBadge(ratio, 'L/C');
   const dist = arm.sustainableThroughput ||
     (arm.observedAtMatchedRate ? arm.observedAtMatchedRate.committedPerSec : null);
   return `<text x="${BAR_LABEL_X}" y="${y + 13}" font-size="11" font-weight="600" class="fg">` +
-    `${escapeXml(label)}</text>` +
+    `${escapeXml(truncateText(arm.label, 52))}</text>` +
+    `<text x="${BAR_LABEL_X}" y="${y + 28}" font-size="10" class="muted">` +
+    `${escapeXml(`[${arm.availabilityScopeLabel}]`)}</text>` +
     `<rect x="${BAR_TRACK_X}" y="${y}" width="${BAR_TRACK_WIDTH}" height="18" rx="4" class="track"/>` +
     (barWidth > 0 ?
       `<rect x="${BAR_TRACK_X}" y="${y}" width="${barWidth}" height="18" rx="4" class="${barCls}"/>` :
       '') +
-    `<text x="${BAR_VALUE_X}" y="${y + 13}" font-size="11" class="fg">` +
-      `${escapeXml(truncateText(`${valLabel}${ratioText}`, 54))}</text>` +
     `<text x="${BAR_TRACK_X}" y="${y + 30}" font-size="10" class="muted">` +
-      `${escapeXml(formatDispersionNote(dist))}</text>`;
+      `${escapeXml(formatDispersionNote(dist))}</text>` +
+    `<text x="${BAR_VALUE_X}" y="${y + 13}" font-size="11" class="fg">` +
+      `${escapeXml(valLabel)}</text>` +
+    `<text x="${BAR_VALUE_X}" y="${y + 28}" font-size="10" class="${isPrimary ? 'muted' : 'fg2'}">` +
+      `${escapeXml(ratioLine)}</text>`;
 }
 
 function extractLatencyTriple(arm) {
   const obs = arm.observedAtMatchedRate;
-  if (!obs) return {p50: null, p95: null, p99: null};
+  if (!obs) return {p50: null, p95: null, p99: null, reason: 'missing_p99'};
   return {
     p50: obs.p50Ms ? obs.p50Ms.median : null,
     p95: obs.p95Ms ? obs.p95Ms.median : null,
     p99: obs.p99Qualified && obs.p99Ms ? obs.p99Ms.median : null,
+    reason: obs.p99UnqualifiedReason || 'tail_unqualified',
   };
 }
 
-function renderLatencyBarRow({arm, maxP95, y, comparisons}) {
-  const {p50, p95, p99} = extractLatencyTriple(arm);
+function formatLatencySamplesNote(obs) {
+  if (!obs) return 'no samples';
+  return `n=${obs.nRuns} runs (${obs.committedTotal} commits)`;
+}
+
+function renderLatencyBarRow({arm, maxP95, y, comparisons, isPrimary}) {
+  const {p50, p95, p99, reason} = extractLatencyTriple(arm);
   const barWidth = p95 !== null && maxP95 > 0 ?
     Math.max(4, Math.round((p95 / maxP95) * BAR_TRACK_WIDTH)) : 0;
-  const ratio = findComparatorRatio(comparisons, arm.targetId, 'p95LatencyRatio');
-  const ratioText = ratio ? ` | ${formatRatioBadge(ratio, 'C/L p95')}` : '';
-  const p99Text = p99 !== null ? ` / p99 ${formatNum(p99)} ms` : ' / p99 unqualified';
-  const label = truncateText(`${arm.label} [${arm.availabilityScopeLabel}]`, 45);
+  const ratio = isPrimary ? null : findComparatorRatio(comparisons, arm.targetId, 'p95LatencyRatio');
+  const ratioLine = isPrimary ? 'Baseline (Lagrange)' : formatRatioBadge(ratio, 'C/L p95');
+  const p99Text = p99 !== null ?
+    ` / p99 ${formatNum(p99)} ms` : ` / p99 unqualified (${reason})`;
+  const valueLine = `p50 ${formatNum(p50)} / p95 ${formatNum(p95)} ms${p99Text}`;
   return `<text x="${BAR_LABEL_X}" y="${y + 13}" font-size="11" class="fg">` +
-    `${escapeXml(label)}</text>` +
+    `${escapeXml(truncateText(arm.label, 52))}</text>` +
+    `<text x="${BAR_LABEL_X}" y="${y + 27}" font-size="10" class="muted">` +
+    `${escapeXml(`[${arm.availabilityScopeLabel}]`)}</text>` +
     `<rect x="${BAR_TRACK_X}" y="${y}" width="${BAR_TRACK_WIDTH}" height="16" rx="4" class="track"/>` +
     (barWidth > 0 ?
       `<rect x="${BAR_TRACK_X}" y="${y}" width="${barWidth}" height="16" rx="4" ` +
         `class="${barClassForTarget(arm.targetId)}"/>` : '') +
+    `<text x="${BAR_TRACK_X}" y="${y + 28}" font-size="10" class="muted">` +
+      `${escapeXml(formatLatencySamplesNote(arm.observedAtMatchedRate))}</text>` +
     `<text x="${BAR_VALUE_X}" y="${y + 13}" font-size="10.5" class="fg">` +
-      `${escapeXml(truncateText(`p50 ${formatNum(p50)} / p95 ${formatNum(p95)} ms${p99Text}${ratioText}`, 56))}</text>`;
+      `${escapeXml(valueLine)}</text>` +
+    `<text x="${BAR_VALUE_X}" y="${y + 27}" font-size="10" class="${isPrimary ? 'muted' : 'fg2'}">` +
+      `${escapeXml(ratioLine)}</text>`;
 }
 
 function formatScenarioBTelemetryLine(arms) {
@@ -334,7 +372,7 @@ function formatScenarioBTelemetryLine(arms) {
       `$${formatNum(tel.costPerMillionDecisionsUsd.median, 2)}/1M` : 'cost not-measured';
     const par = tel && tel.observedMaxParallelism !== null ?
       `par=${tel.observedMaxParallelism}` : 'par=not-measured';
-    return `${truncateText(arm.targetId, 20)}: ${wire}, ${par}, ${cost}`;
+    return `${truncateText(arm.targetId, 24)}: ${wire}, ${par}, ${cost}`;
   });
   return `Scenario B wire/parallelism/cost: ${arrayJoin(segments, ' | ')}`;
 }
@@ -347,18 +385,23 @@ function formatSloHeaderCaption(scenario) {
     `${sloText} | Estimator: paired-cohort-median | > 1.0x favors Lagrange`;
 }
 
-function renderPopulatedScenarioCard(scenario, top) {
-  const arms = scenario.arms || [];
-  const isScenarioB = scenario.scenarioKey === 'scenarioB';
-  const tpBlockHeight = 28 + arms.length * 40;
-  const latBlockHeight = 28 + arms.length * 26;
-  const extraBHeight = isScenarioB ? 24 : 0;
-  const cardHeight = 68 + tpBlockHeight + latBlockHeight + extraBHeight + 12;
-  const maxTp = Math.max(0, ...arrayMap(arms, (a) => throughputValueForBar(a) || 0));
-  const maxP95 = Math.max(0, ...arrayMap(arms, (a) => {
+function maxArmP95(arms) {
+  return Math.max(0, ...arrayMap(arms, (a) => {
     const obs = a.observedAtMatchedRate;
     return obs && obs.p95Ms ? obs.p95Ms.median || 0 : 0;
   }));
+}
+
+function renderPopulatedScenarioCard(scenario, top) {
+  const arms = scenario.arms || [];
+  const primaryTargetId = scenario.lagrangeArm ? scenario.lagrangeArm.targetId : null;
+  const isScenarioB = scenario.scenarioKey === 'scenarioB';
+  const tpBlockHeight = 28 + arms.length * THROUGHPUT_ROW_STEP;
+  const latBlockHeight = 28 + arms.length * LATENCY_ROW_STEP;
+  const extraBHeight = isScenarioB ? 24 : 0;
+  const cardHeight = 68 + tpBlockHeight + latBlockHeight + extraBHeight + 12;
+  const maxTp = Math.max(0, ...arrayMap(arms, (a) => throughputValueForBar(a) || 0));
+  const maxP95 = maxArmP95(arms);
   const parts = [
     `<rect x="${PAD}" y="${top}" width="${OVERVIEW_WIDTH - PAD * 2}" height="${cardHeight}" ` +
       'rx="8" class="card"/>',
@@ -373,23 +416,27 @@ function renderPopulatedScenarioCard(scenario, top) {
   for (const arm of arms) {
     parts.push(renderThroughputBarRow({
       arm, maxVal: maxTp, y: cursor, comparisons: scenario.comparisons,
+      isPrimary: arm.targetId === primaryTargetId,
     }));
-    cursor += 40;
+    cursor += THROUGHPUT_ROW_STEP;
   }
-  const matchedRate = arms[0] ? arms[0].matchedRatePerSec : null;
+  const matchedRate = scenario.matchedRatePerSec ?? (arms[0] ? arms[0].matchedRatePerSec : null);
   parts.push(
     `<text x="${BAR_LABEL_X}" y="${cursor + 12}" font-size="11.5" font-weight="600" class="fg2">` +
       `Queue-Inclusive Latency at matched ${escapeXml(matchedRate ?? '-')}/s offered (ms, lower is better, C/L)</text>`,
   );
-  cursor += 22;
+  cursor += 24;
   for (const arm of arms) {
-    parts.push(renderLatencyBarRow({arm, maxP95, y: cursor, comparisons: scenario.comparisons}));
-    cursor += 26;
+    parts.push(renderLatencyBarRow({
+      arm, maxP95, y: cursor, comparisons: scenario.comparisons,
+      isPrimary: arm.targetId === primaryTargetId,
+    }));
+    cursor += LATENCY_ROW_STEP;
   }
   if (isScenarioB) {
     parts.push(
       `<text x="${BAR_LABEL_X}" y="${cursor + 14}" font-size="10.5" class="muted">` +
-        `${escapeXml(truncateText(formatScenarioBTelemetryLine(arms), 145))}</text>`,
+        `${escapeXml(truncateText(formatScenarioBTelemetryLine(arms), 175))}</text>`,
     );
   }
   return {svg: arrayJoin(parts, ''), height: cardHeight + 16};
