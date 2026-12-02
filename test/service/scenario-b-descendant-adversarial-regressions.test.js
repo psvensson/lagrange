@@ -14,10 +14,12 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {after, test} from 'node:test';
+import {inflateRawSync} from 'node:zlib';
 import Database from 'better-sqlite3';
 
 import {
@@ -51,6 +53,7 @@ import {
   REQUEST_CALL_BRIDGE_FANOUT_BINDING_NAME,
   createRequestCellCallBridge,
 } from '../../src/service/request-cell-call-bridge.js';
+import {RequestCellHttpAdapter} from '../../src/service/request-cell-http-adapter.js';
 import {buildServiceComponent} from '../../src/service/service-component-build.js';
 import {buildDeploymentRecords} from '../../src/service/service-deployment-record-generator.js';
 import {emitServiceEntry} from '../../src/service/service-entry-generator.js';
@@ -403,7 +406,12 @@ async () => {
         childEntityId: 'rel-1', childStage: 'related-account', depth: 3,
         parentEntityId: entityId, parentStage: stageName, stageDigest: rel1Stage.stageDigest,
       }],
-      fanOutMaxInFlight: 1, maxObservedDepth: 3, rootDepth: 2,
+      fanOutMaxInFlight: 1,
+      localCountersByStageKey: {
+        [`${stageName}:${entityId}`]: {b: 0, c: 0, d: 0},
+        'related-account:rel-1': {b: 0, c: 0, d: 0},
+      },
+      maxObservedDepth: 3, rootDepth: 2,
       stages: [
         {
           bytesScanned: 200, contributingShards: 1, crossEntityAlertCount: 0,
@@ -866,7 +874,7 @@ test('R4 pure SQL & cycle custody: no event_id != $2, event_id ae-1-1 never drop
     assert.equal(rows.length, 1);
     assert.equal(rows[0].event_id, 'ae-1-1', 'row with event_id=ae-1-1 must never be dropped');
 
-    // 4b. Callers omitting __lagrangeCallContext succeed cleanly
+    // 4b. Callers omitting __lagrangeCallContext succeed cleanly; nested authority keys fail
     const withoutCtx = normalizeCallSelectorInvocationParameters({
       argumentsJson: JSON.stringify({accountId: 'acc-1'}),
       parameterSchema: accDesc.paramSchema,
@@ -874,6 +882,17 @@ test('R4 pure SQL & cycle custody: no event_id != $2, event_id ae-1-1 never drop
     });
     assert.deepEqual(withoutCtx.boundParameters, ['acc-1']);
     assert.equal(withoutCtx.parametersDigest, withCtx.parametersDigest);
+    assert.throws(
+      () => normalizeCallSelectorInvocationParameters({
+        argumentsJson: JSON.stringify({
+          accountId: 'acc-1',
+          [CALL_SELECTOR_CALL_CONTEXT_KEY]: {nested: {tenantId: 'forged-tenant'}},
+        }),
+        parameterSchema: accDesc.paramSchema,
+        statement: accDesc.selectorSql,
+      }),
+      /authority/iu,
+    );
   } finally {
     db.close();
   }
@@ -1129,7 +1148,11 @@ async () => {
   assert.ok(par.delivery.executionTrace, 'handleRequestCellInvocation must expose delivery.executionTrace');
   assert.equal(par.delivery.executionTrace.branchTraces.length, 4);
   const parHeaders = Object.fromEntries(par.delivery.componentResponse.headers);
-  const parHeaderTrace = JSON.parse(parHeaders[RUNTIME_TRACE_HEADER]);
+  const rawParHeader = parHeaders[RUNTIME_TRACE_HEADER];
+  assert.equal(rawParHeader.startsWith('z1:'), true, 'runtime trace header must use z1: deflate encoding');
+  const parHeaderTrace = JSON.parse(
+    inflateRawSync(Buffer.from(rawParHeader.slice(3), 'base64')).toString('utf8'),
+  );
   assert.equal(
     parHeaderTrace.branchTraces.some((b) => b.childInvocationId === 'fake-1'),
     false,
@@ -1170,4 +1193,306 @@ async () => {
     'serial runtime execution must NEVER pass overlap proof even when guest spoofs headers',
   );
   assert.equal(serHttpRes.executionMetadata.fanOutMaxInFlight, 1);
+});
+
+// =========================================================================
+// Round-2 Regressions: R2-1 (bodyBytes), R2-2 (z1 deflate header over HTTP), R2-3 (PROBE_1C_DEEP)
+// =========================================================================
+
+test('R2-1 binary bodyBytes preservation: applyRuntimeTraceHeader preserves non-enumerable ' +
+  'bodyBytes Buffer across handleRequestCellInvocation -> RequestCellHttpAdapter.handle()',
+async () => {
+  const expectedBinary = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80,
+  ]);
+  const route = Object.freeze({
+    bindingId: 'b-bin',
+    bindingVersionId: 'bv-bin-1',
+    handlerId: 'fetch',
+    mountPath: '/bin',
+    nodeId: 'node-bin-1',
+    replicaId: 'rep-bin-1',
+    serviceId: 'svc-bin',
+    tenantId: SECURITY_CONTEXT.tenantId,
+  });
+  const bridge = createRequestCellCallBridge({
+    callCellInvoker: {async invoke() {
+      return JSON.stringify({ok: true});
+    }},
+    maxFanOutConcurrency: 2,
+    maxNestedCalls: 4,
+    maxNestedDepth: 2,
+    runtimeAccessPolicyOwner: createPolicyOwner(['bin-svc--call--fetch-meta']),
+  });
+  const handler = {
+    localReplicas: new Map([['rep-bin-1', {
+      entityId: 'svc-bin',
+      replicaHandle: {serviceId: 'svc-bin'},
+      status: ReplicaStatus.ACTIVE,
+    }]]),
+    nodeId: 'node-bin-1',
+    requestBindingRouteResolver: {assertSelectedRoute: () => route},
+    requestCallBridge: bridge,
+    serviceRuntimeLifecycle: {
+      async health() {
+        return {status: HEALTH_STATUS.HEALTHY};
+      },
+      async invoke(_handle, invocation) {
+        await bridge.invoke({
+          argumentsJson: JSON.stringify({id: 'b1'}),
+          invocation,
+          name: 'bin-svc--call--fetch-meta',
+        });
+        return {
+          body: '',
+          bodyBase64: expectedBinary.toString('base64'),
+          headers: [['content-type', 'application/octet-stream']],
+          status: 200,
+        };
+      },
+    },
+  };
+  const httpAdapter = new RequestCellHttpAdapter({
+    authenticateRequest: async () => SECURITY_CONTEXT,
+    routeResolver: {resolve: () => route},
+    serviceDispatcher: {
+      async dispatch(envelope) {
+        return {answer: await handleRequestCellInvocation(handler, envelope)};
+      },
+    },
+  });
+  let statusCode = 0;
+  const replyHeaders = {};
+  const reply = {
+    code(c) {
+      statusCode = c;
+      return this;
+    },
+    header(k, v) {
+      replyHeaders[k.toLowerCase()] = v;
+      return this;
+    },
+  };
+  const replyBody = await httpAdapter.handle({
+    body: '', headers: {}, method: 'GET', url: 'http://localhost/bin/payload',
+  }, reply);
+  assert.equal(statusCode, 200);
+  assert.equal(Buffer.isBuffer(replyBody), true, 'binary HTTP reply must remain a Buffer');
+  assert.equal(
+    Buffer.compare(replyBody, expectedBinary),
+    0,
+    '12-byte non-UTF-8 binary payload must survive applyRuntimeTraceHeader byte-for-byte',
+  );
+  assert.equal(replyHeaders[RUNTIME_TRACE_HEADER].startsWith('z1:'), true);
+});
+
+test('R2-2 compact z1 deflate header: 32 and 64 cross-host branches fit under 4-6 KiB and ' +
+  'round-trip losslessly through real http.createServer -> fetch() without headers overflow',
+async () => {
+  const buildDeliveryWithBranches = async (branchCount, invId) => {
+    const bridge = createRequestCellCallBridge({
+      callCellInvoker: {
+        async invoke(req) {
+          recordInvokerExecutionCustody({
+            batches: [{
+              hostTopology: {hostNodeId: `node-remote-${req.name.slice(-1)}`},
+              partitionId: `part-${req.invocationId.slice(-2)}`,
+            }],
+            normalizedParams: {parametersDigest: null},
+            request: req,
+            resolution: {bindingVersionId: 'bv-wide', serviceId: 'svc-wide'},
+            resultJson: '{"ok":true}',
+            telemetry: {bytesEmittedAsPartials: 32},
+          });
+          return '{"ok":true}';
+        },
+      },
+      maxFanOutConcurrency: 8,
+      maxNestedCalls: branchCount + 2,
+      maxNestedDepth: 2,
+      runtimeAccessPolicyOwner: createPolicyOwner(['merchant-risk--call--evaluate-merchant']),
+    });
+    const route = Object.freeze({
+      bindingId: 'b-wide', bindingVersionId: 'bv-wide-1', handlerId: 'fetch',
+      mountPath: '/risk', nodeId: 'node-ingress-wide', replicaId: 'rep-wide-1',
+      serviceId: 'svc-wide-req', tenantId: SECURITY_CONTEXT.tenantId,
+    });
+    const handler = {
+      localReplicas: new Map([['rep-wide-1', {
+        entityId: 'svc-wide-req',
+        replicaHandle: {serviceId: 'svc-wide-req'},
+        status: ReplicaStatus.ACTIVE,
+      }]]),
+      nodeId: 'node-ingress-wide',
+      requestBindingRouteResolver: {assertSelectedRoute: () => route},
+      requestCallBridge: bridge,
+      serviceRuntimeLifecycle: {
+        async health() {
+          return {status: HEALTH_STATUS.HEALTHY};
+        },
+        async invoke(_handle, invocation) {
+          const annotated = Object.freeze({...invocation, executingNodeId: 'node-ingress-wide'});
+          for (let i = 0; i < branchCount; i += 1) {
+            await bridge.invoke({
+              argumentsJson: JSON.stringify({merchantId: `mer-wide-${i}`}),
+              invocation: annotated,
+              name: 'merchant-risk--call--evaluate-merchant',
+            });
+          }
+          return {
+            body: JSON.stringify({actualGraphShape: 'nested-wide-correlation', requestId: invId}),
+            headers: [['content-type', 'application/json']],
+            status: 200,
+          };
+        },
+      },
+    };
+    return handleRequestCellInvocation(handler, {
+      metadata: {roles: SECURITY_CONTEXT.roles},
+      payload: {
+        invocation: {deadlineMs: Date.now() + 15000, id: invId, intentDigest: `d-${invId}`},
+        request: {
+          body: '{}', headers: {}, method: 'POST', path: '/risk/decision',
+          url: 'http://localhost/risk/decision',
+        },
+        route,
+      },
+      principal: SECURITY_CONTEXT.principal,
+      tenantId: SECURITY_CONTEXT.tenantId,
+    });
+  };
+
+  const d32 = await buildDeliveryWithBranches(32, 'inv-r2-2-32');
+  const h32 = Object.fromEntries(d32.componentResponse.headers)[RUNTIME_TRACE_HEADER];
+  assert.equal(h32.startsWith('z1:'), true);
+  assert.ok(Buffer.byteLength(h32, 'utf8') < 4096, `32-branch header (${h32.length}B) < 4 KiB`);
+
+  const d64 = await buildDeliveryWithBranches(64, 'inv-r2-2-64');
+  const h64 = Object.fromEntries(d64.componentResponse.headers)[RUNTIME_TRACE_HEADER];
+  assert.equal(h64.startsWith('z1:'), true);
+  assert.ok(Buffer.byteLength(h64, 'utf8') < 6144, `64-branch header (${h64.length}B) < 6 KiB`);
+
+  // Real http.createServer -> globalThis.fetch() round-trip with 32 branches (no header overflow)
+  const server = http.createServer((_req, res) => {
+    res.writeHead(d32.componentResponse.status, Object.fromEntries(d32.componentResponse.headers));
+    res.end(d32.componentResponse.body);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const {port} = server.address();
+    const fetched = await globalThis.fetch(`http://127.0.0.1:${port}/risk/decision`);
+    assert.equal(fetched.status, 200);
+    const body = await fetched.json();
+    const wireHeader = fetched.headers.get(RUNTIME_TRACE_HEADER);
+    assert.equal(wireHeader, h32);
+    const reg = {
+      artifactDigest: `sha256:${'a'.repeat(64)}`,
+      manifestDigest: `sha256:${'b'.repeat(64)}`,
+      packageId: 'pkg-r2-2',
+    };
+    const decoded = buildLagrangeHttpServiceResponse(
+      body, 0, 100, reg, null, {[RUNTIME_TRACE_HEADER]: wireHeader},
+    );
+    assert.equal(decoded.executionMetadata.stageSpans.length, 32);
+    for (const span of decoded.executionMetadata.stageSpans) {
+      assert.equal(span.clockDomain, 'cross-host-uncertain');
+      assert.ok(typeof span.clockUncertaintyNote === 'string' && span.clockUncertaintyNote.length > 0);
+      assert.equal(span.producerNodeId, 'node-ingress-wide');
+      assert.equal(span.receiverNodeId, 'node-remote-t');
+    }
+    // Unversioned raw JSON header (missing z1: prefix) must be ignored (zero silent fallback)
+    const unversioned = buildLagrangeHttpServiceResponse(
+      {actualGraphShape: 'fan-out', execution: {fanOutMaxInFlight: 3}},
+      0, 100, reg, null, {[RUNTIME_TRACE_HEADER]: '{"branchTraces":[]}'},
+    );
+    assert.equal(unversioned.executionMetadata.overlappingExecutionProven, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('R2-3 PROBE_1C_DEEP: pruned duplicate propagating child rel-1 never contaminates ' +
+  'cycleRefusedCount, deduplicatedBranchCount, or budgetPrunedCount', async () => {
+  const baseDataset = generateScenarioBV2RiskDataset({profileId: 'b0-smoke', seed: V2_SEED});
+  const rewriteRow = (row, links, extra = {}) => {
+    const payload = `v2|ts=1729999000|links=${links.length > 0 ? links.join(',') : 'none'}`;
+    const checksum = computeV2PayloadChecksumBps(payload);
+    return Object.freeze({
+      ...row,
+      ...extra,
+      byteSize: Buffer.byteLength(payload, 'utf8') + 64,
+      eventPayload: payload,
+      payloadChecksum: checksum,
+    });
+  };
+  const makeEvents = (rows, matchFn, flagKey, riskTarget, links) => {
+    let seen = 0;
+    return Object.freeze(rows.map((row) => {
+      if (!matchFn(row)) return row;
+      seen += 1;
+      const isFirst = seen === 1;
+      return rewriteRow(row, isFirst ? links : [], {
+        [flagKey]: isFirst ? 1 : 0,
+        riskPoints: isFirst ? riskTarget : 0,
+      });
+    }));
+  };
+  const probeDataset = Object.freeze({
+    ...baseDataset,
+    tables: Object.freeze({
+      ...baseDataset.tables,
+      accountEvents: makeEvents(
+        baseDataset.tables.accountEvents, (r) => r.accountId === 'acc-8',
+        'flagged', 5500, ['merchant:mer-8', 'device:dev-8'],
+      ),
+      deviceEvents: makeEvents(
+        baseDataset.tables.deviceEvents, (r) => r.deviceId === 'dev-8',
+        'failedAuthCount', 2400, ['related-account:rel-1'],
+      ),
+      merchantEvents: Object.freeze(baseDataset.tables.merchantEvents.map((row) => {
+        if (row.merchantId === 'mer-8') {
+          const first = row.eventId.endsWith('-1');
+          return rewriteRow(row, first ? ['related-account:rel-1'] : [], {
+            chargebackFlag: first ? 1 : 0, riskPoints: first ? 2600 : 0,
+          });
+        }
+        if (row.merchantId === 'mer-5') {
+          return rewriteRow(row, [], {chargebackFlag: 0, riskPoints: 50});
+        }
+        return row;
+      })),
+      relatedAccountEvents: makeEvents(
+        baseDataset.tables.relatedAccountEvents, (r) => r.relatedAccountId === 'rel-1',
+        'flagged', 2500, ['device:dev-8', 'merchant:mer-5'],
+      ),
+    }),
+  });
+  const req = {
+    accountId: 'acc-8',
+    amountCents: 1500,
+    profileId: 'b0-smoke',
+    requestId: 'reg-r2-3-probe-1c-deep',
+    workloadVersion: 'scenario-b-dynamic-investigation-v2',
+  };
+  const expectedOracle = evaluateScenarioBDynamicInvestigationOracle(probeDataset, req);
+  assert.equal(expectedOracle.visitedStageCount, 5);
+  assert.equal(expectedOracle.deduplicatedBranchCount, 2);
+  assert.equal(expectedOracle.cycleRefusedCount, 0);
+  assert.equal(expectedOracle.budgetPrunedCount, 0);
+
+  const harness = await createScenarioBCompiledServiceHarness({
+    dataset: probeDataset, pageRowBound: 8, shardCount: 3, stageBarrierDelayMs: 2,
+  });
+  try {
+    const decision = await harness.executeDecision(req);
+    assert.equal(decision.visitedStageCount, 5);
+    assert.equal(decision.deduplicatedBranchCount, 2);
+    assert.equal(decision.cycleRefusedCount, 0, 'pruned duplicate rel-1 cycle must not leak');
+    assert.equal(decision.budgetPrunedCount, 0);
+    assert.equal(decision.totalScoreBps, expectedOracle.totalScoreBps);
+    assert.equal(decision.graphTraceDigest, expectedOracle.graphTraceDigest);
+    assert.equal(decision.oracleDigest, expectedOracle.oracleDigest);
+  } finally {
+    await harness.shutdown();
+  }
 });

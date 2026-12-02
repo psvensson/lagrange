@@ -1,7 +1,9 @@
 import {performance} from 'node:perf_hooks';
+import {inflateRawSync} from 'node:zlib';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {
   arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze,
+  stringSlice, stringStartsWith,
 } from './real-product-captured-intrinsics.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
 import {
@@ -625,12 +627,36 @@ const RUNTIME_BINDING_TO_STAGE_NAME = objectFreeze({
   'related-account-risk--call--evaluate-related-account': 'related-account',
 });
 
+const RUNTIME_EXECUTION_TRACE_HEADER_PREFIX = 'z1:';
+const CROSS_HOST_CLOCK_DOMAIN = 'cross-host-uncertain';
+
+function rehydrateRuntimeExecutionTrace(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const sharedClockNote = typeof parsed.clockUncertaintyNote === 'string' &&
+    parsed.clockUncertaintyNote.length > 0 ?
+    parsed.clockUncertaintyNote :
+    null;
+  if (!sharedClockNote || !Array.isArray(parsed.branchTraces)) return parsed;
+  const branchTraces = arrayMap(parsed.branchTraces, (branch) => {
+    if (!branch || branch.clockDomain !== CROSS_HOST_CLOCK_DOMAIN ||
+        typeof branch.clockUncertaintyNote === 'string') {
+      return branch;
+    }
+    return {...branch, clockUncertaintyNote: sharedClockNote};
+  });
+  return {...parsed, branchTraces};
+}
+
 function extractRuntimeExecutionTraceHeader(responseHeaders) {
   const raw = responseHeaders?.['x-lagrange-runtime-execution-trace'] ?? null;
-  if (typeof raw !== 'string' || raw.length === 0) return null;
+  if (typeof raw !== 'string' ||
+      !stringStartsWith(raw, RUNTIME_EXECUTION_TRACE_HEADER_PREFIX)) {
+    return null;
+  }
   try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    const encoded = stringSlice(raw, RUNTIME_EXECUTION_TRACE_HEADER_PREFIX.length);
+    const inflated = inflateRawSync(Buffer.from(encoded, 'base64')).toString('utf8');
+    return rehydrateRuntimeExecutionTrace(JSON.parse(inflated));
   } catch {
     return null;
   }

@@ -1,3 +1,6 @@
+import {Buffer} from 'node:buffer';
+import {deflateRawSync} from 'node:zlib';
+
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
@@ -30,6 +33,12 @@ const FETCH_HANDLER_ID = 'fetch';
 const UNFINISHED_CHILD_WORK_CODE = 'unfinished_child_work';
 const TARGET_UNAVAILABLE_CODE = 'target_unavailable';
 const RUNTIME_EXECUTION_TRACE_HEADER = 'x-lagrange-runtime-execution-trace';
+const RUNTIME_EXECUTION_TRACE_ENCODING_PREFIX = 'z1:';
+const RUNTIME_TRACE_BODY_BYTES_PROP = 'bodyBytes';
+const COMPACT_KEY_DIGEST_HEX_LEN = 16;
+const DEFLATE_LEVEL_BEST = 9;
+const UTF8_ENCODING = 'utf8';
+const BASE64_ENCODING = 'base64';
 const REQUEST_CELL_DEADLINE_WAIT = Object.freeze({
   wait: 'Request Cell invocation deadlineMs',
   awaited: 'Request Cell invocation reached its local actual before its deadline',
@@ -301,59 +310,115 @@ function buildRequestCellInvocation(
   };
 }
 
+const COMPACT_TRACE_FIELD = Object.freeze({
+  CHILD_INVOCATION_ID: 'childInvocationId',
+  COMPLETED_AT_MS: 'completedAtMs',
+  ENDED_AT_MS: 'endedAtMs',
+  FAN_OUT_GROUP_ID: 'fanOutGroupId',
+  ORIGIN_CELL_WORLD: 'originCellWorld',
+  RUNNING_AT_MS: 'runningAtMs',
+  STARTED_AT_MS: 'startedAtMs',
+});
 const COMPACT_BRANCH_TRACE_FIELDS = Object.freeze([
-  'bindingVersionId', 'clockDomain', 'clockUncertaintyNote', 'depth',
+  'bindingVersionId', 'clockDomain', 'depth',
   'fanOutGroupId', 'issuedAtMs', 'parentInvocationId', 'producerNodeId',
   'producerPartitionId', 'producerReplicaId', 'queuedAtMs', 'receiverNodeId',
-  'receiverPartitionId', 'receiverReplicaId', 'selectedKeyDigest',
+  'receiverPartitionId', 'receiverReplicaId',
   'targetBindingName', 'terminalState',
 ]);
 
-function firstDefinedValue(primary, secondary, defaultValue = null) {
-  if (primary !== undefined && primary !== null) return primary;
-  if (secondary !== undefined && secondary !== null) return secondary;
-  return defaultValue;
+function setDefinedField(target, key, value) {
+  if (value !== undefined && value !== null) {
+    target[key] = value;
+  }
 }
 
-function compactRuntimeBranchTrace(branch) {
+function firstDefinedValue(primary, secondary) {
+  if (primary !== undefined && primary !== null) return primary;
+  if (secondary !== undefined && secondary !== null) return secondary;
+  return undefined;
+}
+
+function resolveSharedClockUncertaintyNote(branchTraces) {
+  for (const branch of branchTraces) {
+    if (typeof branch?.clockUncertaintyNote === 'string' &&
+        branch.clockUncertaintyNote.length > 0) {
+      return branch.clockUncertaintyNote;
+    }
+  }
+  return null;
+}
+
+function compactRuntimeBranchTrace(branch, sharedClockNote) {
   const b = branch || {};
-  const compact = {
-    childInvocationId: firstDefinedValue(b.childInvocationId, b.childCallId),
-    endedAtMs: firstDefinedValue(b.endedAtMs, b.completedAtMs),
-    lifecycleStates: Array.isArray(b.lifecycleStates) ? [...b.lifecycleStates] : [],
-    originCellWorld: firstDefinedValue(b.originCellWorld, b.originKind),
-    runningAtMs: firstDefinedValue(b.runningAtMs, b.startedAtMs),
-    slotIndex: Number.isInteger(b.slotIndex) ? b.slotIndex : null,
-  };
+  const compact = {};
+  setDefinedField(
+    compact, COMPACT_TRACE_FIELD.CHILD_INVOCATION_ID,
+    firstDefinedValue(b.childInvocationId, b.childCallId),
+  );
+  setDefinedField(
+    compact, COMPACT_TRACE_FIELD.ENDED_AT_MS,
+    firstDefinedValue(b.endedAtMs, b.completedAtMs),
+  );
+  setDefinedField(
+    compact, COMPACT_TRACE_FIELD.ORIGIN_CELL_WORLD,
+    firstDefinedValue(b.originCellWorld, b.originKind),
+  );
+  setDefinedField(
+    compact, COMPACT_TRACE_FIELD.RUNNING_AT_MS,
+    firstDefinedValue(b.runningAtMs, b.startedAtMs),
+  );
+  if (Array.isArray(b.lifecycleStates) && b.lifecycleStates.length > 0) {
+    compact.lifecycleStates = [...b.lifecycleStates];
+  }
+  if (Number.isInteger(b.slotIndex)) {
+    compact.slotIndex = b.slotIndex;
+  }
   for (const field of COMPACT_BRANCH_TRACE_FIELDS) {
-    compact[field] = firstDefinedValue(b[field], null);
+    setDefinedField(compact, field, b[field]);
+  }
+  if (typeof b.selectedKeyDigest === 'string' && b.selectedKeyDigest.length > 0) {
+    compact.selectedKeyDigest = b.selectedKeyDigest.slice(0, COMPACT_KEY_DIGEST_HEX_LEN);
+  }
+  if (typeof b.clockUncertaintyNote === 'string' &&
+      b.clockUncertaintyNote.length > 0 &&
+      b.clockUncertaintyNote !== sharedClockNote) {
+    compact.clockUncertaintyNote = b.clockUncertaintyNote;
   }
   return compact;
 }
 
 function compactRuntimeFanOutGroup(group) {
   const g = group || {};
-  return {
+  const compact = {
     branchCount: g.branchCount ?? 0,
-    completedAtMs: g.completedAtMs ?? null,
-    fanOutGroupId: g.fanOutGroupId ?? null,
     maxConcurrentInFlight: g.maxConcurrentInFlight ?? 0,
     overlappingExecutionProven: Boolean(g.overlappingExecutionProven === true),
-    startedAtMs: g.startedAtMs ?? null,
   };
+  setDefinedField(compact, COMPACT_TRACE_FIELD.COMPLETED_AT_MS, g.completedAtMs);
+  setDefinedField(compact, COMPACT_TRACE_FIELD.FAN_OUT_GROUP_ID, g.fanOutGroupId);
+  setDefinedField(compact, COMPACT_TRACE_FIELD.STARTED_AT_MS, g.startedAtMs);
+  return compact;
 }
 
 function buildRuntimeExecutionTraceHeaderValue(trace) {
-  const branchTraces = Array.isArray(trace.branchTraces) ?
-    trace.branchTraces.map(compactRuntimeBranchTrace) : [];
+  const rawBranches = Array.isArray(trace.branchTraces) ? trace.branchTraces : [];
+  const sharedClockNote = resolveSharedClockUncertaintyNote(rawBranches);
+  const branchTraces = rawBranches.map((b) => compactRuntimeBranchTrace(b, sharedClockNote));
   const fanOutGroups = Array.isArray(trace.fanOutGroups) ?
     trace.fanOutGroups.map(compactRuntimeFanOutGroup) : [];
-  return JSON.stringify({
+  const payload = {
     branchTraces,
+    ...(sharedClockNote ? {clockUncertaintyNote: sharedClockNote} : {}),
     fanOutGroups,
     maxConcurrentObserved: trace.maxConcurrentObserved ?? 0,
     totalAllocatedCalls: trace.totalAllocatedCalls ?? 0,
-  });
+  };
+  const deflated = deflateRawSync(
+    Buffer.from(JSON.stringify(payload), UTF8_ENCODING),
+    {level: DEFLATE_LEVEL_BEST},
+  );
+  return `${RUNTIME_EXECUTION_TRACE_ENCODING_PREFIX}${deflated.toString(BASE64_ENCODING)}`;
 }
 
 function applyRuntimeTraceHeader(componentResponse, executionTrace) {
@@ -379,10 +444,19 @@ function applyRuntimeTraceHeader(componentResponse, executionTrace) {
       ]),
     ] :
     sanitized;
-  return Object.freeze({
+  const updated = {
     ...componentResponse,
     headers: Object.freeze(nextHeaders),
-  });
+  };
+  if (Buffer.isBuffer(componentResponse.bodyBytes)) {
+    Object.defineProperty(updated, RUNTIME_TRACE_BODY_BYTES_PROP, {
+      configurable: false,
+      enumerable: false,
+      value: componentResponse.bodyBytes,
+      writable: false,
+    });
+  }
+  return Object.freeze(updated);
 }
 
 function buildSuccessfulInvocationResponse(result, executionTrace = null) {

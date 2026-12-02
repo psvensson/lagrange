@@ -505,14 +505,11 @@ function buildOutcomeBranchTrace({
 }
 
 export {
-  CALL_ORIGIN_KIND,
   DEFAULT_MAX_NESTED_DEPTH,
   assertCallModeOriginAndDepth,
   assertNoNestedCycleOrDuplicate,
-  buildEnrichedBranchTraceRecord,
   buildOutcomeBranchTrace,
   collectDelegatedAncestorSignatures,
-  computeCanonicalCallArgumentsDigest,
   deriveChildInvocationIdentity,
   mapCallHandlerNonRoutingErrorCode,
   readInvokerExecutionCustody,

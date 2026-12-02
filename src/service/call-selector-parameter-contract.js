@@ -415,12 +415,35 @@ function assertNoForbiddenAuthorityArguments(parsedArgs) {
   }
 }
 
+const MAX_CALL_CONTEXT_INSPECT_DEPTH = 8;
+
+function assertNoNestedAuthorityKeys(value, depth = NUMERIC_ZERO) {
+  if (depth > MAX_CALL_CONTEXT_INSPECT_DEPTH || !value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const entry of value) assertNoNestedAuthorityKeys(entry, depth + 1);
+    return;
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    if (FORBIDDEN_AUTHORITY_PARAMETER_NAMES.has(key)) {
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
+        `${SELECTOR_PARAM_MESSAGE.AUTHORITY_IMPERSONATION}: ${key}`,
+      );
+    }
+    assertNoNestedAuthorityKeys(nested, depth + 1);
+  }
+}
+
 function assertValidOptionalCallContext(parsedArgs) {
   if (!Object.hasOwn(parsedArgs, CALL_SELECTOR_CALL_CONTEXT_KEY)) {
     return;
   }
   const value = parsedArgs[CALL_SELECTOR_CALL_CONTEXT_KEY];
-  if (value === undefined || typeof value === 'string' || isPlainObject(value)) {
+  if (value === undefined || typeof value === 'string') {
+    return;
+  }
+  if (isPlainObject(value)) {
+    assertNoNestedAuthorityKeys(value);
     return;
   }
   throw createCallRoutingFailure(

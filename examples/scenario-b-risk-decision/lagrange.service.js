@@ -573,14 +573,39 @@ function indexSubtreeStages(stages) {
   return byKey;
 }
 
-function mergeSubtreeCounters(acc, childSubtree) {
+function addStageLocalCounters(acc, stageKey, delta) {
+  let bucket = acc.localCountersByStageKey[stageKey];
+  if (!bucket) {
+    bucket = {b: 0, c: 0, d: 0};
+    acc.localCountersByStageKey[stageKey] = bucket;
+  }
+  bucket.b += Number(delta?.b || 0);
+  bucket.c += Number(delta?.c || 0);
+  bucket.d += Number(delta?.d || 0);
+}
+
+function sumLocalStageCounters(localCountersByStageKey) {
+  let budgetPrunedCount = 0;
+  let cycleRefusedCount = 0;
+  let deduplicatedBranchCount = 0;
+  for (const entry of Object.values(localCountersByStageKey || {})) {
+    budgetPrunedCount += Number(entry?.b || 0);
+    cycleRefusedCount += Number(entry?.c || 0);
+    deduplicatedBranchCount += Number(entry?.d || 0);
+  }
+  return {budgetPrunedCount, cycleRefusedCount, deduplicatedBranchCount};
+}
+
+function mergeSubtreeCounters(acc, childSubtree, prunedKeys) {
   acc.callsUsed += Number(childSubtree.callsUsed || 0);
   acc.fanOutMaxInFlight = Math.max(
     acc.fanOutMaxInFlight, Number(childSubtree.fanOutMaxInFlight || 1),
   );
-  acc.deduplicatedBranchCount += Number(childSubtree.deduplicatedBranchCount || 0);
-  acc.cycleRefusedCount += Number(childSubtree.cycleRefusedCount || 0);
-  acc.budgetPrunedCount += Number(childSubtree.budgetPrunedCount || 0);
+  for (const [stageKey, counts] of Object.entries(childSubtree.localCountersByStageKey || {})) {
+    if (!prunedKeys.has(stageKey)) {
+      addStageLocalCounters(acc, stageKey, counts);
+    }
+  }
 }
 
 function mergeSubtreeDiscoveredEdges(acc, edges, stageByKey, targetStages, targetEdges) {
@@ -594,7 +619,7 @@ function mergeSubtreeDiscoveredEdges(acc, edges, stageByKey, targetStages, targe
     }
     if (acc.seenStageKeys.has(cKey)) {
       prunedKeys.add(cKey);
-      acc.deduplicatedBranchCount += 1;
+      addStageLocalCounters(acc, pKey, {d: 1});
       continue;
     }
     acc.seenStageKeys.add(cKey);
@@ -628,7 +653,7 @@ function mergeChildSubtreeIntoAcc(acc, childSubtree, targetStages = acc.stages,
   for (const defEdge of childSubtree.deferredEdges || []) {
     if (!prunedKeys.has(edgeParentKey(defEdge))) acc.deferredEdges.push(defEdge);
   }
-  mergeSubtreeCounters(acc, childSubtree);
+  mergeSubtreeCounters(acc, childSubtree, prunedKeys);
 }
 
 function findParentSubtreeInsertIndex(list, keyOfItem, parentKey, edgeParentsByChild) {
@@ -671,17 +696,22 @@ function spliceDeferredBranchIntoAcc(acc, edge, childReduced) {
 
 function createInvestigationFoldAccumulator(currentStage, depth, localCounts,
   observedFanOutInFlight, directCallCount) {
+  const selfKey = stageKeyOf(currentStage);
   return {
-    budgetPrunedCount: localCounts.budgetPrunedCount,
     callsUsed: directCallCount,
-    cycleRefusedCount: localCounts.cycleRefusedCount,
-    deduplicatedBranchCount: localCounts.deduplicatedBranchCount,
     deferredEdges: [...(localCounts.deferredEdges || [])],
     discoveredChildren: [],
     fanOutMaxInFlight: observedFanOutInFlight,
+    localCountersByStageKey: {
+      [selfKey]: {
+        b: Number(localCounts.budgetPrunedCount || 0),
+        c: Number(localCounts.cycleRefusedCount || 0),
+        d: Number(localCounts.deduplicatedBranchCount || 0),
+      },
+    },
     maxObservedDepth: depth,
     rootDepth: depth,
-    seenStageKeys: new Set([stageKeyOf(currentStage)]),
+    seenStageKeys: new Set([selfKey]),
     stages: [stripStageSubtreeFields(currentStage)],
   };
 }
@@ -692,14 +722,14 @@ function selectReclaimedDeferredWave(acc, pending, remaining, parentCanReclaim) 
   for (const defEdge of pending) {
     const cKey = edgeChildKey(defEdge);
     if (acc.seenStageKeys.has(cKey)) {
-      acc.deduplicatedBranchCount += 1;
+      addStageLocalCounters(acc, edgeParentKey(defEdge), {d: 1});
       continue;
     }
     if (waveEdges.length >= remaining) {
       if (parentCanReclaim) {
         carryDeferred.push(defEdge);
       } else {
-        acc.budgetPrunedCount += 1;
+        addStageLocalCounters(acc, edgeParentKey(defEdge), {b: 1});
       }
       continue;
     }
@@ -744,24 +774,36 @@ function expandReclaimedDeferredWaves({
     remaining = ctx.remainingChildCalls - acc.callsUsed;
   }
   if (!ctx.parentCanReclaim && acc.deferredEdges.length > 0) {
-    acc.budgetPrunedCount += acc.deferredEdges.length;
+    for (const defEdge of acc.deferredEdges) {
+      addStageLocalCounters(acc, edgeParentKey(defEdge), {b: 1});
+    }
     acc.deferredEdges = [];
   }
 }
 
-function serializeInvestigationAcc(acc) {
-  return JSON.stringify({
-    budgetPrunedCount: acc.budgetPrunedCount,
+function buildInvestigationSnapshot(acc) {
+  const {
+    budgetPrunedCount,
+    cycleRefusedCount,
+    deduplicatedBranchCount,
+  } = sumLocalStageCounters(acc.localCountersByStageKey);
+  return {
+    budgetPrunedCount,
     callsUsed: acc.callsUsed,
-    cycleRefusedCount: acc.cycleRefusedCount,
-    deduplicatedBranchCount: acc.deduplicatedBranchCount,
+    cycleRefusedCount,
+    deduplicatedBranchCount,
     ...(acc.deferredEdges.length > 0 ? {deferredEdges: acc.deferredEdges} : {}),
     discoveredChildren: acc.discoveredChildren,
     fanOutMaxInFlight: acc.fanOutMaxInFlight,
+    localCountersByStageKey: acc.localCountersByStageKey,
     maxObservedDepth: acc.maxObservedDepth,
     rootDepth: acc.rootDepth,
     stages: acc.stages,
-  });
+  };
+}
+
+function serializeInvestigationAcc(acc) {
+  return JSON.stringify(buildInvestigationSnapshot(acc));
 }
 
 function foldChildSubtrees({
@@ -894,13 +936,11 @@ function mergeShardNestedInvestigations(reducedStage, shardInvestigations) {
   const first = shardInvestigations[0] || {};
   const rootDepth = intAtLeastOr(first.rootDepth, 1, 1);
   const acc = {
-    budgetPrunedCount: 0,
     callsUsed: 0,
-    cycleRefusedCount: 0,
-    deduplicatedBranchCount: 0,
     deferredEdges: [],
     discoveredChildren: [],
     fanOutMaxInFlight: 1,
+    localCountersByStageKey: {},
     maxObservedDepth: rootDepth,
     rootDepth,
     seenStageKeys: new Set([stageKeyOf(reducedStage)]),
@@ -909,18 +949,7 @@ function mergeShardNestedInvestigations(reducedStage, shardInvestigations) {
   for (const shardInv of shardInvestigations) {
     mergeChildSubtreeIntoAcc(acc, shardInv);
   }
-  return {
-    budgetPrunedCount: acc.budgetPrunedCount,
-    callsUsed: acc.callsUsed,
-    cycleRefusedCount: acc.cycleRefusedCount,
-    deduplicatedBranchCount: acc.deduplicatedBranchCount,
-    ...(acc.deferredEdges.length > 0 ? {deferredEdges: acc.deferredEdges} : {}),
-    discoveredChildren: acc.discoveredChildren,
-    fanOutMaxInFlight: acc.fanOutMaxInFlight,
-    maxObservedDepth: acc.maxObservedDepth,
-    rootDepth: acc.rootDepth,
-    stages: acc.stages,
-  };
+  return buildInvestigationSnapshot(acc);
 }
 
 function reduceStagePartials(partials, stageName, entityId) {
