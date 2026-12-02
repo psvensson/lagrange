@@ -685,7 +685,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
         }
         const invokeDriver = () =>
           driver.invoke(replicaContext, invocation);
-        if (invocation?.invocationId) {
+        if (invocation?.invocationId && invocation?.durableFence !== false) {
           return await invokeWithDurableFence(
             this,
             definition,

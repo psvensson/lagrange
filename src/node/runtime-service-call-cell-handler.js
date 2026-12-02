@@ -519,6 +519,9 @@ function buildCallCellInvocation(
     bindingVersionId: route.bindingVersionId || null,
     callCell: invocation.callCell,
     deadlineMs: invocation.deadlineMs,
+    // CallCellInvoker owns Call Cell durability via call_cell_reduce_slots /
+    // call_cell_reduce_results; skip the Request Cell wasm_operations fence.
+    durableFence: false,
     executingNodeId: handler?.nodeId ?? null,
     executingPartitionId: partitionId,
     executingReplicaId: route?.replicaId ?? null,

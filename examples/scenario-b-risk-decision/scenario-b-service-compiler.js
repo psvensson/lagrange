@@ -404,7 +404,6 @@ async function configureServiceAccessPoliciesOverPgWire(executeSql, pkg, activeB
     const kind = binding.source && binding.source.kind;
     if (kind !== 'request' && kind !== 'call') continue;
     const calls = kind === 'request' ? [] : ALL_SCENARIO_B_CALL_BINDING_NAMES
-      .filter((b) => b !== binding.name)
       .map((b) => ({binding: b}));
     await executeWithProvisioningRetry(() => executeSql('CONFIGURE SERVICE ACCESS $1', [
       JSON.stringify({binding_name: binding.name, calls, schema_version: 2, tables: []}),
@@ -509,6 +508,34 @@ function resolvePrewarmProfileId(options) {
     'b0-smoke';
 }
 
+function invokePrewarmCall(executeSql, bindingName, paramName, k) {
+  let callAttempt = 0;
+  return executeWithProvisioningRetry(() => {
+    callAttempt += 1;
+    return executeSql('CALL BINDING $1', [JSON.stringify({
+      arguments: {[paramName]: `__prewarm_${k}__`},
+      idempotency_key: `prewarm-${bindingName}-${k}-a${callAttempt}`,
+      name: bindingName,
+      schema_version: 2,
+    })]);
+  }, 120, 500, `prewarm:${bindingName}:${k}`);
+}
+
+function invokePrewarmHttpDecision(hc, idx, slot, sampleAccountId, prewarmProfileId) {
+  let httpAttempt = 0;
+  return executeWithProvisioningRetry(() => {
+    httpAttempt += 1;
+    const reqId = `prewarm-http-${idx}-s${slot}-a${httpAttempt}`;
+    return hc.postJson('/risk/decision', {
+      accountId: sampleAccountId,
+      amountCents: 1500,
+      profileId: prewarmProfileId,
+      requestId: reqId,
+      workloadVersion: 'scenario-b-dynamic-investigation-v2',
+    }, {'idempotency-key': reqId});
+  }, 60, 500, `prewarm-http:${idx}:${slot}`);
+}
+
 async function prewarmScenarioBCallBindings(
   executeSql, extractRowsArray, httpClients, options = {},
 ) {
@@ -517,18 +544,11 @@ async function prewarmScenarioBCallBindings(
   }
   await awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients);
   for (const [bindingName, paramName] of CALL_WARMUP_SPECS) {
-    for (let k = 0; k < 3; k += 1) {
-      let callAttempt = 0;
-      await executeWithProvisioningRetry(() => {
-        callAttempt += 1;
-        return executeSql('CALL BINDING $1', [JSON.stringify({
-          arguments: {[paramName]: `__prewarm_${k}__`},
-          idempotency_key: `prewarm-${bindingName}-${k}-a${callAttempt}`,
-          name: bindingName,
-          schema_version: 2,
-        })]);
-      }, 120, 500, `prewarm:${bindingName}:${k}`);
-    }
+    await Promise.all([
+      invokePrewarmCall(executeSql, bindingName, paramName, 0),
+      invokePrewarmCall(executeSql, bindingName, paramName, 1),
+    ]);
+    await invokePrewarmCall(executeSql, bindingName, paramName, 2);
   }
   if (httpClients.length > 1) {
     const accRows = extractRowsArray(
@@ -549,17 +569,10 @@ async function prewarmScenarioBCallBindings(
     const prewarmProfileId = resolvePrewarmProfileId(options);
     for (let idx = 0; idx < httpClients.length; idx += 1) {
       const hc = httpClients[idx];
-      let httpAttempt = 0;
-      await executeWithProvisioningRetry(() => {
-        httpAttempt += 1;
-        return hc.postJson('/risk/decision', {
-          accountId: sampleAccountId,
-          amountCents: 1500,
-          profileId: prewarmProfileId,
-          requestId: `prewarm-http-${idx}-a${httpAttempt}`,
-          workloadVersion: 'scenario-b-dynamic-investigation-v2',
-        }, {'idempotency-key': `prewarm-http-${idx}-a${httpAttempt}`});
-      }, 60, 500, `prewarm-http:${idx}`);
+      await Promise.all([
+        invokePrewarmHttpDecision(hc, idx, 0, sampleAccountId, prewarmProfileId),
+        invokePrewarmHttpDecision(hc, idx, 1, sampleAccountId, prewarmProfileId),
+      ]);
     }
   }
 }

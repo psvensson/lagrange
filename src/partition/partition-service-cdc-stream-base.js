@@ -2,7 +2,11 @@ import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {PartitionServiceWriteMetricsBase} from './partition-service-write-metrics-base.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
-  startPartitionSizeCadence, stopPartitionSizeCadence,
+  clearTrailingPartitionSizeUpdate,
+  measurePartitionLiveSizeBytes,
+  scheduleTrailingPartitionSizeUpdate,
+  startPartitionSizeCadence,
+  stopPartitionSizeCadence,
 } from './partition-service-size-cadence.js';
 import {
   buildPendingProposal, cdcSqlPreview, classifyQuerySqlMutation,
@@ -23,7 +27,6 @@ const {
   CDC_PIPELINE_METRIC,
   CONTROL_PLANE_PARTITION_IDS,
   PARTITION_CDC_EVENT_BUILD_STATE,
-  PARTITION_SERVICE_DB,
   PARTITION_SERVICE_DEFAULT,
   PARTITION_SERVICE_ERROR_MSG,
   PARTITION_SERVICE_EVENT,
@@ -35,7 +38,6 @@ const {
   PARTITION_SPLIT_MIRROR_ORIGIN,
   SYSTEM_TABLE_NAME,
   TABLES,
-  fs,
 } = PARTITION_SERVICE_SHARED;
 
 const COMMIT_DEADLINE_WAIT = Object.freeze({
@@ -658,29 +660,12 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
   getCDCSubscriptionDiagnostics() {
     return this.cdcDelivery.getCDCSubscriptionDiagnostics();
   }
-  /**
-   * Calculate the partition size using SQLite pragmas.
-   * @return {Promise<number>} Size in bytes.
-   */
   async calculatePartitionSize() {
     if (!this.db) {
       return 0;
     }
     try {
-      const pageCount = this.db.pragma(PARTITION_SERVICE_DB.PRAGMA_PAGE_COUNT, {
-        simple: true,
-      });
-      const pageSize = this.db.pragma(PARTITION_SERVICE_DB.PRAGMA_PAGE_SIZE, {
-        simple: true,
-      });
-      const pragmaSizeBytes = pageCount * pageSize;
-      if (
-        this.dbPath === PARTITION_SERVICE_DEFAULT.MEMORY_DB_PATH ||
-        CONTROL_PLANE_PARTITION_IDS.has(this.partitionId)
-      ) {
-        return pragmaSizeBytes;
-      }
-      return Math.max(pragmaSizeBytes, this.calculateOnDiskPartitionSize());
+      return measurePartitionLiveSizeBytes(this);
     } catch (error) {
       this.logger.error(PARTITION_SERVICE_ERROR_MSG.PARTITION_SIZE_FAILED, {
         partitionId: this.partitionId,
@@ -689,31 +674,12 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
       return 0;
     }
   }
-  calculateOnDiskPartitionSize() {
-    if (
-      typeof this.dbPath !== 'string' ||
-      this.dbPath.length === 0 ||
-      this.dbPath === PARTITION_SERVICE_DEFAULT.MEMORY_DB_PATH
-    ) {
-      return 0;
-    }
-    let totalSizeBytes = 0;
-    for (const candidatePath of [this.dbPath, `${this.dbPath}-wal`]) {
-      try {
-        totalSizeBytes += fs.statSync(candidatePath).size;
-      } catch (error) {
-        if (error?.code !== PARTITION_SERVICE_LITERAL.ENOENT) {
-          throw error;
-        }
-      }
-    }
-    return totalSizeBytes;
-  }
   /**
    * Update the partition size and emit event.
    * @return {Promise<void>}
    */
   async updatePartitionSize() {
+    clearTrailingPartitionSizeUpdate(this);
     try {
       const sizeBytes = await this.calculatePartitionSize();
       this.sizeBytes = sizeBytes;
@@ -751,6 +717,10 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
     }
     const timeSinceLastUpdate = this.timeSource.now() - this.lastSizeUpdate;
     if (timeSinceLastUpdate < this.sizeUpdateDebounceMs) {
+      scheduleTrailingPartitionSizeUpdate(
+        this,
+        this.sizeUpdateDebounceMs - timeSinceLastUpdate,
+      );
       return;
     }
     this.sizeUpdatePending = true;

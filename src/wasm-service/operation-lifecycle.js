@@ -18,10 +18,16 @@ const OPERATION_LIFECYCLE_ERROR_MSG = Object.freeze({
   TENANT_ID_REQUIRED: 'Tenant ID is required',
   COMMAND_REQUIRED: 'Command is required',
   OPERATION_ID_REQUIRED: 'Operation ID is required',
+  INVALID_INITIAL_STATE: 'Initial state must be pending or in_progress',
   INVALID_TRANSITION: 'Invalid state transition',
   IDEMPOTENCY_KEY_REQUIRED:
     'Idempotency key is required for dedupe check',
 });
+
+const ALLOWED_INITIAL_STATES = new Set([
+  WASM_OPERATION_STATE.PENDING,
+  WASM_OPERATION_STATE.IN_PROGRESS,
+]);
 
 const VALID_TRANSITIONS = Object.freeze({
   [WASM_OPERATION_STATE.PENDING]: [
@@ -56,20 +62,28 @@ const TERMINAL_STATES = new Set([
 ]);
 
 /**
- * Create a new operation with PENDING state.
+ * Create a new operation with PENDING (default) or IN_PROGRESS initial state.
  * @param {string} tenantId - Tenant identifier.
  * @param {string} command - Command name.
  * @param {string|null} [idempotencyKey] - Optional idempotency key.
+ * @param {Object} [options] - Optional creation options.
+ * @param {string} [options.initialState] - Initial state (pending|in_progress).
  * @return {{success: boolean, operation?: Object, sql?: string,
  *   params?: Array, errors?: string[]}}
  */
-function createOperation(tenantId, command, idempotencyKey) {
+function createOperation(tenantId, command, idempotencyKey, options = {}) {
+  const initialState = options?.initialState === undefined ?
+    WASM_OPERATION_STATE.PENDING :
+    options.initialState;
   const errors = [];
   if (!tenantId) {
     errors.push(OPERATION_LIFECYCLE_ERROR_MSG.TENANT_ID_REQUIRED);
   }
   if (!command) {
     errors.push(OPERATION_LIFECYCLE_ERROR_MSG.COMMAND_REQUIRED);
+  }
+  if (!ALLOWED_INITIAL_STATES.has(initialState)) {
+    errors.push(OPERATION_LIFECYCLE_ERROR_MSG.INVALID_INITIAL_STATE);
   }
   if (errors.length > 0) {
     return {success: false, errors};
@@ -81,7 +95,7 @@ function createOperation(tenantId, command, idempotencyKey) {
     [WO.TENANT_ID]: tenantId,
     [WO.COMMAND]: command,
     [WO.IDEMPOTENCY_KEY]: idempotencyKey ?? null,
-    [WO.STATE]: WASM_OPERATION_STATE.PENDING,
+    [WO.STATE]: initialState,
     [WO.RESULT]: null,
     [WO.ERROR]: null,
     createdAt: now,

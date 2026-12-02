@@ -5,7 +5,17 @@ import {RuntimeServiceHandler} from
   '../../src/node/runtime-service-handler.js';
 import {handleCallCellInvocation} from
   '../../src/node/runtime-service-call-cell-handler.js';
+import {RUNTIME_KIND} from '../../src/constants/index.js';
 import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
+import {
+  HEALTH_STATUS,
+  RuntimeDriver,
+  VALIDATION_STATUS,
+} from '../../src/runtime/runtime-driver.js';
+import {RuntimeDriverRegistry} from
+  '../../src/runtime/runtime-driver-registry.js';
+import {ServiceRuntimeLifecycle} from
+  '../../src/runtime/service-runtime-lifecycle.js';
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
@@ -414,4 +424,110 @@ test('call Cell handler forwards batchByteBound as resultMaxBytes on ' +
   );
   assert.equal(response.processed, true);
   assert.equal(capturedOptions?.resultMaxBytes, CUSTOM_BATCH_BYTE_BOUND);
+});
+
+test('call Cell handler sets durableFence=false and ServiceRuntimeLifecycle executes ' +
+  'run and reduce without querying or writing wasm_operations', async () => {
+  const journalQueries = [];
+  const driverInvocations = [];
+
+  class StubCallCellDriver extends RuntimeDriver {
+    constructor() {
+      super(RUNTIME_KIND.WASM_COMPONENT);
+    }
+
+    validate() {
+      return {status: VALIDATION_STATUS.VALID};
+    }
+
+    async health() {
+      return {status: HEALTH_STATUS.HEALTHY};
+    }
+
+    async invoke(_replicaContext, invocation) {
+      driverInvocations.push(invocation);
+      if (invocation.exportName === 'reduce') {
+        return {partials: [], result: JSON.stringify({reduced: true})};
+      }
+      return {
+        delegationUsage: {consumedCalls: 1, consumedPartialBytes: 16},
+        partials: [{key: 'partial:1', partial: '{"v":1}'}],
+        result: CALL_RESULT,
+      };
+    }
+  }
+
+  const registry = new RuntimeDriverRegistry();
+  registry.register(new StubCallCellDriver());
+  registry.freeze();
+  const lifecycle = new ServiceRuntimeLifecycle(registry);
+  lifecycle.setQueryExecutorFactory(() => ({
+    async executeInternal(sql, params) {
+      journalQueries.push({params, sql});
+      throw new Error(`unexpected wasm_operations journal access: ${sql}`);
+    },
+    async executeRequest() {
+      return {rows: [], success: true};
+    },
+  }));
+
+  const replicaHandle = {
+    entityId: SERVICE_ID,
+    runtime_kind: RUNTIME_KIND.WASM_COMPONENT,
+    runtime_ref: 'registry.example.test/acme/call-cell:1.0.0',
+    serviceId: REPLICA_ID,
+    service_id: SERVICE_ID,
+    tenantId: TENANT_ID,
+  };
+  const {handler} = createHandlerFixture({
+    localReplicas: new Map([[
+      REPLICA_ID,
+      {
+        entityId: SERVICE_ID,
+        replicaHandle,
+        status: ReplicaStatus.ACTIVE,
+      },
+    ]]),
+    serviceRuntimeLifecycle: lifecycle,
+  });
+
+  const runResponse = await handleCallCellInvocation(
+    handler,
+    createCallEnvelope(createCallPayload()),
+  );
+  assert.equal(runResponse.processed, true);
+  assert.equal(runResponse.componentResult, CALL_RESULT);
+  assert.deepEqual(runResponse.partials, [{key: 'partial:1', partial: '{"v":1}'}]);
+  assert.deepEqual(runResponse.delegationUsage, {consumedCalls: 1, consumedPartialBytes: 16});
+  assert.equal(runResponse.invocationOutcome.invoked, true);
+  assert.equal(runResponse.invocationOutcome.replayed, false);
+
+  const reduceResponse = await handleCallCellInvocation(
+    handler,
+    createCallEnvelope(createCallPayload({
+      batch: undefined,
+      invocation: {
+        deadlineMs: Date.now() + 30_000,
+        exportName: 'reduce',
+        id: 'call-invocation-1#reduce',
+        intentDigest: 'intent-digest-1',
+      },
+      partials: [['k1', 1]],
+    })),
+  );
+  assert.equal(reduceResponse.processed, true);
+  assert.equal(reduceResponse.componentResult, JSON.stringify({reduced: true}));
+  assert.equal(reduceResponse.invocationOutcome.invoked, true);
+  assert.equal(reduceResponse.invocationOutcome.replayed, false);
+
+  assert.equal(driverInvocations.length, 2);
+  assert.equal(driverInvocations[0].exportName, 'run');
+  assert.equal(driverInvocations[0].durableFence, false);
+  assert.equal(driverInvocations[1].exportName, 'reduce');
+  assert.equal(driverInvocations[1].durableFence, false);
+  assert.equal(
+    journalQueries.length,
+    0,
+    'Call Cell run and reduce must perform zero wasm_operations queries or writes',
+  );
 });

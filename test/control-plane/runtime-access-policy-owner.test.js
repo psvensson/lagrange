@@ -478,6 +478,10 @@ describe('runtime access policy schema v2 outbound calls', () => {
       configure([{binding: 'orders-api'}]),
       {code, path: '/calls/0'},
     );
+    await assert.rejects(
+      configure([{binding: 'zeta-worker'}, {binding: 'orders-api'}]),
+      {code, path: '/calls/1'},
+    );
     await assert.rejects(configure('all-of-them'), {code, path: '/calls'});
     await assert.rejects(
       configure([{binding: 'inner-worker', extra: true}]),
@@ -718,5 +722,88 @@ describe('runtime access policy schema v2 outbound calls', () => {
       v2Payload([{binding: 'inner-worker'}]), SECURITY_CONTEXT);
     assert.deepEqual(events, ['write', 'await'],
       'configure writes, then waits at its position; it reads no projection');
+  });
+
+  test('allows explicit self-binding calls only for call and pushdown bindings ' +
+    'while rejecting self-binding on request bindings', async () => {
+    const bindings = new Map([
+      ['merchant-risk--call--evaluate-merchant', {
+        bindingVersionId: 'binding-version-merchant-call',
+        declaration: {source: {kind: 'call', name: 'merchant-risk--call--evaluate-merchant'}},
+        tenantId: SECURITY_CONTEXT.tenantId,
+      }],
+      ['orders-pushdown', {
+        bindingVersionId: 'binding-version-orders-pushdown',
+        declaration: {source: {kind: 'pushdown', name: 'orders-pushdown'}},
+        tenantId: SECURITY_CONTEXT.tenantId,
+      }],
+      ['account-risk--request--fetch', {
+        bindingVersionId: 'binding-version-account-request',
+        declaration: {source: {kind: 'request', method: 'POST', path: '/risk/decision'}},
+        tenantId: SECURITY_CONTEXT.tenantId,
+      }],
+    ]);
+    const gateway = new PolicyGateway();
+    const owner = new RuntimeAccessPolicyOwner({
+      bindingOwner: {
+        async getBindingByName(bindingName, securityContext) {
+          if (securityContext.tenantId !== SECURITY_CONTEXT.tenantId) return null;
+          return bindings.get(bindingName) || null;
+        },
+      },
+      controlPlaneSystemTableGateway: gateway,
+      now: () => 2000,
+      systemTableCache: cacheFor(gateway),
+    });
+
+    const callConfigured = await owner.configureBindingAccess({
+      binding_name: 'merchant-risk--call--evaluate-merchant',
+      calls: [
+        {binding: 'merchant-risk--call--evaluate-merchant'},
+        {binding: 'device-risk--call--evaluate-device'},
+      ],
+      schema_version: 2,
+      tables: [],
+    }, SECURITY_CONTEXT);
+    assert.deepEqual(callConfigured.calls, [
+      'device-risk--call--evaluate-device',
+      'merchant-risk--call--evaluate-merchant',
+    ]);
+    const callOutbound = await owner.getOutboundCallPolicy(callConfigured.serviceId);
+    assert.equal(callOutbound.status, RUNTIME_ACCESS_POLICY_STATUS.RESOLVED);
+    assert.equal(
+      isOutboundCallAllowed(callOutbound, 'merchant-risk--call--evaluate-merchant'),
+      true,
+    );
+
+    const pushdownConfigured = await owner.configureBindingAccess({
+      binding_name: 'orders-pushdown',
+      calls: [{binding: 'orders-pushdown'}],
+      schema_version: 2,
+      tables: [],
+    }, SECURITY_CONTEXT);
+    assert.deepEqual(pushdownConfigured.calls, ['orders-pushdown']);
+
+    await assert.rejects(
+      owner.configureBindingAccess({
+        binding_name: 'account-risk--request--fetch',
+        calls: [{binding: 'account-risk--request--fetch'}],
+        schema_version: 2,
+        tables: [],
+      }, SECURITY_CONTEXT),
+      {code: RUNTIME_ACCESS_POLICY_ERROR_CODE.INVALID_FIELD, path: '/calls/0'},
+    );
+    await assert.rejects(
+      owner.configureBindingAccess({
+        binding_name: 'account-risk--request--fetch',
+        calls: [
+          {binding: 'merchant-risk--call--evaluate-merchant'},
+          {binding: 'account-risk--request--fetch'},
+        ],
+        schema_version: 2,
+        tables: [],
+      }, SECURITY_CONTEXT),
+      {code: RUNTIME_ACCESS_POLICY_ERROR_CODE.INVALID_FIELD, path: '/calls/1'},
+    );
   });
 });

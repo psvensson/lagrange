@@ -98,3 +98,47 @@ test('site 7: partitions system table skips size persistence', async (t) => {
   await partition.persistPartitionSize(4096);
   t.same(writes, [], 'partitions system table never writes size_bytes into itself');
 });
+
+test('site 7: persisted size growth notifies split evaluation and trailing debounce fires after fast write burst', async (t) => {
+  const {partition} = leaderPartition();
+  partition.tableName = 'account_events';
+  const requested = [];
+  partition.sqlQueryEngine = {
+    partitionSplitMergeManager: {
+      requestEvaluation(ctx) {
+        requested.push(ctx);
+      },
+    },
+  };
+
+  await partition.persistPartitionSize(4096);
+  await partition.persistPartitionSize(4096);
+  await partition.persistPartitionSize(16384);
+  await partition.persistPartitionSize(8192);
+  t.equal(requested.length, 2, 'split evaluation notified only on initial persist and growth, not dedupe or shrink');
+  t.equal(requested[1].partitionId, 'size-keep-p1');
+  t.equal(requested[1].tableName, 'account_events');
+
+  let trailingDelay = null;
+  let trailingCb = null;
+  let updatedCount = 0;
+  partition.timeSource = {
+    now: () => 1200,
+    setTimeout(cb, ms) {
+      trailingCb = cb;
+      trailingDelay = ms;
+      return {unref() {}};
+    },
+    clearTimeout() {},
+  };
+  partition.sizeUpdateDebounceMs = 5000;
+  partition.lastSizeUpdate = 1000;
+  partition.sizeUpdatePending = false;
+  partition.updatePartitionSize = async () => {
+    updatedCount += 1;
+  };
+  partition.scheduleSizeUpdate();
+  t.equal(trailingDelay, 4800, 'fast burst inside debounce window schedules trailing size update');
+  await trailingCb();
+  t.equal(updatedCount, 1, 'trailing timer triggers updatePartitionSize once');
+});

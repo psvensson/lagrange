@@ -408,7 +408,9 @@ function createRequestCellInvocationOwner(deps) {
     const storedCommand = buildStoredInvocationCommand(
       command, claimContext.invocation,
     );
-    const created = createOperation(tenantId, storedCommand, durableKey);
+    const created = createOperation(tenantId, storedCommand, durableKey, {
+      initialState: WASM_OPERATION_STATE.IN_PROGRESS,
+    });
     if (!created.success) {
       throw new RequestCellRoutingError(
         REQUEST_CELL_ROUTE_ERROR_CODE.INVALID_REQUEST,
@@ -421,10 +423,6 @@ function createRequestCellInvocationOwner(deps) {
     created.params[0] = operationId;
     const insert = await executor(created.sql, created.params);
     if (insert?.success === true && invocationJournalAffectedRows(insert) === 1) {
-      await transitionInvocationOperation(
-        executor, created.operation,
-        WASM_OPERATION_STATE.PENDING, WASM_OPERATION_STATE.IN_PROGRESS,
-      );
       return created.operation;
     }
     const existing = await readInvocationOperation(executor, tenantId, durableKey);

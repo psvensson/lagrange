@@ -9,6 +9,11 @@ import {
 import {KeyRange} from './key-range-manager.js';
 import {compareRoutingKeys} from './split-key-comparator.js';
 import {
+  PARTITION_BOUNDARY_KEY_TYPE,
+  decodePartitionBoundaryValue,
+  normalizePartitionBoundaryKeyType,
+} from './partition-boundary-representation.js';
+import {
   PARTITION_TRANSITION_STATE,
   SPLIT_MERGE_ERROR_MSG,
   SPLIT_MERGE_LOG_MSG,
@@ -29,6 +34,8 @@ const LOCAL_STR_NUMBER = 'number';
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_OBJECT = 'object';
+const LOCAL_STR_COMMA = ',';
+const LOCAL_STR_COMMA_SPACE = ', ';
 const REACTIVE_EVALUATION_TRIGGER = 'reactive_request';
 const REACTIVE_PRESSURE_BYPASS_REASON_WRITE_ACTIVITY = 'write_activity';
 const EVALUATION_PARTITION_ERROR_MSG = Object.freeze({
@@ -40,6 +47,57 @@ const EVALUATION_PARTITION_ERROR_MSG = Object.freeze({
     'Partition evaluation requires canonical partition descriptor objects ' +
     'with a non-empty string partition_id',
 });
+
+function decodePartitionBoundIfComposite(partition, rawBound) {
+  if (rawBound === null || rawBound === undefined) {
+    return null;
+  }
+  const keyType = normalizePartitionBoundaryKeyType(partition.partition_key_type);
+  if (keyType === PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE) {
+    return decodePartitionBoundaryValue(
+      rawBound,
+      PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE,
+    );
+  }
+  return rawBound;
+}
+
+function parsePrimaryKeyColumns(primaryKeyColumn) {
+  return String(primaryKeyColumn)
+    .split(LOCAL_STR_COMMA)
+    .map((column) => column.trim())
+    .filter(Boolean);
+}
+
+function extractCompositeTuple(row, pkCols) {
+  if (!row) {
+    return null;
+  }
+  const tuple = pkCols.map((column) => row[column]);
+  if (tuple.some((value) => value === null || value === undefined)) {
+    return null;
+  }
+  return tuple;
+}
+
+async function resolveCompositeMedianKey(
+  partitionService,
+  tableName,
+  pkCols,
+  medianOffset,
+) {
+  const columnList = pkCols.join(LOCAL_STR_COMMA_SPACE);
+  const medianResult = await partitionService.executeQuery(
+    SPLIT_MERGE_SQL.selectMedian(columnList, tableName),
+    [medianOffset],
+    {safeIntegers: true},
+  );
+  const medianTuple = extractCompositeTuple(medianResult.rows?.[0], pkCols);
+  if (!medianTuple) {
+    throw new Error(SPLIT_MERGE_LOG_MSG.FAILED_MEDIAN_CALC);
+  }
+  return medianTuple;
+}
 
 function cloneStringArray(values) {
   if (!Array.isArray(values)) {
@@ -254,7 +312,10 @@ class PartitionSplitMergeManagerCoreMethods {
         Array.isArray(partition)) {
       return null;
     }
-    return partition.partition_key_start ?? null;
+    return decodePartitionBoundIfComposite(
+      partition,
+      partition.partition_key_start ?? null,
+    );
   }
 
   /**
@@ -268,7 +329,10 @@ class PartitionSplitMergeManagerCoreMethods {
         Array.isArray(partition)) {
       return null;
     }
-    return partition.partition_key_end ?? null;
+    return decodePartitionBoundIfComposite(
+      partition,
+      partition.partition_key_end ?? null,
+    );
   }
 
   /**
@@ -434,6 +498,10 @@ class PartitionSplitMergeManagerCoreMethods {
     if (!partitionService || !tableName || !primaryKeyColumn) {
       throw new Error(SPLIT_MERGE_LOG_MSG.MISSING_MEDIAN_PARAMS);
     }
+    const pkCols = parsePrimaryKeyColumns(primaryKeyColumn);
+    if (pkCols.length === 0) {
+      throw new Error(SPLIT_MERGE_LOG_MSG.MISSING_MEDIAN_PARAMS);
+    }
 
     this.logger.debug(SPLIT_MERGE_LOG_MSG.CALCULATING_MEDIAN_KEY, {
       partitionId,
@@ -452,19 +520,26 @@ class PartitionSplitMergeManagerCoreMethods {
     }
 
     const medianOffset = Math.floor(totalRows / 2);
-
-    // Get median value using OFFSET
-    const medianResult = await partitionService.executeQuery(
-      SPLIT_MERGE_SQL.selectMedian(primaryKeyColumn, tableName),
-      [medianOffset],
-      {safeIntegers: true},
-    );
-
-    if (!medianResult.rows || medianResult.rows.length === 0) {
-      throw new Error(SPLIT_MERGE_LOG_MSG.FAILED_MEDIAN_CALC);
+    let medianKey;
+    if (pkCols.length > 1) {
+      medianKey = await resolveCompositeMedianKey(
+        partitionService,
+        tableName,
+        pkCols,
+        medianOffset,
+      );
+    } else {
+      const singleColumn = pkCols[0];
+      const medianResult = await partitionService.executeQuery(
+        SPLIT_MERGE_SQL.selectMedian(singleColumn, tableName),
+        [medianOffset],
+        {safeIntegers: true},
+      );
+      if (!medianResult.rows || medianResult.rows.length === 0) {
+        throw new Error(SPLIT_MERGE_LOG_MSG.FAILED_MEDIAN_CALC);
+      }
+      medianKey = medianResult.rows[0][singleColumn];
     }
-
-    const medianKey = medianResult.rows[0][primaryKeyColumn];
 
     this.logger.debug(SPLIT_MERGE_LOG_MSG.CALCULATED_MEDIAN_KEY, {
       partitionId,

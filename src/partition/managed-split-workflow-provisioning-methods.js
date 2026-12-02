@@ -21,6 +21,13 @@ import {
   applyManagedSplitWorkflowPersistenceMethods,
 } from './managed-split-workflow-persistence-methods.js';
 import {targetProvisioningMarks} from './target-provisioning-mark.js';
+import {
+  PARTITION_BOUNDARY_KEY_TYPE,
+  decodePartitionBoundaryValue,
+  encodePartitionBoundaryForStorage,
+  normalizePartitionBoundaryKeyType,
+  resolveDeclaredPrimaryKeyColumns,
+} from './partition-boundary-representation.js';
 
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_FUNCTION = 'function';
@@ -28,65 +35,68 @@ const LOCAL_STR_DESCRIPTOR_EPOCH_REJECTED =
   'Managed split partition descriptor epoch rejected stale evidence';
 
 const CRITICAL_SPLIT_MINIMUM_ROUTABLE_SOURCE_COUNT = 1;
+const PARTITION_RANGE_FIELD = Object.freeze({
+  START_SNAKE: 'partition_key_start', START_CAMEL: 'partitionKeyStart',
+  END_SNAKE: 'partition_key_end', END_CAMEL: 'partitionKeyEnd',
+  TYPE_SNAKE: 'partition_key_type', TYPE_CAMEL: 'partitionKeyType',
+});
+
+function resolveBoundField(record, snakeKey, camelKey, defaultValue = null) {
+  return record?.[snakeKey] ?? record?.[camelKey] ?? defaultValue ?? null;
+}
+
+function decodeCompositeBound(value, isComposite) {
+  return isComposite ?
+    decodePartitionBoundaryValue(value, PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE) :
+    value;
+}
+
+function isCompositeSplitTarget(partitionInfo, primaryKeyColumn = null) {
+  const keyType = normalizePartitionBoundaryKeyType(resolveBoundField(
+    partitionInfo, PARTITION_RANGE_FIELD.TYPE_SNAKE, PARTITION_RANGE_FIELD.TYPE_CAMEL,
+  ));
+  if (keyType === PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE) return true;
+  return resolveDeclaredPrimaryKeyColumns({primaryKey: primaryKeyColumn}).length > 1;
+}
+
+function extractPersistedPlanCore(existingTransition) {
+  const metadata = existingTransition?.metadata;
+  const rawSplitKey = metadata?.[PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY];
+  const targetIds = metadata?.[PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS];
+  const validTargets = Array.isArray(targetIds) &&
+    targetIds.length === 2 && Boolean(targetIds[0]) && Boolean(targetIds[1]);
+  if (rawSplitKey === null || rawSplitKey === undefined || !validTargets) return null;
+  return {
+    rawSplitKey,
+    targetPartitionIds: targetIds,
+    primaryKeyColumn: metadata[PARTITION_TRANSITION_METADATA_FIELD.PRIMARY_KEY_COLUMN] ?? null,
+  };
+}
 
 class ManagedSplitWorkflowProvisioningMethods {
   resolvePersistedSplitPlan(existingTransition, sourcePartitionInfo) {
-    if (!this.isRetryableAdmissionState(existingTransition)) {
-      return null;
-    }
-
-    const splitKey = existingTransition?.metadata?.[
-      PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY
-    ];
-    const targetPartitionIds = Array.isArray(
-      existingTransition?.metadata?.[
-        PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS
-      ],
-    ) ?
-      existingTransition.metadata[
-        PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS
-      ] :
-      null;
-    if (splitKey === null ||
-        splitKey === undefined ||
-        !targetPartitionIds ||
-        targetPartitionIds.length !== 2 ||
-        !targetPartitionIds[0] ||
-        !targetPartitionIds[1]) {
-      return null;
-    }
-
-    const [leftPartitionId, rightPartitionId] = targetPartitionIds;
-    const sourceRange = this.resolvePartitionKeyRange(sourcePartitionInfo);
-    const leftPartitionInfo = this.getPartitionInfo(leftPartitionId);
-    const rightPartitionInfo = this.getPartitionInfo(rightPartitionId);
+    if (!this.isRetryableAdmissionState(existingTransition)) return null;
+    const core = extractPersistedPlanCore(existingTransition);
+    if (!core) return null;
+    const composite = isCompositeSplitTarget(sourcePartitionInfo, core.primaryKeyColumn);
+    const compositeKeyType = composite ? PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE : null;
+    const splitKey = decodeCompositeBound(core.rawSplitKey, composite);
+    const [leftPartitionId, rightPartitionId] = core.targetPartitionIds;
+    const sourceRange = this.resolvePartitionKeyRange(sourcePartitionInfo, {}, compositeKeyType);
     const leftRange = this.resolvePartitionKeyRange(
-      leftPartitionInfo,
-      {
-        start: sourceRange.start,
-        end: splitKey,
-      },
+      this.getPartitionInfo(leftPartitionId),
+      {start: sourceRange.start, end: splitKey}, compositeKeyType,
     );
     const rightRange = this.resolvePartitionKeyRange(
-      rightPartitionInfo,
-      {
-        start: splitKey,
-        end: sourceRange.end,
-      },
+      this.getPartitionInfo(rightPartitionId),
+      {start: splitKey, end: sourceRange.end}, compositeKeyType,
     );
-
     return {
       medianKey: splitKey,
-      leftPartition: {
-        partitionId: String(leftPartitionId),
-        keyRange: leftRange,
-      },
-      rightPartition: {
-        partitionId: String(rightPartitionId),
-        keyRange: rightRange,
-      },
+      leftPartition: {partitionId: String(leftPartitionId), keyRange: leftRange},
+      rightPartition: {partitionId: String(rightPartitionId), keyRange: rightRange},
       // Reused child ids keep the prior record's own provisioning marks.
-      targetProvisioning: targetProvisioningMarks(targetPartitionIds,
+      targetProvisioning: targetProvisioningMarks(core.targetPartitionIds,
         {minted: false, priorMetadata: existingTransition.metadata}),
     };
   }
@@ -147,7 +157,8 @@ class ManagedSplitWorkflowProvisioningMethods {
       splitPlan.rightPartition.partitionId,
     ];
     return {
-      [PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY]: splitPlan.medianKey,
+      [PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY]:
+        encodePartitionBoundaryForStorage(splitPlan.medianKey),
       [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS]:
         targetPartitionIds,
       // A planner's plan minted its child ids now: no create was ever sent
@@ -173,20 +184,26 @@ class ManagedSplitWorkflowProvisioningMethods {
   /**
    * Resolve one partition key range with optional fallback defaults.
    * @param {Object|null} partitionInfo
-   * @param {Object} fallbackRange
+   * @param {Object} [fallbackRange={}]
+   * @param {string|null} [keyType=null]
    * @return {{start: *, end: *}}
    * @private
    */
-  resolvePartitionKeyRange(partitionInfo, fallbackRange = {}) {
+  resolvePartitionKeyRange(partitionInfo, fallbackRange = {}, keyType = null) {
+    const start = resolveBoundField(
+      partitionInfo, PARTITION_RANGE_FIELD.START_SNAKE,
+      PARTITION_RANGE_FIELD.START_CAMEL, fallbackRange.start,
+    );
+    const end = resolveBoundField(
+      partitionInfo, PARTITION_RANGE_FIELD.END_SNAKE,
+      PARTITION_RANGE_FIELD.END_CAMEL, fallbackRange.end,
+    );
+    const isComposite = normalizePartitionBoundaryKeyType(resolveBoundField(
+      partitionInfo, PARTITION_RANGE_FIELD.TYPE_SNAKE, PARTITION_RANGE_FIELD.TYPE_CAMEL, keyType,
+    )) === PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE;
     return {
-      start: partitionInfo?.partition_key_start ??
-        partitionInfo?.partitionKeyStart ??
-        fallbackRange.start ??
-        null,
-      end: partitionInfo?.partition_key_end ??
-        partitionInfo?.partitionKeyEnd ??
-        fallbackRange.end ??
-        null,
+      start: decodeCompositeBound(start, isComposite),
+      end: decodeCompositeBound(end, isComposite),
     };
   }
 

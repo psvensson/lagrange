@@ -210,23 +210,19 @@ function buildSpendCustodyEnv(dir, envOverrides = {}) {
     approvedMaxAttempts: 1,
     allowAutomaticBillableRetries: false,
   };
-  const quota = {availableCpus: 128, availableInstances: 32, availableSsdGb: 4096};
-  const approvalFile = path.join(dir, 'approval.json');
-  const planFile = path.join(dir, 'plan.json');
-  const manifestFile = path.join(dir, 'manifest.json');
-  const quotaFile = path.join(dir, 'quota.json');
-  const ledgerFile = path.join(dir, 'spend-ledger.json');
-  fs.writeFileSync(approvalFile, JSON.stringify(approval));
-  fs.writeFileSync(planFile, JSON.stringify(plan));
-  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
-  fs.writeFileSync(quotaFile, JSON.stringify(quota));
-  return {
-    GCP_SPEND_APPROVAL_FILE: approvalFile,
-    GCP_SPEND_PLAN_FILE: planFile,
-    GCP_SPEND_MANIFEST_FILE: manifestFile,
-    GCP_SPEND_QUOTA_FILE: quotaFile,
-    GCP_SPEND_LEDGER_FILE: ledgerFile,
+  const files = {
+    GCP_SPEND_APPROVAL_FILE: ['approval.json', approval],
+    GCP_SPEND_PLAN_FILE: ['plan.json', plan],
+    GCP_SPEND_MANIFEST_FILE: ['manifest.json', manifest],
+    GCP_SPEND_QUOTA_FILE: ['quota.json', {availableCpus: 128, availableInstances: 32, availableSsdGb: 4096}],
   };
+  const envOut = {GCP_SPEND_LEDGER_FILE: path.join(dir, 'spend-ledger.json')};
+  for (const [envKey, [filename, payload]] of Object.entries(files)) {
+    const filePath = path.join(dir, filename);
+    fs.writeFileSync(filePath, JSON.stringify(payload));
+    envOut[envKey] = filePath;
+  }
+  return envOut;
 }
 
 function runProvisionGcp({args = [], env = {}, instances = [], firewall = {}, flags = []} = {}) {

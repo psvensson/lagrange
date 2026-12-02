@@ -1,4 +1,5 @@
 import {TABLES} from '../../constants/index.js';
+import {DEPLOYMENT_BINDING_SOURCE_KIND} from './deployment-binding-contract.js';
 import {deriveRequestServiceDefinitionId} from
   './request-binding-service-definition-contract.js';
 import {SystemMetadataOwnerBase} from './system-metadata-owner-base.js';
@@ -245,8 +246,34 @@ function normalizePolicyTables(tables, path = RUNTIME_ACCESS_POLICY_PATH.TABLES)
   return Object.freeze(normalized);
 }
 
-function normalizePolicyCalls(calls, bindingName,
-  path = RUNTIME_ACCESS_POLICY_PATH.CALLS) {
+const SELF_CALL_ALLOWED_SOURCE_KINDS = Object.freeze(new Set([
+  DEPLOYMENT_BINDING_SOURCE_KIND.CALL,
+  DEPLOYMENT_BINDING_SOURCE_KIND.PUSHDOWN,
+]));
+
+function bindingAllowsSelfCallTarget(binding) {
+  return SELF_CALL_ALLOWED_SOURCE_KINDS.has(
+    binding?.declaration?.source?.kind,
+  );
+}
+
+function assertBindingSelfCallAllowed(binding, bindingName, rawCalls) {
+  if (bindingAllowsSelfCallTarget(binding) || !Array.isArray(rawCalls)) {
+    return;
+  }
+  const selfIndex = rawCalls.findIndex(
+    (entry) => entry?.binding === bindingName,
+  );
+  if (selfIndex !== -1) {
+    fail(
+      RUNTIME_ACCESS_POLICY_ERROR_CODE.INVALID_FIELD,
+      `${RUNTIME_ACCESS_POLICY_PATH.CALLS}/${selfIndex}`,
+      RUNTIME_ACCESS_POLICY_MESSAGE.INVALID_FIELD,
+    );
+  }
+}
+
+function normalizePolicyCalls(calls, path = RUNTIME_ACCESS_POLICY_PATH.CALLS) {
   if (!Array.isArray(calls) ||
       calls.length > RUNTIME_ACCESS_POLICY_MAX_CALL_TARGETS) {
     fail(
@@ -261,7 +288,6 @@ function normalizePolicyCalls(calls, bindingName,
     requireExactFields(entry, POLICY_CALL_FIELDS, entryPath);
     if (typeof entry.binding !== 'string' ||
         !RUNTIME_ACCESS_POLICY_BINDING_PATTERN.test(entry.binding) ||
-        entry.binding === bindingName ||
         names.has(entry.binding)) {
       fail(
         RUNTIME_ACCESS_POLICY_ERROR_CODE.INVALID_FIELD,
@@ -302,7 +328,7 @@ function normalizePolicyInput(input) {
   return Object.freeze({
     bindingName: input.binding_name,
     calls: v2 ?
-      normalizePolicyCalls(input.calls, input.binding_name) :
+      normalizePolicyCalls(input.calls) :
       RUNTIME_ACCESS_POLICY_EMPTY_CALLS,
     schemaVersion: input.schema_version,
     tables: normalizePolicyTables(input.tables),
@@ -572,6 +598,13 @@ class RuntimeAccessPolicyOwner extends SystemMetadataOwnerBase {
         RUNTIME_ACCESS_POLICY_ERROR_CODE.BINDING_NOT_FOUND,
         RUNTIME_ACCESS_POLICY_PATH.BINDING_NAME,
         RUNTIME_ACCESS_POLICY_MESSAGE.BINDING_NOT_FOUND,
+      );
+    }
+    if (normalized.schemaVersion === RUNTIME_ACCESS_POLICY_SCHEMA_VERSION_V2) {
+      assertBindingSelfCallAllowed(
+        binding,
+        normalized.bindingName,
+        input.calls,
       );
     }
     const serviceId = deriveRequestServiceDefinitionId(

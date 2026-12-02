@@ -30,9 +30,67 @@ import {
   isRetryableManagedSplitTransition,
 } from './managed-split-retry-policy.js';
 import {KeyRange} from './key-range-manager.js';
+import {
+  PARTITION_BOUNDARY_KEY_TYPE,
+  decodePartitionBoundaryValue,
+  normalizePartitionBoundaryKeyType,
+  resolveDeclaredPartitionKeyType,
+} from './partition-boundary-representation.js';
 
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_FUNCTION = 'function';
+const COMPOSITE_KEY_SEPARATOR = ',';
+
+function isCompositeBoundaryType(keyType) {
+  return normalizePartitionBoundaryKeyType(keyType) ===
+    PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE;
+}
+
+function decodeBoundaryForOverlap(value, composite) {
+  if (!composite || value === null || value === undefined) {
+    return value;
+  }
+  return decodePartitionBoundaryValue(
+    value,
+    PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE,
+  );
+}
+
+function isCompositeTransitionMetadata(metadata, tableInfo) {
+  if (isCompositeBoundaryType(resolveDeclaredPartitionKeyType(tableInfo))) {
+    return true;
+  }
+  const primaryKeyColumn =
+    metadata?.[PARTITION_TRANSITION_METADATA_FIELD.PRIMARY_KEY_COLUMN];
+  return typeof primaryKeyColumn === 'string' &&
+    primaryKeyColumn.includes(COMPOSITE_KEY_SEPARATOR);
+}
+
+function readBoundaryField(
+  partitionInfo,
+  snakeKey,
+  camelKey,
+  defaultBoundaryValue,
+) {
+  if (partitionInfo && partitionInfo[snakeKey] !== undefined &&
+      partitionInfo[snakeKey] !== null) {
+    return partitionInfo[snakeKey];
+  }
+  if (partitionInfo && partitionInfo[camelKey] !== undefined &&
+      partitionInfo[camelKey] !== null) {
+    return partitionInfo[camelKey];
+  }
+  return defaultBoundaryValue ?? null;
+}
+
+const PARTITION_KEY_FIELD = Object.freeze({
+  END_CAMEL: 'partitionKeyEnd',
+  END_SNAKE: 'partition_key_end',
+  START_CAMEL: 'partitionKeyStart',
+  START_SNAKE: 'partition_key_start',
+  TYPE_CAMEL: 'partitionKeyType',
+  TYPE_SNAKE: 'partition_key_type',
+});
 
 /**
  * Resolve the {start, end} key range of one partition row (NULL
@@ -40,18 +98,36 @@ const LOCAL_STR_FUNCTION = 'function';
  * precedence.
  * @param {Object|null} partitionInfo - Partition row.
  * @param {Object} [fallbackRange={}] - Fallback bounds.
+ * @param {boolean} [compositeOverride=false] - Force composite tuple decoding.
  * @return {{start: *, end: *}} Key range.
  */
-function resolvePartitionRowKeyRange(partitionInfo, fallbackRange = {}) {
+function resolvePartitionRowKeyRange(
+  partitionInfo,
+  fallbackRange = {},
+  compositeOverride = false,
+) {
+  const keyType = readBoundaryField(
+    partitionInfo,
+    PARTITION_KEY_FIELD.TYPE_SNAKE,
+    PARTITION_KEY_FIELD.TYPE_CAMEL,
+    null,
+  );
+  const composite = compositeOverride || isCompositeBoundaryType(keyType);
+  const rawStart = readBoundaryField(
+    partitionInfo,
+    PARTITION_KEY_FIELD.START_SNAKE,
+    PARTITION_KEY_FIELD.START_CAMEL,
+    fallbackRange.start,
+  );
+  const rawEnd = readBoundaryField(
+    partitionInfo,
+    PARTITION_KEY_FIELD.END_SNAKE,
+    PARTITION_KEY_FIELD.END_CAMEL,
+    fallbackRange.end,
+  );
   return {
-    start: partitionInfo?.partition_key_start ??
-      partitionInfo?.partitionKeyStart ??
-      fallbackRange.start ??
-      null,
-    end: partitionInfo?.partition_key_end ??
-      partitionInfo?.partitionKeyEnd ??
-      fallbackRange.end ??
-      null,
+    start: decodeBoundaryForOverlap(rawStart, composite),
+    end: decodeBoundaryForOverlap(rawEnd, composite),
   };
 }
 
@@ -84,11 +160,16 @@ function resolveTransitionSourcePartitionIds(metadata) {
  * @param {Function} getPartitionInfo - Durable partition row lookup.
  * @return {Array<{start: *, end: *}>} Covered key ranges.
  */
-function resolvePersistedTransitionKeyRanges(transition, getPartitionInfo) {
+function resolvePersistedTransitionKeyRanges(
+  transition,
+  getPartitionInfo,
+  tableInfo = null,
+) {
   const metadata = transition?.metadata &&
       typeof transition.metadata === LOCAL_STR_OBJECT ?
     transition.metadata :
     {};
+  const composite = isCompositeTransitionMetadata(metadata, tableInfo);
   const lookupPartitionInfo = typeof getPartitionInfo ===
     LOCAL_STR_FUNCTION ?
     getPartitionInfo :
@@ -100,15 +181,17 @@ function resolvePersistedTransitionKeyRanges(transition, getPartitionInfo) {
     (partitionId) => resolvePartitionRowKeyRange(
       lookupPartitionInfo(partitionId),
       snapshotRanges[partitionId] || {},
+      composite,
     ),
   );
 
-  const splitKey =
+  const rawSplitKey =
     metadata[PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY];
-  if (splitKey !== undefined && splitKey !== null && ranges.length > 0) {
+  if (rawSplitKey !== undefined && rawSplitKey !== null && ranges.length > 0) {
     // A split's target children partition the source range at splitKey;
     // persist them explicitly so the durable row alone proves which key
     // ranges the in-flight transition covers.
+    const splitKey = decodeBoundaryForOverlap(rawSplitKey, composite);
     const sourceRange = ranges[0];
     ranges.push({start: sourceRange.start, end: splitKey});
     ranges.push({start: splitKey, end: sourceRange.end});
@@ -145,10 +228,11 @@ function isIneligibleConflictTransition(transition, registeringWorkflowId) {
  * @param {Function} getPartitionInfo - Durable partition row lookup.
  * @return {Array<{start: *, end: *}>} Covered key ranges.
  */
-function resolveConflictWitnessRanges(transition, getPartitionInfo) {
+function resolveConflictWitnessRanges(transition, getPartitionInfo, tableInfo = null) {
   const persistedRanges = resolvePersistedTransitionKeyRanges(
     transition,
     getPartitionInfo,
+    tableInfo,
   );
   if (persistedRanges.length === 0) {
     // Fail closed: a persisted in-flight transition whose key ranges
@@ -251,6 +335,7 @@ function checkTableInfoTransitionOverlap(
   const persistedRanges = resolveConflictWitnessRanges(
     transition,
     options.getPartitionInfo,
+    tableInfo,
   );
   if (!overlapsAnyCandidateRange(persistedRanges, candidateRanges)) {
     return null;

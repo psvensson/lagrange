@@ -17,6 +17,11 @@ import {
   resolveSplitTargetPartitionId,
 } from './split-key-comparator.js';
 import {
+  PARTITION_BOUNDARY_KEY_TYPE,
+  decodePartitionBoundaryValue,
+  resolveDeclaredPrimaryKeyColumns,
+} from './partition-boundary-representation.js';
+import {
   extractDataFromParameterizedSQL,
   extractDeleteDataFromSQL,
   extractInsertDataFromSQL,
@@ -39,6 +44,7 @@ const SPLIT_ROUTING_SQL = Object.freeze({
   WHEN_THEN_PLACEHOLDER: 'WHEN ? THEN ?',
   END: 'END',
   EQUALS_PLACEHOLDER: ' = ?',
+  OR: ' OR ',
   SPACE: ' ',
   COLON: ':',
 });
@@ -72,63 +78,86 @@ function copyNonEmptyStringField(target, field, value) {
  */
 export function extractSplitMirrorIdentity(entry) {
   const identity = {};
+  copyNonEmptyStringField(identity, SPLIT_MIRROR_IDENTITY_FIELD.ENTRY_ID, entry?.entryId);
+  copyNonEmptyStringField(identity, SPLIT_MIRROR_IDENTITY_FIELD.OPERATION_ID, entry?.operationId);
   copyNonEmptyStringField(
-    identity,
-    SPLIT_MIRROR_IDENTITY_FIELD.ENTRY_ID,
-    entry?.entryId,
-  );
-  copyNonEmptyStringField(
-    identity,
-    SPLIT_MIRROR_IDENTITY_FIELD.OPERATION_ID,
-    entry?.operationId,
-  );
-  copyNonEmptyStringField(
-    identity,
-    SPLIT_MIRROR_IDENTITY_FIELD.IDEMPOTENCY_KEY,
-    entry?.idempotencyKey,
+    identity, SPLIT_MIRROR_IDENTITY_FIELD.IDEMPOTENCY_KEY, entry?.idempotencyKey,
   );
   return identity;
 }
 
 function hasOwnedProperty(record, propertyName) {
-  if (!record || typeof record !== SPLIT_ROUTING_LITERAL.OBJECT) {
-    return false;
-  }
+  if (!record || typeof record !== SPLIT_ROUTING_LITERAL.OBJECT) return false;
   return Object.prototype.hasOwnProperty.call(record, propertyName);
 }
 
 function resolveSplitOperationType(entry) {
-  if (SPLIT_DML_MUTATION_KINDS.has(entry?.mutationKind)) {
-    return entry.mutationKind;
-  }
-  if (SPLIT_DML_MUTATION_KINDS.has(entry?.type)) {
-    return entry.type;
-  }
+  if (SPLIT_DML_MUTATION_KINDS.has(entry?.mutationKind)) return entry.mutationKind;
+  if (SPLIT_DML_MUTATION_KINDS.has(entry?.type)) return entry.type;
   if (typeof entry?.sql === SPLIT_ROUTING_LITERAL.STRING) {
     const admittedKind = extractLexedSqlMutationType(entry.sql);
-    if (admittedKind !== null) {
-      return admittedKind;
-    }
+    if (admittedKind !== null) return admittedKind;
   }
   return entry?.type || PARTITION_SERVICE_OPERATION.QUERY;
 }
 
-function extractRoutingKeyFromSql(entry, primaryKeyColumn, tableName) {
+function resolvePrimaryKeyColumns(primaryKeyColumn) {
+  return resolveDeclaredPrimaryKeyColumns({primaryKey: primaryKeyColumn});
+}
+
+function resolveRoutingMetadata(metadata, pkCols) {
+  if (pkCols.length <= 1 || metadata?.splitKey === null || metadata?.splitKey === void 0) {
+    return metadata;
+  }
+  const decodedSplitKey = decodePartitionBoundaryValue(
+    metadata.splitKey, PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE,
+  );
+  return decodedSplitKey === metadata.splitKey ?
+    metadata :
+    {...metadata, splitKey: decodedSplitKey};
+}
+
+function readRequiredRowColumn(row, column) {
+  if (!hasOwnedProperty(row, column)) {
+    throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
+  }
+  const value = row[column];
+  if (value === null || value === void 0) {
+    throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
+  }
+  return value;
+}
+
+function extractRowRoutingKey(row, pkCols) {
+  if (pkCols.length === 0) {
+    throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
+  }
+  if (pkCols.length === 1) return readRequiredRowColumn(row, pkCols[0]);
+  return pkCols.map((column) => readRequiredRowColumn(row, column));
+}
+
+function extractOptionalRecordRoutingKey(record, pkCols) {
+  if (!record || pkCols.length === 0) return void 0;
+  if (pkCols.length === 1) {
+    return hasOwnedProperty(record, pkCols[0]) ? record[pkCols[0]] : void 0;
+  }
+  const tuple = [];
+  for (const column of pkCols) {
+    if (!hasOwnedProperty(record, column)) return void 0;
+    const value = record[column];
+    if (value === null || value === void 0) return void 0;
+    tuple.push(value);
+  }
+  return tuple;
+}
+
+function extractRoutingKeyFromSql(entry, pkCols, tableName) {
   const operationType = resolveSplitOperationType(entry);
   let extracted = {};
-
   if (entry?.sql) {
     const params = Array.isArray(entry.params) ? entry.params : [];
-    if (
-      params.length > 0 &&
-      hasSqlParameterPlaceholders(entry.sql)
-    ) {
-      extracted = extractDataFromParameterizedSQL(
-        entry.sql,
-        params,
-        tableName,
-        operationType,
-      );
+    if (params.length > 0 && hasSqlParameterPlaceholders(entry.sql)) {
+      extracted = extractDataFromParameterizedSQL(entry.sql, params, tableName, operationType);
     } else if (
       operationType === PARTITION_SERVICE_OPERATION.INSERT ||
       operationType === PARTITION_SERVICE_OPERATION.UPSERT
@@ -140,8 +169,7 @@ function extractRoutingKeyFromSql(entry, primaryKeyColumn, tableName) {
       extracted = extractDeleteDataFromSQL(entry.sql);
     }
   }
-
-  return extracted?.[primaryKeyColumn];
+  return extractOptionalRecordRoutingKey(extracted, pkCols);
 }
 
 function cloneOptionalObject(value) {
@@ -180,16 +208,15 @@ function groupAffectedRowsByTargetPartition(
   primaryKeyColumn,
   metadata,
 ) {
+  const pkCols = resolvePrimaryKeyColumns(primaryKeyColumn);
+  const routingMetadata = resolveRoutingMetadata(metadata, pkCols);
   const rowsByPartition = new Map();
   for (const row of affectedRows) {
-    if (!hasOwnedProperty(row, primaryKeyColumn)) {
-      throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
-    }
-    const routingKey = row[primaryKeyColumn];
-    if (routingKey === null || routingKey === void 0) {
-      throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
-    }
-    const targetPartitionId = resolveSplitTargetPartitionId(routingKey, metadata);
+    const routingKey = extractRowRoutingKey(row, pkCols);
+    const targetPartitionId = resolveSplitTargetPartitionId(
+      routingKey,
+      routingMetadata,
+    );
     const partitionRows = rowsByPartition.get(targetPartitionId) || [];
     partitionRows.push(row);
     rowsByPartition.set(targetPartitionId, partitionRows);
@@ -214,11 +241,43 @@ function resolveSplitEntryTableName(entry, options = {}) {
   return extractLexedDmlTargetTableName(entry?.sql);
 }
 
+function buildCompositeProjectedDeleteBatches(partitionRows, pkCols, tableName) {
+  const tuplePredicate =
+    `${PARTITION_SERVICE_SQL_FRAGMENT.OPEN_PAREN}` +
+    pkCols
+      .map((column) => `${column}${SPLIT_ROUTING_SQL.EQUALS_PLACEHOLDER}`)
+      .join(PARTITION_SERVICE_SQL_FRAGMENT.AND) +
+    `${PARTITION_SERVICE_SQL_FRAGMENT.CLOSE_PAREN}`;
+  const rowLimit = Math.max(
+    1,
+    Math.floor(SPLIT_SNAPSHOT_MAX_BIND_VARIABLES / pkCols.length),
+  );
+  const batches = [];
+  for (let offset = 0; offset < partitionRows.length; offset += rowLimit) {
+    const proposalRows = partitionRows.slice(offset, offset + rowLimit);
+    const whereClause = proposalRows
+      .map(() => tuplePredicate)
+      .join(SPLIT_ROUTING_SQL.OR);
+    batches.push({
+      sql: `${SQL.DELETE_FROM} ${tableName} ${SQL.WHERE} ${whereClause}`,
+      params: proposalRows.flatMap((row) =>
+        pkCols.map((column) => row[column]),
+      ),
+    });
+  }
+  return batches;
+}
+
 function buildProjectedDeleteBatches(
   partitionRows,
   primaryKeyColumn,
   tableName,
 ) {
+  const pkCols = resolvePrimaryKeyColumns(primaryKeyColumn);
+  if (pkCols.length > 1) {
+    return buildCompositeProjectedDeleteBatches(partitionRows, pkCols, tableName);
+  }
+  const singlePkCol = pkCols[0] || primaryKeyColumn;
   const batches = [];
   for (
     let offset = 0;
@@ -229,12 +288,12 @@ function buildProjectedDeleteBatches(
       offset,
       offset + SPLIT_SNAPSHOT_MAX_BIND_VARIABLES,
     );
-    const keys = proposalRows.map((row) => row[primaryKeyColumn]);
+    const keys = proposalRows.map((row) => row[singlePkCol]);
     if (keys.length === 1) {
       batches.push({
         sql:
           `${SQL.DELETE_FROM} ${tableName} ` +
-          `${SQL.WHERE} ${primaryKeyColumn}${SPLIT_ROUTING_SQL.EQUALS_PLACEHOLDER}`,
+          `${SQL.WHERE} ${singlePkCol}${SPLIT_ROUTING_SQL.EQUALS_PLACEHOLDER}`,
         params: keys,
       });
     } else {
@@ -244,12 +303,36 @@ function buildProjectedDeleteBatches(
       batches.push({
         sql:
           `${SQL.DELETE_FROM} ${tableName} ` +
-          `${SQL.WHERE} ${primaryKeyColumn} ${SQL.IN} (${placeholders})`,
+          `${SQL.WHERE} ${singlePkCol} ${SQL.IN} (${placeholders})`,
         params: keys,
       });
     }
   }
   return batches;
+}
+
+function buildCompositeProjectedUpdateBatches(
+  partitionRows,
+  nonPkColumns,
+  pkCols,
+  tableName,
+) {
+  const setClause = nonPkColumns
+    .map((column) => `${column}${SPLIT_ROUTING_SQL.EQUALS_PLACEHOLDER}`)
+    .join(PARTITION_SERVICE_SQL_FRAGMENT.COMMA_SPACE);
+  const whereClause = pkCols
+    .map((column) => `${column}${SPLIT_ROUTING_SQL.EQUALS_PLACEHOLDER}`)
+    .join(PARTITION_SERVICE_SQL_FRAGMENT.AND);
+  const sql =
+    `${SQL.UPDATE} ${tableName} ${SQL.SET} ${setClause} ` +
+    `${SQL.WHERE} ${whereClause}`;
+  return partitionRows.map((row) => ({
+    sql,
+    params: [
+      ...nonPkColumns.map((column) => row[column]),
+      ...pkCols.map((column) => row[column]),
+    ],
+  }));
 }
 
 function buildProjectedUpdateBatches(
@@ -258,14 +341,25 @@ function buildProjectedUpdateBatches(
   primaryKeyColumn,
   tableName,
 ) {
+  const pkCols = resolvePrimaryKeyColumns(primaryKeyColumn);
+  const pkColSet = new Set(pkCols);
   const columns = Object.keys(partitionRows[0] || {});
-  const nonPkColumns = columns.filter((column) => column !== primaryKeyColumn);
+  const nonPkColumns = columns.filter((column) => !pkColSet.has(column));
   if (nonPkColumns.length === 0) {
     if (!entry?.sql) {
       throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
     }
     return [{sql: entry.sql, params: Array.isArray(entry.params) ? entry.params : []}];
   }
+  if (pkCols.length > 1) {
+    return buildCompositeProjectedUpdateBatches(
+      partitionRows,
+      nonPkColumns,
+      pkCols,
+      tableName,
+    );
+  }
+  const singlePkCol = pkCols[0] || primaryKeyColumn;
   const bindsPerRow = 2 * nonPkColumns.length + 1;
   const rowLimit = Math.max(
     1,
@@ -282,10 +376,10 @@ function buildProjectedUpdateBatches(
       batches.push({
         sql:
           `${SQL.UPDATE} ${tableName} ${SQL.SET} ${setClause} ` +
-          `${SQL.WHERE} ${primaryKeyColumn}${SPLIT_ROUTING_SQL.EQUALS_PLACEHOLDER}`,
+          `${SQL.WHERE} ${singlePkCol}${SPLIT_ROUTING_SQL.EQUALS_PLACEHOLDER}`,
         params: [
           ...nonPkColumns.map((column) => row[column]),
-          row[primaryKeyColumn],
+          row[singlePkCol],
         ],
       });
     } else {
@@ -295,7 +389,7 @@ function buildProjectedUpdateBatches(
       const setClause = nonPkColumns
         .map(
           (column) =>
-            `${column} = ${SPLIT_ROUTING_SQL.CASE} ${primaryKeyColumn} ` +
+            `${column} = ${SPLIT_ROUTING_SQL.CASE} ${singlePkCol} ` +
             `${whenClauses} ${SPLIT_ROUTING_SQL.END}`,
         )
         .join(PARTITION_SERVICE_SQL_FRAGMENT.COMMA_SPACE);
@@ -305,12 +399,12 @@ function buildProjectedUpdateBatches(
       batches.push({
         sql:
           `${SQL.UPDATE} ${tableName} ${SQL.SET} ${setClause} ` +
-          `${SQL.WHERE} ${primaryKeyColumn} ${SQL.IN} (${inPlaceholders})`,
+          `${SQL.WHERE} ${singlePkCol} ${SQL.IN} (${inPlaceholders})`,
         params: [
           ...nonPkColumns.flatMap((column) =>
-            proposalRows.flatMap((row) => [row[primaryKeyColumn], row[column]]),
+            proposalRows.flatMap((row) => [row[singlePkCol], row[column]]),
           ),
-          ...proposalRows.map((row) => row[primaryKeyColumn]),
+          ...proposalRows.map((row) => row[singlePkCol]),
         ],
       });
     }
@@ -457,7 +551,12 @@ export async function replaySplitEntry(entry, metadata, options = {}) {
     metadata.primaryKeyColumn,
     {...options, metadata},
   );
-  const targetPartitionId = resolveSplitTargetPartitionId(routingKey, metadata);
+  const pkCols = resolvePrimaryKeyColumns(metadata.primaryKeyColumn);
+  const routingMetadata = resolveRoutingMetadata(metadata, pkCols);
+  const targetPartitionId = resolveSplitTargetPartitionId(
+    routingKey,
+    routingMetadata,
+  );
   await routeSplitMirroredWrite(
     targetPartitionId,
     entry.sql,
@@ -556,11 +655,16 @@ export async function routeSplitSnapshotBatch(
   metadata,
   options = {},
 ) {
+  const pkCols = resolvePrimaryKeyColumns(metadata?.primaryKeyColumn);
+  const routingMetadata = resolveRoutingMetadata(metadata, pkCols);
   const rowsByPartition = new Map();
   for (const row of rows) {
+    const routingKey = pkCols.length > 1 ?
+      extractRowRoutingKey(row, pkCols) :
+      row?.[pkCols[0]];
     const partitionId = resolveSplitTargetPartitionId(
-      row?.[metadata.primaryKeyColumn],
-      metadata,
+      routingKey,
+      routingMetadata,
     );
     const partitionRows = rowsByPartition.get(partitionId) || [];
     partitionRows.push(row);
@@ -628,26 +732,17 @@ export {
   resolveSplitTargetPartitionId,
 } from './split-key-comparator.js';
 
-function extractAffectedRowRoutingKey(entry, primaryKeyColumn, metadata) {
+function extractAffectedRowRoutingKey(entry, pkCols, metadata) {
   if (!Array.isArray(entry?.affectedRows) || entry.affectedRows.length === 0) {
     return void 0;
   }
-  const firstRow = entry.affectedRows[0];
-  if (!hasOwnedProperty(firstRow, primaryKeyColumn)) {
-    throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
-  }
-  const firstKey = firstRow[primaryKeyColumn];
-  if (firstKey === null || firstKey === void 0) {
-    throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
-  }
+  const firstKey = extractRowRoutingKey(entry.affectedRows[0], pkCols);
   if (entry.affectedRows.length > 1 && metadata) {
-    const firstTarget = resolveSplitTargetPartitionId(firstKey, metadata);
+    const routingMetadata = resolveRoutingMetadata(metadata, pkCols);
+    const firstTarget = resolveSplitTargetPartitionId(firstKey, routingMetadata);
     for (let i = 1; i < entry.affectedRows.length; i += 1) {
-      const row = entry.affectedRows[i];
-      if (!hasOwnedProperty(row, primaryKeyColumn)) {
-        throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
-      }
-      const nextTarget = resolveSplitTargetPartitionId(row[primaryKeyColumn], metadata);
+      const nextKey = extractRowRoutingKey(entry.affectedRows[i], pkCols);
+      const nextTarget = resolveSplitTargetPartitionId(nextKey, routingMetadata);
       if (nextTarget !== firstTarget) {
         throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED);
       }
@@ -661,24 +756,27 @@ export function extractSplitRoutingKey(
   primaryKeyColumn,
   options = {},
 ) {
+  const pkCols = resolvePrimaryKeyColumns(primaryKeyColumn);
   const affectedRowKey = extractAffectedRowRoutingKey(
     entry,
-    primaryKeyColumn,
+    pkCols,
     options.metadata,
   );
   if (affectedRowKey !== void 0) {
     return affectedRowKey;
   }
-  if (entry?.whereClause && hasOwnedProperty(entry.whereClause, primaryKeyColumn)) {
-    return entry.whereClause[primaryKeyColumn];
+  const whereKey = extractOptionalRecordRoutingKey(entry?.whereClause, pkCols);
+  if (whereKey !== void 0) {
+    return whereKey;
   }
-  if (entry?.data && hasOwnedProperty(entry.data, primaryKeyColumn)) {
-    return entry.data[primaryKeyColumn];
+  const dataKey = extractOptionalRecordRoutingKey(entry?.data, pkCols);
+  if (dataKey !== void 0) {
+    return dataKey;
   }
 
   const routingKey = extractRoutingKeyFromSql(
     entry,
-    primaryKeyColumn,
+    pkCols,
     options.tableName,
   );
   if (routingKey === null || routingKey === void 0) {

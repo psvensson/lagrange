@@ -699,6 +699,7 @@ class CallCellInvoker {
     const delegationPool = createShardDelegationPool(
       effectiveDelegation,
       batches.length,
+      effectiveShardLimit,
     );
     try {
       const slotIds = batches.map((_, index) => index + 1);

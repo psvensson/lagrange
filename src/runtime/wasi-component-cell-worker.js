@@ -117,6 +117,16 @@ let currentCallContext = null;
 let currentBindingCallBridge = null;
 let lastBridgeError = null;
 
+function recordWorkerDeny(denyCode, message = denyCode, preservedCode = denyCode) {
+  lastBridgeError = new ComponentPolicyError(preservedCode, message);
+  return createWorkerDeny(denyCode);
+}
+
+function recordBindingCallDeny(code, message) {
+  lastBridgeError = new ComponentPolicyError(code, message);
+  return createBindingCallDeny(code, message);
+}
+
 function recordPolicyError(code, message) {
   const error = new ComponentPolicyError(code, message);
   currentPolicyError = error;
@@ -230,6 +240,7 @@ function translateCallBoundedBridgeError(error) {
   const {code, message} = extractHostCallFailureDetails(error);
   const denyCode = HOST_CALL_CODE_TO_WORKER_DENY.get(code);
   if (denyCode) {
+    lastBridgeError = new ComponentPolicyError(code, message);
     return createWorkerDeny(denyCode);
   }
   return recordPolicyError(
@@ -261,24 +272,33 @@ function invokeCallBoundedHostImport(exportName, argument) {
       'for this invocation',
   );
   if (context.onCallBounded !== true) {
-    throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
+    throw recordWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
   }
   if (typeof exportName !== 'string' || exportName.trim().length === 0 ||
       !isJsonObjectString(argument)) {
-    throw createWorkerDeny(WORKER_DENY_CODE.INVALID_ARGUMENT);
+    throw recordWorkerDeny(WORKER_DENY_CODE.INVALID_ARGUMENT);
   }
   const callCharge = resolveFanOutCallCharge(
-    exportName, argument, () => createWorkerDeny(WORKER_DENY_CODE.INVALID_ARGUMENT),
+    exportName,
+    argument,
+    () => recordWorkerDeny(WORKER_DENY_CODE.INVALID_ARGUMENT),
   );
   if (context.nestedCalls + callCharge > context.nestedCallBudget) {
-    throw createWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
+    throw recordWorkerDeny(
+      WORKER_DENY_CODE.BUDGET_EXHAUSTED,
+      `Nested call budget exhausted (${context.nestedCalls + callCharge} > ` +
+        `${context.nestedCallBudget})`,
+      HOST_CALL_ERROR_CODE.RECURSION_REFUSED,
+    );
   }
   if (currentBindingCallBridge === null) {
-    throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
+    throw recordWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
   }
   context.nestedCalls += callCharge;
   try {
-    return currentBindingCallBridge(exportName, argument);
+    const result = currentBindingCallBridge(exportName, argument);
+    lastBridgeError = null;
+    return result;
   } catch (error) {
     throw translateCallBoundedBridgeError(error);
   }
@@ -289,7 +309,7 @@ function invokeCallBoundedHostImport(exportName, argument) {
 // without one, `call-binding` fails closed with the typed error.
 function invokeBindingCallBridge(name, argumentsJson) {
   if (currentBindingCallBridge === null) {
-    throw createBindingCallDeny(
+    throw recordBindingCallDeny(
       BINDING_CALL_ERROR_CODE.CALL_BRIDGE_UNAVAILABLE,
       BRIDGE_UNAVAILABLE_MESSAGE,
     );
@@ -314,10 +334,10 @@ const requestModeContextImports = Object.freeze({
 });
 const requestModeCallContextImports = Object.freeze({
   callBounded(_exportName, _argument) {
-    throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
+    throw recordWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
   },
   emit(_key, _partial) {
-    throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
+    throw recordWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
   },
 });
 
@@ -332,7 +352,7 @@ function denyRequestContextInCallMode(code, surface) {
 
 const callModeContextImports = Object.freeze({
   callBinding(_name, _argumentsJson) {
-    throw createBindingCallDeny(
+    throw recordBindingCallDeny(
       BINDING_CALL_ERROR_CODE.NOT_AVAILABLE_IN_CALL_MODE,
       'call-binding host import is unavailable in call invocation mode',
     );
@@ -362,7 +382,7 @@ const callModeCallContextImports = Object.freeze({
       'Call Cell emit host import is unavailable for this invocation',
     );
     if (context.emits.length >= context.emitBudget) {
-      throw createWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
+      throw recordWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
     }
     const entryBytes = Buffer.byteLength(
       JSON.stringify([key, partial]),
@@ -384,6 +404,7 @@ const callModeCallContextImports = Object.freeze({
     }
     context.emitBytes = nextEmitBytes;
     context.emits.push([key, partial]);
+    lastBridgeError = null;
   },
   callBounded(exportName, argument) {
     return invokeCallBoundedHostImport(exportName, argument);

@@ -18,6 +18,8 @@ import {
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {readLowerStateField} from '../utils/state-field-read.js';
+import {notifySplitEvaluationOnSizeGrowth} from
+  './partition-service-size-cadence.js';
 
 const {
   CONTROL_PLANE_MUTATION_OPERATION, Database, PARTICIPANT_ACK_FIELD,
@@ -173,11 +175,7 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
    * @private
    */
   async persistPartitionSize(sizeBytes) {
-    if (
-      this.isSystemTable === true || this.tableName === TABLES.PARTITIONS ||
-      !this.isLeader || !this.systemTableCache ||
-      !this.cdcIntegrationService || !this.isPartitionsLeaderAvailable()
-    ) {
+    if (!this.canPersistPartitionSize()) {
       return;
     }
     const {term} = this.raft.readStatus();
@@ -186,13 +184,27 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
     try {
       const answer = await this.submitPartitionSizeMutation(sizeBytes);
       if (classifyControlPlaneMutationResult(answer).applied) {
-        this.committedPartitionSize = {term, sizeBytes};
+        this.recordAppliedPartitionSize(term, sizeBytes, kept);
       }
     } catch (error) {
       this.logger.warn(
         PARTITION_SERVICE_LOG_MSG.SPLIT_REPLICATION_SIZE_PERSIST_FAILED,
         {partitionId: this.partitionId, sizeBytes, error: error.message},
       );
+    }
+  }
+  canPersistPartitionSize() {
+    return this.isSystemTable !== true &&
+      this.tableName !== TABLES.PARTITIONS &&
+      Boolean(this.isLeader) &&
+      Boolean(this.systemTableCache) &&
+      Boolean(this.cdcIntegrationService) &&
+      this.isPartitionsLeaderAvailable();
+  }
+  recordAppliedPartitionSize(term, sizeBytes, previous) {
+    this.committedPartitionSize = {term, sizeBytes};
+    if (previous === null || previous === undefined || sizeBytes > previous.sizeBytes) {
+      notifySplitEvaluationOnSizeGrowth(this);
     }
   }
   /**

@@ -164,6 +164,35 @@ export function decodePartitionBoundaryValue(value, keyType) {
   return decoder(value);
 }
 
+function normalizeCompositeElementForStorage(item) {
+  if (typeof item === 'bigint') {
+    const asNumber = Number(item);
+    if (!Number.isSafeInteger(asNumber) || BigInt(asNumber) !== item) {
+      throw new Error(LOCAL_ERR_MSG.INVALID_COMPOSITE);
+    }
+    return asNumber;
+  }
+  if (Buffer.isBuffer(item)) {
+    throw new Error(LOCAL_ERR_MSG.INVALID_COMPOSITE);
+  }
+  return item;
+}
+
+/**
+ * Encode a typed boundary value into its canonical storage representation.
+ * Composite tuple arrays are validated and serialized as canonical JSON strings;
+ * scalar and unbounded bounds are returned unchanged.
+ * @param {*} value - Typed boundary value.
+ * @return {*} Storage-ready boundary value.
+ */
+export function encodePartitionBoundaryForStorage(value) {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+  const validated = validateCompositeArray(value);
+  return JSON.stringify(validated.map(normalizeCompositeElementForStorage));
+}
+
 function parseSchemaIfJson(schemaOrDefinition) {
   if (!schemaOrDefinition) return null;
   if (typeof schemaOrDefinition === 'object') return schemaOrDefinition;

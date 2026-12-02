@@ -6,6 +6,11 @@ import {
 } from '../control-plane/pressure-governor.js';
 import {KeyRange} from './key-range-manager.js';
 import {
+  PARTITION_BOUNDARY_KEY_TYPE,
+  decodePartitionBoundaryValue,
+} from './partition-boundary-representation.js';
+import {compareRoutingKeys} from './split-key-comparator.js';
+import {
   PARTITION_TRANSITION_STATE,
   SPLIT_MERGE_ERROR_MSG,
   SPLIT_MERGE_EVENT,
@@ -27,6 +32,32 @@ const OperationState = SPLIT_MERGE_STATE;
 const REACTIVE_WRITE_ACTIVITY_EXECUTION_OPTIONS = Object.freeze({
   workClass: PRESSURE_WORK_CLASS.CRITICAL,
 });
+
+function keysEqual(left, right) {
+  if (left === right) {
+    return true;
+  }
+  if (left === null || right === null) {
+    return false;
+  }
+  return compareRoutingKeys(left, right) === 0;
+}
+
+function decodeRangeForMedianKey(range, medianKey) {
+  if (!Array.isArray(medianKey)) {
+    return range;
+  }
+  return new KeyRange(
+    decodePartitionBoundaryValue(
+      range.start,
+      PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE,
+    ),
+    decodePartitionBoundaryValue(
+      range.end,
+      PARTITION_BOUNDARY_KEY_TYPE.COMPOSITE,
+    ),
+  );
+}
 
 class PartitionSplitMergeManagerTransitionMethods {
   /**
@@ -469,15 +500,17 @@ class PartitionSplitMergeManagerTransitionMethods {
       );
 
       // Get current key range
-      const currentRange = this.normalizeKeyRange(
+      const rawRange = this.normalizeKeyRange(
         this.keyRangeManager ?
           this.keyRangeManager.getRange(partitionId) :
           partitionService.getKeyRange(),
       );
 
-      if (!currentRange) {
+      if (!rawRange) {
         throw new Error(SPLIT_MERGE_ERROR_MSG.partitionRangeMissing(partitionId));
       }
+
+      const currentRange = decodeRangeForMedianKey(rawRange, medianKey);
 
       // Generate new partition IDs
       const leftPartitionId = `${tableId}${SPLIT_MERGE_ID.PARTITION_SEPARATOR}` +
@@ -660,7 +693,7 @@ class PartitionSplitMergeManagerTransitionMethods {
    */
   validateRangeIntegrity(leftRange, rightRange, originalRange) {
     // Left range must start where original started
-    if (leftRange.start !== originalRange.start) {
+    if (!keysEqual(leftRange.start, originalRange.start)) {
       throw new Error(
         SPLIT_MERGE_ERROR_MSG.rangeIntegrityLeftStart(
           leftRange.start,
@@ -670,7 +703,7 @@ class PartitionSplitMergeManagerTransitionMethods {
     }
 
     // Right range must end where original ended
-    if (rightRange.end !== originalRange.end) {
+    if (!keysEqual(rightRange.end, originalRange.end)) {
       throw new Error(
         SPLIT_MERGE_ERROR_MSG.rangeIntegrityRightEnd(
           rightRange.end,
@@ -712,7 +745,7 @@ class PartitionSplitMergeManagerTransitionMethods {
    */
   validateMergedRangeIntegrity(leftRange, rightRange, mergedRange) {
     // Merged range must start where left started
-    if (mergedRange.start !== leftRange.start) {
+    if (!keysEqual(mergedRange.start, leftRange.start)) {
       throw new Error(
         SPLIT_MERGE_ERROR_MSG.rangeIntegrityMergedStart(
           mergedRange.start,
@@ -722,7 +755,7 @@ class PartitionSplitMergeManagerTransitionMethods {
     }
 
     // Merged range must end where right ended
-    if (mergedRange.end !== rightRange.end) {
+    if (!keysEqual(mergedRange.end, rightRange.end)) {
       throw new Error(
         SPLIT_MERGE_ERROR_MSG.rangeIntegrityMergedEnd(
           mergedRange.end,

@@ -16,19 +16,19 @@
     "query-sql": 250,
     "release-packaging": 15,
     "runtime-primitives": 24,
-    "services-runtime": 167,
+    "services-runtime": 168,
     "solver-tooling": 7,
-    "storage-partition": 280,
+    "storage-partition": 281,
     "storage-raft": 171,
     "test-infrastructure": 180,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2931,
-  "digest": "fnv1a32-6045d95a",
+  "censusSize": 2933,
+  "digest": "fnv1a32-baa4276e",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-56368297",
+  "observationDigest": "fnv1a32-7920153f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1460,6 +1460,7 @@
     "test/partition/committed-outcome-identity-boundary.test.js": "storage-partition",
     "test/partition/committed-statement-outcome.test.js": "storage-partition",
     "test/partition/complete-peer-list.property.test.js": "storage-partition",
+    "test/partition/composite-key-organic-split.test.js": "storage-partition",
     "test/partition/contiguous-non-overlapping-ranges.property.test.js": "storage-partition",
     "test/partition/coordinator-row-cdc-policy.test.js": "storage-partition",
     "test/partition/coordinator-settlement-exact-settlement.test.js": "storage-partition",
@@ -2715,6 +2716,7 @@
     "test/service/request-cell-call-bridge.test.js": "services-runtime",
     "test/service/request-cell-http-adapter.test.js": "services-runtime",
     "test/service/retained-read-view-generation-custody.test.js": "services-runtime",
+    "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js": "services-runtime",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "services-runtime",
     "test/service/scenario-b-descendant-adversarial-regressions.test.js": "services-runtime",
     "test/service/scenario-b-descendant-parallel-execution.test.js": "services-runtime",
@@ -15681,7 +15683,9 @@
     "test/node/runtime-service-call-cell-handler.test.js": {
       "files": [
         "src/node/runtime-service-call-cell-handler.js",
-        "src/node/runtime-service-handler.js"
+        "src/node/runtime-service-handler.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js"
       ]
     },
     "test/node/runtime-service-definition-authority.test.js": {
@@ -32557,6 +32561,17 @@
         "src/raft/raft-rs-ready-loop-constants.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js": {
+      "files": [
+        "src/bootstrap/shared/startup-sql-runtime-handoff.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/service/call-selector-parameter-contract.js"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/service/scenario-b-descendant-adversarial-regressions.test.js": {

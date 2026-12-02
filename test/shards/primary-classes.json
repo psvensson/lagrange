@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2549,
+    "unit": 2551,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2931,
-  "digest": "fnv1a32-f7f39bff",
+  "censusSize": 2933,
+  "digest": "fnv1a32-bbbdc13c",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1441,6 +1441,7 @@
     "test/partition/committed-outcome-identity-boundary.test.js": "unit",
     "test/partition/committed-statement-outcome.test.js": "unit",
     "test/partition/complete-peer-list.property.test.js": "unit",
+    "test/partition/composite-key-organic-split.test.js": "unit",
     "test/partition/contiguous-non-overlapping-ranges.property.test.js": "unit",
     "test/partition/coordinator-row-cdc-policy.test.js": "unit",
     "test/partition/coordinator-settlement-exact-settlement.test.js": "unit",
@@ -2696,6 +2697,7 @@
     "test/service/request-cell-call-bridge.test.js": "unit",
     "test/service/request-cell-http-adapter.test.js": "unit",
     "test/service/retained-read-view-generation-custody.test.js": "unit",
+    "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js": "unit",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "unit",
     "test/service/scenario-b-descendant-adversarial-regressions.test.js": "unit",
     "test/service/scenario-b-descendant-parallel-execution.test.js": "unit",

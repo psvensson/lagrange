@@ -34,6 +34,10 @@ const RESULT_SNAPSHOT_WITNESS_COLUMN = 'source_snapshot_json';
 const PARTIAL_ENTRY_SHAPE = Object.freeze({KEY_FIELD: 'groupKey', VALUE_FIELD: 'aggValue'});
 const SEED_SLOT_EMPTY_REPLICA = '';
 const SEED_EMPTY_JSON = '';
+const SETTLED_STATUS = Object.freeze({FULFILLED: 'fulfilled', REJECTED: 'rejected'});
+const SEED_WITNESS_FIELD = Object.freeze({
+  ADMISSION_META: 'admissionMeta', PENDING_STATUS: 'pending', RECORDED_AT_MS: 'recordedAtMs',
+});
 const SEED_SLOT_INSERT_COLUMNS =
   '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) VALUES ';
 const SEED_RESULT_INSERT_COLUMNS =
@@ -42,7 +46,6 @@ const SEED_RESULT_INSERT_COLUMNS =
 const CALL_CELL_REDUCE_SNAPSHOT_STATE = Object.freeze({
   AVAILABLE: 'available', INVALID: 'invalid', UNAVAILABLE: 'unavailable',
 });
-
 const CALL_CELL_REDUCE_INCOMPLETE_REASON = Object.freeze({
   DELIVERY_CONFLICT: 'delivery_conflict', PARTIAL_INVALID: 'partial_invalid',
   PARTIAL_STALE: 'partial_stale', PARTIAL_UNBOUNDED: 'partial_unbounded',
@@ -50,7 +53,6 @@ const CALL_CELL_REDUCE_INCOMPLETE_REASON = Object.freeze({
   SLOT_SET_INCOMPLETE: 'slot_set_incomplete', SLOT_UNAVAILABLE: 'slot_unavailable',
   STALE_DELIVERY: 'stale_delivery',
 });
-
 const CALL_CELL_REDUCE_FAILURE_MESSAGE = Object.freeze({
   [CALL_CELL_REDUCE_INCOMPLETE_REASON.DELIVERY_CONFLICT]:
     'a delivery identity was replayed with conflicting canonical bytes or fence',
@@ -73,16 +75,12 @@ const CALL_CELL_REDUCE_FAILURE_MESSAGE = Object.freeze({
 });
 
 const CALL_CELL_REDUCE_ARGUMENT_MESSAGE = Object.freeze({
-  CONSTRUCTOR_REQUIRES:
-    'createCallCellReduceCoordinator requires executeInternal, ' +
-    'coordinationTable, resultTable, leaseMs, slotCount, nowProvider',
+  CONSTRUCTOR_REQUIRES: 'createCallCellReduceCoordinator requires executeInternal, coordinationTable, resultTable, leaseMs, slotCount, nowProvider',
   EXPECTED_SLOT_IDS_ARRAY: 'expectedSlotIds must be a non-empty array',
   EXPECTED_SLOT_IDS_UNIQUE: 'expectedSlotIds must contain unique positive integers',
   ACQUIRE_REQUIRES_IDS: 'acquireReduceLease requires an invocation id and replica id',
   ACQUIRE_REQUIRES_SLOT: 'acquireReduceLease requires a positive slot id',
-  PUBLISH_PARTIAL_REQUIRES:
-    'publishPartial requires invocationId, slotId, replicaId, ' +
-    'a partial JSON string, and a positive computedAt',
+  PUBLISH_PARTIAL_REQUIRES: 'publishPartial requires invocationId, slotId, replicaId, a partial JSON string, and a positive computedAt',
   RESOLVE_REQUIRES_INVOCATION: 'resolveCompletePartialSet requires an invocation id',
   RESOLVE_REQUIRES_LIMIT: 'resolveCompletePartialSet requires a positive integer limit',
   RESOLVE_REQUIRES_BYTE_LIMIT: 'resolveCompletePartialSet requires a positive integer byteLimit',
@@ -91,35 +89,20 @@ const CALL_CELL_REDUCE_ARGUMENT_MESSAGE = Object.freeze({
   RECLAIM_REQUIRES_RETENTION: 'reclaimExpiredCoordination requires a positive retention window',
 });
 
-function isNonEmptyString(value) {
-  return typeof value === 'string' && value.length > 0;
-}
-
-function isValidIdentifier(value) {
-  return isNonEmptyString(value) && IDENTIFIER_PATTERN.test(value);
-}
-
-function isValidReplicaId(value) {
-  return isNonEmptyString(value);
-}
+const isNonEmptyString = (value) => typeof value === 'string' && value.length > 0;
+const isValidIdentifier = (value) => isNonEmptyString(value) && IDENTIFIER_PATTERN.test(value);
+const isValidReplicaId = (value) => isNonEmptyString(value);
+const isValidLimit = (limit) => Number.isInteger(limit) && limit > 0;
+const resultRows = (result) => result?.results || result?.rows || [];
 
 function normalizeSlotId(slotId) {
   const numeric = Number(slotId);
   return Number.isInteger(numeric) && numeric > 0 ? numeric : null;
 }
 
-function isValidLimit(limit) {
-  return Number.isInteger(limit) && limit > 0;
-}
-
 function sqlLiteral(value) {
   return typeof value === 'number' && Number.isFinite(value) ?
-    String(value) :
-    `'${String(value).replace(/'/g, SQL_SINGLE_QUOTE_ESCAPE)}'`;
-}
-
-function resultRows(result) {
-  return result?.results || result?.rows || [];
+    String(value) : `'${String(value).replace(/'/g, SQL_SINGLE_QUOTE_ESCAPE)}'`;
 }
 
 function assertQuerySuccess(result) {
@@ -143,6 +126,40 @@ function extractAffectedRows(result) {
   return Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
 }
 
+const INVALID_SEED_ADMISSION_META = Object.freeze({valid: false});
+
+function parseSeedAdmissionMeta(witnessJson) {
+  let parsed;
+  try {
+    parsed = JSON.parse(witnessJson);
+  } catch {
+    return INVALID_SEED_ADMISSION_META;
+  }
+  const keys = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ?
+    Object.keys(parsed) : [];
+  if (keys.length !== 1 || keys[0] !== SEED_WITNESS_FIELD.ADMISSION_META) {
+    return INVALID_SEED_ADMISSION_META;
+  }
+  const meta = parsed[SEED_WITNESS_FIELD.ADMISSION_META];
+  return meta && typeof meta === 'object' && !Array.isArray(meta) ?
+    {valid: true, meta} : INVALID_SEED_ADMISSION_META;
+}
+
+function isMatchingUnfinalizedSeedWitness(existingWitness, initialWitness) {
+  if (existingWitness === SEED_EMPTY_JSON && initialWitness === SEED_EMPTY_JSON) return true;
+  if (existingWitness === SEED_EMPTY_JSON || initialWitness === SEED_EMPTY_JSON) return false;
+  const existing = parseSeedAdmissionMeta(existingWitness);
+  const incoming = parseSeedAdmissionMeta(initialWitness);
+  if (!existing.valid || !incoming.valid) return false;
+  if (existing.meta.status !== undefined &&
+      existing.meta.status !== SEED_WITNESS_FIELD.PENDING_STATUS) return false;
+  const existingKeys = Object.keys(existing.meta);
+  if (existingKeys.length !== Object.keys(incoming.meta).length) return false;
+  return existingKeys.every((key) => key === SEED_WITNESS_FIELD.RECORDED_AT_MS ||
+    (Object.prototype.hasOwnProperty.call(incoming.meta, key) &&
+      existing.meta[key] === incoming.meta[key]));
+}
+
 function matchesUniqueConstraintCode(value) {
   return isNonEmptyString(value) && value.startsWith(UNIQUE_CONSTRAINT_CODE_PREFIX);
 }
@@ -156,8 +173,7 @@ function isUniqueConstraintRecord(record) {
   return matchesUniqueConstraintCode(record.code) ||
     matchesUniqueConstraintCode(record.errorCode) ||
     matchesUniqueConstraintCode(record.failureCode) ||
-    matchesUniqueConstraintText(record.message) ||
-    matchesUniqueConstraintText(record.error);
+    matchesUniqueConstraintText(record.message) || matchesUniqueConstraintText(record.error);
 }
 
 function isUniqueConstraintError(error) {
@@ -172,8 +188,8 @@ function formatSeedSlotTuples(invocationId, slotIds, seededAt) {
   const invLit = sqlLiteral(invocationId);
   const emptyRep = sqlLiteral(SEED_SLOT_EMPTY_REPLICA);
   const emptyPartial = sqlLiteral(EMPTY_PARTIAL_JSON);
-  return slotIds.map((slotId) =>
-    `(${invLit}, ${slotId}, ${emptyRep}, ${seededAt}, ${emptyPartial}, 0)`)
+  return slotIds
+    .map((slotId) => `(${invLit}, ${slotId}, ${emptyRep}, ${seededAt}, ${emptyPartial}, 0)`)
     .join(SQL_TUPLE_SEPARATOR);
 }
 
@@ -187,25 +203,14 @@ function createReduceIncompleteFailure(reason, invocationId) {
   return err;
 }
 
-function hasValidConfigTables(config) {
-  return isValidIdentifier(config?.coordinationTable) && isValidIdentifier(config?.resultTable);
-}
-
-function hasValidOptionalMaxBytes(config) {
-  return config?.maxPartialBytes === undefined || isValidLimit(config.maxPartialBytes);
-}
-
-function hasValidConfigBounds(config) {
-  return Number.isFinite(config?.leaseMs) && config.leaseMs > 0 &&
-    Number.isInteger(config?.slotCount) && config.slotCount > 0 &&
-    hasValidOptionalMaxBytes(config);
-}
-
-function hasValidOptionalMetricSink(onCoordinationMetric) {
-  return onCoordinationMetric === undefined ||
-    onCoordinationMetric === null ||
-    typeof onCoordinationMetric === 'function';
-}
+const hasValidConfigTables = (config) =>
+  isValidIdentifier(config?.coordinationTable) && isValidIdentifier(config?.resultTable);
+const hasValidOptionalMaxBytes = (config) =>
+  config?.maxPartialBytes === undefined || isValidLimit(config.maxPartialBytes);
+const hasValidConfigBounds = (config) => Number.isFinite(config?.leaseMs) && config.leaseMs > 0 &&
+  Number.isInteger(config?.slotCount) && config.slotCount > 0 && hasValidOptionalMaxBytes(config);
+const hasValidOptionalMetricSink = (sink) =>
+  sink === undefined || sink === null || typeof sink === 'function';
 
 function assertValidConfig(config) {
   const valid = typeof config?.executeInternal === 'function' && hasValidConfigTables(config) &&
@@ -216,8 +221,7 @@ function assertValidConfig(config) {
 
 function normalizeExpectedSlotIds(expectedSlotIds, config) {
   const source = expectedSlotIds === undefined ?
-    Array.from({length: config.slotCount}, (_, index) => index + 1) :
-    expectedSlotIds;
+    Array.from({length: config.slotCount}, (_, index) => index + 1) : expectedSlotIds;
   if (!Array.isArray(source) || source.length === 0) {
     throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.EXPECTED_SLOT_IDS_ARRAY);
   }
@@ -231,12 +235,9 @@ function normalizeExpectedSlotIds(expectedSlotIds, config) {
 function witnessSlotEntryValid(slot, expectedSlotId, replicaIds, limit) {
   const candidateCount = Number(slot?.candidateCount);
   const computedAt = Number(slot?.computedAt);
-  return Number(slot?.slotId) === expectedSlotId &&
-    isNonEmptyString(slot?.replicaId) &&
-    !replicaIds.has(slot.replicaId) &&
-    Number.isFinite(computedAt) && computedAt > 0 &&
-    Number.isInteger(candidateCount) && candidateCount >= 0 &&
-    candidateCount <= limit;
+  return Number(slot?.slotId) === expectedSlotId && isNonEmptyString(slot?.replicaId) &&
+    !replicaIds.has(slot.replicaId) && Number.isFinite(computedAt) && computedAt > 0 &&
+    Number.isInteger(candidateCount) && candidateCount >= 0 && candidateCount <= limit;
 }
 
 function parseWitnessSlotEntries(parsedSlots, slotIds, limit) {
@@ -247,10 +248,8 @@ function parseWitnessSlotEntries(parsedSlots, slotIds, limit) {
     if (!witnessSlotEntryValid(slot, slotIds[index], replicaIds, limit)) return null;
     replicaIds.add(slot.replicaId);
     slots.push({
-      slotId: slotIds[index],
-      replicaId: slot.replicaId,
-      computedAt: Number(slot.computedAt),
-      candidateCount: Number(slot.candidateCount),
+      slotId: slotIds[index], replicaId: slot.replicaId,
+      computedAt: Number(slot.computedAt), candidateCount: Number(slot.candidateCount),
     });
   }
   return slots;
@@ -286,27 +285,21 @@ function extractContributionDeliveryMeta(entry, row, ordinal) {
   const slotId = Number(row.slot_id);
   const explicitShardId = isNonEmptyString(entry.shardId) ? entry.shardId : null;
   const shardId = explicitShardId ?? String(slotId);
-  const emissionOrdinal =
-    Number.isInteger(entry.emissionOrdinal) && entry.emissionOrdinal >= 0 ?
-      entry.emissionOrdinal :
-      ordinal;
+  const emissionOrdinal = Number.isInteger(entry.emissionOrdinal) && entry.emissionOrdinal >= 0 ?
+    entry.emissionOrdinal : ordinal;
   const attempt = Number.isInteger(entry.attempt) ? entry.attempt : 1;
   const deliveryId = isNonEmptyString(entry.deliveryId) ?
-    entry.deliveryId :
-    `slot=${slotId}:shard=${shardId}:ord=${emissionOrdinal}`;
+    entry.deliveryId : `slot=${slotId}:shard=${shardId}:ord=${emissionOrdinal}`;
   return {attempt, deliveryId, emissionOrdinal, explicitShardId, shardId, slotId};
 }
 
 function entryAdmissionFailureReason(entry, activeAttempt) {
-  const validShape = Boolean(
-    entry && typeof entry === 'object' && !Array.isArray(entry) &&
+  const validShape = Boolean(entry && typeof entry === 'object' && !Array.isArray(entry) &&
     isValidPartialGroupKey(entry[PARTIAL_ENTRY_SHAPE.KEY_FIELD]) &&
-    Object.prototype.hasOwnProperty.call(entry, PARTIAL_ENTRY_SHAPE.VALUE_FIELD),
-  );
+    Object.prototype.hasOwnProperty.call(entry, PARTIAL_ENTRY_SHAPE.VALUE_FIELD));
   if (!validShape) return CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_INVALID;
   return isStaleOrInvalidEntryAttempt(entry, activeAttempt) ?
-    CALL_CELL_REDUCE_INCOMPLETE_REASON.STALE_DELIVERY :
-    null;
+    CALL_CELL_REDUCE_INCOMPLETE_REASON.STALE_DELIVERY : null;
 }
 
 function normalizeSinglePartialEntry(entry, row, ordinal, activeAttempt) {
@@ -322,15 +315,10 @@ function normalizeSinglePartialEntry(entry, row, ordinal, activeAttempt) {
     return {reason: classifyCodecErrorReason(error)};
   }
   const meta = extractContributionDeliveryMeta(entry, row, ordinal);
-  return {
-    contribution: Object.freeze({
-      ...meta,
-      aggValue,
-      canonicalValueJson,
-      groupKey,
-      groupKeyIdentity: `${typeof groupKey}:${String(groupKey)}`,
-    }),
-  };
+  return {contribution: Object.freeze({
+    ...meta, aggValue, canonicalValueJson, groupKey,
+    groupKeyIdentity: `${typeof groupKey}:${String(groupKey)}`,
+  })};
 }
 
 function compareOrderedContributions(left, right) {
@@ -406,20 +394,14 @@ function createCallCellReduceCoordinator(options) {
   }
 
   async function readSlotRows(invocationId, phase = PHASE.RESOLVE_PARTIALS) {
-    const result = await executeAttributed(
-      phase, OP.READ,
-      'SELECT slot_id, replica_id, lease_expires_at, partial_json, ' +
-      `computed_at FROM ${config.coordinationTable} ` +
-      `WHERE invocation_id = ${sqlLiteral(invocationId)}`,
-    );
-    return resultRows(result);
+    const sql =
+      `SELECT slot_id, replica_id, lease_expires_at, partial_json, computed_at FROM ${config.coordinationTable} WHERE invocation_id = ${sqlLiteral(invocationId)}`;
+    return resultRows(await executeAttributed(phase, OP.READ, sql));
   }
 
   function ownedSlotRow(rows, replicaId, slotId, atMs) {
-    return rows.find((row) =>
-      Number(row.slot_id) === Number(slotId) &&
-      row.replica_id === replicaId &&
-      Number(row.lease_expires_at) > atMs) || null;
+    return rows.find((row) => Number(row.slot_id) === Number(slotId) &&
+      row.replica_id === replicaId && Number(row.lease_expires_at) > atMs) || null;
   }
 
   // Reconcile unowned, uncomputed slot rows left behind by an interrupted seed.
@@ -442,69 +424,111 @@ function createCallCellReduceCoordinator(options) {
       hasUnownedExisting = true;
     }
     if (!hasUnownedExisting) throw uniqueError;
-    await executeAttributed(
-      PHASE.SEED, OP.WRITE,
+    await executeAttributed(PHASE.SEED, OP.WRITE,
       `UPDATE ${config.coordinationTable} SET lease_expires_at = ${seededAt}, ` +
       `partial_json = ${sqlLiteral(EMPTY_PARTIAL_JSON)}, computed_at = 0 ` +
       `WHERE invocation_id = ${sqlLiteral(invocationId)} AND ` +
-      `replica_id = ${sqlLiteral(SEED_SLOT_EMPTY_REPLICA)} AND computed_at = 0`,
-    );
+      `replica_id = ${sqlLiteral(SEED_SLOT_EMPTY_REPLICA)} AND computed_at = 0`);
     if (missingSlotIds.length > 0) {
-      await executeAttributed(
-        PHASE.SEED, OP.WRITE,
+      await executeAttributed(PHASE.SEED, OP.WRITE,
         `INSERT INTO ${config.coordinationTable} ${SEED_SLOT_INSERT_COLUMNS}` +
-        formatSeedSlotTuples(invocationId, missingSlotIds, seededAt),
-      );
+        formatSeedSlotTuples(invocationId, missingSlotIds, seededAt));
+      return false;
+    }
+    return true;
+  }
+
+  async function seedInvocationSlots(invocationId, slotIds, seededAt) {
+    try {
+      await executeAttributed(PHASE.SEED, OP.WRITE,
+        `INSERT INTO ${config.coordinationTable} ${SEED_SLOT_INSERT_COLUMNS}` +
+        formatSeedSlotTuples(invocationId, slotIds, seededAt));
+      return false;
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) throw error;
+      return reconcileInterruptedSeedSlots(invocationId, slotIds, seededAt, error);
     }
   }
 
-  // Seed per-invocation coordination rows in one batched slot INSERT plus the
-  // result row (zero pre-SELECT on fresh invocations; interrupted unowned
-  // seeds reconcile on unique-constraint collision).
+  async function reconcileInterruptedSeedResult(
+    invocationId, seededAt, initialWitness, uniqueError,
+  ) {
+    const row = await readResultRow(invocationId, PHASE.SEED);
+    const existingWitness = row?.[RESULT_SNAPSHOT_WITNESS_COLUMN];
+    if (!row || row.result_json !== SEED_EMPTY_JSON ||
+        !isMatchingUnfinalizedSeedWitness(existingWitness, initialWitness)) {
+      throw uniqueError;
+    }
+    const updated = await executeAttributed(PHASE.SEED, OP.WRITE,
+      `UPDATE ${config.resultTable} SET computed_at = ${seededAt}, ` +
+      `${RESULT_SNAPSHOT_WITNESS_COLUMN} = ${sqlLiteral(initialWitness)} ` +
+      `WHERE result_id = ${sqlLiteral(invocationId)} ` +
+      `AND result_json = ${sqlLiteral(SEED_EMPTY_JSON)} ` +
+      `AND ${RESULT_SNAPSHOT_WITNESS_COLUMN} = ${sqlLiteral(existingWitness)}`);
+    const affected = extractAffectedRows(updated);
+    if (affected !== 1 && affected !== null) throw uniqueError;
+    if (affected === null) {
+      const verified = await readResultRow(invocationId, PHASE.SEED);
+      if (!verified || verified.result_json !== SEED_EMPTY_JSON) throw uniqueError;
+    }
+  }
+
+  async function cleanupOrphanedSeedResult(invocationId, primaryError) {
+    const [cleanup] = await Promise.allSettled([executeAttributed(PHASE.SEED, OP.WRITE,
+      `DELETE FROM ${config.resultTable} WHERE result_id = ${sqlLiteral(invocationId)} ` +
+      `AND result_json = ${sqlLiteral(SEED_EMPTY_JSON)}`)]);
+    if (cleanup.status === SETTLED_STATUS.REJECTED && primaryError &&
+        typeof primaryError === 'object') {
+      primaryError.cleanupError = cleanup.reason;
+    }
+  }
+
+  // Seed independent slot and result partitions concurrently (zero pre-SELECT
+  // on fresh invocations; interrupted unowned seeds reconcile deterministically).
   async function seedInvocation(invocationId, expectedSlotIds, admissionMeta) {
     if (!isNonEmptyString(invocationId)) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.SEED_REQUIRES_INVOCATION);
     }
     const slotIds = normalizeExpectedSlotIds(expectedSlotIds, config);
     const seededAt = nowMs();
-    try {
-      await executeAttributed(
-        PHASE.SEED, OP.WRITE,
-        `INSERT INTO ${config.coordinationTable} ${SEED_SLOT_INSERT_COLUMNS}` +
-        formatSeedSlotTuples(invocationId, slotIds, seededAt),
-      );
-    } catch (error) {
-      if (!isUniqueConstraintError(error)) throw error;
-      await reconcileInterruptedSeedSlots(invocationId, slotIds, seededAt, error);
-    }
     const initialWitness = admissionMeta ? JSON.stringify({admissionMeta}) : SEED_EMPTY_JSON;
-    await executeAttributed(
-      PHASE.SEED, OP.WRITE,
-      `INSERT INTO ${config.resultTable} ${SEED_RESULT_INSERT_COLUMNS}` +
+    const resultSql = `INSERT INTO ${config.resultTable} ${SEED_RESULT_INSERT_COLUMNS}` +
       `(${sqlLiteral(invocationId)}, ${sqlLiteral(SEED_EMPTY_JSON)}, ` +
-      `${nowMs()}, ${sqlLiteral(initialWitness)})`,
-    );
+      `${seededAt}, ${sqlLiteral(initialWitness)})`;
+    const [slotsOutcome, resultOutcome] = await Promise.allSettled([
+      seedInvocationSlots(invocationId, slotIds, seededAt),
+      executeAttributed(PHASE.SEED, OP.WRITE, resultSql),
+    ]);
+    if (slotsOutcome.status === SETTLED_STATUS.REJECTED) {
+      if (resultOutcome.status === SETTLED_STATUS.FULFILLED) {
+        await cleanupOrphanedSeedResult(invocationId, slotsOutcome.reason);
+      }
+      throw slotsOutcome.reason;
+    }
+    if (resultOutcome.status === SETTLED_STATUS.REJECTED) {
+      if (slotsOutcome.value === true || !isUniqueConstraintError(resultOutcome.reason)) {
+        throw resultOutcome.reason;
+      }
+      await reconcileInterruptedSeedResult(
+        invocationId, seededAt, initialWitness, resultOutcome.reason,
+      );
+    }
     return {slotIds};
   }
 
-  async function readResultRow(invocationId) {
+  async function readResultRow(invocationId, phase = PHASE.READ_RESULT) {
     if (!isNonEmptyString(invocationId)) return null;
-    const result = await executeAttributed(
-      PHASE.READ_RESULT, OP.READ,
-      `SELECT result_id, result_json, computed_at, ${RESULT_SNAPSHOT_WITNESS_COLUMN} ` +
-      `FROM ${config.resultTable} WHERE result_id = ${sqlLiteral(invocationId)}`,
-    );
-    return resultRows(result)[0] || null;
+    const sql = `SELECT result_id, result_json, computed_at, ${RESULT_SNAPSHOT_WITNESS_COLUMN} ` +
+      `FROM ${config.resultTable} WHERE result_id = ${sqlLiteral(invocationId)}`;
+    return resultRows(await executeAttributed(phase, OP.READ, sql))[0] || null;
   }
 
   async function updateResultWitness(invocationId, witness) {
     if (!isNonEmptyString(invocationId)) return;
-    await executeAttributed(
-      PHASE.UPDATE_WITNESS, OP.WRITE,
+    await executeAttributed(PHASE.UPDATE_WITNESS, OP.WRITE,
       `UPDATE ${config.resultTable} SET computed_at = ${nowMs()}, ` +
       `${RESULT_SNAPSHOT_WITNESS_COLUMN} = ${sqlLiteral(JSON.stringify(witness ?? null))} ` +
-      `WHERE result_id = ${sqlLiteral(invocationId)}`,
-    );
+      `WHERE result_id = ${sqlLiteral(invocationId)}`);
   }
 
   // Bounded reclaim of coordination garbage: expired slot rows and abandoned
@@ -514,15 +538,11 @@ function createCallCellReduceCoordinator(options) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.RECLAIM_REQUIRES_RETENTION);
     }
     const reclaimBefore = nowMs() - retentionMs;
-    await executeAttributed(
-      PHASE.RECLAIM, OP.WRITE,
-      `DELETE FROM ${config.coordinationTable} WHERE lease_expires_at <= ${reclaimBefore}`,
-    );
-    await executeAttributed(
-      PHASE.RECLAIM, OP.WRITE,
+    await executeAttributed(PHASE.RECLAIM, OP.WRITE,
+      `DELETE FROM ${config.coordinationTable} WHERE lease_expires_at <= ${reclaimBefore}`);
+    await executeAttributed(PHASE.RECLAIM, OP.WRITE,
       `DELETE FROM ${config.resultTable} WHERE result_json = ${sqlLiteral(SEED_EMPTY_JSON)} ` +
-      `AND computed_at <= ${reclaimBefore}`,
-    );
+      `AND computed_at <= ${reclaimBefore}`);
     return {reclaimBefore};
   }
 
@@ -553,10 +573,8 @@ function createCallCellReduceCoordinator(options) {
     const affected = extractAffectedRows(result);
     if (affected === 1) {
       return {
-        invocation_id: invocationId,
-        slot_id: requestedSlotId,
-        replica_id: replicaId,
-        lease_expires_at: leaseExpiresAt,
+        invocation_id: invocationId, slot_id: requestedSlotId,
+        replica_id: replicaId, lease_expires_at: leaseExpiresAt,
       };
     }
     if (affected === null) {
@@ -572,15 +590,11 @@ function createCallCellReduceCoordinator(options) {
   async function releaseReduceLease(invocationId, replicaId, slotId) {
     const releasedSlotId = normalizeSlotId(slotId);
     if (!isNonEmptyString(invocationId) || !isValidReplicaId(replicaId) ||
-        releasedSlotId === null) {
-      return;
-    }
-    await executeAttributed(
-      PHASE.RELEASE_LEASE, OP.WRITE,
+        releasedSlotId === null) return;
+    await executeAttributed(PHASE.RELEASE_LEASE, OP.WRITE,
       `UPDATE ${config.coordinationTable} SET lease_expires_at = 0 ` +
       `WHERE invocation_id = ${sqlLiteral(invocationId)} AND slot_id = ${releasedSlotId} ` +
-      `AND replica_id = ${sqlLiteral(replicaId)}`,
-    );
+      `AND replica_id = ${sqlLiteral(replicaId)}`);
   }
 
   function assertPublishSlotArgs(
@@ -649,9 +663,7 @@ function createCallCellReduceCoordinator(options) {
       contributions.push(normalized.contribution);
     }
     return {
-      valid: true,
-      byteLength,
-      contributions,
+      valid: true, byteLength, contributions,
       rows: contributions.map((item) => [item.groupKey, item.aggValue]),
     };
   }
@@ -660,8 +672,7 @@ function createCallCellReduceCoordinator(options) {
     return {
       schemaVersion: RESULT_SNAPSHOT_SCHEMA_VERSION,
       slots: slotStates.map(({row, partial}) => ({
-        slotId: Number(row.slot_id),
-        replicaId: row.replica_id,
+        slotId: Number(row.slot_id), replicaId: row.replica_id,
         computedAt: Number(row.computed_at),
         candidateCount: uniqueCountBySlot?.get(Number(row.slot_id)) ?? partial.rows.length,
       })),
@@ -704,11 +715,8 @@ function createCallCellReduceCoordinator(options) {
     if (failure) return {complete: false, reason: failure[1]};
     try {
       const {partials, uniqueCountBySlot} = admitAndOrderContributions(slotStates, limit);
-      return {
-        complete: true,
-        partials,
-        witness: buildResultSnapshotWitness(slotStates, uniqueCountBySlot),
-      };
+      const witness = buildResultSnapshotWitness(slotStates, uniqueCountBySlot);
+      return {complete: true, partials, witness};
     } catch (error) {
       if (!isMergeIncompleteReason(error?.message)) throw error;
       return {complete: false, reason: error.message};
@@ -748,13 +756,10 @@ function createCallCellReduceCoordinator(options) {
     }
     const witnessJson = JSON.stringify(witness ?? null);
     const computedAt = nowMs();
-    await executeAttributed(
-      PHASE.PUBLISH_FINAL, OP.WRITE,
+    await executeAttributed(PHASE.PUBLISH_FINAL, OP.WRITE,
       `UPDATE ${config.resultTable} SET result_json = ${sqlLiteral(resultJson)}, ` +
-      `computed_at = ${computedAt}, ` +
-      `${RESULT_SNAPSHOT_WITNESS_COLUMN} = ${sqlLiteral(witnessJson)} ` +
-      `WHERE result_id = ${sqlLiteral(invocationId)}`,
-    );
+      `computed_at = ${computedAt}, ${RESULT_SNAPSHOT_WITNESS_COLUMN} = ${sqlLiteral(witnessJson)} ` +
+      `WHERE result_id = ${sqlLiteral(invocationId)}`);
     return {computedAt, witness};
   }
 
@@ -780,17 +785,13 @@ function createCallCellReduceCoordinator(options) {
       schemaVersion: RESULT_SNAPSHOT_SCHEMA_VERSION, slots,
     };
   }
-
   return Object.freeze({
     acquireReduceLease, parseResultSnapshotWitness, publishFinalSnapshot,
     publishPartial, readResultRow, readSlotRows, reclaimExpiredCoordination,
-    releaseReduceLease, resolveCompletePartialSet, seedInvocation,
-    updateResultWitness,
+    releaseReduceLease, resolveCompletePartialSet, seedInvocation, updateResultWitness,
   });
 }
-
 export {
-  CALL_CELL_REDUCE_INCOMPLETE_REASON,
-  CALL_CELL_REDUCE_SNAPSHOT_STATE,
+  CALL_CELL_REDUCE_INCOMPLETE_REASON, CALL_CELL_REDUCE_SNAPSHOT_STATE,
   createCallCellReduceCoordinator,
 };

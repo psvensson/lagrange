@@ -881,3 +881,214 @@ test('seedInvocation handles real DistributedWriteCoordinator participant failur
   store.db.close();
   t.end();
 });
+
+test('seedInvocation issues slot and result inserts concurrently and recovers ' +
+  'interrupted parallel seeds deterministically', async (t) => {
+  const nowRef = {now: 600_000};
+  const {store, executeInternal} = createSqlStore({empty: true});
+  let inFlightInserts = 0;
+  let maxConcurrentInserts = 0;
+  let bothInsertsInFlight = false;
+  let releaseBoth;
+  const barrier = new Promise((resolve) => {
+    releaseBoth = resolve;
+  });
+
+  const concurrentExecute = async (sql, params) => {
+    const trimmed = sql.trim();
+    const isSeedInsert =
+      trimmed.startsWith(`INSERT INTO ${COORDINATION_TABLE}`) ||
+      trimmed.startsWith(`INSERT INTO ${RESULT_TABLE}`);
+    if (isSeedInsert) {
+      inFlightInserts += 1;
+      maxConcurrentInserts = Math.max(maxConcurrentInserts, inFlightInserts);
+      if (inFlightInserts === 2) {
+        bothInsertsInFlight = true;
+        releaseBoth();
+      }
+      await barrier;
+      try {
+        return await executeInternal(sql, params);
+      } finally {
+        inFlightInserts -= 1;
+      }
+    }
+    return executeInternal(sql, params);
+  };
+
+  const coordinator = createCoordinator(concurrentExecute, nowRef);
+  const seeded = await coordinator.seedInvocation('inv-parallel-seed-1', [1, 2]);
+  t.same(seeded.slotIds, [1, 2], 'parallel seed returns sorted slotIds');
+  t.equal(bothInsertsInFlight, true,
+    'both slot and result INSERTs overlap in-flight before either resolves');
+  t.equal(maxConcurrentInserts, 2, 'peak in-flight seed INSERT concurrency is 2');
+  t.equal(store.stats.writes, 2, 'parallel fresh seed uses exactly 2 Raft writes');
+  t.equal(store.stats.reads, 0, 'parallel fresh seed uses 0 SELECTs');
+
+  // Ordering 1 (slots committed, results failed): retry reconciles unowned slots and inserts result.
+  const directCoordinator = createCoordinator(executeInternal, nowRef);
+  store.db.prepare(
+    `INSERT INTO ${COORDINATION_TABLE} ` +
+    '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('inv-parallel-ord1', 1, '', nowRef.now - 100, '[]', 0);
+  store.db.prepare(
+    `INSERT INTO ${COORDINATION_TABLE} ` +
+    '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('inv-parallel-ord1', 2, '', nowRef.now - 100, '[]', 0);
+  nowRef.now += 25;
+  await directCoordinator.seedInvocation('inv-parallel-ord1', [1, 2], {
+    argumentsDigest: 'dig-ord1',
+    name: 'op-a',
+    recordedAtMs: nowRef.now,
+    status: 'pending',
+  });
+  t.equal(
+    store.slots.filter((row) => row.invocation_id === 'inv-parallel-ord1').length,
+    2,
+    'Ordering 1 recovers both unowned slots',
+  );
+  t.equal(
+    store.results.filter((row) => row.result_id === 'inv-parallel-ord1').length,
+    1,
+    'Ordering 1 inserts missing result row cleanly',
+  );
+
+  // Ordering 2a (empty unkeyed result row landed, slots missing): retry inserts slots and reconciles result.
+  store.db.prepare(
+    `INSERT INTO ${RESULT_TABLE} ` +
+    '(result_id, result_json, computed_at, source_snapshot_json) VALUES (?, ?, ?, ?)',
+  ).run('inv-parallel-ord2-unkeyed', '', nowRef.now - 100, '');
+  nowRef.now += 25;
+  await directCoordinator.seedInvocation('inv-parallel-ord2-unkeyed', [1, 2]);
+  t.equal(
+    store.slots.filter((row) => row.invocation_id === 'inv-parallel-ord2-unkeyed').length,
+    2,
+    'Ordering 2a inserts missing slots when recovering empty unkeyed result row',
+  );
+  t.equal(
+    store.results.find((row) => row.result_id === 'inv-parallel-ord2-unkeyed').computed_at,
+    nowRef.now,
+    'Ordering 2a re-stamps unfinalized unkeyed result row',
+  );
+
+  // Ordering 2b (keyed result row with pending admissionMeta landed, partial slot 1 only):
+  // retry inserts missing slot 2 and reconciles matching pending admissionMeta across updated timestamp.
+  const baseMeta = {
+    argumentsDigest: 'dig-ord2',
+    name: 'op-b',
+    pinnedBindingVersionId: 'bv-1',
+    principal: 'p1',
+    recordedAtMs: nowRef.now - 50,
+    status: 'pending',
+    tenantId: 't1',
+  };
+  store.db.prepare(
+    `INSERT INTO ${COORDINATION_TABLE} ` +
+    '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)',
+  ).run('inv-parallel-ord2-keyed', 1, '', nowRef.now - 50, '[]', 0);
+  store.db.prepare(
+    `INSERT INTO ${RESULT_TABLE} ` +
+    '(result_id, result_json, computed_at, source_snapshot_json) VALUES (?, ?, ?, ?)',
+  ).run('inv-parallel-ord2-keyed', '', nowRef.now - 50, JSON.stringify({admissionMeta: baseMeta}));
+  nowRef.now += 50;
+  const retryMeta = {...baseMeta, recordedAtMs: nowRef.now};
+  await directCoordinator.seedInvocation('inv-parallel-ord2-keyed', [1, 2], retryMeta);
+  t.equal(
+    store.slots.filter((row) => row.invocation_id === 'inv-parallel-ord2-keyed').length,
+    2,
+    'Ordering 2b inserts missing slot 2 when recovering matching pending admissionMeta',
+  );
+  const reconciledKeyed = store.results.find((row) => row.result_id === 'inv-parallel-ord2-keyed');
+  t.equal(reconciledKeyed.computed_at, nowRef.now, 'Ordering 2b re-stamps matching result row');
+  t.equal(
+    reconciledKeyed.source_snapshot_json,
+    JSON.stringify({admissionMeta: retryMeta}),
+    'Ordering 2b preserves verified pending admission witness',
+  );
+
+  // Duplicate complete seed (all slots + result already exist, even unowned) refuses loudly.
+  await t.rejects(
+    directCoordinator.seedInvocation('inv-parallel-ord2-keyed', [1, 2], retryMeta),
+    /UNIQUE|PRIMARY KEY/u,
+    'duplicate complete seed refuses loudly even before any slot is leased',
+  );
+
+  // Conflicting admissionMeta on an existing unfinalized result row refuses fail-closed without mutation.
+  const conflictWitness = JSON.stringify({
+    admissionMeta: {...baseMeta, argumentsDigest: 'dig-original'},
+  });
+  store.db.prepare(
+    `INSERT INTO ${RESULT_TABLE} ` +
+    '(result_id, result_json, computed_at, source_snapshot_json) VALUES (?, ?, ?, ?)',
+  ).run('inv-parallel-conflict-meta', '', nowRef.now, conflictWitness);
+  await t.rejects(
+    directCoordinator.seedInvocation('inv-parallel-conflict-meta', [1, 2], {
+      ...baseMeta, argumentsDigest: 'dig-different',
+    }),
+    /UNIQUE|PRIMARY KEY/u,
+    'mismatched admissionMeta on existing result row refuses fail-closed',
+  );
+  t.equal(
+    store.results.find((row) => row.result_id === 'inv-parallel-conflict-meta').source_snapshot_json,
+    conflictWitness,
+    'mismatched admissionMeta leaves existing witness untouched',
+  );
+
+  // Non-pending terminal failure witness (status=failed, empty result_json) refuses fail-closed.
+  const failedWitness = JSON.stringify({
+    admissionMeta: {...baseMeta, status: 'failed'},
+  });
+  store.db.prepare(
+    `INSERT INTO ${RESULT_TABLE} ` +
+    '(result_id, result_json, computed_at, source_snapshot_json) VALUES (?, ?, ?, ?)',
+  ).run('inv-parallel-failed-meta', '', nowRef.now, failedWitness);
+  await t.rejects(
+    directCoordinator.seedInvocation('inv-parallel-failed-meta', [1, 2], baseMeta),
+    /UNIQUE|PRIMARY KEY/u,
+    'existing failed admissionMeta with empty result_json refuses fail-closed',
+  );
+  t.equal(
+    store.results.find((row) => row.result_id === 'inv-parallel-failed-meta').source_snapshot_json,
+    failedWitness,
+    'existing failed witness stays intact',
+  );
+
+  // Already-finalized result row (non-empty result_json) is NEVER overwritten even if slots are absent.
+  store.db.prepare(
+    `INSERT INTO ${RESULT_TABLE} ` +
+    '(result_id, result_json, computed_at, source_snapshot_json) VALUES (?, ?, ?, ?)',
+  ).run('inv-parallel-finalized-result', '{"done":true}', nowRef.now, '{"schemaVersion":1}');
+  await t.rejects(
+    directCoordinator.seedInvocation('inv-parallel-finalized-result', [1, 2]),
+    /UNIQUE|PRIMARY KEY/u,
+    'already-finalized result row rejects duplicate seed loudly',
+  );
+  const finalizedRow = store.results.find(
+    (row) => row.result_id === 'inv-parallel-finalized-result',
+  );
+  t.equal(finalizedRow.result_json, '{"done":true}', 'finalized snapshot stays intact');
+
+  // Non-unique slot failure while concurrent result INSERT succeeds cleans up the orphaned result row.
+  const slotFailureCoordinator = createCoordinator(async (sql, params) => {
+    if (sql.trim().startsWith(`INSERT INTO ${COORDINATION_TABLE}`)) {
+      return {success: false, errorCode: 'TRANSPORT_TIMEOUT', error: 'slot leader timed out'};
+    }
+    return executeInternal(sql, params);
+  }, nowRef);
+  await t.rejects(
+    slotFailureCoordinator.seedInvocation('inv-parallel-slot-fail', [1, 2]),
+    /slot leader timed out/u,
+    'slot failure propagates its exact error',
+  );
+  t.equal(
+    store.results.filter((row) => row.result_id === 'inv-parallel-slot-fail').length,
+    0,
+    'orphaned empty result row from concurrent insert is cleaned up when slot insert fails',
+  );
+
+  store.db.close();
+  t.end();
+});

@@ -126,18 +126,21 @@ function attachRequestCellCallBridge(options, invoker) {
         'function') {
     return null;
   }
-  const bridge = createRequestCellCallBridge({
-    callCellInvoker: invoker,
-    deadlineDefaultMs: positiveIntegerOr(
-      options.tunables?.deadlineMs,
-      CALL_CELL_INVOCATION_DEFAULT.DEADLINE_MS),
-    logger: options.logger,
-    runtimeAccessPolicyOwner,
-  });
+  const existingBridge = options.existingRequestCallBridge || null;
+  const bridge = existingBridge ||
+    createRequestCellCallBridge({
+      callCellInvoker: invoker,
+      deadlineDefaultMs: positiveIntegerOr(
+        options.tunables?.deadlineMs,
+        CALL_CELL_INVOCATION_DEFAULT.DEADLINE_MS),
+      logger: options.logger,
+      runtimeAccessPolicyOwner,
+    });
   wasmComponentDriver.setRequestCallBridge(
     (bridgeCall) => bridge.invoke(bridgeCall),
     bridge,
   );
+  options.onRequestCallBridgeAttached?.(bridge);
   return bridge;
 }
 

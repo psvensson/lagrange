@@ -64,6 +64,8 @@ import {
   isScenarioBV3ProfileId,
 } from './scenario-b-risk-dataset.js';
 import {
+  SCENARIO_B_LAYOUT_SETTLE_STATUS,
+  awaitSettledScenarioBPartitionLayout,
   captureScenarioBPostWindowTelemetry,
   captureScenarioBPreWindowTelemetry,
 } from './scenario-b-call-cell-telemetry.js';
@@ -423,35 +425,92 @@ function resolveServiceInvoker(drivers, connection) {
   return null;
 }
 
+async function settlePreMeasurementPartitionLayout({
+  adapter, config, identity, resolvedTelemetryNodes, runtime,
+  adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
+}) {
+  const partitionPolicies = identity.dataset?.partitionPolicies ||
+    identity.dataset?.profileConfig?.partitionPolicies || null;
+  if (config.engineFamily !== 'lagrange' || !partitionPolicies ||
+      !Array.isArray(resolvedTelemetryNodes) || resolvedTelemetryNodes.length === 0) {
+    return {stoppedRun: null, preMeasurementPartitionLayout: null};
+  }
+  const observeTableTransitions = typeof adapter.observePartitionTransitions === 'function' ?
+    () => adapter.observePartitionTransitions() : null;
+  const settled = await awaitSettledScenarioBPartitionLayout(resolvedTelemetryNodes, {
+    partitionPolicies,
+    observeTableTransitions,
+    runtime,
+  });
+  if (settled.status === SCENARIO_B_LAYOUT_SETTLE_STATUS.SETTLED) {
+    return {stoppedRun: null, preMeasurementPartitionLayout: settled};
+  }
+  const setup = objectFreeze({
+    failureClass: 'setup_error',
+    sqlState: null,
+    code: 'SCENARIO_B_PARTITION_LAYOUT_UNSETTLED',
+    message: `Scenario B partition layout failed to settle before measurement (${settled.reason})`,
+    detail: settled,
+  });
+  return {
+    stoppedRun: buildStoppedScenarioBRun({
+      adapterId, planRecord, endpoint, resetMethod: 'created-and-loaded',
+      datasetVerification: buildSetupFailedDatasetVerification(expectedVer, setup),
+      measurementOperations: identity.measurementOperations,
+      offeredRatePerSec, runStatus: BENCHMARK_RUN_STATUS.SETUP_FAILED,
+      setup, registry,
+    }),
+    preMeasurementPartitionLayout: settled,
+  };
+}
+
+function buildDatasetPrepareFailure(err, expectedVer, params) {
+  const classified = classifyBenchmarkAttemptFailure(err, {});
+  const setup = objectFreeze({
+    failureClass: classified.failureClass,
+    sqlState: classified.sqlState ?? null,
+    code: err?.code ?? classified.code ?? 'setup_error',
+    message: classified.message || String(err?.message || err),
+    ...optionalSetupDetail(err),
+  });
+  return {
+    stoppedRun: buildStoppedScenarioBRun({
+      adapterId: params.adapterId,
+      planRecord: params.planRecord,
+      endpoint: params.endpoint,
+      resetMethod: 'created-and-loaded',
+      datasetVerification: buildSetupFailedDatasetVerification(expectedVer, setup),
+      measurementOperations: params.identity.measurementOperations,
+      offeredRatePerSec: params.offeredRatePerSec,
+      runStatus: BENCHMARK_RUN_STATUS.SETUP_FAILED,
+      setup,
+      registry: params.registry,
+    }),
+    verification: null,
+    preMeasurementPartitionLayout: null,
+  };
+}
+
 async function prepareAndVerifyScenarioBDataset({
-  adapter, adapterId, planRecord, endpoint, expectedVer, identity, offeredRatePerSec, registry,
+  adapter, adapterId, config, planRecord, endpoint, expectedVer, identity,
+  offeredRatePerSec, registry, resolvedTelemetryNodes, runtime,
 }) {
   try {
     await adapter.prepareDataset();
   } catch (err) {
-    const classified = classifyBenchmarkAttemptFailure(err, {});
-    const setup = objectFreeze({
-      failureClass: classified.failureClass,
-      sqlState: classified.sqlState ?? null,
-      code: err?.code ?? classified.code ?? 'setup_error',
-      message: classified.message || String(err?.message || err),
-      ...optionalSetupDetail(err),
+    return buildDatasetPrepareFailure(err, expectedVer, {
+      adapterId, planRecord, endpoint, identity, offeredRatePerSec, registry,
     });
+  }
+  const layout = await settlePreMeasurementPartitionLayout({
+    adapter, config, identity, resolvedTelemetryNodes, runtime,
+    adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
+  });
+  if (layout.stoppedRun) {
     return {
-      stoppedRun: buildStoppedScenarioBRun({
-        adapterId, planRecord, endpoint, resetMethod: 'created-and-loaded',
-        datasetVerification: objectFreeze({
-          status: OLTP_DATASET_VERIFICATION_STATUS.FAILED,
-          method: expectedVer.verificationMethod || 'scenario-b-table-row-and-checksum-readback',
-          ...(expectedVer.streaming ? {streaming: true} : {}),
-          expectedLogicalChecksum: expectedVer.expectedLogicalChecksum,
-          failure: setup,
-        }),
-        measurementOperations: identity.measurementOperations,
-        offeredRatePerSec, runStatus: BENCHMARK_RUN_STATUS.SETUP_FAILED,
-        setup, registry,
-      }),
+      stoppedRun: layout.stoppedRun,
       verification: null,
+      preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
     };
   }
   const verification = await adapter.verifyDataset();
@@ -465,9 +524,14 @@ async function prepareAndVerifyScenarioBDataset({
         registry,
       }),
       verification: null,
+      preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
     };
   }
-  return {stoppedRun: null, verification};
+  return {
+    stoppedRun: null,
+    verification,
+    preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
+  };
 }
 
 async function executeScenarioBWarmupPhase({
@@ -786,6 +850,21 @@ function buildSetupFailedDatasetVerification(expectedVer, failure) {
   });
 }
 
+function attachPreMeasurementLayoutTelemetry(rawWindowTelemetry, preMeasurementPartitionLayout) {
+  if (!rawWindowTelemetry || !preMeasurementPartitionLayout) {
+    return rawWindowTelemetry;
+  }
+  return objectFreeze({
+    ...rawWindowTelemetry,
+    preMeasurementPartitionLayout,
+  });
+}
+
+function resolveEffectiveExpectedVerification(adapter, expectedVer) {
+  return typeof adapter.getExpectedDatasetVerification === 'function' ?
+    adapter.getExpectedDatasetVerification() : expectedVer;
+}
+
 async function executeScenarioBRun({
   dispatch, connection, setupFailure, plan, drivers = {}, runtime = {}, evidenceDir,
   telemetryNodes = null, telemetryNodeAddresses = null,
@@ -819,9 +898,10 @@ async function executeScenarioBRun({
   });
 
   try {
+    const resolvedTelemetryNodes = telemetryNodes ?? telemetryNodeAddresses ?? null;
     const prep = await prepareAndVerifyScenarioBDataset({
-      adapter, adapterId, planRecord, endpoint, expectedVer,
-      identity, offeredRatePerSec, registry,
+      adapter, adapterId, config, planRecord, endpoint, expectedVer,
+      identity, offeredRatePerSec, registry, resolvedTelemetryNodes, runtime,
     });
     if (prep.stoppedRun) return prep.stoppedRun;
 
@@ -833,7 +913,6 @@ async function executeScenarioBRun({
     if (warm.stoppedRun) return warm.stoppedRun;
 
     const beforeSnapshot = await adapter.observeDatasetSnapshot();
-    const resolvedTelemetryNodes = telemetryNodes ?? telemetryNodeAddresses ?? null;
     const preTelemetry = await captureScenarioBPreWindowTelemetry(resolvedTelemetryNodes, runtime);
     const measScheduledMs = (identity.measurementOperations.length * THOUSAND) / offeredRatePerSec;
     const measStep = await runOpenLoopOltpStep(
@@ -846,11 +925,13 @@ async function executeScenarioBRun({
         ...runtime,
       },
     );
-    const windowAlignedTelemetry = await captureScenarioBPostWindowTelemetry(preTelemetry, runtime);
+    const rawWindowTelemetry = await captureScenarioBPostWindowTelemetry(preTelemetry, runtime);
+    const windowAlignedTelemetry = attachPreMeasurementLayoutTelemetry(
+      rawWindowTelemetry, prep.preMeasurementPartitionLayout,
+    );
     const abortedInFlight = measStep.watchdog.fired ? outcomeAdapter.abortInFlight() : 0;
     const afterSnapshot = await adapter.observeDatasetSnapshot();
-    const effectiveExpectedVer = typeof adapter.getExpectedDatasetVerification === 'function' ?
-      adapter.getExpectedDatasetVerification() : expectedVer;
+    const effectiveExpectedVer = resolveEffectiveExpectedVerification(adapter, expectedVer);
 
     return buildScenarioBCompletedResult({
       adapterId, planRecord, endpoint, verification: prep.verification,

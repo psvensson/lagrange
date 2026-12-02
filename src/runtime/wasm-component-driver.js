@@ -44,6 +44,7 @@ import {
 } from './call-cell-driver-invoke.js';
 import {
   assertRequestCallBridge,
+  attachExecutionTraceToError,
   buildRequestCellBridgeDelegate,
   completeRequestCallSafely,
   resolveRequestCallBridgeCompletion,
@@ -734,22 +735,26 @@ class WasmComponentDriver extends RuntimeDriver {
     } catch (cause) {
       if (!callCellMode) {
         completeRequestCallSafely(
-          this._completeRequestCallInvocation, invocation.invocationId, true);
+          this._completeRequestCallInvocation, invocation, true, cause,
+        );
       }
       if (cause?.preserveReplicaState === true || cause instanceof DriverLifecycleError) {
         throw cause;
       }
       await this._componentRuntime.stop(serviceId);
       this._running.delete(serviceId);
-      throw new DriverLifecycleError(
-        this.kind, DRIVER_ACTION.INVOKE,
-        `${cause.code || WASM_COMPONENT_ERROR.COMPONENT_INVOKE_FAILED}` +
-          `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
-        {cause},
+      throw attachExecutionTraceToError(
+        new DriverLifecycleError(
+          this.kind, DRIVER_ACTION.INVOKE,
+          `${cause.code || WASM_COMPONENT_ERROR.COMPONENT_INVOKE_FAILED}` +
+            `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
+          {cause},
+        ),
+        cause,
       );
     }
     completeRequestCallSafely(
-      this._completeRequestCallInvocation, invocation.invocationId, false);
+      this._completeRequestCallInvocation, invocation, false);
     return outcome;
   }
 

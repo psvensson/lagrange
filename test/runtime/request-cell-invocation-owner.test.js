@@ -3,6 +3,10 @@ import {describe, it} from 'node:test';
 
 import {WASM_OPERATION_STATE} from '../../src/constants/wasm-meta.js';
 import {
+  OPERATION_LIFECYCLE_ERROR_MSG,
+  createOperation,
+} from '../../src/wasm-service/operation-lifecycle.js';
+import {
   REQUEST_CELL_ROUTE_CLASSIFICATION,
   REQUEST_CELL_ROUTE_ERROR_CODE,
 } from '../../src/service/request-cell-routing-contract.js';
@@ -134,4 +138,116 @@ describe('createRequestCellInvocationOwner journal authority', () => {
       (err) => err.code === REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
     );
   });
+
+  it('claims a fresh invocation with ONE INSERT directly in in_progress and ONE UPDATE to completed',
+    async () => {
+      const statements = [];
+      const executor = {
+        async executeInternal(sql, params) {
+          statements.push({params: [...params], sql});
+          if (sql.startsWith('SELECT')) {
+            return {rows: [], success: true};
+          }
+          return {affectedRows: 1, success: true};
+        },
+      };
+      const {invocationOwner, owner} = createOwnerHarness(executor);
+      const outcome = await invocationOwner.invokeWithDurableFence(
+        owner,
+        {service_id: 'svc-1', tenantId: 'tenant-1'},
+        'svc-1',
+        {
+          intentDigest: 'intent-direct-1',
+          invocationId: 'inv-direct-claim-1',
+          now: () => 2000,
+          tenantId: 'tenant-1',
+        },
+        async () => ({body: 'fresh', status: 200}),
+      );
+
+      assert.equal(outcome.journaled, true);
+      assert.equal(outcome.replayed, false);
+      assert.deepEqual(outcome.value, {body: 'fresh', status: 200});
+
+      assert.equal(statements.length, 3,
+        'fresh claim executes exactly SELECT + INSERT(in_progress) + UPDATE(completed)');
+      assert.match(statements[0].sql, /^SELECT/u);
+      assert.match(statements[1].sql, /^INSERT INTO wasm_operations/u);
+      assert.equal(statements[1].params[4], WASM_OPERATION_STATE.IN_PROGRESS,
+        'INSERT writes state=in_progress directly with zero pending->in_progress UPDATE');
+      assert.match(statements[2].sql, /^UPDATE wasm_operations/u);
+      assert.equal(statements[2].params[0], WASM_OPERATION_STATE.COMPLETED);
+      assert.equal(statements[2].params.at(-1), WASM_OPERATION_STATE.IN_PROGRESS);
+    });
+
+  it('still recovers legacy PENDING rows via PENDING -> IN_PROGRESS -> COMPLETED', async () => {
+    const command = 'invoke:svc-1:intent-legacy-pending';
+    const statements = [];
+    const executor = {
+      async executeInternal(sql, params) {
+        statements.push({params: [...params], sql});
+        if (sql.startsWith('SELECT')) {
+          return {
+            rows: [{
+              command,
+              created_at: 1000,
+              operation_id: 'op-legacy-pending-1',
+              result: '{}',
+              state: WASM_OPERATION_STATE.PENDING,
+              updated_at: 1000,
+            }],
+            success: true,
+          };
+        }
+        return {affectedRows: 1, success: true};
+      },
+    };
+    const {invocationOwner, owner} = createOwnerHarness(executor);
+    const outcome = await invocationOwner.invokeWithDurableFence(
+      owner,
+      {service_id: 'svc-1', tenantId: 'tenant-1'},
+      'svc-1',
+      {
+        intentDigest: 'intent-legacy-pending',
+        invocationId: 'inv-legacy-pending-1',
+        now: () => 1000,
+        tenantId: 'tenant-1',
+      },
+      async () => ({ok: 'recovered'}),
+    );
+    assert.deepEqual(outcome.value, {ok: 'recovered'});
+    assert.equal(statements.length, 3);
+    assert.match(statements[1].sql, /^UPDATE wasm_operations/u);
+    assert.equal(statements[1].params[0], WASM_OPERATION_STATE.IN_PROGRESS);
+    assert.equal(statements[1].params.at(-1), WASM_OPERATION_STATE.PENDING);
+    assert.match(statements[2].sql, /^UPDATE wasm_operations/u);
+    assert.equal(statements[2].params[0], WASM_OPERATION_STATE.COMPLETED);
+  });
+
+  it('createOperation allows pending (default) and in_progress and rejects invalid initialState',
+    () => {
+      const pendingDefault = createOperation('tenant-1', 'cmd', 'k1');
+      assert.equal(pendingDefault.success, true);
+      assert.equal(pendingDefault.operation.state, WASM_OPERATION_STATE.PENDING);
+
+      const directInProgress = createOperation('tenant-1', 'cmd', 'k2', {
+        initialState: WASM_OPERATION_STATE.IN_PROGRESS,
+      });
+      assert.equal(directInProgress.success, true);
+      assert.equal(directInProgress.operation.state, WASM_OPERATION_STATE.IN_PROGRESS);
+      assert.equal(directInProgress.params[4], WASM_OPERATION_STATE.IN_PROGRESS);
+
+      for (const badState of [
+        WASM_OPERATION_STATE.COMPLETED,
+        WASM_OPERATION_STATE.FAILED,
+        WASM_OPERATION_STATE.CANCELLED,
+        '',
+        'unknown',
+        null,
+      ]) {
+        const rejected = createOperation('tenant-1', 'cmd', 'k-bad', {initialState: badState});
+        assert.equal(rejected.success, false);
+        assert.ok(rejected.errors.includes(OPERATION_LIFECYCLE_ERROR_MSG.INVALID_INITIAL_STATE));
+      }
+    });
 });

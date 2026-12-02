@@ -116,10 +116,16 @@ function carveSingleChildCalls(remainingCalls, canDescend, concurrencyBound) {
   return Math.ceil(remainingCalls / 2);
 }
 
-function carveSingleChildConcurrency(freeConcurrency, carvedCalls) {
+function carveSingleChildConcurrency(
+  freeConcurrency,
+  carvedCalls,
+  concurrencyBound,
+) {
   if (carvedCalls <= 0 || freeConcurrency <= 0) return 0;
-  if (freeConcurrency === 1) return 1;
-  return Math.min(carvedCalls, Math.floor(freeConcurrency / 2));
+  if (concurrencyBound <= 1 || freeConcurrency === 1) {
+    return Math.min(carvedCalls, freeConcurrency);
+  }
+  return Math.min(carvedCalls, Math.ceil(freeConcurrency / 2));
 }
 
 function carveSingleChildBytes(remainingPartialBytes, concurrencyBound) {
@@ -142,7 +148,7 @@ function carveSingleChildReservation({
     remainingCalls, canDescend, concurrencyBound,
   );
   const carvedConcurrency = carveSingleChildConcurrency(
-    remainingConcurrency, carvedCalls,
+    remainingConcurrency, carvedCalls, concurrencyBound,
   );
   const carvedPartialBytes = carveSingleChildBytes(
     remainingPartialBytes, concurrencyBound,
@@ -181,11 +187,16 @@ function carveFanOutReservations({
     remainingPartialBytes !== undefined && remainingPartialBytes !== null ?
       splitNonNegativeAcross(Math.max(0, remainingPartialBytes), branchCount) :
       null;
-  return callShares.map((carvedCalls, index) => Object.freeze({
-    carvedCalls,
-    carvedConcurrency: Math.min(carvedCalls, concShares[index]),
-    carvedPartialBytes: byteShares === null ? undefined : byteShares[index],
-  }));
+  // A branch granted 0 concurrency slots cannot invoke descendants; keep its
+  // unspendable call share unreserved in the parent instead of trapping it.
+  return callShares.map((rawCalls, index) => {
+    const carvedCalls = concShares[index] > 0 ? rawCalls : 0;
+    return Object.freeze({
+      carvedCalls,
+      carvedConcurrency: Math.min(carvedCalls, concShares[index]),
+      carvedPartialBytes: byteShares === null ? undefined : byteShares[index],
+    });
+  });
 }
 
 function buildWireCallDelegation({
@@ -269,13 +280,25 @@ function resolveShardSliceUsage(lease, rawUsage, outcome) {
   });
 }
 
-function createShardDelegationPool(rawDelegation, shardCount) {
+function createShardDelegationPool(
+  rawDelegation,
+  shardCount,
+  maxConcurrentShards = shardCount,
+) {
   const delegation = extractWireCallBudgetLimits(rawDelegation);
   if (!delegation) {
     return null;
   }
   const hasConcurrencyCap = delegation.maxConcurrentChildren !== undefined;
+  const boundedShardCount = Math.max(1, shardCount);
+  const configuredWave =
+    positiveSafeInt(maxConcurrentShards) ?? boundedShardCount;
+  const maxParallelShards = resolveDelegatedShardLimit(
+    delegation,
+    Math.min(boundedShardCount, configuredWave),
+  );
   const state = {
+    activeShards: 0,
     consumedCalls: 0,
     consumedPartialBytes: 0,
     remainingBytes: delegation.remainingPartialBytes,
@@ -283,15 +306,26 @@ function createShardDelegationPool(rawDelegation, shardCount) {
     remainingConcurrency: hasConcurrencyCap ?
       delegation.maxConcurrentChildren :
       undefined,
-    unadmittedShards: Math.max(1, shardCount),
+    unadmittedShards: boundedShardCount,
   };
 
   function acquireForShard(baseCallCell) {
-    const divisor = Math.max(1, state.unadmittedShards);
+    const remainingParallelSlots = Math.max(
+      1, maxParallelShards - state.activeShards,
+    );
+    const divisor = Math.max(
+      1, Math.min(state.unadmittedShards, remainingParallelSlots),
+    );
     state.unadmittedShards = Math.max(0, state.unadmittedShards - 1);
-    const shardCalls = carveShardShare(state.remainingCalls, divisor);
+    state.activeShards += 1;
+    const rawShardConcurrency = hasConcurrencyCap ?
+      carveShardShare(state.remainingConcurrency, divisor) :
+      undefined;
+    const shardCalls = hasConcurrencyCap && rawShardConcurrency === 0 ?
+      0 :
+      carveShardShare(state.remainingCalls, divisor);
     const shardConcurrency = hasConcurrencyCap ?
-      Math.min(shardCalls, carveShardShare(state.remainingConcurrency, divisor)) :
+      Math.min(shardCalls, rawShardConcurrency) :
       undefined;
     const shardBytes = state.remainingBytes !== undefined ?
       carveShardShare(state.remainingBytes, divisor) :
@@ -320,6 +354,7 @@ function createShardDelegationPool(rawDelegation, shardCount) {
 
   function releaseFromShard(lease, rawUsage, outcome = {}) {
     if (!lease) return;
+    state.activeShards = Math.max(0, state.activeShards - 1);
     const usage = resolveShardSliceUsage(lease, rawUsage, outcome);
     state.consumedCalls += usage.consumedCalls;
     state.remainingCalls = Math.max(

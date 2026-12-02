@@ -23,7 +23,11 @@ import {
   WORKFLOW_FAMILY,
 } from './partition-constants.js';
 import {resolvePartitionRowKeyRange} from './partition-transition-overlap-guard.js';
-import {resolveDeclaredPartitionKeyType} from './partition-boundary-representation.js';
+import {
+  encodePartitionBoundaryForStorage,
+  resolveDeclaredPartitionKeyType,
+  resolveDeclaredPrimaryKeyColumns,
+} from './partition-boundary-representation.js';
 import {
   assertChildProvisioningAttempt,
   ManagedSplitWorkflowStateMethods,
@@ -202,12 +206,11 @@ class ManagedSplitWorkflow {
       partitionInfo, tableId, existingTransition,
     );
 
-    const primaryKeyColumn = String(
-      tableInfo.partition_key || tableInfo.partitionKey || '',
-    );
-    if (!primaryKeyColumn || primaryKeyColumn.includes(LOCAL_STR_COMMA)) {
+    const pkColumns = resolveDeclaredPrimaryKeyColumns(tableInfo);
+    if (pkColumns.length === 0) {
       throw new Error(QUERY_ERROR_MSG.TABLE_SPLIT_PRIMARY_KEY_REQUIRED);
     }
+    const primaryKeyColumn = pkColumns.join(LOCAL_STR_COMMA);
 
     // Desired RF comes from the single policy authority over the persisted
     // source-partition row. A split of a partition with no declared policy is
@@ -520,7 +523,7 @@ class ManagedSplitWorkflow {
       const sourcePartitionKeyType =
         partitionInfo?.partition_key_type ??
         partitionInfo?.partitionKeyType ??
-        resolveDeclaredPartitionKeyType(tableInfo);
+        resolveDeclaredPartitionKeyType(tableInfo, pkColumns);
       if (!sourcePartitionKeyType) {
         throw new Error(
           `Source partition key type authority is missing for partition ${partitionId}; split cannot proceed`,
@@ -531,8 +534,12 @@ class ManagedSplitWorkflow {
         partition_id: splitPlan.leftPartition.partitionId,
         table_id: tableId,
         table_name: tableName,
-        partition_key_start: splitPlan.leftPartition.keyRange.start,
-        partition_key_end: splitPlan.leftPartition.keyRange.end,
+        partition_key_start: encodePartitionBoundaryForStorage(
+          splitPlan.leftPartition.keyRange.start,
+        ),
+        partition_key_end: encodePartitionBoundaryForStorage(
+          splitPlan.leftPartition.keyRange.end,
+        ),
         partition_key_type: sourcePartitionKeyType,
         partition_version: targetVersion,
         split_descriptor_attempt: transitionMetadata.workflowAttempt,
@@ -547,8 +554,12 @@ class ManagedSplitWorkflow {
         partition_id: splitPlan.rightPartition.partitionId,
         table_id: tableId,
         table_name: tableName,
-        partition_key_start: splitPlan.rightPartition.keyRange.start,
-        partition_key_end: splitPlan.rightPartition.keyRange.end,
+        partition_key_start: encodePartitionBoundaryForStorage(
+          splitPlan.rightPartition.keyRange.start,
+        ),
+        partition_key_end: encodePartitionBoundaryForStorage(
+          splitPlan.rightPartition.keyRange.end,
+        ),
         partition_key_type: sourcePartitionKeyType,
         partition_version: targetVersion,
         split_descriptor_attempt: transitionMetadata.workflowAttempt,

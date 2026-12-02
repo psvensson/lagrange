@@ -36,17 +36,44 @@ function resolveRequestCallBridgeCompletion(bridgeInvoke, lifecycle = null) {
   return (invocationId, options) => completeFn(invocationId, options);
 }
 
+function deliverRequestCallExecutionTrace(
+  trace,
+  invocation,
+  targetError = null,
+) {
+  invocation?.onExecutionTrace?.(trace);
+  if (trace && targetError && typeof targetError === 'object') {
+    targetError.executionTrace = trace;
+  }
+  return trace;
+}
+
 function completeRequestCallSafely(
   completeInvocation,
-  invocationId,
+  invocationOrId,
   abortOnly,
+  targetError = null,
 ) {
+  const invocation =
+    invocationOrId && typeof invocationOrId === 'object' ?
+      invocationOrId :
+      null;
+  const invocationId = invocation ? invocation.invocationId : invocationOrId;
   if (!completeInvocation ||
       typeof invocationId !== 'string' ||
       invocationId.length === 0) {
     return null;
   }
-  return completeInvocation(invocationId, {throwOnUnfinished: !abortOnly});
+  const completion = completeInvocation(
+    invocationId,
+    {throwOnUnfinished: !abortOnly},
+  );
+  deliverRequestCallExecutionTrace(
+    completion?.executionTrace ?? null,
+    invocation,
+    targetError,
+  );
+  return completion;
 }
 
 function buildRequestCellBridgeDelegate(
@@ -58,8 +85,16 @@ function buildRequestCellBridgeDelegate(
   return (call) => bridgeInvoke({...call, invocation, replicaContext});
 }
 
+function attachExecutionTraceToError(targetError, cause) {
+  if (cause?.executionTrace !== undefined) {
+    targetError.executionTrace = cause.executionTrace;
+  }
+  return targetError;
+}
+
 export {
   assertRequestCallBridge,
+  attachExecutionTraceToError,
   buildRequestCellBridgeDelegate,
   completeRequestCallSafely,
   resolveRequestCallBridgeCompletion,

@@ -48,8 +48,10 @@ import {
 import {COMPARATIVE_TARGET} from '../real-product-cluster-deployers.js';
 import {executeBenchmarkWorkload} from '../real-product-workload-drivers.js';
 import {
+  SCENARIO_B_LAYOUT_SETTLE_STATUS,
   SCENARIO_B_TELEMETRY_NODE_STATE,
   SCENARIO_B_TELEMETRY_STATUS,
+  awaitSettledScenarioBPartitionLayout,
   captureScenarioBPostWindowTelemetry,
   captureScenarioBPreWindowTelemetry,
 } from '../scenario-b-call-cell-telemetry.js';
@@ -858,4 +860,100 @@ tap.test('Wave 3 review regressions: campaign telemetry persistence, v3 setupFai
   } finally {
     fs.rmSync(evidenceDir, {recursive: true, force: true});
   }
+});
+
+tap.test('Pre-measurement partition layout settling waits for target partitions and zero transitions, and fails closed on timeout', async (t) => {
+  const labDataset = createStreamingScenarioBV3Dataset({
+    profileId: 'b0-lab-partitioned-v3',
+    seed: 20261130,
+  });
+  const policies = labDataset.partitionPolicies;
+  const nodes = ['node-1', 'node-2', 'node-3'];
+  const buildTargetPlacement = (overrides = {}) => {
+    const partitionsById = {};
+    let idx = 0;
+    for (const [sqlTable] of TABLE_TO_DATASET_KEY) {
+      const target = overrides.counts?.[sqlTable] ?? policies[sqlTable].targetPartitions;
+      for (let part = 1; part <= target; part += 1) {
+        const partitionId = `${sqlTable}-p${part}`;
+        partitionsById[partitionId] = {
+          partitionId,
+          tableName: sqlTable,
+          state: overrides.stateByPartition?.[partitionId] ?? 'NORMAL',
+          leaderNodeId: nodes[idx % nodes.length],
+          replicas: arrayMap(nodes, (nodeId) => ({nodeId, status: 'active'})),
+        };
+        idx += 1;
+      }
+    }
+    return {nodeId: 'node-1', partitionsById};
+  };
+
+  let poll = 0;
+  let fakeNow = 1000;
+  const settled = await awaitSettledScenarioBPartitionLayout(
+    [{nodeId: 'node-1', address: '10.0.0.1'}],
+    {
+      partitionPolicies: policies,
+      observeTableTransitions: async () => (
+        poll === 2 ? [{tableName: 'account_events', partitionTransitionState: 'split_backfilling'}] : []
+      ),
+      runtime: {
+        telemetryNow: () => fakeNow,
+        sleepMs: async (ms) => {
+          fakeNow += ms;
+        },
+        partitionSettlePollMs: 50,
+        partitionSettleTimeoutMs: 5000,
+        partitionSettleStableSamples: 2,
+        fetchTelemetryHttpJson: async () => {
+          poll += 1;
+          if (poll === 1) {
+            return {
+              status: 200,
+              json: buildTargetPlacement({
+                counts: {account_events: 2},
+                stateByPartition: {'account_events-p1': 'SPLITTING'},
+              }),
+            };
+          }
+          return {status: 200, json: buildTargetPlacement()};
+        },
+      },
+    },
+  );
+  t.equal(settled.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.SETTLED);
+  t.equal(settled.polls, 4, 'poll 1 transitioning, poll 2 active table transition, polls 3-4 stable settled');
+  t.equal(settled.stableSamplesObserved, 2);
+  t.equal(settled.placement.activeTransitionsPresent, false);
+  t.equal(settled.placement.totalScenarioBPartitions, 16);
+  t.equal(settled.placement.minEventPartitionsPerTable, 2);
+  t.equal(settled.placement.partitionCountByTable.accounts, 1);
+  t.equal(settled.placement.partitionCountByTable.account_events, 4);
+
+  let timeoutNow = 1000;
+  const unsettled = await awaitSettledScenarioBPartitionLayout(
+    [{nodeId: 'node-1', address: '10.0.0.1'}],
+    {
+      partitionPolicies: policies,
+      observeTableTransitions: async () => [],
+      runtime: {
+        telemetryNow: () => timeoutNow,
+        sleepMs: async (ms) => {
+          timeoutNow += Math.max(1, ms);
+        },
+        partitionSettlePollMs: 50,
+        partitionSettleTimeoutMs: 120,
+        partitionSettleStableSamples: 2,
+        fetchTelemetryHttpJson: async () => ({
+          status: 200,
+          json: buildTargetPlacement({counts: {account_events: 1}}),
+        }),
+      },
+    },
+  );
+  t.equal(unsettled.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED);
+  t.equal(unsettled.reason, 'target_partition_count_not_reached');
+  t.equal(unsettled.deficits.length, 1);
+  t.equal(unsettled.deficits[0].tableName, 'account_events');
 });

@@ -77,6 +77,10 @@ function resolveWasmComponentDriver(owner) {
   return owner.runtimeDrivers?.wasmComponentDriver || null;
 }
 
+function resolveExistingRequestCallBridge(owner) {
+  return owner.requestCallBridge || null;
+}
+
 function bindCallCellTelemetryStore(
   owner,
   sqlQueryEngine,
@@ -123,6 +127,7 @@ function attachSqlRuntimeToStartupOwner(options) {
   const existingCallCellTelemetry = findExistingCallCellTelemetryStore(owner, sqlQueryEngine);
   const callCellTelemetry = resolveCallCellTelemetryStore(existingCallCellTelemetry);
   const attachedCallCellInvoker = attachCallCellInvoker({
+    existingRequestCallBridge: resolveExistingRequestCallBridge(owner),
     serviceLifecycleCommandOwner: owner.serviceLifecycleCommandOwner || null,
     sqlQueryEngine,
     systemTableCacheProvider: createSystemTableCacheProvider(owner, options),
@@ -133,6 +138,9 @@ function attachSqlRuntimeToStartupOwner(options) {
     onInvocationTelemetry: (record) => callCellTelemetry.recordInvocation(record),
     onCoordinationMetric: (metric) =>
       callCellTelemetry.recordCoordinationMetric(metric),
+    onRequestCallBridgeAttached: (bridge) => {
+      owner.requestCallBridge = bridge;
+    },
     tunables: options.callCellInvocationTunables,
     wasmComponentDriver: resolveWasmComponentDriver(owner),
   });

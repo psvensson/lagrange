@@ -97,6 +97,11 @@ function createSqliteExecutor(db) {
   };
 }
 
+const EVENT_TABLE_NAMES = new Set([
+  'account_events', 'merchant_events', 'device_events', 'related_account_events',
+]);
+const MIN_SAFE_SINGLE_PARTITION_THRESHOLD_BYTES = 1024 * 1024;
+
 function assertPartitionPoliciesValid(profileCfg, expectedTotalPartitions) {
   assert.ok(profileCfg.partitionPolicies, `Missing partitionPolicies on ${profileCfg.profileId}`);
   const tableNames = Object.keys(profileCfg.partitionPolicies);
@@ -104,19 +109,30 @@ function assertPartitionPoliciesValid(profileCfg, expectedTotalPartitions) {
   let partitionSum = 0;
   for (const tableName of tableNames) {
     const p = profileCfg.partitionPolicies[tableName];
-    assert.ok(p.targetPartitions >= 2, `${tableName} must satisfy MIN_SETTLED_PARTITION_COUNT=2`);
-    assert.ok(
-      p.settledLogicalBytesPerPartition > p.mergeHysteresisBytes,
-      `${tableName} settled size must exceed merge hysteresis`,
-    );
+    if (EVENT_TABLE_NAMES.has(tableName)) {
+      assert.ok(p.targetPartitions >= 2, `${tableName} must satisfy MIN_SETTLED_PARTITION_COUNT=2`);
+    } else {
+      assert.ok(p.targetPartitions >= 1, `${tableName} must have at least 1 partition`);
+    }
     assert.ok(
       p.settledLogicalBytesPerPartition < p.splitStorageThresholdBytes,
       `${tableName} settled size must stay below split threshold`,
     );
-    assert.ok(
-      p.settledLogicalBytesPerPartition * 2 > p.splitStorageThresholdBytes,
-      `${tableName} half-partition count must exceed split threshold`,
-    );
+    if (p.targetPartitions >= 2) {
+      assert.ok(
+        p.settledLogicalBytesPerPartition > p.mergeHysteresisBytes,
+        `${tableName} settled size must exceed merge hysteresis`,
+      );
+      assert.ok(
+        p.settledLogicalBytesPerPartition * 2 > p.splitStorageThresholdBytes,
+        `${tableName} half-partition count must exceed split threshold`,
+      );
+    } else {
+      assert.ok(
+        p.splitStorageThresholdBytes >= MIN_SAFE_SINGLE_PARTITION_THRESHOLD_BYTES,
+        `${tableName} single-partition threshold must sit above SQLite physical floor`,
+      );
+    }
     partitionSum += p.targetPartitions;
   }
   assert.equal(partitionSum, expectedTotalPartitions);

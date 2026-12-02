@@ -348,7 +348,7 @@ function reserveSingleChildBudget({
     state.concurrencyLimit - state.reservedConcurrency;
   const remainingPartialBytes =
     computeRemainingOptionalBytes(state, rootCeiling);
-  const rawCarved = carveSingleChildReservation({
+  const carved = carveSingleChildReservation({
     canDescend,
     concurrencyBound: lineage.isCallMode ?
       state.concurrencyLimit :
@@ -357,19 +357,6 @@ function reserveSingleChildBudget({
     remainingConcurrency,
     remainingPartialBytes,
   });
-  // A single-call Request Cell (directBound === 1) cannot start a second
-  // sibling call while this call is in flight, so it may delegate all
-  // remaining concurrency slots while conserving 1 + carved <= limit.
-  const carvedConcurrency =
-    !lineage.isCallMode && config.maxConcurrentCalls <= 1 &&
-      canDescend && rawCarved.carvedCalls > 0 ?
-      Math.min(rawCarved.carvedCalls, Math.max(0, remainingConcurrency)) :
-      rawCarved.carvedConcurrency;
-  const carved = {
-    carvedCalls: rawCarved.carvedCalls,
-    carvedConcurrency,
-    carvedPartialBytes: rawCarved.carvedPartialBytes,
-  };
   applyCarvedReservation(state, carved);
   applyCarvedReservation(rootCeiling, carved);
   state.reservedConcurrency += carved.carvedConcurrency;

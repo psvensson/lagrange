@@ -1,3 +1,4 @@
+import {HOST_CALL_ERROR_CODE} from './cell-host-call-protocol.js';
 import {
   WASI_COMPONENT_CELL_ERROR_CODE,
   WASI_COMPONENT_CELL_ERROR_MESSAGE,
@@ -27,13 +28,18 @@ const SLOT_POOL_MESSAGE = Object.freeze({
 });
 const PRESERVABLE_HOST_FAULT_CODES = new Set([
   'budget-exhausted',
-  'deadline_exhausted',
+  HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED,
   'invalid-argument',
-  'request_client_closed',
-  'target_failed',
-  'target_unavailable',
+  HOST_CALL_ERROR_CODE.INVALID_ARGUMENTS,
+  HOST_CALL_ERROR_CODE.RECURSION_REFUSED,
+  HOST_CALL_ERROR_CODE.REQUEST_CLIENT_CLOSED,
+  HOST_CALL_ERROR_CODE.TARGET_FAILED,
+  HOST_CALL_ERROR_CODE.TARGET_NOT_ALLOWED,
+  HOST_CALL_ERROR_CODE.TARGET_NOT_INVOCABLE,
+  HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE,
   'undeclared-capability',
-  'unfinished_child_work',
+  HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK,
+  HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY,
 ]);
 
 function isCallModeHostCallAuthorized(options) {

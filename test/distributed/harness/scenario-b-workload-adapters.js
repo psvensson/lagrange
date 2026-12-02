@@ -3,7 +3,7 @@ import {inflateRawSync} from 'node:zlib';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {
   arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze, objectKeys,
-  stringSlice, stringStartsWith,
+  stringSlice, stringStartsWith, stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
 import {
@@ -1165,6 +1165,29 @@ async function createScenarioBTargetAdapter({
       return readObservedDatasetSnapshot({
         executeSql: executeAdminSql, valkeyClient: vClient, requiresValkeyPreload: requiresValkey,
       });
+    },
+    async observePartitionTransitions() {
+      if (config.engineFamily !== 'lagrange') return objectFreeze([]);
+      const raw = await executeAdminSql(
+        'SELECT table_name, partition_count, partition_transition_state FROM tables',
+        [],
+      );
+      const rows = extractRowsArray(raw);
+      const scenarioTables = new Set(arrayMap(TABLE_TO_DATASET_KEY, ([t]) => t));
+      const active = [];
+      for (const row of rows) {
+        const tableName = String(row?.table_name ?? '');
+        if (!scenarioTables.has(tableName)) continue;
+        const transitionState = row?.partition_transition_state;
+        if (typeof transitionState === 'string' && stringTrim(transitionState) !== '') {
+          active.push(objectFreeze({
+            tableName,
+            partitionCount: Number(row?.partition_count ?? 0),
+            partitionTransitionState: transitionState,
+          }));
+        }
+      }
+      return objectFreeze(active);
     },
     getExpectedDatasetVerification() {
       if (isStreamingV3 && streamingLoadSummary) {

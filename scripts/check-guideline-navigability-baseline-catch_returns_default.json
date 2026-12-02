@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-01T10:24:28.399Z",
-  "rawViolationCount": 350,
+  "generatedAt": "2026-12-02T15:47:34.908Z",
+  "rawViolationCount": 349,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-diagnostic-loss-accounting.js",
@@ -1517,7 +1517,7 @@
     },
     {
       "filePath": "src/partition/partition-boundary-representation.js",
-      "line": 173,
+      "line": 202,
       "column": 6,
       "functionName": "parseSchemaIfJson",
       "kind": "catch_returns_default",
@@ -1544,7 +1544,7 @@
     },
     {
       "filePath": "src/partition/partition-participant-transaction-request.js",
-      "line": 715,
+      "line": 717,
       "column": 4,
       "functionName": "answerParticipantSessionQuery",
       "kind": "catch_returns_default",
@@ -1571,7 +1571,7 @@
     },
     {
       "filePath": "src/partition/partition-service-cdc-stream-base.js",
-      "line": 684,
+      "line": 669,
       "column": 6,
       "functionName": "calculatePartitionSize",
       "kind": "catch_returns_default",
@@ -1580,7 +1580,7 @@
     },
     {
       "filePath": "src/partition/partition-service-entry-apply-base.js",
-      "line": 511,
+      "line": 513,
       "column": 6,
       "functionName": "handleTransactionMessage",
       "kind": "catch_returns_default",
@@ -1643,7 +1643,7 @@
     },
     {
       "filePath": "src/partition/partition-snapshot-cadence.js",
-      "line": 533,
+      "line": 535,
       "column": 4,
       "functionName": "evaluatePartitionSnapshotCadence",
       "kind": "catch_returns_default",
@@ -1706,7 +1706,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-write-coordinator.js",
-      "line": 506,
+      "line": 511,
       "column": 6,
       "functionName": "executePartitionStatement",
       "kind": "catch_returns_default",
@@ -1805,7 +1805,7 @@
     },
     {
       "filePath": "src/query/sql-locking-read-execution.js",
-      "line": 232,
+      "line": 235,
       "column": 4,
       "functionName": "tryResolveCanonicalPkTuples",
       "kind": "catch_returns_default",
@@ -1814,7 +1814,7 @@
     },
     {
       "filePath": "src/query/sql-locking-read-execution.js",
-      "line": 496,
+      "line": 499,
       "column": 4,
       "functionName": "checkQueriedCandidatesConflict",
       "kind": "catch_returns_default",
@@ -2561,7 +2561,7 @@
     },
     {
       "filePath": "src/runtime/call-cell-reduce-coordinator.js",
-      "line": 305,
+      "line": 314,
       "column": 4,
       "functionName": "normalizeSinglePartialEntry",
       "kind": "catch_returns_default",
@@ -2570,16 +2570,7 @@
     },
     {
       "filePath": "src/runtime/call-cell-reduce-coordinator.js",
-      "line": 594,
-      "column": 6,
-      "functionName": "parsePartialRows",
-      "kind": "catch_returns_default",
-      "reason": "catch that returns a default; surface a typed refusal instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/runtime/call-cell-reduce-coordinator.js",
-      "line": 684,
+      "line": 720,
       "column": 6,
       "functionName": "gateCompletePartialSet",
       "kind": "catch_returns_default",
@@ -2588,7 +2579,7 @@
     },
     {
       "filePath": "src/runtime/call-cell-reduce-coordinator.js",
-      "line": 759,
+      "line": 774,
       "column": 6,
       "functionName": "parseResultSnapshotWitness",
       "kind": "catch_returns_default",
@@ -2597,7 +2588,7 @@
     },
     {
       "filePath": "src/runtime/cell-host-call-protocol.js",
-      "line": 397,
+      "line": 403,
       "column": 4,
       "functionName": "executeHostCallDelegate",
       "kind": "catch_returns_default",
@@ -2606,7 +2597,7 @@
     },
     {
       "filePath": "src/runtime/cell-host-call-protocol.js",
-      "line": 517,
+      "line": 523,
       "column": 8,
       "functionName": "handleRequest",
       "kind": "catch_returns_default",
@@ -2777,7 +2768,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-worker.js",
-      "line": 463,
+      "line": 600,
       "column": 4,
       "functionName": "resolveMessageBindingCallBridge",
       "kind": "catch_returns_default",

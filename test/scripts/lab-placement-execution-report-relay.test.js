@@ -245,33 +245,39 @@ test('malformed and truncated remote execution sections are ignored safely and n
     'authority refuses to count truncated remote file as executed');
 });
 
+async function invokeRemoteLabTestFixture({basis, controller, labEnv, machine, sha}) {
+  const written = [];
+  const status = await runLabTest({
+    plan: [{resourceClass: 'ordinary', files: [REMOTE_PASS_TEST]}],
+    costs: [{file: REMOTE_PASS_TEST, ms: 5000, jobs: 1}],
+    commit: {sha, gitRoot: controller, release: () => {}},
+    checkBase: basis,
+    on: machine.name,
+    root: controller,
+    env: labEnv,
+    write: (line) => written.push(line),
+  }, {
+    discover: async () => ({fleet: [{machine}], machines: [machine], held: []}),
+    runRemote: (shard, options) => startRemoteShard(shard, {
+      ...options,
+      root: controller,
+      env: labEnv,
+    }),
+    runLocalChild: () => {
+      throw new Error('expected remote machine run');
+    },
+    commitAt: () => sha,
+  });
+  return {status, written};
+}
+
 test('runLabTest relays remote execution sections and strips relay frames from output',
   async (t) => {
     const {scratch, controller, env, machine, sha, tree, basis} = createRelayFixture(t);
     const sectionsFile = openExecutionSections(path.join(scratch, 'lab-test-sections.ndjson'));
-    const written = [];
     const labEnv = {...env, [EXECUTION_SECTIONS_ENV]: sectionsFile};
-
-    const status = await runLabTest({
-      plan: [{resourceClass: 'ordinary', files: [REMOTE_PASS_TEST]}],
-      costs: [{file: REMOTE_PASS_TEST, ms: 5000, jobs: 1}],
-      commit: {sha, gitRoot: controller, release: () => {}},
-      checkBase: basis,
-      on: machine.name,
-      root: controller,
-      env: labEnv,
-      write: (line) => written.push(line),
-    }, {
-      discover: async () => ({fleet: [{machine}], machines: [machine], held: []}),
-      runRemote: (shard, options) => startRemoteShard(shard, {
-        ...options,
-        root: controller,
-        env: labEnv,
-      }),
-      runLocalChild: () => {
-        throw new Error('expected remote machine run');
-      },
-      commitAt: () => sha,
+    const {status, written} = await invokeRemoteLabTestFixture({
+      basis, controller, labEnv, machine, sha,
     });
 
     assert.equal(status, 0, written.join('\n'));
@@ -298,7 +304,6 @@ test('runLabTest resolves relative LAGRANGE_EXECUTION_REPORT against root and st
   const {controller, env, machine, sha, tree, basis} = createRelayFixture(t);
   const relativeSectionsPath = 'test-output/reports/relative-lab-sections.ndjson';
   const resolvedSectionsFile = openExecutionSections(path.join(controller, relativeSectionsPath));
-  const written = [];
   const labEnv = {...env, [EXECUTION_SECTIONS_ENV]: relativeSectionsPath};
 
   // Verify the generated remote shell script separates relayed sections with a leading newline.
@@ -306,26 +311,8 @@ test('runLabTest resolves relative LAGRANGE_EXECUTION_REPORT against root and st
   assert.match(renderedScript, /printf '\\n'; sed /u,
     'relay line emits a leading newline before sed so non-newline-terminated stdout never glues');
 
-  const status = await runLabTest({
-    plan: [{resourceClass: 'ordinary', files: [REMOTE_PASS_TEST]}],
-    costs: [{file: REMOTE_PASS_TEST, ms: 5000, jobs: 1}],
-    commit: {sha, gitRoot: controller, release: () => {}},
-    checkBase: basis,
-    on: machine.name,
-    root: controller,
-    env: labEnv,
-    write: (line) => written.push(line),
-  }, {
-    discover: async () => ({fleet: [{machine}], machines: [machine], held: []}),
-    runRemote: (shard, options) => startRemoteShard(shard, {
-      ...options,
-      root: controller,
-      env: labEnv,
-    }),
-    runLocalChild: () => {
-      throw new Error('expected remote machine run');
-    },
-    commitAt: () => sha,
+  const {status, written} = await invokeRemoteLabTestFixture({
+    basis, controller, labEnv, machine, sha,
   });
 
   assert.equal(status, 0, written.join('\n'));

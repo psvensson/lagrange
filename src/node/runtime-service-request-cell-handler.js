@@ -262,6 +262,7 @@ function buildRequestCellInvocation(
   route,
   invocation,
   securityContext,
+  onExecutionTrace = null,
 ) {
   // v3 handler-aware invocation: the fixed handle-request export takes
   // the bound handler id as its first argument (the sealed v2 ABI's
@@ -294,6 +295,7 @@ function buildRequestCellInvocation(
     intentDigest: invocation.intentDigest,
     invocationId: invocation.id,
     invocationServiceId: route.serviceId,
+    ...(onExecutionTrace ? {onExecutionTrace} : {}),
     pinnedBindingVersionId:
       invocation.pinnedBindingVersionId || route.bindingVersionId || null,
     retentionWindowMs: invocation.retentionWindowMs,
@@ -516,6 +518,48 @@ function completeRequestHandlerBridgeInvocation(
   return getTraceFn ? (getTraceFn(invocationId) || null) : null;
 }
 
+const MAX_TRACE_ERROR_CAUSE_DEPTH = 4;
+
+function extractErrorExecutionTrace(error) {
+  let cursor = error;
+  for (let depth = 0; depth < MAX_TRACE_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (cursor.executionTrace) return cursor.executionTrace;
+    cursor = cursor.cause;
+  }
+  return null;
+}
+
+function resolveSuccessfulExecutionTrace(
+  handler,
+  invocationId,
+  result,
+  driverTraceState,
+) {
+  // Replayed durable outcomes did not execute the component or bridge;
+  // never fabricate or duplicate an execution trace from a prior run.
+  if (result?.replayed === true) {
+    return null;
+  }
+  if (driverTraceState.completed) {
+    return driverTraceState.trace;
+  }
+  return completeRequestHandlerBridgeInvocation(handler, invocationId, true);
+}
+
+function resolveFailedExecutionTrace(
+  handler,
+  invocationId,
+  error,
+  bridgeCompleted,
+  driverTraceState,
+) {
+  if (driverTraceState.trace) return driverTraceState.trace;
+  const errorTrace = extractErrorExecutionTrace(error);
+  if (errorTrace) return errorTrace;
+  if (bridgeCompleted || driverTraceState.completed) return null;
+  return completeRequestHandlerBridgeInvocation(handler, invocationId, false);
+}
+
 async function handleRequestCellInvocation(handler, envelope) {
   const payload = envelope?.payload;
   const invocation = payload?.invocation;
@@ -523,6 +567,11 @@ async function handleRequestCellInvocation(handler, envelope) {
   const request = payload?.request;
   let invocationStarted = false;
   let bridgeCompleted = false;
+  const driverTraceState = {completed: false, trace: null};
+  const onExecutionTrace = (trace) => {
+    driverTraceState.completed = true;
+    driverTraceState.trace = trace || null;
+  };
   try {
     assertRequestCellRuntimeOwner(handler.serviceRuntimeLifecycle);
     assertRequestCellInvocationPayload(invocation, route, request);
@@ -558,17 +607,18 @@ async function handleRequestCellInvocation(handler, envelope) {
         route,
         invocation,
         securityContext,
+        onExecutionTrace,
       ),
     );
     bridgeCompleted = true;
-    const executionTrace = completeRequestHandlerBridgeInvocation(
-      handler, invocation?.id, true,
+    const executionTrace = resolveSuccessfulExecutionTrace(
+      handler, invocation?.id, result, driverTraceState,
     );
     return buildSuccessfulInvocationResponse(result, executionTrace);
   } catch (error) {
-    const executionTrace = !bridgeCompleted ?
-      completeRequestHandlerBridgeInvocation(handler, invocation?.id, false) :
-      null;
+    const executionTrace = resolveFailedExecutionTrace(
+      handler, invocation?.id, error, bridgeCompleted, driverTraceState,
+    );
     return buildInvocationFailure(error, {
       ...(executionTrace ? {executionTrace} : {}),
       invoked: resolveInvocationFailureStarted(

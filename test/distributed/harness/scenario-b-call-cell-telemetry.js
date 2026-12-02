@@ -34,6 +34,8 @@ import {
   objectFreeze,
   objectHasOwn,
   objectKeys,
+  stringToLowerCase,
+  stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {
   buildObservedPartitionPlacement,
@@ -49,9 +51,25 @@ const CALL_CELL_ADMIN_PATH = '/api/admin/diagnostics/call-cells';
 const PARTITION_PLACEMENT_ADMIN_PATH = '/api/admin/diagnostics/partitions?view=placement';
 const DEFAULT_TELEMETRY_ADMIN_PORT = 8081;
 const DEFAULT_TELEMETRY_TIMEOUT_MS = 5000;
+const DEFAULT_PARTITION_SETTLE_TIMEOUT_MS = 180000;
+const DEFAULT_PARTITION_SETTLE_POLL_MS = 2000;
+const DEFAULT_PARTITION_SETTLE_STABLE_SAMPLES = 2;
+const NORMAL_PARTITION_STATE = 'NORMAL';
 const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
 const METRIC_DIGITS = 3;
+
+const SCENARIO_B_EVENT_TABLE_NAMES = objectFreeze([
+  'account_events',
+  'merchant_events',
+  'device_events',
+  'related_account_events',
+]);
+
+const SCENARIO_B_LAYOUT_SETTLE_STATUS = objectFreeze({
+  SETTLED: 'settled',
+  UNSETTLED: 'unsettled',
+});
 
 const SCENARIO_B_TELEMETRY_STATUS = objectFreeze({
   MEASURED: 'measured',
@@ -705,35 +723,67 @@ function buildCallCellTelemetrySummary(roles, preMeasurementNodes, postMeasureme
   });
 }
 
+function isTransitioningPartitionState(rawState) {
+  if (typeof rawState !== 'string' || rawState === '') return false;
+  return stringToLowerCase(stringTrim(rawState)) !== stringToLowerCase(NORMAL_PARTITION_STATE);
+}
+
 function collectScenarioBPartitionStats(scenarioBPartitions) {
   const nodesSet = new Set();
   const partitionsSet = new Set();
   const partitionCountByTable = {};
   const leadersSetByTable = {};
+  const transitioningPartitionIds = [];
+  const leaderlessPartitionIds = [];
+  const layoutEntries = [];
   for (const tableName of SCENARIO_B_TABLE_NAMES) {
     partitionCountByTable[tableName] = 0;
     leadersSetByTable[tableName] = new Set();
   }
   for (const partition of scenarioBPartitions) {
     const tableName = partition.tableName;
-    partitionCountByTable[tableName] += 1;
-    if (typeof partition.partitionId === 'string' && partition.partitionId !== '') {
-      partitionsSet.add(partition.partitionId);
+    const partitionId = nonEmptyString(partition.partitionId, '');
+    const leaderNodeId = nonEmptyString(partition.leaderNodeId, '');
+    const state = nonEmptyString(partition.state, NORMAL_PARTITION_STATE);
+    const transitioning = isTransitioningPartitionState(partition.state);
+    if (transitioning && partitionId !== '') {
+      arrayPush(transitioningPartitionIds, partitionId);
+    } else {
+      partitionCountByTable[tableName] += 1;
     }
-    if (typeof partition.leaderNodeId === 'string' && partition.leaderNodeId !== '') {
-      nodesSet.add(partition.leaderNodeId);
-      leadersSetByTable[tableName].add(partition.leaderNodeId);
+    if (partitionId !== '') {
+      partitionsSet.add(partitionId);
+      arrayPush(layoutEntries, `${partitionId}|${tableName}|${state}|${leaderNodeId}`);
+    }
+    if (leaderNodeId !== '') {
+      nodesSet.add(leaderNodeId);
+      leadersSetByTable[tableName].add(leaderNodeId);
+    } else if (partitionId !== '') {
+      arrayPush(leaderlessPartitionIds, partitionId);
     }
   }
-  return {nodesSet, partitionsSet, partitionCountByTable, leadersSetByTable};
+  return {
+    nodesSet,
+    partitionsSet,
+    partitionCountByTable,
+    leadersSetByTable,
+    transitioningPartitionIds: objectFreeze(arraySort(transitioningPartitionIds, compareAsc)),
+    leaderlessPartitionIds: objectFreeze(arraySort(leaderlessPartitionIds, compareAsc)),
+    layoutSignature: arraySort(layoutEntries, compareAsc).join(';'),
+  };
 }
 
 function finalizePartitionLeadersAndMin(partitionCountByTable, leadersSetByTable) {
   const partitionLeadersByTable = {};
   let minPartitionsPerTable = Infinity;
+  let minEventPartitionsPerTable = Infinity;
   for (const tableName of SCENARIO_B_TABLE_NAMES) {
     const count = partitionCountByTable[tableName];
     if (count < minPartitionsPerTable) minPartitionsPerTable = count;
+    if (arrayIncludes(SCENARIO_B_EVENT_TABLE_NAMES, tableName) &&
+        count < minEventPartitionsPerTable) {
+      minEventPartitionsPerTable = count;
+    }
     partitionLeadersByTable[tableName] = objectFreeze(
       arraySort([...leadersSetByTable[tableName]], compareAsc),
     );
@@ -741,6 +791,8 @@ function finalizePartitionLeadersAndMin(partitionCountByTable, leadersSetByTable
   return {
     partitionLeadersByTable: objectFreeze(partitionLeadersByTable),
     minPartitionsPerTable: numberIsFinite(minPartitionsPerTable) ? minPartitionsPerTable : 0,
+    minEventPartitionsPerTable: numberIsFinite(minEventPartitionsPerTable) ?
+      minEventPartitionsPerTable : 0,
   };
 }
 
@@ -756,14 +808,16 @@ function extractScenarioBPlacementFromBody(body, observedFromNode) {
   if (scenarioBPartitions.length === 0) {
     return {ok: false, reason: 'no_scenario_b_partitions_observed'};
   }
-  const {nodesSet, partitionsSet, partitionCountByTable, leadersSetByTable} =
-    collectScenarioBPartitionStats(scenarioBPartitions);
+  const {
+    nodesSet, partitionsSet, partitionCountByTable, leadersSetByTable,
+    transitioningPartitionIds, leaderlessPartitionIds, layoutSignature,
+  } = collectScenarioBPartitionStats(scenarioBPartitions);
   const distinctNodesEngaged = arraySort([...nodesSet], compareAsc);
   const distinctPartitionsTouched = arraySort([...partitionsSet], compareAsc);
   if (distinctNodesEngaged.length === 0 || distinctPartitionsTouched.length === 0) {
     return {ok: false, reason: 'no_partition_leaders_observed'};
   }
-  const {partitionLeadersByTable, minPartitionsPerTable} =
+  const {partitionLeadersByTable, minPartitionsPerTable, minEventPartitionsPerTable} =
     finalizePartitionLeadersAndMin(partitionCountByTable, leadersSetByTable);
   const observedPartitionPlacement = buildObservedPartitionPlacement({
     distinctNodesEngaged,
@@ -779,7 +833,12 @@ function extractScenarioBPlacementFromBody(body, observedFromNode) {
       observedPartitionPlacement,
       partitionCountByTable: objectFreeze(partitionCountByTable),
       minPartitionsPerTable,
+      minEventPartitionsPerTable,
       totalScenarioBPartitions: scenarioBPartitions.length,
+      transitioningPartitionIds,
+      leaderlessPartitionIds,
+      activeTransitionsPresent: transitioningPartitionIds.length > 0,
+      layoutSignature,
     }),
   };
 }
@@ -863,9 +922,177 @@ async function captureScenarioBPostWindowTelemetry(preCapture, runtime = {}) {
   });
 }
 
+function defaultSleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function collectPartitionTargetDeficits(partitionCountByTable, partitionPolicies) {
+  const deficits = [];
+  for (const tableName of SCENARIO_B_TABLE_NAMES) {
+    const target = Number(partitionPolicies?.[tableName]?.targetPartitions ?? 1);
+    const observed = Number(partitionCountByTable?.[tableName] ?? 0);
+    if (observed < target) {
+      arrayPush(deficits, objectFreeze({tableName, observed, target}));
+    }
+  }
+  return objectFreeze(deficits);
+}
+
+function safeIntAtLeast(value, minValue, fallback) {
+  return numberIsSafeInteger(value) && value >= minValue ? value : fallback;
+}
+
+function resolvePartitionSettleOptions(runtime = {}) {
+  return {
+    timeoutMs: safeIntAtLeast(
+      runtime?.partitionSettleTimeoutMs, 1, DEFAULT_PARTITION_SETTLE_TIMEOUT_MS,
+    ),
+    pollMs: safeIntAtLeast(
+      runtime?.partitionSettlePollMs, 0, DEFAULT_PARTITION_SETTLE_POLL_MS,
+    ),
+    stableSamples: safeIntAtLeast(
+      runtime?.partitionSettleStableSamples, 1, DEFAULT_PARTITION_SETTLE_STABLE_SAMPLES,
+    ),
+    sleepMs: typeof runtime?.sleepMs === 'function' ? runtime.sleepMs : defaultSleepMs,
+  };
+}
+
+async function readActiveTableTransitions(observeTableTransitions) {
+  if (typeof observeTableTransitions !== 'function') {
+    return {ok: true, activeTransitions: objectFreeze([])};
+  }
+  try {
+    const raw = await observeTableTransitions();
+    const list = arrayIsArray(raw) ? raw : [];
+    return {ok: true, activeTransitions: objectFreeze(list)};
+  } catch (error) {
+    return {
+      ok: false,
+      reason: String(error?.message || error),
+      activeTransitions: objectFreeze([]),
+    };
+  }
+}
+
+function evaluateSingleLayoutSample(placement, transitionRead, partitionPolicies) {
+  if (placement.status !== SCENARIO_B_TELEMETRY_STATUS.MEASURED) {
+    return {settled: false, reason: placement.reason || 'partition_placement_unavailable', deficits: []};
+  }
+  if (!transitionRead.ok) {
+    return {
+      settled: false,
+      reason: `table_transition_query_failed:${transitionRead.reason}`,
+      deficits: [],
+    };
+  }
+  const deficits = collectPartitionTargetDeficits(
+    placement.partitionCountByTable, partitionPolicies,
+  );
+  if (deficits.length > 0) {
+    return {settled: false, reason: 'target_partition_count_not_reached', deficits};
+  }
+  if (placement.transitioningPartitionIds.length > 0) {
+    return {settled: false, reason: 'partitions_in_transition_state', deficits};
+  }
+  if (placement.leaderlessPartitionIds.length > 0) {
+    return {settled: false, reason: 'partitions_without_leader', deficits};
+  }
+  if (transitionRead.activeTransitions.length > 0) {
+    return {settled: false, reason: 'active_table_transitions_present', deficits};
+  }
+  return {settled: true, reason: null, deficits};
+}
+
+/**
+ * Wait until all Scenario B tables reach at least their policy `targetPartitions`
+ * with zero active partition or table transitions and hold that exact layout
+ * across `stableSamples` consecutive observations.
+ *
+ * @param {Array<string|Object>} telemetryNodes
+ * @param {Object} options
+ * @return {Promise<Object>}
+ */
+async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}) {
+  const roles = normalizeTelemetryNodes(telemetryNodes);
+  const rt = resolveTelemetryRuntime(options.runtime);
+  const settleOpts = resolvePartitionSettleOptions(options.runtime);
+  const startedAtMs = rt.clock();
+  if (roles.length === 0) {
+    return objectFreeze({
+      status: SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED,
+      reason: 'no_telemetry_nodes',
+      elapsedMs: 0,
+      polls: 0,
+      stableSamplesObserved: 0,
+      placement: null,
+      activeTableTransitions: objectFreeze([]),
+      deficits: objectFreeze([]),
+    });
+  }
+  const deadlineMs = startedAtMs + settleOpts.timeoutMs;
+  let polls = 0;
+  let stableSamplesObserved = 0;
+  let lastSignature = null;
+  let lastPlacement = null;
+  let lastTransitions = objectFreeze([]);
+  let lastReason = 'unsettled';
+  let lastDeficits = objectFreeze([]);
+
+  for (;;) {
+    polls += 1;
+    const placement = await capturePostWindowPartitionPlacement(roles, rt);
+    const transitionRead = await readActiveTableTransitions(options.observeTableTransitions);
+    lastPlacement = placement;
+    lastTransitions = transitionRead.activeTransitions;
+    const evalRes = evaluateSingleLayoutSample(
+      placement, transitionRead, options.partitionPolicies,
+    );
+    if (evalRes.settled) {
+      stableSamplesObserved = placement.layoutSignature === lastSignature ?
+        stableSamplesObserved + 1 : 1;
+      lastSignature = placement.layoutSignature;
+      lastReason = null;
+      lastDeficits = objectFreeze([]);
+      if (stableSamplesObserved >= settleOpts.stableSamples) {
+        return objectFreeze({
+          status: SCENARIO_B_LAYOUT_SETTLE_STATUS.SETTLED,
+          settledAt: isoFromClock(rt.clock),
+          elapsedMs: roundMs(Math.max(0, rt.clock() - startedAtMs)) ?? 0,
+          polls,
+          stableSamplesObserved,
+          placement,
+          activeTableTransitions: objectFreeze([]),
+          deficits: objectFreeze([]),
+        });
+      }
+    } else {
+      stableSamplesObserved = 0;
+      lastSignature = null;
+      lastReason = evalRes.reason;
+      lastDeficits = evalRes.deficits;
+    }
+    const nowMs = rt.clock();
+    if (nowMs >= deadlineMs) {
+      return objectFreeze({
+        status: SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED,
+        reason: lastReason || 'partition_settle_timeout',
+        elapsedMs: roundMs(Math.max(0, nowMs - startedAtMs)) ?? 0,
+        polls,
+        stableSamplesObserved,
+        placement: lastPlacement,
+        activeTableTransitions: lastTransitions,
+        deficits: lastDeficits,
+      });
+    }
+    await settleOpts.sleepMs(Math.min(settleOpts.pollMs, Math.max(0, deadlineMs - nowMs)));
+  }
+}
+
 export {
+  SCENARIO_B_LAYOUT_SETTLE_STATUS,
   SCENARIO_B_TELEMETRY_NODE_STATE,
   SCENARIO_B_TELEMETRY_STATUS,
+  awaitSettledScenarioBPartitionLayout,
   captureScenarioBPostWindowTelemetry,
   captureScenarioBPreWindowTelemetry,
 };

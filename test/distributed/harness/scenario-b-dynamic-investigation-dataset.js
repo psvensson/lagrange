@@ -89,19 +89,26 @@ function createFrozenV2Profile({
 const PARTITION_TARGET_FILL_FACTOR = 0.65;
 const PARTITION_MERGE_HYSTERESIS_FACTOR = 0.5;
 const ENTITY_ROW_LOGICAL_BYTES = 64;
+const MIN_SQLITE_SAFE_SPLIT_STORAGE_THRESHOLD_BYTES = 1024 * 1024;
 
 function buildTablePartitionPolicy(tableName, expectedRowCount, bytesPerRow, targetPartitions) {
   const expectedLogicalBytes = expectedRowCount * bytesPerRow;
   const settledLogicalBytesPerPartition = Math.floor(expectedLogicalBytes / targetPartitions);
-  const splitStorageThresholdBytes = Math.max(
-    4096,
-    Math.round(expectedLogicalBytes / (targetPartitions * PARTITION_TARGET_FILL_FACTOR)),
-  );
+  const splitStorageThresholdBytes = targetPartitions <= 1 ?
+    Math.max(MIN_SQLITE_SAFE_SPLIT_STORAGE_THRESHOLD_BYTES, expectedLogicalBytes * 4) :
+    Math.max(
+      4096,
+      Math.round(expectedLogicalBytes / (targetPartitions * PARTITION_TARGET_FILL_FACTOR)),
+    );
   const mergeHysteresisBytes = Math.floor(
     splitStorageThresholdBytes * PARTITION_MERGE_HYSTERESIS_FACTOR,
   );
-  const tidbPreSplitRegions = Math.min(10, Math.max(1, Math.ceil(Math.log2(targetPartitions))));
-  const tidbShardRowIdBits = Math.min(15, Math.max(4, tidbPreSplitRegions + 1));
+  const tidbPreSplitRegions = targetPartitions <= 1 ?
+    0 :
+    Math.min(10, Math.max(1, Math.ceil(Math.log2(targetPartitions))));
+  const tidbShardRowIdBits = targetPartitions <= 1 ?
+    0 :
+    Math.min(15, Math.max(4, tidbPreSplitRegions + 1));
   return objectFreeze({
     expectedLogicalBytes, expectedRowCount, mergeHysteresisBytes,
     settledLogicalBytesPerPartition, splitStorageThresholdBytes,
@@ -155,8 +162,8 @@ const V3_PROFILES = objectFreeze({
     minPartitions: 4, maxPartitions: 16, targetLogicalDatasetBytes: 47448064,
     hotEntitySkewRatioBps: 7500,
     targetPartitionsByTable: objectFreeze({
-      accounts: 2, account_events: 2, merchants: 2, merchant_events: 2,
-      devices: 2, device_events: 2, related_accounts: 2, related_account_events: 2,
+      accounts: 1, account_events: 4, merchants: 1, merchant_events: 4,
+      devices: 1, device_events: 2, related_accounts: 1, related_account_events: 2,
     }),
   }),
   [SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3]: createFrozenV3Profile({
