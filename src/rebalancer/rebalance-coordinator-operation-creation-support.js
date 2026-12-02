@@ -135,7 +135,10 @@ function buildBootstrapTopologyReleasedOperation(durableOperation, stamp, now) {
   for (const entry of released.stepsHistory) {
     delete entry[OPERATION_METADATA_KEY.BOOTSTRAP_TOPOLOGY_DISPATCH_DEFERRED];
   }
-  released.updatedAt = now;
+  const priorUpdatedAt = Number(durableOperation.updatedAt);
+  released.updatedAt = Number.isFinite(priorUpdatedAt) ?
+    Math.max(now, priorUpdatedAt + 1) :
+    now;
   return released;
 }
 

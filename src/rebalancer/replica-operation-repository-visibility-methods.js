@@ -5,6 +5,33 @@ import {
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 
+function hasSameStepHistoryMismatch(expectedOperation, observedOperation) {
+  return expectedOperation.workflowStep === observedOperation.workflowStep &&
+    expectedOperation.status === observedOperation.status &&
+    Array.isArray(expectedOperation.stepsHistory) &&
+    Array.isArray(observedOperation.stepsHistory) &&
+    JSON.stringify(expectedOperation.stepsHistory) !==
+      JSON.stringify(observedOperation.stepsHistory);
+}
+
+function isTimestampBelowAuthoritativeFloor(
+  expectedValue,
+  witnessValue,
+  observedValue,
+) {
+  const expectedNum = Number(expectedValue);
+  const witnessNum = Number(witnessValue);
+  const observedNum = Number(observedValue);
+  const floor = Number.isFinite(expectedNum) ?
+    expectedNum :
+    Number.isFinite(witnessNum) ?
+      witnessNum :
+      null;
+  return Number.isFinite(floor) &&
+    Number.isFinite(observedNum) &&
+    observedNum < floor;
+}
+
 function assignReplicaOperationRepositoryVisibilityMethods(
   ReplicaOperationRepository,
   options = {},
@@ -270,35 +297,17 @@ function assignReplicaOperationRepositoryVisibilityMethods(
         return false;
       }
 
-      const expectedUpdatedAt = Number(expectedOperation.updatedAt);
-      const witnessUpdatedAt = Number(witness.operation?.updatedAt);
-      const observedUpdatedAt = Number(observedOperation.updatedAt);
-      const authoritativeUpdatedAtFloor = Number.isFinite(expectedUpdatedAt) ?
-        expectedUpdatedAt :
-        Number.isFinite(witnessUpdatedAt) ?
-          witnessUpdatedAt :
-          null;
-      if (
-        Number.isFinite(authoritativeUpdatedAtFloor) &&
-      Number.isFinite(observedUpdatedAt) &&
-      observedUpdatedAt < authoritativeUpdatedAtFloor
-      ) {
-        return true;
-      }
-
-      const expectedCompletedAt = Number(expectedOperation.completedAt);
-      const witnessCompletedAt = Number(witness.operation?.completedAt);
-      const observedCompletedAt = Number(observedOperation.completedAt);
-      const authoritativeCompletedAtFloor = Number.isFinite(expectedCompletedAt) ?
-        expectedCompletedAt :
-        Number.isFinite(witnessCompletedAt) ?
-          witnessCompletedAt :
-          null;
-      return (
-        Number.isFinite(authoritativeCompletedAtFloor) &&
-      Number.isFinite(observedCompletedAt) &&
-      observedCompletedAt < authoritativeCompletedAtFloor
-      );
+      return hasSameStepHistoryMismatch(expectedOperation, observedOperation) ||
+        isTimestampBelowAuthoritativeFloor(
+          expectedOperation.updatedAt,
+          witness.operation?.updatedAt,
+          observedOperation.updatedAt,
+        ) ||
+        isTimestampBelowAuthoritativeFloor(
+          expectedOperation.completedAt,
+          witness.operation?.completedAt,
+          observedOperation.completedAt,
+        );
     }
     resolveIncompleteOperationObservationGraceMs() {
       return this.lastIncompleteOperationObservationSource ===

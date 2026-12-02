@@ -147,6 +147,15 @@ function isReplicaOperationStepAndStatusExact(expected, observed) {
       observed.status === expected.status);
 }
 
+function isSameStepHistorySatisfied(expected, observed) {
+  if (!Array.isArray(expected?.stepsHistory) ||
+      !Array.isArray(observed?.stepsHistory)) {
+    return true;
+  }
+  return JSON.stringify(expected.stepsHistory) ===
+    JSON.stringify(observed.stepsHistory);
+}
+
 function isReplicaOperationDurableContentSatisfied(expected, observed) {
   if (
     Number.isFinite(expected.updatedAt) &&
@@ -628,6 +637,8 @@ function assignReplicaOperationRepositoryMutationPersistenceMethods(
         expectedOperation, observedOperation) &&
         isReplicaOperationStepAndStatusExact(
           expectedOperation, observedOperation) &&
+        isSameStepHistorySatisfied(
+          expectedOperation, observedOperation) &&
         isReplicaOperationDurableContentSatisfied(
           expectedOperation, observedOperation);
     }
@@ -636,13 +647,24 @@ function assignReplicaOperationRepositoryMutationPersistenceMethods(
     // it or has progressed monotonically past it (a remote owner advanced
     // the operation before this confirmation read). Only the confirmation of
     // an applied write and its owner-persisted witness ask this question.
+    // Same-step updates (e.g. releasing a bootstrap dispatch hold within
+    // PENDING) must still match stepsHistory so a stale local follower read
+    // with an equal or clock-skewed updatedAt is never mistaken for the write.
     isAppliedReplicaOperationWriteVisible(expectedOperation, observedOperation) {
-      return isReplicaOperationIdentitySatisfied(
-        expectedOperation, observedOperation) &&
-        (isReplicaOperationStepAndStatusExact(
-          expectedOperation, observedOperation) ||
-          isMonotonicReplicaOperationStepProgression(
-            expectedOperation, observedOperation)) &&
+      if (
+        !isReplicaOperationIdentitySatisfied(
+          expectedOperation, observedOperation)
+      ) {
+        return false;
+      }
+      const exactStep = isReplicaOperationStepAndStatusExact(
+        expectedOperation, observedOperation);
+      const progressedStep = !exactStep &&
+        isMonotonicReplicaOperationStepProgression(
+          expectedOperation, observedOperation);
+      return ((exactStep && isSameStepHistorySatisfied(
+        expectedOperation, observedOperation)) ||
+        progressedStep) &&
         isReplicaOperationDurableContentSatisfied(
           expectedOperation, observedOperation);
     }

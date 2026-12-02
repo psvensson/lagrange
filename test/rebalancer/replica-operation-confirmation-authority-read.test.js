@@ -824,3 +824,73 @@ async (t) => {
     exact.rowToOperation(casWriteRow()), retryableFailure), true,
   'control: the durable row IS the write, so it landed');
 });
+
+test('same-step update (e.g. bootstrap dispatch-hold release) never falsely ' +
+  'confirms against a stale local follower row under same-ms or cross-node ' +
+  'clock skew, and escalates to leader confirmation cleanly', async (t) => {
+  for (const [label, releasedUpdatedAt] of [
+    ['same-millisecond updatedAt', TEST_CREATED_AT_MS],
+    ['clock-skewed earlier updatedAt', TEST_CREATED_AT_MS - 480],
+  ]) {
+    const preReleaseRow = makeRow({
+      operation_id: 'op-hold-release',
+      status: ReplicaStatus.PENDING,
+      workflow_step: WORKFLOW_STEP.PENDING,
+      created_at: TEST_CREATED_AT_MS,
+      updated_at: TEST_CREATED_AT_MS,
+      completed_at: null,
+      steps_history: JSON.stringify([{
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: TEST_CREATED_AT_MS,
+        dispatchHold: 'bootstrap_topology_dispatch_deferred',
+      }]),
+    });
+    const releasedRow = makeRow({
+      operation_id: 'op-hold-release',
+      status: ReplicaStatus.PENDING,
+      workflow_step: WORKFLOW_STEP.PENDING,
+      created_at: TEST_CREATED_AT_MS,
+      updated_at: releasedUpdatedAt,
+      completed_at: null,
+      steps_history: JSON.stringify([{
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: TEST_CREATED_AT_MS,
+        replicaIds: ['r1', 'r2', 'r3'],
+      }]),
+    });
+
+    const readModes = [];
+    const repository = createRepository(
+      makeReadRouter({
+        localRows: [preReleaseRow],
+        authorityRows: [releasedRow],
+        readModes,
+      }),
+      async () => ({success: true, changes: 1}),
+    );
+
+    const releasedOp = repository.rowToOperation(releasedRow);
+    const outcome = await repository.persistOperationUpdate(releasedOp, {
+      expectedWorkflowStep: WORKFLOW_STEP.PENDING,
+      expectedStepsHistory: JSON.parse(preReleaseRow.steps_history),
+    });
+
+    t.equal(outcome.persisted, true, `${label}: update confirmed as persisted`);
+    t.equal(
+      outcome.disposition,
+      REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED,
+      `${label}: disposition is UPDATED (never UPDATE_NOT_CONFIRMED)`,
+    );
+    t.same(
+      outcome.operation.stepsHistory,
+      releasedOp.stepsHistory,
+      `${label}: confirmed row comes from leader, not stale local follower`,
+    );
+    t.ok(
+      readModes.includes(
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_PREFERRED_SQL_FALLBACK,
+      ),
+      `${label}: stale local follower read escalated to leader authority`,
+    );
+  }
+});

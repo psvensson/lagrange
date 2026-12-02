@@ -909,7 +909,7 @@
   "src/rebalancer/replica-operation-repository-row-methods.js::Method 'resolveOperationOwnerNodeId'#1": 28,
   "src/rebalancer/replica-operation-repository-visibility-methods.js::Method 'buildOperationVisibilityObservation'#1": 13,
   "src/rebalancer/replica-operation-repository-visibility-methods.js::Method 'getOwnerPersistedTransitionVisibilityFallbackOperationsForEntity'#1": 13,
-  "src/rebalancer/replica-operation-repository-visibility-methods.js::Method 'isOwnerPersistedTransitionVisibilityLagCandidate'#1": 25,
+  "src/rebalancer/replica-operation-repository-visibility-methods.js::Method 'isOwnerPersistedTransitionVisibilityLagCandidate'#1": 18,
   "src/rebalancer/replica-operation-update-outcome.js::Function 'assertOperationData'#1": 14,
   "src/rebalancer/replica-operation-update-outcome.js::Function 'assertOperationUpdateRecord'#1": 18,
   "src/rebalancer/replica-placement-owner-admission-statement.js::Function 'canonicalMove'#1": 19,
