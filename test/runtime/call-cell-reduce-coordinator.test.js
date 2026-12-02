@@ -1,18 +1,20 @@
 /**
  * Guard tests for the call-cell per-invocation reduce coordinator.
  *
- * Drives `src/runtime/call-cell-reduce-coordinator.js` through an
- * in-memory SQL fake shaped like the production guarded UPDATE grammar
- * (mirroring the parallel-reduce fixture in
- * test/runtime/movielens-affinity-demo-wiring.test.js), and proves the
- * sealed contract's reduce semantics: lease acquire/renew/expired-claim,
- * partial publication under the leased slot, a fail-closed completeness
- * gate (typed REDUCE_INCOMPLETE for incomplete/stale/overlap/unbounded
- * sets), and exactly one atomically visible final snapshot — including
- * replacement-replica re-lease and recompute without a double-visible
- * snapshot.
+ * Drives `src/runtime/call-cell-reduce-coordinator.js` through real SQLite
+ * (`better-sqlite3`) while parsing and rendering every SQL statement through
+ * Lagrange's real `SQLParser` + `QueryExecutor` mutation renderers, proving:
+ * - lease acquire/renew/expired-claim in a single atomic guarded UPDATE,
+ * - partial publication under the leased slot without pre-SELECT on the happy
+ *   path and fail-closed DELIVERY_CONFLICT on conflicting replay,
+ * - batched multi-row slot seeding + interrupted-seed reconciliation + loud
+ *   failure on duplicate owned invocation identity,
+ * - fail-closed completeness gate (incomplete/stale/overlap/unbounded sets),
+ * - exactly-once atomic final snapshot visibility and replacement takeover,
+ * - exact B-R3 SQL write/read round-trip counts and coordination telemetry.
  */
 
+import Database from 'better-sqlite3';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   CALL_CELL_REDUCE_INCOMPLETE_REASON,
@@ -22,6 +24,13 @@ import {
 import {
   CALL_CELL_ROUTE_ERROR_CODE,
 } from '../../src/service/call-cell-routing-contract.js';
+import {
+  CALL_CELL_COORDINATION_OP,
+  CALL_CELL_COORDINATION_PHASE,
+  createCallCellTelemetryStore,
+} from '../../src/diagnostics/call-cell-telemetry.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
+import {QueryExecutor} from '../../src/query/query-executor.js';
 
 const INVOCATION_ID = 'call-invocation-guard-1';
 const COORDINATION_TABLE = 'call_cell_reduce_slots';
@@ -42,197 +51,99 @@ const MSG_COMBINED_OVERFLOW_REJECTS =
 const MSG_BYTE_OVERFLOW_REJECTS =
   'partials exceeding byteLimit fail closed with partial_unbounded';
 
-function slotRow(invocationId, slotId) {
-  return {
-    invocation_id: invocationId,
-    slot_id: slotId,
-    replica_id: '',
-    lease_expires_at: 0,
-    partial_json: '[]',
-    computed_at: 0,
-  };
-}
-
-function resultRow(resultId) {
-  return {
-    result_id: resultId,
-    result_json: '',
-    computed_at: 0,
-    source_snapshot_json: '',
-  };
-}
-
-function extractQuotedString(sql, marker) {
-  const start = sql.indexOf(marker);
-  if (start < 0) {
-    return null;
+function renderThroughLagrangeSqlEngine(sql) {
+  const ast = new SQLParser(sql).parse();
+  if (ast.type === 'INSERT') {
+    return QueryExecutor.prototype.buildInsertSQL.call(QueryExecutor.prototype, ast, []);
   }
-  let cursor = start + marker.length;
-  let value = '';
-  while (cursor < sql.length) {
-    const char = sql[cursor];
-    if (char !== '\'') {
-      value += char;
-      cursor += 1;
-      continue;
-    }
-    if (sql[cursor + 1] === '\'') {
-      value += '\'';
-      cursor += 2;
-      continue;
-    }
-    return value;
+  if (ast.type === 'UPDATE') {
+    return QueryExecutor.prototype.buildUpdateSQL.call(QueryExecutor.prototype, ast, []);
   }
-  return value;
-}
-
-function whereValue(sql, marker) {
-  const match = sql.match(new RegExp(`${marker} = ('?)([^'\\s,]+)\\1`));
-  return match ? match[2] : null;
-}
-
-function isCoordinationUpdate(sql) {
-  return sql.startsWith(`UPDATE ${COORDINATION_TABLE}`);
-}
-
-function whereClauseOf(sql) {
-  const whereIndex = sql.indexOf(' WHERE ');
-  return whereIndex < 0 ? '' : sql.slice(whereIndex);
-}
-
-function applyCoordinationUpdate(store, sql) {
-  const whereClause = whereClauseOf(sql);
-  const slot = store.slots.find((row) =>
-    row.invocation_id === whereValue(whereClause, 'invocation_id') &&
-    row.slot_id === Number(whereValue(whereClause, 'slot_id')));
-  if (!slot) {
-    return;
+  if (ast.type === 'DELETE') {
+    return QueryExecutor.prototype.buildDeleteSQL.call(QueryExecutor.prototype, ast, []);
   }
-  const ownerGuard = extractQuotedString(whereClause, 'replica_id = \'');
-  if (ownerGuard !== null && slot.replica_id !== ownerGuard) {
-    return;
-  }
-  const expiryGuard = whereClause.match(/lease_expires_at <= (\d+)/);
-  if (expiryGuard && slot.lease_expires_at > Number(expiryGuard[1])) {
-    return;
-  }
-  const whereIndex = sql.indexOf(' WHERE ');
-  const setClause = sql.slice(0, whereIndex < 0 ? undefined : whereIndex);
-  const claimOwner = ownerGuard === null ?
-    extractQuotedString(setClause, 'replica_id = \'') :
-    null;
-  if (claimOwner !== null) {
-    slot.replica_id = claimOwner;
-    slot.partial_json = '[]';
-    slot.computed_at = 0;
-  }
-  const partialJson = extractQuotedString(setClause, 'partial_json = \'');
-  if (partialJson !== null) {
-    slot.partial_json = partialJson;
-    slot.computed_at = Number(whereValue(setClause, 'computed_at'));
-  }
-  const leaseAssignment = whereValue(setClause, 'lease_expires_at');
-  if (leaseAssignment !== null) {
-    slot.lease_expires_at = Number(leaseAssignment);
-  }
-}
-
-function applyResultUpdate(store, sql) {
-  const row = store.results.find(
-    (entry) => entry.result_id === whereValue(sql, 'result_id'),
-  );
-  if (!row) {
-    return;
-  }
-  row.result_json = extractQuotedString(sql, 'result_json = \'');
-  row.computed_at = Number(whereValue(sql, 'computed_at'));
-  row.source_snapshot_json = extractQuotedString(
-    sql, 'source_snapshot_json = \'',
-  );
-  store.resultUpdateCount += 1;
-}
-
-// Parse the coordinator's seed INSERT grammar:
-// INSERT INTO <table> (col, ...) VALUES (v, ...) with quoted-string and
-// numeric literals, mirroring how the guarded-UPDATE grammar is parsed.
-function parseInsert(sql) {
-  const match =
-    /^INSERT INTO ([a-z_]+) \(([^)]+)\) VALUES \((.+)\)$/u.exec(sql);
-  if (!match) {
-    return null;
-  }
-  const [, tableName, columnsFragment, valuesFragment] = match;
-  const columns = columnsFragment.split(',').map((column) => column.trim());
-  const values = valuesFragment.match(/'(?:[^']|'')*'|[^,\s]+/gu)
-    .map((value) => (value.startsWith('\'') ?
-      value.slice(1, -1).replace(/''/gu, '\'') :
-      Number(value)));
-  return {
-    tableName,
-    row: Object.fromEntries(
-      columns.map((column, index) => [column, values[index]])),
-  };
+  return QueryExecutor.prototype.buildSelectSQL.call(QueryExecutor.prototype, ast);
 }
 
 function createSqlStore(options = {}) {
-  const store = options.empty === true ?
-    {slots: [], results: [], resultUpdateCount: 0} :
-    {
-      slots: [slotRow(INVOCATION_ID, 1), slotRow(INVOCATION_ID, 2)],
-      results: [resultRow(INVOCATION_ID)],
-      resultUpdateCount: 0,
-    };
-  const executeInternal = async (sql) => {
-    if (sql.startsWith('SELECT slot_id')) {
-      const invocationId = whereValue(sql, 'invocation_id');
-      return {
-        success: true,
-        results: store.slots
-          .filter((row) => row.invocation_id === invocationId)
-          .map((row) => ({...row})),
-      };
-    }
-    if (isCoordinationUpdate(sql)) {
-      applyCoordinationUpdate(store, sql);
-      return {success: true};
-    }
-    if (sql.startsWith(`UPDATE ${RESULT_TABLE}`)) {
-      applyResultUpdate(store, sql);
-      return {success: true};
-    }
-    const insert = parseInsert(sql);
-    if (insert?.tableName === COORDINATION_TABLE) {
-      store.slots.push(insert.row);
-      return {success: true};
-    }
-    if (insert?.tableName === RESULT_TABLE) {
-      store.results.push(insert.row);
-      return {success: true};
-    }
-    const slotReclaim = new RegExp(
-      `^DELETE FROM ${COORDINATION_TABLE} ` +
-      'WHERE lease_expires_at <= (\\d+)$', 'u').exec(sql);
-    if (slotReclaim) {
-      store.slots = store.slots.filter(
-        (row) => row.lease_expires_at > Number(slotReclaim[1]));
-      return {success: true};
-    }
-    const resultReclaim = new RegExp(
-      `^DELETE FROM ${RESULT_TABLE} ` +
-      'WHERE result_json = \'\' AND computed_at <= (\\d+)$', 'u')
-      .exec(sql);
-    if (resultReclaim) {
-      store.results = store.results.filter(
-        (row) => row.result_json !== '' ||
-          row.computed_at > Number(resultReclaim[1]));
-      return {success: true};
-    }
-    return {success: false, error: `unexpected sql: ${sql}`};
+  const db = new Database(':memory:');
+  db.exec(
+    `CREATE TABLE ${COORDINATION_TABLE} (` +
+    'invocation_id TEXT NOT NULL, ' +
+    'slot_id INTEGER NOT NULL, ' +
+    'replica_id TEXT NOT NULL, ' +
+    'lease_expires_at INTEGER NOT NULL, ' +
+    'partial_json TEXT NOT NULL, ' +
+    'computed_at INTEGER NOT NULL, ' +
+    'PRIMARY KEY (invocation_id, slot_id))',
+  );
+  db.exec(
+    `CREATE TABLE ${RESULT_TABLE} (` +
+    'result_id TEXT PRIMARY KEY, ' +
+    'result_json TEXT NOT NULL, ' +
+    'computed_at INTEGER NOT NULL, ' +
+    'source_snapshot_json TEXT NOT NULL)',
+  );
+
+  if (options.empty !== true) {
+    const insertSlot = db.prepare(
+      `INSERT INTO ${COORDINATION_TABLE} ` +
+      '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    insertSlot.run(INVOCATION_ID, 1, '', 0, '[]', 0);
+    insertSlot.run(INVOCATION_ID, 2, '', 0, '[]', 0);
+    db.prepare(
+      `INSERT INTO ${RESULT_TABLE} ` +
+      '(result_id, result_json, computed_at, source_snapshot_json) VALUES (?, ?, ?, ?)',
+    ).run(INVOCATION_ID, '', 0, '');
+  }
+
+  const stats = {
+    reads: 0,
+    writes: 0,
+    resultUpdateCount: 0,
+    sqlLog: [],
   };
+  const store = {
+    db,
+    stats,
+    get slots() {
+      return db.prepare(
+        `SELECT * FROM ${COORDINATION_TABLE} ORDER BY invocation_id, slot_id`,
+      ).all();
+    },
+    get results() {
+      return db.prepare(`SELECT * FROM ${RESULT_TABLE} ORDER BY result_id`).all();
+    },
+    get resultUpdateCount() {
+      return stats.resultUpdateCount;
+    },
+  };
+
+  const executeInternal = async (sql) => {
+    const rendered = renderThroughLagrangeSqlEngine(sql);
+    stats.sqlLog.push(sql);
+    const trimmed = sql.trim();
+    if (trimmed.startsWith('SELECT ')) {
+      stats.reads += 1;
+      return {success: true, results: db.prepare(rendered).all()};
+    }
+    stats.writes += 1;
+    const info = db.prepare(rendered).run();
+    if (trimmed.startsWith(`UPDATE ${RESULT_TABLE}`)) {
+      stats.resultUpdateCount += 1;
+    }
+    if (options.omitAffectedRows === true) {
+      return {success: true};
+    }
+    return {success: true, affectedRows: info.changes};
+  };
+
   return {store, executeInternal};
 }
 
-function createCoordinator(executeInternal, nowRef) {
+function createCoordinator(executeInternal, nowRef, overrides = {}) {
   return createCallCellReduceCoordinator({
     executeInternal,
     coordinationTable: COORDINATION_TABLE,
@@ -240,6 +151,7 @@ function createCoordinator(executeInternal, nowRef) {
     leaseMs: LEASE_MS,
     slotCount: SLOT_COUNT,
     nowProvider: () => nowRef.now,
+    ...overrides,
   });
 }
 
@@ -265,7 +177,7 @@ async function leaseAndPublish(coordinator, slotId, replicaId, entries, atMs) {
   );
 }
 
-test('reduce lease acquires a free slot and renews the owned slot',
+test('reduce lease acquires a free slot and renews the owned slot in one write with zero SELECTs',
   async (t) => {
     const nowRef = {now: 10_000};
     const {store, executeInternal} = createSqlStore();
@@ -278,6 +190,8 @@ test('reduce lease acquires a free slot and renews the owned slot',
     t.equal(acquired.replica_id, REPLICA_ONE, 'the claim binds the replica');
     t.equal(Number(acquired.lease_expires_at), 10_000 + LEASE_MS,
       'the lease window starts at claim time');
+    t.equal(store.stats.writes, 1, 'brand-new claim uses exactly 1 Raft write');
+    t.equal(store.stats.reads, 0, 'brand-new claim uses 0 SELECTs');
 
     nowRef.now += 100;
     const renewed = await coordinator.acquireReduceLease(
@@ -287,13 +201,16 @@ test('reduce lease acquires a free slot and renews the owned slot',
       'an owned live lease renews instead of re-claiming');
     t.equal(store.slots[0].replica_id, REPLICA_ONE,
       'renewal keeps the original owner');
+    t.equal(store.stats.writes, 2, 'renewal uses exactly 1 Raft write');
+    t.equal(store.stats.reads, 0, 'renewal uses 0 SELECTs');
+    store.db.close();
     t.end();
   });
 
 test('reduce lease: one replica holds multiple slots of one invocation',
   async (t) => {
     const nowRef = {now: 15_000};
-    const {executeInternal} = createSqlStore();
+    const {store, executeInternal} = createSqlStore();
     const coordinator = createCoordinator(executeInternal, nowRef);
 
     const first = await coordinator.acquireReduceLease(
@@ -305,22 +222,27 @@ test('reduce lease: one replica holds multiple slots of one invocation',
       'the same replica acquires a second slot for the multi-shard path');
     t.equal(second.replica_id, REPLICA_ONE,
       'both slots bind the same replica');
+    store.db.close();
     t.end();
   });
 
-test('reduce lease: a replacement replica claims only an expired slot',
+test('reduce lease: a replacement replica claims only an expired slot and clears partial atomically',
   async (t) => {
     const nowRef = {now: 20_000};
-    const {executeInternal} = createSqlStore();
+    const {store, executeInternal} = createSqlStore();
     const coordinator = createCoordinator(executeInternal, nowRef);
 
-    await coordinator.acquireReduceLease(INVOCATION_ID, REPLICA_ONE, 1);
+    await leaseAndPublish(coordinator, 1, REPLICA_ONE, [
+      {groupKey: 'a', aggValue: 4},
+    ], 20_010);
     await expectReduceIncomplete(
       t,
       coordinator.acquireReduceLease(INVOCATION_ID, REPLICA_TWO, 1),
       CALL_CELL_REDUCE_INCOMPLETE_REASON.SLOT_UNAVAILABLE,
       'a live lease cannot be taken over',
     );
+    t.equal(store.slots[0].partial_json, partialJson([{groupKey: 'a', aggValue: 4}]),
+      'failed takeover leaves predecessor partial intact');
 
     nowRef.now += LEASE_MS + 1;
     const claimed = await coordinator.acquireReduceLease(
@@ -328,42 +250,67 @@ test('reduce lease: a replacement replica claims only an expired slot',
     );
     t.equal(claimed.replica_id, REPLICA_TWO,
       'the replacement claims the expired slot');
-    t.equal(claimed.partial_json, '[]',
+    t.equal(store.slots[0].partial_json, '[]',
       'the claim clears the predecessor partial atomically');
+    t.equal(store.slots[0].computed_at, 0,
+      'the claim resets computed_at atomically');
+    store.db.close();
     t.end();
   });
 
-test('publishPartial writes the shard partial only under the leased owner',
+test('reduce lease verifies ownership via readSlotRows when settled replay omits affectedRows',
+  async (t) => {
+    const nowRef = {now: 25_000};
+    const {store, executeInternal} = createSqlStore({omitAffectedRows: true});
+    const coordinator = createCoordinator(executeInternal, nowRef);
+
+    const acquired = await coordinator.acquireReduceLease(INVOCATION_ID, REPLICA_ONE, 1);
+    t.equal(acquired.replica_id, REPLICA_ONE);
+    t.equal(store.stats.reads, 1, 'unknown affectedRows triggers durable verification read');
+    await expectReduceIncomplete(
+      t,
+      coordinator.acquireReduceLease(INVOCATION_ID, REPLICA_TWO, 1),
+      CALL_CELL_REDUCE_INCOMPLETE_REASON.SLOT_UNAVAILABLE,
+      'contended live lease still refuses takeover when affectedRows is absent',
+    );
+    store.db.close();
+    t.end();
+  });
+
+test('publishPartial writes the shard partial only under the leased owner with zero pre-SELECT',
   async (t) => {
     const nowRef = {now: 30_000};
     const {store, executeInternal} = createSqlStore();
     const coordinator = createCoordinator(executeInternal, nowRef);
 
     await coordinator.acquireReduceLease(INVOCATION_ID, REPLICA_ONE, 1);
-    await coordinator.publishPartial(
-      INVOCATION_ID, 1, REPLICA_ONE,
-      partialJson([{groupKey: 'a', aggValue: 3}]), 30_050,
-    );
-    t.equal(store.slots[0].partial_json,
-      partialJson([{groupKey: 'a', aggValue: 3}]),
+    const payload = partialJson([{groupKey: 'a', aggValue: 3}]);
+    await coordinator.publishPartial(INVOCATION_ID, 1, REPLICA_ONE, payload, 30_050);
+    t.equal(store.slots[0].partial_json, payload,
       'the owner-guarded publish lands the partial');
     t.equal(store.slots[0].computed_at, 30_050,
       'the publish carries the shard computation time');
+    t.equal(store.stats.reads, 0, 'happy publishPartial issues 0 SELECTs');
 
+    // Identical replay is idempotent with 0 SELECTs.
+    await coordinator.publishPartial(INVOCATION_ID, 1, REPLICA_ONE, payload, 30_055);
+    t.equal(store.stats.reads, 0, 'identical idempotent replay issues 0 SELECTs');
+
+    // Non-owner publish is a guarded no-op.
     await coordinator.publishPartial(
       INVOCATION_ID, 1, REPLICA_TWO,
       partialJson([{groupKey: 'z', aggValue: 9}]), 30_060,
     );
-    t.equal(store.slots[0].partial_json,
-      partialJson([{groupKey: 'a', aggValue: 3}]),
+    t.equal(store.slots[0].partial_json, payload,
       'a non-owner publish is a guarded no-op');
+    store.db.close();
     t.end();
   });
 
 test('resolveCompletePartialSet merges a complete fresh disjoint set ' +
   'and returns a witness', async (t) => {
   const nowRef = {now: 40_000};
-  const {executeInternal} = createSqlStore();
+  const {store, executeInternal} = createSqlStore();
   const coordinator = createCoordinator(executeInternal, nowRef);
 
   await leaseAndPublish(coordinator, 1, REPLICA_ONE, [
@@ -389,13 +336,14 @@ test('resolveCompletePartialSet merges a complete fresh disjoint set ' +
     'the witness binds the contributing replica generations');
   t.same(resolved.witness.slots.map((slot) => slot.candidateCount), [2, 1],
     'the witness retains the bounded candidate counts');
+  store.db.close();
   t.end();
 });
 
 test('resolveCompletePartialSet fails closed when the slot set is ' +
   'incomplete', async (t) => {
   const nowRef = {now: 50_000};
-  const {executeInternal} = createSqlStore();
+  const {store, executeInternal} = createSqlStore();
   const coordinator = createCoordinator(executeInternal, nowRef);
 
   await leaseAndPublish(coordinator, 1, REPLICA_ONE, [
@@ -407,13 +355,14 @@ test('resolveCompletePartialSet fails closed when the slot set is ' +
     CALL_CELL_REDUCE_INCOMPLETE_REASON.SLOT_SET_INCOMPLETE,
     'a missing shard partial fails closed with a typed reason',
   );
+  store.db.close();
   t.end();
 });
 
 test('resolveCompletePartialSet fails closed on a stale partial',
   async (t) => {
     const nowRef = {now: 60_000};
-    const {executeInternal} = createSqlStore();
+    const {store, executeInternal} = createSqlStore();
     const coordinator = createCoordinator(executeInternal, nowRef);
 
     await leaseAndPublish(coordinator, 1, REPLICA_ONE, [
@@ -432,13 +381,14 @@ test('resolveCompletePartialSet fails closed on a stale partial',
       CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_STALE,
       'a partial older than the lease window fails closed',
     );
+    store.db.close();
     t.end();
   });
 
 test('resolveCompletePartialSet preserves duplicate groupKey across shards ' +
   'and fails closed on conflicting delivery replay', async (t) => {
   const nowRef = {now: 70_000};
-  const {executeInternal} = createSqlStore();
+  const {store, executeInternal} = createSqlStore();
   const coordinator = createCoordinator(executeInternal, nowRef);
 
   await leaseAndPublish(coordinator, 1, REPLICA_ONE, [
@@ -462,13 +412,14 @@ test('resolveCompletePartialSet preserves duplicate groupKey across shards ' +
     CALL_CELL_REDUCE_INCOMPLETE_REASON.DELIVERY_CONFLICT,
     'a conflicting delivery replay on a leased slot fails closed with DELIVERY_CONFLICT',
   );
+  store.db.close();
   t.end();
 });
 
 test('resolveCompletePartialSet fails closed on an unbounded partial',
   async (t) => {
     const nowRef = {now: 80_000};
-    const {executeInternal} = createSqlStore();
+    const {store, executeInternal} = createSqlStore();
     const coordinator = createCoordinator(executeInternal, nowRef);
 
     await leaseAndPublish(coordinator, 1, REPLICA_ONE, [
@@ -486,6 +437,7 @@ test('resolveCompletePartialSet fails closed on an unbounded partial',
       CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED,
       'a partial above the batch bound fails closed',
     );
+    store.db.close();
     t.end();
   });
 
@@ -530,6 +482,7 @@ test('publishFinalSnapshot writes one atomically visible result row',
       CALL_CELL_REDUCE_SNAPSHOT_STATE.INVALID,
       'an unparseable witness is explicitly invalid',
     );
+    store.db.close();
     t.end();
   });
 
@@ -560,7 +513,7 @@ test('replacement replica re-leases, recomputes, and the final snapshot ' +
   );
   t.equal(reacquired.replica_id, replacementId,
     'the replacement claims the expired slot');
-  t.equal(reacquired.partial_json, '[]',
+  t.equal(store.slots[1].partial_json, '[]',
     'the re-lease clears the predecessor partial without touching the result');
   t.equal(store.resultUpdateCount, 1,
     'no intermediate state is published during the takeover');
@@ -592,11 +545,12 @@ test('replacement replica re-leases, recomputes, and the final snapshot ' +
   t.equal(store.results[0].result_json,
     JSON.stringify(recomputed.partials),
     'the single visible row flips atomically to the recomputed result');
+  store.db.close();
   t.end();
 });
 
-test('seedInvocation creates the rows the guarded coordination cycle ' +
-  'bites on, from an empty store', async (t) => {
+test('seedInvocation batches slot inserts, reconciles interrupted unowned seeds, and refuses ' +
+  'already-owned duplicates loudly', async (t) => {
   const nowRef = {now: 10_000};
   const {store, executeInternal} = createSqlStore({empty: true});
   const coordinator = createCoordinator(executeInternal, nowRef);
@@ -604,6 +558,8 @@ test('seedInvocation creates the rows the guarded coordination cycle ' +
 
   const seeded = await coordinator.seedInvocation(invocationId, [1, 2]);
   t.same(seeded.slotIds, [1, 2], 'the seeded slot ids echo back sorted');
+  t.equal(store.stats.writes, 2, 'batched multi-row slot INSERT + result INSERT = 2 writes');
+  t.equal(store.stats.reads, 0, 'fresh seedInvocation issues 0 SELECTs');
   t.same(
     store.slots.map((slot) =>
       [slot.invocation_id, slot.slot_id, slot.replica_id,
@@ -619,8 +575,7 @@ test('seedInvocation creates the rows the guarded coordination cycle ' +
     store.results.map((row) =>
       [row.result_id, row.result_json, row.computed_at]),
     [[invocationId, '', nowRef.now]],
-    'the result row exists (seed-time stamped) for the final snapshot ' +
-      'UPDATE to fill',
+    'the result row exists (seed-time stamped) for the final snapshot UPDATE to fill',
   );
 
   await coordinator.acquireReduceLease(invocationId, REPLICA_ONE, 1);
@@ -637,22 +592,95 @@ test('seedInvocation creates the rows the guarded coordination cycle ' +
     invocationId, [1, 2], LIMIT,
   );
   t.same(gate.partials, [['a', 3], ['b', 5]],
-    'the seeded rows carry a full leased publish → gate cycle');
+    'the seeded rows carry a full leased publish -> gate cycle');
   await coordinator.publishFinalSnapshot(
     invocationId, JSON.stringify(gate.partials), gate.witness,
   );
   t.equal(store.results[0].result_json, JSON.stringify(gate.partials),
     'the seeded result row receives the atomically visible snapshot');
 
-  await coordinator.seedInvocation(invocationId, [1, 2]).then(
-    () => t.pass('re-seeding is a plain insert; uniqueness is the ' +
-      'coordination DDL owner concern'),
-    () => t.fail('seedInvocation must not throw on the fixture store'),
+  // Re-seeding an already-owned invocation identity fails loudly on unique constraint.
+  await t.rejects(
+    coordinator.seedInvocation(invocationId, [1, 2]),
+    /UNIQUE|PRIMARY KEY/u,
+    'reused owned invocation identity fails loudly via unique constraint',
   );
+
+  // Interrupted seed (partial unowned slot 1 present, no result row) reconciles cleanly.
+  const partialInv = 'call-invocation-interrupted-1';
+  store.db.prepare(
+    `INSERT INTO ${COORDINATION_TABLE} ` +
+    '(invocation_id, slot_id, replica_id, lease_expires_at, partial_json, computed_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)',
+  ).run(partialInv, 1, '', nowRef.now - 100, '[]', 0);
+  nowRef.now += 50;
+  await coordinator.seedInvocation(partialInv, [1, 2]);
+  const recoveredSlots = store.slots.filter((row) => row.invocation_id === partialInv);
+  t.equal(recoveredSlots.length, 2, 'reconciliation preserves slot 1 and inserts missing slot 2');
+  t.equal(recoveredSlots[0].lease_expires_at, nowRef.now, 're-stamped unowned slot lease');
+
   await coordinator.seedInvocation('').then(
     () => t.fail('expected a typed refusal for a missing invocation id'),
     (error) => t.match(String(error.message), /fresh invocation id/u),
   );
+  store.db.close();
+  t.end();
+});
+
+test('B-R3 SQL round-trip proof: S=1 invocation uses 6 writes + 1 read (down from 9 writes + 7 reads) ' +
+  'and S=4 seed uses 2 writes + 0 reads with exact telemetry attribution', async (t) => {
+  const nowRef = {now: 500_000};
+  const {store, executeInternal} = createSqlStore({empty: true});
+  const telemetry = createCallCellTelemetryStore();
+  const rawMetrics = [];
+  const coordinator = createCoordinator(executeInternal, nowRef, {
+    slotCount: 5,
+    onCoordinationMetric: (metric) => {
+      rawMetrics.push(metric);
+      telemetry.recordCoordinationMetric(metric);
+    },
+  });
+
+  // Full S=1 invocation lifecycle (slot 1 = shard, slot 2 = reduce lease).
+  const s1Id = 'inv-br3-s1';
+  await coordinator.seedInvocation(s1Id, [1, 2]);
+  await coordinator.acquireReduceLease(s1Id, REPLICA_ONE, 1);
+  await coordinator.publishPartial(
+    s1Id, 1, REPLICA_ONE, partialJson([{groupKey: 'k1', aggValue: 42}]), nowRef.now,
+  );
+  const resolved = await coordinator.resolveCompletePartialSet(s1Id, [1], LIMIT);
+  await coordinator.acquireReduceLease(s1Id, REPLICA_ONE, 2);
+  await coordinator.publishFinalSnapshot(s1Id, JSON.stringify(resolved.partials), resolved.witness);
+
+  t.equal(store.stats.writes, 6, 'S=1 full invocation uses exactly 6 Raft writes (was 9)');
+  t.equal(store.stats.reads, 1, 'S=1 full invocation uses exactly 1 SELECT (was 7)');
+  const snap = telemetry.snapshot({includeRaftDurability: false});
+  t.equal(snap.coordination.writes.seedWrites, 2);
+  t.equal(snap.coordination.reads.seedReads, 0);
+  t.equal(snap.coordination.writes.leaseWrites, 2);
+  t.equal(snap.coordination.reads.leaseReads, 0);
+  t.equal(snap.coordination.writes.publishPartialWrites, 1);
+  t.equal(snap.coordination.reads.publishPartialReads, 0);
+  t.equal(snap.coordination.reads.resolvePartialsReads, 1);
+  t.equal(snap.coordination.writes.publishFinalWrites, 1);
+  t.equal(snap.coordination.writes.totalWrites, 6);
+  t.equal(snap.coordination.reads.totalReads, 1);
+  t.equal(rawMetrics.filter((m) => m.op === CALL_CELL_COORDINATION_OP.WRITE).length, 6);
+  t.equal(rawMetrics.filter((m) => m.op === CALL_CELL_COORDINATION_OP.READ).length, 1);
+  t.equal(
+    rawMetrics.filter((m) => m.phase === CALL_CELL_COORDINATION_PHASE.LEASE).length,
+    2,
+  );
+
+  // S=4 seed (5 slots = 4 shards + 1 reduce lease): constant 2 writes + 0 reads.
+  const writesBeforeS4 = store.stats.writes;
+  const readsBeforeS4 = store.stats.reads;
+  await coordinator.seedInvocation('inv-br3-s4', [1, 2, 3, 4, 5]);
+  t.equal(store.stats.writes - writesBeforeS4, 2,
+    'S=4 seed uses 2 writes (1 batched slot INSERT + 1 result INSERT) instead of 6');
+  t.equal(store.stats.reads - readsBeforeS4, 0,
+    'S=4 seed uses 0 SELECTs');
+  store.db.close();
   t.end();
 });
 
@@ -690,6 +718,7 @@ test('reclaimExpiredCoordination sweeps lapsed slots and abandoned ' +
     () => t.fail('expected the retention refusal'),
     (error) => t.match(String(error.message), /positive retention/u),
   );
+  store.db.close();
   t.end();
 });
 
@@ -709,13 +738,14 @@ test('a concurrent sweep can never reclaim another invocation\'s ' +
     'call-invocation-fresh', REPLICA_ONE, 1);
   t.equal(Number(acquired.slot_id), 1,
     'the seeded row stays immediately claimable at its seed time');
+  store.db.close();
   t.end();
 });
 
 test('resolveCompletePartialSet fails closed when merged partials across ' +
   'slots exceed limit or byteLimit', async (t) => {
   const nowRef = {now: 300_000};
-  const {executeInternal} = createSqlStore();
+  const {store, executeInternal} = createSqlStore();
   const coordinator = createCoordinator(executeInternal, nowRef);
 
   await leaseAndPublish(coordinator, 1, REPLICA_ONE, [
@@ -743,5 +773,6 @@ test('resolveCompletePartialSet fails closed when merged partials across ' +
     CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED,
     MSG_BYTE_OVERFLOW_REJECTS,
   );
+  store.db.close();
   t.end();
 });

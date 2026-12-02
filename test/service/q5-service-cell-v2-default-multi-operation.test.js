@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {transpileBytes} from '@bytecodealliance/jco-transpile';
+import Database from 'better-sqlite3';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   runBuild,
@@ -294,127 +295,32 @@ async function instantiateBuiltComponent(componentBytes, hostHandlers, tempDir) 
   });
 }
 
-function applyCoordInsert(slotRows, trimmed) {
-  const m = /\('([^']+)',\s*(\d+),\s*'([^']*)',\s*(\d+),\s*'([^']*)',\s*(\d+)\)/u.exec(trimmed);
-  if (m) {
-    const [, invId, slotId, repId, exp, partJson, compAt] = m;
-    const list = slotRows.get(invId) || [];
-    list.push({
-      computed_at: Number(compAt),
-      invocation_id: invId,
-      lease_expires_at: Number(exp),
-      partial_json: partJson,
-      replica_id: repId,
-      slot_id: Number(slotId),
-    });
-    slotRows.set(invId, list);
-  }
-  return {rows: [], success: true};
-}
-
-function applyResultInsert(resultRows, trimmed) {
-  const m = /\('([^']+)',\s*'([^']*)',\s*(\d+),\s*'((?:[^']|'')*)'\)/u.exec(trimmed);
-  if (m) {
-    const [, resId, resJson, compAt, snapJson] = m;
-    resultRows.set(resId, {
-      computed_at: Number(compAt),
-      result_id: resId,
-      result_json: resJson.replace(/''/gu, '\''),
-      source_snapshot_json: snapJson.replace(/''/gu, '\''),
-    });
-  }
-  return {rows: [], success: true};
-}
-
-function applyResultSelect(resultRows, trimmed) {
-  const m = /WHERE result_id = '([^']+)'/u.exec(trimmed);
-  const row = m ? resultRows.get(m[1]) : null;
-  return {rows: row ? [{...row}] : [], success: true};
-}
-
-function applyResultUpdate(resultRows, trimmed) {
-  const idMatch = /WHERE result_id = '([^']+)'/u.exec(trimmed);
-  const existing = idMatch ? resultRows.get(idMatch[1]) : null;
-  if (!existing) {
-    return {rows: [], success: true};
-  }
-  const resMatch = /result_json = '((?:[^']|'')*)'/u.exec(trimmed);
-  if (resMatch) {
-    existing.result_json = resMatch[1].replace(/''/gu, '\'');
-  }
-  const compMatch = /computed_at = (\d+)/u.exec(trimmed);
-  if (compMatch) {
-    existing.computed_at = Number(compMatch[1]);
-  }
-  const snapMatch = /source_snapshot_json = '((?:[^']|'')*)'/u.exec(trimmed);
-  if (snapMatch) {
-    existing.source_snapshot_json = snapMatch[1].replace(/''/gu, '\'');
-  }
-  return {rows: [], success: true};
-}
-
-function applyCoordSelect(slotRows, trimmed) {
-  const m = /WHERE invocation_id = '([^']+)'/u.exec(trimmed);
-  const list = m ? slotRows.get(m[1]) || [] : [];
-  return {rows: list.map((r) => ({...r})), success: true};
-}
-
-function mutateCoordRow(row, trimmed) {
-  const repMatch = /replica_id = '([^']+)'/u.exec(trimmed);
-  if (repMatch && !trimmed.includes('AND replica_id =')) {
-    row.replica_id = repMatch[1];
-  }
-  const expMatch = /lease_expires_at = (\d+)/u.exec(trimmed);
-  if (expMatch) {
-    row.lease_expires_at = Number(expMatch[1]);
-  }
-  const partMatch = /partial_json = '((?:[^']|'')*)',\s*computed_at = (\d+)/u.exec(trimmed);
-  if (partMatch && !partMatch[1].startsWith('[]')) {
-    row.partial_json = partMatch[1].replace(/''/gu, '\'');
-    row.computed_at = Number(partMatch[2]);
-  } else if (trimmed.includes('computed_at = 0')) {
-    row.partial_json = '[]';
-    row.computed_at = 0;
-  }
-}
-
-function applyCoordUpdate(slotRows, trimmed) {
-  const invMatch = /WHERE invocation_id = '([^']+)' AND slot_id = (\d+)/u.exec(trimmed);
-  if (invMatch) {
-    const [, invId, slotStr] = invMatch;
-    const list = slotRows.get(invId) || [];
-    const row = list.find((r) => r.slot_id === Number(slotStr));
-    if (row) {
-      mutateCoordRow(row, trimmed);
-    }
-  }
-  return {rows: [], success: true};
-}
-
 function createInMemoryCoordinator(nowRef) {
-  const slotRows = new Map();
-  const resultRows = new Map();
+  const db = new Database(':memory:');
+  db.exec(
+    'CREATE TABLE call_coord (' +
+    'invocation_id TEXT NOT NULL, ' +
+    'slot_id INTEGER NOT NULL, ' +
+    'replica_id TEXT NOT NULL, ' +
+    'lease_expires_at INTEGER NOT NULL, ' +
+    'partial_json TEXT NOT NULL, ' +
+    'computed_at INTEGER NOT NULL, ' +
+    'PRIMARY KEY (invocation_id, slot_id))',
+  );
+  db.exec(
+    'CREATE TABLE call_results (' +
+    'result_id TEXT PRIMARY KEY, ' +
+    'result_json TEXT NOT NULL, ' +
+    'computed_at INTEGER NOT NULL, ' +
+    'source_snapshot_json TEXT NOT NULL)',
+  );
   const executeInternal = async (sql) => {
     const trimmed = sql.trim();
-    if (trimmed.startsWith('INSERT INTO call_coord')) {
-      return applyCoordInsert(slotRows, trimmed);
+    if (trimmed.startsWith('SELECT ')) {
+      return {rows: db.prepare(trimmed).all(), success: true};
     }
-    if (trimmed.startsWith('INSERT INTO call_results')) {
-      return applyResultInsert(resultRows, trimmed);
-    }
-    if (trimmed.startsWith('SELECT result_id')) {
-      return applyResultSelect(resultRows, trimmed);
-    }
-    if (trimmed.startsWith('UPDATE call_results SET')) {
-      return applyResultUpdate(resultRows, trimmed);
-    }
-    if (trimmed.startsWith('SELECT slot_id')) {
-      return applyCoordSelect(slotRows, trimmed);
-    }
-    if (trimmed.startsWith('UPDATE call_coord SET')) {
-      return applyCoordUpdate(slotRows, trimmed);
-    }
-    return {rows: [], success: true};
+    const info = db.prepare(trimmed).run();
+    return {affectedRows: info.changes, changes: info.changes, rows: [], success: true};
   };
   return {
     coordinator: createCallCellReduceCoordinator({
@@ -425,7 +331,6 @@ function createInMemoryCoordinator(nowRef) {
       resultTable: 'call_results',
       slotCount: 1,
     }),
-    resultRows,
   };
 }
 

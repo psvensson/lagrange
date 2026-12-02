@@ -21,6 +21,7 @@ const ADMIN_ROUTE = Object.freeze({
   PARTITION_DIAGNOSTICS: '/api/admin/diagnostics/partitions',
   SQL_DIAGNOSTICS: '/api/admin/diagnostics/sql',
   TRANSACTION_DIAGNOSTICS: '/api/admin/diagnostics/transactions',
+  CALL_CELL_DIAGNOSTICS: '/api/admin/diagnostics/call-cells',
   PREFLIGHT_CRITICAL_PATH_SNAPSHOT:
     '/api/admin/diagnostics/preflight-critical-path-snapshot',
   CONTROL_SNAPSHOT: '/api/admin/control-snapshot',
@@ -217,6 +218,8 @@ const ADMIN_ERROR_MESSAGE = Object.freeze({
     'SQL diagnostics unavailable because system cache is not configured',
   TRANSACTION_TELEMETRY_NOT_COMPOSED:
     'Transaction telemetry is not composed on this admin runtime',
+  CALL_CELL_TELEMETRY_NOT_COMPOSED:
+    'Call Cell telemetry is not composed on this admin runtime',
   TRANSACTION_TELEMETRY_CURSOR_INVALID:
     'Transaction telemetry sinceSequence must be a non-negative integer; above 0 it ' +
     'needs the bootIncarnation and telemetryEpoch of the answer it came from',

@@ -191,6 +191,7 @@ function attachCallCellInvoker(options = {}) {
       tunables.partialByteLimit,
       CALL_CELL_INVOCATION_DEFAULT.PARTIAL_BYTE_LIMIT),
     nowProvider: () => Date.now(),
+    onCoordinationMetric: options.onCoordinationMetric,
     resultTable: TABLES.CALL_CELL_REDUCE_RESULTS,
     slotCount: positiveIntegerOr(
       tunables.slotCount, CALL_CELL_INVOCATION_DEFAULT.SLOT_COUNT),

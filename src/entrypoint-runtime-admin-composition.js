@@ -3,6 +3,8 @@ import {AdminWebSocketAPI} from './admin/admin-websocket-api.js';
 import {ADMIN_DEFAULT} from './admin/admin-constants.js';
 import {createTransactionTelemetryAnswerBuilder} from
   './admin/admin-transaction-telemetry-answer.js';
+import {createCallCellTelemetryAnswerBuilder} from
+  './admin/admin-call-cell-telemetry-answer.js';
 import {ConfigurationManager} from './config/configuration-manager.js';
 import {CONFIG_KEY} from './config/config-key-constants.js';
 import {LifecycleController} from './bootstrap/lifecycle-controller.js';
@@ -180,6 +182,7 @@ function createAdminAPIWithLiveQuery(options) {
     messageRouter: options.messageRouter || null,
     serviceDiagnosticsProvider: options.serviceDiagnosticsProvider || null,
     transactionTelemetryAnswerBuilder: options.transactionTelemetryAnswerBuilder,
+    callCellTelemetryAnswerBuilder: options.callCellTelemetryAnswerBuilder,
     controlPlaneReadinessService:
       options.controlPlaneReadinessService || null,
     heartbeatService: options.heartbeatService || null,
@@ -619,6 +622,10 @@ async function startAdminRuntimeComposition(options) {
     // The boot incarnation comes from its durable owner, the startup's
     // reservation; never from a cached nodes row.
     transactionTelemetryAnswerBuilder: createTransactionTelemetryAnswerBuilder({
+      nodeId: options.nodeId,
+      bootIncarnation: options.bootIncarnation,
+    }),
+    callCellTelemetryAnswerBuilder: createCallCellTelemetryAnswerBuilder({
       nodeId: options.nodeId,
       bootIncarnation: options.bootIncarnation,
     }),

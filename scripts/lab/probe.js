@@ -16,6 +16,11 @@ import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
 import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
   from '../checks/wait-for-thermal-headroom.js';
 import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../run-test-files.js';
+import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
+  PLACEMENT_EXECUTION_REPORT_SETUP_LINE, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
+  executionReportOption, isRelayedMetadataLine, relayExecutionReportLines,
+  relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
+  from './placement-execution-report-relay.js';
 import {capture, killGroup, run} from './process.js';
 import {loadState, saveState} from './state.js';
 
@@ -1575,9 +1580,10 @@ function reportHostBusy(name, lines, write) {
 // Start one lab shard, telling other agents what it is and how long it
 // expects to hold the machine: its lanes and its own estimate, which is also
 // the longest it waits for the machine lock.
-function startShard(shard, {deps, sha, forward, costs}) {
+function startShard(shard, {deps, sha, forward, costs, executionReportFile}) {
   const lanes = costs.filter((cost) => shard.files.includes(cost.file)).map((cost) => cost.lane);
   return deps.runRemote(shard, {sha, deadlineMs: deadlineFor(shard), forward,
+    ...executionReportOption(executionReportFile),
     holder: {purpose: labTestPurpose(lanes), expectedMs: shard.loadMs}});
 }
 
@@ -1632,15 +1638,6 @@ async function followShard(shard, run, context) {
   const moved = await startShard(next, context);
   context.runs.push(moved);
   return [ran, ...await followShard(next, moved, context)];
-}
-
-// A lab machine's own lines, shown under its name.
-function relayShardLines(shard, outcome, write) {
-  for (const stream of [outcome.log, outcome.errors]) {
-    for (const line of String(stream || EMPTY).split(PLACEMENT_LINE)) {
-      if (line) write(relayedLine(shard.machine.name, line));
-    }
-  }
 }
 
 /**
@@ -1703,9 +1700,10 @@ export async function runPlacedTestFiles(files, deps) {
   }
   reportPlacement({files, shards, headroom, aloneMs, write});
   // Every lab shard is on its way before the controller's own files start.
+  const executionReportFile = executionReportFileOf(env);
   const context = {deps, sha, forward: forwardedPolicy(env, checkBase), costs, write,
-    machines: fleet.machines, tried: new Set(remote.map((shard) => shard.machine.name)),
-    runs: [], leftover: []};
+    executionReportFile, machines: fleet.machines,
+    tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
   const started = await Promise.all(remote.map((shard) => startShard(shard, context)));
   context.runs.push(...started);
   const followed = Promise.all(remote.map((shard, index) =>
@@ -1730,7 +1728,7 @@ export async function runPlacedTestFiles(files, deps) {
     const controllerShard = shards.find((shard) => shard.machine.controller);
     const statuses = controllerShard ? [await runHere(controllerShard.files)] : [];
     return await settleRemoteShards((await followed).flat(),
-      {deps, fleet, statuses, write, runHere, leftover: context.leftover});
+      {deps, fleet, statuses, write, runHere, leftover: context.leftover, executionReportFile});
   } finally {
     release();
   }
@@ -1791,12 +1789,13 @@ function abortOnSignals(deps, cutAll) {
   };
 }
 
-async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHere, leftover}) {
+async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHere, leftover,
+  executionReportFile = EMPTY}) {
   const reruns = [];
-  // Files no ready lab host was left to take after theirs was held.
   const fallback = [...leftover];
   settled.forEach(({shard, outcome}) => {
     relayShardLines(shard, outcome, write);
+    relayOutcomeExecutionReport(outcome, executionReportFile);
     // Its files not proved there are placed once more, on the controller:
     // never retried on the machine within this run.
     const {red, fallback: back} = shardVerdicts(shard, outcome);
@@ -1839,7 +1838,6 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
 // machine held by another run: the controller then places the shard on the
 // next ready host, or runs it itself. The runner leads its own process group,
 // so the controller's deadline can stop everything it started.
-const PLACEMENT_RESULTS_PREFIX = 'placement-results=';
 // The generated material every proof checkout needs, from its one owner
 // (scripts/checks/proof-checkout-preparation.js), which the push-gate
 // materializer prepares locally from the same list.
@@ -1851,7 +1849,7 @@ const PLACEMENT_SCRIPT_HEAD = [
   'set -u',
   'repo="$1"; sha="$2"; node_major="$3"; factor="$4"; run="$5"; bundle="$6"',
   'retry="$7"; tap_timeout="$8"; check_base="$9"; results="${10}"; lock_wait="${11}"',
-  'holder_head="${12}"; expected_minutes="${13}"',
+  'holder_head="${12}"; expected_minutes="${13}"; exec_report="${14:-}"',
   // Before nvm, which reads its arguments (see the capability script).
   'set --',
   'pid=""; holding=""',
@@ -1979,16 +1977,14 @@ const PLACEMENT_SCRIPT_TAIL = [
   `echo "placement-env=factor:$${PLACEMENT_MACHINE_FACTOR_ENV} mode:$${PLACEMENT_ENV} ` +
     `retry:\${${PLACEMENT_FORWARDED_ENV.RETRY}:-} timeout:\${${PLACEMENT_FORWARDED_ENV.TAP_TIMEOUT}:-} ` +
     `lanecap:\${${LANE_JOBS_CAP_ENV}:-} base:\${${PLACEMENT_FORWARDED_ENV.CHECK_BASE}:-}"`,
-  // Both locks (fds 8 and 9) stay with this shell: a test process that
-  // outlived its run must not hold the machine busy after it.
+  PLACEMENT_EXECUTION_REPORT_SETUP_LINE,
   'setsid node scripts/run-classified-test-files.js --stdin < "$list" 8>&- 9>&- &',
   'pid=$!',
   'echo "placement-pid=$pid"',
   'wait "$pid"; status=$?',
-  // A results ledger the runner left in the worktree comes back on this
-  // relay, one prefixed line per record, before cleanup removes it.
   'if [ -n "$results" ] && [ -f "$wt/$results" ]; then ' +
     `sed 's/^/${PLACEMENT_RESULTS_PREFIX}/' "$wt/$results"; fi`,
+  PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   'exit "$status"',
 ];
 
@@ -2193,7 +2189,8 @@ function tailLines(file, stream, onLine) {
  * @return {{done: Promise<Object>, stop: Function}}
  */
 export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
-  env = gitProcessEnvironment(), forward = {}, onLine = null, results = EMPTY, gitRoot = root,
+  env = gitProcessEnvironment(), forward = {}, onLine = null, results = EMPTY,
+  executionReport = EMPTY, gitRoot = root,
   runId = `${sha.slice(0, PLACEMENT_RUN_SHA_CHARACTERS)}-` +
     `${Date.now().toString(PLACEMENT_RUN_RADIX)}-${process.pid}`}) {
   const {machine} = shard;
@@ -2221,7 +2218,8 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
       machine.nodeMajor || EMPTY, String(machine.factor || 1), runId, remoteBundle,
       ...forwardedArgs(forward), results,
       ...labLockArgs({waitMs: holder.expectedMs, purpose: holder.purpose,
-        expectedMs: holder.expectedMs, sha, env})], {fromStdin: true})),
+        expectedMs: holder.expectedMs, sha, env}),
+      executionReport], {fromStdin: true})),
     scriptFile,
   });
   const output = fs.openSync(logFile, PLACEMENT_WRITE_FLAG);
@@ -2886,12 +2884,13 @@ function controllerMachine(fleet) {
 // the run to wait for. The controller's share runs as the placed run's own
 // child does; a lab machine's through the shard path, with the commit bundled
 // from the planning checkout.
-function startLabShare({machine, lanes}, {commit, deps, forward, results, costOf, write}) {
+function startLabShare({machine, lanes}, {commit, deps, forward, results, executionReportFile,
+  costOf, write}) {
   const files = lanes.flatMap((lane) => lane.files);
   const lines = [];
   const onLine = (line, stream) => {
     if (stream === PLACEMENT_STREAM.OUT) lines.push(line);
-    if (!line.startsWith(PLACEMENT_RESULTS_PREFIX)) write(relayedLine(machine.name, line));
+    if (!isRelayedMetadataLine(line)) write(relayedLine(machine.name, line));
   };
   if (machine.controller) {
     return {machine, files, lines,
@@ -2900,6 +2899,7 @@ function startLabShare({machine, lanes}, {commit, deps, forward, results, costOf
   const loadMs = labShareEstimateMs(machine, files, costOf);
   const run = deps.runRemote({machine, files}, {sha: commit.sha, gitRoot: commit.gitRoot,
     deadlineMs: deadlineFor({loadMs}), forward, results, onLine,
+    ...executionReportOption(executionReportFile),
     holder: {purpose: labTestPurpose(lanes.map((lane) => lane.resourceClass)),
       expectedMs: loadMs}});
   return {machine, files, lines, run};
@@ -2917,14 +2917,13 @@ function copyLabResults(share, root, write) {
   write(`${LAB_TEST_TEXT.PREFIX}${share.machine.name}: ${LAB_TEST_TEXT.COPIED}${file}`);
 }
 
-// Every share's verdicts, from its own lines: what it proved, what was red,
-// and what never reported - which is a failure, never a pass.
-async function settleLabShares(shares, {root, write}) {
+async function settleLabShares(shares, {root, write, executionReportFile = EMPTY}) {
   const totals = {total: 0, passed: 0, failed: 0, assertions: 0};
   let status = 0;
   for (const share of shares) {
     const outcome = await share.run.done;
     const exit = typeof outcome === 'object' ? outcome.status : outcome;
+    relayRemoteShareExecutionReport(share, executionReportFile);
     const {green, red, assertions, unreported} = logVerdicts(share.files,
       share.lines.join(PLACEMENT_NEWLINE));
     const summary = {
@@ -2978,8 +2977,9 @@ export async function runLabTest({plan, costs = [], commit, checkBase, on = null
       throw new Error(`${LAB_TEST_TEXT.CONTROLLER_TREE}${commit.sha}`);
     }
     const costOf = new Map(costs.map((cost) => [cost.file, cost.ms / cost.jobs]));
-    const context = {commit, deps, forward: forwardedPolicy(env, checkBase), results, costOf,
-      write};
+    const executionReportFile = executionReportFileOf(env);
+    const context = {commit, deps, forward: forwardedPolicy(env, checkBase), results,
+      executionReportFile, costOf, write};
     shares = assignments.map((assignment) => startLabShare(assignment, context));
   } finally {
     commit.release();
@@ -2990,7 +2990,7 @@ export async function runLabTest({plan, costs = [], commit, checkBase, on = null
   } finally {
     release();
   }
-  return settleLabShares(shares, {root, write});
+  return settleLabShares(shares, {root, write, executionReportFile: executionReportFileOf(env)});
 }
 
 /**
@@ -3009,5 +3009,5 @@ export function labTestDeps({root, env = gitProcessEnvironment()}) {
 }
 
 export {DISCOVERY_FAILURE, LAB_TEST_RESULTS_FILE, PLACEMENT_CANDIDATE_REF_PREFIX,
-  PLACEMENT_COMMIT_ENV, PLACEMENT_ENV, PLACEMENT_EXIT, PLACEMENT_LOCAL,
-  PLACEMENT_MIN_PLAN_MS, bundleFor, commitAt};
+  PLACEMENT_COMMIT_ENV, PLACEMENT_ENV, PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXIT,
+  PLACEMENT_LOCAL, PLACEMENT_MIN_PLAN_MS, bundleFor, commitAt, relayExecutionReportLines};
