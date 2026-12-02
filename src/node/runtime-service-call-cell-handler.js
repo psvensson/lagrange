@@ -67,6 +67,7 @@ const CALL_CELL_RUNTIME_MESSAGE = Object.freeze({
   TARGET_MOVED: 'Call Cell actual moved to another node',
 });
 const DEFAULT_BATCH_BYTE_BOUND = 8388608;
+const MAX_ERROR_CAUSE_DEPTH = 4;
 const CALL_CELL_INVOCATION_EXPORT_NAME = Object.freeze({
   RUN: 'run',
   REDUCE: 'reduce',
@@ -162,11 +163,12 @@ function resolveInvocationFailureStarted(
 }
 
 function extractFailureDelegationUsage(error, bridgeUsage) {
-  if (error?.delegationUsage) {
-    return {present: true, usage: error.delegationUsage};
-  }
-  if (error?.cause?.delegationUsage) {
-    return {present: true, usage: error.cause.delegationUsage};
+  let cursor = error;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (cursor.delegationUsage) {
+      return {present: true, usage: cursor.delegationUsage};
+    }
+    cursor = cursor.cause;
   }
   if (bridgeUsage) {
     return {present: true, usage: bridgeUsage};
@@ -559,15 +561,12 @@ function frozenListOrEmpty(value) {
 }
 
 function extractExecutionTrace(source, bridgeUsage) {
-  const candidates = [
-    source && source.executionTrace,
-    source && source.cause && source.cause.executionTrace,
-    bridgeUsage && bridgeUsage.executionTrace,
-  ];
-  for (const candidate of candidates) {
-    if (candidate) return candidate;
+  let cursor = source;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (cursor.executionTrace) return cursor.executionTrace;
+    cursor = cursor.cause;
   }
-  return null;
+  return (bridgeUsage && bridgeUsage.executionTrace) || null;
 }
 
 function buildHandlerExecutionTrace({handler, partitionId, route, trace}) {
@@ -720,7 +719,7 @@ function finalizeHandlerFailure({
 }) {
   const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, false);
   const usageResolution = extractFailureDelegationUsage(error, bridgeUsage);
-  const rawTrace = extractExecutionTrace(error, bridgeUsage, handler, invocationId);
+  const rawTrace = extractExecutionTrace(error, bridgeUsage);
   const executionTrace = invocationStarted || rawTrace ?
     buildHandlerExecutionTrace({handler, partitionId, route, trace: rawTrace}) :
     null;
@@ -758,7 +757,7 @@ async function handleCallCellInvocation(handler, envelope) {
       handler, invocationId, true,
     );
     const rawTrace = extractExecutionTrace(
-      unwrapInvocationComponentResult(result), bridgeUsage, handler, invocationId,
+      unwrapInvocationComponentResult(result), bridgeUsage,
     );
     const executionTrace = buildHandlerExecutionTrace({
       handler, partitionId: admitted.partitionId, route: admitted.route, trace: rawTrace,

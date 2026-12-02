@@ -91,7 +91,6 @@ function createStageDescriptor(
     operationId,
     paramSchema: normalizeCallSelectorParameterSchema([
       {name: entityIdField, nullable: false, type: 'text'},
-      {allowEmpty: true, name: 'investigationContext', nullable: false, type: 'text'},
     ]),
     selectorSql,
     serviceName,
@@ -109,7 +108,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateAccount',
     'SELECT event_id, account_id, amount_cents, risk_points, flagged, ' +
       'cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events ' +
-      'WHERE account_id = ? AND event_id != ? ORDER BY event_id ASC',
+      'WHERE account_id = ? ORDER BY event_id ASC',
     'account-risk',
     'account',
     'account_events',
@@ -122,7 +121,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateMerchant',
     'SELECT event_id, merchant_id, amount_cents, risk_points, ' +
       'chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events ' +
-      'WHERE merchant_id = ? AND event_id != ? ORDER BY event_id ASC',
+      'WHERE merchant_id = ? ORDER BY event_id ASC',
     'merchant-risk',
     'merchant',
     'merchant_events',
@@ -135,7 +134,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateDevice',
     'SELECT event_id, device_id, risk_points, failed_auth_count, ' +
       'payload_checksum, event_payload, byte_size FROM device_events ' +
-      'WHERE device_id = ? AND event_id != ? ORDER BY event_id ASC',
+      'WHERE device_id = ? ORDER BY event_id ASC',
     'device-risk',
     'device',
     'device_events',
@@ -148,7 +147,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateRelatedAccount',
     'SELECT event_id, related_account_id, risk_points, flagged, ' +
       'payload_checksum, event_payload, byte_size FROM related_account_events ' +
-      'WHERE related_account_id = ? AND event_id != ? ORDER BY event_id ASC',
+      'WHERE related_account_id = ? ORDER BY event_id ASC',
     'related-account-risk',
     'related-account',
     'related_account_events',
@@ -501,7 +500,7 @@ async function prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpCl
       await executeWithProvisioningRetry(() => {
         callAttempt += 1;
         return executeSql('CALL BINDING $1', [JSON.stringify({
-          arguments: {[paramName]: `__prewarm_${k}__`, investigationContext: ''},
+          arguments: {[paramName]: `__prewarm_${k}__`},
           idempotency_key: `prewarm-${bindingName}-${k}-a${callAttempt}`,
           name: bindingName,
           schema_version: 2,

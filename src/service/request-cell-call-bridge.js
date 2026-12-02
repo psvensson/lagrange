@@ -347,6 +347,8 @@ function createRequestCellCallBridge(options = {}) {
     const canDescend = lineage.isCallMode ?
       lineage.nextNestedDepth < state.maxNestedDepth :
       state.maxNestedDepth > 0;
+    const savedOrdinal = state.nextOrdinal;
+    const savedGroupOrdinal = state.nextFanOutGroupOrdinal;
     const groupOrdinal = state.nextFanOutGroupOrdinal;
     state.nextFanOutGroupOrdinal += 1;
     const fanOutGroupId =
@@ -354,12 +356,26 @@ function createRequestCellCallBridge(options = {}) {
       `${groupOrdinal}`;
     const issuedAtMs = traceNow();
     const queuedAtMs = traceNow();
+    let childIds;
+    try {
+      childIds = branches.map((_, i) => deriveChildInvocationIdentity(
+        lineage, savedOrdinal + i, bridgeFailure,
+      ));
+    } catch (error) {
+      state.callsReserved = Math.max(0, state.callsReserved - branches.length);
+      if (rootCeiling) {
+        rootCeiling.callsReserved = Math.max(
+          0, rootCeiling.callsReserved - branches.length,
+        );
+      }
+      state.nextOrdinal = savedOrdinal;
+      state.nextFanOutGroupOrdinal = savedGroupOrdinal;
+      throw error;
+    }
+    state.nextOrdinal = savedOrdinal + branches.length;
     const allocations = branches.map((branch, i) => {
-      const ordinal = state.nextOrdinal;
-      const childInvocationId = deriveChildInvocationIdentity(
-        lineage, ordinal, bridgeFailure,
-      );
-      state.nextOrdinal += 1;
+      const ordinal = savedOrdinal + i;
+      const childInvocationId = childIds[i];
       recordSlotBranchSignature(state, lineage, targetSignatures[i]);
       registerChildAncestorLink(
         state, lineage, childInvocationId, branch.name, branch.argumentsJson,
@@ -641,23 +657,33 @@ function createRequestCellCallBridge(options = {}) {
       },
       onFirstFailure,
       onRunEntry: async (entry, remainingSlotsToFill) => {
-        activateQueuedFanOutBranch({
-          canDescend,
-          createFailure: bridgeFailure,
-          entry,
-          invocation,
-          remainingSlotsToFill,
-          rootCeiling,
-        });
+        try {
+          activateQueuedFanOutBranch({
+            canDescend, createFailure: bridgeFailure, entry, invocation,
+            remainingSlotsToFill, rootCeiling,
+          });
+        } catch (activationError) {
+          releaseQueuedFanOutBranch(entry, rootCeiling);
+          const translated = isPassthroughHostCallError(activationError) ?
+            activationError :
+            bridgeFailure(HOST_CALL_ERROR_CODE.TARGET_FAILED);
+          const groupAborted = groupAbortController.signal.aborted;
+          const parentAborted = Boolean(invocation.signal?.aborted);
+          const cancelled = groupAborted || parentAborted;
+          if (!cancelled) onFirstFailure(translated);
+          recordBranchTrace(state, buildCancelledQueuedBranchTrace({
+            allocation: entry, argumentsJson: entry.branch.argumentsJson,
+            buildOutcome: buildOutcomeBranchTrace, cancelled,
+            deadlineMs: entry.deadlineMs, endedAtMs: traceNow(),
+            errorCode: translated.code, invocation, lineage: entry.lineage,
+            name: entry.branch.name, sourceServiceId,
+          }));
+          throw translated;
+        }
         return executeAllocatedBranch({
-          allocation: entry,
-          argumentsJson: entry.branch.argumentsJson,
-          deadlineMs: entry.deadlineMs,
-          groupSignal: groupAbortController.signal,
-          invocation,
-          name: entry.branch.name,
-          onFirstFailure,
-          sourceServiceId,
+          allocation: entry, argumentsJson: entry.branch.argumentsJson,
+          deadlineMs: entry.deadlineMs, groupSignal: groupAbortController.signal,
+          invocation, name: entry.branch.name, onFirstFailure, sourceServiceId,
         });
       },
       poolWidth,

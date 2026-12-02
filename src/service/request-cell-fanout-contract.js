@@ -404,6 +404,7 @@ function buildCancelledQueuedBranchTrace({
   allocation,
   argumentsJson,
   buildOutcome,
+  cancelled = true,
   deadlineMs,
   endedAtMs,
   errorCode,
@@ -412,10 +413,16 @@ function buildCancelledQueuedBranchTrace({
   name,
   sourceServiceId,
 }) {
+  const terminalState = cancelled ?
+    LIFECYCLE_STATE.CANCELLED :
+    LIFECYCLE_STATE.FAILED;
+  const status = cancelled ?
+    REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED :
+    REQUEST_CALL_BRIDGE_TRACE_STATUS.FAILED;
   const baseTrace = buildOutcome({
     allocation,
     argumentsJson,
-    cancelled: true,
+    cancelled,
     completedAtMs: endedAtMs,
     custody: null,
     deadlineMs,
@@ -425,7 +432,7 @@ function buildCancelledQueuedBranchTrace({
     name,
     sourceServiceId,
     startedAtMs: endedAtMs,
-    status: REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED,
+    status,
   });
   return enrichCausalBranchTrace({
     baseTrace: {...baseTrace, durationMs: 0, startedAtMs: null},
@@ -437,12 +444,12 @@ function buildCancelledQueuedBranchTrace({
     lifecycleStates: [
       LIFECYCLE_STATE.ISSUED,
       LIFECYCLE_STATE.QUEUED,
-      LIFECYCLE_STATE.CANCELLED,
+      terminalState,
     ],
     lineage,
     queuedAtMs: allocation.queuedAtMs,
     runningAtMs: null,
-    terminalState: LIFECYCLE_STATE.CANCELLED,
+    terminalState,
   });
 }
 

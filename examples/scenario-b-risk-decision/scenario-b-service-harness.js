@@ -559,8 +559,14 @@ function buildWireDecisionRequest(request, dataset) {
   const body = isV2Request ? {
     accountId: request.accountId,
     amountCents: firstPresent([request.amountCents], 1500),
+    ...(Number.isSafeInteger(request.maxChildCallsPerStage) ?
+      {maxChildCallsPerStage: request.maxChildCallsPerStage} : {}),
+    ...(Number.isSafeInteger(request.maxTotalChildCalls) ?
+      {maxTotalChildCalls: request.maxTotalChildCalls} : {}),
     profileId: request.profileId || dataset.profileId,
     requestId: request.requestId,
+    ...(Number.isSafeInteger(request.stageDepthCap) ?
+      {stageDepthCap: request.stageDepthCap} : {}),
     workloadVersion: 'scenario-b-dynamic-investigation-v2',
   } : {
     accountId: request.accountId,

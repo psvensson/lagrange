@@ -741,7 +741,9 @@ class WasmComponentDriver extends RuntimeDriver {
         completeRequestCallSafely(
           this._completeRequestCallInvocation, invocation.invocationId, true);
       }
-      if (cause?.preserveReplicaState === true) throw cause;
+      if (cause?.preserveReplicaState === true || cause instanceof DriverLifecycleError) {
+        throw cause;
+      }
       await this._componentRuntime.stop(serviceId);
       this._running.delete(serviceId);
       throw new DriverLifecycleError(
@@ -774,9 +776,8 @@ class WasmComponentDriver extends RuntimeDriver {
             `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
           {cause},
         );
-        if (cause?.delegationUsage !== undefined) {
-          error.delegationUsage = cause.delegationUsage;
-        }
+        if (cause?.delegationUsage !== undefined) error.delegationUsage = cause.delegationUsage;
+        if (cause?.executionTrace !== undefined) error.executionTrace = cause.executionTrace;
         throw error;
       },
     }, invocation, serviceId);

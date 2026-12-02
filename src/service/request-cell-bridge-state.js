@@ -464,6 +464,9 @@ function activateQueuedFanOutBranch({
   rootCeiling,
 }) {
   const state = entry.state;
+  if (state.reservedConcurrency + 1 > state.concurrencyLimit) {
+    throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
+  }
   const slotIndex = acquireLowestFreeSlot(
     state.activeSlots, state.concurrencyLimit,
   );

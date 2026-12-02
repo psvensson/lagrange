@@ -200,6 +200,7 @@ const STAGE_PRIORITY = Object.freeze({
 });
 const DEFAULT_TIME_CUTOFF_SEC = 1730000000;
 const WORKLOAD_VERSION_V2 = 'scenario-b-dynamic-investigation-v2';
+const CALL_CONTEXT_KEY = '__lagrangeCallContext';
 
 function compareCanonicalAsc(a, b) {
   return a < b ? -1 : (a > b ? 1 : 0);
@@ -373,22 +374,50 @@ function arrayToSet(value) {
 }
 
 function parseInvestigationContext(rawContext) {
-  if (typeof rawContext !== 'string' || rawContext.length === 0) return null;
   let parsed = null;
-  try {
-    parsed = JSON.parse(rawContext);
-  } catch {
-    return null;
+  if (typeof rawContext === 'string' && rawContext.length > 0) {
+    try {
+      parsed = JSON.parse(rawContext);
+    } catch {
+      return null;
+    }
+  } else if (rawContext && typeof rawContext === 'object' && !Array.isArray(rawContext)) {
+    parsed = rawContext;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   return {
     activeAncestors: arrayToSet(parsed.a),
     depth: intAtLeastOr(parsed.d, 1, 1),
     maxChildCallsPerStage: intAtLeastOr(parsed.m, 1, 4),
+    parentCanReclaim: parsed.p === 1 || parsed.p === true,
     remainingChildCalls: intAtLeastOr(parsed.r, 0, 0),
     stageDepthCap: intAtLeastOr(parsed.c, 1, 4),
     visitedEntityKeys: arrayToSet(parsed.v),
   };
+}
+
+function stageKeyOf(stage) {
+  return `${stage.stageName}:${stage.entityId}`;
+}
+
+function edgeChildKey(edge) {
+  return `${edge.childStage}:${edge.childEntityId}`;
+}
+
+function edgeParentKey(edge) {
+  return `${edge.parentStage}:${edge.parentEntityId}`;
+}
+
+function partitionRemainingBudget(total, count) {
+  if (count <= 0) return [];
+  const safeTotal = Math.max(0, total);
+  const base = Math.floor(safeTotal / count);
+  const remainder = safeTotal % count;
+  const shares = [];
+  for (let i = 0; i < count; i += 1) {
+    shares.push(base + (i < remainder ? 1 : 0));
+  }
+  return shares;
 }
 
 function stripStageSubtreeFields(stage) {
@@ -408,16 +437,19 @@ function selectAdmittedChildBranches({
 }) {
   const nextVisited = new Set(visitedEntityKeys);
   const admitted = [];
+  const deferredEdges = [];
   let budgetPrunedCount = 0;
   let cycleRefusedCount = 0;
   let deduplicatedBranchCount = 0;
   if (!shouldGuestStagePropagate(currentStage.stageName, currentStage.scoreBps)) {
     return {
-      admitted, budgetPrunedCount, cycleRefusedCount, deduplicatedBranchCount, nextVisited,
+      admitted, budgetPrunedCount, cycleRefusedCount, deduplicatedBranchCount,
+      deferredEdges, nextVisited,
     };
   }
   const sortedTokens = sortGuestLinkTokens(currentStage.discoveredLinks);
   const childDepth = ctx.depth + 1;
+  const ancestorList = [...activeAncestors];
   let stageChildCount = 0;
   for (const rawToken of sortedTokens) {
     const item = parseGuestLinkToken(rawToken);
@@ -430,24 +462,33 @@ function selectAdmittedChildBranches({
       deduplicatedBranchCount += 1;
       continue;
     }
-    if (childDepth > ctx.stageDepthCap ||
-        stageChildCount >= ctx.maxChildCallsPerStage ||
-        stageChildCount >= ctx.remainingChildCalls) {
+    if (childDepth > ctx.stageDepthCap || stageChildCount >= ctx.maxChildCallsPerStage) {
       budgetPrunedCount += 1;
       continue;
     }
-    nextVisited.add(item.token);
-    stageChildCount += 1;
-    admitted.push({
+    const edge = {
       childEntityId: item.entityId,
       childStage: item.stageName,
       depth: childDepth,
       parentEntityId: currentStage.entityId,
       parentStage: currentStage.stageName,
-    });
+    };
+    if (stageChildCount >= ctx.remainingChildCalls) {
+      if (ctx.parentCanReclaim) {
+        stageChildCount += 1;
+        deferredEdges.push({...edge, ancestors: ancestorList});
+      } else {
+        budgetPrunedCount += 1;
+      }
+      continue;
+    }
+    nextVisited.add(item.token);
+    stageChildCount += 1;
+    admitted.push(edge);
   }
   return {
-    admitted, budgetPrunedCount, cycleRefusedCount, deduplicatedBranchCount, nextVisited,
+    admitted, budgetPrunedCount, cycleRefusedCount, deduplicatedBranchCount,
+    deferredEdges, nextVisited,
   };
 }
 
@@ -456,29 +497,43 @@ function buildChildBranchRequests({
   admitted,
   ctx,
   nextVisited,
+  remainingBudget,
 }) {
-  const remainingAfterSelf = Math.max(0, ctx.remainingChildCalls - admitted.length);
+  const totalBudget = Number.isSafeInteger(remainingBudget) ?
+    remainingBudget : ctx.remainingChildCalls;
+  const remainingAfterSelf = Math.max(0, totalBudget - admitted.length);
+  const siblingShares = partitionRemainingBudget(remainingAfterSelf, admitted.length);
+  const childCanReclaim = ctx.parentCanReclaim || admitted.length >= 2;
   const visitedList = [...nextVisited];
   const branches = [];
-  for (const edge of admitted) {
+  for (let i = 0; i < admitted.length; i += 1) {
+    const edge = admitted[i];
     const childSpec = CHILD_BINDING_BY_STAGE[edge.childStage];
     if (!childSpec) continue;
-    const childKey = `${edge.childStage}:${edge.childEntityId}`;
-    const childCtxJson = JSON.stringify({
-      a: [...activeAncestors, childKey],
+    const childKey = edgeChildKey(edge);
+    const edgeAncestors = Array.isArray(edge.ancestors) ? edge.ancestors : [...activeAncestors];
+    const childContext = {
+      a: [...edgeAncestors, childKey],
       c: ctx.stageDepthCap,
       d: edge.depth,
       m: ctx.maxChildCallsPerStage,
-      r: remainingAfterSelf,
+      ...(childCanReclaim ? {p: 1} : {}),
+      r: siblingShares[i],
       v: visitedList,
-    });
+    };
     branches.push({
       arguments: {
         [childSpec.paramName]: edge.childEntityId,
-        investigationContext: childCtxJson,
+        [CALL_CONTEXT_KEY]: childContext,
       },
       branchId: `${edge.childStage}-${edge.childEntityId}`,
-      edge,
+      edge: {
+        childEntityId: edge.childEntityId,
+        childStage: edge.childStage,
+        depth: edge.depth,
+        parentEntityId: edge.parentEntityId,
+        parentStage: edge.parentStage,
+      },
       target: childSpec.bindingName,
     });
   }
@@ -509,13 +564,17 @@ function invokeChildBranchRequests(branches, callBounded, callFanOut) {
   return {childResults, observedFanOutInFlight: 1};
 }
 
-function mergeChildSubtreeIntoAcc(acc, childSubtree) {
-  if (!childSubtree) return;
-  for (const s of (childSubtree.stages || []).slice(1)) acc.stages.push(s);
-  for (const e of childSubtree.discoveredChildren || []) acc.discoveredChildren.push(e);
-  acc.maxObservedDepth = Math.max(
-    acc.maxObservedDepth, Number(childSubtree.maxObservedDepth || 0),
-  );
+function indexSubtreeStages(stages) {
+  const byKey = new Map();
+  for (const stage of stages) {
+    const key = stageKeyOf(stage);
+    if (!byKey.has(key)) byKey.set(key, stripStageSubtreeFields(stage));
+  }
+  return byKey;
+}
+
+function mergeSubtreeCounters(acc, childSubtree) {
+  acc.callsUsed += Number(childSubtree.callsUsed || 0);
   acc.fanOutMaxInFlight = Math.max(
     acc.fanOutMaxInFlight, Number(childSubtree.fanOutMaxInFlight || 1),
   );
@@ -524,33 +583,213 @@ function mergeChildSubtreeIntoAcc(acc, childSubtree) {
   acc.budgetPrunedCount += Number(childSubtree.budgetPrunedCount || 0);
 }
 
-function foldChildSubtrees({
-  branches,
-  childResults,
-  currentStage,
-  depth,
-  localCounts,
-  observedFanOutInFlight,
-}) {
-  const acc = {
+function mergeSubtreeDiscoveredEdges(acc, edges, stageByKey, targetStages, targetEdges) {
+  const prunedKeys = new Set();
+  for (const edge of edges) {
+    const pKey = edgeParentKey(edge);
+    const cKey = edgeChildKey(edge);
+    if (prunedKeys.has(pKey)) {
+      prunedKeys.add(cKey);
+      continue;
+    }
+    if (acc.seenStageKeys.has(cKey)) {
+      prunedKeys.add(cKey);
+      acc.deduplicatedBranchCount += 1;
+      continue;
+    }
+    acc.seenStageKeys.add(cKey);
+    targetEdges.push(edge);
+    if (edge.depth > acc.maxObservedDepth) acc.maxObservedDepth = edge.depth;
+    const stageRecord = stageByKey.get(cKey);
+    if (stageRecord) targetStages.push(stageRecord);
+  }
+  return prunedKeys;
+}
+
+function appendUnseenSubtreeStages(acc, subStages, prunedKeys, targetStages) {
+  for (const stage of subStages) {
+    const key = stageKeyOf(stage);
+    if (!acc.seenStageKeys.has(key) && !prunedKeys.has(key)) {
+      acc.seenStageKeys.add(key);
+      targetStages.push(stripStageSubtreeFields(stage));
+    }
+  }
+}
+
+function mergeChildSubtreeIntoAcc(acc, childSubtree, targetStages = acc.stages,
+  targetEdges = acc.discoveredChildren) {
+  if (!childSubtree) return;
+  const subStages = (childSubtree.stages || []).slice(1);
+  const stageByKey = indexSubtreeStages(subStages);
+  const prunedKeys = mergeSubtreeDiscoveredEdges(
+    acc, childSubtree.discoveredChildren || [], stageByKey, targetStages, targetEdges,
+  );
+  appendUnseenSubtreeStages(acc, subStages, prunedKeys, targetStages);
+  for (const defEdge of childSubtree.deferredEdges || []) {
+    if (!prunedKeys.has(edgeParentKey(defEdge))) acc.deferredEdges.push(defEdge);
+  }
+  mergeSubtreeCounters(acc, childSubtree);
+}
+
+function findParentSubtreeInsertIndex(list, keyOfItem, parentKey, edgeParentsByChild) {
+  const parentIdx = list.findIndex((item) => keyOfItem(item) === parentKey);
+  if (parentIdx < 0) return list.length;
+  const subtreeKeys = new Set([parentKey]);
+  let insertIdx = parentIdx + 1;
+  while (insertIdx < list.length) {
+    const key = keyOfItem(list[insertIdx]);
+    const pKey = edgeParentsByChild.get(key);
+    if (pKey && subtreeKeys.has(pKey)) {
+      subtreeKeys.add(key);
+      insertIdx += 1;
+    } else {
+      break;
+    }
+  }
+  return insertIdx;
+}
+
+function spliceDeferredBranchIntoAcc(acc, edge, childReduced) {
+  const pKey = edgeParentKey(edge);
+  const edgeParentsByChild = new Map();
+  for (const existing of acc.discoveredChildren) {
+    edgeParentsByChild.set(edgeChildKey(existing), edgeParentKey(existing));
+  }
+  const newStages = [stripStageSubtreeFields(childReduced)];
+  const newEdges = [{...edge, stageDigest: childReduced.stageDigest}];
+  if (edge.depth > acc.maxObservedDepth) acc.maxObservedDepth = edge.depth;
+  mergeChildSubtreeIntoAcc(acc, childReduced.nestedInvestigation, newStages, newEdges);
+  const stageIdx = findParentSubtreeInsertIndex(
+    acc.stages, stageKeyOf, pKey, edgeParentsByChild,
+  );
+  acc.stages.splice(stageIdx, 0, ...newStages);
+  const edgeIdx = findParentSubtreeInsertIndex(
+    acc.discoveredChildren, edgeChildKey, pKey, edgeParentsByChild,
+  );
+  acc.discoveredChildren.splice(edgeIdx, 0, ...newEdges);
+}
+
+function createInvestigationFoldAccumulator(currentStage, depth, localCounts,
+  observedFanOutInFlight, directCallCount) {
+  return {
     budgetPrunedCount: localCounts.budgetPrunedCount,
+    callsUsed: directCallCount,
     cycleRefusedCount: localCounts.cycleRefusedCount,
     deduplicatedBranchCount: localCounts.deduplicatedBranchCount,
+    deferredEdges: [...(localCounts.deferredEdges || [])],
     discoveredChildren: [],
     fanOutMaxInFlight: observedFanOutInFlight,
     maxObservedDepth: depth,
+    rootDepth: depth,
+    seenStageKeys: new Set([stageKeyOf(currentStage)]),
     stages: [stripStageSubtreeFields(currentStage)],
   };
+}
+
+function selectReclaimedDeferredWave(acc, pending, remaining, parentCanReclaim) {
+  const waveEdges = [];
+  const carryDeferred = [];
+  for (const defEdge of pending) {
+    const cKey = edgeChildKey(defEdge);
+    if (acc.seenStageKeys.has(cKey)) {
+      acc.deduplicatedBranchCount += 1;
+      continue;
+    }
+    if (waveEdges.length >= remaining) {
+      if (parentCanReclaim) {
+        carryDeferred.push(defEdge);
+      } else {
+        acc.budgetPrunedCount += 1;
+      }
+      continue;
+    }
+    acc.seenStageKeys.add(cKey);
+    waveEdges.push(defEdge);
+  }
+  return {carryDeferred, waveEdges};
+}
+
+function expandReclaimedDeferredWaves({
+  acc, activeAncestors, callBounded, callFanOut, ctx,
+}) {
+  let remaining = ctx.remainingChildCalls - acc.callsUsed;
+  while (acc.deferredEdges.length > 0 && remaining > 0) {
+    const pending = acc.deferredEdges;
+    acc.deferredEdges = [];
+    const {carryDeferred, waveEdges} = selectReclaimedDeferredWave(
+      acc, pending, remaining, ctx.parentCanReclaim,
+    );
+    if (waveEdges.length === 0) {
+      acc.deferredEdges = carryDeferred;
+      break;
+    }
+    const waveBranches = buildChildBranchRequests({
+      activeAncestors,
+      admitted: waveEdges,
+      ctx,
+      nextVisited: acc.seenStageKeys,
+      remainingBudget: remaining,
+    });
+    const {childResults, observedFanOutInFlight} = invokeChildBranchRequests(
+      waveBranches, callBounded, callFanOut,
+    );
+    acc.callsUsed += waveBranches.length;
+    acc.fanOutMaxInFlight = Math.max(acc.fanOutMaxInFlight, observedFanOutInFlight);
+    for (let i = 0; i < waveBranches.length; i += 1) {
+      const childReduced = childResults[i];
+      if (!childReduced) continue;
+      spliceDeferredBranchIntoAcc(acc, waveBranches[i].edge, childReduced);
+    }
+    for (const defEdge of carryDeferred) acc.deferredEdges.push(defEdge);
+    remaining = ctx.remainingChildCalls - acc.callsUsed;
+  }
+  if (!ctx.parentCanReclaim && acc.deferredEdges.length > 0) {
+    acc.budgetPrunedCount += acc.deferredEdges.length;
+    acc.deferredEdges = [];
+  }
+}
+
+function serializeInvestigationAcc(acc) {
+  return JSON.stringify({
+    budgetPrunedCount: acc.budgetPrunedCount,
+    callsUsed: acc.callsUsed,
+    cycleRefusedCount: acc.cycleRefusedCount,
+    deduplicatedBranchCount: acc.deduplicatedBranchCount,
+    ...(acc.deferredEdges.length > 0 ? {deferredEdges: acc.deferredEdges} : {}),
+    discoveredChildren: acc.discoveredChildren,
+    fanOutMaxInFlight: acc.fanOutMaxInFlight,
+    maxObservedDepth: acc.maxObservedDepth,
+    rootDepth: acc.rootDepth,
+    stages: acc.stages,
+  });
+}
+
+function foldChildSubtrees({
+  activeAncestors,
+  branches,
+  callBounded,
+  callFanOut,
+  childResults,
+  ctx,
+  currentStage,
+  localCounts,
+  observedFanOutInFlight,
+}) {
+  const acc = createInvestigationFoldAccumulator(
+    currentStage, ctx.depth, localCounts, observedFanOutInFlight, branches.length,
+  );
+  for (const branch of branches) acc.seenStageKeys.add(edgeChildKey(branch.edge));
   for (let i = 0; i < branches.length; i += 1) {
     const {edge} = branches[i];
     const childReduced = childResults[i];
     if (!childReduced) continue;
     acc.stages.push(stripStageSubtreeFields(childReduced));
     acc.discoveredChildren.push({...edge, stageDigest: childReduced.stageDigest});
-    acc.maxObservedDepth = Math.max(acc.maxObservedDepth, edge.depth);
+    if (edge.depth > acc.maxObservedDepth) acc.maxObservedDepth = edge.depth;
     mergeChildSubtreeIntoAcc(acc, childReduced.nestedInvestigation);
   }
-  return JSON.stringify(acc);
+  expandReclaimedDeferredWaves({acc, activeAncestors, callBounded, callFanOut, ctx});
+  return serializeInvestigationAcc(acc);
 }
 
 function tryExpandGuestNestedInvestigation(
@@ -564,7 +803,7 @@ function tryExpandGuestNestedInvestigation(
   const ctx = parseInvestigationContext(rawContext);
   if (!ctx || typeof callBounded !== 'function') return null;
   const currentStage = reduceStagePartials([[String(entityId), state]], stageName, entityId);
-  const selfKey = `${stageName}:${entityId}`;
+  const selfKey = stageKeyOf(currentStage);
   const activeAncestors = new Set(ctx.activeAncestors);
   activeAncestors.add(selfKey);
   const visitedEntityKeys = new Set(ctx.visitedEntityKeys);
@@ -580,15 +819,19 @@ function tryExpandGuestNestedInvestigation(
     admitted: selection.admitted,
     ctx,
     nextVisited: selection.nextVisited,
+    remainingBudget: ctx.remainingChildCalls,
   });
   const {childResults, observedFanOutInFlight} = invokeChildBranchRequests(
     branches, callBounded, callFanOut,
   );
   return foldChildSubtrees({
+    activeAncestors,
     branches,
+    callBounded,
+    callFanOut,
     childResults,
+    ctx,
     currentStage,
-    depth: ctx.depth,
     localCounts: selection,
     observedFanOutInFlight,
   });
@@ -642,9 +885,42 @@ function accumulatePartialIntoTotals(totals, partial) {
   if (Array.isArray(partial.discoveredLinks)) {
     for (const token of partial.discoveredLinks) totals.mergedLinks.push(token);
   }
-  if (!totals.nestedInvestigation && typeof partial.nestedInvestigationJson === 'string') {
-    totals.nestedInvestigation = JSON.parse(partial.nestedInvestigationJson);
+  if (typeof partial.nestedInvestigationJson === 'string') {
+    totals.shardInvestigations.push(JSON.parse(partial.nestedInvestigationJson));
   }
+}
+
+function mergeShardNestedInvestigations(reducedStage, shardInvestigations) {
+  const first = shardInvestigations[0] || {};
+  const rootDepth = intAtLeastOr(first.rootDepth, 1, 1);
+  const acc = {
+    budgetPrunedCount: 0,
+    callsUsed: 0,
+    cycleRefusedCount: 0,
+    deduplicatedBranchCount: 0,
+    deferredEdges: [],
+    discoveredChildren: [],
+    fanOutMaxInFlight: 1,
+    maxObservedDepth: rootDepth,
+    rootDepth,
+    seenStageKeys: new Set([stageKeyOf(reducedStage)]),
+    stages: [stripStageSubtreeFields(reducedStage)],
+  };
+  for (const shardInv of shardInvestigations) {
+    mergeChildSubtreeIntoAcc(acc, shardInv);
+  }
+  return {
+    budgetPrunedCount: acc.budgetPrunedCount,
+    callsUsed: acc.callsUsed,
+    cycleRefusedCount: acc.cycleRefusedCount,
+    deduplicatedBranchCount: acc.deduplicatedBranchCount,
+    ...(acc.deferredEdges.length > 0 ? {deferredEdges: acc.deferredEdges} : {}),
+    discoveredChildren: acc.discoveredChildren,
+    fanOutMaxInFlight: acc.fanOutMaxInFlight,
+    maxObservedDepth: acc.maxObservedDepth,
+    rootDepth: acc.rootDepth,
+    stages: acc.stages,
+  };
 }
 
 function reduceStagePartials(partials, stageName, entityId) {
@@ -654,16 +930,16 @@ function reduceStagePartials(partials, stageName, entityId) {
     crossEntityAlertCount: 0,
     flaggedCount: 0,
     mergedLinks: [],
-    nestedInvestigation: null,
     pagesProcessed: 0,
     rowsScanned: 0,
+    shardInvestigations: [],
     sumAmountCents: 0,
     sumRiskPoints: 0,
   };
   for (const [, partial] of partials) accumulatePartialIntoTotals(totals, partial);
   const {
     bytesScanned, contributingShards, crossEntityAlertCount, flaggedCount,
-    mergedLinks, nestedInvestigation, pagesProcessed, rowsScanned,
+    mergedLinks, pagesProcessed, rowsScanned, shardInvestigations,
     sumAmountCents, sumRiskPoints,
   } = totals;
   const scoreBps = sumRiskPoints + (flaggedCount * FLAGGED_WEIGHT_BPS);
@@ -671,14 +947,16 @@ function reduceStagePartials(partials, stageName, entityId) {
     stageName, entityId, rowsScanned, bytesScanned, sumAmountCents,
     sumRiskPoints, flaggedCount, crossEntityAlertCount, scoreBps,
   }));
-  return {
+  const baseStage = {
     bytesScanned, contributingShards, crossEntityAlertCount,
     discoveredLinks: sortGuestLinkTokens(mergedLinks),
     emittedBytes: EMITTED_STAGE_BYTES, entityId, flaggedCount,
-    ...(nestedInvestigation ? {nestedInvestigation} : {}),
     pagesProcessed, rowsScanned, scoreBps, stageDigest, stageName,
     sumAmountCents, sumRiskPoints,
   };
+  if (shardInvestigations.length === 0) return baseStage;
+  const nestedInvestigation = mergeShardNestedInvestigations(baseStage, shardInvestigations);
+  return {...baseStage, nestedInvestigation};
 }
 
 function createStageOperation({
@@ -692,7 +970,6 @@ function createStageOperation({
     pageRowBound: PAGE_ROW_BOUND,
     parameters: [
       {name: paramName, nullable: false, type: 'text'},
-      {allowEmpty: true, name: 'investigationContext', nullable: false, type: 'text'},
     ],
     partialSchema: STAGE_PARTIAL_SCHEMA,
     stateSchema: STAGE_STATE_SCHEMA,
@@ -706,7 +983,7 @@ function createStageOperation({
     finish(state, args, {callBounded, callFanOut, emit}) {
       return emitStageAccumulator(
         state, args?.[paramName], stageName, emit, callBounded, callFanOut,
-        args?.investigationContext,
+        args?.[CALL_CONTEXT_KEY],
       );
     },
     run(rows, args, {callBounded, callFanOut, emit}) {
@@ -718,7 +995,7 @@ function createStageOperation({
       );
       return emitStageAccumulator(
         next, args?.[paramName], stageName, emit, callBounded, callFanOut,
-        args?.investigationContext,
+        args?.[CALL_CONTEXT_KEY],
       );
     },
     reduce(partials, args) {
@@ -731,28 +1008,28 @@ const evaluateAccount = createStageOperation({
   entityColumn: 'account_id',
   paramName: 'accountId',
   stageName: STAGE_NAME.ACCOUNT,
-  statementText: sql`SELECT event_id, account_id, amount_cents, risk_points, flagged, cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events WHERE account_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, account_id, amount_cents, risk_points, flagged, cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events WHERE account_id = $1 ORDER BY event_id ASC`,
 });
 
 const evaluateMerchant = createStageOperation({
   entityColumn: 'merchant_id',
   paramName: 'merchantId',
   stageName: STAGE_NAME.MERCHANT,
-  statementText: sql`SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events WHERE merchant_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events WHERE merchant_id = $1 ORDER BY event_id ASC`,
 });
 
 const evaluateDevice = createStageOperation({
   entityColumn: 'device_id',
   paramName: 'deviceId',
   stageName: STAGE_NAME.DEVICE,
-  statementText: sql`SELECT event_id, device_id, risk_points, failed_auth_count, payload_checksum, event_payload, byte_size FROM device_events WHERE device_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, device_id, risk_points, failed_auth_count, payload_checksum, event_payload, byte_size FROM device_events WHERE device_id = $1 ORDER BY event_id ASC`,
 });
 
 const evaluateRelatedAccount = createStageOperation({
   entityColumn: 'related_account_id',
   paramName: 'relatedAccountId',
   stageName: STAGE_NAME.RELATED_ACCOUNT,
-  statementText: sql`SELECT event_id, related_account_id, risk_points, flagged, payload_checksum, event_payload, byte_size FROM related_account_events WHERE related_account_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, related_account_id, risk_points, flagged, payload_checksum, event_payload, byte_size FROM related_account_events WHERE related_account_id = $1 ORDER BY event_id ASC`,
 });
 
 function classifyDecisionOutcome(totalScoreBps) {
@@ -927,17 +1204,17 @@ async function resolveV1DecisionStages(lagrange, accountStage, ids) {
   if (accountStage.scoreBps >= FAN_OUT_LOWER_BPS && accountStage.crossEntityAlertCount > 0) {
     const fanOutOutcome = await lagrange.fanOut([
       {
-        arguments: {investigationContext: '', merchantId: ids.merchantId},
+        arguments: {merchantId: ids.merchantId},
         branchId: STAGE_NAME.MERCHANT,
         target: REMOTE_BINDING.MERCHANT,
       },
       {
-        arguments: {deviceId: ids.deviceId, investigationContext: ''},
+        arguments: {deviceId: ids.deviceId},
         branchId: STAGE_NAME.DEVICE,
         target: REMOTE_BINDING.DEVICE,
       },
       {
-        arguments: {investigationContext: '', relatedAccountId: ids.relatedAccountId},
+        arguments: {relatedAccountId: ids.relatedAccountId},
         branchId: STAGE_NAME.RELATED_ACCOUNT,
         target: REMOTE_BINDING.RELATED_ACCOUNT,
       },
@@ -952,12 +1229,12 @@ async function resolveV1DecisionStages(lagrange, accountStage, ids) {
   }
   const merchantStage = await lagrange.call(
     REMOTE_BINDING.MERCHANT,
-    {investigationContext: '', merchantId: ids.merchantId},
+    {merchantId: ids.merchantId},
   );
   if (merchantStage.scoreBps >= SEQUENTIAL_MERCHANT_LOWER_BPS) {
     const deviceStage = await lagrange.call(
       REMOTE_BINDING.DEVICE,
-      {deviceId: ids.deviceId, investigationContext: ''},
+      {deviceId: ids.deviceId},
     );
     return {
       actualGraphShape: GRAPH_SHAPE.SEQUENTIAL,
@@ -1032,21 +1309,19 @@ app.post('/risk/decision', async (c) => {
   const req = parseDecisionBody(body);
   if (req.error) return c.json({code: req.error}, 400);
   const profileBudget = req.isV2Request ? resolveV2ProfileBudget(req.profileId, body) : null;
-  const rootContextJson = req.isV2Request ?
-    JSON.stringify({
+  const accountArgs = req.isV2Request ? {
+    accountId: req.accountId,
+    [CALL_CONTEXT_KEY]: {
       a: [`account:${req.accountId}`],
       c: profileBudget.stageDepthCap,
       d: 1,
       m: profileBudget.maxChildCallsPerStage,
       r: profileBudget.maxTotalChildCalls,
       v: [`account:${req.accountId}`],
-    }) :
-    '';
+    },
+  } : {accountId: req.accountId};
 
-  const accountStage = await c.env.lagrange.call(evaluateAccount, {
-    accountId: req.accountId,
-    investigationContext: rootContextJson,
-  });
+  const accountStage = await c.env.lagrange.call(evaluateAccount, accountArgs);
   if (req.isV2Request) {
     c.header('x-lagrange-nested-trace', buildV2NestedTraceHeaderValue(accountStage));
     return c.json(buildGuestV2DecisionResponse(req.requestId, accountStage));

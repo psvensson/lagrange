@@ -29,6 +29,7 @@ const REQUEST_CELL_RUNTIME_MESSAGE = Object.freeze({
 const FETCH_HANDLER_ID = 'fetch';
 const UNFINISHED_CHILD_WORK_CODE = 'unfinished_child_work';
 const TARGET_UNAVAILABLE_CODE = 'target_unavailable';
+const RUNTIME_EXECUTION_TRACE_HEADER = 'x-lagrange-runtime-execution-trace';
 const REQUEST_CELL_DEADLINE_WAIT = Object.freeze({
   wait: 'Request Cell invocation deadlineMs',
   awaited: 'Request Cell invocation reached its local actual before its deadline',
@@ -93,6 +94,7 @@ function buildInvocationFailure(error, overrides = {}) {
     REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE :
     REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL;
   return {
+    ...(overrides.executionTrace ? {executionTrace: overrides.executionTrace} : {}),
     handlerProcessed: true,
     invocationOutcome: {
       classification: valueOrFallback(
@@ -299,10 +301,96 @@ function buildRequestCellInvocation(
   };
 }
 
-function buildSuccessfulInvocationResponse(result) {
-  const value = result?.journaled === true ? result.value : result;
+const COMPACT_BRANCH_TRACE_FIELDS = Object.freeze([
+  'bindingVersionId', 'clockDomain', 'clockUncertaintyNote', 'depth',
+  'fanOutGroupId', 'issuedAtMs', 'parentInvocationId', 'producerNodeId',
+  'producerPartitionId', 'producerReplicaId', 'queuedAtMs', 'receiverNodeId',
+  'receiverPartitionId', 'receiverReplicaId', 'selectedKeyDigest',
+  'targetBindingName', 'terminalState',
+]);
+
+function firstDefinedValue(primary, secondary, defaultValue = null) {
+  if (primary !== undefined && primary !== null) return primary;
+  if (secondary !== undefined && secondary !== null) return secondary;
+  return defaultValue;
+}
+
+function compactRuntimeBranchTrace(branch) {
+  const b = branch || {};
+  const compact = {
+    childInvocationId: firstDefinedValue(b.childInvocationId, b.childCallId),
+    endedAtMs: firstDefinedValue(b.endedAtMs, b.completedAtMs),
+    lifecycleStates: Array.isArray(b.lifecycleStates) ? [...b.lifecycleStates] : [],
+    originCellWorld: firstDefinedValue(b.originCellWorld, b.originKind),
+    runningAtMs: firstDefinedValue(b.runningAtMs, b.startedAtMs),
+    slotIndex: Number.isInteger(b.slotIndex) ? b.slotIndex : null,
+  };
+  for (const field of COMPACT_BRANCH_TRACE_FIELDS) {
+    compact[field] = firstDefinedValue(b[field], null);
+  }
+  return compact;
+}
+
+function compactRuntimeFanOutGroup(group) {
+  const g = group || {};
   return {
-    componentResponse: normalizeComponentResponse(value),
+    branchCount: g.branchCount ?? 0,
+    completedAtMs: g.completedAtMs ?? null,
+    fanOutGroupId: g.fanOutGroupId ?? null,
+    maxConcurrentInFlight: g.maxConcurrentInFlight ?? 0,
+    overlappingExecutionProven: Boolean(g.overlappingExecutionProven === true),
+    startedAtMs: g.startedAtMs ?? null,
+  };
+}
+
+function buildRuntimeExecutionTraceHeaderValue(trace) {
+  const branchTraces = Array.isArray(trace.branchTraces) ?
+    trace.branchTraces.map(compactRuntimeBranchTrace) : [];
+  const fanOutGroups = Array.isArray(trace.fanOutGroups) ?
+    trace.fanOutGroups.map(compactRuntimeFanOutGroup) : [];
+  return JSON.stringify({
+    branchTraces,
+    fanOutGroups,
+    maxConcurrentObserved: trace.maxConcurrentObserved ?? 0,
+    totalAllocatedCalls: trace.totalAllocatedCalls ?? 0,
+  });
+}
+
+function applyRuntimeTraceHeader(componentResponse, executionTrace) {
+  const rawHeaders = Array.isArray(componentResponse.headers) ?
+    componentResponse.headers : [];
+  const sanitized = rawHeaders.filter(
+    (entry) => String(entry?.[0] || '').toLowerCase() !== RUNTIME_EXECUTION_TRACE_HEADER,
+  );
+  const hasTraceActivity = Boolean(
+    executionTrace &&
+    ((Array.isArray(executionTrace.branchTraces) && executionTrace.branchTraces.length > 0) ||
+      (Array.isArray(executionTrace.fanOutGroups) && executionTrace.fanOutGroups.length > 0)),
+  );
+  if (!hasTraceActivity && sanitized.length === rawHeaders.length) {
+    return componentResponse;
+  }
+  const nextHeaders = hasTraceActivity ?
+    [
+      ...sanitized,
+      Object.freeze([
+        RUNTIME_EXECUTION_TRACE_HEADER,
+        buildRuntimeExecutionTraceHeaderValue(executionTrace),
+      ]),
+    ] :
+    sanitized;
+  return Object.freeze({
+    ...componentResponse,
+    headers: Object.freeze(nextHeaders),
+  });
+}
+
+function buildSuccessfulInvocationResponse(result, executionTrace = null) {
+  const value = result?.journaled === true ? result.value : result;
+  const normalized = normalizeComponentResponse(value);
+  return {
+    componentResponse: applyRuntimeTraceHeader(normalized, executionTrace),
+    ...(executionTrace ? {executionTrace} : {}),
     handlerProcessed: true,
     invocationOutcome: {
       classification: null,
@@ -341,11 +429,17 @@ function completeRequestHandlerBridgeInvocation(
   invocationId,
   throwOnUnfinished,
 ) {
-  const completeFn = handler?.requestCallBridge?.completeInvocation;
+  const bridge = handler?.requestCallBridge;
+  const completeFn = bridge?.completeInvocation;
   if (!completeFn || typeof invocationId !== 'string') {
-    return;
+    return null;
   }
-  completeFn(invocationId, {throwOnUnfinished});
+  const completion = completeFn(invocationId, {throwOnUnfinished});
+  if (completion?.executionTrace) {
+    return completion.executionTrace;
+  }
+  const getTraceFn = bridge?.getInvocationTrace;
+  return getTraceFn ? (getTraceFn(invocationId) || null) : null;
 }
 
 async function handleRequestCellInvocation(handler, envelope) {
@@ -393,13 +487,16 @@ async function handleRequestCellInvocation(handler, envelope) {
       ),
     );
     bridgeCompleted = true;
-    completeRequestHandlerBridgeInvocation(handler, invocation?.id, true);
-    return buildSuccessfulInvocationResponse(result);
+    const executionTrace = completeRequestHandlerBridgeInvocation(
+      handler, invocation?.id, true,
+    );
+    return buildSuccessfulInvocationResponse(result, executionTrace);
   } catch (error) {
-    if (!bridgeCompleted) {
-      completeRequestHandlerBridgeInvocation(handler, invocation?.id, false);
-    }
+    const executionTrace = !bridgeCompleted ?
+      completeRequestHandlerBridgeInvocation(handler, invocation?.id, false) :
+      null;
     return buildInvocationFailure(error, {
+      ...(executionTrace ? {executionTrace} : {}),
       invoked: resolveInvocationFailureStarted(
         error,
         invocationStarted,
