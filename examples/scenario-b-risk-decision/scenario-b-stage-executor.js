@@ -26,7 +26,6 @@ import {
   executePagedShardSlot,
 } from '../../src/service/call-shard-paged-execution.js';
 import {
-  STAGE_DESCRIPTOR_BY_BINDING,
   STAGE_PARTIAL_SCHEMA,
 } from './scenario-b-service-compiler.js';
 
@@ -99,9 +98,11 @@ async function invokeBatchedShardStage({
   callRuntime,
   callServiceId,
   collectedPartials,
+  deadlineMs = null,
   operationId,
   rawArgs,
   shardPages,
+  signal = null,
 }) {
   const batchArgsJson = JSON.stringify({
     __lagrangePagedShardBatch: {
@@ -111,17 +112,23 @@ async function invokeBatchedShardStage({
     },
     arguments: rawArgs,
   });
+  const invokeOptions = {
+    ...(typeof bindingCallDelegate === 'function' ? {
+      bindingCallDelegate,
+      maxHostCalls: callContextBag.nestedCallBudget,
+    } : {}),
+    callContext: callContextBag,
+    ...(Number.isFinite(deadlineMs) ? {deadlineMs} : {}),
+    exportName: RUN_EXPORT,
+    ...(signal instanceof globalThis.AbortSignal ? {signal} : {}),
+  };
   const runOut = await callRuntime.invoke(
     callServiceId,
     [operationId, [], batchArgsJson],
     () => [],
     () => {},
     () => {},
-    {
-      ...(typeof bindingCallDelegate === 'function' ? {bindingCallDelegate} : {}),
-      callContext: callContextBag,
-      exportName: RUN_EXPORT,
-    },
+    invokeOptions,
   );
   validateAndCollectEmittedPartials(runOut.partials, collectedPartials);
   return parseBatchedStageOutcome(runOut);
@@ -236,6 +243,7 @@ async function executeSqliteShardsPagedStage({
   callRuntime,
   callServiceId,
   collectedPartials,
+  deadlineMs = null,
   descriptor,
   invocationId,
   normalizedParams,
@@ -244,6 +252,7 @@ async function executeSqliteShardsPagedStage({
   rawArgs,
   readViewManager,
   shardPartitionServices,
+  signal = null,
 }) {
   assertStageStorageCollaborators(readViewManager, shardPartitionServices);
   const progressTracker = createPagedShardProgressTracker({
@@ -282,9 +291,11 @@ async function executeSqliteShardsPagedStage({
     callRuntime,
     callServiceId,
     collectedPartials,
+    deadlineMs,
     operationId: descriptor.operationId,
     rawArgs,
     shardPages,
+    signal,
   });
 
   for (let s = 0; s < shardPagesList.length; s += 1) {
@@ -310,174 +321,110 @@ async function executeSqliteShardsPagedStage({
   };
 }
 
-async function executeSingleWasmStageScan({
-  argumentsJson,
-  bindingCallDelegate = null,
-  callRuntime,
-  callServiceId,
-  depth = 1,
-  descriptor,
-  invocationId,
-  originCellWorld = 'request-cell',
-  pageRowBound,
-  parentEntityId = null,
-  parentInvocationId = null,
-  parentStage = null,
-  readViewManager,
-  shardPartitionServices,
-  slotIndex = 0,
-  stageBarrierDelayMs,
-}) {
+function buildStageExecutionRecord(fields) {
+  return Object.freeze({
+    bindingName: fields.descriptor.bindingName,
+    childInvocationId: fields.invocationId,
+    completedAtMs: fields.completedAtMs,
+    depth: fields.depth,
+    emittedPartialBytes: fields.emittedPartialBytes,
+    endedAtMs: fields.completedAtMs,
+    entityId: fields.entityId,
+    nodeId: fields.descriptor.nodeId,
+    operationId: fields.descriptor.operationId,
+    originCellWorld: fields.originCellWorld,
+    pagesReadTotal: fields.pagesReadTotal,
+    parentEntityId: fields.parentEntityId,
+    parentInvocationId: fields.parentInvocationId,
+    parentStage: fields.parentStage,
+    partialCount: fields.partialCount,
+    partitionsExecuted: Object.freeze(fields.partitionsExecuted),
+    serviceName: fields.descriptor.serviceName,
+    slotIndex: fields.slotIndex,
+    stageName: fields.descriptor.stageName,
+    startedAtMs: fields.startedAtMs,
+    wireStageInvocationId: fields.wireStageInvocationId || `${fields.invocationId}#slot-1`,
+  });
+}
+
+const STAGE_CALL_DEFAULTS = Object.freeze({
+  bindingCallDelegate: null,
+  deadlineMs: null,
+  depth: 1,
+  nestedCallBudget: 0,
+  originCellWorld: 'request-cell',
+  parentEntityId: null,
+  parentInvocationId: null,
+  parentStage: null,
+  signal: null,
+  slotIndex: 0,
+  stageBarrierDelayMs: 0,
+  stageExecutions: null,
+  wireStageInvocationId: null,
+});
+
+function resolveStageCallOptions(params) {
+  const out = {...STAGE_CALL_DEFAULTS};
+  for (const key of Object.keys(STAGE_CALL_DEFAULTS)) {
+    if (params[key] !== undefined) out[key] = params[key];
+  }
+  return out;
+}
+
+async function executePagedStageCall(params) {
+  const {
+    argumentsJson, callRuntime, callServiceId, descriptor,
+    invocationId, pageRowBound, readViewManager, shardPartitionServices,
+  } = params;
+  const opts = resolveStageCallOptions(params);
   assertStageStorageCollaborators(readViewManager, shardPartitionServices);
   const startedAtMs = performance.now();
-  if (stageBarrierDelayMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, stageBarrierDelayMs));
+  if (opts.stageBarrierDelayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, opts.stageBarrierDelayMs));
   }
   const rawArgs = JSON.parse(argumentsJson);
   const normalizedParams = normalizeCallSelectorInvocationParameters({
-    argumentsJson,
-    parameterSchema: descriptor.paramSchema,
+    argumentsJson, parameterSchema: descriptor.paramSchema,
   });
   const boundParams = normalizedParams.boundParameters;
-  const entityId = boundParams[0]?.value ?? rawArgs[descriptor.entityIdField];
-  const allowNested = typeof bindingCallDelegate === 'function';
+  const entityId = (boundParams[0] && boundParams[0].value) || rawArgs[descriptor.entityIdField];
+  const allowNested = typeof opts.bindingCallDelegate === 'function' &&
+    Number.isSafeInteger(opts.nestedCallBudget) && opts.nestedCallBudget > 0;
   const callContextBag = {
     emitBudget: 64,
     emitBufferBytes: DEFAULT_PAGE_BYTE_BOUND,
-    nestedCallBudget: allowNested ? 16 : 0,
+    nestedCallBudget: allowNested ? opts.nestedCallBudget : 0,
     onCallBounded: allowNested,
   };
   const collectedPartials = [];
   const partitionsExecuted = [];
-
   const stageOutcome = await executeSqliteShardsPagedStage({
     argumentsJson,
-    bindingCallDelegate,
-    boundParams,
-    callContextBag,
-    callRuntime,
-    callServiceId,
-    collectedPartials,
-    descriptor,
-    invocationId,
-    normalizedParams,
-    pageRowBound,
-    partitionsExecuted,
-    rawArgs,
-    readViewManager,
-    shardPartitionServices,
+    bindingCallDelegate: allowNested ? opts.bindingCallDelegate : null,
+    boundParams, callContextBag, callRuntime, callServiceId, collectedPartials,
+    deadlineMs: opts.deadlineMs, descriptor, invocationId, normalizedParams,
+    pageRowBound, partitionsExecuted, rawArgs, readViewManager,
+    shardPartitionServices, signal: opts.signal,
   });
-
-  const resultString = stageOutcome.reducedResultString;
   const completedAtMs = performance.now();
-  const executionRecord = Object.freeze({
-    bindingName: descriptor.bindingName,
-    childInvocationId: invocationId,
-    completedAtMs,
-    depth,
-    endedAtMs: completedAtMs,
-    entityId,
-    nodeId: descriptor.nodeId,
-    operationId: descriptor.operationId,
-    originCellWorld,
+  const emittedPartialBytes = collectedPartials.reduce(
+    (sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry), 'utf8'), 0,
+  );
+  const executionRecord = buildStageExecutionRecord({
+    completedAtMs, depth: opts.depth, descriptor, emittedPartialBytes, entityId,
+    invocationId, originCellWorld: opts.originCellWorld,
     pagesReadTotal: stageOutcome.pagesReadTotal,
-    parentEntityId,
-    parentInvocationId,
-    parentStage,
-    partialCount: collectedPartials.length,
-    partitionsExecuted: Object.freeze(partitionsExecuted),
-    serviceName: descriptor.serviceName,
-    slotIndex,
-    stageName: descriptor.stageName,
-    startedAtMs,
+    parentEntityId: opts.parentEntityId,
+    parentInvocationId: opts.parentInvocationId, parentStage: opts.parentStage,
+    partialCount: collectedPartials.length, partitionsExecuted,
+    slotIndex: opts.slotIndex, startedAtMs,
+    wireStageInvocationId: opts.wireStageInvocationId,
   });
+  if (Array.isArray(opts.stageExecutions)) opts.stageExecutions.push(executionRecord);
   return {
-    entityId,
-    executionRecord,
-    reducedStage: JSON.parse(resultString),
-    resultString,
+    emittedPartialBytes, entityId, executionRecord, partitionsExecuted,
+    resultString: stageOutcome.reducedResultString,
   };
-}
-
-async function executePagedStageCall({
-  argumentsJson,
-  callRuntime,
-  callServiceId,
-  descriptor,
-  enableNestedInvestigation = false,
-  invocationId,
-  pageRowBound,
-  readViewManager,
-  resolveServiceIdForDescriptor = null,
-  shardPartitionServices,
-  slotIndex = 0,
-  stageBarrierDelayMs,
-  stageExecutions,
-}) {
-  const childExecutions = [];
-  let childSeq = 0;
-  const bindingCallDelegate =
-    enableNestedInvestigation && descriptor.stageName === 'account' ?
-      async ({argumentsJson: childArgsJson, name}) => {
-        const childDesc = STAGE_DESCRIPTOR_BY_BINDING[name];
-        if (!childDesc) {
-          throw new Error(`Unknown Scenario B nested call target: ${name}`);
-        }
-        childSeq += 1;
-        const childServiceId = typeof resolveServiceIdForDescriptor === 'function' ?
-          resolveServiceIdForDescriptor(childDesc) :
-          childDesc.callServiceId;
-        const childScan = await executeSingleWasmStageScan({
-          argumentsJson: childArgsJson,
-          bindingCallDelegate: null,
-          callRuntime,
-          callServiceId: childServiceId,
-          depth: 2,
-          descriptor: childDesc,
-          invocationId: `${invocationId}#call-${childSeq}`,
-          originCellWorld: 'call-cell',
-          pageRowBound,
-          parentInvocationId: invocationId,
-          readViewManager,
-          shardPartitionServices,
-          slotIndex: (childSeq - 1) % 4,
-          stageBarrierDelayMs,
-        });
-        childExecutions.push(childScan.executionRecord);
-        return childScan.resultString;
-      } :
-      null;
-
-  const rootScan = await executeSingleWasmStageScan({
-    argumentsJson,
-    bindingCallDelegate,
-    callRuntime,
-    callServiceId,
-    depth: 1,
-    descriptor,
-    invocationId,
-    originCellWorld: 'request-cell',
-    pageRowBound,
-    readViewManager,
-    shardPartitionServices,
-    slotIndex,
-    stageBarrierDelayMs,
-  });
-  stageExecutions.push(rootScan.executionRecord);
-  const discoveredEdges = rootScan.reducedStage?.nestedInvestigation?.discoveredChildren || [];
-  for (let i = 0; i < childExecutions.length; i += 1) {
-    const rec = childExecutions[i];
-    const edge = discoveredEdges[i] || null;
-    stageExecutions.push(Object.freeze({
-      ...rec,
-      ...(edge ? {
-        depth: edge.depth,
-        parentEntityId: edge.parentEntityId,
-        parentStage: edge.parentStage,
-      } : {}),
-    }));
-  }
-  return rootScan.resultString;
 }
 
 export {

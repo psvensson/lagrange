@@ -2552,12 +2552,12 @@
     }
   ],
   "withdrawal": {
-    "ledgerEntries": 33,
+    "ledgerEntries": 34,
     "entriesWithDefectIds": 10,
-    "entriesWithRecordIds": 12,
+    "entriesWithRecordIds": 13,
     "historyRecords": 78,
     "historyRecordsWithoutEntry": 33,
     "admissionRule": "forensic-record-not-admissible"
   },
-  "summarySha256": "bb51d262e43f979e8790a04d6875a621ef0004e935187a343fe94fc68cadec34"
+  "summarySha256": "18fd0a23b8887984d826c3859197304ba680efe06ef99d4ed7073fac2a0dc4dc"
 }

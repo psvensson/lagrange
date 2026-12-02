@@ -1,7 +1,9 @@
 import {performance} from 'node:perf_hooks';
+import {inflateRawSync} from 'node:zlib';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {
   arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze,
+  stringSlice, stringStartsWith,
 } from './real-product-captured-intrinsics.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
 import {
@@ -310,12 +312,19 @@ function assertCompiledDigests(meta, config, targetId) {
   }
 }
 function extractFanOutStats(meta) {
-  const grp = meta.bridgeTrace?.fanOutGroups?.[0] ?? null;
-  const rawMax = meta.fanOutMaxInFlight ?? grp?.maxConcurrentInFlight;
+  const groups = Array.isArray(meta.bridgeTrace?.fanOutGroups) ?
+    meta.bridgeTrace.fanOutGroups : [];
+  let groupMax = 0;
+  for (let i = 0; i < groups.length; i += 1) {
+    const val = Number(groups[i]?.maxConcurrentInFlight ?? 0);
+    if (val > groupMax) groupMax = val;
+  }
+  const groupOverlap = arraySome(groups, (group) => group?.overlappingExecutionProven === true);
+  const rawMax = meta.fanOutMaxInFlight ?? groupMax;
   return {
     maxConcurrentInFlight: typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : 0,
     overlappingExecutionProven: Boolean(
-      meta.overlappingExecutionProven ?? grp?.overlappingExecutionProven ?? false,
+      meta.overlappingExecutionProven ?? groupOverlap,
     ),
   };
 }
@@ -345,6 +354,41 @@ function validateColocatedServiceResponse(svcResponse, config, targetId) {
   return {meta, stageExecs, maxConcurrentInFlight, overlappingExecutionProven};
 }
 
+const OPTIONAL_CAUSAL_SPAN_FIELDS = Object.freeze([
+  'bindingVersionId',
+  'clockDomain',
+  'clockUncertaintyNote',
+  'fanOutGroupId',
+  'nodeId',
+  'originCellWorld',
+  'parentEntityId',
+  'parentInvocationId',
+  'parentStage',
+  'producerNodeId',
+  'producerPartitionId',
+  'producerReplicaId',
+  'receiverNodeId',
+  'receiverPartitionId',
+  'receiverReplicaId',
+  'serviceName',
+  'terminalState',
+]);
+
+function copyOptionalCausalSpanFields(base, span) {
+  for (let i = 0; i < OPTIONAL_CAUSAL_SPAN_FIELDS.length; i += 1) {
+    const field = OPTIONAL_CAUSAL_SPAN_FIELDS[i];
+    if (span[field] !== undefined && span[field] !== null) base[field] = span[field];
+  }
+  if (Number.isInteger(span.slotIndex)) base.slotIndex = span.slotIndex;
+  if (Number.isInteger(span.depth)) base.depth = span.depth;
+  if (Number.isFinite(span.issuedAtMs)) base.issuedAtMs = Number(span.issuedAtMs);
+  if (Number.isFinite(span.queuedAtMs)) base.queuedAtMs = Number(span.queuedAtMs);
+  if (Number.isFinite(span.runningAtMs)) base.runningAtMs = Number(span.runningAtMs);
+  if (Array.isArray(span.lifecycleStates)) {
+    base.lifecycleStates = objectFreeze([...span.lifecycleStates]);
+  }
+}
+
 function toColocatedStageSpan(rawSpan) {
   const s = rawSpan || {};
   const endedAtMs = Number(s.endedAtMs ?? s.completedAtMs);
@@ -358,8 +402,7 @@ function toColocatedStageSpan(rawSpan) {
     childInvocationId: s.childInvocationId ?? null,
     pagesReadTotal: Number(s.pagesReadTotal ?? 1),
   };
-  if (s.serviceName) base.serviceName = s.serviceName;
-  if (Number.isInteger(s.slotIndex)) base.slotIndex = s.slotIndex;
+  copyOptionalCausalSpanFields(base, s);
   return objectFreeze(base);
 }
 
@@ -577,6 +620,86 @@ function extractHttpServerExecution(parsed) {
   };
 }
 
+const RUNTIME_BINDING_TO_STAGE_NAME = objectFreeze({
+  'account-risk--call--evaluate-account': 'account',
+  'device-risk--call--evaluate-device': 'device',
+  'merchant-risk--call--evaluate-merchant': 'merchant',
+  'related-account-risk--call--evaluate-related-account': 'related-account',
+});
+
+const RUNTIME_EXECUTION_TRACE_HEADER_PREFIX = 'z1:';
+const CROSS_HOST_CLOCK_DOMAIN = 'cross-host-uncertain';
+
+function rehydrateRuntimeExecutionTrace(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const sharedClockNote = typeof parsed.clockUncertaintyNote === 'string' &&
+    parsed.clockUncertaintyNote.length > 0 ?
+    parsed.clockUncertaintyNote :
+    null;
+  if (!sharedClockNote || !Array.isArray(parsed.branchTraces)) return parsed;
+  const branchTraces = arrayMap(parsed.branchTraces, (branch) => {
+    if (!branch || branch.clockDomain !== CROSS_HOST_CLOCK_DOMAIN ||
+        typeof branch.clockUncertaintyNote === 'string') {
+      return branch;
+    }
+    return {...branch, clockUncertaintyNote: sharedClockNote};
+  });
+  return {...parsed, branchTraces};
+}
+
+function extractRuntimeExecutionTraceHeader(responseHeaders) {
+  const raw = responseHeaders?.['x-lagrange-runtime-execution-trace'] ?? null;
+  if (typeof raw !== 'string' ||
+      !stringStartsWith(raw, RUNTIME_EXECUTION_TRACE_HEADER_PREFIX)) {
+    return null;
+  }
+  try {
+    const encoded = stringSlice(raw, RUNTIME_EXECUTION_TRACE_HEADER_PREFIX.length);
+    const inflated = inflateRawSync(Buffer.from(encoded, 'base64')).toString('utf8');
+    return rehydrateRuntimeExecutionTrace(JSON.parse(inflated));
+  } catch {
+    return null;
+  }
+}
+
+function stageSpanFromRuntimeBranchTrace(branch) {
+  const b = branch || {};
+  const stageName = RUNTIME_BINDING_TO_STAGE_NAME[b.targetBindingName] ?? b.stageName ?? null;
+  const startedAtMs = Number(b.runningAtMs ?? b.startedAtMs);
+  const endedAtMs = Number(b.endedAtMs ?? b.completedAtMs);
+  return toColocatedStageSpan({
+    ...b,
+    completedAtMs: endedAtMs,
+    endedAtMs,
+    entityId: b.entityId ?? b.selectedKeyDigest ?? b.childInvocationId ?? null,
+    stageName,
+    startedAtMs,
+  });
+}
+
+function resolveRuntimeHttpTraceEvidence(runtimeTrace, fallbackSpans, fallbackMaxInFlight) {
+  const rawBranches = Array.isArray(runtimeTrace?.branchTraces) ? runtimeTrace.branchTraces : [];
+  if (rawBranches.length === 0) {
+    return {
+      bridgeTrace: runtimeTrace,
+      fanOutMaxInFlight: fallbackMaxInFlight,
+      stageSpans: fallbackSpans,
+    };
+  }
+  const stageSpans = objectFreeze(arrayMap(rawBranches, stageSpanFromRuntimeBranchTrace));
+  const groups = Array.isArray(runtimeTrace.fanOutGroups) ? runtimeTrace.fanOutGroups : [];
+  let maxInFlight = Number(runtimeTrace.maxConcurrentObserved ?? 0);
+  for (let i = 0; i < groups.length; i += 1) {
+    const gMax = Number(groups[i]?.maxConcurrentInFlight ?? 0);
+    if (gMax > maxInFlight) maxInFlight = gMax;
+  }
+  return {
+    bridgeTrace: runtimeTrace,
+    fanOutMaxInFlight: maxInFlight,
+    stageSpans,
+  };
+}
+
 function extractHttpNestedTrace(body, execution, responseHeaders) {
   const rawTraceHeader = responseHeaders?.['x-lagrange-nested-trace'] ?? null;
   const nestedTrace = typeof rawTraceHeader === 'string' && rawTraceHeader.length > 0 ?
@@ -591,8 +714,12 @@ function buildLagrangeHttpServiceResponse(
   parsed, startedAtMs, endedAtMs, registration, _req = null, responseHeaders = null,
 ) {
   const {
-    body, execution, stageSpans, servicesInvoked, fanOutMaxInFlight,
+    body, execution, stageSpans: bodySpans, servicesInvoked, fanOutMaxInFlight: bodyMaxInFlight,
   } = extractHttpServerExecution(parsed);
+  const runtimeTrace = extractRuntimeExecutionTraceHeader(responseHeaders);
+  const {bridgeTrace, fanOutMaxInFlight, stageSpans} = resolveRuntimeHttpTraceEvidence(
+    runtimeTrace, bodySpans, bodyMaxInFlight,
+  );
   const {discoveredChildren, nestedTrace} =
     extractHttpNestedTrace(body, execution, responseHeaders);
   const overlappingExecutionProven =
@@ -603,6 +730,7 @@ function buildLagrangeHttpServiceResponse(
     });
   const meta = objectFreeze({
     artifactDigest: registration.artifactDigest,
+    ...(bridgeTrace ? {bridgeTrace} : {}),
     compiledServiceArtifactDigest: registration.artifactDigest,
     compiledServiceManifestDigest: registration.manifestDigest,
     compiledServicePackageId: registration.packageId,

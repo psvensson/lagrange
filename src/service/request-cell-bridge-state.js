@@ -28,8 +28,15 @@ import {
 import {
   collectDelegatedAncestorSignatures,
 } from './call-nested-invocation-custody.js';
+import {
+  acquireLowestFreeSlot,
+} from './request-cell-fanout-contract.js';
 
 const INITIAL_ORDINAL = 1;
+const TRACE_KEY_FIELD = Object.freeze({
+  BRANCH_ID: 'childInvocationId',
+  FANOUT_GROUP_ID: 'fanOutGroupId',
+});
 
 function minOptionalBound(localBound, wireBound) {
   const hasLocal = Number.isSafeInteger(localBound) && localBound >= 0;
@@ -93,6 +100,7 @@ function createBridgeInvocationState(limits, parentDeadlineMs, lineage) {
     deadlineMs: parentDeadlineMs,
     fanOutGroups: [],
     inFlight: 0,
+    initialCallOrdinal: limits.initialCallOrdinal,
     isRootCallShard: lineage.isCallMode && lineage.currentNestedDepth === 0,
     maxConcurrentObserved: 0,
     maxNestedDepth: limits.maxNestedDepth,
@@ -101,6 +109,8 @@ function createBridgeInvocationState(limits, parentDeadlineMs, lineage) {
     partialByteLimit: limits.partialByteLimit,
     reservedConcurrency: 0,
     rootInvocationId: lineage.rootInvocationId,
+    seenBranchIds: new Set(),
+    seenFanOutGroupIds: new Set(),
     totalEmittedPartialBytes: 0,
   };
 }
@@ -338,7 +348,7 @@ function reserveSingleChildBudget({
     state.concurrencyLimit - state.reservedConcurrency;
   const remainingPartialBytes =
     computeRemainingOptionalBytes(state, rootCeiling);
-  const carved = carveSingleChildReservation({
+  const rawCarved = carveSingleChildReservation({
     canDescend,
     concurrencyBound: lineage.isCallMode ?
       state.concurrencyLimit :
@@ -347,6 +357,19 @@ function reserveSingleChildBudget({
     remainingConcurrency,
     remainingPartialBytes,
   });
+  // A single-call Request Cell (directBound === 1) cannot start a second
+  // sibling call while this call is in flight, so it may delegate all
+  // remaining concurrency slots while conserving 1 + carved <= limit.
+  const carvedConcurrency =
+    !lineage.isCallMode && config.maxConcurrentCalls <= 1 &&
+      canDescend && rawCarved.carvedCalls > 0 ?
+      Math.min(rawCarved.carvedCalls, Math.max(0, remainingConcurrency)) :
+      rawCarved.carvedConcurrency;
+  const carved = {
+    carvedCalls: rawCarved.carvedCalls,
+    carvedConcurrency,
+    carvedPartialBytes: rawCarved.carvedPartialBytes,
+  };
   applyCarvedReservation(state, carved);
   applyCarvedReservation(rootCeiling, carved);
   state.reservedConcurrency += carved.carvedConcurrency;
@@ -386,49 +409,115 @@ function rollbackSingleChildReservation(state, record) {
   }
 }
 
-function reserveFanOutBudgets({
+function reserveFanOutGroupAdmission({
   branchCount,
-  canDescend,
   createFailure,
-  effectiveBound,
+  isCallMode,
+  requestedMaxConcurrency,
   rootCeiling,
   state,
 }) {
   if (state.concurrencyViolated ||
-      branchCount > effectiveBound ||
-      state.inFlight + branchCount > state.concurrencyLimit ||
-      state.reservedConcurrency + branchCount > state.concurrencyLimit) {
+      (requestedMaxConcurrency !== null &&
+        requestedMaxConcurrency > state.concurrencyLimit)) {
     throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
   }
+  const effectiveBound = requestedMaxConcurrency !== null ?
+    Math.min(requestedMaxConcurrency, state.concurrencyLimit) :
+    state.concurrencyLimit;
+  const availableConcurrency =
+    state.concurrencyLimit - state.reservedConcurrency;
+  if (effectiveBound < 1 || availableConcurrency < 1) {
+    throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
+  }
+  if (!isCallMode &&
+      requestedMaxConcurrency === null &&
+      branchCount > availableConcurrency) {
+    throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
+  }
+  const poolWidth = Math.min(branchCount, effectiveBound, availableConcurrency);
   checkByteBudgetAvailable(state, createFailure);
   checkByteBudgetAvailable(rootCeiling, createFailure);
   checkCallBudgetAvailable(state, branchCount, createFailure);
   checkCallBudgetAvailable(rootCeiling, branchCount, createFailure);
-  state.callsSpent += branchCount;
-  state.reservedConcurrency += branchCount;
-  if (rootCeiling) rootCeiling.callsSpent += branchCount;
+  state.callsReserved += branchCount;
+  if (rootCeiling) rootCeiling.callsReserved += branchCount;
+  return {effectiveBound, poolWidth};
+}
+
+function releaseQueuedFanOutBranch(entry, rootCeiling) {
+  if (!entry || entry.reservedDirectCall !== true) return;
+  entry.reservedDirectCall = false;
+  entry.reservationReleased = true;
+  entry.state.callsReserved = Math.max(0, entry.state.callsReserved - 1);
+  if (rootCeiling) {
+    rootCeiling.callsReserved = Math.max(0, rootCeiling.callsReserved - 1);
+  }
+}
+
+function activateQueuedFanOutBranch({
+  canDescend,
+  createFailure,
+  entry,
+  invocation,
+  remainingSlotsToFill,
+  rootCeiling,
+}) {
+  const state = entry.state;
+  if (state.reservedConcurrency + 1 > state.concurrencyLimit) {
+    throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
+  }
+  const slotIndex = acquireLowestFreeSlot(
+    state.activeSlots, state.concurrencyLimit,
+  );
+  if (slotIndex < 0) {
+    throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
+  }
+  entry.reservedDirectCall = false;
+  state.callsReserved = Math.max(0, state.callsReserved - 1);
+  state.callsSpent += 1;
+  if (rootCeiling) {
+    rootCeiling.callsReserved = Math.max(0, rootCeiling.callsReserved - 1);
+    rootCeiling.callsSpent += 1;
+  }
+  state.reservedConcurrency += 1;
   const remainingCalls = computeRemainingCalls(state, rootCeiling);
-  const remainingConcurrency =
-    state.concurrencyLimit - state.reservedConcurrency;
+  const directReserveForWave = Math.max(0, remainingSlotsToFill - 1);
+  const freeConcurrency = Math.max(
+    0, state.concurrencyLimit - state.reservedConcurrency - directReserveForWave,
+  );
   const remainingPartialBytes =
     computeRemainingOptionalBytes(state, rootCeiling);
-  const carvedList = carveFanOutReservations({
-    branchCount,
+  const carved = carveFanOutReservations({
+    branchCount: Math.max(1, remainingSlotsToFill),
     canDescend,
     remainingCalls,
-    remainingConcurrency,
+    remainingConcurrency: freeConcurrency,
     remainingPartialBytes,
-  });
-  return carvedList.map((carved) => {
-    applyCarvedReservation(state, carved);
-    applyCarvedReservation(rootCeiling, carved);
-    state.reservedConcurrency += carved.carvedConcurrency;
-    return {
-      carvedCalls: carved.carvedCalls,
-      carvedConcurrency: carved.carvedConcurrency,
-      carvedPartialBytes: carved.carvedPartialBytes,
-      rootCeiling,
-    };
+  })[0];
+  applyCarvedReservation(state, carved);
+  applyCarvedReservation(rootCeiling, carved);
+  state.reservedConcurrency += carved.carvedConcurrency;
+  state.inFlight += 1;
+  state.maxConcurrentObserved = Math.max(
+    state.maxConcurrentObserved, state.inFlight,
+  );
+  const delegationRecord = {
+    carvedCalls: carved.carvedCalls,
+    carvedConcurrency: carved.carvedConcurrency,
+    carvedPartialBytes: carved.carvedPartialBytes,
+    rootCeiling,
+  };
+  entry.slotIndex = slotIndex;
+  entry.inFlightAtStart = state.inFlight;
+  entry.delegationRecord = delegationRecord;
+  entry.wireDelegation = attachChildDelegation({
+    argumentsJson: entry.branch.argumentsJson,
+    delegationRecord,
+    invocation,
+    lineage: entry.lineage,
+    name: entry.branch.name,
+    state,
   });
 }
 
@@ -514,14 +603,60 @@ function attachChildDelegation({
   });
 }
 
+function appendUniqueByKey(targetList, seenKeys, items, keyField) {
+  for (const item of items || []) {
+    const key = item?.[keyField];
+    if (typeof key === 'string' && key.length > 0) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+    }
+    targetList.push(item);
+  }
+}
+
+function deduplicateByKey(items, keyField) {
+  const seen = new Set();
+  const out = [];
+  appendUniqueByKey(out, seen, items, keyField);
+  return out;
+}
+
+function mergeChildExecutionTrace(state, childTrace) {
+  if (!state || !childTrace || typeof childTrace !== 'object') return;
+  appendUniqueByKey(
+    state.branchTraces,
+    state.seenBranchIds,
+    childTrace.branchTraces,
+    TRACE_KEY_FIELD.BRANCH_ID,
+  );
+  appendUniqueByKey(
+    state.fanOutGroups,
+    state.seenFanOutGroupIds,
+    childTrace.fanOutGroups,
+    TRACE_KEY_FIELD.FANOUT_GROUP_ID,
+  );
+  if (Number.isSafeInteger(childTrace.maxConcurrentObserved)) {
+    state.maxConcurrentObserved = Math.max(
+      state.maxConcurrentObserved,
+      childTrace.maxConcurrentObserved,
+    );
+  }
+}
+
 function mergeRootTraceRollup(rootRollups, maxTracked, rootId, snapshot) {
   const existing = rootRollups.get(rootId);
-  const branchTraces = existing ?
-    [...existing.branchTraces, ...snapshot.branchTraces] :
-    [...snapshot.branchTraces];
-  const fanOutGroups = existing ?
-    [...existing.fanOutGroups, ...snapshot.fanOutGroups] :
-    [...snapshot.fanOutGroups];
+  const branchTraces = deduplicateByKey(
+    existing ?
+      [...existing.branchTraces, ...snapshot.branchTraces] :
+      snapshot.branchTraces,
+    TRACE_KEY_FIELD.BRANCH_ID,
+  );
+  const fanOutGroups = deduplicateByKey(
+    existing ?
+      [...existing.fanOutGroups, ...snapshot.fanOutGroups] :
+      snapshot.fanOutGroups,
+    TRACE_KEY_FIELD.FANOUT_GROUP_ID,
+  );
   const totalAllocatedCalls =
     (existing ? existing.totalAllocatedCalls : 0) + snapshot.totalAllocatedCalls;
   const maxConcurrentObserved = Math.max(
@@ -563,10 +698,18 @@ function aggregateRootInvocationTrace(
   if (!rollup && activeSnapshots.length === 1) return activeSnapshots[0];
   const parts = rollup ? [rollup, ...activeSnapshots] : activeSnapshots;
   return Object.freeze({
-    branchTraces: Object.freeze(parts.flatMap((p) => p.branchTraces)),
+    branchTraces: Object.freeze(
+      deduplicateByKey(
+        parts.flatMap((p) => p.branchTraces), TRACE_KEY_FIELD.BRANCH_ID,
+      ),
+    ),
     closed: activeSnapshots.every((s) => s.closed),
     concurrencyViolated: parts.some((p) => p.concurrencyViolated),
-    fanOutGroups: Object.freeze(parts.flatMap((p) => p.fanOutGroups)),
+    fanOutGroups: Object.freeze(
+      deduplicateByKey(
+        parts.flatMap((p) => p.fanOutGroups), TRACE_KEY_FIELD.FANOUT_GROUP_ID,
+      ),
+    ),
     inFlight: activeSnapshots.reduce((sum, s) => sum + s.inFlight, 0),
     maxConcurrentObserved: parts.reduce(
       (maxVal, p) => Math.max(maxVal, p.maxConcurrentObserved), 0,
@@ -579,12 +722,15 @@ function aggregateRootInvocationTrace(
 }
 
 export {
+  activateQueuedFanOutBranch,
   aggregateRootInvocationTrace,
   attachChildDelegation,
   detachRootCeilingShard,
+  mergeChildExecutionTrace,
   mergeRootTraceRollup,
   releaseChildReservation,
-  reserveFanOutBudgets,
+  releaseQueuedFanOutBranch,
+  reserveFanOutGroupAdmission,
   reserveSingleChildBudget,
   resolveBridgeStateContext,
   rollbackSingleChildReservation,

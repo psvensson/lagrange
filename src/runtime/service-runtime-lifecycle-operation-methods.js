@@ -109,6 +109,9 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
     if (error?.delegationUsage !== undefined) {
       orchestrationError.delegationUsage = error.delegationUsage;
     }
+    if (error?.executionTrace !== undefined) {
+      orchestrationError.executionTrace = error.executionTrace;
+    }
     return orchestrationError;
   }
 

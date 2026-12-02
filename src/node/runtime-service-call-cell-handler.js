@@ -67,6 +67,7 @@ const CALL_CELL_RUNTIME_MESSAGE = Object.freeze({
   TARGET_MOVED: 'Call Cell actual moved to another node',
 });
 const DEFAULT_BATCH_BYTE_BOUND = 8388608;
+const MAX_ERROR_CAUSE_DEPTH = 4;
 const CALL_CELL_INVOCATION_EXPORT_NAME = Object.freeze({
   RUN: 'run',
   REDUCE: 'reduce',
@@ -139,6 +140,9 @@ function buildInvocationFailure(error, overrides = {}) {
   if (overrides.delegationUsage !== undefined) {
     failure.delegationUsage = overrides.delegationUsage;
   }
+  if (overrides.executionTrace) {
+    failure.executionTrace = overrides.executionTrace;
+  }
   return failure;
 }
 
@@ -159,11 +163,12 @@ function resolveInvocationFailureStarted(
 }
 
 function extractFailureDelegationUsage(error, bridgeUsage) {
-  if (error?.delegationUsage) {
-    return {present: true, usage: error.delegationUsage};
-  }
-  if (error?.cause?.delegationUsage) {
-    return {present: true, usage: error.cause.delegationUsage};
+  let cursor = error;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (cursor.delegationUsage) {
+      return {present: true, usage: cursor.delegationUsage};
+    }
+    cursor = cursor.cause;
   }
   if (bridgeUsage) {
     return {present: true, usage: bridgeUsage};
@@ -547,8 +552,45 @@ function resolveResponseDelegationUsage(componentResult, bridgeUsage) {
   return null;
 }
 
+function safeIntOrZero(value) {
+  return Number.isSafeInteger(value) ? value : 0;
+}
+
+function frozenListOrEmpty(value) {
+  return Object.freeze(Array.isArray(value) ? [...value] : []);
+}
+
+function extractExecutionTrace(source, bridgeUsage) {
+  let cursor = source;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (cursor.executionTrace) return cursor.executionTrace;
+    cursor = cursor.cause;
+  }
+  return (bridgeUsage && bridgeUsage.executionTrace) || null;
+}
+
+function buildHandlerExecutionTrace({handler, partitionId, route, trace}) {
+  const t = trace || {};
+  const r = route || {};
+  const h = handler || {};
+  return Object.freeze({
+    bindingVersionId: r.bindingVersionId || null,
+    branchTraces: frozenListOrEmpty(t.branchTraces),
+    fanOutGroups: frozenListOrEmpty(t.fanOutGroups),
+    maxConcurrentObserved: safeIntOrZero(t.maxConcurrentObserved),
+    receiverNodeId: h.nodeId || null,
+    receiverPartitionId: partitionId || null,
+    receiverReplicaId: r.replicaId || null,
+    totalAllocatedCalls: safeIntOrZero(t.totalAllocatedCalls),
+  });
+}
+
 function buildSuccessfulInvocationResponse(
-  result, route, pageMeta = null, bridgeUsage = null,
+  result,
+  route,
+  pageMeta = null,
+  bridgeUsage = null,
+  executionTrace = null,
 ) {
   const componentResult = unwrapInvocationComponentResult(result);
   const delegationUsage = resolveResponseDelegationUsage(
@@ -569,6 +611,7 @@ function buildSuccessfulInvocationResponse(
     replicaId: route?.replicaId ?? null,
   };
   if (delegationUsage) response.delegationUsage = delegationUsage;
+  if (executionTrace) response.executionTrace = executionTrace;
   if (pageMeta) response.pageMeta = pageMeta;
   return response;
 }
@@ -670,8 +713,26 @@ async function admitCallCellInvocation(handler, envelope) {
   };
 }
 
+function finalizeHandlerFailure({
+  error, handler, invocationId, invocationStarted,
+  partitionId, preInvokeRefused, route,
+}) {
+  const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, false);
+  const usageResolution = extractFailureDelegationUsage(error, bridgeUsage);
+  const rawTrace = extractExecutionTrace(error, bridgeUsage);
+  const executionTrace = invocationStarted || rawTrace ?
+    buildHandlerExecutionTrace({handler, partitionId, route, trace: rawTrace}) :
+    null;
+  return buildInvocationFailure(error, {
+    ...(usageResolution.present ? {delegationUsage: usageResolution.usage} : {}),
+    ...(executionTrace ? {executionTrace} : {}),
+    invoked: resolveInvocationFailureStarted(error, invocationStarted, preInvokeRefused),
+  });
+}
+
 async function handleCallCellInvocation(handler, envelope) {
-  const invocationId = envelope?.payload?.invocation?.id;
+  const payload = (envelope && envelope.payload) || {};
+  const invocationId = payload.invocation && payload.invocation.id;
   let invocationStarted = false;
   const preInvokeState = {refused: false};
   let releaseParameterFence = null;
@@ -695,24 +756,24 @@ async function handleCallCellInvocation(handler, envelope) {
     const bridgeUsage = completeHandlerBridgeInvocation(
       handler, invocationId, true,
     );
+    const rawTrace = extractExecutionTrace(
+      unwrapInvocationComponentResult(result), bridgeUsage,
+    );
+    const executionTrace = buildHandlerExecutionTrace({
+      handler, partitionId: admitted.partitionId, route: admitted.route, trace: rawTrace,
+    });
     return buildSuccessfulInvocationResponse(
-      result, admitted.route, pageMeta, bridgeUsage,
+      result, admitted.route, pageMeta, bridgeUsage, executionTrace,
     );
   } catch (error) {
-    const bridgeUsage = completeHandlerBridgeInvocation(
-      handler, invocationId, false,
-    );
-    const usageResolution = extractFailureDelegationUsage(error, bridgeUsage);
-    return buildInvocationFailure(error, {
-      ...(usageResolution.present ?
-        {delegationUsage: usageResolution.usage} :
-        {}),
-      invoked: resolveInvocationFailureStarted(
-        error, invocationStarted, preInvokeState.refused,
-      ),
+    return finalizeHandlerFailure({
+      error, handler, invocationId, invocationStarted,
+      partitionId: payload.partitionId || null,
+      preInvokeRefused: preInvokeState.refused,
+      route: payload.route || null,
     });
   } finally {
-    releaseParameterFence?.();
+    if (releaseParameterFence) releaseParameterFence();
   }
 }
 

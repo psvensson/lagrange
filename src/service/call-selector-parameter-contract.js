@@ -57,6 +57,7 @@ const FORBIDDEN_AUTHORITY_PARAMETER_NAMES = new Set([
   'tenantId',
   'tenant_id',
 ]);
+const CALL_SELECTOR_CALL_CONTEXT_KEY = '__lagrangeCallContext';
 
 const SLOT_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/u;
 const ALLOWED_SLOT_FIELDS = new Set([
@@ -94,6 +95,8 @@ const SELECTOR_PARAM_MESSAGE = Object.freeze({
     'Call selector text parameter does not allow an empty string',
   INVALID_BOUNDS:
     'Call selector parameter bounds are invalid for the declared slot type',
+  INVALID_CALL_CONTEXT:
+    'Call selector non-SQL call context must be a plain JSON object or string',
   INVALID_NULL:
     'Call selector parameter does not allow null',
   INVALID_PLACEHOLDERS:
@@ -165,7 +168,8 @@ function createSchemaError(message, field = null) {
 function normalizeSlotName(name) {
   if (typeof name !== 'string' ||
       !SLOT_NAME_PATTERN.test(name) ||
-      FORBIDDEN_AUTHORITY_PARAMETER_NAMES.has(name)) {
+      FORBIDDEN_AUTHORITY_PARAMETER_NAMES.has(name) ||
+      name === CALL_SELECTOR_CALL_CONTEXT_KEY) {
     throw createSchemaError(SELECTOR_PARAM_MESSAGE.INVALID_SLOT_NAME, name);
   }
   return name;
@@ -411,6 +415,43 @@ function assertNoForbiddenAuthorityArguments(parsedArgs) {
   }
 }
 
+const MAX_CALL_CONTEXT_INSPECT_DEPTH = 8;
+
+function assertNoNestedAuthorityKeys(value, depth = NUMERIC_ZERO) {
+  if (depth > MAX_CALL_CONTEXT_INSPECT_DEPTH || !value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const entry of value) assertNoNestedAuthorityKeys(entry, depth + 1);
+    return;
+  }
+  for (const [key, nested] of Object.entries(value)) {
+    if (FORBIDDEN_AUTHORITY_PARAMETER_NAMES.has(key)) {
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
+        `${SELECTOR_PARAM_MESSAGE.AUTHORITY_IMPERSONATION}: ${key}`,
+      );
+    }
+    assertNoNestedAuthorityKeys(nested, depth + 1);
+  }
+}
+
+function assertValidOptionalCallContext(parsedArgs) {
+  if (!Object.hasOwn(parsedArgs, CALL_SELECTOR_CALL_CONTEXT_KEY)) {
+    return;
+  }
+  const value = parsedArgs[CALL_SELECTOR_CALL_CONTEXT_KEY];
+  if (value === undefined || typeof value === 'string') {
+    return;
+  }
+  if (isPlainObject(value)) {
+    assertNoNestedAuthorityKeys(value);
+    return;
+  }
+  throw createCallRoutingFailure(
+    CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
+    `${SELECTOR_PARAM_MESSAGE.INVALID_CALL_CONTEXT}: ${CALL_SELECTOR_CALL_CONTEXT_KEY}`,
+  );
+}
+
 function coerceNumericSlotValue(slot, value) {
   const validType = slot.type === CALL_SELECTOR_PARAM_TYPE.INTEGER ?
     Number.isSafeInteger(value) :
@@ -516,6 +557,19 @@ function computeParameterSchemaDigest(parameterSchema) {
   return sha256Hex(canonicalJson(parameterSchema));
 }
 
+function assertNoUnknownParameterKeys(parsedArgs, schema) {
+  const declaredNames = new Set(schema.map((slot) => slot.name));
+  for (const key of Object.keys(parsedArgs)) {
+    if (key === CALL_SELECTOR_CALL_CONTEXT_KEY) continue;
+    if (!declaredNames.has(key)) {
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
+        `${SELECTOR_PARAM_MESSAGE.UNKNOWN_PARAMETER}: ${key}`,
+      );
+    }
+  }
+}
+
 function normalizeCallSelectorInvocationParameters({
   argumentsJson,
   parameterSchema,
@@ -524,6 +578,7 @@ function normalizeCallSelectorInvocationParameters({
   const normalizedArgsJson = normalizeCallArguments(argumentsJson);
   const parsedArgs = JSON.parse(normalizedArgsJson);
   assertNoForbiddenAuthorityArguments(parsedArgs);
+  assertValidOptionalCallContext(parsedArgs);
 
   let schema;
   try {
@@ -555,15 +610,7 @@ function normalizeCallSelectorInvocationParameters({
     });
   }
 
-  const declaredNames = new Set(schema.map((slot) => slot.name));
-  for (const key of Object.keys(parsedArgs)) {
-    if (!declaredNames.has(key)) {
-      throw createCallRoutingFailure(
-        CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
-        `${SELECTOR_PARAM_MESSAGE.UNKNOWN_PARAMETER}: ${key}`,
-      );
-    }
-  }
+  assertNoUnknownParameterKeys(parsedArgs, schema);
 
   const logicalParameters = [];
   const slotBindValues = [];
@@ -663,6 +710,7 @@ function normalizeBindingSelectorParameters(
 }
 
 export {
+  CALL_SELECTOR_CALL_CONTEXT_KEY,
   CALL_SELECTOR_PARAM_TYPE,
   FORBIDDEN_AUTHORITY_PARAMETER_NAMES,
   assertDispatchedSelectorParameters,

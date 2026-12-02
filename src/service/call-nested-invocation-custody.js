@@ -16,6 +16,9 @@ import {
 import {
   normalizeDelegationUsage,
 } from './call-delegation-contract.js';
+import {
+  CALL_SELECTOR_CALL_CONTEXT_KEY,
+} from './call-selector-parameter-contract.js';
 
 const NON_ROUTING_ERROR_CODE = Object.freeze({
   BUDGET_EXHAUSTED: 'request_cell_budget_exhausted',
@@ -102,9 +105,20 @@ function canonicalizeJsonValue(value) {
   return value;
 }
 
+function stripNonSelectorCallContext(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return parsed;
+  }
+  if (!Object.hasOwn(parsed, CALL_SELECTOR_CALL_CONTEXT_KEY)) {
+    return parsed;
+  }
+  const {[CALL_SELECTOR_CALL_CONTEXT_KEY]: _context, ...selectorArgs} = parsed;
+  return selectorArgs;
+}
+
 function computeCanonicalCallArgumentsDigest(argumentsJson) {
   const normalized = normalizeCallArguments(argumentsJson);
-  const parsed = JSON.parse(normalized);
+  const parsed = stripNonSelectorCallContext(JSON.parse(normalized));
   return createCallInvocationIntentDigest(canonicalizeJsonValue(parsed));
 }
 
@@ -491,14 +505,11 @@ function buildOutcomeBranchTrace({
 }
 
 export {
-  CALL_ORIGIN_KIND,
   DEFAULT_MAX_NESTED_DEPTH,
   assertCallModeOriginAndDepth,
   assertNoNestedCycleOrDuplicate,
-  buildEnrichedBranchTraceRecord,
   buildOutcomeBranchTrace,
   collectDelegatedAncestorSignatures,
-  computeCanonicalCallArgumentsDigest,
   deriveChildInvocationIdentity,
   mapCallHandlerNonRoutingErrorCode,
   readInvokerExecutionCustody,

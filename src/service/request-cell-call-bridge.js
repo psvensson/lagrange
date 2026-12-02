@@ -5,15 +5,14 @@
  * recursion/cycle refusal, failure translation, and custody trace assembly.
  */
 
+import {performance} from 'node:perf_hooks';
 import {
-  DEFAULT_REQUEST_HOST_CALL_BUDGET,
   HOST_CALL_ERROR_CODE,
 } from '../runtime/cell-host-call-protocol.js';
 import {
   isOutboundCallAllowed,
 } from '../control-plane/owners/runtime-access-policy-owner.js';
 import {
-  CALL_CELL_ROUTE_ERROR_CODE,
   createCallChildInvocationId,
   parseNestedCallLineage,
   publicCallOutcomeOf,
@@ -30,35 +29,47 @@ import {
   resolveBridgeInvocationLineage,
 } from './call-nested-invocation-custody.js';
 import {
+  activateQueuedFanOutBranch,
   aggregateRootInvocationTrace,
   attachChildDelegation,
   detachRootCeilingShard,
+  mergeChildExecutionTrace,
   mergeRootTraceRollup,
   releaseChildReservation,
-  reserveFanOutBudgets,
+  releaseQueuedFanOutBranch,
+  reserveFanOutGroupAdmission,
   reserveSingleChildBudget,
   resolveBridgeStateContext,
   rollbackSingleChildReservation,
 } from './request-cell-bridge-state.js';
 import {
+  LIFECYCLE_STATE,
   REQUEST_CALL_BRIDGE_DEFAULT_MAX_CONCURRENT_CALLS,
   REQUEST_CALL_BRIDGE_DEFAULT_MAX_FANOUT_CONCURRENCY,
   REQUEST_CALL_BRIDGE_FANOUT_BINDING_NAME,
   REQUEST_CALL_BRIDGE_FANOUT_GROUP_INFIX,
   REQUEST_CALL_BRIDGE_TRACE_STATUS,
   acquireLowestFreeSlot,
+  attachNonEnumerable,
+  buildCancelledQueuedBranchTrace,
   createBranchExecutionScope,
+  createBridgeFailure as bridgeFailure,
+  enrichCausalBranchTrace,
+  executeBoundedFanOutPool,
   extractFanOutEnvelope,
   hasOverlappingBranchSpans,
+  isCanonicalSecurityContext,
+  isPassthroughHostCallError,
+  mapCallErrorCodeToHostCode,
   parseBranchResultValue,
+  positiveIntegerOr,
   requireValidatedFanOutShape,
   requireValidatedTargetCall,
   resolveBridgeDeadline,
   resolveChildDeadline,
 } from './request-cell-fanout-contract.js';
 
-const REQUEST_CALL_BRIDGE_MAX_NESTED_CALLS_DEFAULT =
-  DEFAULT_REQUEST_HOST_CALL_BUDGET;
+const REQUEST_CALL_BRIDGE_MAX_NESTED_CALLS_DEFAULT = 64;
 const REQUEST_CALL_BRIDGE_INITIAL_ORDINAL = 1;
 const REQUEST_CALL_BRIDGE_CHILD_DEPTH = 1;
 const REQUEST_CALL_BRIDGE_MAX_TRACKED_INVOCATIONS = 1024;
@@ -68,6 +79,7 @@ const LOCAL_STR_SIGNAL = 'signal';
 const LOCAL_STR_CHILD_CALL_METADATA = 'childCallMetadata';
 const LOCAL_STR_CALL_CELL_DELEGATION = 'callCellDelegation';
 const LOCAL_STR_COMPLETE_INVOCATION = 'completeInvocation';
+const LOCAL_STR_EXECUTION_TRACE = 'executionTrace';
 const DEFAULT_SINGLE_BRANCH_ID = 'single-1';
 const PROMISE_SETTLED_REJECTED = 'rejected';
 
@@ -80,102 +92,8 @@ const REQUEST_CALL_BRIDGE_CONTRACT_MESSAGE = Object.freeze({
     'with getOutboundCallPolicy(serviceId)',
 });
 
-const REQUEST_CALL_BRIDGE_MESSAGE = Object.freeze({
-  [HOST_CALL_ERROR_CODE.CALL_BRIDGE_UNAVAILABLE]:
-    'Binding call refused: the request-call bridge is not fully composed',
-  [HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED]:
-    'Binding call deadline exhausted',
-  [HOST_CALL_ERROR_CODE.INVALID_ARGUMENTS]:
-    'Binding call name or arguments are invalid',
-  [HOST_CALL_ERROR_CODE.RECURSION_REFUSED]:
-    'Binding call refused: nested binding-call depth exhausted',
-  [HOST_CALL_ERROR_CODE.REQUEST_CLIENT_CLOSED]:
-    'Binding call refused: the request-scoped client is closed',
-  [HOST_CALL_ERROR_CODE.TARGET_FAILED]:
-    'Binding call target failed',
-  [HOST_CALL_ERROR_CODE.TARGET_NOT_ALLOWED]:
-    'Binding call target is not declared by the caller outbound-call ' +
-    'policy',
-  [HOST_CALL_ERROR_CODE.TARGET_NOT_INVOCABLE]:
-    'Binding call target is not an invocable call Binding',
-  [HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE]:
-    'Binding call target is currently unavailable',
-  [HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK]:
-    'Binding call refused: request returned with unfinished child work',
-  [HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY]:
-    'Binding call refused: concurrent host calls are not supported',
-});
-
-const CALL_CELL_TO_HOST_CALL_CODE = Object.freeze({
-  [CALL_CELL_ROUTE_ERROR_CODE.AUTHENTICATION_FAILED]:
-    HOST_CALL_ERROR_CODE.TARGET_NOT_ALLOWED,
-  [CALL_CELL_ROUTE_ERROR_CODE.AUTHORIZATION_FAILED]:
-    HOST_CALL_ERROR_CODE.TARGET_NOT_ALLOWED,
-  [CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED]:
-    HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED,
-  [CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE]:
-    HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE,
-  [CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS]:
-    HOST_CALL_ERROR_CODE.INVALID_ARGUMENTS,
-  [CALL_CELL_ROUTE_ERROR_CODE.NOT_INVOCABLE]:
-    HOST_CALL_ERROR_CODE.TARGET_NOT_INVOCABLE,
-  [CALL_CELL_ROUTE_ERROR_CODE.REDUCE_INCOMPLETE]:
-    HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE,
-  [CALL_CELL_ROUTE_ERROR_CODE.ROUTE_NOT_FOUND]:
-    HOST_CALL_ERROR_CODE.TARGET_NOT_INVOCABLE,
-  [CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE]:
-    HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE,
-  [CALL_CELL_ROUTE_ERROR_CODE.SHUTTING_DOWN]:
-    HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE,
-  [CALL_CELL_ROUTE_ERROR_CODE.STATEMENT_INVALID]:
-    HOST_CALL_ERROR_CODE.INVALID_ARGUMENTS,
-  [CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE]:
-    HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE,
-});
-
 const REQUEST_CALL_BRIDGE_DELEGATED_FAILURE_LOG =
   'request-call bridge: delegated call-cell invocation failed';
-
-function bridgeFailure(code, retryable = false) {
-  const error = new Error(REQUEST_CALL_BRIDGE_MESSAGE[code]);
-  error.code = code;
-  error.retryable = retryable;
-  return error;
-}
-
-function isCanonicalSecurityContext(context) {
-  return Object.isFrozen(context) &&
-    Array.isArray(context?.roles) &&
-    Object.isFrozen(context.roles) &&
-    typeof context?.tenantId === 'string' &&
-    context.tenantId.length > 0 &&
-    typeof context?.principal === 'string' &&
-    context.principal.length > 0;
-}
-
-function positiveIntegerOr(value, defaultVal) {
-  return Number.isSafeInteger(value) && value > 0 ? value : defaultVal;
-}
-
-function attachNonEnumerable(target, key, value) {
-  Object.defineProperty(target, key, {
-    configurable: true,
-    enumerable: false,
-    value,
-    writable: true,
-  });
-}
-
-const PASSTHROUGH_HOST_CALL_CODES = Object.freeze([
-  HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED,
-  HOST_CALL_ERROR_CODE.REQUEST_CLIENT_CLOSED,
-  HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK,
-  HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY,
-]);
-
-function isPassthroughHostCallError(error) {
-  return Boolean(error && PASSTHROUGH_HOST_CALL_CODES.includes(error.code));
-}
 
 function logDelegatedFailure(logger, callChain, error) {
   logger?.warn?.(REQUEST_CALL_BRIDGE_DELEGATED_FAILURE_LOG, {
@@ -185,15 +103,11 @@ function logDelegatedFailure(logger, callChain, error) {
   });
 }
 
-function mapCallErrorCodeToHostCode(rawCode) {
-  if (typeof rawCode === 'string' &&
-      Object.hasOwn(CALL_CELL_TO_HOST_CALL_CODE, rawCode)) {
-    return CALL_CELL_TO_HOST_CALL_CODE[rawCode];
-  }
-  return HOST_CALL_ERROR_CODE.TARGET_FAILED;
+function resolveClockProvider(nowProvider = Date.now) {
+  return nowProvider;
 }
 
-function resolveClockProvider(nowProvider = Date.now) {
+function resolveTraceClockProvider(nowProvider = () => performance.now()) {
   return nowProvider;
 }
 
@@ -240,6 +154,7 @@ function createRequestCellCallBridge(options = {}) {
     maxTotalPartialBytes,
   });
   const now = resolveClockProvider(options.nowProvider);
+  const traceNow = resolveTraceClockProvider(options.nowProvider);
   const onChildCallTrace = options.onChildCallTrace || null;
   const logger = options.logger || null;
   const invocationStates = new Map();
@@ -270,7 +185,8 @@ function createRequestCellCallBridge(options = {}) {
       maxConcurrentObserved: state.maxConcurrentObserved,
       outerInvocationId,
       totalAllocatedCalls:
-        state.nextOrdinal - REQUEST_CALL_BRIDGE_INITIAL_ORDINAL,
+        state.nextOrdinal -
+        (state.initialCallOrdinal ?? REQUEST_CALL_BRIDGE_INITIAL_ORDINAL),
     });
   }
 
@@ -364,11 +280,15 @@ function createRequestCellCallBridge(options = {}) {
       const wireDelegation = attachChildDelegation({
         argumentsJson, delegationRecord, invocation, lineage, name, state,
       });
+      const issuedAtMs = traceNow();
       return {
         branchId: DEFAULT_SINGLE_BRANCH_ID, branchIndex: 0,
         childInvocationId, delegationRecord, fanOutGroupId: null,
-        inFlightAtStart: state.inFlight, lineage, ordinal,
-        reservationReleased: false, slotIndex, state, wireDelegation,
+        inFlightAtStart: state.inFlight, issuedAtMs,
+        lifecycleStates: [LIFECYCLE_STATE.ISSUED, LIFECYCLE_STATE.QUEUED],
+        lineage, ordinal, queuedAtMs: issuedAtMs,
+        reservationReleased: false, runningAtMs: null,
+        slotIndex, state, wireDelegation,
       };
     } catch (error) {
       if (slotIndex >= 0) state.activeSlots.delete(slotIndex);
@@ -377,77 +297,109 @@ function createRequestCellCallBridge(options = {}) {
     }
   }
 
+  function validateFanOutBranches(state, invocation, lineage, branches) {
+    const signatures = [];
+    const seen = new Set();
+    for (const branch of branches) {
+      const sig = assertNoNestedCycleOrDuplicate(
+        state, invocation, lineage, branch.name, branch.argumentsJson,
+        bridgeFailure,
+      );
+      if (sig) {
+        if (seen.has(sig)) {
+          throw bridgeFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
+        }
+        seen.add(sig);
+      }
+      signatures.push(sig);
+    }
+    return signatures;
+  }
+
   function allocateFanOutChildInvocations(
-    invocation,
-    branches,
-    requestedMaxConcurrency,
+    invocation, branches, branchDeadlines, requestedMaxConcurrency,
     parentDeadlineMs,
   ) {
-    const outerInvocationId = invocation.invocationId;
-    assertNotChainedChildId(outerInvocationId);
     const lineage = resolveBridgeInvocationLineage(invocation);
     const {rootCeiling, state} = resolveStateForInvocation(
       invocation, lineage, parentDeadlineMs,
     );
+    if (lineage.isCallMode) {
+      assertCallModeOriginAndDepth(
+        invocation, lineage, state.maxNestedDepth, bridgeFailure);
+    } else {
+      assertNotChainedChildId(lineage.parentInvocationId);
+    }
     if (state.closed) {
       throw bridgeFailure(HOST_CALL_ERROR_CODE.REQUEST_CLIENT_CLOSED);
     }
-    if (requestedMaxConcurrency !== null &&
-        requestedMaxConcurrency > state.concurrencyLimit) {
-      throw bridgeFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
-    }
-    const effectiveBound = requestedMaxConcurrency !== null ?
-      Math.min(requestedMaxConcurrency, state.concurrencyLimit) :
-      state.concurrencyLimit;
-    const delegationRecords = reserveFanOutBudgets({
+    const targetSignatures = validateFanOutBranches(
+      state, invocation, lineage, branches,
+    );
+    const {effectiveBound, poolWidth} = reserveFanOutGroupAdmission({
       branchCount: branches.length,
-      canDescend: state.maxNestedDepth > 0,
       createFailure: bridgeFailure,
-      effectiveBound,
+      isCallMode: lineage.isCallMode,
+      requestedMaxConcurrency,
       rootCeiling,
       state,
     });
+    const canDescend = lineage.isCallMode ?
+      lineage.nextNestedDepth < state.maxNestedDepth :
+      state.maxNestedDepth > 0;
+    const savedOrdinal = state.nextOrdinal;
+    const savedGroupOrdinal = state.nextFanOutGroupOrdinal;
     const groupOrdinal = state.nextFanOutGroupOrdinal;
     state.nextFanOutGroupOrdinal += 1;
     const fanOutGroupId =
-      `${outerInvocationId}${REQUEST_CALL_BRIDGE_FANOUT_GROUP_INFIX}` +
+      `${lineage.parentInvocationId}${REQUEST_CALL_BRIDGE_FANOUT_GROUP_INFIX}` +
       `${groupOrdinal}`;
+    const issuedAtMs = traceNow();
+    const queuedAtMs = traceNow();
+    let childIds;
+    try {
+      childIds = branches.map((_, i) => deriveChildInvocationIdentity(
+        lineage, savedOrdinal + i, bridgeFailure,
+      ));
+    } catch (error) {
+      state.callsReserved = Math.max(0, state.callsReserved - branches.length);
+      if (rootCeiling) {
+        rootCeiling.callsReserved = Math.max(
+          0, rootCeiling.callsReserved - branches.length,
+        );
+      }
+      state.nextOrdinal = savedOrdinal;
+      state.nextFanOutGroupOrdinal = savedGroupOrdinal;
+      throw error;
+    }
+    state.nextOrdinal = savedOrdinal + branches.length;
     const allocations = branches.map((branch, i) => {
-      const slotIndex = acquireLowestFreeSlot(
-        state.activeSlots, state.concurrencyLimit,
+      const ordinal = savedOrdinal + i;
+      const childInvocationId = childIds[i];
+      recordSlotBranchSignature(state, lineage, targetSignatures[i]);
+      registerChildAncestorLink(
+        state, lineage, childInvocationId, branch.name, branch.argumentsJson,
       );
-      const ordinal = state.nextOrdinal;
-      state.nextOrdinal += 1;
-      state.inFlight += 1;
-      state.maxConcurrentObserved = Math.max(
-        state.maxConcurrentObserved, state.inFlight,
-      );
-      const childInvocationId = createCallChildInvocationId(
-        outerInvocationId, ordinal,
-      );
-      const delegationRecord = delegationRecords[i];
-      const wireDelegation = attachChildDelegation({
-        argumentsJson: branch.argumentsJson, delegationRecord,
-        invocation, lineage, name: branch.name, state,
-      });
       return {
         branch, branchId: branch.branchId, branchIndex: i,
-        childInvocationId, delegationRecord, fanOutGroupId,
-        inFlightAtStart: state.inFlight, lineage, ordinal,
-        reservationReleased: false, slotIndex, state, wireDelegation,
+        childInvocationId, deadlineMs: branchDeadlines[i],
+        delegationRecord: null, fanOutGroupId, inFlightAtStart: 0, issuedAtMs,
+        lifecycleStates: [LIFECYCLE_STATE.ISSUED, LIFECYCLE_STATE.QUEUED],
+        lineage, ordinal, queuedAtMs, reservationReleased: false,
+        reservedDirectCall: true, runningAtMs: null, slotIndex: -1,
+        state, wireDelegation: null,
       };
     });
-    return {allocations, effectiveBound, fanOutGroupId, state};
+    return {
+      allocations, canDescend, effectiveBound, fanOutGroupId,
+      poolWidth, rootCeiling, state,
+    };
   }
 
   function completeInvocation(outerInvocationId, options = {}) {
     const state = invocationStates.get(outerInvocationId);
     if (!state) return null;
     state.closed = true;
-    const usage = Object.freeze({
-      consumedCalls: state.callsSpent + state.callsReserved,
-      consumedPartialBytes: state.bytesSpent + state.bytesReserved,
-    });
     const pendingCount = state.inFlight;
     if (pendingCount > 0) {
       const unfinishedError = bridgeFailure(
@@ -457,11 +409,14 @@ function createRequestCellCallBridge(options = {}) {
         entry.abort(unfinishedError);
       }
     }
-    rememberCompletedTrace(
-      outerInvocationId,
-      state,
-      snapshotInvocationTrace(outerInvocationId, state),
-    );
+    const snapshot = snapshotInvocationTrace(outerInvocationId, state);
+    const usage = {
+      consumedCalls: state.callsSpent + state.callsReserved,
+      consumedPartialBytes: state.bytesSpent + state.bytesReserved,
+    };
+    attachNonEnumerable(usage, LOCAL_STR_EXECUTION_TRACE, snapshot);
+    Object.freeze(usage);
+    rememberCompletedTrace(outerInvocationId, state, snapshot);
     invocationStates.delete(outerInvocationId);
     detachRootCeilingShard(rootCeilings, outerInvocationId, state, now());
     if (pendingCount > 0 && options.throwOnUnfinished !== false) {
@@ -527,51 +482,70 @@ function createRequestCellCallBridge(options = {}) {
 
   function recordBranchTrace(state, traceRecord) {
     const frozen = Object.freeze(traceRecord);
+    if (typeof frozen.childInvocationId === 'string' &&
+        frozen.childInvocationId.length > 0) {
+      state.seenBranchIds.add(frozen.childInvocationId);
+    }
     state.branchTraces.push(frozen);
     onChildCallTrace?.(frozen);
     return frozen;
   }
 
-  async function executeAllocatedBranch({
-    allocation,
-    argumentsJson,
-    deadlineMs,
-    groupSignal,
-    invocation,
-    name,
-    onFirstFailure,
-    sourceServiceId,
+  function settleBranchTrace({
+    allocation, argumentsJson, baseStates, cancelled, custody, deadlineMs,
+    error, errorCode, failed, invocation, invokeRequest, lineage, name,
+    runningAtMs, sourceServiceId, status, terminalState,
   }) {
-    const callChain = Object.freeze({
-      branchId: allocation.branchId,
-      branchIndex: allocation.branchIndex,
-      depth: REQUEST_CALL_BRIDGE_CHILD_DEPTH,
-      fanOutGroupId: allocation.fanOutGroupId,
-      ordinal: allocation.ordinal,
-      slotIndex: allocation.slotIndex,
-      sourceServiceId,
-      targetBindingName: name,
+    const endedAtMs = traceNow();
+    const childTrace = invokeRequest._childExecutionTrace ?? null;
+    releaseChildReservation(allocation, {custody, error, failed});
+    const baseTrace = buildOutcomeBranchTrace({
+      allocation, argumentsJson, cancelled, completedAtMs: endedAtMs, custody,
+      deadlineMs, errorCode, invocation, lineage, name, sourceServiceId,
+      startedAtMs: runningAtMs, status,
     });
-    const scope = createBranchExecutionScope({
-      allocation,
-      createFailure: bridgeFailure,
-      deadlineMs,
-      groupSignal,
-      now,
-      outerSignal: invocation.signal,
-    });
-    const invokeRequest = buildDelegatedInvokeRequest({
-      allocation,
-      argumentsJson,
-      deadlineMs,
-      invocation,
-      name,
-      signal: scope.signal,
-      sourceServiceId,
-    });
-    const startedAtMs = now();
+    const trace = recordBranchTrace(
+      allocation.state,
+      enrichCausalBranchTrace({
+        baseTrace, childTrace, custody, endedAtMs, invocation,
+        issuedAtMs: allocation.issuedAtMs ?? runningAtMs,
+        lifecycleStates: [...baseStates, terminalState],
+        lineage, queuedAtMs: allocation.queuedAtMs ?? runningAtMs,
+        runningAtMs, terminalState,
+      }),
+    );
+    mergeChildExecutionTrace(allocation.state, childTrace);
+    return trace;
+  }
+
+  async function executeAllocatedBranch({
+    allocation, argumentsJson, deadlineMs, groupSignal,
+    invocation, name, onFirstFailure, sourceServiceId,
+  }) {
     const lineage = allocation.lineage ||
       resolveBridgeInvocationLineage(invocation);
+    const callChain = Object.freeze({
+      branchId: allocation.branchId, branchIndex: allocation.branchIndex,
+      depth: lineage.isCallMode ?
+        lineage.nextNestedDepth : REQUEST_CALL_BRIDGE_CHILD_DEPTH,
+      fanOutGroupId: allocation.fanOutGroupId, ordinal: allocation.ordinal,
+      slotIndex: allocation.slotIndex, sourceServiceId, targetBindingName: name,
+    });
+    const scope = createBranchExecutionScope({
+      allocation, createFailure: bridgeFailure, deadlineMs,
+      groupSignal, now, outerSignal: invocation.signal,
+    });
+    const invokeRequest = buildDelegatedInvokeRequest({
+      allocation, argumentsJson, deadlineMs, invocation, name,
+      signal: scope.signal, sourceServiceId,
+    });
+    const runningAtMs = traceNow();
+    allocation.runningAtMs = runningAtMs;
+    const baseStates = [
+      ...(allocation.lifecycleStates ||
+        [LIFECYCLE_STATE.ISSUED, LIFECYCLE_STATE.QUEUED]),
+      LIFECYCLE_STATE.RUNNING,
+    ];
     let settledCustody = null;
     let settledError = null;
     let failed = false;
@@ -579,46 +553,34 @@ function createRequestCellCallBridge(options = {}) {
       const value = await scope.runWithCancellation(() =>
         callCellInvoker.invoke(invokeRequest));
       assertPostCallState(allocation.state);
-      const completedAtMs = now();
       settledCustody = readInvokerExecutionCustody(invokeRequest);
-      releaseChildReservation(allocation, {
-        custody: settledCustody, error: null, failed: false,
+      const trace = settleBranchTrace({
+        allocation, argumentsJson, baseStates, cancelled: false,
+        custody: settledCustody, deadlineMs, error: null, errorCode: null,
+        failed: false, invocation, invokeRequest, lineage, name, runningAtMs,
+        sourceServiceId, status: REQUEST_CALL_BRIDGE_TRACE_STATUS.SUCCEEDED,
+        terminalState: LIFECYCLE_STATE.COMPLETED,
       });
-      const trace = recordBranchTrace(
-        allocation.state,
-        buildOutcomeBranchTrace({
-          allocation, argumentsJson, cancelled: false, completedAtMs,
-          custody: settledCustody, deadlineMs, errorCode: null, invocation,
-          lineage, name, sourceServiceId, startedAtMs,
-          status: REQUEST_CALL_BRIDGE_TRACE_STATUS.SUCCEEDED,
-        }),
-      );
       return {trace, value};
     } catch (error) {
       failed = true;
       settledError = error;
       const translated = translateDelegatedFailure(error, callChain);
-      const wasCancelled = scope.getAbortedByGroup();
-      if (!wasCancelled) {
-        onFirstFailure?.(translated);
-      }
-      const completedAtMs = now();
+      const cancelled =
+        scope.getAbortedByGroup() || Boolean(invocation.signal?.aborted);
+      if (!cancelled) onFirstFailure?.(translated);
       settledCustody = readInvokerExecutionCustody(invokeRequest);
-      releaseChildReservation(allocation, {
-        custody: settledCustody, error, failed: true,
+      settleBranchTrace({
+        allocation, argumentsJson, baseStates, cancelled,
+        custody: settledCustody, deadlineMs, error, errorCode: translated.code,
+        failed: true, invocation, invokeRequest, lineage, name, runningAtMs,
+        sourceServiceId,
+        status: cancelled ?
+          REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED :
+          REQUEST_CALL_BRIDGE_TRACE_STATUS.FAILED,
+        terminalState: cancelled ?
+          LIFECYCLE_STATE.CANCELLED : LIFECYCLE_STATE.FAILED,
       });
-      recordBranchTrace(
-        allocation.state,
-        buildOutcomeBranchTrace({
-          allocation, argumentsJson, cancelled: wasCancelled, completedAtMs,
-          custody: settledCustody, deadlineMs,
-          errorCode: translated.code, invocation, lineage, name,
-          sourceServiceId, startedAtMs,
-          status: wasCancelled ?
-            REQUEST_CALL_BRIDGE_TRACE_STATUS.CANCELLED :
-            REQUEST_CALL_BRIDGE_TRACE_STATUS.FAILED,
-        }),
-      );
       throw translated;
     } finally {
       releaseChildReservation(allocation, {
@@ -639,28 +601,24 @@ function createRequestCellCallBridge(options = {}) {
       }
     }
     const parentDeadlineMs = resolveBridgeDeadline(
-      invocation.deadlineMs,
-      deadlineDefaultMs,
-      now(),
+      invocation.deadlineMs, deadlineDefaultMs, now(),
     );
     const groupDeadlineMs = resolveChildDeadline(
-      validatedEnvelope.deadlineMs,
-      parentDeadlineMs,
-      bridgeFailure,
+      validatedEnvelope.deadlineMs, parentDeadlineMs, bridgeFailure,
     );
     const branchDeadlines = validatedEnvelope.branches.map((branch) =>
       resolveChildDeadline(branch.deadlineMs, groupDeadlineMs, bridgeFailure));
-    if (branchDeadlines.some((d) => d <= now())) {
+    if (branchDeadlines.some((d) => d <= now()) || invocation.signal?.aborted) {
       throw bridgeFailure(HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED);
     }
 
-    const {allocations, effectiveBound, fanOutGroupId, state} =
-      allocateFanOutChildInvocations(
-        invocation,
-        validatedEnvelope.branches,
-        validatedEnvelope.maxConcurrency,
-        parentDeadlineMs,
-      );
+    const {
+      allocations, canDescend, effectiveBound, fanOutGroupId,
+      poolWidth, rootCeiling, state,
+    } = allocateFanOutChildInvocations(
+      invocation, validatedEnvelope.branches, branchDeadlines,
+      validatedEnvelope.maxConcurrency, parentDeadlineMs,
+    );
     const groupAbortController = new AbortController();
     const groupFailure = {error: undefined, failed: false};
     const onFirstFailure = (translatedError) => {
@@ -671,28 +629,71 @@ function createRequestCellCallBridge(options = {}) {
       }
     };
 
-    const groupStartedAtMs = now();
-    const maxConcurrentInFlight = allocations.reduce(
-      (maxVal, a) => Math.max(maxVal, a.inFlightAtStart),
-      0,
-    );
-    const branchPromises = allocations.map((allocation, index) =>
-      executeAllocatedBranch({
-        allocation,
-        argumentsJson: allocation.branch.argumentsJson,
-        deadlineMs: branchDeadlines[index],
-        groupSignal: groupAbortController.signal,
-        invocation,
-        name: allocation.branch.name,
-        onFirstFailure,
-        sourceServiceId,
-      }));
-    const settled = await Promise.allSettled(branchPromises);
-    const groupCompletedAtMs = now();
+    const groupStartedAtMs = traceNow();
+    const {maxConcurrentInFlight, settled} = await executeBoundedFanOutPool({
+      createFailure: bridgeFailure,
+      entries: allocations,
+      groupAbortController,
+      groupFailure,
+      invocation,
+      now,
+      onCancelQueuedEntry: (entry, reason) => {
+        releaseQueuedFanOutBranch(entry, rootCeiling);
+        recordBranchTrace(
+          state,
+          buildCancelledQueuedBranchTrace({
+            allocation: entry,
+            argumentsJson: entry.branch.argumentsJson,
+            buildOutcome: buildOutcomeBranchTrace,
+            deadlineMs: entry.deadlineMs,
+            endedAtMs: traceNow(),
+            errorCode: reason.code,
+            invocation,
+            lineage: entry.lineage,
+            name: entry.branch.name,
+            sourceServiceId,
+          }),
+        );
+      },
+      onFirstFailure,
+      onRunEntry: async (entry, remainingSlotsToFill) => {
+        try {
+          activateQueuedFanOutBranch({
+            canDescend, createFailure: bridgeFailure, entry, invocation,
+            remainingSlotsToFill, rootCeiling,
+          });
+        } catch (activationError) {
+          releaseQueuedFanOutBranch(entry, rootCeiling);
+          const translated = isPassthroughHostCallError(activationError) ?
+            activationError :
+            bridgeFailure(HOST_CALL_ERROR_CODE.TARGET_FAILED);
+          const groupAborted = groupAbortController.signal.aborted;
+          const parentAborted = Boolean(invocation.signal?.aborted);
+          const cancelled = groupAborted || parentAborted;
+          if (!cancelled) onFirstFailure(translated);
+          recordBranchTrace(state, buildCancelledQueuedBranchTrace({
+            allocation: entry, argumentsJson: entry.branch.argumentsJson,
+            buildOutcome: buildOutcomeBranchTrace, cancelled,
+            deadlineMs: entry.deadlineMs, endedAtMs: traceNow(),
+            errorCode: translated.code, invocation, lineage: entry.lineage,
+            name: entry.branch.name, sourceServiceId,
+          }));
+          throw translated;
+        }
+        return executeAllocatedBranch({
+          allocation: entry, argumentsJson: entry.branch.argumentsJson,
+          deadlineMs: entry.deadlineMs, groupSignal: groupAbortController.signal,
+          invocation, name: entry.branch.name, onFirstFailure, sourceServiceId,
+        });
+      },
+      poolWidth,
+      state,
+    });
+    const groupCompletedAtMs = traceNow();
 
-    const groupBranchTraces = state.branchTraces.filter(
-      (t) => t.fanOutGroupId === fanOutGroupId,
-    );
+    const groupBranchTraces = state.branchTraces
+      .filter((t) => t.fanOutGroupId === fanOutGroupId)
+      .sort((a, b) => a.branchIndex - b.branchIndex);
     const groupTrace = Object.freeze({
       branchCount: allocations.length,
       branches: Object.freeze(groupBranchTraces),
@@ -702,22 +703,18 @@ function createRequestCellCallBridge(options = {}) {
       fanOutGroupId,
       maxConcurrentInFlight,
       overlappingExecutionProven: hasOverlappingBranchSpans(
-        groupBranchTraces,
-        maxConcurrentInFlight,
+        groupBranchTraces, maxConcurrentInFlight,
       ),
       startedAtMs: groupStartedAtMs,
     });
+    state.seenFanOutGroupIds.add(fanOutGroupId);
     state.fanOutGroups.push(groupTrace);
 
-    if (groupFailure.failed) {
-      throw groupFailure.error;
-    }
+    if (groupFailure.failed) throw groupFailure.error;
     const rejectedEntry = settled.find(
       (s) => s.status === PROMISE_SETTLED_REJECTED,
     );
-    if (rejectedEntry) {
-      throw rejectedEntry.reason;
-    }
+    if (rejectedEntry) throw rejectedEntry.reason;
     assertPostCallState(state);
 
     const rawResults = settled.map((s) => s.value.value);
