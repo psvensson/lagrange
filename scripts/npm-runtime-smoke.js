@@ -17,9 +17,13 @@ const LINE_SEPARATOR = '\n';
 const STRIPPED_CONSUMER_ENV_VARS = Object.freeze([
   'NODE_PATH', 'NODE_OPTIONS', 'NODE_ENV', 'NODE_HOST_ID', 'LAGRANGE_HOST_ID',
   'NODE_ID', 'DATA_DIR', 'SEED_NODE_ADDRESS', 'INIT_CWD',
+  'PARTITION_DEFAULT_REPLICA_COUNT', 'ADMIN_WS_HOST', 'ADMIN_ALLOW_INSECURE_EXTERNAL_BIND',
+  'FORMATION_DECLARED_HOST_COUNT', 'REST_API_PORT', 'NODE_ADDRESS',
+  'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'ADMIN_WS_PORT', 'TRANSPORT_PORT',
+  'TRANSPORT_WS_PORT', 'TRANSPORT_WS_HOST', 'PGPORT', 'PGHOST',
 ]);
 const STRIPPED_CONSUMER_ENV_PREFIX =
-  /^(?:LAGRANGE_|NPM_CONFIG_|npm_config_|npm_package_|npm_lifecycle_)/u;
+  /^(?:LAGRANGE_|RAFT_|NPM_CONFIG_|npm_config_|npm_package_|npm_lifecycle_)/u;
 const ISOLATED_DIR = Object.freeze({
   CONSUMER: 'consumer',
   NPM_CACHE: 'npm-cache',
@@ -66,9 +70,11 @@ const SMOKE_CLI = Object.freeze({
   SERVICE_CMD: 'service',
   SERVICE_SUBCOMMANDS: Object.freeze(['init', 'generate', 'build']),
   BAD_DATA_CONTENT: 'not-a-directory\n',
-  ERR_MISSING_HOST_ID: 'installed lagrange --dry-run unexpectedly succeeded without NODE_HOST_ID',
+  EXPECTED_MISSING_HOST_TEXT: 'NODE_HOST_ID',
+  EXPECTED_UNWRITABLE_DATA_TEXT: 'not writable',
+  ERR_MISSING_HOST_ID: 'installed lagrange --dry-run did not fail with NODE_HOST_ID refusal',
   ERR_UNWRITABLE_DATA_DIR:
-    'installed lagrange --dry-run unexpectedly succeeded with unwritable --data-dir file',
+    'installed lagrange --dry-run did not fail with unwritable --data-dir refusal',
 });
 
 function buildIsolatedConsumerEnv(temporaryRoot, baseEnv = process.env) {
@@ -226,22 +232,37 @@ async function verifyServiceBuildOutputs(serviceDirectory, createError) {
   }
 }
 
+function isCleanNonZeroCliResult(result) {
+  return Boolean(result) && typeof result.status === 'number' && result.status > 0 &&
+    !result.signal && !result.error;
+}
+
+function assertCliNegativeRefusal(result, expectedText, errMessage, createError) {
+  const combined = `${result?.stdout || ''}${LINE_SEPARATOR}${result?.stderr || ''}`;
+  if (!isCleanNonZeroCliResult(result) || !combined.includes(expectedText)) {
+    throw createError(
+      `${errMessage} (status=${result?.status}, signal=${result?.signal || ''}): ${combined}`,
+    );
+  }
+}
+
 async function verifyConsumerNegativeControls({
   lagrangeBin, temporaryRoot, installDirectory, env, dryRunArgs, hostId, run, createError,
 }) {
   const missingHost = run(lagrangeBin, dryRunArgs, {cwd: installDirectory, env});
-  if (missingHost.status === 0) {
-    throw createError(SMOKE_CLI.ERR_MISSING_HOST_ID);
-  }
+  assertCliNegativeRefusal(
+    missingHost, SMOKE_CLI.EXPECTED_MISSING_HOST_TEXT, SMOKE_CLI.ERR_MISSING_HOST_ID, createError,
+  );
   const badDataFile = join(temporaryRoot, ISOLATED_DIR.BAD_DATA_FILE);
   await writeFile(badDataFile, SMOKE_CLI.BAD_DATA_CONTENT, TEXT_ENCODING);
   const badDataDir = run(
     lagrangeBin, [dryRunArgs[0], dryRunArgs[1], badDataFile],
     {cwd: installDirectory, env: {...env, NODE_HOST_ID: hostId}},
   );
-  if (badDataDir.status === 0) {
-    throw createError(SMOKE_CLI.ERR_UNWRITABLE_DATA_DIR);
-  }
+  assertCliNegativeRefusal(
+    badDataDir, SMOKE_CLI.EXPECTED_UNWRITABLE_DATA_TEXT,
+    SMOKE_CLI.ERR_UNWRITABLE_DATA_DIR, createError,
+  );
   return {missingHostIdRefused: true, unwritableDataDirRefused: true};
 }
 

@@ -36,7 +36,7 @@ const stringReplace = Function.call.bind(String.prototype.replace);
 const stringTrim = Function.call.bind(String.prototype.trim);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
-const stringStartsWith = Function.call.bind(String.prototype.startsWith);
+const regexTest = Function.call.bind(RegExp.prototype.test);
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const RELEASES_DIR = 'data/releases';
@@ -123,20 +123,32 @@ export function newestReleaseReceipt(root = REPO_ROOT) {
   }
 }
 
-const SHA512_INTEGRITY_PREFIX = 'sha512-';
-const SHA256_DIGEST_PREFIX = 'sha256:';
+const SHA512_INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/u;
+const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 
-function hasPrefixedString(value, prefix) {
-  return typeof value === 'string' && stringStartsWith(value, prefix);
+function matchesDigest(value, pattern) {
+  return typeof value === 'string' && regexTest(pattern, value);
+}
+
+function matchesOptionalSha256(value) {
+  return value === undefined || matchesDigest(value, SHA256_DIGEST_PATTERN);
+}
+
+function verifyCandidateDigests(candidate) {
+  return matchesDigest(candidate.npmTarballSha512, SHA512_INTEGRITY_PATTERN) &&
+    matchesDigest(candidate.dockerImageId, SHA256_DIGEST_PATTERN) &&
+    matchesOptionalSha256(candidate.dockerRootFsDigest) &&
+    matchesOptionalSha256(candidate.sha256sumsDigest);
 }
 
 function verifyCandidateBinding(receipt) {
   const candidate = receipt?.verifiedCandidate;
   if (!candidate) return true;
-  if (!hasPrefixedString(candidate.npmTarballSha512, SHA512_INTEGRITY_PREFIX)) return false;
-  if (!hasPrefixedString(candidate.dockerImageId, SHA256_DIGEST_PREFIX)) return false;
+  if (!verifyCandidateDigests(candidate)) return false;
   const registryDigest = receipt?.published?.docker?.digest;
-  return !registryDigest || registryDigest !== candidate.dockerImageId;
+  if (!registryDigest) return true;
+  return matchesDigest(registryDigest, SHA256_DIGEST_PATTERN) &&
+    registryDigest !== candidate.dockerImageId;
 }
 
 function artifactPublished(receipt, name) {

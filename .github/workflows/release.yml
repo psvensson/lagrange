@@ -369,9 +369,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ steps.release.outputs.prerelease }}
+          EXPECTED_SHA256SUMS_DIGEST: ${{ steps.release_artifacts.outputs.sha256sums_digest }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.release.outputs.version }}"
+          ACTUAL_SHA256SUMS_DIGEST="sha256:$(sha256sum dist/SHA256SUMS | awk '{print $1}')"
+          test "$ACTUAL_SHA256SUMS_DIGEST" = "$EXPECTED_SHA256SUMS_DIGEST" || {
+            echo "::error::SHA256SUMS digest drifted before GitHub Release: expected $EXPECTED_SHA256SUMS_DIGEST got $ACTUAL_SHA256SUMS_DIGEST"
+            exit 1
+          }
           (cd dist && sha256sum --check SHA256SUMS)
           ASSETS=(dist/lagrange dist/lagrange-cli "dist/lagrange-node-${VERSION}.tgz" "dist/npm/lagrange-server-${VERSION}.tgz" dist/SHA256SUMS)
           NOTES="${{ steps.release.outputs.notes_dir }}/release-notes.md"

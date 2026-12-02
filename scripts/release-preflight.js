@@ -1,9 +1,9 @@
 /**
  * Pre-tag release preflight (`npm run release:preflight`).
  *
- *   node scripts/release-preflight.js [--json] [--remote <name>]
+ *   node scripts/release-preflight.js [--json] [--remote <name>] [--offline]
  *
- * The whole release exit, as five facts about the current checkout, none of
+ * The whole release exit, as six facts about the current checkout, none of
  * which this script changes:
  *   1. the release content is clean (porcelain status outside solve/);
  *   2. HEAD is on <remote>/main history after a fetch (the remote may have
@@ -11,10 +11,12 @@
  *   3. the durable release-full-v1 proof authority says this SHA is proven -
  *      by its own receipt, or by the receipt of a commit with the same
  *      release content identity (scripts/release-proof-identity.js);
- *   4. every version literal (package.json, package-lock.json, CLI,
- *      entrypoint, Helm chart version and appVersion) agrees and the
- *      changelog carries a non-empty section for that version;
- *   5. no local or remote tag exists for the version yet.
+ *   4. every version literal (package.json, package-lock.json top-level and
+ *      root package, CLI, entrypoint, Helm chart version and appVersion)
+ *      agrees and the changelog carries a non-empty section for that version;
+ *   5. no local or remote tag exists for the version yet;
+ *   6. the target version is not yet published on the public npm registry
+ *      (unless `--offline` is passed, which fails closed without querying npm).
  * It prints the two commands that perform the release (an annotated tag and
  * its push, which starts the release.yml workflow: the only artifact
  * publisher) and never runs them. Everything after the tag consumes the same
@@ -78,6 +80,8 @@ const NPM_COMMAND = process.platform === PLATFORM_WIN32 ? NPM_BIN.WIN32 : NPM_BI
 const NPM_VIEW_SUBCOMMAND = 'view';
 const NPM_VIEW_FIELD = 'versions';
 const NPM_VIEW_JSON_FLAG = '--json';
+const NPM_REGISTRY_FLAG = '--registry';
+const NPM_PUBLIC_REGISTRY = 'https://registry.npmjs.org/';
 const NPM_VIEW_STDIO = Object.freeze(['ignore', 'pipe', 'pipe']);
 const NPM_OFFLINE_REASON = 'offline mode requested; npm registry not queried';
 const NPM_VIEW_FAILED_MSG = 'npm view failed';
@@ -163,7 +167,10 @@ function parseNpmVersionsJson(stdout) {
 function queryNpmPublishedVersions(packageName) {
   const stdout = execFileSync(
     NPM_COMMAND,
-    [NPM_VIEW_SUBCOMMAND, packageName, NPM_VIEW_FIELD, NPM_VIEW_JSON_FLAG],
+    [
+      NPM_VIEW_SUBCOMMAND, packageName, NPM_VIEW_FIELD,
+      NPM_VIEW_JSON_FLAG, NPM_REGISTRY_FLAG, NPM_PUBLIC_REGISTRY,
+    ],
     {encoding: TEXT_ENCODING, timeout: NPM_VIEW_TIMEOUT_MS, stdio: [...NPM_VIEW_STDIO]},
   );
   return parseNpmVersionsJson(stdout);

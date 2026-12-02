@@ -42,6 +42,8 @@ test('tag publication consumes durable exact-head proof instead of rerunning it'
     'npm publish binds exact verified tarball SHA-512 integrity');
   t.match(release, /ACTUAL_IMAGE_ID.*EXPECTED_IMAGE_ID/u,
     'Docker push binds exact verified OCI image ID without rebuild');
+  t.match(release, /ACTUAL_SHA256SUMS_DIGEST.*EXPECTED_SHA256SUMS_DIGEST/u,
+    'GitHub Release re-verifies SHA256SUMS digest against built candidate output');
   t.match(release, /sha256sum --check SHA256SUMS/u,
     'release assets are checksum-verified before upload');
   t.match(release, /release-publishability\/\*\*/u,

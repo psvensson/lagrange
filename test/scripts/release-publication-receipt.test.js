@@ -129,16 +129,20 @@ test('receiptVerdicts with dockerHubOverview option checks overview file', () =>
   fs.rmSync(tmpDir, {recursive: true, force: true});
 });
 
-test('receiptVerdicts enforces distinct verifiedCandidate dockerImageId vs registry manifest digest', () => {
+test('receiptVerdicts enforces strict candidate digest formats and distinct manifest digest', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-binding-'));
   fs.mkdirSync(path.join(tmpRoot, 'data/releases'), {recursive: true});
+  const receiptPath = path.join(tmpRoot, 'data/releases/v0.4.3.json');
+  const validSha512 = `sha512-${'A'.repeat(86)}==`;
   const baseReceipt = {
     schema: 'release-publication-receipt/1',
     tag: 'v0.4.3',
     version: '0.4.3',
     verifiedCandidate: {
-      npmTarballSha512: 'sha512-valid==',
+      npmTarballSha512: validSha512,
       dockerImageId: `sha256:${'a'.repeat(64)}`,
+      dockerRootFsDigest: `sha256:${'c'.repeat(64)}`,
+      sha256sumsDigest: `sha256:${'d'.repeat(64)}`,
     },
     published: {
       npm: {published: true},
@@ -147,25 +151,18 @@ test('receiptVerdicts enforces distinct verifiedCandidate dockerImageId vs regis
       github: {published: true},
     },
   };
-  fs.writeFileSync(
-    path.join(tmpRoot, 'data/releases/v0.4.3.json'),
-    JSON.stringify(baseReceipt),
-  );
-  const valid = receiptVerdicts(tmpRoot);
-  assert.equal(valid.rows.every((r) => r.published), true);
-
-  const conflated = {
-    ...baseReceipt,
-    verifiedCandidate: {
-      ...baseReceipt.verifiedCandidate,
-      dockerImageId: baseReceipt.published.docker.digest,
-    },
+  const writeAndCheck = (candidateOverrides) => {
+    fs.writeFileSync(receiptPath, JSON.stringify({
+      ...baseReceipt,
+      verifiedCandidate: {...baseReceipt.verifiedCandidate, ...candidateOverrides},
+    }));
+    return receiptVerdicts(tmpRoot).rows.every((r) => r.published);
   };
-  fs.writeFileSync(
-    path.join(tmpRoot, 'data/releases/v0.4.3.json'),
-    JSON.stringify(conflated),
-  );
-  const invalid = receiptVerdicts(tmpRoot);
-  assert.equal(invalid.rows.every((r) => r.published), false);
+  assert.equal(writeAndCheck({}), true);
+  assert.equal(writeAndCheck({dockerImageId: baseReceipt.published.docker.digest}), false);
+  assert.equal(writeAndCheck({npmTarballSha512: 'sha512-short=='}), false);
+  assert.equal(writeAndCheck({dockerImageId: 'sha256:not-a-hex-digest'}), false);
+  assert.equal(writeAndCheck({dockerRootFsDigest: 'sha256:short'}), false);
+  assert.equal(writeAndCheck({sha256sumsDigest: 'md5:bad'}), false);
   fs.rmSync(tmpRoot, {recursive: true, force: true});
 });

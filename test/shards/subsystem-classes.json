@@ -28,7 +28,7 @@
   "censusSize": 2920,
   "digest": "fnv1a32-c5d08d92",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-5f81a0cc",
+  "observationDigest": "fnv1a32-f124a826",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -31290,6 +31290,9 @@
         "scripts/npm-runtime-process.js",
         "scripts/npm-runtime-smoke-consumer.js",
         "src/public-api.js"
+      ],
+      "directories": [
+        "data"
       ]
     },
     "test/scripts/release-preflight.test.js": {

@@ -36,6 +36,7 @@ const ADMIN_STREAM_ERROR = 'admin stream error';
 const INSERT_COMMITTED_LABEL = 'INSERT committed';
 const INSERT_ROLLED_BACK_LABEL = 'INSERT rolled-back';
 const PROBE_STATE = Object.freeze({READY: 'ready', RETRY: 'retry'});
+const SETTLED_STATUS = Object.freeze({FULFILLED: 'fulfilled', REJECTED: 'rejected'});
 const LOG_SQL_SUBMITTING = 'Installed foreground SQL submitting';
 const LOG_SQL_RESULT = 'Installed foreground SQL result';
 const LOG_CLI_VERIFIED =
@@ -150,11 +151,10 @@ function handleAdminMessage(state, rawData) {
   const isReply = message.type === ADMIN_MESSAGE.QUERY_RESULT ||
     message.type === ADMIN_MESSAGE.ERROR;
   if (!isReply || state.pending.size === 0) return;
-  const key = message.queryId && state.pending.has(message.queryId) ?
-    message.queryId :
-    state.pending.keys().next().value;
+  const hasQueryId = message.queryId !== undefined && message.queryId !== null;
+  const key = hasQueryId ? message.queryId : state.pending.keys().next().value;
+  if (!state.pending.has(key)) return;
   const entry = state.pending.get(key);
-  if (!entry) return;
   state.pending.delete(key);
   entry.resolve(message);
 }
@@ -255,10 +255,12 @@ async function runForegroundWritesAndTx(adminPort, nodeId) {
     assertSqlOk(await client.query(SQL_COMMIT, commitSession), SQL_COMMIT);
 
     assertSqlOk(await client.query(SQL_BEGIN, rollbackSession), SQL_BEGIN);
-    assertSqlOk(await client.query(
+    const rolledBackInserted = await client.query(
       `INSERT INTO npm_smoke (id, value) VALUES (2, '${rolledBackValue}')`,
       rollbackSession,
-    ), INSERT_ROLLED_BACK_LABEL);
+    );
+    assertSqlOk(rolledBackInserted, INSERT_ROLLED_BACK_LABEL);
+    assert.equal(rolledBackInserted.affectedRows, 1);
     assertSqlOk(await client.query(SQL_ROLLBACK, rollbackSession), SQL_ROLLBACK);
   } finally {
     client.close();
@@ -369,7 +371,7 @@ async function verifyForegroundCli() {
       passNodeIdEnv: true, hostId: HOST_ID,
     });
     const seedUrl = `http://${LOOPBACK}:${active.seed.restPort}`;
-    [active.peer2, active.peer3] = await Promise.all([
+    const peerResults = await Promise.allSettled([
       startForegroundNode({
         dataDir: peer2DataDir, expectedNodeId: peer2NodeId,
         passNodeIdEnv: true, hostId: PEER2_HOST_ID, seedNodeAddress: seedUrl,
@@ -379,6 +381,10 @@ async function verifyForegroundCli() {
         passNodeIdEnv: true, hostId: PEER3_HOST_ID, seedNodeAddress: seedUrl,
       }),
     ]);
+    if (peerResults[0].status === SETTLED_STATUS.FULFILLED) active.peer2 = peerResults[0].value;
+    if (peerResults[1].status === SETTLED_STATUS.FULFILLED) active.peer3 = peerResults[1].value;
+    const failedPeer = peerResults.find((result) => result.status === SETTLED_STATUS.REJECTED);
+    if (failedPeer) throw failedPeer.reason;
     const expectedRows = await Promise.race([
       active.seed.earlyExit,
       runForegroundWritesAndTx(active.seed.adminPort, seedNodeId),

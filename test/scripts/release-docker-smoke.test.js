@@ -42,25 +42,39 @@ function makeInspectedImage(overrides = {}) {
   };
 }
 
+function handleNegativeControlRun(args, config) {
+  if (!args.includes('NODE_HOST_ID=docker-consumer-smoke-host-1')) {
+    if (config.missingHostResult) return config.missingHostResult;
+    const code = config.missingHostExit ?? 1;
+    return {
+      exitCode: code, status: code, signal: null, timedOut: false,
+      stdout: '', stderr: config.missingHostStderr ?? 'set NODE_HOST_ID',
+    };
+  }
+  if (args.includes('ADMIN_WS_HOST=0.0.0.0')) {
+    if (config.unoptedAdminResult) return config.unoptedAdminResult;
+    const code = config.unoptedAdminExit ?? 1;
+    return {
+      exitCode: code, status: code, signal: null, timedOut: false, stdout: '',
+      stderr: config.unoptedAdminStderr ?? 'External admin bind requires allowInsecureExternalBind=true',
+    };
+  }
+  return {exitCode: 1, stdout: '', stderr: `unexpected run: ${args.join(' ')}`};
+}
+
 function handleDockerRun(args, state, config) {
   if (args.includes('--version')) {
     return {exitCode: 0, stdout: config.versionOutput ?? `lagrange v${VERSION}\n`, stderr: ''};
   }
+  const name = args.includes('--name') ? args[args.indexOf('--name') + 1] : null;
   if (args[1] === '-d') {
-    const name = args[args.indexOf('--name') + 1];
     const volumeArg = args[args.indexOf('-v') + 1];
-    const volumeName = volumeArg.split(':')[0];
-    state.containers.set(name, volumeName);
+    state.containers.set(name, volumeArg.split(':')[0]);
     state.containerRuns += 1;
     return {exitCode: 0, stdout: `cid-${state.containerRuns}\n`, stderr: ''};
   }
-  if (!args.includes('NODE_HOST_ID=docker-consumer-smoke-host-1')) {
-    return {exitCode: config.missingHostExit ?? 1, stdout: '', stderr: 'NODE_HOST_ID required'};
-  }
-  if (args.includes('ADMIN_WS_HOST=0.0.0.0')) {
-    return {exitCode: config.unoptedAdminExit ?? 1, stdout: '', stderr: 'external bind refused'};
-  }
-  return {exitCode: 1, stdout: '', stderr: `unexpected run: ${args.join(' ')}`};
+  if (name) state.containers.set(name, 'neg-control');
+  return handleNegativeControlRun(args, config);
 }
 
 function handleDockerResource(set, args, leakFlag) {
@@ -269,12 +283,11 @@ describe('release-docker-smoke argument parsing and OCI metadata checks', () => 
       }), {image: LOCAL_IMAGE, version: VERSION, mode: MODE.LOCAL, platform: 'linux/amd64'}),
       /DATA_DIR=\/data/u,
     );
-    assert.throws(
-      () => verifyOciMetadata(makeInspectedImage({Id: MANIFEST_DIGEST}), {
-        image: REGISTRY_IMAGE, version: VERSION, mode: MODE.REGISTRY, platform: 'linux/amd64',
-      }),
-      /distinct from registry manifest digest/u,
-    );
+    const containerdMatch = verifyOciMetadata(makeInspectedImage({Id: MANIFEST_DIGEST}), {
+      image: REGISTRY_IMAGE, version: VERSION, mode: MODE.REGISTRY, platform: 'linux/amd64',
+    });
+    assert.equal(containerdMatch.registryManifestDigest, MANIFEST_DIGEST);
+    assert.equal(containerdMatch.imageIdDistinctFromManifestDigest, false);
   });
 
   it('builds safe default-CMD container run args with loopback-only ports and named /data volume', () => {
@@ -313,12 +326,48 @@ describe('release-docker-smoke qualification journey and negative controls', () 
     assert.equal(harness.state.containers.size, 0);
     assert.equal(harness.state.networks.size, 0);
     assert.equal(harness.state.volumes.size, 0);
+    const negHostRuns = harness.calls.filter(
+      (c) => c[0] === 'run' && c.some((tok) => tok.includes('-neg-host-')),
+    );
+    const negAdminRuns = harness.calls.filter(
+      (c) => c[0] === 'run' && c.some((tok) => tok.includes('-neg-admin-')),
+    );
+    assert.equal(negHostRuns.length, 1, 'missing-host negative control container is named');
+    assert.equal(negAdminRuns.length, 1, 'unopted-admin negative control container is named');
+    const rmCalls = harness.calls.filter((c) => c[0] === 'rm' && c[1] === '-f');
+    assert.ok(rmCalls.some((c) => c[2].includes('-neg-host-')), 'neg-host container cleaned');
+    assert.ok(rmCalls.some((c) => c[2].includes('-neg-admin-')), 'neg-admin container cleaned');
   });
 
   it('rejects negative controls and cleans up resources on mid-journey failures', async () => {
     const cases = [
       {label: 'missing NODE_HOST_ID accepted', cfg: {missingHostExit: 0}, code: OUTCOME.NEGATIVE_CONTROL_FAILED},
+      {
+        label: 'missing NODE_HOST_ID timed out (exitCode -1)',
+        cfg: {missingHostResult: {exitCode: -1, status: null, signal: 'SIGTERM', timedOut: true, stdout: '', stderr: 'NODE_HOST_ID'}},
+        code: OUTCOME.NEGATIVE_CONTROL_FAILED,
+      },
+      {
+        label: 'missing NODE_HOST_ID signal killed',
+        cfg: {missingHostResult: {exitCode: 137, status: null, signal: 'SIGKILL', timedOut: false, stdout: '', stderr: 'NODE_HOST_ID'}},
+        code: OUTCOME.NEGATIVE_CONTROL_FAILED,
+      },
+      {
+        label: 'missing NODE_HOST_ID unrelated stderr',
+        cfg: {missingHostStderr: 'unrelated crash'},
+        code: OUTCOME.NEGATIVE_CONTROL_FAILED,
+      },
       {label: 'unopted external admin bind accepted', cfg: {unoptedAdminExit: 0}, code: OUTCOME.NEGATIVE_CONTROL_FAILED},
+      {
+        label: 'unopted external admin bind timed out',
+        cfg: {unoptedAdminResult: {exitCode: -1, status: null, signal: 'SIGTERM', timedOut: true, stdout: '', stderr: 'allowInsecureExternalBind'}},
+        code: OUTCOME.NEGATIVE_CONTROL_FAILED,
+      },
+      {
+        label: 'unopted external admin bind unrelated stderr',
+        cfg: {unoptedAdminStderr: 'unrelated error'},
+        code: OUTCOME.NEGATIVE_CONTROL_FAILED,
+      },
       {label: 'host bind mount present', cfg: {injectBindMount: true}, code: OUTCOME.RUNTIME_FAILED},
       {label: 'early container exit', cfg: {earlyExitOnRun: 1}, code: OUTCOME.RUNTIME_FAILED},
       {label: 'health missing nodeId', cfg: {healthMissingNodeId: true}, code: OUTCOME.RUNTIME_FAILED},

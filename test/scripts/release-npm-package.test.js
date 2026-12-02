@@ -7,6 +7,9 @@ import {describe, it} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {
+  verifyConsumerNegativeControls,
+} from '../../scripts/npm-runtime-smoke.js';
+import {
   DRY_RUN_HOST_ID,
   RELEASE_OUTCOME,
   buildInstalledDryRunInvocation,
@@ -222,6 +225,19 @@ describe('workspace manifest and Dockerfile hardening (Q06/Q07/Q15)', () => {
       NPM_CONFIG_REGISTRY: 'https://override.invalid',
       npm_package_name: 'ambient',
       INIT_CWD: '/repo',
+      PARTITION_DEFAULT_REPLICA_COUNT: '1',
+      ADMIN_WS_HOST: '0.0.0.0',
+      ADMIN_ALLOW_INSECURE_EXTERNAL_BIND: 'true',
+      FORMATION_DECLARED_HOST_COUNT: '5',
+      REST_API_PORT: '9999',
+      NODE_ADDRESS: 'ambient:8080',
+      RAFT_ELECTION_TIMEOUT_MS: '500',
+      NPM_TOKEN: 'secret-token',
+      NODE_AUTH_TOKEN: 'secret-auth-token',
+      ADMIN_WS_PORT: '9998',
+      TRANSPORT_PORT: '9997',
+      PGPORT: '5432',
+      PGHOST: 'pg.ambient.local',
     });
     assert.equal(isolated.PATH, '/usr/bin');
     assert.equal(isolated.HOME, path.join('/tmp/isolated-root', 'home'));
@@ -232,9 +248,59 @@ describe('workspace manifest and Dockerfile hardening (Q06/Q07/Q15)', () => {
     for (const stripped of [
       'NODE_PATH', 'NODE_OPTIONS', 'NODE_ENV', 'NODE_HOST_ID', 'LAGRANGE_HOST_ID',
       'LAGRANGE_TEST_MODE', 'NPM_CONFIG_REGISTRY', 'npm_package_name', 'INIT_CWD',
+      'PARTITION_DEFAULT_REPLICA_COUNT', 'ADMIN_WS_HOST', 'ADMIN_ALLOW_INSECURE_EXTERNAL_BIND',
+      'FORMATION_DECLARED_HOST_COUNT', 'REST_API_PORT', 'NODE_ADDRESS', 'RAFT_ELECTION_TIMEOUT_MS',
+      'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'ADMIN_WS_PORT', 'TRANSPORT_PORT', 'PGPORT', 'PGHOST',
     ]) {
       assert.equal(stripped in isolated, false, `${stripped} must be stripped`);
     }
+  });
+
+  it('rejects timeout, signal kill, or unrelated error text in CLI negative controls', async (t) => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-neg-ctrl-'));
+    t.after(() => fs.rmSync(tmpRoot, {recursive: true, force: true}));
+    const baseOpts = {
+      lagrangeBin: '/consumer/node_modules/.bin/lagrange',
+      temporaryRoot: tmpRoot,
+      installDirectory: tmpRoot,
+      env: {PATH: '/usr/bin'},
+      dryRunArgs: ['--dry-run', '--data-dir', path.join(tmpRoot, 'data')],
+      hostId: DRY_RUN_HOST_ID,
+      createError: (msg) => new Error(msg),
+    };
+    const validRun = (_cmd, _args, opts) => (
+      opts.env.NODE_HOST_ID ?
+        {status: 1, signal: null, stdout: '', stderr: 'Data directory is not writable: ENOTDIR'} :
+        {status: 1, signal: null, stdout: '', stderr: 'set NODE_HOST_ID to continue'}
+    );
+    const ok = await verifyConsumerNegativeControls({...baseOpts, run: validRun});
+    assert.deepEqual(ok, {missingHostIdRefused: true, unwritableDataDirRefused: true});
+
+    await assert.rejects(
+      () => verifyConsumerNegativeControls({
+        ...baseOpts,
+        run: () => ({status: null, signal: 'SIGTERM', stdout: '', stderr: 'NODE_HOST_ID'}),
+      }),
+      /NODE_HOST_ID refusal/u,
+    );
+    await assert.rejects(
+      () => verifyConsumerNegativeControls({
+        ...baseOpts,
+        run: () => ({status: 1, signal: null, stdout: '', stderr: 'unrelated syntax error'}),
+      }),
+      /NODE_HOST_ID refusal/u,
+    );
+    await assert.rejects(
+      () => verifyConsumerNegativeControls({
+        ...baseOpts,
+        run: (_cmd, _args, opts) => (
+          opts.env.NODE_HOST_ID ?
+            {status: null, signal: 'SIGKILL', stdout: '', stderr: 'not writable'} :
+            {status: 1, signal: null, stdout: '', stderr: 'NODE_HOST_ID'}
+        ),
+      }),
+      /unwritable --data-dir refusal/u,
+    );
   });
 
   it('rejects missing packaged files, version/gitHead/integrity mismatches on candidate tarballs', async (t) => {

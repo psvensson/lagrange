@@ -19,8 +19,9 @@ const EXPECTED_USER = '10001:10001';
 const EXPECTED_DATA_DIR_ENV = 'DATA_DIR=/data';
 const LIMITS = Object.freeze({
   OUTPUT_MAX_BYTES: 16 * 1024 * 1024, COMMAND_TIMEOUT_MS: 120000, READINESS_TIMEOUT_MS: 90000,
-  READINESS_POLL_MS: 500, SQL_TIMEOUT_MS: 30000, STOP_GRACE_SECONDS: '15', LOG_TAIL_LINES: '60',
-  ARGV_OFFSET: 2, JSON_INDENT: 2, SUFFIX_LENGTH: 12, HTTP_OK: 200, HTTP_UNAVAILABLE: 503,
+  REFUSAL_TIMEOUT_MS: 30000, READINESS_POLL_MS: 500, SQL_TIMEOUT_MS: 30000,
+  STOP_GRACE_SECONDS: '15', LOG_TAIL_LINES: '60', ARGV_OFFSET: 2, JSON_INDENT: 2,
+  SUFFIX_LENGTH: 12, HTTP_OK: 200, HTTP_UNAVAILABLE: 503,
 });
 const CFG = Object.freeze({
   ERROR_NAME: 'DockerSmokeError', TEXT_ENCODING: 'utf8',
@@ -65,10 +66,10 @@ const MSG = Object.freeze({
   REV_BAD: '--revision must be a 40-character commit SHA',
   REG_PIN: 'registry mode requires digest-pinned image (repo@sha256:...)',
   ROOTFS_EMPTY: 'OCI image RootFS.Layers must be non-empty',
-  ID_DISTINCT: 'image Id must remain distinct from registry manifest digest',
-  NO_HOST_ID: 'container started without required NODE_HOST_ID',
-  UNOPTED_ADMIN:
-    'container allowed ADMIN_WS_HOST=0.0.0.0 without ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true',
+  TIMED_OUT_CODE: 'ETIMEDOUT', REFUSAL_HOST: 'NODE_HOST_ID',
+  REFUSAL_ADMIN: 'allowInsecureExternalBind',
+  NO_HOST_ID: 'container did not cleanly refuse missing NODE_HOST_ID',
+  UNOPTED_ADMIN: 'container did not cleanly refuse unopted ADMIN_WS_HOST=0.0.0.0',
   DOCKER_INSPECT: 'docker inspect', IMAGE_INSPECT: 'docker image inspect',
   NO_BIND_MOUNTS: 'container must not use host bind mounts',
   HANDSHAKE_TIMEOUT: 'admin stream handshake timed out',
@@ -102,6 +103,10 @@ const FLAG = Object.freeze({
 });
 const ADMIN_MSG = Object.freeze({
   QUERY: 'query', ERROR: 'error', INITIAL_STATE: 'cache_dump', QUERY_RESULT: 'query_result',
+});
+const RESOURCE_TAG = Object.freeze({
+  NET: 'net', VOLS: Object.freeze(['seed-vol', 'peer2-vol', 'peer3-vol']),
+  CTRS: Object.freeze(['seed-r1', 'peer2', 'peer3', 'seed-r2', 'neg-host', 'neg-admin']),
 });
 const SQL_STATEMENTS = Object.freeze({
   CREATE_TABLE: 'CREATE TABLE docker_smoke (id INTEGER PRIMARY KEY, label TEXT)', BEGIN: 'BEGIN',
@@ -157,7 +162,8 @@ function defaultRunDocker(args, options = {}) {
     timeout: options.timeoutMs || LIMITS.COMMAND_TIMEOUT_MS,
   });
   return {
-    exitCode: res.status === null ? -1 : res.status,
+    exitCode: res.status === null ? -1 : res.status, status: res.status,
+    signal: res.signal || null, timedOut: res.error?.code === MSG.TIMED_OUT_CODE,
     stdout: res.stdout || '', stderr: res.stderr || '',
   };
 }
@@ -248,13 +254,14 @@ function verifyOciMetadata(inspected, options) {
   const registryManifestDigest = resolveRegistryManifestDigest(
     options.image, options.mode, repoDigests,
   );
-  assertMetadata(!registryManifestDigest || registryManifestDigest !== imageId, MSG.ID_DISTINCT);
+  const imageIdDistinctFromManifestDigest =
+    !registryManifestDigest || registryManifestDigest !== imageId;
   return {
     imageId, rootFsDigest: computeRootFsDigest(layers), rootFsLayerCount: layers.length,
     platform: actualPlatform, user: config.User, dataDir: CFG.DATA_MOUNT,
     version: labels[OCI_LABEL.VERSION], revision: labels[OCI_LABEL.REVISION] || null,
     defaultCmd: Array.isArray(config.Cmd) ? config.Cmd : [],
-    repoDigests, registryManifestDigest, imageIdDistinctFromManifestDigest: true,
+    repoDigests, registryManifestDigest, imageIdDistinctFromManifestDigest,
   };
 }
 
@@ -267,17 +274,28 @@ function verifyImageVersionCli(runDocker, imageRef, version) {
   }
 }
 
-function verifyNegativeStartupControls(runDocker, imageRef) {
-  if (runDocker([DOCKER_ARG.RUN, DOCKER_ARG.RM, imageRef]).exitCode === 0) {
-    throw new DockerSmokeError(OUTCOME.NEGATIVE_CONTROL_FAILED, MSG.NO_HOST_ID);
+function isCleanNonZeroExit(result) {
+  return Boolean(result) && result.timedOut !== true && !result.signal &&
+    result.status !== null && result.exitCode > 0;
+}
+
+function assertStartupRefused(result, expectedText, failureMsg) {
+  const output = `${result?.stdout || ''}${HASH_SPEC.NEWLINE}${result?.stderr || ''}`;
+  if (!isCleanNonZeroExit(result) || !output.includes(expectedText)) {
+    throw new DockerSmokeError(OUTCOME.NEGATIVE_CONTROL_FAILED,
+      `${failureMsg} (exit=${result?.exitCode}): ${output}`);
   }
+}
+
+function verifyNegativeStartupControls(runDocker, imageRef, negHostName, negAdminName) {
+  const runOpts = {timeoutMs: LIMITS.REFUSAL_TIMEOUT_MS};
+  const hostResult = runDocker([DOCKER_ARG.RUN, DOCKER_ARG.NAME, negHostName, imageRef], runOpts);
+  assertStartupRefused(hostResult, MSG.REFUSAL_HOST, MSG.NO_HOST_ID);
   const adminArgs = [
-    DOCKER_ARG.RUN, DOCKER_ARG.RM, DOCKER_ARG.ENV, `NODE_HOST_ID=${CLUSTER.HOST_1}`,
+    DOCKER_ARG.RUN, DOCKER_ARG.NAME, negAdminName, DOCKER_ARG.ENV, `NODE_HOST_ID=${CLUSTER.HOST_1}`,
     DOCKER_ARG.ENV, DOCKER_ARG.ENV_ADMIN_ALL, imageRef,
   ];
-  if (runDocker(adminArgs).exitCode === 0) {
-    throw new DockerSmokeError(OUTCOME.NEGATIVE_CONTROL_FAILED, MSG.UNOPTED_ADMIN);
-  }
+  assertStartupRefused(runDocker(adminArgs, runOpts), MSG.REFUSAL_ADMIN, MSG.UNOPTED_ADMIN);
   return {missingHostIdRefused: true, unoptedExternalAdminBindRefused: true};
 }
 
@@ -425,10 +443,10 @@ function handleAdminSocketMessage(state, rawData) {
   }
   const isResponse = message.type === ADMIN_MSG.QUERY_RESULT || message.type === ADMIN_MSG.ERROR;
   if (!isResponse || state.pending.size === 0) return;
-  const key = message.queryId && state.pending.has(message.queryId) ?
-    message.queryId : state.pending.keys().next().value;
+  const hasQueryId = message.queryId !== undefined && message.queryId !== null;
+  const key = hasQueryId ? message.queryId : state.pending.keys().next().value;
+  if (!state.pending.has(key)) return;
   const entry = state.pending.get(key);
-  if (!entry) return;
   state.pending.delete(key);
   entry.resolve(message);
 }
@@ -448,14 +466,10 @@ function runQueryOnSocket(socket, state, sql, sessionQueryId) {
       state.pending.delete(sessionQueryId);
       rejectQuery(new DockerSmokeError(OUTCOME.SQL_FAILED, `SQL query timed out: ${sql}`));
     }, LIMITS.SQL_TIMEOUT_MS);
-    state.pending.set(sessionQueryId, {
-      resolve: (msg) => {
-        clearTimeout(timer); resolveQuery(msg);
-      },
-      reject: (err) => {
-        clearTimeout(timer); rejectQuery(err);
-      },
-    });
+    const settle = (fn) => (val) => {
+      clearTimeout(timer); fn(val);
+    };
+    state.pending.set(sessionQueryId, {resolve: settle(resolveQuery), reject: settle(rejectQuery)});
     socket.send(JSON.stringify({type: ADMIN_MSG.QUERY, queryId: sessionQueryId, sql}));
   });
 }
@@ -467,30 +481,25 @@ function createAdminWebSocketSession(adminPort, expectedNodeId) {
     resolveReady: null, rejectReady: null, pending: new Map(),
   };
   const readyPromise = new Promise((resolveReady, rejectReady) => {
-    state.resolveReady = resolveReady;
-    state.rejectReady = rejectReady;
+    Object.assign(state, {resolveReady, rejectReady});
     state.readyTimer = setTimeout(() => rejectReady(
       new DockerSmokeError(OUTCOME.SQL_FAILED, MSG.HANDSHAKE_TIMEOUT),
     ), LIMITS.SQL_TIMEOUT_MS);
-    socket.onerror = (event) => rejectActiveSocketOperation(
-      state, new DockerSmokeError(
-        OUTCOME.SQL_FAILED, `WS error: ${event.message || HASH_SPEC.UNKNOWN}`,
-      ),
+    socket.onerror = (e) => rejectActiveSocketOperation(
+      state, new DockerSmokeError(OUTCOME.SQL_FAILED, `WS error: ${e.message || HASH_SPEC.UNKNOWN}`),
     );
-    socket.onclose = (event) => rejectActiveSocketOperation(
-      state, new DockerSmokeError(OUTCOME.SQL_FAILED, `WS closed: ${event.code} ${event.reason}`),
+    socket.onclose = (e) => rejectActiveSocketOperation(
+      state, new DockerSmokeError(OUTCOME.SQL_FAILED, `WS closed: ${e.code} ${e.reason}`),
     );
     socket.onmessage = ({data}) => handleAdminSocketMessage(state, data);
   });
   return {
     waitReady: () => readyPromise,
-    query: async (sql, sessionQueryId = randomUUID()) => {
-      await readyPromise;
-      return runQueryOnSocket(socket, state, sql, sessionQueryId);
+    query: async (sql, id = randomUUID()) => {
+      await readyPromise; return runQueryOnSocket(socket, state, sql, id);
     },
     close: () => {
-      socket.onclose = socket.onerror = null;
-      socket.close();
+      socket.onclose = socket.onerror = null; socket.close();
     },
   };
 }
@@ -529,8 +538,9 @@ async function runWriteAndTransactionJourney(adminPort, nodeId, runToken, sqlSes
     assert.equal(inserted.affectedRows, 1);
     await execSql(writer, SQL_STATEMENTS.COMMIT, commitSession);
     await execSql(writer, SQL_STATEMENTS.BEGIN, rollbackSession);
-    await execSql(writer,
+    const rolledBack = await execSql(writer,
       `INSERT INTO docker_smoke (id, label) VALUES (2, 'rolled-back-${runToken}')`, rollbackSession);
+    assert.equal(rolledBack.affectedRows, 1);
     await execSql(writer, SQL_STATEMENTS.ROLLBACK, rollbackSession);
   } finally {
     writer.close();
@@ -653,8 +663,10 @@ async function startClusterPeers({
 async function executeContainerJourney({
   options, resources, runToken, runDocker, fetchFn, sqlSessionFactory, sleepFn, readinessTimeoutMs,
 }) {
+  const [seedRun1Name, , , seedRun2Name, negHostName, negAdminName] = resources.containers;
+  const startupNegativeControls = verifyNegativeStartupControls(
+    runDocker, options.image, negHostName, negAdminName);
   createIsolatedResources(runDocker, resources);
-  const [seedRun1Name, , , seedRun2Name] = resources.containers;
   const [seedVolume] = resources.volumes;
   const seedBase = {
     networkName: resources.networkName, networkAlias: CLUSTER.SEED_ALIAS, volumeName: seedVolume,
@@ -688,7 +700,7 @@ async function executeContainerJourney({
     errorCode: OUTCOME.RESTART_FAILED, label: MSG.RESTART_DATA_LOSS,
   });
   stopAndRemoveContainer(runDocker, seedRun2Name);
-  return seedRun1.nodeId;
+  return {persistedNodeId: seedRun1.nodeId, startupNegativeControls};
 }
 
 function resolveQualificationDeps(deps) {
@@ -701,11 +713,9 @@ function resolveQualificationDeps(deps) {
 }
 
 async function runJourneyWithCleanup(context, resources) {
-  let primaryError = null;
-  let cleanupError = null;
-  let persistedNodeId = null;
+  let [primaryError, cleanupError, journeyResult] = [null, null, null];
   try {
-    persistedNodeId = await executeContainerJourney(context);
+    journeyResult = await executeContainerJourney(context);
   } catch (error) {
     primaryError = error;
   } finally {
@@ -720,7 +730,7 @@ async function runJourneyWithCleanup(context, resources) {
   }
   if (primaryError) throw primaryError;
   if (cleanupError) throw cleanupError;
-  return persistedNodeId;
+  return journeyResult;
 }
 
 function buildQualificationReceipt({
@@ -742,16 +752,11 @@ function buildQualificationReceipt({
 }
 
 function buildSmokeResources(runToken) {
+  const tag = (kind) => `lagrange-docker-smoke-${kind}-${runToken}`;
   return {
-    networkName: `lagrange-docker-smoke-net-${runToken}`,
-    volumes: [
-      `lagrange-docker-smoke-seed-vol-${runToken}`, `lagrange-docker-smoke-peer2-vol-${runToken}`,
-      `lagrange-docker-smoke-peer3-vol-${runToken}`,
-    ],
-    containers: [
-      `lagrange-docker-smoke-seed-r1-${runToken}`, `lagrange-docker-smoke-peer2-${runToken}`,
-      `lagrange-docker-smoke-peer3-${runToken}`, `lagrange-docker-smoke-seed-r2-${runToken}`,
-    ],
+    networkName: tag(RESOURCE_TAG.NET),
+    volumes: RESOURCE_TAG.VOLS.map(tag),
+    containers: RESOURCE_TAG.CTRS.map(tag),
   };
 }
 
@@ -764,11 +769,9 @@ async function qualifyDockerImage(options, deps = {}) {
   const inspected = parseSingleInspectJson(inspectRaw, MSG.IMAGE_INSPECT, OUTCOME.METADATA_FAILED);
   const artifactIdentity = verifyOciMetadata(inspected, options);
   verifyImageVersionCli(resolvedDeps.runDocker, options.image, options.version);
-  const startupNegativeControls = verifyNegativeStartupControls(
-    resolvedDeps.runDocker, options.image);
   const runToken = randomUUID().replace(/-/gu, '').slice(0, LIMITS.SUFFIX_LENGTH);
   const resources = buildSmokeResources(runToken);
-  const persistedNodeId = await runJourneyWithCleanup(
+  const {persistedNodeId, startupNegativeControls} = await runJourneyWithCleanup(
     {options, resources, runToken, ...resolvedDeps}, resources);
   return buildQualificationReceipt({
     options, artifactIdentity, persistedNodeId, startupNegativeControls,
@@ -790,7 +793,6 @@ if (isMainModule) {
 }
 
 export {
-  DOCKER_COMMAND, DockerSmokeError, EXPECTED_DATA_DIR_ENV, EXPECTED_USER,
-  MODE, OUTCOME, buildContainerRunArgs, parseDockerSmokeArgs,
-  qualifyDockerImage, verifyOciMetadata,
+  DockerSmokeError, EXPECTED_DATA_DIR_ENV, EXPECTED_USER, MODE, OUTCOME,
+  buildContainerRunArgs, parseDockerSmokeArgs, qualifyDockerImage, verifyOciMetadata,
 };

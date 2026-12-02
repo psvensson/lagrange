@@ -74,7 +74,7 @@ function failing(result) {
   return result.checks.filter((check) => !check.ok).map((check) => check.id);
 }
 
-test('all five facts green is READY with the exact tag commands', (t) => {
+test('all six facts green is READY with the exact tag commands', (t) => {
   const result = evaluateReleasePreflight(facts());
   t.equal(result.ok, true);
   t.same(failing(result), []);
