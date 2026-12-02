@@ -2,7 +2,9 @@ import {
   SCENARIO_B_ID,
   assertScenarioBProductRequestClean,
   buildScenarioBWorkloadPlan,
+  createStreamingScenarioBV3Dataset,
   generateScenarioBRiskDataset as buildScenarioBDataset,
+  isScenarioBV3ProfileId,
   toScenarioBProductRequestPayload,
 } from './scenario-b-risk-dataset.js';
 import {
@@ -47,7 +49,81 @@ export const SCENARIO_B_TIDB_MODE = objectFreeze({
   SQL_PUSHDOWN: 'tidb-sql-pushdown',
   TIKV_COPROCESSOR: 'tikv-coprocessor-reducer',
   TIFLASH_MPP: 'tiflash-mpp-reducer',
+  BATCHED_LEVEL_PUSHDOWN_V2: 'tidb-batched-level-pushdown-v2',
 });
+
+export const SCENARIO_B_SQL_COMPARATOR_STRATEGY = objectFreeze({
+  LAGRANGE_COLOCATED_WASM_V2: 'lagrange-colocated-wasm-v2',
+  PG_PLPGSQL_V2_SINGLE_RTT: 'pg-plpgsql-v2-single-rtt',
+  TIDB_BATCHED_LEVEL_PUSHDOWN_V2: 'tidb-batched-level-pushdown-v2',
+});
+
+export const SCENARIO_B_COMPARATOR_STRATEGY_METADATA = objectFreeze({
+  [SCENARIO_B_SQL_COMPARATOR_STRATEGY.LAGRANGE_COLOCATED_WASM_V2]: objectFreeze({
+    engineFamilies: objectFreeze(['lagrange']),
+    executionModel: 'partition-colocated-call-cell-nesting',
+    externalRoundTripsModel: 'single-http-ingress-rtt',
+    maxDecisionPayloadBytes: 1024,
+    payloadChecksumVerified: true,
+    preservesExactOracleSemantics: true,
+    strategyId: SCENARIO_B_SQL_COMPARATOR_STRATEGY.LAGRANGE_COLOCATED_WASM_V2,
+    supportsOrganicSplitThresholdDdl: true,
+    supportsV3RealizedProfiles: true,
+  }),
+  [SCENARIO_B_SQL_COMPARATOR_STRATEGY.PG_PLPGSQL_V2_SINGLE_RTT]: objectFreeze({
+    engineFamilies: objectFreeze(['postgresql', 'citus', 'yugabytedb']),
+    executionModel: 'server-side-plpgsql-bounded-dfs',
+    externalRoundTripsModel: 'single-sql-rtt',
+    maxDecisionPayloadBytes: 1024,
+    payloadChecksumVerified: true,
+    preservesExactOracleSemantics: true,
+    procedureName: 'scenario_b_v2_evaluate_risk_decision',
+    requiresCompositeIndexes: true,
+    strategyId: SCENARIO_B_SQL_COMPARATOR_STRATEGY.PG_PLPGSQL_V2_SINGLE_RTT,
+    supportsV3RealizedProfiles: true,
+  }),
+  [SCENARIO_B_SQL_COMPARATOR_STRATEGY.TIDB_BATCHED_LEVEL_PUSHDOWN_V2]: objectFreeze({
+    engineFamilies: objectFreeze(['tidb-tikv']),
+    executionModel: 'batched-level-frontier-in-list-pushdown',
+    externalRoundTripsModel: 'one-batched-wave-per-graph-depth-level',
+    maxDecisionPayloadBytes: 1024,
+    payloadChecksumVerified: true,
+    preservesExactOracleSemantics: true,
+    queryPattern: 'WHERE <entity_col> IN (...) ORDER BY <entity_col> ASC, event_id ASC',
+    requiresCompositeIndexes: true,
+    strategyId: SCENARIO_B_SQL_COMPARATOR_STRATEGY.TIDB_BATCHED_LEVEL_PUSHDOWN_V2,
+    supportsMultiRegionPreSplit: true,
+    supportsV3RealizedProfiles: true,
+  }),
+});
+
+export function getScenarioBComparatorStrategyMetadata(strategyId) {
+  if (typeof strategyId !== 'string' || !Object.hasOwn(SCENARIO_B_COMPARATOR_STRATEGY_METADATA, strategyId)) {
+    throw new Error(`Unknown Scenario B comparator strategy: ${strategyId}`);
+  }
+  return SCENARIO_B_COMPARATOR_STRATEGY_METADATA[strategyId];
+}
+
+export function resolveScenarioBComparatorStrategyForTarget(targetId) {
+  if (targetId === 'lagrange' || targetId === 'lagrange-5node-rf3' ||
+      targetId === 'lagrange-7node-rf3') {
+    return SCENARIO_B_COMPARATOR_STRATEGY_METADATA[
+      SCENARIO_B_SQL_COMPARATOR_STRATEGY.LAGRANGE_COLOCATED_WASM_V2
+    ];
+  }
+  if (targetId === 'tidb-tikv') {
+    return SCENARIO_B_COMPARATOR_STRATEGY_METADATA[
+      SCENARIO_B_SQL_COMPARATOR_STRATEGY.TIDB_BATCHED_LEVEL_PUSHDOWN_V2
+    ];
+  }
+  if (targetId === 'pg-plpgsql-single-primary' || targetId === 'pg-plpgsql-sync-ha-rf3' ||
+      targetId === 'citus-distributed-function' || targetId === 'yugabytedb-stored-proc') {
+    return SCENARIO_B_COMPARATOR_STRATEGY_METADATA[
+      SCENARIO_B_SQL_COMPARATOR_STRATEGY.PG_PLPGSQL_V2_SINGLE_RTT
+    ];
+  }
+  return null;
+}
 
 export const SCENARIO_B_LAGRANGE_SERVICES = objectFreeze([
   'account-risk', 'merchant-risk', 'device-risk', 'related-account-risk',
@@ -85,6 +161,7 @@ export function executeTiDbScenarioBDecision(
   const oracle = evaluateScenarioBRequestOracle(dataset, request);
   let mult = 1.8;
   if (mode === SCENARIO_B_TIDB_MODE.TIKV_COPROCESSOR) mult = 1;
+  else if (mode === SCENARIO_B_TIDB_MODE.BATCHED_LEVEL_PUSHDOWN_V2) mult = 1.15;
   else if (mode === SCENARIO_B_TIDB_MODE.SQL_PUSHDOWN) mult = 1.5;
   const remoteEdgeBytes = Math.round(oracle.stages.length * 192 * mult);
   const timingSource = checkObservedTiming(options) ? 'observed' : 'deterministic-contract-model';
@@ -682,10 +759,17 @@ function finalizeMeasuredComparisonReport({
   });
 }
 
+function resolveDefaultDatasetForProfile(profile, seed) {
+  if (isScenarioBV3ProfileId(profile)) {
+    return createStreamingScenarioBV3Dataset({profileId: profile, seed});
+  }
+  return buildScenarioBDataset({profileId: profile, profile, seed});
+}
+
 function prepareObservedComparisonContext(options = {}) {
   const profile = options.profile || options.profileId || 'risk';
   const seed = resolveNumberOrDefault(options.seed, 0x5ce0b001);
-  const dataset = options.dataset || buildScenarioBDataset({profileId: profile, profile, seed});
+  const dataset = options.dataset || resolveDefaultDatasetForProfile(profile, seed);
   const rawPlan = options.workloadPlan || buildScenarioBWorkloadPlan({dataset, seed});
   const {warmup, measureReqs} = resolveObservedRequests(options, rawPlan);
   verifyWarmupAndMeasurementDisjoint(warmup, measureReqs);

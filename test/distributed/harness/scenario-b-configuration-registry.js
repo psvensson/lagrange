@@ -781,6 +781,37 @@ function isKnownScenarioBEngineSystem(system) {
   ));
 }
 
+const SCENARIO_B_REALIZED_PROFILE_TOPOLOGY_BINDINGS = objectFreeze({
+  'b0-lab-partitioned-v3': objectFreeze({
+    applicationPartitions: 16,
+    defaultLagrangeTargetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+    isPrimaryB1Profile: false,
+    profileId: 'b0-lab-partitioned-v3',
+    profileRole: 'lab-diagnostic-partitioned',
+    replicationFactor: 3,
+    requiresStreamingLoader: true,
+    targetClusterNodeCount: 3,
+    targetLogicalDatasetBytes: 47448064,
+  }),
+  'b1-primary-v3': objectFreeze({
+    applicationPartitions: 48,
+    defaultLagrangeTargetId: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
+    isPrimaryB1Profile: true,
+    profileId: 'b1-primary-v3',
+    profileRole: 'primary-b1-realized',
+    replicationFactor: 3,
+    requiresStreamingLoader: true,
+    targetClusterNodeCount: 7,
+    targetLogicalDatasetBytes: 1073741824,
+  }),
+});
+
+function getScenarioBRealizedProfileBinding(profileId) {
+  const key = typeof profileId === 'string' ? stringTrim(profileId) : '';
+  return Object.hasOwn(SCENARIO_B_REALIZED_PROFILE_TOPOLOGY_BINDINGS, key) ?
+    SCENARIO_B_REALIZED_PROFILE_TOPOLOGY_BINDINGS[key] : null;
+}
+
 export {
   ALL_SCENARIO_B_TARGET_IDS,
   SCENARIO_B_ALL_REGISTERED_CONFIGURATIONS,
@@ -788,9 +819,11 @@ export {
   SCENARIO_B_ENGINE_FAMILY,
   SCENARIO_B_EXECUTION_MODE,
   SCENARIO_B_PROTOCOL_FAMILY,
+  SCENARIO_B_REALIZED_PROFILE_TOPOLOGY_BINDINGS,
   SCENARIO_B_SCALEOUT_CONFIGURATIONS,
   SCENARIO_B_TARGET_ID,
   getScenarioBConfiguration,
+  getScenarioBRealizedProfileBinding,
   isKnownScenarioBEngineSystem,
   isKnownScenarioBTargetId,
   listScenarioBConfigurations,
