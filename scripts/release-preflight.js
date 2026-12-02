@@ -1,9 +1,9 @@
 /**
  * Pre-tag release preflight (`npm run release:preflight`).
  *
- *   node scripts/release-preflight.js [--json] [--remote <name>]
+ *   node scripts/release-preflight.js [--json] [--remote <name>] [--offline]
  *
- * The whole release exit, as five facts about the current checkout, none of
+ * The whole release exit, as six facts about the current checkout, none of
  * which this script changes:
  *   1. the release content is clean (porcelain status outside solve/);
  *   2. HEAD is on <remote>/main history after a fetch (the remote may have
@@ -11,21 +11,25 @@
  *   3. the durable release-full-v1 proof authority says this SHA is proven -
  *      by its own receipt, or by the receipt of a commit with the same
  *      release content identity (scripts/release-proof-identity.js);
- *   4. every version literal (package.json, package-lock.json, CLI,
- *      entrypoint, Helm chart version and appVersion) agrees and the
- *      changelog carries a non-empty section for that version;
- *   5. no local or remote tag exists for the version yet.
+ *   4. every version literal (package.json, package-lock.json top-level and
+ *      root package, CLI, entrypoint, Helm chart version and appVersion)
+ *      agrees and the changelog carries a non-empty section for that version;
+ *   5. no local or remote tag exists for the version yet;
+ *   6. the target version is not yet published on the public npm registry
+ *      (unless `--offline` is passed, which fails closed without querying npm).
  * It prints the two commands that perform the release (an annotated tag and
  * its push, which starts the release.yml workflow: the only artifact
  * publisher) and never runs them. Everything after the tag consumes the same
  * immutable proof receipt; the application proof is not re-run.
  */
 
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 import {CLI_VERSION} from '../src/cli/cli-constants.js';
+import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 import {execGit} from './checks/git-invocation.js';
 import {ENTRYPOINT_VERSION} from '../src/constants/entrypoint.js';
 import {
@@ -70,8 +74,34 @@ const VERSION_ABSENT = '';
 const JSON_INDENT = 2;
 const OK_MARK = 'ok  ';
 const FAIL_MARK = 'FAIL';
+const PLATFORM_WIN32 = 'win32';
+const NPM_BIN = Object.freeze({WIN32: 'npm.cmd', POSIX: 'npm'});
+const NPM_COMMAND = process.platform === PLATFORM_WIN32 ? NPM_BIN.WIN32 : NPM_BIN.POSIX;
+const NPM_VIEW_SUBCOMMAND = 'view';
+const NPM_VIEW_FIELD = 'versions';
+const NPM_VIEW_JSON_FLAG = '--json';
+const NPM_REGISTRY_FLAG = '--registry';
+const NPM_PUBLIC_REGISTRY = 'https://registry.npmjs.org/';
+const NPM_VIEW_STDIO = Object.freeze(['ignore', 'pipe', 'pipe']);
+const NPM_OFFLINE_REASON = 'offline mode requested; npm registry not queried';
+const NPM_VIEW_FAILED_MSG = 'npm view failed';
+const NPM_VIEW_TIMEOUT_MS = 30000;
+const NPM_PROBE_SUBJECT = 'npm version availability check';
+const DEFAULT_PACKAGE_NAME = 'lagrange-server';
+const UNKNOWN_NPM_STATE = 'npm availability not checked';
 
-const ARG = Object.freeze({JSON: '--json', REMOTE: '--remote'});
+const ARG = Object.freeze({
+  JSON: '--json',
+  REMOTE: '--remote',
+  OFFLINE: '--offline',
+});
+
+const NPM_AVAILABILITY = Object.freeze({
+  AVAILABLE: 'available',
+  ALREADY_PUBLISHED: 'already_published',
+  UNAVAILABLE: 'unavailable',
+  OFFLINE_UNVERIFIED: 'offline_unverified',
+});
 
 const CHECK = Object.freeze({
   CLEAN_TREE: 'clean_release_content',
@@ -79,13 +109,16 @@ const CHECK = Object.freeze({
   RELEASE_PROOF: 'durable_release_proof_for_exact_sha',
   VERSIONS_AGREE: 'versions_and_changelog_agree',
   TAG_ABSENT: 'tag_absent',
+  NPM_VERSION_AVAILABLE: 'npm_version_available',
 });
 
 function parseArguments(argv) {
-  const options = {json: false, remote: DEFAULT_REMOTE};
+  const options = {json: false, remote: DEFAULT_REMOTE, offline: false};
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] === ARG.JSON) {
       options.json = true;
+    } else if (argv[index] === ARG.OFFLINE) {
+      options.offline = true;
     } else if (argv[index] === ARG.REMOTE) {
       options.remote = argv[index + 1] || DEFAULT_REMOTE;
       index += 1;
@@ -125,6 +158,46 @@ function defaultProofResolver({proofId, sha, remote, root}) {
   return resolveProof({proofId, sha, remote, cwd: root});
 }
 
+function parseNpmVersionsJson(stdout) {
+  const parsed = JSON.parse(stdout);
+  if (Array.isArray(parsed)) return parsed.map(String);
+  return parsed ? [String(parsed)] : [];
+}
+
+function queryNpmPublishedVersions(packageName) {
+  const stdout = execFileSync(
+    NPM_COMMAND,
+    [
+      NPM_VIEW_SUBCOMMAND, packageName, NPM_VIEW_FIELD,
+      NPM_VIEW_JSON_FLAG, NPM_REGISTRY_FLAG, NPM_PUBLIC_REGISTRY,
+    ],
+    {encoding: TEXT_ENCODING, timeout: NPM_VIEW_TIMEOUT_MS, stdio: [...NPM_VIEW_STDIO]},
+  );
+  return parseNpmVersionsJson(stdout);
+}
+
+function defaultNpmVersionChecker({packageName, version, offline = false}) {
+  if (offline) {
+    return {
+      outcome: NPM_AVAILABILITY.OFFLINE_UNVERIFIED,
+      packageName,
+      version,
+      because: NPM_OFFLINE_REASON,
+    };
+  }
+  refuseUnderProbe(NPM_PROBE_SUBJECT);
+  try {
+    const versions = queryNpmPublishedVersions(packageName);
+    const alreadyPublished = versions.includes(version);
+    return alreadyPublished ?
+      {outcome: NPM_AVAILABILITY.ALREADY_PUBLISHED, packageName, version} :
+      {outcome: NPM_AVAILABILITY.AVAILABLE, packageName, version, existingCount: versions.length};
+  } catch (error) {
+    const detail = String(error?.stderr || error?.message || NPM_VIEW_FAILED_MSG).trim();
+    return {outcome: NPM_AVAILABILITY.UNAVAILABLE, packageName, version, because: detail};
+  }
+}
+
 const OVERVIEW_TEMPLATE = 'docs/dockerhub-overview.md';
 
 function changelogSectionState(changelogText, version, root = null) {
@@ -148,27 +221,49 @@ function changelogSectionState(changelogText, version, root = null) {
  * @param {Object} options
  * @return {Object}
  */
-function gatherReleaseFacts({
-  root = REPO_ROOT,
-  remote = DEFAULT_REMOTE,
-  git = gitViaChild(root),
-  proofResolver = defaultProofResolver,
-  sourceVersions = {cli: CLI_VERSION, entrypoint: ENTRYPOINT_VERSION},
-} = {}) {
+function readReleaseManifests(root, sourceVersions) {
   const packageJson = readJson(root, PACKAGE_JSON);
   const packageLock = readJson(root, PACKAGE_LOCK);
   const chartText = readText(root, CHART_YAML);
+  const packageName = String(packageJson.name || DEFAULT_PACKAGE_NAME);
   const version = String(packageJson.version || VERSION_ABSENT);
-  const tag = `${TAG_PREFIX}${version}`;
-  const repository = resolveRepository(packageJson);
+  const rootLockVersion = packageLock.packages && packageLock.packages[''] ?
+    packageLock.packages[''].version :
+    VERSION_ABSENT;
+  return {
+    packageName,
+    version,
+    tag: `${TAG_PREFIX}${version}`,
+    repository: resolveRepository(packageJson),
+    versionSources: {
+      packageJson: version,
+      packageLock: String(packageLock.version || VERSION_ABSENT),
+      packageLockRoot: String(rootLockVersion || VERSION_ABSENT),
+      cli: sourceVersions.cli,
+      entrypoint: sourceVersions.entrypoint,
+      chart: readChartVersion(chartText, CHART_VERSION_PATTERN),
+      chartApp: readChartVersion(chartText, CHART_APP_VERSION_PATTERN),
+    },
+    changelog: changelogSectionState(readText(root, CHANGELOG), version, root),
+  };
+}
+
+function gatherReleaseFacts({
+  root = REPO_ROOT,
+  remote = DEFAULT_REMOTE,
+  offline = false,
+  git = gitViaChild(root),
+  proofResolver = defaultProofResolver,
+  npmVersionChecker = defaultNpmVersionChecker,
+  sourceVersions = {cli: CLI_VERSION, entrypoint: ENTRYPOINT_VERSION},
+} = {}) {
+  const manifests = readReleaseManifests(root, sourceVersions);
   git([...GIT_FETCH_ARGS, remote]);
   const headSha = git([GIT_REV_PARSE, GIT_HEAD_REF]);
   const remoteMainSha = git([GIT_REV_PARSE, `${remote}/${MAIN_BRANCH}`]);
   return {
-    version,
-    tag,
+    ...manifests,
     remote,
-    repository,
     headSha,
     remoteMainSha,
     // The proof is over a tree, not a branch position: the SHA that gets
@@ -184,19 +279,15 @@ function gatherReleaseFacts({
       remote,
       root,
     }),
-    versionSources: {
-      packageJson: version,
-      packageLock: String(packageLock.version || VERSION_ABSENT),
-      cli: sourceVersions.cli,
-      entrypoint: sourceVersions.entrypoint,
-      chart: readChartVersion(chartText, CHART_VERSION_PATTERN),
-      chartApp: readChartVersion(chartText, CHART_APP_VERSION_PATTERN),
-    },
-    changelog: changelogSectionState(readText(root, CHANGELOG), version, root),
-    localTags: git([...GIT_TAG_LIST_ARGS, tag])
+    localTags: git([...GIT_TAG_LIST_ARGS, manifests.tag])
       .split(LINE_SEPARATOR).filter(Boolean),
-    remoteTagLines: git([...GIT_LS_REMOTE_TAGS_ARGS, remote, `refs/tags/${tag}`])
+    remoteTagLines: git([...GIT_LS_REMOTE_TAGS_ARGS, remote, `refs/tags/${manifests.tag}`])
       .split(LINE_SEPARATOR).filter(Boolean),
+    npmAvailability: npmVersionChecker({
+      packageName: manifests.packageName,
+      version: manifests.version,
+      offline,
+    }),
   };
 }
 
@@ -217,69 +308,105 @@ function proofDetail(proof, headSha) {
     `${proof?.because || UNKNOWN_PROOF_STATE}`;
 }
 
+function npmAvailabilityDetail(availability, version) {
+  const outcome = availability ? availability.outcome : '';
+  const pkg = availability && availability.packageName ?
+    availability.packageName :
+    DEFAULT_PACKAGE_NAME;
+  if (outcome === NPM_AVAILABILITY.AVAILABLE) {
+    return `${pkg}@${version} is not yet published on npm`;
+  }
+  if (outcome === NPM_AVAILABILITY.ALREADY_PUBLISHED) {
+    return `${pkg}@${version} is already published on npm`;
+  }
+  if (outcome === NPM_AVAILABILITY.OFFLINE_UNVERIFIED) {
+    return `${pkg}@${version} unverified: ${availability.because}`;
+  }
+  const because = availability && availability.because ? availability.because : UNKNOWN_NPM_STATE;
+  return `npm availability unavailable: ${because}`;
+}
+
+function buildVersionCheck(facts) {
+  const disagreements = versionDisagreements(facts);
+  return {
+    id: CHECK.VERSIONS_AGREE,
+    ok: disagreements.length === 0 && facts.changelog.present,
+    detail: [
+      disagreements.length === 0 ?
+        `all version literals read ${facts.version}` :
+        `disagree with ${facts.version}: ${disagreements.join(', ')}`,
+      facts.changelog.present ?
+        `changelog section [${facts.version}] present` :
+        facts.changelog.problem,
+    ].join('; '),
+  };
+}
+
+function buildHeadHistoryCheck(facts) {
+  let detail;
+  if (facts.headSha === facts.remoteMainSha) {
+    detail = `HEAD ${facts.headSha} is ${facts.remote}/${MAIN_BRANCH}`;
+  } else if (facts.headMergeBaseWithRemoteMain === facts.headSha) {
+    detail = `HEAD ${facts.headSha} is on ${facts.remote}/${MAIN_BRANCH} ` +
+      `history (remote head ${facts.remoteMainSha} has moved past it)`;
+  } else {
+    detail = `HEAD ${facts.headSha} is not on ${facts.remote}/${MAIN_BRANCH} ` +
+      `history (remote head ${facts.remoteMainSha})`;
+  }
+  return {
+    id: CHECK.HEAD_ON_REMOTE_MAIN,
+    ok: facts.headMergeBaseWithRemoteMain === facts.headSha,
+    detail,
+  };
+}
+
 /**
- * The five checks over gathered facts. Pure.
+ * The six checks over gathered facts. Pure.
  * @param {Object} facts
  * @return {{ok: boolean, version: string, headSha: string, checks: Object[],
  *   commands: string[]}}
  */
 function evaluateReleasePreflight(facts) {
-  const disagreements = versionDisagreements(facts);
   const proofIsValid = facts.releaseProof?.outcome === PROOF_OUTCOME.PROVEN;
+  const tagAbsent = facts.localTags.length === 0 && facts.remoteTagLines.length === 0;
+  const npmAvailable = facts.npmAvailability?.outcome === NPM_AVAILABILITY.AVAILABLE;
   const checks = [
     {
       id: CHECK.CLEAN_TREE,
       ok: facts.statusLines.length === 0,
       detail: facts.statusLines.length === 0 ?
         'release content clean' :
-        `${facts.statusLines.length} dirty path(s): ` +
-        facts.statusLines.join(', '),
+        `${facts.statusLines.length} dirty path(s): ${facts.statusLines.join(', ')}`,
     },
-    {
-      id: CHECK.HEAD_ON_REMOTE_MAIN,
-      ok: facts.headMergeBaseWithRemoteMain === facts.headSha,
-      detail: facts.headSha === facts.remoteMainSha ?
-        `HEAD ${facts.headSha} is ${facts.remote}/${MAIN_BRANCH}` :
-        facts.headMergeBaseWithRemoteMain === facts.headSha ?
-          `HEAD ${facts.headSha} is on ${facts.remote}/${MAIN_BRANCH} ` +
-            `history (remote head ${facts.remoteMainSha} has moved past it)` :
-          `HEAD ${facts.headSha} is not on ${facts.remote}/${MAIN_BRANCH} ` +
-            `history (remote head ${facts.remoteMainSha})`,
-    },
+    buildHeadHistoryCheck(facts),
     {
       id: CHECK.RELEASE_PROOF,
       ok: proofIsValid,
       detail: proofDetail(facts.releaseProof, facts.headSha),
     },
-    {
-      id: CHECK.VERSIONS_AGREE,
-      ok: disagreements.length === 0 && facts.changelog.present,
-      detail: [
-        disagreements.length === 0 ?
-          `all version literals read ${facts.version}` :
-          `disagree with ${facts.version}: ${disagreements.join(', ')}`,
-        facts.changelog.present ?
-          `changelog section [${facts.version}] present` :
-          facts.changelog.problem,
-      ].join('; '),
-    },
+    buildVersionCheck(facts),
     {
       id: CHECK.TAG_ABSENT,
-      ok: facts.localTags.length === 0 && facts.remoteTagLines.length === 0,
-      detail: facts.localTags.length === 0 && facts.remoteTagLines.length === 0 ?
+      ok: tagAbsent,
+      detail: tagAbsent ?
         `${facts.tag} not yet tagged` :
         `${facts.tag} already exists (local ${facts.localTags.length}, ` +
         `remote ${facts.remoteTagLines.length})`,
     },
+    {
+      id: CHECK.NPM_VERSION_AVAILABLE,
+      ok: npmAvailable,
+      detail: npmAvailabilityDetail(facts.npmAvailability, facts.version),
+    },
   ];
+  const allOk = checks.every((check) => check.ok);
   return {
-    ok: checks.every((check) => check.ok),
+    ok: allOk,
     version: facts.version,
     headSha: facts.headSha,
     checks,
-    commands: checks.every((check) => check.ok) ? [
-      `git tag -a ${facts.tag} -m "lagrange-server ${facts.version}" ` +
-        facts.headSha,
+    commands: allOk ? [
+      `git tag -a ${facts.tag} -m "lagrange-server ${facts.version}" ${facts.headSha}`,
       `git push ${facts.remote} ${facts.tag}`,
     ] : [],
   };
@@ -321,6 +448,8 @@ if (isMainModule) {
 
 export {
   CHECK,
+  NPM_AVAILABILITY,
+  defaultNpmVersionChecker,
   evaluateReleasePreflight,
   gatherReleaseFacts,
   parseArguments,

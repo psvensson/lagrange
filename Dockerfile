@@ -32,6 +32,10 @@ COPY wit/ ./wit/
 # src/raft/raft-rs-core-constants.js).
 COPY vendor/raft-rs-wasm/ ./vendor/raft-rs-wasm/
 
+# Match the pre-created UID 10001 data volume so the default non-root CMD
+# persists state under /data instead of hitting EACCES on /app/data.
+ENV DATA_DIR=/data
+
 USER 10001:10001
 
 # Release provenance, set by release.yml (--build-arg VERSION/VCS_REF/

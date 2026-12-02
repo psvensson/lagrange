@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2536,
+    "unit": 2538,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2918,
-  "digest": "fnv1a32-7cc785ee",
+  "censusSize": 2920,
+  "digest": "fnv1a32-c71208e2",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2599,6 +2599,7 @@
     "test/scripts/proof-authority.test.js": "unit",
     "test/scripts/proof-checkout-preparation.test.js": "unit",
     "test/scripts/proof-cone-cli-output-completeness.test.js": "unit",
+    "test/scripts/proof-obligations-knip-coverage.test.js": "unit",
     "test/scripts/proof-receipt-execution-report.test.js": "unit",
     "test/scripts/prune-test-output.test.js": "unit",
     "test/scripts/publish-head-workspace-links.test.js": "unit",
@@ -2607,6 +2608,7 @@
     "test/scripts/push-gate-unused-files-reachability.test.js": "unit",
     "test/scripts/quest-evidence-harness-expected-tests.test.js": "unit",
     "test/scripts/release-content-digest.test.js": "unit",
+    "test/scripts/release-docker-smoke.test.js": "unit",
     "test/scripts/release-notes.test.js": "unit",
     "test/scripts/release-npm-package.test.js": "unit",
     "test/scripts/release-preflight.test.js": "unit",

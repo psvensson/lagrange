@@ -22,26 +22,27 @@ no backward-compatibility guarantee (see `CHANGELOG.md`).
 | Push of `release-publishability/**` | `.github/workflows/release.yml` | Fast GitHub-hosted, non-publishing preflight. It checks current npm package/version state, GitHub OIDC claims for npm trusted publishing, and the current Docker Hub pull+push credential scope. These are freshness-bound external facts and are deliberately **not** permanent proof receipts. |
 | Manual / `release-proof/**` branch | `.github/workflows/full-gate.yml` | The fallback when no local machine can prove the release (step 4 proves it locally first). It asks the durable proof authority whether `release-full-v1` already proves this exact SHA. If yes, GCP is not woken and the proof is reused. If not, the controlled GCP runner executes the complete release proof once; after success a separate GitHub-hosted recorder persists the proof receipt. |
 | Manual only | `.github/workflows/full-corpus-canary.yml` | The whole corpus on a hosted runner, by hand only. After every publish whose gate proved a cone, the publisher proves the rest of the corpus locally (placed across the lab machines) and records the whole-corpus receipt; the next publish reports a red one first. |
-| Push of a `v*` tag | `.github/workflows/release.yml` | Rechecks freshness-bound publication prerequisites → requires the durable `release-full-v1` receipt for the tagged SHA → builds and publishes the npm package **first** → builds SEA/Helm/Docker artifacts and smoke-tests the image → pushes Docker tags → updates the Docker Hub overview (best-effort) → publishes release assets and notes. The application proof is never rerun by the tag workflow. |
+| Push of a `v*` tag | `.github/workflows/release.yml` | Rechecks freshness-bound publication prerequisites → requires the durable `release-full-v1` receipt for the tagged SHA → builds and qualifies **every** candidate artifact first (isolated npm tarball consumer SQL/tx over Admin WebSocket `/api/admin/stream` + restart/service journey, SEA binaries, Helm chart, `SHA256SUMS`, and `linux/amd64` non-root Docker SQL/tx over Admin WebSocket `/api/admin/stream` + restart qualification via `scripts/release-docker-smoke.js`) → publishes the exact verified npm tarball **first** (bound by SHA-512 integrity) → pushes the exact verified Docker image (bound by OCI image ID, recording the distinct post-push registry manifest digest) → updates the Docker Hub overview (best-effort) → verifies `SHA256SUMS` digest and checksums and publishes GitHub release assets and notes. The application proof is never rerun by the tag workflow. |
 
 The durable proof design is specified in
 [`docs/development/durable-proof-receipts.md`](docs/development/durable-proof-receipts.md).
 
 ## Release exit
 
-A head may be tagged when, and only when, five checks hold. `npm run
+A head may be tagged when, and only when, six checks hold. `npm run
 release:preflight` evaluates them and prints the two commands that perform the
 release; it never tags.
 
 1. The release content is clean (porcelain status outside `solve/`).
-2. HEAD is exactly `origin/main`.
+2. HEAD is on `origin/main` history.
 3. The proof authority reports a valid durable `release-full-v1` receipt for
    this exact 40-character commit SHA.
-4. Every version literal agrees (`package.json`, the root package in
+4. Every version literal agrees (`package.json`, top-level and root package in
    `package-lock.json`, `CLI_VERSION`, `ENTRYPOINT_VERSION`, Helm chart
    `version` and `appVersion`) and `CHANGELOG.md` carries a non-empty, dated
    section for the version.
-5. No tag exists for the version yet.
+5. No local or remote tag exists for the version yet.
+6. The target version is not yet published on npm (`lagrange-server`).
 
 Workflow history is **not** proof authority. A remembered green run, a branch
 name, an Actions status, or a local report cannot substitute for the durable
@@ -101,12 +102,19 @@ instead of frozen. A patch release for one fix follows the same steps.
    git push origin vx.y.z
    ```
    `release.yml` consumes that same durable proof receipt; it does not repeat
-   the corpus. npm publication is deliberately the first mutating release
-   channel so a trusted-publisher problem is discovered before SEA/Helm/Docker
-   build work. The workflow serializes releases and refuses to publish an older
-   tag after a newer `v*` tag exists, preventing a rerun from moving `latest`
-   backward. A partial-channel failure is repaired forward with a new patch
-   version; a tag is never moved.
+   the corpus. Every candidate artifact (isolated npm tarball consumer journey,
+   SEA binaries, Helm chart, `SHA256SUMS`, and `linux/amd64` non-root Docker
+   image SQL/transaction/restart qualification) is built and verified **before**
+   the first irreversible registry mutation so a broken Docker image or SEA/Helm
+   artifact can never strand a published npm version. Once all candidate
+   artifacts pass, npm publication remains the first mutating release channel
+   (bound by verified tarball SHA-512 integrity), followed by pushing the exact
+   qualified Docker image (bound by OCI image ID, distinct from the post-push
+   registry manifest digest) and publishing GitHub Release assets. The workflow
+   serializes releases and refuses to publish an older tag after a newer `v*`
+   tag exists, preventing a rerun from moving `latest` backward. A
+   partial-channel failure is repaired forward with a new patch version; a tag
+   is never moved.
 6. **Docker Hub overview updates itself and is verified.**
    [`docs/dockerhub-overview.md`](docs/dockerhub-overview.md) is a template:
    `release.yml` renders it with a generated per-release "Release notes"

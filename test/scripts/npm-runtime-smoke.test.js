@@ -146,6 +146,37 @@ test('installed runtime process owner refuses unbounded child output', async (t)
   assert.equal(fs.statSync(fixture.log).size, 0);
 });
 
+test('installed runtime process owner parses journey receipt and rejects malformed receipt JSON',
+  async (t) => {
+    const fixture = await controlledChild(t);
+    const receipt = {
+      embeddedStartStop: true,
+      foregroundSqlCommitRollback: true,
+      foregroundFreshClient: true,
+      foregroundRestartReadback: true,
+      nodeIdPersisted: true,
+      invalidSqlRejected: true,
+    };
+    fixture.child.stdout.write(
+      fixture.config.startedMarker + '\n' +
+      fixture.config.journeyReceiptPrefix + JSON.stringify(receipt) + '\n' +
+      fixture.config.stoppedMarker + '\n',
+    );
+    fixture.child.emit('close', 0, null);
+    const parsed = await fixture.operation;
+    assert.deepEqual(parsed, receipt);
+
+    const bad = await controlledChild(t);
+    bad.child.stdout.write(
+      bad.config.startedMarker + '\n' +
+      bad.config.journeyReceiptPrefix + '{not-json\n' +
+      bad.config.stoppedMarker + '\n',
+    );
+    const rejected = assert.rejects(bad.operation, /malformed journey receipt/u);
+    bad.child.emit('close', 0, null);
+    await rejected;
+  });
+
 test('npm package and installed runtime harnesses refuse before acting under passive probes',
   async () => {
     const previous = process.env.LAGRANGE_PROBE;

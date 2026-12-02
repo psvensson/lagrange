@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 
 import {spawn, spawnSync} from 'node:child_process';
-import {verifyInstalledRuntime} from './npm-runtime-smoke.js';
+import {
+  assertRuntimeJourneyReceipt, buildIsolatedConsumerEnv, buildVerifiedPackageReceipt,
+  createIsolatedConsumerDirs, verifyConsumerNegativeControls, verifyInstalledCliBins,
+  verifyInstalledImportsAndAssets, verifyInstalledRuntime, verifyInstalledServiceBuildPipeline,
+  verifyTarballEntriesAndExpectations,
+} from './npm-runtime-smoke.js';
 import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 
 import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {createHash} from 'node:crypto';
 import {
-  access, mkdir, mkdtemp, readFile, realpath, rm, writeFile,
+  mkdir, mkdtemp, readFile, realpath, rm, writeFile,
 } from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {basename, dirname, join, resolve, sep} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url));
@@ -73,6 +78,8 @@ const DIST_TAG = Object.freeze({LATEST: 'latest', NEXT: 'next'});
 const PRERELEASE_VERSION = /^\d+\.\d+\.\d+-[0-9A-Za-z.-]+$/u;
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/u;
 const VERSION_OPTION = 'version';
+const RECEIPT_FILE_OPTION = 'receipt-file';
+const EXPECTED_INTEGRITY_OPTION = 'expected-integrity';
 const NPM_TAG_OPTION = '--tag';
 const COMMAND_ARGUMENT = Object.freeze({
   TAR_EXTRACT_GZIP: '-xzf', TAR_DIRECTORY: '-C', NPM_INSTALL: 'install',
@@ -86,9 +93,6 @@ const COMMAND_ARGUMENT = Object.freeze({
 const HTTP = Object.freeze({
   CACHE_NO_STORE: 'no-store', CACHE_NO_CACHE: 'no-cache',
   CONTENT_TYPE_JSON: 'application/json', NOT_FOUND: 404,
-});
-const INSTALL_PATH_LABEL = Object.freeze({
-  LAGRANGE: 'lagrange bin', ADMIN: 'lagrange-admin bin',
 });
 const MANIFEST_ERROR = Object.freeze({
   LOCK_VERSION: 'package-lock.json root version must match package.json',
@@ -118,9 +122,9 @@ const EMBEDDED_DATA_DIRECTORY = 'embedded-data';
 const EMBEDDED_LOG_SUFFIX = '.runtime-smoke.log';
 const PACKAGE_PROBE_ACTION = 'npm packaging or installed consumer verification';
 const CLI_USAGE =
-  'usage: release-npm-package.js verify [--output DIR] [--git-head SHA] ' +
+  'usage: release-npm-package.js verify [--output DIR] [--git-head SHA] [--receipt-file FILE] ' +
   'or publish --tarball FILE --authorize-version VERSION [--git-head SHA] ' +
-  'or channel --version VERSION';
+  '[--expected-integrity SHA512] or channel --version VERSION';
 
 const RELEASE_OUTCOME = Object.freeze({
   PACKAGE_VERIFIED: 'PACKAGE_VERIFIED', NAME_AVAILABLE: 'NAME_AVAILABLE',
@@ -383,95 +387,69 @@ async function buildNpmPackage(options = {}) {
   }
 }
 
-function assertInstalledPath(actualPath, installedPackageRoot, label) {
-  const expectedPrefix = `${installedPackageRoot}${sep}`;
-  if (actualPath !== installedPackageRoot && !actualPath.startsWith(expectedPrefix)) {
-    throw new NpmReleaseError(
-      RELEASE_OUTCOME.IMPORT_FAILED,
-      `${label} resolved outside the installed package: ${actualPath}`,
-    );
-  }
-}
-
 async function verifyInstalledPackage(packed) {
   refuseUnderProbe(PACKAGE_PROBE_ACTION);
   const temporaryRoot = await mkdtemp(join(tmpdir(), 'lagrange-npm-install-'));
-  const installDirectory = join(temporaryRoot, 'consumer');
-  const cacheDirectory = join(temporaryRoot, 'npm-cache');
-  await Promise.all([mkdir(installDirectory), mkdir(cacheDirectory)]);
+  const {installDirectory, cacheDirectory, isolatedEnv} =
+    await createIsolatedConsumerDirs(temporaryRoot);
   try {
+    await verifyTarballIdentity(packed.tarballPath, {
+      version: packed.version, gitHead: packed.gitHead, integrity: packed.integrity,
+    });
     await writeFile(join(installDirectory, PACKAGE_JSON_FILENAME), `${JSON.stringify({
       name: CONSUMER_PACKAGE_NAME, private: true, type: MODULE_PACKAGE_TYPE,
     }, null, 2)}\n`, TEXT_ENCODING);
-    const installArguments = [
+    runChecked(NPM_COMMAND, [
       COMMAND_ARGUMENT.NPM_INSTALL, COMMAND_ARGUMENT.NPM_NO_AUDIT,
       COMMAND_ARGUMENT.NPM_NO_FUND, COMMAND_ARGUMENT.NPM_NO_PACKAGE_LOCK,
       COMMAND_ARGUMENT.NPM_CACHE, cacheDirectory, packed.tarballPath,
-    ];
-    runChecked(
-      NPM_COMMAND, installArguments, {cwd: installDirectory}, RELEASE_OUTCOME.INSTALL_FAILED,
+    ], {cwd: installDirectory, env: isolatedEnv}, RELEASE_OUTCOME.INSTALL_FAILED);
+    const installedPackageRoot = await realpath(
+      join(installDirectory, 'node_modules', PACKAGE_NAME),
     );
-    const installedPackageRoot = await realpath(join(installDirectory, 'node_modules', PACKAGE_NAME));
-    const resolutionScript = [
-      'import {realpathSync} from \'node:fs\';',
-      'import {sep} from \'node:path\';',
-      'import {fileURLToPath, pathToFileURL} from \'node:url\';',
-      `const root = realpathSync('node_modules/${PACKAGE_NAME}');`,
-      `const resolved = realpathSync(fileURLToPath(import.meta.resolve('${PACKAGE_NAME}')));`,
-      'if (resolved !== root && !resolved.startsWith(root + sep)) process.exit(10);',
-      `const api = await import('${PACKAGE_NAME}');`,
-      `if (api.VERSION !== '${packed.version}') process.exit(11);`,
-      'const serviceUrl = pathToFileURL(root + \'/src/admin/admin-test-run-service.js\');',
-      'const {AdminTestRunService} = await import(serviceUrl);',
-      'const service = new AdminTestRunService();',
-      'if (!(await service.readDashboardPage()).includes(\'<!doctype html>\')) process.exit(12);',
-      'if (!(await service.readPlaybackViewer()).includes(\'<!doctype html>\')) process.exit(13);',
-    ].join(' ');
-    const resolutionArguments = [
-      COMMAND_ARGUMENT.NODE_MODULE_INPUT, COMMAND_ARGUMENT.NODE_EVAL, resolutionScript,
-    ];
-    runChecked(
-      process.execPath, resolutionArguments, {cwd: installDirectory}, RELEASE_OUTCOME.IMPORT_FAILED,
+    verifyInstalledImportsAndAssets({
+      installDirectory, packageName: PACKAGE_NAME, version: packed.version,
+      env: isolatedEnv, runChecked, importErrorCode: RELEASE_OUTCOME.IMPORT_FAILED,
+    });
+    const {lagrangeBin} = await verifyInstalledCliBins({
+      installDirectory, installedPackageRoot, productName: PRODUCT_NAME,
+      version: packed.version, env: isolatedEnv, runChecked,
+      binErrorCode: RELEASE_OUTCOME.BIN_FAILED,
+      createImportError: (msg) => new NpmReleaseError(RELEASE_OUTCOME.IMPORT_FAILED, msg),
+      createBinError: (msg) => new NpmReleaseError(RELEASE_OUTCOME.BIN_FAILED, msg),
+    });
+    const dryRun = buildInstalledDryRunInvocation(
+      lagrangeBin, temporaryRoot, installDirectory, isolatedEnv,
     );
-    const binDirectory = join(installDirectory, 'node_modules', '.bin');
-    const lagrangeBin = join(binDirectory, 'lagrange');
-    const adminBin = join(binDirectory, 'lagrange-admin');
-    await Promise.all([access(lagrangeBin), access(adminBin)]);
-    const [lagrangeTarget, adminTarget] = await Promise.all([
-      realpath(lagrangeBin), realpath(adminBin),
-    ]);
-    assertInstalledPath(lagrangeTarget, installedPackageRoot, INSTALL_PATH_LABEL.LAGRANGE);
-    assertInstalledPath(adminTarget, installedPackageRoot, INSTALL_PATH_LABEL.ADMIN);
-    const versionOutput = runChecked(lagrangeBin, ['--version'], {cwd: installDirectory}, RELEASE_OUTCOME.BIN_FAILED).trim();
-    if (versionOutput !== `${PRODUCT_NAME} v${packed.version}`) {
-      throw new NpmReleaseError(RELEASE_OUTCOME.BIN_FAILED, `unexpected lagrange --version output: ${versionOutput}`);
-    }
-    const adminVersionOutput = runChecked(adminBin, ['--version'], {cwd: installDirectory}, RELEASE_OUTCOME.BIN_FAILED).trim();
-    if (adminVersionOutput !== `lagrange-admin version ${packed.version}`) {
-      throw new NpmReleaseError(RELEASE_OUTCOME.BIN_FAILED, `unexpected lagrange-admin --version output: ${adminVersionOutput}`);
-    }
-    const dryRun = buildInstalledDryRunInvocation(lagrangeBin, temporaryRoot, installDirectory);
     const dryRunOutput = runChecked(dryRun.command, dryRun.args, dryRun.options,
       RELEASE_OUTCOME.CLI_FAILED);
     if (!/Dry run completed/u.test(dryRunOutput)) {
       throw new NpmReleaseError(RELEASE_OUTCOME.CLI_FAILED, DRY_RUN_ERROR);
     }
+    let runtimeReceipt = null;
     try {
-      await verifyInstalledRuntime(installDirectory, join(temporaryRoot, EMBEDDED_DATA_DIRECTORY),
-        packed.tarballPath + EMBEDDED_LOG_SUFFIX, launchInstalledRuntimeWithoutAmbientHostIdentity);
+      runtimeReceipt = await verifyInstalledRuntime(
+        installDirectory, join(temporaryRoot, EMBEDDED_DATA_DIRECTORY),
+        packed.tarballPath + EMBEDDED_LOG_SUFFIX,
+        launchInstalledRuntimeWithoutAmbientHostIdentity, isolatedEnv,
+      );
     } catch (error) {
       throw new NpmReleaseError(RELEASE_OUTCOME.RUNTIME_FAILED, error.message, error);
     }
-    const serviceDirectory = join(temporaryRoot, COMMAND_ARGUMENT.SERVICE_SMOKE_DIR);
-    const serviceCommands = [
-      COMMAND_ARGUMENT.SERVICE_INIT, COMMAND_ARGUMENT.SERVICE_GENERATE,
-      COMMAND_ARGUMENT.SERVICE_BUILD,
-    ];
-    for (const subcmd of serviceCommands) {
-      runChecked(lagrangeBin, [COMMAND_ARGUMENT.SERVICE_SUBCOMMAND, subcmd, serviceDirectory],
-        {cwd: installDirectory}, RELEASE_OUTCOME.CLI_FAILED);
-    }
-    return packed;
+    assertRuntimeJourneyReceipt(
+      runtimeReceipt, (msg) => new NpmReleaseError(RELEASE_OUTCOME.RUNTIME_FAILED, msg),
+    );
+    await verifyInstalledServiceBuildPipeline({
+      lagrangeBin, serviceDirectory: join(temporaryRoot, COMMAND_ARGUMENT.SERVICE_SMOKE_DIR),
+      installDirectory, env: isolatedEnv, runChecked, cliErrorCode: RELEASE_OUTCOME.CLI_FAILED,
+      createError: (msg) => new NpmReleaseError(RELEASE_OUTCOME.CLI_FAILED, msg),
+    });
+    const cliNegativeControls = await verifyConsumerNegativeControls({
+      lagrangeBin, temporaryRoot, installDirectory, env: isolatedEnv,
+      dryRunArgs: dryRun.args, hostId: DRY_RUN_HOST_ID, run,
+      createError: (msg) => new NpmReleaseError(RELEASE_OUTCOME.CLI_FAILED, msg),
+    });
+    return buildVerifiedPackageReceipt(packed, runtimeReceipt, cliNegativeControls);
   } finally {
     await rm(temporaryRoot, {recursive: true, force: true});
   }
@@ -479,8 +457,15 @@ async function verifyInstalledPackage(packed) {
 
 async function buildAndVerifyNpmPackage(options = {}) {
   const packed = await buildNpmPackage(options);
-  await verifyInstalledPackage(packed);
-  return packed;
+  return verifyInstalledPackage(packed);
+}
+
+async function verifyTarballIdentity(tarballPath, expected = {}) {
+  const candidate = await inspectTarball(tarballPath);
+  return verifyTarballEntriesAndExpectations({
+    candidate, expected, runChecked, tarCommand: TAR_COMMAND,
+    packErrorCode: RELEASE_OUTCOME.PACK_FAILED, assertCondition: assertManifestCondition,
+  });
 }
 
 async function inspectTarball(tarballPath) {
@@ -630,15 +615,9 @@ async function observePublishedCandidate(candidate, publishResult = {}) {
   );
 }
 
-async function publishNpmPackage(tarballPath, expectedGitHead, authorizedVersion) {
-  // A precondition, not an authorization: with nothing named there is nothing
-  // for the authority to compare, and asking it with the caller's own value on
-  // both sides would be a guard wearing the owner's vocabulary.
-  if (!authorizedVersion) {
-    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-      NOTHING_AUTHORIZED_ERROR);
-  }
-  const candidate = await inspectTarball(tarballPath);
+function assertCandidateMatchesAuthorization(
+  candidate, authorizedVersion, expectedGitHead, expectedIntegrity,
+) {
   // Ask before touching the registry: what the operator authorized is compared
   // with what is actually about to be published, so an unintended version is
   // refused before anything leaves this machine.
@@ -653,11 +632,29 @@ async function publishNpmPackage(tarballPath, expectedGitHead, authorizedVersion
       `${authorization.because}`);
   }
   if (expectedGitHead && candidate.gitHead !== expectedGitHead) {
-    throw new NpmReleaseError(
-      RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
-      `candidate gitHead ${candidate.gitHead} does not match ${expectedGitHead}`,
-    );
+    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
+      `candidate gitHead ${candidate.gitHead} does not match ${expectedGitHead}`);
   }
+  if (expectedIntegrity && candidate.integrity !== expectedIntegrity) {
+    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
+      `candidate integrity ${candidate.integrity} does not match verified ${expectedIntegrity}`);
+  }
+}
+
+async function publishNpmPackage(
+  tarballPath, expectedGitHead, authorizedVersion, expectedIntegrity = null,
+) {
+  // A precondition, not an authorization: with nothing named there is nothing
+  // for the authority to compare, and asking it with the caller's own value on
+  // both sides would be a guard wearing the owner's vocabulary.
+  if (!authorizedVersion) {
+    throw new NpmReleaseError(RELEASE_OUTCOME.PACKAGE_MANIFEST_INVALID,
+      NOTHING_AUTHORIZED_ERROR);
+  }
+  const candidate = await inspectTarball(tarballPath);
+  assertCandidateMatchesAuthorization(
+    candidate, authorizedVersion, expectedGitHead, expectedIntegrity,
+  );
   const metadata = await readRegistryMetadata(candidate.manifest.name);
   const existingState = classifyRegistryState(candidate, metadata);
   if (existingState === RELEASE_OUTCOME.ALREADY_PUBLISHED_MATCH) {
@@ -742,13 +739,19 @@ async function main() {
   if (command === RELEASE_COMMAND.VERIFY) {
     const packed = await buildAndVerifyNpmPackage({
       gitHead: options['git-head'], outputDirectory: options.output});
-    console.log(JSON.stringify({
-      outcome: RELEASE_OUTCOME.PACKAGE_VERIFIED,
-      name: packed.name, version: packed.version, filename: packed.filename,
-      tarballPath: packed.tarballPath, size: packed.size,
+    const receipt = {
+      outcome: RELEASE_OUTCOME.PACKAGE_VERIFIED, name: packed.name, version: packed.version,
+      filename: packed.filename, tarballPath: packed.tarballPath, size: packed.size,
       unpackedSize: packed.unpackedSize, entryCount: packed.entryCount,
-      integrity: packed.integrity, gitHead: packed.gitHead,
-    }, null, 2));
+      integrity: packed.integrity, tarballSha512: packed.tarballSha512, gitHead: packed.gitHead,
+      journeySteps: packed.journeySteps, negativeControls: packed.negativeControls,
+    };
+    const serialized = `${JSON.stringify(receipt, null, 2)}\n`;
+    if (options[RECEIPT_FILE_OPTION]) {
+      await mkdir(dirname(resolve(options[RECEIPT_FILE_OPTION])), {recursive: true});
+      await writeFile(resolve(options[RECEIPT_FILE_OPTION]), serialized, TEXT_ENCODING);
+    }
+    process.stdout.write(serialized);
     return;
   }
   if (command === RELEASE_COMMAND.CHANNEL && options[VERSION_OPTION]) {
@@ -757,7 +760,8 @@ async function main() {
   }
   if (command === RELEASE_COMMAND.PUBLISH && options.tarball) {
     const result = await publishNpmPackage(
-      options.tarball, options['git-head'], options[AUTHORIZE_OPTION]);
+      options.tarball, options['git-head'], options[AUTHORIZE_OPTION],
+      options[EXPECTED_INTEGRITY_OPTION] || null);
     console.log(JSON.stringify({
       outcome: result.outcome,
       name: result.candidate.manifest.name, version: result.candidate.manifest.version,
@@ -782,9 +786,10 @@ if (isMainModule) {
 
 export {
   DRY_RUN_HOST_ID, NpmReleaseError, PACKAGE_NAME, RELEASE_OUTCOME,
-  buildAndVerifyNpmPackage, buildInstalledDryRunInvocation, buildNpmPackage,
-  classifyRegistryState, describePublishMismatch, inspectTarball,
+  buildAndVerifyNpmPackage, buildInstalledDryRunInvocation, buildIsolatedConsumerEnv,
+  buildNpmPackage, classifyRegistryState, describePublishMismatch, inspectTarball,
   launchInstalledRuntimeWithoutAmbientHostIdentity, normalizeRepositoryUrl,
   publishNpmPackage, releaseChannel, validatePackageStructure,
-  validateWorkspaceManifest, verifyInstalledPackage, withoutAmbientHostIdentity,
+  validateWorkspaceManifest, verifyInstalledPackage, verifyTarballIdentity,
+  withoutAmbientHostIdentity,
 };

@@ -449,11 +449,10 @@ describe('project hardening contracts', () => {
     );
     assert.match(releaseText, /dist\/lagrange-node-\$\{VERSION\}\.tgz/u);
     assert.match(releaseText, /docker\/build-push-action@[a-f0-9]{40}/u);
-    assert.match(
-      releaseText,
-      /docker run --rm "\$DOCKERHUB_IMAGE:\$VERSION" src\/index\.js --version/u,
-    );
-    assert.match(releaseText, /lagrange v\$VERSION/u);
+    assert.match(releaseText, /Build candidate Docker image/u);
+    assert.match(releaseText, /Qualify candidate Docker image/u);
+    assert.match(releaseText, /scripts\/release-docker-smoke\.js/u);
+    assert.match(releaseText, /--mode local/u);
     assert.match(releaseText, /docker push "\$DOCKERHUB_IMAGE:\$VERSION"/u);
     assert.match(releaseText, /docker push "\$DOCKERHUB_IMAGE:latest"/u);
     assert.match(releaseText, /matching-refs\/tags\/v/u);
@@ -539,9 +538,13 @@ describe('prerelease publication contract', () => {
 
   it('publishes a prerelease under next and never moves latest', async () => {
     const {release, releaseText} = await load();
-    const build = step(release, 'Build and smoke-test Docker image');
+    const build = step(release, 'Build candidate Docker image');
+    assert.ok(build, 'the candidate Docker image build step exists');
     assert.doesNotMatch(build.with.tags, /:latest/u,
       'the image is built under the version tag only; latest is a push-time decision');
+    const qualify = step(release, 'Qualify candidate Docker image');
+    assert.ok(qualify, 'the candidate Docker image is qualified before registry publication');
+    assert.match(qualify.run, /scripts\/release-docker-smoke\.js/u);
     const push = step(release, 'Push Docker images');
     assert.match(push.run, /prerelease/u,
       'latest moves only for a release, and the step says so');

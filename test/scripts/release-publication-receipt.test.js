@@ -126,4 +126,43 @@ test('receiptVerdicts with dockerHubOverview option checks overview file', () =>
   const failingRow = failingVerdicts.rows.find((r) => r.name === 'dockerhub-overview');
   assert.ok(failingRow);
   assert.equal(failingRow.published, false);
+  fs.rmSync(tmpDir, {recursive: true, force: true});
+});
+
+test('receiptVerdicts enforces strict candidate digest formats and distinct manifest digest', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-binding-'));
+  fs.mkdirSync(path.join(tmpRoot, 'data/releases'), {recursive: true});
+  const receiptPath = path.join(tmpRoot, 'data/releases/v0.4.3.json');
+  const validSha512 = `sha512-${'A'.repeat(86)}==`;
+  const baseReceipt = {
+    schema: 'release-publication-receipt/1',
+    tag: 'v0.4.3',
+    version: '0.4.3',
+    verifiedCandidate: {
+      npmTarballSha512: validSha512,
+      dockerImageId: `sha256:${'a'.repeat(64)}`,
+      dockerRootFsDigest: `sha256:${'c'.repeat(64)}`,
+      sha256sumsDigest: `sha256:${'d'.repeat(64)}`,
+    },
+    published: {
+      npm: {published: true},
+      docker: {published: true, digest: `sha256:${'b'.repeat(64)}`},
+      helm: {published: true},
+      github: {published: true},
+    },
+  };
+  const writeAndCheck = (candidateOverrides) => {
+    fs.writeFileSync(receiptPath, JSON.stringify({
+      ...baseReceipt,
+      verifiedCandidate: {...baseReceipt.verifiedCandidate, ...candidateOverrides},
+    }));
+    return receiptVerdicts(tmpRoot).rows.every((r) => r.published);
+  };
+  assert.equal(writeAndCheck({}), true);
+  assert.equal(writeAndCheck({dockerImageId: baseReceipt.published.docker.digest}), false);
+  assert.equal(writeAndCheck({npmTarballSha512: 'sha512-short=='}), false);
+  assert.equal(writeAndCheck({dockerImageId: 'sha256:not-a-hex-digest'}), false);
+  assert.equal(writeAndCheck({dockerRootFsDigest: 'sha256:short'}), false);
+  assert.equal(writeAndCheck({sha256sumsDigest: 'md5:bad'}), false);
+  fs.rmSync(tmpRoot, {recursive: true, force: true});
 });

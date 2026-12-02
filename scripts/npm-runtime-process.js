@@ -1,11 +1,13 @@
 // Owns the bounded installed runtime process, its group and pipe settlement.
 import {spawn} from 'node:child_process';
 
-const TIMEOUT_MS = 120000;
+const TIMEOUT_MS = 180000;
 const CLOSE_GRACE_MS = 5000;
 const OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 const NPM_RUNTIME_MARKER = Object.freeze({
-  STARTED: 'LAGRANGE_NPM_RUNTIME_STARTED', STOPPED: 'LAGRANGE_NPM_RUNTIME_STOPPED',
+  STARTED: 'LAGRANGE_NPM_RUNTIME_STARTED',
+  STOPPED: 'LAGRANGE_NPM_RUNTIME_STOPPED',
+  JOURNEY_RECEIPT_PREFIX: 'LAGRANGE_NPM_JOURNEY_RECEIPT=',
 });
 const KILL_SIGNAL = 'SIGKILL';
 const NO_PROCESS = 'ESRCH';
@@ -21,6 +23,7 @@ const SMOKE_FAILURE = Object.freeze({
   OUTPUT: 'installed runtime smoke output limit exceeded',
   CLOSE: 'installed runtime smoke did not close after kill',
   WITNESS: 'installed runtime smoke lacks start/stop witnesses',
+  INVALID_RECEIPT: 'installed runtime smoke emitted malformed journey receipt',
 });
 
 function streamText(output, stream) {
@@ -38,6 +41,17 @@ function runtimeOutputLog(output) {
     base64: bytes.toString(BINARY_ENCODING)}) + LINE_SEPARATOR).join('');
 }
 
+function parseRuntimeJourneyReceipt(lines) {
+  const prefix = NPM_RUNTIME_MARKER.JOURNEY_RECEIPT_PREFIX;
+  const line = lines.find((entry) => entry.startsWith(prefix));
+  if (!line) return null;
+  try {
+    return JSON.parse(line.slice(prefix.length));
+  } catch (error) {
+    throw new Error(`${SMOKE_FAILURE.INVALID_RECEIPT}: ${error.message}`, {cause: error});
+  }
+}
+
 function killProcessGroup(child) {
   if (!child.pid) return;
   if (process.platform === WINDOWS) {
@@ -49,6 +63,17 @@ function killProcessGroup(child) {
   } catch (error) {
     if (error.code !== NO_PROCESS) throw error;
   }
+}
+
+function evaluateRuntimeClose(code, signal, failure, output) {
+  if (failure) throw failure;
+  if (code !== 0) throw new Error(`installed runtime exited ${code} (${signal})`);
+  const lines = streamText(output, STREAM.STDOUT).split(LINE_SEPARATOR);
+  if (!lines.includes(NPM_RUNTIME_MARKER.STARTED) ||
+      !lines.includes(NPM_RUNTIME_MARKER.STOPPED)) {
+    throw new Error(SMOKE_FAILURE.WITNESS);
+  }
+  return parseRuntimeJourneyReceipt(lines);
 }
 
 function observeRuntimeChild(child, output) {
@@ -90,24 +115,29 @@ function observeRuntimeChild(child, output) {
     child.once(EVENT.CLOSE, (code, signal) => {
       clearTimeout(deadline);
       clearTimeout(closeTimer);
-      if (failure) return reject(failure);
-      if (code !== 0) return reject(new Error(`installed runtime exited ${code} (${signal})`));
-      const lines = streamText(output, STREAM.STDOUT).split(LINE_SEPARATOR);
-      if (!lines.includes(NPM_RUNTIME_MARKER.STARTED) ||
-          !lines.includes(NPM_RUNTIME_MARKER.STOPPED)) {
-        return reject(new Error(SMOKE_FAILURE.WITNESS));
+      try {
+        resolve(evaluateRuntimeClose(code, signal, failure, output));
+      } catch (error) {
+        reject(error);
       }
-      resolve();
     });
   });
 }
 
-function runInstalledRuntimeProcess(directory, consumer, configuration, output, launch = spawn) {
+function runInstalledRuntimeProcess(
+  directory, consumer, configuration, output, launch = spawn, env = process.env,
+) {
   const child = launch(process.execPath, [consumer, JSON.stringify(configuration)], {
-    cwd: directory, env: process.env, detached: process.platform !== WINDOWS,
+    cwd: directory, env, detached: process.platform !== WINDOWS,
     stdio: CHILD_STDIO,
   });
   return observeRuntimeChild(child, output);
 }
 
-export {NPM_RUNTIME_MARKER, runInstalledRuntimeProcess, runtimeOutputLog, runtimeOutputText};
+export {
+  NPM_RUNTIME_MARKER,
+  parseRuntimeJourneyReceipt,
+  runInstalledRuntimeProcess,
+  runtimeOutputLog,
+  runtimeOutputText,
+};

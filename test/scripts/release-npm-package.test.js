@@ -1,20 +1,28 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {
+  verifyConsumerNegativeControls,
+} from '../../scripts/npm-runtime-smoke.js';
+import {
   DRY_RUN_HOST_ID,
   RELEASE_OUTCOME,
   buildInstalledDryRunInvocation,
+  buildIsolatedConsumerEnv,
   classifyRegistryState,
   describePublishMismatch,
   launchInstalledRuntimeWithoutAmbientHostIdentity,
   normalizeRepositoryUrl,
+  publishNpmPackage,
   releaseChannel,
   validatePackageStructure,
   validateWorkspaceManifest,
+  verifyTarballIdentity,
   withoutAmbientHostIdentity,
 } from '../../scripts/release-npm-package.js';
 
@@ -198,9 +206,156 @@ describe('workspace manifest and Dockerfile hardening (Q06/Q07/Q15)', () => {
       path.join(repoRoot, 'Dockerfile'),
       'utf8',
     );
+    assert.match(dockerfile, /^ENV DATA_DIR=\/data$/mu);
     assert.match(dockerfile, /^USER 10001:10001$/mu);
     assert.match(dockerfile, /^COPY wit\/ \.\/wit\/$/mu);
     assert.match(dockerfile, /COPY --from=builder --chown=10001:10001 \/data \/data/u);
+  });
+
+  it('isolates consumer HOME, XDG, npm cache and strips NODE_PATH and ambient env vars', () => {
+    const isolated = buildIsolatedConsumerEnv('/tmp/isolated-root', {
+      PATH: '/usr/bin',
+      HOME: '/home/real-user',
+      NODE_PATH: '/repo/node_modules',
+      NODE_OPTIONS: '--inspect',
+      NODE_ENV: 'test',
+      NODE_HOST_ID: 'ambient-host',
+      LAGRANGE_HOST_ID: 'ambient-lagrange',
+      LAGRANGE_TEST_MODE: '1',
+      NPM_CONFIG_REGISTRY: 'https://override.invalid',
+      npm_package_name: 'ambient',
+      INIT_CWD: '/repo',
+      PARTITION_DEFAULT_REPLICA_COUNT: '1',
+      ADMIN_WS_HOST: '0.0.0.0',
+      ADMIN_ALLOW_INSECURE_EXTERNAL_BIND: 'true',
+      FORMATION_DECLARED_HOST_COUNT: '5',
+      REST_API_PORT: '9999',
+      NODE_ADDRESS: 'ambient:8080',
+      RAFT_ELECTION_TIMEOUT_MS: '500',
+      NPM_TOKEN: 'secret-token',
+      NODE_AUTH_TOKEN: 'secret-auth-token',
+      ADMIN_WS_PORT: '9998',
+      TRANSPORT_PORT: '9997',
+      PGPORT: '5432',
+      PGHOST: 'pg.ambient.local',
+    });
+    assert.equal(isolated.PATH, '/usr/bin');
+    assert.equal(isolated.HOME, path.join('/tmp/isolated-root', 'home'));
+    assert.equal(isolated.XDG_CONFIG_HOME, path.join('/tmp/isolated-root', 'xdg-config'));
+    assert.equal(isolated.XDG_CACHE_HOME, path.join('/tmp/isolated-root', 'xdg-cache'));
+    assert.equal(isolated.XDG_DATA_HOME, path.join('/tmp/isolated-root', 'xdg-data'));
+    assert.equal(isolated.npm_config_cache, path.join('/tmp/isolated-root', 'npm-cache'));
+    for (const stripped of [
+      'NODE_PATH', 'NODE_OPTIONS', 'NODE_ENV', 'NODE_HOST_ID', 'LAGRANGE_HOST_ID',
+      'LAGRANGE_TEST_MODE', 'NPM_CONFIG_REGISTRY', 'npm_package_name', 'INIT_CWD',
+      'PARTITION_DEFAULT_REPLICA_COUNT', 'ADMIN_WS_HOST', 'ADMIN_ALLOW_INSECURE_EXTERNAL_BIND',
+      'FORMATION_DECLARED_HOST_COUNT', 'REST_API_PORT', 'NODE_ADDRESS', 'RAFT_ELECTION_TIMEOUT_MS',
+      'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'ADMIN_WS_PORT', 'TRANSPORT_PORT', 'PGPORT', 'PGHOST',
+    ]) {
+      assert.equal(stripped in isolated, false, `${stripped} must be stripped`);
+    }
+  });
+
+  it('rejects timeout, signal kill, or unrelated error text in CLI negative controls', async (t) => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-neg-ctrl-'));
+    t.after(() => fs.rmSync(tmpRoot, {recursive: true, force: true}));
+    const baseOpts = {
+      lagrangeBin: '/consumer/node_modules/.bin/lagrange',
+      temporaryRoot: tmpRoot,
+      installDirectory: tmpRoot,
+      env: {PATH: '/usr/bin'},
+      dryRunArgs: ['--dry-run', '--data-dir', path.join(tmpRoot, 'data')],
+      hostId: DRY_RUN_HOST_ID,
+      createError: (msg) => new Error(msg),
+    };
+    const validRun = (_cmd, _args, opts) => (
+      opts.env.NODE_HOST_ID ?
+        {status: 1, signal: null, stdout: '', stderr: 'Data directory is not writable: ENOTDIR'} :
+        {status: 1, signal: null, stdout: '', stderr: 'set NODE_HOST_ID to continue'}
+    );
+    const ok = await verifyConsumerNegativeControls({...baseOpts, run: validRun});
+    assert.deepEqual(ok, {missingHostIdRefused: true, unwritableDataDirRefused: true});
+
+    await assert.rejects(
+      () => verifyConsumerNegativeControls({
+        ...baseOpts,
+        run: () => ({status: null, signal: 'SIGTERM', stdout: '', stderr: 'NODE_HOST_ID'}),
+      }),
+      /NODE_HOST_ID refusal/u,
+    );
+    await assert.rejects(
+      () => verifyConsumerNegativeControls({
+        ...baseOpts,
+        run: () => ({status: 1, signal: null, stdout: '', stderr: 'unrelated syntax error'}),
+      }),
+      /NODE_HOST_ID refusal/u,
+    );
+    await assert.rejects(
+      () => verifyConsumerNegativeControls({
+        ...baseOpts,
+        run: (_cmd, _args, opts) => (
+          opts.env.NODE_HOST_ID ?
+            {status: null, signal: 'SIGKILL', stdout: '', stderr: 'not writable'} :
+            {status: 1, signal: null, stdout: '', stderr: 'NODE_HOST_ID'}
+        ),
+      }),
+      /unwritable --data-dir refusal/u,
+    );
+  });
+
+  it('rejects missing packaged files, version/gitHead/integrity mismatches on candidate tarballs', async (t) => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-tarball-neg-'));
+    t.after(() => fs.rmSync(tmpRoot, {recursive: true, force: true}));
+
+    const buildFakeTarball = (name, files) => {
+      const stage = path.join(tmpRoot, `${name}-stage`);
+      for (const [rel, content] of Object.entries(files)) {
+        const dest = path.join(stage, rel);
+        fs.mkdirSync(path.dirname(dest), {recursive: true});
+        fs.writeFileSync(dest, content);
+      }
+      const tgz = path.join(tmpRoot, `${name}.tgz`);
+      execFileSync('tar', ['-czf', tgz, '-C', stage, 'package']);
+      return tgz;
+    };
+
+    const manifest = JSON.stringify({
+      name: 'lagrange-server',
+      version: VERSION,
+      gitHead: GIT_HEAD,
+    });
+    const fullFiles = {
+      'package/package.json': manifest,
+      'package/src/public-api.js': 'export const VERSION = "0.1.0";\n',
+      'package/src/sea-entry.js': 'export {};\n',
+      'package/wit/world.wit': 'package lagrange:test;\n',
+      'package/vendor/raft-rs-wasm/pkg/raft_wasm_bg.wasm': 'wasm-bytes',
+    };
+    const goodTgz = buildFakeTarball('good', fullFiles);
+    const verified = await verifyTarballIdentity(goodTgz, {version: VERSION, gitHead: GIT_HEAD});
+    assert.equal(verified.manifest.version, VERSION);
+    await verifyTarballIdentity(goodTgz, {integrity: verified.integrity});
+
+    await assert.rejects(
+      () => verifyTarballIdentity(goodTgz, {version: '9.9.9'}),
+      /does not match 9\.9\.9/u,
+    );
+    await assert.rejects(
+      () => verifyTarballIdentity(goodTgz, {integrity: 'sha512-wrong'}),
+      /does not match sha512-wrong/u,
+    );
+    await assert.rejects(
+      () => publishNpmPackage(goodTgz, GIT_HEAD, VERSION, 'sha512-tampered'),
+      /does not match verified sha512-tampered/u,
+    );
+
+    const missingWitFiles = {...fullFiles};
+    delete missingWitFiles['package/wit/world.wit'];
+    const badTgz = buildFakeTarball('missing-wit', missingWitFiles);
+    await assert.rejects(
+      () => verifyTarballIdentity(badTgz, {version: VERSION}),
+      /missing required packaged file: package\/wit\/world\.wit/u,
+    );
   });
 
   it('provides explicit host identity and strips ambient NODE_HOST_ID in installed verification', () => {
