@@ -336,12 +336,25 @@ function resolveEnvelopeSecurityContext(envelope) {
   });
 }
 
+function completeRequestHandlerBridgeInvocation(
+  handler,
+  invocationId,
+  throwOnUnfinished,
+) {
+  const completeFn = handler?.requestCallBridge?.completeInvocation;
+  if (!completeFn || typeof invocationId !== 'string') {
+    return;
+  }
+  completeFn(invocationId, {throwOnUnfinished});
+}
+
 async function handleRequestCellInvocation(handler, envelope) {
   const payload = envelope?.payload;
   const invocation = payload?.invocation;
   const route = payload?.route;
   const request = payload?.request;
   let invocationStarted = false;
+  let bridgeCompleted = false;
   try {
     assertRequestCellRuntimeOwner(handler.serviceRuntimeLifecycle);
     assertRequestCellInvocationPayload(invocation, route, request);
@@ -379,8 +392,13 @@ async function handleRequestCellInvocation(handler, envelope) {
         securityContext,
       ),
     );
+    bridgeCompleted = true;
+    completeRequestHandlerBridgeInvocation(handler, invocation?.id, true);
     return buildSuccessfulInvocationResponse(result);
   } catch (error) {
+    if (!bridgeCompleted) {
+      completeRequestHandlerBridgeInvocation(handler, invocation?.id, false);
+    }
     return buildInvocationFailure(error, {
       invoked: resolveInvocationFailureStarted(
         error,

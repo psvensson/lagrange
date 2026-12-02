@@ -13,7 +13,6 @@ import {
   createCallInvocationIdentity,
   createCallReduceInvocationId,
   createCallRoutingFailure,
-  createCallSlotInvocationId,
   createScopedDirectCallInvocationId,
   normalizeCallComponentResult,
   normalizeEmittedPartialEntries,
@@ -41,6 +40,16 @@ import {
   createPagedShardProgressTracker,
   executePagedShardSlot,
 } from './call-shard-paged-execution.js';
+import {
+  createShardDelegationPool,
+  normalizeDelegationUsage,
+  resolveDelegatedShardLimit,
+} from './call-delegation-contract.js';
+import {
+  assertNotExpiredOrAborted,
+  createBoundedParameterFence,
+  dispatchShardRunWithRetry,
+} from './call-invoker-retry-policy.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 
 const CALL_INVOKER_MESSAGE = Object.freeze({
@@ -97,15 +106,7 @@ const CALL_INVOKER_ACTIVATION_DEFAULT = Object.freeze({
   RETRY_INTERVAL_MS: 250,
   WAIT_MS: 60000,
 });
-const CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT = Object.freeze({
-  MAX_RETRIES: 5,
-  RETRY_INTERVAL_MS: 250,
-});
 const NESTED_CALL_INVOCATION_MARKER = '#call-';
-const ACTIVATION_WAIT = Object.freeze({
-  wait: 'CALL_INVOKER_ACTIVATION_DEFAULT.WAIT_MS',
-  awaited: 'ready Call Cell on the shard host after an activation lease',
-});
 const SHARD_ADMISSION_WAIT = Object.freeze({
   wait: 'call_invocation_deadline',
   awaited: 'admission of every shard run before the invocation deadline',
@@ -124,14 +125,7 @@ const CALL_INVOKER_TELEMETRY_LOG = 'call-cell invocation telemetry';
 const CALL_INVOKER_TELEMETRY_NO_FAILURE = 'none';
 const CALL_INVOKER_TELEMETRY_UNTYPED_FAILURE = 'untyped';
 
-function sleep(delayMs) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, delayMs);
-  });
-}
-
 const RESOLVE_PROBE_PREFIX = 'resolve-';
-const RUN_EXPORT = 'run';
 const REDUCE_EXPORT = 'reduce';
 const REDUCE_COORDINATOR_REQUIRED_METHODS = Object.freeze([
   'seedInvocation',
@@ -150,22 +144,12 @@ function positiveIntegerOption(value, fallback) {
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
-// Telemetry accumulation helpers: the guards live here so the dispatch
-// loop's own decision count stays about routing, not observability.
-function countReadyCellHit(telemetry, publishedActivationLease) {
-  if (telemetry && !publishedActivationLease) {
-    telemetry.readyCellHits += 1;
-  }
-}
-
-function countActivationLeasePublished(telemetry) {
-  if (telemetry) {
-    telemetry.activationLeasesPublished += 1;
-  }
-}
-
 function nonNegativeIntegerOption(value, fallback) {
   return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+}
+
+function resolveClockProvider(nowProvider = Date.now) {
+  return nowProvider;
 }
 
 // Base-identity resolution owner: a system-owned supplied base (the
@@ -269,7 +253,10 @@ class CallCellInvoker {
         options.nestedCallBudget,
         CALL_INVOKER_BUDGET_DEFAULT.NESTED_CALL_BUDGET),
     });
-    this._invocationParameterFence = new Map();
+    this._now = resolveClockProvider(options.nowProvider);
+    this._parameterFence = createBoundedParameterFence({
+      nowProvider: this._now,
+    });
     this._directCallReplay = options.directCallReplay ||
       new DirectCallReplayCoordinator({
         nowProvider: options.nowProvider,
@@ -278,7 +265,7 @@ class CallCellInvoker {
       });
   }
 
-  _assertInvocationParameterFence(
+  _acquireInvocationParameterFence(
     invocationId,
     securityContext,
     resolution,
@@ -292,101 +279,32 @@ class CallCellInvoker {
       name: resolution.name,
       parametersDigest: normalizedParams.parametersDigest,
     };
-    const existing = this._invocationParameterFence.get(key);
-    if (!existing) {
-      this._invocationParameterFence.set(key, Object.freeze(current));
-      return;
-    }
-    if (existing.bindingVersionId !== current.bindingVersionId ||
-        existing.name !== current.name ||
-        existing.parametersDigest !== current.parametersDigest ||
-        existing.argumentsJson !== current.argumentsJson) {
-      throw createCallRoutingFailure(
+    const isEqual = (existing, candidate) =>
+      existing.bindingVersionId === candidate.bindingVersionId &&
+      existing.name === candidate.name &&
+      existing.parametersDigest === candidate.parametersDigest &&
+      existing.argumentsJson === candidate.argumentsJson;
+    return this._parameterFence.acquire(
+      key,
+      current,
+      isEqual,
+      () => createCallRoutingFailure(
         CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
         CALL_INVOKER_MESSAGE.INVOCATION_PARAMETER_CONFLICT,
-      );
-    }
+      ),
+    );
   }
 
-  // One shard run dispatch under host-restricted selection. When the
-  // host has no ready Cell and an activation lease owner is composed,
-  // publish the bounded demand lease and retry until the planner's
-  // activated replica turns ready or the activation window lapses — the
-  // invoker never places anything itself; it only signals and waits.
-  async _dispatchShardRun(request, telemetry) {
-    let currentHostTopology = request.shard.hostTopology;
-    const dispatch = () => this._statementAdapter.invoke({
-      argumentsJson: request.argumentsJson,
-      bindingVersionId: request.resolution.bindingVersionId,
-      callCell: this._callCellBudgets,
-      callerServiceId: request.callerServiceId,
-      deadlineMs: request.deadlineMs,
-      exportName: RUN_EXPORT,
-      hostNodeId: currentHostTopology?.hostNodeId,
-      invocationId: createCallSlotInvocationId(request.invocationId, request.slotId),
-      name: request.name,
-      ...(request.pageRequest !== undefined ? {pageRequest: request.pageRequest} : {}),
-      ...(request.parametersDigest !== null && request.parametersDigest !== undefined ?
-        {parameters: request.parameters, parametersDigest: request.parametersDigest} : {}),
-      partitionFence: currentHostTopology,
-      partitionId: request.shard.partitionId,
-      securityContext: request.securityContext,
-      ...(request.signal ? {signal: request.signal} : {}),
-      slotId: request.slotId,
+  async _dispatchShardRun(request, telemetry, executionEvidence) {
+    return dispatchShardRunWithRetry(request, telemetry, executionEvidence, {
+      activationLeases: this._activationLeases,
+      activationRetryIntervalMs: this._activationRetryIntervalMs,
+      activationWaitMs: this._activationWaitMs,
+      callCellBudgets: this._callCellBudgets,
+      logger: this._logger,
+      now: this._now,
+      statementAdapter: this._statementAdapter,
     });
-    const activationStartedAtMs = Date.now();
-    const activationDeadline = Math.min(
-      activationStartedAtMs + this._activationWaitMs,
-      Number.isFinite(request.deadlineMs) ? request.deadlineMs : Number.POSITIVE_INFINITY,
-    );
-    let publishedActivationLease = false;
-    let topologyRetries = 0;
-    for (;;) {
-      try {
-        const delivery = await dispatch();
-        countReadyCellHit(telemetry, publishedActivationLease);
-        return delivery;
-      } catch (error) {
-        const code = error?.code;
-        const retryMs = CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.RETRY_INTERVAL_MS;
-        if ((code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
-             code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE) &&
-            error?.invoked !== true &&
-            topologyRetries < CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.MAX_RETRIES &&
-            Date.now() + retryMs <= activationDeadline) {
-          topologyRetries += 1;
-          await sleep(retryMs);
-          if (this._partitionTopology && request.shard.tableName) {
-            currentHostTopology = this._partitionTopology.resolveShardHost(
-              request.shard.tableName, request.shard.partitionId) || currentHostTopology;
-          }
-          continue;
-        }
-        const hostNodeId = currentHostTopology?.hostNodeId;
-        if (code !== CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE ||
-            !this._activationLeases || !hostNodeId) {
-          throw error;
-        }
-        await this._activationLeases.publishActivationLease(
-          request.resolution.serviceId, hostNodeId);
-        publishedActivationLease = true;
-        countActivationLeasePublished(telemetry);
-        if (Date.now() + this._activationRetryIntervalMs > activationDeadline) {
-          reportWaitBoundSpent(this._logger, {
-            ...ACTIVATION_WAIT,
-            boundMs: activationDeadline - activationStartedAtMs,
-            startedAtMs: activationStartedAtMs,
-            lastObserved: {lastErrorCode: code, publishedActivationLease},
-            scope: () => ({
-              hostNodeId, partitionId: request.shard.partitionId,
-              invocationId: request.invocationId,
-            }),
-          });
-          throw error;
-        }
-        await sleep(this._activationRetryIntervalMs);
-      }
-    }
   }
 
   _isPagedOperation(request) {
@@ -414,83 +332,108 @@ class CallCellInvoker {
     };
   }
 
-  async _runPagedShardSlot(request, telemetry, executionEvidence) {
+  async _runPagedShardSlot(request, telemetry, executionEvidence, delegationPool) {
     const res = request.resolution;
-    const outcome = await executePagedShardSlot({
-      dispatchPage: (pageTurn) => {
-        const pagedArgsJson = JSON.stringify({
-          __lagrangePagedStep: {
-            isFinalPage: false,
-            pageIndex: pageTurn.pageIndex,
-            requireAccumulator: Boolean(res?.requireAccumulator),
-            stateJson: pageTurn.stateJson,
-          },
-          arguments: pageTurn.userArguments,
-        });
-        return this._dispatchShardRun({
-          ...request,
-          argumentsJson: pagedArgsJson,
-          pageRequest: {
-            attemptId: pageTurn.attemptId,
-            pageByteBound: pageTurn.pageByteBound,
-            pageCursor: pageTurn.pageCursor,
-            pageIndex: pageTurn.pageIndex,
-            pageKey: res?.pageKey,
-            pageRowBound: pageTurn.pageRowBound,
-            readViewId: pageTurn.readViewId,
-          },
-        }, telemetry);
-      },
-      executionEvidence,
-      limits: this._resolvePagedExecutionLimits(res),
-      progressTracker: this._progressTracker,
-      reduceCoordinator: this._reduceCoordinator,
-      request,
-      telemetry,
-    });
-    return outcome.slotId;
+    const lease = delegationPool ?
+      delegationPool.acquireForShard(this._callCellBudgets) :
+      null;
+    const accumulatedUsage = {consumedCalls: 0, consumedPartialBytes: 0};
+    try {
+      const outcome = await executePagedShardSlot({
+        dispatchPage: async (pageTurn) => {
+          const pagedArgsJson = JSON.stringify({
+            __lagrangePagedStep: {
+              isFinalPage: false,
+              pageIndex: pageTurn.pageIndex,
+              requireAccumulator: Boolean(res?.requireAccumulator),
+              stateJson: pageTurn.stateJson,
+            },
+            arguments: pageTurn.userArguments,
+          });
+          const delivery = await this._dispatchShardRun({
+            ...request,
+            argumentsJson: pagedArgsJson,
+            ...(lease ? {callCell: lease.callCell} : {}),
+            pageRequest: {
+              attemptId: pageTurn.attemptId,
+              pageByteBound: pageTurn.pageByteBound,
+              pageCursor: pageTurn.pageCursor,
+              pageIndex: pageTurn.pageIndex,
+              pageKey: res?.pageKey,
+              pageRowBound: pageTurn.pageRowBound,
+              readViewId: pageTurn.readViewId,
+            },
+          }, telemetry, executionEvidence);
+          const usage = normalizeDelegationUsage(delivery.delegationUsage);
+          accumulatedUsage.consumedCalls += usage.consumedCalls;
+          accumulatedUsage.consumedPartialBytes += usage.consumedPartialBytes;
+          return delivery;
+        },
+        executionEvidence,
+        limits: this._resolvePagedExecutionLimits(res),
+        progressTracker: this._progressTracker,
+        reduceCoordinator: this._reduceCoordinator,
+        request,
+        telemetry,
+      });
+      return outcome.slotId;
+    } finally {
+      delegationPool?.releaseFromShard(lease, accumulatedUsage);
+    }
   }
 
   // One complete per-slot pipeline: host-restricted dispatch (with
   // bounded activation), fail-closed partial normalization, slot lease
-  // acquisition, and partial publication. Independent per slot and safe
-  // to run concurrently: every step is keyed by the slot's own wire
-  // identity and coordination row, and publication order never affects
-  // the complete-set gate.
-  async _runShardSlot(request, telemetry, executionEvidence) {
+  // acquisition, and partial publication.
+  async _runShardSlot(request, telemetry, executionEvidence, delegationPool) {
     if (this._isPagedOperation(request)) {
-      return this._runPagedShardSlot(request, telemetry, executionEvidence);
+      return this._runPagedShardSlot(
+        request, telemetry, executionEvidence, delegationPool,
+      );
     }
-    const delivery = await this._dispatchShardRun(request, telemetry);
-    // A processed delivery means this shard's run export executed.
-    executionEvidence.started = true;
-    // The published slot partial is the shard's EMITTED partial set (the
-    // bounded call-context emit log), normalized fail-closed into the
-    // coordinator's {groupKey, aggValue} entries. The run export's own
-    // return value is component bookkeeping and is not coordinated.
-    const entries = normalizeEmittedPartialEntries(delivery.partials, {
-      invocationId: request.invocationId,
-      shardId: request.shard?.partitionId,
-      slotId: request.slotId,
-    });
-    const replicaId = delivery.replicaId ?? request.resolution.replicaId;
-    const partialJson = encodeCanonicalPartialValue(entries);
-    if (telemetry) {
-      telemetry.bytesEmittedAsPartials += Buffer.byteLength(partialJson);
+    const lease = delegationPool ?
+      delegationPool.acquireForShard(this._callCellBudgets) :
+      null;
+    let shardUsage = null;
+    try {
+      const delivery = await this._dispatchShardRun(
+        lease ? {...request, callCell: lease.callCell} : request,
+        telemetry,
+        executionEvidence,
+      );
+      shardUsage = delivery.delegationUsage ?? null;
+      executionEvidence.started = true;
+      const entries = normalizeEmittedPartialEntries(delivery.partials, {
+        invocationId: request.invocationId,
+        shardId: request.shard?.partitionId,
+        slotId: request.slotId,
+      });
+      const replicaId = delivery.replicaId ?? request.resolution.replicaId;
+      const partialJson = encodeCanonicalPartialValue(entries);
+      if (telemetry) {
+        telemetry.bytesEmittedAsPartials += Buffer.byteLength(partialJson);
+      }
+      await this._reduceCoordinator.acquireReduceLease(
+        request.invocationId,
+        replicaId,
+        request.slotId,
+      );
+      await this._reduceCoordinator.publishPartial(
+        request.invocationId,
+        request.slotId,
+        replicaId,
+        partialJson,
+        this._now(),
+      );
+      return request.slotId;
+    } catch (error) {
+      if (error?.delegationUsage !== undefined) {
+        shardUsage = error.delegationUsage;
+      }
+      throw error;
+    } finally {
+      delegationPool?.releaseFromShard(lease, shardUsage);
     }
-    await this._reduceCoordinator.acquireReduceLease(
-      request.invocationId,
-      replicaId,
-      request.slotId,
-    );
-    await this._reduceCoordinator.publishPartial(
-      request.invocationId,
-      request.slotId,
-      replicaId,
-      partialJson,
-      Date.now(),
-    );
-    return request.slotId;
   }
 
   async invoke(request) {
@@ -562,7 +505,7 @@ class CallCellInvoker {
         parameterSchema: resolution.parameters,
         statement: resolution.statement,
       });
-    this._assertInvocationParameterFence(
+    const releaseFence = this._acquireInvocationParameterFence(
       invocationId,
       securityContext,
       resolution,
@@ -576,12 +519,13 @@ class CallCellInvoker {
       tableName: plan.tableName,
     }));
     if (batches.length === 0) {
+      releaseFence();
       throw createCallRoutingFailure(
         CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
         CALL_INVOKER_MESSAGE.EMPTY_BATCH_SET,
       );
     }
-    return {batches, normalizedParams};
+    return {batches, normalizedParams, releaseFence};
   }
 
   async _reclaimExpiredCoordinationIfSupported() {
@@ -624,105 +568,48 @@ class CallCellInvoker {
     throw rejected.reason;
   }
 
-  async _invokeWithTelemetry(request, telemetry, executionEvidence) {
-    const {
-      name,
-      argumentsJson,
-      callerServiceId,
-      securityContext,
-      deadlineMs,
-      invocationId: suppliedInvocationId,
-    } = request;
-    const attemptId = request.attemptId || DEFAULT_ATTEMPT_ID;
-    const pagedExecution = Boolean(request.pagedExecution);
-    const resolution = request._preResolvedRoute ||
-      this._routeResolver.resolve({
-        callerServiceId,
-        invocationId: `${RESOLVE_PROBE_PREFIX}${name}`,
-        name,
-        securityContext,
-      });
-    const invocationId = resolveBaseInvocationId(suppliedInvocationId, request);
-    const {batches, normalizedParams} = this._planInvocationShards(
-      invocationId, securityContext, resolution, argumentsJson,
-    );
-    const slotIds = batches.map((_, index) => index + 1);
-    if (!String(invocationId).includes(NESTED_CALL_INVOCATION_MARKER)) {
-      await this._reclaimExpiredCoordinationIfSupported();
+  _throwForUnadmittedShards(
+    dispatchOutcome,
+    invocationId,
+    deadlineMs,
+    shardPhaseStartedAt,
+    signal,
+  ) {
+    if (dispatchOutcome.unadmitted.length === 0) {
+      return;
     }
-    const reduceLeaseSlotId = slotIds.length + 1;
-    if (!request._skipSeedIfRetry) {
-      await this._reduceCoordinator.seedInvocation(
-        invocationId, [...slotIds, reduceLeaseSlotId], request._admissionMeta,
-      );
-    }
-
-    telemetry.selectedPartitionCount = batches.length;
-    const shardPhaseStartedAt = Date.now();
-    const dispatchOutcome = await runBoundedShardDispatch({
-      admissionKeyOf: (slotRequest) =>
-        slotRequest.shard.hostTopology?.hostNodeId,
-      deadlineMs,
-      limit: this._maxConcurrentShardRuns,
-      maxInFlightPerKey: this._maxConcurrentShardRunsPerHost,
-      runSlot: (slotRequest) =>
-        this._runShardSlot(slotRequest, telemetry, executionEvidence),
-      slots: batches.map((shard, slotIndex) => ({
-        argumentsJson,
-        attemptId,
-        callerServiceId,
-        deadlineMs,
-        invocationId,
-        name,
-        pagedExecution,
-        parameters: normalizedParams.boundParameters,
-        parametersDigest: normalizedParams.parametersDigest,
-        resolution,
-        securityContext,
-        shard,
-        ...(request.signal ? {signal: request.signal} : {}),
-        slotId: slotIds[slotIndex],
-      })),
+    assertNotExpiredOrAborted(deadlineMs, signal, this._now);
+    reportWaitBoundSpent(this._logger, {
+      ...SHARD_ADMISSION_WAIT,
+      boundMs: deadlineMs - shardPhaseStartedAt,
+      startedAtMs: shardPhaseStartedAt,
+      lastObserved: {
+        admissionStop: dispatchOutcome.admissionStop,
+        settled: dispatchOutcome.settled.length,
+        unadmitted: dispatchOutcome.unadmitted.length,
+      },
+      scope: {invocationId},
     });
-    telemetry.peakConcurrentShardRuns = dispatchOutcome.peakConcurrent;
-    telemetry.shardDispatchMs = Date.now() - shardPhaseStartedAt;
-    await this._assertShardDispatchSettled(
-      dispatchOutcome,
-      invocationId,
-      attemptId,
-      executionEvidence,
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+      CALL_INVOKER_MESSAGE.SHARD_ADMISSION_DEADLINE,
     );
-    if (dispatchOutcome.unadmitted.length > 0) {
-      reportWaitBoundSpent(this._logger, {
-        ...SHARD_ADMISSION_WAIT,
-        boundMs: deadlineMs - shardPhaseStartedAt,
-        startedAtMs: shardPhaseStartedAt,
-        lastObserved: {
-          admissionStop: dispatchOutcome.admissionStop,
-          settled: dispatchOutcome.settled.length,
-          unadmitted: dispatchOutcome.unadmitted.length,
-        },
-        scope: {invocationId},
-      });
-      throw createCallRoutingFailure(
-        CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
-        CALL_INVOKER_MESSAGE.SHARD_ADMISSION_DEADLINE,
-      );
-    }
+  }
 
-    // resolveCompletePartialSet fails closed (typed REDUCE_INCOMPLETE) unless
-    // the partial set is complete, fresh, bounded, and disjoint.
-    const {partials, witness} = await this._resolveCompletePartials(
-      invocationId,
-      slotIds,
-    );
-
-    // Reduce runs on a replica that HOLDS the reduce lease: resolve the
-    // reduce route first, acquire the dedicated reduce lease slot under
-    // that replica, dispatch, and refuse the snapshot if the executing
-    // replica is not the lease holder (route moved between acquire and
-    // dispatch — retryable, nothing became visible).
-    const reduceStartedAt = Date.now();
+  async _executeReducePhase({
+    argumentsJson,
+    callerServiceId,
+    deadlineMs,
+    invocationId,
+    name,
+    normalizedParams,
+    partials,
+    reduceLeaseSlotId,
+    resolution,
+    securityContext,
+    signal,
+  }) {
+    assertNotExpiredOrAborted(deadlineMs, signal, this._now);
     const reduceInvocationId = createCallReduceInvocationId(invocationId);
     const reduceRoute = this._routeResolver.resolve({
       bindingVersionId: resolution.bindingVersionId,
@@ -736,6 +623,7 @@ class CallCellInvoker {
       reduceRoute.replicaId,
       reduceLeaseSlotId,
     );
+    assertNotExpiredOrAborted(deadlineMs, signal, this._now);
     const reduceDelivery = await this._statementAdapter.invoke({
       argumentsJson,
       bindingVersionId: resolution.bindingVersionId,
@@ -757,40 +645,146 @@ class CallCellInvoker {
         encodeCanonicalPartialValue(aggValue),
       ]),
       securityContext,
+      ...(signal ? {signal} : {}),
     });
-    const reducedBy = reduceDelivery.replicaId ?? reduceRoute.replicaId;
-    if (reducedBy !== reduceRoute.replicaId) {
+    if (reduceDelivery.replicaId !== undefined &&
+        reduceDelivery.replicaId !== reduceRoute.replicaId) {
       throw createCallRoutingFailure(
         CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
         CALL_INVOKER_MESSAGE.REDUCE_LEASE_HOLDER_MOVED,
         {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
       );
     }
-    const resultJson = normalizeCallComponentResult(
-      reduceDelivery.componentResult);
-    const finalWitness = request._admissionMeta ?
-      await this._directCallReplay.recordCompleted(
-        invocationId,
-        request._admissionMeta,
-        resultJson,
-        witness,
-      ) :
-      witness;
-    await this._reduceCoordinator.publishFinalSnapshot(
-      invocationId,
-      resultJson,
-      finalWitness,
+    return normalizeCallComponentResult(reduceDelivery.componentResult);
+  }
+
+  async _invokeWithTelemetry(request, telemetry, executionEvidence) {
+    const {
+      name,
+      argumentsJson,
+      callerServiceId,
+      securityContext,
+      deadlineMs,
+      invocationId: suppliedInvocationId,
+    } = request;
+    assertNotExpiredOrAborted(deadlineMs, request.signal, this._now);
+    const attemptId = request.attemptId || DEFAULT_ATTEMPT_ID;
+    const pagedExecution = Boolean(request.pagedExecution);
+    const resolution = request._preResolvedRoute ||
+      this._routeResolver.resolve({
+        callerServiceId,
+        invocationId: `${RESOLVE_PROBE_PREFIX}${name}`,
+        name,
+        securityContext,
+      });
+    const invocationId = resolveBaseInvocationId(suppliedInvocationId, request);
+    const {batches, normalizedParams, releaseFence} = this._planInvocationShards(
+      invocationId, securityContext, resolution, argumentsJson,
     );
-    recordInvokerExecutionCustody({
-      batches,
-      normalizedParams,
-      request,
-      resolution,
-      resultJson,
-      telemetry,
-    });
-    telemetry.reduceMs = Date.now() - reduceStartedAt;
-    return resultJson;
+    const effectiveShardLimit = resolveDelegatedShardLimit(
+      request.callCellDelegation,
+      this._maxConcurrentShardRuns,
+    );
+    const delegationPool = createShardDelegationPool(
+      request.callCellDelegation,
+      batches.length,
+      effectiveShardLimit,
+    );
+    try {
+      const slotIds = batches.map((_, index) => index + 1);
+      if (!String(invocationId).includes(NESTED_CALL_INVOCATION_MARKER)) {
+        await this._reclaimExpiredCoordinationIfSupported();
+      }
+      assertNotExpiredOrAborted(deadlineMs, request.signal, this._now);
+      const reduceLeaseSlotId = slotIds.length + 1;
+      if (!request._skipSeedIfRetry) {
+        await this._reduceCoordinator.seedInvocation(
+          invocationId, [...slotIds, reduceLeaseSlotId], request._admissionMeta,
+        );
+      }
+
+      telemetry.selectedPartitionCount = batches.length;
+      const shardPhaseStartedAt = this._now();
+      const dispatchOutcome = await runBoundedShardDispatch({
+        admissionKeyOf: (slotRequest) =>
+          slotRequest.shard.hostTopology?.hostNodeId,
+        deadlineMs,
+        limit: effectiveShardLimit,
+        maxInFlightPerKey: this._maxConcurrentShardRunsPerHost,
+        nowProvider: this._now,
+        runSlot: (slotRequest) => this._runShardSlot(
+          slotRequest, telemetry, executionEvidence, delegationPool,
+        ),
+        signal: request.signal,
+        slots: batches.map((shard, slotIndex) => ({
+          argumentsJson,
+          attemptId,
+          callerServiceId,
+          deadlineMs,
+          invocationId,
+          name,
+          pagedExecution,
+          parameters: normalizedParams.boundParameters,
+          parametersDigest: normalizedParams.parametersDigest,
+          resolution,
+          securityContext,
+          shard,
+          ...(request.signal ? {signal: request.signal} : {}),
+          slotId: slotIds[slotIndex],
+        })),
+      });
+      telemetry.peakConcurrentShardRuns = dispatchOutcome.peakConcurrent;
+      telemetry.shardDispatchMs = this._now() - shardPhaseStartedAt;
+      await this._assertShardDispatchSettled(
+        dispatchOutcome, invocationId, attemptId, executionEvidence,
+      );
+      this._throwForUnadmittedShards(
+        dispatchOutcome, invocationId, deadlineMs, shardPhaseStartedAt, request.signal,
+      );
+      const {partials, witness} = await this._resolveCompletePartials(
+        invocationId, slotIds,
+      );
+      const reduceStartedAt = this._now();
+      const resultJson = await this._executeReducePhase({
+        argumentsJson, callerServiceId, deadlineMs, invocationId, name,
+        normalizedParams, partials, reduceLeaseSlotId, resolution,
+        securityContext, signal: request.signal,
+      });
+      const finalWitness = request._admissionMeta ?
+        await this._directCallReplay.recordCompleted(
+          invocationId, request._admissionMeta, resultJson, witness,
+        ) :
+        witness;
+      await this._reduceCoordinator.publishFinalSnapshot(
+        invocationId, resultJson, finalWitness,
+      );
+      recordInvokerExecutionCustody({
+        batches,
+        delegationUsage: delegationPool?.getTotalUsage(),
+        normalizedParams,
+        request,
+        resolution,
+        resultJson,
+        telemetry,
+      });
+      telemetry.reduceMs = this._now() - reduceStartedAt;
+      return resultJson;
+    } catch (error) {
+      if (delegationPool) {
+        recordInvokerExecutionCustody({
+          batches,
+          delegationUsage: delegationPool.getTotalUsage(),
+          normalizedParams,
+          request,
+          resolution,
+          resultJson: '',
+          telemetry,
+        });
+      }
+      throw error;
+    } finally {
+      releaseFence();
+    }
   }
 }
 

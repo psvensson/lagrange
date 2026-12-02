@@ -603,17 +603,19 @@ async function finalizeShardSlotPartials({
 }
 
 async function assertPageDeadlineNotExpired(request, attemptId, progressTracker) {
-  if (Number.isFinite(request.deadlineMs) && Date.now() >= request.deadlineMs) {
-    await progressTracker.discardAttempt(
-      request.invocationId,
-      attemptId,
-      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
-    );
-    throw createPagedRoutingError(
-      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
-      PROGRESS_ERROR_MSG.DEADLINE_DURING_PAGE,
-    );
+  const aborted = Boolean(request.signal?.aborted);
+  const expired = Number.isFinite(request.deadlineMs) && Date.now() >= request.deadlineMs;
+  if (!aborted && !expired) return;
+  await progressTracker.discardAttempt(
+    request.invocationId, attemptId, PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
+  );
+  if (aborted && request.signal.reason instanceof Error) {
+    throw request.signal.reason;
   }
+  throw createPagedRoutingError(
+    PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
+    PROGRESS_ERROR_MSG.DEADLINE_DURING_PAGE,
+  );
 }
 
 async function validateAndParsePageOutcome({

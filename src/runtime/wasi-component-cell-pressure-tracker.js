@@ -280,11 +280,45 @@ function normalizeCallInvokeOptions(options = {}) {
   };
 }
 
+const SIGNAL_ABORT_EVENT = 'abort';
+const DEFAULT_SIGNAL_ABORT_MESSAGE = 'Call Cell invocation aborted';
+
+function createInvocationSignalWatcher(signal, onAbortCleanup) {
+  if (!(signal instanceof globalThis.AbortSignal)) {
+    return {cancel: () => {}, promise: null};
+  }
+  const abortError = () => (signal.reason instanceof Error ?
+    signal.reason :
+    new Error(DEFAULT_SIGNAL_ABORT_MESSAGE));
+  if (signal.aborted) {
+    onAbortCleanup();
+    return {cancel: () => {}, promise: Promise.reject(abortError())};
+  }
+  let onAbort = null;
+  const promise = new Promise((_resolve, reject) => {
+    onAbort = () => {
+      onAbortCleanup();
+      reject(abortError());
+    };
+    signal.addEventListener(SIGNAL_ABORT_EVENT, onAbort, {once: true});
+  });
+  promise.catch(() => {});
+  return {
+    cancel: () => {
+      if (onAbort) {
+        signal.removeEventListener(SIGNAL_ABORT_EVENT, onAbort);
+      }
+    },
+    promise,
+  };
+}
+
 export {
   CELL_EMIT_BUFFER_META_SLOTS,
   DEFAULT_CELL_EMIT_BUFFER_BYTES,
   WasiComponentCellPressureTracker,
   clearCellBusy,
+  createInvocationSignalWatcher,
   isCellBusyWithinDeadline,
   markCellBusy,
   normalizeCallInvokeOptions,

@@ -85,10 +85,12 @@ function resolveCallBoundedDelegate(options, deps, invocation) {
   }
   const bridge = deps?.requestCallBridge;
   const budget = options.nestedCallBudget;
+  const isDelegatedZeroBudget =
+    options.delegated === true && budget === 0;
   if (!bridge ||
       invocation?.exportName === CALL_CELL_REDUCE_EXPORT ||
       !Number.isSafeInteger(budget) ||
-      budget <= 0) {
+      (budget <= 0 && !isDelegatedZeroBudget)) {
     return undefined;
   }
   const replicaContext = deps.replicaContext;
@@ -160,6 +162,49 @@ function unwrapCallCellComponentOutcome(result) {
  * @param {(serviceId) => Promise} deps.stopComponent stop on failure
  * @param {(cause) => never} deps.failLifecycle map a cause to a lifecycle error
  */
+function completeCallCellBridgeInvocation(
+  deps,
+  invocationId,
+  throwOnUnfinished,
+) {
+  const completeFn = deps?.completeInvocation;
+  if (!completeFn || typeof invocationId !== 'string') {
+    return null;
+  }
+  return completeFn(invocationId, {throwOnUnfinished});
+}
+
+function attachUsageOnFailure(cause, deps, invocationId, bridgeCompleted) {
+  if (bridgeCompleted) return;
+  const usage = completeCallCellBridgeInvocation(deps, invocationId, false);
+  if (usage && cause && typeof cause === 'object') {
+    cause.delegationUsage = usage;
+  }
+}
+
+async function runCallCellComponent(deps, invocation, serviceId, budgets, hasCallBounded) {
+  let bridgeCompleted = false;
+  try {
+    const result = await deps.invokeComponent(
+      serviceId,
+      invocation.args || [],
+      readCallCellNoopContexts,
+      writeCallCellNoopEffects,
+      buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded),
+    );
+    bridgeCompleted = true;
+    const delegationUsage = completeCallCellBridgeInvocation(
+      deps, invocation?.invocationId, true,
+    );
+    return {delegationUsage, result};
+  } catch (cause) {
+    attachUsageOnFailure(cause, deps, invocation?.invocationId, bridgeCompleted);
+    if (cause?.preserveReplicaState === true) throw cause;
+    await deps.stopComponent(serviceId);
+    deps.failLifecycle(cause);
+  }
+}
+
 async function invokeCallCell(deps, invocation, serviceId, cell) {
   const resolvedCell = cell === undefined ? deps?.cell : cell;
   const budgets = callCellInvokeOptions(invocation, resolvedCell, deps);
@@ -169,32 +214,23 @@ async function invokeCallCell(deps, invocation, serviceId, cell) {
     nestedCallBudget: budgets.nestedCallBudget,
     onCallBounded: budgets.onCallBounded,
   });
-  let result;
-  try {
-    result = await deps.invokeComponent(
-      serviceId,
-      invocation.args || [],
-      readCallCellNoopContexts,
-      writeCallCellNoopEffects,
-      buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded),
-    );
-  } catch (cause) {
-    if (cause?.preserveReplicaState === true) throw cause;
-    await deps.stopComponent(serviceId);
-    deps.failLifecycle(cause);
-  }
+  const {delegationUsage, result} = await runCallCellComponent(
+    deps, invocation, serviceId, budgets, hasCallBounded,
+  );
   const {rawPartials, value} = unwrapCallCellComponentOutcome(result);
   for (const [key, partial] of rawPartials) {
     host.emit(key, partial);
   }
   assertCallCellPartials(emits);
-  return {
+  const outcome = {
     partials: emits.map(([key, partial]) => Object.freeze({
       key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${key}`,
       partial,
     })),
     result: value,
   };
+  if (delegationUsage) outcome.delegationUsage = delegationUsage;
+  return outcome;
 }
 
 export {invokeCallCell, isCallCell};

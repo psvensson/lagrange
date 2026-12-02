@@ -29,6 +29,26 @@ function assertRequestCallBridge(bridgeInvoke) {
   return bridgeInvoke;
 }
 
+function resolveRequestCallBridgeCompletion(bridgeInvoke, lifecycle = null) {
+  const target = lifecycle ?? bridgeInvoke;
+  const completeFn = target ? target.completeInvocation : null;
+  if (!completeFn) return null;
+  return (invocationId, options) => completeFn(invocationId, options);
+}
+
+function completeRequestCallSafely(
+  completeInvocation,
+  invocationId,
+  abortOnly,
+) {
+  if (!completeInvocation ||
+      typeof invocationId !== 'string' ||
+      invocationId.length === 0) {
+    return null;
+  }
+  return completeInvocation(invocationId, {throwOnUnfinished: !abortOnly});
+}
+
 function buildRequestCellBridgeDelegate(
   bridgeInvoke,
   replicaContext,
@@ -38,4 +58,9 @@ function buildRequestCellBridgeDelegate(
   return (call) => bridgeInvoke({...call, invocation, replicaContext});
 }
 
-export {assertRequestCallBridge, buildRequestCellBridgeDelegate};
+export {
+  assertRequestCallBridge,
+  buildRequestCellBridgeDelegate,
+  completeRequestCallSafely,
+  resolveRequestCallBridgeCompletion,
+};

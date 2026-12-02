@@ -135,7 +135,9 @@ function attachRequestCellCallBridge(options, invoker) {
     runtimeAccessPolicyOwner,
   });
   wasmComponentDriver.setRequestCallBridge(
-    (bridgeCall) => bridge.invoke(bridgeCall));
+    (bridgeCall) => bridge.invoke(bridgeCall),
+    bridge,
+  );
   return bridge;
 }
 

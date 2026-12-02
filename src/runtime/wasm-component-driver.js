@@ -45,6 +45,8 @@ import {
 import {
   assertRequestCallBridge,
   buildRequestCellBridgeDelegate,
+  completeRequestCallSafely,
+  resolveRequestCallBridgeCompletion,
 } from './request-cell-bridge-delegate.js';
 import {
   readRequestCellContexts,
@@ -199,6 +201,7 @@ class WasmComponentDriver extends RuntimeDriver {
     this._replicaContexts = new Map();
     this._serviceGenerations = new Map();
     this._requestCallBridge = null;
+    this._completeRequestCallInvocation = null;
   }
 
   #advanceServiceGeneration(serviceId) {
@@ -221,8 +224,15 @@ class WasmComponentDriver extends RuntimeDriver {
     this._artifactLoader = loader;
   }
 
-  setRequestCallBridge(bridgeInvoke) {
+  setRequestCallBridge(bridgeInvoke, lifecycle = null) {
     this._requestCallBridge = assertRequestCallBridge(bridgeInvoke);
+    this._completeRequestCallInvocation =
+      resolveRequestCallBridgeCompletion(bridgeInvoke, lifecycle);
+  }
+
+  completeInvocation(invocationId) {
+    return completeRequestCallSafely(
+      this._completeRequestCallInvocation, invocationId, false);
   }
 
   requiresRuntimeReconciliation(definition) {
@@ -699,87 +709,77 @@ class WasmComponentDriver extends RuntimeDriver {
     };
     const tenantId = resolveDriverTenantId(currentContext);
     const cancellationToken = new CancellationToken();
+    const callCellMode = isCallCell(cell);
+    let outcome;
     try {
-      const tables = isCallCell(cell) ?
-        [] :
-        await resolveRuntimeAccessTables(currentContext);
-      if (isCallCell(cell)) {
+      const tables = callCellMode ? [] : await resolveRuntimeAccessTables(currentContext);
+      if (callCellMode) {
         return await this.#invokeCallCell(
           cell, invocation, serviceId, currentContext, cancellationToken);
       }
-      return await this._componentRuntime.invoke(
-        serviceId,
-        invocation.args || [],
-        (wallBudget) =>
-          readRequestCellContexts({
-            cancellationToken,
-            cell,
-            replicaContext: currentContext,
-            serviceId,
-            tables,
-            tenantId,
-            wallBudget,
-          }),
-        (effects, wallBudget) =>
-          writeRequestCellEffects({
-            cancellationToken,
-            effects,
-            replicaContext: currentContext,
-            serviceId,
-            tables,
-            tenantId,
-            wallBudget,
-          }),
+      outcome = await this._componentRuntime.invoke(
+        serviceId, invocation.args || [],
+        (wallBudget) => readRequestCellContexts({
+          cancellationToken, cell, replicaContext: currentContext,
+          serviceId, tables, tenantId, wallBudget,
+        }),
+        (effects, wallBudget) => writeRequestCellEffects({
+          cancellationToken, effects, replicaContext: currentContext,
+          serviceId, tables, tenantId, wallBudget,
+        }),
         (reason) => cancellationToken.cancel(reason),
         {
           beforeComponentInvoke: invocation.assertCurrentTarget,
           bindingCallDelegate: buildRequestCellBridgeDelegate(
-            this._requestCallBridge,
-            currentContext,
-            invocation,
+            this._requestCallBridge, currentContext, invocation,
           ),
-          deadlineMs: invocation.deadlineMs,
-          tables,
+          deadlineMs: invocation.deadlineMs, tables,
         },
       );
     } catch (cause) {
+      if (!callCellMode) {
+        completeRequestCallSafely(
+          this._completeRequestCallInvocation, invocation.invocationId, true);
+      }
       if (cause?.preserveReplicaState === true) throw cause;
       await this._componentRuntime.stop(serviceId);
       this._running.delete(serviceId);
       throw new DriverLifecycleError(
-        this.kind,
-        DRIVER_ACTION.INVOKE,
+        this.kind, DRIVER_ACTION.INVOKE,
         `${cause.code || WASM_COMPONENT_ERROR.COMPONENT_INVOKE_FAILED}` +
           `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
         {cause},
       );
     }
+    completeRequestCallSafely(
+      this._completeRequestCallInvocation, invocation.invocationId, false);
+    return outcome;
   }
 
   async #invokeCallCell(cell, invocation, serviceId, replicaContext, token) {
-    return invokeCallCell(
-      {
-        cell,
-        invokeComponent: (id, args, read, write, options) =>
-          this._componentRuntime.invoke(
-            id, args, read, write, (r) => token.cancel(r), options),
-        replicaContext,
-        requestCallBridge: this._requestCallBridge,
-        stopComponent: (id) => this._componentRuntime.stop(id),
-        failLifecycle: (cause) => {
-          this._running.delete(serviceId);
-          throw new DriverLifecycleError(
-            this.kind,
-            DRIVER_ACTION.INVOKE,
-            `${cause.code || WASM_COMPONENT_ERROR.CALL_COMPONENT_INVOKE_FAILED}` +
-              `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
-            {cause},
-          );
-        },
+    return invokeCallCell({
+      cell,
+      completeInvocation: this._completeRequestCallInvocation,
+      invokeComponent: (id, args, read, write, options) =>
+        this._componentRuntime.invoke(
+          id, args, read, write, (r) => token.cancel(r), options),
+      replicaContext,
+      requestCallBridge: this._requestCallBridge,
+      stopComponent: (id) => this._componentRuntime.stop(id),
+      failLifecycle: (cause) => {
+        this._running.delete(serviceId);
+        const error = new DriverLifecycleError(
+          this.kind, DRIVER_ACTION.INVOKE,
+          `${cause.code || WASM_COMPONENT_ERROR.CALL_COMPONENT_INVOKE_FAILED}` +
+            `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
+          {cause},
+        );
+        if (cause?.delegationUsage !== undefined) {
+          error.delegationUsage = cause.delegationUsage;
+        }
+        throw error;
       },
-      invocation,
-      serviceId,
-    );
+    }, invocation, serviceId);
   }
 }
 

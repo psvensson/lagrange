@@ -1,5 +1,6 @@
 import {createHash, randomUUID} from 'node:crypto';
 
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {
   SERVICE_MESSAGE_FIELD,
   UNIFIED_SERVICE_TYPE,
@@ -17,6 +18,9 @@ import {
   normalizeCallComponentResult,
 } from './call-cell-routing-contract.js';
 import {
+  REQUEST_CELL_ROUTE_ERROR_CODE,
+} from './request-cell-routing-contract.js';
+import {
   CellIngressAdapterBase,
   createActiveRequest,
 } from './cell-ingress-transport.js';
@@ -33,6 +37,7 @@ const BYTE_ENCODING = 'utf8';
 const CALL_CELL_INVOKE_EXPORT_DEFAULT = 'run';
 const CALL_STATEMENT_ADAPTER_MESSAGE = Object.freeze({
   DEADLINE_EXPIRED: 'Call Cell deadline expired',
+  DEADLINE_INVALID: 'Call Cell deadlineMs must be a positive finite number',
   DISPATCH_FAILED: 'Call Cell dispatch failed',
   HANDLER_OUTCOME_MISSING:
     'Call Cell handler did not return a typed outcome',
@@ -141,9 +146,26 @@ function normalizeDispatchError(error) {
       {cause: error},
     );
   }
+  if (error?.code === REQUEST_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED ||
+      error?.code === CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED) {
+    const expiredMessage = error.message ?
+      error.message :
+      CALL_STATEMENT_ADAPTER_MESSAGE.DEADLINE_EXPIRED;
+    return createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+      expiredMessage,
+      {
+        cause: error,
+        classification: CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+      },
+    );
+  }
+  const dispatchMessage = error?.message ?
+    error.message :
+    CALL_STATEMENT_ADAPTER_MESSAGE.DISPATCH_FAILED;
   return createCallRoutingFailure(
     CALL_CELL_ROUTE_ERROR_CODE.HANDLER_FAILED,
-    error?.message || CALL_STATEMENT_ADAPTER_MESSAGE.DISPATCH_FAILED,
+    dispatchMessage,
     {
       cause: error,
       classification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
@@ -174,16 +196,21 @@ function failureFromDelivery(delivery) {
       {classification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS},
     );
   }
-  return createCallRoutingFailure(
+  const failure = createCallRoutingFailure(
     outcome.code,
     outcome.message || CALL_STATEMENT_ADAPTER_MESSAGE.INVOCATION_FAILED,
     {
       classification:
         outcome.classification ||
         CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+      invocationExecutionStarted: outcome.invocationExecutionStarted === true,
       invoked: outcome.invoked === true,
     },
   );
+  if (delivery?.delegationUsage !== undefined) {
+    failure.delegationUsage = delivery.delegationUsage;
+  }
+  return failure;
 }
 
 const CALL_CELL_INGRESS_KIT = Object.freeze({
@@ -199,6 +226,9 @@ const CALL_CELL_INGRESS_KIT = Object.freeze({
     componentResult: normalizeCallComponentResult(
       delivery.componentResult,
     ),
+    ...(delivery.delegationUsage !== undefined ?
+      {delegationUsage: delivery.delegationUsage} :
+      {}),
     ...(delivery.pageMeta !== undefined ? {pageMeta: delivery.pageMeta} : {}),
     partials: Array.isArray(delivery.partials) ?
       delivery.partials :
@@ -207,6 +237,50 @@ const CALL_CELL_INGRESS_KIT = Object.freeze({
   }),
   normalizeDispatchError,
 });
+
+function resolveAbsoluteDeadlineMs(deadlineMs, defaultWindowMs, nowMs) {
+  if (deadlineMs === undefined || deadlineMs === null) {
+    return nowMs + defaultWindowMs;
+  }
+  if (typeof deadlineMs !== 'number' || !Number.isFinite(deadlineMs) ||
+      deadlineMs <= 0) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.INVALID_ARGUMENTS,
+      CALL_STATEMENT_ADAPTER_MESSAGE.DEADLINE_INVALID,
+    );
+  }
+  if (deadlineMs <= nowMs) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+      CALL_STATEMENT_ADAPTER_MESSAGE.DEADLINE_EXPIRED,
+    );
+  }
+  return deadlineMs;
+}
+
+function linkCallerSignal(signal, activeRequest) {
+  if (!(signal instanceof globalThis.AbortSignal)) {
+    return () => {};
+  }
+  const abortActive = () => {
+    if (activeRequest.abortController.signal.aborted) return;
+    const reason = signal.reason instanceof Error ?
+      signal.reason :
+      createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+        CALL_STATEMENT_ADAPTER_MESSAGE.DEADLINE_EXPIRED,
+      );
+    activeRequest.abortController.abort(reason);
+  };
+  if (signal.aborted) {
+    abortActive();
+    return () => {};
+  }
+  signal.addEventListener(TRANSPORT_EVENT.ABORT, abortActive, {once: true});
+  return () => {
+    signal.removeEventListener(TRANSPORT_EVENT.ABORT, abortActive);
+  };
+}
 
 function resolveAdapterRouteParameters(
   route,
@@ -282,6 +356,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
       throw createShutdownFailure();
     }
     const activeRequest = createActiveRequest();
+    const unlinkSignal = linkCallerSignal(signal, activeRequest);
     this._activeRequests.add(activeRequest);
     try {
       this._assertOpen(activeRequest);
@@ -293,11 +368,19 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
         providedInvocationId.length > 0 ?
         providedInvocationId :
         createCallInvocationIdentity().invocationId;
-      const absoluteDeadlineMs = Number.isSafeInteger(deadlineMs) &&
-        deadlineMs > Date.now() ?
-        deadlineMs :
-        Date.now() + this._deadlineMs;
+      const absoluteDeadlineMs = resolveAbsoluteDeadlineMs(
+        deadlineMs,
+        this._deadlineMs,
+        Date.now(),
+      );
       const dispatchId = randomUUID();
+      const attemptOptions = {
+        canRetry: (failure) => !(
+          Boolean(partitionFence) &&
+          failure.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE
+        ),
+        signal: activeRequest.abortController.signal,
+      };
       return await this._attemptOwner.run(async (attempt) => {
         this._assertOpen(activeRequest);
         if (Date.now() >= absoluteDeadlineMs) {
@@ -350,11 +433,12 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
           partitionId,
           route,
           securityContext: frozenContext,
-          ...(signal !== undefined ? {signal} : {}),
+          ...(signal !== undefined ? {signal: activeRequest.abortController.signal} : {}),
           traceId: invocationId,
         });
-      });
+      }, attemptOptions);
     } finally {
+      unlinkSignal();
       this._activeRequests.delete(activeRequest);
       activeRequest.resolveSettled();
     }

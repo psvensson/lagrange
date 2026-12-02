@@ -13,6 +13,9 @@ import {
   normalizeCallArguments,
   parseNestedCallLineage,
 } from './call-cell-routing-contract.js';
+import {
+  normalizeDelegationUsage,
+} from './call-delegation-contract.js';
 
 const NON_ROUTING_ERROR_CODE = Object.freeze({
   BUDGET_EXHAUSTED: 'request_cell_budget_exhausted',
@@ -197,6 +200,58 @@ function hasActiveCycleOnAncestorChain(rootState, startBaseId, targetSignature) 
   return false;
 }
 
+function hasWireAncestorCycle(invocation, targetSignature) {
+  const wireAncestors = invocation?.callCell?.ancestorSignatures;
+  return Array.isArray(wireAncestors) &&
+    wireAncestors.includes(targetSignature);
+}
+
+function collectAncestorChainSignatures(rootState, startBaseId) {
+  const chain = [];
+  const visited = new Set();
+  let cursor = startBaseId;
+  while (typeof cursor === 'string' &&
+      cursor.length > 0 &&
+      !visited.has(cursor)) {
+    visited.add(cursor);
+    const node = rootState.ancestorsByBaseId.get(cursor);
+    if (!node) break;
+    if (typeof node.selfSignature === 'string' &&
+        node.selfSignature.length > 0) {
+      chain.unshift(node.selfSignature);
+    }
+    cursor = node.parentBaseInvocationId;
+  }
+  return chain;
+}
+
+function collectDelegatedAncestorSignatures(
+  rootState,
+  invocation,
+  lineage,
+  targetBindingName,
+  argumentsJson,
+) {
+  const signatures = [];
+  const wireAncestors = invocation?.callCell?.ancestorSignatures;
+  if (Array.isArray(wireAncestors)) {
+    for (const sig of wireAncestors) {
+      appendUniqueString(signatures, sig);
+    }
+  }
+  ensureParentAncestorSeeded(rootState, invocation, lineage);
+  for (const sig of collectAncestorChainSignatures(
+    rootState, lineage.parentBaseInvocationId,
+  )) {
+    appendUniqueString(signatures, sig);
+  }
+  appendUniqueString(
+    signatures,
+    buildCallTargetSignature(targetBindingName, argumentsJson),
+  );
+  return Object.freeze(signatures);
+}
+
 function assertNoNestedCycleOrDuplicate(
   rootState,
   invocation,
@@ -213,11 +268,12 @@ function assertNoNestedCycleOrDuplicate(
     targetBindingName,
     argumentsJson,
   );
-  if (hasActiveCycleOnAncestorChain(
-    rootState,
-    lineage.parentBaseInvocationId,
-    targetSignature,
-  )) {
+  if (hasWireAncestorCycle(invocation, targetSignature) ||
+      hasActiveCycleOnAncestorChain(
+        rootState,
+        lineage.parentBaseInvocationId,
+        targetSignature,
+      )) {
     throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
   }
   let slotBranches = rootState.branchesByParentSlot.get(
@@ -354,6 +410,7 @@ function collectExecutedShardTopology(batches, resolution) {
 
 function buildInvokerCustodyValue({
   batches,
+  delegationUsage,
   normalizedParams,
   resolution,
   resultJson,
@@ -365,6 +422,9 @@ function buildInvokerCustodyValue({
     bindingVersionId: resolution ? (resolution.bindingVersionId ?? null) : null,
     childExecutingNodes,
     childExecutingPartitions,
+    delegationUsage: delegationUsage ?
+      normalizeDelegationUsage(delegationUsage) :
+      null,
     emittedPartialBytes: telemetry ? (telemetry.bytesEmittedAsPartials ?? 0) : 0,
     parametersDigest: normalizedParams ?
       (normalizedParams.parametersDigest ?? null) :
@@ -440,6 +500,7 @@ export {
   assertSharedPartialByteBudget,
   buildEnrichedBranchTraceRecord,
   buildOutcomeBranchTrace,
+  collectDelegatedAncestorSignatures,
   computeCanonicalCallArgumentsDigest,
   deriveChildInvocationIdentity,
   mapCallHandlerNonRoutingErrorCode,

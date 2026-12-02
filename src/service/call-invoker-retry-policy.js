@@ -1,0 +1,296 @@
+/**
+ * Call-cell invocation retry authority, abortable waiting, deadline/cancellation
+ * guards, and bounded invocation parameter fence helpers.
+ *
+ * Every retry decision is grounded in the canonical `callFailureProvesNoExecution`
+ * predicate: partition-fence TARGET_STALE never retries mid-slot (the outer
+ * invocation must re-plan all shards cleanly on a coherent topology epoch), and
+ * any execution evidence, ambiguity, terminal failure, or abort signal refuses
+ * immediately with zero retry.
+ */
+
+import {TRANSPORT_EVENT} from '../constants/transport.js';
+import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
+import {
+  CALL_CELL_ROUTE_CLASSIFICATION,
+  CALL_CELL_ROUTE_ERROR_CODE,
+  CallCellRoutingError,
+  callFailureProvesNoExecution,
+  createCallRoutingFailure,
+  createCallSlotInvocationId,
+} from './call-cell-routing-contract.js';
+
+const RETRY_POLICY_MESSAGE = Object.freeze({
+  DEADLINE_EXPIRED: 'Call Cell invocation deadline expired before dispatch',
+  INVOCATION_ABORTED: 'Call Cell invocation cancelled before dispatch',
+});
+const DEFAULT_PARAMETER_FENCE_MAX_ENTRIES = 4096;
+const DEFAULT_PARAMETER_FENCE_RETENTION_MS = 60000;
+const RUN_EXPORT = 'run';
+const CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT = Object.freeze({
+  MAX_RETRIES: 5,
+  RETRY_INTERVAL_MS: 250,
+});
+const ACTIVATION_WAIT = Object.freeze({
+  wait: 'CALL_INVOKER_ACTIVATION_DEFAULT.WAIT_MS',
+  awaited: 'ready Call Cell on the shard host after an activation lease',
+});
+
+function createAbortOrDeadlineError(signal) {
+  const reason = signal?.reason;
+  if (reason instanceof CallCellRoutingError) {
+    return reason;
+  }
+  const message = reason instanceof Error ?
+    reason.message :
+    RETRY_POLICY_MESSAGE.INVOCATION_ABORTED;
+  return createCallRoutingFailure(
+    CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+    message,
+    {cause: reason instanceof Error ? reason : undefined},
+  );
+}
+
+function assertNotExpiredOrAborted(deadlineMs, signal, now = Date.now) {
+  if (signal?.aborted) {
+    throw createAbortOrDeadlineError(signal);
+  }
+  if (Number.isFinite(deadlineMs) && now() >= deadlineMs) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+      RETRY_POLICY_MESSAGE.DEADLINE_EXPIRED,
+    );
+  }
+}
+
+function sleepAbortable(delayMs, signal) {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortOrDeadlineError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) clearTimeout(timer);
+      reject(createAbortOrDeadlineError(signal));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener?.(TRANSPORT_EVENT.ABORT, onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener?.(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
+  });
+}
+
+function isRetryablePreExecutionFailure(error, executionEvidence, signal) {
+  return callFailureProvesNoExecution(error) === true &&
+    error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE &&
+    !executionEvidence?.started &&
+    !signal?.aborted;
+}
+
+function canRetryPreExecutionRouteUnavailable(error, context) {
+  if (error?.code !== CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE) {
+    return false;
+  }
+  if (!isRetryablePreExecutionFailure(
+    error, context.executionEvidence, context.signal,
+  )) {
+    return false;
+  }
+  const nowMs = context.now ? context.now() : Date.now();
+  return context.retryCount < context.maxRetries &&
+    nowMs + context.retryIntervalMs <= context.activationDeadline;
+}
+
+function canRetryHostCellActivation(error, context) {
+  if (error?.code !== CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE) {
+    return false;
+  }
+  if (!isRetryablePreExecutionFailure(
+    error, context.executionEvidence, context.signal,
+  )) {
+    return false;
+  }
+  return Boolean(context.activationLeases) && Boolean(context.hostNodeId);
+}
+
+function pruneBoundedFenceEntries(entries, maxEntries, nowMs) {
+  if (entries.size < maxEntries) return;
+  for (const [key, record] of entries.entries()) {
+    if (record.activeCount <= 0 && record.expiresAtMs <= nowMs) {
+      entries.delete(key);
+    }
+  }
+  if (entries.size < maxEntries) return;
+  for (const [key, record] of entries.entries()) {
+    if (record.activeCount <= 0) {
+      entries.delete(key);
+      if (entries.size < maxEntries) return;
+    }
+  }
+}
+
+function createBoundedParameterFence({
+  maxEntries = DEFAULT_PARAMETER_FENCE_MAX_ENTRIES,
+  nowProvider = Date.now,
+  retentionMs = DEFAULT_PARAMETER_FENCE_RETENTION_MS,
+} = {}) {
+  const entries = new Map();
+
+  function acquire(key, current, isEqual, createConflictError) {
+    const nowMs = nowProvider();
+    const existing = entries.get(key);
+    if (existing) {
+      if (!isEqual(existing.value, current)) {
+        throw createConflictError();
+      }
+      existing.activeCount += 1;
+      existing.expiresAtMs = nowMs + retentionMs;
+      return () => release(key);
+    }
+    pruneBoundedFenceEntries(entries, maxEntries, nowMs);
+    entries.set(key, {
+      activeCount: 1,
+      expiresAtMs: nowMs + retentionMs,
+      value: Object.freeze(current),
+    });
+    return () => release(key);
+  }
+
+  function release(key) {
+    const record = entries.get(key);
+    if (!record) return;
+    record.activeCount = Math.max(0, record.activeCount - 1);
+    record.expiresAtMs = nowProvider() + retentionMs;
+  }
+
+  function size() {
+    return entries.size;
+  }
+
+  return Object.freeze({acquire, release, size});
+}
+
+function buildShardDispatchPayload(request, defaultCallCell) {
+  const hostTopology = request.shard.hostTopology;
+  return {
+    argumentsJson: request.argumentsJson,
+    bindingVersionId: request.resolution.bindingVersionId,
+    callCell: request.callCell || defaultCallCell,
+    callerServiceId: request.callerServiceId,
+    deadlineMs: request.deadlineMs,
+    exportName: RUN_EXPORT,
+    hostNodeId: hostTopology?.hostNodeId,
+    invocationId: createCallSlotInvocationId(request.invocationId, request.slotId),
+    name: request.name,
+    ...(request.pageRequest !== undefined ? {pageRequest: request.pageRequest} : {}),
+    ...(request.parametersDigest !== null && request.parametersDigest !== undefined ?
+      {parameters: request.parameters, parametersDigest: request.parametersDigest} : {}),
+    partitionFence: hostTopology,
+    partitionId: request.shard.partitionId,
+    securityContext: request.securityContext,
+    ...(request.signal ? {signal: request.signal} : {}),
+    slotId: request.slotId,
+  };
+}
+
+async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
+  const hostNodeId = request.shard.hostTopology?.hostNodeId;
+  await deps.activationLeases.publishActivationLease(
+    request.resolution.serviceId, hostNodeId,
+  );
+  loopState.publishedActivationLease = true;
+  if (loopState.telemetry) {
+    loopState.telemetry.activationLeasesPublished += 1;
+  }
+  if (deps.now() + deps.activationRetryIntervalMs > loopState.activationDeadline) {
+    reportWaitBoundSpent(deps.logger, {
+      ...ACTIVATION_WAIT,
+      boundMs: loopState.activationDeadline - loopState.startedAtMs,
+      startedAtMs: loopState.startedAtMs,
+      lastObserved: {
+        lastErrorCode: error.code,
+        publishedActivationLease: true,
+      },
+      scope: () => ({
+        hostNodeId,
+        invocationId: request.invocationId,
+        partitionId: request.shard.partitionId,
+      }),
+    });
+    throw error;
+  }
+  await sleepAbortable(deps.activationRetryIntervalMs, request.signal);
+}
+
+async function handleShardDispatchFailure(
+  error, request, loopState, executionEvidence, deps,
+) {
+  const retryMs = CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.RETRY_INTERVAL_MS;
+  if (canRetryPreExecutionRouteUnavailable(error, {
+    activationDeadline: loopState.activationDeadline,
+    executionEvidence,
+    maxRetries: CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.MAX_RETRIES,
+    now: deps.now,
+    retryCount: loopState.routeRetries,
+    retryIntervalMs: retryMs,
+    signal: request.signal,
+  })) {
+    loopState.routeRetries += 1;
+    await sleepAbortable(retryMs, request.signal);
+    return;
+  }
+  if (canRetryHostCellActivation(error, {
+    activationLeases: deps.activationLeases,
+    executionEvidence,
+    hostNodeId: request.shard.hostTopology?.hostNodeId,
+    signal: request.signal,
+  })) {
+    await waitActivationLeaseOrThrow(error, request, loopState, deps);
+    return;
+  }
+  throw error;
+}
+
+async function dispatchShardRunWithRetry(
+  request, telemetry, executionEvidence, deps,
+) {
+  const startedAtMs = deps.now();
+  const activationDeadline = Math.min(
+    startedAtMs + deps.activationWaitMs,
+    Number.isFinite(request.deadlineMs) ?
+      request.deadlineMs :
+      Number.POSITIVE_INFINITY,
+  );
+  const loopState = {
+    activationDeadline,
+    publishedActivationLease: false,
+    routeRetries: 0,
+    startedAtMs,
+    telemetry,
+  };
+  const payload = buildShardDispatchPayload(request, deps.callCellBudgets);
+  for (;;) {
+    assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
+    try {
+      const delivery = await deps.statementAdapter.invoke(payload);
+      if (telemetry && !loopState.publishedActivationLease) {
+        telemetry.readyCellHits += 1;
+      }
+      return delivery;
+    } catch (error) {
+      await handleShardDispatchFailure(
+        error, request, loopState, executionEvidence, deps,
+      );
+    }
+  }
+}
+
+export {
+  assertNotExpiredOrAborted,
+  canRetryHostCellActivation,
+  canRetryPreExecutionRouteUnavailable,
+  createBoundedParameterFence,
+  dispatchShardRunWithRetry,
+  sleepAbortable,
+};
