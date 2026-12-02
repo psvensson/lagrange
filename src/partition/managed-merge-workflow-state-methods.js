@@ -411,7 +411,7 @@ class ManagedMergeWorkflowStateMethods {
    */
   isRetryableAdmissionState(transitionOrState) {
     if (transitionOrState && typeof transitionOrState === 'object') {
-      return isRetryableManagedSplitTransition(transitionOrState);
+      return isRetryableManagedSplitTransition(transitionOrState, this.now());
     }
     return isRetryableManagedSplitTransition({
       state: String(transitionOrState || ''),

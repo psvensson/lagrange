@@ -669,6 +669,7 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
         CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
       migrationAutoWire: false,
       autoStartDistributedTransactionRecovery: false,
+      managedSplitWorkflowAutoWire: false,
       unrefRetryDelayTimers: true,
     });
     sqlQueryEngine.seedBootstrapRoutingOverlayFromSnapshots(

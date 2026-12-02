@@ -14,6 +14,7 @@ import {
   isPartitionDescriptorEpochAccepted,
 } from './partition-descriptor-epoch-contract.js';
 import {
+  isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
   resolveRetryableManagedSplitExecutionDecisionType,
 } from './managed-split-retry-policy.js';
@@ -215,7 +216,11 @@ class ManagedSplitWorkflowProvisioningMethods {
    * @private
    */
   async handleRetryablePostAdmissionExecutionFailure(options) {
-    if (!this.isRetryablePostAdmissionExecutionError(options.error)) {
+    if (
+      (options.hasCallerTimeoutBudget === true &&
+        isAbsoluteDeadlineExhaustedTimeout(options.error)) ||
+      !this.isRetryablePostAdmissionExecutionError(options.error)
+    ) {
       return null;
     }
 

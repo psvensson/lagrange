@@ -22,6 +22,11 @@ import {
 import {
   STORAGE_ADMISSION_DECISION_TYPE,
 } from '../../src/rebalancer/storage-admission-constants.js';
+import {
+  TIMEOUT_BUDGET_CLASSIFICATION,
+  createTimeoutBudget,
+  createTimeoutBudgetError,
+} from '../../src/control-plane/timeout-budget.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {
@@ -352,4 +357,40 @@ test('managed merge - fails closed at binding time when required topology ' +
     'missing required merge effect binding throws at construction',
   );
   t.end();
+});
+
+test('managed merge defers internal ABSOLUTE_DEADLINE_EXHAUSTED timeouts but preserves ' +
+    'caller timeoutBudget TIMEOUT rejection', async (t) => {
+  const buildDeadlineError = () => {
+    const budget = createTimeoutBudget({configuredBudgetMs: 100, now: () => 1_000});
+    return createTimeoutBudgetError({
+      budget,
+      classification: TIMEOUT_BUDGET_CLASSIFICATION.ABSOLUTE_DEADLINE_EXHAUSTED,
+      now: () => 1_100,
+    });
+  };
+  const internalFixture = buildMergeWorkflow({
+    provisionInitialTablePartition: async () => {
+      throw buildDeadlineError();
+    },
+  });
+  const deferredResult = await internalFixture.workflow.execute(buildMergeCandidate());
+  t.equal(deferredResult.success, false);
+  t.equal(deferredResult.state, PARTITION_TRANSITION_STATE.DEFERRED,
+    'internal merge attempt deadline exhaustion defers cleanly to DEFERRED');
+  t.equal(internalFixture.durableTableRow.partition_transition_state,
+    PARTITION_TRANSITION_STATE.DEFERRED,
+    'durable table row persists DEFERRED rather than FAILED');
+
+  const callerFixture = buildMergeWorkflow({
+    provisionInitialTablePartition: async () => {
+      throw buildDeadlineError();
+    },
+  });
+  const callerBudget = createTimeoutBudget({configuredBudgetMs: 100, now: () => 1_000});
+  await t.rejects(
+    callerFixture.workflow.execute(buildMergeCandidate(), {timeoutBudget: callerBudget}),
+    {errorCode: 'TIMEOUT'},
+    'explicit caller-owned timeoutBudget expiry still rejects with errorCode TIMEOUT',
+  );
 });

@@ -1,6 +1,11 @@
 import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
 import {storedTransitionOf} from './managed-workflow-record-bytes.js';
-import {PARTITION_TRANSITION_STATE, RESUME_TRIGGER, WORKFLOW_FAMILY} from './partition-constants.js';
+import {
+  PARTITION_TRANSITION_METADATA_FIELD,
+  PARTITION_TRANSITION_STATE,
+  RESUME_TRIGGER,
+  WORKFLOW_FAMILY,
+} from './partition-constants.js';
 import {PRE_CUTOVER_SPLIT_STATES, cleanupRecord} from './managed-split-descriptor-cleanup.js';
 /**
  * Owner contract:
@@ -110,6 +115,8 @@ function attachGroupRetirementResume(owner, spec) {
   const resuming = new Set();
   const refusedVersions = new Map();
   const reclaimedVersions = new Map();
+  const resumedSemanticVersions = new Map();
+  let stopped = false;
   let resume = null;
   // A resume that threw (a claim or recovery write failed) is never silent;
   // the next record change resumes it.
@@ -117,7 +124,7 @@ function attachGroupRetirementResume(owner, spec) {
     {error: error?.message || String(error)});
   const awaitForeignLease = (workflowId, workflow, tablesRow, attempt) => {
     const key = resumeKey(workflowId, attempt);
-    if (leaseWaits.has(key)) {
+    if (stopped || leaseWaits.has(key)) {
       return;
     }
     const awaited = {ownerId: workflow.workflowOwnerId ?? null,
@@ -128,6 +135,9 @@ function attachGroupRetirementResume(owner, spec) {
     const boundMs = awaited.leaseExpiresAt - startedAtMs;
     const timer = scheduler.setTimeout(() => {
       leaseWaits.delete(key);
+      if (stopped) {
+        return;
+      }
       const record = currentRecord(owner, tablesRow);
       if (workIn(record).retiring) {
         reportWaitBoundSpent(owner.logger, {
@@ -216,9 +226,23 @@ function attachGroupRetirementResume(owner, spec) {
     return false;
   };
   resume = async (tablesRow, trigger) => {
+    if (stopped) {
+      return false;
+    }
     const retiring = workIn(tablesRow);
     const key = resumeKey(retiring.workflowId, retiring.attempt);
+    const semanticKey = String(tablesRow?.table_id || '') || key;
+    if (!retiring.retiring) {
+      resumedSemanticVersions.delete(semanticKey);
+      return false;
+    }
     if (!isResumable(owner, spec.family, retiring) || resuming.has(key)) {
+      return false;
+    }
+    const semanticVersion = semanticRecordFingerprintOf(tablesRow);
+    if (isRedundantTrackedRecordChange(
+      owner, trigger, retiring, resumedSemanticVersions.get(semanticKey), semanticVersion,
+    )) {
       return false;
     }
     const workflowId = retiring.workflowId;
@@ -227,6 +251,10 @@ function attachGroupRetirementResume(owner, spec) {
       if (!await holdOrClaim(workflowId, tablesRow, retiring.attempt)) {
         return false;
       }
+      resumedSemanticVersions.set(
+        semanticKey,
+        semanticRecordFingerprintOf(currentRecord(owner, tablesRow)),
+      );
       owner.logger.warn(RESUME_LOG_MSG.RESUMED, {workflowId, trigger,
         retiringPartitionIds: retiring.retiringPartitionIds});
       return await owner.groupRetirementRedrive.exclusive(`resume:${workflowId}`, () => {
@@ -243,11 +271,20 @@ function attachGroupRetirementResume(owner, spec) {
       resuming.delete(key);
     }
   };
-  owner.observeSystemRows?.((tableName, operation, row) => {
-    if (tableName === TABLES_TABLE && operation !== DELETE_OPERATION) {
+  const unsubscribe = owner.observeSystemRows?.((tableName, operation, row) => {
+    if (!stopped && tableName === TABLES_TABLE && operation !== DELETE_OPERATION) {
       resume(row, RESUME_TRIGGER.RECORD_CHANGED).catch(failed);
     }
-  });
+  }) || null;
+  resume.stop = () => {
+    stopped = true;
+    unsubscribe?.();
+    for (const timer of leaseWaits.values()) {
+      scheduler.clearTimeout(timer);
+    }
+    leaseWaits.clear();
+    resumedSemanticVersions.clear();
+  };
   // The owner-start scan reads the view; a view that cannot list its
   // records yet (construction before hydration) is a logged failure, and
   // the next record change resumes it.
@@ -307,6 +344,37 @@ function holdsLiveForeignLease(owner, workflow) {
 // write of the record changes it).
 function recordVersionOf(tablesRow) {
   return String(tablesRow?.partition_transition_metadata ?? '');
+}
+
+// Semantic record fingerprint excluding workflowLeaseExpiresAt so an owner's
+// own lease renewal write does not self-trigger an infinite RECORD_CHANGED
+// feedback loop on an exhausted tracked retirement entry.
+function semanticRecordFingerprintOf(tablesRow) {
+  const raw = recordVersionOf(tablesRow);
+  const prefix = `${String(tablesRow?.partition_transition_state ?? '')}|` +
+    `${String(tablesRow?.active_partition_version ?? '')}|` +
+    `${String(tablesRow?.pending_partition_version ?? '')}|`;
+  if (!raw) {
+    return prefix;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      delete parsed[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT];
+      return prefix + JSON.stringify(parsed);
+    }
+  } catch {
+    return prefix + raw;
+  }
+  return prefix + raw;
+}
+
+function isRedundantTrackedRecordChange(
+  owner, trigger, retiring, lastSemanticVersion, currentSemanticVersion,
+) {
+  return trigger === RESUME_TRIGGER.RECORD_CHANGED &&
+    owner.groupRetirementRedrive?.tracks?.(retiring.workflowId, retiring.attempt) === true &&
+    lastSemanticVersion === currentSemanticVersion;
 }
 
 function currentRecord(owner, tablesRow) {

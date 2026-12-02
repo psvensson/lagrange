@@ -392,3 +392,93 @@ for (const caller of ['split', 'merge', 'missing-owner', 'missing-host']) {
       }
     }));
 }
+
+test('readProvisioningTargetAdmission re-probes once immediately on ' +
+  'readiness_planning_identity_changed and fails closed otherwise', async (t) => {
+  const {engine} = createServeRefreshFixture(t, createGateway());
+  const nowMs = 10_000;
+  engine.nowFn = () => nowMs;
+  const responses = [
+    {allowed: false, rejection: {blockingReasons: ['readiness_planning_identity_changed']}},
+    {allowed: true, rejection: null},
+  ];
+  let probeCalls = 0;
+  engine.probeProvisioningTargetAdmissionOnce = async () => {
+    probeCalls += 1;
+    return responses[probeCalls - 1];
+  };
+  const settled = await engine.readProvisioningTargetAdmission({
+    partitionId: 'tbl-events-p1',
+    targetNodeId: 'serve-a',
+    timeoutBudget: createTimeoutBudget({configuredBudgetMs: 100, now: () => nowMs}),
+  });
+  t.equal(settled.allowed, true, 'succeeds on immediate re-probe after planning identity advances');
+  t.equal(probeCalls, 2, 're-probes at most once with zero sleep');
+
+  probeCalls = 0;
+  engine.probeProvisioningTargetAdmissionOnce = async () => {
+    probeCalls += 1;
+    return {allowed: false, rejection: {blockingReasons: ['readiness_planning_identity_changed']}};
+  };
+  const persistent = await engine.readProvisioningTargetAdmission({
+    partitionId: 'tbl-events-p1',
+    targetNodeId: 'serve-a',
+    timeoutBudget: createTimeoutBudget({configuredBudgetMs: 100, now: () => nowMs}),
+  });
+  t.equal(persistent.allowed, false);
+  t.equal(probeCalls, 2, 'persistent identity change stops after single optimistic re-probe');
+
+  for (const code of ['readiness_planning_identity_unavailable', 'node_storage_pressure_critical']) {
+    probeCalls = 0;
+    engine.probeProvisioningTargetAdmissionOnce = async () => {
+      probeCalls += 1;
+      return {allowed: false, rejection: {blockingReasons: [code]}};
+    };
+    const denied = await engine.readProvisioningTargetAdmission({
+      partitionId: 'tbl-events-p1',
+      targetNodeId: 'serve-a',
+      timeoutBudget: createTimeoutBudget({configuredBudgetMs: 100, now: () => nowMs}),
+    });
+    t.equal(denied.allowed, false);
+    t.equal(probeCalls, 1, `${code} fails closed immediately without re-probe`);
+  }
+});
+
+test('split workflow retries partial-founding cohort via native FOUND and marks deferred founding ' +
+  'retryable even with explicit minimumRoutableReplicaCount', async (t) => {
+  const {engine} = createServeRefreshFixture(t, createGateway());
+  engine.rebalanceCoordinator = {
+    placementAdmissionEnabled: true,
+    nodeId: 'serve-a',
+    createOperation: async () => {},
+    executeOperation: async () => ({success: true}),
+  };
+  engine.getRoutablePartitionServiceNodeIds = () => ['serve-a'];
+  engine.getAvailableStorageNodes = () => ['serve-a', 'serve-b', 'serve-c'];
+  engine.readProvisioningTargetAdmission = async () => ({allowed: true, rejection: null});
+  const foundingCalls = [];
+  engine.tryProvisionFoundingSetViaPlacementAdmission = async (input) => {
+    foundingCalls.push(input);
+    return {
+      provisioned: false,
+      deferred: true,
+      operations: [],
+      plannedOperations: [],
+      createdOperations: [],
+    };
+  };
+  const err = await engine.provisionInitialTablePartition({
+    partitionId: 'tbl-events-child-p2',
+    partitionWorkflowId: 'split-tbl-events-p1-v2',
+    replicaCount: 3,
+    minimumRoutableReplicaCount: 2,
+    targetNodeIds: ['serve-a', 'serve-b', 'serve-c'],
+  }).then(() => null, (error) => error);
+
+  t.equal(foundingCalls.length, 1,
+    'partially routable split child still retries idempotent native FOUND');
+  t.same(foundingCalls[0].targetNodeIds, ['serve-a', 'serve-b', 'serve-c'],
+    'founding candidate cohort includes existing routable and remaining admitted nodes');
+  t.equal(err?.code, 'TABLE_PARTITION_PROVISIONING_RETRYABLE',
+    'deferred native founding produces retryable provisioning deferral');
+});

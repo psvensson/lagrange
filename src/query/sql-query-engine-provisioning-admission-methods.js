@@ -16,6 +16,16 @@ const LOCAL_STR_ADMISSION_REENTER_CODE = 'OPERATION_CREATION_ADMISSION_REENTER';
 const LOCAL_STR_PLANNING_IDENTITY_CHANGED =
   'readiness_planning_identity_changed';
 
+function isPlanningIdentityChangedRejection(rejection) {
+  const blocking = Array.isArray(rejection?.blockingReasons) ?
+    rejection.blockingReasons : [];
+  const reasons = Array.isArray(rejection?.reasonCodes) ?
+    rejection.reasonCodes : [];
+  const combined = [...blocking, ...reasons];
+  return combined.length > 0 &&
+    combined.every((code) => code === LOCAL_STR_PLANNING_IDENTITY_CHANGED);
+}
+
 const {
   CONTROL_PLANE_MUTATION_WORK_CLASS,
   OperationType,
@@ -297,7 +307,7 @@ class SQLQueryEngineProvisioningAdmissionMethods {
     throw error;
   }
 
-  async readProvisioningTargetAdmission({
+  async probeProvisioningTargetAdmissionOnce({
     partitionId, targetNodeId, childIntent, timeoutBudget, cancellationToken,
   }) {
     throwIfCancellationRequested(cancellationToken);
@@ -338,6 +348,15 @@ class SQLQueryEngineProvisioningAdmissionMethods {
     const error = new Error(`Provisioning admission unavailable for ${targetNodeId}`);
     error.code = QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE;
     throw error;
+  }
+
+  async readProvisioningTargetAdmission(options) {
+    const outcome = await this.probeProvisioningTargetAdmissionOnce(options);
+    if (outcome.allowed === false &&
+        isPlanningIdentityChangedRejection(outcome.rejection)) {
+      return this.probeProvisioningTargetAdmissionOnce(options);
+    }
+    return outcome;
   }
 
   /**

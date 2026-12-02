@@ -15,6 +15,7 @@ import {
 } from './managed-workflow-ownership-core.js';
 import {RECORD_CHANGE_KIND} from './managed-workflow-record-store.js';
 import {
+  isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
   resolveRetryableManagedSplitExecutionDecisionType,
 } from './managed-split-retry-policy.js';
@@ -121,7 +122,11 @@ class ManagedMergeWorkflowPersistenceMethods {
    * @private
    */
   async handleRetryablePostAdmissionExecutionFailure(options) {
-    if (!isRetryableManagedSplitExecutionFailure(options.error)) {
+    if (
+      (options.hasCallerTimeoutBudget === true &&
+        isAbsoluteDeadlineExhaustedTimeout(options.error)) ||
+      !isRetryableManagedSplitExecutionFailure(options.error)
+    ) {
       return POST_ADMISSION_EXECUTION_FAILURE_OUTCOME.NOT_RETRYABLE;
     }
 

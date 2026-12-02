@@ -344,3 +344,55 @@ test('an exhausted descriptor-only cleanup obligation wakes on PARTITIONS ' +
     'next workflow on SOURCE succeeds once descriptor obligations settle');
   assert.ok(next.workflowId);
 });
+
+test('exhausted membershipUnavailable retirement does not self-loop on workflowLeaseExpiresAt ' +
+  'RECORD_CHANGED events', async (t) => {
+  const store = await openDescriptorRecordStore(t, {partitions: [{partition_id: SOURCE}]});
+  const clock = {now: 1000};
+  const until = async (predicate, message) => assert.ok(await store.waitFor(predicate),
+    message + ' ' + JSON.stringify(store.metadata()));
+  const retry = timers();
+  const lease = timers();
+  const p = buildOwner(store, 'P', clock, retry, lease);
+  const {workflowId, targetPartitionIds} = await p.execute(SOURCE);
+  const [child] = targetPartitionIds;
+  const first = store.metadata();
+  p.readCommittedGroupMembers = async (id) => (id === child ? [] : [id + '-r1']);
+  const failure = await p.acknowledgeSourceParticipant(workflowId, {
+    participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
+    status: SPLIT_ACK_STATUS.SNAPSHOT_FAILED,
+    attempt: first.workflowAttempt,
+    fenceToken: first.workflowFenceToken,
+    acknowledgedAt: clock.now,
+  });
+  assert.equal(failure.result, 'accepted');
+  await until(() => retry.pending.size === 1 &&
+    p.groupRetirementRedrive.unacknowledged()[0]?.membershipUnavailable === true,
+  'P did not record membershipUnavailable on dispatched aborted child');
+  await p.settleSplitOwnerLaneForWorkflow(workflowId);
+
+  for (let run = 1; run <= 8; run += 1) {
+    retry.fireOnly();
+    await until(() => p.groupRetirementRedrive.unacknowledged()[0]?.attempts === 2 + run,
+      `fallback run ${run} did not complete`);
+  }
+  const attemptsAfterExhaustion = p.groupRetirementRedrive.unacknowledged()[0].attempts;
+  // Simulate a tables RECORD_CHANGED event after lease renewal bumps only workflowLeaseExpiresAt.
+  await p.resumeGroupRetirement(store.tablesRow(), 'record-changed');
+  const attemptsAfterFirstResume = p.groupRetirementRedrive.unacknowledged()[0].attempts;
+  clock.now += 1000;
+  const rowAfterLeaseBump = {
+    ...store.tablesRow(),
+    partition_transition_metadata: JSON.stringify({
+      ...store.metadata(),
+      workflowLeaseExpiresAt: clock.now + 60_000,
+    }),
+  };
+  const secondResume = await p.resumeGroupRetirement(rowAfterLeaseBump, 'record-changed');
+  assert.equal(secondResume, false,
+    'lease-expiry-only RECORD_CHANGED does not re-drive an already tracked exhausted entry');
+  assert.equal(p.groupRetirementRedrive.unacknowledged()[0].attempts, attemptsAfterFirstResume,
+    'redundant lease-renewal RECORD_CHANGED causes zero extra teardown attempts');
+  assert.ok(attemptsAfterFirstResume <= attemptsAfterExhaustion + 1,
+    'at most one initial resume occurs after exhaustion before lease-renewal dedup stops looping');
+});

@@ -9,8 +9,8 @@ import {promotedVoterReplicaIdsByPartition} from './replica-placement-owner-reta
 import {resolveDesiredReplicationFactor} from '../bootstrap/replication-target-authority.js';
 import {COLUMN, TABLES} from '../constants/index.js';
 import {UNIFIED_SERVICE_TYPE} from '../constants/unified-service-lifecycle.js';
-import {readLowerStateField} from '../utils/state-field-read.js';
 import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-record-decision.js';
+import {retiringWorkflowOf} from '../partition/group-retirement-evidence.js';
 import {PARTITION_SERVICE_EVENT} from '../partition/partition-service-constants.js';
 import {PLACEMENT_RESULT_FIELD} from '../partition/partition-placement-admission-constants.js';
 import {LEDGER_PARTITION_ID, isOccupyingCopy, readPlacementCensus} from
@@ -36,7 +36,8 @@ import {PLACEMENT_ADMISSION_STOP_REASON as ADMISSION_STOP, PLACEMENT_CLASS, PLAC
   PLACEMENT_DEFICIT_KIND, PLACEMENT_DISPATCH_HOLD, PLACEMENT_OUTCOME, PLACEMENT_TRIGGER} from
   './replica-placement-owner-constants.js';
 import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, buildPartitionReplicaRows, evaluateDeficitContext,
-  evaluatePartitionDeficit, readPlacementNodeInputs} from './replica-placement-owner-deficits.js';
+  evaluatePartitionDeficit, readPartitionPlacementRowsFromCache, readPlacementNodeInputs,
+  resolvePartitionRowExclusion} from './replica-placement-owner-deficits.js';
 import {canAdmitRemoveUnderPass} from './replica-placement-owner-remove.js';
 import {PLACEMENT_PASS_CHECKPOINT as CHECKPOINT, beginPlacementPass, completePass,
   createPlacementObservation, directSubmissionRecord, markPassStale, markPassWaiting,
@@ -58,7 +59,6 @@ const DISPOSITION = Object.freeze({
   UNCERTAIN: 'uncertain', PARTITION_BUSY: 'partition_busy',
   SATURATED_TARGET_REEVALUATION: 'saturated_target_reevaluation', REMOVE_DENIED: 'remove_denied',
 });
-const SKIPPED_PARTITION_STATUSES = Object.freeze(new Set(['splitting', 'merging']));
 const LOG_PASS_FAILED = 'Replica placement pass failed; its triggers wait for the next wake';
 const LOG_CANDIDATE_FAILED = 'Replica placement candidate failed; the pass goes on';
 const OPERATION_SIGNATURE_SQL = Object.freeze({
@@ -523,26 +523,22 @@ class ReplicaPlacementOwner {
     return excluded;
   }
   readPartitionPlacementRows() {
-    const servicesByPartition = new Map();
-    for (const row of this.systemTableCache.getAll(TABLES.SERVICES)) {
-      const partitionId = row[COLUMN.PARTITION_ID];
-      if (!partitionId) continue;
-      const list = servicesByPartition.get(partitionId) || [];
-      list.push(row);
-      servicesByPartition.set(partitionId, list);
-    }
-    return {partitionRows: this.systemTableCache.getAll(TABLES.PARTITIONS), servicesByPartition};
+    return readPartitionPlacementRowsFromCache(this.systemTableCache);
   }
   readPassPartitionInputs(busyPartitions, promotedByPartition, diagnostics) {
-    const {partitionRows, servicesByPartition} = this.readPartitionPlacementRows();
+    const {partitionRows, servicesByPartition, tablesById} = this.readPartitionPlacementRows();
     const inputsByPartition = new Map();
     for (const partitionRow of partitionRows) {
       const partitionId = partitionRow[COLUMN.PARTITION_ID];
-      const status = readLowerStateField(partitionRow[COLUMN.STATUS]);
       if (!partitionId) continue;
-      if (SKIPPED_PARTITION_STATUSES.has(status)) {
+      const tableRow = tablesById.get(partitionRow[COLUMN.TABLE_ID]) || null;
+      const retiring = tableRow ? retiringWorkflowOf(tableRow) : null;
+      const isRetiring = retiring?.retiring === true &&
+        retiring.retiringPartitionIds.includes(partitionId);
+      const exclusion = resolvePartitionRowExclusion(partitionRow, tableRow, isRetiring);
+      if (exclusion.excluded) {
         diagnostics?.observePartition(partitionId, DISPOSITION.EXCLUDED_STATUS, null);
-        diagnostics?.disposition(partitionId, DISPOSITION.EXCLUDED_STATUS, status);
+        diagnostics?.disposition(partitionId, DISPOSITION.EXCLUDED_STATUS, exclusion.reason);
         continue;
       }
       const isBusy = busyPartitions.has(partitionId);

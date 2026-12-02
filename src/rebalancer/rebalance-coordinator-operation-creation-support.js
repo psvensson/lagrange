@@ -61,9 +61,14 @@ const OWNER_PROGRESS_STEP_METHOD = Object.freeze({
 });
 
 const {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE, CONTROL_PLANE_READ_LEADER_MODE,
   OPERATION_METADATA_KEY, OperationType, REBALANCE_COORDINATOR_EVENT,
   REBALANCER_SKIP_REASON, UNIFIED_SERVICE_TYPE, WORKFLOW_STEP,
 } = REBALANCE_COORDINATOR_SHARED;
+const LEADER_EXACT_OPERATION_READ = Object.freeze({
+  authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
+  leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+});
 
 const MANAGED_PLACEMENT_ENTITY_TYPES = Object.freeze(new Set([
   UNIFIED_SERVICE_TYPE.PARTITION, UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
@@ -437,9 +442,8 @@ const operationCreationSupportMethods = {
         !this.repository?.queryAuthoritativeOperationById) {
       return [];
     }
-    const operations = await Promise.all(
-      operationIds.map((id) => this.repository.queryAuthoritativeOperationById(id)),
-    );
+    const operations = await Promise.all(operationIds.map((id) =>
+      this.repository.queryAuthoritativeOperationById(id, LEADER_EXACT_OPERATION_READ)));
     if (operations.some((operation) => !operation)) return [];
     for (const operation of operations) requireCreationReplayOutcome(operation);
     return operations;
@@ -719,7 +723,8 @@ const operationCreationSupportMethods = {
     if (!this.repository?.queryAuthoritativeOperationById) {
       return buildBootstrapTopologyHoldReleaseOutcome(false, null, HOLD_RELEASE_NOT_FOUND_REASON);
     }
-    const durableOperation = await this.repository.queryAuthoritativeOperationById(operationId);
+    const durableOperation = await this.repository.queryAuthoritativeOperationById(
+      operationId, LEADER_EXACT_OPERATION_READ);
     if (!durableOperation) {
       return buildBootstrapTopologyHoldReleaseOutcome(false, null, HOLD_RELEASE_NOT_FOUND_REASON);
     }
@@ -728,8 +733,7 @@ const operationCreationSupportMethods = {
     }
     if (!isBootstrapTopologyStampCohortAligned(durableOperation, stamp)) {
       return buildBootstrapTopologyHoldReleaseOutcome(
-        false, null, HOLD_RELEASE_COHORT_MISMATCH_REASON,
-      );
+        false, null, HOLD_RELEASE_COHORT_MISMATCH_REASON);
     }
     const released = buildBootstrapTopologyReleasedOperation(
       durableOperation, stamp, this.timeSource ? this.timeSource.now() : Date.now(),
@@ -741,10 +745,9 @@ const operationCreationSupportMethods = {
     const outcome = buildOperationTransitionOutcome(persistResult,
       {repository: this.repository, requestedOperation: released});
     if (!outcome.committed) {
-      return buildBootstrapTopologyHoldReleaseOutcome(
-        false,
-        outcome.operation || await this.repository.queryAuthoritativeOperationById(operationId),
-      );
+      return buildBootstrapTopologyHoldReleaseOutcome(false,
+        outcome.operation || await this.repository.queryAuthoritativeOperationById(
+          operationId, LEADER_EXACT_OPERATION_READ));
     }
     return buildBootstrapTopologyHoldReleaseOutcome(true, outcome.operation || released);
   },

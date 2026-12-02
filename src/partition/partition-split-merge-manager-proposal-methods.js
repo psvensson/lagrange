@@ -124,7 +124,7 @@ function hasPersistedSplitPlanMetadata(metadata) {
 }
 
 function describeOutstandingSplitProposal(transition, context) {
-  const partitionId = resolveOutstandingSplitSourceId(transition);
+  const partitionId = resolveOutstandingSplitSourceId(transition, context?.nowMs);
   if (!partitionId) {
     return null;
   }
@@ -152,10 +152,10 @@ function describeOutstandingSplitProposal(transition, context) {
  * @param {Object|null} transition - Parsed {state, metadata}.
  * @return {string|null}
  */
-function resolveOutstandingSplitSourceId(transition) {
+function resolveOutstandingSplitSourceId(transition, nowMs = null) {
   const metadata = transition?.metadata;
   if (!metadata || typeof metadata !== LOCAL_STR_OBJECT ||
-      !isRetryableManagedSplitTransition(transition)) {
+      !isRetryableManagedSplitTransition(transition, nowMs)) {
     return null;
   }
   const partitionId =

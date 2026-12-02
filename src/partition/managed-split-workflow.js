@@ -162,6 +162,11 @@ class ManagedSplitWorkflow {
     });
   }
 
+  shutdown() {
+    this.resumeGroupRetirement?.stop?.();
+    this.groupRetirementRedrive?.shutdown?.();
+  }
+
   /**
    * Execute one managed partition split.
    * @param {string} partitionId - Source partition ID.
@@ -294,6 +299,7 @@ class ManagedSplitWorkflow {
       primaryKeyColumn,
     });
     const now = this.now();
+    const hasCallerTimeoutBudget = Boolean(executionContext.timeoutBudget);
     const executionTimeoutBudget = executionContext.timeoutBudget ||
       (typeof this.createExecutionTimeoutBudget === 'function' ?
         this.createExecutionTimeoutBudget() :
@@ -694,6 +700,7 @@ class ManagedSplitWorkflow {
           tableName,
           targetVersion,
           retryMetadata,
+          hasCallerTimeoutBudget,
           admission:
             activeWorkflow?.metadata?.[
               PARTITION_TRANSITION_METADATA_FIELD.ADMISSION

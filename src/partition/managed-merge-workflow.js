@@ -202,6 +202,11 @@ class ManagedMergeWorkflow {
     });
   }
 
+  shutdown() {
+    this.resumeGroupRetirement?.stop?.();
+    this.groupRetirementRedrive?.shutdown?.();
+  }
+
   /**
    * Execute one managed partition merge.
    * @param {Object} candidate - {leftPartitionId, rightPartitionId}.
@@ -337,6 +342,7 @@ class ManagedMergeWorkflow {
       targetVersion,
     });
     const now = this.now();
+    const hasCallerTimeoutBudget = Boolean(executionContext.timeoutBudget);
     const executionTimeoutBudget =
       this.resolveMergeExecutionTimeoutBudget(executionContext);
     const topologySnapshot = await this.resolveTopologySnapshot({
@@ -381,6 +387,7 @@ class ManagedMergeWorkflow {
         estimatedBytes,
         targetVersion,
         retryMetadata,
+        hasCallerTimeoutBudget,
         executionTimeoutBudget,
         topologySnapshot,
         now,
@@ -473,6 +480,7 @@ class ManagedMergeWorkflow {
           tableName,
           targetVersion: input.targetVersion,
           retryMetadata: input.retryMetadata,
+          hasCallerTimeoutBudget: input.hasCallerTimeoutBudget,
           admission:
             activeWorkflow?.metadata?.[
               PARTITION_TRANSITION_METADATA_FIELD.ADMISSION

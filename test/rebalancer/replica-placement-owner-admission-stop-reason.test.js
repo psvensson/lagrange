@@ -6,10 +6,20 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {PLACEMENT_CLASS} from '../../src/bootstrap/system-partition-classification.js';
+import {COLUMN, TABLES} from '../../src/constants/index.js';
+import {
+  PARTITION_TRANSITION_METADATA_FIELD,
+  PARTITION_TRANSITION_STATE,
+} from '../../src/partition/partition-constants.js';
+import {
+  SPLIT_ACK_STATUS,
+  SPLIT_PARTICIPANT_PREFIX,
+} from '../../src/partition/split-ack-constants.js';
 import {PLACEMENT_RESULT_FIELD} from '../../src/partition/partition-placement-admission-constants.js';
 import {LEDGER_PARTITION_ID} from '../../src/partition/partition-placement-admission-decision.js';
 import {createPlacementDecisionDiagnostics} from '../../src/rebalancer/replica-placement-owner-capacity.js';
 import {PLACEMENT_OUTCOME, PLACEMENT_TRIGGER} from '../../src/rebalancer/replica-placement-owner-constants.js';
+import {resolvePartitionRowExclusion} from '../../src/rebalancer/replica-placement-owner-deficits.js';
 import {beginPlacementPass} from '../../src/rebalancer/replica-placement-owner-pass-observation.js';
 import {REPLICA_PLACEMENT_PASS_ABORTED, recordProposalAnswer} from
   '../../src/rebalancer/replica-placement-owner-proposal-knowledge.js';
@@ -136,3 +146,78 @@ test('an admitted candidate whose local step failed aborts the pass with candida
     assert.equal(snapshot.admissionExamined, 1);
     assert.deepEqual(pass.operationIds, ['op-failed-locally']);
   });
+
+test('readPassPartitionInputs excludes inactive-epoch and retiring split source partitions', () => {
+  const tableId = 'tbl-events';
+  const retiringTableRow = {
+    [COLUMN.TABLE_ID]: tableId,
+    active_partition_version: 2,
+    pending_partition_version: 2,
+    partition_transition_state: PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
+    partition_transition_metadata: JSON.stringify({
+      [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]: 'split-tbl-events-p1-v2',
+      [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_FENCE_TOKEN]: 3,
+      [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ATTEMPT]: 1,
+      [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID]: 'tbl-events-p1-retiring',
+      [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS]: ['tbl-events-p2-active'],
+      [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION]: 2,
+      participants: {
+        [SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]: {
+          status: SPLIT_ACK_STATUS.CLEANUP_COMPLETED,
+          fenceToken: 3,
+        },
+      },
+    }),
+  };
+  const partitionRows = [
+    {[COLUMN.PARTITION_ID]: 'tbl-events-p1-retiring', [COLUMN.TABLE_ID]: tableId,
+      [COLUMN.STATUS]: 'active', partition_version: 2},
+    {[COLUMN.PARTITION_ID]: 'tbl-events-p0-stale-epoch', [COLUMN.TABLE_ID]: tableId,
+      [COLUMN.STATUS]: 'active', partition_version: 1},
+    {[COLUMN.PARTITION_ID]: 'tbl-events-p2-active', [COLUMN.TABLE_ID]: tableId,
+      [COLUMN.STATUS]: 'active', partition_version: 2},
+    {[COLUMN.PARTITION_ID]: 'tbl-events-p3-splitting', [COLUMN.TABLE_ID]: tableId,
+      [COLUMN.STATUS]: 'splitting', partition_version: 2},
+  ];
+  assert.deepEqual(resolvePartitionRowExclusion(partitionRows[0], retiringTableRow, true),
+    {excluded: true, reason: 'group_retiring'});
+  assert.deepEqual(resolvePartitionRowExclusion(partitionRows[1], retiringTableRow, false),
+    {excluded: true, reason: 'inactive_partition_epoch'});
+  assert.deepEqual(resolvePartitionRowExclusion(partitionRows[2], retiringTableRow, false),
+    {excluded: false, reason: null});
+  assert.deepEqual(resolvePartitionRowExclusion(partitionRows[3], retiringTableRow, false),
+    {excluded: true, reason: 'splitting'});
+
+  const ledger = {
+    on() {}, off() {}, partitionId: LEDGER_PARTITION_ID, db: {},
+    leadershipTenure: Object.freeze({term: 1}),
+  };
+  const owner = createReplicaPlacementOwner({
+    nodeId: 'n1',
+    ledgerPartitionService: ledger,
+    nodeAuthority: {answerCommittedNodes() {}, scheduleRefresh() {}, subscribe: () => () => {}},
+    systemTableCache: {
+      getAll(tableName) {
+        if (tableName === TABLES.PARTITIONS) return partitionRows;
+        if (tableName === TABLES.TABLES) return [retiringTableRow];
+        return [];
+      },
+      onCacheApplyChange() {},
+      offCacheApplyChange() {},
+    },
+    now: () => NOW_MS,
+    logger: {debug() {}, info() {}, warn() {}, error() {}},
+  });
+  const reasons = new Map();
+  const diagnostics = {
+    observePartition() {},
+    disposition(partitionId, _state, detail) {
+      reasons.set(partitionId, detail);
+    },
+  };
+  const inputs = owner.readPassPartitionInputs(new Set(), new Map(), diagnostics);
+  assert.deepEqual([...inputs.keys()], ['tbl-events-p2-active']);
+  assert.equal(reasons.get('tbl-events-p1-retiring'), 'group_retiring');
+  assert.equal(reasons.get('tbl-events-p0-stale-epoch'), 'inactive_partition_epoch');
+  assert.equal(reasons.get('tbl-events-p3-splitting'), 'splitting');
+});

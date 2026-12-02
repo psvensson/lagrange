@@ -25,6 +25,9 @@ import {
   QUERY_ERROR_MSG,
 } from '../../src/query/query-constants.js';
 import {
+  findPersistedTransitionOverlap,
+} from '../../src/partition/partition-transition-overlap-guard.js';
+import {
   buildWorkflow,
 } from './managed-split-workflow-test-helpers.js';
 import {
@@ -550,4 +553,38 @@ test('cross-table isolation: an in-flight transition on another table ' +
   const result = await workflow.execute('orders-p1');
   t.equal(result.success, true,
     'in-flight split on logs [null, null) does not block tbl-orders split');
+});
+
+test('overlap guard honors nowMs for expired-lease pre-cutover transitions', (t) => {
+  const nowMs = 50_000;
+  const tableRow = createDurableTableRow('tbl-orders', 'orders');
+  tableRow.partition_transition_state = PARTITION_TRANSITION_STATE.SPLIT_PREPARING;
+  tableRow.partition_transition_metadata = JSON.stringify({
+    [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]: 'split-tbl-orders-orders-p1-v2',
+    [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID]: 'orders-p1',
+    [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT]: nowMs - 1,
+    [PARTITION_TRANSITION_METADATA_FIELD.TOPOLOGY_SNAPSHOT]: {
+      sourcePartitionKeyRanges: {'orders-p1': {start: null, end: null}},
+    },
+  });
+  const baseGuardOptions = {
+    candidateRanges: [{start: null, end: null}],
+    tableId: 'tbl-orders',
+    workflowId: 'split-tbl-orders-orders-p1-v3',
+    listTableInfos: () => [tableRow],
+    parsePartitionTransition: parseDurableTransition,
+    getPartitionInfo: () => null,
+  };
+  t.equal(
+    findPersistedTransitionOverlap({...baseGuardOptions, nowMs}),
+    null,
+    'expired-lease pre-cutover transition is not treated as an active overlap conflict',
+  );
+  const liveConflict = findPersistedTransitionOverlap({...baseGuardOptions, nowMs: nowMs - 100});
+  t.equal(
+    liveConflict?.conflictingWorkflowId,
+    'split-tbl-orders-orders-p1-v2',
+    'live-lease pre-cutover transition remains an active overlap conflict',
+  );
+  t.end();
 });

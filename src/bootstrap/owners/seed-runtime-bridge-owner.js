@@ -57,7 +57,7 @@ class SeedRuntimeBridgeOwner {
       defaultRoutingReadinessDimension:
         CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
       migrationAutoWire: false, autoStartDistributedTransactionRecovery: false,
-      unrefRetryDelayTimers: true,
+      managedSplitWorkflowAutoWire: false, unrefRetryDelayTimers: true,
     });
     this.sqlQueryEngine = engine;
     d.setSqlQueryEngine?.(engine);

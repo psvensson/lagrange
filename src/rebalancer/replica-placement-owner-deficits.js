@@ -22,6 +22,7 @@ import {
   NODE_STATE,
   SERVICE_STATUS,
   STATE,
+  TABLES,
   isPartitionCleanupServiceRow,
 } from '../constants/index.js';
 import {durableRowVersion} from '../utils/replica-lifecycle-version.js';
@@ -41,6 +42,55 @@ import {
   PLACEMENT_WAITING_REASON as WAITING,
 } from './replica-placement-owner-constants.js';
 import {classifyPlacementClass, resolveVoterTarget} from './replica-placement-owner-order.js';
+
+const SKIPPED_PARTITION_STATUSES = Object.freeze(new Set(['splitting', 'merging']));
+const EXCLUDED_INACTIVE_EPOCH_REASON = 'inactive_partition_epoch';
+const EXCLUDED_RETIRING_GROUP_REASON = 'group_retiring';
+const PARTITION_ROW_ELIGIBLE = Object.freeze({excluded: false, reason: null});
+
+function buildExcludedPartitionRow(reason) {
+  return Object.freeze({excluded: true, reason});
+}
+
+function resolvePartitionRowExclusion(partitionRow, tableRow, isRetiring = false) {
+  const status = readLowerStateField(partitionRow[COLUMN.STATUS]);
+  if (SKIPPED_PARTITION_STATUSES.has(status)) {
+    return buildExcludedPartitionRow(status);
+  }
+  if (isRetiring === true) {
+    return buildExcludedPartitionRow(EXCLUDED_RETIRING_GROUP_REASON);
+  }
+  if (!tableRow) return PARTITION_ROW_ELIGIBLE;
+  const activeVersion = Number(tableRow.active_partition_version);
+  const rowVersion = Number(partitionRow.partition_version);
+  if (Number.isInteger(activeVersion) && activeVersion > 0 &&
+      Number.isInteger(rowVersion) && rowVersion > 0 &&
+      rowVersion !== activeVersion) {
+    return buildExcludedPartitionRow(EXCLUDED_INACTIVE_EPOCH_REASON);
+  }
+  return PARTITION_ROW_ELIGIBLE;
+}
+
+function readPartitionPlacementRowsFromCache(systemTableCache) {
+  const servicesByPartition = new Map();
+  for (const row of systemTableCache.getAll(TABLES.SERVICES) || []) {
+    const partitionId = row[COLUMN.PARTITION_ID];
+    if (!partitionId) continue;
+    const list = servicesByPartition.get(partitionId) || [];
+    list.push(row);
+    servicesByPartition.set(partitionId, list);
+  }
+  const tablesById = new Map();
+  for (const row of systemTableCache.getAll(TABLES.TABLES) || []) {
+    const tableId = row[COLUMN.TABLE_ID];
+    if (tableId) tablesById.set(tableId, row);
+  }
+  return {
+    partitionRows: systemTableCache.getAll(TABLES.PARTITIONS) || [],
+    servicesByPartition,
+    tablesById,
+  };
+}
 
 const IN_FLIGHT_LEARNER_STATUSES = Object.freeze(new Set([
   ReplicaStatus.PENDING,
@@ -538,6 +588,8 @@ export {
   buildPlacementNodeEligibility,
   evaluatePartitionDeficit,
   observesCommittedNodeLoss,
+  readPartitionPlacementRowsFromCache,
   readPlacementNodeInputs,
   repairSourceNodeIdsOf,
+  resolvePartitionRowExclusion,
 };

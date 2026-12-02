@@ -206,3 +206,99 @@ test(DURABLE_REJOIN_FINAL_HANDOFF_TEST.name, async (t) => {
   await provisionalEngine.shutdown();
   await finalEngine.shutdown();
 });
+
+test('SQLQueryEngine managedSplitWorkflowAutoWire: false and handoff shutdown prevent duplicate ' +
+  'workflow owners', async (t) => {
+  const cache = new SystemTableCache();
+  const bootstrapEngine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    autoStartDistributedTransactionRecovery: false,
+    managedSplitWorkflowAutoWire: false,
+    nodeId: 'node-single-owner',
+    systemCache: cache,
+  });
+  t.equal(bootstrapEngine.managedSplitWorkflow, null,
+    'bootstrap SQLQueryEngine with managedSplitWorkflowAutoWire: false wires no split workflow');
+
+  const makeEngine = (tag) => {
+    const engine = new SQLQueryEngine({
+      controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+      autoStartDistributedTransactionRecovery: false,
+      nodeId: `node-${tag}`,
+      systemCache: cache,
+    });
+    return engine;
+  };
+  const supersededOwnerEngine = makeEngine('superseded-owner');
+  const supersededCdcEngine = makeEngine('superseded-cdc');
+  const finalEngine = makeEngine('final');
+  const shutdownCalls = [];
+  supersededOwnerEngine.managedMergeWorkflow = {
+    shutdown() {
+      shutdownCalls.push('owner-merge');
+    },
+  };
+  supersededCdcEngine.managedMergeWorkflow = {
+    shutdown() {
+      shutdownCalls.push('cdc-merge');
+    },
+  };
+  for (const [label, engine] of [
+    ['owner-split', supersededOwnerEngine.managedSplitWorkflow],
+    ['cdc-split', supersededCdcEngine.managedSplitWorkflow],
+  ]) {
+    t.ok(engine, `${label} workflow should be wired by default`);
+    const orig = engine.shutdown.bind(engine);
+    engine.shutdown = () => {
+      shutdownCalls.push(label);
+      return orig();
+    };
+  }
+  const stopCalls = [];
+  const origResumeStop = supersededOwnerEngine.managedSplitWorkflow.resumeGroupRetirement.stop;
+  supersededOwnerEngine.managedSplitWorkflow.resumeGroupRetirement.stop = () => {
+    stopCalls.push('resume-stop');
+    return origResumeStop();
+  };
+  const origRedriveShutdown =
+    supersededOwnerEngine.managedSplitWorkflow.groupRetirementRedrive.shutdown.bind(
+      supersededOwnerEngine.managedSplitWorkflow.groupRetirementRedrive,
+    );
+  supersededOwnerEngine.managedSplitWorkflow.groupRetirementRedrive.shutdown = () => {
+    stopCalls.push('redrive-shutdown');
+    return origRedriveShutdown();
+  };
+  const owner = {
+    nodeId: 'node-final',
+    sqlQueryEngine: supersededOwnerEngine,
+    cdcIntegrationService: {
+      sqlQueryEngine: supersededCdcEngine,
+      setSqlQueryEngine(nextEngine) {
+        this.sqlQueryEngine = nextEngine;
+      },
+      setSystemTableCache() {},
+      setCacheMutationTarget() {},
+      setPartitionServicesProvider() {},
+    },
+    messageGroupServices: new Map(),
+  };
+
+  attachSqlRuntimeToStartupOwner({
+    owner,
+    sqlQueryEngine: finalEngine,
+    systemTableCache: cache,
+    cacheMutationTarget: cache,
+    messageRouter: null,
+    partitionServicesProvider: () => new Map(),
+  });
+
+  t.same(shutdownCalls.sort(), ['cdc-merge', 'cdc-split', 'owner-merge', 'owner-split'],
+    'handoff shuts down managed split and merge workflows on both superseded engines');
+  t.same(stopCalls, ['resume-stop', 'redrive-shutdown'],
+    'workflow shutdown stops group-retirement resume and shuts down redrive');
+
+  await bootstrapEngine.shutdown();
+  await supersededOwnerEngine.shutdown();
+  await supersededCdcEngine.shutdown();
+  await finalEngine.shutdown();
+});

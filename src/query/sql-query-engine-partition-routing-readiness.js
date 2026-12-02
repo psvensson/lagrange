@@ -46,7 +46,7 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
         continue;
       }
       const transition = this.parsePartitionTransition(table);
-      if (transition && !isRetryableManagedSplitTransition(transition)) {
+      if (transition && !isRetryableManagedSplitTransition(transition, this.nowFn())) {
         blockedTableIds.add(tableId);
         continue;
       }

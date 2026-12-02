@@ -258,6 +258,8 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
     // (otherwise a query retrying a torn-down cluster keeps the loop alive).
     this.queryExecutor?.markShuttingDown?.();
     this.servicePartitionAccessPublisher?.stop?.();
+    this.managedSplitWorkflow?.shutdown?.();
+    this.managedMergeWorkflow?.shutdown?.();
     this.transactionCoordinator?.stopRecoverySweep?.();
     await drainPendingTransactionRecordWorkOnShutdown(this.transactionCoordinator);
     this.releasePendingReservations();

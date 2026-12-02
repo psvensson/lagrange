@@ -207,9 +207,13 @@ function resolvePersistedTransitionKeyRanges(
  * @param {string} registeringWorkflowId - Registering workflow id.
  * @return {boolean}
  */
-function isIneligibleConflictTransition(transition, registeringWorkflowId) {
+function isIneligibleConflictTransition(
+  transition,
+  registeringWorkflowId,
+  nowMs = null,
+) {
   if (!transition ||
-      isRetryableManagedSplitTransition(transition)) {
+      isRetryableManagedSplitTransition(transition, nowMs)) {
     return true;
   }
   const transitionWorkflowId = String(
@@ -329,7 +333,7 @@ function checkTableInfoTransitionOverlap(
   }
   const transition = options.parsePartitionTransition(tableInfo);
   const workflowId = options.workflowId ? String(options.workflowId) : '';
-  if (isIneligibleConflictTransition(transition, workflowId)) {
+  if (isIneligibleConflictTransition(transition, workflowId, options.nowMs ?? null)) {
     return null;
   }
   const persistedRanges = resolveConflictWitnessRanges(
@@ -403,7 +407,11 @@ function hasActiveSameTableTransition(options) {
       continue;
     }
     const transition = options.parsePartitionTransition(tableInfo);
-    if (!isIneligibleConflictTransition(transition, registeringWorkflowId)) {
+    if (!isIneligibleConflictTransition(
+      transition,
+      registeringWorkflowId,
+      options.nowMs ?? null,
+    )) {
       return true;
     }
   }
@@ -429,6 +437,7 @@ function assertSplitOverlapRefusal(owner, partitionInfo, options) {
     listTableInfos: owner.listTableInfos,
     parsePartitionTransition: owner.parsePartitionTransition,
     getPartitionInfo: owner.getPartitionInfo,
+    nowMs: owner.now(),
   };
   const persistedOverlap = findPersistedTransitionOverlap(guardOptions);
   if (!persistedOverlap) {
@@ -505,6 +514,7 @@ function assertMergeRegistrationOverlapGuardClear(owner, options) {
     listTableInfos: owner.listTableInfos,
     parsePartitionTransition: owner.parsePartitionTransition,
     getPartitionInfo: owner.getPartitionInfo,
+    nowMs: owner.now(),
   };
   const persistedOverlap = findPersistedTransitionOverlap(guardOptions);
   if (!persistedOverlap) {

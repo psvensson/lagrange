@@ -409,11 +409,14 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
     }
 
     let foundedProvisioned = false;
+    let foundedDeferred = false;
     if (this.rebalanceCoordinator?.placementAdmissionEnabled === true &&
-        routableNodeIdSet.size === 0 &&
+        (routableNodeIdSet.size === 0 || Boolean(context?.partitionWorkflowId)) &&
         admittedTargetNodeIds.length > 0 &&
         requiredNewReplicaCount > 0) {
-      const foundingCandidates = admittedTargetNodeIds.slice(0, requiredNewReplicaCount);
+      const foundingCandidates = routableNodeIdSet.size === 0 ?
+        admittedTargetNodeIds.slice(0, requiredNewReplicaCount) :
+        [...routableNodeIdSet, ...admittedTargetNodeIds].slice(0, targetReplicaCount);
       const prepareFreshTargets = () => {
         throwIfCancellationRequested(cancellationToken);
         this.assertProvisioningAttemptBudget(timeoutBudget);
@@ -426,7 +429,9 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
           quorumReplicaCount,
         });
         provisioningEpoch = fresh.epoch;
-        return fresh.nodeIds.slice(0, requiredNewReplicaCount);
+        return routableNodeIdSet.size === 0 ?
+          fresh.nodeIds.slice(0, requiredNewReplicaCount) :
+          [...new Set([...routableNodeIdSet, ...fresh.nodeIds])].slice(0, targetReplicaCount);
       };
       const founded = await this.tryProvisionFoundingSetViaPlacementAdmission({
         partitionId,
@@ -435,6 +440,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
         prepareFreshTargets,
       });
       foundedProvisioned = Boolean(founded.provisioned);
+      foundedDeferred = founded.deferred === true;
       if (founded.provisioned && founded.operations.length < targetReplicaCount) {
         targetReplicaCount = founded.operations.length;
         minimumRoutableReplicaCount = Math.min(
@@ -542,10 +548,17 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       }
     }
 
+    const provisionableNodeIds = new Set(routableNodeIdSet);
+    let unattributedPlannedCount = 0;
+    for (const op of plannedOperations) {
+      const nodeId = op?.targetNodeId || op?.nodeId || null;
+      if (nodeId) provisionableNodeIds.add(nodeId);
+      else unattributedPlannedCount += 1;
+    }
     const maximumProvisionableReplicaCount =
-      routableNodeIdSet.size + plannedOperations.length;
+      provisionableNodeIds.size + unattributedPlannedCount;
     if (maximumProvisionableReplicaCount < minimumRoutableReplicaCount) {
-      const retryable = !hasExplicitMinimumRoutableReplicaCount;
+      const retryable = foundedDeferred || !hasExplicitMinimumRoutableReplicaCount;
       const retainDurableSchemaPlanningOperations =
         retryable &&
         shouldRetainDurableSchemaPlanningOperations(

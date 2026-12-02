@@ -11,6 +11,10 @@ import {REPLICA_OPERATION_UPDATE_DISPOSITION} from
   '../../src/rebalancer/replica-operation-update-disposition.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {test} from '../../src/test-helpers/tap.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../../src/control-plane/control-plane-system-table-gateway.js';
 import {RebalanceCoordinator} from '../../src/rebalancer/rebalance-coordinator.js';
 import {WORKFLOW_STEP} from '../../src/constants/index.js';
 import {OperationType, ReplicaStatus} from '../../src/rebalancer/replica-status.js';
@@ -529,3 +533,78 @@ test('operations with bootstrapTopologyDispatchDeferred are not claimed or execu
     await coordinator.shutdown();
   }
 });
+
+test('native placement founding, hold release, and exact creation observation require leader reads',
+  async (t) => {
+    const coordinator = createAdmissionCoordinator();
+    const expectedLeaderRead = {
+      authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
+      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+    };
+    const exactReadCalls = [];
+    const visibilityCalls = [];
+    const sampleOp = {
+      operationId: 'op-found-leader-1',
+      type: OperationType.ADD,
+      partitionId: 'tbl-events-p1',
+      targetNodeId: 'node-local',
+      status: ReplicaStatus.PENDING,
+      workflowStep: WORKFLOW_STEP.PENDING,
+      stepsHistory: [{
+        [OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]: {
+          transitionKind: 'FOUND',
+          foundingIntentId: 'split-v2:tbl-events-p1',
+        },
+        [OPERATION_METADATA_KEY.BOOTSTRAP_TOPOLOGY_DISPATCH_DEFERRED]: true,
+        [OPERATION_METADATA_KEY.BOOTSTRAP_TOPOLOGY_COHORT_STAMP]: 'stamp-1',
+      }],
+    };
+    coordinator.repository.queryAuthoritativeOperationById = async (operationId, options) => {
+      exactReadCalls.push({operationId, options});
+      if (options?.leaderMode !== CONTROL_PLANE_READ_LEADER_MODE.REQUIRED) {
+        return null;
+      }
+      return {...sampleOp, operationId};
+    };
+    coordinator.repository.persistOperationUpdate = async () => buildOperationUpdateOutcome({
+      persisted: false,
+      operation: null,
+      disposition: REPLICA_OPERATION_UPDATE_DISPOSITION.REFUSED,
+    });
+    coordinator.repository.queryAuthoritativeOperationVisibilityObservation =
+      async (operationId, options) => {
+        visibilityCalls.push({operationId, options});
+        return {operation: {...sampleOp, operationId}};
+      };
+    try {
+      const materialized = await coordinator.materializePlacementFoundingOperations({
+        operationIds: ['op-found-leader-1', 'op-found-leader-2'],
+      });
+      t.equal(materialized.length, 2, 'materializes founding operations via linearizable leader reads');
+      for (const call of exactReadCalls) {
+        t.same(call.options, expectedLeaderRead,
+          'materializePlacementFoundingOperations passes OWNER_RPC_REQUIRED + leaderMode.REQUIRED');
+      }
+      exactReadCalls.length = 0;
+
+      const releaseOutcome = await coordinator.releaseBootstrapTopologyDispatchHoldUnderLane(
+        'op-found-leader-1',
+        'stamp-1',
+      );
+      t.equal(releaseOutcome.released, false, 'non-committed CAS returns unreleased outcome');
+      t.equal(exactReadCalls.length, 2, 'hold release reads and re-reads via leader');
+      for (const call of exactReadCalls) {
+        t.same(call.options, expectedLeaderRead,
+          'releaseBootstrapTopologyDispatchHoldUnderLane passes leader read options');
+      }
+
+      await coordinator.observeExactCreationOperation('op-found-leader-1');
+      t.equal(visibilityCalls.length, 1);
+      t.same(visibilityCalls[0].options, {
+        ...expectedLeaderRead,
+        requireCompleteExactKey: true,
+      }, 'observeExactCreationOperation passes OWNER_RPC_REQUIRED + leaderMode.REQUIRED');
+    } finally {
+      await coordinator.shutdown();
+    }
+  });

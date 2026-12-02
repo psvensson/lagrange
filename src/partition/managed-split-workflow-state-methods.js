@@ -677,7 +677,7 @@ class ManagedSplitWorkflowStateMethods {
   isRetryableAdmissionState(transitionOrState) {
     if (transitionOrState &&
         typeof transitionOrState === LOCAL_STR_OBJECT) {
-      return isRetryableManagedSplitTransition(transitionOrState);
+      return isRetryableManagedSplitTransition(transitionOrState, this.now());
     }
     const state = String(transitionOrState || '');
     if (isRetryablePartitionTransitionState(state)) {

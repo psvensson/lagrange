@@ -160,9 +160,17 @@ function attachSqlRuntimeToStartupOwner(options) {
     sqlQueryEngine,
   });
   attachRuntimeAccessPolicyOwner(owner, sqlQueryEngine);
-  const previousSqlQueryEngine = owner.sqlQueryEngine || null;
-  if (previousSqlQueryEngine && previousSqlQueryEngine !== sqlQueryEngine) {
-    previousSqlQueryEngine.transactionCoordinator?.stopRecoverySweep?.();
+  const previousSqlEngines = new Set([
+    owner.sqlQueryEngine || null,
+    owner.cdcIntegrationService?.sqlQueryEngine || null,
+  ]);
+  for (const previousEngine of previousSqlEngines) {
+    if (!previousEngine || previousEngine === sqlQueryEngine) {
+      continue;
+    }
+    previousEngine.transactionCoordinator?.stopRecoverySweep?.();
+    previousEngine.managedSplitWorkflow?.shutdown?.();
+    previousEngine.managedMergeWorkflow?.shutdown?.();
     if (owner.runtimeHandoffOwner) {
       owner.runtimeHandoffOwner.transactionRecoveryActivationStarted = false;
       owner.runtimeHandoffOwner.transactionRecoveryActivationResult = null;

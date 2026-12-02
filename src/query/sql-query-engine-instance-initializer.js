@@ -419,14 +419,14 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
       logger: engine.logger,
     });
   }
-  engine.managedSplitWorkflow =
-    engine.managedSplitWorkflow ||
-    new ManagedSplitWorkflow({
+  if (!engine.managedSplitWorkflow && options.managedSplitWorkflowAutoWire !== false) {
+    engine.managedSplitWorkflow = new ManagedSplitWorkflow({
       nodeId: engine.nodeId,
       topologyAdapter: new ManagedSplitTopologyAdapter({
         sqlQueryEngine: engine,
       }),
     });
+  }
 
   const config = ConfigurationManager.getInstance();
   engine.queryTimeoutMs =

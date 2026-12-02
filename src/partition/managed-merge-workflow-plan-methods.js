@@ -140,6 +140,7 @@ class ManagedMergeWorkflowPlanMethods {
         listTableInfos: this.listTableInfos,
         parsePartitionTransition: this.parsePartitionTransition,
         getPartitionInfo: this.getPartitionInfo,
+        nowMs: this.now(),
       });
       throw new Error(
         MANAGED_MERGE_ERROR_MSG.ALREADY_IN_PROGRESS +

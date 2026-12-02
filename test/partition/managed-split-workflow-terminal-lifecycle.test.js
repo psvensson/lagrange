@@ -12,6 +12,22 @@ import {
   PARTITION_TRANSITION_STATE,
 } from '../../src/partition/partition-constants.js';
 import {
+  isRetryableManagedSplitExecutionFailure,
+  isRetryableManagedSplitTransition,
+} from '../../src/partition/managed-split-retry-policy.js';
+import {
+  RETAINED_PLACEMENT_ATTEMPT,
+} from '../../src/partition/partition-placement-admission-constants.js';
+import {
+  PLACEMENT_OUTCOME,
+  PLACEMENT_REFUSAL,
+} from '../../src/rebalancer/replica-placement-owner-constants.js';
+import {
+  TIMEOUT_BUDGET_CLASSIFICATION,
+  createTimeoutBudget,
+  createTimeoutBudgetError,
+} from '../../src/control-plane/timeout-budget.js';
+import {
   SPLIT_PARTICIPANT_PREFIX,
   SPLIT_ACK_STATUS,
 } from '../../src/partition/split-ack-constants.js';
@@ -345,4 +361,116 @@ test('split dissolution: a refused SOURCE_DISSOLVED acknowledgement fails ' +
   [workflowId, SPLIT_ACK_STATUS.SOURCE_DISSOLVED, 'stale_fence', fence,
     fence + 5], 'naming the workflow, the outcome, the reason, the owner ' +
     'fence and the record\'s fence');
+});
+
+test('isRetryableManagedSplitTransition recovers expired-lease pre-cutover states only', (t) => {
+  const nowMs = 50_000;
+  for (const state of [
+    PARTITION_TRANSITION_STATE.ADMISSION_PENDING,
+    PARTITION_TRANSITION_STATE.SPLIT_PREPARING,
+    PARTITION_TRANSITION_STATE.MERGE_PREPARING,
+  ]) {
+    t.equal(isRetryableManagedSplitTransition({
+      state,
+      metadata: {[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT]: nowMs},
+    }, nowMs), true, `${state} with expired lease is retryable`);
+    t.equal(isRetryableManagedSplitTransition({
+      state,
+      metadata: {[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT]: nowMs + 1},
+    }, nowMs), false, `${state} with live lease is not retryable`);
+    t.equal(isRetryableManagedSplitTransition({
+      state,
+      metadata: {
+        [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT]: nowMs - 10,
+        splitSourceFailure: {reason: 'source_unavailable'},
+      },
+    }, nowMs), false, `${state} with splitSourceFailure is not retryable`);
+  }
+  t.equal(isRetryableManagedSplitTransition({
+    state: PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
+    metadata: {[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT]: nowMs - 100},
+  }, nowMs), false, 'post-cutover state is never treated as abandonable pre-cutover retry');
+  t.end();
+});
+
+test('ManagedSplitWorkflow defers internal ABSOLUTE_DEADLINE_EXHAUSTED timeouts but preserves ' +
+  'caller timeoutBudget TIMEOUT rejection', async (t) => {
+  const buildDeadlineError = () => {
+    const budget = createTimeoutBudget({configuredBudgetMs: 100, now: () => 1_000});
+    return createTimeoutBudgetError({
+      budget,
+      classification: TIMEOUT_BUDGET_CLASSIFICATION.ABSOLUTE_DEADLINE_EXHAUSTED,
+      now: () => 1_100,
+    });
+  };
+  const {workflow: internalWorkflow, updateCalls} = buildWorkflow({
+    provisionInitialTablePartition: async () => {
+      throw buildDeadlineError();
+    },
+  });
+  const deferredResult = await internalWorkflow.execute('users-p1');
+  t.equal(deferredResult.success, false);
+  t.equal(deferredResult.state, PARTITION_TRANSITION_STATE.DEFERRED,
+    'internal execution attempt deadline exhaustion defers cleanly to DEFERRED');
+  t.ok(updateCalls.some((entry) =>
+    entry.tableName === TABLES.TABLES &&
+    entry.data.partition_transition_state === PARTITION_TRANSITION_STATE.DEFERRED),
+  'durable table row transitions to DEFERRED rather than FAILED');
+
+  const {workflow: callerWorkflow} = buildWorkflow({
+    provisionInitialTablePartition: async () => {
+      throw buildDeadlineError();
+    },
+  });
+  const callerBudget = createTimeoutBudget({configuredBudgetMs: 100, now: () => 1_000});
+  await t.rejects(
+    callerWorkflow.execute('users-p1', {timeoutBudget: callerBudget}),
+    {errorCode: 'TIMEOUT'},
+    'explicit caller-owned timeoutBudget expiry still rejects with errorCode TIMEOUT',
+  );
+});
+
+test('ManagedSplitWorkflow defers RETAINED_PLACEMENT_ATTEMPT and transient placement refusals ' +
+  'while keeping permanent founding refusals non-retryable', async (t) => {
+  const retainedError = Object.assign(
+    new Error('Founding placement admission refused for users-p-left: PLACEMENT_FOUND_REFUSED'),
+    {
+      code: 'PLACEMENT_FOUND_REFUSED',
+      admissionAnswer: {[RETAINED_PLACEMENT_ATTEMPT]: true, committed: false},
+      placementResult: null,
+    },
+  );
+  t.equal(isRetryableManagedSplitExecutionFailure(retainedError), true,
+    'unsettled RETAINED_PLACEMENT_ATTEMPT error is retryable');
+  t.equal(isRetryableManagedSplitExecutionFailure({
+    code: PLACEMENT_REFUSAL.LEDGER_TRANSITION_UNRESOLVED,
+    placementResult: {
+      outcome: PLACEMENT_OUTCOME.REFUSED,
+      reason: PLACEMENT_REFUSAL.LEDGER_TRANSITION_UNRESOLVED,
+    },
+  }), true, 'transient clearing-trigger placement refusal is retryable');
+  for (const permanentReason of [
+    PLACEMENT_REFUSAL.ALREADY_FOUNDED,
+    PLACEMENT_REFUSAL.SYSTEM_PARTITION_SEED_FOUNDED,
+    PLACEMENT_REFUSAL.LEDGER_PARTITION_REQUIRED,
+  ]) {
+    t.equal(isRetryableManagedSplitExecutionFailure({
+      code: permanentReason,
+      placementResult: {outcome: PLACEMENT_OUTCOME.REFUSED, reason: permanentReason},
+    }), false, `permanent placement refusal ${permanentReason} stays non-retryable`);
+  }
+
+  const {workflow, updateCalls} = buildWorkflow({
+    provisionInitialTablePartition: async () => {
+      throw retainedError;
+    },
+  });
+  const result = await workflow.execute('users-p1');
+  t.equal(result.success, false);
+  t.equal(result.state, PARTITION_TRANSITION_STATE.DEFERRED,
+    'unsettled founding admission defers split cleanly instead of entering FAILED');
+  t.ok(updateCalls.some((entry) =>
+    entry.tableName === TABLES.TABLES &&
+    entry.data.partition_transition_state === PARTITION_TRANSITION_STATE.DEFERRED),
+  'durable table row persists DEFERRED rather than FAILED');
 });

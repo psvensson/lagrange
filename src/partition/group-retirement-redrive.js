@@ -288,6 +288,21 @@ class GroupRetirementRedrive {
     this.releaseIfIdle(workflowId, attempt);
   }
 
+  shutdown() {
+    for (const entry of this.entries.values()) {
+      this.scheduler.clearTimeout(entry.timer);
+    }
+    this.entries.clear();
+    for (const timer of this.renewals.values()) {
+      this.leaseScheduler.clearTimeout(timer);
+    }
+    this.renewals.clear();
+    if (this.unsubscribe) {
+      this.unsubscribe();
+      this.unsubscribe = null;
+    }
+  }
+
   /** @private */
   releaseIfIdle(workflowId, attempt) {
     const key = retirementKey(workflowId, attempt);
