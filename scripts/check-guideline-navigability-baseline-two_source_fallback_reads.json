@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-02T15:47:34.862Z",
-  "rawViolationCount": 1599,
+  "generatedAt": "2026-12-02T17:22:09.867Z",
+  "rawViolationCount": 1598,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -7537,15 +7537,6 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
-      "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
-      "line": 201,
-      "column": 17,
-      "functionName": "evaluatePressure",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
       "filePath": "src/partition/managed-split-workflow-persistence-methods.js",
       "line": 96,
       "column": 17,
@@ -7655,7 +7646,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 461,
+      "line": 464,
       "column": 12,
       "functionName": "executeInternal",
       "kind": "two_source_fallback_reads",
@@ -7853,7 +7844,7 @@
     },
     {
       "filePath": "src/partition/partition-service-core-base.js",
-      "line": 287,
+      "line": 288,
       "column": 25,
       "functionName": "constructor",
       "kind": "two_source_fallback_reads",
@@ -7862,7 +7853,7 @@
     },
     {
       "filePath": "src/partition/partition-service-core-base.js",
-      "line": 295,
+      "line": 296,
       "column": 6,
       "functionName": "constructor",
       "kind": "two_source_fallback_reads",
@@ -7871,7 +7862,7 @@
     },
     {
       "filePath": "src/partition/partition-service-core-base.js",
-      "line": 354,
+      "line": 355,
       "column": 6,
       "functionName": "controlPlaneReadinessService",
       "kind": "two_source_fallback_reads",
@@ -8150,7 +8141,7 @@
     },
     {
       "filePath": "src/partition/partition-service-split-accessor-base.js",
-      "line": 240,
+      "line": 243,
       "column": 22,
       "functionName": "submitPartitionSizeMutation",
       "kind": "two_source_fallback_reads",
@@ -8177,7 +8168,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 145,
+      "line": 143,
       "column": 17,
       "functionName": "evaluateSplitPressure",
       "kind": "two_source_fallback_reads",
@@ -8186,7 +8177,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 574,
+      "line": 553,
       "column": 6,
       "functionName": "evaluateSplitCriteria",
       "kind": "two_source_fallback_reads",
@@ -8195,7 +8186,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 576,
+      "line": 555,
       "column": 6,
       "functionName": "evaluateSplitCriteria",
       "kind": "two_source_fallback_reads",
@@ -8204,7 +8195,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-transition-methods.js",
-      "line": 193,
+      "line": 185,
       "column": 8,
       "functionName": "recordDeferredMergeExecution",
       "kind": "two_source_fallback_reads",
@@ -8213,7 +8204,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-transition-methods.js",
-      "line": 200,
+      "line": 192,
       "column": 14,
       "functionName": "recordDeferredMergeExecution",
       "kind": "two_source_fallback_reads",
@@ -8222,7 +8213,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-transition-methods.js",
-      "line": 275,
+      "line": 267,
       "column": 6,
       "functionName": "resolveManagedSplitExecutionRetryDueAtMs",
       "kind": "two_source_fallback_reads",
@@ -8231,7 +8222,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-transition-methods.js",
-      "line": 296,
+      "line": 288,
       "column": 11,
       "functionName": "resolveManagedSplitExecutionDeferredReason",
       "kind": "two_source_fallback_reads",
@@ -8240,7 +8231,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-transition-methods.js",
-      "line": 416,
+      "line": 408,
       "column": 10,
       "functionName": "recordManagedSplitExecutionOutcome",
       "kind": "two_source_fallback_reads",
@@ -9095,7 +9086,7 @@
     },
     {
       "filePath": "src/query/sql-parser-schema-mutation-methods.js",
-      "line": 131,
+      "line": 192,
       "column": 20,
       "functionName": "externalSchemaIdentifier",
       "kind": "two_source_fallback_reads",
@@ -9131,7 +9122,7 @@
     },
     {
       "filePath": "src/query/sql-parser.js",
-      "line": 237,
+      "line": 211,
       "column": 4,
       "functionName": "externalSchemaIdentifier",
       "kind": "two_source_fallback_reads",
@@ -9140,7 +9131,7 @@
     },
     {
       "filePath": "src/query/sql-parser.js",
-      "line": 525,
+      "line": 499,
       "column": 19,
       "functionName": "constructor",
       "kind": "two_source_fallback_reads",

@@ -49,6 +49,67 @@ const LITERAL_DEFAULT_TYPES = new Set([
 ]);
 const SIGN_MINUS = '-';
 const UNARY_NUMERIC_OPERATORS = new Set(['+', SIGN_MINUS]);
+const CREATE_TABLE_PREFIX_PATTERN = /^\s*CREATE\s+TABLE\b/iu;
+const CREATE_TABLE_STORAGE_OPTIONS_PATTERN =
+  /\s+WITH\s*\(\s*([^)]+)\s*\)\s*;?\s*$/iu;
+const CREATE_TABLE_POLICY_ASSIGNMENT_PATTERN =
+  /^(split_storage_threshold|split_traffic_threshold)\s*=\s*(\d+)$/iu;
+const CREATE_TABLE_POLICY_SEPARATOR = ',';
+const CREATE_TABLE_POLICY_OPTION = Object.freeze({
+  SPLIT_STORAGE_THRESHOLD: 'split_storage_threshold',
+  SPLIT_TRAFFIC_THRESHOLD: 'split_traffic_threshold',
+});
+const CREATE_TABLE_POLICY_SAFE_INTEGER_ERR = Object.freeze({
+  [CREATE_TABLE_POLICY_OPTION.SPLIT_STORAGE_THRESHOLD]:
+    'split_storage_threshold must be a safe integer',
+  [CREATE_TABLE_POLICY_OPTION.SPLIT_TRAFFIC_THRESHOLD]:
+    'split_traffic_threshold must be a safe integer',
+});
+
+function parseCreateTablePolicyAssignments(rawList) {
+  const tablePolicy = {};
+  const entries = rawList
+    .split(CREATE_TABLE_POLICY_SEPARATOR)
+    .map((item) => item.trim());
+  for (const entry of entries) {
+    const match = CREATE_TABLE_POLICY_ASSIGNMENT_PATTERN.exec(entry);
+    if (!match) {
+      return null;
+    }
+    const key = match[1].toLowerCase();
+    const numericValue = Number(match[2]);
+    if (!Number.isSafeInteger(numericValue)) {
+      throw new Error(CREATE_TABLE_POLICY_SAFE_INTEGER_ERR[key]);
+    }
+    if (key === CREATE_TABLE_POLICY_OPTION.SPLIT_STORAGE_THRESHOLD) {
+      tablePolicy.splitStorageThreshold = numericValue;
+    } else {
+      tablePolicy.splitTrafficThreshold = numericValue;
+    }
+  }
+  return Object.keys(tablePolicy).length > 0 ? tablePolicy : null;
+}
+
+function extractCreateTableStorageOptions(sql) {
+  if (
+    typeof sql !== LOCAL_STR_STRING ||
+    !CREATE_TABLE_PREFIX_PATTERN.test(sql)
+  ) {
+    return {sql, options: null};
+  }
+  const match = CREATE_TABLE_STORAGE_OPTIONS_PATTERN.exec(sql);
+  if (!match) {
+    return {sql, options: null};
+  }
+  const tablePolicy = parseCreateTablePolicyAssignments(match[1]);
+  if (!tablePolicy) {
+    return {sql, options: null};
+  }
+  return {
+    sql: sql.slice(0, match.index).trimEnd(),
+    options: {tablePolicy},
+  };
+}
 
 function isSignedNumberDefaultNode(valueNode) {
   return valueNode?.type === LOCAL_STR_UNARY_EXPR &&
@@ -513,4 +574,4 @@ const sqlParserSchemaMutationMethods = {
   },
 };
 
-export {sqlParserSchemaMutationMethods};
+export {extractCreateTableStorageOptions, sqlParserSchemaMutationMethods};

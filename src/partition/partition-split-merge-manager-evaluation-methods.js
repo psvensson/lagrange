@@ -1,5 +1,6 @@
 import {
   PRESSURE_GOVERNOR_ACTION,
+  PRESSURE_WORK_CLASS,
 } from '../control-plane/pressure-governor.js';
 import {
   SPLIT_MERGE_EVENT,
@@ -18,6 +19,23 @@ const LOCAL_STR_OBJECT = 'object';
  */
 function countResultList(value) {
   return Array.isArray(value) ? value.length : 0;
+}
+
+function buildEmptyEvaluationResults(overrides = {}) {
+  return {
+    evaluated: true,
+    partitionsEvaluated: 0,
+    splitCandidates: [],
+    executedSplits: [],
+    splitErrors: [],
+    splitDeferred: [],
+    mergeCandidates: [],
+    executedMerges: [],
+    mergeErrors: [],
+    mergeDeferred: [],
+    mergeIneligible: [],
+    ...overrides,
+  };
 }
 
 function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
@@ -303,37 +321,15 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
 
       const evaluationStartedAtMs =
         this.recordEvaluationStart(preflightOptions);
-      const bypassSplitPressure =
-        this.shouldBypassSplitPressure(preflightOptions);
-      const pressureDecision = this.evaluateSplitPressure();
-      if (
-        !bypassSplitPressure &&
-        pressureDecision.action === PRESSURE_GOVERNOR_ACTION.DEFER
-      ) {
-        this.requestEvaluation({
-          reasonCode: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
-          partitionIds: preflightOptions.partitionIds,
-        });
-        const results = {
-          evaluated: false,
-          reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
-          retryAfterMs: pressureDecision.retryAfterMs,
-          pressureSummary: pressureDecision.summary || null,
-          partitionsEvaluated: 0,
-          splitCandidates: [],
-          executedSplits: [],
-          splitErrors: [],
-          splitDeferred: [],
-          mergeCandidates: [],
-          executedMerges: [],
-          mergeErrors: [],
-          mergeDeferred: [],
-        };
-        this.recordEvaluationSuccess(
-          results,
+      const pressureDecision = this.evaluateSplitPressure({
+        workClass: PRESSURE_WORK_CLASS.BACKGROUND,
+      });
+      if (pressureDecision.action === PRESSURE_GOVERNOR_ACTION.DEFER) {
+        return this.evaluateUnderBackgroundBackpressure(
+          preflightOptions,
+          pressureDecision,
           evaluationStartedAtMs,
         );
-        return results;
       }
 
       this.state = operationState.EVALUATING;
@@ -343,19 +339,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
       }
 
       try {
-        const results = {
-          evaluated: true,
-          partitionsEvaluated: 0,
-          splitCandidates: [],
-          executedSplits: [],
-          splitErrors: [],
-          splitDeferred: [],
-          mergeCandidates: [],
-          executedMerges: [],
-          mergeErrors: [],
-          mergeDeferred: [],
-          mergeIneligible: [],
-        };
+        const results = buildEmptyEvaluationResults();
 
         const partitions = await this.loadEvaluationPartitions();
         const outstandingSplitProposals =
@@ -365,6 +349,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
           new Set(partitions.map((partition) =>
             this.getPartitionId(partition))),
         );
+        const redriveSet = new Set(redrives);
         results.splitCandidates.push(...redrives);
         if (partitions.length === 0) {
           this.recordEvaluationSuccess(
@@ -425,57 +410,8 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
         }
 
         this.notePolicySplitSources(results.splitCandidates.filter(
-          (partitionId) => !redrives.includes(partitionId)));
-        let splitExecutionAttempts = 0;
-        for (const partitionId of results.splitCandidates) {
-          if (
-            splitExecutionAttempts >=
-              this.maxAutoExecuteSplitsPerEvaluation
-          ) {
-            this.logger.warn(
-              SPLIT_MERGE_LOG_MSG.SPLIT_DEFERRED_BACKPRESSURE,
-              {
-                partitionId,
-                reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
-                maxAutoExecuteSplitsPerEvaluation:
-                  this.maxAutoExecuteSplitsPerEvaluation,
-              },
-            );
-            results.splitDeferred.push({
-              partitionId,
-              reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
-            });
-            this.emit(SPLIT_MERGE_EVENT.SPLIT_DEFERRED, {
-              partitionId,
-              reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
-            });
-            continue;
-          }
-          splitExecutionAttempts += 1;
-          try {
-            const execution = await this.executeManagedSplitCandidate(
-              partitionId,
-              {
-                bypassPressure: bypassSplitPressure,
-              },
-            );
-            this.recordManagedSplitExecutionOutcome(
-              results,
-              partitionId,
-              execution,
-            );
-          } catch (error) {
-            this.logger.error(SPLIT_MERGE_LOG_MSG.SPLIT_EXECUTION_FAILED, {
-              partitionId,
-              error: error.message,
-              phase: LOCAL_STR_WORKFLOW_EXECUTION,
-            });
-            results.splitErrors.push({
-              partitionId,
-              error: error.message,
-            });
-          }
-        }
+          (partitionId) => !redriveSet.has(partitionId)));
+        await this.executeSplitCandidatesWithinBudget(results, redriveSet);
 
         const sortedPartitions = this.keyRangeManager ?
           this.keyRangeManager.getSortedPartitions() :
@@ -536,10 +472,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
             });
         }
 
-        await this.executeMergeCandidatesWithinBudget(
-          results,
-          bypassSplitPressure,
-        );
+        await this.executeMergeCandidatesWithinBudget(results);
 
         this.logger.debug(SPLIT_MERGE_LOG_MSG.PARTITION_EVAL_COMPLETED, {
           partitionsEvaluated: results.partitionsEvaluated,
@@ -569,16 +502,136 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
     },
 
     /**
+     * When background split/merge optimization is deferred by control-plane
+     * pressure, never start new splits or merges and schedule one coalesced
+     * retry; still allow already-started durable split workflows to continue
+     * under bounded READINESS admission so in-flight splits can finish safely
+     * without stealing CRITICAL heartbeat reserve.
+     * @private
+     */
+    async evaluateUnderBackgroundBackpressure(
+      preflightOptions,
+      pressureDecision,
+      evaluationStartedAtMs,
+    ) {
+      this.requestEvaluation({
+        reasonCode: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
+        partitionIds: preflightOptions.partitionIds,
+      });
+      const deferredResult = buildEmptyEvaluationResults({
+        evaluated: false,
+        reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
+        retryAfterMs: pressureDecision.retryAfterMs,
+        pressureSummary: pressureDecision.summary || null,
+      });
+      const continuationPressure = this.evaluateSplitPressure({
+        workClass: PRESSURE_WORK_CLASS.READINESS,
+      });
+      if (continuationPressure.action === PRESSURE_GOVERNOR_ACTION.DEFER) {
+        this.recordEvaluationSuccess(deferredResult, evaluationStartedAtMs);
+        return deferredResult;
+      }
+      this.state = operationState.EVALUATING;
+      try {
+        const outstanding = await this.loadOutstandingSplitProposals();
+        if (outstanding.length === 0) {
+          this.recordEvaluationSuccess(deferredResult, evaluationStartedAtMs);
+          return deferredResult;
+        }
+        const partitions = await this.loadEvaluationPartitions();
+        const redrives = this.resolveOutstandingSplitRedrives(
+          outstanding,
+          new Set(partitions.map((partition) => this.getPartitionId(partition))),
+        );
+        if (redrives.length === 0) {
+          this.recordEvaluationSuccess(deferredResult, evaluationStartedAtMs);
+          return deferredResult;
+        }
+        const results = buildEmptyEvaluationResults({
+          evaluated: true,
+          reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
+          retryAfterMs: pressureDecision.retryAfterMs,
+          pressureSummary: pressureDecision.summary || null,
+          partitionsEvaluated: partitions.length,
+          splitCandidates: [...redrives],
+        });
+        await this.executeSplitCandidatesWithinBudget(results, new Set(redrives));
+        this.emit(SPLIT_MERGE_EVENT.EVALUATION_COMPLETED, results);
+        this.recordEvaluationSuccess(results, evaluationStartedAtMs);
+        return results;
+      } catch (error) {
+        this.recordEvaluationFailure(error, evaluationStartedAtMs);
+        throw error;
+      } finally {
+        this.state = operationState.IDLE;
+      }
+    },
+
+    /**
+     * Auto-execute split candidates within the per-evaluation split budget.
+     * @param {Object} results - Evaluation results accumulator.
+     * @param {Set<string>} redriveSet - Already-started split proposal IDs.
+     * @return {Promise<void>}
+     * @private
+     */
+    async executeSplitCandidatesWithinBudget(results, redriveSet = new Set()) {
+      let splitExecutionAttempts = 0;
+      for (const partitionId of results.splitCandidates) {
+        if (splitExecutionAttempts >= this.maxAutoExecuteSplitsPerEvaluation) {
+          this.logger.warn(
+            SPLIT_MERGE_LOG_MSG.SPLIT_DEFERRED_BACKPRESSURE,
+            {
+              partitionId,
+              reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
+              maxAutoExecuteSplitsPerEvaluation:
+                this.maxAutoExecuteSplitsPerEvaluation,
+            },
+          );
+          results.splitDeferred.push({
+            partitionId,
+            reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
+          });
+          this.emit(SPLIT_MERGE_EVENT.SPLIT_DEFERRED, {
+            partitionId,
+            reason: SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE,
+          });
+          continue;
+        }
+        splitExecutionAttempts += 1;
+        try {
+          const execution = await this.executeManagedSplitCandidate(
+            partitionId,
+            {isContinuation: redriveSet.has(partitionId)},
+          );
+          this.recordManagedSplitExecutionOutcome(
+            results,
+            partitionId,
+            execution,
+          );
+        } catch (error) {
+          this.logger.error(SPLIT_MERGE_LOG_MSG.SPLIT_EXECUTION_FAILED, {
+            partitionId,
+            error: error.message,
+            phase: LOCAL_STR_WORKFLOW_EXECUTION,
+          });
+          results.splitErrors.push({
+            partitionId,
+            error: error.message,
+          });
+        }
+      }
+    },
+
+    /**
      * Auto-execute merge candidates through the wired runtime owner,
      * bounded per evaluation exactly like the split auto-execute loop.
      * Candidates already covered by a split executed this round, or beyond
      * the per-evaluation budget, are deferred with a backpressure reason.
      * @param {Object} results - Evaluation results accumulator.
-     * @param {boolean} bypassPressure - Reactive pressure bypass flag.
      * @return {Promise<void>}
      * @private
      */
-    async executeMergeCandidatesWithinBudget(results, bypassPressure) {
+    async executeMergeCandidatesWithinBudget(results) {
       let mergeExecutionAttempts = 0;
       for (const candidate of results.mergeCandidates) {
         if (
@@ -604,12 +657,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
         }
         mergeExecutionAttempts += 1;
         try {
-          const execution = await this.executeManagedMergeCandidate(
-            candidate,
-            {
-              bypassPressure,
-            },
-          );
+          const execution = await this.executeManagedMergeCandidate(candidate);
           this.recordManagedMergeExecutionOutcome(
             results,
             candidate,

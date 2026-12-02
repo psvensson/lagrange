@@ -944,23 +944,163 @@ test('PartitionSplitMergeManager - defers split evaluation under local ' +
   manager.shutdown();
 });
 
-test('PartitionSplitMergeManager - executes reactive write-activity split ' +
-  'evaluation despite local control-plane pressure', async (t) => {
+test('PartitionSplitMergeManager - never bypasses control-plane pressure or ' +
+  'escalates reactive write_activity/size_growth splits to CRITICAL, while ' +
+  'continuing already-started durable splits under READINESS', async (t) => {
   const REACTIVE_TRIGGER = 'reactive_request';
-  const WRITE_ACTIVITY_REASON_CODE = 'write_activity';
-  const EXPECTED_EXECUTION_OPTIONS = {
-    workClass: PRESSURE_WORK_CLASS.CRITICAL,
-  };
-  let executeCalls = 0;
-  let lastExecutionOptions = null;
+  const pressureCalls = [];
+  const executionCalls = [];
+  let allowReadiness = false;
+  let allowBackground = false;
+  let outstandingProposals = [];
+
   const manager = new PartitionSplitMergeManager({
     pressureGovernor: {
+      evaluate(request) {
+        pressureCalls.push(request?.workClass || null);
+        if (request?.workClass === PRESSURE_WORK_CLASS.BACKGROUND) {
+          return allowBackground ?
+            {action: 'allow', retryAfterMs: 0, summary: {backpressured: false}} :
+            {action: 'defer', retryAfterMs: 25, summary: {backpressured: true}};
+        }
+        if (request?.workClass === PRESSURE_WORK_CLASS.READINESS) {
+          return allowReadiness ?
+            {action: 'allow', retryAfterMs: 0, summary: {backpressured: false}} :
+            {action: 'defer', retryAfterMs: 25, summary: {backpressured: true}};
+        }
+        return {action: 'allow', retryAfterMs: 0, summary: {backpressured: false}};
+      },
+    },
+    listPartitions: async () => [{
+      partition_id: 'users-p1',
+      size_bytes: 256,
+    }, {
+      partition_id: 'orders-p1',
+      size_bytes: 256,
+    }],
+    listOutstandingSplitProposals: async () => outstandingProposals,
+    getPartitionMetrics: async () => ({
+      sizeBytes: 256,
+      queriesPerMinute: 0,
+    }),
+    executeSplitCandidate: async (partitionId, executionOptions) => {
+      executionCalls.push({partitionId, executionOptions});
+      return {
+        success: true,
+        partitionId,
+      };
+    },
+    tablePolicyService: {
+      async getPolicyForPartition() {
+        return {targetReplicaCount: 3, minReplicaCount: 3, splitStorageThreshold: 64};
+      },
+    },
+  });
+
+  // 1. Ordinary write_activity, size_growth, and coalesced reasons all obey
+  // control-plane backpressure and never escalate to CRITICAL.
+  for (const reasonCodes of [
+    ['write_activity'],
+    ['size_growth'],
+    ['size_growth', 'write_activity'],
+  ]) {
+    const deferred = await manager.evaluateAllPartitions({
+      triggerReason: REACTIVE_TRIGGER,
+      reasonCodes,
+      partitionIds: ['users-p1'],
+    });
+    t.equal(deferred.evaluated, false,
+      `reasons=${reasonCodes.join('+')} must defer under control-plane pressure`);
+    t.equal(deferred.reason, 'control_plane_backpressure');
+  }
+  t.equal(executionCalls.length, 0,
+    'no new split candidate may start while BACKGROUND is deferred');
+  t.equal(
+    pressureCalls.includes(PRESSURE_WORK_CLASS.CRITICAL),
+    false,
+    'reactive split evaluation must never request CRITICAL priority',
+  );
+
+  // 2. When BACKGROUND is shed but READINESS reserve is available, already-started
+  // durable splits continue safely under READINESS without starting new splits.
+  allowReadiness = true;
+  outstandingProposals = [{
+    partitionId: 'users-p1',
+    tableId: 'users',
+    workflowId: 'split-users-users-p1-v2',
+    state: 'BLOCKED',
+    attemptCount: 1,
+    nextAttemptAt: null,
+    localLeader: true,
+    retryDue: true,
+    blockingReasons: [],
+  }];
+  const continuation = await manager.evaluateAllPartitions({
+    triggerReason: REACTIVE_TRIGGER,
+    reasonCodes: ['write_activity'],
+    partitionIds: ['orders-p1'],
+  });
+  t.equal(continuation.evaluated, true,
+    'already-started durable split proposal continues under READINESS');
+  t.same(continuation.splitCandidates, ['users-p1'],
+    'only already-started durable splits run while BACKGROUND is deferred');
+  t.same(executionCalls, [{
+    partitionId: 'users-p1',
+    executionOptions: {workClass: PRESSURE_WORK_CLASS.READINESS},
+  }]);
+  t.equal(
+    pressureCalls.includes(PRESSURE_WORK_CLASS.CRITICAL),
+    false,
+    'split continuation must use READINESS, never CRITICAL heartbeat reserve',
+  );
+
+  // 3. Once control-plane pressure clears, new splits execute at BACKGROUND.
+  outstandingProposals = [];
+  allowBackground = true;
+  const resumed = await manager.evaluateAllPartitions({
+    triggerReason: REACTIVE_TRIGGER,
+    reasonCodes: ['size_growth', 'write_activity'],
+    partitionIds: ['orders-p1'],
+  });
+  t.equal(resumed.evaluated, true);
+  t.equal(resumed.executedSplits.length, 1);
+  t.same(
+    executionCalls[1]?.executionOptions,
+    {workClass: PRESSURE_WORK_CLASS.BACKGROUND},
+    'new split initiation must execute at BACKGROUND work class',
+  );
+  t.equal(
+    pressureCalls.includes(PRESSURE_WORK_CLASS.CRITICAL),
+    false,
+    'split evaluation must never request CRITICAL work class',
+  );
+
+  manager.shutdown();
+});
+
+test('PartitionSplitMergeManager - does not slide deferred write-activity ' +
+  'reactive evaluation later under repeated pressure-deferred requests and ' +
+  'resumes once control-plane pressure clears',
+async (t) => {
+  const WRITE_ACTIVITY_REASON_CODE = 'write_activity';
+  const RETRY_AFTER_MS = 50;
+  let backpressured = true;
+  const executionOptionsSeen = [];
+  const manager = new PartitionSplitMergeManager({
+    reactiveEvaluationDebounceMs: 0,
+    pressureGovernor: {
       evaluate() {
-        return {
-          action: 'defer',
-          retryAfterMs: 25,
-          summary: {backpressured: true},
-        };
+        return backpressured ?
+          {
+            action: 'defer',
+            retryAfterMs: RETRY_AFTER_MS,
+            summary: {backpressured: true},
+          } :
+          {
+            action: 'allow',
+            retryAfterMs: 0,
+            summary: {backpressured: false},
+          };
       },
     },
     listPartitions: async () => [{
@@ -972,75 +1112,7 @@ test('PartitionSplitMergeManager - executes reactive write-activity split ' +
       queriesPerMinute: 0,
     }),
     executeSplitCandidate: async (partitionId, executionOptions) => {
-      executeCalls += 1;
-      lastExecutionOptions = executionOptions;
-      return {
-        success: true,
-        partitionId,
-      };
-    },
-    tablePolicyService: {
-      async getPolicyForPartition() {
-        return {targetReplicaCount: 3, minReplicaCount: 3, splitStorageThreshold: 64};
-      },
-    },
-  });
-
-  const results = await manager.evaluateAllPartitions({
-    triggerReason: REACTIVE_TRIGGER,
-    reasonCodes: [WRITE_ACTIVITY_REASON_CODE],
-    partitionIds: ['users-p1'],
-  });
-
-  t.equal(
-    results.evaluated,
-    true,
-    'reactive write-activity evaluation should inspect split candidates even while background work is deferred',
-  );
-  t.same(results.splitCandidates, ['users-p1']);
-  t.equal(results.executedSplits.length, 1);
-  t.equal(results.executedSplits[0]?.success, true);
-  t.equal(
-    executeCalls,
-    1,
-    'reactive write-activity pressure bypass should execute one managed split candidate',
-  );
-  t.same(
-    lastExecutionOptions,
-    EXPECTED_EXECUTION_OPTIONS,
-    'reactive write-activity bypass should carry one explicit non-deferable execution profile into the workflow',
-  );
-
-  manager.shutdown();
-});
-
-test('PartitionSplitMergeManager - does not slide deferred write-activity ' +
-  'reactive evaluation later under repeated pressure-deferred requests',
-async (t) => {
-  const WRITE_ACTIVITY_REASON_CODE = 'write_activity';
-  const RETRY_AFTER_MS = 50;
-  let executeCalls = 0;
-  const manager = new PartitionSplitMergeManager({
-    reactiveEvaluationDebounceMs: 0,
-    pressureGovernor: {
-      evaluate() {
-        return {
-          action: 'defer',
-          retryAfterMs: RETRY_AFTER_MS,
-          summary: {backpressured: true},
-        };
-      },
-    },
-    listPartitions: async () => [{
-      partition_id: 'users-p1',
-      size_bytes: 256,
-    }],
-    getPartitionMetrics: async () => ({
-      sizeBytes: 256,
-      queriesPerMinute: 0,
-    }),
-    executeSplitCandidate: async (partitionId) => {
-      executeCalls += 1;
+      executionOptionsSeen.push(executionOptions);
       return {
         success: true,
         partitionId,
@@ -1067,18 +1139,30 @@ async (t) => {
     reasonCode: WRITE_ACTIVITY_REASON_CODE,
     partitionId: 'users-p1',
   });
+  t.equal(
+    executionOptionsSeen.length,
+    0,
+    'repeated pressure-deferred write triggers must not execute early while backpressured',
+  );
+  // Clear control-plane pressure right before the original 50ms retry window fires.
+  backpressured = false;
   await new Promise((resolve) => setTimeout(resolve, 35));
   await new Promise((resolve) => setImmediate(resolve));
 
   t.equal(
-    executeCalls,
+    executionOptionsSeen.length,
     1,
-    'the earliest deferred retry window should still execute once instead of sliding indefinitely under new write triggers',
+    'the earliest deferred retry window should fire without sliding once pressure clears',
+  );
+  t.same(
+    executionOptionsSeen[0],
+    {workClass: PRESSURE_WORK_CLASS.BACKGROUND},
+    'resumed split execution must run at BACKGROUND priority',
   );
   t.equal(
     manager.getEvaluationDiagnostics().requestedEvaluationPending,
     false,
-    'the queued reactive evaluation should be drained once the first retry window expires',
+    'the queued reactive evaluation should be drained once the first retry window executes',
   );
 
   manager.shutdown();

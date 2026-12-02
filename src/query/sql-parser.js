@@ -8,10 +8,6 @@
 import sqliteNodeSqlParser from 'node-sql-parser/build/sqlite.js';
 import postgresqlNodeSqlParser from 'node-sql-parser/build/postgresql.js';
 
-const CREATE_TABLE_PREFIX_PATTERN = /^\s*CREATE\s+TABLE\b/iu;
-const CREATE_TABLE_STORAGE_OPTIONS_PATTERN =
-  /\s+WITH\s*\(\s*split_storage_threshold\s*=\s*(\d+)\s*\)\s*;?\s*$/iu;
-
 const {Parser: SQLiteParser} = sqliteNodeSqlParser;
 const {Parser: PostgreSQLParser} = postgresqlNodeSqlParser;
 import {SHARED_SQL_AST_PARSE_MEMO} from './sql-parser-ast-memo.js';
@@ -27,7 +23,10 @@ import {
 } from './sql-transaction-control-grammar.js';
 import {translateOnConflict} from './pg/pg-translate.js';
 import {sqlParserExpressionMethods} from './sql-parser-expression-methods.js';
-import {sqlParserSchemaMutationMethods} from './sql-parser-schema-mutation-methods.js';
+import {
+  extractCreateTableStorageOptions,
+  sqlParserSchemaMutationMethods,
+} from './sql-parser-schema-mutation-methods.js';
 import {sqlParserSelectMethods} from './sql-parser-select-methods.js';
 import {
   nodeSqlParserText,
@@ -43,8 +42,6 @@ import {stripAndValidateLockingClause, validateSelectAstLocking} from './sql-loc
 const PARSER_ERROR_MSG = Object.freeze({
   SQL_PARSE_ERROR_PREFIX: 'SQL Parse Error: ',
   EMPTY_SQL_STATEMENT: 'Empty SQL statement',
-  SPLIT_STORAGE_THRESHOLD_SAFE_INTEGER:
-    'split_storage_threshold must be a safe integer',
   LIMIT_COUNT_MUST_BE_INTEGER_LITERAL:
     'LIMIT count must be an integer literal',
   LIMIT_OFFSET_MUST_BE_INTEGER_LITERAL:
@@ -206,29 +203,6 @@ function normalizeDollarQuotedStrings(sql) {
     (match, tag, body) =>
       tag === undefined ? match : `'${body.replace(/'/g, ESCAPED_SINGLE_QUOTE)}'`,
   );
-}
-
-function extractCreateTableStorageOptions(sql) {
-  if (
-    typeof sql !== 'string' ||
-    !CREATE_TABLE_PREFIX_PATTERN.test(sql)
-  ) {
-    return {sql, options: null};
-  }
-  const match = CREATE_TABLE_STORAGE_OPTIONS_PATTERN.exec(sql);
-  if (!match) {
-    return {sql, options: null};
-  }
-  const splitStorageThreshold = Number(match[1]);
-  if (!Number.isSafeInteger(splitStorageThreshold)) {
-    throw new Error(PARSER_ERROR_MSG.SPLIT_STORAGE_THRESHOLD_SAFE_INTEGER);
-  }
-  return {
-    sql: sql.slice(0, match.index).trimEnd(),
-    options: {
-      tablePolicy: {splitStorageThreshold},
-    },
-  };
 }
 
 function externalSchemaIdentifier(value) {

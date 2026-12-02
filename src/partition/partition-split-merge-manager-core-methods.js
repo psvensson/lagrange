@@ -36,8 +36,6 @@ const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_COMMA = ',';
 const LOCAL_STR_COMMA_SPACE = ', ';
-const REACTIVE_EVALUATION_TRIGGER = 'reactive_request';
-const REACTIVE_PRESSURE_BYPASS_REASON_WRITE_ACTIVITY = 'write_activity';
 const EVALUATION_PARTITION_ERROR_MSG = Object.freeze({
   LIST_PARTITIONS_PROVIDER_REQUIRED:
     'PartitionSplitMergeManager requires a canonical listPartitions provider',
@@ -162,25 +160,6 @@ class PartitionSplitMergeManagerCoreMethods {
         preflightOptions.reasonCodes :
         [preflightOptions?.reasonCode, preflightOptions?.reason],
     );
-  }
-
-  /**
-   * Reactive write-activity split evaluation must not self-starve behind the
-   * same transport pressure that the write workload is generating. Keep the
-   * bypass scoped to reactive write activity; periodic/background evaluation
-   * remains deferable.
-   *
-   * @param {Object} [preflightOptions={}]
-   * @return {boolean}
-   * @private
-   */
-  shouldBypassSplitPressure(preflightOptions = {}) {
-    if (this.resolveEvaluationTrigger(preflightOptions) !==
-        REACTIVE_EVALUATION_TRIGGER) {
-      return false;
-    }
-    return this.resolveEvaluationReasonCodes(preflightOptions)
-      .includes(REACTIVE_PRESSURE_BYPASS_REASON_WRITE_ACTIVITY);
   }
 
   /**

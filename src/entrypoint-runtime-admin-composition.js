@@ -430,8 +430,8 @@ async function createSqlRuntimeComposition(options) {
           CONFIG_KEY.PARTITION_EVALUATION_INTERVAL_MS,
         ),
       }),
-      executeSplitCandidate: (partitionId) =>
-        sqlQueryEngine.executeManagedSplit(partitionId),
+      executeSplitCandidate: (partitionId, executionOptions) =>
+        sqlQueryEngine.executeManagedSplit(partitionId, executionOptions),
       executeMergeCandidate: (candidate, executionOptions) =>
         managedMergeWorkflow.execute(candidate, executionOptions),
       storageAdmissionService:

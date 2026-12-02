@@ -63,7 +63,7 @@ function buildLeaderServices(state) {
       },
       leadershipTenure: STEADY_TENURE,
       raft: UNTOUCHABLE_RAFT,
-      getSize() {
+      getSplitDataSize() {
         return 622592;
       },
       writeTraffic: {
@@ -77,13 +77,17 @@ function buildLeaderServices(state) {
 
 const ROW = Object.freeze({partition_id: 'users-p1', size_bytes: 0});
 
-test('createManagedSplitMetricsProvider prefers live local leader size over stale ' +
-  'partition row size', async (t) => {
+test('createManagedSplitMetricsProvider prefers live local leader logical ' +
+  'split-data size over stale partition row size and ignores physical DB+WAL ' +
+  'inflation on getSize()', async (t) => {
   const partitionServices = new Map([
     ['users-p1-r1', {
       partitionId: 'users-p1',
       isLeader: true,
       getSize() {
+        return 12 * 1024 * 1024;
+      },
+      getSplitDataSize() {
         return 622592;
       },
     }],
@@ -103,7 +107,7 @@ test('createManagedSplitMetricsProvider prefers live local leader size over stal
       queriesPerMinute: null,
       trafficObservedMs: 0,
     },
-    'a leader without a write-traffic counter has a size but no traffic signal',
+    'a leader without a write-traffic counter reports its logical split-data size (not DB+WAL physical size) and no traffic signal',
   );
 });
 
@@ -232,7 +236,7 @@ function buildTermServices(state) {
     get isLeader() {
       return state.isLeader !== false;
     },
-    getSize: () => 1024,
+    getSplitDataSize: () => 1024,
     raft: UNTOUCHABLE_RAFT,
     get leadershipTenure() {
       return state.tenure;
@@ -356,7 +360,7 @@ test('I5: partitions no longer asked about are swept after the retention ' +
     services.set(`p${index}-r1`, {
       partitionId: `p${index}`,
       isLeader: true,
-      getSize: () => 1,
+      getSplitDataSize: () => 1,
       raft: UNTOUCHABLE_RAFT,
       leadershipTenure: STEADY_TENURE,
       writeTraffic: state.metrics,
@@ -662,7 +666,7 @@ test('B3: the provider never touches the consensus port - a readStatus ' +
       partitionId: `p${index}`,
       isLeader: true,
       leadershipTenure: tenure(7),
-      getSize: () => 1,
+      getSplitDataSize: () => 1,
       raft: index % 2 === 0 ? UNTOUCHABLE_RAFT : {
         readStatus() {
           readStatusCalls += 1;
@@ -762,7 +766,7 @@ test('B3 edge: the REAL leadership edge mints a new tenure on election, on ' +
     resolveCurrentTermSafe() {
       return this.currentTerm;
     },
-    getSize: () => 1024,
+    getSplitDataSize: () => 1024,
     writeTraffic: createCounter(counter),
   };
   const emit = wireRealLeadershipEdge(replica);
@@ -870,7 +874,7 @@ test('S2: a sample older than the retention horizon is never an anchor, ' +
     partitionId: `p${index}`,
     isLeader: true,
     leadershipTenure: state.tenure,
-    getSize: () => 1,
+    getSplitDataSize: () => 1,
     raft: UNTOUCHABLE_RAFT,
     writeTraffic: createCounter(state),
   }]));

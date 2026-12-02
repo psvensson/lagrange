@@ -31,6 +31,7 @@ import {
 } from '../comparative-benchmark-campaign-manifest.js';
 import {createWorkloadRunExecutor} from '../comparative-benchmark-workload-call-site.js';
 import {runComparativeCampaign} from '../comparative-benchmark-campaign-runner.js';
+import {createSemanticGateStage} from '../comparative-benchmark-semantic-gate.js';
 import {
   computeRunObservationsDigest,
   validateCampaignHeader,
@@ -956,4 +957,39 @@ tap.test('Pre-measurement partition layout settling waits for target partitions 
   t.equal(unsettled.reason, 'target_partition_count_not_reached');
   t.equal(unsettled.deficits.length, 1);
   t.equal(unsettled.deficits[0].tableName, 'account_events');
+});
+
+tap.test('Scenario B runs never execute Scenario A TPC-C semantic gate stage', async (t) => {
+  let journeyCalls = 0;
+  let sshCalls = 0;
+  const deployment = {
+    targetId: 'lagrange',
+    endpoint: {host: '10.0.0.1', port: 5433, containerId: 'c1'},
+    roles: [{role: 'lagrange-node', host: '10.0.0.1', containerId: 'c1'}],
+    identity: {products: [{role: 'lagrange-node', host: '10.0.0.1', containerId: 'c1'}]},
+  };
+  const stage = createSemanticGateStage({
+    journey: async () => {
+      journeyCalls += 1;
+      throw new Error('Scenario A TPC-C journey must never run for scenarioB');
+    },
+    sshRun: async () => {
+      sshCalls += 1;
+      return '';
+    },
+    opts: {},
+    evidenceDirOf: (run) => `/tmp/ev/${run.runId}`,
+    now: () => 0,
+    redeploy: async () => deployment,
+  });
+  const result = await stage({
+    run: {runId: 'r-sb-1', system: 'lagrange', scenario: 'scenarioB'},
+    manifest: {campaignId: 'camp-sb'},
+    deployment,
+  });
+  t.equal(journeyCalls, 0);
+  t.equal(sshCalls, 0);
+  t.equal(result.gate, null);
+  t.equal(result.deployment, deployment);
+  t.same(result.events, []);
 });

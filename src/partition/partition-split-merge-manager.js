@@ -50,7 +50,6 @@ const DEFAULT_REACTIVE_EVALUATION_DEBOUNCE_MS = 1000;
 const DEFAULT_EVALUATION_TRIGGER = 'direct_call';
 const REACTIVE_EVALUATION_TRIGGER = 'reactive_request';
 const PERIODIC_EVALUATION_TRIGGER = 'periodic_timer';
-const REACTIVE_PRESSURE_BYPASS_REASON_WRITE_ACTIVITY = 'write_activity';
 /**
  * Clone one list of string-like values into a stable diagnostics array.
  * @param {Array<*>} values
@@ -229,8 +228,6 @@ Object.assign(
     defaultEvaluationTrigger: DEFAULT_EVALUATION_TRIGGER,
     periodicEvaluationTrigger: PERIODIC_EVALUATION_TRIGGER,
     reactiveEvaluationTrigger: REACTIVE_EVALUATION_TRIGGER,
-    reactivePressureBypassReasonWriteActivity:
-      REACTIVE_PRESSURE_BYPASS_REASON_WRITE_ACTIVITY,
   }),
 );
 

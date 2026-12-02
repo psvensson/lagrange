@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2551,
+    "unit": 2552,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2933,
-  "digest": "fnv1a32-bbbdc13c",
+  "censusSize": 2934,
+  "digest": "fnv1a32-1b0dd3ac",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1442,6 +1442,7 @@
     "test/partition/committed-statement-outcome.test.js": "unit",
     "test/partition/complete-peer-list.property.test.js": "unit",
     "test/partition/composite-key-organic-split.test.js": "unit",
+    "test/partition/concurrent-load-split-control-plane-isolation.test.js": "unit",
     "test/partition/contiguous-non-overlapping-ranges.property.test.js": "unit",
     "test/partition/coordinator-row-cdc-policy.test.js": "unit",
     "test/partition/coordinator-settlement-exact-settlement.test.js": "unit",

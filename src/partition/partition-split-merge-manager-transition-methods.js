@@ -29,9 +29,12 @@ const LOCAL_STR_ERROR = 'error';
 const LOCAL_STR_SPLIT_PLAN = 'split_plan';
 
 const OperationState = SPLIT_MERGE_STATE;
-const REACTIVE_WRITE_ACTIVITY_EXECUTION_OPTIONS = Object.freeze({
-  workClass: PRESSURE_WORK_CLASS.CRITICAL,
-});
+
+function resolveSplitExecutionWorkClass(options = {}) {
+  return options?.isContinuation === true ?
+    PRESSURE_WORK_CLASS.READINESS :
+    PRESSURE_WORK_CLASS.BACKGROUND;
+}
 
 function keysEqual(left, right) {
   if (left === right) {
@@ -72,9 +75,9 @@ class PartitionSplitMergeManagerTransitionMethods {
         typeof this.executeSplitCandidate !== LOCAL_STR_FUNCTION) {
       return null;
     }
-    const pressureDecision = this.evaluateSplitPressure();
-    if (options?.bypassPressure !== true &&
-        pressureDecision.action === PRESSURE_GOVERNOR_ACTION.DEFER) {
+    const workClass = resolveSplitExecutionWorkClass(options);
+    const pressureDecision = this.evaluateSplitPressure({workClass});
+    if (pressureDecision.action === PRESSURE_GOVERNOR_ACTION.DEFER) {
       return this.buildPressureDeferredExecution(
         partitionId,
         pressureDecision,
@@ -82,17 +85,10 @@ class PartitionSplitMergeManagerTransitionMethods {
     }
     this.allowManagedSplitDuringEvaluation = true;
     try {
-      const executionOptions =
-        options?.executionOptions &&
-        typeof options.executionOptions === 'object' ?
-          {...options.executionOptions} :
-          {};
-      if (options?.bypassPressure === true) {
-        Object.assign(
-          executionOptions,
-          REACTIVE_WRITE_ACTIVITY_EXECUTION_OPTIONS,
-        );
-      }
+      const executionOptions = this.buildManagedCandidateExecutionOptions(
+        options,
+        workClass,
+      );
       return await this.executeSplitCandidate(partitionId, executionOptions);
     } finally {
       this.allowManagedSplitDuringEvaluation = false;
@@ -113,9 +109,9 @@ class PartitionSplitMergeManagerTransitionMethods {
         typeof this.executeMergeCandidate !== LOCAL_STR_FUNCTION) {
       return null;
     }
-    const pressureDecision = this.evaluateSplitPressure();
-    if (options?.bypassPressure !== true &&
-        pressureDecision.action === PRESSURE_GOVERNOR_ACTION.DEFER) {
+    const workClass = PRESSURE_WORK_CLASS.BACKGROUND;
+    const pressureDecision = this.evaluateSplitPressure({workClass});
+    if (pressureDecision.action === PRESSURE_GOVERNOR_ACTION.DEFER) {
       return this.buildPressureDeferredExecution(
         candidate.leftId,
         pressureDecision,
@@ -123,28 +119,24 @@ class PartitionSplitMergeManagerTransitionMethods {
     }
     return this.executeMergeCandidate(
       candidate,
-      this.buildManagedCandidateExecutionOptions(options),
+      this.buildManagedCandidateExecutionOptions(options, workClass),
     );
   }
 
   /**
    * Build the workflow execution options for one auto-executed candidate.
    * @param {Object} options - Auto-execution options.
+   * @param {string} workClass - Canonical pressure work class.
    * @return {Object} Workflow execution options.
    * @private
    */
-  buildManagedCandidateExecutionOptions(options) {
+  buildManagedCandidateExecutionOptions(options, workClass) {
     const executionOptions =
       options?.executionOptions &&
       typeof options.executionOptions === 'object' ?
         {...options.executionOptions} :
         {};
-    if (options?.bypassPressure === true) {
-      Object.assign(
-        executionOptions,
-        REACTIVE_WRITE_ACTIVITY_EXECUTION_OPTIONS,
-      );
-    }
+    executionOptions.workClass = workClass;
     return executionOptions;
   }
 

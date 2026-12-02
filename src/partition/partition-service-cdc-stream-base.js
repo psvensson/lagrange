@@ -4,6 +4,7 @@ import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
   clearTrailingPartitionSizeUpdate,
   measurePartitionLiveSizeBytes,
+  measurePartitionLogicalDataSizeBytes,
   scheduleTrailingPartitionSizeUpdate,
   startPartitionSizeCadence,
   stopPartitionSizeCadence,
@@ -674,6 +675,12 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
       return 0;
     }
   }
+  async calculatePartitionSplitDataSize() {
+    if (!this.db) {
+      return 0;
+    }
+    return measurePartitionLogicalDataSizeBytes(this);
+  }
   /**
    * Update the partition size and emit event.
    * @return {Promise<void>}
@@ -682,11 +689,14 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
     clearTrailingPartitionSizeUpdate(this);
     try {
       const sizeBytes = await this.calculatePartitionSize();
+      const splitDataSizeBytes = await this.calculatePartitionSplitDataSize();
       this.sizeBytes = sizeBytes;
+      this.splitDataSizeBytes = splitDataSizeBytes;
       this.lastSizeUpdate = this.timeSource.now();
       this.logger.debug(PARTITION_SERVICE_LOG_MSG.PARTITION_SIZE_UPDATED, {
         partitionId: this.partitionId,
         sizeBytes,
+        splitDataSizeBytes,
         sizeMB: (
           sizeBytes / PARTITION_SERVICE_VALUE.SIZE_BYTES_DIVISOR
         ).toFixed(PARTITION_SERVICE_VALUE.SIZE_MB_PRECISION),
@@ -694,9 +704,10 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
       this.emit(PARTITION_SERVICE_EVENT.SIZE_UPDATED, {
         partitionId: this.partitionId,
         sizeBytes,
+        splitDataSizeBytes,
         timestamp: this.lastSizeUpdate,
       });
-      await this.persistPartitionSize(sizeBytes);
+      await this.persistPartitionSize(splitDataSizeBytes);
     } catch (error) {
       this.logger.error(
         PARTITION_SERVICE_ERROR_MSG.PARTITION_SIZE_UPDATE_FAILED,

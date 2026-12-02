@@ -166,6 +166,9 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
   getSize() {
     return this.sizeBytes;
   }
+  getSplitDataSize() {
+    return this.splitDataSizeBytes;
+  }
   /**
    * Persist leader-owned size_bytes updates into the partitions system table.
    * Deduplicates against the size the last committed write answered for the

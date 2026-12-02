@@ -182,6 +182,7 @@ const PARTITION_SERVICE_LITERAL = Object.freeze({
   BUFFERED_BACKLOG_PRESENT: 'buffered_backlog_present',
   SUBSCRIBER_DELIVERY_FAILED: 'subscriber_delivery_failed',
   WRITE_ACTIVITY: 'write_activity',
+  SIZE_GROWTH: 'size_growth',
   VALUE: '|',
   ENOENT: 'ENOENT',
   SIZEUPDATETIMER: 'sizeUpdateTimer',

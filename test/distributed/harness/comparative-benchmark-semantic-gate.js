@@ -34,6 +34,7 @@ import {
   OLTP_SCENARIO_A_PROOF_FAILURE_KIND, buildScenarioASemanticGateEvidence,
 } from './oltp-scenario-a-semantic-gate.js';
 import {
+  BENCHMARK_SCENARIO,
   buildCanonicalSemanticGateCaseRecord,
 } from './raw-observation-record.js';
 import {datasetResetEventMethod} from './raw-observation-research-fields.js';
@@ -1383,6 +1384,9 @@ function createSemanticGateStage({journey, tidbJourney = null, _redeploy, sshRun
       trackInFlight: inFlightTracker.trackInFlight, settleInFlight: settleStageInFlight,
     };
     assertSemanticGateActive({...gateControl, stage: 'start'});
+    if (run?.scenario === BENCHMARK_SCENARIO.B) {
+      return {gate: null, deployment, events: []};
+    }
     const evidenceDir = evidenceDirOf(run);
     const at = () => dateToISOString(new DateConstructor(now()));
     if (!isSupportedSemanticGateSystem(run.system)) {

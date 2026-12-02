@@ -65,6 +65,36 @@ function measurePartitionLiveSizeBytes(replica) {
   return Math.max(pragmaSizeBytes, calculateOnDiskPartitionSize(replica));
 }
 
+const USER_TABLE_BTREE_BYTES_SQL =
+  'SELECT COALESCE(SUM(pgsize), 0) AS bytes FROM dbstat ' +
+  'WHERE name = ? OR name IN (' +
+  'SELECT name FROM sqlite_master WHERE type = \'index\' AND tbl_name = ?)';
+
+/**
+ * Measure persistent user-table and user-index B-tree bytes for partition
+ * split/merge sizing. Excludes transient WAL files and internal partition
+ * bookkeeping tables (raft_log, cdc_events, operation outcomes) so transient
+ * WAL bursts never trigger spurious splits.
+ * @param {Object} replica - The PartitionService.
+ * @return {number} Persistent logical table B-tree size in bytes.
+ */
+function measurePartitionLogicalDataSizeBytes(replica) {
+  if (
+    !replica?.db ||
+    replica.isSystemTable === true ||
+    CONTROL_PLANE_PARTITION_IDS.has(replica.partitionId) ||
+    typeof replica.tableName !== 'string' ||
+    replica.tableName.length === 0
+  ) {
+    return 0;
+  }
+  const row = replica.db
+    .prepare(USER_TABLE_BTREE_BYTES_SQL)
+    .get(replica.tableName, replica.tableName);
+  const bytes = Number(row?.bytes);
+  return Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
+}
+
 /**
  * Notify the split/merge manager when a leader persists increased user-table
  * size_bytes so post-load and post-split child growth evaluates promptly.
@@ -83,7 +113,7 @@ function notifySplitEvaluationOnSizeGrowth(replica) {
     return;
   }
   splitManager.requestEvaluation({
-    reasonCode: PARTITION_SERVICE_LITERAL.WRITE_ACTIVITY,
+    reasonCode: PARTITION_SERVICE_LITERAL.SIZE_GROWTH,
     tableName: replica.tableName,
     partitionId: replica.partitionId,
     partitionIds: [replica.partitionId],
@@ -181,6 +211,7 @@ function stopPartitionSizeCadence(replica) {
 export {
   clearTrailingPartitionSizeUpdate,
   measurePartitionLiveSizeBytes,
+  measurePartitionLogicalDataSizeBytes,
   notifySplitEvaluationOnSizeGrowth,
   scheduleTrailingPartitionSizeUpdate,
   startPartitionSizeCadence,

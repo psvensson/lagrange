@@ -18,17 +18,17 @@
     "runtime-primitives": 24,
     "services-runtime": 168,
     "solver-tooling": 7,
-    "storage-partition": 281,
+    "storage-partition": 282,
     "storage-raft": 171,
     "test-infrastructure": 180,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2933,
-  "digest": "fnv1a32-baa4276e",
+  "censusSize": 2934,
+  "digest": "fnv1a32-5e6727ce",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-7920153f",
+  "observationDigest": "fnv1a32-0a5cbcc8",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1461,6 +1461,7 @@
     "test/partition/committed-statement-outcome.test.js": "storage-partition",
     "test/partition/complete-peer-list.property.test.js": "storage-partition",
     "test/partition/composite-key-organic-split.test.js": "storage-partition",
+    "test/partition/concurrent-load-split-control-plane-isolation.test.js": "storage-partition",
     "test/partition/contiguous-non-overlapping-ranges.property.test.js": "storage-partition",
     "test/partition/coordinator-row-cdc-policy.test.js": "storage-partition",
     "test/partition/coordinator-settlement-exact-settlement.test.js": "storage-partition",
@@ -11658,6 +11659,16 @@
         "data/tidb-comparison/forensic",
         "src",
         "test/distributed/reference-client"
+      ],
+      "env": [
+        "LAGRANGE_SCENARIO_A_CONFLICT_EVIDENCE_PATH",
+        "LAGRANGE_SCENARIO_A_CONTENTION_EVIDENCE_PATH",
+        "LAGRANGE_SCENARIO_A_DELIVERY_EVIDENCE_PATH",
+        "LAGRANGE_SCENARIO_A_FAILURE_ATOMICITY_EVIDENCE_PATH",
+        "LAGRANGE_SCENARIO_A_ORDER_STATUS_EVIDENCE_PATH",
+        "LAGRANGE_SCENARIO_A_PAYMENT_EVIDENCE_PATH",
+        "LAGRANGE_SCENARIO_A_STOCK_LEVEL_EVIDENCE_PATH",
+        "LAGRANGE_SCENARIO_A_VISIBILITY_EVIDENCE_PATH"
       ]
     },
     "test/distributed/harness/__tests__/scenario-certification.test.js": {

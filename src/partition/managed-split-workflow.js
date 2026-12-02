@@ -273,7 +273,10 @@ class ManagedSplitWorkflow {
     if (scheduledRetryOutcome.blocked === true) {
       return scheduledRetryOutcome.result;
     }
-    const pressureDecision = this.evaluatePressure(executionContext);
+    const pressureDecision = this.evaluatePressure({
+      ...executionContext,
+      isContinuation: persistedSplitPlan !== null,
+    });
     const pressureGateOutcome = await this.resolveExecutionGateOutcome({
       partitionId,
       tableId,

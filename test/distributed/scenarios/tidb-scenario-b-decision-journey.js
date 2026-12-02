@@ -901,12 +901,22 @@ function resolveTidbRegionClause(policy) {
 
 const PG_COMPAT_ENGINES = objectFreeze(['postgresql', 'citus', 'yugabytedb']);
 
+function buildLagrangePolicyClause(policy) {
+  const parts = [];
+  const storageThreshold = Number(policy?.splitStorageThresholdBytes ?? 0);
+  if (Number.isSafeInteger(storageThreshold) && storageThreshold > 0) {
+    parts.push(`split_storage_threshold = ${storageThreshold}`);
+  }
+  const trafficThreshold = Number(policy?.splitTrafficThresholdQpm ?? 0);
+  if (Number.isSafeInteger(trafficThreshold) && trafficThreshold > 0) {
+    parts.push(`split_traffic_threshold = ${trafficThreshold}`);
+  }
+  return parts.length > 0 ? ` WITH (${parts.join(', ')})` : '';
+}
+
 function buildCreateTableStatementForEngine(def, engine, policy) {
   if (engine === 'lagrange') {
-    const threshold = Number(policy?.splitStorageThresholdBytes ?? 0);
-    const withClause = Number.isSafeInteger(threshold) && threshold > 0 ?
-      ` WITH (split_storage_threshold = ${threshold})` : '';
-    return `CREATE TABLE ${def.tableName} (${def.body})${withClause}`;
+    return `CREATE TABLE ${def.tableName} (${def.body})${buildLagrangePolicyClause(policy)}`;
   }
   if (engine === 'tidb') {
     const regionClause = resolveTidbRegionClause(policy);

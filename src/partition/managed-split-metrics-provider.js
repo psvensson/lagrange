@@ -84,7 +84,7 @@ function findLocalLeaderPartitionService(partitionServices, partitionId) {
     if (!service ||
         service.partitionId !== partitionId ||
         service.isLeader !== true ||
-        typeof service.getSize !== LOCAL_STR_FUNCTION) {
+        typeof service.getSplitDataSize !== LOCAL_STR_FUNCTION) {
       continue;
     }
     return service;
@@ -297,7 +297,7 @@ function createManagedSplitMetricsProvider(options = {}) {
       };
     }
 
-    const liveSizeBytes = Number(localLeaderService.getSize());
+    const liveSizeBytes = Number(localLeaderService.getSplitDataSize());
     const sizeBytes = Number.isFinite(liveSizeBytes) ?
       liveSizeBytes :
       normalizePartitionSize(partition);

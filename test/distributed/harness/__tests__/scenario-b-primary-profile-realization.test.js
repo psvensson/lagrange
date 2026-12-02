@@ -594,11 +594,16 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
       const ast = parser.parse();
       if (stringStartsWith(ddl, 'CREATE TABLE')) {
         assert.equal(ast.type, AST_TYPE.CREATE_TABLE);
-        const expectedThreshold = b1Cfg.partitionPolicies[ast.tableName].splitStorageThresholdBytes;
+        const expectedPolicy = b1Cfg.partitionPolicies[ast.tableName];
         assert.equal(
           ast.options?.tablePolicy?.splitStorageThreshold,
-          expectedThreshold,
+          expectedPolicy.splitStorageThresholdBytes,
           `SQLParser splitStorageThreshold mismatch for ${ast.tableName}`,
+        );
+        assert.equal(
+          ast.options?.tablePolicy?.splitTrafficThreshold,
+          expectedPolicy.splitTrafficThresholdQpm,
+          `SQLParser splitTrafficThreshold mismatch for ${ast.tableName}`,
         );
       } else {
         assert.equal(ast.type, AST_TYPE.DROP_TABLE);

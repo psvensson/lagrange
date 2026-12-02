@@ -27,6 +27,7 @@ import {
 } from '../comparative-benchmark-workload-call-site.js';
 import {runScenarioASemanticProofJourney} from '../../scenarios/scenario-a-semantic-proof-journey.js';
 import {
+  COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
   buildComparativeCampaignManifest,
 } from '../comparative-benchmark-campaign-manifest.js';
@@ -1296,4 +1297,57 @@ test('teardown returning containersClosed true and storageClosed false projects 
   assert.deepEqual(runRecord.deployment.closure.storageCleanup, {
     errors: ['permission denied removing /var/lib/lagrange/storage'],
   });
+});
+
+test('Scenario B campaign runs skip Scenario A semantic gate without emitting ' +
+  'semantic-gate-unavailable', async () => {
+  const manifest = buildComparativeCampaignManifest({
+    campaignId: 'camp-scenario-b-no-scena-gate-01',
+    profile: COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+    targets: ['lagrange'],
+  });
+  let semanticGateCalls = 0;
+  let observedWorkloadSemanticGate = 'unset';
+  const {deps} = harness({
+    runSemanticGate: async () => {
+      semanticGateCalls += 1;
+      throw new Error('runSemanticGate must not run for scenarioB campaigns');
+    },
+    executeWorkloadRun: async (input) => {
+      observedWorkloadSemanticGate = input.semanticGate;
+      return {
+        observations: {
+          runStatus: 'completed',
+          window: {startedAt: '2026-01-01T00:00:00Z', endedAt: '2026-01-01T00:00:01Z'},
+          requests: [{outcome: 'committed'}],
+          accounting: {offered: 1, issued: 1, committed: 1, unissued: 0},
+        },
+        correctness: {semanticGate: null, finalState: null},
+        plan: {operationSliceDigest: 'sha256:slice', plannedOperationCounts: {decision: 1}},
+        endpoint: null,
+        harness: {driverSourceSha256: 'feed', adapterIds: ['scenario-b']},
+        dataset: {resetMethod: 'created-and-loaded', verification: {status: 'verified'}},
+        placement: null,
+        loadGenerator: {host: '10.0.0.9', nodeVersion: 'v22', driverVersions: {}},
+        events: [],
+        failure: null,
+      };
+    },
+  });
+
+  const summary = await runComparativeCampaign({
+    manifest,
+    header: HEADER,
+    deps,
+  });
+
+  assert.equal(semanticGateCalls, 0);
+  assert.equal(observedWorkloadSemanticGate, null);
+  assert.equal(summary.attempted.length, 1);
+  assert.equal(summary.attempted[0].state, 'completed');
+  const events = summary.records[0].events || [];
+  assert.equal(
+    arraySome(events, (event) => event.kind === 'semantic-gate-unavailable'),
+    false,
+  );
 });

@@ -35,7 +35,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {BENCHMARK_PROFILE_CLASS} from './benchmark-workload-dispatch.js';
-import {CLOSURE_STATUS} from './raw-observation-record.js';
+import {BENCHMARK_SCENARIO, CLOSURE_STATUS} from './raw-observation-record.js';
 import {
   PRODUCT_QUIESCENCE_STATUS,
   STRATEGY_FAILURE_CODE,
@@ -385,9 +385,14 @@ function applySemanticGateStageToAttempt(attempt, staged, deployment) {
   attempt.semanticGate = staged.gate ?? null;
 }
 
-// The semantic gate before the window; without a gate stage the run says so.
+// The Scenario A pre-window semantic gate; Scenario B carries its own inline
+// dataset verification and per-request deterministic oracle proof inside the
+// workload runner and never runs Scenario A's TPC-C semantic gate.
 async function semanticGateStage({run, manifest, deps, attempt = null, deployment, events,
   signal}) {
+  if (run?.scenario === BENCHMARK_SCENARIO.B) {
+    return {gate: null, deployment};
+  }
   if (!deps.runSemanticGate) {
     events.push({kind: EVENT.SEMANTIC_GATE_UNAVAILABLE, at: iso(deps.now())});
     return {gate: null, deployment};
@@ -451,8 +456,9 @@ const RESEARCH_GATE_REFUSAL = 'refused_research_requires_passed_gate';
 
 // Speed of a build that fails its proofs is not information: a research run
 // measures nothing unless the semantic gate passed (owner ruling 21).
-function requirePassedGateForResearch(manifest, gate) {
+function requirePassedGateForResearch(manifest, gate, run = null) {
   if (manifest.plan.profileClass !== BENCHMARK_PROFILE_CLASS.RESEARCH ||
+      run?.scenario === BENCHMARK_SCENARIO.B ||
       gate?.status === GATE_PASSED) return;
   throw deploymentFailure(RESEARCH_GATE_REFUSAL,
     `a research run needs a passed semantic gate, the gate is ${gate?.status ?? 'absent'}`,
@@ -522,7 +528,8 @@ async function openGroupDeployment({run, manifest, deps, groupState, events, sig
   attempt.semanticGate = staged.gate ?? null;
   setGroupActiveDeployment(groupState, attempt.deployment);
   assertEndpointBound(attempt.deployment);
-  await withAttempt(attempt, () => requirePassedGateForResearch(manifest, attempt.semanticGate));
+  await withAttempt(attempt, () =>
+    requirePassedGateForResearch(manifest, attempt.semanticGate, run));
   await storeGroupDeploymentBaseline(groupState, attempt, deps, run);
   return attempt;
 }

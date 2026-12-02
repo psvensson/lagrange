@@ -116,6 +116,7 @@ function createSplitMergeSimulation(options = {}) {
       // The leadership edge's tenure token: one tenure per simulated row.
       leadershipTenure: Object.freeze({term: 1}),
       getSize: () => row.size_bytes,
+      getSplitDataSize: () => row.size_bytes,
       writeTraffic: {
         getSnapshot: () => ({
           [PARTITION_WRITE_TRAFFIC_METRIC.COMMITTED_WRITES]:

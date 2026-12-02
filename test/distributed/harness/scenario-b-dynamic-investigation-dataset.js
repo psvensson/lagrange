@@ -90,6 +90,10 @@ const PARTITION_TARGET_FILL_FACTOR = 0.65;
 const PARTITION_MERGE_HYSTERESIS_FACTOR = 0.5;
 const ENTITY_ROW_LOGICAL_BYTES = 64;
 const MIN_SQLITE_SAFE_SPLIT_STORAGE_THRESHOLD_BYTES = 1024 * 1024;
+// Reproducible traffic split ceiling (QPM) for storage-sized Scenario B v3
+// layouts so neither bulk load nor benchmark QPM triggers unintended
+// traffic-based splits on dimension or event tables.
+const SCENARIO_B_V3_SPLIT_TRAFFIC_THRESHOLD_QPM = 1_000_000;
 
 function buildTablePartitionPolicy(tableName, expectedRowCount, bytesPerRow, targetPartitions) {
   const expectedLogicalBytes = expectedRowCount * bytesPerRow;
@@ -112,6 +116,7 @@ function buildTablePartitionPolicy(tableName, expectedRowCount, bytesPerRow, tar
   return objectFreeze({
     expectedLogicalBytes, expectedRowCount, mergeHysteresisBytes,
     settledLogicalBytesPerPartition, splitStorageThresholdBytes,
+    splitTrafficThresholdQpm: SCENARIO_B_V3_SPLIT_TRAFFIC_THRESHOLD_QPM,
     tableName, targetPartitions, tidbPreSplitRegions, tidbShardRowIdBits,
   });
 }
