@@ -37,8 +37,14 @@ import {WasiComponentCellRuntime} from '../../src/runtime/wasi-component-cell-ru
 import {
   createShardReadViewManager,
 } from '../../src/service/call-shard-paged-execution.js';
+import {
+  recordInvokerExecutionCustody,
+} from '../../src/service/call-nested-invocation-custody.js';
 import {RequestBindingRouteResolver} from '../../src/service/request-binding-route-resolver.js';
 import {createRequestCellCallBridge} from '../../src/service/request-cell-call-bridge.js';
+import {
+  attachNonEnumerable,
+} from '../../src/service/request-cell-fanout-contract.js';
 import {RequestCellHttpAdapter} from '../../src/service/request-cell-http-adapter.js';
 import {
   SCENARIO_B_RISK_CALL_BINDINGS,
@@ -165,6 +171,119 @@ function registerAccountRiskRequestBinding(cache, compiled) {
   return {definitionRow, manifestDigest, packageId, replicaId};
 }
 
+function parseTrailingCallOrdinal(invocationId) {
+  const match = /#call-(\d+)$/u.exec(String(invocationId || ''));
+  return match ? Number(match[1]) : 0;
+}
+
+function firstPresent(candidates, fallback = null) {
+  for (const val of candidates) {
+    if (val !== undefined && val !== null) return val;
+  }
+  return fallback;
+}
+
+function buildEnrichedStageRecord(rec, bt, parentExec, stageDepth) {
+  const trace = bt || {};
+  const parent = parentExec || {};
+  const startedAtMs = Number.isFinite(trace.runningAtMs) ? trace.runningAtMs : rec.startedAtMs;
+  const endedAtMs = Number.isFinite(trace.endedAtMs) ? trace.endedAtMs : rec.endedAtMs;
+  const firstPart = Array.isArray(rec.partitionsExecuted) ? rec.partitionsExecuted[0] : null;
+  return Object.freeze({
+    bindingName: rec.bindingName,
+    bindingVersionId: firstPresent([trace.bindingVersionId]),
+    childInvocationId: rec.childInvocationId,
+    clockDomain: firstPresent([trace.clockDomain]),
+    clockUncertaintyNote: firstPresent([trace.clockUncertaintyNote]),
+    completedAtMs: endedAtMs,
+    depth: stageDepth,
+    endedAtMs,
+    entityId: rec.entityId,
+    fanOutGroupId: firstPresent([trace.fanOutGroupId]),
+    issuedAtMs: firstPresent([trace.issuedAtMs]),
+    lifecycleStates: firstPresent([trace.lifecycleStates]),
+    nodeId: firstPresent([trace.receiverNodeId, rec.nodeId]),
+    operationId: rec.operationId,
+    originCellWorld: firstPresent([trace.originCellWorld, rec.originCellWorld], 'request-cell'),
+    pagesReadTotal: rec.pagesReadTotal,
+    parentEntityId: firstPresent([parent.entityId, rec.parentEntityId]),
+    parentInvocationId: firstPresent([trace.parentInvocationId, rec.parentInvocationId]),
+    parentStage: firstPresent([parent.stageName, rec.parentStage]),
+    partialCount: rec.partialCount,
+    partitionsExecuted: rec.partitionsExecuted,
+    producerNodeId: firstPresent([trace.producerNodeId]),
+    producerPartitionId: firstPresent([trace.producerPartitionId]),
+    producerReplicaId: firstPresent([trace.producerReplicaId]),
+    queuedAtMs: firstPresent([trace.queuedAtMs]),
+    receiverNodeId: firstPresent([trace.receiverNodeId, rec.nodeId]),
+    receiverPartitionId: firstPresent([trace.receiverPartitionId, firstPart]),
+    receiverReplicaId: firstPresent([trace.receiverReplicaId]),
+    runningAtMs: startedAtMs,
+    serviceName: rec.serviceName,
+    slotIndex: Number.isInteger(trace.slotIndex) ? trace.slotIndex : rec.slotIndex,
+    stageName: rec.stageName,
+    startedAtMs,
+    terminalState: firstPresent([trace.terminalState], 'completed'),
+  });
+}
+
+function buildStageExecutionIndex(stageExecutions, traceByChildId) {
+  const execByChildId = new Map();
+  const execByWireId = new Map();
+  for (const rec of stageExecutions) {
+    execByChildId.set(rec.childInvocationId, rec);
+    if (rec.wireStageInvocationId) execByWireId.set(rec.wireStageInvocationId, rec);
+  }
+  const childrenByParentKey = new Map();
+  const roots = [];
+  for (const rec of stageExecutions) {
+    const bt = traceByChildId.get(rec.childInvocationId);
+    const parentId = bt && bt.parentInvocationId;
+    const parentExec = parentId ?
+      (execByWireId.get(parentId) || execByChildId.get(parentId)) : null;
+    if (parentExec) {
+      let siblings = childrenByParentKey.get(parentExec.childInvocationId);
+      if (!siblings) {
+        siblings = [];
+        childrenByParentKey.set(parentExec.childInvocationId, siblings);
+      }
+      siblings.push(rec);
+    } else {
+      roots.push(rec);
+    }
+  }
+  return {childrenByParentKey, roots};
+}
+
+function enrichAndOrderStageExecutions(stageExecutions, bridgeTrace) {
+  const traceByChildId = new Map();
+  for (const bt of (bridgeTrace && bridgeTrace.branchTraces) || []) {
+    if (bt && bt.childInvocationId) traceByChildId.set(bt.childInvocationId, bt);
+  }
+  const {childrenByParentKey, roots} = buildStageExecutionIndex(stageExecutions, traceByChildId);
+  const sortSiblings = (list) => list.sort((a, b) =>
+    parseTrailingCallOrdinal(a.childInvocationId) -
+    parseTrailingCallOrdinal(b.childInvocationId),
+  );
+  sortSiblings(roots);
+  const ordered = [];
+  const visited = new Set();
+  const walk = (rec, parentExec, stageDepth) => {
+    if (visited.has(rec.childInvocationId)) return;
+    visited.add(rec.childInvocationId);
+    ordered.push(buildEnrichedStageRecord(
+      rec, traceByChildId.get(rec.childInvocationId), parentExec, stageDepth,
+    ));
+    const children = childrenByParentKey.get(rec.childInvocationId);
+    if (children) {
+      sortSiblings(children);
+      for (const child of children) walk(child, rec, stageDepth + 1);
+    }
+  };
+  for (const root of roots) walk(root, null, 1);
+  return Object.freeze(ordered);
+}
+
 function buildHarnessDecisionMetadata({
   bridgeTrace,
   compiled,
@@ -174,38 +293,26 @@ function buildHarnessDecisionMetadata({
   serializedResponseBytes,
   stageExecutions,
 }) {
-  const fanOutGroup = bridgeTrace?.fanOutGroups?.[0] ?? null;
-  const fanOutMaxInFlight = fanOutGroup ? fanOutGroup.maxConcurrentInFlight : 1;
-  const overlappingExecutionProven = fanOutGroup ?
-    Boolean(fanOutGroup.overlappingExecutionProven) :
-    false;
-  const servicesInvoked = Object.freeze(stageExecutions.map((s) => s.serviceName));
-  const stageSpans = Object.freeze(stageExecutions.map((s) => Object.freeze({
-    bindingName: s.bindingName,
-    childInvocationId: s.childInvocationId,
-    completedAtMs: s.completedAtMs,
-    depth: s.depth ?? 1,
-    endedAtMs: s.endedAtMs,
-    entityId: s.entityId,
-    nodeId: s.nodeId,
-    operationId: s.operationId,
-    originCellWorld: s.originCellWorld ?? 'request-cell',
-    pagesReadTotal: s.pagesReadTotal,
-    parentEntityId: s.parentEntityId ?? null,
-    parentInvocationId: s.parentInvocationId ?? null,
-    parentStage: s.parentStage ?? null,
-    partitionsExecuted: s.partitionsExecuted,
-    serviceName: s.serviceName,
-    slotIndex: s.slotIndex,
-    stageName: s.stageName,
-    startedAtMs: s.startedAtMs,
-  })));
+  const orderedStageExecutions = enrichAndOrderStageExecutions(
+    stageExecutions, bridgeTrace,
+  );
+  const fanOutGroups = Array.isArray(bridgeTrace?.fanOutGroups) ?
+    bridgeTrace.fanOutGroups : [];
+  const fanOutMaxInFlight = fanOutGroups.reduce(
+    (maxVal, group) => Math.max(maxVal, Number(group?.maxConcurrentInFlight ?? 1)),
+    1,
+  );
+  const overlappingExecutionProven = fanOutGroups.some(
+    (group) => group?.overlappingExecutionProven === true,
+  );
+  const servicesInvoked = Object.freeze(orderedStageExecutions.map((s) => s.serviceName));
+  const stageSpans = orderedStageExecutions;
   const fanOutConcurrent =
     parsed.actualGraphShape === 'fan-out' &&
     overlappingExecutionProven &&
     fanOutMaxInFlight >= 3;
   const concurrencyMode = fanOutConcurrent ? 'concurrent-fan-out' : 'sequential-stages';
-  const executedProductStatementsCount = stageExecutions.length;
+  const executedProductStatementsCount = orderedStageExecutions.length;
   const sharedFields = {
     artifactDigest: compiled.artifactDigest,
     bridgeTrace,
@@ -229,7 +336,7 @@ function buildHarnessDecisionMetadata({
     serializedResponseBytes,
     serviceNames: servicesInvoked,
     servicesInvoked,
-    stageExecutions: Object.freeze([...stageExecutions]),
+    stageExecutions: orderedStageExecutions,
     stageSpans,
   };
   return {
@@ -318,35 +425,176 @@ async function startWarmReplicaPool(runtime, compiled, requestServiceId, workerP
   await Promise.all(startPromises);
 }
 
+function resolveHarnessNumericOption(value, fallback, allowZero = false) {
+  if (allowZero) return Number.isFinite(value) && value > 0 ? value : fallback;
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function attachStageSettlementMetadata(callRequest, descriptor, stageResult, usage) {
+  const childTrace = (usage && usage.executionTrace) || {};
+  const result = stageResult || {};
+  const partitions = result.partitionsExecuted || [`${descriptor.tableName}-p1`];
+  recordInvokerExecutionCustody({
+    batches: partitions.map((partitionId) => ({
+      hostTopology: {hostNodeId: descriptor.nodeId}, partitionId,
+    })),
+    delegationUsage: usage,
+    normalizedParams: {parametersDigest: null},
+    request: callRequest,
+    resolution: {
+      bindingVersionId: `bv-${descriptor.bindingName}`,
+      replicaId: `${descriptor.callServiceId}-r1`,
+    },
+    resultJson: result.resultString || '',
+    telemetry: {bytesEmittedAsPartials: result.emittedPartialBytes || 0},
+  });
+  attachNonEnumerable(callRequest, '_childExecutionTrace', Object.freeze({
+    bindingVersionId: `bv-${descriptor.bindingName}`,
+    branchTraces: Object.freeze([...(childTrace.branchTraces || [])]),
+    fanOutGroups: Object.freeze([...(childTrace.fanOutGroups || [])]),
+    maxConcurrentObserved: childTrace.maxConcurrentObserved || 0,
+    receiverNodeId: descriptor.nodeId,
+    receiverPartitionId: partitions[0] || null,
+    receiverReplicaId: `${descriptor.callServiceId}-r1`,
+    totalAllocatedCalls: childTrace.totalAllocatedCalls || 0,
+  }));
+}
+
+function buildStageInvocationBag(callRequest, descriptor, wireStageInvocationId, nestedCallBudget) {
+  const delegation = callRequest.callCellDelegation || null;
+  return Object.freeze({
+    bindingId: descriptor.bindingName,
+    bindingVersionId: `bv-${descriptor.bindingName}`,
+    callCell: delegation ?
+      Object.freeze({...delegation, nestedCallBudget}) :
+      Object.freeze({nestedCallBudget}),
+    deadlineMs: callRequest.deadlineMs,
+    executingNodeId: descriptor.nodeId,
+    executingPartitionId: `${descriptor.tableName}-p1`,
+    executingReplicaId: `${descriptor.callServiceId}-r1`,
+    exportName: RUN_EXPORT,
+    invocationArgumentsJson: callRequest.argumentsJson,
+    invocationBindingName: descriptor.bindingName,
+    invocationId: wireStageInvocationId,
+    invocationServiceId: descriptor.serviceName,
+    securityContext: callRequest.securityContext,
+    ...(callRequest.signal ? {signal: callRequest.signal} : {}),
+  });
+}
+
+function resolveStageDispatchContext(deps, callRequest) {
+  const outerId = String(callRequest.invocationId).split('#call-')[0];
+  let stageList = deps.stageExecutionsByOuterId.get(outerId);
+  if (!stageList) {
+    stageList = [];
+    deps.stageExecutionsByOuterId.set(outerId, stageList);
+  }
+  const meta = callRequest.childCallMetadata || {};
+  const slotIndex = Number.isInteger(meta.slotIndex) ? meta.slotIndex : 0;
+  const decisionCtx =
+    deps.decisionCtxByOuterId.get(outerId) || deps.decisionContextStorage.getStore() || {};
+  const enableNested = decisionCtx.isV2Investigation === true;
+  const delegation = callRequest.callCellDelegation || {};
+  const nestedCallBudget = enableNested && Number.isSafeInteger(delegation.nestedCallBudget) ?
+    delegation.nestedCallBudget : 0;
+  return {
+    enableNested,
+    nestedCallBudget,
+    poolSlotIdx: decisionCtx.poolSlotIndex || 0,
+    slotIndex,
+    stageList,
+  };
+}
+
+function createHarnessCallStageInvoker(deps) {
+  return async function invokeStage(callRequest) {
+    const descriptor = STAGE_DESCRIPTOR_BY_BINDING[callRequest.name];
+    if (!descriptor) throw new Error(`Unknown Scenario B call target: ${callRequest.name}`);
+    const ctx = resolveStageDispatchContext(deps, callRequest);
+    const wireStageInvocationId = `${callRequest.invocationId}#slot-1`;
+    const stageInvocation = buildStageInvocationBag(
+      callRequest, descriptor, wireStageInvocationId, ctx.nestedCallBudget,
+    );
+    const bridge = deps.getBridge();
+    const bindingCallDelegate = ctx.enableNested && ctx.nestedCallBudget > 0 ?
+      ({argumentsJson: childArgsJson, name: childName}) => bridge.invoke({
+        argumentsJson: childArgsJson, invocation: stageInvocation, name: childName,
+      }) :
+      null;
+    try {
+      const stageResult = await executePagedStageCall({
+        argumentsJson: callRequest.argumentsJson,
+        bindingCallDelegate,
+        callRuntime: deps.runtime,
+        callServiceId: serviceIdForPoolSlot(descriptor.callServiceId, ctx.poolSlotIdx),
+        deadlineMs: callRequest.deadlineMs,
+        descriptor,
+        invocationId: callRequest.invocationId,
+        nestedCallBudget: ctx.nestedCallBudget,
+        pageRowBound: deps.pageRowBound,
+        readViewManager: deps.readViewManager,
+        shardPartitionServices: deps.shardPartitionServices,
+        signal: callRequest.signal || null,
+        slotIndex: ctx.slotIndex,
+        stageBarrierDelayMs: descriptor.stageName === 'account' ? 0 : deps.stageBarrierDelayMs,
+        stageExecutions: ctx.stageList,
+        wireStageInvocationId,
+      });
+      const usage = bridge.completeInvocation(wireStageInvocationId, {throwOnUnfinished: false});
+      attachStageSettlementMetadata(callRequest, descriptor, stageResult, usage);
+      return stageResult.resultString;
+    } catch (stageError) {
+      const usage = bridge.completeInvocation(wireStageInvocationId, {throwOnUnfinished: false});
+      attachStageSettlementMetadata(callRequest, descriptor, null, usage);
+      throw stageError;
+    }
+  };
+}
+
+function buildWireDecisionRequest(request, dataset) {
+  const isV2Request =
+    request.workloadVersion === 'scenario-b-dynamic-investigation-v2' ||
+    dataset.workloadVersion === 'scenario-b-dynamic-investigation-v2' ||
+    (!request.merchantId && !request.deviceId && !request.relatedAccountId);
+  const body = isV2Request ? {
+    accountId: request.accountId,
+    amountCents: firstPresent([request.amountCents], 1500),
+    profileId: request.profileId || dataset.profileId,
+    requestId: request.requestId,
+    workloadVersion: 'scenario-b-dynamic-investigation-v2',
+  } : {
+    accountId: request.accountId,
+    amountCents: firstPresent([request.amountCents], 1500),
+    deviceId: request.deviceId,
+    merchantId: request.merchantId,
+    relatedAccountId: request.relatedAccountId,
+    requestId: request.requestId,
+  };
+  return {isV2Request, wireRequestBody: JSON.stringify(body)};
+}
+
 async function createScenarioBCompiledServiceHarness(options = {}) {
   const dataset = options.dataset;
   if (!dataset || !dataset.tables) {
     throw new Error('createScenarioBCompiledServiceHarness requires options.dataset');
   }
-  const shardCount = Number.isSafeInteger(options.shardCount) && options.shardCount > 0 ?
-    options.shardCount :
-    DEFAULT_SHARD_COUNT;
-  const pageRowBound = Number.isSafeInteger(options.pageRowBound) && options.pageRowBound > 0 ?
-    options.pageRowBound :
-    DEFAULT_PAGE_ROW_BOUND;
-  const stageBarrierDelayMs =
-    Number.isFinite(options.stageBarrierDelayMs) && options.stageBarrierDelayMs > 0 ?
-      options.stageBarrierDelayMs :
-      0;
-  const workerPoolSize =
-    Number.isSafeInteger(options.workerPoolSize) && options.workerPoolSize > 0 ?
-      options.workerPoolSize :
-      DEFAULT_WORKER_POOL_SIZE;
-
+  const shardCount = resolveHarnessNumericOption(options.shardCount, DEFAULT_SHARD_COUNT);
+  const pageRowBound = resolveHarnessNumericOption(options.pageRowBound, DEFAULT_PAGE_ROW_BOUND);
+  const stageBarrierDelayMs = resolveHarnessNumericOption(options.stageBarrierDelayMs, 0, true);
+  const workerPoolSize = resolveHarnessNumericOption(
+    options.workerPoolSize, DEFAULT_WORKER_POOL_SIZE,
+  );
   const compiled = options.compiledService ||
     await compileScenarioBRiskDecisionService(options);
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lagrange-scenario-b-shards-'));
   const shardDbs = seedPartitionedDatasetShards(tempRoot, dataset, shardCount);
   const shardPartitionServices = createShardPartitionServices(shardDbs);
   const readViewManager = createShardReadViewManager();
-  const runtime = new WasiComponentCellRuntime();
+  const runtime = new WasiComponentCellRuntime({
+    maxParentHoldExpansionSlots: 8,
+    maxSlotsPerService: 6,
+  });
   const requestServiceId = 'request-cell-account-risk';
-
   await startWarmReplicaPool(runtime, compiled, requestServiceId, workerPoolSize);
 
   const cache = createInMemorySystemTableCache();
@@ -357,46 +605,17 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   const decisionContextStorage = new AsyncLocalStorage();
   const slotPool = createWarmSlotPool(workerPoolSize);
 
-  const callBridge = createRequestCellCallBridge({
-    callCellInvoker: {
-      async invoke(callRequest) {
-        const descriptor = STAGE_DESCRIPTOR_BY_BINDING[callRequest.name];
-        if (!descriptor) {
-          throw new Error(`Unknown Scenario B call target: ${callRequest.name}`);
-        }
-        const outerId = String(callRequest.invocationId).split('#call-')[0];
-        let stageList = stageExecutionsByOuterId.get(outerId);
-        if (!stageList) {
-          stageList = [];
-          stageExecutionsByOuterId.set(outerId, stageList);
-        }
-        const slotIndex = Number.isInteger(callRequest?.childCallMetadata?.slotIndex) ?
-          callRequest.childCallMetadata.slotIndex :
-          0;
-        const decisionCtx =
-          decisionCtxByOuterId.get(outerId) ?? decisionContextStorage.getStore();
-        const poolSlotIndex = decisionCtx?.poolSlotIndex ?? 0;
-        const enableNestedInvestigation = Boolean(decisionCtx?.isV2Investigation === true);
-        return executePagedStageCall({
-          argumentsJson: callRequest.argumentsJson,
-          callRuntime: runtime,
-          callServiceId: serviceIdForPoolSlot(descriptor.callServiceId, poolSlotIndex),
-          descriptor,
-          enableNestedInvestigation,
-          invocationId: callRequest.invocationId,
-          pageRowBound,
-          profileConfig: dataset.profileConfig || {},
-          readViewManager,
-          resolveServiceIdForDescriptor: (childDesc) =>
-            serviceIdForPoolSlot(childDesc.callServiceId, poolSlotIndex),
-          shardPartitionServices,
-          slotIndex,
-          stageBarrierDelayMs: descriptor.stageName === 'account' ? 0 : stageBarrierDelayMs,
-          stageExecutions: stageList,
-        });
-      },
-    },
-    maxFanOutConcurrency: options.maxFanOutConcurrency ?? 4,
+  let callBridge = null;
+  const invokeStage = createHarnessCallStageInvoker({
+    decisionContextStorage, decisionCtxByOuterId, getBridge: () => callBridge,
+    pageRowBound, readViewManager, runtime, shardPartitionServices,
+    stageBarrierDelayMs, stageExecutionsByOuterId,
+  });
+  callBridge = createRequestCellCallBridge({
+    callCellInvoker: {invoke: invokeStage},
+    maxFanOutConcurrency: firstPresent([options.maxFanOutConcurrency], 32),
+    maxNestedCalls: firstPresent([options.maxNestedCalls], 64),
+    maxNestedDepth: firstPresent([options.maxNestedDepth], 6),
     runtimeAccessPolicyOwner: {
       async getOutboundCallPolicy() {
         return Object.freeze({
@@ -437,6 +656,11 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
           decisionCtx.outerInvocationId = invocation.invocationId;
           decisionCtxByOuterId.set(invocation.invocationId, decisionCtx);
         }
+        const annotatedInvocation = Object.freeze({
+          ...invocation,
+          executingNodeId: 'node-risk-1',
+          executingReplicaId: registration.replicaId,
+        });
         try {
           return await runtime.invoke(
             serviceIdForPoolSlot(requestServiceId, poolSlotIndex),
@@ -446,7 +670,11 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
             () => {},
             {
               bindingCallDelegate: ({argumentsJson, name}) =>
-                callBridge.invoke({argumentsJson, invocation, name}),
+                callBridge.invoke({
+                  argumentsJson,
+                  invocation: annotatedInvocation,
+                  name,
+                }),
               deadlineMs: invocation.deadlineMs,
             },
           );
@@ -475,25 +703,8 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
   });
 
   async function executeDecisionOnSlot(request, callOptions, decisionCtx) {
-    const isV2Request =
-      request.workloadVersion === 'scenario-b-dynamic-investigation-v2' ||
-      dataset.workloadVersion === 'scenario-b-dynamic-investigation-v2' ||
-      (!request.merchantId && !request.deviceId && !request.relatedAccountId);
+    const {isV2Request, wireRequestBody} = buildWireDecisionRequest(request, dataset);
     decisionCtx.isV2Investigation = isV2Request;
-    const wireRequestBody = JSON.stringify(isV2Request ? {
-      accountId: request.accountId,
-      amountCents: request.amountCents ?? 1500,
-      profileId: request.profileId || dataset.profileId,
-      requestId: request.requestId,
-      workloadVersion: 'scenario-b-dynamic-investigation-v2',
-    } : {
-      accountId: request.accountId,
-      amountCents: request.amountCents ?? 1500,
-      deviceId: request.deviceId,
-      merchantId: request.merchantId,
-      relatedAccountId: request.relatedAccountId,
-      requestId: request.requestId,
-    });
     const headers = {'content-type': 'application/json'};
     if (typeof callOptions.idempotencyKey === 'string') {
       headers['idempotency-key'] = callOptions.idempotencyKey;
@@ -501,15 +712,13 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
     const reply = createMockHttpReply();
     const startedHr = process.hrtime.bigint();
     const rawBodyText = await httpAdapter.handle({
-      body: wireRequestBody,
-      headers,
-      method: 'POST',
-      url: 'http://localhost/risk/decision',
+      body: wireRequestBody, headers, method: 'POST', url: 'http://localhost/risk/decision',
     }, reply);
     const observedLatencyMs = Number(process.hrtime.bigint() - startedHr) / 1e6;
-    const statusCode = reply.getStatusCode();
-    if (statusCode !== 200) {
-      throw new Error(`Scenario B risk service failed with HTTP ${statusCode}: ${rawBodyText}`);
+    if (reply.getStatusCode() !== 200) {
+      throw new Error(
+        `Scenario B risk service failed with HTTP ${reply.getStatusCode()}: ${rawBodyText}`,
+      );
     }
     const serializedResponseBytes = Buffer.byteLength(rawBodyText, UTF8_ENCODING);
     if (serializedResponseBytes > MAX_DECISION_RESPONSE_BYTES) {
@@ -521,19 +730,16 @@ async function createScenarioBCompiledServiceHarness(options = {}) {
     const parsed = JSON.parse(rawBodyText);
     const outerInvocationId = decisionCtx.outerInvocationId;
     const bridgeTrace = callBridge.getInvocationTrace(outerInvocationId);
-    const stageExecutions = stageExecutionsByOuterId.get(outerInvocationId) ?? [];
+    const stageExecutions = stageExecutionsByOuterId.get(outerInvocationId) || [];
     stageExecutionsByOuterId.delete(outerInvocationId);
     const {executionMetadata, executionProvenance} = buildHarnessDecisionMetadata({
       bridgeTrace, compiled, outerInvocationId, parsed,
       registration, serializedResponseBytes, stageExecutions,
     });
-    const parsedExecution = parsed.execution && typeof parsed.execution === 'object' ?
-      parsed.execution :
-      {};
     const decisionResult = {
       ...parsed,
       execution: {
-        ...parsedExecution,
+        ...(parsed.execution && typeof parsed.execution === 'object' ? parsed.execution : {}),
         emulatedProduct: true,
       },
     };

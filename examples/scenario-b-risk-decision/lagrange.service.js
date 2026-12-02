@@ -313,6 +313,40 @@ const CHILD_BINDING_BY_STAGE = Object.freeze({
   }),
 });
 
+const V2_PROFILE_BUDGET_BY_ID = Object.freeze({
+  'b0-lab-partitioned-v3': Object.freeze({
+    maxChildCallsPerStage: 4, maxTotalChildCalls: 12, stageDepthCap: 4,
+  }),
+  'b0-smoke': Object.freeze({
+    maxChildCallsPerStage: 4, maxTotalChildCalls: 12, stageDepthCap: 4,
+  }),
+  'b1-primary': Object.freeze({
+    maxChildCallsPerStage: 4, maxTotalChildCalls: 12, stageDepthCap: 4,
+  }),
+  'b1-primary-v3': Object.freeze({
+    maxChildCallsPerStage: 4, maxTotalChildCalls: 12, stageDepthCap: 4,
+  }),
+  'b2-large': Object.freeze({
+    maxChildCallsPerStage: 4, maxTotalChildCalls: 20, stageDepthCap: 4,
+  }),
+  'b3-extended': Object.freeze({
+    maxChildCallsPerStage: 4, maxTotalChildCalls: 32, stageDepthCap: 5,
+  }),
+});
+
+function resolveV2ProfileBudget(profileId, body) {
+  const base = V2_PROFILE_BUDGET_BY_ID[profileId] || V2_PROFILE_BUDGET_BY_ID['b0-smoke'];
+  const stageDepthCap = Number.isSafeInteger(body?.stageDepthCap) && body.stageDepthCap > 0 ?
+    body.stageDepthCap : base.stageDepthCap;
+  const maxChildCallsPerStage =
+    Number.isSafeInteger(body?.maxChildCallsPerStage) && body.maxChildCallsPerStage > 0 ?
+      body.maxChildCallsPerStage : base.maxChildCallsPerStage;
+  const maxTotalChildCalls =
+    Number.isSafeInteger(body?.maxTotalChildCalls) && body.maxTotalChildCalls >= 0 ?
+      body.maxTotalChildCalls : base.maxTotalChildCalls;
+  return {maxChildCallsPerStage, maxTotalChildCalls, stageDepthCap};
+}
+
 function shouldGuestStagePropagate(stageName, scoreBps) {
   if (stageName === 'account') return scoreBps >= 1000;
   if (stageName === 'merchant') return scoreBps >= 2000;
@@ -330,149 +364,253 @@ function parseGuestLinkToken(token) {
   return {entityId, stageName, token: `${stageName}:${entityId}`};
 }
 
-function admitGuestChildBranches({
-  activeAncestors,
-  depth,
-  discoveredLinks,
-  entityId,
-  invState,
-  scoreBps,
-  stageName,
-}) {
-  if (!shouldGuestStagePropagate(stageName, scoreBps)) return [];
-  const sortedTokens = sortGuestLinkTokens(discoveredLinks);
-  const childDepth = depth + 1;
-  const admitted = [];
-  let stageChildCount = 0;
+function intAtLeastOr(value, minVal, fallback) {
+  return Number.isSafeInteger(value) && value >= minVal ? value : fallback;
+}
 
+function arrayToSet(value) {
+  return new Set(Array.isArray(value) ? value : []);
+}
+
+function parseInvestigationContext(rawContext) {
+  if (typeof rawContext !== 'string' || rawContext.length === 0) return null;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(rawContext);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return {
+    activeAncestors: arrayToSet(parsed.a),
+    depth: intAtLeastOr(parsed.d, 1, 1),
+    maxChildCallsPerStage: intAtLeastOr(parsed.m, 1, 4),
+    remainingChildCalls: intAtLeastOr(parsed.r, 0, 0),
+    stageDepthCap: intAtLeastOr(parsed.c, 1, 4),
+    visitedEntityKeys: arrayToSet(parsed.v),
+  };
+}
+
+function stripStageSubtreeFields(stage) {
+  const {
+    discoveredLinks: _dl,
+    nestedInvestigation: _ni,
+    ...rest
+  } = stage;
+  return rest;
+}
+
+function selectAdmittedChildBranches({
+  activeAncestors,
+  ctx,
+  currentStage,
+  visitedEntityKeys,
+}) {
+  const nextVisited = new Set(visitedEntityKeys);
+  const admitted = [];
+  let budgetPrunedCount = 0;
+  let cycleRefusedCount = 0;
+  let deduplicatedBranchCount = 0;
+  if (!shouldGuestStagePropagate(currentStage.stageName, currentStage.scoreBps)) {
+    return {
+      admitted, budgetPrunedCount, cycleRefusedCount, deduplicatedBranchCount, nextVisited,
+    };
+  }
+  const sortedTokens = sortGuestLinkTokens(currentStage.discoveredLinks);
+  const childDepth = ctx.depth + 1;
+  let stageChildCount = 0;
   for (const rawToken of sortedTokens) {
     const item = parseGuestLinkToken(rawToken);
     if (!item) continue;
-    const edge = {
+    if (activeAncestors.has(item.token)) {
+      cycleRefusedCount += 1;
+      continue;
+    }
+    if (nextVisited.has(item.token)) {
+      deduplicatedBranchCount += 1;
+      continue;
+    }
+    if (childDepth > ctx.stageDepthCap ||
+        stageChildCount >= ctx.maxChildCallsPerStage ||
+        stageChildCount >= ctx.remainingChildCalls) {
+      budgetPrunedCount += 1;
+      continue;
+    }
+    nextVisited.add(item.token);
+    stageChildCount += 1;
+    admitted.push({
       childEntityId: item.entityId,
       childStage: item.stageName,
       depth: childDepth,
-      parentEntityId: entityId,
-      parentStage: stageName,
-    };
-    if (activeAncestors.has(item.token)) {
-      invState.cycleRefusedCount += 1;
-      continue;
-    }
-    if (invState.visitedEntityKeys.has(item.token)) {
-      invState.deduplicatedBranchCount += 1;
-      continue;
-    }
-    if (childDepth > invState.stageDepthCap ||
-        stageChildCount >= invState.maxChildCallsPerStage ||
-        invState.totalChildCallsIssued >= invState.maxTotalChildCalls) {
-      invState.budgetPrunedCount += 1;
-      continue;
-    }
-    invState.visitedEntityKeys.add(item.token);
-    stageChildCount += 1;
-    invState.totalChildCallsIssued += 1;
-    if (childDepth > invState.maxObservedDepth) {
-      invState.maxObservedDepth = childDepth;
-    }
-    admitted.push(edge);
+      parentEntityId: currentStage.entityId,
+      parentStage: currentStage.stageName,
+    });
   }
-  if (admitted.length > invState.fanOutMaxInFlight) {
-    invState.fanOutMaxInFlight = admitted.length;
-  }
-  return admitted;
+  return {
+    admitted, budgetPrunedCount, cycleRefusedCount, deduplicatedBranchCount, nextVisited,
+  };
 }
 
-function expandGuestNestedStage({
+function buildChildBranchRequests({
   activeAncestors,
-  callBounded,
-  currentStage,
-  depth,
-  invState,
+  admitted,
+  ctx,
+  nextVisited,
 }) {
-  const admitted = admitGuestChildBranches({
-    activeAncestors,
-    depth,
-    discoveredLinks: currentStage.discoveredLinks,
-    entityId: currentStage.entityId,
-    invState,
-    scoreBps: currentStage.scoreBps,
-    stageName: currentStage.stageName,
-  });
-  const scannedChildren = [];
+  const remainingAfterSelf = Math.max(0, ctx.remainingChildCalls - admitted.length);
+  const visitedList = [...nextVisited];
+  const branches = [];
   for (const edge of admitted) {
     const childSpec = CHILD_BINDING_BY_STAGE[edge.childStage];
     if (!childSpec) continue;
-    const childReduced = callBounded(childSpec.bindingName, {
-      [childSpec.paramName]: edge.childEntityId,
+    const childKey = `${edge.childStage}:${edge.childEntityId}`;
+    const childCtxJson = JSON.stringify({
+      a: [...activeAncestors, childKey],
+      c: ctx.stageDepthCap,
+      d: edge.depth,
+      m: ctx.maxChildCallsPerStage,
+      r: remainingAfterSelf,
+      v: visitedList,
     });
-    scannedChildren.push({childReduced, childSpec, edge});
-  }
-  for (const {childReduced, edge} of scannedChildren) {
-    invState.stages.push(childReduced);
-    invState.discoveredChildren.push({
-      ...edge,
-      stageDigest: childReduced.stageDigest,
-    });
-    const nextAncestors = new Set(activeAncestors);
-    nextAncestors.add(`${edge.childStage}:${edge.childEntityId}`);
-    expandGuestNestedStage({
-      activeAncestors: nextAncestors,
-      callBounded,
-      currentStage: childReduced,
-      depth: edge.depth,
-      invState,
+    branches.push({
+      arguments: {
+        [childSpec.paramName]: edge.childEntityId,
+        investigationContext: childCtxJson,
+      },
+      branchId: `${edge.childStage}-${edge.childEntityId}`,
+      edge,
+      target: childSpec.bindingName,
     });
   }
+  return branches;
 }
 
-function tryExpandGuestNestedInvestigation(state, entityId, stageName, callBounded) {
-  if (stageName !== STAGE_NAME.ACCOUNT ||
-      typeof callBounded !== 'function' ||
-      !Array.isArray(state.discoveredLinks) ||
-      state.discoveredLinks.length === 0) {
-    return null;
+function invokeChildBranchRequests(branches, callBounded, callFanOut) {
+  if (branches.length === 0) {
+    return {childResults: [], observedFanOutInFlight: 1};
   }
-  const rootStage = reduceStagePartials([[String(entityId), state]], stageName, entityId);
-  const invState = {
-    budgetPrunedCount: 0,
-    cycleRefusedCount: 0,
-    deduplicatedBranchCount: 0,
+  if (branches.length >= 2 && typeof callFanOut === 'function') {
+    const wireBranches = branches.map((b) => ({
+      arguments: b.arguments,
+      branchId: b.branchId,
+      target: b.target,
+    }));
+    const fanOutOutcome = callFanOut(wireBranches, {withTrace: true});
+    const observed = Number(fanOutOutcome?.trace?.maxConcurrentInFlight ?? 1);
+    return {
+      childResults: Array.isArray(fanOutOutcome?.results) ? fanOutOutcome.results : [],
+      observedFanOutInFlight: Number.isFinite(observed) && observed >= 1 ? observed : 1,
+    };
+  }
+  const childResults = [];
+  for (const branch of branches) {
+    childResults.push(callBounded(branch.target, branch.arguments));
+  }
+  return {childResults, observedFanOutInFlight: 1};
+}
+
+function mergeChildSubtreeIntoAcc(acc, childSubtree) {
+  if (!childSubtree) return;
+  for (const s of (childSubtree.stages || []).slice(1)) acc.stages.push(s);
+  for (const e of childSubtree.discoveredChildren || []) acc.discoveredChildren.push(e);
+  acc.maxObservedDepth = Math.max(
+    acc.maxObservedDepth, Number(childSubtree.maxObservedDepth || 0),
+  );
+  acc.fanOutMaxInFlight = Math.max(
+    acc.fanOutMaxInFlight, Number(childSubtree.fanOutMaxInFlight || 1),
+  );
+  acc.deduplicatedBranchCount += Number(childSubtree.deduplicatedBranchCount || 0);
+  acc.cycleRefusedCount += Number(childSubtree.cycleRefusedCount || 0);
+  acc.budgetPrunedCount += Number(childSubtree.budgetPrunedCount || 0);
+}
+
+function foldChildSubtrees({
+  branches,
+  childResults,
+  currentStage,
+  depth,
+  localCounts,
+  observedFanOutInFlight,
+}) {
+  const acc = {
+    budgetPrunedCount: localCounts.budgetPrunedCount,
+    cycleRefusedCount: localCounts.cycleRefusedCount,
+    deduplicatedBranchCount: localCounts.deduplicatedBranchCount,
     discoveredChildren: [],
-    fanOutMaxInFlight: 1,
-    maxChildCallsPerStage: 4,
-    maxObservedDepth: 1,
-    maxTotalChildCalls: 12,
-    stageDepthCap: 4,
-    stages: [rootStage],
-    totalChildCallsIssued: 0,
-    visitedEntityKeys: new Set([`account:${entityId}`]),
+    fanOutMaxInFlight: observedFanOutInFlight,
+    maxObservedDepth: depth,
+    stages: [stripStageSubtreeFields(currentStage)],
   };
-  expandGuestNestedStage({
-    activeAncestors: new Set([`account:${entityId}`]),
-    callBounded,
-    currentStage: rootStage,
-    depth: 1,
-    invState,
+  for (let i = 0; i < branches.length; i += 1) {
+    const {edge} = branches[i];
+    const childReduced = childResults[i];
+    if (!childReduced) continue;
+    acc.stages.push(stripStageSubtreeFields(childReduced));
+    acc.discoveredChildren.push({...edge, stageDigest: childReduced.stageDigest});
+    acc.maxObservedDepth = Math.max(acc.maxObservedDepth, edge.depth);
+    mergeChildSubtreeIntoAcc(acc, childReduced.nestedInvestigation);
+  }
+  return JSON.stringify(acc);
+}
+
+function tryExpandGuestNestedInvestigation(
+  state,
+  entityId,
+  stageName,
+  rawContext,
+  callBounded,
+  callFanOut,
+) {
+  const ctx = parseInvestigationContext(rawContext);
+  if (!ctx || typeof callBounded !== 'function') return null;
+  const currentStage = reduceStagePartials([[String(entityId), state]], stageName, entityId);
+  const selfKey = `${stageName}:${entityId}`;
+  const activeAncestors = new Set(ctx.activeAncestors);
+  activeAncestors.add(selfKey);
+  const visitedEntityKeys = new Set(ctx.visitedEntityKeys);
+  visitedEntityKeys.add(selfKey);
+  const selection = selectAdmittedChildBranches({
+    activeAncestors,
+    ctx,
+    currentStage,
+    visitedEntityKeys,
   });
-  return JSON.stringify({
-    budgetPrunedCount: invState.budgetPrunedCount,
-    cycleRefusedCount: invState.cycleRefusedCount,
-    deduplicatedBranchCount: invState.deduplicatedBranchCount,
-    discoveredChildren: invState.discoveredChildren,
-    fanOutMaxInFlight: invState.fanOutMaxInFlight,
-    maxObservedDepth: invState.maxObservedDepth,
-    stages: invState.stages.map(({discoveredLinks: _dl, ...s}) => s),
+  const branches = buildChildBranchRequests({
+    activeAncestors,
+    admitted: selection.admitted,
+    ctx,
+    nextVisited: selection.nextVisited,
+  });
+  const {childResults, observedFanOutInFlight} = invokeChildBranchRequests(
+    branches, callBounded, callFanOut,
+  );
+  return foldChildSubtrees({
+    branches,
+    childResults,
+    currentStage,
+    depth: ctx.depth,
+    localCounts: selection,
+    observedFanOutInFlight,
   });
 }
 
-function emitStageAccumulator(state, entityId, stageName, emit, callBounded) {
+function emitStageAccumulator(
+  state,
+  entityId,
+  stageName,
+  emit,
+  callBounded,
+  callFanOut,
+  rawContext,
+) {
   if (state.rowsScanned > 0) {
     const nestedInvestigationJson = tryExpandGuestNestedInvestigation(
       state,
       entityId,
       stageName,
+      rawContext,
       callBounded,
+      callFanOut,
     );
     emit(String(entityId), {
       bytesScanned: state.bytesScanned,
@@ -492,60 +630,54 @@ function emitStageAccumulator(state, entityId, stageName, emit, callBounded) {
   };
 }
 
-function reduceStagePartials(partials, stageName, entityId) {
-  let bytesScanned = 0;
-  let crossEntityAlertCount = 0;
-  let flaggedCount = 0;
-  let pagesProcessed = 0;
-  let rowsScanned = 0;
-  let sumAmountCents = 0;
-  let sumRiskPoints = 0;
-  let contributingShards = 0;
-  let nestedInvestigation = null;
-  const mergedLinks = [];
-
-  for (const [, partial] of partials) {
-    contributingShards += 1;
-    bytesScanned += Number(partial.bytesScanned ?? 0);
-    crossEntityAlertCount += Number(partial.crossEntityAlertCount ?? 0);
-    flaggedCount += Number(partial.flaggedCount ?? 0);
-    pagesProcessed += Number(partial.pagesProcessed ?? 0);
-    rowsScanned += Number(partial.rowsScanned ?? 0);
-    sumAmountCents += Number(partial.sumAmountCents ?? 0);
-    sumRiskPoints += Number(partial.sumRiskPoints ?? 0);
-    for (const token of partial.discoveredLinks || []) mergedLinks.push(token);
-    if (!nestedInvestigation && typeof partial.nestedInvestigationJson === 'string') {
-      nestedInvestigation = JSON.parse(partial.nestedInvestigationJson);
-    }
+function accumulatePartialIntoTotals(totals, partial) {
+  totals.contributingShards += 1;
+  totals.bytesScanned += Number(partial.bytesScanned || 0);
+  totals.crossEntityAlertCount += Number(partial.crossEntityAlertCount || 0);
+  totals.flaggedCount += Number(partial.flaggedCount || 0);
+  totals.pagesProcessed += Number(partial.pagesProcessed || 0);
+  totals.rowsScanned += Number(partial.rowsScanned || 0);
+  totals.sumAmountCents += Number(partial.sumAmountCents || 0);
+  totals.sumRiskPoints += Number(partial.sumRiskPoints || 0);
+  if (Array.isArray(partial.discoveredLinks)) {
+    for (const token of partial.discoveredLinks) totals.mergedLinks.push(token);
   }
+  if (!totals.nestedInvestigation && typeof partial.nestedInvestigationJson === 'string') {
+    totals.nestedInvestigation = JSON.parse(partial.nestedInvestigationJson);
+  }
+}
+
+function reduceStagePartials(partials, stageName, entityId) {
+  const totals = {
+    bytesScanned: 0,
+    contributingShards: 0,
+    crossEntityAlertCount: 0,
+    flaggedCount: 0,
+    mergedLinks: [],
+    nestedInvestigation: null,
+    pagesProcessed: 0,
+    rowsScanned: 0,
+    sumAmountCents: 0,
+    sumRiskPoints: 0,
+  };
+  for (const [, partial] of partials) accumulatePartialIntoTotals(totals, partial);
+  const {
+    bytesScanned, contributingShards, crossEntityAlertCount, flaggedCount,
+    mergedLinks, nestedInvestigation, pagesProcessed, rowsScanned,
+    sumAmountCents, sumRiskPoints,
+  } = totals;
   const scoreBps = sumRiskPoints + (flaggedCount * FLAGGED_WEIGHT_BPS);
   const stageDigest = computeDigestHex(JSON.stringify({
-    stageName,
-    entityId,
-    rowsScanned,
-    bytesScanned,
-    sumAmountCents,
-    sumRiskPoints,
-    flaggedCount,
-    crossEntityAlertCount,
-    scoreBps,
+    stageName, entityId, rowsScanned, bytesScanned, sumAmountCents,
+    sumRiskPoints, flaggedCount, crossEntityAlertCount, scoreBps,
   }));
   return {
-    bytesScanned,
-    contributingShards,
-    crossEntityAlertCount,
+    bytesScanned, contributingShards, crossEntityAlertCount,
     discoveredLinks: sortGuestLinkTokens(mergedLinks),
-    emittedBytes: EMITTED_STAGE_BYTES,
-    entityId,
-    flaggedCount,
+    emittedBytes: EMITTED_STAGE_BYTES, entityId, flaggedCount,
     ...(nestedInvestigation ? {nestedInvestigation} : {}),
-    pagesProcessed,
-    rowsScanned,
-    scoreBps,
-    stageDigest,
-    stageName,
-    sumAmountCents,
-    sumRiskPoints,
+    pagesProcessed, rowsScanned, scoreBps, stageDigest, stageName,
+    sumAmountCents, sumRiskPoints,
   };
 }
 
@@ -558,7 +690,10 @@ function createStageOperation({
   return distributed({
     pageKey: ['event_id'],
     pageRowBound: PAGE_ROW_BOUND,
-    parameters: [{name: paramName, nullable: false, type: 'text'}],
+    parameters: [
+      {name: paramName, nullable: false, type: 'text'},
+      {allowEmpty: true, name: 'investigationContext', nullable: false, type: 'text'},
+    ],
     partialSchema: STAGE_PARTIAL_SCHEMA,
     stateSchema: STAGE_STATE_SCHEMA,
     statement: statementText,
@@ -568,17 +703,23 @@ function createStageOperation({
     step(state, pageRows, args) {
       return stepStageRows(state, pageRows, entityColumn, args?.[paramName]);
     },
-    finish(state, args, {callBounded, emit}) {
-      return emitStageAccumulator(state, args?.[paramName], stageName, emit, callBounded);
+    finish(state, args, {callBounded, callFanOut, emit}) {
+      return emitStageAccumulator(
+        state, args?.[paramName], stageName, emit, callBounded, callFanOut,
+        args?.investigationContext,
+      );
     },
-    run(rows, args, {callBounded, emit}) {
+    run(rows, args, {callBounded, callFanOut, emit}) {
       const next = stepStageRows(
         createInitialStageAccumulator(),
         rows,
         entityColumn,
         args?.[paramName],
       );
-      return emitStageAccumulator(next, args?.[paramName], stageName, emit, callBounded);
+      return emitStageAccumulator(
+        next, args?.[paramName], stageName, emit, callBounded, callFanOut,
+        args?.investigationContext,
+      );
     },
     reduce(partials, args) {
       return reduceStagePartials(partials, stageName, args?.[paramName]);
@@ -590,28 +731,28 @@ const evaluateAccount = createStageOperation({
   entityColumn: 'account_id',
   paramName: 'accountId',
   stageName: STAGE_NAME.ACCOUNT,
-  statementText: sql`SELECT event_id, account_id, amount_cents, risk_points, flagged, cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events WHERE account_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, account_id, amount_cents, risk_points, flagged, cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events WHERE account_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
 });
 
 const evaluateMerchant = createStageOperation({
   entityColumn: 'merchant_id',
   paramName: 'merchantId',
   stageName: STAGE_NAME.MERCHANT,
-  statementText: sql`SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events WHERE merchant_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, merchant_id, amount_cents, risk_points, chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events WHERE merchant_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
 });
 
 const evaluateDevice = createStageOperation({
   entityColumn: 'device_id',
   paramName: 'deviceId',
   stageName: STAGE_NAME.DEVICE,
-  statementText: sql`SELECT event_id, device_id, risk_points, failed_auth_count, payload_checksum, event_payload, byte_size FROM device_events WHERE device_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, device_id, risk_points, failed_auth_count, payload_checksum, event_payload, byte_size FROM device_events WHERE device_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
 });
 
 const evaluateRelatedAccount = createStageOperation({
   entityColumn: 'related_account_id',
   paramName: 'relatedAccountId',
   stageName: STAGE_NAME.RELATED_ACCOUNT,
-  statementText: sql`SELECT event_id, related_account_id, risk_points, flagged, payload_checksum, event_payload, byte_size FROM related_account_events WHERE related_account_id = $1 ORDER BY event_id ASC`,
+  statementText: sql`SELECT event_id, related_account_id, risk_points, flagged, payload_checksum, event_payload, byte_size FROM related_account_events WHERE related_account_id = $1 AND event_id != $2 ORDER BY event_id ASC`,
 });
 
 function classifyDecisionOutcome(totalScoreBps) {
@@ -756,101 +897,85 @@ app.get('/risk/health', (c) => c.json({
   version: SERVICE_VERSION,
 }));
 
-app.post('/risk/decision', async (c) => {
-  let body;
-  try {
-    body = JSON.parse(await c.req.text());
-  } catch {
-    return c.json({code: 'invalid_json'}, 400);
-  }
-  const {
-    accountId, deviceId, merchantId, relatedAccountId, requestId, workloadVersion,
-  } = body || {};
-  if (!requestId || !accountId) {
-    return c.json({code: 'missing_required_entity_ids'}, 400);
-  }
-  const isV2Request = workloadVersion === WORKLOAD_VERSION_V2 ||
-    (!merchantId && !deviceId && !relatedAccountId);
-  if (!isV2Request && (!merchantId || !deviceId || !relatedAccountId)) {
-    return c.json({code: 'missing_required_entity_ids'}, 400);
-  }
+function buildV2NestedTraceHeaderValue(accountStage) {
+  const inv = accountStage.nestedInvestigation || null;
+  const nestedEdges = Array.isArray(inv?.discoveredChildren) ? inv.discoveredChildren : [];
+  return JSON.stringify({
+    discoveredChildren: nestedEdges.map((edge) => ({
+      childBindingName: CHILD_BINDING_BY_STAGE[edge.childStage]?.bindingName || null,
+      childEntityId: edge.childEntityId,
+      childStage: edge.childStage,
+      depth: edge.depth,
+      parentEntityId: edge.parentEntityId,
+      parentStage: edge.parentStage,
+      stageDigest: edge.stageDigest,
+    })),
+    nestedCallCount: nestedEdges.length,
+    originCellWorld: inv ? 'call-cell' : 'request-cell',
+  });
+}
 
-  // Stage 1: Partition-local account event history reduction.
-  const accountStage = await c.env.lagrange.call(evaluateAccount, {accountId});
-  if (isV2Request) {
-    const inv = accountStage.nestedInvestigation || null;
-    const nestedEdges = Array.isArray(inv?.discoveredChildren) ? inv.discoveredChildren : [];
-    c.header('x-lagrange-nested-trace', JSON.stringify({
-      discoveredChildren: nestedEdges.map((edge) => ({
-        childBindingName: CHILD_BINDING_BY_STAGE[edge.childStage]?.bindingName || null,
-        childEntityId: edge.childEntityId,
-        childStage: edge.childStage,
-        depth: edge.depth,
-        parentEntityId: edge.parentEntityId,
-        parentStage: edge.parentStage,
-        stageDigest: edge.stageDigest,
-      })),
-      nestedCallCount: nestedEdges.length,
-      originCellWorld: inv ? 'call-cell' : 'request-cell',
-    }));
-    return c.json(buildGuestV2DecisionResponse(requestId, accountStage));
-  }
-  let actualGraphShape;
-  let stages;
-  let sequentialRemoteRounds;
-  let fanOutMaxInFlight = 1;
-
-  // Data-dependent graph selection from earlier stage outputs only.
+async function resolveV1DecisionStages(lagrange, accountStage, ids) {
   if (accountStage.scoreBps < LOCAL_ONLY_UPPER_BPS) {
-    actualGraphShape = GRAPH_SHAPE.LOCAL_ONLY;
-    stages = [accountStage];
-    sequentialRemoteRounds = 0;
-  } else if (
-    accountStage.scoreBps >= FAN_OUT_LOWER_BPS &&
-    accountStage.crossEntityAlertCount > 0
-  ) {
-    actualGraphShape = GRAPH_SHAPE.FAN_OUT;
-    const fanOutOutcome = await c.env.lagrange.fanOut([
+    return {
+      actualGraphShape: GRAPH_SHAPE.LOCAL_ONLY,
+      fanOutMaxInFlight: 1,
+      sequentialRemoteRounds: 0,
+      stages: [accountStage],
+    };
+  }
+  if (accountStage.scoreBps >= FAN_OUT_LOWER_BPS && accountStage.crossEntityAlertCount > 0) {
+    const fanOutOutcome = await lagrange.fanOut([
       {
-        arguments: {merchantId},
+        arguments: {investigationContext: '', merchantId: ids.merchantId},
         branchId: STAGE_NAME.MERCHANT,
         target: REMOTE_BINDING.MERCHANT,
       },
       {
-        arguments: {deviceId},
+        arguments: {deviceId: ids.deviceId, investigationContext: ''},
         branchId: STAGE_NAME.DEVICE,
         target: REMOTE_BINDING.DEVICE,
       },
       {
-        arguments: {relatedAccountId},
+        arguments: {investigationContext: '', relatedAccountId: ids.relatedAccountId},
         branchId: STAGE_NAME.RELATED_ACCOUNT,
         target: REMOTE_BINDING.RELATED_ACCOUNT,
       },
     ], {withTrace: true});
     const [merchantStage, deviceStage, relatedAccountStage] = fanOutOutcome.results;
-    fanOutMaxInFlight = fanOutOutcome.trace?.maxConcurrentInFlight ?? 0;
-    stages = [accountStage, merchantStage, deviceStage, relatedAccountStage];
-    sequentialRemoteRounds = 1;
-  } else {
-    const merchantStage = await c.env.lagrange.call(
-      REMOTE_BINDING.MERCHANT,
-      {merchantId},
-    );
-    if (merchantStage.scoreBps >= SEQUENTIAL_MERCHANT_LOWER_BPS) {
-      actualGraphShape = GRAPH_SHAPE.SEQUENTIAL;
-      const deviceStage = await c.env.lagrange.call(
-        REMOTE_BINDING.DEVICE,
-        {deviceId},
-      );
-      stages = [accountStage, merchantStage, deviceStage];
-      sequentialRemoteRounds = 2;
-    } else {
-      actualGraphShape = GRAPH_SHAPE.ONE_REMOTE_STAGE;
-      stages = [accountStage, merchantStage];
-      sequentialRemoteRounds = 1;
-    }
+    return {
+      actualGraphShape: GRAPH_SHAPE.FAN_OUT,
+      fanOutMaxInFlight: fanOutOutcome.trace?.maxConcurrentInFlight ?? 0,
+      sequentialRemoteRounds: 1,
+      stages: [accountStage, merchantStage, deviceStage, relatedAccountStage],
+    };
   }
+  const merchantStage = await lagrange.call(
+    REMOTE_BINDING.MERCHANT,
+    {investigationContext: '', merchantId: ids.merchantId},
+  );
+  if (merchantStage.scoreBps >= SEQUENTIAL_MERCHANT_LOWER_BPS) {
+    const deviceStage = await lagrange.call(
+      REMOTE_BINDING.DEVICE,
+      {deviceId: ids.deviceId, investigationContext: ''},
+    );
+    return {
+      actualGraphShape: GRAPH_SHAPE.SEQUENTIAL,
+      fanOutMaxInFlight: 1,
+      sequentialRemoteRounds: 2,
+      stages: [accountStage, merchantStage, deviceStage],
+    };
+  }
+  return {
+    actualGraphShape: GRAPH_SHAPE.ONE_REMOTE_STAGE,
+    fanOutMaxInFlight: 1,
+    sequentialRemoteRounds: 1,
+    stages: [accountStage, merchantStage],
+  };
+}
 
+function buildV1DecisionPayload(requestId, resolved) {
+  const {actualGraphShape, fanOutMaxInFlight, sequentialRemoteRounds, stages} = resolved;
   let totalScoreBps = 0;
   let totalRowsScanned = 0;
   let totalBytesScanned = 0;
@@ -863,38 +988,71 @@ app.post('/risk/decision', async (c) => {
     totalEmittedBytes += stage.emittedBytes;
     stageDigests[stage.stageName] = stage.stageDigest;
   }
-
   const decision = classifyDecisionOutcome(totalScoreBps);
-  const decisionPayload = {
-    requestId,
-    actualGraphShape,
-    decision,
-    totalScoreBps,
+  const decisionPayloadText = JSON.stringify({
+    requestId, actualGraphShape, decision, totalScoreBps, stageDigests,
+  });
+  return {
+    requestId, actualGraphShape, decision, totalScoreBps, sequentialRemoteRounds,
+    totalRowsScanned, totalBytesScanned, totalEmittedBytes,
+    decisionBytes: encodeUtf8Bytes(decisionPayloadText).byteLength,
     stageDigests,
-  };
-  const decisionPayloadText = JSON.stringify(decisionPayload);
-  const decisionBytes = encodeUtf8Bytes(decisionPayloadText).byteLength;
-  const oracleDigest = computeDigestHex(decisionPayloadText);
-
-  return c.json({
-    requestId,
-    actualGraphShape,
-    decision,
-    totalScoreBps,
-    sequentialRemoteRounds,
-    totalRowsScanned,
-    totalBytesScanned,
-    totalEmittedBytes,
-    decisionBytes,
-    stageDigests,
-    oracleDigest,
+    oracleDigest: computeDigestHex(decisionPayloadText),
     execution: {
       fanOutMaxInFlight,
       service: 'account-risk',
       stageCount: stages.length,
       version: SERVICE_VERSION,
     },
+  };
+}
+
+function parseDecisionBody(body) {
+  const {
+    accountId, deviceId, merchantId, profileId, relatedAccountId, requestId, workloadVersion,
+  } = body || {};
+  if (!requestId || !accountId) return {error: 'missing_required_entity_ids'};
+  const isV2Request = workloadVersion === WORKLOAD_VERSION_V2 ||
+    (!merchantId && !deviceId && !relatedAccountId);
+  if (!isV2Request && (!merchantId || !deviceId || !relatedAccountId)) {
+    return {error: 'missing_required_entity_ids'};
+  }
+  return {
+    accountId, deviceId, isV2Request, merchantId, profileId, relatedAccountId, requestId,
+  };
+}
+
+app.post('/risk/decision', async (c) => {
+  let body;
+  try {
+    body = JSON.parse(await c.req.text());
+  } catch {
+    return c.json({code: 'invalid_json'}, 400);
+  }
+  const req = parseDecisionBody(body);
+  if (req.error) return c.json({code: req.error}, 400);
+  const profileBudget = req.isV2Request ? resolveV2ProfileBudget(req.profileId, body) : null;
+  const rootContextJson = req.isV2Request ?
+    JSON.stringify({
+      a: [`account:${req.accountId}`],
+      c: profileBudget.stageDepthCap,
+      d: 1,
+      m: profileBudget.maxChildCallsPerStage,
+      r: profileBudget.maxTotalChildCalls,
+      v: [`account:${req.accountId}`],
+    }) :
+    '';
+
+  const accountStage = await c.env.lagrange.call(evaluateAccount, {
+    accountId: req.accountId,
+    investigationContext: rootContextJson,
   });
+  if (req.isV2Request) {
+    c.header('x-lagrange-nested-trace', buildV2NestedTraceHeaderValue(accountStage));
+    return c.json(buildGuestV2DecisionResponse(req.requestId, accountStage));
+  }
+  const resolved = await resolveV1DecisionStages(c.env.lagrange, accountStage, req);
+  return c.json(buildV1DecisionPayload(req.requestId, resolved));
 });
 
 const accountRiskService = defineService({

@@ -65,6 +65,9 @@ const BINDING_CALL_ERROR_CODE = Object.freeze({
 });
 const BRIDGE_UNAVAILABLE_MESSAGE =
   'No request-call bridge is available for this invocation';
+const FANOUT_BINDING_SENTINEL = 'lagrange--call--fan-out';
+const INVALID_FANOUT_ENVELOPE_MESSAGE =
+  'Fan-out envelope must carry a non-empty branches array';
 const NESTED_CALL_BOUNDED_FAILED_MESSAGE =
   'Nested call-bounded invocation failed';
 const UNFINISHED_CHILD_WORK_DEFAULT_MESSAGE =
@@ -235,25 +238,45 @@ function translateCallBoundedBridgeError(error) {
   );
 }
 
+function resolveFanOutCallCharge(exportName, argument, createInvalidError) {
+  if (exportName !== FANOUT_BINDING_SENTINEL) {
+    return 1;
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(argument);
+  } catch {
+    throw createInvalidError();
+  }
+  const branches = parsed?.branches;
+  if (!Array.isArray(branches) || branches.length === 0) {
+    throw createInvalidError();
+  }
+  return branches.length;
+}
+
 function invokeCallBoundedHostImport(exportName, argument) {
   const context = requireCallInvocationContext(
     'Call Cell call-bounded host import is unavailable ' +
       'for this invocation',
   );
-  context.nestedCalls += 1;
-  if (context.nestedCalls > context.nestedCallBudget) {
-    if (context.nestedCallBudget <= 0 && context.onCallBounded !== true) {
-      throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
-    }
-    throw createWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
-  }
-  if (context.onCallBounded !== true || currentBindingCallBridge === null) {
+  if (context.onCallBounded !== true) {
     throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
   }
   if (typeof exportName !== 'string' || exportName.trim().length === 0 ||
       !isJsonObjectString(argument)) {
     throw createWorkerDeny(WORKER_DENY_CODE.INVALID_ARGUMENT);
   }
+  const callCharge = resolveFanOutCallCharge(
+    exportName, argument, () => createWorkerDeny(WORKER_DENY_CODE.INVALID_ARGUMENT),
+  );
+  if (context.nestedCalls + callCharge > context.nestedCallBudget) {
+    throw createWorkerDeny(WORKER_DENY_CODE.BUDGET_EXHAUSTED);
+  }
+  if (currentBindingCallBridge === null) {
+    throw createWorkerDeny(WORKER_DENY_CODE.UNDECLARED_CAPABILITY);
+  }
+  context.nestedCalls += callCharge;
   try {
     return currentBindingCallBridge(exportName, argument);
   } catch (error) {
@@ -527,13 +550,32 @@ async function invoke(message) {
 function resolveMessageBindingCallBridge(message) {
   if (message.hostCall?.descriptor === undefined) return null;
   try {
+    const maxCalls = message.hostCall.maxCalls ?? DEFAULT_REQUEST_HOST_CALL_BUDGET;
     const client = createWorkerHostCallClient({
       deadlineMs: message.deadlineMs,
       descriptor: message.hostCall.descriptor,
-      maxCalls: message.hostCall.maxCalls ?? DEFAULT_REQUEST_HOST_CALL_BUDGET,
+      maxCalls,
       postToParent: (request) => parentPort.postMessage(request),
     });
-    return (name, argumentsJson) => client.call(name, argumentsJson);
+    let chargedCalls = 0;
+    return (name, argumentsJson) => {
+      const callCharge = resolveFanOutCallCharge(
+        name,
+        argumentsJson,
+        () => createBindingCallDeny(
+          HOST_CALL_ERROR_CODE.INVALID_ARGUMENTS,
+          INVALID_FANOUT_ENVELOPE_MESSAGE,
+        ),
+      );
+      if (chargedCalls + callCharge > maxCalls) {
+        throw createBindingCallDeny(
+          HOST_CALL_ERROR_CODE.RECURSION_REFUSED,
+          `Host call budget exhausted (${chargedCalls + callCharge} > ${maxCalls})`,
+        );
+      }
+      chargedCalls += callCharge;
+      return client.call(name, argumentsJson);
+    };
   } catch {
     // Malformed descriptor: fall back to the typed bridge-unavailable
     // refusal instead of failing the whole invocation.

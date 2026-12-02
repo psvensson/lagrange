@@ -19,6 +19,9 @@ import {
   SCENARIO_B_RISK_SERVICE_NAMES,
   compileScenarioBRiskDecisionService,
 } from '../../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
+import {
+  createScenarioBCompiledServiceHarness,
+} from '../../../../examples/scenario-b-risk-decision/scenario-b-service-harness.js';
 import {CallCellInvoker} from '../../../../src/service/call-cell-invoker.js';
 import {emitServiceEntry} from '../../../../src/service/service-entry-generator.js';
 import {
@@ -28,9 +31,13 @@ import {
   evaluateBenchmarkClaimAdmission,
 } from '../benchmark-claim-admission.js';
 import {
+  readInvalidationLedger,
+} from '../benchmark-invalidation-ledger.js';
+import {
   BENCHMARK_SCENARIO,
   CLOSURE_STATUS,
   EXECUTION_TARGET,
+  computeRunObservationsDigest,
   validateCampaignHeader,
   validateRunRecord,
 } from '../raw-observation-record.js';
@@ -64,6 +71,7 @@ import {
 
 const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySome = Function.call.bind(Array.prototype.some);
@@ -365,7 +373,7 @@ describe('Quest Q3: Scenario B Native Public-Path Lab Proof', () => {
     );
   });
 
-  it('canonical-evidence-admission: admits live 3-node lab run to VALID_OBSERVED as correctness pre-gate and rejects comparator spoofing', () => {
+  it('canonical-evidence-admission: refuses historical synthetic Q3 spans with inv-0034 ledger coverage, admits genuine runtime-owned overlapping traces to VALID_OBSERVED, and rejects comparator spoofing', async () => {
     const evidence = loadLabQualificationEvidence();
     assert.equal(evidence.scope.correctnessGateOnly, true);
     assert.equal(evidence.scope.comparativeBaselineClaimed, false);
@@ -386,17 +394,103 @@ describe('Quest Q3: Scenario B Native Public-Path Lab Proof', () => {
       targetId: run.targetId,
     };
 
+    // 1. Immutable historical Q3 evidence carried synthetic outer-window stageSpans
+    // and is honestly refused by the unweakened serial-fan-out-execution gate.
+    const historicalUnadmitted = evaluateBenchmarkClaimAdmission({
+      campaignHeaders: new Map([[header.campaignId, header]]),
+      claim,
+      invalidations: [],
+      retainedReferences: [],
+      runs: [{file: 'data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json', run}],
+    });
+    assert.equal(historicalUnadmitted.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.equal(
+      arrayIncludes(historicalUnadmitted.reasons, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION),
+      true,
+      `Expected serial-fan-out-execution on historical Q3 artifact, got ${JSON.stringify(historicalUnadmitted.reasons)}`,
+    );
+
+    // 2. Append-only invalidation ledger inv-0034 explicitly covers the historical Q3 run.
+    const ledger = readInvalidationLedger(REPO_ROOT);
+    const inv0034 = arrayFind(ledger, (entry) => entry.id === 'inv-0034');
+    assert.ok(inv0034, 'Expected canonical invalidation entry inv-0034 in invalidations.ndjson');
+    assert.equal(
+      inv0034.scope.file,
+      'data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json',
+    );
+    assert.equal(
+      arrayIncludes(inv0034.scope.receiptIds, run.runId),
+      true,
+      `inv-0034 must cover ${run.runId}`,
+    );
+    assert.equal(
+      arrayIncludes(inv0034.reasons, ADMISSION_REASON.SERIAL_FAN_OUT_EXECUTION),
+      true,
+    );
+    const historicalWithLedger = evaluateBenchmarkClaimAdmission({
+      campaignHeaders: new Map([[header.campaignId, header]]),
+      claim,
+      invalidations: ledger,
+      retainedReferences: [],
+      runs: [{file: 'data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json', run}],
+    });
+    assert.equal(historicalWithLedger.status, CLAIM_CELL_STATUS.INVALID_MEASUREMENT);
+    assert.equal(
+      arrayIncludes(historicalWithLedger.reasons, 'invalidated:inv-0034'),
+      true,
+      `Expected invalidated:inv-0034, got ${JSON.stringify(historicalWithLedger.reasons)}`,
+    );
+
+    // 3. Genuine runtime-owned overlapping descendant-parallel spans from the
+    // compiled Scenario B service pass the UNWEAKENED admission gate cleanly.
+    const harness = await createScenarioBCompiledServiceHarness({
+      compiledService,
+      dataset: b0Dataset,
+      pageRowBound: 8,
+      shardCount: 3,
+      stageBarrierDelayMs: 1,
+    });
+    let realFanOutMeta;
+    try {
+      const fanOutDecision = await harness.executeDecision({
+        accountId: 'acc-4',
+        amountCents: 1500,
+        profileId: 'b0-smoke',
+        requestId: 'req-4',
+        workloadVersion: 'scenario-b-dynamic-investigation-v2',
+      });
+      realFanOutMeta = fanOutDecision.executionMetadata;
+    } finally {
+      await harness.shutdown();
+    }
+    assert.equal(realFanOutMeta.overlappingExecutionProven, true);
+    assert.ok(realFanOutMeta.fanOutMaxInFlight >= 3);
+
+    const remeasuredRun = structuredClone(run);
+    const fanOutReqRecord = arrayFind(
+      remeasuredRun.observations.requests,
+      (r) => r.effectSummary?.actualGraphShape === 'fan-out',
+    );
+    assert.ok(fanOutReqRecord);
+    fanOutReqRecord.effectSummary.stageSpans = arrayMap(
+      realFanOutMeta.stageSpans, (s) => ({...s}),
+    );
+    fanOutReqRecord.effectSummary.fanOutMaxInFlight = realFanOutMeta.fanOutMaxInFlight;
+    fanOutReqRecord.effectSummary.overlappingExecutionProven =
+      realFanOutMeta.overlappingExecutionProven;
+    remeasuredRun.rawObservationsDigest = computeRunObservationsDigest(remeasuredRun);
+
     const admitted = evaluateBenchmarkClaimAdmission({
       campaignHeaders: new Map([[header.campaignId, header]]),
       claim,
       invalidations: [],
       retainedReferences: [],
-      runs: [{file: 'raw.ndjson', run}],
+      runs: [{file: 'raw.ndjson', run: remeasuredRun}],
     });
     assert.equal(
       admitted.status,
       CLAIM_CELL_STATUS.VALID_OBSERVED,
-      `Expected VALID_OBSERVED, got ${admitted.status}: ${JSON.stringify(admitted.reasons)}`,
+      `Expected VALID_OBSERVED with genuine runtime-owned spans, got ${admitted.status}: ${JSON.stringify(admitted.reasons)}`,
     );
     assert.deepEqual(
       admitted.reasons,
@@ -405,8 +499,8 @@ describe('Quest Q3: Scenario B Native Public-Path Lab Proof', () => {
         JSON.stringify(admitted.reasons),
     );
 
-    // Negative control: comparator image spoofing is rejected
-    const spoofedRun = structuredClone(run);
+    // 4. Negative control: comparator image spoofing is rejected
+    const spoofedRun = structuredClone(remeasuredRun);
     spoofedRun.identity.products[0].imageRef = 'postgres:17-alpine';
     const rejected = evaluateBenchmarkClaimAdmission({
       campaignHeaders: new Map([[header.campaignId, header]]),

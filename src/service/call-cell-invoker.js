@@ -20,6 +20,9 @@ import {
 } from './call-cell-routing-contract.js';
 import {recordInvokerExecutionCustody} from './call-nested-invocation-custody.js';
 import {
+  attachAggregatedChildExecutionTrace,
+} from './request-cell-fanout-contract.js';
+import {
   DirectCallReplayCoordinator,
   executeWithDirectCallReplay,
 } from './call-direct-invocation-replay.js';
@@ -66,11 +69,6 @@ const CALL_INVOKER_MESSAGE = Object.freeze({
     'Call Cell invocation deadline passed before every shard run was ' +
     'admitted',
 });
-const _DIRECT_CALL_ERROR_CODES = Object.freeze([
-  CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
-  CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_CONFLICT,
-  CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_EXPIRED,
-]);
 
 const CALL_INVOKER_ARGUMENT_MESSAGE = Object.freeze({
   ROUTE_RESOLVER_REQUIRED:
@@ -94,7 +92,7 @@ const CALL_INVOKER_ARGUMENT_MESSAGE = Object.freeze({
 // (envelope invocation.callCell → receiver → worker call-context host).
 const CALL_INVOKER_BUDGET_DEFAULT = Object.freeze({
   EMIT_BUDGET: 64,
-  NESTED_CALL_BUDGET: 16,
+  NESTED_CALL_BUDGET: 64,
 });
 const DEFAULT_ATTEMPT_ID = 'attempt-1';
 const DEFAULT_SHARD_FAIL_REASON = 'shard_failed';
@@ -134,6 +132,12 @@ const REDUCE_COORDINATOR_REQUIRED_METHODS = Object.freeze([
   'resolveCompletePartialSet',
   'publishFinalSnapshot',
 ]);
+
+function recordShardTrace(executionEvidence, source) {
+  if (source?.executionTrace) {
+    executionEvidence.shardTraces?.push(source.executionTrace);
+  }
+}
 
 function requiredCoordinatorMethods(reduceCoordinator) {
   return REDUCE_COORDINATOR_REQUIRED_METHODS.every(
@@ -366,10 +370,12 @@ class CallCellInvoker {
               },
             }, telemetry, executionEvidence);
             recordPagedDeliveryUsage(tracker, delivery);
+            recordShardTrace(executionEvidence, delivery);
             return delivery;
           } catch (pageError) {
             const provenAbsent = callFailureProvesNoExecution(pageError);
             if (!provenAbsent) executionEvidence.started = true;
+            recordShardTrace(executionEvidence, pageError);
             recordPagedErrorUsage(tracker, pageError, provenAbsent);
             throw pageError;
           }
@@ -428,18 +434,18 @@ class CallCellInvoker {
         shardUsage = delivery.delegationUsage;
         hasAuthoritativeUsage = true;
       }
+      recordShardTrace(executionEvidence, delivery);
       executionEvidence.started = true;
       await this._publishShardPartials(request, delivery, telemetry);
       return request.slotId;
     } catch (error) {
       executionProvenAbsent = callFailureProvesNoExecution(error);
-      if (!executionProvenAbsent) {
-        executionEvidence.started = true;
-      }
+      if (!executionProvenAbsent) executionEvidence.started = true;
       if (error?.delegationUsage !== undefined) {
         shardUsage = error.delegationUsage;
         hasAuthoritativeUsage = true;
       }
+      recordShardTrace(executionEvidence, error);
       throw error;
     } finally {
       delegationPool?.releaseFromShard(lease, shardUsage, {
@@ -461,7 +467,7 @@ class CallCellInvoker {
       selectedPartitionCount: 0,
       shardDispatchMs: 0,
     };
-    const executionEvidence = {started: false};
+    const executionEvidence = {shardTraces: [], started: false};
     try {
       return await executeWithDirectCallReplay({
         executionEvidence,
@@ -759,28 +765,24 @@ class CallCellInvoker {
         invocationId, resultJson, finalWitness,
       );
       recordInvokerExecutionCustody({
-        batches,
-        delegationUsage: delegationPool?.getTotalUsage(),
-        normalizedParams,
-        request,
-        resolution,
-        resultJson,
-        telemetry,
+        batches, delegationUsage: delegationPool?.getTotalUsage(),
+        normalizedParams, request, resolution, resultJson, telemetry,
       });
+      attachAggregatedChildExecutionTrace(
+        request, executionEvidence.shardTraces, batches, resolution,
+      );
       telemetry.reduceMs = this._now() - reduceStartedAt;
       return resultJson;
     } catch (error) {
       if (delegationPool) {
         recordInvokerExecutionCustody({
-          batches,
-          delegationUsage: delegationPool.getTotalUsage(),
-          normalizedParams,
-          request,
-          resolution,
-          resultJson: '',
-          telemetry,
+          batches, delegationUsage: delegationPool.getTotalUsage(),
+          normalizedParams, request, resolution, resultJson: '', telemetry,
         });
       }
+      attachAggregatedChildExecutionTrace(
+        request, executionEvidence.shardTraces, batches, resolution,
+      );
       throw error;
     } finally {
       releaseFence();

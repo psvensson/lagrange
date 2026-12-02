@@ -13,7 +13,7 @@
     },
     {
       "path": "data/tidb-comparison/invalidations.ndjson",
-      "sha256": "sha256:8bd6b392804ec19017fa6aebe0b77fc70592c52b9a44566a447578c5d4b8c6bc"
+      "sha256": "sha256:7d77a1afee6b81cf6eebac7feb52584f3bb6cff0a06f91482bd839eb65d4de9e"
     }
   ],
   "cells": [

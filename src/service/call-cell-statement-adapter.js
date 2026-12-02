@@ -210,6 +210,9 @@ function failureFromDelivery(delivery) {
   if (delivery?.delegationUsage !== undefined) {
     failure.delegationUsage = delivery.delegationUsage;
   }
+  if (delivery?.executionTrace !== undefined) {
+    failure.executionTrace = delivery.executionTrace;
+  }
   return failure;
 }
 
@@ -228,6 +231,9 @@ const CALL_CELL_INGRESS_KIT = Object.freeze({
     ),
     ...(delivery.delegationUsage !== undefined ?
       {delegationUsage: delivery.delegationUsage} :
+      {}),
+    ...(delivery.executionTrace !== undefined ?
+      {executionTrace: delivery.executionTrace} :
       {}),
     ...(delivery.pageMeta !== undefined ? {pageMeta: delivery.pageMeta} : {}),
     partials: Array.isArray(delivery.partials) ?

@@ -172,17 +172,23 @@ function completeCallCellBridgeInvocation(
 ) {
   const completeFn = deps?.completeInvocation;
   if (!completeFn || typeof invocationId !== 'string') {
-    return null;
+    return {delegationUsage: null, executionTrace: null};
   }
   const usage = completeFn(invocationId, {throwOnUnfinished});
-  return usage || CALL_DELEGATION_USAGE_ZERO;
+  return {
+    delegationUsage: usage || CALL_DELEGATION_USAGE_ZERO,
+    executionTrace: usage?.executionTrace ?? null,
+  };
 }
 
 function attachUsageOnFailure(cause, deps, invocationId, bridgeCompleted) {
   if (bridgeCompleted) return;
-  const usage = completeCallCellBridgeInvocation(deps, invocationId, false);
-  if (usage && cause && typeof cause === 'object') {
-    cause.delegationUsage = usage;
+  const {delegationUsage, executionTrace} = completeCallCellBridgeInvocation(
+    deps, invocationId, false,
+  );
+  if (cause && typeof cause === 'object') {
+    if (delegationUsage) cause.delegationUsage = delegationUsage;
+    if (executionTrace) cause.executionTrace = executionTrace;
   }
 }
 
@@ -197,10 +203,10 @@ async function runCallCellComponent(deps, invocation, serviceId, budgets, hasCal
       buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded),
     );
     bridgeCompleted = true;
-    const delegationUsage = completeCallCellBridgeInvocation(
+    const {delegationUsage, executionTrace} = completeCallCellBridgeInvocation(
       deps, invocation?.invocationId, true,
     );
-    return {delegationUsage, result};
+    return {delegationUsage, executionTrace, result};
   } catch (cause) {
     attachUsageOnFailure(cause, deps, invocation?.invocationId, bridgeCompleted);
     if (cause?.preserveReplicaState === true) throw cause;
@@ -218,7 +224,7 @@ async function invokeCallCell(deps, invocation, serviceId, cell) {
     nestedCallBudget: budgets.nestedCallBudget,
     onCallBounded: budgets.onCallBounded,
   });
-  const {delegationUsage, result} = await runCallCellComponent(
+  const {delegationUsage, executionTrace, result} = await runCallCellComponent(
     deps, invocation, serviceId, budgets, hasCallBounded,
   );
   const {rawPartials, value} = unwrapCallCellComponentOutcome(result);
@@ -234,6 +240,7 @@ async function invokeCallCell(deps, invocation, serviceId, cell) {
     result: value,
   };
   if (delegationUsage) outcome.delegationUsage = delegationUsage;
+  if (executionTrace) outcome.executionTrace = executionTrace;
   return outcome;
 }
 

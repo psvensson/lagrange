@@ -310,12 +310,19 @@ function assertCompiledDigests(meta, config, targetId) {
   }
 }
 function extractFanOutStats(meta) {
-  const grp = meta.bridgeTrace?.fanOutGroups?.[0] ?? null;
-  const rawMax = meta.fanOutMaxInFlight ?? grp?.maxConcurrentInFlight;
+  const groups = Array.isArray(meta.bridgeTrace?.fanOutGroups) ?
+    meta.bridgeTrace.fanOutGroups : [];
+  let groupMax = 0;
+  for (let i = 0; i < groups.length; i += 1) {
+    const val = Number(groups[i]?.maxConcurrentInFlight ?? 0);
+    if (val > groupMax) groupMax = val;
+  }
+  const groupOverlap = arraySome(groups, (group) => group?.overlappingExecutionProven === true);
+  const rawMax = meta.fanOutMaxInFlight ?? groupMax;
   return {
     maxConcurrentInFlight: typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : 0,
     overlappingExecutionProven: Boolean(
-      meta.overlappingExecutionProven ?? grp?.overlappingExecutionProven ?? false,
+      meta.overlappingExecutionProven ?? groupOverlap,
     ),
   };
 }
@@ -345,6 +352,41 @@ function validateColocatedServiceResponse(svcResponse, config, targetId) {
   return {meta, stageExecs, maxConcurrentInFlight, overlappingExecutionProven};
 }
 
+const OPTIONAL_CAUSAL_SPAN_FIELDS = Object.freeze([
+  'bindingVersionId',
+  'clockDomain',
+  'clockUncertaintyNote',
+  'fanOutGroupId',
+  'nodeId',
+  'originCellWorld',
+  'parentEntityId',
+  'parentInvocationId',
+  'parentStage',
+  'producerNodeId',
+  'producerPartitionId',
+  'producerReplicaId',
+  'receiverNodeId',
+  'receiverPartitionId',
+  'receiverReplicaId',
+  'serviceName',
+  'terminalState',
+]);
+
+function copyOptionalCausalSpanFields(base, span) {
+  for (let i = 0; i < OPTIONAL_CAUSAL_SPAN_FIELDS.length; i += 1) {
+    const field = OPTIONAL_CAUSAL_SPAN_FIELDS[i];
+    if (span[field] !== undefined && span[field] !== null) base[field] = span[field];
+  }
+  if (Number.isInteger(span.slotIndex)) base.slotIndex = span.slotIndex;
+  if (Number.isInteger(span.depth)) base.depth = span.depth;
+  if (Number.isFinite(span.issuedAtMs)) base.issuedAtMs = Number(span.issuedAtMs);
+  if (Number.isFinite(span.queuedAtMs)) base.queuedAtMs = Number(span.queuedAtMs);
+  if (Number.isFinite(span.runningAtMs)) base.runningAtMs = Number(span.runningAtMs);
+  if (Array.isArray(span.lifecycleStates)) {
+    base.lifecycleStates = objectFreeze([...span.lifecycleStates]);
+  }
+}
+
 function toColocatedStageSpan(rawSpan) {
   const s = rawSpan || {};
   const endedAtMs = Number(s.endedAtMs ?? s.completedAtMs);
@@ -358,8 +400,7 @@ function toColocatedStageSpan(rawSpan) {
     childInvocationId: s.childInvocationId ?? null,
     pagesReadTotal: Number(s.pagesReadTotal ?? 1),
   };
-  if (s.serviceName) base.serviceName = s.serviceName;
-  if (Number.isInteger(s.slotIndex)) base.slotIndex = s.slotIndex;
+  copyOptionalCausalSpanFields(base, s);
   return objectFreeze(base);
 }
 

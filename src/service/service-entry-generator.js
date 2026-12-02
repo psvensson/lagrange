@@ -326,21 +326,19 @@ function normalizeFanOutBranches(branches, declaredSet) {
 function decodeFanOutResponse(rawResponse, options) {
   const parsed = JSON.parse(rawResponse);
   const results = Array.isArray(parsed?.results) ? parsed.results : [];
-  if (parsed?.trace) {
-    Object.defineProperty(results, 'trace', {
-      configurable: false,
-      enumerable: false,
-      value: parsed.trace,
-      writable: false,
-    });
-  }
-  return options?.withTrace === true ?
-    {
+  if (options?.withTrace === true) {
+    return {
       fanOutGroupId: parsed?.fanOutGroupId ?? null,
       results,
       trace: parsed?.trace ?? null,
-    } :
-    results;
+    };
+  }
+  if (parsed?.trace) {
+    Object.defineProperty(results, 'trace', {
+      configurable: false, enumerable: false, value: parsed.trace, writable: false,
+    });
+  }
+  return results;
 }
 
 function createHandlerContext(handler) {
@@ -603,6 +601,25 @@ function encodingCallBounded(bindingName, callArguments = {}) {
   return JSON.parse(callBounded(resolvedName, rawArgs));
 }
 
+function encodingCallFanOut(branches, options = {}) {
+  const normalizedBranches = normalizeFanOutBranches(branches, null);
+  const rawResponse = callBounded(FANOUT_BINDING_SENTINEL, JSON.stringify({
+    __lagrangeFanOut: true,
+    branches: normalizedBranches,
+    deadlineMs: options?.deadlineMs ?? null,
+    maxConcurrency: options?.maxConcurrency ?? null,
+  }));
+  return decodeFanOutResponse(rawResponse, options);
+}
+
+function createCallCellRunContext(emitFn) {
+  return {
+    callBounded: encodingCallBounded,
+    callFanOut: encodingCallFanOut,
+    emit: emitFn,
+  };
+}
+
 function executePagedStepEnvelope(operation, rows, stepSpec, userArgs, encodingEmit, didEmit) {
   const hasAccumulator = typeof operation.init === 'function' &&
     typeof operation.step === 'function' && typeof operation.finish === 'function';
@@ -610,10 +627,7 @@ function executePagedStepEnvelope(operation, rows, stepSpec, userArgs, encodingE
     if (stepSpec.requireAccumulator === true || stepSpec.isFinalPage === false) {
       throw new Error('UNSUPPORTED_ACCUMULATOR_OPERATION');
     }
-    const outcome = operation.run(rows, userArgs, {
-      callBounded: encodingCallBounded,
-      emit: encodingEmit,
-    });
+    const outcome = operation.run(rows, userArgs, createCallCellRunContext(encodingEmit));
     return encodeCanonicalPartialValue({
       __lagrangePagedOutcome: 'finished',
       outcome: outcome === undefined ? null : outcome,
@@ -632,8 +646,7 @@ function executePagedStepEnvelope(operation, rows, stepSpec, userArgs, encodingE
   const nextStateJson = encodeCanonicalPartialValue(state, {schema: stateSchema});
   state = decodeCanonicalPartialValue(nextStateJson, {schema: stateSchema});
   if (stepSpec.isFinalPage === true) {
-    const finishOutcome = operation.finish(
-      state, userArgs, {callBounded: encodingCallBounded, emit: encodingEmit});
+    const finishOutcome = operation.finish(state, userArgs, createCallCellRunContext(encodingEmit));
     emitFinishEntries(finishOutcome, encodingEmit, didEmit());
     return encodeCanonicalPartialValue({__lagrangePagedOutcome: 'finished', stateJson: nextStateJson});
   }
@@ -661,9 +674,7 @@ function executePagedShardBatchEnvelope(operation, rows, batchSpec, userArgs) {
         shardPages[s][pageIndex] :
         rows.slice(rowOffset, rowOffset + pageLen);
       rowOffset += pageLen;
-      if (pageRows.length > 0) {
-        state = operation.step(state, pageRows, userArgs);
-      }
+      if (pageRows.length > 0) state = operation.step(state, pageRows, userArgs);
       const nextStateJson = encodeCanonicalPartialValue(state, {schema: stateSchema});
       const isFinalPage = pageIndex + 1 >= pageLengths.length;
       if (isFinalPage) {
@@ -676,7 +687,7 @@ function executePagedShardBatchEnvelope(operation, rows, batchSpec, userArgs) {
           return emit(encodedKey, encodedPartial);
         };
         const finishOutcome = operation.finish(
-          state, userArgs, {callBounded: encodingCallBounded, emit: shardEmit});
+          state, userArgs, createCallCellRunContext(shardEmit));
         emitFinishEntries(finishOutcome, shardEmit, pageEmittedCount > 0);
       }
       pageOutcomes.push(JSON.stringify({
@@ -705,10 +716,7 @@ export function run(operationId, batch, argumentsJson) {
   if (parsedArgs && typeof parsedArgs === 'object' && parsedArgs.__lagrangePagedShardBatch) {
     const rows = batch.length > 0 ? batch.map(plainRow) : [];
     return executePagedShardBatchEnvelope(
-      operation,
-      rows,
-      parsedArgs.__lagrangePagedShardBatch,
-      parsedArgs.arguments,
+      operation, rows, parsedArgs.__lagrangePagedShardBatch, parsedArgs.arguments,
     );
   }
   const rows = batch.map(plainRow);
@@ -723,12 +731,8 @@ export function run(operationId, batch, argumentsJson) {
   };
   if (parsedArgs && typeof parsedArgs === 'object' && parsedArgs.__lagrangePagedStep) {
     return executePagedStepEnvelope(
-      operation,
-      rows,
-      parsedArgs.__lagrangePagedStep,
-      parsedArgs.arguments,
-      encodingEmit,
-      () => emittedCount > 0,
+      operation, rows, parsedArgs.__lagrangePagedStep, parsedArgs.arguments,
+      encodingEmit, () => emittedCount > 0,
     );
   }
   if (typeof operation.init === 'function' &&
@@ -737,23 +741,17 @@ export function run(operationId, batch, argumentsJson) {
     const stateSchema = operation.stateSchema;
     let state = operation.init(parsedArgs);
     encodeCanonicalPartialValue(state, {schema: stateSchema});
-    if (rows.length > 0) {
-      state = operation.step(state, rows, parsedArgs);
-    }
+    if (rows.length > 0) state = operation.step(state, rows, parsedArgs);
     const nextStateJson = encodeCanonicalPartialValue(state, {schema: stateSchema});
     state = decodeCanonicalPartialValue(nextStateJson, {schema: stateSchema});
-    const finishOutcome = operation.finish(state, parsedArgs, {
-      callBounded: encodingCallBounded,
-      emit: encodingEmit,
-    });
+    const finishOutcome = operation.finish(
+      state, parsedArgs, createCallCellRunContext(encodingEmit));
     emitFinishEntries(finishOutcome, encodingEmit, emittedCount > 0);
     return encodeCanonicalPartialValue(
       finishOutcome === undefined ? null : finishOutcome,
     );
   }
-  const outcome = operation.run(
-    rows, parsedArgs, {callBounded: encodingCallBounded, emit: encodingEmit},
-  );
+  const outcome = operation.run(rows, parsedArgs, createCallCellRunContext(encodingEmit));
   return encodeCanonicalPartialValue(outcome === undefined ? null : outcome);
 }
 

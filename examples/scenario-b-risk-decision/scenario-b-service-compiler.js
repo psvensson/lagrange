@@ -91,6 +91,7 @@ function createStageDescriptor(
     operationId,
     paramSchema: normalizeCallSelectorParameterSchema([
       {name: entityIdField, nullable: false, type: 'text'},
+      {allowEmpty: true, name: 'investigationContext', nullable: false, type: 'text'},
     ]),
     selectorSql,
     serviceName,
@@ -108,7 +109,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateAccount',
     'SELECT event_id, account_id, amount_cents, risk_points, flagged, ' +
       'cross_entity_alert, payload_checksum, event_payload, byte_size FROM account_events ' +
-      'WHERE account_id = ? ORDER BY event_id ASC',
+      'WHERE account_id = ? AND event_id != ? ORDER BY event_id ASC',
     'account-risk',
     'account',
     'account_events',
@@ -121,7 +122,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateMerchant',
     'SELECT event_id, merchant_id, amount_cents, risk_points, ' +
       'chargeback_flag, payload_checksum, event_payload, byte_size FROM merchant_events ' +
-      'WHERE merchant_id = ? ORDER BY event_id ASC',
+      'WHERE merchant_id = ? AND event_id != ? ORDER BY event_id ASC',
     'merchant-risk',
     'merchant',
     'merchant_events',
@@ -134,7 +135,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateDevice',
     'SELECT event_id, device_id, risk_points, failed_auth_count, ' +
       'payload_checksum, event_payload, byte_size FROM device_events ' +
-      'WHERE device_id = ? ORDER BY event_id ASC',
+      'WHERE device_id = ? AND event_id != ? ORDER BY event_id ASC',
     'device-risk',
     'device',
     'device_events',
@@ -147,7 +148,7 @@ const STAGE_DESCRIPTOR_BY_BINDING = Object.freeze({
     'evaluateRelatedAccount',
     'SELECT event_id, related_account_id, risk_points, flagged, ' +
       'payload_checksum, event_payload, byte_size FROM related_account_events ' +
-      'WHERE related_account_id = ? ORDER BY event_id ASC',
+      'WHERE related_account_id = ? AND event_id != ? ORDER BY event_id ASC',
     'related-account-risk',
     'related-account',
     'related_account_events',
@@ -265,6 +266,23 @@ function initializeShardSchema(db) {
   `);
 }
 
+function hashShardIndexForEntity(entityId, shardCount) {
+  let hash = 2166136261;
+  const text = String(entityId || '');
+  for (let j = 0; j < text.length; j += 1) {
+    hash ^= text.charCodeAt(j);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash % shardCount;
+}
+
+function seedSingleTableToShards(stmts, rows, shardCount, getKey, toRowValues) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    stmts[hashShardIndexForEntity(getKey(r), shardCount)].run(...toRowValues(r));
+  }
+}
+
 function seedPartitionedDatasetShards(rootDir, dataset, shardCount) {
   const shardDbs = [];
   for (let s = 0; s < shardCount; s += 1) {
@@ -293,44 +311,19 @@ function seedPartitionedDatasetShards(rootDir, dataset, shardCount) {
       'risk_points, flagged, payload_checksum, event_payload, byte_size) ' +
       'VALUES (?, ?, ?, ?, ?, ?, ?)',
   ));
-
-  const shardIndexForEntity = (entityId) => {
-    let hash = 2166136261;
-    const text = String(entityId || '');
-    for (let j = 0; j < text.length; j += 1) {
-      hash ^= text.charCodeAt(j);
-      hash = Math.imul(hash, 16777619) >>> 0;
-    }
-    return hash % shardCount;
-  };
-  for (let i = 0; i < tables.accountEvents.length; i += 1) {
-    const r = tables.accountEvents[i];
-    insertAccount[shardIndexForEntity(r.accountId)].run(
-      r.eventId, r.accountId, r.amountCents, r.riskPoints,
-      r.flagged, r.crossEntityAlert, r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
-    );
-  }
-  for (let i = 0; i < tables.merchantEvents.length; i += 1) {
-    const r = tables.merchantEvents[i];
-    insertMerchant[shardIndexForEntity(r.merchantId)].run(
-      r.eventId, r.merchantId, r.amountCents, r.riskPoints, r.chargebackFlag,
-      r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
-    );
-  }
-  for (let i = 0; i < tables.deviceEvents.length; i += 1) {
-    const r = tables.deviceEvents[i];
-    insertDevice[shardIndexForEntity(r.deviceId)].run(
-      r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
-      r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
-    );
-  }
-  for (let i = 0; i < tables.relatedAccountEvents.length; i += 1) {
-    const r = tables.relatedAccountEvents[i];
-    insertRelated[shardIndexForEntity(r.relatedAccountId)].run(
-      r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
-      r.payloadChecksum ?? 0, r.eventPayload ?? '', r.byteSize,
-    );
-  }
+  seedSingleTableToShards(insertAccount, tables.accountEvents, shardCount, (r) => r.accountId,
+    (r) => [r.eventId, r.accountId, r.amountCents, r.riskPoints,
+      r.flagged, r.crossEntityAlert, r.payloadChecksum || 0, r.eventPayload || '', r.byteSize]);
+  seedSingleTableToShards(insertMerchant, tables.merchantEvents, shardCount, (r) => r.merchantId,
+    (r) => [r.eventId, r.merchantId, r.amountCents, r.riskPoints, r.chargebackFlag,
+      r.payloadChecksum || 0, r.eventPayload || '', r.byteSize]);
+  seedSingleTableToShards(insertDevice, tables.deviceEvents, shardCount, (r) => r.deviceId,
+    (r) => [r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
+      r.payloadChecksum || 0, r.eventPayload || '', r.byteSize]);
+  seedSingleTableToShards(
+    insertRelated, tables.relatedAccountEvents, shardCount, (r) => r.relatedAccountId,
+    (r) => [r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
+      r.payloadChecksum || 0, r.eventPayload || '', r.byteSize]);
   return shardDbs;
 }
 
@@ -354,37 +347,14 @@ function sleepDelayMs(ms) {
   });
 }
 
-async function deployLagrangeServicePackageOverPgWire(
-  executeSql, extractRowsArray, compiled, serviceName, shouldPublishArtifact = true,
-) {
-  const pkg = compiled.packages[serviceName];
-  const manifest = pkg.records.manifest;
-  const manifestDigest = sha256Json(canonicalJson(manifest));
-  if (shouldPublishArtifact) {
-    const componentBytes = Buffer.from(compiled.componentBytes);
-    const payloadDigest = `sha256:${createHash(SHA256_ALGORITHM).update(componentBytes).digest(HEX_ENCODING)}`;
-    await executeWithProvisioningRetry(() => executeSql('PUBLISH SERVICE ARTIFACT $1', [JSON.stringify({
-      artifact_digest: compiled.artifactDigest,
-      bytes: componentBytes.toString('base64'),
-      manifest,
-      media_type: manifest.artifact?.media_type || 'application/wasm',
-      payload_digest: payloadDigest,
-      total_size: componentBytes.byteLength,
-    })]));
-  }
-  const installed = await executeWithProvisioningRetry(() => executeSql('INSTALL SERVICE $1', [JSON.stringify({
-    config: {},
-    idempotency_key: `scenario-b-install-${serviceName}`,
-    manifest,
-  })]));
-  const packageId = extractRowsArray(installed)[0]?.package_id ||
-    deriveTenantPackageId(manifest, 'default');
-  const activeBindings = pkg.records.bindings.filter((binding) =>
-    binding.source?.kind === 'request' ?
-      serviceName === 'account-risk' :
-      ALL_SCENARIO_B_CALL_BINDING_NAMES.includes(binding.name),
-  );
-  const activeBindingNames = new Set(activeBindings.map((b) => b.name));
+function isTransientProvisioningError(err) {
+  const errCode = String((err && err.code) || '');
+  const errMsg = String((err && err.message) || '');
+  return errCode === '55P03' || errCode === '57P03' || errCode === '40001' ||
+    errCode === '53300' || TRANSIENT_DDL_INSERT_RE.test(errMsg);
+}
+
+async function createServiceBindingsOverPgWire(executeSql, activeBindings, packageId) {
   for (const binding of activeBindings) {
     const baseBudgets = binding.budgets || {};
     const effectiveBudgets = {
@@ -402,45 +372,66 @@ async function deployLagrangeServicePackageOverPgWire(
       target: {...binding.target, package_id: packageId},
     })]), 60, 500, `create-binding:${binding.name}`);
   }
+}
+
+async function configureServiceAccessPoliciesOverPgWire(executeSql, pkg, activeBindings) {
+  const activeBindingNames = new Set(activeBindings.map((b) => b.name));
   const policied = new Set();
   for (const policy of pkg.records.accessPolicies) {
     if (!activeBindingNames.has(policy.binding_name)) continue;
     const filteredCalls = Array.isArray(policy.calls) ?
-      policy.calls.filter((c) => ALL_SCENARIO_B_CALL_BINDING_NAMES.includes(c.binding)) :
-      [];
-    await executeWithProvisioningRetry(
-      () => executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
-        ...policy,
-        calls: filteredCalls,
-      })]),
-      60,
-      500,
-      `configure-access:${policy.binding_name}`,
-    );
+      policy.calls.filter((c) => ALL_SCENARIO_B_CALL_BINDING_NAMES.includes(c.binding)) : [];
+    await executeWithProvisioningRetry(() => executeSql('CONFIGURE SERVICE ACCESS $1', [
+      JSON.stringify({...policy, calls: filteredCalls}),
+    ]), 60, 500, `configure-access:${policy.binding_name}`);
     policied.add(policy.binding_name);
   }
   for (const binding of activeBindings) {
-    if (binding.source?.kind === 'request' && !policied.has(binding.name)) {
-      await executeWithProvisioningRetry(() =>
-        executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
-          binding_name: binding.name,
-          calls: [],
-          schema_version: 2,
-          tables: [],
-        })]), 60, 500, `configure-request-access:${binding.name}`);
-    } else if (binding.source?.kind === 'call' && !policied.has(binding.name)) {
-      const allowedCalls = ALL_SCENARIO_B_CALL_BINDING_NAMES
-        .filter((b) => b !== binding.name)
-        .map((b) => ({binding: b}));
-      await executeWithProvisioningRetry(() =>
-        executeSql('CONFIGURE SERVICE ACCESS $1', [JSON.stringify({
-          binding_name: binding.name,
-          calls: allowedCalls,
-          schema_version: 2,
-          tables: [],
-        })]), 60, 500, `configure-call-access:${binding.name}`);
-    }
+    if (policied.has(binding.name)) continue;
+    const kind = binding.source && binding.source.kind;
+    if (kind !== 'request' && kind !== 'call') continue;
+    const calls = kind === 'request' ? [] : ALL_SCENARIO_B_CALL_BINDING_NAMES
+      .filter((b) => b !== binding.name)
+      .map((b) => ({binding: b}));
+    await executeWithProvisioningRetry(() => executeSql('CONFIGURE SERVICE ACCESS $1', [
+      JSON.stringify({binding_name: binding.name, calls, schema_version: 2, tables: []}),
+    ]), 60, 500, `configure-${kind}-access:${binding.name}`);
   }
+}
+
+async function deployLagrangeServicePackageOverPgWire(
+  executeSql, extractRowsArray, compiled, serviceName, shouldPublishArtifact = true,
+) {
+  const pkg = compiled.packages[serviceName];
+  const manifest = pkg.records.manifest;
+  const manifestDigest = sha256Json(canonicalJson(manifest));
+  if (shouldPublishArtifact) {
+    const componentBytes = Buffer.from(compiled.componentBytes);
+    const payloadDigest = `sha256:${createHash(SHA256_ALGORITHM).update(componentBytes).digest(HEX_ENCODING)}`;
+    await executeWithProvisioningRetry(() => executeSql('PUBLISH SERVICE ARTIFACT $1', [JSON.stringify({
+      artifact_digest: compiled.artifactDigest,
+      bytes: componentBytes.toString('base64'),
+      manifest,
+      media_type: (manifest.artifact && manifest.artifact.media_type) || 'application/wasm',
+      payload_digest: payloadDigest,
+      total_size: componentBytes.byteLength,
+    })]));
+  }
+  const installed = await executeWithProvisioningRetry(() => executeSql('INSTALL SERVICE $1', [JSON.stringify({
+    config: {},
+    idempotency_key: `scenario-b-install-${serviceName}`,
+    manifest,
+  })]));
+  const firstInstalled = extractRowsArray(installed)[0];
+  const packageId = (firstInstalled && firstInstalled.package_id) ||
+    deriveTenantPackageId(manifest, 'default');
+  const activeBindings = pkg.records.bindings.filter((binding) =>
+    binding.source && binding.source.kind === 'request' ?
+      serviceName === 'account-risk' :
+      ALL_SCENARIO_B_CALL_BINDING_NAMES.includes(binding.name),
+  );
+  await createServiceBindingsOverPgWire(executeSql, activeBindings, packageId);
+  await configureServiceAccessPoliciesOverPgWire(executeSql, pkg, activeBindings);
   return {artifactDigest: compiled.artifactDigest, manifestDigest, packageId, serviceName};
 }
 
@@ -466,6 +457,12 @@ const CALL_WARMUP_SPECS = Object.freeze([
   ['account-risk--call--evaluate-account', 'accountId'],
 ]);
 
+function isMissingTableError(err) {
+  const errCode = String((err && err.code) || '');
+  const errMsg = String((err && err.message) || '');
+  return errCode === '42P01' || /no such table|table.*not found|does not exist/iu.test(errMsg);
+}
+
 async function awaitScenarioBBindingPlacement(executeSql, extractRowsArray, httpClients) {
   const targetReplicas = 5 * Math.min(3, Math.max(1, httpClients.length));
   let lastError = null;
@@ -478,23 +475,14 @@ async function awaitScenarioBBindingPlacement(executeSql, extractRowsArray, http
         [],
       );
       const rows = extractRowsArray(res);
-      if (rows.length === 0 || rows[0]?.active_count === undefined) {
-        return;
-      }
+      if (rows.length === 0 || !rows[0] || rows[0].active_count === undefined) return;
       if (Number(rows[0].active_count) >= targetReplicas) {
         await sleepDelayMs(2000);
         return;
       }
     } catch (err) {
-      const errCode = String(err?.code || '');
-      const errMsg = String(err?.message || '');
-      if (errCode === '42P01' || /no such table|table.*not found|does not exist/iu.test(errMsg)) {
-        return;
-      }
-      const isTransient = errCode === '55P03' || errCode === '57P03' ||
-        errCode === '40001' || errCode === '53300' ||
-        TRANSIENT_DDL_INSERT_RE.test(errMsg);
-      if (!isTransient || attempt === 180) throw err;
+      if (isMissingTableError(err)) return;
+      if (!isTransientProvisioningError(err) || attempt === 180) throw err;
       lastError = err;
     }
     await sleepDelayMs(500);
@@ -513,7 +501,7 @@ async function prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpCl
       await executeWithProvisioningRetry(() => {
         callAttempt += 1;
         return executeSql('CALL BINDING $1', [JSON.stringify({
-          arguments: {[paramName]: `__prewarm_${k}__`},
+          arguments: {[paramName]: `__prewarm_${k}__`, investigationContext: ''},
           idempotency_key: `prewarm-${bindingName}-${k}-a${callAttempt}`,
           name: bindingName,
           schema_version: 2,
@@ -585,14 +573,8 @@ async function executeWithProvisioningRetry(fn, maxAttempts = 60, delayMs = 500,
     try {
       return await fn();
     } catch (err) {
-      const errCode = String(err?.code || '');
-      const isTransient = errCode === '55P03' || errCode === '57P03' ||
-        errCode === '40001' || errCode === '53300' ||
-        TRANSIENT_DDL_INSERT_RE.test(String(err?.message || ''));
-      if (!isTransient || attempt === maxAttempts) {
-        if (label && err && typeof err === 'object') {
-          err.message = `[${label}] ${err.message}`;
-        }
+      if (!isTransientProvisioningError(err) || attempt === maxAttempts) {
+        if (label && err && typeof err === 'object') err.message = `[${label}] ${err.message}`;
         throw err;
       }
       await sleepDelayMs(delayMs);
@@ -680,31 +662,33 @@ async function insertSingleRowIdempotently(executeSql, param, tableSql, vals) {
   await executeWithProvisioningRetry(() => executeSql(rowSql, vals));
 }
 
+function buildBatchedInsertQuery(batch, param, tableSql, toVals) {
+  let pIdx = 1;
+  const tuples = [];
+  const params = [];
+  for (let i = 0; i < batch.length; i += 1) {
+    const vals = toVals(batch[i]);
+    const pList = [];
+    for (let c = 0; c < vals.length; c += 1) {
+      pList.push(param(pIdx));
+      pIdx += 1;
+      params.push(vals[c]);
+    }
+    tuples.push(`(${pList.join(', ')})`);
+  }
+  return {batchSql: `${tableSql} VALUES ${tuples.join(', ')}`, params};
+}
+
 async function insertBatchedScenarioBRows(
   executeSql, param, tableSql, rows, toVals, onRow = null,
 ) {
   for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
     const batch = rows.slice(offset, offset + INSERT_BATCH_SIZE);
-    let pIdx = 1;
-    const tuples = [];
-    const params = [];
-    for (let i = 0; i < batch.length; i += 1) {
-      const vals = toVals(batch[i]);
-      const pList = [];
-      for (let c = 0; c < vals.length; c += 1) {
-        pList.push(param(pIdx));
-        pIdx += 1;
-        params.push(vals[c]);
-      }
-      tuples.push(`(${pList.join(', ')})`);
-    }
-    const batchSql = `${tableSql} VALUES ${tuples.join(', ')}`;
+    const {batchSql, params} = buildBatchedInsertQuery(batch, param, tableSql, toVals);
     try {
       await executeSql(batchSql, params);
     } catch (batchErr) {
-      const isTransient = String(batchErr?.code || '') === '55P03' ||
-        TRANSIENT_DDL_INSERT_RE.test(String(batchErr?.message || ''));
-      if (!isTransient) throw batchErr;
+      if (!isTransientProvisioningError(batchErr)) throw batchErr;
       await sleepDelayMs(500);
       for (let i = 0; i < batch.length; i += 1) {
         await insertSingleRowIdempotently(executeSql, param, tableSql, toVals(batch[i]));
