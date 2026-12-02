@@ -676,7 +676,6 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
 }
 export {
   evaluateScenarioBDynamicInvestigationOracle,
-  evaluateScenarioBV3RequestOracle,
   verifyScenarioBDynamicInvestigationResult,
 };
 function percentile(sortedNums, p) {
@@ -917,37 +916,20 @@ function resolveChunkSqlTable(chunk) {
   throw new Error(`Unsupported Scenario B streaming chunk table: ${chunk?.tableName}`);
 }
 
-function resolveStreamingDdlList(engine, options) {
-  if (options.partitionPolicies || options.engine) {
-    return buildScenarioBDdlStatements({
-      engine,
-      includeCitusDistributedFunction: false,
-      includeV2PlpgsqlFunction: false,
-      partitionPolicies: options.partitionPolicies || null,
-    });
-  }
-  return SCENARIO_B_DDL_STATEMENTS;
-}
-
-function shouldApplyLegacyCitusDistribution(options) {
-  return !options.partitionPolicies && !options.engine &&
-    options.config?.engineFamily === 'citus';
-}
-
 async function applyStreamingDdlStatements(executeSql, options) {
   if (options.installDdl === false) return;
   const engine = options.engine || options.config?.engineFamily || 'postgresql';
-  const ddlStatements = resolveStreamingDdlList(engine, options);
+  const ddlStatements = buildScenarioBDdlStatements({
+    engine,
+    includeCitusDistributedFunction: false,
+    includeV2PlpgsqlFunction: false,
+    partitionPolicies: options.partitionPolicies || null,
+  });
   const runner = engine === 'lagrange' ?
     (ddl) => ensureLagrangeScenarioBTable(executeSql, ddl) :
     (ddl) => executeSql(ddl, []);
   for (let i = 0; i < ddlStatements.length; i += 1) {
     await runner(ddlStatements[i]);
-  }
-  if (shouldApplyLegacyCitusDistribution(options)) {
-    for (const stmt of SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS) {
-      await executeSql(stmt, []);
-    }
   }
 }
 
@@ -1055,7 +1037,7 @@ export async function populateScenarioBSqlTablesStreaming(
     observedProfileId: options.profileId || null,
     onChunkLoaded: typeof options.onChunkLoaded === 'function' ? options.onChunkLoaded : null,
     onEventInserted: typeof options.onEventInserted === 'function' ? options.onEventInserted : null,
-    param: (idx) => (options.dialect === 'mysql' ? '?' : `$${idx}`),
+    param: (idx) => (options.dialect === 'mysql' || options.dialect === 'sqlite' ? '?' : `$${idx}`),
     tableLogicalBytes,
     tableRowCounts,
     totalLoadedLogicalBytes: 0,
@@ -1077,21 +1059,76 @@ export async function populateScenarioBSqlTablesStreaming(
   });
 }
 
-function buildKeysetReadbackQuery(spec, dialect, pageSize, lastPk) {
-  const colList = arrayMap(spec.columns, ([col]) => col).join(', ');
-  if (lastPk === null) {
+function formatOrderByClause(pkCols, isPg) {
+  const suffix = isPg ? ' COLLATE "C" ASC' : ' ASC';
+  return arrayMap(pkCols, (col) => `${col}${suffix}`).join(', ');
+}
+
+function buildPgKeysetWhere(pkCols, lastCursor) {
+  if (pkCols.length === 1) {
     return {
-      params: [],
-      sql: `SELECT ${colList} FROM ${spec.sqlTable} ORDER BY ${spec.pkCol} ASC LIMIT ${pageSize}`,
+      params: [lastCursor[0]],
+      whereSql: `${pkCols[0]} COLLATE "C" > $1 COLLATE "C"`,
     };
   }
-  const placeholder = dialect === 'mysql' ? '?' : '$1';
   return {
-    params: [lastPk],
+    params: [lastCursor[0], lastCursor[1]],
+    whereSql:
+      `(${pkCols[0]} COLLATE "C", ${pkCols[1]} COLLATE "C") > ` +
+      '($1 COLLATE "C", $2 COLLATE "C")',
+  };
+}
+
+function buildBinaryKeysetWhere(pkCols, dialect, lastCursor) {
+  const isPositional = dialect === 'lagrange';
+  if (pkCols.length === 1) {
+    return {
+      params: [lastCursor[0]],
+      whereSql: `${pkCols[0]} > ${isPositional ? '$1' : '?'}`,
+    };
+  }
+  const p1 = isPositional ? '$1' : '?';
+  const p2 = isPositional ? '$2' : '?';
+  const p3 = isPositional ? '$3' : '?';
+  return {
+    params: [lastCursor[0], lastCursor[0], lastCursor[1]],
+    whereSql: `(${pkCols[0]} > ${p1}) OR (${pkCols[0]} = ${p2} AND ${pkCols[1]} > ${p3})`,
+  };
+}
+
+function buildKeysetReadbackQuery(spec, dialect, pageSize, lastCursor) {
+  const colList = arrayMap(spec.columns, ([col]) => col).join(', ');
+  const isPg = dialect === 'pg';
+  const pkCols = spec.pkCols || [spec.pkCol];
+  const orderBy = formatOrderByClause(pkCols, isPg);
+  if (lastCursor === null) {
+    return {
+      params: [],
+      sql: `SELECT ${colList} FROM ${spec.sqlTable} ORDER BY ${orderBy} LIMIT ${pageSize}`,
+    };
+  }
+  const predicate = isPg ?
+    buildPgKeysetWhere(pkCols, lastCursor) :
+    buildBinaryKeysetWhere(pkCols, dialect, lastCursor);
+  return {
+    params: predicate.params,
     sql:
       `SELECT ${colList} FROM ${spec.sqlTable} ` +
-      `WHERE ${spec.pkCol} > ${placeholder} ORDER BY ${spec.pkCol} ASC LIMIT ${pageSize}`,
+      `WHERE ${predicate.whereSql} ORDER BY ${orderBy} LIMIT ${pageSize}`,
   };
+}
+
+function compareCursorAsc(left, right) {
+  for (let i = 0; i < left.length; i += 1) {
+    const diff = compareAsc(left[i], right[i]);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function extractRowCursor(normalizedRow, spec) {
+  const pkCols = spec.pkCols || [spec.pkCol];
+  return arrayMap(pkCols, (col) => normalizedRow[col]);
 }
 
 function checkEventRowChecksum(spec, normalizedRow, corruptedRowsSample) {
@@ -1109,11 +1146,12 @@ function checkEventRowChecksum(spec, normalizedRow, corruptedRowsSample) {
   return false;
 }
 
-function assertAscendingKeysetPk(sqlTable, lastPk, pkVal) {
-  if (lastPk !== null && compareAsc(lastPk, pkVal) >= 0) {
+function assertAscendingKeysetCursor(sqlTable, lastCursor, cursor) {
+  if (lastCursor !== null && compareCursorAsc(lastCursor, cursor) >= 0) {
     throw createTypedError(
       'SCENARIO_B_STREAMING_READBACK_ORDER_VIOLATION',
-      `Non-ascending keyset pagination on ${sqlTable}: "${lastPk}" -> "${pkVal}"`,
+      `Non-ascending keyset pagination on ${sqlTable}: ` +
+        `"${lastCursor.join('|')}" -> "${cursor.join('|')}"`,
     );
   }
 }
@@ -1121,15 +1159,15 @@ function assertAscendingKeysetPk(sqlTable, lastPk, pkVal) {
 function processStreamingReadbackPage(rows, spec, state, verifyRowChecksums) {
   for (let i = 0; i < rows.length; i += 1) {
     const norm = normalizeRowForStreamingDigest(rows[i], spec, false);
-    const pkVal = norm[spec.pkCol];
-    assertAscendingKeysetPk(spec.sqlTable, state.lastPk, pkVal);
+    const cursor = extractRowCursor(norm, spec);
+    assertAscendingKeysetCursor(spec.sqlTable, state.lastCursor, cursor);
     if (verifyRowChecksums && !checkEventRowChecksum(spec, norm, state.corruptedRowsSample)) {
       state.corruptedRowCount += 1;
     }
     state.hasher.update(`${JSON.stringify(norm)}\n`);
     state.rowCount += 1;
     state.logicalBytes += spec.isEventTable ? Number(norm.byte_size || 64) : 64;
-    state.lastPk = pkVal;
+    state.lastCursor = cursor;
   }
 }
 
@@ -1139,14 +1177,14 @@ async function scanSingleTableStreaming(executeSql, spec, options) {
     corruptedRowCount: 0,
     corruptedRowsSample: [],
     hasher: createHash('sha256'),
-    lastPk: null,
+    lastCursor: null,
     logicalBytes: 0,
     pagesRead: 0,
     rowCount: 0,
   };
 
   for (;;) {
-    const query = buildKeysetReadbackQuery(spec, dialect, pageSize, state.lastPk);
+    const query = buildKeysetReadbackQuery(spec, dialect, pageSize, state.lastCursor);
     const rows = extractRowsArray(await executeSql(query.sql, query.params));
     if (rows.length === 0) break;
     state.pagesRead += 1;

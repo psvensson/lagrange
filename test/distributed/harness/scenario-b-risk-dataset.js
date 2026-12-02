@@ -11,11 +11,9 @@ import {
   createStreamingScenarioBV3Dataset,
   generateScenarioBV2RiskDataset,
   getScenarioBV2ProfileConfig,
-  getScenarioBV3ProfileConfig,
   isScenarioBV2ProfileId,
   isScenarioBV3ProfileId,
   resolveV2CandidateAccounts,
-  streamScenarioBProfileTables,
 } from './scenario-b-dynamic-investigation-dataset.js';
 
 const stringTrim = Function.call.bind(String.prototype.trim);
@@ -447,9 +445,9 @@ function generateScenarioBRiskDataset(options = {}) {
   });
 }
 
-function resolveCandidateAccounts(dataset, rawShape) {
+function resolveCandidateAccounts(dataset, rawShape, desiredCount) {
   if (dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION) {
-    return resolveV2CandidateAccounts(dataset, rawShape);
+    return resolveV2CandidateAccounts(dataset, rawShape, desiredCount);
   }
   if (!rawShape || rawShape === 'aggregate-mix' || rawShape === 'main' || rawShape === 'smoke') {
     return dataset.tables.accounts;
@@ -688,7 +686,9 @@ function buildScenarioBWorkloadPlan(options = {}) {
   const rawShape = typeof options.targetGraphShape === 'string' ?
     stringTrim(options.targetGraphShape) : '';
 
-  const candidateAccounts = resolveCandidateAccounts(dataset, rawShape);
+  const candidateAccounts = resolveCandidateAccounts(
+    dataset, rawShape, Math.max(requestCount, warmupCount),
+  );
   const {requests, productRequests, harnessExpectations} = buildPlanRequests(
     candidateAccounts, requestCount, workers, dataset,
   );
@@ -731,7 +731,6 @@ export {
   SCENARIO_B_V2_GRAPH_SHAPE_LADDER,
   SCENARIO_B_V2_INVESTIGATION_PROFILE,
   SCENARIO_B_V2_WORKLOAD_MANIFEST,
-  SCENARIO_B_V3_REALIZED_PROFILE,
   SCENARIO_B_WORKLOAD_VERSION,
   assertScenarioBProductRequestClean,
   buildScenarioBWorkloadPlan,
@@ -739,9 +738,7 @@ export {
   createStreamingScenarioBV3Dataset,
   generateScenarioBRiskDataset,
   getScenarioBProfileConfig,
-  getScenarioBV3ProfileConfig,
   isScenarioBV2ProfileId,
   isScenarioBV3ProfileId,
-  streamScenarioBProfileTables,
   toScenarioBProductRequestPayload,
 };

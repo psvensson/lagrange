@@ -33,6 +33,7 @@ import {
   getScenarioBV2ProfileConfig,
   getScenarioBV3ProfileConfig,
   isScenarioBV3ProfileId,
+  resolveV2EffectiveConfig,
   streamScenarioBProfileTables,
 } from '../scenario-b-dynamic-investigation-dataset.js';
 import {
@@ -64,7 +65,9 @@ import {
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
 const arraySome = Function.call.bind(Array.prototype.some);
+const arraySort = Function.call.bind(Array.prototype.sort);
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
 const stringIncludes = Function.call.bind(String.prototype.includes);
 const stringSlice = Function.call.bind(String.prototype.slice);
@@ -226,8 +229,8 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
         executeSql,
         scaledLab.streamTables({chunkRowBound: 64}),
         {
-          dialect: 'mysql',
-          engine: 'postgresql',
+          dialect: 'sqlite',
+          engine: 'sqlite',
           installDdl: true,
           installV2ServerProcedure: false,
           profileId: scaledLab.profileId,
@@ -238,10 +241,22 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
       assert.equal(loadSummary.datasetDigest, expectedVerification.datasetDigest);
       assert.deepEqual(loadSummary.tableDigests, expectedVerification.tableDigests);
 
+      const capturedReadbackSql = [];
+      const observedEventIds = [];
+      const spyingExecuteSql = async (sql, params) => {
+        capturedReadbackSql.push({params, sql});
+        const res = await executeSql(sql, params);
+        if (stringIncludes(sql, 'FROM account_events')) {
+          for (let i = 0; i < res.rows.length; i += 1) {
+            observedEventIds.push(res.rows[i].event_id);
+          }
+        }
+        return res;
+      };
       const verified = await verifyObservedDatasetSnapshotStreaming(
-        executeSql,
+        spyingExecuteSql,
         expectedVerification,
-        {dialect: 'mysql', pageSize: 128},
+        {dialect: 'sqlite', pageSize: 128},
       );
       assert.equal(verified.status, OLTP_DATASET_VERIFICATION_STATUS.VERIFIED);
       assert.equal(verified.method, 'scenario-b-streaming-keyset-incremental-sha256');
@@ -251,6 +266,88 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
       assert.deepEqual(verified.observedTableRowCounts, expectedVerification.tableRowCounts);
       assert.equal(verified.corruptedRowCount, 0);
       assert.ok(verified.pagesReadByTable.account_events >= 10);
+
+      // Verify composite PK keyset pagination and exact ASCII/'C' ordering
+      const compositeEventQueries = arrayFilter(
+        capturedReadbackSql,
+        (q) => stringIncludes(q.sql, 'FROM account_events WHERE '),
+      );
+      assert.ok(compositeEventQueries.length >= 9);
+      assert.ok(
+        stringIncludes(
+          compositeEventQueries[0].sql,
+          '(account_id > ?) OR (account_id = ? AND event_id > ?) ' +
+            'ORDER BY account_id ASC, event_id ASC',
+        ),
+      );
+      const posAe11 = arrayIndexOf(observedEventIds, 'ae-1-1');
+      const posAe110 = arrayIndexOf(observedEventIds, 'ae-1-10');
+      const posAe12 = arrayIndexOf(observedEventIds, 'ae-1-2');
+      const posAe101 = arrayIndexOf(observedEventIds, 'ae-10-1');
+      const posAe21 = arrayIndexOf(observedEventIds, 'ae-2-1');
+      assert.ok(posAe11 >= 0 && posAe11 < posAe110 && posAe110 < posAe12);
+      assert.ok(posAe12 < posAe101 && posAe101 < posAe21);
+
+      // Verify PG COLLATE "C" and Lagrange composite keyset SQL syntax
+      const pgCapturedSql = [];
+      await verifyObservedDatasetSnapshotStreaming(
+        async (sql, params) => {
+          pgCapturedSql.push({params, sql});
+          if (stringIncludes(sql, 'FROM account_events') && params.length === 0) {
+            return {
+              rows: [{
+                account_id: 'acc-1', amount_cents: 1000, byte_size: 128, cross_entity_alert: 0,
+                event_id: 'ae-1-1', event_payload: 'v2|ts=1|links=none|x', flagged: 0,
+                payload_checksum: computeV2PayloadChecksumBps('v2|ts=1|links=none|x'),
+                risk_points: 10,
+              }],
+            };
+          }
+          return {rows: []};
+        },
+        expectedVerification,
+        {dialect: 'pg', pageSize: 1},
+      );
+      assert.ok(
+        arraySome(
+          pgCapturedSql,
+          (q) => stringIncludes(
+            q.sql,
+            'WHERE (account_id COLLATE "C", event_id COLLATE "C") > ' +
+              '($1 COLLATE "C", $2 COLLATE "C") ' +
+              'ORDER BY account_id COLLATE "C" ASC, event_id COLLATE "C" ASC',
+          ),
+        ),
+      );
+
+      const lagrangeCapturedSql = [];
+      await verifyObservedDatasetSnapshotStreaming(
+        async (sql, params) => {
+          lagrangeCapturedSql.push({params, sql});
+          if (stringIncludes(sql, 'FROM account_events') && params.length === 0) {
+            return {
+              rows: [{
+                account_id: 'acc-1', amount_cents: 1000, byte_size: 128, cross_entity_alert: 0,
+                event_id: 'ae-1-1', event_payload: 'v2|ts=1|links=none|x', flagged: 0,
+                payload_checksum: computeV2PayloadChecksumBps('v2|ts=1|links=none|x'),
+                risk_points: 10,
+              }],
+            };
+          }
+          return {rows: []};
+        },
+        expectedVerification,
+        {dialect: 'lagrange', pageSize: 1},
+      );
+      const lagrangeCompositeSql = arrayFilter(
+        lagrangeCapturedSql,
+        (q) => stringIncludes(q.sql, 'FROM account_events WHERE '),
+      );
+      assert.equal(lagrangeCompositeSql.length, 1);
+      const parsedComposite = new SQLParser(
+        lagrangeCompositeSql[0].sql, {dialect: 'postgresql'},
+      ).parse();
+      assert.equal(parsedComposite.type, AST_TYPE.SELECT);
 
       db.prepare(
         'UPDATE account_events SET event_payload = event_payload || \'Z\' WHERE event_id = ?',
@@ -322,7 +419,13 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
       await populateScenarioBSqlTablesStreaming(
         executeSql,
         streamingLab.streamTables({chunkRowBound: 128}),
-        {dialect: 'mysql', installDdl: true, installV2ServerProcedure: false, seed: V2_SEED},
+        {
+          dialect: 'sqlite',
+          engine: 'sqlite',
+          installDdl: true,
+          installV2ServerProcedure: false,
+          seed: V2_SEED,
+        },
       );
 
       for (const req of plan.productRequests) {
@@ -362,6 +465,40 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
       for (const shape of SCENARIO_B_V2_GRAPH_SHAPE_LADDER) {
         assert.equal(observedShapes.has(shape), true, `Missing graph shape ${shape}`);
       }
+
+      // Regression: budget-pruned entity (`maxTotalChildCalls: 3` on `acc-8`) must NEVER be queried
+      const prunedBudgetProfile = {
+        ...streamingLab.profileConfig,
+        maxTotalChildCalls: 3,
+      };
+      const prunedReq = {
+        accountId: 'acc-8',
+        amountCents: 2100,
+        profileId: 'b0-lab-partitioned-v3',
+        requestId: 'req-budget-pruned-acc-8',
+        workloadVersion: 'scenario-b-dynamic-investigation-v2',
+      };
+      const expectedPrunedOracle = evaluateScenarioBV3RequestOracle(
+        prunedBudgetProfile, prunedReq, {seed: V2_SEED},
+      );
+      assert.equal(expectedPrunedOracle.visitedStageCount, 4);
+      assert.ok(expectedPrunedOracle.budgetPrunedCount >= 1);
+      // Delete unvisited budget-pruned merchant (`mer-9` and depth-3 linked merchants)
+      db.prepare('DELETE FROM merchant_events WHERE merchant_id IN (?, ?, ?)').run(
+        'mer-9', 'mer-17', 'mer-25',
+      );
+      const batchedPruned = await executeBatchedLevelDynamicInvestigation({
+        dialect: 'mysql',
+        executeSql,
+        extractRowsArray,
+        profileConfig: prunedBudgetProfile,
+        request: prunedReq,
+      });
+      assert.equal(JSON.stringify(batchedPruned.decision), JSON.stringify(expectedPrunedOracle));
+      assert.equal(
+        batchedPruned.decision.budgetPrunedCount,
+        expectedPrunedOracle.budgetPrunedCount,
+      );
     } finally {
       db.close();
     }
@@ -370,6 +507,32 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
       profileId: 'b1-primary-v3',
       seed: V2_SEED,
     });
+    // Full-keyspace strided candidate distribution across all 16 account_events partitions
+    const widePlan = buildScenarioBWorkloadPlan({dataset: b1Stream, requestCount: 1024});
+    assert.equal(widePlan.productRequests.length, 1024);
+    const allLexAccountIds = [];
+    for (let idNum = 1; idNum <= 16384; idNum += 1) allLexAccountIds.push(`acc-${idNum}`);
+    arraySort(allLexAccountIds);
+    const lexRankByAccountId = new Map();
+    for (let rank = 0; rank < allLexAccountIds.length; rank += 1) {
+      lexRankByAccountId.set(allLexAccountIds[rank], rank);
+    }
+    const partitionHits = new Array(16).fill(0);
+    const uniquePlanAccounts = new Set();
+    for (let i = 0; i < widePlan.productRequests.length; i += 1) {
+      const aid = widePlan.productRequests[i].accountId;
+      uniquePlanAccounts.add(aid);
+      const partIdx = Math.floor(lexRankByAccountId.get(aid) / 1024);
+      partitionHits[partIdx] += 1;
+    }
+    assert.equal(uniquePlanAccounts.size, 1024);
+    const minPartHits = Math.min(...partitionHits);
+    const maxPartHits = Math.max(...partitionHits);
+    assert.ok(minPartHits >= 40, `Expected balanced roots across all 16 partitions, got min=${minPartHits}`);
+    assert.ok(
+      maxPartHits / minPartHits <= 2.0,
+      `Expected max/min partition skew <= 2.0, got ${maxPartHits}/${minPartHits}`,
+    );
     const highEntityReq = {
       accountId: 'acc-16384',
       amountCents: 2400,
@@ -434,10 +597,12 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
     assert.equal(tidbCreates.length, 8);
     for (const stmt of tidbCreates) {
       assert.ok(stringIncludes(stmt, 'NONCLUSTERED'), `Expected NONCLUSTERED PK in ${stmt}`);
+      assert.ok(stringIncludes(stmt, 'COLLATE = utf8mb4_bin'), `Expected binary collation in ${stmt}`);
       assert.ok(stringIncludes(stmt, 'SHARD_ROW_ID_BITS = '), `Expected SHARD_ROW_ID_BITS in ${stmt}`);
       assert.ok(stringIncludes(stmt, 'PRE_SPLIT_REGIONS = '), `Expected PRE_SPLIT_REGIONS in ${stmt}`);
     }
     const tidbIndexes = arrayFilter(tidbDdl, (s) => stringStartsWith(s, 'CREATE INDEX'));
+    assert.equal(tidbIndexes.length, 4);
     assert.equal(tidbIndexes.length, SCENARIO_B_EVENT_COMPOSITE_INDEX_DDL.tidb.length);
 
     const batchedQuery = buildScenarioBBatchedStageRowsQuery({
@@ -466,14 +631,38 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
       engine: 'postgresql',
       partitionPolicies: b1Cfg.partitionPolicies,
     });
+    const pgCreates = arrayFilter(pgDdl, (s) => stringStartsWith(s, 'CREATE TABLE'));
+    for (const stmt of pgCreates) {
+      assert.ok(stringIncludes(stmt, 'COLLATE "C"'), `Expected COLLATE "C" in PG DDL: ${stmt}`);
+    }
     const pgIndexes = arrayFilter(pgDdl, (s) => stringStartsWith(s, 'CREATE INDEX IF NOT EXISTS'));
-    assert.equal(pgIndexes.length, 8);
+    assert.equal(pgIndexes.length, 4);
     assert.equal(pgDdl[pgDdl.length - 1], SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL);
     assert.ok(
       stringIncludes(
         SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL,
         'CREATE OR REPLACE FUNCTION scenario_b_v2_evaluate_risk_decision(',
       ),
+    );
+    assert.ok(
+      stringIncludes(
+        SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL,
+        'get_byte(v_bytes, v_i)',
+      ),
+    );
+    assert.equal(
+      stringIncludes(SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL, 'ascii(substr('),
+      false,
+    );
+    assert.equal(
+      stringIncludes(SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL, 'UNION ALL'),
+      false,
+    );
+    assert.ok(
+      stringIncludes(SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL, 'ORDER BY ord'),
+    );
+    assert.ok(
+      stringIncludes(SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL, 'eid COLLATE "C" ASC'),
     );
     assert.ok(
       stringIncludes(
@@ -541,5 +730,21 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
     for (const stmt of SCENARIO_B_DDL_STATEMENTS) {
       assert.equal(stringIncludes(stmt, 'split_storage_threshold'), false);
     }
+
+    // Fail-closed negative controls: unknown/typo profileId must throw (zero silent fallback)
+    assert.throws(
+      () => resolveV2EffectiveConfig('b1-primry-typo'),
+      /Unsupported Scenario B v2\/v3 profileId/u,
+    );
+    assert.throws(
+      () => generateScenarioBV2RiskDataset({profileId: 'nonexistent-profile-v3'}),
+      /Unsupported Scenario B v2\/v3 profileId/u,
+    );
+    assert.throws(
+      () => createStreamingScenarioBV3Dataset({profileId: 'b1-primary-v99'}),
+      /Unsupported Scenario B v2\/v3 profileId/u,
+    );
+    const b0Stream = createStreamingScenarioBV3Dataset({profileId: 'b0-smoke', seed: V2_SEED});
+    assert.equal(b0Stream.profileFormat, 'v2');
   });
 });

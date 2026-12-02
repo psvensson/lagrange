@@ -10,6 +10,7 @@ import {
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const stringPadStart = Function.call.bind(String.prototype.padStart);
 const stringSlice = Function.call.bind(String.prototype.slice);
@@ -102,149 +103,73 @@ function buildTablePartitionPolicy(tableName, expectedRowCount, bytesPerRow, tar
   const tidbPreSplitRegions = Math.min(10, Math.max(1, Math.ceil(Math.log2(targetPartitions))));
   const tidbShardRowIdBits = Math.min(15, Math.max(4, tidbPreSplitRegions + 1));
   return objectFreeze({
-    expectedLogicalBytes,
-    expectedRowCount,
-    mergeHysteresisBytes,
-    settledLogicalBytesPerPartition,
-    splitStorageThresholdBytes,
-    tableName,
-    targetPartitions,
-    tidbPreSplitRegions,
-    tidbShardRowIdBits,
+    expectedLogicalBytes, expectedRowCount, mergeHysteresisBytes,
+    settledLogicalBytesPerPartition, splitStorageThresholdBytes,
+    tableName, targetPartitions, tidbPreSplitRegions, tidbShardRowIdBits,
   });
 }
 
-function buildV3PartitionPolicies({
-  entityCount,
-  eventsPerAccount,
-  eventsPerDevice,
-  eventsPerMerchant,
-  eventsPerRelatedAccount,
-  logicalBytesPerEventRow,
-  targetPartitionsByTable,
-}) {
+function buildV3PartitionPolicies(spec) {
+  const {entityCount, logicalBytesPerEventRow: eb, targetPartitionsByTable: tp} = spec;
   return objectFreeze({
-    accounts: buildTablePartitionPolicy(
-      'accounts', entityCount, ENTITY_ROW_LOGICAL_BYTES, targetPartitionsByTable.accounts,
-    ),
+    accounts: buildTablePartitionPolicy('accounts', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.accounts),
     account_events: buildTablePartitionPolicy(
-      'account_events',
-      entityCount * eventsPerAccount,
-      logicalBytesPerEventRow,
-      targetPartitionsByTable.account_events,
+      'account_events', entityCount * spec.eventsPerAccount, eb, tp.account_events,
     ),
-    merchants: buildTablePartitionPolicy(
-      'merchants', entityCount, ENTITY_ROW_LOGICAL_BYTES, targetPartitionsByTable.merchants,
-    ),
+    merchants: buildTablePartitionPolicy('merchants', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.merchants),
     merchant_events: buildTablePartitionPolicy(
-      'merchant_events',
-      entityCount * eventsPerMerchant,
-      logicalBytesPerEventRow,
-      targetPartitionsByTable.merchant_events,
+      'merchant_events', entityCount * spec.eventsPerMerchant, eb, tp.merchant_events,
     ),
-    devices: buildTablePartitionPolicy(
-      'devices', entityCount, ENTITY_ROW_LOGICAL_BYTES, targetPartitionsByTable.devices,
-    ),
+    devices: buildTablePartitionPolicy('devices', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.devices),
     device_events: buildTablePartitionPolicy(
-      'device_events',
-      entityCount * eventsPerDevice,
-      logicalBytesPerEventRow,
-      targetPartitionsByTable.device_events,
+      'device_events', entityCount * spec.eventsPerDevice, eb, tp.device_events,
     ),
     related_accounts: buildTablePartitionPolicy(
-      'related_accounts',
-      entityCount,
-      ENTITY_ROW_LOGICAL_BYTES,
-      targetPartitionsByTable.related_accounts,
+      'related_accounts', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.related_accounts,
     ),
     related_account_events: buildTablePartitionPolicy(
-      'related_account_events',
-      entityCount * eventsPerRelatedAccount,
-      logicalBytesPerEventRow,
-      targetPartitionsByTable.related_account_events,
+      'related_account_events', entityCount * spec.eventsPerRelatedAccount, eb, tp.related_account_events,
     ),
   });
 }
 
 function createFrozenV3Profile(spec) {
-  const logicalBytesPerEventRow = spec.payloadBytesPerEventRow + 64;
   const partitionPolicies = buildV3PartitionPolicies({
-    entityCount: spec.entityCount,
-    eventsPerAccount: spec.eventsPerAccount,
-    eventsPerDevice: spec.eventsPerDevice,
-    eventsPerMerchant: spec.eventsPerMerchant,
-    eventsPerRelatedAccount: spec.eventsPerRelatedAccount,
-    logicalBytesPerEventRow,
-    targetPartitionsByTable: spec.targetPartitionsByTable,
+    ...spec,
+    logicalBytesPerEventRow: spec.payloadBytesPerEventRow + 64,
   });
   return objectFreeze({
     ...createFrozenV2Profile(spec),
     isPrimaryB1Profile: Boolean(spec.isPrimaryB1Profile),
-    partitionPolicies,
-    profileFormat: 'v3',
-    profileRole: spec.profileRole,
+    partitionPolicies, profileFormat: 'v3', profileRole: spec.profileRole,
   });
 }
 
 const V3_PROFILES = objectFreeze({
   [SCENARIO_B_V3_REALIZED_PROFILE.B0_LAB_PARTITIONED_V3]: createFrozenV3Profile({
-    profileId: 'b0-lab-partitioned-v3',
-    profileRole: 'lab-diagnostic-partitioned',
-    isPrimaryB1Profile: false,
-    applicationPartitions: 16,
-    targetClusterNodeCount: 3,
-    entityCount: 1024,
-    eventsPerAccount: 24,
-    eventsPerMerchant: 20,
-    eventsPerDevice: 16,
-    eventsPerRelatedAccount: 12,
-    payloadBytesPerEventRow: 576,
-    maxInvestigationDepth: 3,
-    maxChildCallsPerStage: 4,
-    maxTotalChildCalls: 12,
-    minPartitions: 4,
-    maxPartitions: 16,
-    targetLogicalDatasetBytes: 47448064,
+    profileId: 'b0-lab-partitioned-v3', profileRole: 'lab-diagnostic-partitioned',
+    isPrimaryB1Profile: false, applicationPartitions: 16, targetClusterNodeCount: 3,
+    entityCount: 1024, eventsPerAccount: 24, eventsPerMerchant: 20,
+    eventsPerDevice: 16, eventsPerRelatedAccount: 12, payloadBytesPerEventRow: 576,
+    maxInvestigationDepth: 3, maxChildCallsPerStage: 4, maxTotalChildCalls: 12,
+    minPartitions: 4, maxPartitions: 16, targetLogicalDatasetBytes: 47448064,
     hotEntitySkewRatioBps: 7500,
     targetPartitionsByTable: objectFreeze({
-      accounts: 2,
-      account_events: 2,
-      merchants: 2,
-      merchant_events: 2,
-      devices: 2,
-      device_events: 2,
-      related_accounts: 2,
-      related_account_events: 2,
+      accounts: 2, account_events: 2, merchants: 2, merchant_events: 2,
+      devices: 2, device_events: 2, related_accounts: 2, related_account_events: 2,
     }),
   }),
   [SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3]: createFrozenV3Profile({
-    profileId: 'b1-primary-v3',
-    profileRole: 'primary-b1-realized',
-    isPrimaryB1Profile: true,
-    applicationPartitions: 48,
-    targetClusterNodeCount: 7,
-    entityCount: 16384,
-    eventsPerAccount: 24,
-    eventsPerMerchant: 20,
-    eventsPerDevice: 16,
-    eventsPerRelatedAccount: 12,
-    payloadBytesPerEventRow: 848,
-    maxInvestigationDepth: 3,
-    maxChildCallsPerStage: 4,
-    maxTotalChildCalls: 12,
-    minPartitions: 8,
-    maxPartitions: 32,
-    targetLogicalDatasetBytes: 1073741824,
+    profileId: 'b1-primary-v3', profileRole: 'primary-b1-realized',
+    isPrimaryB1Profile: true, applicationPartitions: 48, targetClusterNodeCount: 7,
+    entityCount: 16384, eventsPerAccount: 24, eventsPerMerchant: 20,
+    eventsPerDevice: 16, eventsPerRelatedAccount: 12, payloadBytesPerEventRow: 848,
+    maxInvestigationDepth: 3, maxChildCallsPerStage: 4, maxTotalChildCalls: 12,
+    minPartitions: 8, maxPartitions: 32, targetLogicalDatasetBytes: 1073741824,
     hotEntitySkewRatioBps: 8000,
     targetPartitionsByTable: objectFreeze({
-      accounts: 2,
-      account_events: 16,
-      merchants: 2,
-      merchant_events: 8,
-      devices: 2,
-      device_events: 8,
-      related_accounts: 2,
-      related_account_events: 8,
+      accounts: 2, account_events: 16, merchants: 2, merchant_events: 8,
+      devices: 2, device_events: 8, related_accounts: 2, related_account_events: 8,
     }),
   }),
 });
@@ -803,11 +728,22 @@ function rebuildPartitionPoliciesIfV3(base, effective) {
   };
 }
 
+function resolveBaseV2Profile(profileId) {
+  if (typeof profileId === 'object' && profileId !== null) {
+    return profileId;
+  }
+  if (profileId === undefined || profileId === null || profileId === '') {
+    return V2_PROFILES[SCENARIO_B_V2_INVESTIGATION_PROFILE.B0_SMOKE];
+  }
+  const found = getScenarioBV2ProfileConfig(profileId);
+  if (!found) {
+    throw new Error(`Unsupported Scenario B v2/v3 profileId: ${profileId}`);
+  }
+  return found;
+}
+
 function resolveV2EffectiveConfig(profileId, options = {}) {
-  const base = (typeof profileId === 'object' && profileId !== null) ?
-    profileId :
-    (getScenarioBV2ProfileConfig(profileId) ||
-      V2_PROFILES[SCENARIO_B_V2_INVESTIGATION_PROFILE.B0_SMOKE]);
+  const base = resolveBaseV2Profile(profileId);
   const intOpt = (val, fb, min = 1) => (Number.isInteger(val) && val >= min ? val : fb);
   const payloadBytesPerEventRow = intOpt(
     options.payloadBytesPerEventRow, base.payloadBytesPerEventRow, 64,
@@ -951,14 +887,16 @@ const STREAMING_COMMON_EVENT_COLS = [
 
 const STREAMING_TABLE_READBACK_SPECS = objectFreeze([
   objectFreeze({
-    sqlTable: 'accounts', dsKey: 'accounts', pkCol: 'account_id', isEventTable: false,
+    sqlTable: 'accounts', dsKey: 'accounts', pkCol: 'account_id',
+    pkCols: objectFreeze(['account_id']), isEventTable: false,
     columns: objectFreeze([
       ['account_id', 'accountId', 'string'],
       ['related_account_id', 'relatedAccountId', 'string'],
     ]),
   }),
   objectFreeze({
-    sqlTable: 'account_events', dsKey: 'accountEvents', pkCol: 'event_id', isEventTable: true,
+    sqlTable: 'account_events', dsKey: 'accountEvents', pkCol: 'event_id',
+    pkCols: objectFreeze(['account_id', 'event_id']), isEventTable: true,
     columns: objectFreeze([
       ['event_id', 'eventId', 'string'], ['account_id', 'accountId', 'string'],
       ['amount_cents', 'amountCents', 'number'], ['flagged', 'flagged', 'number'],
@@ -966,14 +904,16 @@ const STREAMING_TABLE_READBACK_SPECS = objectFreeze([
     ]),
   }),
   objectFreeze({
-    sqlTable: 'merchants', dsKey: 'merchants', pkCol: 'merchant_id', isEventTable: false,
+    sqlTable: 'merchants', dsKey: 'merchants', pkCol: 'merchant_id',
+    pkCols: objectFreeze(['merchant_id']), isEventTable: false,
     columns: objectFreeze([
       ['merchant_id', 'merchantId', 'string'],
       ['category_code', 'categoryCode', 'string'],
     ]),
   }),
   objectFreeze({
-    sqlTable: 'merchant_events', dsKey: 'merchantEvents', pkCol: 'event_id', isEventTable: true,
+    sqlTable: 'merchant_events', dsKey: 'merchantEvents', pkCol: 'event_id',
+    pkCols: objectFreeze(['merchant_id', 'event_id']), isEventTable: true,
     columns: objectFreeze([
       ['event_id', 'eventId', 'string'], ['merchant_id', 'merchantId', 'string'],
       ['amount_cents', 'amountCents', 'number'], ['chargeback_flag', 'chargebackFlag', 'number'],
@@ -981,14 +921,16 @@ const STREAMING_TABLE_READBACK_SPECS = objectFreeze([
     ]),
   }),
   objectFreeze({
-    sqlTable: 'devices', dsKey: 'devices', pkCol: 'device_id', isEventTable: false,
+    sqlTable: 'devices', dsKey: 'devices', pkCol: 'device_id',
+    pkCols: objectFreeze(['device_id']), isEventTable: false,
     columns: objectFreeze([
       ['device_id', 'deviceId', 'string'],
       ['os_family', 'osFamily', 'string'],
     ]),
   }),
   objectFreeze({
-    sqlTable: 'device_events', dsKey: 'deviceEvents', pkCol: 'event_id', isEventTable: true,
+    sqlTable: 'device_events', dsKey: 'deviceEvents', pkCol: 'event_id',
+    pkCols: objectFreeze(['device_id', 'event_id']), isEventTable: true,
     columns: objectFreeze([
       ['event_id', 'eventId', 'string'], ['device_id', 'deviceId', 'string'],
       ['failed_auth_count', 'failedAuthCount', 'number'], ...STREAMING_COMMON_EVENT_COLS,
@@ -996,7 +938,7 @@ const STREAMING_TABLE_READBACK_SPECS = objectFreeze([
   }),
   objectFreeze({
     sqlTable: 'related_accounts', dsKey: 'relatedAccounts', pkCol: 'related_account_id',
-    isEventTable: false,
+    pkCols: objectFreeze(['related_account_id']), isEventTable: false,
     columns: objectFreeze([
       ['related_account_id', 'relatedAccountId', 'string'],
       ['linked_account_id', 'linkedAccountId', 'string'],
@@ -1004,7 +946,7 @@ const STREAMING_TABLE_READBACK_SPECS = objectFreeze([
   }),
   objectFreeze({
     sqlTable: 'related_account_events', dsKey: 'relatedAccountEvents', pkCol: 'event_id',
-    isEventTable: true,
+    pkCols: objectFreeze(['related_account_id', 'event_id']), isEventTable: true,
     columns: objectFreeze([
       ['event_id', 'eventId', 'string'], ['related_account_id', 'relatedAccountId', 'string'],
       ['flagged', 'flagged', 'number'], ...STREAMING_COMMON_EVENT_COLS,
@@ -1286,22 +1228,59 @@ function isWildcardV2Shape(rawShape) {
   return !rawShape || rawShape === 'aggregate-mix' || rawShape === 'main' || rawShape === 'smoke';
 }
 
-function buildStreamingCandidateAccounts(cfg, rawShape, maxCandidates = 256) {
+function computeGcd(a, b) {
+  let x = Math.abs(a);
+  let y = Math.abs(b);
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+function chooseCoprimeCohortStride(totalCohorts) {
+  if (totalCohorts <= 2) return 1;
+  let candidate = Math.max(1, Math.floor(totalCohorts * 0.6180339887));
+  while (computeGcd(candidate, totalCohorts) !== 1) {
+    candidate = (candidate + 1) % totalCohorts || 1;
+  }
+  return candidate;
+}
+
+function resolveStridedCandidateSpec(i, params) {
+  const {coprimeStep, fixedShapeIdx, isAll, shapeStride, totalCohorts} = params;
+  const shapeIdx = isAll ? (i % 8) : fixedShapeIdx;
+  const cohortRound = isAll ? Math.floor(i / 8) : i;
+  const offset = isAll ? (shapeIdx * shapeStride) : 0;
+  const cohortIdx = ((cohortRound * coprimeStep) + offset) % totalCohorts;
+  const idNum = (cohortIdx * 8) + shapeIdx + 1;
+  return objectFreeze({
+    accountId: `acc-${idNum}`,
+    expectedGraphShape: SCENARIO_B_V2_GRAPH_SHAPE_LADDER[shapeIdx],
+    relatedAccountId: `rel-${idNum}`,
+  });
+}
+
+function buildStreamingCandidateAccounts(cfg, rawShape, desiredCount = 256) {
   const isAll = isWildcardV2Shape(rawShape);
   if (!isAll && !arrayIncludes(SCENARIO_B_V2_GRAPH_SHAPE_LADDER, rawShape)) {
     throw new Error(`Unsupported Scenario B v2 target graph shape: ${rawShape}`);
   }
-  const cap = Math.min(cfg.entityCount, Math.max(8, Number(maxCandidates) || 256));
+  const totalCohorts = Math.max(1, Math.floor(cfg.entityCount / 8));
+  const maxForShape = isAll ? cfg.entityCount : totalCohorts;
+  const resolvedDesired = Number.isInteger(desiredCount) && desiredCount > 0 ? desiredCount : 256;
+  const targetCount = Math.min(maxForShape, Math.max(isAll ? 8 : 1, resolvedDesired));
+  const params = {
+    coprimeStep: chooseCoprimeCohortStride(totalCohorts),
+    fixedShapeIdx: isAll ? -1 : arrayIndexOf(SCENARIO_B_V2_GRAPH_SHAPE_LADDER, rawShape),
+    isAll,
+    shapeStride: Math.max(1, Math.floor(totalCohorts / 8)),
+    totalCohorts,
+  };
   const out = [];
-  for (let idx = 0; idx < cfg.entityCount && out.length < cap; idx += 1) {
-    const expectedGraphShape = SCENARIO_B_V2_GRAPH_SHAPE_LADDER[idx % 8];
-    if (!isAll && expectedGraphShape !== rawShape) continue;
-    const idNum = idx + 1;
-    out.push(objectFreeze({
-      accountId: `acc-${idNum}`,
-      expectedGraphShape,
-      relatedAccountId: `rel-${idNum}`,
-    }));
+  for (let i = 0; i < targetCount; i += 1) {
+    out.push(resolveStridedCandidateSpec(i, params));
   }
   return objectFreeze(out);
 }
@@ -1316,8 +1295,9 @@ function isProfileConfigObject(input) {
 
 function normalizeV3StreamingOptions(input = {}) {
   const options = isProfileConfigObject(input) ? {profileConfig: input} : (input || {});
-  const profileOrId = options.profileConfig || options.profileId || options.profile ||
-    SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3;
+  const explicit = options.profileConfig ?? options.profileId ?? options.profile;
+  const profileOrId = explicit === undefined ?
+    SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3 : explicit;
   const seed = Number.isInteger(options.seed) ? options.seed : 20261130;
   return {cfg: resolveV2EffectiveConfig(profileOrId, options), seed};
 }
@@ -1326,7 +1306,7 @@ function createStreamingScenarioBV3Dataset(profileConfigOrOptions = {}) {
   const {cfg, seed} = normalizeV3StreamingOptions(profileConfigOrOptions);
   const {expectedTableLogicalBytes, expectedTableRowCounts, tableStats} =
     computeExpectedStreamingTableStats(cfg);
-  const profileFormat = cfg.profileFormat || 'v3';
+  const profileFormat = cfg.profileFormat || 'v2';
   const descriptorDigest = createHash('sha256').update(JSON.stringify({
     entityCount: cfg.entityCount,
     eventsPerAccount: cfg.eventsPerAccount,
@@ -1364,9 +1344,9 @@ function createStreamingScenarioBV3Dataset(profileConfigOrOptions = {}) {
   });
 }
 
-function resolveV2CandidateAccounts(dataset, rawShape) {
+function resolveV2CandidateAccounts(dataset, rawShape, desiredCount) {
   if (typeof dataset?.getCandidateAccounts === 'function') {
-    return dataset.getCandidateAccounts(rawShape);
+    return dataset.getCandidateAccounts(rawShape, desiredCount);
   }
   if (!rawShape || rawShape === 'aggregate-mix' || rawShape === 'main' || rawShape === 'smoke') {
     return dataset.tables.accounts;
@@ -1446,7 +1426,6 @@ export {
   isScenarioBV2ProfileId,
   isScenarioBV3ProfileId,
   isV2DynamicRequest,
-  iterateLexicographicalIds,
   normalizeRowForStreamingDigest,
   optionalV2DecisionFields,
   resolveV2CandidateAccounts,

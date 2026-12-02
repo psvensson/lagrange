@@ -377,6 +377,9 @@ const SCENARIO_B_BATCHED_STAGE_SPECS = objectFreeze({
 const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   objectFreeze({
     body: 'account_id VARCHAR(64) PRIMARY KEY, related_account_id VARCHAR(64) NOT NULL',
+    pgBody:
+      'account_id VARCHAR(64) COLLATE "C" PRIMARY KEY, ' +
+      'related_account_id VARCHAR(64) COLLATE "C" NOT NULL',
     nonClusteredBody:
       'account_id VARCHAR(64) NOT NULL, related_account_id VARCHAR(64) NOT NULL, ' +
       'PRIMARY KEY (account_id) NONCLUSTERED',
@@ -385,6 +388,12 @@ const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   objectFreeze({
     body:
       'event_id VARCHAR(64) NOT NULL, account_id VARCHAR(64) NOT NULL, ' +
+      'amount_cents BIGINT NOT NULL, risk_points BIGINT NOT NULL, ' +
+      'flagged INT NOT NULL, cross_entity_alert INT NOT NULL, ' +
+      'payload_checksum BIGINT NOT NULL, event_payload TEXT NOT NULL, ' +
+      'byte_size INT NOT NULL, PRIMARY KEY (account_id, event_id)',
+    pgBody:
+      'event_id VARCHAR(64) COLLATE "C" NOT NULL, account_id VARCHAR(64) COLLATE "C" NOT NULL, ' +
       'amount_cents BIGINT NOT NULL, risk_points BIGINT NOT NULL, ' +
       'flagged INT NOT NULL, cross_entity_alert INT NOT NULL, ' +
       'payload_checksum BIGINT NOT NULL, event_payload TEXT NOT NULL, ' +
@@ -399,6 +408,7 @@ const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   }),
   objectFreeze({
     body: 'merchant_id VARCHAR(64) PRIMARY KEY, category_code INT NOT NULL',
+    pgBody: 'merchant_id VARCHAR(64) COLLATE "C" PRIMARY KEY, category_code INT NOT NULL',
     nonClusteredBody:
       'merchant_id VARCHAR(64) NOT NULL, category_code INT NOT NULL, ' +
       'PRIMARY KEY (merchant_id) NONCLUSTERED',
@@ -407,6 +417,12 @@ const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   objectFreeze({
     body:
       'event_id VARCHAR(64) NOT NULL, merchant_id VARCHAR(64) NOT NULL, ' +
+      'amount_cents BIGINT NOT NULL, risk_points BIGINT NOT NULL, ' +
+      'chargeback_flag INT NOT NULL, payload_checksum BIGINT NOT NULL, ' +
+      'event_payload TEXT NOT NULL, byte_size INT NOT NULL, ' +
+      'PRIMARY KEY (merchant_id, event_id)',
+    pgBody:
+      'event_id VARCHAR(64) COLLATE "C" NOT NULL, merchant_id VARCHAR(64) COLLATE "C" NOT NULL, ' +
       'amount_cents BIGINT NOT NULL, risk_points BIGINT NOT NULL, ' +
       'chargeback_flag INT NOT NULL, payload_checksum BIGINT NOT NULL, ' +
       'event_payload TEXT NOT NULL, byte_size INT NOT NULL, ' +
@@ -421,6 +437,7 @@ const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   }),
   objectFreeze({
     body: 'device_id VARCHAR(64) PRIMARY KEY, os_family VARCHAR(32) NOT NULL',
+    pgBody: 'device_id VARCHAR(64) COLLATE "C" PRIMARY KEY, os_family VARCHAR(32) NOT NULL',
     nonClusteredBody:
       'device_id VARCHAR(64) NOT NULL, os_family VARCHAR(32) NOT NULL, ' +
       'PRIMARY KEY (device_id) NONCLUSTERED',
@@ -429,6 +446,11 @@ const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   objectFreeze({
     body:
       'event_id VARCHAR(64) NOT NULL, device_id VARCHAR(64) NOT NULL, ' +
+      'risk_points BIGINT NOT NULL, failed_auth_count INT NOT NULL, ' +
+      'payload_checksum BIGINT NOT NULL, event_payload TEXT NOT NULL, ' +
+      'byte_size INT NOT NULL, PRIMARY KEY (device_id, event_id)',
+    pgBody:
+      'event_id VARCHAR(64) COLLATE "C" NOT NULL, device_id VARCHAR(64) COLLATE "C" NOT NULL, ' +
       'risk_points BIGINT NOT NULL, failed_auth_count INT NOT NULL, ' +
       'payload_checksum BIGINT NOT NULL, event_payload TEXT NOT NULL, ' +
       'byte_size INT NOT NULL, PRIMARY KEY (device_id, event_id)',
@@ -441,6 +463,9 @@ const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   }),
   objectFreeze({
     body: 'related_account_id VARCHAR(64) PRIMARY KEY, linked_account_id VARCHAR(64) NOT NULL',
+    pgBody:
+      'related_account_id VARCHAR(64) COLLATE "C" PRIMARY KEY, ' +
+      'linked_account_id VARCHAR(64) COLLATE "C" NOT NULL',
     nonClusteredBody:
       'related_account_id VARCHAR(64) NOT NULL, linked_account_id VARCHAR(64) NOT NULL, ' +
       'PRIMARY KEY (related_account_id) NONCLUSTERED',
@@ -449,6 +474,12 @@ const SCENARIO_B_CREATE_TABLE_DEFINITIONS = objectFreeze([
   objectFreeze({
     body:
       'event_id VARCHAR(64) NOT NULL, related_account_id VARCHAR(64) NOT NULL, ' +
+      'risk_points BIGINT NOT NULL, flagged INT NOT NULL, ' +
+      'payload_checksum BIGINT NOT NULL, event_payload TEXT NOT NULL, ' +
+      'byte_size INT NOT NULL, PRIMARY KEY (related_account_id, event_id)',
+    pgBody:
+      'event_id VARCHAR(64) COLLATE "C" NOT NULL, ' +
+      'related_account_id VARCHAR(64) COLLATE "C" NOT NULL, ' +
       'risk_points BIGINT NOT NULL, flagged INT NOT NULL, ' +
       'payload_checksum BIGINT NOT NULL, event_payload TEXT NOT NULL, ' +
       'byte_size INT NOT NULL, PRIMARY KEY (related_account_id, event_id)',
@@ -474,38 +505,22 @@ const SCENARIO_B_DROP_TABLE_STATEMENTS = objectFreeze([
 
 const SCENARIO_B_EVENT_COMPOSITE_INDEX_DDL = objectFreeze({
   pg: objectFreeze([
-    'CREATE INDEX IF NOT EXISTS idx_account_events_entity_event ' +
-      'ON account_events (account_id, event_id)',
     'CREATE INDEX IF NOT EXISTS idx_account_events_entity_flagged_event ' +
       'ON account_events (account_id, flagged, event_id)',
-    'CREATE INDEX IF NOT EXISTS idx_merchant_events_entity_event ' +
-      'ON merchant_events (merchant_id, event_id)',
     'CREATE INDEX IF NOT EXISTS idx_merchant_events_entity_flagged_event ' +
       'ON merchant_events (merchant_id, chargeback_flag, event_id)',
-    'CREATE INDEX IF NOT EXISTS idx_device_events_entity_event ' +
-      'ON device_events (device_id, event_id)',
     'CREATE INDEX IF NOT EXISTS idx_device_events_entity_flagged_event ' +
       'ON device_events (device_id, failed_auth_count, event_id)',
-    'CREATE INDEX IF NOT EXISTS idx_related_account_events_entity_event ' +
-      'ON related_account_events (related_account_id, event_id)',
     'CREATE INDEX IF NOT EXISTS idx_related_account_events_entity_flagged_event ' +
       'ON related_account_events (related_account_id, flagged, event_id)',
   ]),
   tidb: objectFreeze([
-    'CREATE INDEX idx_account_events_entity_event ' +
-      'ON account_events (account_id, event_id)',
     'CREATE INDEX idx_account_events_entity_flagged_event ' +
       'ON account_events (account_id, flagged, event_id)',
-    'CREATE INDEX idx_merchant_events_entity_event ' +
-      'ON merchant_events (merchant_id, event_id)',
     'CREATE INDEX idx_merchant_events_entity_flagged_event ' +
       'ON merchant_events (merchant_id, chargeback_flag, event_id)',
-    'CREATE INDEX idx_device_events_entity_event ' +
-      'ON device_events (device_id, event_id)',
     'CREATE INDEX idx_device_events_entity_flagged_event ' +
       'ON device_events (device_id, failed_auth_count, event_id)',
-    'CREATE INDEX idx_related_account_events_entity_event ' +
-      'ON related_account_events (related_account_id, event_id)',
     'CREATE INDEX idx_related_account_events_entity_flagged_event ' +
       'ON related_account_events (related_account_id, flagged, event_id)',
   ]),
@@ -535,7 +550,7 @@ const SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL = [
   '  v_ancestors TEXT[]; v_next_ancestors TEXT[];',
   '  v_rows_scanned BIGINT; v_bytes_scanned BIGINT; v_sum_amount BIGINT;',
   '  v_sum_risk BIGINT; v_flagged_count BIGINT; v_alert_count BIGINT; v_score_bps BIGINT;',
-  '  v_acc BIGINT; v_len INT; v_i INT; v_is_flagged BOOLEAN;',
+  '  v_acc BIGINT; v_bytes BYTEA; v_len INT; v_i INT; v_is_flagged BOOLEAN;',
   '  v_ts_part TEXT; v_links_part TEXT; v_raw_links TEXT; v_ts BIGINT;',
   '  v_stage_links TEXT[]; v_sorted_links TEXT[]; v_tok TEXT;',
   '  v_child_stage TEXT; v_child_entity TEXT; v_child_key TEXT; v_child_depth INT;',
@@ -554,6 +569,7 @@ const SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL = [
   '  v_rolled_json_entries TEXT; v_stage_key TEXT; v_stage_arr JSONB; v_rolled_val TEXT;',
   '  v_edges_json TEXT; v_trace_json TEXT; v_graph_trace_digest TEXT;',
   '  v_decision_payload_text TEXT; v_decision_bytes INT; v_oracle_digest TEXT;',
+  '  v_cur REFCURSOR;',
   '  r_ev RECORD;',
   'BEGIN',
   '  WHILE jsonb_array_length(v_stack) > 0 LOOP',
@@ -569,31 +585,44 @@ const SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL = [
   '    v_rows_scanned := 0; v_bytes_scanned := 0; v_sum_amount := 0;',
   '    v_sum_risk := 0; v_flagged_count := 0; v_alert_count := 0;',
   '    v_stage_links := ARRAY[]::TEXT[];',
-  '    FOR r_ev IN',
-  '      SELECT event_id, amount_cents, risk_points, flagged AS flag_val,',
-  '             cross_entity_alert AS alert_val, payload_checksum, event_payload, byte_size',
-  '        FROM account_events WHERE v_stage_name = \'account\' AND account_id = v_entity_id',
-  '      UNION ALL',
-  '      SELECT event_id, amount_cents, risk_points, chargeback_flag AS flag_val,',
-  '             0 AS alert_val, payload_checksum, event_payload, byte_size',
-  '        FROM merchant_events WHERE v_stage_name = \'merchant\' AND merchant_id = v_entity_id',
-  '      UNION ALL',
-  '      SELECT event_id, 0::BIGINT AS amount_cents, risk_points, failed_auth_count AS flag_val,',
-  '             0 AS alert_val, payload_checksum, event_payload, byte_size',
-  '        FROM device_events WHERE v_stage_name = \'device\' AND device_id = v_entity_id',
-  '      UNION ALL',
-  '      SELECT event_id, 0::BIGINT AS amount_cents, risk_points, flagged AS flag_val,',
-  '             0 AS alert_val, payload_checksum, event_payload, byte_size',
-  '        FROM related_account_events',
-  '       WHERE v_stage_name = \'related-account\' AND related_account_id = v_entity_id',
-  '      ORDER BY event_id ASC',
+  '    IF v_stage_name = \'account\' THEN',
+  '      OPEN v_cur FOR',
+  '        SELECT event_id, amount_cents, risk_points, flagged AS flag_val,',
+  '               cross_entity_alert AS alert_val, payload_checksum, event_payload, byte_size',
+  '          FROM account_events WHERE account_id = v_entity_id',
+  '          ORDER BY event_id COLLATE "C" ASC;',
+  '    ELSIF v_stage_name = \'merchant\' THEN',
+  '      OPEN v_cur FOR',
+  '        SELECT event_id, amount_cents, risk_points, chargeback_flag AS flag_val,',
+  '               0 AS alert_val, payload_checksum, event_payload, byte_size',
+  '          FROM merchant_events WHERE merchant_id = v_entity_id',
+  '          ORDER BY event_id COLLATE "C" ASC;',
+  '    ELSIF v_stage_name = \'device\' THEN',
+  '      OPEN v_cur FOR',
+  '        SELECT event_id, 0::BIGINT AS amount_cents, risk_points, failed_auth_count AS flag_val,',
+  '               0 AS alert_val, payload_checksum, event_payload, byte_size',
+  '          FROM device_events WHERE device_id = v_entity_id',
+  '          ORDER BY event_id COLLATE "C" ASC;',
+  '    ELSIF v_stage_name = \'related-account\' THEN',
+  '      OPEN v_cur FOR',
+  '        SELECT event_id, 0::BIGINT AS amount_cents, risk_points, flagged AS flag_val,',
+  '               0 AS alert_val, payload_checksum, event_payload, byte_size',
+  '          FROM related_account_events WHERE related_account_id = v_entity_id',
+  '          ORDER BY event_id COLLATE "C" ASC;',
+  '    ELSE',
+  '      RAISE EXCEPTION \'SCENARIO_B_UNKNOWN_STAGE: %\', v_stage_name;',
+  '    END IF;',
   '    LOOP',
+  '      FETCH v_cur INTO r_ev;',
+  '      EXIT WHEN NOT FOUND;',
   '      v_acc := 0;',
-  '      v_len := char_length(r_ev.event_payload);',
-  '      FOR v_i IN 1..v_len LOOP',
-  '        v_acc := ((v_acc * 33) + ascii(substr(r_ev.event_payload, v_i, 1))) % 10007;',
+  '      v_bytes := convert_to(r_ev.event_payload, \'UTF8\');',
+  '      v_len := octet_length(v_bytes);',
+  '      FOR v_i IN 0..(v_len - 1) LOOP',
+  '        v_acc := ((v_acc * 33) + get_byte(v_bytes, v_i)) % 10007;',
   '      END LOOP;',
   '      IF v_acc <> r_ev.payload_checksum THEN',
+  '        CLOSE v_cur;',
   '        RAISE EXCEPTION \'SCENARIO_B_ROW_CHECKSUM_MISMATCH: %:% expected %, got %\',',
   '          v_stage_name, v_entity_id, v_acc, r_ev.payload_checksum;',
   '      END IF;',
@@ -616,6 +645,7 @@ const SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL = [
   '        END IF;',
   '      END IF;',
   '    END LOOP;',
+  '    CLOSE v_cur;',
   '    IF v_rows_scanned = 0 THEN',
   '      RAISE EXCEPTION \'SCENARIO_B_STAGE_EMPTY: No matching rows for %:%\',',
   '        v_stage_name, v_entity_id;',
@@ -656,7 +686,7 @@ const SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL = [
   '      OR (v_stage_name = \'device\' AND v_score_bps >= 1800)',
   '      OR (v_stage_name = \'related-account\' AND v_score_bps >= 2000);',
   '    IF v_propagate AND array_length(v_stage_links, 1) IS NOT NULL THEN',
-  '      SELECT COALESCE(array_agg(token ORDER BY prio ASC, eid ASC), ARRAY[]::TEXT[])',
+  '      SELECT COALESCE(array_agg(token ORDER BY prio ASC, eid COLLATE "C" ASC), ARRAY[]::TEXT[])',
   '        INTO v_sorted_links',
   '        FROM (',
   '          SELECT DISTINCT tok AS token,',
@@ -727,7 +757,7 @@ const SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL = [
   '      v_rolled_val := (v_stage_arr -> 0) ->> \'stageDigest\';',
   '    ELSE',
   '      SELECT encode(sha256(convert_to(',
-  '        \'[\' || string_agg(to_json((el ->> \'entityId\') || \':\' || (el ->> \'stageDigest\'))::TEXT, \',\') || \']\',',
+  '        \'[\' || string_agg(to_json((el ->> \'entityId\') || \':\' || (el ->> \'stageDigest\'))::TEXT, \',\' ORDER BY ord) || \']\',',
   '        \'UTF8\'',
   '      )), \'hex\') INTO v_rolled_val',
   '      FROM jsonb_array_elements(v_stage_arr) WITH ORDINALITY AS t(el, ord);',
@@ -737,8 +767,8 @@ const SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL = [
   '    );',
   '  END LOOP;',
   '  v_rolled_json_entries := COALESCE(array_to_string(v_rolled_pairs, \',\'), \'\');',
-  '  SELECT COALESCE(string_agg(to_json(e)::TEXT, \',\'), \'\') INTO v_edges_json',
-  '    FROM unnest(v_edge_texts) AS e;',
+  '  SELECT COALESCE(string_agg(to_json(e)::TEXT, \',\' ORDER BY ord), \'\') INTO v_edges_json',
+  '    FROM unnest(v_edge_texts) WITH ORDINALITY AS t(e, ord);',
   '  v_trace_json := format(',
   '    \'{"actualGraphShape":%s,"budgetPrunedCount":%s,"cycleRefusedCount":%s,\' ||',
   '    \'"deduplicatedBranchCount":%s,"edges":[%s],"maxObservedDepth":%s,"visitedStageCount":%s}\',',
@@ -869,6 +899,8 @@ function resolveTidbRegionClause(policy) {
   return ` SHARD_ROW_ID_BITS = ${shardRowIdBits} PRE_SPLIT_REGIONS = ${preSplitRegions}`;
 }
 
+const PG_COMPAT_ENGINES = objectFreeze(['postgresql', 'citus', 'yugabytedb']);
+
 function buildCreateTableStatementForEngine(def, engine, policy) {
   if (engine === 'lagrange') {
     const threshold = Number(policy?.splitStorageThresholdBytes ?? 0);
@@ -879,14 +911,16 @@ function buildCreateTableStatementForEngine(def, engine, policy) {
   if (engine === 'tidb') {
     const regionClause = resolveTidbRegionClause(policy);
     if (regionClause) {
-      return `CREATE TABLE ${def.tableName} (${def.nonClusteredBody})${regionClause}`;
+      return `CREATE TABLE ${def.tableName} (${def.nonClusteredBody}) ` +
+        `COLLATE = utf8mb4_bin${regionClause}`;
     }
-    return `CREATE TABLE ${def.tableName} (${def.body})`;
+    return `CREATE TABLE ${def.tableName} (${def.body}) COLLATE = utf8mb4_bin`;
+  }
+  if (PG_COMPAT_ENGINES.includes(engine)) {
+    return `CREATE TABLE ${def.tableName} (${def.pgBody})`;
   }
   return `CREATE TABLE ${def.tableName} (${def.body})`;
 }
-
-const PG_COMPAT_ENGINES = objectFreeze(['postgresql', 'citus', 'yugabytedb']);
 
 function appendPgCompatiblePostTableDdl(statements, engine, options) {
   statements.push(...SCENARIO_B_EVENT_COMPOSITE_INDEX_DDL.pg);
@@ -913,7 +947,7 @@ function appendEnginePostTableDdl(statements, engine, options) {
 
 function buildScenarioBDdlStatements(options = {}) {
   const engine = normalizeEngineName(options.engine);
-  const supported = ['lagrange', 'tidb', 'postgresql', 'citus', 'yugabytedb'];
+  const supported = ['lagrange', 'sqlite', 'tidb', 'postgresql', 'citus', 'yugabytedb'];
   if (!supported.includes(engine)) {
     throw new Error(`Unsupported Scenario B DDL engine: ${options.engine}`);
   }

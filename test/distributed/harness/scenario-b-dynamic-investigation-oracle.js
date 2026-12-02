@@ -959,18 +959,32 @@ async function fetchBatchedLevelIntoCache({
   }
 }
 
-function collectNextWaveCandidates(currentWave, cache) {
+function collectAdmittedNextWave(currentWave, cache, budget, waveState) {
   const nextWave = [];
   for (let i = 0; i < currentWave.length; i += 1) {
     const node = currentWave[i];
     const stageOut = cache.get(`${node.stageName}:${node.entityId}`);
-    if (!stageOut || !shouldV2StagePropagate(node.stageName, stageOut.stage.scoreBps)) continue;
-    const sorted = sortDiscoveredLinkTokens(stageOut.discoveredLinks);
-    for (let j = 0; j < sorted.length; j += 1) {
-      const parsed = parseLinkToken(sorted[j]);
-      if (parsed && !cache.has(parsed.token)) {
-        nextWave.push({entityId: parsed.entityId, stageName: parsed.stageName});
-      }
+    if (!stageOut) continue;
+    waveState.currentStageScoreBps = stageOut.stage.scoreBps;
+    const admitted = filterStageCandidateLinks({
+      activeAncestors: node.activeAncestors,
+      budget,
+      depth: node.depth,
+      discoveredLinks: stageOut.discoveredLinks,
+      entityId: node.entityId,
+      stageName: node.stageName,
+      state: waveState,
+    });
+    for (let j = 0; j < admitted.length; j += 1) {
+      const edge = admitted[j];
+      const nextAncestors = new Set(node.activeAncestors);
+      nextAncestors.add(`${edge.childStage}:${edge.childEntityId}`);
+      nextWave.push({
+        activeAncestors: nextAncestors,
+        depth: edge.depth,
+        entityId: edge.childEntityId,
+        stageName: edge.childStage,
+      });
     }
   }
   return nextWave;
@@ -986,7 +1000,22 @@ async function executeBatchedLevelDynamicInvestigation({
   const budget = resolveV2InvestigationBudget(profileConfig, request);
   const cache = new Map();
   const metrics = {levelRoundTrips: 0, sqlQueryCount: 0};
-  let wave = [{entityId: request.accountId, stageName: 'account'}];
+  const rootKey = `account:${request.accountId}`;
+  const waveState = {
+    budgetPrunedBranches: [],
+    currentStageScoreBps: 0,
+    cycleRefusals: [],
+    deduplicatedBranches: [],
+    maxObservedDepth: 1,
+    totalChildCallsIssued: 0,
+    visitedEntityKeys: new Set([rootKey]),
+  };
+  let wave = [{
+    activeAncestors: new Set([rootKey]),
+    depth: 1,
+    entityId: request.accountId,
+    stageName: 'account',
+  }];
 
   for (let depth = 1; depth <= budget.stageDepthCap && wave.length > 0; depth += 1) {
     await fetchBatchedLevelIntoCache({
@@ -999,7 +1028,7 @@ async function executeBatchedLevelDynamicInvestigation({
       metrics,
     });
     if (depth < budget.stageDepthCap) {
-      wave = collectNextWaveCandidates(wave, cache);
+      wave = collectAdmittedNextWave(wave, cache, budget, waveState);
     }
   }
 
