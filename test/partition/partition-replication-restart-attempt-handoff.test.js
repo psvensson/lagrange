@@ -1055,3 +1055,61 @@ test('shutdown while START authorization is pending installs no worker',
         `${kind}: no worker promise is installed after shutdown`);
     }
   });
+
+test('failed pre-cutover split backfill or pre-catchup-ready catchup aborts ' +
+  'fail-safe without re-backfilling dirty children or zombifying in split_backfilling',
+async (t) => {
+  for (const [label, failPhase] of [
+    ['backfill failure', PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING],
+    ['pre-catchup-ready catchup failure', PARTITION_TRANSITION_STATE.SPLIT_CATCHUP],
+  ]) {
+    clock.now = 1000;
+    const events = [];
+    const source = await buildSource(t, events);
+    let snapshotAttempts = 0;
+    source.applySplitSnapshotBatch = async () => {
+      snapshotAttempts += 1;
+      if (failPhase === PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING) {
+        throw new Error(`pre-cutover ${label}`);
+      }
+    };
+    if (failPhase === PARTITION_TRANSITION_STATE.SPLIT_CATCHUP) {
+      source.flushSplitReplicationQueue = async () => {
+        throw new Error(`pre-cutover ${label}`);
+      };
+    }
+    const split = await registerRealStartAuthorization(source, 'split',
+      splitMetadata({workflowId: `split-pre-catchup-abort-${failPhase}`,
+        workflowAttempt: 1, workflowFenceToken: 1}));
+    const view = openView(split.store);
+    const project = () => {
+      const row = view.row();
+      source.systemTableCache = {get: () => row};
+    };
+    project();
+
+    const startRes = await source.handleStartSplitReplication({
+      tableId: 'tbl-users', tableName: 'users', transitionMetadata: split.metadata,
+    });
+    t.equal(startRes.success, true, `${label}: start accepted`);
+    await source.splitReplicationRun;
+    t.equal(snapshotAttempts, 1, `${label}: initial snapshot ran once`);
+    t.equal(source.splitReplication.failedPhase, failPhase,
+      `${label}: recorded failed phase`);
+
+    // Redrive must NOT re-run snapshot backfill into dirty children (which would
+    // resurrect concurrent DELETEs); it immediately emits BACKFILL_FAILED to abort fail-safe.
+    project();
+    redriveFailedMirrorRelease(source);
+    await turns(12);
+    await split.workflow.runSerializedOwnerStep(SOURCE, async () => {});
+    t.equal(snapshotAttempts, 1,
+      `${label}: never re-runs snapshot backfill into dirty children`);
+    t.equal(recordSnapshot(split.store).state, PARTITION_TRANSITION_STATE.FAILED,
+      `${label}: emits BACKFILL_FAILED and aborts fail-safe`);
+    project();
+    await reconcileFailedMirrorCustody(source);
+    t.equal(readDurableMirrorRetentionCustodyIn(source.db), null,
+      `${label}: aborted split releases mirror retention custody cleanly`);
+  }
+});

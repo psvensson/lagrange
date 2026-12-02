@@ -73,7 +73,10 @@ function isUserTableCohortStillEligibleForHandoff(
     return false;
   }
   const settledPartitions = deps.collectSettledTablePartitions(rebalancer, tableId);
-  if (settledPartitions.length < MIN_SETTLED_PARTITION_COUNT) {
+  if (
+    settledPartitions.length < MIN_SETTLED_PARTITION_COUNT ||
+    !settledPartitions.some((entry) => entry.partitionId === rebalancer.entityId)
+  ) {
     return false;
   }
   if (

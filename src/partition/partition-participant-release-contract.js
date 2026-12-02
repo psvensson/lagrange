@@ -11,6 +11,8 @@ import {TRANSACTION_SCHEMA_ENFORCEMENT_STATE} from
   '../query/distributed/distributed-transaction-schema-enforcement.js';
 import {PARTICIPANT_CUTOVER_OUTCOME as OUTCOME, PARTICIPANT_RELEASE_VERSION} from
   './partition-participant-transaction-cutover-constants.js';
+import {TOPOLOGY_TRANSITION_KIND} from
+  './partition-participant-transaction-topology-fence.js';
 
 const DIGEST = 'sha256';
 const ENCODING = 'hex';
@@ -138,6 +140,24 @@ function isCurrentOriginRevalidatableQueryCensus(facts, options = {}) {
       query.state === TRANSACTION_RELEASE_CENSUS_STATE.HELD);
 }
 
+const READABLE_ACTIVE_TOPOLOGY_KINDS = Object.freeze(new Set([
+  TOPOLOGY_TRANSITION_KIND.SPLIT_HANDLE,
+  TOPOLOGY_TRANSITION_KIND.MERGE_HANDLE,
+  TOPOLOGY_TRANSITION_KIND.DURABLE_ROW,
+]));
+
+function isTopologyBlockingRelease(facts, options = {}) {
+  if (facts?.topology === null) return false;
+  const {originRequired = true} = options;
+  const topology = facts?.topology;
+  const postOriginReadable = originRequired === true &&
+    originEqual(facts?.origin, facts?.origin) &&
+    topology !== null &&
+    typeof topology === 'object' &&
+    READABLE_ACTIVE_TOPOLOGY_KINDS.has(topology.kind);
+  return !postOriginReadable;
+}
+
 function releaseFactsDefect(release, facts, options = {}) {
   const {originRequired = true} = options;
   if (facts?.outcome !== OUTCOME.OBSERVED || !facts.membership || !facts.generation ||
@@ -153,7 +173,7 @@ function releaseFactsDefect(release, facts, options = {}) {
       !nonempty(facts.leaderReplicaId) || !ordinal(facts.membership.term) ||
       facts.membership.term === 0) return OUTCOME.STALE;
   if (!isReleaseDrained(facts.work)) return OUTCOME.DRAIN_PENDING;
-  if (facts.topology !== null) return OUTCOME.TOPOLOGY_PENDING;
+  if (isTopologyBlockingRelease(facts, options)) return OUTCOME.TOPOLOGY_PENDING;
   if (!rowidValid(facts.rowid)) return OUTCOME.ROWID_CEILING_REACHED;
   if (facts.queryCensus !== null) {
     const query = facts.queryCensus;

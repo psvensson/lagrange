@@ -141,6 +141,9 @@ class PartitionServiceCoreBase extends EventEmitter {
     this.state = PartitionState.NORMAL;
     this.sizeBytes = 0;
     this.splitDataSizeBytes = 0;
+    this.logicalDataSizeMeasurement = null;
+    this.logicalDataSizePreparedQuery = null;
+    this.notifiedSplitDataSize = null;
     this.sizeUpdatePending = false;
     this.lastSizeUpdate = 0;
     this.sizeUpdateTimer = null;

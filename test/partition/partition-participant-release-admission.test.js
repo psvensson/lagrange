@@ -8,7 +8,12 @@ import {participantConnectionStampOf} from
 import {
   participantCutoverPauseOf,
   raiseParticipantCutoverPause,
+  readParticipantReleaseFacts,
 } from '../../src/partition/partition-participant-transaction-pause.js';
+import {
+  releaseCensusDefect,
+  releaseIdentityOf,
+} from '../../src/partition/partition-participant-release-contract.js';
 import {
   canAdvanceRowKeySessionGeneration,
   findParticipantSession,
@@ -39,6 +44,8 @@ import {
 } from '../test-helpers/participant-release-protocol-fixture.js';
 import {buildDecisionRecord} from
   '../../src/partition/partition-participant-transaction-bytes.js';
+import {PARTITION_TRANSITION_STATE} from
+  '../../src/partition/partition-constants.js';
 
 beforeEach(resetFixtureSingletons);
 afterEach(clearFixtureSingletons);
@@ -271,3 +278,93 @@ test('current-origin control revalidation accepts valid terminal rows without EN
       transport.deliver = originalDeliver;
     }
   }, undefined, {remoteControl: true}));
+
+test('Deadlock C: post-origin release revalidates across readable active split/merge ' +
+  'transitions while pre-origin cutover, unreadable topology, and TX1 BEGIN remain fenced',
+() => withParticipantReleaseProtocol(async ({handler, service, transport, release}) => {
+  // 1. Pre-origin cutover (origin === null) during an active split MUST refuse TOPOLOGY_PENDING.
+  service.splitReplication = {phase: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING};
+  const preOriginRefused = await release();
+  assert.equal(preOriginRefused.outcome, OUTCOME.TOPOLOGY_PENDING,
+    JSON.stringify(preOriginRefused));
+  assert.notEqual(participantCutoverPauseOf(service), null,
+    'pre-origin partition must stay closed while a split is active');
+
+  // 2. Establish durable origin cleanly when no transition is active.
+  service.splitReplication = null;
+  const initial = await release();
+  assert.equal(initial.outcome, OUTCOME.CUT_OVER, JSON.stringify(initial));
+  assert.equal(participantCutoverPauseOf(service), null);
+
+  // 3. Simulate a leader change / cutover pause DURING active split_backfilling (post-origin).
+  //    Revalidation must reopen admission without a second ENABLE so backfill/writes do not deadlock,
+  //    while TX1 BEGIN remains independently fenced with TOPOLOGY_TRANSITION_ACTIVE.
+  const actions = [];
+  const originalDeliver = transport.deliver;
+  transport.deliver = async (address, payload, options) => {
+    if (payload?.type === PARTICIPANT_RELEASE_TYPE &&
+        payload.partitionId === service.partitionId) {
+      actions.push(payload.action);
+    }
+    return Reflect.apply(originalDeliver, transport, [address, payload, options]);
+  };
+  try {
+    service.splitReplication = {phase: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING};
+    raiseParticipantCutoverPause(service);
+    assert.notEqual(participantCutoverPauseOf(service), null);
+    const postOriginRevalidated = await release();
+    assert.equal(postOriginRevalidated.outcome, OUTCOME.CUT_OVER,
+      JSON.stringify(postOriginRevalidated));
+    assert.equal(actions.includes(RELEASE_ACTION.ENABLE), false,
+      'post-origin revalidation during active split never runs a second ENABLE');
+    assert.equal(participantCutoverPauseOf(service), null,
+      'post-origin partition reopens admission so split backfill/writes complete');
+
+    // TX1 BEGIN must STILL be fenced by topologyRefusalOf while split_backfilling is active.
+    const fencedTx = {
+      ...identityOf('c'.repeat(32)),
+      partitionId: service.partitionId,
+      participantId: `${'c'.repeat(32)}:${service.partitionId}`,
+    };
+    const fencedBegin = await send(service, beginMessage(fencedTx));
+    assert.equal(fencedBegin.failureCode, CODE.TOPOLOGY_TRANSITION_ACTIVE,
+      'TX1 BEGIN remains fenced during active split even after post-origin admission reopens');
+
+    // 4. Unreadable topology metadata MUST fail closed with TOPOLOGY_PENDING even post-origin.
+    service.splitReplication = null;
+    const originalCache = service.systemTableCache;
+    service.systemTableCache = {getAll: () => null};
+    raiseParticipantCutoverPause(service);
+    try {
+      const unavailableRefused = await release();
+      assert.equal(unavailableRefused.outcome, OUTCOME.TOPOLOGY_PENDING,
+        JSON.stringify(unavailableRefused));
+      assert.notEqual(participantCutoverPauseOf(service), null,
+        'unreadable topology metadata must refuse even post-origin revalidation');
+    } finally {
+      service.systemTableCache = originalCache;
+    }
+
+    // 5. Malformed topology objects with unknown/missing kind MUST fail closed (allowlist check).
+    raiseParticipantCutoverPause(service);
+    const observedFacts = await readParticipantReleaseFacts(handler, service);
+    assert.equal(observedFacts.outcome, OUTCOME.OBSERVED);
+    const releaseId = releaseIdentityOf({
+      partitionId: observedFacts.partitionId,
+      targetBuildDigest: observedFacts.buildDigest,
+      configurationKey: observedFacts.membership.configurationKey,
+      membershipGenerationIndex: observedFacts.membership.membershipGenerationIndex,
+    });
+    for (const malformedTopology of [{}, {kind: 'unknown_kind'}, 'string']) {
+      const malformedFacts = {...observedFacts, topology: malformedTopology};
+      assert.equal(
+        releaseCensusDefect(releaseId, [malformedFacts], malformedFacts),
+        OUTCOME.TOPOLOGY_PENDING,
+        `malformed topology (${JSON.stringify(malformedTopology)}) must fail closed`,
+      );
+    }
+  } finally {
+    service.splitReplication = null;
+    transport.deliver = originalDeliver;
+  }
+}, undefined, {remoteControl: true}));

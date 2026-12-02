@@ -840,3 +840,79 @@ test('followers on a node with an expired ready lease or non-ready connection_st
   t.equal(stub.transfers.length, 1);
   t.end();
 });
+
+test('tables in active split/merge transitions and un-cutover child epochs never trigger proactive leader handoffs until cutover settles', async (t) => {
+  const childLeft = `${TABLE_ID}_left`;
+  const childRight = `${TABLE_ID}_right`;
+  const tableRow = {
+    table_id: TABLE_ID,
+    active_partition_version: 1,
+    pending_partition_version: 2,
+    partition_transition_state: 'split_backfilling',
+  };
+  const state = {
+    partitionRows: [
+      {leader_node_id: NODE_1, partition_id: P1, partition_version: 1, state: 'normal', table_id: TABLE_ID},
+      {leader_node_id: NODE_1, partition_id: childLeft, partition_version: 2, state: 'NORMAL', table_id: TABLE_ID},
+      {leader_node_id: NODE_1, partition_id: childRight, partition_version: 2, state: 'NORMAL', table_id: TABLE_ID},
+    ],
+    serviceRows: [P1, childLeft, childRight].flatMap((partitionId) =>
+      [NODE_1, NODE_2, NODE_3].map((nodeId, index) => ({
+        node_id: nodeId,
+        partition_id: partitionId,
+        raft_role: nodeId === NODE_1 ? 'leader' : 'follower',
+        service_id: `${partitionId}-r${index + 1}`,
+        service_type: 'partition',
+        status: 'active',
+      })),
+    ),
+    stabilized: true,
+  };
+  const makeChildStub = (partitionId) => {
+    const stub = buildStubRebalancer(state);
+    stub.entityId = partitionId;
+    stub.replicaId = `${partitionId}-r1`;
+    stub.getCurrentReplicas = () =>
+      state.serviceRows.filter((row) => row.partition_id === partitionId);
+    stub.systemTableCache.get = (tableName, key) => {
+      if (tableName === 'partitions') {
+        return state.partitionRows.find((row) => row.partition_id === key) || null;
+      }
+      if (tableName === 'tables') {
+        return key === TABLE_ID ? tableRow : null;
+      }
+      return null;
+    };
+    return stub;
+  };
+
+  // Active split_backfilling suppresses cure handoffs on both source and children.
+  const childStub = makeChildStub(childRight);
+  const duringSplit1 = await applyUserTableLeaderPlacementCure(childStub, {nowMs: NOW_MS});
+  const duringSplit2 = await applyUserTableLeaderPlacementCure(childStub, {nowMs: NOW_MS + 1});
+  t.equal(duringSplit1.state, S.BELOW_MIN_PARTITION_COUNT);
+  t.equal(duringSplit2.state, S.BELOW_MIN_PARTITION_COUNT);
+  t.equal(childStub.transfers.length, 0);
+
+  // Even when deferred (not actively executing), v2 children are excluded while active_partition_version is 1.
+  tableRow.partition_transition_state = 'deferred';
+  tableRow.pending_partition_version = null;
+  const deferred1 = await applyUserTableLeaderPlacementCure(childStub, {nowMs: NOW_MS + 2});
+  const deferred2 = await applyUserTableLeaderPlacementCure(childStub, {nowMs: NOW_MS + 3});
+  t.equal(deferred1.state, S.BELOW_MIN_PARTITION_COUNT);
+  t.equal(deferred2.state, S.BELOW_MIN_PARTITION_COUNT);
+  t.equal(childStub.transfers.length, 0);
+
+  // Once cutover settles at active_partition_version=2, retired v1 source is excluded
+  // and the two v2 children balance across hosts cleanly.
+  tableRow.partition_transition_state = null;
+  tableRow.active_partition_version = 2;
+  const settled1 = await applyUserTableLeaderPlacementCure(childStub, {nowMs: NOW_MS + 4});
+  t.equal(settled1.state, S.CENSUS_UNSTABLE);
+  t.equal(settled1.census.settledPartitionCount, 2);
+  const settled2 = await applyUserTableLeaderPlacementCure(childStub, {nowMs: NOW_MS + 5});
+  t.equal(settled2.state, S.DISPATCH_HANDOFF);
+  t.equal(settled2.target.nodeId, NODE_2);
+  t.equal(childStub.transfers.length, 1);
+  t.end();
+});

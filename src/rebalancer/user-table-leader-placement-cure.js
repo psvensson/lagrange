@@ -18,6 +18,7 @@ import {RAFT_ROLE} from '../raft/constants.js';
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
 import {REBALANCE_PLANNING_GATE} from './rebalancer-planning-gate-constants.js';
 import {isTargetEligibleForHandoff} from './user-table-leader-placement-revalidation.js';
+import {PARTITION_TRANSITION_STATE} from '../partition/partition-constants.js';
 
 const {
   COLUMN,
@@ -44,6 +45,16 @@ const MIN_SURPLUS_LEADER_COUNT = 2;
 const LEADER_HANDOFF_RETRY_AFTER_MS =
   PRIORITY_PUBLICATION_LEADER_HANDOFF_EVIDENCE.REQUEST_RETRY_AFTER_MS;
 const NORMAL_PARTITION_STATE = 'normal';
+const ACTIVE_TOPOLOGY_TRANSITION_STATES = Object.freeze(new Set([
+  PARTITION_TRANSITION_STATE.SPLIT_PREPARING,
+  PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
+  PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
+  PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
+  PARTITION_TRANSITION_STATE.MERGE_PREPARING,
+  PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
+  PARTITION_TRANSITION_STATE.MERGE_CATCHUP,
+  PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE,
+]));
 
 const USER_TABLE_LEADER_PLACEMENT_CURE_STATE = Object.freeze({
   NOT_APPLICABLE: 'not_applicable',
@@ -344,10 +355,61 @@ function collectInFlightReplicaOperationPartitionIds(systemTableCache, nowMs) {
   return partitionIds;
 }
 
+function resolveCachedTableRow(systemTableCache, tableId) {
+  if (!systemTableCache || !tableId) {
+    return null;
+  }
+  const row = systemTableCache.get(SYSTEM_TABLE_NAME.TABLES, tableId) || null;
+  if (!row) return null;
+  const rowTableId = readText(row.table_id);
+  return rowTableId === tableId ? row : null;
+}
+
+function isTableInActiveTopologyTransition(tableRow) {
+  if (!tableRow) return false;
+  const transitionState = readText(tableRow.partition_transition_state);
+  if (
+    transitionState &&
+    ACTIVE_TOPOLOGY_TRANSITION_STATES.has(transitionState.toLowerCase())
+  ) {
+    return true;
+  }
+  const pendingVersion = Number(tableRow.pending_partition_version);
+  return Number.isInteger(pendingVersion) && pendingVersion > CURE_LITERAL.ZERO;
+}
+
+function isPartitionRowInTableActiveEpoch(partitionRow, tableRow) {
+  if (!tableRow) return true;
+  const activeVersion = Number(tableRow.active_partition_version);
+  const rowVersion = Number(partitionRow?.partition_version);
+  if (
+    !Number.isInteger(activeVersion) ||
+    activeVersion <= CURE_LITERAL.ZERO ||
+    !Number.isInteger(rowVersion) ||
+    rowVersion <= CURE_LITERAL.ZERO
+  ) {
+    return true;
+  }
+  return rowVersion === activeVersion;
+}
+
 function collectSettledTablePartitions(rebalancer, tableId) {
+  const tableRow = resolveCachedTableRow(rebalancer.systemTableCache, tableId);
+  if (isTableInActiveTopologyTransition(tableRow)) {
+    return [];
+  }
+  const ownPartitionRow = getPartitionRowFromCache(
+    rebalancer.systemTableCache,
+    rebalancer.entityId,
+  );
+  if (ownPartitionRow && !isPartitionRowInTableActiveEpoch(ownPartitionRow, tableRow)) {
+    return [];
+  }
   return [...collectSettledPartitionsWhere(
     rebalancer,
-    (row) => resolvePartitionTableId({partitionRow: row}) === tableId,
+    (row) =>
+      resolvePartitionTableId({partitionRow: row}) === tableId &&
+      isPartitionRowInTableActiveEpoch(row, tableRow),
   ).values()];
 }
 

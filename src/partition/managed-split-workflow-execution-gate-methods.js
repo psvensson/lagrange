@@ -102,7 +102,7 @@ async function buildAcceptedSplitAckOutcome(owner, workflow, workflowId,
 
 const DEFAULT_RETRY_BASE_DELAY_MS = 5000;
 const MANAGED_SPLIT_MUTATION_OPTIONS = Object.freeze({
-  workClass: PRESSURE_WORK_CLASS.CRITICAL,
+  workClass: PRESSURE_WORK_CLASS.READINESS,
 });
 
 /**

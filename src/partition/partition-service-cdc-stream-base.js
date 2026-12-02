@@ -675,11 +675,11 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
       return 0;
     }
   }
-  async calculatePartitionSplitDataSize() {
+  async calculatePartitionSplitDataSize(options = {}) {
     if (!this.db) {
       return 0;
     }
-    return measurePartitionLogicalDataSizeBytes(this);
+    return measurePartitionLogicalDataSizeBytes(this, options);
   }
   /**
    * Update the partition size and emit event.
@@ -689,7 +689,9 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
     clearTrailingPartitionSizeUpdate(this);
     try {
       const sizeBytes = await this.calculatePartitionSize();
-      const splitDataSizeBytes = await this.calculatePartitionSplitDataSize();
+      const splitDataSizeBytes = await this.calculatePartitionSplitDataSize({
+        physicalSizeBytes: sizeBytes,
+      });
       this.sizeBytes = sizeBytes;
       this.splitDataSizeBytes = splitDataSizeBytes;
       this.lastSizeUpdate = this.timeSource.now();
@@ -707,7 +709,8 @@ class PartitionServiceCdcStreamBase extends PartitionServiceWriteMetricsBase {
         splitDataSizeBytes,
         timestamp: this.lastSizeUpdate,
       });
-      await this.persistPartitionSize(splitDataSizeBytes);
+      await this.persistPartitionSize(sizeBytes);
+      this.maybeNotifySplitEvaluationOnLogicalSizeGrowth(splitDataSizeBytes);
     } catch (error) {
       this.logger.error(
         PARTITION_SERVICE_ERROR_MSG.PARTITION_SIZE_UPDATE_FAILED,

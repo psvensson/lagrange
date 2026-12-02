@@ -542,7 +542,10 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
         const redrives = this.resolveOutstandingSplitRedrives(
           outstanding,
           new Set(partitions.map((partition) => this.getPartitionId(partition))),
-          {includePolicyContinuations: true},
+          {
+            includePolicyContinuations: true,
+            requirePersistedSplitPlan: true,
+          },
         );
         if (redrives.length === 0) {
           this.recordEvaluationSuccess(deferredResult, evaluationStartedAtMs);

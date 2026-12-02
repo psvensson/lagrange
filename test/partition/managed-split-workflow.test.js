@@ -563,13 +563,13 @@ test('ManagedSplitWorkflow executes write-driven split work under local ' +
   );
   t.equal(
     updateCalls[0]?.options?.workClass,
-    PRESSURE_WORK_CLASS.CRITICAL,
-    'workflow transition writes should inherit the critical execution class',
+    PRESSURE_WORK_CLASS.READINESS,
+    'workflow transition writes use bounded READINESS priority instead of CRITICAL heartbeat reserve',
   );
   t.equal(
     insertCalls[0]?.options?.workClass,
-    PRESSURE_WORK_CLASS.CRITICAL,
-    'child metadata writes should inherit the critical execution class',
+    PRESSURE_WORK_CLASS.READINESS,
+    'child metadata writes use bounded READINESS priority instead of CRITICAL heartbeat reserve',
   );
   t.equal(
     'skipCacheWait' in (insertCalls[0]?.options ?? {}),

@@ -1,3 +1,6 @@
+import {
+  clearLogicalDataSizeHandles,
+} from './partition-service-size-cadence.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {
   PARTITION_WRITE_RELEASE_CAUSE,
@@ -100,6 +103,7 @@ function closePartitionPersistenceResources(service) {
     service.db.close();
     service.db = null;
   }
+  clearLogicalDataSizeHandles(service);
 }
 
 class PartitionServiceLifecycleMethods {

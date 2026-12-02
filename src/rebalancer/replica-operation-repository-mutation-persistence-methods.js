@@ -148,9 +148,11 @@ function isReplicaOperationStepAndStatusExact(expected, observed) {
 }
 
 function isSameStepHistorySatisfied(expected, observed) {
-  if (!Array.isArray(expected?.stepsHistory) ||
-      !Array.isArray(observed?.stepsHistory)) {
+  if (!Array.isArray(expected?.stepsHistory)) {
     return true;
+  }
+  if (!Array.isArray(observed?.stepsHistory)) {
+    return false;
   }
   return JSON.stringify(expected.stepsHistory) ===
     JSON.stringify(observed.stepsHistory);

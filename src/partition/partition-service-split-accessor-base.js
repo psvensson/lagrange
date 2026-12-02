@@ -18,8 +18,10 @@ import {
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {readLowerStateField} from '../utils/state-field-read.js';
-import {notifySplitEvaluationOnSizeGrowth} from
-  './partition-service-size-cadence.js';
+import {
+  measurePartitionLogicalDataSizeBytes,
+  notifySplitEvaluationOnSizeGrowth,
+} from './partition-service-size-cadence.js';
 
 const {
   CONTROL_PLANE_MUTATION_OPERATION, Database, PARTICIPANT_ACK_FIELD,
@@ -167,7 +169,26 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
     return this.sizeBytes;
   }
   getSplitDataSize() {
+    if (this.logicalDataSizeMeasurement === null && this.db) {
+      this.splitDataSizeBytes = measurePartitionLogicalDataSizeBytes(this);
+    }
     return this.splitDataSizeBytes;
+  }
+  maybeNotifySplitEvaluationOnLogicalSizeGrowth(splitDataSizeBytes) {
+    if (!this.isLeader || !(splitDataSizeBytes > 0)) {
+      return;
+    }
+    const term = this.raft?.readStatus?.()?.term ?? 0;
+    const previous = this.notifiedSplitDataSize;
+    if (
+      previous &&
+      previous.term === term &&
+      splitDataSizeBytes <= previous.splitDataSizeBytes
+    ) {
+      return;
+    }
+    this.notifiedSplitDataSize = {term, splitDataSizeBytes};
+    notifySplitEvaluationOnSizeGrowth(this);
   }
   /**
    * Persist leader-owned size_bytes updates into the partitions system table.
@@ -204,11 +225,8 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
       Boolean(this.cdcIntegrationService) &&
       this.isPartitionsLeaderAvailable();
   }
-  recordAppliedPartitionSize(term, sizeBytes, previous) {
+  recordAppliedPartitionSize(term, sizeBytes) {
     this.committedPartitionSize = {term, sizeBytes};
-    if (previous === null || previous === undefined || sizeBytes > previous.sizeBytes) {
-      notifySplitEvaluationOnSizeGrowth(this);
-    }
   }
   /**
    * Submit the retryable size_bytes mutation through the control-plane gateway.

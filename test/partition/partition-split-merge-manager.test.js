@@ -1028,11 +1028,12 @@ test('PartitionSplitMergeManager - never bypasses control-plane pressure or ' +
     partitionId: 'users-p1',
     tableId: 'users',
     workflowId: 'split-users-users-p1-v2',
-    state: 'BLOCKED',
+    state: 'DEFERRED',
     attemptCount: 1,
     nextAttemptAt: null,
     localLeader: true,
     retryDue: true,
+    hasPersistedSplitPlan: true,
     blockingReasons: [],
   }];
   const continuation = await manager.evaluateAllPartitions({

@@ -1,6 +1,7 @@
 import {authoritativeRecordOf} from './managed-workflow-record-store.js';
 import {parseTablePartitionTransition} from './partition-transition-row.js';
 import {isStoppedSplitWorker, reconcileFailedMirrorCustody} from './partition-mirror-custody-lifecycle.js';
+import {PARTICIPANT_ACK_RESULT} from '../workflow/workflow-constants.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {
   GROUP_RETIREMENT_KIND,
@@ -57,6 +58,37 @@ function isStoppedSplitCheckpointUnresumable(raw, metadata) {
       !Number.isSafeInteger(metadata.replayWatermarkIndex);
 }
 
+function isStoppedPreCatchupFailure(previous, transition, raw, metadata) {
+  if (
+    (previous.failedPhase !== PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING &&
+      previous.failedPhase !== PARTITION_TRANSITION_STATE.SPLIT_CATCHUP) ||
+    transition.state !== PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING
+  ) {
+    return false;
+  }
+  const participant = raw.participants?.[SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION];
+  return participant?.fenceToken === metadata.workflowFenceToken && (
+    participant.status === SPLIT_ACK_STATUS.SNAPSHOT_STARTED ||
+    participant.status === SPLIT_ACK_STATUS.BACKFILL_PROGRESS
+  );
+}
+
+// Never re-run snapshot backfill in-place into partially populated children:
+// concurrent DELETEs between the first snapshot barrier and a second snapshot
+// would be resurrected as ghost rows. Emit BACKFILL_FAILED so ManagedSplitWorkflow
+// aborts fail-safe, tears down dirty children, releases custody, and retries cleanly.
+async function abortStoppedPreCatchupSplit(service, previous, metadata) {
+  const ack = await service.emitSplitSourceAck(
+    metadata,
+    SPLIT_ACK_STATUS.BACKFILL_FAILED,
+  );
+  if (ack?.result === PARTICIPANT_ACK_RESULT.ACCEPTED ||
+      ack?.result === PARTICIPANT_ACK_RESULT.DUPLICATE) {
+    previous.backfillFailureEmitted = true;
+  }
+  return false;
+}
+
 async function resumeStoppedSplit(service, previous) {
   const owner = service.sqlQueryEngine.managedSplitWorkflow;
   const row = await authoritativeRecordOf(owner, service.tableId);
@@ -65,6 +97,9 @@ async function resumeStoppedSplit(service, previous) {
   const raw = transition.metadata;
   const metadata = service.normalizeSplitTransitionMetadata(raw);
   if (hasStoppedSplitLostCustody(service, previous, raw, metadata)) return false;
+  if (isStoppedPreCatchupFailure(previous, transition, raw, metadata)) {
+    return abortStoppedPreCatchupSplit(service, previous, metadata);
+  }
   if (isStoppedSplitCheckpointUnresumable(raw, metadata)) return false;
   const phase = transition.state === PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING ?
     PARTITION_TRANSITION_STATE.SPLIT_CATCHUP : transition.state;

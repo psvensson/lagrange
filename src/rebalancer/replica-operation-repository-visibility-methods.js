@@ -8,10 +8,11 @@ const LOCAL_STR_CONSTRUCTOR = 'constructor';
 function hasSameStepHistoryMismatch(expectedOperation, observedOperation) {
   return expectedOperation.workflowStep === observedOperation.workflowStep &&
     expectedOperation.status === observedOperation.status &&
-    Array.isArray(expectedOperation.stepsHistory) &&
-    Array.isArray(observedOperation.stepsHistory) &&
+    Array.isArray(expectedOperation.stepsHistory) && (
+    !Array.isArray(observedOperation.stepsHistory) ||
     JSON.stringify(expectedOperation.stepsHistory) !==
-      JSON.stringify(observedOperation.stepsHistory);
+      JSON.stringify(observedOperation.stepsHistory)
+  );
 }
 
 function isTimestampBelowAuthoritativeFloor(

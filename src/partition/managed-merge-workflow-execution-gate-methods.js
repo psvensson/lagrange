@@ -61,7 +61,7 @@ async function buildAcceptedMergeAckOutcome(owner, workflow, workflowId,
 
 const DEFAULT_RETRY_BASE_DELAY_MS = 5000;
 const MANAGED_MERGE_MUTATION_OPTIONS = Object.freeze({
-  workClass: PRESSURE_WORK_CLASS.CRITICAL,
+  workClass: PRESSURE_WORK_CLASS.READINESS,
 });
 /**
  * Lane-key suffix for runStep calls made INSIDE a FIFO owner-lane slot.

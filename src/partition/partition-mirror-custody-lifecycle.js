@@ -75,7 +75,9 @@ export async function reconcileFailedMirrorCustody(service) {
 // A failed local run can finish draining while its durable grant remains live.
 export function isStoppedSplitWorker(handle) {
   return handle?.phase === PARTITION_TRANSITION_STATE.FAILED &&
-    (handle.failedPhase === PARTITION_TRANSITION_STATE.SPLIT_CATCHUP ||
+    handle.backfillFailureEmitted !== true &&
+    (handle.failedPhase === PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING ||
+      handle.failedPhase === PARTITION_TRANSITION_STATE.SPLIT_CATCHUP ||
       handle.failedPhase === PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE) &&
     handle.terminal === true && handle.quiesced === true;
 }

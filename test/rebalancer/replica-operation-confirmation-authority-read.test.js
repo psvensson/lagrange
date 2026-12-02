@@ -894,3 +894,84 @@ test('same-step update (e.g. bootstrap dispatch-hold release) never falsely ' +
     );
   }
 });
+
+test('same-step confirmation fails closed when observed stepsHistory is missing ' +
+  'and confirms cleanly on genuine monotonic same-step progression', async (t) => {
+  const expectedHistory = [{
+    step: WORKFLOW_STEP.PENDING,
+    timestamp: TEST_CREATED_AT_MS,
+    replicaIds: ['r1', 'r2', 'r3'],
+  }];
+  const missingHistoryLocalRow = makeRow({
+    operation_id: 'op-missing-history',
+    status: ReplicaStatus.PENDING,
+    workflow_step: WORKFLOW_STEP.PENDING,
+    created_at: TEST_CREATED_AT_MS,
+    updated_at: TEST_CREATED_AT_MS + 10,
+    completed_at: null,
+    steps_history: JSON.stringify([]),
+  });
+  const monotonicAuthorityRow = makeRow({
+    operation_id: 'op-missing-history',
+    status: ReplicaStatus.PENDING,
+    workflow_step: WORKFLOW_STEP.PENDING,
+    created_at: TEST_CREATED_AT_MS,
+    updated_at: TEST_CREATED_AT_MS + 20,
+    completed_at: null,
+    steps_history: JSON.stringify(expectedHistory),
+  });
+  const stripHistoryForLocalRow = (repo) => {
+    const original = repo.rowToOperation.bind(repo);
+    repo.rowToOperation = (row) => {
+      const op = original(row);
+      if (row === missingHistoryLocalRow) {
+        return {...op, stepsHistory: undefined};
+      }
+      return op;
+    };
+  };
+
+  // 1. Missing observed stepsHistory locally MUST fail closed and escalate to leader authority.
+  const escalateModes = [];
+  const escalatingRepo = createRepository(
+    makeReadRouter({
+      localRows: [missingHistoryLocalRow],
+      authorityRows: [monotonicAuthorityRow],
+      readModes: escalateModes,
+    }),
+    async () => ({success: true, changes: 1}),
+  );
+  stripHistoryForLocalRow(escalatingRepo);
+  const expectedOp = escalatingRepo.rowToOperation(monotonicAuthorityRow);
+  const confirmed = await escalatingRepo.persistOperationUpdate(expectedOp, {
+    expectedWorkflowStep: WORKFLOW_STEP.PENDING,
+  });
+  t.equal(confirmed.persisted, true, 'confirmed after escalating past missing local stepsHistory');
+  t.equal(confirmed.disposition, REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED);
+  t.same(confirmed.operation.stepsHistory, expectedHistory);
+  t.ok(
+    escalateModes.includes(
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_PREFERRED_SQL_FALLBACK,
+    ),
+    'missing local stepsHistory escalated to authoritative leader read instead of failing open',
+  );
+
+  // 2. If the authoritative leader row ALSO lacks stepsHistory when expected carries one,
+  //    confirmation must fail closed (refuse to claim UPDATED).
+  const failClosedRepo = createRepository(
+    makeReadRouter({
+      localRows: [missingHistoryLocalRow],
+      authorityRows: [missingHistoryLocalRow],
+      readModes: [],
+    }),
+    async () => ({success: true, changes: 1}),
+  );
+  stripHistoryForLocalRow(failClosedRepo);
+  await t.rejects(
+    failClosedRepo.persistOperationUpdate(expectedOp, {
+      expectedWorkflowStep: WORKFLOW_STEP.PENDING,
+    }),
+    {code: 'OPERATION_PERSISTENCE_CONFIRMATION_UNRESOLVED'},
+    'missing authoritative stepsHistory fails closed instead of confirming',
+  );
+});

@@ -211,13 +211,34 @@ async (t) => {
     );
     t.equal(
       persistedSizes.get('accounts-p1'),
-      accountsLogicalBytes,
-      'persisted partitions.size_bytes stores logical user-table bytes, not DB+WAL footprint',
+      accountsPhysicalBytes,
+      'persisted partitions.size_bytes preserves physical DB+WAL footprint for storage admission/capacity',
     );
     t.equal(
       persistedSizes.get('account_events-p1'),
-      eventsLogicalBytes,
-      'persisted partitions.size_bytes reflects logical event-table growth',
+      eventsPartition.getSize(),
+      'persisted partitions.size_bytes reflects physical event-table footprint',
+    );
+    const sizeGrowthNotifications = [];
+    accountsPartition.sqlQueryEngine = {
+      partitionSplitMergeManager: {
+        requestEvaluation(payload) {
+          sizeGrowthNotifications.push(payload);
+        },
+      },
+    };
+    // Additional WAL-only churn without user-table row growth must NOT trigger
+    // any SIZE_GROWTH split evaluation even though physical size_bytes grows.
+    accountsPartition.db.exec('BEGIN');
+    for (let i = 0; i < 64; i += 1) {
+      insertChurn.run(chunk);
+    }
+    accountsPartition.db.exec('COMMIT');
+    await accountsPartition.updatePartitionSize();
+    t.equal(
+      sizeGrowthNotifications.length,
+      0,
+      'WAL-only growth without logical user-table B-tree growth emits zero SIZE_GROWTH split evaluations',
     );
 
     const partitionServices = new Map([
@@ -462,6 +483,32 @@ async (t) => {
       },
       'already-started policy split continuation runs at READINESS, never CRITICAL',
     );
+
+    // Phase 2b: Even after policySplitSources is cleared (e.g. restart or
+    // leadership change), a pre-plan BLOCKED/DEFERRED proposal without a
+    // persisted split plan MUST NOT escalate to READINESS under backpressure.
+    manager.policySplitSources.clear();
+    outstandingProposals = [{
+      partitionId: 'merchant_events-p1',
+      tableId: 'merchant_events',
+      workflowId: 'split-merchant_events-merchant_events-p1-v2',
+      state: 'BLOCKED',
+      attemptCount: 1,
+      nextAttemptAt: null,
+      localLeader: true,
+      retryDue: true,
+      hasPersistedSplitPlan: false,
+      blockingReasons: [],
+    }];
+    const phase2b = await manager.evaluateAllPartitions({
+      triggerReason: 'reactive_request',
+      reasonCodes: ['size_growth'],
+      partitionIds: ['merchant_events-p1'],
+    });
+    t.equal(phase2b.evaluated, false,
+      'pre-plan proposal never escalates to READINESS even when policySplitSources is empty');
+    t.equal(telemetry.splitExecutions.length, 2,
+      'zero split executions for pre-plan proposal under background backpressure');
 
     // Phase 3: Severe control-plane saturation (READINESS reserve exhausted,
     // CRITICAL heartbeat reserve still open) -> both new splits AND

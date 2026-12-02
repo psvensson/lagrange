@@ -55,7 +55,11 @@ function shouldSkipPolicySplitRedrive(
   partitionId,
   proposal,
   includePolicyContinuations,
+  requirePersistedSplitPlan,
 ) {
+  if (requirePersistedSplitPlan && proposal.hasPersistedSplitPlan !== true) {
+    return true;
+  }
   if (!policySplitSources.has(partitionId)) {
     return false;
   }
@@ -70,6 +74,7 @@ function resolveOneOutstandingSplitRedrive(
   proposal,
   listedPartitionIds,
   includePolicyContinuations,
+  requirePersistedSplitPlan,
 ) {
   const partitionId = proposal?.partitionId;
   if (!partitionId || proposal.localLeader !== true) {
@@ -92,6 +97,7 @@ function resolveOneOutstandingSplitRedrive(
       partitionId,
       proposal,
       includePolicyContinuations,
+      requirePersistedSplitPlan,
     )
   ) {
     return null;
@@ -240,6 +246,8 @@ class PartitionSplitMergeManagerProposalMethods {
     this.forgetUnlistedPolicySplitSources(listedPartitionIds);
     const includePolicyContinuations =
       options?.includePolicyContinuations === true;
+    const requirePersistedSplitPlan =
+      options?.requirePersistedSplitPlan === true;
     const redrives = [];
     for (const proposal of proposals) {
       const partitionId = resolveOneOutstandingSplitRedrive(
@@ -247,6 +255,7 @@ class PartitionSplitMergeManagerProposalMethods {
         proposal,
         listedPartitionIds,
         includePolicyContinuations,
+        requirePersistedSplitPlan,
       );
       if (partitionId) {
         redrives.push(partitionId);

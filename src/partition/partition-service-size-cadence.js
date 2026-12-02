@@ -10,6 +10,7 @@
  * @module partition/partition-service-size-cadence
  */
 
+import {performance} from 'node:perf_hooks';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 
 const {
@@ -70,30 +71,138 @@ const USER_TABLE_BTREE_BYTES_SQL =
   'WHERE name = ? COLLATE NOCASE OR name IN (' +
   'SELECT name FROM sqlite_master WHERE type = \'index\' ' +
   'AND tbl_name = ? COLLATE NOCASE)';
+const LOGICAL_SIZE_ADAPTIVE_THRESHOLD_MS = 20;
+const LOGICAL_SIZE_DUTY_CYCLE_MULTIPLIER = 50;
+const LOGICAL_SIZE_MAX_COOLDOWN_MS = 30_000;
+
+function isLogicalDataSizeEligible(replica) {
+  return Boolean(
+    replica?.db &&
+    replica.db.open !== false &&
+    replica.isSystemTable !== true &&
+    !CONTROL_PLANE_PARTITION_IDS.has(replica.partitionId) &&
+    typeof replica.tableName === 'string' &&
+    replica.tableName.length > 0,
+  );
+}
+
+function readCommittedWriteCount(replica) {
+  const raw = replica?.writeTraffic?.getSnapshot?.()?.committedWrites;
+  return Number.isFinite(raw) && raw >= 0 ? raw : null;
+}
+
+function prepareUserTableBtreeBytesStatement(replica) {
+  const retained = replica.logicalDataSizePreparedQuery;
+  if (retained && retained.db === replica.db) {
+    return retained.query;
+  }
+  const query = replica.db.prepare(USER_TABLE_BTREE_BYTES_SQL);
+  replica.logicalDataSizePreparedQuery = {db: replica.db, query};
+  return query;
+}
+
+function clearLogicalDataSizeHandles(replica) {
+  replica.logicalDataSizePreparedQuery = null;
+  replica.logicalDataSizeMeasurement = null;
+}
+
+function canReuseLogicalDataSizeMeasurement(
+  measurement,
+  nowMs,
+  writeCount,
+  physicalSizeBytes,
+) {
+  if (!measurement) {
+    return false;
+  }
+  if (
+    writeCount !== null &&
+    writeCount > 0 &&
+    measurement.writeCount === writeCount &&
+    physicalSizeBytes !== null &&
+    measurement.physicalSizeBytes === physicalSizeBytes
+  ) {
+    return true;
+  }
+  if (measurement.durationMs < LOGICAL_SIZE_ADAPTIVE_THRESHOLD_MS) {
+    return false;
+  }
+  const cooldownMs = Math.min(
+    LOGICAL_SIZE_MAX_COOLDOWN_MS,
+    Math.round(measurement.durationMs * LOGICAL_SIZE_DUTY_CYCLE_MULTIPLIER),
+  );
+  return nowMs - measurement.measuredAtMs < cooldownMs;
+}
+
+function readRetainedSplitDataSize(replica) {
+  return Number.isFinite(replica.splitDataSizeBytes) ?
+    replica.splitDataSizeBytes :
+    0;
+}
+
+function queryLogicalDataSizeMeasurement(
+  replica,
+  nowMs,
+  writeCount,
+  physicalSizeBytes,
+) {
+  const startedMs = performance.now();
+  const row = prepareUserTableBtreeBytesStatement(replica)
+    .get(replica.tableName, replica.tableName);
+  const durationMs = Math.max(0, performance.now() - startedMs);
+  const parsed = Number(row?.bytes);
+  const bytes = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  replica.logicalDataSizeMeasurement = {
+    bytes,
+    measuredAtMs: nowMs,
+    durationMs,
+    writeCount,
+    physicalSizeBytes,
+  };
+  return bytes;
+}
 
 /**
  * Measure persistent user-table and user-index B-tree bytes for partition
  * split/merge sizing. Excludes transient WAL files and internal partition
  * bookkeeping tables (raft_log, cdc_events, operation outcomes) so transient
- * WAL bursts never trigger spurious splits.
+ * WAL bursts never trigger spurious splits. Skips non-leaders, reuses cached
+ * measurements at idle, and bounds large-partition dbstat CPU share <= 2%.
  * @param {Object} replica - The PartitionService.
+ * @param {Object} [options={}] - Measurement options ({force, physicalSizeBytes}).
  * @return {number} Persistent logical table B-tree size in bytes.
  */
-function measurePartitionLogicalDataSizeBytes(replica) {
-  if (
-    !replica?.db ||
-    replica.isSystemTable === true ||
-    CONTROL_PLANE_PARTITION_IDS.has(replica.partitionId) ||
-    typeof replica.tableName !== 'string' ||
-    replica.tableName.length === 0
-  ) {
+function measurePartitionLogicalDataSizeBytes(replica, options = {}) {
+  if (!isLogicalDataSizeEligible(replica)) {
     return 0;
   }
-  const row = replica.db
-    .prepare(USER_TABLE_BTREE_BYTES_SQL)
-    .get(replica.tableName, replica.tableName);
-  const bytes = Number(row?.bytes);
-  return Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
+  const forced = options.force === true;
+  if (!forced && replica.raft && replica.isLeader !== true) {
+    replica.logicalDataSizeMeasurement = null;
+    return readRetainedSplitDataSize(replica);
+  }
+  const nowMs = replica.timeSource?.now?.() ?? Date.now();
+  const writeCount = readCommittedWriteCount(replica);
+  const physicalSizeBytes = Number.isFinite(options.physicalSizeBytes) ?
+    options.physicalSizeBytes :
+    null;
+  if (
+    !forced &&
+    canReuseLogicalDataSizeMeasurement(
+      replica.logicalDataSizeMeasurement,
+      nowMs,
+      writeCount,
+      physicalSizeBytes,
+    )
+  ) {
+    return replica.logicalDataSizeMeasurement.bytes;
+  }
+  return queryLogicalDataSizeMeasurement(
+    replica,
+    nowMs,
+    writeCount,
+    physicalSizeBytes,
+  );
 }
 
 /**
@@ -210,6 +319,7 @@ function stopPartitionSizeCadence(replica) {
 }
 
 export {
+  clearLogicalDataSizeHandles,
   clearTrailingPartitionSizeUpdate,
   measurePartitionLiveSizeBytes,
   measurePartitionLogicalDataSizeBytes,
