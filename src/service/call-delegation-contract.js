@@ -52,10 +52,14 @@ function readStringOrNull(value) {
 
 function collectWireLimitFields(raw) {
   const fields = {};
+  const initialCallOrdinal = positiveSafeInt(raw.initialCallOrdinal);
   const nestedCallBudget = nonNegativeSafeInt(raw.nestedCallBudget);
   const maxNestedDepth = positiveSafeInt(raw.maxNestedDepth);
   const maxConcurrentChildren = nonNegativeSafeInt(raw.maxConcurrentChildren);
   const remainingPartialBytes = nonNegativeSafeInt(raw.remainingPartialBytes);
+  if (initialCallOrdinal !== null) {
+    fields.initialCallOrdinal = initialCallOrdinal;
+  }
   if (nestedCallBudget !== null) fields.nestedCallBudget = nestedCallBudget;
   if (maxNestedDepth !== null) fields.maxNestedDepth = maxNestedDepth;
   if (maxConcurrentChildren !== null) {
@@ -210,6 +214,9 @@ function buildWireCallDelegation({
 }
 
 function assignDefinedSliceLimits(target, slice) {
+  if (slice.initialCallOrdinal !== undefined) {
+    target.initialCallOrdinal = slice.initialCallOrdinal;
+  }
   if (slice.maxConcurrentChildren !== undefined) {
     target.maxConcurrentChildren = slice.maxConcurrentChildren;
   }
@@ -345,8 +352,9 @@ function createShardDelegationPool(rawDelegation, shardCount) {
 }
 
 function buildPageCallCell(baseCallCell, lease, consumedCalls, consumedBytes) {
+  const initialCallOrdinal = 1 + Math.max(0, consumedCalls);
   if (!lease) {
-    return baseCallCell;
+    return Object.freeze({...baseCallCell, initialCallOrdinal});
   }
   const remainingCalls = Math.max(0, lease.shardCalls - consumedCalls);
   const remainingBytes = lease.shardBytes !== undefined ?
@@ -357,6 +365,7 @@ function buildPageCallCell(baseCallCell, lease, consumedCalls, consumedBytes) {
     undefined;
   const pageSlice = Object.freeze({
     ...lease.slice,
+    initialCallOrdinal,
     ...(remainingConcurrency !== undefined ?
       {maxConcurrentChildren: remainingConcurrency} :
       {}),

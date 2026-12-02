@@ -445,8 +445,8 @@ function createRequestCellCallBridge(options = {}) {
     if (!state) return null;
     state.closed = true;
     const usage = Object.freeze({
-      consumedCalls: state.callsSpent,
-      consumedPartialBytes: state.bytesSpent,
+      consumedCalls: state.callsSpent + state.callsReserved,
+      consumedPartialBytes: state.bytesSpent + state.bytesReserved,
     });
     const pendingCount = state.inFlight;
     if (pendingCount > 0) {

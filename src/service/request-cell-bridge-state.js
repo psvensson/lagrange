@@ -46,6 +46,7 @@ function resolveBridgeStateLimits(config, rawCallCell) {
     return {
       callBudgetLimit: config.maxNestedCalls,
       concurrencyLimit: config.maxFanOutConcurrency,
+      initialCallOrdinal: INITIAL_ORDINAL,
       maxNestedDepth: config.maxNestedDepth,
       partialByteLimit: config.maxTotalPartialBytes,
     };
@@ -59,9 +60,13 @@ function resolveBridgeStateLimits(config, rawCallCell) {
   const concurrencyLimit = wireLimits.maxConcurrentChildren !== undefined ?
     Math.min(config.maxFanOutConcurrency, wireLimits.maxConcurrentChildren) :
     config.maxFanOutConcurrency;
+  const initialCallOrdinal = wireLimits.initialCallOrdinal !== undefined ?
+    Math.max(INITIAL_ORDINAL, wireLimits.initialCallOrdinal) :
+    INITIAL_ORDINAL;
   return {
     callBudgetLimit,
     concurrencyLimit,
+    initialCallOrdinal,
     maxNestedDepth,
     partialByteLimit: minOptionalBound(
       config.maxTotalPartialBytes,
@@ -92,7 +97,7 @@ function createBridgeInvocationState(limits, parentDeadlineMs, lineage) {
     maxConcurrentObserved: 0,
     maxNestedDepth: limits.maxNestedDepth,
     nextFanOutGroupOrdinal: 1,
-    nextOrdinal: INITIAL_ORDINAL,
+    nextOrdinal: limits.initialCallOrdinal,
     partialByteLimit: limits.partialByteLimit,
     reservedConcurrency: 0,
     rootInvocationId: lineage.rootInvocationId,
