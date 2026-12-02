@@ -356,7 +356,7 @@ function findLiveLeaderPartitionService(partitionServices, partitionId) {
   for (const service of partitionServices?.values?.() || []) {
     if (service?.partitionId === partitionId &&
         service.isLeader === true &&
-        typeof service.getSize === 'function') {
+        typeof service.getSplitDataSize === 'function') {
       return service;
     }
   }
@@ -371,7 +371,7 @@ async function waitForLiveChildMetrics(runtime, manager, partitions, wait) {
       const service = findLiveLeaderPartitionService(
         runtime.partitionServices, partitionId);
       if (!service) return null;
-      const liveSizeBytes = Number(service.getSize());
+      const liveSizeBytes = Number(service.getSplitDataSize());
       const managerMetrics = await manager.resolvePartitionMetrics(partition);
       if (!Number.isFinite(liveSizeBytes) ||
           Number(managerMetrics.sizeBytes) !== liveSizeBytes) {

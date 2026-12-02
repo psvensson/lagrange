@@ -50,6 +50,73 @@ const LOCAL_STR_CONSTRUCTOR = 'constructor';
  * @param {Object} context - {tableId, nowMs}.
  * @return {Object|null} Proposal descriptor (without localLeader).
  */
+function shouldSkipPolicySplitRedrive(
+  policySplitSources,
+  partitionId,
+  proposal,
+  includePolicyContinuations,
+) {
+  if (!policySplitSources.has(partitionId)) {
+    return false;
+  }
+  return !(
+    includePolicyContinuations &&
+    proposal.hasPersistedSplitPlan === true
+  );
+}
+
+function resolveOneOutstandingSplitRedrive(
+  manager,
+  proposal,
+  listedPartitionIds,
+  includePolicyContinuations,
+) {
+  const partitionId = proposal?.partitionId;
+  if (!partitionId || proposal.localLeader !== true) {
+    return null;
+  }
+  if (manager.isOutstandingSplitProposalSpent(proposal)) {
+    manager.reportOutstandingSplitProposalSpent(proposal);
+    return null;
+  }
+  if (proposal.retryDue !== true) {
+    manager.scheduleDeferredManagedSplitRetry(partitionId, {
+      retry: {nextAttemptAt: proposal.nextAttemptAt},
+    });
+    return null;
+  }
+  if (
+    !listedPartitionIds.has(partitionId) ||
+    shouldSkipPolicySplitRedrive(
+      manager.policySplitSources,
+      partitionId,
+      proposal,
+      includePolicyContinuations,
+    )
+  ) {
+    return null;
+  }
+  manager.logger.info(SPLIT_MERGE_LOG_MSG.OUTSTANDING_SPLIT_REDRIVEN, {
+    partitionId,
+    workflowId: proposal.workflowId || null,
+    state: proposal.state || null,
+    attemptCount: Number(proposal.attemptCount) || 0,
+    reason: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
+  });
+  return partitionId;
+}
+
+function hasPersistedSplitPlanMetadata(metadata) {
+  const rawSplitKey = metadata?.[PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY];
+  const targetIds =
+    metadata?.[PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS];
+  const validTargets = Array.isArray(targetIds) &&
+    targetIds.length === 2 &&
+    Boolean(targetIds[0]) &&
+    Boolean(targetIds[1]);
+  return rawSplitKey !== null && rawSplitKey !== undefined && validTargets;
+}
+
 function describeOutstandingSplitProposal(transition, context) {
   const partitionId = resolveOutstandingSplitSourceId(transition);
   if (!partitionId) {
@@ -67,6 +134,7 @@ function describeOutstandingSplitProposal(transition, context) {
     attemptCount: Number(retry.attemptCount) || 0,
     nextAttemptAt: retry.nextAttemptAt || null,
     retryDue: resolveProposalRetryDue(retry.nextAttemptAt, context.nowMs),
+    hasPersistedSplitPlan: hasPersistedSplitPlanMetadata(metadata),
     blockingReasons: Array.isArray(admission?.blockingReasons) ?
       [...admission.blockingReasons] :
       [],
@@ -168,40 +236,21 @@ class PartitionSplitMergeManagerProposalMethods {
    * @return {string[]} Source partition ids to re-drive.
    * @private
    */
-  resolveOutstandingSplitRedrives(proposals, listedPartitionIds) {
+  resolveOutstandingSplitRedrives(proposals, listedPartitionIds, options = {}) {
     this.forgetUnlistedPolicySplitSources(listedPartitionIds);
+    const includePolicyContinuations =
+      options?.includePolicyContinuations === true;
     const redrives = [];
     for (const proposal of proposals) {
-      const partitionId = proposal?.partitionId;
-      if (!partitionId || proposal.localLeader !== true) {
-        // The source's leader's manager owns it; a leader-row change wakes
-        // whichever manager becomes the leader.
-        continue;
+      const partitionId = resolveOneOutstandingSplitRedrive(
+        this,
+        proposal,
+        listedPartitionIds,
+        includePolicyContinuations,
+      );
+      if (partitionId) {
+        redrives.push(partitionId);
       }
-      if (this.isOutstandingSplitProposalSpent(proposal)) {
-        this.reportOutstandingSplitProposalSpent(proposal);
-        continue;
-      }
-      if (proposal.retryDue !== true) {
-        this.scheduleDeferredManagedSplitRetry(partitionId, {
-          retry: {nextAttemptAt: proposal.nextAttemptAt},
-        });
-        continue;
-      }
-      if (!listedPartitionIds.has(partitionId) ||
-          this.policySplitSources.has(partitionId)) {
-        // A policy proposal of this manager is re-checked by the threshold
-        // loop instead.
-        continue;
-      }
-      this.logger.info(SPLIT_MERGE_LOG_MSG.OUTSTANDING_SPLIT_REDRIVEN, {
-        partitionId,
-        workflowId: proposal.workflowId || null,
-        state: proposal.state || null,
-        attemptCount: Number(proposal.attemptCount) || 0,
-        reason: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
-      });
-      redrives.push(partitionId);
     }
     return redrives;
   }

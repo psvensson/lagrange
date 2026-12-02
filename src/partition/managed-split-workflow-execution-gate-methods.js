@@ -197,11 +197,14 @@ class ManagedSplitWorkflowExecutionGateMethods {
    * @private
    */
   evaluatePressure(executionContext = {}) {
-    const defaultWorkClass = executionContext.isContinuation === true ?
+    const requestedWorkClass = executionContext.workClass || null;
+    const workClass = executionContext.isContinuation === true &&
+      (!requestedWorkClass ||
+        requestedWorkClass === PRESSURE_WORK_CLASS.BACKGROUND) ?
       PRESSURE_WORK_CLASS.READINESS :
-      PRESSURE_WORK_CLASS.BACKGROUND;
+      (requestedWorkClass || PRESSURE_WORK_CLASS.BACKGROUND);
     return this.getPressureGovernor().evaluate({
-      workClass: executionContext.workClass || defaultWorkClass,
+      workClass,
       resourceKeys: [
         LOCAL_STR_PARTITION_SPLIT_WORKFLOW,
         LOCAL_STR_CONTROL_PLANE_WRITE,

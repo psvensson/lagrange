@@ -26,15 +26,31 @@ import path from 'node:path';
 import {monitorEventLoopDelay, performance} from 'node:perf_hooks';
 import {test} from 'tap';
 import {
+  INITIAL_PARTITION_IDS,
+  SYSTEM_TABLE_NAME,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
+import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {
+  COLUMN,
+  SERVICE_STATUS,
+  SERVICE_TYPE,
+  TABLES,
+} from '../../src/constants/index.js';
+import {
   PRESSURE_GOVERNOR_ACTION,
   PRESSURE_WORK_CLASS,
   PressureGovernor,
 } from '../../src/control-plane/pressure-governor.js';
 import {createManagedSplitMetricsProvider} from '../../src/partition/managed-split-metrics-provider.js';
-import {PartitionService} from '../../src/partition/partition-service.js';
+import {
+  CDCOperation,
+  PartitionService,
+  RaftRole,
+} from '../../src/partition/partition-service.js';
 import {PartitionSplitMergeManager} from '../../src/partition/partition-split-merge-manager.js';
 import {assertValidTablePolicy} from '../../src/policy/table-policy-validation.js';
 import {AST_TYPE, SQLParser} from '../../src/query/sql-parser.js';
+import {buildWorkflow} from './managed-split-workflow-test-helpers.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
 
 const ONE_MIB = 1024 * 1024;
@@ -49,6 +65,27 @@ async function createFileBackedPartition({
   persistedSizes,
 }) {
   const dbPath = path.join(tmpDir, `${partitionId}.db`);
+  const systemTableCache = new SystemTableCache();
+  const partitionsPartitionId = INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.PARTITIONS];
+  systemTableCache.applySystemTableChange(TABLES.PARTITIONS, CDCOperation.INSERT, {
+    [COLUMN.PARTITION_ID]: partitionsPartitionId,
+    [COLUMN.TABLE_ID]: SYSTEM_TABLE_NAME.PARTITIONS,
+    [COLUMN.LEADER_NODE_ID]: 'seed-node',
+  });
+  systemTableCache.applySystemTableChange(TABLES.SERVICES, CDCOperation.INSERT, {
+    [COLUMN.SERVICE_ID]: 'partitions-leader',
+    [COLUMN.SERVICE_TYPE]: SERVICE_TYPE.PARTITION,
+    [COLUMN.PARTITION_ID]: partitionsPartitionId,
+    [COLUMN.NODE_ID]: 'seed-node',
+    [COLUMN.RAFT_ROLE]: RaftRole.LEADER,
+    [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+    [COLUMN.ADDRESS]: 'seed-node/partition/partitions-leader',
+  });
+  systemTableCache.applySystemTableChange(TABLES.PARTITIONS, CDCOperation.INSERT, {
+    [COLUMN.PARTITION_ID]: partitionId,
+    [COLUMN.TABLE_ID]: tableName,
+    size_bytes: 0,
+  });
   const partition = new PartitionService(withFoundingStamp({
     partitionId,
     tableId: tableName,
@@ -57,9 +94,10 @@ async function createFileBackedPartition({
     replicaIds: [`${partitionId}-r1`],
     schema,
     dbPath,
-    systemTableService: {
+    systemTableCache,
+    cdcIntegrationService: {
       async updateSystemTableRow(sysTable, whereClause, data) {
-        if (sysTable === 'partitions' && whereClause?.partition_id) {
+        if (sysTable === TABLES.PARTITIONS && whereClause?.partition_id) {
           persistedSizes.set(whereClause.partition_id, data.size_bytes);
         }
         return {success: true};
@@ -170,6 +208,16 @@ async (t) => {
     t.ok(
       eventsLogicalBytes > ONE_MIB,
       `event table logical user-table split size (${eventsLogicalBytes} B) exceeds 1 MiB`,
+    );
+    t.equal(
+      persistedSizes.get('accounts-p1'),
+      accountsLogicalBytes,
+      'persisted partitions.size_bytes stores logical user-table bytes, not DB+WAL footprint',
+    );
+    t.equal(
+      persistedSizes.get('account_events-p1'),
+      eventsLogicalBytes,
+      'persisted partitions.size_bytes reflects logical event-table growth',
     );
 
     const partitionServices = new Map([
@@ -368,20 +416,33 @@ async (t) => {
     );
 
     // Phase 2: Control-plane saturated (pending == maxPending), READINESS
-    // reserve still open -> new splits MUST defer while an already-started
-    // durable split continues safely under READINESS.
+    // reserve still open -> new/pre-plan policy splits MUST defer while an
+    // already-started policy-originated split with a persisted split plan
+    // continues safely under READINESS.
     queueState.pending = 64;
     queueState.pendingCritical = 2;
     queueState.pendingReadiness = 2;
     outstandingProposals = [{
-      partitionId: 'device_events-p1',
-      tableId: 'device_events',
-      workflowId: 'split-device_events-device_events-p1-v2',
+      partitionId: 'account_events-p1',
+      tableId: 'account_events',
+      workflowId: 'split-account_events-account_events-p1-v2',
+      state: 'DEFERRED',
+      attemptCount: 1,
+      nextAttemptAt: null,
+      localLeader: true,
+      retryDue: true,
+      hasPersistedSplitPlan: true,
+      blockingReasons: [],
+    }, {
+      partitionId: 'merchant_events-p1',
+      tableId: 'merchant_events',
+      workflowId: 'split-merchant_events-merchant_events-p1-v2',
       state: 'BLOCKED',
       attemptCount: 1,
       nextAttemptAt: null,
       localLeader: true,
       retryDue: true,
+      hasPersistedSplitPlan: false,
       blockingReasons: [],
     }];
 
@@ -390,16 +451,16 @@ async (t) => {
       reasonCodes: ['write_activity', 'size_growth'],
       partitionIds: ['merchant_events-p1'],
     });
-    t.equal(phase2.evaluated, true, 'already-started split continues while READINESS reserve is open');
-    t.same(phase2.splitCandidates, ['device_events-p1'],
-      'merchant_events-p1 new split is NOT started during control-plane backpressure');
+    t.equal(phase2.evaluated, true, 'already-started policy split with persisted plan continues while READINESS reserve is open');
+    t.same(phase2.splitCandidates, ['account_events-p1'],
+      'pre-plan merchant_events-p1 split is NOT started during control-plane backpressure');
     t.same(
       telemetry.splitExecutions[1],
       {
-        partitionId: 'device_events-p1',
+        partitionId: 'account_events-p1',
         executionOptions: {workClass: PRESSURE_WORK_CLASS.READINESS},
       },
-      'already-started split continuation runs at READINESS, never CRITICAL',
+      'already-started policy split continuation runs at READINESS, never CRITICAL',
     );
 
     // Phase 3: Severe control-plane saturation (READINESS reserve exhausted,
@@ -487,4 +548,66 @@ test('CREATE TABLE WITH parses and validates both storage and traffic split ' +
     () => assertValidTablePolicy(ast.options.tablePolicy),
     'parsed storage + traffic tablePolicy passes canonical policy validation',
   );
+  t.throws(
+    () => new SQLParser(
+      'CREATE TABLE dup_t (id TEXT PRIMARY KEY) ' +
+      'WITH (split_storage_threshold = 1048576, split_storage_threshold = 2097152)',
+    ).parse(),
+    'duplicate WITH policy keys are rejected instead of silently overwritten',
+  );
+});
+
+test('ManagedSplitWorkflow.evaluatePressure promotes already-planned split ' +
+  'continuations to READINESS even when caller passes BACKGROUND, while ' +
+  'deferring fresh splits and deferring continuations when READINESS reserve ' +
+  'is exhausted', async (t) => {
+  const queueState = {
+    pending: 64,
+    maxPending: 64,
+    pendingBackground: 16,
+    backgroundPendingLimit: 16,
+    pendingCritical: 2,
+    criticalReserve: 16,
+    pendingReadiness: 2,
+    readinessReserve: 8,
+  };
+  const messageRouter = {
+    getAdmissionPressureFacts: () => ({
+      outboundQueues: {'node-peer-1': {...queueState}},
+    }),
+  };
+  const realGovernor = new PressureGovernor({
+    nodeId: 'lab-repro-wf-node',
+    messageRouter,
+  });
+  const {workflow} = buildWorkflow({
+    pressureGovernor: realGovernor,
+  });
+  workflow.messageRouter = messageRouter;
+
+  // Fresh split under control-plane backpressure -> deferred at BACKGROUND.
+  const freshDecision = workflow.evaluatePressure({
+    isContinuation: false,
+    workClass: PRESSURE_WORK_CLASS.BACKGROUND,
+  });
+  t.equal(freshDecision.action, PRESSURE_GOVERNOR_ACTION.DEFER);
+
+  // Persisted-plan continuation even with caller workClass: BACKGROUND ->
+  // promoted to READINESS and allowed while READINESS reserve is open.
+  const continuationDecision = workflow.evaluatePressure({
+    isContinuation: true,
+    workClass: PRESSURE_WORK_CLASS.BACKGROUND,
+  });
+  t.equal(continuationDecision.action, PRESSURE_GOVERNOR_ACTION.ALLOW);
+  t.equal(continuationDecision.reason, 'readiness_bypass');
+
+  // Severe control-plane saturation (READINESS reserve exhausted) ->
+  // continuation defers cleanly without stealing CRITICAL reserve.
+  queueState.pendingReadiness = 8;
+  const severeDecision = workflow.evaluatePressure({
+    isContinuation: true,
+    workClass: PRESSURE_WORK_CLASS.BACKGROUND,
+  });
+  t.equal(severeDecision.action, PRESSURE_GOVERNOR_ACTION.DEFER);
+  t.equal(severeDecision.reason, 'readiness_reserve_exhausted');
 });

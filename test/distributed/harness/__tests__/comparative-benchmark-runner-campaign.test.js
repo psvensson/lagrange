@@ -1350,4 +1350,19 @@ test('Scenario B campaign runs skip Scenario A semantic gate without emitting ' 
     arraySome(events, (event) => event.kind === 'semantic-gate-unavailable'),
     false,
   );
+
+  // Also verify requirePassedGateForResearch permits gate: null for Scenario B
+  // research-class manifests without blocking on Scenario A's TPC-C gate.
+  const researchManifest = {
+    ...manifest,
+    plan: {...manifest.plan, profileClass: 'research'},
+  };
+  const researchSummary = await runComparativeCampaign({
+    manifest: researchManifest,
+    header: HEADER,
+    deps,
+  });
+  assert.equal(semanticGateCalls, 0);
+  assert.equal(researchSummary.attempted.length, 1);
+  assert.equal(researchSummary.attempted[0].state, 'completed');
 });

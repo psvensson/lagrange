@@ -66,6 +66,11 @@ const CREATE_TABLE_POLICY_SAFE_INTEGER_ERR = Object.freeze({
     'split_traffic_threshold must be a safe integer',
 });
 
+const CREATE_TABLE_POLICY_PROP = Object.freeze({
+  [CREATE_TABLE_POLICY_OPTION.SPLIT_STORAGE_THRESHOLD]: 'splitStorageThreshold',
+  [CREATE_TABLE_POLICY_OPTION.SPLIT_TRAFFIC_THRESHOLD]: 'splitTrafficThreshold',
+});
+
 function parseCreateTablePolicyAssignments(rawList) {
   const tablePolicy = {};
   const entries = rawList
@@ -77,15 +82,15 @@ function parseCreateTablePolicyAssignments(rawList) {
       return null;
     }
     const key = match[1].toLowerCase();
+    const propName = CREATE_TABLE_POLICY_PROP[key];
+    if (Object.prototype.hasOwnProperty.call(tablePolicy, propName)) {
+      return null;
+    }
     const numericValue = Number(match[2]);
     if (!Number.isSafeInteger(numericValue)) {
       throw new Error(CREATE_TABLE_POLICY_SAFE_INTEGER_ERR[key]);
     }
-    if (key === CREATE_TABLE_POLICY_OPTION.SPLIT_STORAGE_THRESHOLD) {
-      tablePolicy.splitStorageThreshold = numericValue;
-    } else {
-      tablePolicy.splitTrafficThreshold = numericValue;
-    }
+    tablePolicy[propName] = numericValue;
   }
   return Object.keys(tablePolicy).length > 0 ? tablePolicy : null;
 }

@@ -67,8 +67,9 @@ function measurePartitionLiveSizeBytes(replica) {
 
 const USER_TABLE_BTREE_BYTES_SQL =
   'SELECT COALESCE(SUM(pgsize), 0) AS bytes FROM dbstat ' +
-  'WHERE name = ? OR name IN (' +
-  'SELECT name FROM sqlite_master WHERE type = \'index\' AND tbl_name = ?)';
+  'WHERE name = ? COLLATE NOCASE OR name IN (' +
+  'SELECT name FROM sqlite_master WHERE type = \'index\' ' +
+  'AND tbl_name = ? COLLATE NOCASE)';
 
 /**
  * Measure persistent user-table and user-index B-tree bytes for partition
