@@ -1165,6 +1165,93 @@ test('7b. R17 Scenario B cross-arm comparability admits semanticGate: null with 
   });
   assert.equal(spoofedComp.comparable, false);
   assert.ok(arrayIncludes(spoofedComp.reasons, 'arm_semantic_gate_not_passed'));
+
+  // Adversarial (a): missing/empty scenario + spoofed scenarioBVerification -> refused
+  for (const invalidScenario of [undefined, null, '', 'scenarioC']) {
+    const missingScenarioRun = buildScenarioBArmRun({
+      campaignId: 'camp-missing-scen', targetId: 'tidb-tikv', repetition: 1,
+      verificationStatus: 'verified',
+    });
+    if (invalidScenario === undefined) delete missingScenarioRun.scenario;
+    else missingScenarioRun.scenario = invalidScenario;
+    const missingScenarioComp = verifyCrossArmCohortComparability({
+      campaignId: 'camp-missing-scen',
+      runs: [
+        buildScenarioBArmRun({
+          campaignId: 'camp-missing-scen', targetId: 'lagrange', repetition: 1,
+          verificationStatus: 'verified',
+        }),
+        missingScenarioRun,
+      ],
+    });
+    assert.equal(missingScenarioComp.comparable, false, String(invalidScenario));
+    assert.ok(
+      arrayIncludes(missingScenarioComp.reasons, 'arm_scenario_invalid'),
+      String(invalidScenario),
+    );
+  }
+
+  // Adversarial (b): scenario: 'scenarioA' + subkind: 'scenarioB' + spoofed scenarioBVerification
+  const spoofedSubkindRun = buildSloCapacityRun({
+    campaignId: 'camp-sa-subkind-b', targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 1,
+  });
+  spoofedSubkindRun.scenario = 'scenarioA';
+  spoofedSubkindRun.subkind = 'scenarioB';
+  spoofedSubkindRun.correctness = {
+    semanticGate: null,
+    scenarioBVerification: {status: 'verified'},
+  };
+  const spoofedSubkindComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-sa-subkind-b',
+    runs: [
+      buildSloCapacityRun({
+        campaignId: 'camp-sa-subkind-b', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1,
+      }),
+      sealFixtureRun(spoofedSubkindRun),
+    ],
+  });
+  assert.equal(spoofedSubkindComp.comparable, false);
+  assert.ok(arrayIncludes(spoofedSubkindComp.reasons, 'arm_semantic_gate_not_passed'));
+
+  // Adversarial (c): scenario: 'scenarioB' + scenarioBVerification: null + spoofed semanticGate
+  const spoofedGateRun = buildSloCapacityRun({
+    campaignId: 'camp-sb-gate-spoof', targetId: 'tidb-tikv', offeredRatePerSec: 20, repetition: 1,
+  });
+  spoofedGateRun.scenario = 'scenarioB';
+  spoofedGateRun.subkind = 'fan-out';
+  spoofedGateRun.correctness = {
+    semanticGate: {status: 'passed'},
+    scenarioBVerification: null,
+  };
+  const spoofedGateComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-sb-gate-spoof',
+    runs: [
+      buildScenarioBArmRun({
+        campaignId: 'camp-sb-gate-spoof', targetId: 'lagrange', repetition: 1,
+        verificationStatus: 'verified',
+      }),
+      sealFixtureRun(spoofedGateRun),
+    ],
+  });
+  assert.equal(spoofedGateComp.comparable, false);
+  assert.ok(arrayIncludes(spoofedGateComp.reasons, 'arm_scenario_b_verification_not_verified'));
+
+  // Adversarial (d): mixed scenarioA + scenarioB arms (both valid individually) -> refused
+  const mixedScenarioArmA = buildSloCapacityRun({
+    campaignId: 'camp-mixed-ab', targetId: 'lagrange', offeredRatePerSec: 20, repetition: 1,
+  });
+  const mixedScenarioArmB = buildScenarioBArmRun({
+    campaignId: 'camp-mixed-ab', targetId: 'tidb-tikv', repetition: 1,
+    verificationStatus: 'verified',
+  });
+  mixedScenarioArmB.plan.manifestDigest = mixedScenarioArmA.plan.manifestDigest;
+  const mixedScenarioComp = verifyCrossArmCohortComparability({
+    campaignId: 'camp-mixed-ab',
+    runs: [mixedScenarioArmA, mixedScenarioArmB],
+    expectedTargets: ['lagrange', 'tidb-tikv'],
+  });
+  assert.equal(mixedScenarioComp.comparable, false);
+  assert.ok(arrayIncludes(mixedScenarioComp.reasons, 'profile_or_identity_mismatch'));
 });
 
 test('8. A1 shifted-by-one transaction identity fix captures exact tx-1, tx-2, tx-3, tx-4 on one reused PG connection', async () => {

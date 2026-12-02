@@ -32,6 +32,8 @@ const WINDOW_FIELD = Object.freeze({
 });
 const HEADER_RECORD_TYPE = 'campaign-header';
 const RUN_RECORD_TYPE = 'run';
+const COMPARABLE_SCENARIO = Object.freeze({A: 'scenarioA', B: 'scenarioB'});
+const PASSED_STATUS = 'passed';
 const VERIFIED_STATUS = 'verified';
 const SERIALIZATION_SQLSTATE = '40001';
 const MATRIX_SIDES = Object.freeze(['atDeployment', 'before', 'after']);
@@ -1066,6 +1068,7 @@ function extractArmIdentitySummary(first) {
   const plan = first?.plan || null;
   const harness = first?.identity?.harness || null;
   return {
+    scenario: fieldOrNull(first, 'scenario'),
     profileClass: fieldOrNull(plan, 'profileClass'),
     executionTarget: fieldOrNull(first, 'executionTarget'),
     manifestDigest: fieldOrNull(plan, 'manifestDigest'),
@@ -1075,21 +1078,20 @@ function extractArmIdentitySummary(first) {
   };
 }
 
-function isScenarioBArmRun(run) {
-  if (run?.scenario === 'scenarioB' || run?.subkind === 'scenarioB') return true;
-  return !run?.scenario && Boolean(run?.correctness?.scenarioBVerification);
-}
-
 function checkArmCorrectnessIssue(run) {
+  const scenario = run ? run.scenario : null;
   const corr = run ? run.correctness : null;
-  if (isScenarioBArmRun(run)) {
+  if (scenario === COMPARABLE_SCENARIO.B) {
     return corr?.scenarioBVerification?.status === VERIFIED_STATUS ?
       null :
       'arm_scenario_b_verification_not_verified';
   }
-  return corr?.semanticGate?.status === 'passed' ?
-    null :
-    'arm_semantic_gate_not_passed';
+  if (scenario === COMPARABLE_SCENARIO.A) {
+    return corr?.semanticGate?.status === PASSED_STATUS ?
+      null :
+      'arm_semantic_gate_not_passed';
+  }
+  return 'arm_scenario_invalid';
 }
 
 function checkSingleArmRunOutcomes(run) {
@@ -1130,7 +1132,8 @@ function armSignatureOfRuns(armRuns) {
 }
 
 function armsHaveSameIdentity(sig, baseline) {
-  return sig.profileClass === baseline.profileClass &&
+  return sig.scenario === baseline.scenario &&
+    sig.profileClass === baseline.profileClass &&
     sig.executionTarget === baseline.executionTarget &&
     sig.manifestDigest === baseline.manifestDigest &&
     sig.harnessGitCommit === baseline.harnessGitCommit &&
