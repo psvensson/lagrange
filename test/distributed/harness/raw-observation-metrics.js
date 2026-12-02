@@ -18,6 +18,7 @@ import {
   arrayFilter, arrayFind, arrayIncludes, arrayIsArray, arrayMap, arrayPush, dateParse,
   numberIsFinite, objectFreeze,
 } from './real-product-captured-intrinsics.js';
+import {observedProductRevisionOf} from './real-product-identity.js';
 
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
 const arraySort = Function.call.bind(Array.prototype.sort);
@@ -165,26 +166,62 @@ function quantiles(summary) {
   return out;
 }
 
+function deriveAchievedToOfferedRatio(committedPerSec, offeredRatePerSec) {
+  if (!numberIsFinite(committedPerSec) || !numberIsFinite(offeredRatePerSec) ||
+      offeredRatePerSec <= 0) {
+    return null;
+  }
+  return round(committedPerSec / offeredRatePerSec);
+}
+
+function deriveDrainOverrunRatio(drainOverrunMs, scheduledMs) {
+  if (!numberIsFinite(drainOverrunMs) || !numberIsFinite(scheduledMs) || scheduledMs <= 0) {
+    return null;
+  }
+  return round(drainOverrunMs / scheduledMs);
+}
+
+const ERROR_RATE_DIGITS = 6;
+
 function deriveRunMetrics(run) {
   const observations = run.observations;
+  const requests = observations[OBSERVATIONS_FIELD.REQUESTS];
   const accounting = observations[OBSERVATIONS_FIELD.ACCOUNTING];
   const window = observations[OBSERVATIONS_FIELD.WINDOW] ?? null;
-  const latencies = summarizeBenchmarkLatencies(observations[OBSERVATIONS_FIELD.REQUESTS],
-    accounting);
+  const latencies = summarizeBenchmarkLatencies(requests, accounting);
   const rates = summarizeBenchmarkRates(accounting, window);
+  const offeredRatePerSec = run.plan.offeredRatePerSec;
+  const committedPerSec = round(rates.committedPerSec);
+  const terminalCompletedPerSec = round(rates.terminalCompletedPerSec);
+  const achievedToOfferedRatio = deriveAchievedToOfferedRatio(
+    rates.committedPerSec, offeredRatePerSec,
+  );
+  const drainOverrunMs = round(rates.drainOverrunMs);
+  const drainOverrunRatio = deriveDrainOverrunRatio(rates.drainOverrunMs, rates.scheduledMs);
   return {
     runId: run.runId, runStatus: observations[OBSERVATIONS_FIELD.RUN_STATUS],
-    offeredRatePerSec: run.plan.offeredRatePerSec, repetition: run.plan.repetition,
+    offeredRatePerSec, repetition: run.plan.repetition,
     windowMs: round(rates.accountingWindowMs), scheduledMs: round(rates.scheduledMs),
     drainMs: round(rates.drainMs), terminalCompleted: rates.terminalCompleted,
-    committedPerSec: round(rates.committedPerSec),
-    terminalCompletedPerSec: round(rates.terminalCompletedPerSec),
+    committedPerSec,
+    terminalCompletedPerSec,
+    achievedToOfferedRatio,
+    throughput: {
+      offeredPerSec: offeredRatePerSec,
+      achievedCommittedPerSec: committedPerSec,
+      achievedTerminalPerSec: terminalCompletedPerSec,
+      achievedToOfferedRatio,
+    },
     conflictExhaustedPerSec: round(rates.conflictExhaustedPerSec),
     conflictExhaustedRate: round(rates.conflictExhaustedRate),
+    errorRate: round(latencies.errorRate, ERROR_RATE_DIGITS),
     rateDenominators: window ? rates.rateDenominators : null,
     quantileMethod: latencies.quantileMethod, latencyMs: quantiles(latencies.latency),
     attemptLatencyMs: quantiles(latencies.attemptLatency),
-    maxLatencyMs: round(latencies.maxLatencyMs), drainOverrunMs: round(rates.drainOverrunMs),
+    queueDelayMs: deriveQueueDelayLatencyQuantiles(requests),
+    maxLatencyMs: round(latencies.maxLatencyMs),
+    drainOverrunMs,
+    drainOverrunRatio,
     timingsSec: deriveRunTimingsSec(run, latencies), accounting,
   };
 }
@@ -789,4 +826,396 @@ function summarizeResearchSession(input) {
   });
 }
 
-export {deriveRunMetrics, summarizeResearchSession};
+const CAPACITY_BOUND_KIND = objectFreeze({
+  LOWER_BOUND: 'lower_bound',
+  BOUNDED_CEILING: 'bounded_ceiling',
+  NO_ELIGIBLE_RATE: 'no_eligible_rate',
+  SLO_NOT_PREREGISTERED: 'slo_not_preregistered',
+});
+
+const SLO_SUSTAINABILITY_RULE = objectFreeze({
+  id: 'comparative-capacity-slo-sustainability-v1',
+  minCommittedPerRun: 100,
+  minRepetitionsPerRate: 2,
+  defaultMaxDrainOverrunRatio: 0.25,
+});
+
+function uniqueSorted(values) {
+  return [...new Set(values)].sort();
+}
+
+function numericDispersionOf(values) {
+  const finite = arrayFilter(values, (v) => typeof v === 'number' && numberIsFinite(v));
+  if (finite.length === 0) return null;
+  return {
+    min: Math.min(...finite),
+    max: Math.max(...finite),
+    mean: round(finite.reduce((a, b) => a + b, 0) / finite.length),
+  };
+}
+
+function maxFiniteOf(values) {
+  const valid = arrayFilter(values, (v) => typeof v === 'number' && numberIsFinite(v));
+  return valid.length > 0 ? Math.max(...valid) : null;
+}
+
+function isValidPreregisteredSlo(slo) {
+  if (!slo || typeof slo !== 'object') return false;
+  return numberIsFinite(slo.p99Ms) && slo.p99Ms > 0 &&
+    numberIsFinite(slo.maxErrorRate) && slo.maxErrorRate >= 0 && slo.maxErrorRate <= 1;
+}
+
+function extractPreregisteredSlo(entries) {
+  const firstSlo = entries[0]?.run?.plan?.slo ?? null;
+  if (!isValidPreregisteredSlo(firstSlo)) return null;
+  const serialized = JSON.stringify(firstSlo);
+  for (const entry of entries.slice(1)) {
+    if (JSON.stringify(entry.run?.plan?.slo ?? null) !== serialized) return null;
+  }
+  return firstSlo;
+}
+
+function checkRunQueueAndDrainBounds(m, slo) {
+  const failures = [];
+  const maxQueueP99 = numberIsFinite(slo.maxQueueDelayP99Ms) ? slo.maxQueueDelayP99Ms : slo.p99Ms;
+  const qP99 = m.queueDelayMs?.p99;
+  if (numberIsFinite(qP99) && qP99 > maxQueueP99) failures.push('queue_delay_unbounded');
+  const maxOverrunRatio = numberIsFinite(slo.maxDrainOverrunRatio) ?
+    slo.maxDrainOverrunRatio : SLO_SUSTAINABILITY_RULE.defaultMaxDrainOverrunRatio;
+  if (numberIsFinite(m.drainOverrunMs) && numberIsFinite(m.scheduledMs) && m.scheduledMs > 0) {
+    const allowedOverrunMs = Math.max(slo.p99Ms, maxOverrunRatio * m.scheduledMs);
+    if (m.drainOverrunMs > allowedOverrunMs) failures.push('drain_overrun_unbounded');
+  }
+  return failures;
+}
+
+function checkRunAgainstRateSlo(m, slo) {
+  const failures = [];
+  if (m.accounting.committed < SLO_SUSTAINABILITY_RULE.minCommittedPerRun) {
+    failures.push('insufficient_committed_samples');
+  }
+  const p99 = m.latencyMs?.p99;
+  if (!numberIsFinite(p99) || p99 > slo.p99Ms) failures.push('p99_exceeds_slo');
+  if (!numberIsFinite(m.errorRate) || m.errorRate > slo.maxErrorRate) {
+    failures.push('error_rate_exceeds_slo');
+  }
+  failures.push(...checkRunQueueAndDrainBounds(m, slo));
+  return failures;
+}
+
+function evaluateRateBucketSlo(rate, runs, slo) {
+  const reasons = [];
+  if (runs.length < SLO_SUSTAINABILITY_RULE.minRepetitionsPerRate) {
+    reasons.push('insufficient_repetitions');
+  }
+  for (const m of runs) reasons.push(...checkRunAgainstRateSlo(m, slo));
+  const uniqueReasons = uniqueSorted(reasons);
+  return {
+    offeredRatePerSec: rate,
+    eligible: uniqueReasons.length === 0,
+    reasons: uniqueReasons,
+    observedCommittedPerSec: numericDispersionOf(arrayMap(runs, (m) => m.committedPerSec)),
+    observedMaxP99Ms: maxFiniteOf(arrayMap(runs, (m) => m.latencyMs?.p99 ?? null)),
+    observedMaxErrorRate: maxFiniteOf(arrayMap(runs, (m) => m.errorRate)),
+    observedMaxQueueDelayP99Ms: maxFiniteOf(arrayMap(runs, (m) => m.queueDelayMs?.p99 ?? null)),
+    observedMaxDrainOverrunMs: maxFiniteOf(arrayMap(runs, (m) => m.drainOverrunMs)),
+  };
+}
+
+function classifySloCapacityBound(byRateEligibility) {
+  const highestTestedRatePerSec = byRateEligibility.length > 0 ?
+    byRateEligibility[byRateEligibility.length - 1].offeredRatePerSec : null;
+  const eligibleBuckets = arrayFilter(byRateEligibility, (b) => b.eligible);
+  if (eligibleBuckets.length === 0) {
+    return {
+      sloEligible: null,
+      capacityBoundKind: CAPACITY_BOUND_KIND.NO_ELIGIBLE_RATE,
+      highestTestedRatePerSec,
+      firstFailingHigherRatePerSec: byRateEligibility[0]?.offeredRatePerSec ?? null,
+    };
+  }
+  const highestEligible = eligibleBuckets[eligibleBuckets.length - 1];
+  const higherFailing = arrayFind(
+    byRateEligibility,
+    (b) => b.offeredRatePerSec > highestEligible.offeredRatePerSec && !b.eligible,
+  );
+  return {
+    sloEligible: {
+      offeredRatePerSec: highestEligible.offeredRatePerSec,
+      observedCommittedPerSec: highestEligible.observedCommittedPerSec,
+      observedMaxP99Ms: highestEligible.observedMaxP99Ms,
+      observedMaxErrorRate: highestEligible.observedMaxErrorRate,
+    },
+    capacityBoundKind: higherFailing ?
+      CAPACITY_BOUND_KIND.BOUNDED_CEILING : CAPACITY_BOUND_KIND.LOWER_BOUND,
+    highestTestedRatePerSec,
+    firstFailingHigherRatePerSec: higherFailing ? higherFailing.offeredRatePerSec : null,
+  };
+}
+
+function evaluateCapacitySloAdmission(entries, runMetrics) {
+  const slo = extractPreregisteredSlo(entries);
+  const byRateMap = new Map();
+  for (const m of runMetrics) {
+    byRateMap.set(m.offeredRatePerSec, [...(byRateMap.get(m.offeredRatePerSec) || []), m]);
+  }
+  const sortedRates = [...byRateMap.entries()].sort((a, b) => a[0] - b[0]);
+  const highestTestedRatePerSec = sortedRates.length > 0 ?
+    sortedRates[sortedRates.length - 1][0] : null;
+  if (!slo) {
+    return {
+      sloEligible: null,
+      capacityBoundKind: CAPACITY_BOUND_KIND.SLO_NOT_PREREGISTERED,
+      sloEvaluation: {
+        ruleId: SLO_SUSTAINABILITY_RULE.id, slo: null, highestTestedRatePerSec,
+        firstFailingHigherRatePerSec: null, byRate: [],
+      },
+    };
+  }
+  const byRateEligibility = arrayMap(
+    sortedRates, ([rate, runs]) => evaluateRateBucketSlo(rate, runs, slo),
+  );
+  const classified = classifySloCapacityBound(byRateEligibility);
+  return {
+    sloEligible: classified.sloEligible,
+    capacityBoundKind: classified.capacityBoundKind,
+    sloEvaluation: {
+      ruleId: SLO_SUSTAINABILITY_RULE.id, slo,
+      highestTestedRatePerSec: classified.highestTestedRatePerSec,
+      firstFailingHigherRatePerSec: classified.firstFailingHigherRatePerSec,
+      byRate: byRateEligibility,
+    },
+  };
+}
+
+function nonEmptyText(value) {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function profileIdOfRun(run, header = null) {
+  return nonEmptyText(header?.manifest?.profileId) ??
+    nonEmptyText(run?.plan?.workloadProfileId) ??
+    nonEmptyText(run?.plan?.profileClass) ??
+    'unknown-profile';
+}
+
+function cohortIdentityOf(run, header = null) {
+  const campaignId = nonEmptyText(run?.campaignId) ?? 'unknown-campaign';
+  const profileId = profileIdOfRun(run, header);
+  const startedAt = nonEmptyText(header?.startedAt) ??
+    nonEmptyText(run?.execution?.startedAt) ?? null;
+  return {
+    cohortKey: `${campaignId}::${profileId}`,
+    campaignId,
+    profileId,
+    profileClass: nonEmptyText(run?.plan?.profileClass),
+    startedAt,
+  };
+}
+
+function matchesCohortScope(run, header, claim) {
+  if (claim.campaignId !== undefined && claim.campaignId !== null &&
+      run?.campaignId !== claim.campaignId) return false;
+  if (claim.profileId !== undefined && claim.profileId !== null &&
+      profileIdOfRun(run, header) !== claim.profileId) return false;
+  if (claim.cohortKey !== undefined && claim.cohortKey !== null &&
+      cohortIdentityOf(run, header).cohortKey !== claim.cohortKey) return false;
+  return true;
+}
+
+function matchesRequiredRevision(run, claim) {
+  const requiredRevision = claim.requiredRevision ?? null;
+  if (requiredRevision === null) return true;
+  return observedProductRevisionOf(run.identity?.products) === requiredRevision;
+}
+
+function matchesClaimRunSelection(entry, claim, campaignHeaders = null) {
+  const run = entry.run;
+  if (!run || run.targetId !== claim.targetId || run.subkind !== claim.subkind) return false;
+  const header = campaignHeaders ? campaignHeaders.get(run.campaignId) ?? null : null;
+  if (!matchesCohortScope(run, header, claim)) return false;
+  return matchesRequiredRevision(run, claim);
+}
+
+function compareCohortOrder(a, b) {
+  const aMs = a.startedAt ? dateParse(a.startedAt) : NaN;
+  const bMs = b.startedAt ? dateParse(b.startedAt) : NaN;
+  if (numberIsFinite(aMs) && numberIsFinite(bMs) && aMs !== bMs) return aMs - bMs;
+  if (a.firstIndex !== b.firstIndex) return a.firstIndex - b.firstIndex;
+  return a.cohortKey < b.cohortKey ? -1 : (a.cohortKey > b.cohortKey ? 1 : 0);
+}
+
+function groupEntriesByCohort(entries, campaignHeaders) {
+  const groups = new Map();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const header = campaignHeaders?.get(entry.run?.campaignId) ?? null;
+    const identity = cohortIdentityOf(entry.run, header);
+    const existing = groups.get(identity.cohortKey);
+    if (existing) existing.entries.push(entry);
+    else groups.set(identity.cohortKey, {...identity, firstIndex: i, entries: [entry]});
+  }
+  return [...groups.values()].sort(compareCohortOrder);
+}
+
+function fieldOrNull(obj, key) {
+  return obj && obj[key] !== undefined ? obj[key] : null;
+}
+
+function extractArmIdentitySummary(first) {
+  const plan = first?.plan || null;
+  const harness = first?.identity?.harness || null;
+  return {
+    profileClass: fieldOrNull(plan, 'profileClass'),
+    executionTarget: fieldOrNull(first, 'executionTarget'),
+    manifestDigest: fieldOrNull(plan, 'manifestDigest'),
+    harnessGitCommit: fieldOrNull(harness, 'gitCommit'),
+    driverSourceSha256: fieldOrNull(harness, 'driverSourceSha256'),
+    checkoutDirty: fieldOrNull(harness, 'checkoutDirty'),
+  };
+}
+
+function armSignatureOfRuns(armRuns) {
+  const rates = uniqueSorted(arrayMap(armRuns, (r) => r.plan?.offeredRatePerSec));
+  const repsByRate = {};
+  for (const rate of rates) {
+    const rateRuns = arrayFilter(armRuns, (r) => r.plan?.offeredRatePerSec === rate);
+    repsByRate[rate] = uniqueSorted(arrayMap(rateRuns, (r) => r.plan?.repetition));
+  }
+  return {rates, repsByRate, ...extractArmIdentitySummary(armRuns[0])};
+}
+
+function armsHaveSameIdentity(sig, baseline) {
+  return sig.profileClass === baseline.profileClass &&
+    sig.executionTarget === baseline.executionTarget &&
+    sig.manifestDigest === baseline.manifestDigest &&
+    sig.harnessGitCommit === baseline.harnessGitCommit &&
+    sig.driverSourceSha256 === baseline.driverSourceSha256 &&
+    sig.checkoutDirty === false && baseline.checkoutDirty === false;
+}
+
+function compareArmAgainstBaseline(sig, baseline) {
+  const mismatches = [];
+  if (JSON.stringify(sig.rates) !== JSON.stringify(baseline.rates)) {
+    mismatches.push('offered_rates_mismatch');
+  }
+  if (JSON.stringify(sig.repsByRate) !== JSON.stringify(baseline.repsByRate)) {
+    mismatches.push('repetitions_mismatch');
+  }
+  if (!armsHaveSameIdentity(sig, baseline)) mismatches.push('profile_or_identity_mismatch');
+  return mismatches;
+}
+
+function checkCrossArmSignatures(armsByTarget, expectedTargets) {
+  const reasons = [];
+  const observedTargets = [...armsByTarget.keys()].sort();
+  if (arrayIsArray(expectedTargets) && expectedTargets.length > 0) {
+    const sortedExpected = [...new Set(expectedTargets)].sort();
+    if (JSON.stringify(observedTargets) !== JSON.stringify(sortedExpected)) {
+      reasons.push('arm_membership_mismatch');
+    }
+  }
+  const signatures = arrayMap(observedTargets, (t) => [t, armSignatureOfRuns(armsByTarget.get(t))]);
+  if (signatures.length >= 2) {
+    const [, baseline] = signatures[0];
+    for (const [, sig] of signatures.slice(1)) {
+      reasons.push(...compareArmAgainstBaseline(sig, baseline));
+    }
+  }
+  return {comparable: reasons.length === 0, reasons: uniqueSorted(reasons), observedTargets};
+}
+
+function verifyCrossArmCohortComparability({
+  campaignId, runs, header = null, expectedTargets = null,
+}) {
+  const campaignRuns = arrayFilter(
+    arrayMap(runs, (item) => (item?.run ? item.run : item)),
+    (r) => r && r.campaignId === campaignId,
+  );
+  const armsByTarget = new Map();
+  for (const run of campaignRuns) {
+    const list = armsByTarget.get(run.targetId) || [];
+    list.push(run);
+    armsByTarget.set(run.targetId, list);
+  }
+  const expected = expectedTargets ?? header?.manifest?.targets ?? null;
+  const result = checkCrossArmSignatures(armsByTarget, expected);
+  return {
+    campaignId, comparable: result.comparable, reasons: result.reasons,
+    observedTargets: result.observedTargets,
+    expectedTargets: expected ? [...expected].sort() : null,
+  };
+}
+
+function sumRunAccountings(runMetrics) {
+  const first = runMetrics[0].accounting;
+  const total = {...first, terminalFailures: {...first.terminalFailures}};
+  for (const m of runMetrics.slice(1)) {
+    for (const [key, value] of Object.entries(m.accounting)) {
+      if (typeof value === 'number') total[key] += value;
+    }
+    for (const [cls, n] of Object.entries(m.accounting.terminalFailures)) {
+      total.terminalFailures[cls] += n;
+    }
+  }
+  return total;
+}
+
+function countsOnlyRunMetrics(m) {
+  return {
+    runId: m.runId, runStatus: m.runStatus, offeredRatePerSec: m.offeredRatePerSec,
+    repetition: m.repetition, terminalCompleted: m.terminalCompleted,
+    accounting: m.accounting, drainOverrunMs: m.drainOverrunMs, maxLatencyMs: m.maxLatencyMs,
+    ...(m.timingsSec ? {timingsSec: m.timingsSec} : {}),
+  };
+}
+
+function summarizeRateBucketDenominators(runs) {
+  return {
+    windowBasis: 'max(scheduledMs,drainMs)',
+    offered: runs.reduce((sum, m) => sum + (m.accounting?.offered ?? 0), 0),
+    issued: runs.reduce((sum, m) => sum + (m.accounting?.issued ?? 0), 0),
+    terminalCompleted: runs.reduce((sum, m) => sum + (m.terminalCompleted ?? 0), 0),
+    committed: runs.reduce((sum, m) => sum + (m.accounting?.committed ?? 0), 0),
+    conflictExhausted: runs.reduce((sum, m) => sum + (m.accounting?.conflictExhausted ?? 0), 0),
+    runs: arrayMap(runs, (m) => ({
+      runId: m.runId, repetition: m.repetition, ...(m.rateDenominators || {}),
+    })),
+  };
+}
+
+function dispersionByRate(runMetrics) {
+  const byRate = new Map();
+  for (const m of runMetrics) {
+    byRate.set(m.offeredRatePerSec, [...(byRate.get(m.offeredRatePerSec) || []), m]);
+  }
+  return arrayMap([...byRate.entries()].sort((a, b) => a[0] - b[0]), ([rate, runs]) => ({
+    offeredRatePerSec: rate,
+    repetitions: runs.length,
+    committedPerSec: numericDispersionOf(arrayMap(runs, (m) => m.committedPerSec)),
+    terminalCompletedPerSec: numericDispersionOf(arrayMap(runs, (m) => m.terminalCompletedPerSec)),
+    conflictExhaustedPerSec: numericDispersionOf(arrayMap(runs, (m) => m.conflictExhaustedPerSec)),
+    conflictExhaustedRate: numericDispersionOf(arrayMap(runs, (m) => m.conflictExhaustedRate)),
+    errorRate: numericDispersionOf(arrayMap(runs, (m) => m.errorRate)),
+    latencyP99Ms: numericDispersionOf(arrayMap(runs, (m) => m.latencyMs?.p99 ?? null)),
+    queueDelayP99Ms: numericDispersionOf(arrayMap(runs, (m) => m.queueDelayMs?.p99 ?? null)),
+    drainMs: numericDispersionOf(arrayMap(runs, (m) => m.drainMs)),
+    drainOverrunMs: numericDispersionOf(arrayMap(runs, (m) => m.drainOverrunMs)),
+    rateDenominators: summarizeRateBucketDenominators(runs),
+  }));
+}
+
+export {
+  CAPACITY_BOUND_KIND,
+  SLO_SUSTAINABILITY_RULE,
+  cohortIdentityOf,
+  countsOnlyRunMetrics,
+  deriveRunMetrics,
+  dispersionByRate,
+  evaluateCapacitySloAdmission,
+  groupEntriesByCohort,
+  matchesClaimRunSelection,
+  sumRunAccountings,
+  summarizeResearchSession,
+  verifyCrossArmCohortComparability,
+};

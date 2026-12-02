@@ -891,34 +891,45 @@ function buildExecutionSection({state, failure, failureClass, timedOut, startedA
   };
 }
 
-function runRecord({run, manifest, header, state, failure, attempt, events, closure,
-  startedAt, endedAt, recordOwner, roundTripAtDeployment = null, diagnostics = null,
-  sessionStop = null}) {
+function optionalRunHeaderAndProvenance(header, attempt, workload) {
+  return {
+    ...(header.substrate ? {substrate: header.substrate} : {}),
+    ...recordedProduct(header, attempt ? attempt.deployment : null),
+    ...(workload?.measurementProvenance ?
+      {measurementProvenance: workload.measurementProvenance} : {}),
+  };
+}
+
+function buildRecordedObservations(workload, roundTripAtDeployment, attempt) {
+  return withSettleAndDeploymentRoundTrip(
+    workload ? workload.observations : null,
+    roundTripAtDeployment,
+    attempt ? attempt.settle : null,
+  );
+}
+
+function runRecord(input) {
+  const {run, manifest, header, state, failure, attempt, events, closure,
+    startedAt, endedAt, recordOwner, roundTripAtDeployment = null, diagnostics = null,
+    sessionStop = null} = input;
   const workload = attempt ? attempt.workload : null;
   const deployment = recordedDeployment({attempt, header, events, closure, run});
   const failureClass = resolveRecordFailureClass(failure, state);
-  const timedOut = Boolean(failure && failure.timedOut === true);
+  const timedOut = Boolean(failure?.timedOut === true);
   const lastObservation = resolveRecordLastObservation(failure, deployment);
   const recordedClosure = deployment ? deployment.closure : closureOf(closure);
   const record = {recordType: RECORD_TYPE.RUN, schemaVersion: RECORD_SCHEMA,
     campaignId: manifest.campaignId, runId: run.runId, claimKey: run.claimKey,
     targetId: run.targetId, scenario: run.scenario, subkind: run.subkind,
     executionTarget: header.executionTarget,
-    ...(header.substrate ? {substrate: header.substrate} : {}),
-    ...recordedProduct(header, attempt ? attempt.deployment : null),
+    ...optionalRunHeaderAndProvenance(header, attempt, workload),
     ...optionalTopLevelRunStatusFields({failureClass, timedOut, lastObservation, recordedClosure}),
     ...optionalSessionRecordFields(run, attempt, sessionStop),
     execution: buildExecutionSection({state, failure, failureClass, timedOut, startedAt, endedAt}),
     identity: recordedIdentity(run, header, attempt),
     plan: recordedPlan(run, manifest, workload, attempt),
     deployment,
-    observations: withSettleAndDeploymentRoundTrip(
-      workload ? workload.observations : null,
-      roundTripAtDeployment,
-      attempt ? attempt.settle : null,
-    ),
-    ...(workload?.measurementProvenance ?
-      {measurementProvenance: workload.measurementProvenance} : {}),
+    observations: buildRecordedObservations(workload, roundTripAtDeployment, attempt),
     correctness: resolveRecordCorrectness(workload, attempt),
     ...optionalFormationAndDiagnostics(manifest, attempt, diagnostics),
     harnessEvents: arrayFilter(events,

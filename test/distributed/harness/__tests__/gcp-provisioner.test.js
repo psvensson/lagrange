@@ -263,17 +263,43 @@ test('estimateCost applies preemptible discount', (t) => {
   t.end();
 });
 
-test('estimateCost falls back for unknown machine type', (t) => {
-  const p = new GCPProvisioner({
+test('estimateCost fails closed for unknown machine type without explicit pricing', (t) => {
+  const unpriced = new GCPProvisioner({
     project: 'proj',
     maxRunDurationSeconds: BOUND,
     machineType: 'custom-unlisted-99',
     vmCount: 1,
   });
-  p._provisionedAtMs = 0;
-  p._destroyedAtMs = 3600000;
-  const cost = p.estimateCost();
-  assert.ok(cost.totalUsd > 0);
+  unpriced._provisionedAtMs = 0;
+  unpriced._destroyedAtMs = 3600000;
+  assert.throws(
+    () => unpriced.estimateCost(),
+    /Missing explicit on-demand pricing for GCP machine type "custom-unlisted-99"/u,
+  );
+
+  const explicitPriced = new GCPProvisioner({
+    project: 'proj',
+    maxRunDurationSeconds: BOUND,
+    machineType: 'custom-unlisted-99',
+    vmCount: 2,
+    onDemandUsdPerHour: 0.25,
+  });
+  explicitPriced._provisionedAtMs = 0;
+  explicitPriced._destroyedAtMs = 3600000;
+  const cost = explicitPriced.estimateCost();
+  assert.ok(Math.abs(cost.totalUsd - 0.5) < 1e-9);
+  t.end();
+});
+
+test('provision fails closed without explicit spend custody and uses unique stack/prefix per instance', async (t) => {
+  const a = new GCPProvisioner({project: 'proj', maxRunDurationSeconds: BOUND});
+  const b = new GCPProvisioner({project: 'proj', maxRunDurationSeconds: BOUND});
+  assert.notEqual(a._stackName, 'ddb-distributed-test');
+  assert.notEqual(a._clusterPrefix, b._clusterPrefix);
+  await assert.rejects(
+    () => a.provision(),
+    /refused_missing_operator_approval/u,
+  );
   t.end();
 });
 

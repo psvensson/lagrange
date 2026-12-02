@@ -24,6 +24,7 @@ import {execGit} from '../../../../scripts/checks/git-invocation.js';
 
 import {
   COMPARATIVE_SMOKE_PROFILE,
+  buildCampaignSpendPreflight,
   buildComparativeCampaignManifest,
 } from '../comparative-benchmark-campaign-manifest.js';
 import {campaignImagesByRole} from '../comparative-benchmark-host-preparation.js';
@@ -72,9 +73,74 @@ const HEAD = stringTrim(execGit(['rev-parse', 'HEAD'], {cwd: ROOT,
   encoding: 'utf8'}));
 const REQUIRED = campaignImagesByRole({targets: TARGETS, lagrangeImage: LAGRANGE});
 
+function createSpendEnvForCampaign(campaignId) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-entry-spend-'));
+  const candidate = {
+    productCommitSha: HEAD,
+    harnessCommitSha: HEAD,
+    artifactIdentity: LAGRANGE,
+  };
+  const manifest = buildComparativeCampaignManifest({
+    campaignId,
+    profile: COMPARATIVE_SMOKE_PROFILE,
+    targets: TARGETS,
+  });
+  const plan = buildCampaignSpendPreflight({
+    manifest,
+    project: 'bench-entry-project',
+    clusterPrefix: `entry-${campaignId}`,
+    campaignAllocationId: `alloc-${campaignId}`,
+    candidate,
+  });
+  const approval = {
+    approvalId: `appr-${campaignId}`,
+    approved: true,
+    approvedBy: 'operator:test',
+    approvedAt: '2026-11-30T00:00:00Z',
+    expiresAt: '2030-01-01T00:00:00Z',
+    approvedPlanDigest: plan.planDigest,
+    manifestDigest: manifest.manifestDigest,
+    project: 'bench-entry-project',
+    account: 'bench-operator@example.iam.gserviceaccount.com',
+    zone: plan.zone,
+    stageId: plan.stageId,
+    campaignAllocationId: plan.campaignAllocationId,
+    clusterPrefix: plan.topology.clusterPrefix,
+    candidate,
+    approvedMaxUsd: plan.costEstimate.conservativeUpperBoundTotalUsd + 5,
+    approvedMaxVmHours: plan.vmHourAccounting.totalClusterVmHours + 5,
+    approvedMaxLifetimeSeconds: plan.providerLifetimeContract.vmMaxRunDurationSeconds,
+    approvedMaxAttempts: 1,
+    allowAutomaticBillableRetries: false,
+  };
+  const quota = {availableCpus: 64, availableInstances: 16, availableSsdGb: 2048};
+  const approvalFile = path.join(dir, 'approval.json');
+  const planFile = path.join(dir, 'plan.json');
+  const manifestFile = path.join(dir, 'manifest.json');
+  const quotaFile = path.join(dir, 'quota.json');
+  fs.writeFileSync(approvalFile, JSON.stringify(approval));
+  fs.writeFileSync(planFile, JSON.stringify(plan));
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+  fs.writeFileSync(quotaFile, JSON.stringify(quota));
+  return {
+    GCP_SPEND_APPROVAL_FILE: approvalFile,
+    GCP_SPEND_PLAN_FILE: planFile,
+    GCP_SPEND_MANIFEST_FILE: manifestFile,
+    GCP_SPEND_QUOTA_FILE: quotaFile,
+    GCP_PROJECT_ID: 'bench-entry-project',
+    GCP_ACCOUNT: 'bench-operator@example.iam.gserviceaccount.com',
+    GCP_ZONE: plan.zone,
+    CLUSTER_PREFIX: plan.topology.clusterPrefix,
+  };
+}
+
 function cli(fake, args) {
-  return spawnSync(process.execPath, [RUNNER, ...COMMON, ...args], {cwd: ROOT,
-    encoding: 'utf8', env: fake.env, timeout: 120000});
+  const idIndex = arrayFindIndex(args, (arg) => arg === '--campaign-id');
+  const campaignId = idIndex >= 0 ? args[idIndex + 1] : 'bench-prov-default';
+  const withId = idIndex >= 0 ? args : ['--campaign-id', campaignId, ...args];
+  const spendEnv = createSpendEnvForCampaign(campaignId);
+  return spawnSync(process.execPath, [RUNNER, ...COMMON, ...withId], {cwd: ROOT,
+    encoding: 'utf8', env: {...fake.env, ...spendEnv}, timeout: 120000});
 }
 
 function hosts() {

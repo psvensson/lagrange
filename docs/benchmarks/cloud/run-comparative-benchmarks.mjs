@@ -37,16 +37,14 @@ import {
   regenerateAllBenchmarkArtifactsFromAdmitted,
 } from '../../../test/distributed/harness/raw-observation-campaign-specs.js';
 import {
-  COMPARATIVE_CAPACITY_PROFILE,
-  COMPARATIVE_RESEARCH_PROFILE,
-  COMPARATIVE_SMOKE_PROFILE,
+  COMPARATIVE_PROFILES_BY_ID,
+  SPEND_CUSTODY_VALUE_FLAGS,
   buildComparativeCampaignManifest,
-  buildSevenNodeCampaignBudgetPreflight,
+  buildDryRunBudgetPreflight,
+  enforceRunnerGcpSpendAdmission,
   researchProfileWithProduct,
+  spendCustodyCliDefaults,
 } from '../../../test/distributed/harness/comparative-benchmark-campaign-manifest.js';
-import {
-  SCENARIO_B_TARGET_ID,
-} from '../../../test/distributed/harness/scenario-b-configuration-registry.js';
 import {
   beginDeploymentRoundTrip,
   campaignEvidenceDirOf,
@@ -95,7 +93,6 @@ import {
   loadRawObservationRecordOwner,
   researchAdmissionNote,
   shouldRegenerateCanonicalBenchmarkArtifacts,
-  supersedePriorCampaignRuns,
 } from '../../../test/distributed/harness/comparative-benchmark-record-owner.js';
 import {
   composeCampaignHarnessIdentity,
@@ -147,8 +144,7 @@ import {loadState, selectNodesByRole} from '../../../scripts/lab/state.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const TARGET = Object.freeze({LAB: 'lab', GCP: 'gcp'});
-const PROFILES = Object.freeze({smoke: COMPARATIVE_SMOKE_PROFILE,
-  capacity: COMPARATIVE_CAPACITY_PROFILE, research: COMPARATIVE_RESEARCH_PROFILE});
+const PROFILES = COMPARATIVE_PROFILES_BY_ID;
 const RESEARCH_PROFILE = 'research';
 // The smoke targets of stream A's coverage manifest.
 const DEFAULT_TARGETS = Object.freeze([COMPARATIVE_TARGET.LAGRANGE,
@@ -273,6 +269,7 @@ const VALUE_FLAGS = Object.freeze({
   '--vm-boot-disk-size': 'vmBootDiskSize', '--vm-boot-disk-type': 'vmBootDiskType',
   '--vm-firewall-allow': 'vmFirewallAllow',
   '--lagrange-src-fingerprint': 'lagrangeSrcFingerprint',
+  ...SPEND_CUSTODY_VALUE_FLAGS,
 });
 
 function list(text) {
@@ -323,10 +320,10 @@ function rejectRepeatedLoadGenerator(argv) {
   }
 }
 
-function parseCliArgs(argv, env) {
-  rejectRepeatedLoadGenerator(argv);
-  const opts = {executionTarget: env.EXECUTION_TARGET || TARGET.LAB, hostsRaw: '',
-    sshHostsRaw: '', sshUser: env.SSH_USER || '', sshKey: env.SSH_KEY || '',
+function defaultCliOptions(env) {
+  return {
+    executionTarget: env.EXECUTION_TARGET || TARGET.LAB,
+    hostsRaw: '', sshHostsRaw: '', sshUser: env.SSH_USER || '', sshKey: env.SSH_KEY || '',
     targetsRaw: '', profile: 'smoke', campaignId: '',
     storageRoot: '', lagrangeImage: LAGRANGE_IMAGE_DEFAULT,
     rawObservationsPath: '', outputPath: '',
@@ -334,8 +331,15 @@ function parseCliArgs(argv, env) {
     loadGeneratorName: null, substrate: '', singleHostName: '', formationWaitRaw: '',
     trialsRaw: '', strategiesRaw: '', offeredRateRaw: '', workersRaw: '',
     measuredOperationsRaw: '', measurementOpsPerWorkerRaw: '', warmupOpsPerWorkerRaw: '',
-    productCommit: '', dryRun: false, provision: false,
-    help: false};
+    repetitionsRaw: '', productCommit: '', dryRun: false, provision: false,
+    ...spendCustodyCliDefaults(env),
+    help: false,
+  };
+}
+
+function parseCliArgs(argv, env) {
+  rejectRepeatedLoadGenerator(argv);
+  const opts = defaultCliOptions(env);
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (BOOLEAN_FLAGS[arg]) opts[BOOLEAN_FLAGS[arg]] = true;
@@ -352,6 +356,7 @@ function parseCliArgs(argv, env) {
     `test-output/research-sessions/${opts.campaignId}/raw-observations.ndjson` :
     DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH);
   opts.targets = list(opts.targetsRaw);
+  opts.repetitions = opts.repetitionsRaw ? Number(opts.repetitionsRaw) : undefined;
   opts.outputPath = opts.outputPath ||
     `test-output/cloud-benchmarks/comparative-campaign-${opts.campaignId}.json`;
   return opts;
@@ -595,6 +600,7 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
 // check for, placed and verified on its hosts. The harness commit is the
 // controller's HEAD (the commit the campaign records), pushed over the same ssh.
 async function provisionGcpHosts({opts, manifest, dataHostCount}) {
+  enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure});
   const hosts = gcpHosts(opts, dataHostCount);
   if (manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
     opts.lagrangeImage = resolveLagrangeContainerImage(opts);
@@ -679,8 +685,7 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
     hosts = gcpHosts(opts, dataHostCount);
   }
   const research = manifest.plan.profileClass === RESEARCH_PROFILE;
-  const sevenNode = manifest.targets.includes(SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3) ||
-    dataHostCount === 7;
+  const budgetPreflight = buildDryRunBudgetPreflight(opts, manifest);
   return {schema: PLAN_SCHEMA, executionTarget: opts.executionTarget,
     campaignId: manifest.campaignId, manifestDigest: manifest.manifestDigest,
     rawObservationsPath: opts.rawObservationsPath,
@@ -688,9 +693,7 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
       storageRoot: opts.storageRoot, substrate: dryRunSubstrate(opts, hosts),
       formationWaitSeconds: manifest.plan.formationWaitSeconds,
       ...(manifest.plan.product ? {product: manifest.plan.product} : {})} : {}),
-    ...(sevenNode ? {budgetPreflight: buildSevenNodeCampaignBudgetPreflight({
-      campaignId: manifest.campaignId, targets: manifest.targets,
-      executionTarget: opts.executionTarget})} : {}),
+    ...(budgetPreflight ? {budgetPreflight} : {}),
     hostSource: lab ? `registered lab inventory (${opts.fromRecordedFacts ?
       'recorded facts' : 'facts discovered now'})` :
       '--hosts (no infrastructure is created)',
@@ -702,6 +705,30 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
     manifest};
 }
 
+function buildMainManifest(opts, product) {
+  const baseProfile = opts.profileOverride ?? PROFILES[opts.profile];
+  const profile = product ? researchProfileWithProduct(baseProfile, product) : baseProfile;
+  return buildComparativeCampaignManifest({
+    campaignId: opts.campaignId,
+    profile,
+    targets: opts.targets,
+    ...(opts.repetitions !== undefined ? {repetitions: opts.repetitions} : {}),
+  });
+}
+
+async function runLiveCampaignForTarget({opts, manifest, dataHostCount}) {
+  if (opts.executionTarget === TARGET.LAB) {
+    return runLabCampaign({opts, manifest, dataHostCount});
+  }
+  enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure});
+  return runCampaign({
+    opts,
+    manifest,
+    hosts: gcpHosts(opts, dataHostCount),
+    physicalExtras: {},
+  });
+}
+
 async function main() {
   const opts = parseCliArgs(process.argv.slice(2), process.env);
   if (opts.help) {
@@ -711,9 +738,7 @@ async function main() {
   // The declared product commit is read from the repository before any host is touched.
   const product = opts.productCommit ?
     productCommitProvenance(REPO_ROOT, opts.productCommit) : null;
-  const manifest = buildComparativeCampaignManifest({campaignId: opts.campaignId,
-    profile: product ? researchProfileWithProduct(opts.profileOverride ?? PROFILES[opts.profile],
-      product) : opts.profileOverride ?? PROFILES[opts.profile], targets: opts.targets});
+  const manifest = buildMainManifest(opts, product);
   // The store refusal of a research campaign is met before any host is touched.
   createCampaignRecordWriter({rootDir: REPO_ROOT, file: opts.rawObservationsPath,
     profileClass: manifest.plan.profileClass});
@@ -729,17 +754,13 @@ async function main() {
     process.stdout.write(`${JSON.stringify({provisioned: placed}, null, 2)}\n`);
     return;
   }
-  const summary = opts.executionTarget === TARGET.LAB ?
-    await runLabCampaign({opts, manifest, dataHostCount}) :
-    await runCampaign({opts, manifest, hosts: gcpHosts(opts, dataHostCount),
-      physicalExtras: {}});
+  const summary = await runLiveCampaignForTarget({opts, manifest, dataHostCount});
   const output = path.resolve(REPO_ROOT, opts.outputPath);
   fs.mkdirSync(path.dirname(output), {recursive: true});
   fs.writeFileSync(output, `${JSON.stringify({schema: SUMMARY_SCHEMA,
     executionTarget: opts.executionTarget, rawObservationsPath: opts.rawObservationsPath,
     ...summary}, null, 2)}\n`);
   if (shouldRegenerateCanonicalBenchmarkArtifacts(REPO_ROOT, opts, summary)) {
-    supersedePriorCampaignRuns(REPO_ROOT, summary.campaignId);
     await regenerateAllBenchmarkArtifactsFromAdmitted(REPO_ROOT);
     process.stdout.write('[bench] regenerated comparative benchmark artifacts in ' +
       'data/tidb-comparison and docs/benchmarks\n');

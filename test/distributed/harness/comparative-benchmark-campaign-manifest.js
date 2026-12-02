@@ -12,6 +12,8 @@
  * colliding on engine family.
  */
 import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import process from 'node:process';
 
 import {
   BENCHMARK_OPERATION_FAMILY,
@@ -66,12 +68,21 @@ import {
   describeScenarioBWorkloadIdentity,
 } from './scenario-b-run.js';
 import {
+  CAMPAIGN_SPEND_PREFLIGHT_SCHEMA,
+  CAMPAIGN_SPEND_REFUSAL,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
   SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
   SEVEN_NODE_BUDGET_REFUSAL,
   SEVEN_NODE_CAMPAIGN_STAGE,
+  SPEND_LEDGER_SCHEMA,
+  VM_PROVISIONING_MODE,
+  buildCampaignSpendPreflight,
   buildSevenNodeCampaignBudgetPreflight,
+  evaluateCampaignSpendAdmission,
   evaluateSevenNodeCampaignSpendAdmission,
+  readCampaignSpendLedger,
+  reconcileCampaignSpendAllocation,
+  reserveCampaignSpendAllocation,
   verifyProjectScopedClusterCleanup,
 } from './scenario-b-seven-node-budget-preflight.js';
 
@@ -452,6 +463,20 @@ function minimumRepetitions(count) {
   return count % 2 === 0 ? count : count * 2;
 }
 
+function resolveCapacityRepetitions(requestedRepetitions, count) {
+  const period = minimumRepetitions(count);
+  if (requestedRepetitions === undefined || requestedRepetitions === null) return period;
+  if (!numberIsSafeInteger(requestedRepetitions) ||
+      requestedRepetitions < period ||
+      requestedRepetitions % period !== 0) {
+    throw new Error(
+      `capacity sweep requires repetitions as a positive multiple of ${period} ` +
+        `(lcm(${count}, 2)), got ${requestedRepetitions}`,
+    );
+  }
+  return requestedRepetitions;
+}
+
 function resolveScenarioOfProfile(profile) {
   return profile?.scenario === SCENARIO_B ? SCENARIO_B : SCENARIO_A;
 }
@@ -608,9 +633,18 @@ function rateDirectionOrder(rates, repetitionIndex) {
   return reversed;
 }
 
-function buildMultiConfigurationCapacityPlanAndRuns({campaignId, profile, selected, systems}) {
+function buildMultiConfigurationCapacityPlanAndRuns({
+  campaignId,
+  profile,
+  selected,
+  systems,
+  repetitions: requestedRepetitions,
+}) {
   const scenario = resolveScenarioOfProfile(profile);
-  const repetitions = minimumRepetitions(selected.length);
+  const repetitions = resolveCapacityRepetitions(
+    requestedRepetitions ?? profile.sweep?.repetitions,
+    selected.length,
+  );
   const rates = [...(profile.sweep?.offeredRatesPerSec || [5, 10])];
   const comparisonView = profile.sweep?.comparisonView || COMPARISON_VIEW.ARCHITECTURE_NATIVE;
   const runs = [];
@@ -700,10 +734,11 @@ function canUseLegacyScenarioASweep(profile, selected, systems) {
 }
 
 /**
- * @param {{campaignId: string, profile: Object, targets: Array<string>}} input
+ * @param {{campaignId: string, profile: Object, targets: Array<string>,
+ *   repetitions?: number}} input
  * @return {Object} the frozen manifest with its `manifestDigest`
  */
-function buildComparativeCampaignManifest({campaignId, profile, targets}) {
+function buildComparativeCampaignManifest({campaignId, profile, targets, repetitions}) {
   requireCampaignId(campaignId);
   const selected = requireTargets(targets);
   const systems = arrayMap(selected, systemOfTarget);
@@ -727,12 +762,16 @@ function buildComparativeCampaignManifest({campaignId, profile, targets}) {
     });
     plan = smokePlanOf(profile, systems);
   } else if (canUseLegacyScenarioASweep(profile, selected, systems)) {
+    const resolvedRepetitions = resolveCapacityRepetitions(
+      repetitions ?? profile.sweep?.repetitions,
+      systems.length,
+    );
     const sweep = buildScenarioAPairedSweepPlan({
       ...profile.sweep,
       slo: profile.slo,
       workload: profile.workload,
       systems,
-      repetitions: minimumRepetitions(systems.length),
+      repetitions: resolvedRepetitions,
     });
     const targetOf = new Map(arrayMap(selected, (target) => [systemOfTarget(target), target]));
     for (const pair of sweep.pairs) {
@@ -754,6 +793,7 @@ function buildComparativeCampaignManifest({campaignId, profile, targets}) {
       profile,
       selected,
       systems,
+      repetitions,
     });
     runs.push(...built.runs);
     plan = built.plan;
@@ -767,8 +807,108 @@ function buildComparativeCampaignManifest({campaignId, profile, targets}) {
   return deepFreeze({...body, manifestDigest: digestCampaignManifest(body)});
 }
 
+const COMPARATIVE_PROFILES_BY_ID = Object.freeze({
+  'smoke': COMPARATIVE_SMOKE_PROFILE,
+  'capacity': COMPARATIVE_CAPACITY_PROFILE,
+  'research': COMPARATIVE_RESEARCH_PROFILE,
+  'scenario-b-smoke': COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+  'scenario-b-capacity': COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
+  'scenario-b-seven-node-pilot': COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
+});
+
+const SPEND_CUSTODY_VALUE_FLAGS = Object.freeze({
+  '--repetitions': 'repetitionsRaw',
+  '--spend-approval-file': 'spendApprovalFile',
+  '--spend-plan-file': 'spendPlanFile',
+  '--spend-manifest-file': 'spendManifestFile',
+  '--spend-quota-file': 'spendQuotaFile',
+  '--spend-ledger-file': 'spendLedgerFile',
+  '--gcp-project': 'gcpProject',
+  '--gcp-account': 'gcpAccount',
+  '--gcp-zone': 'gcpZone',
+  '--cluster-prefix': 'clusterPrefix',
+});
+
+function spendCustodyCliDefaults(env) {
+  return {
+    spendApprovalFile: env.GCP_SPEND_APPROVAL_FILE || '',
+    spendPlanFile: env.GCP_SPEND_PLAN_FILE || '',
+    spendManifestFile: env.GCP_SPEND_MANIFEST_FILE || '',
+    spendQuotaFile: env.GCP_SPEND_QUOTA_FILE || '',
+    spendLedgerFile: env.GCP_SPEND_LEDGER_FILE || '',
+    gcpProject: env.GCP_PROJECT_ID || env.PROJECT_ID || '',
+    gcpAccount: env.GCP_ACCOUNT || '',
+    gcpZone: env.GCP_ZONE || env.ZONE || '',
+    clusterPrefix: env.CLUSTER_PREFIX || '',
+  };
+}
+
+function buildDryRunBudgetPreflight(opts, manifest) {
+  if (opts.executionTarget !== 'gcp') return null;
+  return buildCampaignSpendPreflight({
+    manifest,
+    executionTarget: opts.executionTarget,
+    ...(opts.gcpProject ? {project: opts.gcpProject} : {}),
+    ...(opts.gcpZone ? {zone: opts.gcpZone} : {}),
+    ...(opts.clusterPrefix ? {clusterPrefix: opts.clusterPrefix} : {}),
+  });
+}
+
+function readRunnerSpendJson(filePath, label, deploymentFailure) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw deploymentFailure(
+      'refused_missing_operator_approval',
+      `${label} is required before live GCP provisioning or campaign execution`,
+      {missingInput: label},
+    );
+  }
+  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+}
+
+function enforceRunnerGcpSpendAdmission({opts, manifest, deploymentFailure}) {
+  const approval = readRunnerSpendJson(
+    opts.spendApprovalFile, 'GCP_SPEND_APPROVAL_FILE', deploymentFailure,
+  );
+  const plan = readRunnerSpendJson(opts.spendPlanFile, 'GCP_SPEND_PLAN_FILE', deploymentFailure);
+  const quota = readRunnerSpendJson(opts.spendQuotaFile, 'GCP_SPEND_QUOTA_FILE', deploymentFailure);
+  const submittedManifest = opts.spendManifestFile ?
+    readRunnerSpendJson(opts.spendManifestFile, 'GCP_SPEND_MANIFEST_FILE', deploymentFailure) :
+    manifest;
+  if (submittedManifest.manifestDigest !== manifest.manifestDigest) {
+    throw deploymentFailure(
+      'refused_manifest_digest_mismatch',
+      `Approved manifest digest ${submittedManifest.manifestDigest} does not match ` +
+        `campaign manifest ${manifest.manifestDigest}`,
+      {expected: manifest.manifestDigest, actual: submittedManifest.manifestDigest},
+    );
+  }
+  const decision = evaluateCampaignSpendAdmission({
+    manifest: submittedManifest,
+    plan,
+    approval,
+    quota,
+    runtimeContext: {
+      project: opts.gcpProject || undefined,
+      account: opts.gcpAccount || undefined,
+      zone: opts.gcpZone || undefined,
+      clusterPrefix: opts.clusterPrefix || undefined,
+    },
+    nowMs: process.env.GCP_SPEND_NOW_MS ? Number(process.env.GCP_SPEND_NOW_MS) : Date.now(),
+  });
+  if (!decision.admitted) {
+    throw deploymentFailure(decision.refusalCode, decision.reason, {
+      planDigest: decision.planDigest,
+      manifestDigest: decision.manifestDigest,
+    });
+  }
+  return decision;
+}
+
 export {
+  CAMPAIGN_SPEND_PREFLIGHT_SCHEMA,
+  CAMPAIGN_SPEND_REFUSAL,
   COMPARATIVE_CAPACITY_PROFILE,
+  COMPARATIVE_PROFILES_BY_ID,
   COMPARATIVE_RESEARCH_PROFILE,
   COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
@@ -777,16 +917,27 @@ export {
   SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
   SEVEN_NODE_BUDGET_REFUSAL,
   SEVEN_NODE_CAMPAIGN_STAGE,
+  SPEND_CUSTODY_VALUE_FLAGS,
+  SPEND_LEDGER_SCHEMA,
   STRATEGY_TRANSITION_KIND,
+  VM_PROVISIONING_MODE,
+  buildCampaignSpendPreflight,
   buildComparativeCampaignManifest,
+  buildDryRunBudgetPreflight,
   buildSevenNodeCampaignBudgetPreflight,
   canonicalJson,
   digestCampaignManifest,
+  enforceRunnerGcpSpendAdmission,
+  evaluateCampaignSpendAdmission,
   evaluateSevenNodeCampaignSpendAdmission,
+  readCampaignSpendLedger,
+  reconcileCampaignSpendAllocation,
   researchProfileWithFormationWait,
   researchProfileWithProduct,
   researchProfileWithSession,
   researchReadinessBudget,
+  reserveCampaignSpendAllocation,
   scenarioBProfileForShape,
+  spendCustodyCliDefaults,
   verifyProjectScopedClusterCleanup,
 };

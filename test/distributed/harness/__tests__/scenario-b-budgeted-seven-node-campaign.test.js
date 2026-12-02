@@ -107,6 +107,17 @@ case "$1 $2 $3" in
     exit 0 ;;
   "compute instances describe")
     case "$*" in
+      *--format=json*)
+        name="$4"
+        lifetime="$(cat "$S/instances/$name" 2>/dev/null || true)"
+        secs="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--max-run-duration=\\([0-9]*\\)s$/\\1/p')"
+        action="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--instance-termination-action=\\(.*\\)$/\\1/p')"
+        auto_del="false"
+        case "$lifetime" in
+          *--boot-disk-auto-delete*) auto_del="true" ;;
+        esac
+        printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s}]}\n' \
+          "$name" "$secs" "$action" "$auto_del" ;;
       *natIP*) echo "34.0.0.\${4##*-}" ;;
       *) echo "10.128.0.\${4##*-}" ;;
     esac
@@ -137,6 +148,84 @@ echo "gcloud stand-in: unscripted: $*" >&2
 exit 3
 `;
 
+const TEST_CANDIDATE = Object.freeze({
+  productCommitSha: 'a'.repeat(40),
+  harnessCommitSha: 'b'.repeat(40),
+  artifactIdentity: `psvensson/lagrange@sha256:${'c'.repeat(64)}`,
+});
+
+function parsePositiveIntOrDefault(raw, minValue, fallback) {
+  const text = String(raw ?? '');
+  if (!/^[1-9][0-9]*$/u.test(text)) return fallback;
+  const num = Number(text);
+  return Number.isSafeInteger(num) && num >= minValue ? num : fallback;
+}
+
+function buildSpendCustodyEnv(dir, envOverrides = {}) {
+  const project = envOverrides.PROJECT_ID ?? 'bench-project';
+  const zone = envOverrides.ZONE ?? 'us-central1-a';
+  const clusterPrefix = envOverrides.CLUSTER_PREFIX ?? 'lagrange-bench';
+  const vmCount = parsePositiveIntOrDefault(envOverrides.CLUSTER_VM_COUNT, 2, 6);
+  const lifetimeSeconds = parsePositiveIntOrDefault(
+    envOverrides.VM_MAX_RUN_DURATION_SECONDS, 1, TWO_HOURS_SECONDS,
+  );
+  const target = vmCount === 8 ? 'lagrange-7node-rf3' : 'lagrange-5node-rf3';
+  const manifest = campaignManifest.buildComparativeCampaignManifest({
+    campaignId: 'camp-provision-q4',
+    profile: campaignManifest.COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+    targets: [target],
+  });
+  const plan = campaignManifest.buildCampaignSpendPreflight({
+    manifest,
+    project,
+    zone,
+    clusterPrefix,
+    campaignAllocationId: `${manifest.campaignId}:${clusterPrefix}`,
+    candidate: TEST_CANDIDATE,
+    dataNodeVmCount: Math.max(vmCount - 1, target === 'lagrange-7node-rf3' ? 7 : 5),
+    dedicatedLoadGeneratorVmCount: 1,
+    vmMaxRunDurationSeconds: lifetimeSeconds,
+  });
+  const approval = {
+    approvalId: `appr-${clusterPrefix}`,
+    approved: true,
+    approvedBy: 'operator:peter',
+    approvedAt: '2026-11-30T00:00:00Z',
+    expiresAt: '2030-01-01T00:00:00Z',
+    approvedPlanDigest: plan.planDigest,
+    manifestDigest: manifest.manifestDigest,
+    project,
+    account: 'bench-operator@example.iam.gserviceaccount.com',
+    zone,
+    stageId: plan.stageId,
+    campaignAllocationId: plan.campaignAllocationId,
+    clusterPrefix,
+    candidate: TEST_CANDIDATE,
+    approvedMaxUsd: plan.costEstimate.conservativeUpperBoundTotalUsd + 5,
+    approvedMaxVmHours: plan.vmHourAccounting.totalClusterVmHours + 10,
+    approvedMaxLifetimeSeconds: lifetimeSeconds,
+    approvedMaxAttempts: 1,
+    allowAutomaticBillableRetries: false,
+  };
+  const quota = {availableCpus: 128, availableInstances: 32, availableSsdGb: 4096};
+  const approvalFile = path.join(dir, 'approval.json');
+  const planFile = path.join(dir, 'plan.json');
+  const manifestFile = path.join(dir, 'manifest.json');
+  const quotaFile = path.join(dir, 'quota.json');
+  const ledgerFile = path.join(dir, 'spend-ledger.json');
+  fs.writeFileSync(approvalFile, JSON.stringify(approval));
+  fs.writeFileSync(planFile, JSON.stringify(plan));
+  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+  fs.writeFileSync(quotaFile, JSON.stringify(quota));
+  return {
+    GCP_SPEND_APPROVAL_FILE: approvalFile,
+    GCP_SPEND_PLAN_FILE: planFile,
+    GCP_SPEND_MANIFEST_FILE: manifestFile,
+    GCP_SPEND_QUOTA_FILE: quotaFile,
+    GCP_SPEND_LEDGER_FILE: ledgerFile,
+  };
+}
+
 function runProvisionGcp({args = [], env = {}, instances = [], firewall = {}, flags = []} = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-q4-'));
   const bin = path.join(dir, 'bin');
@@ -152,6 +241,7 @@ function runProvisionGcp({args = [], env = {}, instances = [], firewall = {}, fl
   for (const flag of flags) fs.writeFileSync(path.join(state, flag), '');
   const key = path.join(dir, 'bench.pub');
   fs.writeFileSync(key, 'ssh-ed25519 AAAAC3Nza bench@controller\n');
+  const spendEnv = args[0] === '--teardown' ? {} : buildSpendCustodyEnv(dir, env);
   const out = path.join(dir, 'out');
   const result = spawnSync(
     BASH,
@@ -167,6 +257,7 @@ function runProvisionGcp({args = [], env = {}, instances = [], firewall = {}, fl
         SSH_USER: 'bench',
         SSH_PUBLIC_KEY_FILE: key,
         VM_MAX_RUN_DURATION_SECONDS: TWO_HOURS_TEXT,
+        ...spendEnv,
         ...env,
       },
     },
@@ -305,47 +396,63 @@ test('R2 whole-topology price and VM-hour preflight plans per-role counts dated 
   );
   assert.match(parsed7.budgetPreflight.planDigest, /^sha256:[0-9a-f]{64}$/u);
 
-  // Direct verification of P1 (1h preflight = 8 VM-hours) and P2 (3 paired reps = 96 VM-hours)
+  // Direct verification of manifest-derived P1 (1 run -> 8 VM-hours) and P2 (16 measured runs)
   assert.equal(typeof campaignManifest.buildSevenNodeCampaignBudgetPreflight, 'function');
-  const p1 = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+  const p1Manifest = campaignManifest.buildComparativeCampaignManifest({
     campaignId: 'camp-p1-preflight',
-    stageId: 'P1-lagrange-7node-preflight',
+    profile: campaignManifest.COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
     targets: ['lagrange-7node-rf3'],
   });
+  const p1 = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+    manifest: p1Manifest,
+    stageId: 'P1-lagrange-7node-preflight',
+    project: 'bench-project',
+    candidate: TEST_CANDIDATE,
+  });
+  assert.equal(p1.manifestDigest, p1Manifest.manifestDigest);
   assert.equal(p1.topology.totalClusterVmCount, 8);
   assert.equal(p1.topology.dataNodeVmCount, 7);
   assert.equal(p1.topology.dedicatedLoadGeneratorVmCount, 1);
   assert.equal(p1.topology.replicationFactor, 3);
-  assert.equal(p1.vmHourAccounting.perArmElapsedSeconds, 3600);
+  assert.equal(p1.vmHourAccounting.measuredRunCount, 1);
+  assert.equal(p1.vmHourAccounting.deploymentCount, 1);
+  assert.equal(p1.vmHourAccounting.vmCreationCount, 8);
+  assert.equal(p1.vmHourAccounting.singleAttemptElapsedSeconds, 3600);
   assert.equal(p1.vmHourAccounting.totalClusterVmHours, 8);
   assert.equal(p1.phaseBreakdown.reservedRetryAllowanceSeconds, 0);
   assert.equal(p1.retryPolicy.automaticBillableRetries, 0);
   assert.equal(p1.costEstimate.expectedComputeUsd, 1.18);
+  assert.equal(p1.costEstimate.isBilledCost, false);
   assert.ok(p1.costEstimate.conservativeUpperBoundTotalUsd > p1.costEstimate.expectedComputeUsd);
   assert.ok(p1.costEstimate.conservativeUpperBoundTotalUsd <= 5.0);
 
-  const p2 = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+  const p2Manifest = campaignManifest.buildComparativeCampaignManifest({
     campaignId: 'camp-p2-paired-pilot',
-    stageId: 'P2-lagrange-vs-tidb-7node-paired-pilot',
+    profile: campaignManifest.COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
     targets: ['lagrange-7node-rf3', 'tidb-tikv'],
+    repetitions: 4,
   });
+  assert.equal(p2Manifest.runs.length, 16);
+  const p2 = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+    manifest: p2Manifest,
+    stageId: 'P2-lagrange-vs-tidb-7node-paired-pilot',
+    project: 'bench-project',
+    candidate: TEST_CANDIDATE,
+  });
+  assert.equal(p2.manifestDigest, p2Manifest.manifestDigest);
   assert.equal(p2.region, 'europe-north1');
   assert.equal(p2.zone, 'europe-north1-a');
   assert.equal(p2.machineType, 'e2-standard-4');
   assert.equal(p2.priceTable.currency, 'USD');
   assert.equal(p2.priceTable.computeUsdPerVmHour, 0.148);
   assert.equal(p2.priceTable.priceTableDate, '2026-11-30');
-  assert.equal(p2.vmHourAccounting.pairedRepetitions, 3);
+  assert.equal(p2.vmHourAccounting.measuredRunCount, 16);
+  assert.equal(p2.vmHourAccounting.deploymentCount, 16);
+  assert.equal(p2.vmHourAccounting.vmCreationCount, 8);
   assert.equal(p2.vmHourAccounting.armCount, 2);
-  assert.equal(p2.vmHourAccounting.totalArmRuns, 6);
-  assert.equal(p2.vmHourAccounting.perArmElapsedSeconds, TWO_HOURS_SECONDS);
-  assert.equal(p2.vmHourAccounting.perArmVmHours, 16);
-  assert.equal(p2.vmHourAccounting.totalClusterVmHours, 96);
-  assert.equal(p2.costEstimate.perArmExpectedComputeUsd, 2.37);
-  assert.equal(p2.costEstimate.expectedComputeUsd, 14.21);
+  assert.ok(p2.vmHourAccounting.totalClusterVmHours > 0);
   assert.ok(p2.costEstimate.diskAndNetworkUpperBoundUsd > 0);
-  assert.ok(p2.costEstimate.conservativeUpperBoundTotalUsd > 14.21);
-  assert.ok(p2.costEstimate.conservativeUpperBoundTotalUsd <= 30.0);
+  assert.ok(p2.costEstimate.conservativeUpperBoundTotalUsd > p2.costEstimate.expectedComputeUsd);
   for (const phaseKey of [
     'provisioningSeconds',
     'formationSeconds',
@@ -378,21 +485,49 @@ test('R3 spend admission guard fails closed before any provider call on missing 
 
   // Discriminating Q4 fail-closed spend admission assertions
   assert.equal(typeof campaignManifest.evaluateSevenNodeCampaignSpendAdmission, 'function');
-  const plan = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+  const manifest = campaignManifest.buildComparativeCampaignManifest({
     campaignId: 'camp-p2-admission',
-    stageId: 'P2-lagrange-vs-tidb-7node-paired-pilot',
+    profile: campaignManifest.COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
     targets: ['lagrange-7node-rf3', 'tidb-tikv'],
+    repetitions: 4,
+  });
+  const plan = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+    manifest,
+    stageId: 'P2-lagrange-vs-tidb-7node-paired-pilot',
+    project: 'bench-project',
+    clusterPrefix: 'lagrange-p2-01',
+    campaignAllocationId: 'alloc-p2-01',
+    candidate: TEST_CANDIDATE,
   });
   const nowMs = Date.parse('2026-11-30T18:00:00Z');
+  const runtimeContext = Object.freeze({
+    project: 'bench-project',
+    account: 'bench-operator@example.iam.gserviceaccount.com',
+    zone: 'europe-north1-a',
+    clusterPrefix: 'lagrange-p2-01',
+    campaignAllocationId: 'alloc-p2-01',
+    stageId: 'P2-lagrange-vs-tidb-7node-paired-pilot',
+    candidate: TEST_CANDIDATE,
+  });
   const validApproval = Object.freeze({
+    approvalId: 'appr-p2-01',
     approved: true,
     approvedBy: 'operator:peter',
     approvedAt: '2026-11-30T17:30:00Z',
     expiresAt: '2026-12-01T17:30:00Z',
     approvedPlanDigest: plan.planDigest,
-    approvedMaxUsd: 25.0,
-    approvedMaxVmHours: 96,
+    manifestDigest: manifest.manifestDigest,
+    project: 'bench-project',
+    account: 'bench-operator@example.iam.gserviceaccount.com',
+    zone: 'europe-north1-a',
+    stageId: 'P2-lagrange-vs-tidb-7node-paired-pilot',
+    campaignAllocationId: 'alloc-p2-01',
+    clusterPrefix: 'lagrange-p2-01',
+    candidate: TEST_CANDIDATE,
+    approvedMaxUsd: plan.costEstimate.conservativeUpperBoundTotalUsd + 1.0,
+    approvedMaxVmHours: plan.vmHourAccounting.totalClusterVmHours,
     approvedMaxLifetimeSeconds: plan.providerLifetimeContract.vmMaxRunDurationSeconds,
+    approvedMaxAttempts: 1,
     allowAutomaticBillableRetries: false,
   });
   const validQuota = Object.freeze({
@@ -402,88 +537,116 @@ test('R3 spend admission guard fails closed before any provider call on missing 
   });
 
   const admitted = campaignManifest.evaluateSevenNodeCampaignSpendAdmission({
+    manifest,
     plan,
     approval: validApproval,
     quota: validQuota,
+    runtimeContext,
     nowMs,
   });
   assert.equal(admitted.admitted, true);
   assert.equal(admitted.refusalCode, null);
   assert.equal(admitted.planDigest, plan.planDigest);
 
+  const mutatedPlanSameDigest = {
+    ...plan,
+    costEstimate: {...plan.costEstimate, conservativeUpperBoundTotalUsd: 0.01},
+  };
+
   const negativeCases = [
-    [{plan, approval: null, quota: validQuota, nowMs}, 'refused_missing_operator_approval'],
+    [{manifest, plan, approval: null, quota: validQuota, runtimeContext, nowMs},
+      'refused_missing_operator_approval'],
     [
-      {plan, approval: {...validApproval, approved: false}, quota: validQuota, nowMs},
+      {manifest, plan, approval: {...validApproval, approved: false}, quota: validQuota,
+        runtimeContext, nowMs},
       'refused_missing_operator_approval',
     ],
     [
+      {manifest, plan: mutatedPlanSameDigest, approval: validApproval, quota: validQuota,
+        runtimeContext, nowMs},
+      'refused_plan_digest_mismatch',
+    ],
+    [
       {
+        manifest,
         plan,
         approval: {...validApproval, approvedPlanDigest: `sha256:${'0'.repeat(64)}`},
         quota: validQuota,
+        runtimeContext,
         nowMs,
       },
       'refused_plan_digest_mismatch',
     ],
     [
-      {plan, approval: validApproval, quota: validQuota, nowMs: Date.parse('2026-12-02T00:00:00Z')},
+      {manifest, plan, approval: validApproval, quota: validQuota, runtimeContext,
+        nowMs: Date.parse('2026-12-02T00:00:00Z')},
       'refused_approval_expired',
     ],
     [
       {
+        manifest,
         plan,
         approval: {
           ...validApproval,
           approvedMaxUsd: plan.costEstimate.conservativeUpperBoundTotalUsd - 0.01,
         },
         quota: validQuota,
+        runtimeContext,
         nowMs,
       },
       'refused_over_budget_usd',
     ],
     [
       {
+        manifest,
         plan,
         approval: {
           ...validApproval,
           approvedMaxVmHours: plan.vmHourAccounting.totalClusterVmHours - 1,
         },
         quota: validQuota,
+        runtimeContext,
         nowMs,
       },
       'refused_over_budget_vm_hours',
     ],
     [
       {
+        manifest,
         plan,
         approval: {
           ...validApproval,
           approvedMaxLifetimeSeconds: plan.providerLifetimeContract.vmMaxRunDurationSeconds - 1,
         },
         quota: validQuota,
+        runtimeContext,
         nowMs,
       },
       'refused_over_budget_lifetime',
     ],
     [
       {
+        manifest,
         plan,
         approval: validApproval,
         quota: {availableCpus: 24, availableInstances: 16, availableSsdGb: 2048},
+        runtimeContext,
         nowMs,
       },
       'refused_missing_price_or_quota_input',
     ],
     [
-      {plan: {...plan, priceTable: null}, approval: validApproval, quota: validQuota, nowMs},
+      {manifest, plan: {...plan, priceTable: null}, approval: validApproval, quota: validQuota,
+        runtimeContext, nowMs},
       'refused_missing_price_or_quota_input',
     ],
     [
       {
+        manifest,
         plan,
         approval: {...validApproval, allowAutomaticBillableRetries: true},
         quota: validQuota,
+        runtimeContext,
         nowMs,
       },
       'refused_auto_retry_spending_forbidden',
@@ -554,9 +717,16 @@ test('R4 eight-VM provision-gcp.sh and budget preflight consume the shared gcp-v
   }
 
   // Budget preflight consumes the exact gcp-vm-lifetime.js outputs
-  const plan = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+  const lifetimeManifest = campaignManifest.buildComparativeCampaignManifest({
     campaignId: 'camp-lifetime-check',
+    profile: campaignManifest.COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+    targets: ['lagrange-7node-rf3'],
+  });
+  const plan = campaignManifest.buildSevenNodeCampaignBudgetPreflight({
+    manifest: lifetimeManifest,
     stageId: 'P1-lagrange-7node-preflight',
+    project: 'bench-project',
+    candidate: TEST_CANDIDATE,
   });
   assert.deepEqual(
     plan.providerLifetimeContract.gcloudArgs,

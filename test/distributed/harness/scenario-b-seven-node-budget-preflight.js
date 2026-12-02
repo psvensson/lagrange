@@ -1,14 +1,19 @@
 /**
- * Single authoritative owner for Scenario B seven-data-node RF=3 campaign
- * resource budgeting, dated regional pricing, VM-hour accounting, provider
- * lifetime consumption (`gcp-vm-lifetime.js`), fail-closed operator spend
- * admission, and project-scoped partial-creation / teardown verification.
+ * Single authoritative owner for Scenario A & B GCP campaign resource
+ * budgeting, manifest-derived run/deployment/VM-creation accounting, dated
+ * regional pricing, VM-hour accounting, provider lifetime consumption
+ * (`gcp-vm-lifetime.js`), fail-closed operator spend admission with
+ * recomputation-before-trust, file-locked spend reservation/reconciliation
+ * ledger, and project-scoped partial-creation / teardown verification.
  *
  * Consumes existing canonical owners (`scenario-b-configuration-registry.js`,
  * `gcp-vm-lifetime.js`, `docs/benchmarks/cloud/provision-gcp.sh`) without
  * creating a competing provisioner, scheduler, or cleanup daemon.
  */
-import {createHash} from 'node:crypto';
+import {createHash, randomBytes} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
 
 import {
   BENCHMARK_OPERATION_FAMILY,
@@ -41,26 +46,55 @@ import {
 } from './scenario-b-configuration-registry.js';
 
 const arrayReduce = Function.call.bind(Array.prototype.reduce);
+const mathCeil = Math.ceil;
+const mathMax = Math.max;
 const mathRound = Math.round;
 
 const SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA =
   'lagrange-scenario-b-seven-node-budget-preflight/v1';
+const CAMPAIGN_SPEND_PREFLIGHT_SCHEMA =
+  'lagrange-campaign-spend-preflight/v1';
+const SPEND_LEDGER_SCHEMA = 'lagrange-gcp-spend-ledger/v1';
+
+const VM_PROVISIONING_MODE = objectFreeze({
+  SHARED_CAMPAIGN_CLUSTER: 'shared-campaign-cluster',
+  FRESH_CLUSTER_PER_DEPLOYMENT: 'fresh-cluster-per-deployment',
+});
 
 const SEVEN_NODE_CAMPAIGN_STAGE = objectFreeze({
   P1_LAGRANGE_PREFLIGHT: 'P1-lagrange-7node-preflight',
   P2_PAIRED_PILOT: 'P2-lagrange-vs-tidb-7node-paired-pilot',
+  SCENARIO_A_CAMPAIGN: 'scenario-a-gcp-campaign',
+  SCENARIO_B_CAMPAIGN: 'scenario-b-gcp-campaign',
+  DISTRIBUTED_HARNESS_PROVISION: 'distributed-harness-gcp-provision',
 });
 
 const SEVEN_NODE_BUDGET_REFUSAL = objectFreeze({
   MISSING_OPERATOR_APPROVAL: 'refused_missing_operator_approval',
+  MISSING_MANIFEST_OR_PLAN: 'refused_missing_manifest_or_plan',
+  MANIFEST_DIGEST_MISMATCH: 'refused_manifest_digest_mismatch',
   PLAN_DIGEST_MISMATCH: 'refused_plan_digest_mismatch',
+  PLAN_INTEGRITY_MISMATCH: 'refused_plan_integrity_mismatch',
   APPROVAL_EXPIRED: 'refused_approval_expired',
+  PROJECT_MISMATCH: 'refused_project_mismatch',
+  ACCOUNT_MISMATCH: 'refused_account_mismatch',
+  ZONE_MISMATCH: 'refused_zone_mismatch',
+  STAGE_MISMATCH: 'refused_stage_mismatch',
+  ALLOCATION_IDENTITY_MISMATCH: 'refused_allocation_identity_mismatch',
+  CANDIDATE_IDENTITY_MISMATCH: 'refused_candidate_identity_mismatch',
   OVER_BUDGET_USD: 'refused_over_budget_usd',
   OVER_BUDGET_VM_HOURS: 'refused_over_budget_vm_hours',
   OVER_BUDGET_LIFETIME: 'refused_over_budget_lifetime',
+  OVER_BUDGET_ATTEMPTS: 'refused_over_budget_attempts',
   MISSING_PRICE_OR_QUOTA_INPUT: 'refused_missing_price_or_quota_input',
   AUTO_RETRY_SPENDING_FORBIDDEN: 'refused_auto_retry_spending_forbidden',
   MISSING_PROVIDER_EXPIRY: 'refused_missing_provider_expiry',
+  LEDGER_PATH_REQUIRED: 'refused_ledger_path_required',
+  CLUSTER_PREFIX_IN_USE: 'refused_cluster_prefix_in_use',
+  CONCURRENT_OR_DUPLICATE_RESERVATION: 'refused_concurrent_or_duplicate_reservation',
+  APPROVAL_ATTEMPTS_EXHAUSTED: 'refused_approval_attempts_exhausted',
+  APPROVAL_VM_HOURS_EXHAUSTED: 'refused_approval_vm_hours_exhausted',
+  APPROVAL_USD_EXHAUSTED: 'refused_approval_usd_exhausted',
 });
 
 const SCENARIO_B_CAPACITY_WORKLOAD_PROFILE =
@@ -94,16 +128,19 @@ const DEFAULT_MACHINE_TYPE = 'e2-standard-4';
 const DEFAULT_CLUSTER_PREFIX = 'lagrange-bench';
 const VCPU_PER_VM = 4;
 const MEMORY_GIB_PER_VM = 16;
-const DATA_NODE_VM_COUNT = 7;
+const SEVEN_NODE_DATA_VM_COUNT = 7;
 const DEDICATED_LOAD_GENERATOR_VM_COUNT = 1;
-const TOTAL_CLUSTER_VM_COUNT = DATA_NODE_VM_COUNT + DEDICATED_LOAD_GENERATOR_VM_COUNT;
 const REPLICATION_FACTOR = 3;
 const BOOT_DISK_SIZE_GB = 50;
 const PERSISTENT_DATA_DISK_SIZE_GB = 100;
 const HOURS_PER_MONTH = 730;
 const SECONDS_PER_HOUR = 3600;
 const CENTS_MULTIPLIER = 100;
+const VM_HOUR_PRECISION = 10000;
 const CONTINGENCY_MULTIPLIER = 1.15;
+const LOCK_WAIT_STEP_MS = 10;
+const LOCK_WAIT_MAX_MS = 5000;
+const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
 
 const DEFAULT_FINLAND_PRICE_TABLE = objectFreeze({
   region: DEFAULT_REGION,
@@ -114,6 +151,20 @@ const DEFAULT_FINLAND_PRICE_TABLE = objectFreeze({
   priceTableDate: '2026-11-30',
   computeUsdPerVmHour: 0.148,
   pdSsdUsdPerGbMonth: 0.187,
+  networkEgressUsdPerGb: 0.02,
+  networkEgressUpperBoundGbPerArm: 5,
+  iopsAndSnapshotOverheadAllowanceUsdPerArm: 0.25,
+});
+
+const DEFAULT_US_CENTRAL1_PRICE_TABLE = objectFreeze({
+  region: 'us-central1',
+  zone: 'us-central1-a',
+  machineType: DEFAULT_MACHINE_TYPE,
+  currency: 'USD',
+  priceSource: 'gcp-compute-engine-published-on-demand-us-central1-2026-11',
+  priceTableDate: '2026-11-30',
+  computeUsdPerVmHour: 0.134,
+  pdSsdUsdPerGbMonth: 0.17,
   networkEgressUsdPerGb: 0.02,
   networkEgressUpperBoundGbPerArm: 5,
   iopsAndSnapshotOverheadAllowanceUsdPerArm: 0.25,
@@ -132,17 +183,43 @@ const P1_PHASE_BREAKDOWN = objectFreeze({
 
 const P2_PHASE_BREAKDOWN = objectFreeze({
   provisioningSeconds: 600,
-  formationSeconds: 600,
-  datasetLoadSeconds: 1200,
-  warmupSeconds: 600,
-  measurementSeconds: 3000,
-  drainSeconds: 600,
+  formationSeconds: 300,
+  datasetLoadSeconds: 300,
+  warmupSeconds: 180,
+  measurementSeconds: 600,
+  drainSeconds: 180,
   teardownSeconds: 600,
   reservedRetryAllowanceSeconds: 0,
 });
 
+const SCENARIO_A_PHASE_BREAKDOWN = objectFreeze({
+  provisioningSeconds: 300,
+  formationSeconds: 240,
+  datasetLoadSeconds: 180,
+  warmupSeconds: 60,
+  measurementSeconds: 300,
+  drainSeconds: 120,
+  teardownSeconds: 300,
+  reservedRetryAllowanceSeconds: 0,
+});
+
+const PHASE_KEYS = objectFreeze([
+  'provisioningSeconds',
+  'formationSeconds',
+  'datasetLoadSeconds',
+  'warmupSeconds',
+  'measurementSeconds',
+  'drainSeconds',
+  'teardownSeconds',
+  'reservedRetryAllowanceSeconds',
+]);
+
 function roundUsd(amount) {
   return mathRound(amount * CENTS_MULTIPLIER) / CENTS_MULTIPLIER;
+}
+
+function roundVmHours(hours) {
+  return mathRound(hours * VM_HOUR_PRECISION) / VM_HOUR_PRECISION;
 }
 
 function canonicalJson(value) {
@@ -154,6 +231,10 @@ function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
+function sha256Canonical(value) {
+  return `sha256:${createHash('sha256').update(canonicalJson(value)).digest('hex')}`;
+}
+
 function deepFreeze(value) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const key of objectKeys(value)) deepFreeze(value[key]);
@@ -162,25 +243,113 @@ function deepFreeze(value) {
   return value;
 }
 
-function sumPhaseSeconds(phaseBreakdown) {
-  return (
-    phaseBreakdown.provisioningSeconds +
-    phaseBreakdown.formationSeconds +
-    phaseBreakdown.datasetLoadSeconds +
-    phaseBreakdown.warmupSeconds +
-    phaseBreakdown.measurementSeconds +
-    phaseBreakdown.drainSeconds +
-    phaseBreakdown.teardownSeconds +
-    phaseBreakdown.reservedRetryAllowanceSeconds
-  );
+function nonEmptyString(value) {
+  return typeof value === 'string' && stringTrim(value) !== '';
 }
 
-function buildArmTopologySummary(targetId) {
+function computeCanonicalManifestDigest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || arrayIsArray(manifest)) {
+    throw new Error('canonical campaign manifest object is required');
+  }
+  const {manifestDigest: _ignored, ...body} = manifest;
+  return sha256Canonical(body);
+}
+
+function computePlanBodyDigest(plan) {
+  if (!plan || typeof plan !== 'object' || arrayIsArray(plan)) return null;
+  const {planDigest: _ignored, ...body} = plan;
+  return sha256Canonical(body);
+}
+
+function validateCanonicalManifestInput(manifest) {
+  if (!manifest || typeof manifest !== 'object' || arrayIsArray(manifest)) {
+    throw new Error('buildCampaignSpendPreflight requires a canonical campaign manifest');
+  }
+  if (!nonEmptyString(manifest.campaignId)) {
+    throw new Error('canonical manifest requires a non-empty campaignId');
+  }
+  if (!arrayIsArray(manifest.targets) || manifest.targets.length === 0) {
+    throw new Error('canonical manifest requires a non-empty targets array');
+  }
+  if (!arrayIsArray(manifest.runs) || manifest.runs.length === 0) {
+    throw new Error('canonical manifest requires a non-empty runs array');
+  }
+  const recomputedDigest = computeCanonicalManifestDigest(manifest);
+  if (manifest.manifestDigest !== undefined && manifest.manifestDigest !== recomputedDigest) {
+    throw new Error(
+      `manifest digest mismatch: declared ${manifest.manifestDigest}, recomputed ${recomputedDigest}`,
+    );
+  }
+  return recomputedDigest;
+}
+
+function summarizeManifestRuns(manifest) {
+  const runs = manifest.runs;
+  const offeredRates = new Set();
+  const graphVariants = new Set();
+  const repetitions = new Set();
+  const deploymentGroups = new Set();
+  const runsByTarget = {};
+  let deploymentCount = 0;
+  for (const targetId of manifest.targets) runsByTarget[targetId] = 0;
+  for (const run of runs) {
+    if (numberIsFinite(run.offeredRatePerSec)) offeredRates.add(run.offeredRatePerSec);
+    const variant = run.workloadSubkind ?? run.subkind;
+    if (nonEmptyString(variant)) graphVariants.add(variant);
+    if (numberIsSafeInteger(run.repetition)) repetitions.add(run.repetition);
+    if (nonEmptyString(run.deploymentGroup)) deploymentGroups.add(run.deploymentGroup);
+    runsByTarget[run.targetId] = (runsByTarget[run.targetId] ?? 0) + 1;
+    if (run.freshDeployment !== false) deploymentCount += 1;
+  }
+  const effectiveDeployments = mathMax(1, deploymentCount);
+  const sortedRates = [...offeredRates].sort((a, b) => a - b);
+  const sortedReps = [...repetitions].sort((a, b) => a - b);
+  return {
+    measuredRunCount: runs.length,
+    deploymentCount: effectiveDeployments,
+    retainedRunCount: runs.length - effectiveDeployments,
+    offeredRatesPerSec: sortedRates,
+    graphVariants: [...graphVariants].sort(),
+    repetitions: sortedReps,
+    repetitionCount: sortedReps.length,
+    deploymentGroups: [...deploymentGroups].sort(),
+    runsByTarget,
+    scenario: runs[0]?.scenario ?? 'scenarioA',
+  };
+}
+
+function resolveTopologyCounts(targets, options = {}) {
+  let maxTargetDataHosts = 0;
+  for (const targetId of targets) {
+    const cfg = getScenarioBConfiguration(targetId);
+    if (cfg.dataHostCount > maxTargetDataHosts) maxTargetDataHosts = cfg.dataHostCount;
+  }
+  const dataNodeVmCount = options.dataNodeVmCount ?? maxTargetDataHosts;
+  if (!numberIsSafeInteger(dataNodeVmCount) || dataNodeVmCount < maxTargetDataHosts) {
+    throw new Error(
+      `dataNodeVmCount (${dataNodeVmCount}) must be an integer >= ${maxTargetDataHosts}`,
+    );
+  }
+  const dedicatedLoadGeneratorVmCount =
+    options.dedicatedLoadGeneratorVmCount ?? DEDICATED_LOAD_GENERATOR_VM_COUNT;
+  if (!numberIsSafeInteger(dedicatedLoadGeneratorVmCount) || dedicatedLoadGeneratorVmCount < 0) {
+    throw new Error(
+      `dedicatedLoadGeneratorVmCount (${dedicatedLoadGeneratorVmCount}) must be an integer >= 0`,
+    );
+  }
+  return {
+    dataNodeVmCount,
+    dedicatedLoadGeneratorVmCount,
+    totalClusterVmCount: dataNodeVmCount + dedicatedLoadGeneratorVmCount,
+  };
+}
+
+function buildArmTopologySummary(targetId, dataNodeVmCount, dedicatedLoadGeneratorVmCount) {
   const cfg = getScenarioBConfiguration(targetId);
   const nativeView = cfg.resourceAccounting.views[COMPARISON_VIEW.ARCHITECTURE_NATIVE];
   const matchedView = cfg.resourceAccounting.views[COMPARISON_VIEW.MATCHED_TOTAL_BUDGET];
-  const isLagrange7 = targetId === SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3;
-  const matchedProductVms = isLagrange7 ? DATA_NODE_VM_COUNT : DATA_NODE_VM_COUNT;
+  const totalClusterVmCount = dataNodeVmCount + dedicatedLoadGeneratorVmCount;
+  const productVmCount = cfg.dataHostCount;
   return objectFreeze({
     targetId: cfg.targetId,
     configurationId: cfg.configurationId,
@@ -191,108 +360,147 @@ function buildArmTopologySummary(targetId) {
     configuredReplicationFactor: cfg.replicationContract.configuredReplicationFactor,
     quorumDurableCommits: cfg.replicationContract.quorumDurableCommits,
     mandatoryRoles: cfg.resourceAccounting.mandatoryRoles,
-    productVmCount: isLagrange7 ? DATA_NODE_VM_COUNT : nativeView.totalProductContainers,
+    productVmCount,
     architectureNativeProductVmCount: nativeView.totalProductContainers,
-    matchedBudgetProductVmCount: matchedProductVms,
-    dedicatedLoadGeneratorVmCount: DEDICATED_LOAD_GENERATOR_VM_COUNT,
-    totalClusterVmCount: TOTAL_CLUSTER_VM_COUNT,
-    allocatedVcpuProduct: matchedProductVms * VCPU_PER_VM,
-    allocatedMemoryGibProduct: matchedProductVms * MEMORY_GIB_PER_VM,
-    allocatedVcpuWholeCluster: TOTAL_CLUSTER_VM_COUNT * VCPU_PER_VM,
-    allocatedMemoryGibWholeCluster: TOTAL_CLUSTER_VM_COUNT * MEMORY_GIB_PER_VM,
+    matchedBudgetProductVmCount: dataNodeVmCount,
+    dedicatedLoadGeneratorVmCount,
+    totalClusterVmCount,
+    allocatedVcpuProduct: dataNodeVmCount * VCPU_PER_VM,
+    allocatedMemoryGibProduct: dataNodeVmCount * MEMORY_GIB_PER_VM,
+    allocatedVcpuWholeCluster: totalClusterVmCount * VCPU_PER_VM,
+    allocatedMemoryGibWholeCluster: totalClusterVmCount * MEMORY_GIB_PER_VM,
     accountingViews: objectFreeze({
       [COMPARISON_VIEW.ARCHITECTURE_NATIVE]: nativeView,
       [COMPARISON_VIEW.MATCHED_TOTAL_BUDGET]: objectFreeze({
         ...matchedView,
-        matchedVmCount: matchedProductVms,
-        totalVcpu: matchedProductVms * VCPU_PER_VM,
-        totalMemoryGb: matchedProductVms * MEMORY_GIB_PER_VM,
-        totalDiskCapacityGb: matchedProductVms * PERSISTENT_DATA_DISK_SIZE_GB,
+        matchedVmCount: dataNodeVmCount,
+        totalVcpu: dataNodeVmCount * VCPU_PER_VM,
+        totalMemoryGb: dataNodeVmCount * MEMORY_GIB_PER_VM,
+        totalDiskCapacityGb: dataNodeVmCount * PERSISTENT_DATA_DISK_SIZE_GB,
       }),
     }),
   });
 }
 
-function resolveStageDefaults(stageId, targetsOption) {
-  const isP1 = stageId === SEVEN_NODE_CAMPAIGN_STAGE.P1_LAGRANGE_PREFLIGHT ||
-    (arrayIsArray(targetsOption) && targetsOption.length === 1 &&
-      targetsOption[0] === SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3 &&
-      stageId !== SEVEN_NODE_CAMPAIGN_STAGE.P2_PAIRED_PILOT);
-  if (isP1) {
-    return {
-      resolvedStageId: SEVEN_NODE_CAMPAIGN_STAGE.P1_LAGRANGE_PREFLIGHT,
-      targets: [SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3],
-      pairedRepetitions: 1,
-      phaseBreakdown: P1_PHASE_BREAKDOWN,
-      proposedEnvelopeMaxUsd: 5.0,
-    };
+function validatePhaseBreakdown(phaseBreakdown) {
+  if (!phaseBreakdown || typeof phaseBreakdown !== 'object') {
+    throw new Error('phaseBreakdown must be an object with non-negative second counts');
   }
+  const normalized = {};
+  for (const key of PHASE_KEYS) {
+    const val = phaseBreakdown[key];
+    if (!numberIsFinite(val) || val < 0) {
+      throw new Error(`phaseBreakdown.${key} must be a non-negative finite number`);
+    }
+    normalized[key] = val;
+  }
+  return normalized;
+}
+
+function resolveDefaultPhaseBreakdown(stageId, scenario, measuredRunCount) {
+  if (stageId === SEVEN_NODE_CAMPAIGN_STAGE.P1_LAGRANGE_PREFLIGHT) return P1_PHASE_BREAKDOWN;
+  if (scenario === 'scenarioB') {
+    return measuredRunCount === 1 ? P1_PHASE_BREAKDOWN : P2_PHASE_BREAKDOWN;
+  }
+  return SCENARIO_A_PHASE_BREAKDOWN;
+}
+
+function resolveDefaultStageId(targets, dataNodeVmCount, scenario) {
+  if (dataNodeVmCount === SEVEN_NODE_DATA_VM_COUNT) {
+    const isLagrangeOnly = targets.length === 1 &&
+      targets[0] === SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3;
+    return isLagrangeOnly ?
+      SEVEN_NODE_CAMPAIGN_STAGE.P1_LAGRANGE_PREFLIGHT :
+      SEVEN_NODE_CAMPAIGN_STAGE.P2_PAIRED_PILOT;
+  }
+  return scenario === 'scenarioB' ?
+    SEVEN_NODE_CAMPAIGN_STAGE.SCENARIO_B_CAMPAIGN :
+    SEVEN_NODE_CAMPAIGN_STAGE.SCENARIO_A_CAMPAIGN;
+}
+
+function resolveVmProvisioningMode(mode) {
+  const resolved = mode ?? VM_PROVISIONING_MODE.SHARED_CAMPAIGN_CLUSTER;
+  if (resolved !== VM_PROVISIONING_MODE.SHARED_CAMPAIGN_CLUSTER &&
+      resolved !== VM_PROVISIONING_MODE.FRESH_CLUSTER_PER_DEPLOYMENT) {
+    throw new Error(`unknown vmProvisioningMode ${resolved}`);
+  }
+  return resolved;
+}
+
+function resolveMaxAttempts(rawMaxAttempts) {
+  const maxAttempts = rawMaxAttempts ?? 1;
+  if (!numberIsSafeInteger(maxAttempts) || maxAttempts < 1) {
+    throw new Error(`maxAttempts must be a positive integer >= 1, got ${rawMaxAttempts}`);
+  }
+  return maxAttempts;
+}
+
+function computeElapsedAndVmHours({
+  manifestSummary,
+  topologyCounts,
+  phaseBreakdown,
+  vmProvisioningMode,
+  maxAttempts,
+}) {
+  const vmClusterProvisionCount =
+    vmProvisioningMode === VM_PROVISIONING_MODE.FRESH_CLUSTER_PER_DEPLOYMENT ?
+      manifestSummary.deploymentCount : 1;
+  const singleAttemptVmCreationCount =
+    vmClusterProvisionCount * topologyCounts.totalClusterVmCount;
+  const maxTotalVmCreationCount = singleAttemptVmCreationCount * maxAttempts;
+  const clusterLifecycleSeconds = vmClusterProvisionCount *
+    (phaseBreakdown.provisioningSeconds + phaseBreakdown.teardownSeconds);
+  const deploymentLifecycleSeconds =
+    manifestSummary.deploymentCount * phaseBreakdown.formationSeconds;
+  const perMeasuredRunSeconds = phaseBreakdown.datasetLoadSeconds +
+    phaseBreakdown.warmupSeconds + phaseBreakdown.measurementSeconds + phaseBreakdown.drainSeconds;
+  const measuredRunLifecycleSeconds = manifestSummary.measuredRunCount * perMeasuredRunSeconds;
+  const singleAttemptElapsedSeconds = clusterLifecycleSeconds + deploymentLifecycleSeconds +
+    measuredRunLifecycleSeconds + phaseBreakdown.reservedRetryAllowanceSeconds;
+  const totalElapsedSeconds = singleAttemptElapsedSeconds * maxAttempts;
+  const singleAttemptElapsedHours = singleAttemptElapsedSeconds / SECONDS_PER_HOUR;
+  const singleAttemptClusterVmHours = roundVmHours(
+    topologyCounts.totalClusterVmCount * singleAttemptElapsedHours,
+  );
+  const totalClusterVmHours = roundVmHours(singleAttemptClusterVmHours * maxAttempts);
   return {
-    resolvedStageId: SEVEN_NODE_CAMPAIGN_STAGE.P2_PAIRED_PILOT,
-    targets: arrayIsArray(targetsOption) && targetsOption.length > 0 ?
-      [...targetsOption] :
-      [SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3, SCENARIO_B_TARGET_ID.TIDB_TIKV],
-    pairedRepetitions: 3,
-    phaseBreakdown: P2_PHASE_BREAKDOWN,
-    proposedEnvelopeMaxUsd: 25.0,
+    vmProvisioningMode,
+    vmClusterProvisionCount,
+    measuredRunCount: manifestSummary.measuredRunCount,
+    deploymentCount: manifestSummary.deploymentCount,
+    retainedRunCount: manifestSummary.retainedRunCount,
+    singleAttemptVmCreationCount,
+    vmCreationCount: singleAttemptVmCreationCount,
+    maxTotalVmCreationCount,
+    maxAttempts,
+    clusterLifecycleSeconds,
+    deploymentLifecycleSeconds,
+    measuredRunLifecycleSeconds,
+    singleAttemptElapsedSeconds,
+    totalElapsedSeconds,
+    singleAttemptClusterVmHours,
+    totalClusterVmHours,
   };
 }
 
-/**
- * Builds the frozen whole-topology price, VM-hour, provider-lifetime and
- * cleanup preflight plan for a 7-node Scenario B campaign.
- * @param {Object} [options]
- * @return {Object}
- */
-function buildSevenNodeCampaignBudgetPreflight(options = {}) {
-  const {
-    campaignId = 'scenario-b-7node-preflight',
-    stageId,
-    targets: rawTargets,
-    executionTarget = 'gcp',
-    clusterPrefix = DEFAULT_CLUSTER_PREFIX,
-    priceTable = DEFAULT_FINLAND_PRICE_TABLE,
-  } = options;
-  const {
-    resolvedStageId,
-    targets,
-    pairedRepetitions,
-    phaseBreakdown,
-    proposedEnvelopeMaxUsd,
-  } = resolveStageDefaults(stageId, rawTargets);
-
-  const armCount = targets.length;
-  const totalArmRuns = pairedRepetitions * armCount;
-  const perArmElapsedSeconds = sumPhaseSeconds(phaseBreakdown);
-  const perArmElapsedHours = perArmElapsedSeconds / SECONDS_PER_HOUR;
-  const perArmVmHours = TOTAL_CLUSTER_VM_COUNT * perArmElapsedHours;
-  const totalClusterVmHours = totalArmRuns * perArmVmHours;
-  const vmMaxRunDurationSeconds = options.vmMaxRunDurationSeconds ?? perArmElapsedSeconds;
-
-  const gcloudArgs = gcpVmLifetimeGcloudArgs(
-    vmMaxRunDurationSeconds,
-    'VM_MAX_RUN_DURATION_SECONDS',
-  );
-  const pulumiInstanceArgs = gcpVmLifetimeInstanceArgs(
-    vmMaxRunDurationSeconds,
-    'maxRunDurationSeconds',
-  );
-
-  const perArmExpectedComputeUsd = roundUsd(perArmVmHours * priceTable.computeUsdPerVmHour);
-  const expectedComputeUsd = roundUsd(totalClusterVmHours * priceTable.computeUsdPerVmHour);
-
-  const totalBootDiskGb = TOTAL_CLUSTER_VM_COUNT * BOOT_DISK_SIZE_GB;
-  const totalDataDiskGb = DATA_NODE_VM_COUNT * PERSISTENT_DATA_DISK_SIZE_GB;
-  const totalSsdGb = totalBootDiskGb + totalDataDiskGb;
-  const totalElapsedCampaignHours = totalArmRuns * perArmElapsedHours;
+function computeConservativeCostBreakdown({
+  vmHours,
+  elapsedSeconds,
+  measuredRunCount,
+  totalSsdGb,
+  priceTable,
+}) {
+  const expectedComputeUsd = roundUsd(vmHours * priceTable.computeUsdPerVmHour);
+  const elapsedHours = elapsedSeconds / SECONDS_PER_HOUR;
   const proratedDiskUsd = roundUsd(
-    totalSsdGb * (totalElapsedCampaignHours / HOURS_PER_MONTH) * priceTable.pdSsdUsdPerGbMonth,
+    totalSsdGb * (elapsedHours / HOURS_PER_MONTH) * priceTable.pdSsdUsdPerGbMonth,
   );
   const networkEgressUpperBoundUsd = roundUsd(
-    totalArmRuns * priceTable.networkEgressUpperBoundGbPerArm * priceTable.networkEgressUsdPerGb,
+    measuredRunCount * priceTable.networkEgressUpperBoundGbPerArm *
+      priceTable.networkEgressUsdPerGb,
   );
   const extraRoleAndIopsOverheadUsd = roundUsd(
-    totalArmRuns * priceTable.iopsAndSnapshotOverheadAllowanceUsdPerArm,
+    measuredRunCount * priceTable.iopsAndSnapshotOverheadAllowanceUsdPerArm,
   );
   const diskAndNetworkUpperBoundUsd = roundUsd(
     proratedDiskUsd + networkEgressUpperBoundUsd + extraRoleAndIopsOverheadUsd,
@@ -301,31 +509,153 @@ function buildSevenNodeCampaignBudgetPreflight(options = {}) {
   const conservativeUpperBoundTotalUsd = roundUsd(
     (expectedComputeUsd + diskAndNetworkUpperBoundUsd) * CONTINGENCY_MULTIPLIER,
   );
+  return {
+    expectedComputeUsd,
+    proratedDiskUsd,
+    networkEgressUpperBoundUsd,
+    extraRoleAndIopsOverheadUsd,
+    diskAndNetworkUpperBoundUsd,
+    expectedTotalUsd,
+    conservativeUpperBoundTotalUsd,
+  };
+}
 
+function normalizeCandidateIdentity(candidate) {
+  if (!candidate || typeof candidate !== 'object') {
+    return {productCommitSha: null, harnessCommitSha: null, artifactIdentity: null};
+  }
+  return {
+    productCommitSha: nonEmptyString(candidate.productCommitSha) ?
+      stringTrim(candidate.productCommitSha) : null,
+    harnessCommitSha: nonEmptyString(candidate.harnessCommitSha) ?
+      stringTrim(candidate.harnessCommitSha) : null,
+    artifactIdentity: nonEmptyString(candidate.artifactIdentity ?? candidate.imageIdentity) ?
+      stringTrim(candidate.artifactIdentity ?? candidate.imageIdentity) : null,
+  };
+}
+
+function resolveDatedPriceTableForZone(zone, machineType = DEFAULT_MACHINE_TYPE) {
+  const tables = [DEFAULT_FINLAND_PRICE_TABLE, DEFAULT_US_CENTRAL1_PRICE_TABLE];
+  for (const table of tables) {
+    if (table.zone === zone && table.machineType === machineType) return table;
+  }
+  return null;
+}
+
+function resolvePreflightInputs(options, manifest, manifestSummary, topologyCounts) {
+  const targets = [...manifest.targets];
+  const stageId = options.stageId ??
+    resolveDefaultStageId(targets, topologyCounts.dataNodeVmCount, manifestSummary.scenario);
+  const clusterPrefix = options.clusterPrefix ?? DEFAULT_CLUSTER_PREFIX;
+  const priceTable = options.priceTable ?? DEFAULT_FINLAND_PRICE_TABLE;
+  if (!hasValidPriceTable(priceTable)) {
+    throw new Error('buildCampaignSpendPreflight requires a valid dated regional priceTable');
+  }
+  const phaseBreakdown = validatePhaseBreakdown(
+    options.phaseBreakdown ?? resolveDefaultPhaseBreakdown(
+      stageId, manifestSummary.scenario, manifestSummary.measuredRunCount,
+    ),
+  );
+  const isSevenNode = topologyCounts.dataNodeVmCount === SEVEN_NODE_DATA_VM_COUNT;
+  return {
+    targets,
+    stageId,
+    executionTarget: options.executionTarget ?? 'gcp',
+    clusterPrefix,
+    campaignAllocationId: options.campaignAllocationId ?? `${manifest.campaignId}:${clusterPrefix}`,
+    project: nonEmptyString(options.project) ? stringTrim(options.project) : null,
+    zone: options.zone ?? priceTable.zone,
+    priceTable,
+    phaseBreakdown,
+    vmProvisioningMode: resolveVmProvisioningMode(options.vmProvisioningMode),
+    maxAttempts: resolveMaxAttempts(options.maxAttempts),
+    schema: options.schema ??
+      (isSevenNode ? SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA : CAMPAIGN_SPEND_PREFLIGHT_SCHEMA),
+  };
+}
+
+/**
+ * Builds the frozen whole-topology price, VM-hour, VM-creation, provider-lifetime,
+ * and cleanup preflight plan solely from the canonical ordered campaign manifest.
+ * Never invents or drifts from `manifest.runs`.
+ * @param {Object} options
+ * @return {Object}
+ */
+function buildCampaignSpendPreflight(options = {}) {
+  const manifest = options.manifest;
+  const manifestDigest = validateCanonicalManifestInput(manifest);
+  const manifestSummary = summarizeManifestRuns(manifest);
+  const topologyCounts = resolveTopologyCounts(manifest.targets, options);
+  const resolved = resolvePreflightInputs(options, manifest, manifestSummary, topologyCounts);
+  const {
+    targets, stageId, executionTarget, clusterPrefix, campaignAllocationId, project, zone,
+    priceTable, phaseBreakdown, vmProvisioningMode, maxAttempts, schema,
+  } = resolved;
+  const accounting = computeElapsedAndVmHours({
+    manifestSummary, topologyCounts, phaseBreakdown, vmProvisioningMode, maxAttempts,
+  });
+  const vmMaxRunDurationSeconds =
+    options.vmMaxRunDurationSeconds ?? mathCeil(accounting.singleAttemptElapsedSeconds);
+  const gcloudArgs = gcpVmLifetimeGcloudArgs(
+    vmMaxRunDurationSeconds,
+    'VM_MAX_RUN_DURATION_SECONDS',
+  );
+  const pulumiInstanceArgs = gcpVmLifetimeInstanceArgs(
+    vmMaxRunDurationSeconds,
+    'maxRunDurationSeconds',
+  );
+  const totalBootDiskGb = topologyCounts.totalClusterVmCount * BOOT_DISK_SIZE_GB;
+  const totalDataDiskGb = topologyCounts.dataNodeVmCount * PERSISTENT_DATA_DISK_SIZE_GB;
+  const totalSsdGb = totalBootDiskGb + totalDataDiskGb;
+  const singleAttemptCost = computeConservativeCostBreakdown({
+    vmHours: accounting.singleAttemptClusterVmHours,
+    elapsedSeconds: accounting.singleAttemptElapsedSeconds,
+    measuredRunCount: manifestSummary.measuredRunCount,
+    totalSsdGb,
+    priceTable,
+  });
+  const totalCost = computeConservativeCostBreakdown({
+    vmHours: accounting.totalClusterVmHours,
+    elapsedSeconds: accounting.totalElapsedSeconds,
+    measuredRunCount: manifestSummary.measuredRunCount * maxAttempts,
+    totalSsdGb,
+    priceTable,
+  });
   const arms = Object.fromEntries(
-    arrayMap(targets, (targetId) => [targetId, buildArmTopologySummary(targetId)]),
+    arrayMap(targets, (targetId) => [
+      targetId,
+      buildArmTopologySummary(
+        targetId,
+        topologyCounts.dataNodeVmCount,
+        topologyCounts.dedicatedLoadGeneratorVmCount,
+      ),
+    ]),
   );
   const vmNames = arrayMap(
-    [1, 2, 3, 4, 5, 6, 7, 8],
+    Array.from({length: topologyCounts.totalClusterVmCount}, (_unused, idx) => idx + 1),
     (index) => `${clusterPrefix}-${index}`,
   );
-
   const body = {
-    schema: SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
-    campaignId,
-    stageId: resolvedStageId,
+    schema,
+    campaignId: manifest.campaignId,
+    campaignAllocationId,
+    manifestDigest,
+    stageId,
     executionTarget,
+    project,
     authorizationStatus: 'planning-only-requires-explicit-operator-approval',
     region: priceTable.region,
-    zone: priceTable.zone,
+    zone,
     machineType: priceTable.machineType,
     targets,
+    candidate: normalizeCandidateIdentity(options.candidate),
     priceTable,
+    manifestSummary,
     topology: {
       clusterPrefix,
-      totalClusterVmCount: TOTAL_CLUSTER_VM_COUNT,
-      dataNodeVmCount: DATA_NODE_VM_COUNT,
-      dedicatedLoadGeneratorVmCount: DEDICATED_LOAD_GENERATOR_VM_COUNT,
+      totalClusterVmCount: topologyCounts.totalClusterVmCount,
+      dataNodeVmCount: topologyCounts.dataNodeVmCount,
+      dedicatedLoadGeneratorVmCount: topologyCounts.dedicatedLoadGeneratorVmCount,
       replicationFactor: REPLICATION_FACTOR,
       vmNames,
       arms,
@@ -335,33 +665,28 @@ function buildSevenNodeCampaignBudgetPreflight(options = {}) {
       automaticBillableRetries: 0,
       autoRetrySpendingPermitted: false,
       nightlyCloudPermitted: false,
+      maxAttempts,
     },
     vmHourAccounting: {
-      pairedRepetitions,
-      armCount,
-      totalArmRuns,
-      perArmElapsedSeconds,
-      perArmVmHours,
-      totalClusterVmHours,
+      ...accounting,
+      armCount: targets.length,
     },
     costEstimate: {
       currency: priceTable.currency,
-      perArmExpectedComputeUsd,
-      expectedComputeUsd,
-      proratedDiskUsd,
-      networkEgressUpperBoundUsd,
-      extraRoleAndIopsOverheadUsd,
-      diskAndNetworkUpperBoundUsd,
-      expectedTotalUsd,
-      conservativeUpperBoundTotalUsd,
-      proposedEnvelopeMaxUsd,
+      estimateOnly: true,
+      isBilledCost: false,
+      costBasis: 'conservative-planning-upper-bound-estimate',
+      singleAttemptExpectedComputeUsd: singleAttemptCost.expectedComputeUsd,
+      singleAttemptConservativeUpperBoundUsd: singleAttemptCost.conservativeUpperBoundTotalUsd,
+      ...totalCost,
       note:
-        'Planning price model and whole-topology conservative upper bound; not billing evidence.',
+        'Conservative planning upper-bound estimate derived from canonical manifest and dated ' +
+        'regional price table; not billed cost evidence.',
     },
     quotaRequirements: {
-      requiredVmCount: TOTAL_CLUSTER_VM_COUNT,
-      requiredVcpus: TOTAL_CLUSTER_VM_COUNT * VCPU_PER_VM,
-      requiredMemoryGib: TOTAL_CLUSTER_VM_COUNT * MEMORY_GIB_PER_VM,
+      requiredVmCount: topologyCounts.totalClusterVmCount,
+      requiredVcpus: topologyCounts.totalClusterVmCount * VCPU_PER_VM,
+      requiredMemoryGib: topologyCounts.totalClusterVmCount * MEMORY_GIB_PER_VM,
       requiredSsdGb: totalSsdGb,
     },
     providerLifetimeContract: {
@@ -376,7 +701,7 @@ function buildSevenNodeCampaignBudgetPreflight(options = {}) {
     teardownPlan: {
       entrypoint: 'docs/benchmarks/cloud/provision-gcp.sh --teardown',
       env: {
-        CLUSTER_VM_COUNT: String(TOTAL_CLUSTER_VM_COUNT),
+        CLUSTER_VM_COUNT: String(topologyCounts.totalClusterVmCount),
         CLUSTER_PREFIX: clusterPrefix,
       },
       expectedDeletedVms: vmNames,
@@ -385,19 +710,35 @@ function buildSevenNodeCampaignBudgetPreflight(options = {}) {
       unrelatedDeletionForbidden: true,
     },
   };
-  const planDigest = `sha256:${createHash('sha256').update(canonicalJson(body)).digest('hex')}`;
+  const planDigest = sha256Canonical(body);
   return deepFreeze({...body, planDigest});
+}
+
+function buildSevenNodeCampaignBudgetPreflight(options = {}) {
+  return buildCampaignSpendPreflight({
+    ...options,
+    dataNodeVmCount: SEVEN_NODE_DATA_VM_COUNT,
+    dedicatedLoadGeneratorVmCount: DEDICATED_LOAD_GENERATOR_VM_COUNT,
+    schema: SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
+  });
 }
 
 function isPositiveFiniteRate(value) {
   return numberIsFinite(value) && value > 0;
 }
 
+function isNonNegativeFinite(value) {
+  return numberIsFinite(value) && value >= 0;
+}
+
 function hasValidPriceTable(price) {
   if (!price || typeof price !== 'object') return false;
-  if (typeof price.currency !== 'string' || stringTrim(price.currency) === '') return false;
+  if (!nonEmptyString(price.currency) || !nonEmptyString(price.priceTableDate)) return false;
   return isPositiveFiniteRate(price.computeUsdPerVmHour) &&
-    isPositiveFiniteRate(price.pdSsdUsdPerGbMonth);
+    isPositiveFiniteRate(price.pdSsdUsdPerGbMonth) &&
+    isNonNegativeFinite(price.networkEgressUsdPerGb) &&
+    isNonNegativeFinite(price.networkEgressUpperBoundGbPerArm) &&
+    isNonNegativeFinite(price.iopsAndSnapshotOverheadAllowanceUsdPerArm);
 }
 
 function meetsSingleQuota(available, required) {
@@ -411,21 +752,17 @@ function hasSufficientQuota(quota, req) {
     meetsSingleQuota(quota.availableSsdGb, req.requiredSsdGb);
 }
 
-function hasValidPriceAndQuota(plan, quota) {
-  return hasValidPriceTable(plan?.priceTable) &&
-    hasSufficientQuota(quota, plan?.quotaRequirements);
-}
-
-function refuseSpend(refusalCode, reason, planDigest = null) {
+function refuseSpend(refusalCode, reason, planDigest = null, manifestDigest = null) {
   return objectFreeze({
     admitted: false,
     refusalCode,
     reason,
     planDigest,
+    manifestDigest,
   });
 }
 
-function checkProviderExpiryAdmission(lifetimeSeconds, planDigest) {
+function checkProviderExpiryAdmission(lifetimeSeconds, planDigest, manifestDigest) {
   try {
     gcpVmLifetimeGcloudArgs(lifetimeSeconds, 'VM_MAX_RUN_DURATION_SECONDS');
     return null;
@@ -434,6 +771,7 @@ function checkProviderExpiryAdmission(lifetimeSeconds, planDigest) {
       SEVEN_NODE_BUDGET_REFUSAL.MISSING_PROVIDER_EXPIRY,
       error.message,
       planDigest,
+      manifestDigest,
     );
   }
 }
@@ -447,8 +785,10 @@ function hasAutomaticBillableRetryRequest(plan, approval) {
 }
 
 function isApprovedByNamedOperator(approval) {
-  if (!approval || typeof approval !== 'object' || approval.approved !== true) return false;
-  return typeof approval.approvedBy === 'string' && stringTrim(approval.approvedBy) !== '';
+  return Boolean(
+    approval && typeof approval === 'object' && approval.approved === true &&
+      nonEmptyString(approval.approvedBy),
+  );
 }
 
 function isApprovalTimestampActive(approval, nowMs) {
@@ -456,27 +796,211 @@ function isApprovalTimestampActive(approval, nowMs) {
   return numberIsFinite(expiresAtMs) && nowMs < expiresAtMs;
 }
 
-function checkOperatorApprovalIdentity(approval, planDigest, nowMs) {
+function extractRecomputationOptions(manifest, plan) {
+  const topology = plan.topology ?? {};
+  const vmAccounting = plan.vmHourAccounting ?? {};
+  const retryPolicy = plan.retryPolicy ?? {};
+  const lifetime = plan.providerLifetimeContract ?? {};
+  return {
+    manifest,
+    stageId: plan.stageId,
+    executionTarget: plan.executionTarget,
+    project: plan.project,
+    zone: plan.zone,
+    clusterPrefix: topology.clusterPrefix,
+    campaignAllocationId: plan.campaignAllocationId,
+    candidate: plan.candidate,
+    priceTable: plan.priceTable,
+    phaseBreakdown: plan.phaseBreakdown,
+    vmProvisioningMode: vmAccounting.vmProvisioningMode,
+    maxAttempts: retryPolicy.maxAttempts,
+    dataNodeVmCount: topology.dataNodeVmCount,
+    dedicatedLoadGeneratorVmCount: topology.dedicatedLoadGeneratorVmCount,
+    vmMaxRunDurationSeconds: lifetime.vmMaxRunDurationSeconds,
+    schema: plan.schema,
+  };
+}
+
+function validatePlanDigestAndInputs(manifest, plan) {
+  const declaredPlanDigest = typeof plan?.planDigest === 'string' ? plan.planDigest : null;
+  if (!manifest || typeof manifest !== 'object' || !plan || typeof plan !== 'object') {
+    return {
+      refusal: refuseSpend(
+        SEVEN_NODE_BUDGET_REFUSAL.MISSING_MANIFEST_OR_PLAN,
+        'Both canonical manifest and preflight plan are required for spend admission',
+        declaredPlanDigest,
+      ),
+    };
+  }
+  let manifestDigest;
+  try {
+    manifestDigest = validateCanonicalManifestInput(manifest);
+  } catch (error) {
+    return {
+      refusal: refuseSpend(
+        SEVEN_NODE_BUDGET_REFUSAL.MANIFEST_DIGEST_MISMATCH,
+        error.message,
+        declaredPlanDigest,
+      ),
+    };
+  }
+  if (!hasValidPriceTable(plan.priceTable)) {
+    return {
+      refusal: refuseSpend(
+        SEVEN_NODE_BUDGET_REFUSAL.MISSING_PRICE_OR_QUOTA_INPUT,
+        'Dated regional price table or currency is missing or invalid',
+        declaredPlanDigest,
+        manifestDigest,
+      ),
+    };
+  }
+  return {declaredPlanDigest, manifestDigest};
+}
+
+function recomputeAndVerifyAuthoritativePlan(manifest, plan) {
+  const checked = validatePlanDigestAndInputs(manifest, plan);
+  if (checked.refusal) return checked;
+  const {declaredPlanDigest, manifestDigest} = checked;
+  const computedBodyDigest = computePlanBodyDigest(plan);
+  if (!declaredPlanDigest || declaredPlanDigest !== computedBodyDigest) {
+    return {
+      refusal: refuseSpend(
+        SEVEN_NODE_BUDGET_REFUSAL.PLAN_DIGEST_MISMATCH,
+        `Plan body digest ${computedBodyDigest} does not match declared planDigest ${declaredPlanDigest}`,
+        computedBodyDigest,
+        manifestDigest,
+      ),
+    };
+  }
+  let recomputedPlan;
+  try {
+    recomputedPlan = buildCampaignSpendPreflight(extractRecomputationOptions(manifest, plan));
+  } catch (error) {
+    return {
+      refusal: refuseSpend(
+        SEVEN_NODE_BUDGET_REFUSAL.PLAN_INTEGRITY_MISMATCH,
+        `Could not recompute authoritative plan from manifest: ${error.message}`,
+        declaredPlanDigest,
+        manifestDigest,
+      ),
+    };
+  }
+  if (recomputedPlan.planDigest !== declaredPlanDigest) {
+    return {
+      refusal: refuseSpend(
+        SEVEN_NODE_BUDGET_REFUSAL.PLAN_INTEGRITY_MISMATCH,
+        `Authoritative recomputed plan digest ${recomputedPlan.planDigest} differs from submitted ${declaredPlanDigest}`,
+        recomputedPlan.planDigest,
+        manifestDigest,
+      ),
+    };
+  }
+  return {recomputedPlan, manifestDigest};
+}
+
+function refuseForPlan(plan, code, reason) {
+  return refuseSpend(code, reason, plan.planDigest, plan.manifestDigest);
+}
+
+function checkProjectAndAccountBinding(recomputedPlan, approval, runtimeContext) {
+  const effectiveProject = runtimeContext.project ?? recomputedPlan.project;
+  const projectMismatch = !nonEmptyString(effectiveProject) ||
+    approval.project !== effectiveProject ||
+    (recomputedPlan.project !== null && recomputedPlan.project !== effectiveProject);
+  if (projectMismatch) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.PROJECT_MISMATCH,
+      `Approval project (${approval.project}) does not match active project (${effectiveProject})`);
+  }
+  const activeAccount = runtimeContext.account;
+  if (!nonEmptyString(activeAccount) || approval.account !== activeAccount) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.ACCOUNT_MISMATCH,
+      `Approval account (${approval.account}) does not match active gcloud account (${activeAccount})`);
+  }
+  return null;
+}
+
+function checkRuntimeAndApprovalBinding(recomputedPlan, approval, runtimeContext = {}) {
+  const projectOrAccount = checkProjectAndAccountBinding(recomputedPlan, approval, runtimeContext);
+  if (projectOrAccount) return projectOrAccount;
+  const effectiveZone = runtimeContext.zone ?? recomputedPlan.zone;
+  if (!nonEmptyString(effectiveZone) || approval.zone !== effectiveZone ||
+      recomputedPlan.zone !== effectiveZone) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.ZONE_MISMATCH,
+      `Approval zone (${approval.zone}) does not match planned/active zone (${effectiveZone})`);
+  }
+  return checkStageAllocationAndCandidateBinding(recomputedPlan, approval, runtimeContext);
+}
+
+function checkAllocationIdentityBinding(recomputedPlan, approval, runtimeContext) {
+  const effectiveAllocation = runtimeContext.campaignAllocationId ??
+    recomputedPlan.campaignAllocationId;
+  const effectivePrefix = runtimeContext.clusterPrefix ?? recomputedPlan.topology.clusterPrefix;
+  const valid = nonEmptyString(effectiveAllocation) && nonEmptyString(effectivePrefix) &&
+    approval.campaignAllocationId === effectiveAllocation &&
+    approval.clusterPrefix === effectivePrefix &&
+    recomputedPlan.campaignAllocationId === effectiveAllocation &&
+    recomputedPlan.topology.clusterPrefix === effectivePrefix;
+  if (!valid) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.ALLOCATION_IDENTITY_MISMATCH,
+      `Approval allocation (${approval.campaignAllocationId}/${approval.clusterPrefix}) ` +
+        `does not match (${effectiveAllocation}/${effectivePrefix})`);
+  }
+  return null;
+}
+
+function checkStageAllocationAndCandidateBinding(recomputedPlan, approval, runtimeContext = {}) {
+  const effectiveStage = runtimeContext.stageId ?? recomputedPlan.stageId;
+  if (!nonEmptyString(effectiveStage) || approval.stageId !== effectiveStage ||
+      recomputedPlan.stageId !== effectiveStage) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.STAGE_MISMATCH,
+      `Approval stageId (${approval.stageId}) does not match stage (${effectiveStage})`);
+  }
+  const allocationRefusal = checkAllocationIdentityBinding(
+    recomputedPlan, approval, runtimeContext,
+  );
+  if (allocationRefusal) return allocationRefusal;
+  return checkCandidateIdentityBinding(recomputedPlan, approval, runtimeContext);
+}
+
+function checkCandidateIdentityBinding(recomputedPlan, approval, runtimeContext = {}) {
+  const expected = normalizeCandidateIdentity(runtimeContext.candidate ?? recomputedPlan.candidate);
+  const approved = normalizeCandidateIdentity(approval.candidate);
+  const planCand = recomputedPlan.candidate;
+  const complete = Boolean(
+    expected.productCommitSha && expected.harnessCommitSha && expected.artifactIdentity,
+  );
+  const matches = complete &&
+    approved.productCommitSha === expected.productCommitSha &&
+    approved.harnessCommitSha === expected.harnessCommitSha &&
+    approved.artifactIdentity === expected.artifactIdentity &&
+    planCand.productCommitSha === expected.productCommitSha &&
+    planCand.harnessCommitSha === expected.harnessCommitSha &&
+    planCand.artifactIdentity === expected.artifactIdentity;
+  if (!matches) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.CANDIDATE_IDENTITY_MISMATCH,
+      'Approval candidate identity (productCommitSha, harnessCommitSha, artifactIdentity) ' +
+        'is missing or does not match the planned/active candidate');
+  }
+  return null;
+}
+
+function checkOperatorApprovalIdentity(approval, planDigest, manifestDigest, nowMs) {
+  const refuse = (code, msg) => refuseSpend(code, msg, planDigest, manifestDigest);
   if (!isApprovedByNamedOperator(approval)) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.MISSING_OPERATOR_APPROVAL,
-      'Explicit operator spend approval is required before any GCP resource creation',
-      planDigest,
-    );
+    return refuse(SEVEN_NODE_BUDGET_REFUSAL.MISSING_OPERATOR_APPROVAL,
+      'Explicit operator spend approval is required before any GCP resource creation');
   }
   if (approval.approvedPlanDigest !== planDigest) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.PLAN_DIGEST_MISMATCH,
-      `Approved plan digest ${approval.approvedPlanDigest} does not match frozen plan ${planDigest}`,
-      planDigest,
-    );
+    return refuse(SEVEN_NODE_BUDGET_REFUSAL.PLAN_DIGEST_MISMATCH,
+      `Approved plan digest ${approval.approvedPlanDigest} does not match frozen plan ${planDigest}`);
+  }
+  if (approval.manifestDigest !== manifestDigest) {
+    return refuse(SEVEN_NODE_BUDGET_REFUSAL.MANIFEST_DIGEST_MISMATCH,
+      `Approved manifestDigest ${approval.manifestDigest} does not match ${manifestDigest}`);
   }
   if (!isApprovalTimestampActive(approval, nowMs)) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_EXPIRED,
-      'Operator spend approval has expired or is missing a valid expiresAt timestamp',
-      planDigest,
-    );
+    return refuse(SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_EXPIRED,
+      'Operator spend approval has expired or is missing a valid expiresAt timestamp');
   }
   return null;
 }
@@ -485,69 +1009,360 @@ function isExceedingFiniteLimit(actual, limit) {
   return !numberIsFinite(limit) || actual > limit;
 }
 
-function checkApprovedBudgetCaps(plan, approval, lifetimeSeconds, planDigest) {
-  const upperUsd = plan.costEstimate.conservativeUpperBoundTotalUsd;
+function checkApprovedBudgetCaps(recomputedPlan, approval) {
+  const upperUsd = recomputedPlan.costEstimate.conservativeUpperBoundTotalUsd;
   if (isExceedingFiniteLimit(upperUsd, approval.approvedMaxUsd)) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_USD,
-      `Conservative upper-bound cost USD ${upperUsd} exceeds approved envelope USD ${approval.approvedMaxUsd}`,
-      planDigest,
-    );
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_USD,
+      `Conservative upper-bound estimate USD ${upperUsd} exceeds approved envelope USD ` +
+        `${approval.approvedMaxUsd}`);
   }
-  const totalVmHours = plan.vmHourAccounting.totalClusterVmHours;
+  const totalVmHours = recomputedPlan.vmHourAccounting.totalClusterVmHours;
   if (isExceedingFiniteLimit(totalVmHours, approval.approvedMaxVmHours)) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_VM_HOURS,
+      `Planned ${totalVmHours} VM-hours exceed approved ${approval.approvedMaxVmHours} VM-hours`);
+  }
+  const lifetimeSeconds = recomputedPlan.providerLifetimeContract.vmMaxRunDurationSeconds;
+  if (!meetsSingleQuota(approval.approvedMaxLifetimeSeconds, lifetimeSeconds)) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_LIFETIME,
+      `VM maxRunDurationSeconds (${lifetimeSeconds}) exceeds approved lifetime ` +
+        `(${approval.approvedMaxLifetimeSeconds})`);
+  }
+  const plannedAttempts = recomputedPlan.retryPolicy.maxAttempts;
+  if (!meetsSingleQuota(approval.approvedMaxAttempts, plannedAttempts)) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_ATTEMPTS,
+      `Planned maxAttempts (${plannedAttempts}) exceeds approved maxAttempts ` +
+        `(${approval.approvedMaxAttempts})`);
+  }
+  return null;
+}
+
+function evaluateCampaignSpendAdmission({
+  manifest, plan, approval, quota, runtimeContext = {}, nowMs = Date.now(),
+}) {
+  const verified = recomputeAndVerifyAuthoritativePlan(manifest, plan);
+  if (verified.refusal) return verified.refusal;
+  const {recomputedPlan, manifestDigest} = verified;
+  const planDigest = recomputedPlan.planDigest;
+  if (!hasSufficientQuota(quota, recomputedPlan.quotaRequirements)) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.MISSING_PRICE_OR_QUOTA_INPUT,
+      'Required regional CPU/VM/SSD quota is missing or insufficient for the planned topology');
+  }
+  const lifetimeSeconds = recomputedPlan.providerLifetimeContract.vmMaxRunDurationSeconds;
+  const expiryRefusal = checkProviderExpiryAdmission(lifetimeSeconds, planDigest, manifestDigest);
+  if (expiryRefusal) return expiryRefusal;
+  if (hasAutomaticBillableRetryRequest(recomputedPlan, approval)) {
+    return refuseForPlan(recomputedPlan, SEVEN_NODE_BUDGET_REFUSAL.AUTO_RETRY_SPENDING_FORBIDDEN,
+      'Automatic billable retries are forbidden; every failed cloud attempt must stop and tear down');
+  }
+  const identityRefusal = checkOperatorApprovalIdentity(
+    approval, planDigest, manifestDigest, nowMs,
+  );
+  if (identityRefusal) return identityRefusal;
+  const bindingRefusal = checkRuntimeAndApprovalBinding(
+    recomputedPlan, approval, runtimeContext,
+  );
+  if (bindingRefusal) return bindingRefusal;
+  const budgetRefusal = checkApprovedBudgetCaps(recomputedPlan, approval);
+  if (budgetRefusal) return budgetRefusal;
+  return objectFreeze({
+    admitted: true, refusalCode: null, reason: 'admitted', planDigest, manifestDigest,
+    recomputedPlan, costEstimateBasis: recomputedPlan.costEstimate.costBasis, isBilledCost: false,
+  });
+}
+
+function sleepSyncMs(ms) {
+  Atomics.wait(LOCK_SLEEP_ARRAY, 0, 0, ms);
+}
+
+function acquireExclusiveLock(lockPath) {
+  const deadline = Date.now() + LOCK_WAIT_MAX_MS;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      const lockBody = JSON.stringify({pid: process.pid, acquiredAt: new Date().toISOString()});
+      fs.writeFileSync(fd, lockBody);
+      fs.closeSync(fd);
+      return;
+    } catch (error) {
+      if (error?.code !== 'EEXIST' || Date.now() >= deadline) {
+        throw new Error(`could not acquire spend ledger lock ${lockPath}: ${error.message}`);
+      }
+      sleepSyncMs(LOCK_WAIT_STEP_MS);
+    }
+  }
+}
+
+function emptySpendLedger() {
+  return {
+    schema: SPEND_LEDGER_SCHEMA,
+    approvals: {},
+    prefixes: {},
+    reservations: {},
+  };
+}
+
+function readCampaignSpendLedger(ledgerPath) {
+  if (!nonEmptyString(ledgerPath) || !fs.existsSync(ledgerPath)) {
+    return emptySpendLedger();
+  }
+  const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+  if (!parsed || parsed.schema !== SPEND_LEDGER_SCHEMA) {
+    throw new Error(`corrupt or unknown spend ledger schema in ${ledgerPath}`);
+  }
+  return parsed;
+}
+
+function writeSpendLedgerAtomic(ledgerPath, ledger) {
+  const dir = path.dirname(ledgerPath);
+  const tmpPath = path.join(
+    dir,
+    `.spend-ledger.${process.pid}.${randomBytes(4).toString('hex')}.tmp`,
+  );
+  fs.writeFileSync(tmpPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpPath, ledgerPath);
+}
+
+function withSpendLedgerLock(ledgerPath, fn) {
+  fs.mkdirSync(path.dirname(ledgerPath), {recursive: true});
+  const lockPath = `${ledgerPath}.lock`;
+  acquireExclusiveLock(lockPath);
+  try {
+    const ledger = readCampaignSpendLedger(ledgerPath);
+    const result = fn(ledger);
+    if (result?.persist) {
+      writeSpendLedgerAtomic(ledgerPath, ledger);
+    }
+    return result?.value;
+  } finally {
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // Lock file already removed.
+    }
+  }
+}
+
+function checkLedgerCapacityAndPrefix(ledger, {
+  approvalKey, approval, recomputedPlan,
+}) {
+  const planDigest = recomputedPlan.planDigest;
+  const manifestDigest = recomputedPlan.manifestDigest;
+  const clusterPrefix = recomputedPlan.topology.clusterPrefix;
+  const allocationId = recomputedPlan.campaignAllocationId;
+  const prefixEntry = ledger.prefixes[clusterPrefix];
+  if (prefixEntry && (prefixEntry.active === true ||
+      prefixEntry.campaignAllocationId !== allocationId)) {
     return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_VM_HOURS,
-      `Planned ${totalVmHours} VM-hours exceed approved ${approval.approvedMaxVmHours} VM-hours`,
+      SEVEN_NODE_BUDGET_REFUSAL.CLUSTER_PREFIX_IN_USE,
+      `Cluster prefix ${clusterPrefix} is already active or owned by ${prefixEntry.campaignAllocationId}`,
       planDigest,
+      manifestDigest,
     );
   }
-  if (!meetsSingleQuota(approval.approvedMaxLifetimeSeconds, lifetimeSeconds)) {
+  const entry = ledger.approvals[approvalKey] ?? {
+    attemptsUsed: 0,
+    activeReservationIds: [],
+    reservedVmHours: 0,
+    reservedConservativeUsd: 0,
+  };
+  if (entry.activeReservationIds.length > 0) {
     return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_LIFETIME,
-      `VM maxRunDurationSeconds (${lifetimeSeconds}) exceeds approved lifetime ` +
-        `(${approval.approvedMaxLifetimeSeconds})`,
+      SEVEN_NODE_BUDGET_REFUSAL.CONCURRENT_OR_DUPLICATE_RESERVATION,
+      `Approval ${approvalKey} already has an active un-reconciled reservation ` +
+        `(${entry.activeReservationIds.join(', ')})`,
       planDigest,
+      manifestDigest,
+    );
+  }
+  const nextAttempts = entry.attemptsUsed + 1;
+  if (nextAttempts > approval.approvedMaxAttempts) {
+    return refuseSpend(
+      SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_ATTEMPTS_EXHAUSTED,
+      `Approval ${approvalKey} attempts exhausted (${entry.attemptsUsed}/${approval.approvedMaxAttempts})`,
+      planDigest,
+      manifestDigest,
+    );
+  }
+  const attemptVmHours = recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours;
+  const nextVmHours = roundVmHours(entry.reservedVmHours + attemptVmHours);
+  if (nextVmHours > approval.approvedMaxVmHours) {
+    return refuseSpend(
+      SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_VM_HOURS_EXHAUSTED,
+      `Aggregate reserved VM-hours (${nextVmHours}) exceed approved cap ${approval.approvedMaxVmHours}`,
+      planDigest,
+      manifestDigest,
+    );
+  }
+  const attemptUsd = recomputedPlan.costEstimate.singleAttemptConservativeUpperBoundUsd;
+  const nextUsd = roundUsd(entry.reservedConservativeUsd + attemptUsd);
+  if (nextUsd > approval.approvedMaxUsd) {
+    return refuseSpend(
+      SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_USD_EXHAUSTED,
+      `Aggregate conservative USD (${nextUsd}) exceed approved cap ${approval.approvedMaxUsd}`,
+      planDigest,
+      manifestDigest,
     );
   }
   return null;
 }
 
 /**
- * Fail-closed admission guard checked before any GCP VM creation or billable
- * cloud campaign step can proceed.
- * @param {{plan: Object, approval: Object|null, quota: Object|null, nowMs?: number}} input
- * @return {{admitted: boolean, refusalCode: string|null, reason: string, planDigest: string|null}}
+ * Atomically verifies spend admission and reserves one attempt's budget and
+ * clusterPrefix in the file-locked aggregate spend ledger before any cloud
+ * resource creation.
+ * @param {Object} input
+ * @return {Object}
  */
-function evaluateSevenNodeCampaignSpendAdmission({plan, approval, quota, nowMs = Date.now()}) {
-  const planDigest = typeof plan?.planDigest === 'string' ? plan.planDigest : null;
-  if (!hasValidPriceAndQuota(plan, quota)) {
+function reserveCampaignSpendAllocation({
+  ledgerPath,
+  manifest,
+  plan,
+  approval,
+  quota,
+  runtimeContext = {},
+  invocationId = null,
+  nowMs = Date.now(),
+}) {
+  if (!nonEmptyString(ledgerPath)) {
     return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.MISSING_PRICE_OR_QUOTA_INPUT,
-      'Dated regional price table, currency, or required regional CPU/VM/SSD quota is missing ' +
-        'or insufficient for the 8-VM topology',
-      planDigest,
+      SEVEN_NODE_BUDGET_REFUSAL.LEDGER_PATH_REQUIRED,
+      'An explicit spend reservation ledger path is required before any GCP resource creation',
+      typeof plan?.planDigest === 'string' ? plan.planDigest : null,
     );
   }
-  const lifetimeSeconds = plan?.providerLifetimeContract?.vmMaxRunDurationSeconds;
-  const expiryRefusal = checkProviderExpiryAdmission(lifetimeSeconds, planDigest);
-  if (expiryRefusal) return expiryRefusal;
-  if (hasAutomaticBillableRetryRequest(plan, approval)) {
-    return refuseSpend(
-      SEVEN_NODE_BUDGET_REFUSAL.AUTO_RETRY_SPENDING_FORBIDDEN,
-      'Automatic billable retries are forbidden; every failed cloud attempt must stop and tear down',
-      planDigest,
-    );
+  const decision = evaluateCampaignSpendAdmission({
+    manifest, plan, approval, quota, runtimeContext, nowMs,
+  });
+  if (!decision.admitted) return decision;
+  const recomputedPlan = decision.recomputedPlan;
+  const approvalKey = nonEmptyString(approval.approvalId) ?
+    stringTrim(approval.approvalId) : recomputedPlan.planDigest;
+  return withSpendLedgerLock(ledgerPath, (ledger) => {
+    const ledgerRefusal = checkLedgerCapacityAndPrefix(ledger, {
+      approvalKey, approval, recomputedPlan,
+    });
+    if (ledgerRefusal) return {persist: false, value: ledgerRefusal};
+    const entry = ledger.approvals[approvalKey] ?? {
+      approvalKey,
+      planDigest: recomputedPlan.planDigest,
+      manifestDigest: recomputedPlan.manifestDigest,
+      approvedMaxAttempts: approval.approvedMaxAttempts,
+      approvedMaxVmHours: approval.approvedMaxVmHours,
+      approvedMaxUsd: approval.approvedMaxUsd,
+      attemptsUsed: 0,
+      activeReservationIds: [],
+      reservedVmHours: 0,
+      reservedConservativeUsd: 0,
+    };
+    const attemptNumber = entry.attemptsUsed + 1;
+    const reservationId = invocationId ??
+      `${recomputedPlan.campaignAllocationId}#a${attemptNumber}-${randomBytes(4).toString('hex')}`;
+    const attemptVmHours = recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours;
+    const attemptUsd = recomputedPlan.costEstimate.singleAttemptConservativeUpperBoundUsd;
+    entry.attemptsUsed = attemptNumber;
+    entry.reservedVmHours = roundVmHours(entry.reservedVmHours + attemptVmHours);
+    entry.reservedConservativeUsd = roundUsd(entry.reservedConservativeUsd + attemptUsd);
+    entry.activeReservationIds.push(reservationId);
+    ledger.approvals[approvalKey] = entry;
+    const clusterPrefix = recomputedPlan.topology.clusterPrefix;
+    ledger.prefixes[clusterPrefix] = {
+      clusterPrefix,
+      campaignAllocationId: recomputedPlan.campaignAllocationId,
+      approvalKey,
+      active: true,
+      lastReservationId: reservationId,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    const reservation = {
+      reservationId,
+      approvalKey,
+      attemptNumber,
+      campaignId: recomputedPlan.campaignId,
+      campaignAllocationId: recomputedPlan.campaignAllocationId,
+      clusterPrefix,
+      project: runtimeContext.project ?? recomputedPlan.project,
+      account: runtimeContext.account,
+      zone: runtimeContext.zone ?? recomputedPlan.zone,
+      planDigest: recomputedPlan.planDigest,
+      manifestDigest: recomputedPlan.manifestDigest,
+      reservedVmHours: attemptVmHours,
+      reservedConservativeUsd: attemptUsd,
+      state: 'reserved',
+      reservedAt: new Date(nowMs).toISOString(),
+      reconciledAt: null,
+      cleanupVerified: false,
+      note: null,
+    };
+    ledger.reservations[reservationId] = reservation;
+    return {
+      persist: true,
+      value: deepFreeze({
+        ...decision,
+        reservation,
+        ledgerTotals: {
+          attemptsUsed: entry.attemptsUsed,
+          approvedMaxAttempts: approval.approvedMaxAttempts,
+          reservedVmHours: entry.reservedVmHours,
+          approvedMaxVmHours: approval.approvedMaxVmHours,
+          reservedConservativeUsd: entry.reservedConservativeUsd,
+          approvedMaxUsd: approval.approvedMaxUsd,
+        },
+      }),
+    };
+  });
+}
+
+/**
+ * Reconciles a spend reservation after teardown or partial-creation cleanup.
+ * Unconditional with respect to approval expiry or budget state: cleanup and
+ * reconciliation are NEVER blocked.
+ * @param {Object} input
+ * @return {Object}
+ */
+function reconcileCampaignSpendAllocation({
+  ledgerPath,
+  reservationId = null,
+  clusterPrefix = null,
+  outcome = 'torn-down',
+  actualElapsedSeconds = null,
+  cleanupVerified = true,
+  note = null,
+  nowMs = Date.now(),
+}) {
+  if (!nonEmptyString(ledgerPath)) {
+    throw new Error('reconcileCampaignSpendAllocation requires ledgerPath');
   }
-  const identityRefusal = checkOperatorApprovalIdentity(approval, planDigest, nowMs);
-  if (identityRefusal) return identityRefusal;
-  const budgetRefusal = checkApprovedBudgetCaps(plan, approval, lifetimeSeconds, planDigest);
-  if (budgetRefusal) return budgetRefusal;
-  return objectFreeze({
-    admitted: true,
-    refusalCode: null,
-    reason: 'admitted',
-    planDigest,
+  return withSpendLedgerLock(ledgerPath, (ledger) => {
+    const resolvedId = reservationId ??
+      (nonEmptyString(clusterPrefix) ? ledger.prefixes[clusterPrefix]?.lastReservationId : null);
+    if (!resolvedId || !ledger.reservations[resolvedId]) {
+      return {
+        persist: false,
+        value: objectFreeze({reconciled: false, reservationId: resolvedId ?? null}),
+      };
+    }
+    const rec = ledger.reservations[resolvedId];
+    rec.state = outcome;
+    rec.reconciledAt = new Date(nowMs).toISOString();
+    rec.cleanupVerified = cleanupVerified === true;
+    rec.actualElapsedSeconds = numberIsFinite(actualElapsedSeconds) ? actualElapsedSeconds : null;
+    rec.note = note;
+    const approvalEntry = ledger.approvals[rec.approvalKey];
+    if (approvalEntry) {
+      approvalEntry.activeReservationIds = arrayFilter(
+        approvalEntry.activeReservationIds,
+        (id) => id !== resolvedId,
+      );
+    }
+    const prefixEntry = ledger.prefixes[rec.clusterPrefix];
+    if (prefixEntry && rec.cleanupVerified) {
+      prefixEntry.active = false;
+      prefixEntry.updatedAt = rec.reconciledAt;
+    }
+    return {
+      persist: true,
+      value: deepFreeze({reconciled: true, reservation: rec}),
+    };
   });
 }
 
@@ -560,7 +1375,7 @@ function evaluateSevenNodeCampaignSpendAdmission({plan, approval, quota, nowMs =
  */
 function verifyProjectScopedClusterCleanup({
   clusterPrefix = DEFAULT_CLUSTER_PREFIX,
-  vmCount = TOTAL_CLUSTER_VM_COUNT,
+  vmCount = SEVEN_NODE_DATA_VM_COUNT + DEDICATED_LOAD_GENERATOR_VM_COUNT,
   instancesBefore = [],
   instancesAfter = [],
   disksAfter = [],
@@ -609,12 +1424,29 @@ function verifyProjectScopedClusterCleanup({
 }
 
 export {
+  CAMPAIGN_SPEND_PREFLIGHT_SCHEMA,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
   DEFAULT_FINLAND_PRICE_TABLE,
+  DEFAULT_US_CENTRAL1_PRICE_TABLE,
+  P1_PHASE_BREAKDOWN,
+  P2_PHASE_BREAKDOWN,
+  SCENARIO_A_PHASE_BREAKDOWN,
   SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA,
   SEVEN_NODE_BUDGET_REFUSAL,
+  SEVEN_NODE_BUDGET_REFUSAL as CAMPAIGN_SPEND_REFUSAL,
   SEVEN_NODE_CAMPAIGN_STAGE,
+  SPEND_LEDGER_SCHEMA,
+  VM_PROVISIONING_MODE,
+  buildCampaignSpendPreflight,
   buildSevenNodeCampaignBudgetPreflight,
-  evaluateSevenNodeCampaignSpendAdmission,
+  canonicalJson,
+  computeCanonicalManifestDigest,
+  computePlanBodyDigest,
+  evaluateCampaignSpendAdmission,
+  evaluateCampaignSpendAdmission as evaluateSevenNodeCampaignSpendAdmission,
+  readCampaignSpendLedger,
+  reconcileCampaignSpendAllocation,
+  reserveCampaignSpendAllocation,
+  resolveDatedPriceTableForZone,
   verifyProjectScopedClusterCleanup,
 };

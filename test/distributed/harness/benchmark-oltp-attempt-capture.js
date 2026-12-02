@@ -14,6 +14,7 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayPush = Function.call.bind(Array.prototype.push);
 const mapGet = Function.call.bind(Map.prototype.get);
 const mapSet = Function.call.bind(Map.prototype.set);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringToUpperCase = Function.call.bind(String.prototype.toUpperCase);
 const stringTrim = Function.call.bind(String.prototype.trim);
 
@@ -62,6 +63,15 @@ function createAttemptTrace() {
 }
 function controlWord(sql) {
   return stringToUpperCase(stringTrim(String(sql)));
+}
+function isTransactionControl(word, control) {
+  return word === control ||
+    stringStartsWith(word, `${control} `) ||
+    stringStartsWith(word, `${control};`);
+}
+function isTransactionEndWord(word) {
+  return isTransactionControl(word, TRANSACTION_CONTROL.COMMIT) ||
+    isTransactionControl(word, TRANSACTION_CONTROL.ROLLBACK);
 }
 function destroyedConnectionError() {
   return Object.assign(new Error(DESTROYED_CONNECTION_MESSAGE), {code: 'ECONNRESET'});
@@ -185,8 +195,12 @@ async function traceStatement(connection, sql, send) {
   Object.assign(trace, {
     endpoint: connection.endpoint, serverConnectionId: connection.serverConnectionId,
   });
+  const word = controlWord(sql);
+  if (isTransactionControl(word, TRANSACTION_CONTROL.BEGIN)) {
+    connection.currentTransactionId = null;
+  }
   syncTraceIds(connection, trace);
-  const commitLike = isCommitLikeExchange(controlWord(sql), connection.family);
+  const commitLike = isCommitLikeExchange(word, connection.family);
   if (commitLike) trace.commitSent = true;
   const statement = {sql: String(sql), status: STATEMENT_STATUS.PENDING};
   trace.statements.push(statement);
@@ -253,9 +267,10 @@ function createLifecycle(registry, family, open, closeInner, destroyInner) {
       connection.destroyed = false;
     },
     track(word) {
-      if (word === TRANSACTION_CONTROL.BEGIN) connection.inTransaction = true;
-      if (word === TRANSACTION_CONTROL.COMMIT || word === TRANSACTION_CONTROL.ROLLBACK) {
+      if (isTransactionControl(word, TRANSACTION_CONTROL.BEGIN)) connection.inTransaction = true;
+      if (isTransactionEndWord(word)) {
         connection.inTransaction = false;
+        connection.currentTransactionId = null;
       }
     },
     destroy() {
@@ -338,9 +353,11 @@ function createTrackedPgClientFactory(baseFactory, registry) {
       connect: () => connection.ensureOpen(TRANSACTION_CONTROL.BEGIN),
       async query(sql, parameters) {
         const word = controlWord(sql);
+        const isBegin = isTransactionControl(word, TRANSACTION_CONTROL.BEGIN);
+        if (isBegin) connection.currentTransactionId = null;
         return (await traceStatement(connection, sql, async () => {
           await connection.ensureOpen(word);
-          if (word === TRANSACTION_CONTROL.BEGIN) connection.currentTransactionId = null;
+          if (isBegin) connection.currentTransactionId = null;
           const result = await connection.inner.query(sql, parameters);
           connection.track(word);
           return {raw: result, value: result};
