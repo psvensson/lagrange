@@ -606,6 +606,8 @@ async function executeAuthoritativeSystemTableRead(
     await readLocalAuthoritativeRows();
   }
 
+  const canServePreferredLocalRead =
+    preferOwnerRpcRead && localRead.available && !requireOwnerRpcRead;
   const localReadSatisfiesAuthority =
     localRead.available &&
     (!leaderRequired ||
@@ -673,15 +675,13 @@ async function executeAuthoritativeSystemTableRead(
 
   if (
     localQueryTransportReadiness?.ready === false &&
-    preferOwnerRpcRead &&
-    localRead.available &&
-    !requireOwnerRpcRead
+    canServePreferredLocalRead
   ) {
     return buildLocalReadResult();
   }
 
   if (!allowOwnerRpcFallback) {
-    if (preferOwnerRpcRead && localRead.available && !requireOwnerRpcRead) {
+    if (canServePreferredLocalRead) {
       return buildLocalReadResult();
     }
 
@@ -715,12 +715,7 @@ async function executeAuthoritativeSystemTableRead(
   );
 
   if (ownerRpcResult !== null) {
-    if (
-      ownerRpcResult.success !== true &&
-      preferOwnerRpcRead &&
-      localRead.available &&
-      !requireOwnerRpcRead
-    ) {
+    if (ownerRpcResult.success !== true && canServePreferredLocalRead) {
       return buildLocalReadResult();
     }
 
@@ -749,7 +744,7 @@ async function executeAuthoritativeSystemTableRead(
     return ownerRpcResult;
   }
 
-  if (preferOwnerRpcRead && localRead.available && !requireOwnerRpcRead) {
+  if (canServePreferredLocalRead) {
     return buildLocalReadResult();
   }
 

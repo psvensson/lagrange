@@ -1,7 +1,5 @@
 import {createHash} from 'node:crypto';
 import {
-  SCENARIO_B_V2_GRAPH_SHAPE,
-  SCENARIO_B_V2_GRAPH_SHAPE_LADDER,
   SCENARIO_B_V2_INVESTIGATION_PROFILE,
   SCENARIO_B_V2_WORKLOAD_MANIFEST,
   SCENARIO_B_V3_REALIZED_PROFILE,
@@ -727,9 +725,6 @@ export {
   SCENARIO_B_GRAPH_SHAPE,
   SCENARIO_B_GRAPH_SHAPE_LADDER,
   SCENARIO_B_ID,
-  SCENARIO_B_V2_GRAPH_SHAPE,
-  SCENARIO_B_V2_GRAPH_SHAPE_LADDER,
-  SCENARIO_B_V2_INVESTIGATION_PROFILE,
   SCENARIO_B_V2_WORKLOAD_MANIFEST,
   SCENARIO_B_WORKLOAD_VERSION,
   assertScenarioBProductRequestClean,
@@ -738,7 +733,6 @@ export {
   createStreamingScenarioBV3Dataset,
   generateScenarioBRiskDataset,
   getScenarioBProfileConfig,
-  isScenarioBV2ProfileId,
   isScenarioBV3ProfileId,
   toScenarioBProductRequestPayload,
 };

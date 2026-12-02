@@ -675,7 +675,6 @@ export function verifyScenarioBDecisionResult(oracleExpected, observedResult) {
   return true;
 }
 export {
-  evaluateScenarioBDynamicInvestigationOracle,
   verifyScenarioBDynamicInvestigationResult,
 };
 function percentile(sortedNums, p) {

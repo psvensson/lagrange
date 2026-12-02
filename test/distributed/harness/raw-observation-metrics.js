@@ -32,6 +32,8 @@ const WINDOW_FIELD = Object.freeze({
 });
 const HEADER_RECORD_TYPE = 'campaign-header';
 const RUN_RECORD_TYPE = 'run';
+const COMPARABLE_SCENARIO = Object.freeze({A: 'scenarioA', B: 'scenarioB'});
+const PASSED_STATUS = 'passed';
 const VERIFIED_STATUS = 'verified';
 const SERIALIZATION_SQLSTATE = '40001';
 const MATRIX_SIDES = Object.freeze(['atDeployment', 'before', 'after']);
@@ -1066,6 +1068,7 @@ function extractArmIdentitySummary(first) {
   const plan = first?.plan || null;
   const harness = first?.identity?.harness || null;
   return {
+    scenario: fieldOrNull(first, 'scenario'),
     profileClass: fieldOrNull(plan, 'profileClass'),
     executionTarget: fieldOrNull(first, 'executionTarget'),
     manifestDigest: fieldOrNull(plan, 'manifestDigest'),
@@ -1075,14 +1078,30 @@ function extractArmIdentitySummary(first) {
   };
 }
 
+function checkArmCorrectnessIssue(run) {
+  const scenario = run ? run.scenario : null;
+  const corr = run ? run.correctness : null;
+  if (scenario === COMPARABLE_SCENARIO.B) {
+    return corr?.scenarioBVerification?.status === VERIFIED_STATUS ?
+      null :
+      'arm_scenario_b_verification_not_verified';
+  }
+  if (scenario === COMPARABLE_SCENARIO.A) {
+    return corr?.semanticGate?.status === PASSED_STATUS ?
+      null :
+      'arm_semantic_gate_not_passed';
+  }
+  return 'arm_scenario_invalid';
+}
+
 function checkSingleArmRunOutcomes(run) {
   const obs = run ? run.observations : null;
   const acct = obs ? obs.accounting : null;
-  const gate = run && run.correctness ? run.correctness.semanticGate : null;
   const issues = [];
-  if (!obs || obs.runStatus !== 'completed') issues.push('arm_run_not_completed');
+  if (!obs || obs.runStatus !== COMPLETED_STATUS) issues.push('arm_run_not_completed');
   if (!acct || !(acct.committed > 0)) issues.push('arm_run_product_failure');
-  if (!gate || gate.status !== 'passed') issues.push('arm_semantic_gate_not_passed');
+  const correctnessIssue = checkArmCorrectnessIssue(run);
+  if (correctnessIssue) issues.push(correctnessIssue);
   return issues;
 }
 
@@ -1113,7 +1132,8 @@ function armSignatureOfRuns(armRuns) {
 }
 
 function armsHaveSameIdentity(sig, baseline) {
-  return sig.profileClass === baseline.profileClass &&
+  return sig.scenario === baseline.scenario &&
+    sig.profileClass === baseline.profileClass &&
     sig.executionTarget === baseline.executionTarget &&
     sig.manifestDigest === baseline.manifestDigest &&
     sig.harnessGitCommit === baseline.harnessGitCommit &&
