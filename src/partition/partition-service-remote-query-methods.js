@@ -16,7 +16,9 @@ import {
 import {
   answerParticipantQueryIdentityRefusal,
   answerParticipantSessionQuery,
+  isOrdinaryParticipantQuery,
 } from './partition-participant-transaction-request.js';
+import {isLocalReplicaExcludedFenced} from './partition-membership-recovery-store.js';
 import {PARTICIPANT_TRANSACTION_FAILURE_CODE as PARTICIPANT_CODE} from
   './partition-participant-transaction-constants.js';
 import {
@@ -54,6 +56,10 @@ import {
   PARTITION_STATEMENT_PATH,
 } from './partition-statement-admission-constants.js';
 import {pickTypedWriteAnswer} from './partition-write-kernel.js';
+import {
+  SETTLED_REMOTE_WRITE_STATE,
+  answerSettledRemoteWrite,
+} from './partition-committed-statement-outcome.js';
 import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from './partition-service-constants.js';
 import {checkPartitionWriteLockingReadConflict} from
   './partition-locking-read-write-check.js';
@@ -238,6 +244,35 @@ function noLeaderWriteRefusal(service, refusal) {
     failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER,
     leaderAddressRefusal: refusal.code ?? null,
     partitionId: service.partitionId};
+}
+
+function isEligibleSettledRemoteWrite(service, payload, isWriteOperation) {
+  return isWriteOperation === true &&
+    service.initialized === true &&
+    service.db?.open === true &&
+    !usesSplitDescriptorIdentity(payload) &&
+    !isLocalReplicaExcludedFenced(service) &&
+    !isDdlRemoteQuery(payload, payload.sql) &&
+    refuseRoutedClientSystemTableWrite(payload, service.tableName) === null &&
+    isOrdinaryParticipantQuery(service, payload);
+}
+
+function resolveRemoteWriteRoutingOutcome(
+  service, payload, isWriteOperation, requiresLeaderRouting,
+) {
+  const settled = answerSettledRemoteWrite(service, payload, {
+    isEligible: isEligibleSettledRemoteWrite(service, payload, isWriteOperation),
+    leaderRole: RaftRole.LEADER,
+  });
+  if (settled === null) return writeRoutingRefusal(service, payload, requiresLeaderRouting);
+  const witness = service.buildRemoteReadAuthorityWitness(true);
+  if (settled.state === SETTLED_REMOTE_WRITE_STATE.PENDING) {
+    return settled.promise.then(
+      (res) => remoteQueryAnswer(service, res, witness),
+      (err) => remoteQueryFailure(service, payload.sql, err),
+    );
+  }
+  return remoteQueryAnswer(service, settled.result, witness);
 }
 
 function writeRoutingRefusal(service, payload, isWriteOperation) {
@@ -537,16 +572,6 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
     return readAuthorityWitnessOf(this, observeOwnAuthority(this));
   },
   /**
-   * Handle remote SQL query execution.
-   * Enables transparent query routing - any node can execute queries on any partition.
-   * For write operations on non-leaders, returns a redirect response with leader address.
-   * @param {Object} payload - Query payload.
-   * @param {string} payload.sql - SQL query string.
-   * @param {Array} payload.params - Query parameters.
-   * @return {Promise<Object>} Query result or redirect response.
-   * @private
-   */
-  /**
    * Write-path epoch fencing at the partition boundary: reject a write
    * whose expectedPartitionVersion mismatches the locally authoritative
    * partition epoch with a typed stale-epoch outcome. Epoch evidence
@@ -662,24 +687,17 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
       return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
     }
     const requiresLeaderRouting = requiresLeaderRoutedQuery(payload, isWriteOperation);
-    const routingRefusal = writeRoutingRefusal(
-      this,
-      payload,
-      requiresLeaderRouting,
+    const routingOutcome = resolveRemoteWriteRoutingOutcome(
+      this, payload, isWriteOperation, requiresLeaderRouting,
     );
-    if (routingRefusal !== null) return routingRefusal;
+    if (routingOutcome !== null) return routingOutcome;
     const ingressRefusal = isWriteOperation ?
       refuseRoutedClientSystemTableWrite(payload, this.tableName) : null;
-    if (ingressRefusal !== null) {
-      return {...ingressRefusal, partitionId: this.partitionId};
-    }
+    if (ingressRefusal !== null) return {...ingressRefusal, partitionId: this.partitionId};
     const ddlSchemaRefusal = isDdlRemoteQuery(payload, sql) ?
       resolveSystemTableSchemaRefusal(this, payload) : null;
     if (ddlSchemaRefusal !== null) return ddlSchemaRefusal;
-    const participantAnswer = await resolveParticipantRemoteQueryAnswer(
-      this,
-      payload,
-    );
+    const participantAnswer = await resolveParticipantRemoteQueryAnswer(this, payload);
     if (participantAnswer !== null) return participantAnswer;
     if (requestsLeaderQualifiedRead(payload, isWriteOperation)) {
       return answerLeaderQualifiedRead(this, payload, sql);
@@ -697,51 +715,26 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
       return remoteQueryFailure(this, sql, error);
     }
   },
-  /**
-   * Execute one migration ALTER TABLE request through the Raft write path.
-   * @param {string} sql - ALTER TABLE SQL.
-   * @param {Array} params - SQL params.
-   * @param {Object} options - Migration context.
-   * @return {Promise<Object>} Execution result.
-   * @private
-   */
   async executeMigrationAlterQuery(sql, params = [], options = {}) {
-    if (!sql) {
-      throw new Error(PARTITION_SERVICE_ERROR_MSG.MIGRATION_ALTER_MISSING_SQL);
-    }
+    if (!sql) throw new Error(PARTITION_SERVICE_ERROR_MSG.MIGRATION_ALTER_MISSING_SQL);
     const protectedSchema = resolveSystemTableSchemaRefusal(this, options);
-    if (protectedSchema !== null) {
-      return protectedSchema;
-    }
+    if (protectedSchema !== null) return protectedSchema;
     const admission = admitPartitionStatement(
       this, sql, params, PARTITION_STATEMENT_PATH.MIGRATION);
-    if (!admission.admitted) {
-      return partitionStatementRefusalAnswer(this, sql, admission);
-    }
+    if (!admission.admitted) return partitionStatementRefusalAnswer(this, sql, admission);
     this.registerMigrationDefaultFromAlterSql(sql);
     return this.proposeWrite({
       type: PARTITION_SERVICE_OPERATION.MIGRATION_ALTER_TABLE,
-      sql,
-      params,
+      sql, params,
       migrationId: options.migrationId || null,
       sessionId: options.sessionId || null,
     });
   },
-  /**
-   * Parse and register one column default from ALTER TABLE ADD COLUMN SQL.
-   * @param {string} sql - ALTER TABLE SQL.
-   * @return {void}
-   * @private
-   */
   registerMigrationDefaultFromAlterSql(sql) {
     const parsed = this.parseAddColumnDefaultFromAlterSql(sql);
-    if (!parsed || !parsed.columnName || !parsed.hasDefault) {
-      return;
-    }
+    if (!parsed || !parsed.columnName || !parsed.hasDefault) return;
     const tableKey = String(this.tableName || this.tableId || '');
-    if (!tableKey) {
-      return;
-    }
+    if (!tableKey) return;
     let columnDefaults = this.migrationColumnDefaultsByTable.get(tableKey);
     if (!columnDefaults) {
       columnDefaults = /* @__PURE__ */ new Map();
@@ -749,31 +742,17 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
     }
     columnDefaults.set(parsed.columnName, parsed.defaultLiteral);
     this.logger.info(PARTITION_SERVICE_LOG_MSG.MIGRATION_DEFAULT_REGISTERED, {
-      partitionId: this.partitionId,
-      tableName: tableKey,
-      columnName: parsed.columnName,
+      partitionId: this.partitionId, tableName: tableKey, columnName: parsed.columnName,
     });
   },
-  /**
-   * Extract one default literal from ALTER TABLE ... ADD COLUMN SQL.
-   * @param {string} sql - ALTER TABLE SQL.
-   * @return {Object|null} Parsed default metadata.
-   * @private
-   */
   parseAddColumnDefaultFromAlterSql(sql) {
     const normalizedSql = String(sql || '');
     const addColumnMatch = normalizedSql.match(
       /^\s*ALTER\s+TABLE\s+.+?\s+ADD\s+COLUMN\s+([^\s]+)\s+([\s\S]+)$/i,
     );
-    if (!addColumnMatch) {
-      return null;
-    }
-    const columnName = String(addColumnMatch[1] || '').replace(
-      /^["'`]|["'`]$/g,
-      '',
-    );
-    const definitionTail = String(addColumnMatch[2] || '');
-    const defaultMatch = definitionTail.match(
+    if (!addColumnMatch) return null;
+    const columnName = String(addColumnMatch[1] || '').replace(/^["'`]|["'`]$/g, '');
+    const defaultMatch = String(addColumnMatch[2] || '').match(
       /\bDEFAULT\s+((?:'[^']*'|"[^"]*"|`[^`]*`|[^\s,]+))/i,
     );
     return {
@@ -782,16 +761,18 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
       defaultLiteral: defaultMatch ? defaultMatch[1] : null,
     };
   },
-  /**
-   * Check if a SQL query is a write operation.
-   * @param {string} sql - SQL query string.
-   * @return {boolean} True if write operation.
-   * @private
-   */
+  canAdmitSettledRemoteWriteDuringRemoval(payload) {
+    if (typeof payload.sql !== 'string' || payload.sql.length === 0 ||
+        typeof payload.entryId !== 'string' || payload.entryId.length === 0 ||
+        !isEligibleSettledRemoteWrite(this, payload, this.isWriteQuery(payload.sql))) {
+      return false;
+    }
+    return Boolean(this.getPendingCommittedWriteOutcome(payload.entryId)) ||
+      this.isSettledRedelivery(payload);
+  },
   isWriteQuery(sql) {
     if (typeof sql !== 'string' || sql.trim().length === 0) return false;
-    return classifyPartitionStatementHead(sql).kind !==
-      PARTITION_STATEMENT_KIND.READ;
+    return classifyPartitionStatementHead(sql).kind !== PARTITION_STATEMENT_KIND.READ;
   },
 });
 

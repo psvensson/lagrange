@@ -59,6 +59,8 @@ function copyParticipantDisposition(error, result) {
       // The redelivery owner's report of the wait it spent on an unknown
       // outcome travels with the typed failure.
       spentWait: result?.spentWait ?? null,
+      ...(typeof result?.deliveryDisposition === LOCAL_STR_STRING ?
+        {deliveryDisposition: result.deliveryDisposition} : {}),
     },
     pickTypedWriteAnswer(result),
     pickRoutingDenialFields(result),

@@ -28,6 +28,9 @@ import {
   resolveWriteExecutionPlanWithAuthorityRefresh,
 } from './sql-query-engine-metadata-authority-refresh.js';
 import {
+  executeAutocommitWriteWithEpochReplan,
+} from './sql-query-engine-write-epoch-replan.js';
+import {
   executeEngineWriteWithGlobalIndexes,
   hasActiveGlobalIndexes,
 } from './sql-query-engine-global-index-integration.js';
@@ -309,62 +312,45 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
    */
   async executeInsert(ast, params, sessionId, queryOptions = {}) {
     const tableName = ast.table;
-    const planResolution = await resolveWriteExecutionPlanWithAuthorityRefresh(
-      this,
-      ast,
-      params,
-      {
-        sessionId,
-        queryOptions,
-        planStatement: (planner, statementAst, statementParams, planOptions) =>
-          planner.planInsert(statementAst, statementParams, planOptions),
-      },
-    );
-    if (planResolution.settled) {
-      return planResolution.response;
-    }
-    const {
-      distributedPlan,
-      tableInfo,
-      dualWriteMigration,
-      planningDurationMs,
-    } = planResolution;
-    const writePlan = this.distributedWriteCoordinator.createWritePlan(
-      ast,
-      params,
-      {sessionId, ...writeIdentityOf(queryOptions)},
-    );
-    this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
-
-    const owned = await this.runOwnedWriteStatement({
+    return executeAutocommitWriteWithEpochReplan(this, {
+      tableName,
       sessionId,
       queryOptions,
-      params,
-      writePlan,
-      tableName,
-      tableInfo,
-      dualWriteMigration,
-      statementType: QUERY_AST_TYPE.INSERT,
-      ast,
-      logRouting: () => this.logger.debug(QUERY_LOG_MSG.ROUTING_INSERT, {
-        tableName,
-        rowCount: ast.values.length,
-        partitionCount: writePlan.partitionStatements.size,
-        sessionId,
-      }),
-    });
-    if (owned.settled) {
-      return owned.settled;
-    }
-    return this.completeOwnedWriteStatement(owned, {
-      statementType: QUERY_AST_TYPE.INSERT,
-      tableName,
-      writePlan,
-      queryOptions,
-      dualWriteMigration,
-      distributedPlan,
-      planningDurationMs,
-      resultFields: {operation: QUERY_OPERATION.INSERT},
+      runOnce: async (attemptOptions) => {
+        const planResolution = await resolveWriteExecutionPlanWithAuthorityRefresh(
+          this,
+          ast,
+          params,
+          {
+            sessionId,
+            queryOptions: attemptOptions,
+            planStatement: (planner, statementAst, statementParams, planOptions) =>
+              planner.planInsert(statementAst, statementParams, planOptions),
+          },
+        );
+        if (planResolution.settled) return planResolution.response;
+        const {
+          distributedPlan, tableInfo, dualWriteMigration, planningDurationMs,
+        } = planResolution;
+        const writePlan = this.distributedWriteCoordinator.createWritePlan(
+          ast, params, {sessionId, ...writeIdentityOf(attemptOptions)},
+        );
+        this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
+        const owned = await this.runOwnedWriteStatement({
+          sessionId, queryOptions: attemptOptions, params, writePlan, tableName, tableInfo,
+          dualWriteMigration, statementType: QUERY_AST_TYPE.INSERT, ast,
+          logRouting: () => this.logger.debug(QUERY_LOG_MSG.ROUTING_INSERT, {
+            tableName, rowCount: ast.values.length,
+            partitionCount: writePlan.partitionStatements.size, sessionId,
+          }),
+        });
+        if (owned.settled) return owned.settled;
+        return this.completeOwnedWriteStatement(owned, {
+          statementType: QUERY_AST_TYPE.INSERT, tableName, writePlan, queryOptions: attemptOptions,
+          dualWriteMigration, distributedPlan, planningDurationMs,
+          resultFields: {operation: QUERY_OPERATION.INSERT},
+        });
+      },
     });
   }
 
@@ -450,66 +436,38 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
     statementType) {
     const statement = PARTITION_ROUTED_WRITE[statementType];
     const tableName = ast.table;
-    const planResolution = await resolveWriteExecutionPlanWithAuthorityRefresh(
-      this,
-      ast,
-      params,
-      {
-        sessionId,
-        queryOptions,
-        planStatement: statement.plan,
-      },
-    );
-    if (planResolution.settled) {
-      return planResolution.response;
-    }
-    const {
-      distributedPlan,
-      tablePlan,
-      tableInfo,
-      dualWriteMigration,
-      planningDurationMs,
-    } = planResolution;
-
-    const partitionIds = tablePlan.partitions;
-    const writePlan = this.distributedWriteCoordinator.createWritePlan(
-      ast,
-      params,
-      {
-        sessionId,
-        partitionIds,
-        ...writeIdentityOf(queryOptions),
-      },
-    );
-    this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
-    const owned = await this.runOwnedWriteStatement({
+    return executeAutocommitWriteWithEpochReplan(this, {
+      tableName,
       sessionId,
       queryOptions,
-      params,
-      writePlan,
-      tableName,
-      tableInfo,
-      dualWriteMigration,
-      statementType,
-      ast,
-      logRouting: () => this.logger.debug(statement.routingLogMessage, {
-        tableName,
-        partitionCount: partitionIds.length,
-        sessionId,
-      }),
-    });
-    if (owned.settled) {
-      return owned.settled;
-    }
-    return this.completeOwnedWriteStatement(owned, {
-      statementType,
-      tableName,
-      writePlan,
-      queryOptions,
-      dualWriteMigration,
-      distributedPlan,
-      planningDurationMs,
-      resultFields: {},
+      runOnce: async (attemptOptions) => {
+        const planResolution = await resolveWriteExecutionPlanWithAuthorityRefresh(
+          this, ast, params, {
+            sessionId, queryOptions: attemptOptions, planStatement: statement.plan,
+          },
+        );
+        if (planResolution.settled) return planResolution.response;
+        const {
+          distributedPlan, tablePlan, tableInfo, dualWriteMigration, planningDurationMs,
+        } = planResolution;
+        const partitionIds = tablePlan.partitions;
+        const writePlan = this.distributedWriteCoordinator.createWritePlan(
+          ast, params, {sessionId, partitionIds, ...writeIdentityOf(attemptOptions)},
+        );
+        this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
+        const owned = await this.runOwnedWriteStatement({
+          sessionId, queryOptions: attemptOptions, params, writePlan, tableName, tableInfo,
+          dualWriteMigration, statementType, ast,
+          logRouting: () => this.logger.debug(statement.routingLogMessage, {
+            tableName, partitionCount: partitionIds.length, sessionId,
+          }),
+        });
+        if (owned.settled) return owned.settled;
+        return this.completeOwnedWriteStatement(owned, {
+          statementType, tableName, writePlan, queryOptions: attemptOptions, dualWriteMigration,
+          distributedPlan, planningDurationMs, resultFields: {},
+        });
+      },
     });
   }
 

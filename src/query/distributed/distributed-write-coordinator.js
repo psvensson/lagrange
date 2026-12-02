@@ -99,6 +99,11 @@ function participantFailedTable(error) {
       null);
 }
 
+function participantDeliveryDispositionOf(error) {
+  return typeof error?.deliveryDisposition === LOCAL_STR_STRING ?
+    {deliveryDisposition: error.deliveryDisposition} : {};
+}
+
 /**
  * Canonical owner for distributed INSERT/UPDATE/DELETE execution.
  */
@@ -510,6 +515,7 @@ class DistributedWriteCoordinator {
         errorCode: participantErrorCode(error),
         ...pickTypedWriteAnswer(error),
         ...pickRoutingDenialFields(error),
+        ...participantDeliveryDispositionOf(error),
         retryAfterMs:
           Number.isFinite(error?.retryAfterMs) && error.retryAfterMs > 0 ?
             Math.floor(error.retryAfterMs) :

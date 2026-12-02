@@ -175,7 +175,7 @@ documentClass: generated
 - [partition-service.js](partition-service.js) - No leading comment; first export: PartitionService. (importers: hub)
 - [partition-sibling-descriptor-effect.js](partition-sibling-descriptor-effect.js) - The two PARTITIONS effects of a sibling issued in the durable TABLES split plan. (importers: many)
 - [partition-snapshot-cadence.js](partition-snapshot-cadence.js) - Leader checkpoint cadence owner (quest raft-snapshot-live-rebuild, spec... (importers: many)
-- [partition-split-descriptor-command.js](partition-split-descriptor-command.js) - A split descriptor receipt names the destination effect across retries and owner lease renewals. (importers: many)
+- [partition-split-descriptor-command.js](partition-split-descriptor-command.js) - A split descriptor receipt names the destination effect across retries and owner lease renewals. (importers: hub)
 - [partition-split-merge-manager-core-methods.js](partition-split-merge-manager-core-methods.js) - Resolve the shared pressure-governor owner for this node. (importers: few)
 - [partition-split-merge-manager-deferred-scheduler-methods.js](partition-split-merge-manager-deferred-scheduler-methods.js) - Build PartitionSplitMergeManager's deferred-evaluation scheduler methods. (importers: one)
 - [partition-split-merge-manager-evaluation-methods.js](partition-split-merge-manager-evaluation-methods.js) - Resolve one results-list length for evaluation summary diagnostics. (importers: one)

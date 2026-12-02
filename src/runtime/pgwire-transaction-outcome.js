@@ -238,7 +238,9 @@ function resolveFailedStatementOutcome({
       failure, engineHoldsTransaction});
   }
   if (idle) {
-    return isStatementWriteOutcomeUnknown(failure) ?
+    return isStatementWriteOutcomeUnknown(failure) ||
+        failure?.errorCode === QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT ||
+        failure?.[COMMIT_POINT_REACHED_FIELD] === true ?
       outcomeUnknownError(failure, PG_TRANSACTION_STATE.IDLE) :
       engineError(PG_TRANSACTION_STATE.IDLE);
   }

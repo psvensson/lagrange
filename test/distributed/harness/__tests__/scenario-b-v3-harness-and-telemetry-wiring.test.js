@@ -750,10 +750,11 @@ tap.test('Wave 3 review regressions: campaign telemetry persistence, v3 setupFai
       scenario: 'scenarioB',
       subkind: 'aggregate-mix',
       setupFailure: {
-        failureClass: 'product_readiness',
-        sqlState: null,
-        code: 'readiness_exhausted',
-        message: 'cluster never ready',
+        failureClass: 'ambiguous_commit',
+        sqlState: '08007',
+        code: '08007',
+        message: 'outcome unknown',
+        detail: '{"entry_id":"qexec-1","partition_id":"account_events-p1"}',
       },
       plan: {
         offeredRatePerSec: 10,
@@ -766,6 +767,10 @@ tap.test('Wave 3 review regressions: campaign telemetry persistence, v3 setupFai
     });
     t.equal(setupFailRecord.deployment.dataset.verification.streaming, true);
     t.equal(setupFailRecord.deployment.dataset.verification.expectedLogicalChecksum, null);
+    t.equal(
+      setupFailRecord.observations.setup.detail,
+      '{"entry_id":"qexec-1","partition_id":"account_events-p1"}',
+    );
 
     // Regression 3: checkScenarioB handles streaming v3 dataset without TypeError
     const expectedStreamVer = labIdentity.dataset.computeStreamingVerification();

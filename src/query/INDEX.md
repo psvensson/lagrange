@@ -125,6 +125,7 @@ documentClass: generated
 - [sql-query-engine-transaction-persistence-methods.js](sql-query-engine-transaction-persistence-methods.js) - The engine's persistence of distributed transaction state through the canonical control-plane gateway (TX1 design... (importers: few)
 - [sql-query-engine-transaction-recovery-methods.js](sql-query-engine-transaction-recovery-methods.js) - Replay recovered in-flight distributed transactions, if supported. (importers: one)
 - [sql-query-engine-transaction-set-methods.js](sql-query-engine-transaction-set-methods.js) - sql_transactions owns admission, freeze and its exact recovery census. (importers: few)
+- [sql-query-engine-write-epoch-replan.js](sql-query-engine-write-epoch-replan.js) - Pre-execution stale-epoch and split-cutover write replanning owner. (importers: few)
 - [sql-query-engine-write-execution.js](sql-query-engine-write-execution.js) - Write-path epoch fencing: resolve the epoch a write is planned against; the partition boundary rejects a stale epoch. (importers: one)
 - [sql-query-engine-write-failure-methods.js](sql-query-engine-write-failure-methods.js) - Return one canonical deferred result when a timed-out SQL request is still better explained by a shared... (importers: one)
 - [sql-query-engine.js](sql-query-engine.js) - Persist a distributed write operation not associated with a transaction. (importers: hub)

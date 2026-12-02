@@ -422,8 +422,10 @@ class PartitionServiceEntryApplyBase extends PartitionServiceRaftInitBase {
         payload.type === COORDINATOR_SETTLEMENT_TYPE) {
       return {allowed: true, servingRequest};
     }
-    return {allowed: payload.type === PARTITION_SERVICE_MESSAGE_TYPE.QUERY &&
-      admitsParticipantSessionQueryDuringRemoval(this, payload), servingRequest};
+    const allowed = payload.type === PARTITION_SERVICE_MESSAGE_TYPE.QUERY &&
+      (this.canAdmitSettledRemoteWriteDuringRemoval(payload) ||
+        admitsParticipantSessionQueryDuringRemoval(this, payload));
+    return {allowed, servingRequest};
   }
 
   /**

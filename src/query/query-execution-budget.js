@@ -125,6 +125,7 @@ export function buildParticipantFailureEntry(result) {
     entryId: normalizeParticipantFailureString(answer.entryId),
     ...(typed.consensus ? {consensus: typed.consensus} : {}),
     ...(typed.spentWait ? {spentWait: typed.spentWait} : {}),
+    ...(answer.deliveryDisposition ? {deliveryDisposition: answer.deliveryDisposition} : {}),
     ...pickLockingReadFailureFields(typed),
     ...pickRoutingDenialFields(answer),
     error: answer.error || ERRORS.QUERY_FAILED,

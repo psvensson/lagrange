@@ -334,11 +334,17 @@ const ALL_SCENARIO_B_CALL_BINDING_NAMES = Object.freeze(
   Object.values(SCENARIO_B_RISK_CALL_BINDINGS).sort(),
 );
 
-const INSERT_BATCH_SIZE = 25;
+const INSERT_BATCH_SIZE = 64;
 const CREATE_TABLE_NAME_RE = /^\s*CREATE\s+TABLE\s+([A-Za-z0-9_]+)/iu;
-const INSERT_TABLE_PK_RE = /^\s*INSERT\s+INTO\s+([A-Za-z0-9_]+)\s*\(\s*([A-Za-z0-9_]+)/iu;
+const INSERT_TABLE_COLS_RE = /^\s*INSERT\s+INTO\s+([A-Za-z0-9_]+)\s*\(([^)]+)\)/iu;
+const EVENT_TABLE_ENTITY_COLS = Object.freeze({
+  account_events: 'account_id',
+  device_events: 'device_id',
+  merchant_events: 'merchant_id',
+  related_account_events: 'related_account_id',
+});
 const TRANSIENT_DDL_INSERT_RE =
-  /Schema provisioning remains active|No partitions available|Partition service not found|not routable|Distributed operation failed due to participant failures|timed out|timeout|not leader|Leader is not ready|HOST_CELL_UNAVAILABLE|CALL_BINDING_NOT_FOUND|CALL_INVOCATION_DEADLINE_EXCEEDED|binding.*not found|service lifecycle command failed|Call Binding has no ready Cell|Call target moved|Call Cell transport failed|Call invocation|durable binding state|HTTP POST \/risk\/decision failed \(50[234]\)|target_unavailable|deadline_exhausted|projection wait ended|cannot yet answer it visible|query_admission_deferred|authoritative_row_source_unavailable|control_plane_pressure_degraded|Outbound queue for node|No connection to node|Connection to node|No handler registered for address|Cache update not observed for/iu;
+  /Schema provisioning remains active|No partitions available|Partition service not found|not routable|Distributed operation failed due to participant failures|timed out|timeout|not leader|Leader is not ready|HOST_CELL_UNAVAILABLE|CALL_BINDING_NOT_FOUND|CALL_INVOCATION_DEADLINE_EXCEEDED|binding.*not found|service lifecycle command failed|Call Binding has no ready Cell|Call target moved|Call Cell transport failed|Call invocation|durable binding state|HTTP POST \/risk\/decision failed \(50[234]\)|target_unavailable|deadline_exhausted|projection wait ended|cannot yet answer it visible|query_admission_deferred|authoritative_row_source_unavailable|control_plane_pressure_degraded|Outbound queue for node|No connection to node|Connection to node|No handler registered for address|Cache update not observed for|stale partition epoch|topology_transition_active|serving admission fenced/iu;
 
 function sleepDelayMs(ms) {
   return new Promise((resolve) => {
@@ -351,6 +357,14 @@ function isTransientProvisioningError(err) {
   const errMsg = String((err && err.message) || '');
   return errCode === '55P03' || errCode === '57P03' || errCode === '40001' ||
     errCode === '53300' || TRANSIENT_DDL_INSERT_RE.test(errMsg);
+}
+
+// Separate from isTransientProvisioningError so non-idempotent DDL/service calls
+// never blindly retry PostgreSQL 08007 (transaction_resolution_unknown).
+function isAmbiguousWriteOutcomeError(err) {
+  const errCode = String((err && (err.code || err.sqlState)) || '');
+  const errMsg = String((err && err.message) || '');
+  return errCode === '08007' || /outcome is unknown/iu.test(errMsg);
 }
 
 async function createServiceBindingsOverPgWire(executeSql, activeBindings, packageId) {
@@ -650,24 +664,69 @@ async function ensureLagrangeScenarioBTable(executeSql, ddl) {
   );
 }
 
-async function insertSingleRowIdempotently(executeSql, param, tableSql, vals) {
-  const m = INSERT_TABLE_PK_RE.exec(tableSql);
-  if (m) {
-    const [, tableName, pkCol] = m;
-    const countRes = await executeWithProvisioningRetry(
-      () => executeSql(
-        `SELECT COUNT(*) AS row_count FROM ${tableName} WHERE ${pkCol} = ${param(1)}`,
-        [vals[0]],
-      ),
-    );
-    const countRows = Array.isArray(countRes) ?
-      countRes :
-      (countRes?.rows || countRes?.results || []);
-    if (Number(countRows[0]?.row_count ?? 0) > 0) return;
+function buildSingleRowPresenceCheck(param, tableSql, vals) {
+  const m = INSERT_TABLE_COLS_RE.exec(tableSql);
+  if (!m) return null;
+  const tableName = m[1];
+  const cols = m[2].split(',').map((c) => c.trim()).filter((c) => c.length > 0);
+  if (cols.length === 0) return null;
+  const entityCol = EVENT_TABLE_ENTITY_COLS[tableName];
+  if (entityCol) {
+    const entityIdx = cols.indexOf(entityCol);
+    const eventIdx = cols.indexOf('event_id');
+    if (entityIdx >= 0 && eventIdx >= 0) {
+      return {
+        params: [vals[entityIdx], vals[eventIdx]],
+        sql:
+          `SELECT COUNT(*) AS row_count FROM ${tableName} ` +
+          `WHERE ${entityCol} = ${param(1)} AND event_id = ${param(2)}`,
+      };
+    }
   }
+  return {
+    params: [vals[0]],
+    sql: `SELECT COUNT(*) AS row_count FROM ${tableName} WHERE ${cols[0]} = ${param(1)}`,
+  };
+}
+
+function extractRowCount(countRes) {
+  const countRows = Array.isArray(countRes) ?
+    countRes :
+    (countRes?.rows || countRes?.results || []);
+  return Number(countRows[0]?.row_count ?? 0);
+}
+
+function isUniqueConstraintError(err) {
+  const errCode = String((err && (err.code || err.sqlState)) || '');
+  const errMsg = String((err && err.message) || '');
+  return errCode === '23505' || /UNIQUE constraint failed|duplicate key/iu.test(errMsg);
+}
+
+async function insertSingleRowIdempotently(
+  executeSql, param, tableSql, vals, maxAttempts = 60, delayMs = 500,
+) {
+  const presenceCheck = buildSingleRowPresenceCheck(param, tableSql, vals);
   const pList = vals.map((_, idx) => param(idx + 1));
   const rowSql = `${tableSql} VALUES (${pList.join(', ')})`;
-  await executeWithProvisioningRetry(() => executeSql(rowSql, vals));
+  let sawAmbiguousOutcome = false;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      if (presenceCheck) {
+        const countRes = await executeSql(presenceCheck.sql, presenceCheck.params);
+        if (extractRowCount(countRes) > 0) return;
+      }
+      await executeSql(rowSql, vals);
+      return;
+    } catch (err) {
+      const ambiguous = presenceCheck !== null && isAmbiguousWriteOutcomeError(err);
+      if (ambiguous) sawAmbiguousOutcome = true;
+      const postAmbiguousUnique =
+        presenceCheck !== null && sawAmbiguousOutcome && isUniqueConstraintError(err);
+      const recoverable = isTransientProvisioningError(err) || ambiguous || postAmbiguousUnique;
+      if (!recoverable || attempt === maxAttempts) throw err;
+      await sleepDelayMs(delayMs);
+    }
+  }
 }
 
 function buildBatchedInsertQuery(batch, param, tableSql, toVals) {
@@ -696,7 +755,9 @@ async function insertBatchedScenarioBRows(
     try {
       await executeSql(batchSql, params);
     } catch (batchErr) {
-      if (!isTransientProvisioningError(batchErr)) throw batchErr;
+      if (!isTransientProvisioningError(batchErr) && !isAmbiguousWriteOutcomeError(batchErr)) {
+        throw batchErr;
+      }
       await sleepDelayMs(500);
       for (let i = 0; i < batch.length; i += 1) {
         await insertSingleRowIdempotently(executeSql, param, tableSql, toVals(batch[i]));

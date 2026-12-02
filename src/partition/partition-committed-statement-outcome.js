@@ -1,5 +1,6 @@
-import {carriesSplitDescriptorIntent, decodeSplitDescriptorCommand, descriptorRefusal, isSplitDescriptorDigest, retainedSplitDescriptorAnswer,
-  SPLIT_DESCRIPTOR_ERROR} from './partition-split-descriptor-command.js';
+import {carriesSplitDescriptorIntent, decodeSplitDescriptorCommand, descriptorRefusal,
+  isSplitDescriptorDigest, retainedSplitDescriptorAnswer,
+  SPLIT_DESCRIPTOR_ERROR, usesSplitDescriptorIdentity} from './partition-split-descriptor-command.js';
 // The terminal outcome of every committed statement: the one owner of what a
 // committed statement's result is, for the partition's committed-entry
 // application (APPLIED, STATEMENT_FAILED, or STATEMENT_ENVIRONMENT_FAILED).
@@ -606,8 +607,72 @@ function settleLockingReadRefusedCommittedStatement(service, {
   return PARTITION_COMMITTED_COMMAND_OUTCOME.STATEMENT_FAILED;
 }
 
+const SETTLED_REMOTE_WRITE_STATE = Object.freeze({
+  PENDING: 'pending',
+  SETTLED: 'settled',
+});
+
+function canAnswerSettledRemoteWrite(service, payload, options) {
+  const {isEligible = false, leaderRole = null} = options;
+  const canAnswerRole = leaderRole === null ||
+    service.role === leaderRole ||
+    service.removalServingAdmissionFenced === true;
+  return isEligible === true &&
+    canAnswerRole &&
+    !usesSplitDescriptorIdentity(payload) &&
+    typeof payload?.entryId === 'string' &&
+    payload.entryId.length > 0;
+}
+
+function pendingRemoteWriteOutcome(service, pendingOutcome) {
+  const pendingDigest = pendingOwnerDigestOf(service, pendingOutcome);
+  if (typeof pendingDigest === 'string' && pendingDigest.length > 0) {
+    return {
+      state: SETTLED_REMOTE_WRITE_STATE.SETTLED,
+      result: descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.COLLISION),
+    };
+  }
+  return {
+    state: SETTLED_REMOTE_WRITE_STATE.PENDING,
+    promise: pendingOutcome,
+  };
+}
+
+/**
+ * Answer a remote write redelivery whose entry key is pending or ALREADY
+ * durably settled in `_committed_statement_outcomes`, before stale-epoch or
+ * removal admission fences run. State that changed after a write committed
+ * must never turn its settled outcome into a refusal or force an ambiguous 08007.
+ * @param {Object} service - PartitionService instance.
+ * @param {Object} payload - Remote QUERY payload.
+ * @param {Object} [options={}] - {isEligible, leaderRole}.
+ * @return {Object|null} Named PENDING/SETTLED outcome, or null when unsettled.
+ */
+function answerSettledRemoteWrite(service, payload, options = {}) {
+  if (!canAnswerSettledRemoteWrite(service, payload, options)) {
+    return null;
+  }
+  const pendingOutcome = service.getPendingCommittedWriteOutcome(payload.entryId);
+  if (pendingOutcome) {
+    return pendingRemoteWriteOutcome(service, pendingOutcome);
+  }
+  const entry = {
+    sql: payload.sql,
+    params: payload.params || [],
+    entryId: payload.entryId,
+  };
+  const entryKey = service.getCommittedEntryKey(entry);
+  const settled = service.answerSettledWrite(entry, entryKey);
+  return settled === undefined ? null : {
+    state: SETTLED_REMOTE_WRITE_STATE.SETTLED,
+    result: settled,
+  };
+}
+
 export {
+  SETTLED_REMOTE_WRITE_STATE,
   STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
+  answerSettledRemoteWrite,
   applyMirrorRetentionCustodyCommand,
   committedStatementEntryKey, isCommittedStatementKeyed,
   ownerCommandPrelude, pendingOwnerDigestOf,

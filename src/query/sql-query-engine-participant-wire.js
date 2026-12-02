@@ -90,6 +90,8 @@ const ANSWER_FAILURE_FIELDS = Object.freeze([
   'prepareTerm',
   'failureReason',
   'deadlockDetected',
+  'deliveryDisposition',
+  'errorCode',
 ]);
 const OPERATION_FAILURE_MESSAGE = Object.freeze({
   [QUERY_OPERATION.BEGIN]: QUERY_ERROR_MSG.BEGIN_FAILED,

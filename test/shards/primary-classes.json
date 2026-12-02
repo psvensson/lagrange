@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2548,
+    "unit": 2549,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2930,
-  "digest": "fnv1a32-1791c984",
+  "censusSize": 2931,
+  "digest": "fnv1a32-f7f39bff",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1883,6 +1883,7 @@
     "test/query/tx-metadata-pgwire-and-result-representation.test.js": "unit",
     "test/query/unknown-outcome-redelivery-budget.test.js": "unit",
     "test/query/unknown-outcome-same-entry.test.js": "unit",
+    "test/query/write-epoch-replan-and-settled-fence.test.js": "unit",
     "test/query/write-exactly-once-property.test.js": "unit",
     "test/query/write-exactly-once-schedules.test.js": "unit",
     "test/query/write-identity-instance.test.js": "unit",

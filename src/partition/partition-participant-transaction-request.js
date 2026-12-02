@@ -777,23 +777,19 @@ function recordedOriginAnswer(service) {
       partitionId: service.partitionId, ...recorded};
 }
 
-// Why this replica may not propose the origin now - it does not lead, or
-// its connection carries no lifecycle open stamp - or null.
 function originProposalRefusal(service, payload) {
   const leadership = partitionWriteLeadershipRefusalOf(service);
-  if (leadership !== null) {
-    return leadership;
-  }
+  if (leadership !== null) return leadership;
   const connection = participantConnectionStampOf(service.db);
   return connection.servedLegacy ?
     refusalOf(service, payload, CODE.CONNECTION_SERVED_LEGACY,
       {connectionGeneration: connection.generation}) : null;
 }
-
+function isOrdinaryParticipantQuery(service, payload) {
+  return participantQueryClassification(service, payload).kind === PARTICIPANT_QUERY_KIND.ORDINARY;
+}
 export {
-  answerParticipantQueryIdentityRefusal,
-  answerParticipantSessionQuery,
-  admitsParticipantSessionQueryDuringRemoval,
-  enableParticipantTransactionAdmission,
-  routeParticipantTransactionRequest,
+  answerParticipantQueryIdentityRefusal, answerParticipantSessionQuery,
+  admitsParticipantSessionQueryDuringRemoval, enableParticipantTransactionAdmission,
+  isOrdinaryParticipantQuery, routeParticipantTransactionRequest,
 };

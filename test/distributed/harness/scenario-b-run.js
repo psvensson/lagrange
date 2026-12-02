@@ -261,6 +261,10 @@ function requireOfferedRate(plan) {
   return rate;
 }
 
+function optionalSetupDetail(source) {
+  return typeof source?.detail === 'string' && source.detail.length > 0 ?
+    {detail: source.detail} : {};
+}
 function requireSetupFailure(setupFailure) {
   if (!setupFailure || typeof setupFailure !== 'object' ||
       typeof setupFailure.failureClass !== 'string' ||
@@ -273,6 +277,7 @@ function requireSetupFailure(setupFailure) {
     sqlState: setupFailure.sqlState ?? null,
     code: setupFailure.code,
     message: setupFailure.message,
+    ...optionalSetupDetail(setupFailure),
   });
 }
 
@@ -430,6 +435,7 @@ async function prepareAndVerifyScenarioBDataset({
       sqlState: classified.sqlState ?? null,
       code: err?.code ?? classified.code ?? 'setup_error',
       message: classified.message || String(err?.message || err),
+      ...optionalSetupDetail(err),
     });
     return {
       stoppedRun: buildStoppedScenarioBRun({
@@ -448,7 +454,6 @@ async function prepareAndVerifyScenarioBDataset({
       verification: null,
     };
   }
-
   const verification = await adapter.verifyDataset();
   if (verification.status !== OLTP_DATASET_VERIFICATION_STATUS.VERIFIED) {
     return {

@@ -13,7 +13,7 @@
     "examples-e2e": 8,
     "pgwire-compat": 28,
     "placement-rebalance": 314,
-    "query-sql": 249,
+    "query-sql": 250,
     "release-packaging": 15,
     "runtime-primitives": 24,
     "services-runtime": 167,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2930,
-  "digest": "fnv1a32-4c977d2c",
+  "censusSize": 2931,
+  "digest": "fnv1a32-6045d95a",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-bbe95f51",
+  "observationDigest": "fnv1a32-56368297",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1902,6 +1902,7 @@
     "test/query/tx-metadata-pgwire-and-result-representation.test.js": "query-sql",
     "test/query/unknown-outcome-redelivery-budget.test.js": "query-sql",
     "test/query/unknown-outcome-same-entry.test.js": "query-sql",
+    "test/query/write-epoch-replan-and-settled-fence.test.js": "query-sql",
     "test/query/write-exactly-once-property.test.js": "query-sql",
     "test/query/write-exactly-once-schedules.test.js": "query-sql",
     "test/query/write-identity-instance.test.js": "query-sql",
@@ -21608,6 +21609,16 @@
         "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/query/write-epoch-replan-and-settled-fence.test.js": {
+      "files": [
+        "src/partition/partition-committed-statement-outcome-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/partition/partition-service-constants.js",
+        "src/query/distributed/distributed-transaction-commit-point.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "src/query/sql-query-engine-metadata-authority-refresh.js"
       ]
     },
     "test/query/write-exactly-once-property.test.js": {
