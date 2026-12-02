@@ -4,6 +4,8 @@
 
 A scale-out claim needs Scenario A runs at both node counts with observed process placement; replica placement needs its own observation and is never derived from the replication factor.
 
+![Three-to-five-node scale-out](scaleout-3to5-node-rf3-progress.svg)
+
 ## Three-to-five-node scale-out
 
 
@@ -38,8 +40,6 @@ A scale-out claim needs Scenario A runs at both node counts with observed proces
 | Replica placement: citus-distributed-function | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
 | Replica placement: yugabytedb-stored-proc | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
 | Replica placement: ignite3-colocated-compute | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-
-![Three-to-five-node scale-out](scaleout-3to5-node-rf3-progress.svg)
 
 ## Cell status vocabulary
 

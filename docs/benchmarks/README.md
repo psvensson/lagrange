@@ -2,9 +2,57 @@
 
 # Comparative benchmarks
 
-This page lists every comparative claim the benchmark pages have advertised, one cell per configuration and scenario. A cell shows the admission status the evidence supports and the reason codes behind it; a number appears only for a cell admitted from retained observations. Separately labelled research tables report experimental summaries that are not admitted comparative evidence.
+Reader-first summary of admitted comparative benchmarks derived strictly from retained raw observations and the invalidation ledger. Every headline number and directional ratio comes from an admitted, complete, cross-arm comparable capacity cohort; missing, withdrawn, or smoke-only cells render explicit non-numeric states.
 
-Scenario definitions and the Scenario A semantic gate are contracts, not results: see the related pages below.
+Detailed phase timings, smoke accounting, segregated research summaries, and the full 14-configuration admission matrix appear below.
+
+## Scope and provenance
+
+- **Latest observed campaign**: 2026-11-27T22:55:13.392Z (harness commits: `1b021c220`, `44eeb290a`)
+- **Comparable capacity cohorts**: 0 (Scenario A smoke valid-observed: 4/4, counts only, no capacity ratios)
+- **Topology and availability scope**: HA (RF=3) clusters kept distinct from single-primary PostgreSQL controls; 14 advertised configurations
+- **Observed product versions**: Lagrange 0.4.2 (3 nodes) (0.4.2 @ 1b021c220) [scenarioA/smoke]; TiDB + TiKV v8.5.8 (8.5.8) [scenarioA/smoke]; PostgreSQL 17 (single primary) (PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit) [scenarioA/smoke]; PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) (PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit) [scenarioA/smoke]
+- **Methodology and contracts**: [Scenario A/B/C definitions](tidb-reference-scenarios.md) | [Scenario A semantic evidence gate](tidb-reference-semantic-gate.md) | [Paired measurement owner](tidb-reference-paired-owner.md) | [Reproduction guide](cloud-reproduction-guide.md)
+
+![Comparative benchmark headline overview](comparative-overview.svg)
+
+## Scenario A headline (Conventional OLTP)
+
+Last complete comparable cohort: none. Newest attempted cohort: none. SLO: not preregistered.
+
+| Configuration | Availability Scope | Admission Status | Sustainable Correct Throughput (tx/s) | Queue-Inclusive Latency | Relative Ratios (L/C throughput; C/L latency) |
+| --- | --- | --- | --- | --- | --- |
+| Lagrange 0.4.2 (3 nodes) | HA (RF=3) | invalid-measurement | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+| TiDB + TiKV v8.5.8 | HA (RF=3) | invalid-measurement | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | HA (RF=3) | invalid-measurement | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+| PostgreSQL 17 (single primary) | Single primary | invalid-measurement | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+
+_Ratios appear only within an admitted, complete, cross-arm comparable capacity cohort (L/C for throughput, C/L for latency; > 1.0x favors Lagrange). Smoke profiles and withdrawn forensic records never produce capacity ratios._
+
+## Scenario B headline (Data-Local Nested Decisions)
+
+Last complete comparable cohort: none. Newest attempted cohort: none. SLO: not preregistered.
+
+| Configuration | Availability Scope | Admission Status | Correct Decisions/s (at SLO) | Queue-Inclusive Latency | Measured Wire Bytes / Decision | Observed Parallelism / RTT & Cost | Relative Ratios (L/C decisions/s; C/L latency & wire) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Lagrange 0.4.2 (3 nodes) | HA (RF=3) | blocked | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+| Lagrange 0.4.2 (5 nodes, RF=3 configured) | HA (RF=3) | blocked | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+| TiDB + TiKV v8.5.8 | HA (RF=3) | invalid-measurement | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names), PL/pgSQL function | HA (RF=3) | invalid-measurement | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+| PostgreSQL 17 (single primary, PL/pgSQL function) | Single primary | invalid-measurement | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet | No admitted comparable capacity cohort yet |
+
+_Scenario B ratios require an admitted, complete, cross-arm comparable cohort on the same graph shape, working set, and budget. Wire bytes are published only from measured transport counters, never theoretical payload formulas._
+
+## Scenario A smoke runs
+
+The named smoke profile scenario-a-smoke-v1: the canonical workload executed end to end with per-request correctness and complete accounting. A smoke cell never carries throughput, latency quantiles or a ratio.
+
+| Configuration | Scenario A smoke |
+| --- | --- |
+| Lagrange 0.4.2 (3 nodes) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 98, conflict-exhausted 2, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
+| TiDB + TiKV v8.5.8 | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
+| PostgreSQL 17 (single primary) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
+| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
 
 ## Latest comparative systems measurements (Scenario A) - End-to-End & Phase Execution Speed (seconds)
 
@@ -27,6 +75,27 @@ Observed seconds taken by each system on each individual part of Scenario A (Par
 | TiDB + TiKV v8.5.8 | 5.35 s | 2.50 s | 2.59 s | 2.65 s | 2.58 s | 2.46 s | 2.42 s | 2.24 s | 20.80 s | 1.82 s | 19.81 s |
 | PostgreSQL 17 (single primary) | 4.22 s | 1.34 s | 1.40 s | 1.43 s | 1.36 s | 1.37 s | 1.37 s | 1.35 s | 6.63 s | 1.81 s | 19.81 s |
 | PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | 4.74 s | 1.38 s | 1.42 s | 1.42 s | 1.45 s | 1.41 s | 1.38 s | 1.46 s | 15.70 s | 1.81 s | 19.81 s |
+
+## Per-phase time breakdown
+
+Phase timings are admitted only from observed spans.
+
+![Per-phase time breakdown](scenario-setup-time-breakdown.svg)
+
+| Configuration | phase-breakdown |
+| --- | --- |
+| scenarioA: pg-single-primary | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
+| scenarioA: pg-patroni-sync-ha-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
+| scenarioA: tidb-tikv | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
+| scenarioA: lagrange-5node-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, health-substitute, invalidated:inv-0001, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload, timeout-counted-as-success, unverified-response-envelope) |
+| scenarioA: lagrange | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, health-substitute, invalidated:inv-0001, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload, timeout-counted-as-success, unverified-response-envelope) |
+| scenarioB: lagrange-5node-rf3 | blocked (closed-loop-throughput, compiled-risk-service-missing, constant-phase-or-byte, dataset-unverified, emulated-product, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
+| scenarioB: pg-plpgsql-sync-ha-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
+| scenarioB: tidb-tikv | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
+| scenarioC: lagrange-5node-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
+| scenarioC: lagrange | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
+| scenarioC: pg-plpgsql-sync-ha-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
+| scenarioC: tidb-tikv | not-measured (no-observation) |
 
 ## GCP research - End-to-End & Phase Execution Speed (seconds)
 
@@ -59,17 +128,6 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 | Lagrange 0.4.2 @ e10914d15 (Low-Queue Service-Time: Combined PO-1 + COMMIT Bookkeeping) | 2 warm trials x 40 ops @ 0.6 tx/s | 0.600 tx/s | 65.90 s | 758.8 / 1346.9 ms | 354.9 / 884.2 ms | 432.8 ms | 2.1 ms | 6.10 | 258.6 ms | 316.7 ms | 80/80 |
 | Lagrange 0.4.2 @ 1196c2fae (Low-Queue Service-Time: Factorial Arm 0 Control) | 2 warm trials x 40 ops @ 0.6 tx/s | 0.600 tx/s | 66.17 s | 1034.0 / 1463.4 ms | 576.1 / 1091.0 ms | 556.9 ms | 2.0 ms | 16.10 | 652.8 ms | 389.6 ms | 80/80 |
 
-## Scenario A smoke runs
-
-The named smoke profile scenario-a-smoke-v1: the canonical workload executed end to end with per-request correctness and complete accounting. A smoke cell never carries throughput, latency quantiles or a ratio.
-
-| Configuration | Scenario A smoke |
-| --- | --- |
-| Lagrange 0.4.2 (3 nodes) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 98, conflict-exhausted 2, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
-| TiDB + TiKV v8.5.8 | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
-| PostgreSQL 17 (single primary) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
-| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
-
 ## Advertised configurations
 
 Configuration labels describe what the deployer starts.
@@ -90,27 +148,6 @@ Configuration labels describe what the deployer starts.
 | Apache Ignite 3 (JobTarget.colocated RF=3) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
 | PostgreSQL 17 + Valkey 8 (Sync Write-Through + App Service) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
 | PostgreSQL 17 + Valkey 8 (Async CDC Stream + App Service) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, emulated-product, forensic-record-not-admissible, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | unsupported (async-stream-cannot-serve-0ms-freshness, closed-loop-throughput, constant-phase-or-byte, emulated-product, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-
-## Per-phase time breakdown
-
-Phase timings are admitted only from observed spans.
-
-| Configuration | phase-breakdown |
-| --- | --- |
-| scenarioA: pg-single-primary | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
-| scenarioA: pg-patroni-sync-ha-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
-| scenarioA: tidb-tikv | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-| scenarioA: lagrange-5node-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, health-substitute, invalidated:inv-0001, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload, timeout-counted-as-success, unverified-response-envelope) |
-| scenarioA: lagrange | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, health-substitute, invalidated:inv-0001, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload, timeout-counted-as-success, unverified-response-envelope) |
-| scenarioB: lagrange-5node-rf3 | blocked (closed-loop-throughput, compiled-risk-service-missing, constant-phase-or-byte, dataset-unverified, emulated-product, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-| scenarioB: pg-plpgsql-sync-ha-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
-| scenarioB: tidb-tikv | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-| scenarioC: lagrange-5node-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-| scenarioC: lagrange | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-| scenarioC: pg-plpgsql-sync-ha-rf3 | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0005, invalidated:inv-0006, label-hash-identity, label-not-observed, non-canonical-workload) |
-| scenarioC: tidb-tikv | not-measured (no-observation) |
-
-![Comparative benchmarks](comparative-overview.svg)
 
 ## Cell status vocabulary
 

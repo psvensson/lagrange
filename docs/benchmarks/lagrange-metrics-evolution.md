@@ -4,6 +4,8 @@
 
 Each milestone lists the claims it advertised. Lagrange Scenario B is blocked until the compiled risk service journey exists.
 
+![Lagrange milestones](lagrange-metrics-evolution.svg)
+
 ## Latest Lagrange measurement (Scenario A) - End-to-End & Phase Execution Speed (seconds)
 
 Wall-clock seconds taken by each system to complete the entire Scenario A journey and each major execution phase (lower is faster).
@@ -79,8 +81,6 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 | --- | --- | --- | --- |
 | Lagrange 0.4.2 (3 nodes) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, health-substitute, invalidated:inv-0001, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload, timeout-counted-as-success, unverified-response-envelope) | blocked (closed-loop-throughput, compiled-risk-service-missing, constant-phase-or-byte, dataset-unverified, emulated-product, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
 | Lagrange 0.4.2 (5 nodes, RF=3 configured) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, health-substitute, invalidated:inv-0001, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload, timeout-counted-as-success, unverified-response-envelope) | blocked (closed-loop-throughput, compiled-risk-service-missing, constant-phase-or-byte, dataset-unverified, emulated-product, invalidated:inv-0003, invalidated:inv-0006, label-hash-identity, non-canonical-workload) | invalid-measurement (closed-loop-throughput, constant-phase-or-byte, dataset-unverified, emulated-product, forensic-record-not-admissible, freshness-not-observed, invalidated:inv-0003, invalidated:inv-0004, invalidated:inv-0006, label-hash-identity, non-canonical-workload) |
-
-![Lagrange milestones](lagrange-metrics-evolution.svg)
 
 ## Cell status vocabulary
 

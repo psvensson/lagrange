@@ -4,6 +4,8 @@
 
 The history holds 78 records over 53 combinations. History records are forensic: none is admitted as a current result.
 
+![Lagrange and TiDB comparison history](tidb-comparison-progress.svg)
+
 ## Scenario A history
 
 Definition: tidb-reference-scenarios.md#scenario-a-tidb-oltp-baseline. Latest record per combination.
@@ -77,8 +79,6 @@ Latest record per combination.
 | --- | --- |
 | 2026-10-30T11:45:00.000Z scenario-a-semantic-closure/scenario-a-semantic-v1 [github-actions-live] 66d08c67e9e3 | invalid-measurement (closed-loop-throughput, forensic-record-not-admissible, invalidated:inv-0013, non-canonical-workload) |
 | 2026-10-30T12:11:36.102Z scenario-a-semantic-closure/scenario-a-semantic-v1 [github-actions-semantic-closure] 0157b6d79ab0 | invalid-measurement (closed-loop-throughput, forensic-record-not-admissible, invalidated:inv-0013, non-canonical-workload) |
-
-![Lagrange and TiDB comparison history](tidb-comparison-progress.svg)
 
 ## Cell status vocabulary
 

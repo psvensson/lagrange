@@ -32,6 +32,17 @@
     "historyRecordsWithoutEntry": 33,
     "admissionRule": "forensic-record-not-admissible"
   },
+  "headlineContext": {
+    "latestObservedAt": "2026-11-27T22:55:13.392Z",
+    "observedHarnessCommits": [
+      "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2",
+      "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+    ],
+    "cohortsByScenario": {
+      "scenarioA": [],
+      "scenarioB": []
+    }
+  },
   "gcpWarmSessions": {
     "schema": "lagrange-gcp-warm-session-measurements/v1",
     "version": "0.4.2",
