@@ -88,29 +88,75 @@ The one implementation/acceptance plan and runnable handoff are in
 [requirements](../specs/scenario-b-nested-query-scaleout/requirements.md). This epic coordinates
 dependencies and current ownership, not a second specification.
 
-## Current work — 2026-12-01
+## Current work — 2026-12-02
+
+Wave 1 (1A–1D) and Wave 2 (2A–2D) are integrated on `work/scenario-ab-convergence-20261201`
+after independent adversarial review approval on all eight batches (`fa0ca80ee` base before
+baseline tightening):
+- **B-R1 (`scenario-b-native-descendant-parallel-execution`)**:
+  - Wave 1A (`957fd0499`, `subagent:477324e0` APPROVE): Reconciled `TARGET_STALE` /
+    `ROUTE_UNAVAILABLE` retry with canonical `callFailureProvesNoExecution` and Q1 R5
+    (`5/5` pass), implemented multi-node bounded reservation delegation + abort/paged
+    conservation (`R-B1`, `R-B2`), replaced blind active-invocation eviction with typed
+    backpressure + wired production `completeInvocation`, and fixed expired deadline
+    resolution + `AbortSignal` propagation across adapter/invoker/bridge/worker.
+  - Wave 2A (`65dfc7d9a`, `subagent:0e4a9a77` APPROVE): Implemented genuine descendant-origin
+    parallel `callFanOut` across `account`/`merchant`/`device`/`related-account`, disjoint
+    sibling budget carving, cross-branch deduplication with per-stage local counter attribution,
+    multi-shard partial reduction, pure 1-parameter SQL via `__lagrangeCallContext` with
+    airtight bridge cycle refusal, runtime-owned multi-hop causal traces (`z1:` deflate
+    header preserving non-enumerable `bodyBytes`), barrier-controlled 3-node simultaneous
+    execution witness, and `inv-0034` ledger invalidation of Q3's historical synthetic-span
+    claim (preserving `scenario-b-q3-lab-3node-qualification.json` and unweakened
+    `isSerialFanOut` / `hasGenuineOverlappingFanOutStageSpans`). All 3 composed baseline
+    findings (`R5`, `8/8` shapes, and Q3 ledger invalidation) now pass cleanly.
+- **B-R2 (`scenario-b-primary-profile-realization`)**: Wave 1B (`4b8a44ec5`,
+  `subagent:f381d9c7` APPROVE) realized versioned `b1-primary-v3` (~1 GiB, 48 split targets)
+  and `b0-lab-partitioned-v3` (16 split targets, 3 nodes), bounded-memory streaming loader
+  and composite-PK `COLLATE "C"` keyset readback hash, full-keyspace strided candidates,
+  budget-faithful batched TiDB level queries, and O(L) single-table v2 PL/pgSQL verified
+  bit-for-bit on live PostgreSQL 17 across all 8 shapes.
+- **B-R3 (`scenario-b-call-path-cost-attribution`) & Lab Relay**: Wave 2B (`edf213f77`,
+  `subagent:e7cc74e2` APPROVE) added zero-I/O `CallCellTelemetryStore` +
+  `GET /api/admin/diagnostics/call-cells` paired with A6 `raftDurability`, cut redundant
+  `call-cell-reduce-coordinator` SQL round-trips (`S=1`: 16 -> 7, -56.3%; `S=4`: 50 -> 13,
+  -74.0%) with full `DistributedWriteCoordinator` failure-envelope parity, and fixed
+  `scripts/lab/probe.js` remote-shard `LAGRANGE_EXECUTION_REPORT` relay.
+- **B-R4 (`scenario-ab-live-campaign-spend-custody`) & A1**: Wave 1C (`28dc6da4e`,
+  `subagent:64ba6141` APPROVE) + Wave 2D (`13fbcf219`, `subagent:263538ff` APPROVE)
+  implemented manifest-derived spend/VM-creation accounting for A & B, triple-bound
+  POSIX-locked spend ledger, fail-closed VM-creation gates (`machineType`/`bootDisk`/`vmCount`/
+  `lifetime`/`candidate`) with unconditional teardown, SLO-eligible sustainable-throughput
+  admission, strict fail-closed Scenario A/B cross-arm comparability, production cohort
+  coexistence in `raw-observation-store.js`, and the A1 shifted-by-one `currentTransactionId`
+  fix.
+- **Presentation (`comparative-benchmark-reader-first-publication`)**: Wave 2C (`93f0f6aae`,
+  `subagent:49b99b6a` APPROVE) implemented single canonical `comparative-headline-view-model.js`,
+  reader-first Markdown + WCAG AA dark/light HTML + non-truncated accessible SVGs, honest
+  empty states, recompute checks, and full scratch-invalidation falsifier.
+- **Release (`release-installed-artifact-journey`) & T5 Integrity**: Wave 1D (`cfd6586ec`,
+  `subagent:b7a839bf` APPROVE) fixed `Dockerfile` UID 10001 `DATA_DIR=/data`, reordered
+  `.github/workflows/release.yml` to verify npm + SEA + Helm + real non-root Docker smoke
+  before first registry mutation with candidate identity binding, passed live isolated npm
+  (`PACKAGE_VERIFIED`) and Docker (`DOCKER_QUALIFIED`) 3-node SQL commit/rollback/restart
+  journeys, and closed `test/manifests/proof-obligations.json` knip audit under-selection.
+- **Repository Ratchets**: All 7 pre-existing `30c53f277` complexity violations resolved and
+  ratchets tightened (`check-complexity.js` 0 new / 0 worsened / 5 improved;
+  `check-unused-exports.js` 1291/1292; `test:cycles` 0/0; `test:deps` 0; `test:unused` 0;
+  `audit:comparative-recompute` PASS). Next: home-lab fleet multi-host test & 3-physical-host
+  Scenario B qualification gate (still zero cloud provisioning or release tagging).
+
+### Prior baseline (2026-12-01)
 
 Q1–Q4 are recorded solved at `30c53f277dfbbcc28417f70c63f2c8af4ffe87c7`; Q3 retains the original
 three-physical-host functional proof, not capacity or demonstrated
 parallel descendant execution. Main has published Scenario A Wave 1+2 (`0c990a4a9`)
 and PR #243 T1/T2/T3 + guidance (`009375556`, `7463ad29f`, `ffc8147f5`, `0f17d9496`).
-Branch `work/scenario-ab-convergence-20261201` (`e2a78d644`) reconciles `0f17d9496`
+Branch `work/scenario-ab-convergence-20261201` (`e2a78d644`) reconciled `0f17d9496`
 with `85c62bbbc`, preserving `main`'s stricter fail-closed admission and batched WASI
-shard path alongside Q1–Q4 capabilities. Composed re-verification (`71/74` pass)
-surfaced 3 honest baseline findings (no weakened guards):
-1. `scenario-b-native-nested-call-custody.test.js:845` (R5): Q3 `4f66facb0`'s
-   `CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT` (`MAX_RETRIES: 5`) retries Q1's single-bump
-   `TARGET_STALE` fence witness (assigned to B-R1).
-2. `scenario-b-dynamic-investigation-workload.test.js:413` (`lagrange 7 !== 8`):
-   `main`'s fail-closed `buildLagrangeHttpServiceResponse` / harness rejects the 1
-   serial `fan-out` case (genuine B-R1 red witness).
-3. `scenario-b-native-public-path-lab-proof.test.js:396` (`invalid-measurement: ["serial-fan-out-execution"]`):
-   `main`'s `isSerialFanOut` rejects Q3's historical lab artifact due to synthetic
-   outer-window spans (confirming `85c62bbbc` ledger invalidation without weakening admission).
-4. Pre-existing `30c53f277` complexity debt (7 violations across `call-cell-invoker.js`,
-   `runtime-service-call-cell-handler.js`, `comparative-benchmark-campaign-runner.js`,
-   `bootstrap-api.js`, `cdc-integration-service-*`, `sql-query-engine-select-execution.js`)
-   must be reduced on touched owners rather than raising baselines.
+shard path alongside Q1–Q4 capabilities; the 3 honest baseline findings (`R5`, `7 !== 8`,
+Q3 `serial-fan-out-execution`) and 7 pre-existing `30c53f277` complexity violations are
+now resolved above without weakening any guard.
 
 The [integrated delivery handoff](../specs/scenario-b-nested-query-scaleout/integrated-measurement-and-release-043.md)
 (amended by `85c62bbbc`) coordinates one local integration root, B-R1–R4

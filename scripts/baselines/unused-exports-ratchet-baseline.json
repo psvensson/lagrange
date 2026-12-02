@@ -1181,7 +1181,6 @@
   "test/distributed/harness/failure-bundle-triage-summary.js::formatStabilityGate",
   "test/distributed/harness/failure-bundle-triage-summary.js::resolvePartitioningDiagnosticsForTriage",
   "test/distributed/harness/full-node-log-capture.js::FULL_LOGS_DIRNAME",
-  "test/distributed/harness/gcp-vm-lifetime.js::parseGcpVmMaxRunDurationSeconds",
   "test/distributed/harness/in-run-invariant-monitor.js::DEFAULT_SAMPLE_INTERVAL_MS",
   "test/distributed/harness/invariant-breaches.js::hasHardInvariantBreaches",
   "test/distributed/harness/load-generator.js::LOAD_TABLE_NAME",

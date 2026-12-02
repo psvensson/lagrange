@@ -2,33 +2,33 @@
   "schemaVersion": 1,
   "id": "test-subsystem-classification",
   "counts": {
-    "admin-diagnostics": 127,
+    "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 364,
     "cdc-metadata": 81,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 240,
+    "distributed-harness": 241,
     "examples-e2e": 8,
     "pgwire-compat": 28,
     "placement-rebalance": 314,
     "query-sql": 249,
     "release-packaging": 15,
     "runtime-primitives": 24,
-    "services-runtime": 165,
+    "services-runtime": 167,
     "solver-tooling": 7,
     "storage-partition": 280,
     "storage-raft": 171,
-    "test-infrastructure": 179,
+    "test-infrastructure": 180,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2924,
-  "digest": "fnv1a32-d05b2485",
+  "censusSize": 2929,
+  "digest": "fnv1a32-77f9e69e",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4b626ffd",
+  "observationDigest": "fnv1a32-962cbc08",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -872,6 +872,7 @@
     "test/debug/trace-collector.test.js": "admin-diagnostics",
     "test/diagnostics/admission-observer-ready-lease-witness.test.js": "admin-diagnostics",
     "test/diagnostics/budget-timeout-accounting.test.js": "admin-diagnostics",
+    "test/diagnostics/call-cell-telemetry.test.js": "admin-diagnostics",
     "test/diagnostics/causal-analysis-schema.test.js": "admin-diagnostics",
     "test/diagnostics/causal-graph-builder.test.js": "admin-diagnostics",
     "test/diagnostics/comparative-efficiency-opportunity-calculator.test.js": "admin-diagnostics",
@@ -957,6 +958,7 @@
     "test/distributed/harness/__tests__/comparative-benchmark-generated-commands.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/comparative-benchmark-provisioning-entrypoint.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/comparative-benchmark-provisioning.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/comparative-benchmark-reader-first-publication.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/comparative-benchmark-revision-source.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/comparative-benchmark-runner-campaign.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/comparative-benchmark-runner-harness-identity.test.js": "distributed-harness",
@@ -2589,6 +2591,7 @@
     "test/scripts/lab-census-benchmark-evidence-custody.test.js": "test-infrastructure",
     "test/scripts/lab-evidence-report.test.js": "test-infrastructure",
     "test/scripts/lab-fleet-discovery.test.js": "test-infrastructure",
+    "test/scripts/lab-placement-execution-report-relay.test.js": "test-infrastructure",
     "test/scripts/lab-test-base.test.js": "test-infrastructure",
     "test/scripts/lab-worker-provisioning.test.js": "test-infrastructure",
     "test/scripts/list-commands.test.js": "test-infrastructure",
@@ -2711,6 +2714,8 @@
     "test/service/request-cell-http-adapter.test.js": "services-runtime",
     "test/service/retained-read-view-generation-custody.test.js": "services-runtime",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "services-runtime",
+    "test/service/scenario-b-descendant-adversarial-regressions.test.js": "services-runtime",
+    "test/service/scenario-b-descendant-parallel-execution.test.js": "services-runtime",
     "test/service/scenario-b-native-nested-call-custody.test.js": "services-runtime",
     "test/service/service-compiler-editor-typings.test.js": "services-runtime",
     "test/service/service-consensus-creation-intent.test.js": "services-runtime",
@@ -7860,6 +7865,12 @@
         "test/scripts/__fixtures__/topology-convergence"
       ]
     },
+    "test/diagnostics/call-cell-telemetry.test.js": {
+      "files": [
+        "src/admin/admin-call-cell-telemetry-answer.js",
+        "src/bootstrap/shared/startup-sql-runtime-handoff.js"
+      ]
+    },
     "test/diagnostics/causal-graph-builder.test.js": {
       "directories": [
         "test/scripts/__fixtures__/topology-convergence"
@@ -9316,6 +9327,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js",
@@ -9442,6 +9454,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js",
@@ -9491,6 +9504,41 @@
         "APPDATA",
         "LAGRANGE_LAB_HOME",
         "XDG_CONFIG_HOME"
+      ]
+    },
+    "test/distributed/harness/__tests__/comparative-benchmark-reader-first-publication.test.js": {
+      "files": [
+        "Dockerfile",
+        "README.md",
+        "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/gcp-warm-session-measurements.json",
+        "data/tidb-comparison/history.ndjson",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/multi-system-matrix.json",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/README.md",
+        "docs/benchmarks/comparative-overview.svg",
+        "docs/benchmarks/index.html",
+        "docs/benchmarks/scenario-setup-time-breakdown.svg",
+        "docs/benchmarks/tidb-comparison-progress.html",
+        "docs/benchmarks/tidb-comparison-progress.md",
+        "docs/benchmarks/tidb-comparison-progress.svg",
+        "docs/benchmarks/tidb-scenario-b-comparison.svg",
+        "scripts/checks/comparative-benchmark-recompute.js",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/raw-observation-campaign-specs.js",
+        "test/distributed/harness/scaleout-series-experiments.js"
+      ],
+      "directories": [
+        "data/tidb-comparison",
+        "data/tidb-comparison/forensic",
+        "docs/benchmarks",
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/comparative-benchmark-revision-source.test.js": {
@@ -9630,6 +9678,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
@@ -9839,6 +9888,7 @@
     "test/distributed/harness/__tests__/comparative-research-publication.test.js": {
       "files": [
         "Dockerfile",
+        "README.md",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
@@ -10673,6 +10723,7 @@
     "test/distributed/harness/__tests__/readiness-summary-and-history-accounting.test.js": {
       "files": [
         "Dockerfile",
+        "README.md",
         "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/progress-summary.json",
@@ -10695,6 +10746,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js",
@@ -11432,6 +11484,7 @@
     "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": {
       "files": [
         "Dockerfile",
+        "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -29344,6 +29397,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -29373,6 +29427,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -29416,6 +29471,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -30391,6 +30447,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/participant-release-completion-audit.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
@@ -30623,6 +30680,7 @@
         "scripts/checks/formation-health.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js",
@@ -30680,6 +30738,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -30713,6 +30772,25 @@
         "XDG_CONFIG_HOME"
       ]
     },
+    "test/scripts/lab-placement-execution-report-relay.test.js": {
+      "files": [
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/probe.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-machine-factor.js",
+        "test/address/address-round-trip.property.test.js"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "XDG_CONFIG_HOME"
+      ]
+    },
     "test/scripts/lab-test-base.test.js": {
       "files": [
         "Dockerfile",
@@ -30722,6 +30800,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -30748,6 +30827,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js"
@@ -30776,6 +30856,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
         "scripts/run-classified-test-files.js",
@@ -31323,6 +31404,7 @@
         "scripts/generate-test-primary-classes.js",
         "scripts/generate-test-resource-classes.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/lab/process.js",
         "scripts/lab/state.js",
@@ -31544,6 +31626,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
@@ -31632,6 +31715,7 @@
         "scripts/checks/certification-verdict.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-distributed-matrix.js",
         "scripts/select-change-tests.js",
@@ -31671,6 +31755,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/rerun-failed-distributed-scenarios.sh",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
@@ -31717,6 +31802,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -31749,6 +31835,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -31940,6 +32027,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js"
@@ -31959,6 +32047,7 @@
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -32310,6 +32399,31 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/service/scenario-b-descendant-adversarial-regressions.test.js": {
+      "directories": [
+        "src/authoring"
+      ]
+    },
+    "test/service/scenario-b-descendant-parallel-execution.test.js": {
+      "files": [
+        "Dockerfile",
+        "data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/node/runtime-service-call-cell-handler.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/service/call-cell-statement-adapter.js",
+        "src/service/service-component-build.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js"
+      ],
+      "directories": [
+        "src",
+        "src/authoring"
+      ]
+    },
     "test/service/scenario-b-native-nested-call-custody.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -32582,6 +32696,7 @@
         "scripts/generate-priority-recovery-owner-inventory.js",
         "scripts/generate-source-owner-index.js",
         "scripts/inventory-ordinal-segments.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve.js",
@@ -32870,6 +32985,7 @@
         "scripts/build-executables.sh",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/placement-execution-report-relay.js",
         "scripts/release-npm-package.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
