@@ -11,6 +11,7 @@
  */
 
 import {
+  CallCellRoutingError,
   normalizeEmittedPartialEntries,
 } from './call-cell-routing-contract.js';
 import {
@@ -609,12 +610,12 @@ async function assertPageDeadlineNotExpired(request, attemptId, progressTracker)
   await progressTracker.discardAttempt(
     request.invocationId, attemptId, PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
   );
-  if (aborted && request.signal.reason instanceof Error) {
-    throw request.signal.reason;
-  }
+  const reason = aborted ? request.signal.reason : undefined;
+  if (reason instanceof CallCellRoutingError) throw reason;
   throw createPagedRoutingError(
     PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
     PROGRESS_ERROR_MSG.DEADLINE_DURING_PAGE,
+    reason instanceof Error ? {cause: reason} : {},
   );
 }
 

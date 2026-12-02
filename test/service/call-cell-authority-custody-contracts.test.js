@@ -14,7 +14,6 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
 import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
-import {SQLParser} from '../../src/query/sql-parser.js';
 import {
   HOST_CALL_ERROR_CODE,
   HOST_CALL_SLOT,
@@ -23,6 +22,9 @@ import {
   createWorkerHostCallClient,
 } from '../../src/runtime/cell-host-call-protocol.js';
 import {HEALTH_STATUS} from '../../src/runtime/runtime-driver.js';
+import {
+  WasiComponentCellRuntime,
+} from '../../src/runtime/wasi-component-cell-runtime.js';
 import {
   handleCallCellInvocation,
 } from '../../src/node/runtime-service-call-cell-handler.js';
@@ -37,7 +39,12 @@ import {
   createCallRoutingFailure,
   recordInvocationExecutionStarted,
 } from '../../src/service/call-cell-routing-contract.js';
-import {CallCellInvoker} from '../../src/service/call-cell-invoker.js';
+import {
+  createShardDelegationPool,
+} from '../../src/service/call-delegation-contract.js';
+import {
+  buildKeysetPageCursor,
+} from '../../src/service/call-shard-read-view-cursor.js';
 import {
   CallCellStatementAdapter,
 } from '../../src/service/call-cell-statement-adapter.js';
@@ -48,106 +55,12 @@ import {
 import {
   createRequestCellCallBridge,
 } from '../../src/service/request-cell-call-bridge.js';
-
-const SECURITY_CONTEXT = Object.freeze({
-  principal: 'app-1',
-  roles: Object.freeze(['application']),
-  tenantId: 'tenant-1',
-});
-
-function makeStubCoordinator() {
-  const partials = new Map();
-  let seedCount = 0;
-  return {
-    coordinator: {
-      acquireReduceLease: async () => {},
-      publishFinalSnapshot: async () => {},
-      publishPartial: async (invId, slotId, _rep, partialJson) => {
-        if (!partials.has(invId)) partials.set(invId, new Map());
-        partials.get(invId).set(slotId, JSON.parse(partialJson));
-      },
-      resolveCompletePartialSet: async (invId, slotIds) => {
-        const merged = [];
-        for (const slotId of slotIds) {
-          for (const entry of partials.get(invId)?.get(slotId) || []) {
-            merged.push([entry.groupKey, entry.aggValue]);
-          }
-        }
-        return {partials: merged, witness: {slotCount: slotIds.length}};
-      },
-      seedInvocation: async () => {
-        seedCount += 1;
-      },
-    },
-    getSeedCount: () => seedCount,
-  };
-}
-
-function makeInvokerFixture(overrides = {}) {
-  const {coordinator, getSeedCount} = makeStubCoordinator();
-  const dispatched = [];
-  const leasesPublished = [];
-  let topologyCalls = 0;
-  const shards = overrides.shards || [{partitionId: 'p1'}];
-  const invoker = new CallCellInvoker({
-    activationLeases: overrides.activationLeases ?? {
-      publishActivationLease: async (serviceId, hostNodeId) => {
-        leasesPublished.push({hostNodeId, serviceId});
-      },
-    },
-    activationRetryIntervalMs: overrides.activationRetryIntervalMs ?? 5,
-    activationWaitMs: overrides.activationWaitMs ?? 200,
-    batchExecutor: {
-      executeBatches: async () => [],
-      planShards: () => ({shards, tableName: 'items'}),
-    },
-    batchRowBound: 64,
-    emitBudget: 16,
-    maxConcurrentShardRuns: overrides.maxConcurrentShardRuns ?? 4,
-    nestedCallBudget: overrides.nestedCallBudget ?? 16,
-    nowProvider: overrides.nowProvider,
-    partitionTopology: {
-      resolveShardHost: (_table, partitionId) => {
-        topologyCalls += 1;
-        return Object.freeze({
-          activePartitionVersion: 1,
-          hostNodeId: `node-${partitionId}`,
-          partitionId,
-          partitionVersion: topologyCalls,
-        });
-      },
-    },
-    reduceCoordinator: coordinator,
-    routeResolver: {
-      resolve: (req) => Object.freeze({
-        bindingVersionId: 'bv-1',
-        name: req.name,
-        replicaId: 'rep-1',
-        serviceId: 'svc-1',
-        statement: 'SELECT id FROM items',
-        targetNodeId: req.hostNodeId || 'node-p1',
-        tenantId: SECURITY_CONTEXT.tenantId,
-      }),
-    },
-    statementAdapter: {
-      invoke: async (req) => {
-        dispatched.push(req);
-        if (overrides.adapterInvoke) {
-          return overrides.adapterInvoke(req, dispatched.length);
-        }
-        if (req.exportName === 'reduce') {
-          return {componentResult: '{"ok":true}', replicaId: 'rep-1'};
-        }
-        return {
-          componentResult: '{"done":true}',
-          partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}k`, partial: '1'}],
-          replicaId: 'rep-1',
-        };
-      },
-    },
-  });
-  return {dispatched, getSeedCount, invoker, leasesPublished};
-}
+import {
+  SECURITY_CONTEXT,
+  createFailingWasmLifecycle,
+  createTwoNodeCluster,
+  makeInvokerFixture,
+} from './call-cell-authority-custody-fixture.js';
 
 // =========================================================================
 // 1. Stale-Target Retry Authority & Pre-Worker Refusal Classification
@@ -464,165 +377,6 @@ test('1c handler & statement adapter: pre-worker beforeComponentInvoke refusal '
 // =========================================================================
 // 2. Multi-Node Reservation Conservation (Independent Physical Nodes)
 // =========================================================================
-
-function createTwoNodeCluster({
-  nodeABridgeOptions = {},
-  nodeBBridgeOptions = {},
-  onExecuteOnNode,
-}) {
-  const tableHostByName = {
-    items_a: 'node-A',
-    items_b: 'node-B',
-    items_c: 'node-C',
-  };
-  const routes = {
-    'op-a': Object.freeze({
-      bindingVersionId: 'bv-a', name: 'op-a', nodeId: 'node-A',
-      replicaId: 'rep-A', serviceId: 'svc-A', statement: 'SELECT id FROM items_a',
-      targetNodeId: 'node-A', tenantId: SECURITY_CONTEXT.tenantId,
-    }),
-    'op-b': Object.freeze({
-      bindingVersionId: 'bv-b', name: 'op-b', nodeId: 'node-B',
-      replicaId: 'rep-B', serviceId: 'svc-B', statement: 'SELECT id FROM items_b',
-      targetNodeId: 'node-B', tenantId: SECURITY_CONTEXT.tenantId,
-    }),
-    'op-c': Object.freeze({
-      bindingVersionId: 'bv-c', name: 'op-c', nodeId: 'node-C',
-      replicaId: 'rep-C', serviceId: 'svc-C', statement: 'SELECT id FROM items_c',
-      targetNodeId: 'node-C', tenantId: SECURITY_CONTEXT.tenantId,
-    }),
-  };
-  const policyOwner = {
-    getOutboundCallPolicy: async () => Object.freeze({
-      calls: Object.freeze(['op-a', 'op-b', 'op-c']),
-      status: 'resolved',
-    }),
-  };
-  const handlers = new Map();
-  const dispatchedToNode = {A: 0, B: 0, C: 0};
-
-  function buildNode(nodeId, bridgeOptions) {
-    const adapter = new CallCellStatementAdapter({
-      routeResolver: {resolve: (req) => routes[req.name]},
-      serviceDispatcher: {
-        dispatch: async (envelope) => {
-          const targetNodeId = envelope.payload.route.targetNodeId;
-          const shortKey = targetNodeId.slice(-1);
-          dispatchedToNode[shortKey] = (dispatchedToNode[shortKey] || 0) + 1;
-          const answer = await handleCallCellInvocation(
-            handlers.get(targetNodeId),
-            envelope,
-          );
-          return {answer};
-        },
-      },
-    });
-    const {coordinator} = makeStubCoordinator();
-    const invoker = new CallCellInvoker({
-      batchExecutor: {
-        executeBatches: async () => [],
-        planShards: (req) => {
-          const match = /FROM\s+(\w+)/iu.exec(req.statement);
-          const tableName = match ? match[1] : 'items_a';
-          return {
-            shards: [{partitionId: `${tableName}_p0`}],
-            tableName,
-          };
-        },
-      },
-      batchRowBound: 64,
-      emitBudget: 16,
-      nestedCallBudget: 100,
-      partitionTopology: {
-        resolveShardHost: (tableName, partitionId) => Object.freeze({
-          activePartitionVersion: 1,
-          hostNodeId: tableHostByName[tableName] || nodeId,
-          partitionId,
-          partitionVersion: 1,
-        }),
-      },
-      reduceCoordinator: coordinator,
-      routeResolver: {resolve: (req) => routes[req.name]},
-      statementAdapter: adapter,
-    });
-    const bridge = createRequestCellCallBridge({
-      callCellInvoker: invoker,
-      maxConcurrentCalls: 16,
-      maxFanOutConcurrency: 16,
-      maxNestedCalls: 100,
-      maxNestedDepth: 10,
-      runtimeAccessPolicyOwner: policyOwner,
-      ...bridgeOptions,
-    });
-    const replicaMap = new Map();
-    for (const r of Object.values(routes)) {
-      if (r.nodeId === nodeId) {
-        replicaMap.set(r.replicaId, {
-          entityId: r.serviceId,
-          replicaHandle: {serviceId: r.serviceId},
-          status: ReplicaStatus.ACTIVE,
-        });
-      }
-    }
-    const localTable = Object.entries(tableHostByName)
-      .find(([, host]) => host === nodeId)?.[0];
-    const localPartitionId = `${localTable}_p0`;
-    const localPartitionService = {
-      executeQuery: async () => ({rows: [{id: 1}], success: true}),
-      initialized: true,
-    };
-    const handler = {
-      callBindingRouteResolver: {
-        assertSelectedRoute: (_req, selected) => selected,
-      },
-      cdcIntegrationService: {
-        sqlQueryEngine: {
-          parse: (sql) => new SQLParser(sql).parse(),
-          queryExecutor: {buildSelectSQL: () => `SELECT id FROM ${localTable}`},
-        },
-      },
-      localReplicas: replicaMap,
-      nodeId,
-      partitionServicesProvider: () => new Map([
-        [localPartitionId, localPartitionService],
-      ]),
-      requestCallBridge: bridge,
-      serviceRuntimeLifecycle: {
-        health: async () => ({status: HEALTH_STATUS.HEALTHY}),
-        invoke: async (_handle, invocation) => {
-          if (invocation.exportName === 'reduce') {
-            return {partials: [], result: JSON.stringify(invocation.args[0])};
-          }
-          return onExecuteOnNode({bridge, invocation, nodeId});
-        },
-      },
-      systemTableCache: {
-        get: (table, key) => {
-          if (table === 'partitions' && key === localPartitionId) {
-            return {
-              leader_node_id: nodeId,
-              partition_id: localPartitionId,
-              partition_version: 1,
-              state: 'NORMAL',
-              table_name: localTable,
-            };
-          }
-          if (table === 'tables' && key === localTable) {
-            return {active_partition_version: 1, table_name: localTable};
-          }
-          return null;
-        },
-      },
-    };
-    handlers.set(nodeId, handler);
-    return {bridge, handler, invoker};
-  }
-
-  const nodeA = buildNode('node-A', nodeABridgeOptions);
-  const nodeB = buildNode('node-B', nodeBBridgeOptions);
-  const nodeC = buildNode('node-C', {});
-  return {dispatchedToNode, nodeA, nodeB, nodeC};
-}
 
 test('2a multi-node conservation: call budget cannot multiply across nodes, ' +
   'unused carved budget is reclaimed, and cross-node cycles are refused locally', async () => {
@@ -1249,4 +1003,490 @@ test('4 expired vs absent deadline & AbortSignal propagation across ' +
   );
   assert.equal(postedCount, 0, 'expired host call must never postToParent');
   assert.equal(Atomics.load(control, HOST_CALL_SLOT.STATE), HOST_CALL_STATE.IDLE);
+});
+
+// =========================================================================
+// 5. Production-Path Adversarial Regression Witnesses (F1 - F10)
+// =========================================================================
+
+test('5a F1 & F5 & F7: #slot-N cleanup prevents leaks, tighter child deadline ' +
+  'never shrinks parent state deadline, and pre-dispatch cycle refusal does ' +
+  'not burn call budget', async () => {
+  let clockMs = 10000;
+  const bridge = createRequestCellCallBridge({
+    callCellInvoker: {invoke: async () => '{"ok":true}'},
+    deadlineDefaultMs: 30000,
+    maxNestedCalls: 1,
+    maxTrackedInvocations: 1,
+    nowProvider: () => clockMs,
+    runtimeAccessPolicyOwner: {
+      getOutboundCallPolicy: async () => Object.freeze({
+        calls: Object.freeze(['op-a', 'op-b']),
+        status: 'resolved',
+      }),
+    },
+  });
+
+  // F7: refused self-cycle does NOT consume the single call budget
+  const shard1 = {
+    callCell: {emitBudget: 8, nestedCallBudget: 1},
+    deadlineMs: clockMs + 10000,
+    exportName: 'run',
+    invocationArgumentsJson: '{"k":1}',
+    invocationBindingName: 'op-a',
+    invocationId: 'root-f1#slot-1',
+    invocationServiceId: 'svc-a',
+    securityContext: SECURITY_CONTEXT,
+  };
+  await assert.rejects(
+    () => bridge.invoke({argumentsJson: '{"k":1}', invocation: shard1, name: 'op-a'}),
+    (err) => err.code === HOST_CALL_ERROR_CODE.RECURSION_REFUSED,
+  );
+  // Legitimate call with budget=1 succeeds after refused cycle AND uses tighter child deadline!
+  assert.equal(
+    await bridge.invoke({
+      argumentsJson: '{"k":2}',
+      deadlineMs: clockMs + 1000,
+      invocation: shard1,
+      name: 'op-b',
+    }),
+    '{"ok":true}',
+  );
+
+  // F5: advance clock past child deadline (11000) while parent deadline (20000) is still live!
+  clockMs = 12000;
+  await assert.rejects(
+    () => bridge.invoke({
+      argumentsJson: '{"k":3}',
+      invocation: {
+        ...shard1,
+        deadlineMs: clockMs + 5000,
+        invocationId: 'root-other#slot-1',
+      },
+      name: 'op-b',
+    }),
+    (err) => err.code === HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE && err.retryable,
+    'parent state was NOT evicted early by tighter child deadline',
+  );
+
+  // F1: completeInvocation('root-f1#slot-1') closes exact shard state & frees capacity!
+  const usage = bridge.completeInvocation('root-f1#slot-1');
+  assert.equal(usage.consumedCalls, 1);
+  assert.equal(
+    await bridge.invoke({
+      argumentsJson: '{"k":3}',
+      invocation: {
+        ...shard1,
+        deadlineMs: clockMs + 5000,
+        invocationId: 'root-other#slot-1',
+      },
+      name: 'op-b',
+    }),
+    '{"ok":true}',
+  );
+  bridge.completeInvocation('root-other#slot-1');
+});
+
+test('5b F2: ServiceRuntimeLifecycle preserves delegationUsage on failure and ' +
+  'unverified failures never refund carved calls', async () => {
+  // Real ServiceRuntimeLifecycle wrapping driver failure carrying delegationUsage
+  const driverErr = new Error('guest trapped after 2 calls');
+  driverErr.delegationUsage = Object.freeze({
+    consumedCalls: 2,
+    consumedPartialBytes: 120,
+  });
+  const {lifecycle, replicaHandle} = createFailingWasmLifecycle(driverErr);
+  const route = Object.freeze({
+    bindingVersionId: 'bv-1', name: 'op-a', nodeId: 'node-1',
+    replicaId: 'rep-1', serviceId: 'svc-1', statement: 'SELECT id FROM items',
+    targetNodeId: 'node-1', tenantId: SECURITY_CONTEXT.tenantId,
+  });
+  const handler = {
+    callBindingRouteResolver: {assertSelectedRoute: () => route},
+    localReplicas: new Map([['rep-1', {
+      entityId: 'svc-1',
+      replicaHandle,
+      status: ReplicaStatus.ACTIVE,
+    }]]),
+    nodeId: 'node-1',
+    serviceRuntimeLifecycle: lifecycle,
+  };
+  const failAnswer = await handleCallCellInvocation(handler, {
+    metadata: {roles: SECURITY_CONTEXT.roles},
+    payload: {
+      batch: [],
+      call: {arguments: '{}', name: 'op-a'},
+      invocation: {
+        callCell: {emitBudget: 4, nestedCallBudget: 3},
+        deadlineMs: Date.now() + 5000,
+        exportName: 'run',
+        id: 'call-f2-wrap#slot-1',
+        intentDigest: 'digest-f2',
+      },
+      route,
+    },
+    principal: SECURITY_CONTEXT.principal,
+    tenantId: SECURITY_CONTEXT.tenantId,
+  });
+  assert.equal(failAnswer.processed, false);
+  assert.deepEqual(failAnswer.delegationUsage, {
+    consumedCalls: 2,
+    consumedPartialBytes: 120,
+  });
+
+  // Unverified ambiguous failure (no delegationUsage) must NOT refund carved calls;
+  // proven pre-execution refusal DOES refund.
+  let failMode = 'ambiguous';
+  const bridge = createRequestCellCallBridge({
+    callCellInvoker: {
+      invoke: async () => {
+        if (failMode === 'ambiguous') {
+          throw createCallRoutingFailure(
+            CALL_CELL_ROUTE_ERROR_CODE.HANDLER_FAILED,
+            'timeout without usage report',
+            {classification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS, invoked: true},
+          );
+        }
+        if (failMode === 'preexec') {
+          throw createCallRoutingFailure(
+            CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+            'never dispatched',
+            {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+          );
+        }
+        return '{"ok":true}';
+      },
+    },
+    maxConcurrentCalls: 1,
+    maxFanOutConcurrency: 1,
+    maxNestedCalls: 3,
+    runtimeAccessPolicyOwner: {
+      getOutboundCallPolicy: async () => Object.freeze({
+        calls: Object.freeze(['op-b']),
+        status: 'resolved',
+      }),
+    },
+  });
+  const rootInv = {
+    deadlineMs: Date.now() + 5000,
+    invocationId: 'req-f2-unverified',
+    invocationServiceId: 'svc-req',
+    securityContext: SECURITY_CONTEXT,
+  };
+  // Call 1: spends 1 + carves 2 -> fails ambiguously without usage -> ALL 3 consumed (0 refund!)
+  await assert.rejects(() => bridge.invoke({
+    argumentsJson: '{"n":1}', invocation: rootInv, name: 'op-b',
+  }));
+  await assert.rejects(
+    () => bridge.invoke({argumentsJson: '{"n":2}', invocation: rootInv, name: 'op-b'}),
+    (err) => err.code === HOST_CALL_ERROR_CODE.RECURSION_REFUSED,
+    'unverified ambiguous failure never refunds carved calls',
+  );
+  bridge.completeInvocation('req-f2-unverified');
+
+  // Proven pre-execution failure DOES refund carved calls (2 left of 3)
+  failMode = 'preexec';
+  const preInv = {...rootInv, invocationId: 'req-f2-preexec'};
+  await assert.rejects(() => bridge.invoke({
+    argumentsJson: '{"n":1}', invocation: preInv, name: 'op-b',
+  }));
+  failMode = 'ok';
+  assert.equal(
+    await bridge.invoke({argumentsJson: '{"n":2}', invocation: preInv, name: 'op-b'}),
+    '{"ok":true}',
+  );
+  bridge.completeInvocation('req-f2-preexec');
+});
+
+test('5c F3 & F4 & F8: mixed local+remote 2-shard child uses one canonical path, ' +
+  'byte overage is not clamped, paged shard shrinks budget per page, and root ' +
+  'multi-shard CALL conserves nestedCallBudget', async () => {
+  // F3a: Mixed local (Node A) + remote (Node B) 2-shard child op-b
+  const seenSlices = [];
+  const leafCount = {n: 0};
+  const mixedCluster = createTwoNodeCluster({
+    mixedOpBShards: true,
+    nodeABridgeOptions: {maxFanOutConcurrency: 4, maxNestedCalls: 5, maxNestedDepth: 3},
+    nodeBBridgeOptions: {maxFanOutConcurrency: 16, maxNestedCalls: 100, maxNestedDepth: 10},
+    onExecuteOnNode: async ({bridge, invocation, nodeId}) => {
+      if (invocation.invocationBindingName === 'op-b') {
+        seenSlices.push({
+          budget: invocation.callCell.nestedCallBudget,
+          nodeId,
+        });
+        for (let i = 0; i < 4; i += 1) {
+          try {
+            await bridge.invoke({
+              argumentsJson: JSON.stringify({from: nodeId, i}),
+              invocation,
+              name: 'op-c',
+            });
+          } catch {
+            // Budget refusal expected once slice exhausted
+          }
+        }
+        return {
+          partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${nodeId}`, partial: '1'}],
+          result: '{"b":true}',
+        };
+      }
+      leafCount.n += 1;
+      return {
+        partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}c`, partial: '1'}],
+        result: '{"c":true}',
+      };
+    },
+  });
+  await mixedCluster.nodeA.bridge.invoke({
+    argumentsJson: '{}',
+    invocation: {
+      callCell: {emitBudget: 16, nestedCallBudget: 5},
+      deadlineMs: Date.now() + 10000,
+      exportName: 'run',
+      invocationArgumentsJson: '{}',
+      invocationBindingName: 'op-a',
+      invocationId: 'root-mixed-1#slot-1',
+      invocationServiceId: 'svc-A',
+      securityContext: SECURITY_CONTEXT,
+    },
+    name: 'op-b',
+  });
+  assert.equal(seenSlices.length, 2);
+  assert.ok(seenSlices.some((s) => s.nodeId === 'node-A'), 'shard 0 ran locally on Node A');
+  assert.ok(seenSlices.some((s) => s.nodeId === 'node-B'), 'shard 1 ran remotely on Node B');
+  assert.ok(1 + leafCount.n <= 5,
+    `mixed local+remote total calls (${1 + leafCount.n}) strictly <= root budget 5`);
+  mixedCluster.nodeA.bridge.completeInvocation('root-mixed-1#slot-1');
+
+  // F3b: Byte overage is NOT concealed by Math.min clamping in releaseFromShard
+  const pool = createShardDelegationPool({
+    delegated: true, maxConcurrentChildren: 2, nestedCallBudget: 4, remainingPartialBytes: 100,
+  }, 2);
+  const l1 = pool.acquireForShard({emitBudget: 8, nestedCallBudget: 16});
+  pool.releaseFromShard(
+    l1, {consumedCalls: 1, consumedPartialBytes: 90}, {hasAuthoritativeUsage: true},
+  );
+  const l2 = pool.acquireForShard({emitBudget: 8, nestedCallBudget: 16});
+  assert.equal(l2.shardBytes, 10, 'overage of 40 bytes on shard 1 deducts from shard 2 remaining');
+  assert.equal(pool.getTotalUsage().consumedPartialBytes, 90);
+
+  // F4: Paged shard shrinks callCell across page turns & accumulates usage
+  const pageCallBudgets = [];
+  const pagedFixture = makeInvokerFixture({
+    pagedExecution: true,
+    adapterInvoke: async (req) => {
+      if (req.exportName === 'reduce') {
+        return {componentResult: '{"pages":2}', replicaId: 'rep-1'};
+      }
+      pageCallBudgets.push(req.callCell.nestedCallBudget);
+      const isPage0 = req.pageRequest.pageIndex === 0;
+      return {
+        componentResult: JSON.stringify({
+          __lagrangePagedOutcome: isPage0 ? 'stepped' : 'finished',
+          stateJson: JSON.stringify({step: req.pageRequest.pageIndex}),
+        }),
+        delegationUsage: {consumedCalls: isPage0 ? 2 : 1, consumedPartialBytes: 10},
+        pageMeta: {
+          hasMore: isPage0,
+          inputDigest: 'd1',
+          keyColumns: ['id'],
+          nextCursor: buildKeysetPageCursor({
+            keyColumns: ['id'],
+            lastKeyTuple: [isPage0 ? 1 : 2],
+            pageIndex: isPage0 ? 0 : 1,
+            readViewId: 'rv-1',
+          }),
+          pageBytes: 16,
+          readViewId: 'rv-1',
+          rowCount: 1,
+        },
+        partials: isPage0 ? [] : [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}p`, partial: '2'}],
+        replicaId: 'rep-1',
+      };
+    },
+  });
+  await pagedFixture.invoker.invoke({
+    argumentsJson: '{}',
+    callCellDelegation: {
+      ancestorSignatures: [], delegated: true, maxConcurrentChildren: 2,
+      maxNestedDepth: 3, nestedCallBudget: 3, remainingPartialBytes: 100,
+    },
+    name: 'op-paged',
+    pagedExecution: true,
+    securityContext: SECURITY_CONTEXT,
+  });
+  assert.deepEqual(pageCallBudgets, [3, 1],
+    'page 1 receives shrunk budget (3 - 2 = 1), never full 3 again');
+
+  // F8: Direct root CALL BINDING with 2 shards conserves nestedCallBudget across shards
+  const rootFixture = makeInvokerFixture({
+    nestedCallBudget: 4,
+    shards: [{partitionId: 'p1'}, {partitionId: 'p2'}],
+  });
+  await rootFixture.invoker.invoke({
+    argumentsJson: '{}', name: 'op-root', securityContext: SECURITY_CONTEXT,
+  });
+  const rootRunBudgets = rootFixture.dispatched
+    .filter((r) => r.exportName === 'run')
+    .map((r) => r.callCell.nestedCallBudget);
+  assert.deepEqual(rootRunBudgets, [2, 2],
+    'root 2-shard CALL conserves nestedCallBudget (2 + 2 = 4)');
+});
+
+test('5d F6 & F9 & F10: post-entry preserveReplicaState stays invoked=true, ' +
+  'real StatementAdapter refuses attempt-2 retry after shard 1 ran, bare ' +
+  'controller.abort() normalizes to DEADLINE_EXHAUSTED, and emitBuffer ' +
+  'never leaks on beforeComponentInvoke throw', async () => {
+  // F6a: Post-entry CallCellRoutingError with preserveReplicaState=true stays invoked=true
+  const route = Object.freeze({
+    bindingVersionId: 'bv-1', name: 'op-a', nodeId: 'node-1',
+    replicaId: 'rep-1', serviceId: 'svc-1', statement: 'SELECT id FROM items',
+    targetNodeId: 'node-1', tenantId: SECURITY_CONTEXT.tenantId,
+  });
+  const postEntryHandler = {
+    callBindingRouteResolver: {assertSelectedRoute: () => route},
+    localReplicas: new Map([['rep-1', {
+      entityId: 'svc-1', replicaHandle: {serviceId: 'svc-1'}, status: ReplicaStatus.ACTIVE,
+    }]]),
+    nodeId: 'node-1',
+    serviceRuntimeLifecycle: {
+      health: async () => ({status: HEALTH_STATUS.HEALTHY}),
+      invoke: async (_h, inv) => {
+        inv.assertCurrentTarget(); // succeeds -> component entry began!
+        throw new CallCellRoutingError(
+          CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+          'post-entry slot fault',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE, preserveReplicaState: true},
+        );
+      },
+    },
+  };
+  const postEntryAnswer = await handleCallCellInvocation(postEntryHandler, {
+    metadata: {roles: SECURITY_CONTEXT.roles},
+    payload: {
+      batch: [], call: {arguments: '{}', name: 'op-a'},
+      invocation: {
+        callCell: {emitBudget: 4, nestedCallBudget: 1},
+        deadlineMs: Date.now() + 5000, exportName: 'run',
+        id: 'call-f6-post#slot-1', intentDigest: 'd-f6',
+      },
+      route,
+    },
+    principal: SECURITY_CONTEXT.principal, tenantId: SECURITY_CONTEXT.tenantId,
+  });
+  assert.equal(postEntryAnswer.invocationOutcome.invoked, true,
+    'post-entry preserveReplicaState fault must NOT be misclassified as invoked=false');
+
+  // F6b: Real CallCellStatementAdapter(maxAttempts: 3) inside CallCellInvoker must NOT
+  // attempt-2 retry shard 2 once shard 1 has started!
+  let shard2Dispatches = 0;
+  const realAdapter = new CallCellStatementAdapter({
+    maxAttempts: 3,
+    routeResolver: {resolve: () => route},
+    serviceDispatcher: {
+      dispatch: async (envelope) => {
+        if (envelope.payload.partitionId === 'p1') {
+          return {
+            answer: {
+              componentResult: '{"ok":true}', handlerProcessed: true,
+              partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}k`, partial: '1'}],
+              processed: true, replicaId: 'rep-1',
+            },
+          };
+        }
+        shard2Dispatches += 1;
+        return {
+          answer: {
+            handlerProcessed: true,
+            invocationOutcome: {
+              classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+              code: CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+              invoked: false, message: 'p2 down',
+            },
+            processed: false,
+          },
+        };
+      },
+    },
+  });
+  const realAdapterFixture = makeInvokerFixture({
+    maxConcurrentShardRuns: 1,
+    shards: [{partitionId: 'p1'}, {partitionId: 'p2'}],
+    statementAdapter: realAdapter,
+  });
+  await assert.rejects(() => realAdapterFixture.invoker.invoke({
+    argumentsJson: '{}', name: 'op-a', securityContext: SECURITY_CONTEXT,
+  }));
+  assert.equal(shard2Dispatches, 1,
+    'real CallCellStatementAdapter performs 0 retries once shard 1 started');
+
+  // F9: Bare controller.abort() (DOMException AbortError) -> typed CallCellRoutingError
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    () => realAdapter.invoke({
+      argumentsJson: '{}', batch: [], name: 'op-a',
+      securityContext: SECURITY_CONTEXT, signal: preAborted.signal,
+    }),
+    (err) => {
+      assert.ok(err instanceof CallCellRoutingError);
+      assert.equal(err.code, CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED);
+      assert.equal(err.invoked, false);
+      assert.equal(err.classification, CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL);
+      return true;
+    },
+  );
+  const inFlightAbort = new AbortController();
+  const pendingAdapter = new CallCellStatementAdapter({
+    routeResolver: {resolve: () => route},
+    serviceDispatcher: {
+      dispatch: (_env, ctx) => new Promise((_res, rej) => {
+        ctx.signal.addEventListener('abort', () => rej(ctx.signal.reason), {once: true});
+      }),
+    },
+  });
+  const inFlightP = pendingAdapter.invoke({
+    argumentsJson: '{}', batch: [], name: 'op-a',
+    securityContext: SECURITY_CONTEXT, signal: inFlightAbort.signal,
+  });
+  inFlightAbort.abort();
+  await assert.rejects(
+    () => inFlightP,
+    (err) => {
+      assert.ok(err instanceof CallCellRoutingError);
+      assert.equal(err.code, CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED);
+      assert.equal(err.invoked, true);
+      assert.equal(err.classification, CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS);
+      return true;
+    },
+  );
+
+  // F10: WasiComponentCellRuntime.invokeComponent releases emitBuffer on beforeComponentInvoke throw
+  const runtime = new WasiComponentCellRuntime();
+  const fakeState = {
+    cell: {budgets: {context_bytes: 65536, cpu_time_ms: 1000}},
+    emitBuffer: new SharedArrayBuffer(65536 + 8),
+    worker: {cpuUsage: async () => ({system: 0, user: 0})},
+  };
+  await assert.rejects(
+    () => runtime.invokeComponent(
+      fakeState, [], [],
+      {configuredBudgetMs: 1000, deadlineMs: Date.now() + 1000},
+      {
+        beforeComponentInvoke: () => {
+          throw createCallRoutingFailure(
+            CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE, 'moved before enter',
+            {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE, preserveReplicaState: true},
+          );
+        },
+        callContext: {emitBudget: 4, nestedCallBudget: 0, onCallBounded: false},
+      },
+    ),
+    (err) => err.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+  );
+  assert.equal(
+    runtime.getRuntimePressureTelemetry().activeEmitBufferBytes,
+    0,
+    'emitBuffer released immediately when beforeComponentInvoke throws',
+  );
 });

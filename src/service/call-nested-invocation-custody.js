@@ -261,7 +261,7 @@ function assertNoNestedCycleOrDuplicate(
   createFailure,
 ) {
   if (!lineage.isCallMode) {
-    return;
+    return null;
   }
   ensureParentAncestorSeeded(rootState, invocation, lineage);
   const targetSignature = buildCallTargetSignature(
@@ -276,6 +276,19 @@ function assertNoNestedCycleOrDuplicate(
       )) {
     throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
   }
+  const slotBranches = rootState.branchesByParentSlot.get(
+    lineage.parentInvocationId,
+  );
+  if (slotBranches && slotBranches.has(targetSignature)) {
+    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
+  }
+  return targetSignature;
+}
+
+function recordSlotBranchSignature(rootState, lineage, targetSignature) {
+  if (!lineage.isCallMode || !targetSignature) {
+    return;
+  }
   let slotBranches = rootState.branchesByParentSlot.get(
     lineage.parentInvocationId,
   );
@@ -285,9 +298,6 @@ function assertNoNestedCycleOrDuplicate(
       lineage.parentInvocationId,
       slotBranches,
     );
-  }
-  if (slotBranches.has(targetSignature)) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
   }
   slotBranches.add(targetSignature);
 }
@@ -306,18 +316,6 @@ function registerChildAncestorLink(
     parentBaseInvocationId: lineage.parentBaseInvocationId,
     selfSignature: buildCallTargetSignature(targetBindingName, argumentsJson),
   });
-}
-
-function assertSharedPartialByteBudget(
-  rootState,
-  maxTotalPartialBytes,
-  createFailure,
-) {
-  if (Number.isSafeInteger(maxTotalPartialBytes) &&
-      maxTotalPartialBytes > 0 &&
-      rootState.totalEmittedPartialBytes >= maxTotalPartialBytes) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
-  }
 }
 
 const EMPTY_FROZEN_LIST = Object.freeze([]);
@@ -497,7 +495,6 @@ export {
   DEFAULT_MAX_NESTED_DEPTH,
   assertCallModeOriginAndDepth,
   assertNoNestedCycleOrDuplicate,
-  assertSharedPartialByteBudget,
   buildEnrichedBranchTraceRecord,
   buildOutcomeBranchTrace,
   collectDelegatedAncestorSignatures,
@@ -506,6 +503,7 @@ export {
   mapCallHandlerNonRoutingErrorCode,
   readInvokerExecutionCustody,
   recordInvokerExecutionCustody,
+  recordSlotBranchSignature,
   registerChildAncestorLink,
   resolveBridgeInvocationLineage,
 };

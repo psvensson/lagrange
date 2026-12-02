@@ -94,6 +94,24 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
     };
   }
 
+  function wrapInvokeOrchestrationError(
+    error, operation, runtimeKind, serviceId,
+  ) {
+    if (error instanceof LifecycleOrchestrationError) return error;
+    if (error instanceof RequestCellRoutingError) return error;
+    const orchestrationError = new LifecycleOrchestrationError(
+      operation,
+      runtimeKind,
+      serviceId,
+      error.message,
+      {cause: error},
+    );
+    if (error?.delegationUsage !== undefined) {
+      orchestrationError.delegationUsage = error.delegationUsage;
+    }
+    return orchestrationError;
+  }
+
   class ServiceRuntimeLifecycleOperationMethods {
   /**
    * Shut down every registered driver that owns teardown.
@@ -683,14 +701,8 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
             {error_message: error.message},
           );
         }
-        if (error instanceof LifecycleOrchestrationError) throw error;
-        if (error instanceof RequestCellRoutingError) throw error;
-        throw new LifecycleOrchestrationError(
-          operation,
-          runtimeKind,
-          serviceId,
-          error.message,
-          {cause: error},
+        throw wrapInvokeOrchestrationError(
+          error, operation, runtimeKind, serviceId,
         );
       }
     }

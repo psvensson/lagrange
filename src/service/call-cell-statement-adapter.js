@@ -258,19 +258,36 @@ function resolveAbsoluteDeadlineMs(deadlineMs, defaultWindowMs, nowMs) {
   return deadlineMs;
 }
 
+function normalizeAbortReason(reason, activeRequest) {
+  if (reason instanceof CallCellRoutingError) {
+    return reason;
+  }
+  const invoked = activeRequest.dispatchStarted === true;
+  const message = reason instanceof Error && reason.message ?
+    reason.message :
+    CALL_STATEMENT_ADAPTER_MESSAGE.DEADLINE_EXPIRED;
+  return createCallRoutingFailure(
+    CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+    message,
+    {
+      cause: reason instanceof Error ? reason : undefined,
+      classification: invoked ?
+        CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS :
+        CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+      invoked,
+    },
+  );
+}
+
 function linkCallerSignal(signal, activeRequest) {
   if (!(signal instanceof globalThis.AbortSignal)) {
     return () => {};
   }
   const abortActive = () => {
     if (activeRequest.abortController.signal.aborted) return;
-    const reason = signal.reason instanceof Error ?
-      signal.reason :
-      createCallRoutingFailure(
-        CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
-        CALL_STATEMENT_ADAPTER_MESSAGE.DEADLINE_EXPIRED,
-      );
-    activeRequest.abortController.abort(reason);
+    activeRequest.abortController.abort(
+      normalizeAbortReason(signal.reason, activeRequest),
+    );
   };
   if (signal.aborted) {
     abortActive();
@@ -342,6 +359,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
     batch,
     partials,
     callCell,
+    canRetry,
     parameters,
     parametersDigest,
     pageRequest,
@@ -378,7 +396,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
         canRetry: (failure) => !(
           Boolean(partitionFence) &&
           failure.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE
-        ),
+        ) && (canRetry ? canRetry(failure) === true : true),
         signal: activeRequest.abortController.signal,
       };
       return await this._attemptOwner.run(async (attempt) => {

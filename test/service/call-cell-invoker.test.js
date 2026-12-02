@@ -341,16 +341,22 @@ test('the wire carries the configured call-context budgets to run and reduce',
       ...collaborators.calls.runRequests,
       ...collaborators.calls.reduceRequests,
     ]) {
-      t.same(
-        request.callCell,
-        {
-          batchRowBound: BATCH_ROW_BOUND,
-          emitBudget: EMIT_BUDGET,
-          nestedCallBudget: NESTED_CALL_BUDGET,
-        },
-        `${request.exportName} request threads the bounded budgets`,
-      );
+      t.equal(request.callCell.batchRowBound, BATCH_ROW_BOUND,
+        `${request.exportName} request threads batchRowBound`);
+      t.equal(request.callCell.emitBudget, EMIT_BUDGET,
+        `${request.exportName} request threads emitBudget`);
     }
+    const runNestedTotal = collaborators.calls.runRequests.reduce(
+      (sum, req) => sum + req.callCell.nestedCallBudget,
+      0,
+    );
+    t.equal(runNestedTotal, NESTED_CALL_BUDGET,
+      'multi-shard root run conserves nestedCallBudget across shards');
+    t.equal(
+      collaborators.calls.reduceRequests[0].callCell.nestedCallBudget,
+      NESTED_CALL_BUDGET,
+      'reduce request carries configured nestedCallBudget',
+    );
     t.same(
       collaborators.calls.reduceRequests[0].partials,
       [['u2', '9'], ['u1', '7']],

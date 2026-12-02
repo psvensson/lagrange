@@ -2,13 +2,15 @@
  * Bounded multi-node delegation reservation conservation contract for nested
  * Call Cell invocations.
  *
- * Enforces strict conservation across physical node hops with zero central
- * per-child mutation:
+ * Enforces strict conservation across physical node hops and multi-shard plans
+ * with zero central per-child mutation:
  *   - call budget: k + sum(carved_i) <= remainingCalls
  *   - partial bytes: sum(carvedBytes_i) <= remainingPartialBytes
  *   - concurrency slots: k + sum(carvedConcurrency_i) <= remainingConcurrency
  *   - ancestor signatures: immutable canonical chain for cross-node cycle refusal
- *   - usage reclamation: unused carved calls/bytes return to the parent on settle
+ *   - usage reclamation: unused carved calls/bytes return ONLY when
+ *     authoritative usage is reported or non-execution is proven; unverified
+ *     failures never refund carved budget.
  */
 
 const CALL_DELEGATION_USAGE_ZERO = Object.freeze({
@@ -29,7 +31,9 @@ function normalizeAncestorSignatures(raw) {
   if (!Array.isArray(raw) || raw.length === 0) {
     return EMPTY_ANCESTOR_SIGNATURES;
   }
-  const filtered = raw.filter((entry) => typeof entry === 'string' && entry.length > 0);
+  const filtered = raw.filter(
+    (entry) => typeof entry === 'string' && entry.length > 0,
+  );
   return Object.freeze(filtered);
 }
 
@@ -42,28 +46,63 @@ function normalizeDelegationUsage(raw) {
   return Object.freeze({consumedCalls, consumedPartialBytes});
 }
 
-function normalizeCallDelegation(raw) {
-  if (!raw || typeof raw !== 'object' || raw.delegated !== true) {
-    return null;
-  }
+function readStringOrNull(value) {
+  return typeof value === 'string' ? value : null;
+}
+
+function collectWireLimitFields(raw) {
+  const fields = {};
   const nestedCallBudget = nonNegativeSafeInt(raw.nestedCallBudget);
   const maxNestedDepth = positiveSafeInt(raw.maxNestedDepth);
   const maxConcurrentChildren = nonNegativeSafeInt(raw.maxConcurrentChildren);
   const remainingPartialBytes = nonNegativeSafeInt(raw.remainingPartialBytes);
+  if (nestedCallBudget !== null) fields.nestedCallBudget = nestedCallBudget;
+  if (maxNestedDepth !== null) fields.maxNestedDepth = maxNestedDepth;
+  if (maxConcurrentChildren !== null) {
+    fields.maxConcurrentChildren = maxConcurrentChildren;
+  }
+  if (remainingPartialBytes !== null) {
+    fields.remainingPartialBytes = remainingPartialBytes;
+  }
+  return fields;
+}
+
+function extractWireCallBudgetLimits(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const limitFields = collectWireLimitFields(raw);
+  const delegated = raw.delegated === true;
+  if (!delegated && Object.keys(limitFields).length === 0) {
+    return null;
+  }
   return Object.freeze({
     ancestorSignatures: normalizeAncestorSignatures(raw.ancestorSignatures),
-    delegated: true,
+    delegated,
+    ...limitFields,
+    parentNodeId: readStringOrNull(raw.parentNodeId),
+    parentPartitionId: readStringOrNull(raw.parentPartitionId),
+    parentReplicaId: readStringOrNull(raw.parentReplicaId),
+    rootInvocationId: readStringOrNull(raw.rootInvocationId),
+  });
+}
+
+function buildRootCallDelegation(callCellBudgets) {
+  const nestedCallBudget = nonNegativeSafeInt(callCellBudgets?.nestedCallBudget);
+  const maxConcurrentChildren = nonNegativeSafeInt(
+    callCellBudgets?.maxConcurrentChildren,
+  );
+  const remainingPartialBytes = nonNegativeSafeInt(
+    callCellBudgets?.remainingPartialBytes,
+  );
+  const maxNestedDepth = positiveSafeInt(callCellBudgets?.maxNestedDepth);
+  return Object.freeze({
+    ancestorSignatures: EMPTY_ANCESTOR_SIGNATURES,
+    delegated: false,
     ...(maxConcurrentChildren !== null ? {maxConcurrentChildren} : {}),
     ...(maxNestedDepth !== null ? {maxNestedDepth} : {}),
     ...(nestedCallBudget !== null ? {nestedCallBudget} : {}),
-    parentNodeId: typeof raw.parentNodeId === 'string' ? raw.parentNodeId : null,
-    parentPartitionId:
-      typeof raw.parentPartitionId === 'string' ? raw.parentPartitionId : null,
-    parentReplicaId:
-      typeof raw.parentReplicaId === 'string' ? raw.parentReplicaId : null,
     ...(remainingPartialBytes !== null ? {remainingPartialBytes} : {}),
-    rootInvocationId:
-      typeof raw.rootInvocationId === 'string' ? raw.rootInvocationId : null,
   });
 }
 
@@ -170,34 +209,38 @@ function buildWireCallDelegation({
   });
 }
 
-function mergeDispatchedCallCell(baseBudgets, delegation) {
-  if (!delegation) {
+function assignDefinedSliceLimits(target, slice) {
+  if (slice.maxConcurrentChildren !== undefined) {
+    target.maxConcurrentChildren = slice.maxConcurrentChildren;
+  }
+  if (slice.maxNestedDepth !== undefined) {
+    target.maxNestedDepth = slice.maxNestedDepth;
+  }
+  if (slice.remainingPartialBytes !== undefined) {
+    target.remainingPartialBytes = slice.remainingPartialBytes;
+  }
+}
+
+function mergeDispatchedCallCell(baseBudgets, slice) {
+  if (!slice) {
     return baseBudgets;
   }
   const baseNested = nonNegativeSafeInt(baseBudgets?.nestedCallBudget) ?? 0;
-  const delegatedNested = nonNegativeSafeInt(delegation.nestedCallBudget);
-  const effectiveNested = delegatedNested !== null ?
-    Math.min(baseNested, delegatedNested) :
+  const sliceNested = nonNegativeSafeInt(slice.nestedCallBudget);
+  const effectiveNested = sliceNested !== null ?
+    Math.min(baseNested, sliceNested) :
     baseNested;
-  return Object.freeze({
-    ...baseBudgets,
-    ancestorSignatures: delegation.ancestorSignatures,
-    delegated: true,
-    ...(delegation.maxConcurrentChildren !== undefined ?
-      {maxConcurrentChildren: delegation.maxConcurrentChildren} :
-      {}),
-    ...(delegation.maxNestedDepth !== undefined ?
-      {maxNestedDepth: delegation.maxNestedDepth} :
-      {}),
-    nestedCallBudget: effectiveNested,
-    parentNodeId: delegation.parentNodeId ?? null,
-    parentPartitionId: delegation.parentPartitionId ?? null,
-    parentReplicaId: delegation.parentReplicaId ?? null,
-    ...(delegation.remainingPartialBytes !== undefined ?
-      {remainingPartialBytes: delegation.remainingPartialBytes} :
-      {}),
-    rootInvocationId: delegation.rootInvocationId ?? null,
-  });
+  const merged = {...baseBudgets, nestedCallBudget: effectiveNested};
+  assignDefinedSliceLimits(merged, slice);
+  if (slice.delegated === true) {
+    merged.ancestorSignatures = slice.ancestorSignatures;
+    merged.delegated = true;
+    merged.parentNodeId = slice.parentNodeId ?? null;
+    merged.parentPartitionId = slice.parentPartitionId ?? null;
+    merged.parentReplicaId = slice.parentReplicaId ?? null;
+    merged.rootInvocationId = slice.rootInvocationId ?? null;
+  }
+  return Object.freeze(merged);
 }
 
 function carveShardShare(remaining, divisor) {
@@ -206,39 +249,56 @@ function carveShardShare(remaining, divisor) {
   return Math.ceil(remaining / divisor);
 }
 
-function createShardDelegationPool(rawDelegation, shardCount, maxConcurrent) {
-  const delegation = normalizeCallDelegation(rawDelegation);
+function resolveShardSliceUsage(lease, rawUsage, outcome) {
+  if (outcome.hasAuthoritativeUsage) {
+    return normalizeDelegationUsage(rawUsage);
+  }
+  if (outcome.executionProvenAbsent) {
+    return CALL_DELEGATION_USAGE_ZERO;
+  }
+  return Object.freeze({
+    consumedCalls: lease.shardCalls,
+    consumedPartialBytes: lease.shardBytes !== undefined ? lease.shardBytes : 0,
+  });
+}
+
+function createShardDelegationPool(rawDelegation, shardCount) {
+  const delegation = extractWireCallBudgetLimits(rawDelegation);
   if (!delegation) {
     return null;
   }
+  const hasConcurrencyCap = delegation.maxConcurrentChildren !== undefined;
   const state = {
     consumedCalls: 0,
     consumedPartialBytes: 0,
     remainingBytes: delegation.remainingPartialBytes,
     remainingCalls: delegation.nestedCallBudget ?? 0,
-    remainingConcurrency: delegation.maxConcurrentChildren ?? 0,
-    remainingShards: Math.max(1, shardCount),
+    remainingConcurrency: hasConcurrencyCap ?
+      delegation.maxConcurrentChildren :
+      undefined,
+    unadmittedShards: Math.max(1, shardCount),
   };
-  const maxParallel = Math.max(1, maxConcurrent);
 
   function acquireForShard(baseCallCell) {
-    const divisor = Math.min(state.remainingShards, maxParallel);
+    const divisor = Math.max(1, state.unadmittedShards);
+    state.unadmittedShards = Math.max(0, state.unadmittedShards - 1);
     const shardCalls = carveShardShare(state.remainingCalls, divisor);
-    const shardConcurrency = Math.min(
-      shardCalls,
-      carveShardShare(state.remainingConcurrency, divisor),
-    );
+    const shardConcurrency = hasConcurrencyCap ?
+      Math.min(shardCalls, carveShardShare(state.remainingConcurrency, divisor)) :
+      undefined;
     const shardBytes = state.remainingBytes !== undefined ?
       carveShardShare(state.remainingBytes, divisor) :
       undefined;
     state.remainingCalls -= shardCalls;
-    state.remainingConcurrency -= shardConcurrency;
+    if (hasConcurrencyCap) {
+      state.remainingConcurrency -= shardConcurrency;
+    }
     if (shardBytes !== undefined) {
       state.remainingBytes -= shardBytes;
     }
     const slice = Object.freeze({
       ...delegation,
-      maxConcurrentChildren: shardConcurrency,
+      ...(hasConcurrencyCap ? {maxConcurrentChildren: shardConcurrency} : {}),
       nestedCallBudget: shardCalls,
       ...(shardBytes !== undefined ? {remainingPartialBytes: shardBytes} : {}),
     });
@@ -247,22 +307,27 @@ function createShardDelegationPool(rawDelegation, shardCount, maxConcurrent) {
       shardBytes,
       shardCalls,
       shardConcurrency,
+      slice,
     };
   }
 
-  function releaseFromShard(lease, rawUsage) {
+  function releaseFromShard(lease, rawUsage, outcome = {}) {
     if (!lease) return;
-    const usage = normalizeDelegationUsage(rawUsage);
-    const billedCalls = Math.min(lease.shardCalls, usage.consumedCalls);
-    state.consumedCalls += billedCalls;
-    state.remainingCalls += lease.shardCalls - billedCalls;
-    state.remainingConcurrency += lease.shardConcurrency;
+    const usage = resolveShardSliceUsage(lease, rawUsage, outcome);
+    state.consumedCalls += usage.consumedCalls;
+    state.remainingCalls = Math.max(
+      0, state.remainingCalls + lease.shardCalls - usage.consumedCalls,
+    );
+    if (hasConcurrencyCap) {
+      state.remainingConcurrency += lease.shardConcurrency;
+    }
     state.consumedPartialBytes += usage.consumedPartialBytes;
     if (lease.shardBytes !== undefined) {
-      const billedBytes = Math.min(lease.shardBytes, usage.consumedPartialBytes);
-      state.remainingBytes += lease.shardBytes - billedBytes;
+      state.remainingBytes = Math.max(
+        0,
+        state.remainingBytes + lease.shardBytes - usage.consumedPartialBytes,
+      );
     }
-    state.remainingShards = Math.max(1, state.remainingShards - 1);
   }
 
   function getTotalUsage() {
@@ -279,25 +344,130 @@ function createShardDelegationPool(rawDelegation, shardCount, maxConcurrent) {
   });
 }
 
+function buildPageCallCell(baseCallCell, lease, consumedCalls, consumedBytes) {
+  if (!lease) {
+    return baseCallCell;
+  }
+  const remainingCalls = Math.max(0, lease.shardCalls - consumedCalls);
+  const remainingBytes = lease.shardBytes !== undefined ?
+    Math.max(0, lease.shardBytes - consumedBytes) :
+    undefined;
+  const remainingConcurrency = lease.shardConcurrency !== undefined ?
+    Math.min(remainingCalls, lease.shardConcurrency) :
+    undefined;
+  const pageSlice = Object.freeze({
+    ...lease.slice,
+    ...(remainingConcurrency !== undefined ?
+      {maxConcurrentChildren: remainingConcurrency} :
+      {}),
+    nestedCallBudget: remainingCalls,
+    ...(remainingBytes !== undefined ?
+      {remainingPartialBytes: remainingBytes} :
+      {}),
+  });
+  return mergeDispatchedCallCell(baseCallCell, pageSlice);
+}
+
 function resolveDelegatedShardLimit(rawDelegation, configuredLimit) {
-  const delegation = normalizeCallDelegation(rawDelegation);
-  if (!delegation) return configuredLimit;
+  const delegation = extractWireCallBudgetLimits(rawDelegation);
+  if (!delegation || delegation.delegated !== true) return configuredLimit;
   const calls = delegation.nestedCallBudget;
   const conc = delegation.maxConcurrentChildren;
-  if (calls === undefined || conc === undefined || calls <= 0 || conc <= 0) {
+  if (calls === 0 || conc === 0) {
     return configuredLimit;
   }
-  return Math.max(1, Math.min(configuredLimit, calls, conc));
+  let limit = configuredLimit;
+  if (calls !== undefined && calls > 0) {
+    limit = Math.min(limit, calls);
+  }
+  if (conc !== undefined && conc > 0) {
+    limit = Math.min(limit, conc);
+  }
+  return Math.max(1, limit);
+}
+
+function createPagedShardUsageTracker() {
+  return {
+    consumedCalls: 0,
+    consumedPartialBytes: 0,
+    hasAuthoritativeUsage: false,
+    lastError: null,
+    unverifiedFailure: false,
+  };
+}
+
+function recordPagedDeliveryUsage(tracker, delivery) {
+  if (delivery?.delegationUsage !== undefined) {
+    const usage = normalizeDelegationUsage(delivery.delegationUsage);
+    tracker.consumedCalls += usage.consumedCalls;
+    tracker.consumedPartialBytes += usage.consumedPartialBytes;
+    tracker.hasAuthoritativeUsage = true;
+    return;
+  }
+  tracker.unverifiedFailure = true;
+}
+
+function recordPagedErrorUsage(tracker, pageError, executionProvenAbsent) {
+  tracker.lastError = pageError;
+  if (pageError?.delegationUsage !== undefined) {
+    const usage = normalizeDelegationUsage(pageError.delegationUsage);
+    tracker.consumedCalls += usage.consumedCalls;
+    tracker.consumedPartialBytes += usage.consumedPartialBytes;
+    tracker.hasAuthoritativeUsage = true;
+  } else if (!executionProvenAbsent) {
+    tracker.unverifiedFailure = true;
+  }
+}
+
+function releasePagedShardLease(
+  delegationPool,
+  lease,
+  tracker,
+  provesNoExecution,
+) {
+  if (!delegationPool || !lease) return;
+  if (tracker.unverifiedFailure) {
+    const billedBytes = lease.shardBytes !== undefined ?
+      Math.max(tracker.consumedPartialBytes, lease.shardBytes) :
+      tracker.consumedPartialBytes;
+    delegationPool.releaseFromShard(
+      lease,
+      {
+        consumedCalls: Math.max(tracker.consumedCalls, lease.shardCalls),
+        consumedPartialBytes: billedBytes,
+      },
+      {hasAuthoritativeUsage: true},
+    );
+    return;
+  }
+  const executionProvenAbsent = tracker.lastError !== null &&
+    provesNoExecution(tracker.lastError);
+  delegationPool.releaseFromShard(
+    lease,
+    {
+      consumedCalls: tracker.consumedCalls,
+      consumedPartialBytes: tracker.consumedPartialBytes,
+    },
+    {
+      executionProvenAbsent,
+      hasAuthoritativeUsage: tracker.hasAuthoritativeUsage,
+    },
+  );
 }
 
 export {
   CALL_DELEGATION_USAGE_ZERO,
+  buildPageCallCell,
+  buildRootCallDelegation,
   buildWireCallDelegation,
   carveFanOutReservations,
   carveSingleChildReservation,
+  createPagedShardUsageTracker,
   createShardDelegationPool,
-  mergeDispatchedCallCell,
-  normalizeCallDelegation,
+  extractWireCallBudgetLimits,
   normalizeDelegationUsage,
+  recordPagedDeliveryUsage,
+  recordPagedErrorUsage,
+  releasePagedShardLease,
   resolveDelegatedShardLimit,
 };

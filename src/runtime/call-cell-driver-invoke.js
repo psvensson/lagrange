@@ -6,6 +6,9 @@
  */
 
 import {
+  CALL_DELEGATION_USAGE_ZERO,
+} from '../service/call-delegation-contract.js';
+import {
   DEPLOYMENT_BINDING_SOURCE_KIND,
 } from '../control-plane/owners/deployment-binding-contract.js';
 import {createCallContextHost} from './call-cell-context-host.js';
@@ -171,7 +174,8 @@ function completeCallCellBridgeInvocation(
   if (!completeFn || typeof invocationId !== 'string') {
     return null;
   }
-  return completeFn(invocationId, {throwOnUnfinished});
+  const usage = completeFn(invocationId, {throwOnUnfinished});
+  return usage || CALL_DELEGATION_USAGE_ZERO;
 }
 
 function attachUsageOnFailure(cause, deps, invocationId, bridgeCompleted) {

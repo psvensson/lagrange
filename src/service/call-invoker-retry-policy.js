@@ -171,13 +171,14 @@ function createBoundedParameterFence({
   return Object.freeze({acquire, release, size});
 }
 
-function buildShardDispatchPayload(request, defaultCallCell) {
+function buildShardDispatchPayload(request, defaultCallCell, executionEvidence) {
   const hostTopology = request.shard.hostTopology;
   return {
     argumentsJson: request.argumentsJson,
     bindingVersionId: request.resolution.bindingVersionId,
     callCell: request.callCell || defaultCallCell,
     callerServiceId: request.callerServiceId,
+    canRetry: () => !executionEvidence?.started,
     deadlineMs: request.deadlineMs,
     exportName: RUN_EXPORT,
     hostNodeId: hostTopology?.hostNodeId,
@@ -238,6 +239,8 @@ async function handleShardDispatchFailure(
   })) {
     loopState.routeRetries += 1;
     await sleepAbortable(retryMs, request.signal);
+    if (executionEvidence?.started) throw error;
+    assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
     return;
   }
   if (canRetryHostCellActivation(error, {
@@ -247,6 +250,8 @@ async function handleShardDispatchFailure(
     signal: request.signal,
   })) {
     await waitActivationLeaseOrThrow(error, request, loopState, deps);
+    if (executionEvidence?.started) throw error;
+    assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
     return;
   }
   throw error;
@@ -269,7 +274,9 @@ async function dispatchShardRunWithRetry(
     startedAtMs,
     telemetry,
   };
-  const payload = buildShardDispatchPayload(request, deps.callCellBudgets);
+  const payload = buildShardDispatchPayload(
+    request, deps.callCellBudgets, executionEvidence,
+  );
   for (;;) {
     assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
     try {
@@ -288,9 +295,6 @@ async function dispatchShardRunWithRetry(
 
 export {
   assertNotExpiredOrAborted,
-  canRetryHostCellActivation,
-  canRetryPreExecutionRouteUnavailable,
   createBoundedParameterFence,
   dispatchShardRunWithRetry,
-  sleepAbortable,
 };

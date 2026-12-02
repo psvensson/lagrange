@@ -535,24 +535,24 @@ class WasiComponentCellRuntime {
       ),
       state,
     );
-    const initialCpu = await state.worker.cpuUsage();
-    if (typeof options.beforeComponentInvoke === 'function') {
-      options.beforeComponentInvoke();
-    }
-    const cpuMonitor = this.monitorCpuBudget(
-      state, initialCpu, state.cell.budgets.cpu_time_ms,
-    );
-    state.hostCallResponder =
-      attachInvocationHostCall(state, payload, options);
-    const signalWatcher = createInvocationSignalWatcher(
-      options.signal,
-      () => {
-        releaseInvocationHostCall(state);
-        releaseEmitBuffer();
-      },
-    );
-    let result;
     try {
+      const initialCpu = await state.worker.cpuUsage();
+      if (typeof options.beforeComponentInvoke === 'function') {
+        options.beforeComponentInvoke();
+      }
+      const cpuMonitor = this.monitorCpuBudget(
+        state, initialCpu, state.cell.budgets.cpu_time_ms,
+      );
+      state.hostCallResponder =
+        attachInvocationHostCall(state, payload, options);
+      const signalWatcher = createInvocationSignalWatcher(
+        options.signal,
+        () => {
+          releaseInvocationHostCall(state);
+          releaseEmitBuffer();
+        },
+      );
+      let result;
       try {
         const racers = [
           this.send(

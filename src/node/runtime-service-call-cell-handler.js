@@ -18,6 +18,9 @@ import {
   normalizeCallComponentResult,
 } from '../service/call-cell-routing-contract.js';
 import {
+  CALL_DELEGATION_USAGE_ZERO,
+} from '../service/call-delegation-contract.js';
+import {
   mapCallHandlerNonRoutingErrorCode,
 } from '../service/call-nested-invocation-custody.js';
 import {
@@ -139,9 +142,9 @@ function buildInvocationFailure(error, overrides = {}) {
   return failure;
 }
 
-// A typed routing refusal raised before component code enters (e.g.
-// beforeComponentInvoke with preserveReplicaState=true and invoked=false)
-// proves non-execution; any other post-start failure stays invoked=true.
+// A typed routing refusal raised before component code enters (specifically
+// preInvokeRefused from beforeComponentInvoke) proves non-execution; any
+// other post-start failure stays invoked=true.
 function resolveInvocationFailureStarted(
   error,
   invocationStarted,
@@ -149,10 +152,23 @@ function resolveInvocationFailureStarted(
 ) {
   if (error instanceof CallCellRoutingError) {
     if (error.invoked) return true;
-    if (preInvokeRefused || error.preserveReplicaState === true) return false;
+    if (preInvokeRefused) return false;
     return invocationStarted;
   }
   return invocationStarted && !preInvokeRefused;
+}
+
+function extractFailureDelegationUsage(error, bridgeUsage) {
+  if (error?.delegationUsage) {
+    return {present: true, usage: error.delegationUsage};
+  }
+  if (error?.cause?.delegationUsage) {
+    return {present: true, usage: error.cause.delegationUsage};
+  }
+  if (bridgeUsage) {
+    return {present: true, usage: bridgeUsage};
+  }
+  return {present: false};
 }
 
 function assertCallCellRuntimeOwner(serviceRuntimeLifecycle) {
@@ -583,7 +599,8 @@ function completeHandlerBridgeInvocation(
   if (!completeFn || typeof invocationId !== 'string') {
     return null;
   }
-  return completeFn(invocationId, {throwOnUnfinished});
+  const usage = completeFn(invocationId, {throwOnUnfinished});
+  return usage || CALL_DELEGATION_USAGE_ZERO;
 }
 
 function hasPagedBatchRequest(pageRequest) {
@@ -685,11 +702,11 @@ async function handleCallCellInvocation(handler, envelope) {
     const bridgeUsage = completeHandlerBridgeInvocation(
       handler, invocationId, false,
     );
-    const delegationUsage = error?.delegationUsage ?
-      error.delegationUsage :
-      bridgeUsage;
+    const usageResolution = extractFailureDelegationUsage(error, bridgeUsage);
     return buildInvocationFailure(error, {
-      ...(delegationUsage ? {delegationUsage} : {}),
+      ...(usageResolution.present ?
+        {delegationUsage: usageResolution.usage} :
+        {}),
       invoked: resolveInvocationFailureStarted(
         error, invocationStarted, preInvokeState.refused,
       ),

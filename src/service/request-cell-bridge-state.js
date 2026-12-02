@@ -2,20 +2,27 @@
  * Active invocation-state custody, capacity backpressure, and bounded
  * delegation reservation accounting for RequestCellCallBridge.
  *
- * Invariants:
+ * Canonical R11 path:
+ *  - Every Call Cell shard (`<base>#slot-<N>`) has its OWN state keyed by its
+ *    wire invocation id, bounded strictly by its received wire slice capped by
+ *    local bridge config, and closed cleanly by `completeInvocation(wireId)`.
+ *  - Request Cells are keyed by `rootInvocationId` and closed on completion.
  *  - Active entries (`!closed || inFlight > 0`) are NEVER evicted under
- *    capacity pressure; only closed/settled or deadline-expired idle entries
- *    are reclaimed before returning typed TARGET_UNAVAILABLE backpressure.
- *  - Every carved call, partial-byte, and concurrency reservation is conserved
- *    strictly (`spent + reserved <= limit`) and reclaimed on child settlement.
+ *    capacity pressure; only closed/settled or parent-deadline-expired idle
+ *    entries are reclaimed before returning typed TARGET_UNAVAILABLE.
+ *  - Unverified failures (no authoritative `delegationUsage` and execution not
+ *    proven absent) NEVER refund carved budget.
  */
 
 import {HOST_CALL_ERROR_CODE} from '../runtime/cell-host-call-protocol.js';
 import {
+  callFailureProvesNoExecution,
+} from './call-cell-routing-contract.js';
+import {
   buildWireCallDelegation,
   carveFanOutReservations,
   carveSingleChildReservation,
-  normalizeCallDelegation,
+  extractWireCallBudgetLimits,
   normalizeDelegationUsage,
 } from './call-delegation-contract.js';
 import {
@@ -24,52 +31,48 @@ import {
 
 const INITIAL_ORDINAL = 1;
 
-function minOptionalBound(localBound, delegatedBound) {
+function minOptionalBound(localBound, wireBound) {
   const hasLocal = Number.isSafeInteger(localBound) && localBound >= 0;
-  const hasDelegated =
-    Number.isSafeInteger(delegatedBound) && delegatedBound >= 0;
-  if (hasLocal && hasDelegated) return Math.min(localBound, delegatedBound);
-  if (hasDelegated) return delegatedBound;
+  const hasWire = Number.isSafeInteger(wireBound) && wireBound >= 0;
+  if (hasLocal && hasWire) return Math.min(localBound, wireBound);
+  if (hasWire) return wireBound;
   if (hasLocal) return localBound;
   return undefined;
 }
 
 function resolveBridgeStateLimits(config, rawCallCell) {
-  const delegation = normalizeCallDelegation(rawCallCell);
-  if (!delegation) {
+  const wireLimits = extractWireCallBudgetLimits(rawCallCell);
+  if (!wireLimits) {
     return {
       callBudgetLimit: config.maxNestedCalls,
       concurrencyLimit: config.maxFanOutConcurrency,
-      delegatedSubtree: false,
       maxNestedDepth: config.maxNestedDepth,
       partialByteLimit: config.maxTotalPartialBytes,
     };
   }
-  const callBudgetLimit = delegation.nestedCallBudget !== undefined ?
-    Math.min(config.maxNestedCalls, delegation.nestedCallBudget) :
+  const callBudgetLimit = wireLimits.nestedCallBudget !== undefined ?
+    Math.min(config.maxNestedCalls, wireLimits.nestedCallBudget) :
     config.maxNestedCalls;
-  const maxNestedDepth = delegation.maxNestedDepth !== undefined ?
-    Math.min(config.maxNestedDepth, delegation.maxNestedDepth) :
+  const maxNestedDepth = wireLimits.maxNestedDepth !== undefined ?
+    Math.min(config.maxNestedDepth, wireLimits.maxNestedDepth) :
     config.maxNestedDepth;
-  const concurrencyLimit = delegation.maxConcurrentChildren !== undefined ?
-    Math.min(config.maxFanOutConcurrency, delegation.maxConcurrentChildren) :
+  const concurrencyLimit = wireLimits.maxConcurrentChildren !== undefined ?
+    Math.min(config.maxFanOutConcurrency, wireLimits.maxConcurrentChildren) :
     config.maxFanOutConcurrency;
   return {
     callBudgetLimit,
     concurrencyLimit,
-    delegatedSubtree: true,
     maxNestedDepth,
     partialByteLimit: minOptionalBound(
       config.maxTotalPartialBytes,
-      delegation.remainingPartialBytes,
+      wireLimits.remainingPartialBytes,
     ),
   };
 }
 
-function createBridgeInvocationState(limits, deadlineMs) {
+function createBridgeInvocationState(limits, parentDeadlineMs, lineage) {
   return {
     activeControllers: new Map(),
-    activeDelegations: new Map(),
     activeSlots: new Set(),
     ancestorsByBaseId: new Map(),
     branchTraces: [],
@@ -82,16 +85,17 @@ function createBridgeInvocationState(limits, deadlineMs) {
     closed: false,
     concurrencyLimit: limits.concurrencyLimit,
     concurrencyViolated: false,
-    deadlineMs,
-    delegatedSubtree: limits.delegatedSubtree,
+    deadlineMs: parentDeadlineMs,
     fanOutGroups: [],
     inFlight: 0,
+    isRootCallShard: lineage.isCallMode && lineage.currentNestedDepth === 0,
     maxConcurrentObserved: 0,
     maxNestedDepth: limits.maxNestedDepth,
     nextFanOutGroupOrdinal: 1,
     nextOrdinal: INITIAL_ORDINAL,
     partialByteLimit: limits.partialByteLimit,
     reservedConcurrency: 0,
+    rootInvocationId: lineage.rootInvocationId,
     totalEmittedPartialBytes: 0,
   };
 }
@@ -102,49 +106,105 @@ function isStateReclaimable(state, nowMs) {
   return Number.isFinite(state.deadlineMs) && nowMs >= state.deadlineMs;
 }
 
+function pruneIdleRootCeilings(rootCeilings, maxTracked, nowMs) {
+  for (const [rootId, ceiling] of rootCeilings.entries()) {
+    if (ceiling.activeShards.size === 0 &&
+        Number.isFinite(ceiling.deadlineMs) &&
+        nowMs >= ceiling.deadlineMs) {
+      rootCeilings.delete(rootId);
+    }
+  }
+  if (rootCeilings.size < maxTracked) return;
+  for (const [rootId, ceiling] of rootCeilings.entries()) {
+    if (ceiling.activeShards.size === 0) {
+      rootCeilings.delete(rootId);
+      if (rootCeilings.size < maxTracked) return;
+    }
+  }
+}
+
+function detachRootCeilingShard(rootCeilings, stateKey, state, nowMs) {
+  if (!state?.isRootCallShard) return;
+  const ceiling = rootCeilings.get(state.rootInvocationId);
+  if (!ceiling) return;
+  ceiling.activeShards.delete(stateKey);
+  if (ceiling.activeShards.size === 0 &&
+      Number.isFinite(ceiling.deadlineMs) &&
+      nowMs >= ceiling.deadlineMs) {
+    rootCeilings.delete(state.rootInvocationId);
+  }
+}
+
 function reclaimIdleBridgeStates(
   invocationStates,
+  rootCeilings,
   rememberCompleted,
   snapshotTrace,
   nowMs,
 ) {
   for (const [key, state] of invocationStates.entries()) {
     if (isStateReclaimable(state, nowMs)) {
-      rememberCompleted(key, snapshotTrace(key, state));
+      rememberCompleted(key, state, snapshotTrace(key, state));
       invocationStates.delete(key);
+      detachRootCeilingShard(rootCeilings, key, state, nowMs);
     }
   }
 }
 
+function getOrCreateRootCeiling(
+  rootCeilings,
+  stateKey,
+  state,
+  config,
+  maxTracked,
+  nowMs,
+) {
+  if (!state.isRootCallShard) return null;
+  let ceiling = rootCeilings.get(state.rootInvocationId);
+  if (!ceiling) {
+    pruneIdleRootCeilings(rootCeilings, maxTracked, nowMs);
+    ceiling = {
+      activeShards: new Set(),
+      bytesReserved: 0,
+      bytesSpent: 0,
+      callBudgetLimit: config.maxNestedCalls,
+      callsReserved: 0,
+      callsSpent: 0,
+      deadlineMs: state.deadlineMs,
+      partialByteLimit: config.maxTotalPartialBytes,
+    };
+    rootCeilings.set(state.rootInvocationId, ceiling);
+  }
+  ceiling.activeShards.add(stateKey);
+  return ceiling;
+}
+
 function admitBridgeInvocationState({
   createFailure,
-  deadlineMs,
   invocationStates,
   limits,
+  lineage,
   maxTrackedInvocations,
   nowMs,
+  parentDeadlineMs,
   rememberCompleted,
+  rootCeilings,
   snapshotTrace,
   stateKey,
 }) {
   const existing = invocationStates.get(stateKey);
   if (existing) {
-    if (Number.isFinite(deadlineMs) &&
-        (!Number.isFinite(existing.deadlineMs) ||
-          deadlineMs < existing.deadlineMs)) {
-      existing.deadlineMs = deadlineMs;
-    }
     return existing;
   }
   if (invocationStates.size >= maxTrackedInvocations) {
     reclaimIdleBridgeStates(
-      invocationStates, rememberCompleted, snapshotTrace, nowMs,
+      invocationStates, rootCeilings, rememberCompleted, snapshotTrace, nowMs,
     );
   }
   if (invocationStates.size >= maxTrackedInvocations) {
     throw createFailure(HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE, true);
   }
-  const state = createBridgeInvocationState(limits, deadlineMs);
+  const state = createBridgeInvocationState(limits, parentDeadlineMs, lineage);
   invocationStates.set(stateKey, state);
   return state;
 }
@@ -152,108 +212,37 @@ function admitBridgeInvocationState({
 function resolveBridgeStateContext({
   config,
   createFailure,
-  deadlineMs,
   invocation,
   invocationStates,
   lineage,
   maxTrackedInvocations,
   nowMs,
+  parentDeadlineMs,
   rememberCompleted,
+  rootCeilings,
   snapshotTrace,
 }) {
-  const existingRoot = invocationStates.get(lineage.rootInvocationId);
-  const parentDelegation = existingRoot?.activeDelegations.get(
-    lineage.parentBaseInvocationId,
-  ) || null;
-  if (existingRoot && parentDelegation) {
-    return {
-      parentDelegation,
-      state: existingRoot,
-      stateKey: lineage.rootInvocationId,
-    };
-  }
   const limits = resolveBridgeStateLimits(config, invocation?.callCell);
-  const stateKey = limits.delegatedSubtree ?
+  const stateKey = lineage.isCallMode ?
     lineage.parentInvocationId :
     lineage.rootInvocationId;
   const state = admitBridgeInvocationState({
     createFailure,
-    deadlineMs,
     invocationStates,
     limits,
+    lineage,
     maxTrackedInvocations,
     nowMs,
+    parentDeadlineMs,
     rememberCompleted,
+    rootCeilings,
     snapshotTrace,
     stateKey,
   });
-  return {parentDelegation: null, state, stateKey};
-}
-
-function createDelegationRecord(carved, parentDelegation) {
-  return {
-    activeConcurrency: 0,
-    carvedCalls: carved.carvedCalls,
-    carvedConcurrency: carved.carvedConcurrency,
-    carvedPartialBytes: carved.carvedPartialBytes,
-    consumedCalls: 0,
-    consumedPartialBytes: 0,
-    parentDelegation,
-    reservedCalls: 0,
-    reservedPartialBytes: 0,
-    usedLocally: false,
-  };
-}
-
-function reserveUnderParentDelegation(
-  parentDelegation,
-  canDescend,
-  createFailure,
-) {
-  parentDelegation.usedLocally = true;
-  if (parentDelegation.activeConcurrency + 1 >
-      parentDelegation.carvedConcurrency) {
-    throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
-  }
-  if (parentDelegation.carvedPartialBytes !== undefined &&
-      parentDelegation.consumedPartialBytes +
-        parentDelegation.reservedPartialBytes >=
-        parentDelegation.carvedPartialBytes) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
-  }
-  if (parentDelegation.consumedCalls + parentDelegation.reservedCalls + 1 >
-      parentDelegation.carvedCalls) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
-  }
-  parentDelegation.consumedCalls += 1;
-  parentDelegation.activeConcurrency += 1;
-  const remainingCalls = parentDelegation.carvedCalls -
-    parentDelegation.consumedCalls -
-    parentDelegation.reservedCalls;
-  const remainingConcurrency = parentDelegation.carvedConcurrency -
-    parentDelegation.activeConcurrency;
-  const remainingPartialBytes =
-    parentDelegation.carvedPartialBytes !== undefined ?
-      Math.max(
-        0,
-        parentDelegation.carvedPartialBytes -
-          parentDelegation.consumedPartialBytes -
-          parentDelegation.reservedPartialBytes,
-      ) :
-      undefined;
-  const carved = carveSingleChildReservation({
-    canDescend,
-    concurrencyBound: parentDelegation.carvedConcurrency,
-    remainingCalls,
-    remainingConcurrency,
-    remainingPartialBytes,
-  });
-  parentDelegation.reservedCalls += carved.carvedCalls;
-  parentDelegation.activeConcurrency += carved.carvedConcurrency;
-  if (carved.carvedPartialBytes !== undefined) {
-    parentDelegation.reservedPartialBytes += carved.carvedPartialBytes;
-  }
-  return createDelegationRecord(carved, parentDelegation);
+  const rootCeiling = getOrCreateRootCeiling(
+    rootCeilings, stateKey, state, config, maxTrackedInvocations, nowMs,
+  );
+  return {rootCeiling, state, stateKey};
 }
 
 function assertSingleCallConcurrency(state, lineage, config, createFailure) {
@@ -273,36 +262,77 @@ function assertSingleCallConcurrency(state, lineage, config, createFailure) {
   throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
 }
 
+function checkByteBudgetAvailable(holder, createFailure) {
+  if (holder &&
+      holder.partialByteLimit !== undefined &&
+      holder.bytesSpent + holder.bytesReserved >= holder.partialByteLimit) {
+    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
+  }
+}
+
+function checkCallBudgetAvailable(holder, needed, createFailure) {
+  if (holder &&
+      holder.callsSpent + holder.callsReserved + needed >
+        holder.callBudgetLimit) {
+    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
+  }
+}
+
+function computeRemainingOptionalBytes(state, rootCeiling) {
+  const stateRem = state.partialByteLimit !== undefined ?
+    Math.max(0, state.partialByteLimit - state.bytesSpent - state.bytesReserved) :
+    undefined;
+  const ceilingRem = rootCeiling && rootCeiling.partialByteLimit !== undefined ?
+    Math.max(
+      0,
+      rootCeiling.partialByteLimit -
+        rootCeiling.bytesSpent -
+        rootCeiling.bytesReserved,
+    ) :
+    undefined;
+  return minOptionalBound(stateRem, ceilingRem);
+}
+
+function computeRemainingCalls(state, rootCeiling) {
+  const stateRem =
+    state.callBudgetLimit - state.callsSpent - state.callsReserved;
+  if (!rootCeiling) return stateRem;
+  const ceilingRem = rootCeiling.callBudgetLimit -
+    rootCeiling.callsSpent -
+    rootCeiling.callsReserved;
+  return Math.min(stateRem, ceilingRem);
+}
+
+function applyCarvedReservation(holder, carved) {
+  if (!holder) return;
+  holder.callsReserved += carved.carvedCalls;
+  if (carved.carvedPartialBytes !== undefined &&
+      holder.partialByteLimit !== undefined) {
+    holder.bytesReserved += carved.carvedPartialBytes;
+  }
+}
+
 function reserveSingleChildBudget({
   canDescend,
   config,
   createFailure,
   lineage,
-  parentDelegation,
+  rootCeiling,
   state,
 }) {
-  if (parentDelegation) {
-    return reserveUnderParentDelegation(
-      parentDelegation, canDescend, createFailure,
-    );
-  }
   assertSingleCallConcurrency(state, lineage, config, createFailure);
-  if (state.partialByteLimit !== undefined &&
-      state.bytesSpent + state.bytesReserved >= state.partialByteLimit) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
-  }
-  if (state.callsSpent + state.callsReserved + 1 > state.callBudgetLimit) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
-  }
+  checkByteBudgetAvailable(state, createFailure);
+  checkByteBudgetAvailable(rootCeiling, createFailure);
+  checkCallBudgetAvailable(state, 1, createFailure);
+  checkCallBudgetAvailable(rootCeiling, 1, createFailure);
   state.callsSpent += 1;
   state.reservedConcurrency += 1;
-  const remainingCalls =
-    state.callBudgetLimit - state.callsSpent - state.callsReserved;
+  if (rootCeiling) rootCeiling.callsSpent += 1;
+  const remainingCalls = computeRemainingCalls(state, rootCeiling);
   const remainingConcurrency =
     state.concurrencyLimit - state.reservedConcurrency;
-  const remainingPartialBytes = state.partialByteLimit !== undefined ?
-    Math.max(0, state.partialByteLimit - state.bytesSpent - state.bytesReserved) :
-    undefined;
+  const remainingPartialBytes =
+    computeRemainingOptionalBytes(state, rootCeiling);
   const carved = carveSingleChildReservation({
     canDescend,
     concurrencyBound: lineage.isCallMode ?
@@ -312,12 +342,43 @@ function reserveSingleChildBudget({
     remainingConcurrency,
     remainingPartialBytes,
   });
-  state.callsReserved += carved.carvedCalls;
+  applyCarvedReservation(state, carved);
+  applyCarvedReservation(rootCeiling, carved);
   state.reservedConcurrency += carved.carvedConcurrency;
-  if (carved.carvedPartialBytes !== undefined) {
-    state.bytesReserved += carved.carvedPartialBytes;
+  return {
+    carvedCalls: carved.carvedCalls,
+    carvedConcurrency: carved.carvedConcurrency,
+    carvedPartialBytes: carved.carvedPartialBytes,
+    rootCeiling,
+  };
+}
+
+function rollbackSingleChildReservation(state, record) {
+  if (!record) return;
+  state.callsSpent = Math.max(0, state.callsSpent - 1);
+  state.callsReserved = Math.max(0, state.callsReserved - record.carvedCalls);
+  state.reservedConcurrency = Math.max(
+    0, state.reservedConcurrency - (1 + record.carvedConcurrency),
+  );
+  if (record.carvedPartialBytes !== undefined &&
+      state.partialByteLimit !== undefined) {
+    state.bytesReserved = Math.max(
+      0, state.bytesReserved - record.carvedPartialBytes,
+    );
   }
-  return createDelegationRecord(carved, null);
+  const rootCeiling = record.rootCeiling;
+  if (rootCeiling) {
+    rootCeiling.callsSpent = Math.max(0, rootCeiling.callsSpent - 1);
+    rootCeiling.callsReserved = Math.max(
+      0, rootCeiling.callsReserved - record.carvedCalls,
+    );
+    if (record.carvedPartialBytes !== undefined &&
+        rootCeiling.partialByteLimit !== undefined) {
+      rootCeiling.bytesReserved = Math.max(
+        0, rootCeiling.bytesReserved - record.carvedPartialBytes,
+      );
+    }
+  }
 }
 
 function reserveFanOutBudgets({
@@ -325,6 +386,7 @@ function reserveFanOutBudgets({
   canDescend,
   createFailure,
   effectiveBound,
+  rootCeiling,
   state,
 }) {
   if (state.concurrencyViolated ||
@@ -333,23 +395,18 @@ function reserveFanOutBudgets({
       state.reservedConcurrency + branchCount > state.concurrencyLimit) {
     throw createFailure(HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY);
   }
-  if (state.partialByteLimit !== undefined &&
-      state.bytesSpent + state.bytesReserved >= state.partialByteLimit) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
-  }
-  if (state.callsSpent + state.callsReserved + branchCount >
-      state.callBudgetLimit) {
-    throw createFailure(HOST_CALL_ERROR_CODE.RECURSION_REFUSED);
-  }
+  checkByteBudgetAvailable(state, createFailure);
+  checkByteBudgetAvailable(rootCeiling, createFailure);
+  checkCallBudgetAvailable(state, branchCount, createFailure);
+  checkCallBudgetAvailable(rootCeiling, branchCount, createFailure);
   state.callsSpent += branchCount;
   state.reservedConcurrency += branchCount;
-  const remainingCalls =
-    state.callBudgetLimit - state.callsSpent - state.callsReserved;
+  if (rootCeiling) rootCeiling.callsSpent += branchCount;
+  const remainingCalls = computeRemainingCalls(state, rootCeiling);
   const remainingConcurrency =
     state.concurrencyLimit - state.reservedConcurrency;
-  const remainingPartialBytes = state.partialByteLimit !== undefined ?
-    Math.max(0, state.partialByteLimit - state.bytesSpent - state.bytesReserved) :
-    undefined;
+  const remainingPartialBytes =
+    computeRemainingOptionalBytes(state, rootCeiling);
   const carvedList = carveFanOutReservations({
     branchCount,
     canDescend,
@@ -358,82 +415,86 @@ function reserveFanOutBudgets({
     remainingPartialBytes,
   });
   return carvedList.map((carved) => {
-    state.callsReserved += carved.carvedCalls;
+    applyCarvedReservation(state, carved);
+    applyCarvedReservation(rootCeiling, carved);
     state.reservedConcurrency += carved.carvedConcurrency;
-    if (carved.carvedPartialBytes !== undefined) {
-      state.bytesReserved += carved.carvedPartialBytes;
-    }
-    return createDelegationRecord(carved, null);
+    return {
+      carvedCalls: carved.carvedCalls,
+      carvedConcurrency: carved.carvedConcurrency,
+      carvedPartialBytes: carved.carvedPartialBytes,
+      rootCeiling,
+    };
   });
 }
 
-function resolveSettledDescendantUsage(record, custody) {
-  if (record.usedLocally) {
+function resolveSettledDescendantUsage(record, custody, error, failed) {
+  if (custody?.delegationUsage) {
+    const usage = normalizeDelegationUsage(custody.delegationUsage);
     return {
-      descendantBytes: record.consumedPartialBytes,
-      descendantCalls: record.consumedCalls,
+      descendantBytes: usage.consumedPartialBytes,
+      descendantCalls: usage.consumedCalls,
     };
   }
-  const usage = normalizeDelegationUsage(custody?.delegationUsage);
+  if (!failed) {
+    return {descendantBytes: 0, descendantCalls: 0};
+  }
+  if (callFailureProvesNoExecution(error) === true) {
+    return {descendantBytes: 0, descendantCalls: 0};
+  }
   return {
-    descendantBytes: usage.consumedPartialBytes,
-    descendantCalls: Math.min(record.carvedCalls, usage.consumedCalls),
+    descendantBytes: record.carvedPartialBytes ?? 0,
+    descendantCalls: record.carvedCalls,
   };
 }
 
-function releaseChildReservation(allocation, custody) {
+function applySettledUsageToHolder(
+  holder, record, descendantCalls, totalBytes,
+) {
+  if (!holder) return;
+  holder.callsReserved = Math.max(0, holder.callsReserved - record.carvedCalls);
+  holder.callsSpent += descendantCalls;
+  if (record.carvedPartialBytes !== undefined &&
+      holder.partialByteLimit !== undefined) {
+    holder.bytesReserved = Math.max(
+      0, holder.bytesReserved - record.carvedPartialBytes,
+    );
+  }
+  holder.bytesSpent += totalBytes;
+}
+
+function releaseChildReservation(allocation, settlement = {}) {
   if (allocation.reservationReleased || !allocation.delegationRecord) {
     return;
   }
   allocation.reservationReleased = true;
   const record = allocation.delegationRecord;
+  const custody = settlement.custody ?? null;
   const directBytes = Number.isSafeInteger(custody?.emittedPartialBytes) ?
     custody.emittedPartialBytes :
     0;
-  const {descendantBytes, descendantCalls} =
-    resolveSettledDescendantUsage(record, custody);
+  const {descendantBytes, descendantCalls} = resolveSettledDescendantUsage(
+    record, custody, settlement.error ?? null, settlement.failed === true,
+  );
   const totalBytes = directBytes + descendantBytes;
-  allocation.state.activeDelegations.delete(allocation.childInvocationId);
-  const parent = record.parentDelegation;
-  if (parent) {
-    parent.reservedCalls = Math.max(0, parent.reservedCalls - record.carvedCalls);
-    parent.consumedCalls += descendantCalls;
-    parent.activeConcurrency = Math.max(
-      0, parent.activeConcurrency - (1 + record.carvedConcurrency),
-    );
-    if (record.carvedPartialBytes !== undefined) {
-      parent.reservedPartialBytes = Math.max(
-        0, parent.reservedPartialBytes - record.carvedPartialBytes,
-      );
-    }
-    parent.consumedPartialBytes += totalBytes;
-    return;
-  }
   const state = allocation.state;
-  state.callsReserved = Math.max(0, state.callsReserved - record.carvedCalls);
-  state.callsSpent += descendantCalls;
   state.reservedConcurrency = Math.max(
     0, state.reservedConcurrency - (1 + record.carvedConcurrency),
   );
-  if (record.carvedPartialBytes !== undefined) {
-    state.bytesReserved = Math.max(
-      0, state.bytesReserved - record.carvedPartialBytes,
-    );
-  }
-  state.bytesSpent += totalBytes;
+  applySettledUsageToHolder(state, record, descendantCalls, totalBytes);
   state.totalEmittedPartialBytes = state.bytesSpent;
+  applySettledUsageToHolder(
+    record.rootCeiling, record, descendantCalls, totalBytes,
+  );
 }
 
 function attachChildDelegation({
   argumentsJson,
-  childInvocationId,
   delegationRecord,
   invocation,
   lineage,
   name,
   state,
 }) {
-  state.activeDelegations.set(childInvocationId, delegationRecord);
   const ancestorSignatures = collectDelegatedAncestorSignatures(
     state, invocation, lineage, name, argumentsJson,
   );
@@ -448,10 +509,78 @@ function attachChildDelegation({
   });
 }
 
+function mergeRootTraceRollup(rootRollups, maxTracked, rootId, snapshot) {
+  const existing = rootRollups.get(rootId);
+  const branchTraces = existing ?
+    [...existing.branchTraces, ...snapshot.branchTraces] :
+    [...snapshot.branchTraces];
+  const fanOutGroups = existing ?
+    [...existing.fanOutGroups, ...snapshot.fanOutGroups] :
+    [...snapshot.fanOutGroups];
+  const totalAllocatedCalls =
+    (existing ? existing.totalAllocatedCalls : 0) + snapshot.totalAllocatedCalls;
+  const maxConcurrentObserved = Math.max(
+    existing ? existing.maxConcurrentObserved : 0,
+    snapshot.maxConcurrentObserved,
+  );
+  if (!existing && rootRollups.size >= maxTracked) {
+    const oldestKey = rootRollups.keys().next().value;
+    rootRollups.delete(oldestKey);
+  }
+  const hadViolation = existing ? existing.concurrencyViolated : false;
+  rootRollups.set(rootId, Object.freeze({
+    branchTraces: Object.freeze(branchTraces),
+    closed: snapshot.closed,
+    concurrencyViolated: hadViolation || snapshot.concurrencyViolated,
+    fanOutGroups: Object.freeze(fanOutGroups),
+    inFlight: 0,
+    maxConcurrentObserved,
+    outerInvocationId: rootId,
+    totalAllocatedCalls,
+  }));
+}
+
+function aggregateRootInvocationTrace(
+  invocationStates,
+  completedTraces,
+  rootRollups,
+  rootId,
+  snapshotTrace,
+) {
+  const activeSnapshots = [];
+  for (const [key, state] of invocationStates.entries()) {
+    if (state.rootInvocationId === rootId) {
+      activeSnapshots.push(snapshotTrace(key, state));
+    }
+  }
+  const rollup = rootRollups.get(rootId) || completedTraces.get(rootId) || null;
+  if (activeSnapshots.length === 0) return rollup;
+  if (!rollup && activeSnapshots.length === 1) return activeSnapshots[0];
+  const parts = rollup ? [rollup, ...activeSnapshots] : activeSnapshots;
+  return Object.freeze({
+    branchTraces: Object.freeze(parts.flatMap((p) => p.branchTraces)),
+    closed: activeSnapshots.every((s) => s.closed),
+    concurrencyViolated: parts.some((p) => p.concurrencyViolated),
+    fanOutGroups: Object.freeze(parts.flatMap((p) => p.fanOutGroups)),
+    inFlight: activeSnapshots.reduce((sum, s) => sum + s.inFlight, 0),
+    maxConcurrentObserved: parts.reduce(
+      (maxVal, p) => Math.max(maxVal, p.maxConcurrentObserved), 0,
+    ),
+    outerInvocationId: rootId,
+    totalAllocatedCalls: parts.reduce(
+      (sum, p) => sum + p.totalAllocatedCalls, 0,
+    ),
+  });
+}
+
 export {
+  aggregateRootInvocationTrace,
   attachChildDelegation,
+  detachRootCeilingShard,
+  mergeRootTraceRollup,
   releaseChildReservation,
   reserveFanOutBudgets,
   reserveSingleChildBudget,
   resolveBridgeStateContext,
+  rollbackSingleChildReservation,
 };

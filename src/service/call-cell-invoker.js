@@ -18,17 +18,12 @@ import {
   normalizeEmittedPartialEntries,
   recordInvocationExecutionStarted,
 } from './call-cell-routing-contract.js';
-import {
-  recordInvokerExecutionCustody,
-} from './call-nested-invocation-custody.js';
+import {recordInvokerExecutionCustody} from './call-nested-invocation-custody.js';
 import {
   DirectCallReplayCoordinator,
   executeWithDirectCallReplay,
 } from './call-direct-invocation-replay.js';
-import {
-  SHARD_TASK_STATUS,
-  runBoundedShardDispatch,
-} from './call-shard-dispatch-pool.js';
+import {SHARD_TASK_STATUS, runBoundedShardDispatch} from './call-shard-dispatch-pool.js';
 import {
   normalizeCallSelectorInvocationParameters,
 } from './call-selector-parameter-contract.js';
@@ -41,8 +36,13 @@ import {
   executePagedShardSlot,
 } from './call-shard-paged-execution.js';
 import {
+  buildPageCallCell,
+  buildRootCallDelegation,
+  createPagedShardUsageTracker,
   createShardDelegationPool,
-  normalizeDelegationUsage,
+  recordPagedDeliveryUsage,
+  recordPagedErrorUsage,
+  releasePagedShardLease,
   resolveDelegatedShardLimit,
 } from './call-delegation-contract.js';
 import {
@@ -337,49 +337,71 @@ class CallCellInvoker {
     const lease = delegationPool ?
       delegationPool.acquireForShard(this._callCellBudgets) :
       null;
-    const accumulatedUsage = {consumedCalls: 0, consumedPartialBytes: 0};
+    const tracker = createPagedShardUsageTracker();
     try {
       const outcome = await executePagedShardSlot({
         dispatchPage: async (pageTurn) => {
           const pagedArgsJson = JSON.stringify({
             __lagrangePagedStep: {
-              isFinalPage: false,
-              pageIndex: pageTurn.pageIndex,
+              isFinalPage: false, pageIndex: pageTurn.pageIndex,
               requireAccumulator: Boolean(res?.requireAccumulator),
               stateJson: pageTurn.stateJson,
             },
             arguments: pageTurn.userArguments,
           });
-          const delivery = await this._dispatchShardRun({
-            ...request,
-            argumentsJson: pagedArgsJson,
-            ...(lease ? {callCell: lease.callCell} : {}),
-            pageRequest: {
-              attemptId: pageTurn.attemptId,
-              pageByteBound: pageTurn.pageByteBound,
-              pageCursor: pageTurn.pageCursor,
-              pageIndex: pageTurn.pageIndex,
-              pageKey: res?.pageKey,
-              pageRowBound: pageTurn.pageRowBound,
-              readViewId: pageTurn.readViewId,
-            },
-          }, telemetry, executionEvidence);
-          const usage = normalizeDelegationUsage(delivery.delegationUsage);
-          accumulatedUsage.consumedCalls += usage.consumedCalls;
-          accumulatedUsage.consumedPartialBytes += usage.consumedPartialBytes;
-          return delivery;
+          const pageCallCell = buildPageCallCell(
+            this._callCellBudgets, lease,
+            tracker.consumedCalls, tracker.consumedPartialBytes,
+          );
+          try {
+            const delivery = await this._dispatchShardRun({
+              ...request, argumentsJson: pagedArgsJson, callCell: pageCallCell,
+              pageRequest: {
+                attemptId: pageTurn.attemptId,
+                pageByteBound: pageTurn.pageByteBound,
+                pageCursor: pageTurn.pageCursor,
+                pageIndex: pageTurn.pageIndex, pageKey: res?.pageKey,
+                pageRowBound: pageTurn.pageRowBound,
+                readViewId: pageTurn.readViewId,
+              },
+            }, telemetry, executionEvidence);
+            recordPagedDeliveryUsage(tracker, delivery);
+            return delivery;
+          } catch (pageError) {
+            const provenAbsent = callFailureProvesNoExecution(pageError);
+            if (!provenAbsent) executionEvidence.started = true;
+            recordPagedErrorUsage(tracker, pageError, provenAbsent);
+            throw pageError;
+          }
         },
-        executionEvidence,
-        limits: this._resolvePagedExecutionLimits(res),
+        executionEvidence, limits: this._resolvePagedExecutionLimits(res),
         progressTracker: this._progressTracker,
-        reduceCoordinator: this._reduceCoordinator,
-        request,
-        telemetry,
+        reduceCoordinator: this._reduceCoordinator, request, telemetry,
       });
       return outcome.slotId;
     } finally {
-      delegationPool?.releaseFromShard(lease, accumulatedUsage);
+      releasePagedShardLease(
+        delegationPool, lease, tracker, callFailureProvesNoExecution,
+      );
     }
+  }
+
+  async _publishShardPartials(request, delivery, telemetry) {
+    const entries = normalizeEmittedPartialEntries(delivery.partials, {
+      invocationId: request.invocationId,
+      shardId: request.shard?.partitionId,
+      slotId: request.slotId,
+    });
+    const replicaId = delivery.replicaId === undefined || delivery.replicaId === null ?
+      request.resolution.replicaId : delivery.replicaId;
+    const partialJson = encodeCanonicalPartialValue(entries);
+    if (telemetry) telemetry.bytesEmittedAsPartials += Buffer.byteLength(partialJson);
+    await this._reduceCoordinator.acquireReduceLease(
+      request.invocationId, replicaId, request.slotId,
+    );
+    await this._reduceCoordinator.publishPartial(
+      request.invocationId, request.slotId, replicaId, partialJson, this._now(),
+    );
   }
 
   // One complete per-slot pipeline: host-restricted dispatch (with
@@ -395,44 +417,35 @@ class CallCellInvoker {
       delegationPool.acquireForShard(this._callCellBudgets) :
       null;
     let shardUsage = null;
+    let hasAuthoritativeUsage = false;
+    let executionProvenAbsent = false;
     try {
       const delivery = await this._dispatchShardRun(
         lease ? {...request, callCell: lease.callCell} : request,
-        telemetry,
-        executionEvidence,
+        telemetry, executionEvidence,
       );
-      shardUsage = delivery.delegationUsage ?? null;
-      executionEvidence.started = true;
-      const entries = normalizeEmittedPartialEntries(delivery.partials, {
-        invocationId: request.invocationId,
-        shardId: request.shard?.partitionId,
-        slotId: request.slotId,
-      });
-      const replicaId = delivery.replicaId ?? request.resolution.replicaId;
-      const partialJson = encodeCanonicalPartialValue(entries);
-      if (telemetry) {
-        telemetry.bytesEmittedAsPartials += Buffer.byteLength(partialJson);
+      if (delivery.delegationUsage !== undefined) {
+        shardUsage = delivery.delegationUsage;
+        hasAuthoritativeUsage = true;
       }
-      await this._reduceCoordinator.acquireReduceLease(
-        request.invocationId,
-        replicaId,
-        request.slotId,
-      );
-      await this._reduceCoordinator.publishPartial(
-        request.invocationId,
-        request.slotId,
-        replicaId,
-        partialJson,
-        this._now(),
-      );
+      executionEvidence.started = true;
+      await this._publishShardPartials(request, delivery, telemetry);
       return request.slotId;
     } catch (error) {
+      executionProvenAbsent = callFailureProvesNoExecution(error);
+      if (!executionProvenAbsent) {
+        executionEvidence.started = true;
+      }
       if (error?.delegationUsage !== undefined) {
         shardUsage = error.delegationUsage;
+        hasAuthoritativeUsage = true;
       }
       throw error;
     } finally {
-      delegationPool?.releaseFromShard(lease, shardUsage);
+      delegationPool?.releaseFromShard(lease, shardUsage, {
+        executionProvenAbsent,
+        hasAuthoritativeUsage,
+      });
     }
   }
 
@@ -471,46 +484,32 @@ class CallCellInvoker {
     }
   }
 
-  async _resolveCompletePartials(invocationId, slotIds) {
+  _resolveCompletePartials(invocationId, slotIds) {
     if (this._partialByteLimit === undefined) {
       return this._reduceCoordinator.resolveCompletePartialSet(
-        invocationId,
-        slotIds,
-        this._partialLimit,
+        invocationId, slotIds, this._partialLimit,
       );
     }
     return this._reduceCoordinator.resolveCompletePartialSet(
-      invocationId,
-      slotIds,
-      this._partialLimit,
-      this._partialByteLimit,
+      invocationId, slotIds, this._partialLimit, this._partialByteLimit,
     );
   }
 
   _planInvocationShards(
-    invocationId,
-    securityContext,
-    resolution,
-    argumentsJson,
+    invocationId, securityContext, resolution, argumentsJson,
   ) {
     const plan = this._batchExecutor.planShards({
-      argumentsJson,
-      parameterSchema: resolution.parameters,
+      argumentsJson, parameterSchema: resolution.parameters,
       statement: resolution.statement,
     });
     const normalizedParams = plan.boundParameters !== undefined ?
       plan :
       normalizeCallSelectorInvocationParameters({
-        argumentsJson,
-        parameterSchema: resolution.parameters,
+        argumentsJson, parameterSchema: resolution.parameters,
         statement: resolution.statement,
       });
     const releaseFence = this._acquireInvocationParameterFence(
-      invocationId,
-      securityContext,
-      resolution,
-      normalizedParams,
-      argumentsJson,
+      invocationId, securityContext, resolution, normalizedParams, argumentsJson,
     );
     const batches = plan.shards.map((shard) => ({
       hostTopology: this._partitionTopology ?
@@ -681,14 +680,15 @@ class CallCellInvoker {
     const {batches, normalizedParams, releaseFence} = this._planInvocationShards(
       invocationId, securityContext, resolution, argumentsJson,
     );
+    const effectiveDelegation = request.callCellDelegation ||
+      buildRootCallDelegation(this._callCellBudgets);
     const effectiveShardLimit = resolveDelegatedShardLimit(
-      request.callCellDelegation,
+      effectiveDelegation,
       this._maxConcurrentShardRuns,
     );
     const delegationPool = createShardDelegationPool(
-      request.callCellDelegation,
+      effectiveDelegation,
       batches.length,
-      effectiveShardLimit,
     );
     try {
       const slotIds = batches.map((_, index) => index + 1);
