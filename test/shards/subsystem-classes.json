@@ -9,14 +9,14 @@
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 238,
+    "distributed-harness": 240,
     "examples-e2e": 8,
     "pgwire-compat": 28,
     "placement-rebalance": 314,
     "query-sql": 249,
     "release-packaging": 15,
     "runtime-primitives": 24,
-    "services-runtime": 163,
+    "services-runtime": 165,
     "solver-tooling": 7,
     "storage-partition": 280,
     "storage-raft": 171,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2920,
-  "digest": "fnv1a32-c5d08d92",
+  "censusSize": 2924,
+  "digest": "fnv1a32-d05b2485",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f124a826",
+  "observationDigest": "fnv1a32-4b626ffd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1080,11 +1080,13 @@
     "test/distributed/harness/__tests__/scale-evidence-contract.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/scenario-ab-live-campaign-spend-custody.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-dynamic-investigation-workload.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-live-product-qualification.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/scenario-b-primary-profile-realization.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-certification.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-config.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-discovery.test.js": "distributed-harness",
@@ -2673,9 +2675,11 @@
     "test/service/artifact-payload-internalization.test.js": "services-runtime",
     "test/service/artifact-payload-store.test.js": "services-runtime",
     "test/service/call-binding-route-resolver.test.js": "services-runtime",
+    "test/service/call-cell-authority-custody-contracts.test.js": "services-runtime",
     "test/service/call-cell-batch-executor.test.js": "services-runtime",
     "test/service/call-cell-invoker-parallel.test.js": "services-runtime",
     "test/service/call-cell-invoker.test.js": "services-runtime",
+    "test/service/call-cell-paged-and-abort-conservation.test.js": "services-runtime",
     "test/service/call-cell-public-outcome.test.js": "services-runtime",
     "test/service/call-cell-routing-contract.test.js": "services-runtime",
     "test/service/call-cell-statement-adapter.test.js": "services-runtime",
@@ -8325,6 +8329,7 @@
     "test/distributed/harness/__tests__/benchmark-history-selection.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -8338,6 +8343,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/publication-evidence-contract.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
@@ -8447,6 +8453,7 @@
     "test/distributed/harness/__tests__/capture-completeness-handoff.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -8461,6 +8468,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/publication-evidence-contract.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
@@ -10051,8 +10059,10 @@
     "test/distributed/harness/__tests__/gcp-provisioner.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/static/playback-viewer.html",
-        "test/distributed/config/local.json"
+        "test/distributed/config/local.json",
+        "test/distributed/harness/gcp-vm-lifetime.js"
       ],
       "directories": [
         "test/distributed/config"
@@ -10147,6 +10157,7 @@
     "test/distributed/harness/__tests__/memory-soak-enforcement-oracle.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -10161,6 +10172,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/publication-evidence-contract.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
@@ -10503,8 +10515,19 @@
     },
     "test/distributed/harness/__tests__/provision-gcp-script.test.js": {
       "files": [
+        "Dockerfile",
         "docs/benchmarks/cloud/provision-gcp.sh",
-        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs"
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js"
+      ],
+      "directories": [
+        "src"
       ],
       "env": [
         "PATH"
@@ -11060,6 +11083,7 @@
       "files": [
         ".dockerignore",
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -11075,6 +11099,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/publication-evidence-contract.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
@@ -11097,6 +11122,7 @@
     "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -11111,6 +11137,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/publication-evidence-contract.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
@@ -11154,6 +11181,76 @@
         "LAGRANGE_SCENARIO_A_PAYMENT_EVIDENCE_PATH",
         "LAGRANGE_SCENARIO_A_STOCK_LEVEL_EVIDENCE_PATH",
         "LAGRANGE_SCENARIO_A_VISIBILITY_EVIDENCE_PATH"
+      ]
+    },
+    "test/distributed/harness/__tests__/scenario-ab-live-campaign-spend-custody.test.js": {
+      "files": [
+        "Dockerfile",
+        "README.md",
+        "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/gcp-warm-session-measurements.json",
+        "data/tidb-comparison/history.ndjson",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/multi-system-matrix.json",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
+        "docs/benchmarks/cloud/provision-gcp.sh",
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "docs/benchmarks/tidb-comparison-progress.html",
+        "docs/benchmarks/tidb-comparison-progress.md",
+        "docs/benchmarks/tidb-comparison-progress.svg",
+        "docs/benchmarks/tidb-scenario-b-comparison.svg",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-claim-admission.js",
+        "test/distributed/harness/benchmark-invalidation-ledger.js",
+        "test/distributed/harness/benchmark-oltp-attempt-capture.js",
+        "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
+        "test/distributed/harness/benchmark-operation-outcome.js",
+        "test/distributed/harness/benchmark-scenario-a-run.js",
+        "test/distributed/harness/benchmark-workload-dispatch.js",
+        "test/distributed/harness/comparative-coverage-manifest.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
+        "test/distributed/harness/oltp-baseline-dataset.js",
+        "test/distributed/harness/oltp-baseline-transaction-executor.js",
+        "test/distributed/harness/oltp-baseline-workload.js",
+        "test/distributed/harness/oltp-error-classification.js",
+        "test/distributed/harness/oltp-open-loop-step-owner.js",
+        "test/distributed/harness/oltp-paired-retry-owner.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
+        "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
+        "test/distributed/harness/raw-observation-campaign-specs.js",
+        "test/distributed/harness/raw-observation-record.js",
+        "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
+        "test/distributed/reference-client/lagrange-oltp-adapter.js",
+        "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
+        "test/distributed/reference-client/oltp-state-snapshot-shared.js",
+        "test/distributed/reference-client/postgresql-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+      ],
+      "directories": [
+        "data/tidb-comparison",
+        "data/tidb-comparison/forensic",
+        "docs/benchmarks",
+        "src"
+      ],
+      "env": [
+        "LAGRANGE_AUTHORIZE_CLOUD_PROJECT",
+        "PATH"
       ]
     },
     "test/distributed/harness/__tests__/scenario-b-all-configurations-campaign.test.js": {
@@ -11346,9 +11443,27 @@
         "src"
       ]
     },
+    "test/distributed/harness/__tests__/scenario-b-primary-profile-realization.test.js": {
+      "files": [
+        "Dockerfile",
+        "data/tidb-comparison/history.ndjson",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js"
+      ],
+      "directories": [
+        "src"
+      ]
+    },
     "test/distributed/harness/__tests__/scenario-certification.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -11363,6 +11478,7 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/distributed/harness/priority-recovery-summary-normalization.js",
         "test/distributed/harness/publication-evidence-contract.js",
         "test/distributed/harness/report-writer-optimization-summary.js",
@@ -28306,13 +28422,15 @@
     "test/runtime/movielens-affinity-demo-wiring.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "examples/service-data-affinity/lagrange-loader.js",
         "examples/service-data-affinity/lagrange.service.js",
         "examples/service-data-affinity/movie-ranking.js",
         "examples/service-data-affinity/run-affinity-demo.js",
         "src/admin/static/playback-viewer.html",
         "src/rebalancer/placement-owner-decision.js",
-        "test/distributed/config/local.json"
+        "test/distributed/config/local.json",
+        "test/distributed/harness/gcp-vm-lifetime.js"
       ]
     },
     "test/runtime/movielens-formation-probe-wiring.test.js": {
@@ -28729,6 +28847,7 @@
       "files": [
         ".githooks/pre-push",
         "Dockerfile",
+        "docs/benchmarks/cloud/provision-gcp.sh",
         "package-lock.json",
         "package.json",
         "scripts/action-authority.js",
@@ -28744,6 +28863,7 @@
         "src/admin/static/playback-viewer.html",
         "src/public-api.js",
         "test/distributed/config/local.json",
+        "test/distributed/harness/gcp-vm-lifetime.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
