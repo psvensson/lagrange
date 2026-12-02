@@ -28,6 +28,7 @@ import {BENCHMARK_RUN_STATUS} from './benchmark-scenario-a-run.js';
 import {
   BENCHMARK_DISPATCH_STATUS,
   BENCHMARK_PROFILE_CLASS,
+  BENCHMARK_WORKLOAD_PROFILE,
 } from './benchmark-workload-dispatch.js';
 import {BENCHMARK_SCENARIO} from './raw-observation-record.js';
 import {TABLE_TO_DATASET_KEY} from './scenario-b-risk-oracle.js';
@@ -115,6 +116,27 @@ function bareDigest(value) {
   return stringReplace(String(value ?? ''), SHA_PREFIX, '');
 }
 
+const SCENARIO_B_RISK_DECISION_ID = 'tidb-distributed-risk-decision';
+const OWNED_WORKLOAD_PROFILE_IDS = Object.freeze(
+  arrayMap(
+    arrayFilter(Object.values(BENCHMARK_WORKLOAD_PROFILE), (profile) => profile.ownsWorkload),
+    (profile) => profile.id,
+  ),
+);
+
+function isScenarioBRun(run) {
+  return run?.scenario === BENCHMARK_SCENARIO.B ||
+    run?.scenario === SCENARIO_B_RISK_DECISION_ID;
+}
+
+function shouldOmitWorkloadFromRequest(plan) {
+  if (typeof plan?.workloadProfileId === 'string' &&
+      arrayIncludes(OWNED_WORKLOAD_PROFILE_IDS, plan.workloadProfileId)) {
+    return true;
+  }
+  return plan?.profileClass === BENCHMARK_PROFILE_CLASS.SMOKE && !plan?.workload;
+}
+
 function connectionOf(run, deployment) {
   const endpoint = {host: deployment.endpoint.host, port: deployment.endpoint.port};
   const access = deployment.access?.connection;
@@ -123,9 +145,7 @@ function connectionOf(run, deployment) {
       `deployment of ${run.targetId} carries no client credentials`);
   }
   if (run.system === 'tidb-tikv') return {endpoint, databaseName: access.database};
-  const isScenarioB = run.scenario === 'scenarioB' ||
-    run.scenario === 'tidb-distributed-risk-decision';
-  const lagrangeNodes = isScenarioB ?
+  const lagrangeNodes = isScenarioBRun(run) ?
     arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node') : [];
   const httpEndpoints = lagrangeNodes.length > 0 ?
     arrayMap(lagrangeNodes, (r) => ({host: r.address || r.host, port: 8080})) : null;
@@ -153,8 +173,11 @@ function appendRoleTelemetryNode(r, idx, telemetryNodes, telemetryNodeAddresses)
   }
 }
 
-function researchTelemetryNodesOf(manifest, deployment, setupFailure) {
-  if (setupFailure || manifest?.plan?.profileClass !== BENCHMARK_PROFILE_CLASS.RESEARCH) {
+function telemetryNodesOf(run, manifest, deployment, setupFailure) {
+  const collectTelemetry =
+    manifest?.plan?.profileClass === BENCHMARK_PROFILE_CLASS.RESEARCH ||
+    isScenarioBRun(run);
+  if (setupFailure || !collectTelemetry) {
     return {telemetryNodes: [], telemetryNodeAddresses: []};
   }
   const roles = arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node');
@@ -171,7 +194,8 @@ function researchTelemetryNodesOf(manifest, deployment, setupFailure) {
  * connection: B1 records it unopened.
  */
 function workloadRequestOf({run, manifest, deployment, evidenceDir, setupFailure = null}) {
-  const {telemetryNodes, telemetryNodeAddresses} = researchTelemetryNodesOf(
+  const {telemetryNodes, telemetryNodeAddresses} = telemetryNodesOf(
+    run,
     manifest,
     deployment,
     setupFailure,
@@ -184,9 +208,9 @@ function workloadRequestOf({run, manifest, deployment, evidenceDir, setupFailure
       orderIndex: run.orderIndex,
       sweepPlanSha256: manifest.plan.sweepPlanDigest ?
         bareDigest(manifest.plan.sweepPlanDigest) : null,
-      // The smoke family owns its workload; the capacity and research
-      // families take the manifest's.
-      ...(manifest.plan.profileClass === BENCHMARK_PROFILE_CLASS.SMOKE ? {} :
+      // Profiles whose workloadProfileId owns its workload omit workload here;
+      // capacity, research and non-owning profiles take the manifest's.
+      ...(shouldOmitWorkloadFromRequest(manifest.plan) ? {} :
         {workload: manifest.plan.workload})},
     evidenceDir};
 }
@@ -612,7 +636,7 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
     const record = await executedRecord(runWorkload, workloadRequestOf({run, manifest,
       deployment, evidenceDir: evidenceDirOf(run), setupFailure}), run, {signal, deadlineAtMs});
     const outcome = outcomeOf(record, manifest, deployment, unopened);
-    const requiredTables = run.scenario === BENCHMARK_SCENARIO.B ?
+    const requiredTables = isScenarioBRun(run) ?
       arrayMap(TABLE_TO_DATASET_KEY, ([tableName]) => tableName) : null;
     const placement = await placementAfterWindow(deployment, outcome,
       {signal, deadlineAtMs, unopened, requiredTables});

@@ -395,11 +395,22 @@ function checkRoleAndEngineConsistency(run, config, baseReasons) {
   return reasons;
 }
 
+const STREAMING_VERIFICATION_CACHE = new Map();
+
+function expectedRowCountForTable(dataset, sqlTable, dsKey) {
+  if (dataset?.materialized === false) {
+    return dataset.expectedTableRowCounts?.[sqlTable] ?? dataset.tableRowCounts?.[sqlTable];
+  }
+  return dataset?.tables?.[dsKey]?.length;
+}
+
 function observedTableRowsMatchDataset(observedRows, dataset) {
   if (!observedRows || typeof observedRows !== 'object') return false;
   return arrayEvery(TABLE_TO_DATASET_KEY, ([sqlTable, dsKey]) => {
-    const expectedCount = dataset.tables[dsKey].length;
-    return observedRows[sqlTable] === expectedCount && observedRows[sqlTable] > 0;
+    const expectedCount = expectedRowCountForTable(dataset, sqlTable, dsKey);
+    return typeof expectedCount === 'number' &&
+      observedRows[sqlTable] === expectedCount &&
+      observedRows[sqlTable] > 0;
   });
 }
 
@@ -451,6 +462,9 @@ function checkPreloadData(run, dataset, expectedVer, config) {
 function snapshotChecksumMatchesExpected(snapshot, expectedVer, requiresValkey) {
   if (!snapshot || typeof snapshot !== 'object') return false;
   if (snapshot.checksumSource !== 'observed-storage-readback') return false;
+  if (typeof snapshot.corruptedRowCount === 'number' && snapshot.corruptedRowCount > 0) {
+    return false;
+  }
   if (snapshot.logicalChecksum !== expectedVer.expectedLogicalChecksum) return false;
   return !requiresValkey ||
     snapshot.valkeyLogicalChecksum === expectedVer.expectedValkeyLogicalChecksum;
@@ -475,8 +489,27 @@ function checkReadOnlyHistoryFinalState(run, expectedVer, config, baseReasons) {
     [] : [baseReasons.FINAL_STATE_UNRECONCILED];
 }
 
+function resolveAdmissionExpectedVerification(dataset) {
+  if (dataset?.materialized !== false) {
+    return computeExpectedDatasetVerification(dataset);
+  }
+  const cacheKey = String(dataset.datasetSha256 || '');
+  if (cacheKey && STREAMING_VERIFICATION_CACHE.has(cacheKey)) {
+    return STREAMING_VERIFICATION_CACHE.get(cacheKey);
+  }
+  const streamingVer = dataset.computeStreamingVerification();
+  const expectedVer = objectFreeze({
+    expectedTableRows: streamingVer.tableRowCounts,
+    expectedLogicalChecksum: streamingVer.datasetDigest,
+    expectedValkeyLogicalChecksum: null,
+    streaming: true,
+  });
+  if (cacheKey) STREAMING_VERIFICATION_CACHE.set(cacheKey, expectedVer);
+  return expectedVer;
+}
+
 function checkPreloadAndReadOnlyHistory(run, identity, config, baseReasons) {
-  const expectedVer = computeExpectedDatasetVerification(identity.dataset);
+  const expectedVer = resolveAdmissionExpectedVerification(identity.dataset);
   return [
     ...checkPreloadData(run, identity.dataset, expectedVer, config),
     ...checkReadOnlyHistoryFinalState(run, expectedVer, config, baseReasons),

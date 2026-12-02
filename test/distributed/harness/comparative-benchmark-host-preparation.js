@@ -37,6 +37,7 @@ import {
   arrayIncludes,
   arrayMap,
   arrayPush,
+  arraySome,
   stringSplit,
   stringTrim,
 } from './real-product-captured-intrinsics.js';
@@ -141,10 +142,16 @@ async function observeLinkTypes({facts, sshRun, opts}) {
  * @param {{targets: Array<string>, lagrangeImage: string}} input
  * @return {{data: Array<string>, client: Array<string>}}
  */
+function isLagrangeTarget(targetId) {
+  return targetId === COMPARATIVE_TARGET.LAGRANGE ||
+    targetId === 'lagrange-5node-rf3' ||
+    targetId === 'lagrange-7node-rf3';
+}
+
 function campaignImagesByRole({targets, lagrangeImage}) {
   const data = new Set([POSTGRES_IMAGE_DEFAULT]);
   const client = [];
-  if (arrayIncludes(targets, COMPARATIVE_TARGET.LAGRANGE)) {
+  if (arraySome(targets, isLagrangeTarget)) {
     data.add(lagrangeImage);
     client.push(SQL_CLIENT_IMAGE);
   }

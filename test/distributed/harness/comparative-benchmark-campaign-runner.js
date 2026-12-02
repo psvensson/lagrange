@@ -901,11 +901,14 @@ function optionalRunHeaderAndProvenance(header, attempt, workload) {
 }
 
 function buildRecordedObservations(workload, roundTripAtDeployment, attempt) {
-  return withSettleAndDeploymentRoundTrip(
+  const base = withSettleAndDeploymentRoundTrip(
     workload ? workload.observations : null,
     roundTripAtDeployment,
     attempt ? attempt.settle : null,
   );
+  const telemetry = workload?.windowAlignedTelemetry;
+  if (!base || telemetry?.schemaVersion !== 'scenario-b-window-aligned-telemetry/v1') return base;
+  return {...base, windowAlignedTelemetry: telemetry};
 }
 
 function runRecord(input) {

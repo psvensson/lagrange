@@ -62,6 +62,9 @@ import {
   isKnownScenarioBTargetId,
 } from './scenario-b-configuration-registry.js';
 import {
+  SCENARIO_B_V3_REALIZED_PROFILE,
+} from './scenario-b-dynamic-investigation-dataset.js';
+import {
   SCENARIO_B_SEMANTIC_PROFILE,
   SCENARIO_B_SEMANTIC_PROFILE_DIGEST,
   describeScenarioBWorkloadIdentity,
@@ -197,6 +200,55 @@ const COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE = Object.freeze({
   }),
   sweep: Object.freeze({
     comparisonView: COMPARISON_VIEW.ARCHITECTURE_NATIVE,
+    offeredRatesPerSec: Object.freeze([20, 50]),
+  }),
+});
+
+const COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE = Object.freeze({
+  id: 'comparative-scenario-b-lab-partitioned-v3',
+  kind: PLAN_KIND.SMOKE,
+  scenario: SCENARIO_B,
+  comparable: false,
+  runClass: RUN_CLASS.SMOKE,
+  profileClass: BENCHMARK_PROFILE_CLASS.CAPACITY,
+  offeredRatePerSec: 10,
+  subkind: 'aggregate-mix',
+  workloadSubkind: 'aggregate-mix',
+  workloadProfileId: SCENARIO_B_CAPACITY_WORKLOAD_PROFILE.id,
+  campaignBudgetMinutes: 60,
+  slo: Object.freeze({p99Ms: 100, maxErrorRate: 0.01}),
+  workload: Object.freeze({
+    profileId: SCENARIO_B_V3_REALIZED_PROFILE.B0_LAB_PARTITIONED_V3,
+    seed: 20261130,
+    workers: 2,
+    warmupOperationsPerWorker: 4,
+    measurementOperationsPerWorker: 16,
+    targetGraphShape: 'aggregate-mix',
+  }),
+});
+
+const COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE = Object.freeze({
+  id: 'comparative-scenario-b-primary-v3',
+  kind: PLAN_KIND.CAPACITY,
+  scenario: SCENARIO_B,
+  comparable: true,
+  runClass: RUN_CLASS.PUBLISHABLE,
+  profileClass: BENCHMARK_PROFILE_CLASS.CAPACITY,
+  subkind: 'aggregate-mix',
+  workloadSubkind: 'aggregate-mix',
+  workloadProfileId: SCENARIO_B_CAPACITY_WORKLOAD_PROFILE.id,
+  campaignBudgetMinutes: 240,
+  slo: Object.freeze({p99Ms: 100, maxErrorRate: 0.01}),
+  workload: Object.freeze({
+    profileId: SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3,
+    seed: 20261130,
+    workers: 4,
+    warmupOperationsPerWorker: 4,
+    measurementOperationsPerWorker: 32,
+    targetGraphShape: 'aggregate-mix',
+  }),
+  sweep: Object.freeze({
+    comparisonView: COMPARISON_VIEW.MATCHED_TOTAL_BUDGET,
     offeredRatesPerSec: Object.freeze([20, 50]),
   }),
 });
@@ -807,6 +859,8 @@ const COMPARATIVE_PROFILES_BY_ID = Object.freeze({
   'scenario-b-smoke': COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   'scenario-b-capacity': COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
   'scenario-b-seven-node-pilot': COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
+  'scenario-b-lab-partitioned-v3': COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE,
+  'scenario-b-primary-v3': COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE,
 });
 
 const SPEND_CUSTODY_VALUE_FLAGS = Object.freeze({
@@ -919,6 +973,8 @@ export {
   COMPARATIVE_PROFILES_BY_ID,
   COMPARATIVE_RESEARCH_PROFILE,
   COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
+  COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE,
+  COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
   COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,

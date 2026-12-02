@@ -20,6 +20,10 @@ import {
 import {
   OLTP_SQL_STATEMENT as S,
 } from '../oltp-baseline-transaction-executor.js';
+import {
+  executeDynamicInvestigationWorkflow,
+  verifyAndAggregateV2StageRows,
+} from '../scenario-b-dynamic-investigation-oracle.js';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayFind = Function.call.bind(Array.prototype.find);
@@ -409,6 +413,11 @@ function handleTableMaintenance(state, sql) {
     state.tables.set(truncated[1], []);
     return {rows: [], rowCount: 0};
   }
+  const dropped = /^DROP TABLE(?: IF EXISTS)? ([a-z_]+)$/u.exec(sql);
+  if (dropped) {
+    state.tables.delete(dropped[1]);
+    return {rows: [], rowCount: 0};
+  }
   const schemaProbe = /^SELECT ([a-z_, ]+) FROM ([a-z_]+) LIMIT 1$/u.exec(sql);
   if (schemaProbe) {
     if (!state.tables.has(schemaProbe[2])) throw new Error(`Table not found: ${schemaProbe[2]}`);
@@ -509,33 +518,169 @@ const SCENARIO_B_PUSHDOWN_TABLES = Object.freeze({
   related_account_events: ['related_account_id', 'flagged'],
 });
 
+const SCENARIO_B_V2_STAGE_TABLES = Object.freeze({
+  'account': Object.freeze({idCol: 'account_id', table: 'account_events'}),
+  'device': Object.freeze({idCol: 'device_id', table: 'device_events'}),
+  'merchant': Object.freeze({idCol: 'merchant_id', table: 'merchant_events'}),
+  'related-account': Object.freeze({idCol: 'related_account_id', table: 'related_account_events'}),
+});
+
+const SCENARIO_B_BATCHED_SELECT_PATTERN =
+  /^SELECT ([a-z_, ]+) FROM (account_events|merchant_events|device_events|related_account_events) WHERE ([a-z_]+) IN \((?:\?(?:, \?)*)\) ORDER BY ([a-z_]+) ASC, event_id ASC$/u;
+
+const STREAMING_KEYSET_READBACK_PATTERN =
+  /^SELECT ([a-z_, ]+) FROM ([a-z_]+)(?: WHERE (.+))? ORDER BY ([a-z_]+)(?: COLLATE "C")? ASC(?:, ([a-z_]+)(?: COLLATE "C")? ASC)? LIMIT (\d+)$/u;
+
+const KEYSET_WHERE_SINGLE_PK = /^([a-z_]+)(?: COLLATE "C")? > \?(?: COLLATE "C")?$/u;
+const KEYSET_WHERE_PG_PAIR_PK =
+  /^\(([a-z_]+) COLLATE "C", ([a-z_]+) COLLATE "C"\) > \(\? COLLATE "C", \? COLLATE "C"\)$/u;
+const KEYSET_WHERE_BINARY_PAIR_PK =
+  /^\(([a-z_]+) > \?\) OR \(([a-z_]+) = \? AND ([a-z_]+) > \?\)$/u;
+
+function compareLexAsc(left, right) {
+  return left < right ? -1 : (left > right ? 1 : 0);
+}
+
+function projectColumns(rows, cols) {
+  return arrayMap(rows, (r) => Object.fromEntries(arrayMap(cols, (c) => [c, r[c]])));
+}
+
+async function handleScenarioBV2PlpgsqlInvoke(state, rawSql, parameters) {
+  state.statements.push(rawSql);
+  const [
+    requestId, accountId, amountCents, maxDepth, maxChildCallsPerStage,
+    maxTotalChildCalls, timeCutoffSec,
+  ] = parameters;
+  const {decision} = await executeDynamicInvestigationWorkflow({
+    profileConfig: {
+      maxChildCallsPerStage: Number(maxChildCallsPerStage),
+      maxInvestigationDepth: Number(maxDepth),
+      maxTotalChildCalls: Number(maxTotalChildCalls),
+      timeCutoffEpochSeconds: Number(timeCutoffSec),
+    },
+    readStageWithLinks: async (stageName, entityId, _slotIndex, cutoffSec) => {
+      const spec = SCENARIO_B_V2_STAGE_TABLES[stageName];
+      if (!spec) throw new Error(`Unknown Scenario B stage: ${stageName}`);
+      const matching = arraySort(
+        [...where(state, spec.table, (r) => r[spec.idCol] === entityId)],
+        (a, b) => compareLexAsc(a.event_id, b.event_id),
+      );
+      const reduced = verifyAndAggregateV2StageRows(stageName, entityId, matching, cutoffSec);
+      return {discoveredLinks: reduced.discoveredLinks, stage: reduced.stage};
+    },
+    request: {accountId, amountCents: Number(amountCents), requestId},
+  });
+  return {rows: [{decision_json: JSON.parse(JSON.stringify(decision))}], rowCount: 1};
+}
+
+function handleScenarioBBatchedSelect(state, normalized, rawSql, parameters) {
+  const match = SCENARIO_B_BATCHED_SELECT_PATTERN.exec(normalized);
+  if (!match) return null;
+  const [, colText, table, entityCol, orderCol] = match;
+  if (entityCol !== orderCol) return null;
+  state.statements.push(rawSql);
+  const cols = arrayMap(stringSplit(colText, ','), (c) => stringTrim(c));
+  const entitySet = new Set(parameters);
+  const matching = arraySort(
+    [...where(state, table, (r) => entitySet.has(r[entityCol]))],
+    (a, b) => {
+      const cmp = compareLexAsc(a[entityCol], b[entityCol]);
+      return cmp !== 0 ? cmp : compareLexAsc(a.event_id, b.event_id);
+    },
+  );
+  const projected = projectColumns(matching, cols);
+  return {rows: projected, rowCount: projected.length};
+}
+
+function paramText(parameters, index) {
+  return String(parameters[index] ?? '');
+}
+
+function parseSinglePkKeysetCursor(whereClause, pk1, parameters) {
+  const single = KEYSET_WHERE_SINGLE_PK.exec(whereClause);
+  if (!single || single[1] !== pk1) return {cursor: null, valid: false};
+  return {cursor: [paramText(parameters, 0)], valid: true};
+}
+
+function parsePairPkKeysetCursor(whereClause, pk1, pk2, parameters) {
+  const pgPair = KEYSET_WHERE_PG_PAIR_PK.exec(whereClause);
+  if (pgPair && pgPair[1] === pk1 && pgPair[2] === pk2) {
+    return {cursor: [paramText(parameters, 0), paramText(parameters, 1)], valid: true};
+  }
+  const binPair = KEYSET_WHERE_BINARY_PAIR_PK.exec(whereClause);
+  if (binPair && binPair[1] === pk1 && binPair[2] === pk1 && binPair[3] === pk2) {
+    return {cursor: [paramText(parameters, 0), paramText(parameters, 2)], valid: true};
+  }
+  return {cursor: null, valid: false};
+}
+
+function parseKeysetWhereCursor(whereClause, pk1, pk2, parameters) {
+  if (!whereClause) return {cursor: null, valid: true};
+  return pk2 ?
+    parsePairPkKeysetCursor(whereClause, pk1, pk2, parameters) :
+    parseSinglePkKeysetCursor(whereClause, pk1, parameters);
+}
+
+function rowAfterKeysetCursor(row, pk1, pk2, cursor) {
+  if (!cursor) return true;
+  const cmp1 = compareLexAsc(String(row[pk1] ?? ''), cursor[0]);
+  if (!pk2) return cmp1 > 0;
+  return cmp1 > 0 || (cmp1 === 0 && compareLexAsc(String(row[pk2] ?? ''), cursor[1]) > 0);
+}
+
+function handleStreamingKeysetReadback(state, normalized, parameters) {
+  const match = STREAMING_KEYSET_READBACK_PATTERN.exec(normalized);
+  if (!match) return null;
+  const [, colText, table, whereClause, pk1, pk2, limitText] = match;
+  const {cursor, valid} = parseKeysetWhereCursor(whereClause, pk1, pk2, parameters);
+  if (!valid) return null;
+  const cols = arrayMap(stringSplit(colText, ','), (c) => stringTrim(c));
+  const filtered = where(state, table, (r) => rowAfterKeysetCursor(r, pk1, pk2, cursor));
+  const sorted = arraySort([...filtered], (a, b) => {
+    const cmp1 = compareLexAsc(String(a[pk1] ?? ''), String(b[pk1] ?? ''));
+    return cmp1 !== 0 || !pk2 ? cmp1 : compareLexAsc(String(a[pk2] ?? ''), String(b[pk2] ?? ''));
+  });
+  const sliced = sorted.slice(0, Number(limitText));
+  const projected = projectColumns(sliced, cols);
+  return {rows: projected, rowCount: projected.length};
+}
+
+function handleScenarioBStageRowsSelect(state, normalized, rawSql, parameters) {
+  const stageRowsSelect =
+    /^SELECT event_id, ([a-z_, ]+) FROM (account_events|merchant_events|device_events|related_account_events) WHERE ([a-z_]+) = \? ORDER BY event_id ASC$/u
+      .exec(normalized);
+  if (!stageRowsSelect) return null;
+  state.statements.push(rawSql);
+  const [, restCols, table, idCol] = stageRowsSelect;
+  const cols = ['event_id', ...arrayMap(stringSplit(restCols, ','), (c) => stringTrim(c))];
+  const matching = arraySort(
+    [...where(state, table, (r) => r[idCol] === parameters[0])],
+    (a, b) => compareLexAsc(a.event_id, b.event_id),
+  );
+  const projected = projectColumns(matching, cols);
+  return {rows: projected, rowCount: projected.length};
+}
+
 function handleScenarioBStatement(state, normalized, rawSql, parameters) {
-  if (/^CREATE OR REPLACE FUNCTION scenario_b_evaluate_risk_decision/u.test(normalized) ||
+  if (/^CREATE OR REPLACE FUNCTION scenario_b_(?:v2_)?evaluate_risk_decision/u.test(normalized) ||
       /^SELECT create_distributed_(?:table|function)\(/u.test(normalized)) {
     return {rows: [], rowCount: 0};
   }
   if (/^SELECT pg_current_wal_lsn\(\) AS lsn$/iu.test(normalized)) {
     return {rows: [{lsn: '0/16B3748'}], rowCount: 1};
   }
+  if (/^SELECT scenario_b_v2_evaluate_risk_decision\(/u.test(normalized)) {
+    return handleScenarioBV2PlpgsqlInvoke(state, rawSql, parameters);
+  }
   if (/^SELECT scenario_b_evaluate_risk_decision\(/u.test(normalized)) {
     return handleScenarioBPlpgsqlInvoke(state, rawSql, parameters);
   }
-  const stageRowsSelect =
-    /^SELECT event_id, ([a-z_, ]+) FROM (account_events|merchant_events|device_events|related_account_events) WHERE ([a-z_]+) = \? ORDER BY event_id ASC$/u
-      .exec(normalized);
-  if (stageRowsSelect) {
-    state.statements.push(rawSql);
-    const [, restCols, table, idCol] = stageRowsSelect;
-    const cols = ['event_id', ...arrayMap(stringSplit(restCols, ','), (c) => stringTrim(c))];
-    const matching = arraySort(
-      [...where(state, table, (r) => r[idCol] === parameters[0])],
-      (a, b) => (a.event_id < b.event_id ? -1 : (a.event_id > b.event_id ? 1 : 0)),
-    );
-    const projected = arrayMap(matching, (r) =>
-      Object.fromEntries(arrayMap(cols, (c) => [c, r[c]])),
-    );
-    return {rows: projected, rowCount: projected.length};
-  }
+  const batched = handleScenarioBBatchedSelect(state, normalized, rawSql, parameters);
+  if (batched) return batched;
+  const stageRows = handleScenarioBStageRowsSelect(state, normalized, rawSql, parameters);
+  if (stageRows) return stageRows;
+  const keyset = handleStreamingKeysetReadback(state, normalized, parameters);
+  if (keyset) return keyset;
   const pushdown = /FROM (account_events|merchant_events|device_events|related_account_events) WHERE ([a-z_]+) = \?$/u
     .exec(normalized);
   if (pushdown) {
@@ -555,7 +700,7 @@ function administrative(state, sql, parameters, rawSql = sql) {
   const count = COUNT_PATTERN.exec(sql);
   if (count) return countTable(state, count[1]);
   if (INSERT_BATCH_PATTERN.test(sql)) return insertBatch(state, sql, parameters);
-  const created = /^CREATE TABLE ([a-z_]+)/u.exec(sql);
+  const created = /^CREATE TABLE(?: IF NOT EXISTS)? ([a-z_]+)/u.exec(sql);
   if (created) return createTable(state, created[1]);
   const indexResult = handleIndexStatement(state, sql);
   if (indexResult) return indexResult;
@@ -647,7 +792,7 @@ function createSession(state, fault, dialect, responseDelayMs) {
       const normalized = normalizeSql(sql);
       const statementId = STATEMENT_BY_SQL.get(normalized);
       if (!statementId) {
-        return renderIntegers(administrative(state, normalized, parameters, sql),
+        return renderIntegers(await administrative(state, normalized, parameters, sql),
           fault, state.armed);
       }
       state.statements.push(sql);

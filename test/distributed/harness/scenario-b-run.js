@@ -59,8 +59,14 @@ import {
 import {
   SCENARIO_B_GRAPH_SHAPE_LADDER,
   buildScenarioBWorkloadPlan,
+  createStreamingScenarioBV3Dataset,
   generateScenarioBRiskDataset,
+  isScenarioBV3ProfileId,
 } from './scenario-b-risk-dataset.js';
+import {
+  captureScenarioBPostWindowTelemetry,
+  captureScenarioBPreWindowTelemetry,
+} from './scenario-b-call-cell-telemetry.js';
 import {
   SCENARIO_B_MAX_DECISION_BYTES,
   evaluateScenarioBRequestOracle,
@@ -185,9 +191,13 @@ function buildOpenLoopOperations(requests, phase, expectations) {
 
 function describeScenarioBWorkloadIdentity(rawWorkload = {}, subkind = 'main') {
   const normalized = normalizeScenarioBWorkload(rawWorkload, subkind);
-  const dataset = generateScenarioBRiskDataset({
-    profileId: normalized.profileId, seed: normalized.seed,
-  });
+  const dataset = isScenarioBV3ProfileId(normalized.profileId) ?
+    createStreamingScenarioBV3Dataset({
+      profileId: normalized.profileId, seed: normalized.seed,
+    }) :
+    generateScenarioBRiskDataset({
+      profileId: normalized.profileId, seed: normalized.seed,
+    });
   const requestCount = normalized.workers * normalized.measurementOperationsPerWorker;
   const warmupCount = normalized.workers * normalized.warmupOperationsPerWorker;
   const workloadPlan = buildScenarioBWorkloadPlan({
@@ -426,7 +436,8 @@ async function prepareAndVerifyScenarioBDataset({
         adapterId, planRecord, endpoint, resetMethod: 'created-and-loaded',
         datasetVerification: objectFreeze({
           status: OLTP_DATASET_VERIFICATION_STATUS.FAILED,
-          method: 'scenario-b-table-row-and-checksum-readback',
+          method: expectedVer.verificationMethod || 'scenario-b-table-row-and-checksum-readback',
+          ...(expectedVer.streaming ? {streaming: true} : {}),
           expectedLogicalChecksum: expectedVer.expectedLogicalChecksum,
           failure: setup,
         }),
@@ -499,6 +510,9 @@ async function executeScenarioBWarmupPhase({
 
 function isSingleSnapshotValid(snapshot, expectedVer, requiresValkey) {
   if (!snapshot || snapshot.checksumSource !== 'observed-storage-readback') return false;
+  if (typeof snapshot.corruptedRowCount === 'number' && snapshot.corruptedRowCount > 0) {
+    return false;
+  }
   if (snapshot.logicalChecksum !== expectedVer.expectedLogicalChecksum) return false;
   return !requiresValkey ||
     snapshot.valkeyLogicalChecksum === expectedVer.expectedValkeyLogicalChecksum;
@@ -574,10 +588,67 @@ function isRunPreloadVerified(verification, historiesImmutable, committedRequest
   return arrayEvery(committedRequests, (r) => r.effectSummary?.preloadVerified === true);
 }
 
+function optionalTelemetryVerificationFields(windowAlignedTelemetry) {
+  const fields = {};
+  const cc = windowAlignedTelemetry?.callCellTelemetry;
+  if (cc?.status) {
+    fields.callCellTelemetryStatus = cc.status;
+    fields.callCellTelemetryComplete = Boolean(cc.complete === true);
+    if (Number.isInteger(cc.comparableNodeCount)) {
+      fields.callCellTelemetryComparableNodes = cc.comparableNodeCount;
+    }
+    if (Number.isInteger(cc.totalNodeCount)) {
+      fields.callCellTelemetryTotalNodes = cc.totalNodeCount;
+    }
+  }
+  if (windowAlignedTelemetry?.partitionPlacement?.observedPartitionPlacement) {
+    fields.observedPartitionPlacement =
+      windowAlignedTelemetry.partitionPlacement.observedPartitionPlacement;
+  }
+  return fields;
+}
+
+function resolveCompletedDriverProvenance(registry, committedRequests) {
+  const emulatedProduct = Boolean(
+    registry.emulatedProduct === true ||
+    arraySome(committedRequests, (r) => r.effectSummary?.emulatedProduct === true),
+  );
+  const driverProvenance = registry.driverProvenance ??
+    committedRequests[0]?.effectSummary?.driverProvenance ?? null;
+  return {emulatedProduct, driverProvenance};
+}
+
+function buildScenarioBCompletedCorrectness({
+  historiesImmutable, beforeSnapshot, afterSnapshot, preloadVerified,
+  emulatedProduct, resolvedTargetId, config, driverProvenance,
+  warmupDistinctFromMeasurement, committedCount, windowAlignedTelemetry,
+}) {
+  return objectFreeze({
+    semanticGate: null,
+    finalState: objectFreeze({
+      status: historiesImmutable ?
+        OLTP_RECONCILIATION_STATUS.RECONCILED : OLTP_RECONCILIATION_STATUS.DRIFT_OBSERVED,
+      before: beforeSnapshot, after: afterSnapshot,
+    }),
+    scenarioBVerification: objectFreeze({
+      status: historiesImmutable && preloadVerified && !emulatedProduct ?
+        'verified' : 'unverified',
+      targetId: resolvedTargetId, executionMode: config.executionMode,
+      emulatedProduct, driverProvenance, preloadVerified,
+      readOnlyHistoryImmutable: historiesImmutable, warmupDistinctFromMeasurement,
+      oracleVerifiedCount: committedCount,
+      maxDecisionBytesBound: SCENARIO_B_MAX_DECISION_BYTES,
+      remoteTrafficClaimed: false, edgeCountersObserved: false,
+      movementClaimed: false, movementSamplesObserved: false,
+      ...optionalTelemetryVerificationFields(windowAlignedTelemetry),
+    }),
+  });
+}
+
 function buildScenarioBCompletedResult({
   adapterId, planRecord, endpoint, verification, expectedVer, profile, identity,
   measStep, warmupObservation, registry, abortedInFlight,
-  beforeSnapshot, afterSnapshot, resolvedTargetId, config,
+  beforeSnapshot, afterSnapshot, resolvedTargetId, config, windowAlignedTelemetry = null,
 }) {
   const historiesImmutable = evaluateSnapshotImmutability(
     beforeSnapshot, afterSnapshot, expectedVer, config,
@@ -595,12 +666,9 @@ function buildScenarioBCompletedResult({
   const preloadVerified = isRunPreloadVerified(
     verification, historiesImmutable, committedRequests,
   );
-  const emulatedProduct = Boolean(
-    registry.emulatedProduct === true ||
-    arraySome(committedRequests, (r) => r.effectSummary?.emulatedProduct === true),
+  const {emulatedProduct, driverProvenance} = resolveCompletedDriverProvenance(
+    registry, committedRequests,
   );
-  const driverProvenance = registry.driverProvenance ??
-    committedRequests[0]?.effectSummary?.driverProvenance ?? null;
 
   const observations = objectFreeze({
     runStatus, setup: null, warmup: warmupObservation,
@@ -635,24 +703,12 @@ function buildScenarioBCompletedResult({
       wireBytesSource: 'not-measured', movementSource: 'not-measured',
     }),
     observations,
-    correctness: objectFreeze({
-      semanticGate: null,
-      finalState: objectFreeze({
-        status: historiesImmutable ?
-          OLTP_RECONCILIATION_STATUS.RECONCILED : OLTP_RECONCILIATION_STATUS.DRIFT_OBSERVED,
-        before: beforeSnapshot, after: afterSnapshot,
-      }),
-      scenarioBVerification: objectFreeze({
-        status: historiesImmutable && preloadVerified && !emulatedProduct ?
-          'verified' : 'unverified',
-        targetId: resolvedTargetId, executionMode: config.executionMode,
-        emulatedProduct, driverProvenance, preloadVerified,
-        readOnlyHistoryImmutable: historiesImmutable, warmupDistinctFromMeasurement,
-        oracleVerifiedCount: committedRequests.length,
-        maxDecisionBytesBound: SCENARIO_B_MAX_DECISION_BYTES,
-        remoteTrafficClaimed: false, edgeCountersObserved: false,
-        movementClaimed: false, movementSamplesObserved: false,
-      }),
+    ...(windowAlignedTelemetry ? {windowAlignedTelemetry} : {}),
+    correctness: buildScenarioBCompletedCorrectness({
+      historiesImmutable, beforeSnapshot, afterSnapshot, preloadVerified,
+      emulatedProduct, resolvedTargetId, config, driverProvenance,
+      warmupDistinctFromMeasurement, committedCount: committedRequests.length,
+      windowAlignedTelemetry,
     }),
     cleanup: objectFreeze({closed: true}),
   });
@@ -715,8 +771,19 @@ async function createTrackedTargetAdapter({
   });
 }
 
+function buildSetupFailedDatasetVerification(expectedVer, failure) {
+  return objectFreeze({
+    status: OLTP_DATASET_VERIFICATION_STATUS.FAILED,
+    method: expectedVer.verificationMethod || 'scenario-b-table-row-and-checksum-readback',
+    ...(expectedVer.streaming ? {streaming: true} : {}),
+    expectedLogicalChecksum: expectedVer.expectedLogicalChecksum,
+    failure,
+  });
+}
+
 async function executeScenarioBRun({
   dispatch, connection, setupFailure, plan, drivers = {}, runtime = {}, evidenceDir,
+  telemetryNodes = null, telemetryNodeAddresses = null,
 }) {
   const resolvedTargetId = resolveTargetIdForAdapter(dispatch.targetId, dispatch.system);
   const config = getScenarioBConfiguration(resolvedTargetId);
@@ -732,12 +799,7 @@ async function executeScenarioBRun({
     const typedSetup = requireSetupFailure(setupFailure);
     return buildStoppedScenarioBRun({
       adapterId, planRecord, endpoint: null, resetMethod: 'not-performed',
-      datasetVerification: objectFreeze({
-        status: OLTP_DATASET_VERIFICATION_STATUS.FAILED,
-        method: 'scenario-b-table-row-and-checksum-readback',
-        expectedLogicalChecksum: expectedVer.expectedLogicalChecksum,
-        failure: typedSetup,
-      }),
+      datasetVerification: buildSetupFailedDatasetVerification(expectedVer, typedSetup),
       measurementOperations: identity.measurementOperations,
       offeredRatePerSec, runStatus: BENCHMARK_RUN_STATUS.SETUP_FAILED, setup: typedSetup,
     });
@@ -766,6 +828,8 @@ async function executeScenarioBRun({
     if (warm.stoppedRun) return warm.stoppedRun;
 
     const beforeSnapshot = await adapter.observeDatasetSnapshot();
+    const resolvedTelemetryNodes = telemetryNodes ?? telemetryNodeAddresses ?? null;
+    const preTelemetry = await captureScenarioBPreWindowTelemetry(resolvedTelemetryNodes, runtime);
     const measScheduledMs = (identity.measurementOperations.length * THOUSAND) / offeredRatePerSec;
     const measStep = await runOpenLoopOltpStep(
       outcomeAdapter,
@@ -777,13 +841,18 @@ async function executeScenarioBRun({
         ...runtime,
       },
     );
+    const windowAlignedTelemetry = await captureScenarioBPostWindowTelemetry(preTelemetry, runtime);
     const abortedInFlight = measStep.watchdog.fired ? outcomeAdapter.abortInFlight() : 0;
     const afterSnapshot = await adapter.observeDatasetSnapshot();
+    const effectiveExpectedVer = typeof adapter.getExpectedDatasetVerification === 'function' ?
+      adapter.getExpectedDatasetVerification() : expectedVer;
 
     return buildScenarioBCompletedResult({
-      adapterId, planRecord, endpoint, verification: prep.verification, expectedVer,
+      adapterId, planRecord, endpoint, verification: prep.verification,
+      expectedVer: effectiveExpectedVer,
       profile, identity, measStep, warmupObservation: warm.warmupObservation,
       registry, abortedInFlight, beforeSnapshot, afterSnapshot, resolvedTargetId, config,
+      windowAlignedTelemetry,
     });
   } finally {
     await adapter.close();

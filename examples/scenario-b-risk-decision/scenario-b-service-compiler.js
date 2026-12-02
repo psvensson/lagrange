@@ -489,7 +489,15 @@ async function awaitScenarioBBindingPlacement(executeSql, extractRowsArray, http
   if (lastError) throw lastError;
 }
 
-async function prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpClients) {
+function resolvePrewarmProfileId(options) {
+  return typeof options?.profileId === 'string' && options.profileId.length > 0 ?
+    options.profileId :
+    'b0-smoke';
+}
+
+async function prewarmScenarioBCallBindings(
+  executeSql, extractRowsArray, httpClients, options = {},
+) {
   if (!Array.isArray(httpClients) || typeof httpClients[0]?.postJson !== 'function') {
     return;
   }
@@ -524,6 +532,7 @@ async function prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpCl
       typeof accRows[0]?.account_id === 'string' && accRows[0].account_id.length > 0 ?
         accRows[0].account_id :
         'acc-1';
+    const prewarmProfileId = resolvePrewarmProfileId(options);
     for (let idx = 0; idx < httpClients.length; idx += 1) {
       const hc = httpClients[idx];
       let httpAttempt = 0;
@@ -532,7 +541,7 @@ async function prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpCl
         return hc.postJson('/risk/decision', {
           accountId: sampleAccountId,
           amountCents: 1500,
-          profileId: 'b0-smoke',
+          profileId: prewarmProfileId,
           requestId: `prewarm-http-${idx}-a${httpAttempt}`,
           workloadVersion: 'scenario-b-dynamic-investigation-v2',
         }, {'idempotency-key': `prewarm-http-${idx}-a${httpAttempt}`});
@@ -542,7 +551,7 @@ async function prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpCl
 }
 
 async function deployAndAwaitLagrangeHttpServices(
-  executeSql, extractRowsArray, createTypedError, httpClients,
+  executeSql, extractRowsArray, createTypedError, httpClients, options = {},
 ) {
   try {
     const compiled = await compileScenarioBRiskDecisionService();
@@ -557,7 +566,7 @@ async function deployAndAwaitLagrangeHttpServices(
     for (const httpClient of httpClients) {
       await awaitHttpClientHealth(httpClient);
     }
-    await prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpClients);
+    await prewarmScenarioBCallBindings(executeSql, extractRowsArray, httpClients, options);
     return accountRegistration;
   } catch (err) {
     throw createTypedError(

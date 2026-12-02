@@ -489,7 +489,11 @@ function validateDataset(dataset) {
   requireEnum(v.status, objectValues(OLTP_DATASET_VERIFICATION_STATUS),
     'deployment.dataset.verification.status');
   requireText(v.method, 'deployment.dataset.verification.method');
-  requireText(v.expectedLogicalChecksum, 'deployment.dataset.verification.expectedLogicalChecksum');
+  const streamingPreLoadFailure = v.status === OLTP_DATASET_VERIFICATION_STATUS.FAILED &&
+    v.streaming === true && v.expectedLogicalChecksum === null;
+  if (!streamingPreLoadFailure) {
+    requireText(v.expectedLogicalChecksum, 'deployment.dataset.verification.expectedLogicalChecksum');
+  }
   // Observed (and expected) table rows exist only when the loaded state was observed.
   if (v.status === OLTP_DATASET_VERIFICATION_STATUS.VERIFIED ||
       v.status === OLTP_DATASET_VERIFICATION_STATUS.MISMATCH) {
@@ -665,6 +669,20 @@ function validateObservations(observations, profileClass) {
     'observations.network');
   if (network) requireEnum(network.scope, objectValues(NETWORK_SCOPE), 'observations.network.scope');
   validateRoundTrip(FIELD_CHECKS, network?.roundTrip, 'observations.network.roundTrip');
+  const wat = observations.windowAlignedTelemetry;
+  if (wat !== undefined) {
+    requireObject(wat, 'observations.windowAlignedTelemetry');
+    requireEnum(wat.schemaVersion, ['scenario-b-window-aligned-telemetry/v1'],
+      'observations.windowAlignedTelemetry.schemaVersion');
+    requireIsoTime(wat.preCapturedAt, 'observations.windowAlignedTelemetry.preCapturedAt');
+    requireIsoTime(wat.postCapturedAt, 'observations.windowAlignedTelemetry.postCapturedAt');
+    requireEnum(requireObject(wat.callCellTelemetry,
+      'observations.windowAlignedTelemetry.callCellTelemetry').status,
+    ['measured', 'unavailable'], 'observations.windowAlignedTelemetry.callCellTelemetry.status');
+    requireEnum(requireObject(wat.partitionPlacement,
+      'observations.windowAlignedTelemetry.partitionPlacement').status,
+    ['measured', 'unavailable'], 'observations.windowAlignedTelemetry.partitionPlacement.status');
+  }
 }
 
 function validateCorrectness(correctness) {

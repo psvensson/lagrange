@@ -106,13 +106,19 @@ function resolveExpectedLagrangeVersion(repoRoot, opts) {
   return pkg.version || null;
 }
 
+function isLagrangeTarget(targetId) {
+  return targetId === COMPARATIVE_TARGET.LAGRANGE ||
+    targetId === 'lagrange-5node-rf3' ||
+    targetId === 'lagrange-7node-rf3';
+}
+
 export async function resolveCheckoutLagrangeProvenance(repoRoot, opts, manifest, product) {
   if (product) {
     return {lagrangeVersion: product.version,
       lagrangeSrcFingerprint: product.sourceFingerprintExpected,
       productCommit: product.declaredCommit};
   }
-  if (!arrayIncludes(manifest.targets, COMPARATIVE_TARGET.LAGRANGE)) {
+  if (!arraySome(manifest.targets, isLagrangeTarget)) {
     return {lagrangeVersion: opts.lagrangeVersion || null,
       lagrangeSrcFingerprint: opts.lagrangeSrcFingerprint || null};
   }

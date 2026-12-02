@@ -2,16 +2,18 @@ import {performance} from 'node:perf_hooks';
 import {inflateRawSync} from 'node:zlib';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {
-  arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze,
+  arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze, objectKeys,
   stringSlice, stringStartsWith,
 } from './real-product-captured-intrinsics.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
 import {
+  SCENARIO_B_WORKLOAD_VERSION,
   buildLagrangeHttpDecisionBody,
   deployAndAwaitLagrangeHttpServices, isV2DynamicRequest, optionalV2DecisionFields,
 } from './scenario-b-dynamic-investigation-dataset.js';
 import {
-  executeDynamicInvestigationWorkflow, runStageRowsScanQuery, verifyAndAggregateV2StageRows,
+  executeBatchedLevelDynamicInvestigation, executeDynamicInvestigationWorkflow,
+  resolveV2InvestigationBudget, verifyAndAggregateV2StageRows,
 } from './scenario-b-dynamic-investigation-oracle.js';
 import {assertScenarioBProductRequestClean, toScenarioBProductRequestPayload} from './scenario-b-risk-dataset.js';
 import {
@@ -21,12 +23,19 @@ import {
   computeScenarioBStageReductionFromAggregates, createTypedError,
   evaluateScenarioBRequestOracle, extractFirstRow, extractRowsArray,
   normalizeValkeyEventFromSqlRow, pickRowNumber, populateScenarioBSqlTables,
-  prepareLogicalCdcReplicationSlot, projectAsyncCdcStreamFromPostgresToValkey,
-  readObservedDatasetSnapshot, valkeyEventKey,
-  verifyScenarioBDecisionResult, verifyScenarioBLoadedDataset,
+  populateScenarioBSqlTablesStreaming, prepareLogicalCdcReplicationSlot,
+  projectAsyncCdcStreamFromPostgresToValkey, readObservedDatasetSnapshot, valkeyEventKey,
+  verifyObservedDatasetSnapshotStreaming, verifyScenarioBDecisionResult,
+  verifyScenarioBLoadedDataset,
 } from './scenario-b-risk-oracle.js';
-import {SCENARIO_B_PLPGSQL_INVOKE_SQL, SCENARIO_B_STAGE_PUSHDOWN_SQL} from '../scenarios/tidb-scenario-b-decision-journey.js';
+import {
+  SCENARIO_B_PLPGSQL_INVOKE_SQL, SCENARIO_B_STAGE_PUSHDOWN_SQL,
+  SCENARIO_B_V2_PLPGSQL_INVOKE_SQL,
+} from '../scenarios/tidb-scenario-b-decision-journey.js';
 const SHA256_PREFIXED_PATTERN = /^sha256:[0-9a-f]{64}$/u;
+const V2_SEQUENTIAL_GRAPH_SHAPES = new Set([
+  'local-only', 'one-remote-stage', 'sequential', 'nested-three-hop-chain',
+]);
 function parseStageAggregateRow(stageName, entityId, row) {
   if (!row || typeof row !== 'object') {
     throw new Error(`Stage "${stageName}" query returned no aggregate row for ${entityId}`);
@@ -80,7 +89,8 @@ async function runFourShapeStageWorkflow(cleanReq, readStage) {
 }
 
 async function executeAppCoordinatorPushdownDecision({
-  executeSql, executeSlotSql = null, dialect, request, targetId, adapterId, preloadVerified = true,
+  executeSql, executeSlotSql = null, dialect, profileConfig = null, request,
+  targetId, adapterId, preloadVerified = true,
 }) {
   const cleanReq = toScenarioBProductRequestPayload(request);
   assertScenarioBProductRequestClean(cleanReq);
@@ -91,9 +101,12 @@ async function executeAppCoordinatorPushdownDecision({
       executeSlotSql(slotIndex, sql, params) : executeSql(sql, params);
   };
   if (isV2DynamicRequest(cleanReq)) {
-    const {concurrencyMode, decision, stageSpans} = await executeDynamicInvestigationWorkflow({
-      readStageWithLinks: (s, id, slot, cut) =>
-        runStageRowsScanQuery(countedSlotSql, extractRowsArray, dialect, s, id, slot, cut),
+    const {concurrencyMode, decision, stageSpans} = await executeBatchedLevelDynamicInvestigation({
+      dialect,
+      executeSql: (sql, params) => countedSlotSql(0, sql, params),
+      executeSlotSql: countedSlotSql,
+      extractRowsArray,
+      profileConfig: profileConfig || {},
       request: cleanReq,
     });
     return attachExecutionProvenance(decision, {
@@ -113,25 +126,90 @@ async function executeAppCoordinatorPushdownDecision({
   });
 }
 
+function hasRequiredV2ServerFields(payload) {
+  return Boolean(
+    payload &&
+    typeof payload === 'object' &&
+    typeof payload.requestId === 'string' &&
+    typeof payload.actualGraphShape === 'string' &&
+    typeof payload.decision === 'string' &&
+    payload.stageDigests &&
+    typeof payload.stageDigests === 'object' &&
+    typeof payload.oracleDigest === 'string' &&
+    typeof payload.graphTraceDigest === 'string',
+  );
+}
+
+function normalizeV2ServerDecision(payload) {
+  return objectFreeze({
+    requestId: payload.requestId,
+    workloadVersion: typeof payload.workloadVersion === 'string' ?
+      payload.workloadVersion : SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION,
+    actualGraphShape: payload.actualGraphShape,
+    decision: payload.decision,
+    totalScoreBps: Number(payload.totalScoreBps),
+    sequentialRemoteRounds: Number(payload.sequentialRemoteRounds),
+    maxObservedDepth: Number(payload.maxObservedDepth),
+    visitedStageCount: Number(payload.visitedStageCount),
+    deduplicatedBranchCount: Number(payload.deduplicatedBranchCount),
+    cycleRefusedCount: Number(payload.cycleRefusedCount),
+    budgetPrunedCount: Number(payload.budgetPrunedCount),
+    totalRowsScanned: Number(payload.totalRowsScanned),
+    totalBytesScanned: Number(payload.totalBytesScanned),
+    totalEmittedBytes: Number(payload.totalEmittedBytes),
+    decisionBytes: Number(payload.decisionBytes),
+    stageDigests: objectFreeze({...payload.stageDigests}),
+    graphTraceDigest: payload.graphTraceDigest,
+    oracleDigest: payload.oracleDigest,
+  });
+}
+
+async function executeV2ServerFunctionDecision({
+  executeSql, profileConfig, cleanReq, targetId, adapterId, preloadVerified,
+}) {
+  const budget = resolveV2InvestigationBudget(profileConfig, cleanReq);
+  const startedAtMs = performance.now();
+  const raw = await executeSql(SCENARIO_B_V2_PLPGSQL_INVOKE_SQL, [
+    cleanReq.requestId,
+    cleanReq.accountId,
+    cleanReq.amountCents,
+    budget.maxInvestigationDepth,
+    budget.maxChildCallsPerStage,
+    budget.maxTotalChildCalls,
+    budget.timeCutoffEpochSeconds,
+  ]);
+  const endedAtMs = performance.now();
+  const row = extractFirstRow(raw);
+  const payload = typeof row?.decision_json === 'string' ?
+    JSON.parse(row.decision_json) : row?.decision_json;
+  if (!hasRequiredV2ServerFields(payload)) {
+    throw new Error(`Server v2 function returned invalid decision_json for ${cleanReq.requestId}`);
+  }
+  const decision = normalizeV2ServerDecision(payload);
+  const stageSpans = arrayMap(objectKeys(payload.stageDigests), (stageName) => objectFreeze({
+    stageName,
+    entityId: stageName === 'account' ? cleanReq.accountId : null,
+    startedAtMs,
+    endedAtMs,
+  }));
+  return attachExecutionProvenance(decision, {
+    targetId, adapterId,
+    executionMode: SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE,
+    request: cleanReq, executedProductStatementsCount: 1,
+    concurrencyMode: V2_SEQUENTIAL_GRAPH_SHAPES.has(payload.actualGraphShape) ?
+      'sequential-stages' : 'concurrent-fan-out',
+    stageSpans, preloadVerified,
+  });
+}
+
 async function executeServerFunctionDecision({
-  executeSql, request, targetId, adapterId, preloadVerified = true,
+  executeSql, profileConfig = null, request, targetId, adapterId, preloadVerified = true,
 }) {
   const cleanReq = toScenarioBProductRequestPayload(request);
   assertScenarioBProductRequestClean(cleanReq);
   if (isV2DynamicRequest(cleanReq)) {
-    let stmts = 0;
-    const {concurrencyMode, decision, stageSpans} = await executeDynamicInvestigationWorkflow({
-      readStageWithLinks: (s, id, slot, cut) =>
-        runStageRowsScanQuery((_s, sql, p) => {
-          stmts += 1;
-          return executeSql(sql, p);
-        }, extractRowsArray, 'pg', s, id, slot, cut),
-      request: cleanReq,
-    });
-    return attachExecutionProvenance(decision, {
-      targetId, adapterId, executionMode: SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE,
-      request: cleanReq, executedProductStatementsCount: stmts,
-      concurrencyMode, stageSpans, preloadVerified,
+    return executeV2ServerFunctionDecision({
+      executeSql, profileConfig, cleanReq, targetId, adapterId, preloadVerified,
     });
   }
   const startedAtMs = performance.now();
@@ -785,6 +863,110 @@ function resolveHttpTargets(endpoint, credentials, httpEndpoint, httpEndpoints) 
   }));
 }
 
+async function prepareStreamingDataset({
+  ensureAdminClient, executeAdminSql, dataset, config, dialect, requiresValkey, targetId,
+}) {
+  if (requiresValkey) {
+    throw createTypedError(
+      'SCENARIO_B_STREAMING_VALKEY_UNSUPPORTED',
+      `Streaming v3 dataset "${dataset.profileId}" is unsupported for Valkey target "${targetId}"`,
+    );
+  }
+  await ensureAdminClient();
+  return populateScenarioBSqlTablesStreaming(executeAdminSql, dataset.streamTables(), {
+    config,
+    dialect,
+    engine: config.engineFamily,
+    installV2ServerProcedure: config.adapters.requiresServerProcedureInstall,
+    partitionPolicies:
+      dataset.partitionPolicies || dataset.profileConfig?.partitionPolicies || null,
+    profileId: dataset.profileId,
+    seed: dataset.seed,
+  });
+}
+
+async function prepareMaterializedValkeyDataset({
+  executeAdminSql, ensureAdminValkeyClient, dataset, config, dialect, targetId,
+}) {
+  const vClient = await ensureAdminValkeyClient();
+  await vClient.flushdb();
+  if (targetId === SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH) {
+    let totalWritten = 0;
+    await populateScenarioBSqlTables(
+      executeAdminSql, dialect, dataset, config,
+      async (stageName, entityId, rawRow) => {
+        const normalizedEv = normalizeValkeyEventFromSqlRow(stageName, rawRow);
+        const evKey = valkeyEventKey(stageName, entityId);
+        await vClient.rpush(evKey, JSON.stringify(normalizedEv));
+        totalWritten += 1;
+      },
+    );
+    await vClient.set(VALKEY_META_PRELOAD_MODE_KEY, 'synchronous-write-through');
+    await vClient.set(VALKEY_META_SETTLED_COUNT_KEY, String(totalWritten));
+    const observedMode = await vClient.get(VALKEY_META_PRELOAD_MODE_KEY);
+    return {
+      mode: observedMode, totalPreloadedRows: totalWritten,
+      verified:
+        observedMode === 'synchronous-write-through' &&
+        totalWritten === dataset.tableStats.totalEventRows,
+    };
+  }
+  const cdcStartLsn = await prepareLogicalCdcReplicationSlot(executeAdminSql);
+  await populateScenarioBSqlTables(executeAdminSql, dialect, dataset, config, null);
+  return projectAsyncCdcStreamFromPostgresToValkey(executeAdminSql, vClient, dataset, cdcStartLsn);
+}
+
+async function setupLagrangeHttpIngress({
+  executeAdminSql, httpTargets, httpClients, createHttpServiceClient, profileId,
+}) {
+  for (const ht of httpTargets) {
+    const hc = createHttpServiceClient(ht);
+    if (typeof hc.connect === 'function') await hc.connect();
+    httpClients.push(hc);
+  }
+  const registration = await deployAndAwaitLagrangeHttpServices(
+    executeAdminSql, extractRowsArray, createTypedError, httpClients, {profileId},
+  );
+  let rr = 0;
+  return async (cleanReq) => {
+    const hc = httpClients[rr % httpClients.length];
+    rr += 1;
+    const startedAtMs = performance.now();
+    const res = await hc.postJson(
+      '/risk/decision',
+      buildLagrangeHttpDecisionBody(cleanReq),
+      {'idempotency-key': cleanReq.idempotencyKey},
+    );
+    const endedAtMs = performance.now();
+    return buildLagrangeHttpServiceResponse(
+      res.json, startedAtMs, endedAtMs, registration, cleanReq, res.headers,
+    );
+  };
+}
+
+function formatStreamingVerifyResult(res, streamingLoadSummary) {
+  return objectFreeze({
+    ...res,
+    expectedLogicalChecksum: streamingLoadSummary.datasetDigest,
+    observedLogicalChecksum: res.observedDatasetDigest,
+    expectedTableRows: streamingLoadSummary.tableRowCounts,
+    observedTableRows: res.observedTableRowCounts,
+  });
+}
+
+function formatStreamingSnapshotResult(res) {
+  return objectFreeze({
+    tableRows: res.observedTableRowCounts,
+    tableDigests: res.observedTableDigests,
+    tableLogicalBytes: res.observedTableLogicalBytes,
+    logicalChecksum: res.observedDatasetDigest,
+    valkeyLogicalChecksum: null,
+    corruptedRowCount: res.corruptedRowCount,
+    checksumSource: 'observed-storage-readback',
+    method: res.method,
+  });
+}
+
 async function createScenarioBTargetAdapter({
   targetId, dataset, createPgClient, createMysqlConnection,
   createValkeyClient = null, createHttpServiceClient = null,
@@ -795,9 +977,12 @@ async function createScenarioBTargetAdapter({
   const isMysql = config.protocolFamily === SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE;
   const requiresValkey = Boolean(config.adapters.requiresCachePreloadVerification);
   const dialect = isMysql ? 'mysql' : 'pg';
+  const isStreamingV3 = dataset?.materialized === false;
+  const readbackDialect = config.engineFamily === 'lagrange' ? 'lagrange' : dialect;
   let adminClient = null;
   let adminValkeyClient = null;
   let valkeyPreloadState = null;
+  let streamingLoadSummary = null;
   let datasetVerified = false;
   let activeHttpInvoker = null;
   const workerClientPools = new Map();
@@ -860,9 +1045,11 @@ async function createScenarioBTargetAdapter({
     return targetClient.query(sql, params);
   };
   const dispatchSqlModeDecision = async (cleanReq, adapterId, executeSql, executeSlotSql) => {
+    const profileConfig = dataset?.profileConfig || null;
     if (config.executionMode === SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE) {
       return executeServerFunctionDecision({
-        executeSql, request: cleanReq, targetId, adapterId, preloadVerified: datasetVerified,
+        executeSql, profileConfig, request: cleanReq, targetId, adapterId,
+        preloadVerified: datasetVerified,
       });
     }
     if (config.executionMode === SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE) {
@@ -872,7 +1059,7 @@ async function createScenarioBTargetAdapter({
       });
     }
     return executeAppCoordinatorPushdownDecision({
-      executeSql, executeSlotSql, dialect, request: cleanReq, targetId, adapterId,
+      executeSql, executeSlotSql, dialect, profileConfig, request: cleanReq, targetId, adapterId,
       preloadVerified: datasetVerified,
     });
   };
@@ -917,68 +1104,42 @@ async function createScenarioBTargetAdapter({
           !hasHttpIngress) {
         requireColocatedServiceInvoker(serviceInvoker, config, targetId);
       }
-      await ensureAdminClient();
-      if (requiresValkey) {
-        const vClient = await ensureAdminValkeyClient();
-        await vClient.flushdb();
-        if (targetId === SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH) {
-          let totalWritten = 0;
-          await populateScenarioBSqlTables(
-            executeAdminSql, dialect, dataset, config,
-            async (stageName, entityId, rawRow) => {
-              const normalizedEv = normalizeValkeyEventFromSqlRow(stageName, rawRow);
-              const evKey = valkeyEventKey(stageName, entityId);
-              await vClient.rpush(evKey, JSON.stringify(normalizedEv));
-              totalWritten += 1;
-            },
-          );
-          await vClient.set(VALKEY_META_PRELOAD_MODE_KEY, 'synchronous-write-through');
-          await vClient.set(VALKEY_META_SETTLED_COUNT_KEY, String(totalWritten));
-          const observedMode = await vClient.get(VALKEY_META_PRELOAD_MODE_KEY);
-          valkeyPreloadState = {
-            mode: observedMode, totalPreloadedRows: totalWritten,
-            verified:
-              observedMode === 'synchronous-write-through' &&
-              totalWritten === dataset.tableStats.totalEventRows,
-          };
-        } else {
-          const cdcStartLsn = await prepareLogicalCdcReplicationSlot(executeAdminSql);
-          await populateScenarioBSqlTables(executeAdminSql, dialect, dataset, config, null);
-          valkeyPreloadState = await projectAsyncCdcStreamFromPostgresToValkey(
-            executeAdminSql, vClient, dataset, cdcStartLsn,
-          );
-        }
+      if (isStreamingV3) {
+        streamingLoadSummary = await prepareStreamingDataset({
+          ensureAdminClient, executeAdminSql, dataset, config, dialect, requiresValkey, targetId,
+        });
       } else {
-        await populateScenarioBSqlTables(executeAdminSql, dialect, dataset, config, null);
+        await ensureAdminClient();
+        if (requiresValkey) {
+          valkeyPreloadState = await prepareMaterializedValkeyDataset({
+            executeAdminSql, ensureAdminValkeyClient, dataset, config, dialect, targetId,
+          });
+        } else {
+          await populateScenarioBSqlTables(executeAdminSql, dialect, dataset, config, null);
+        }
       }
       if (hasHttpIngress) {
-        for (const ht of httpTargets) {
-          const hc = createHttpServiceClient(ht);
-          if (typeof hc.connect === 'function') await hc.connect();
-          httpClients.push(hc);
-        }
-        const registration = await deployAndAwaitLagrangeHttpServices(
-          executeAdminSql, extractRowsArray, createTypedError, httpClients,
-        );
-        let rr = 0;
-        activeHttpInvoker = async (cleanReq) => {
-          const hc = httpClients[rr % httpClients.length];
-          rr += 1;
-          const startedAtMs = performance.now();
-          const res = await hc.postJson(
-            '/risk/decision',
-            buildLagrangeHttpDecisionBody(cleanReq),
-            {'idempotency-key': cleanReq.idempotencyKey},
-          );
-          const endedAtMs = performance.now();
-          return buildLagrangeHttpServiceResponse(
-            res.json, startedAtMs, endedAtMs, registration, cleanReq, res.headers,
-          );
-        };
+        activeHttpInvoker = await setupLagrangeHttpIngress({
+          executeAdminSql, httpTargets, httpClients, createHttpServiceClient,
+          profileId: dataset.profileId,
+        });
       }
       return {resetMethod: 'created-and-loaded'};
     },
     async verifyDataset() {
+      if (isStreamingV3) {
+        if (!streamingLoadSummary) {
+          throw createTypedError(
+            'SCENARIO_B_STREAMING_LOAD_NOT_PREPARED',
+            'Streaming v3 dataset must be prepared before verification',
+          );
+        }
+        const res = await verifyObservedDatasetSnapshotStreaming(
+          executeAdminSql, streamingLoadSummary, {dialect: readbackDialect},
+        );
+        datasetVerified = res.status === OLTP_DATASET_VERIFICATION_STATUS.VERIFIED;
+        return formatStreamingVerifyResult(res, streamingLoadSummary);
+      }
       const vClient = requiresValkey ? await ensureAdminValkeyClient() : null;
       const result = await verifyScenarioBLoadedDataset({
         executeSql: executeAdminSql, dataset, valkeyClient: vClient,
@@ -988,10 +1149,34 @@ async function createScenarioBTargetAdapter({
       return result;
     },
     async observeDatasetSnapshot() {
+      if (isStreamingV3) {
+        if (!streamingLoadSummary) {
+          throw createTypedError(
+            'SCENARIO_B_STREAMING_LOAD_NOT_PREPARED',
+            'Streaming v3 dataset must be prepared before snapshot observation',
+          );
+        }
+        const res = await verifyObservedDatasetSnapshotStreaming(
+          executeAdminSql, streamingLoadSummary, {dialect: readbackDialect},
+        );
+        return formatStreamingSnapshotResult(res);
+      }
       const vClient = requiresValkey ? await ensureAdminValkeyClient() : null;
       return readObservedDatasetSnapshot({
         executeSql: executeAdminSql, valkeyClient: vClient, requiresValkeyPreload: requiresValkey,
       });
+    },
+    getExpectedDatasetVerification() {
+      if (isStreamingV3 && streamingLoadSummary) {
+        return objectFreeze({
+          expectedTableRows: streamingLoadSummary.tableRowCounts,
+          expectedLogicalChecksum: streamingLoadSummary.datasetDigest,
+          expectedValkeyLogicalChecksum: null,
+          streaming: true,
+          verificationMethod: streamingLoadSummary.verificationMethod,
+        });
+      }
+      return computeExpectedDatasetVerification(dataset);
     },
     async executeDecision(request) {
       const cleanReq = toScenarioBProductRequestPayload(request);

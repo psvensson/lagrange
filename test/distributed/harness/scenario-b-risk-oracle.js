@@ -23,6 +23,7 @@ import {
   SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS,
   SCENARIO_B_CITUS_V2_DISTRIBUTED_FUNCTION_SQL,
   SCENARIO_B_DDL_STATEMENTS,
+  SCENARIO_B_EVENT_COMPOSITE_INDEX_DDL,
   SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL,
   SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL,
   buildScenarioBDdlStatements,
@@ -192,6 +193,15 @@ function buildExpectedValkeyMap(dataset) {
 }
 
 export function computeExpectedDatasetVerification(dataset) {
+  if (dataset?.materialized === false) {
+    return {
+      expectedTableRows: dataset.expectedTableRowCounts || dataset.tableRowCounts,
+      expectedLogicalChecksum: null,
+      expectedValkeyLogicalChecksum: null,
+      streaming: true,
+      verificationMethod: 'streaming-incremental-sha256-v3',
+    };
+  }
   const expectedTableRows = {};
   const expectedTablesContent = {};
   for (const spec of TABLE_READBACK_SPECS) {
@@ -355,6 +365,24 @@ async function insertScenarioBEventRows(executeSql, param, tables, onEventInsert
     onEventInserted ? (r) => onEventInserted('related-account', r.relatedAccountId, r) : null);
 }
 
+async function installServerProceduresForDataset(executeSql, dataset, config) {
+  if (!config.adapters.requiresServerProcedureInstall) return;
+  if (dataset?.workloadVersion === SCENARIO_B_WORKLOAD_VERSION.V2_DYNAMIC_INVESTIGATION) {
+    for (const idxDdl of SCENARIO_B_EVENT_COMPOSITE_INDEX_DDL.pg) {
+      await executeSql(idxDdl, []);
+    }
+    await executeSql(SCENARIO_B_V2_PLPGSQL_DECISION_FUNCTION_SQL, []);
+    if (config.targetId === SCENARIO_B_TARGET_ID.CITUS_DISTRIBUTED_FUNCTION) {
+      await executeSql(SCENARIO_B_CITUS_V2_DISTRIBUTED_FUNCTION_SQL, []);
+    }
+    return;
+  }
+  await executeSql(SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL, []);
+  if (config.targetId === SCENARIO_B_TARGET_ID.CITUS_DISTRIBUTED_FUNCTION) {
+    await executeSql(SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL, []);
+  }
+}
+
 export async function populateScenarioBSqlTables(
   executeSql, dialect, dataset, config, onEventInserted = null,
 ) {
@@ -371,12 +399,7 @@ export async function populateScenarioBSqlTables(
   const param = (idx) => (dialect === 'mysql' ? '?' : `$${idx}`);
   await insertScenarioBEntityRows(executeSql, param, dataset.tables);
   await insertScenarioBEventRows(executeSql, param, dataset.tables, onEventInserted);
-  if (config.adapters.requiresServerProcedureInstall) {
-    await executeSql(SCENARIO_B_PLPGSQL_DECISION_FUNCTION_SQL, []);
-    if (config.targetId === SCENARIO_B_TARGET_ID.CITUS_DISTRIBUTED_FUNCTION) {
-      await executeSql(SCENARIO_B_CITUS_DISTRIBUTED_FUNCTION_SQL, []);
-    }
-  }
+  await installServerProceduresForDataset(executeSql, dataset, config);
 }
 
 export async function prepareLogicalCdcReplicationSlot(executeSql) {

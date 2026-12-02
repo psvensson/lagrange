@@ -1,0 +1,856 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import tap from '../../../../src/test-helpers/tap.js';
+import {
+  createCallCellTelemetryAnswerBuilder,
+} from '../../../../src/admin/admin-call-cell-telemetry-answer.js';
+import {
+  CALL_CELL_COORDINATION_OP,
+  CALL_CELL_COORDINATION_PHASE,
+  createCallCellTelemetryStore,
+} from '../../../../src/diagnostics/call-cell-telemetry.js';
+import {
+  recordRaftSyncedCommit,
+} from '../../../../src/diagnostics/raft-durability-census.js';
+import {
+  ADMISSION_REASON,
+} from '../benchmark-claim-admission.js';
+import {
+  OLTP_DATASET_VERIFICATION_STATUS,
+  OLTP_RECONCILIATION_STATUS,
+} from '../benchmark-oltp-state-reconciliation.js';
+import {BENCHMARK_DISPATCH_STATUS} from '../benchmark-workload-dispatch.js';
+import {
+  COMPARATIVE_PROFILES_BY_ID,
+  COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE,
+  COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE,
+  COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+  buildCampaignSpendPreflight,
+  buildComparativeCampaignManifest,
+} from '../comparative-benchmark-campaign-manifest.js';
+import {createWorkloadRunExecutor} from '../comparative-benchmark-workload-call-site.js';
+import {runComparativeCampaign} from '../comparative-benchmark-campaign-runner.js';
+import {
+  computeRunObservationsDigest,
+  validateCampaignHeader,
+  validateRunRecord,
+} from '../raw-observation-record.js';
+import {
+  arrayEvery,
+  arrayFind,
+  arrayIncludes,
+  arrayMap,
+  arrayPush,
+  arraySome,
+  stringIncludes,
+} from '../real-product-captured-intrinsics.js';
+import {COMPARATIVE_TARGET} from '../real-product-cluster-deployers.js';
+import {executeBenchmarkWorkload} from '../real-product-workload-drivers.js';
+import {
+  SCENARIO_B_TELEMETRY_NODE_STATE,
+  SCENARIO_B_TELEMETRY_STATUS,
+  captureScenarioBPostWindowTelemetry,
+  captureScenarioBPreWindowTelemetry,
+} from '../scenario-b-call-cell-telemetry.js';
+import {
+  SCENARIO_B_ADMISSION_REASON,
+  checkScenarioB,
+} from '../scenario-b-claim-admission.js';
+import {SCENARIO_B_TARGET_ID} from '../scenario-b-configuration-registry.js';
+import {
+  SCENARIO_B_V2_GRAPH_SHAPE_LADDER,
+} from '../scenario-b-dynamic-investigation-dataset.js';
+import {
+  createStreamingScenarioBV3Dataset,
+} from '../scenario-b-risk-dataset.js';
+import {TABLE_TO_DATASET_KEY} from '../scenario-b-risk-oracle.js';
+import {describeScenarioBWorkloadIdentity} from '../scenario-b-run.js';
+import {
+  createScenarioBTargetAdapter,
+  hasGenuineOverlappingFanOutStageSpans,
+} from '../scenario-b-workload-adapters.js';
+import {createFakeOltpProduct} from './real-product-workload-driver-fake-product.js';
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function buildPlacementPayload(nodes) {
+  const partitionsById = {};
+  for (let i = 0; i < TABLE_TO_DATASET_KEY.length; i += 1) {
+    const [sqlTable] = TABLE_TO_DATASET_KEY[i];
+    for (let part = 1; part <= 2; part += 1) {
+      const partitionId = `${sqlTable}-p${part}`;
+      const leaderNodeId = nodes[(i + part - 1) % nodes.length];
+      partitionsById[partitionId] = {
+        partitionId,
+        tableName: sqlTable,
+        leaderNodeId,
+        replicas: arrayMap(nodes, (nodeId) => ({nodeId, status: 'active'})),
+      };
+    }
+  }
+  return {nodeId: nodes[0], partitionsById};
+}
+
+function recordWindowTelemetrySample(store, nodeIndex) {
+  store.recordInvocation({
+    bindingName: 'merchant-risk',
+    succeeded: true,
+    totalMs: 12 + nodeIndex,
+    shardDispatchMs: 5 + nodeIndex,
+    reduceMs: 2,
+    selectedPartitionCount: 2,
+    peakConcurrentShardRuns: 2,
+    bytesEmittedAsPartials: 256,
+    readyCellHits: 1,
+    activationLeasesPublished: 1,
+  });
+  store.recordCoordinationMetric({
+    op: CALL_CELL_COORDINATION_OP.WRITE,
+    phase: CALL_CELL_COORDINATION_PHASE.SEED,
+    durationMs: 1.5,
+  });
+  store.recordCoordinationMetric({
+    op: CALL_CELL_COORDINATION_OP.READ,
+    phase: CALL_CELL_COORDINATION_PHASE.RESOLVE_PARTIALS,
+    durationMs: 0.8,
+  });
+  recordRaftSyncedCommit(1.2, true);
+}
+
+function buildNodeTelemetryRuntime(nodeSpecs) {
+  const stores = new Map();
+  const builders = new Map();
+  for (const spec of nodeSpecs) {
+    stores.set(spec.address, createCallCellTelemetryStore());
+    builders.set(spec.address, createCallCellTelemetryAnswerBuilder({
+      nodeId: spec.nodeId,
+      bootIncarnation: spec.bootIncarnation ?? 1,
+    }));
+  }
+  const placement = buildPlacementPayload(arrayMap(nodeSpecs, (s) => s.nodeId));
+  let callCellsFetchCount = 0;
+  let recordedWindowSamples = false;
+
+  const fetchTelemetryHttpJson = async ({address, url}) => {
+    if (stringIncludes(url, '/api/admin/diagnostics/partitions?view=placement')) {
+      return {status: 200, json: placement};
+    }
+    if (stringIncludes(url, '/api/admin/diagnostics/call-cells')) {
+      callCellsFetchCount += 1;
+      if (callCellsFetchCount > nodeSpecs.length && !recordedWindowSamples) {
+        recordedWindowSamples = true;
+        for (let idx = 0; idx < nodeSpecs.length; idx += 1) {
+          recordWindowTelemetrySample(stores.get(nodeSpecs[idx].address), idx);
+        }
+      }
+      const store = stores.get(address);
+      const build = builders.get(address);
+      const {answer} = build({sqlQueryEngine: {callCellTelemetry: store}});
+      return {status: 200, json: answer};
+    }
+    return {status: 404, json: null};
+  };
+
+  return {fetchTelemetryHttpJson, stores};
+}
+
+tap.test('B-R2 live v2 PL/pgSQL single-RTT & TiDB batched SQL match oracle on 8 shapes', async (t) => {
+  const evidenceDir = makeTempDir('scenario-b-v3-comparators-');
+  try {
+    const pgProduct = createFakeOltpProduct();
+    const pgRecord = await executeBenchmarkWorkload({
+      targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
+      system: 'postgresql',
+      scenario: 'scenarioB',
+      subkind: 'aggregate-mix',
+      connection: {endpoint: {host: '127.0.0.1', port: 5432}},
+      drivers: {createPgClient: pgProduct.createPgClient},
+      plan: {
+        offeredRatePerSec: 100,
+        repetition: 1,
+        orderIndex: 0,
+        sweepPlanSha256: null,
+        workload: {
+          profileId: 'b0-smoke',
+          seed: 20261130,
+          workers: 1,
+          warmupOperationsPerWorker: 0,
+          measurementOperationsPerWorker: 8,
+          targetGraphShape: 'aggregate-mix',
+        },
+      },
+      evidenceDir,
+    });
+
+    t.equal(pgRecord.dispatch.status, BENCHMARK_DISPATCH_STATUS.EXECUTED);
+    t.equal(pgRecord.observations.accounting.committed, 8);
+    const pgShapes = new Set(
+      arrayMap(pgRecord.observations.requests, (r) => r.effectSummary.actualGraphShape),
+    );
+    t.equal(pgShapes.size, SCENARIO_B_V2_GRAPH_SHAPE_LADDER.length, 'PL/pgSQL v2 covers 8 shapes');
+    t.ok(
+      arrayEvery(
+        pgRecord.observations.requests,
+        (r) => r.effectSummary.executedProductStatementsCount === 1,
+      ),
+      'v2 PL/pgSQL executes every decision in exactly 1 SQL RTT',
+    );
+    t.ok(
+      arraySome(
+        pgProduct.state.statements,
+        (s) => stringIncludes(s, 'scenario_b_v2_evaluate_risk_decision'),
+      ),
+      'v2 stored procedure invoked on fake PostgreSQL wire',
+    );
+    t.notOk(
+      arraySome(pgProduct.state.statements, (s) => /WHERE account_id = \$1/u.test(s)),
+      'v2 PL/pgSQL does not fall back to multi-RTT JS table scans',
+    );
+
+    const tidbProduct = createFakeOltpProduct();
+    const tidbRecord = await executeBenchmarkWorkload({
+      targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV,
+      system: 'tidb-tikv',
+      scenario: 'scenarioB',
+      subkind: 'aggregate-mix',
+      connection: {endpoint: {host: '127.0.0.1', port: 4000}, databaseName: 'lagrange'},
+      drivers: {createMysqlConnection: tidbProduct.createMysqlConnection},
+      plan: {
+        offeredRatePerSec: 100,
+        repetition: 1,
+        orderIndex: 1,
+        sweepPlanSha256: null,
+        workload: {
+          profileId: 'b0-smoke',
+          seed: 20261130,
+          workers: 1,
+          warmupOperationsPerWorker: 0,
+          measurementOperationsPerWorker: 8,
+          targetGraphShape: 'aggregate-mix',
+        },
+      },
+      evidenceDir,
+    });
+
+    t.equal(tidbRecord.observations.accounting.committed, 8);
+    const tidbShapes = new Set(
+      arrayMap(tidbRecord.observations.requests, (r) => r.effectSummary.actualGraphShape),
+    );
+    t.equal(tidbShapes.size, SCENARIO_B_V2_GRAPH_SHAPE_LADDER.length, 'TiDB batched v2 covers all 8 shapes');
+    t.ok(
+      arraySome(tidbProduct.state.statements, (s) => /\bIN\s*\(/iu.test(s)),
+      'TiDB v2 executes batched IN (...) level queries',
+    );
+    const fanOutReq = arrayFind(
+      tidbRecord.observations.requests,
+      (r) => r.effectSummary.actualGraphShape === 'fan-out',
+    );
+    t.ok(fanOutReq, 'fan-out request executed on TiDB');
+    t.equal(
+      hasGenuineOverlappingFanOutStageSpans(fanOutReq.effectSummary.stageSpans),
+      true,
+      'batched TiDB fan-out stage spans prove concurrent slot execution',
+    );
+  } finally {
+    fs.rmSync(evidenceDir, {recursive: true, force: true});
+  }
+});
+
+tap.test('B-R2 streaming v3 adapter: load, keyset readback, tamper detection, and fail-closed guards', async (t) => {
+  const labIdentity = describeScenarioBWorkloadIdentity({
+    profileId: 'b0-lab-partitioned-v3',
+    seed: 20261130,
+    workers: 2,
+    warmupOperationsPerWorker: 4,
+    measurementOperationsPerWorker: 16,
+    targetGraphShape: 'aggregate-mix',
+  }, 'aggregate-mix');
+  t.equal(labIdentity.dataset.materialized, false, 'b0-lab-partitioned-v3 is streaming non-materialized');
+  t.equal(labIdentity.dataset.tables, undefined, 'streaming dataset does not materialize in-memory tables');
+  t.equal(labIdentity.measurementOperations.length, 32);
+
+  const primaryIdentity = describeScenarioBWorkloadIdentity({
+    profileId: 'b1-primary-v3',
+    seed: 20261130,
+    workers: 4,
+    warmupOperationsPerWorker: 4,
+    measurementOperationsPerWorker: 32,
+    targetGraphShape: 'aggregate-mix',
+  }, 'aggregate-mix');
+  t.equal(primaryIdentity.dataset.materialized, false, 'b1-primary-v3 is streaming non-materialized');
+  t.equal(primaryIdentity.dataset.tableStats.totalLogicalBytes > 1024 * 1024 * 1024, true);
+
+  const smallStreamingDataset = createStreamingScenarioBV3Dataset({
+    profileId: 'b0-lab-partitioned-v3',
+    entityCount: 16,
+    seed: 20261130,
+  });
+
+  const unpreppedProduct = createFakeOltpProduct();
+  const unpreppedAdapter = await createScenarioBTargetAdapter({
+    targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
+    dataset: smallStreamingDataset,
+    createPgClient: unpreppedProduct.createPgClient,
+    endpoint: {host: '127.0.0.1', port: 5432},
+  });
+  await t.rejects(
+    () => unpreppedAdapter.verifyDataset(),
+    {code: 'SCENARIO_B_STREAMING_LOAD_NOT_PREPARED'},
+    'verifyDataset fails closed before streaming load',
+  );
+  await unpreppedAdapter.close();
+
+  const valkeyProduct = createFakeOltpProduct();
+  const valkeyAdapter = await createScenarioBTargetAdapter({
+    targetId: SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH,
+    dataset: smallStreamingDataset,
+    createPgClient: valkeyProduct.createPgClient,
+    createValkeyClient: () => ({
+      ping: async () => 'PONG',
+      flushdb: async () => 'OK',
+      end: async () => {},
+    }),
+    endpoint: {host: '127.0.0.1', port: 5432},
+    valkeyEndpoint: {host: '127.0.0.1', port: 6379},
+  });
+  await t.rejects(
+    () => valkeyAdapter.prepareDataset(),
+    {code: 'SCENARIO_B_STREAMING_VALKEY_UNSUPPORTED'},
+    'streaming v3 refuses Valkey preload fail-closed',
+  );
+  await valkeyAdapter.close();
+
+  const product = createFakeOltpProduct();
+  const adapter = await createScenarioBTargetAdapter({
+    targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
+    dataset: smallStreamingDataset,
+    createPgClient: product.createPgClient,
+    endpoint: {host: '127.0.0.1', port: 5432},
+  });
+  try {
+    await adapter.prepareDataset();
+    const verification = await adapter.verifyDataset();
+    t.equal(verification.status, OLTP_DATASET_VERIFICATION_STATUS.VERIFIED);
+    t.equal(verification.method, 'scenario-b-streaming-keyset-incremental-sha256');
+    const beforeSnap = await adapter.observeDatasetSnapshot();
+    const expected = adapter.getExpectedDatasetVerification();
+    t.equal(beforeSnap.logicalChecksum, expected.expectedLogicalChecksum);
+    t.equal(beforeSnap.corruptedRowCount, 0);
+
+    // Negative control: tamper with a single row payload mid-window
+    const tamperedRow = product.state.tables.get('account_events')[0];
+    tamperedRow.event_payload = `${tamperedRow.event_payload}X`;
+    const afterSnap = await adapter.observeDatasetSnapshot();
+    t.equal(afterSnap.corruptedRowCount, 1, 'tampered payload caught by per-row checksum');
+    t.not(afterSnap.logicalChecksum, expected.expectedLogicalChecksum, 'tampered digest diverges');
+  } finally {
+    await adapter.close();
+  }
+});
+
+tap.test('B-R3 window-aligned Call Cell + A6 Raft durability + placement telemetry & negative controls', async (t) => {
+  const evidenceDir = makeTempDir('scenario-b-v3-telemetry-');
+  const nodeSpecs = [
+    {nodeId: 'node-1', address: '192.168.86.34', bootIncarnation: 1},
+    {nodeId: 'node-2', address: '192.168.86.41', bootIncarnation: 1},
+    {nodeId: 'node-3', address: '192.168.86.32', bootIncarnation: 1},
+  ];
+  try {
+    const product = createFakeOltpProduct();
+    const {fetchTelemetryHttpJson} = buildNodeTelemetryRuntime(nodeSpecs);
+    const record = await executeBenchmarkWorkload({
+      targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
+      system: 'postgresql',
+      scenario: 'scenarioB',
+      subkind: 'aggregate-mix',
+      connection: {endpoint: {host: '127.0.0.1', port: 5432}},
+      drivers: {createPgClient: product.createPgClient},
+      telemetryNodes: arrayMap(nodeSpecs, ({nodeId, address}) => ({nodeId, address})),
+      runtime: {fetchTelemetryHttpJson},
+      plan: {
+        offeredRatePerSec: 100,
+        repetition: 1,
+        orderIndex: 0,
+        sweepPlanSha256: null,
+        workload: {
+          profileId: 'b0-smoke',
+          seed: 20261130,
+          workers: 1,
+          warmupOperationsPerWorker: 0,
+          measurementOperationsPerWorker: 4,
+          targetGraphShape: 'aggregate-mix',
+        },
+      },
+      evidenceDir,
+    });
+
+    t.equal(record.correctness.finalState.status, OLTP_RECONCILIATION_STATUS.RECONCILED);
+    t.ok(record.windowAlignedTelemetry, 'windowAlignedTelemetry attached on Scenario B run');
+    const cc = record.windowAlignedTelemetry.callCellTelemetry;
+    t.equal(cc.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
+    t.equal(cc.complete, true);
+    t.equal(cc.comparableNodeCount, 3);
+    t.equal(cc.clusterDelta.invocations.totalInvocations, 3);
+    t.equal(cc.clusterDelta.invocations.succeeded, 3);
+    t.equal(cc.clusterDelta.invocations.readyCellHits, 3);
+    t.equal(cc.clusterDelta.invocations.activationLeasesPublished, 3);
+    t.equal(cc.clusterDelta.coordination.writes.seedWrites, 3);
+    t.equal(cc.clusterDelta.coordination.reads.resolvePartialsReads, 3);
+    t.equal(cc.clusterDelta.raftDurability.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
+    t.ok(cc.clusterDelta.raftDurability.clusterTotals.sync.commitCount >= 3);
+    const pp = record.windowAlignedTelemetry.partitionPlacement;
+    t.equal(pp.status, SCENARIO_B_TELEMETRY_STATUS.MEASURED);
+    t.equal(pp.minPartitionsPerTable, 2);
+    t.equal(pp.totalScenarioBPartitions, 16);
+    t.same(pp.observedPartitionPlacement.distinctNodesEngaged, ['node-1', 'node-2', 'node-3']);
+    t.equal(record.correctness.scenarioBVerification.callCellTelemetryStatus, 'measured');
+    t.equal(record.correctness.scenarioBVerification.callCellTelemetryComplete, true);
+    t.equal(record.correctness.scenarioBVerification.callCellTelemetryComparableNodes, 3);
+    t.equal(record.correctness.scenarioBVerification.callCellTelemetryTotalNodes, 3);
+    t.equal(
+      record.correctness.scenarioBVerification.observedPartitionPlacement
+        .distinctPartitionsTouched.length,
+      16,
+    );
+
+    // Negative control 1b: one-sided bootIncarnation fails closed
+    const storeB = createCallCellTelemetryStore();
+    const snapWithBoot = createCallCellTelemetryAnswerBuilder({
+      nodeId: 'node-1', bootIncarnation: 1,
+    })({sqlQueryEngine: {callCellTelemetry: storeB}}).answer;
+    const {bootIncarnation: _dropped, ...snapWithoutBoot} = snapWithBoot;
+    let oneSidePhase = 'pre';
+    const oneSideFetch = async ({url}) => {
+      if (stringIncludes(url, '/partitions?view=placement')) return {status: 404, json: null};
+      return {status: 200, json: oneSidePhase === 'pre' ? snapWithBoot : snapWithoutBoot};
+    };
+    const preOneSide = await captureScenarioBPreWindowTelemetry(
+      [{nodeId: 'node-1', address: '10.0.0.9'}],
+      {fetchTelemetryHttpJson: oneSideFetch},
+    );
+    oneSidePhase = 'post';
+    const postOneSide = await captureScenarioBPostWindowTelemetry(
+      preOneSide,
+      {fetchTelemetryHttpJson: oneSideFetch},
+    );
+    t.equal(postOneSide.callCellTelemetry.status, SCENARIO_B_TELEMETRY_STATUS.UNAVAILABLE);
+    t.equal(postOneSide.callCellTelemetry.unavailableNodes[0].reason, 'BOOT_INCARNATION_MISMATCH');
+
+    // Negative control 1: bootIncarnation restart mid-window fails closed on restarted node
+    const storeA = createCallCellTelemetryStore();
+    const preBuilder = createCallCellTelemetryAnswerBuilder({nodeId: 'node-1', bootIncarnation: 1});
+    const postBuilder = createCallCellTelemetryAnswerBuilder({nodeId: 'node-1', bootIncarnation: 2});
+    let phase = 'pre';
+    const restartFetch = async ({url}) => {
+      if (stringIncludes(url, '/partitions?view=placement')) return {status: 503, json: null};
+      const builder = phase === 'pre' ? preBuilder : postBuilder;
+      return {status: 200, json: builder({sqlQueryEngine: {callCellTelemetry: storeA}}).answer};
+    };
+    const preRestart = await captureScenarioBPreWindowTelemetry(
+      [{nodeId: 'node-1', address: '10.0.0.1'}],
+      {fetchTelemetryHttpJson: restartFetch},
+    );
+    phase = 'post';
+    const postRestart = await captureScenarioBPostWindowTelemetry(
+      preRestart,
+      {fetchTelemetryHttpJson: restartFetch},
+    );
+    t.equal(postRestart.callCellTelemetry.status, SCENARIO_B_TELEMETRY_STATUS.UNAVAILABLE);
+    t.equal(postRestart.callCellTelemetry.clusterDelta, null);
+    t.equal(postRestart.callCellTelemetry.unavailableNodes[0].reason, 'BOOT_INCARNATION_MISMATCH');
+    t.equal(postRestart.partitionPlacement.status, SCENARIO_B_TELEMETRY_STATUS.UNAVAILABLE);
+
+    // Negative control 2: mixed unavailable / refused / timeout / unreachable nodes
+    const brokenFetch = async ({address, url}) => {
+      if (stringIncludes(url, '/partitions?view=placement')) return {status: 404, json: null};
+      if (address === '10.0.0.1') return {status: 404, json: null};
+      if (address === '10.0.0.2') return {status: 503, json: {reason: 'overloaded'}};
+      return {status: null, timedOut: true, error: 'aborted'};
+    };
+    const preBroken = await captureScenarioBPreWindowTelemetry(
+      ['10.0.0.1', '10.0.0.2', '10.0.0.3'],
+      {fetchTelemetryHttpJson: brokenFetch},
+    );
+    const postBroken = await captureScenarioBPostWindowTelemetry(
+      preBroken,
+      {fetchTelemetryHttpJson: brokenFetch},
+    );
+    t.equal(postBroken.callCellTelemetry.status, SCENARIO_B_TELEMETRY_STATUS.UNAVAILABLE);
+    const brokenNodes = postBroken.callCellTelemetry.perNode;
+    t.equal(brokenNodes[0].postState, SCENARIO_B_TELEMETRY_NODE_STATE.UNAVAILABLE);
+    t.equal(brokenNodes[1].postState, SCENARIO_B_TELEMETRY_NODE_STATE.HTTP_REFUSED);
+    t.equal(brokenNodes[2].postState, SCENARIO_B_TELEMETRY_NODE_STATE.TIMED_OUT);
+  } finally {
+    fs.rmSync(evidenceDir, {recursive: true, force: true});
+  }
+});
+
+tap.test('B-R2 / B-R4 manifest v3 profiles, call-site forwarding, and 7-node spend preflight', async (t) => {
+  t.equal(
+    COMPARATIVE_PROFILES_BY_ID['scenario-b-lab-partitioned-v3'],
+    COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE,
+  );
+  t.equal(
+    COMPARATIVE_PROFILES_BY_ID['scenario-b-primary-v3'],
+    COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE,
+  );
+
+  const labManifest = buildComparativeCampaignManifest({
+    campaignId: 'qual-lab-v3-check',
+    profile: COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE,
+    targets: [COMPARATIVE_TARGET.LAGRANGE],
+  });
+  t.equal(labManifest.runs.length, 1);
+  t.equal(labManifest.plan.workload.profileId, 'b0-lab-partitioned-v3');
+  t.equal(labManifest.plan.profileClass, 'capacity');
+
+  const capturedRequests = [];
+  const executor = createWorkloadRunExecutor({
+    clientHost: '192.168.86.210',
+    describeLoadGenerator: async () => ({hostname: 'controller'}),
+    runWorkload: async (req) => {
+      arrayPush(capturedRequests, req);
+      return {
+        recordKind: 'benchmark-workload-run',
+        dispatch: {status: BENCHMARK_DISPATCH_STATUS.EXECUTED},
+        plan: {
+          datasetDigest: labManifest.plan.datasetDigest,
+          profileClass: labManifest.plan.profileClass,
+        },
+        deployment: {
+          endpoint: {host: '192.168.86.34', port: 5432},
+          dataset: {verification: {status: OLTP_DATASET_VERIFICATION_STATUS.VERIFIED}},
+        },
+        identity: {harness: {gitCommit: '0'.repeat(40)}},
+        loadGenerator: {nodeVersion: 'v22.0.0', nativeClients: {}, checkout: {}, hostname: 'controller'},
+        observations: {runStatus: 'completed', requests: []},
+        correctness: {},
+        cleanup: {closed: true},
+      };
+    },
+  });
+
+  await executor({
+    run: labManifest.runs[0],
+    manifest: labManifest,
+    deployment: {
+      endpoint: {host: '192.168.86.34', port: 5432},
+      access: {connection: {user: 'postgres', password: 'pw', database: 'lagrange'}},
+      roles: [
+        {role: 'lagrange-node', nodeId: 'node-1', host: '192.168.86.34', address: '192.168.86.34'},
+        {role: 'lagrange-node', nodeId: 'node-2', host: '192.168.86.41', address: '192.168.86.41'},
+        {role: 'lagrange-node', nodeId: 'node-3', host: '192.168.86.32', address: '192.168.86.32'},
+      ],
+    },
+  });
+  t.equal(capturedRequests.length, 1);
+  t.equal(capturedRequests[0].plan.workload.profileId, 'b0-lab-partitioned-v3');
+  t.equal(capturedRequests[0].telemetryNodes.length, 3);
+  t.same(capturedRequests[0].telemetryNodeAddresses, [
+    '192.168.86.34', '192.168.86.41', '192.168.86.32',
+  ]);
+
+  // Smoke profile still omits plan.workload (ownsWorkload: true)
+  const smokeManifest = buildComparativeCampaignManifest({
+    campaignId: 'smoke-v1-check',
+    profile: COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+    targets: [COMPARATIVE_TARGET.LAGRANGE],
+  });
+  await executor({
+    run: smokeManifest.runs[0],
+    manifest: smokeManifest,
+    deployment: {
+      endpoint: {host: '192.168.86.34', port: 5432},
+      access: {connection: {user: 'postgres', password: 'pw', database: 'lagrange'}},
+      roles: [
+        {role: 'lagrange-node', nodeId: 'node-1', host: '192.168.86.34', address: '192.168.86.34'},
+      ],
+    },
+  });
+  t.equal(capturedRequests[1].plan.workload, undefined, 'smoke profile omits plan.workload');
+
+  // Primary 7-node v3 manifest derives GCP spend preflight directly from manifest
+  const primaryManifest = buildComparativeCampaignManifest({
+    campaignId: 'primary-v3-spend-check',
+    profile: COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE,
+    targets: [SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3, SCENARIO_B_TARGET_ID.TIDB_TIKV],
+    repetitions: 2,
+  });
+  t.equal(primaryManifest.plan.workload.profileId, 'b1-primary-v3');
+  const preflight = buildCampaignSpendPreflight({
+    manifest: primaryManifest,
+    executionTarget: 'gcp',
+    project: 'lagrange-bench-dryrun',
+    zone: 'europe-north1-a',
+  });
+  t.equal(preflight.manifestDigest, primaryManifest.manifestDigest);
+  t.ok(preflight.vmHourAccounting.totalClusterVmHours > 0, 'manifest-derived VM-hours > 0');
+  t.ok(
+    preflight.costEstimate.conservativeUpperBoundTotalUsd > 0,
+    'manifest-derived USD > 0',
+  );
+});
+
+function buildCampaignRunnerFixtureDeps(workloadOut) {
+  const appended = [];
+  const fakeProduct = {
+    role: 'lagrange-node',
+    product: 'lagrange',
+    host: '192.168.86.34',
+    containerId: 'c-lag-1',
+    image: 'lagrange:cand',
+    imageRef: 'lagrange:cand',
+    imageId: 'sha256:' + 'a'.repeat(64),
+    repoDigest: 'lagrange@sha256:' + 'c'.repeat(64),
+    contentIdentity: 'sha256:' + 'b'.repeat(64),
+    entrypoint: ['/nodejs/bin/node'],
+    cmd: ['src/index.js'],
+    imageStore: 'containerd',
+    provenance: 'local:lagrange:cand',
+    reportedVersion: '0.4.2',
+    startedAt: '2026-12-02T11:59:50.000Z',
+  };
+  const physicalHost = {
+    hostId: 'adam-laptop',
+    ip: '192.168.86.34', hostname: 'adam-laptop', bootId: 'boot-1', cpus: 8, memGb: 16,
+  };
+  const deployment = {
+    targetId: 'lagrange',
+    topology: '3-node',
+    runClass: 'smoke',
+    hosts: [physicalHost],
+    endpoint: {host: '192.168.86.34', port: 5432, containerId: 'c-lag-1', protocol: 'postgresql'},
+    roles: [{role: 'lagrange-node', host: '192.168.86.34', containerId: 'c-lag-1'}],
+    storage: [{containerId: 'c-lag-1', mount: '/data', kind: 'host-volume'}],
+    readiness: {state: 'ready', observedAt: '2026-12-02T12:00:00.000Z'},
+    placement: null,
+    identity: {products: [fakeProduct]},
+    events: [{kind: 'containers-started', at: '2026-12-02T11:59:50.000Z'}],
+  };
+  const deps = {
+    recordOwner: {computeRunObservationsDigest, validateCampaignHeader, validateRunRecord},
+    now: () => Date.parse('2026-12-02T12:00:10.000Z'),
+    deadlineAt: Date.parse('2026-12-02T13:00:00.000Z'),
+    deployRun: async () => deployment,
+    executeWorkloadRun: async () => workloadOut,
+    inspectProducts: async () => [fakeProduct],
+    teardownRun: async () => ({status: 'closed', removed: [], unclosed: [], complete: true}),
+    appendRecords: (records) => arrayPush(appended, ...records),
+  };
+  const header = {
+    executionTarget: 'lab',
+    physicalHosts: [physicalHost],
+    harness: {
+      gitCommit: '0'.repeat(40), checkoutDirty: false,
+      driverSourceSha256: '1'.repeat(64), adapterIds: ['lagrange-scenario-b'],
+    },
+  };
+  return {appended, deps, header};
+}
+
+tap.test('Wave 3 review regressions: campaign telemetry persistence, v3 setupFailure validation, and v3 admission', async (t) => {
+  const evidenceDir = makeTempDir('scenario-b-v3-regressions-');
+  try {
+    const manifest = buildComparativeCampaignManifest({
+      campaignId: 'wave3-regress-1',
+      profile: COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE,
+      targets: [COMPARATIVE_TARGET.LAGRANGE],
+    });
+    const nodeSpecs = [{nodeId: 'node-1', address: '192.168.86.34', bootIncarnation: 1}];
+    const {fetchTelemetryHttpJson} = buildNodeTelemetryRuntime(nodeSpecs);
+    const pre = await captureScenarioBPreWindowTelemetry(nodeSpecs, {fetchTelemetryHttpJson});
+    const wat = await captureScenarioBPostWindowTelemetry(pre, {fetchTelemetryHttpJson});
+
+    const labIdentity = describeScenarioBWorkloadIdentity(manifest.plan.workload, 'aggregate-mix');
+
+    // Regression 1: runComparativeCampaign persists & digests observations.windowAlignedTelemetry
+    const baseWorkload = {
+      plan: {
+        ...manifest.plan,
+        operationSliceDigest: labIdentity.operationSliceDigest,
+        plannedOperationCounts: labIdentity.plannedOperationCounts,
+        warmup: labIdentity.warmup,
+        offeredRatePerSec: 10,
+        repetition: 1,
+        orderIndex: 0,
+      },
+      endpoint: {host: '192.168.86.34', port: 5432},
+      harness: {
+        gitCommit: '0'.repeat(40), checkoutDirty: false,
+        driverSourceSha256: '1'.repeat(64), adapterIds: ['lagrange-scenario-b'],
+      },
+      dataset: {
+        resetMethod: 'not-performed',
+        verification: {
+          status: OLTP_DATASET_VERIFICATION_STATUS.FAILED,
+          method: 'streaming-incremental-sha256-v3',
+          streaming: true,
+          expectedLogicalChecksum: null,
+          failure: {failureClass: 'product_readiness', sqlState: null, code: 'e', message: 'm'},
+        },
+      },
+      loadGenerator: {
+        host: '192.168.86.210', nodeVersion: 'v22.0.0', driverVersions: {},
+      },
+      observations: {
+        runStatus: 'completed',
+        requests: [],
+        accounting: {
+          offered: 0, issued: 0, unissued: 0, attempts: 0, committed: 0,
+          conflicts: 0, conflictExhausted: 0,
+          terminalFailures: {
+            product_error: 0, correctness_failure: 0, transport_failure: 0, harness_fault: 0,
+          },
+          unresolved: 0, ambiguousCommits: 0,
+        },
+        window: {
+          scheduledMs: 1000, drainMs: 0, drainOverrunMs: 0, accountingWindowMs: 1000,
+          startedAt: '2026-12-02T12:00:00.000Z', endedAt: '2026-12-02T12:00:01.000Z',
+        },
+        executedOperationsDigest: '2'.repeat(64),
+      },
+      windowAlignedTelemetry: wat,
+      placement: null,
+      correctness: {semanticGate: null, finalState: null},
+      cleanup: {closed: true},
+    };
+    const {appended, deps, header} = buildCampaignRunnerFixtureDeps(baseWorkload);
+    await runComparativeCampaign({manifest, header, deps});
+    const runRec = arrayFind(appended, (r) => r.recordType === 'run');
+    t.ok(runRec, 'persisted run record exists');
+    t.equal(runRec.execution.state, 'completed', 'streaming pre-load failure passes validateRunRecord');
+    t.equal(
+      runRec.observations.windowAlignedTelemetry?.schemaVersion,
+      'scenario-b-window-aligned-telemetry/v1',
+      'runComparativeCampaign persists observations.windowAlignedTelemetry',
+    );
+    const mutated = {
+      ...runRec,
+      observations: {
+        ...runRec.observations,
+        windowAlignedTelemetry: {
+          ...runRec.observations.windowAlignedTelemetry,
+          postCapturedAt: '2026-12-02T12:59:59.000Z',
+        },
+      },
+    };
+    t.not(
+      computeRunObservationsDigest(mutated),
+      runRec.rawObservationsDigest,
+      'observations.windowAlignedTelemetry is covered by rawObservationsDigest',
+    );
+
+    // Regression 2: streaming v3 setupFailure record from executeBenchmarkWorkload validates
+    const setupFailRecord = await executeBenchmarkWorkload({
+      targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
+      system: 'postgresql',
+      scenario: 'scenarioB',
+      subkind: 'aggregate-mix',
+      setupFailure: {
+        failureClass: 'product_readiness',
+        sqlState: null,
+        code: 'readiness_exhausted',
+        message: 'cluster never ready',
+      },
+      plan: {
+        offeredRatePerSec: 10,
+        repetition: 1,
+        orderIndex: 0,
+        sweepPlanSha256: null,
+        workload: manifest.plan.workload,
+      },
+      evidenceDir,
+    });
+    t.equal(setupFailRecord.deployment.dataset.verification.streaming, true);
+    t.equal(setupFailRecord.deployment.dataset.verification.expectedLogicalChecksum, null);
+
+    // Regression 3: checkScenarioB handles streaming v3 dataset without TypeError
+    const expectedStreamVer = labIdentity.dataset.computeStreamingVerification();
+    const v3RunForAdmission = {
+      targetId: SCENARIO_B_TARGET_ID.PG_PLPGSQL_SINGLE_PRIMARY,
+      scenario: 'scenarioB',
+      subkind: 'aggregate-mix',
+      plan: {
+        ...manifest.plan,
+        workloadProfileId: 'scenario-b-risk-decision-v1',
+        profileClass: 'capacity',
+        offeredRatePerSec: 10,
+        repetition: 1,
+        orderIndex: 0,
+      },
+      deployment: {
+        roles: [{role: 'postgres-primary', host: 'h1', containerId: 'c1'}],
+        dataset: {
+          resetMethod: 'created-and-loaded',
+          verification: {
+            status: OLTP_DATASET_VERIFICATION_STATUS.VERIFIED,
+            checksumSource: 'observed-storage-readback',
+            expectedLogicalChecksum: expectedStreamVer.datasetDigest,
+            observedLogicalChecksum: expectedStreamVer.datasetDigest,
+            expectedTableRows: expectedStreamVer.tableRowCounts,
+            observedTableRows: expectedStreamVer.tableRowCounts,
+          },
+        },
+      },
+      identity: {products: [{role: 'postgres-primary', product: 'postgresql', containerId: 'c1'}]},
+      observations: {
+        runStatus: 'completed',
+        requests: [],
+        warmup: null,
+        accounting: {offered: 0, issued: 0, committed: 0},
+      },
+      correctness: {
+        finalState: {
+          status: OLTP_RECONCILIATION_STATUS.RECONCILED,
+          before: {
+            checksumSource: 'observed-storage-readback',
+            logicalChecksum: expectedStreamVer.datasetDigest,
+            tableRows: expectedStreamVer.tableRowCounts,
+            corruptedRowCount: 0,
+          },
+          after: {
+            checksumSource: 'observed-storage-readback',
+            logicalChecksum: expectedStreamVer.datasetDigest,
+            tableRows: expectedStreamVer.tableRowCounts,
+            corruptedRowCount: 0,
+          },
+        },
+        scenarioBVerification: {preloadVerified: true},
+      },
+    };
+    const reasons = checkScenarioB(v3RunForAdmission, {}, ADMISSION_REASON);
+    t.notOk(
+      arrayIncludes(reasons, SCENARIO_B_ADMISSION_REASON.PRELOAD_DATA_MISSING),
+      'streaming v3 admission verifies preload against independently recomputed streaming SHA-256',
+    );
+    t.notOk(
+      arrayIncludes(reasons, ADMISSION_REASON.FINAL_STATE_UNRECONCILED),
+      'streaming v3 admission verifies before/after immutability against recomputed SHA-256',
+    );
+    const tamperedAdmission = {
+      ...v3RunForAdmission,
+      correctness: {
+        ...v3RunForAdmission.correctness,
+        finalState: {
+          ...v3RunForAdmission.correctness.finalState,
+          after: {
+            ...v3RunForAdmission.correctness.finalState.after,
+            logicalChecksum: 'f'.repeat(64),
+          },
+        },
+      },
+    };
+    t.ok(
+      arrayIncludes(
+        checkScenarioB(tamperedAdmission, {}, ADMISSION_REASON),
+        ADMISSION_REASON.FINAL_STATE_UNRECONCILED,
+      ),
+      'streaming v3 admission rejects tampered post-window checksum',
+    );
+  } finally {
+    fs.rmSync(evidenceDir, {recursive: true, force: true});
+  }
+});

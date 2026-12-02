@@ -34,9 +34,16 @@ import {
   SCENARIO_B_TARGET_ID,
   getScenarioBConfiguration,
 } from '../scenario-b-configuration-registry.js';
+import {
+  executeDynamicInvestigationWorkflow,
+  verifyAndAggregateV2StageRows,
+} from '../scenario-b-dynamic-investigation-oracle.js';
 import {generateScenarioBRiskDataset} from '../scenario-b-risk-dataset.js';
 import {computeScenarioBStageReductionFromAggregates} from '../scenario-b-risk-oracle.js';
-import {SCENARIO_B_STAGE_PUSHDOWN_SQL} from '../../scenarios/tidb-scenario-b-decision-journey.js';
+import {
+  SCENARIO_B_STAGE_PUSHDOWN_SQL,
+  SCENARIO_B_STAGE_ROWS_SQL,
+} from '../../scenarios/tidb-scenario-b-decision-journey.js';
 import {
   FAKE_PRODUCT_FAULT,
   createFakeOltpProduct,
@@ -167,6 +174,42 @@ function computeSqliteDatabaseBytes(db) {
   };
 }
 
+async function evaluateSqliteV2StoredDecisionFunction(db, params) {
+  const [
+    requestId, accountId, amountCents,
+    maxInvestigationDepth, maxChildCallsPerStage, maxTotalChildCalls, timeCutoffEpochSeconds,
+  ] = params;
+  const profileConfig = {
+    maxChildCallsPerStage: Number(maxChildCallsPerStage),
+    maxInvestigationDepth: Number(maxInvestigationDepth),
+    maxTotalChildCalls: Number(maxTotalChildCalls),
+    timeCutoffEpochSeconds: Number(timeCutoffEpochSeconds),
+  };
+  const {decision} = await executeDynamicInvestigationWorkflow({
+    profileConfig,
+    readStageWithLinks: async (stageName, entityId, slotIndex = 0, cutoffSec) => {
+      const sql = SCENARIO_B_STAGE_ROWS_SQL[stageName].mysql;
+      const rows = db.prepare(sql).all(entityId);
+      const reduced = verifyAndAggregateV2StageRows(stageName, entityId, rows, cutoffSec);
+      return {
+        discoveredLinks: reduced.discoveredLinks,
+        span: {entityId, slotIndex, stageName},
+        stage: reduced.stage,
+      };
+    },
+    request: {
+      accountId,
+      amountCents: Number(amountCents),
+      requestId,
+      workloadVersion: 'scenario-b-dynamic-investigation-v2',
+    },
+  });
+  return {
+    rows: [{decision_json: JSON.stringify(decision)}],
+    rowCount: 1, command: 'SELECT',
+  };
+}
+
 const SQLITE_SPECIAL_HANDLERS = [
   [/^(?:PUBLISH\s+SERVICE|INSTALL\s+SERVICE|CREATE\s+BINDING|CONFIGURE\s+SERVICE|CALL\s+BINDING)/iu,
     (_db, upper) => ({
@@ -184,25 +227,27 @@ const SQLITE_SPECIAL_HANDLERS = [
   [/pg_logical_slot_get_changes/iu, (db) => buildSqliteLogicalCdcChanges(db)],
   [/pg_drop_replication_slot|pg_replication_slots/iu,
     () => ({rows: [], rowCount: 0, command: 'SELECT'})],
+  [/scenario_b_v2_evaluate_risk_decision/iu,
+    (db, _upper, params) => evaluateSqliteV2StoredDecisionFunction(db, params)],
   [/scenario_b_evaluate_risk_decision/iu,
     (db, _upper, params) => evaluateSqliteStoredDecisionFunction(db, params)],
   [/pg_total_relation_size|information_schema\.tables/iu,
     (db) => computeSqliteDatabaseBytes(db)],
 ];
 
-function executeSqliteSpecialQuery(db, trimmed, upper, parameters) {
+async function executeSqliteSpecialQuery(db, trimmed, upper, parameters) {
   if (upper === 'BEGIN' || upper === 'COMMIT' || upper === 'ROLLBACK') {
     return {rows: [], rowCount: 0, command: upper};
   }
   const matched = arrayFind(SQLITE_SPECIAL_HANDLERS, ([pattern]) => regexpTest(pattern, trimmed));
-  return matched ? matched[1](db, upper, parameters) : null;
+  return matched ? await matched[1](db, upper, parameters) : null;
 }
 
-function runSqliteStatement(db, sql, parameters = []) {
+async function runSqliteStatement(db, sql, parameters = []) {
   const trimmed = stringTrim(String(sql));
   const verbMatch = regexpExec(/^([A-Za-z]+)/u, trimmed);
   const upperVerb = verbMatch ? stringToUpperCase(verbMatch[1]) : 'SELECT';
-  const special = executeSqliteSpecialQuery(db, trimmed, upperVerb, parameters);
+  const special = await executeSqliteSpecialQuery(db, trimmed, upperVerb, parameters);
   if (special) return special;
   const {sqliteSql, finalParams} = bindPgPlaceholdersToSqlite(trimmed, parameters);
   const stmt = db.prepare(sqliteSql);
@@ -243,7 +288,7 @@ function createRealSqliteScenarioBProduct({queryDelayMs = 0} = {}) {
     const tid = nextConnId;
     const answer = async (sql, params) => {
       await waitDelay();
-      const res = runSqliteStatement(db, sql, params);
+      const res = await runSqliteStatement(db, sql, params);
       return res.command === 'SELECT' ? [res.rows, []] : [{affectedRows: res.rowCount}, []];
     };
     return {

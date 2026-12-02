@@ -286,6 +286,27 @@ const BOOLEAN_FLAGS = Object.freeze({
   '--from-recorded-facts': 'fromRecordedFacts', '--provision': 'provision',
 });
 
+function validateLoadGeneratorOption(opts) {
+  if (opts.executionTarget !== TARGET.LAB && opts.loadGeneratorName !== null) {
+    throw new UsageError('--load-generator is only for --execution-target lab');
+  }
+  if (opts.loadGeneratorName !== null && !/^[^\s-]\S*$/u.test(opts.loadGeneratorName)) {
+    throw new UsageError('--load-generator needs a registered lab host name, got ' +
+      JSON.stringify(opts.loadGeneratorName));
+  }
+}
+
+function validateResearchProfileOptions(opts) {
+  if (opts.profile !== RESEARCH_PROFILE) return;
+  if (opts.targetsRaw !== COMPARATIVE_TARGET.LAGRANGE) {
+    throw new UsageError('--profile research measures one product: --targets lagrange');
+  }
+  if (!opts.storageRoot) {
+    throw new UsageError('--profile research needs --storage-root: the durability proof of the ' +
+      'semantic gate needs storage that survives its container');
+  }
+}
+
 function validateCliOptions(opts) {
   if (!Object.values(TARGET).includes(opts.executionTarget)) {
     throw new UsageError(`--execution-target must be lab or gcp, got ${opts.executionTarget}`);
@@ -294,22 +315,10 @@ function validateCliOptions(opts) {
     throw new UsageError('lab hosts come from the registered lab inventory ' +
       '(node scripts/lab.js); --hosts/--ssh-hosts are for --execution-target gcp');
   }
-  if (opts.executionTarget !== TARGET.LAB && opts.loadGeneratorName !== null) {
-    throw new UsageError('--load-generator is only for --execution-target lab');
-  }
-  if (opts.loadGeneratorName !== null && !/^[^\s-]\S*$/u.test(opts.loadGeneratorName)) {
-    throw new UsageError('--load-generator needs a registered lab host name, got ' +
-      JSON.stringify(opts.loadGeneratorName));
-  }
+  validateLoadGeneratorOption(opts);
   if (!PROFILES[opts.profile]) throw new UsageError(`unknown profile ${opts.profile}`);
   validateSubstrateOptions(opts);
-  if (opts.profile === RESEARCH_PROFILE && opts.targetsRaw !== COMPARATIVE_TARGET.LAGRANGE) {
-    throw new UsageError('--profile research measures one product: --targets lagrange');
-  }
-  if (opts.profile === RESEARCH_PROFILE && !opts.storageRoot) {
-    throw new UsageError('--profile research needs --storage-root: the durability proof of the ' +
-      'semantic gate needs storage that survives its container');
-  }
+  validateResearchProfileOptions(opts);
   if (opts.provision) validateProvisionOptions(opts);
 }
 
@@ -403,8 +412,13 @@ function harnessIdentity(manifest) {
     systems: manifest.plan.systems, targets: manifest.targets});
 }
 
+function hasLagrangeTarget(targets) {
+  return targets.some((target) => target === COMPARATIVE_TARGET.LAGRANGE ||
+    target === 'lagrange-5node-rf3' || target === 'lagrange-7node-rf3');
+}
+
 async function runCampaign({opts, manifest, hosts, physicalExtras}) {
-  if (manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
+  if (hasLagrangeTarget(manifest.targets)) {
     opts.lagrangeImage = resolveLagrangeContainerImage(opts);
   }
   const sshRun = createSshRun(hosts, opts);
@@ -601,7 +615,7 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
 // controller's HEAD (the commit the campaign records), pushed over the same ssh.
 async function provisionGcpHosts({opts, manifest, dataHostCount}) {
   const hosts = gcpHosts(opts, dataHostCount);
-  if (manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
+  if (hasLagrangeTarget(manifest.targets)) {
     opts.lagrangeImage = resolveLagrangeContainerImage(opts);
   }
   // The same harness identity the campaign records (awaited, as runCampaign does).
@@ -718,7 +732,7 @@ function buildMainManifest(opts, product) {
 
 async function runLiveCampaignForTarget({opts, manifest, dataHostCount}) {
   if (opts.executionTarget === TARGET.LAB) return runLabCampaign({opts, manifest, dataHostCount});
-  if (manifest.targets.includes(COMPARATIVE_TARGET.LAGRANGE)) {
+  if (hasLagrangeTarget(manifest.targets)) {
     opts.lagrangeImage = resolveLagrangeContainerImage(opts);
   }
   const {gitCommit} = await harnessIdentity(manifest);

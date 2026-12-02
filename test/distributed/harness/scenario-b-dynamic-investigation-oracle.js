@@ -6,7 +6,6 @@
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {
-  SCENARIO_B_STAGE_ROWS_SQL,
   buildScenarioBBatchedLevelQueries,
 } from '../scenarios/tidb-scenario-b-decision-journey.js';
 import {
@@ -207,20 +206,22 @@ function pickBudgetNumber(primaryObj, secondaryObj, key, fallback) {
 }
 
 function resolveV2InvestigationBudget(profileConfig = {}, request = {}) {
-  const profileId = request.profileId || profileConfig.profileId || 'b0-smoke';
+  const cfg = profileConfig || {};
+  const req = request || {};
+  const profileId = req.profileId || cfg.profileId || 'b0-smoke';
   const base = getScenarioBV2ProfileConfig(profileId);
   const maxInvestigationDepth = pickBudgetNumber(
-    profileConfig, base, 'maxInvestigationDepth', 3,
+    cfg, base, 'maxInvestigationDepth', 3,
   );
   return objectFreeze({
-    applicationPartitions: pickBudgetNumber(profileConfig, base, 'applicationPartitions', 48),
-    clusterNodeCount: pickBudgetNumber(profileConfig, base, 'targetClusterNodeCount', 7),
-    maxChildCallsPerStage: pickBudgetNumber(profileConfig, base, 'maxChildCallsPerStage', 4),
+    applicationPartitions: pickBudgetNumber(cfg, base, 'applicationPartitions', 48),
+    clusterNodeCount: pickBudgetNumber(cfg, base, 'targetClusterNodeCount', 7),
+    maxChildCallsPerStage: pickBudgetNumber(cfg, base, 'maxChildCallsPerStage', 4),
     maxInvestigationDepth,
-    maxTotalChildCalls: pickBudgetNumber(profileConfig, base, 'maxTotalChildCalls', 12),
+    maxTotalChildCalls: pickBudgetNumber(cfg, base, 'maxTotalChildCalls', 12),
     stageDepthCap: maxInvestigationDepth <= 3 ? 4 : maxInvestigationDepth,
     timeCutoffEpochSeconds: pickBudgetNumber(
-      profileConfig, base, 'timeCutoffEpochSeconds', DEFAULT_TIME_CUTOFF_EPOCH_SEC,
+      cfg, base, 'timeCutoffEpochSeconds', DEFAULT_TIME_CUTOFF_EPOCH_SEC,
     ),
   });
 }
@@ -786,23 +787,6 @@ function verifyScenarioBDynamicInvestigationResult(
   return true;
 }
 
-async function runStageRowsScanQuery(
-  executeSlotSql, extractRowsArray, dialect, stageName, entityId, slotIndex = 0, cutoffSec,
-) {
-  const startedAtMs = performance.now();
-  const sql = SCENARIO_B_STAGE_ROWS_SQL[stageName][dialect];
-  const raw = await executeSlotSql(slotIndex, sql, [entityId]);
-  const endedAtMs = performance.now();
-  const reduced = verifyAndAggregateV2StageRows(
-    stageName, entityId, extractRowsArray(raw), cutoffSec,
-  );
-  return {
-    discoveredLinks: reduced.discoveredLinks,
-    span: objectFreeze({stageName, entityId, slotIndex, startedAtMs, endedAtMs}),
-    stage: reduced.stage,
-  };
-}
-
 const STAGE_ENTITY_ID_PREFIX = objectFreeze({
   'account': 'acc-',
   'device': 'dev-',
@@ -923,7 +907,8 @@ function groupRowsByEntityColumn(rows, entityCol) {
 }
 
 async function fetchBatchedLevelIntoCache({
-  cache, cutoffSec, dialect, executeSql, extractRowsArray, frontierNodes, metrics,
+  cache, cutoffSec, dialect, executeSlotSql = null, executeSql, extractRowsArray,
+  frontierNodes, metrics,
 }) {
   const uncached = [];
   const seen = new Set();
@@ -939,14 +924,19 @@ async function fetchBatchedLevelIntoCache({
   const queries = buildScenarioBBatchedLevelQueries({dialect, frontierNodes: uncached});
   metrics.levelRoundTrips += 1;
   metrics.sqlQueryCount += queries.length;
+  const dispatchQuery = typeof executeSlotSql === 'function' ?
+    (slotIdx, q) => executeSlotSql(slotIdx, q.sql, q.params) :
+    (_slotIdx, q) => executeSql(q.sql, q.params);
   const results = await Promise.all(
-    arrayMap(queries, async (q) => ({
-      query: q,
-      rows: extractRowsArray(await executeSql(q.sql, q.params)),
-    })),
+    arrayMap(queries, async (q, slotIdx) => {
+      const startedAtMs = performance.now();
+      const raw = await dispatchQuery(slotIdx, q);
+      const endedAtMs = performance.now();
+      return {endedAtMs, query: q, rows: extractRowsArray(raw), slotIdx, startedAtMs};
+    }),
   );
   for (let i = 0; i < results.length; i += 1) {
-    const {query, rows} = results[i];
+    const {endedAtMs, query, rows, slotIdx, startedAtMs} = results[i];
     const grouped = groupRowsByEntityColumn(rows, query.entityCol);
     for (let j = 0; j < query.entityIds.length; j += 1) {
       const entityId = query.entityIds[j];
@@ -954,7 +944,17 @@ async function fetchBatchedLevelIntoCache({
       const reduced = verifyAndAggregateV2StageRows(
         query.stageName, entityId, entityRows, cutoffSec,
       );
-      cache.set(`${query.stageName}:${entityId}`, reduced);
+      cache.set(`${query.stageName}:${entityId}`, {
+        discoveredLinks: reduced.discoveredLinks,
+        span: objectFreeze({
+          endedAtMs,
+          entityId,
+          slotIndex: slotIdx,
+          stageName: query.stageName,
+          startedAtMs,
+        }),
+        stage: reduced.stage,
+      });
     }
   }
 }
@@ -992,6 +992,7 @@ function collectAdmittedNextWave(currentWave, cache, budget, waveState) {
 
 async function executeBatchedLevelDynamicInvestigation({
   dialect = 'mysql',
+  executeSlotSql = null,
   executeSql,
   extractRowsArray,
   profileConfig = {},
@@ -1022,6 +1023,7 @@ async function executeBatchedLevelDynamicInvestigation({
       cache,
       cutoffSec: budget.timeCutoffEpochSeconds,
       dialect,
+      executeSlotSql,
       executeSql,
       extractRowsArray,
       frontierNodes: wave,
@@ -1034,24 +1036,25 @@ async function executeBatchedLevelDynamicInvestigation({
 
   const workflow = await executeDynamicInvestigationWorkflow({
     profileConfig,
-    readStageWithLinks: async (stageName, entityId, slotIndex = 0, cutoffSec) => {
+    readStageWithLinks: async (stageName, entityId, _slotIndex = 0, cutoffSec) => {
       const key = `${stageName}:${entityId}`;
       if (!cache.has(key)) {
         await fetchBatchedLevelIntoCache({
           cache,
           cutoffSec,
           dialect,
+          executeSlotSql,
           executeSql,
           extractRowsArray,
           frontierNodes: [{entityId, stageName}],
           metrics,
         });
       }
-      const reduced = cache.get(key);
+      const entry = cache.get(key);
       return {
-        discoveredLinks: reduced.discoveredLinks,
-        span: objectFreeze({entityId, slotIndex, stageName}),
-        stage: reduced.stage,
+        discoveredLinks: entry.discoveredLinks,
+        span: entry.span,
+        stage: entry.stage,
       };
     },
     request,
@@ -1072,7 +1075,7 @@ export {
   evaluateScenarioBV3RequestOracle,
   executeBatchedLevelDynamicInvestigation,
   executeDynamicInvestigationWorkflow,
-  runStageRowsScanQuery,
+  resolveV2InvestigationBudget,
   verifyAndAggregateV2StageRows,
   verifyScenarioBDynamicInvestigationResult,
 };
