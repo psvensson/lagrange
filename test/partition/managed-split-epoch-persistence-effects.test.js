@@ -18,6 +18,15 @@ import {
   buildWorkflow,
   createTransactionCoordinator,
 } from './managed-split-workflow-test-helpers.js';
+import {
+  isRetryableManagedSplitExecutionFailure,
+} from '../../src/partition/managed-split-retry-policy.js';
+import {
+  REPLICA_OPERATION_REPOSITORY_ERROR_CODE,
+} from '../../src/rebalancer/replica-operation-repository-constants.js';
+import {
+  PARTITION_WRITE_LEADERSHIP_REFUSAL,
+} from '../../src/partition/partition-service-constants.js';
 
 const FIXTURE_SIBLING_PARTITION_ID = 'users-p3';
 
@@ -421,4 +430,86 @@ test('split retry adopts a matching child and inserts only its missing peer', as
     partitionInfos['users-p-left'] && partitionInfos['users-p-right'],
     'both child rows must exist after recovery',
   );
+});
+
+test('insertPartitionMetadataAtomically carries sessionId into both child inserts, ' +
+  'waits for both inserts to settle before rollback, and reads authoritatively on retry', async (t) => {
+  const events = [];
+  let releaseSecond;
+  const secondGate = new Promise((resolve) => {
+    releaseSecond = resolve;
+  });
+  const txCoordinator = {
+    async begin(sessionId) {
+      events.push(['begin', sessionId]);
+      return {success: true, sessionId};
+    },
+    async commit(sessionId) {
+      events.push(['commit', sessionId]);
+      return {success: true};
+    },
+    async rollback(sessionId) {
+      events.push(['rollback', sessionId]);
+      return {success: true};
+    },
+  };
+  const {workflow} = buildWorkflow({
+    transactionCoordinator: txCoordinator,
+    cdcIntegrationService: {
+      async updateSystemTableRow() {
+        return {success: true, affectedRows: 1};
+      },
+      async insertSystemTableRow(_table, row, options = {}) {
+        events.push(['insert', row.partition_id, options.sessionId]);
+        if (row.partition_id === 'users-p-right') {
+          releaseSecond();
+          return {success: false, error: 'leader_not_ready', retryable: true};
+        }
+        await secondGate;
+        return {success: true, affectedRows: 1};
+      },
+    },
+  });
+  const left = {
+    partition_id: 'users-p-left', table_id: 'tbl-users', table_name: 'users',
+    partition_key_start: null, partition_key_end: 'm', partition_key_type: 'TEXT',
+    partition_version: 2, split_descriptor_attempt: 1,
+  };
+  const right = {...left, partition_id: 'users-p-right', partition_key_start: 'm', partition_key_end: null};
+  const expectedSession = 'split-users-p-left:users-p-right';
+  const failed = await workflow.insertPartitionMetadataAtomically(left, right)
+    .then(() => null, (error) => error);
+  t.equal(failed?.code, 'split_child_descriptor_write_refused');
+  t.equal(isRetryableManagedSplitExecutionFailure(failed), true,
+    'transient child descriptor refusal is classified retryable via wrapped cause');
+  t.equal(events[0][0], 'begin');
+  t.equal(events[0][1], expectedSession);
+  const insertEvents = events.filter(([kind]) => kind === 'insert');
+  t.same(insertEvents.map(([, , sid]) => sid), [expectedSession, expectedSession],
+    'both child inserts carry the active transaction sessionId');
+  t.equal(events.at(-1)[0], 'rollback', 'rollback runs only after both inserts settle');
+  t.equal(events.some(([kind]) => kind === 'commit'), false, 'failed atomic insert never commits');
+
+  const authReads = [];
+  workflow.readAuthoritativeChildPartitionRows = async (ids) => {
+    authReads.push(ids);
+    return [{...left}, {...right}];
+  };
+  workflow.getPartitionInfo = () => null;
+  await workflow.ensureChildPartitionMetadata({
+    leftPartitionMetadata: left, rightPartitionMetadata: right,
+  });
+  t.same(authReads, [['users-p-left', 'users-p-right']],
+    'ensureChildPartitionMetadata reads authoritatively even when local cache misses');
+
+  t.equal(isRetryableManagedSplitExecutionFailure({
+    reasonCode: REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE,
+  }), true);
+  t.equal(isRetryableManagedSplitExecutionFailure({
+    code: 'split_child_descriptor_write_refused',
+    cause: {failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.OUTCOME_UNKNOWN},
+  }), true);
+  t.equal(isRetryableManagedSplitExecutionFailure({
+    code: 'split_child_descriptor_owner_invalid',
+  }), false);
 });

@@ -358,7 +358,11 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
         ),
       );
     }
-    for (const targetNodeId of candidateTargetNodeIds) {
+    const provenFounding = await this.admitProvenWorkflowFoundedTargets({
+      supportsAdmissionPrecheck, admissionConvergence, candidateTargetNodeIds,
+      partitionId, context, routableNodeIdSet, precheckedTargetNodeIds, admittedTargetNodeIds,
+    });
+    for (const targetNodeId of provenFounding.remainingCandidates) {
       throwIfCancellationRequested(cancellationToken);
       if (precheckedTargetNodeIds.has(targetNodeId)) {
         continue;
@@ -782,11 +786,6 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       answer,
     };
   }
-
-  /**
-   * Return active, non-transitioning partitions eligible for split evaluation.
-   * @return {Array<Object>} Partition metadata rows.
-   */
 }
 
 Object.defineProperties(

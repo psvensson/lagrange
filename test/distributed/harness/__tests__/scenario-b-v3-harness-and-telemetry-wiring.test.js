@@ -993,3 +993,56 @@ tap.test('Scenario B runs never execute Scenario A TPC-C semantic gate stage', a
   t.equal(result.deployment, deployment);
   t.same(result.events, []);
 });
+
+tap.test('observePartitionTransitions surfaces transition metadata diagnostics compactly', async (t) => {
+  const dataset = createStreamingScenarioBV3Dataset({
+    profileId: 'b0-lab-partitioned-v3',
+    entityCount: 16,
+    seed: 20261130,
+  });
+  const adapter = await createScenarioBTargetAdapter({
+    targetId: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
+    dataset,
+    createPgClient: () => ({
+      async connect() {},
+      async end() {},
+      async query() {
+        return {
+          rows: [
+            {
+              table_name: 'account_events',
+              partition_count: 1,
+              partition_transition_state: 'blocked',
+              partition_transition_metadata: JSON.stringify({
+                workflowId: 'split-ae-v2',
+                retry: {attemptCount: 10},
+                failure: {classification: 'split_execution_failure', message: 'child blocked'},
+                admission: {blockingReasons: ['target_node_already_occupied']},
+              }),
+            },
+            {
+              table_name: 'merchant_events',
+              partition_count: 1,
+              partition_transition_state: null,
+              partition_transition_metadata: null,
+            },
+          ],
+        };
+      },
+    }),
+    serviceInvoker: async () => ({status: 200, json: {}}),
+    endpoint: {host: '127.0.0.1', port: 5433},
+  });
+  const observed = await adapter.observePartitionTransitions();
+  t.same(observed, [{
+    tableName: 'account_events',
+    partitionCount: 1,
+    partitionTransitionState: 'blocked',
+    workflowId: 'split-ae-v2',
+    attemptCount: 10,
+    failureClassification: 'split_execution_failure',
+    failureMessage: 'child blocked',
+    admissionBlockingReasons: ['target_node_already_occupied'],
+  }]);
+  await adapter.close();
+});

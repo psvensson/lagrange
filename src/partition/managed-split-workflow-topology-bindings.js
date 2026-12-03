@@ -11,6 +11,8 @@ import {
 const WORKFLOW_NAME = 'ManagedSplitWorkflow';
 const LOCAL_STR_GETCDCINTEGRATIONSERVICE = 'getCDCIntegrationService';
 const LOCAL_STR_GETPARTITIONINFO = 'getPartitionInfo';
+const LOCAL_STR_READAUTHORITATIVECHILDPARTITIONROWS =
+  'readAuthoritativeChildPartitionRows';
 const LOCAL_STR_GETTABLEINFO = 'getTableInfo';
 const LOCAL_STR_LISTTABLEINFOS = 'listTableInfos';
 const LOCAL_STR_PARSEPARTITIONTRANSITION = 'parsePartitionTransition';
@@ -64,6 +66,13 @@ const TOPOLOGY_METHOD_BINDINGS = Object.freeze([
     inertBinding: (options) => () => options.cdcIntegrationService || null,
   },
   {property: LOCAL_STR_GETPARTITIONINFO, inertBinding: returnsNull},
+  {
+    property: LOCAL_STR_READAUTHORITATIVECHILDPARTITIONROWS,
+    inertBinding: (_options, workflow) =>
+      async (partitionIds) => partitionIds
+        .map((id) => workflow.resolveChildPartitionMetadataRow(id))
+        .filter(Boolean),
+  },
   {property: LOCAL_STR_GETTABLEINFO, inertBinding: returnsNull},
   {property: LOCAL_STR_LISTTABLEINFOS, inertBinding: returnsEmptyList},
   {property: LOCAL_STR_PARSEPARTITIONTRANSITION, inertBinding: returnsNull},

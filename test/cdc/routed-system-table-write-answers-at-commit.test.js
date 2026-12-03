@@ -248,3 +248,44 @@ test('(d) static: the cache-visibility wait and its alternate paths are ' +
   t.same([...new Set(offenders)], [],
     'no src identifier or key names the removed wait or its paths');
 });
+
+test('(e) tryExecuteLocalSystemTableWrite does not shortcut an active explicit transaction',
+  async (t) => {
+    const localExecutions = [];
+    const engine = {
+      ...committingEngine(),
+      hasActiveTransaction(sessionId) {
+        return sessionId === 'split-left:right';
+      },
+    };
+    const {service} = createService(engine);
+    service.resolveLocalSystemTableServices = () => [{
+      partitionId: 'partitions-p1',
+      keyRange: {start: null, end: null},
+      async executeQuery(sql, params) {
+        localExecutions.push({sql, params});
+        return {success: true, affectedRows: 1};
+      },
+    }];
+
+    const transactional = await service.tryExecuteLocalSystemTableWrite(
+      'INSERT INTO partitions (partition_id) VALUES (?)',
+      ['users-p-left'],
+      'idem-1',
+      {sessionId: 'split-left:right'},
+    );
+    t.equal(transactional.handled, false,
+      'active transaction session must route through SQLQueryEngine/TransactionCoordinator');
+    t.equal(localExecutions.length, 0);
+
+    const autocommit = await service.tryExecuteLocalSystemTableWrite(
+      'INSERT INTO partitions (partition_id) VALUES (?)',
+      ['users-p-left'],
+      'idem-2',
+      {sessionId: 'no-active-tx'},
+    );
+    t.equal(autocommit.handled, true,
+      'non-transactional system-table write retains local leader execution');
+    t.equal(localExecutions.length, 1);
+    service.markShuttingDown();
+  });

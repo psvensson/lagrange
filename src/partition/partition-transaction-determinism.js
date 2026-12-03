@@ -331,18 +331,29 @@ function quoteName(name) {
 }
 
 // The ceiling row's columns and values: the rowid (or the INTEGER PRIMARY
-// KEY) bound to the ceiling, and every other NOT NULL column filled with the
-// text literal; null when every rowid alias name is shadowed.
+// KEY) bound to the ceiling, and every other NOT NULL column without a
+// declared DEFAULT filled according to its SQLite affinity (numeric vs text),
+// letting declared DEFAULTs supply constraint-valid values (e.g. CHECK
+// constraints on system tables such as partitions.split_descriptor_attempt).
+function ceilingValueForColumn(column) {
+  return PROBE_VALUE.NUMERIC_AFFINITY_PATTERN.test(column.type) ?
+    PROBE_VALUE.INTEGER_KEY :
+    PROBE_VALUE.TEXT_KEY;
+}
+
 function ceilingPlantOf(shape) {
   const rowidColumn = shape.integerPrimaryKey ??
     PARTITION_ROWID_ALIASES.find((alias) => !shape.columns.includes(alias)) ?? null;
   if (rowidColumn === null) {
     return null;
   }
-  const filled = shape.notNull.filter((column) => column !== rowidColumn);
+  const required = shape.notNullWithoutDefault.filter(
+    (column) => column.name !== rowidColumn,
+  );
   return {
-    columns: [rowidColumn, ...filled].map(quoteName).join(PROBE_VALUE.KEY_SEPARATOR),
-    values: [PROBE_VALUE.CEILING_PARAM, ...filled.map(() => PROBE_VALUE.TEXT_KEY)]
+    columns: [rowidColumn, ...required.map((column) => column.name)]
+      .map(quoteName).join(PROBE_VALUE.KEY_SEPARATOR),
+    values: [PROBE_VALUE.CEILING_PARAM, ...required.map(ceilingValueForColumn)]
       .join(PROBE_VALUE.KEY_SEPARATOR),
   };
 }

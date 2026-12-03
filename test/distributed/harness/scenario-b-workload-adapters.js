@@ -954,6 +954,42 @@ function formatStreamingVerifyResult(res, streamingLoadSummary) {
   });
 }
 
+function parseTransitionMetadataRecord(rawMetadata) {
+  if (rawMetadata && typeof rawMetadata === 'object') return rawMetadata;
+  if (typeof rawMetadata !== 'string' || rawMetadata.length === 0) return null;
+  try {
+    return JSON.parse(rawMetadata);
+  } catch (parseError) {
+    return {parseError: String(parseError?.message || parseError)};
+  }
+}
+
+function assignTransitionMetadataDiagnostics(entry, meta) {
+  if (meta.workflowId) entry.workflowId = String(meta.workflowId);
+  if (Number.isFinite(meta.retry?.attemptCount)) {
+    entry.attemptCount = Number(meta.retry.attemptCount);
+  }
+  if (meta.failure?.classification) {
+    entry.failureClassification = String(meta.failure.classification);
+  }
+  if (meta.failure?.message) entry.failureMessage = String(meta.failure.message);
+  const reasons = meta.admission?.blockingReasons;
+  if (Array.isArray(reasons) && reasons.length > 0) {
+    entry.admissionBlockingReasons = objectFreeze([...reasons]);
+  }
+}
+
+function buildObservedTransitionEntry(row, tableName, transitionState) {
+  const entry = {
+    tableName,
+    partitionCount: Number(row?.partition_count ?? 0),
+    partitionTransitionState: transitionState,
+  };
+  const meta = parseTransitionMetadataRecord(row?.partition_transition_metadata);
+  if (meta) assignTransitionMetadataDiagnostics(entry, meta);
+  return objectFreeze(entry);
+}
+
 function formatStreamingSnapshotResult(res) {
   return objectFreeze({
     tableRows: res.observedTableRowCounts,
@@ -1169,7 +1205,8 @@ async function createScenarioBTargetAdapter({
     async observePartitionTransitions() {
       if (config.engineFamily !== 'lagrange') return objectFreeze([]);
       const raw = await executeAdminSql(
-        'SELECT table_name, partition_count, partition_transition_state FROM tables',
+        'SELECT table_name, partition_count, partition_transition_state, ' +
+          'partition_transition_metadata FROM tables',
         [],
       );
       const rows = extractRowsArray(raw);
@@ -1177,15 +1214,13 @@ async function createScenarioBTargetAdapter({
       const active = [];
       for (const row of rows) {
         const tableName = String(row?.table_name ?? '');
-        if (!scenarioTables.has(tableName)) continue;
         const transitionState = row?.partition_transition_state;
-        if (typeof transitionState === 'string' && stringTrim(transitionState) !== '') {
-          active.push(objectFreeze({
-            tableName,
-            partitionCount: Number(row?.partition_count ?? 0),
-            partitionTransitionState: transitionState,
-          }));
+        if (!scenarioTables.has(tableName) ||
+            typeof transitionState !== 'string' ||
+            stringTrim(transitionState) === '') {
+          continue;
         }
+        active.push(buildObservedTransitionEntry(row, tableName, transitionState));
       }
       return objectFreeze(active);
     },

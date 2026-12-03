@@ -1,4 +1,23 @@
 import {TABLES} from '../constants/index.js';
+import {
+  CONTROL_PLANE_FAILURE_REASON,
+} from '../control-plane/control-plane-error-classification.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  isAuthoritativeControlPlaneRowReadSuccessful,
+  readAuthoritativeControlPlaneRows,
+} from '../control-plane/control-plane-system-table-gateway.js';
+
+const CHILD_PARTITION_READ_PLACEHOLDER = '?';
+const CHILD_PARTITION_READ_SEPARATOR = ', ';
+const CHILD_PARTITION_READ_SQL_PREFIX =
+  'SELECT * FROM partitions WHERE partition_id IN (';
+const CHILD_PARTITION_READ_SQL_SUFFIX = ')';
+const CHILD_PARTITION_READ_UNAVAILABLE =
+  CONTROL_PLANE_FAILURE_REASON.AUTHORITATIVE_ROW_SOURCE_UNAVAILABLE;
 import {readCommittedGroupMemberIds} from './group-retirement-members.js';
 import {observeSystemRows} from './group-retirement-redrive.js';
 import {
@@ -55,6 +74,36 @@ class ManagedSplitTopologyAdapter {
 
   getPartitionInfo(partitionId) {
     return this.sqlQueryEngine.getPartitionInfo(partitionId) || null;
+  }
+
+  async readAuthoritativeChildPartitionRows(partitionIds) {
+    const ids = Array.isArray(partitionIds) ? partitionIds.filter(Boolean) : [];
+    if (ids.length === 0) return [];
+    const placeholders = ids
+      .map(() => CHILD_PARTITION_READ_PLACEHOLDER)
+      .join(CHILD_PARTITION_READ_SEPARATOR);
+    const result = await readAuthoritativeControlPlaneRows(
+      this.sqlQueryEngine.controlPlaneSystemTableGateway,
+      TABLES.PARTITIONS,
+      `${CHILD_PARTITION_READ_SQL_PREFIX}${placeholders}${CHILD_PARTITION_READ_SQL_SUFFIX}`,
+      ids,
+      {
+        authoritativeReadMode:
+          CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
+        leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+      },
+    );
+    if (!isAuthoritativeControlPlaneRowReadSuccessful(result) ||
+        !Array.isArray(result.rows) ||
+        result.partial === true ||
+        result.rowSetComplete === false) {
+      const errorMessage = result?.error || CHILD_PARTITION_READ_UNAVAILABLE;
+      throw Object.assign(
+        new Error(errorMessage),
+        {cause: result, retryable: true},
+      );
+    }
+    return result.rows;
   }
 
   getTableInfo(tableNameOrId) {

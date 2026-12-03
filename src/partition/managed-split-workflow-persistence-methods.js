@@ -47,6 +47,9 @@ const CHILD_DESCRIPTOR_ERROR = Object.freeze({
   WRITE_REFUSED_CODE: 'split_child_descriptor_write_refused',
   OWNER_INVALID_MESSAGE: 'Invalid split child descriptor ownership',
   OWNER_INVALID_CODE: 'split_child_descriptor_owner_invalid',
+  TX_BEGIN_FAILED: 'Split child metadata transaction begin failed',
+  TX_COMMIT_FAILED: 'Split child metadata transaction commit failed',
+  TX_ROLLBACK_FAILED: 'Managed split child metadata transaction rollback failed',
 });
 // A failed descriptor submission carries the answer's own error, else this.
 const DESCRIPTOR_SUBMISSION_FAILED_MESSAGE = 'Split descriptor submission failed';
@@ -67,6 +70,44 @@ function assertChildDescriptorAttempts(previous, next, partitionId) {
       !Number.isSafeInteger(next) || next < previous) {
     throw Object.assign(new Error(CHILD_DESCRIPTOR_ERROR.OWNER_INVALID_MESSAGE), {
       code: CHILD_DESCRIPTOR_ERROR.OWNER_INVALID_CODE, partitionId,
+    });
+  }
+}
+
+function extractAuthoritativeChildRows(rows, leftId, rightId) {
+  let leftExisting = null;
+  let rightExisting = null;
+  for (const row of rows) {
+    const id = String(row?.partition_id || '');
+    if (id === leftId) leftExisting = row;
+    if (id === rightId) rightExisting = row;
+  }
+  return {leftExisting, rightExisting};
+}
+
+function assertChildMetadataTxStep(result, defaultMessage) {
+  if (!result?.success) {
+    throw Object.assign(new Error(result?.error || defaultMessage), {cause: result});
+  }
+}
+
+const PROMISE_SETTLED_REJECTED = 'rejected';
+
+function assertAllChildInsertsSettled(outcomes) {
+  for (const outcome of outcomes) {
+    if (outcome.status === PROMISE_SETTLED_REJECTED) {
+      throw outcome.reason;
+    }
+  }
+}
+
+async function rollbackChildMetadataTransaction(txCoordinator, sessionId, logger) {
+  try {
+    await txCoordinator.rollback(sessionId);
+  } catch (rollbackError) {
+    logger?.warn?.(CHILD_DESCRIPTOR_ERROR.TX_ROLLBACK_FAILED, {
+      sessionId,
+      error: rollbackError?.message || rollbackError,
     });
   }
 }
@@ -381,6 +422,15 @@ class ManagedSplitWorkflowPersistenceMethods {
     return null;
   }
 
+  async resolveExistingChildPartitionMetadataRows(leftPartitionId, rightPartitionId) {
+    const authoritativeRows = await this.readAuthoritativeChildPartitionRows([
+      leftPartitionId, rightPartitionId,
+    ]);
+    return extractAuthoritativeChildRows(
+      authoritativeRows, leftPartitionId, rightPartitionId,
+    );
+  }
+
   /**
    * Ensure child partition metadata rows exist with the expected identity.
    * Retries after deferred execution reuse existing rows instead of reinserting.
@@ -395,10 +445,11 @@ class ManagedSplitWorkflowPersistenceMethods {
     const rightPartitionMetadata = options.rightPartitionMetadata;
     const leftPartitionId = String(leftPartitionMetadata?.partition_id || '');
     const rightPartitionId = String(rightPartitionMetadata?.partition_id || '');
-    const leftExistingPartition = this.resolveChildPartitionMetadataRow(
+    const {
+      leftExisting: leftExistingPartition,
+      rightExisting: rightExistingPartition,
+    } = await this.resolveExistingChildPartitionMetadataRows(
       leftPartitionId,
-    );
-    const rightExistingPartition = this.resolveChildPartitionMetadataRow(
       rightPartitionId,
     );
     const leftExists = !!leftExistingPartition;
@@ -548,12 +599,12 @@ class ManagedSplitWorkflowPersistenceMethods {
    * @return {Promise<void>}
    * @private
    */
-  async insertPartitionMetadata(partitionMetadata) {
+  async insertPartitionMetadata(partitionMetadata, extraOptions = {}) {
     const result = await this.getControlPlaneSystemTableGateway().submitMutation({
       operation: CONTROL_PLANE_MUTATION_OPERATION.INSERT,
       tableName: TABLES.PARTITIONS,
       row: partitionMetadata,
-    }, this.buildManagedSplitMutationOptions());
+    }, this.buildManagedSplitMutationOptions(extraOptions));
     assertChildDescriptorWritten(result, partitionMetadata.partition_id);
   }
 
@@ -619,22 +670,22 @@ class ManagedSplitWorkflowPersistenceMethods {
     const sessionId =
       `split-${leftMetadata.partition_id}:` +
       `${rightMetadata.partition_id}`;
-    const beginResult = await txCoordinator.begin(sessionId);
-    if (!beginResult.success) {
-      throw new Error(beginResult.error);
-    }
+    assertChildMetadataTxStep(
+      await txCoordinator.begin(sessionId),
+      CHILD_DESCRIPTOR_ERROR.TX_BEGIN_FAILED,
+    );
     try {
       assertEffectAllowed?.();
-      await Promise.all([
-        this.insertPartitionMetadata(leftMetadata),
-        this.insertPartitionMetadata(rightMetadata),
-      ]);
-      const commitResult = await txCoordinator.commit(sessionId);
-      if (!commitResult.success) {
-        throw new Error(commitResult.error);
-      }
+      assertAllChildInsertsSettled(await Promise.allSettled([
+        this.insertPartitionMetadata(leftMetadata, {sessionId}),
+        this.insertPartitionMetadata(rightMetadata, {sessionId}),
+      ]));
+      assertChildMetadataTxStep(
+        await txCoordinator.commit(sessionId),
+        CHILD_DESCRIPTOR_ERROR.TX_COMMIT_FAILED,
+      );
     } catch (error) {
-      await txCoordinator.rollback(sessionId);
+      await rollbackChildMetadataTransaction(txCoordinator, sessionId, this.logger);
       throw error;
     }
   }

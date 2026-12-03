@@ -1,5 +1,7 @@
 import {
   CONTROL_PLANE_FAILURE_REASON,
+  isControlPlaneWriterShutDown,
+  isRetryableControlPlaneError,
 } from '../control-plane/control-plane-error-classification.js';
 import {
   CONTROL_PLANE_READINESS_REASON,
@@ -7,6 +9,9 @@ import {
 import {
   TIMEOUT_BUDGET_CLASSIFICATION,
 } from '../control-plane/timeout-budget.js';
+import {
+  REPLICA_OPERATION_REPOSITORY_ERROR_CODE,
+} from '../rebalancer/replica-operation-repository-constants.js';
 import {
   PLACEMENT_CLEARING_TRIGGER,
   PLACEMENT_OUTCOME,
@@ -112,8 +117,15 @@ function isRetryableManagedSplitExecutionFailure(errorOrFailure) {
   if (!errorOrFailure || typeof errorOrFailure !== LOCAL_STR_OBJECT) {
     return false;
   }
+  if (isControlPlaneWriterShutDown(errorOrFailure)) {
+    return false;
+  }
   if (errorOrFailure.retryable === true ||
-      isRetryablePlacementAdmissionFailure(errorOrFailure)) {
+      errorOrFailure.cause?.retryable === true ||
+      errorOrFailure.reasonCode ===
+        REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE ||
+      isRetryablePlacementAdmissionFailure(errorOrFailure) ||
+      isRetryableControlPlaneError(errorOrFailure)) {
     return true;
   }
   if (resolveManagedSplitRetryableTimeoutClassification(

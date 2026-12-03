@@ -6,8 +6,20 @@ import {
 import {
   buildSchemaProvisioningChildIntent,
 } from './schema-provisioning-child-intent.js';
+import {provePlacementFounders} from
+  '../partition/partition-placement-founder-proof.js';
+import {WORKFLOW_STEP} from '../constants/workflow.js';
+import {
+  REPLICA_OPERATION_SUPERSEDED_STATUS,
+  ReplicaStatus,
+} from '../rebalancer/replica-operation-progress.js';
+import {
+  readOriginalCreateBootstrapMembership,
+  readOriginalCreatePlacementAdmission,
+} from '../rebalancer/replica-status.js';
 
 const LOCAL_STR_FUNCTION = 'function';
+const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_PARTITION_PROVISIONING = 'partition_provisioning';
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_SEMI_SPACE = '; ';
@@ -15,6 +27,81 @@ const LOCAL_STR_WARN = 'warn';
 const LOCAL_STR_ADMISSION_REENTER_CODE = 'OPERATION_CREATION_ADMISSION_REENTER';
 const LOCAL_STR_PLANNING_IDENTITY_CHANGED =
   'readiness_planning_identity_changed';
+const PROVEN_FOUNDING_COHORT_STATE = Object.freeze({
+  FOUNDED: 'founded',
+  ABSENT: 'absent',
+});
+const ABSENT_PROVEN_FOUNDING_COHORT = Object.freeze({
+  state: PROVEN_FOUNDING_COHORT_STATE.ABSENT,
+  viableNodeIds: Object.freeze([]),
+});
+const DEAD_FOUNDING_OPERATION_STATUSES = Object.freeze(new Set([
+  ReplicaStatus.FAILED,
+  ReplicaStatus.REMOVING,
+  ReplicaStatus.REMOVED,
+  REPLICA_OPERATION_SUPERSEDED_STATUS,
+]));
+const DEAD_FOUNDING_WORKFLOW_STEPS = Object.freeze(new Set([
+  WORKFLOW_STEP.FAILED,
+  WORKFLOW_STEP.STOPPING,
+  WORKFLOW_STEP.REMOVED,
+  WORKFLOW_STEP.SUPERSEDED,
+]));
+
+function isViableFounderOperation(operation) {
+  return !DEAD_FOUNDING_OPERATION_STATUSES.has(operation?.status) &&
+    !DEAD_FOUNDING_WORKFLOW_STEPS.has(operation?.workflowStep);
+}
+
+function resolveFoundingWorkflowId(options = {}) {
+  const schemaJobId = options?.schemaJobId;
+  const partitionWorkflowId = options?.partitionWorkflowId;
+  const workflowId = schemaJobId ?? partitionWorkflowId;
+  if ((schemaJobId != null && partitionWorkflowId != null) ||
+      typeof workflowId !== LOCAL_STR_STRING ||
+      workflowId.trim().length === 0) {
+    return null;
+  }
+  return workflowId;
+}
+
+function seedProvenFoundedProbeTargets(provenFoundedNodeIds, routableNodeIdSet) {
+  const checked = [];
+  const founded = [];
+  for (const targetNodeId of provenFoundedNodeIds) {
+    if (!routableNodeIdSet.has(targetNodeId)) {
+      checked.push(targetNodeId);
+      founded.push(targetNodeId);
+    }
+  }
+  return {
+    checkedTargetNodeIds: checked,
+    admittedTargetNodeIds: founded,
+  };
+}
+
+function collectProvenFounderCohort(operations, partitionId, foundingIntentId) {
+  const matching = operations
+    .map((operation) => ({
+      ...operation,
+      bootstrapMembership: readOriginalCreateBootstrapMembership(operation.stepsHistory),
+      admission: readOriginalCreatePlacementAdmission(operation.stepsHistory),
+    }))
+    .filter((operation) => operation.admission?.foundingIntentId === foundingIntentId);
+  if (!provePlacementFounders(matching, {partitionId, foundingIntentId})) {
+    return ABSENT_PROVEN_FOUNDING_COHORT;
+  }
+  const viableNodeIds = [...new Set(
+    matching
+      .filter(isViableFounderOperation)
+      .map((operation) => operation.targetNodeId)
+      .filter(Boolean),
+  )];
+  return Object.freeze({
+    state: PROVEN_FOUNDING_COHORT_STATE.FOUNDED,
+    viableNodeIds: Object.freeze(viableNodeIds),
+  });
+}
 
 function isPlanningIdentityChangedRejection(rejection) {
   const blocking = Array.isArray(rejection?.blockingReasons) ?
@@ -359,6 +446,73 @@ class SQLQueryEngineProvisioningAdmissionMethods {
     return outcome;
   }
 
+  async resolveProvenWorkflowFoundedCohort(partitionId, options = {}) {
+    const coordinator = this.rebalanceCoordinator;
+    if (coordinator?.placementAdmissionEnabled !== true) {
+      return ABSENT_PROVEN_FOUNDING_COHORT;
+    }
+    const workflowId = resolveFoundingWorkflowId(options);
+    const repository = coordinator.repository;
+    if (!workflowId || !repository) {
+      return ABSENT_PROVEN_FOUNDING_COHORT;
+    }
+    const operations = await repository.getRequiredOperationsByEntity(
+      SERVICE_TYPE.PARTITION,
+      partitionId,
+    );
+    return collectProvenFounderCohort(
+      operations, partitionId, `${workflowId}:${partitionId}`,
+    );
+  }
+
+  async selectProvenWorkflowFoundedCohort(
+    supportsAdmissionPrecheck, admissionConvergence, partitionId, context,
+  ) {
+    if (!supportsAdmissionPrecheck) {
+      return ABSENT_PROVEN_FOUNDING_COHORT;
+    }
+    if (admissionConvergence?.provenFoundedCohortState ===
+        PROVEN_FOUNDING_COHORT_STATE.FOUNDED) {
+      return {
+        state: PROVEN_FOUNDING_COHORT_STATE.FOUNDED,
+        viableNodeIds: this.normalizeTargetNodeIds(
+          admissionConvergence.provenFoundedNodeIds,
+        ),
+      };
+    }
+    if (admissionConvergence) {
+      return ABSENT_PROVEN_FOUNDING_COHORT;
+    }
+    return this.resolveProvenWorkflowFoundedCohort(partitionId, context);
+  }
+
+  async admitProvenWorkflowFoundedTargets({
+    supportsAdmissionPrecheck, admissionConvergence, candidateTargetNodeIds,
+    partitionId, context, routableNodeIdSet, precheckedTargetNodeIds, admittedTargetNodeIds,
+  }) {
+    const provenCohort = await this.selectProvenWorkflowFoundedCohort(
+      supportsAdmissionPrecheck, admissionConvergence, partitionId, context,
+    );
+    if (provenCohort.state !== PROVEN_FOUNDING_COHORT_STATE.FOUNDED) {
+      return {
+        state: PROVEN_FOUNDING_COHORT_STATE.ABSENT,
+        remainingCandidates: candidateTargetNodeIds,
+      };
+    }
+    const alreadyAdmitted = new Set(admittedTargetNodeIds);
+    for (const foundedNodeId of provenCohort.viableNodeIds) {
+      if (!routableNodeIdSet.has(foundedNodeId) && !alreadyAdmitted.has(foundedNodeId)) {
+        alreadyAdmitted.add(foundedNodeId);
+        precheckedTargetNodeIds.add(foundedNodeId);
+        admittedTargetNodeIds.push(foundedNodeId);
+      }
+    }
+    return {
+      state: PROVEN_FOUNDING_COHORT_STATE.FOUNDED,
+      remainingCandidates: Object.freeze([]),
+    };
+  }
+
   /**
    * Probe provisioning admission for one candidate target cohort.
    * @param {Object} options
@@ -374,13 +528,9 @@ class SQLQueryEngineProvisioningAdmissionMethods {
       partitionId, options.routingReadinessDimension,
     );
     const routableNodeIdSet = new Set(existingRoutableNodeIds);
-    const candidateTargetNodeIds = [];
-
-    for (const targetNodeId of targetNodeIds) {
-      if (!routableNodeIdSet.has(targetNodeId)) {
-        candidateTargetNodeIds.push(targetNodeId);
-      }
-    }
+    const candidateTargetNodeIds = targetNodeIds.filter(
+      (targetNodeId) => !routableNodeIdSet.has(targetNodeId),
+    );
 
     if (!this.supportsProvisioningAdmissionPrecheck()) {
       return {
@@ -393,12 +543,22 @@ class SQLQueryEngineProvisioningAdmissionMethods {
       };
     }
 
+    const provenCohort = await this.resolveProvenWorkflowFoundedCohort(
+      partitionId, options,
+    );
+    const isProvenFounded =
+      provenCohort.state === PROVEN_FOUNDING_COHORT_STATE.FOUNDED;
+    const {
+      checkedTargetNodeIds,
+      admittedTargetNodeIds,
+    } = seedProvenFoundedProbeTargets(provenCohort.viableNodeIds, routableNodeIdSet);
     const {requiredReplicaCount} = options;
-    const checkedTargetNodeIds = [];
-    const admittedTargetNodeIds = [];
     const acceptedTargetPlans = [];
     const rejectedTargetNodePlans = [];
-    for (const targetNodeId of candidateTargetNodeIds) {
+    const remainingCandidates = isProvenFounded ?
+      [] :
+      candidateTargetNodeIds;
+    for (const targetNodeId of remainingCandidates) {
       if (Number.isInteger(requiredReplicaCount) &&
           existingRoutableNodeIds.length + admittedTargetNodeIds.length >=
             requiredReplicaCount) {
@@ -431,6 +591,8 @@ class SQLQueryEngineProvisioningAdmissionMethods {
       admittedTargetNodeIds,
       admittedTargetPlans: Object.freeze(acceptedTargetPlans),
       rejectedTargetNodePlans,
+      provenFoundedCohortState: provenCohort.state,
+      provenFoundedNodeIds: provenCohort.viableNodeIds,
       maximumProvisionableReplicaCount:
         existingRoutableNodeIds.length + admittedTargetNodeIds.length,
     };

@@ -28,7 +28,7 @@
   "censusSize": 2934,
   "digest": "fnv1a32-5e6727ce",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-78500f15",
+  "observationDigest": "fnv1a32-c42dfc9e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -20941,7 +20941,8 @@
         "src/partition/partition-participant-transaction-constants.js",
         "test/control-plane/serve-eligibility-test-support.js",
         "test/test-helpers/canonical-system-metadata-seed.js",
-        "test/test-helpers/participant-protocol-double.js"
+        "test/test-helpers/participant-protocol-double.js",
+        "test/test-helpers/transaction-persistence-gateway.js"
       ]
     },
     "test/query/sql-query-engine-managed-split.test.js": {

@@ -370,3 +370,21 @@ test('TX1 leg-a-3 opcodes: IdxLT (descending index scan) and IfNoHope/SeekHit (c
   });
   assert.equal(classifiedStock.admitted, true);
 }));
+
+test('self-check ceiling probe passes on production partitions system table ' +
+  '(CHECK + DEFAULT + INTEGER NOT NULL) and admits BEGIN', () => onLeader(async (leader) => {
+  const selfCheck = runDeterminismSelfCheck(leader.db, {tableName: 'partitions'});
+  assert.equal(selfCheck.passed, true, JSON.stringify(selfCheck.cases));
+  const ceiling = selfCheck.cases.find((entry) => entry.name === 'ceiling_insert');
+  assert.deepEqual(ceiling, {
+    name: 'ceiling_insert',
+    admitted: false,
+    layer: LAYER.ROWID_CEILING,
+    result: PROBE_RESULT.SATISFIED,
+  });
+  const begin = pick(
+    await send(leader, beginMessage(identityOf('partitions-tx-begin'))),
+    ['success', 'failureCode'],
+  );
+  assert.deepEqual(begin, {success: true, failureCode: null});
+}, Object.freeze({tableName: 'partitions', schema: getSchemaByTableName('partitions')})));

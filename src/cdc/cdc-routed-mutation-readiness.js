@@ -91,6 +91,31 @@ function carriesLegEntryId(legIdentity, result) {
     result?.entryId === legIdentity.entryId;
 }
 
+function hasActiveTransactionalSession(sqlQueryEngine, sessionId) {
+  return typeof sessionId === 'string' &&
+    sessionId.length > 0 &&
+    sqlQueryEngine?.hasActiveTransaction?.(sessionId) === true;
+}
+
+function resolveLocalSystemTableWriteTarget(service, sql, options) {
+  if (!sql || typeof sql !== 'string') return null;
+  if (sql.trim().toUpperCase().startsWith(CDC_INTEGRATION_SERVICE_LITERAL.SELECT)) {
+    return null;
+  }
+  const tableNameResult = service.extractTableNameFromSQL(sql);
+  const tableName =
+    tableNameResult.state ===
+    CDC_INTEGRATION_SERVICE_LITERAL.TABLE_NAME_EXTRACTION_STATE_FOUND ?
+      tableNameResult.tableName :
+      null;
+  if (!tableName || !VALID_SYSTEM_TABLES.includes(tableName)) return null;
+  if (service.hasActiveSystemTableWriteMirror(tableName) ||
+      hasActiveTransactionalSession(service.sqlQueryEngine, options?.sessionId)) {
+    return null;
+  }
+  return tableName;
+}
+
 class CDCRoutedMutationReadiness {
   hasActiveSystemTableWriteMirror(tableName) {
     const sqlQueryEngine = this.sqlQueryEngine;
@@ -109,31 +134,8 @@ class CDCRoutedMutationReadiness {
 
   async tryExecuteLocalSystemTableWrite(sql, params = [],
     idempotencyKey = null, options = {}) {
-    if (!sql || typeof sql !== 'string') {
-      return {
-        handled: false,
-      };
-    }
-    if (
-      sql
-        .trim()
-        .toUpperCase()
-        .startsWith(CDC_INTEGRATION_SERVICE_LITERAL.SELECT)
-    ) {
-      return {
-        handled: false,
-      };
-    }
-    const tableNameResult = this.extractTableNameFromSQL(sql);
-    const tableName =
-      tableNameResult.state ===
-      CDC_INTEGRATION_SERVICE_LITERAL.TABLE_NAME_EXTRACTION_STATE_FOUND ?
-        tableNameResult.tableName :
-        null;
-    if (!tableName || !VALID_SYSTEM_TABLES.includes(tableName)) {
-      return {handled: false};
-    }
-    if (this.hasActiveSystemTableWriteMirror(tableName)) {
+    const tableName = resolveLocalSystemTableWriteTarget(this, sql, options);
+    if (!tableName) {
       return {handled: false};
     }
     const localServices = this.resolveLocalSystemTableServices(tableName, {

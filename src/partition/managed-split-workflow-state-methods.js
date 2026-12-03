@@ -92,6 +92,29 @@ function assertChildProvisioningAttempt({timeoutBudget, cancellationToken}, now)
   }
 }
 
+function buildChildProvisioningProbeRequest(
+  childPartitionId, targetNodeIds, minimumRoutableReplicaCount, options,
+) {
+  return {
+    partitionId: childPartitionId,
+    partitionWorkflowId: options.partitionWorkflowId ?? null,
+    routingReadinessDimension: options.routingReadinessDimension ?? null,
+    targetNodeIds,
+    minimumRoutableReplicaCount,
+    timeoutBudget: options.timeoutBudget,
+    cancellationToken: options.cancellationToken,
+  };
+}
+
+function attachProvenFoundedMetadata(entry, precheck, normalizeNodeIdList) {
+  if (!precheck?.provenFoundedCohortState) return entry;
+  return {
+    ...entry,
+    provenFoundedCohortState: precheck.provenFoundedCohortState,
+    provenFoundedNodeIds: normalizeNodeIdList(precheck.provenFoundedNodeIds),
+  };
+}
+
 class ManagedSplitWorkflowStateMethods {
   /**
    * Build the initial transition metadata persisted before admission.
@@ -452,13 +475,11 @@ class ManagedSplitWorkflowStateMethods {
       const targetNodeIds = this.normalizeNodeIdList(targetNodeIdsRaw);
       const precheck = typeof this.probeInitialTablePartitionProvisioning ===
         'function' ?
-        await this.probeInitialTablePartitionProvisioning({
-          partitionId: childPartitionId,
-          targetNodeIds,
-          minimumRoutableReplicaCount,
-          timeoutBudget: options.timeoutBudget,
-          cancellationToken: options.cancellationToken,
-        }) :
+        await this.probeInitialTablePartitionProvisioning(
+          buildChildProvisioningProbeRequest(
+            childPartitionId, targetNodeIds, minimumRoutableReplicaCount, options,
+          ),
+        ) :
         null;
       assertChildProvisioningAttempt(options, this.now);
       const existingRoutableNodeIds = this.normalizeNodeIdList(
@@ -483,19 +504,20 @@ class ManagedSplitWorkflowStateMethods {
       const allowed =
         maximumProvisionableReplicaCount >= minimumRoutableReplicaCount;
 
-      childProvisioningAdmissionByPartitionId[childPartitionId] = {
-        targetNodeIds,
-        existingRoutableNodeIds,
-        candidateTargetNodeIds,
-        admittedTargetNodeIds,
-        rejectedTargetNodePlans,
-        maximumProvisionableReplicaCount,
-        minimumRoutableReplicaCount,
-        allowed,
-        decisionType: allowed ?
-          STORAGE_ADMISSION_DECISION_TYPE.ADMITTED :
-          this.resolveChildProvisioningDecisionType(rejectedTargetNodePlans),
-      };
+      childProvisioningAdmissionByPartitionId[childPartitionId] =
+        attachProvenFoundedMetadata({
+          targetNodeIds,
+          existingRoutableNodeIds,
+          candidateTargetNodeIds,
+          admittedTargetNodeIds,
+          rejectedTargetNodePlans,
+          maximumProvisionableReplicaCount,
+          minimumRoutableReplicaCount,
+          allowed,
+          decisionType: allowed ?
+            STORAGE_ADMISSION_DECISION_TYPE.ADMITTED :
+            this.resolveChildProvisioningDecisionType(rejectedTargetNodePlans),
+        }, precheck, (list) => this.normalizeNodeIdList(list));
     }
 
     return childProvisioningAdmissionByPartitionId;

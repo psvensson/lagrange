@@ -291,7 +291,8 @@ const PARTITION_STATEMENT_INTEGER_TEXT = Object.freeze({
 const PARTITION_STATEMENT_SHAPE_SQL = Object.freeze({
   TABLE_LIST: 'SELECT wr FROM pragma_table_list(?) ' +
     'WHERE schema = \'main\' AND type = \'table\'',
-  TABLE_INFO: 'SELECT name, pk, "notnull" AS notNullFlag ' +
+  TABLE_INFO: 'SELECT name, type, pk, "notnull" AS notNullFlag, ' +
+    'dflt_value AS defaultValue ' +
     'FROM pragma_table_info(?) ORDER BY cid',
   PRIMARY_KEY_INDEX:
     'SELECT COUNT(*) AS count FROM pragma_index_list(?) WHERE origin = \'pk\'',

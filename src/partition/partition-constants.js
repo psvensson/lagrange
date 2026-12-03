@@ -427,6 +427,7 @@ const SPLIT_MERGE_REASON = Object.freeze({
   MANAGED_SPLIT_RETRY_DUE: 'managed_split_retry_due',
   MERGE_TRAFFIC_SPAN_FOLLOW_UP: 'merge_traffic_span_follow_up',
   OUTSTANDING_SPLIT_PROPOSAL: 'outstanding_split_proposal',
+  TRANSITION_CLEARED: 'transition_cleared',
   INSUFFICIENT_CAPACITY: 'insufficient_capacity',
   CAPACITY_AVAILABLE: 'capacity_available',
 });

@@ -44,7 +44,8 @@ import {
 
 const ABSENT_SHAPE = Object.freeze({exists: false, withoutRowid: false,
   columns: Object.freeze([]), primaryKey: Object.freeze([]),
-  notNull: Object.freeze([]), integerPrimaryKey: null, maxRowid: null});
+  notNull: Object.freeze([]), notNullWithoutDefault: Object.freeze([]),
+  integerPrimaryKey: null, maxRowid: null});
 const SCHEMA_VERSION_SQL = 'SELECT schema_version AS sv FROM pragma_schema_version';
 const TABLE_SHAPE_FACT = 'partition-table-shape';
 
@@ -88,6 +89,12 @@ function computeTableShape(statements, tableName) {
       .map((column) => asciiLower(column.name))),
     notNull: Object.freeze(columns.filter((column) => column.notNullFlag === 1)
       .map((column) => asciiLower(column.name))),
+    notNullWithoutDefault: Object.freeze(columns
+      .filter((column) => column.notNullFlag === 1 && column.defaultValue === null)
+      .map((column) => Object.freeze({
+        name: asciiLower(column.name),
+        type: String(column.type || '').toUpperCase(),
+      }))),
     integerPrimaryKey: withoutRowid ? null : aliasKeyColumn(statements, tableName, keyColumns),
     maxRowid: rowidName === null ? null : maxRowidStatement(statements, rowidName, tableName),
   });

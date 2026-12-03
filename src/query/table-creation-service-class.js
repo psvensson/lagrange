@@ -139,6 +139,7 @@ class TableCreationService {
     this.partitionSplitMergeManager = null;
     this.tablePolicyByTableId = new Map();
     this.partitionSizeByPartitionId = new Map();
+    this.activeTransitionByTableId = new Map();
     this.cachePolicyChangeListener = null;
     this.calculateQuorumReplicaCount = resolveOptionalCallback(
       options.calculateQuorumReplicaCount,

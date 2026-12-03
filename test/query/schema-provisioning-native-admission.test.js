@@ -482,3 +482,106 @@ test('split workflow retries partial-founding cohort via native FOUND and marks 
   t.equal(err?.code, 'TABLE_PARTITION_PROVISIONING_RETRYABLE',
     'deferred native founding produces retryable provisioning deferral');
 });
+
+test('probeInitialTablePartitionProvisioning admits the workflow own proven founding cohort ' +
+  'and fails closed for foreign or incomplete cohorts', (t) =>
+  onLedgerLeader(async (leader, proposed) => {
+    const stop = attachAutoCommitLoop(leader, proposed);
+    try {
+      const {engine} = createServeRefreshFixture(t, createGateway());
+      const coordinator = createCoordinatorWithLedger(leader);
+      const addProbes = [];
+      coordinator.checkProvisioningAdmission = async (move) => {
+        addProbes.push(move);
+        return {
+          allowed: false,
+          decisionType: 'blocked',
+          admissionResult: {
+            allowed: false,
+            decisionType: 'blocked',
+            blockingReasons: ['target_node_already_occupied'],
+          },
+        };
+      };
+      engine.rebalanceCoordinator = coordinator;
+      const partitionId = 'split-resume-child-p2';
+      const partitionWorkflowId = 'split-tbl-events-p1-v2';
+      const targets = ['serve-a', 'serve-b', 'serve-c'];
+      const founded = await engine.tryProvisionFoundingSetViaPlacementAdmission({
+        partitionId, targetNodeIds: targets, context: {partitionWorkflowId},
+      });
+      t.equal(founded.provisioned, true);
+
+      const resumed = await engine.probeInitialTablePartitionProvisioning({
+        partitionId,
+        partitionWorkflowId,
+        targetNodeIds: targets,
+      });
+      t.same(addProbes, [], 'own proven founding cohort must not probe ADD admission');
+      t.same(resumed.admittedTargetNodeIds, targets,
+        'own proven founding cohort is already admitted for resume');
+      t.equal(resumed.maximumProvisionableReplicaCount, 3);
+
+      const foreign = await engine.probeInitialTablePartitionProvisioning({
+        partitionId,
+        partitionWorkflowId: 'split-other-workflow-v2',
+        targetNodeIds: targets,
+      });
+      t.equal(addProbes.length, 3, 'foreign workflow cannot claim another founding cohort');
+      t.same(foreign.admittedTargetNodeIds, []);
+      t.equal(foreign.maximumProvisionableReplicaCount, 0);
+
+      addProbes.length = 0;
+      const rotatedTargets = ['serve-d', 'serve-e', 'serve-f'];
+      const rotatedProbe = await engine.probeInitialTablePartitionProvisioning({
+        partitionId,
+        partitionWorkflowId,
+        targetNodeIds: rotatedTargets,
+      });
+      t.same(addProbes, [], 'rotated candidate targets do not probe ADD when already founded');
+      t.same(rotatedProbe.provenFoundedNodeIds, targets);
+      t.equal(rotatedProbe.maximumProvisionableReplicaCount, 3);
+
+      const foundingCalls = [];
+      engine.tryProvisionFoundingSetViaPlacementAdmission = async (input) => {
+        foundingCalls.push(input.targetNodeIds);
+        return {
+          provisioned: false,
+          deferred: true,
+          operations: [],
+          plannedOperations: [],
+          createdOperations: [],
+        };
+      };
+      const rotatedErr = await engine.provisionInitialTablePartition({
+        partitionId,
+        partitionWorkflowId,
+        replicaCount: 3,
+        minimumRoutableReplicaCount: 2,
+        targetNodeIds: rotatedTargets,
+        admissionConvergence: rotatedProbe,
+      }).then(() => null, (error) => error);
+      t.same(addProbes, [], 'provisionInitialTablePartition honors proven founders across rotated targets');
+      t.same(foundingCalls, [targets],
+        'resumed provisioning carries the original proven founding cohort, not rotated non-founders');
+      t.equal(rotatedErr?.code, 'TABLE_PARTITION_PROVISIONING_RETRYABLE');
+
+      const rows = ledgerRows(leader);
+      for (const failedRow of rows.slice(0, 2)) {
+        t.equal(commitLedgerStatement(leader, `fail:${failedRow.operation_id}`,
+          'UPDATE replica_operations SET workflow_step = ?, status = ?, completed_at = ?, ' +
+          'error_message = ? WHERE operation_id = ?',
+          [WORKFLOW_STEP.FAILED, 'failed', 2, 'founder_failed', failedRow.operation_id]), null);
+      }
+      const degradedProbe = await engine.probeInitialTablePartitionProvisioning({
+        partitionId,
+        partitionWorkflowId,
+        targetNodeIds: targets,
+      });
+      t.same(addProbes, [], 'already-founded partition with failed founders still skips non-founder ADD probes');
+      t.equal(degradedProbe.maximumProvisionableReplicaCount, 1,
+        'dead FAILED founding operations are excluded from viable founder count');
+    } finally {
+      await stop();
+    }
+  }));

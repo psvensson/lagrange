@@ -538,6 +538,8 @@ class ManagedMergeWorkflow {
       });
     const provisioningAdmissionByPartitionId =
       await this.probeChildProvisioningAdmissions({
+        partitionWorkflowId: input.workflowId,
+        routingReadinessDimension: MERGE_BOOTSTRAP_ROUTING_READINESS_DIMENSION,
         childProvisioningTargetNodeIdsByPartitionId:
           targetNodeIdsByPartitionId,
         minimumRoutableReplicaCount: input.mergeBootstrapReplicaCount,

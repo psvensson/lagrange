@@ -242,12 +242,13 @@ const TRANSACTION_SELF_CHECK_RESULT = Object.freeze({
 const TRANSACTION_SELF_CHECK_VALUE = Object.freeze({
   TEXT_KEY: '\'tx1-self-check\'',
   INTEGER_KEY: '1',
+  NUMERIC_AFFINITY_PATTERN: /INT|REAL|FLOA|DOUB|NUM|DEC|BOOL/u,
   AGGREGATE: 'count(*)',
   KEY_SEPARATOR: ', ',
   CEILING_PARAM: '?',
   CEILING_ROWID: PARTITION_ROWID_LIMIT.CEILING,
   plantCeiling: (table, columns, values) =>
-    `INSERT INTO main.${table} (${columns}) VALUES (${values})`,
+    `INSERT OR REPLACE INTO main.${table} (${columns}) VALUES (${values})`,
 });
 
 export {

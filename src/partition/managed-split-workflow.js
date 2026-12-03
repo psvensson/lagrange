@@ -480,6 +480,8 @@ class ManagedSplitWorkflow {
       const childProvisioningAdmissionByPartitionId =
         await this.probeChildProvisioningAdmissions({
           ...childProvisioningAttempt,
+          partitionWorkflowId: workflowId,
+          routingReadinessDimension: SPLIT_BOOTSTRAP_ROUTING_READINESS_DIMENSION,
           childProvisioningTargetNodeIdsByPartitionId,
           minimumRoutableReplicaCount: splitBootstrapReplicaCount,
         });

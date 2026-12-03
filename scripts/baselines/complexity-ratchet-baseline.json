@@ -208,7 +208,7 @@
   "src/cdc/cdc-integration-service.js::Constructor#1": 18,
   "src/cdc/cdc-propagation-progress.js::Function 'transferInvalidLatencyBindings'#1": 19,
   "src/cdc/cdc-routed-mutation-readiness.js::Async method 'executeSQLViaQueryEngine'#1": 70,
-  "src/cdc/cdc-routed-mutation-readiness.js::Async method 'tryExecuteLocalSystemTableWrite'#1": 22,
+  "src/cdc/cdc-routed-mutation-readiness.js::Async method 'tryExecuteLocalSystemTableWrite'#1": 16,
   "src/cdc/cdc-routed-mutation-readiness.js::Method 'isTransientCdcError'#1": 16,
   "src/cdc/cdc-routed-system-write-selection.js::Function 'resolveRoutedSystemWriteRecoveryCandidateSelectionKey'#1": 16,
   "src/cli/admin-cli-navigation-methods.js::Method 'executeCommand'#1": 19,

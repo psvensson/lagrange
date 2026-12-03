@@ -10,6 +10,7 @@ import {TableCreationService} from
   '../../src/query/table-creation-service.js';
 import {CDC_TABLE_POLICY_REFUSAL} from '../../src/cache/cdc-table-policy.js';
 import {POLICY_ERROR_CODE} from '../../src/policy/policy-constants.js';
+import {SPLIT_MERGE_REASON} from '../../src/partition/partition-constants.js';
 
 const SPLIT_STORAGE_THRESHOLD_BYTES = 1048576;
 const CREATE_WITH_POLICY_SQL =
@@ -153,3 +154,43 @@ test('CREATE TABLE refuses a table policy that requests external CDC, typed, bef
   await service.shutdown();
   t.end();
 });
+
+test('TableCreationService requests split/merge evaluation when a table transition clears',
+  async (t) => {
+    const listeners = [];
+    const evalRequests = [];
+    const cache = {
+      find: () => null,
+      getAll: () => [{table_id: 'tbl-events', partition_transition_state: 'split_cutover_active'}],
+      onCacheChange: (fn) => listeners.push(fn),
+      offCacheChange: (fn) => {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    const service = new TableCreationService({
+      systemCache: cache,
+      partitionSplitMergeManager: {
+        requestEvaluation: (opts) => evalRequests.push(opts),
+      },
+    });
+    t.equal(listeners.length, 1);
+
+    listeners[0]('tables', 'UPDATE', {
+      table_id: 'tbl-events', partition_transition_state: 'split_source_dissolving',
+    });
+    t.same(evalRequests, [], 'transitioning between active phases does not trigger cleared eval');
+
+    listeners[0]('tables', 'UPDATE', {
+      table_id: 'tbl-events', partition_transition_state: null,
+    });
+    t.same(evalRequests, [{reasonCode: SPLIT_MERGE_REASON.TRANSITION_CLEARED}],
+      'clearing an active transition immediately triggers follow-up split evaluation');
+
+    listeners[0]('tables', 'UPDATE', {
+      table_id: 'tbl-events', partition_transition_state: null,
+    });
+    t.equal(evalRequests.length, 1, 'repeated null updates do not re-trigger cleared eval');
+
+    await service.shutdown();
+  });

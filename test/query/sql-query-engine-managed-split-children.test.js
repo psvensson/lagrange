@@ -39,6 +39,8 @@ import {
 } from '../../src/control-plane/owner-contract-outcome.js';
 import {
 } from './routing-repair-test-helpers.js';
+import {createTransactionPersistenceGateway} from
+  '../test-helpers/transaction-persistence-gateway.js';
 
 // Initialize configuration for tests
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
@@ -145,6 +147,7 @@ async function exerciseSplitChildAdmission(t, mode) {
     }),
     nodeId: 'node-a',
     systemCache: cache,
+    controlPlaneSystemTableGateway: createTransactionPersistenceGateway(),
     messageRouter: createMockMessageRouter(),
     rebalanceCoordinator: {
       storageAdmissionService: createAdmittedSplitAdmissionService(),

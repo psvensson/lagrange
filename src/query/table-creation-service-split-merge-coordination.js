@@ -97,16 +97,32 @@ function resolvePartitionSizeValue(row) {
     null;
 }
 
+function resolveActiveTransitionState(row) {
+  const value = row?.partition_transition_state;
+  return typeof value === TABLE_CREATION_SERVICE_LITERAL.STRING &&
+    value.trim().length > 0 ?
+    value.trim() :
+    null;
+}
+
 function seedTablePolicyCache(service, cache) {
   service.tablePolicyByTableId.clear();
+  service.activeTransitionByTableId?.clear();
   const tableRows = cache.getAll(TABLES.TABLES);
   if (!Array.isArray(tableRows)) {
     return;
   }
   for (const row of tableRows) {
     const tableId = resolveTableId(row);
+    if (!tableId) {
+      continue;
+    }
+    const activeTransition = resolveActiveTransitionState(row);
+    if (activeTransition !== null) {
+      service.activeTransitionByTableId?.set(tableId, activeTransition);
+    }
     const policyValue = resolveTablePolicyValue(row);
-    if (!tableId || policyValue === null) {
+    if (policyValue === null) {
       continue;
     }
     service.tablePolicyByTableId.set(tableId, policyValue);
@@ -144,6 +160,7 @@ function attachCachePolicyListener(service) {
   ) {
     service.tablePolicyByTableId.clear();
     service.partitionSizeByPartitionId.clear();
+    service.activeTransitionByTableId?.clear();
     return;
   }
   seedTablePolicyCache(service, cache);
@@ -188,6 +205,25 @@ function requestOutstandingSplitProposalEvaluation(
     reasonCode: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
     partitionId: proposal.partitionId,
   });
+}
+
+function handleTableTransitionCleared(service, record) {
+  const tableId = resolveTableId(record);
+  if (!tableId || !service.activeTransitionByTableId) {
+    return;
+  }
+  const previousTransition = service.activeTransitionByTableId.get(tableId) ?? null;
+  const nextTransition = resolveActiveTransitionState(record);
+  if (nextTransition !== null) {
+    service.activeTransitionByTableId.set(tableId, nextTransition);
+    return;
+  }
+  service.activeTransitionByTableId.delete(tableId);
+  if (previousTransition !== null) {
+    requestSplitMergeEvaluation(service, {
+      reasonCode: SPLIT_MERGE_REASON.TRANSITION_CLEARED,
+    });
+  }
 }
 
 function handleTablePolicyCacheChange(service, operation, record) {
@@ -295,6 +331,7 @@ const SPLIT_MERGE_COORDINATION_METHODS = Object.freeze({
     this.cachePolicyChangeListener = null;
     this.tablePolicyByTableId.clear();
     this.partitionSizeByPartitionId.clear();
+    this.activeTransitionByTableId?.clear();
   },
 
   /**
@@ -312,6 +349,7 @@ const SPLIT_MERGE_COORDINATION_METHODS = Object.freeze({
     }
     if (tableName === TABLES.TABLES) {
       handleTablePolicyCacheChange(this, operation, record);
+      handleTableTransitionCleared(this, record);
       requestOutstandingSplitProposalEvaluation(this, record, null);
       return;
     }
