@@ -101,7 +101,7 @@
     "sameHostShardConcurrency": "serialized_per_component_instance",
     "partialValues": "bounded_canonical_finite_json_v1",
     "partialKeys": "semantic_group_keys_with_distinct_delivery_identity",
-    "nestedCallsPerRequest": "bounded_sequential_calls",
+    "nestedCallsPerRequest": "bounded_sequential_calls_and_explicit_fanout",
     "globalCrossPartitionSnapshot": false,
     "callerCancellation": "invocation_owned_with_waiter_detach",
     "directCallCallerIdempotencyKey": true
@@ -196,7 +196,7 @@
     {
       "id": "bounded-call-input",
       "area": "Service execution",
-      "summary": "A call selects bounded shard batches (4,096 rows per page by default) or folds multi-page partitions through an explicit bounded accumulator (initialState, step, finish) over a pinned shard read view; it is not an unbounded streaming cursor."
+      "summary": "A single-batch operation must fit its shard bound. Multi-page reads use a bounded accumulator over a pinned shard read view. See the [JavaScript service reference](reference/javascript-service-reference.md) for the authoring interface."
     },
     {
       "id": "numeric-partials",

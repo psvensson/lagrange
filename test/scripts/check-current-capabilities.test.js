@@ -43,6 +43,42 @@ test('current capabilities detect a stale generated document', () => {
   }
 });
 
+test('a regenerated sequential-only declaration loses the current grouped-call contract', () => {
+  const fixtureRoot = createFixture();
+  try {
+    const declarationPath = path.join(fixtureRoot, 'docs/current-capabilities.json');
+    const capabilities = JSON.parse(fs.readFileSync(declarationPath, 'utf8'));
+    capabilities.callExecution.nestedCallsPerRequest = 'bounded_sequential_calls';
+    fs.writeFileSync(declarationPath, JSON.stringify(capabilities));
+    fs.writeFileSync(
+      path.join(fixtureRoot, 'docs/current-capabilities-and-limitations.md'),
+      generate(fixtureRoot),
+    );
+    const result = checkCurrentCapabilities(fixtureRoot);
+    assert.equal(result.valid, false);
+    assert.match(result.problems.join('\n'), /successor contract/u);
+  } finally {
+    fs.rmSync(fixtureRoot, {recursive: true, force: true});
+  }
+});
+
+test('a top-level helper cannot stand in for the scoped Fetch client', () => {
+  const root = createFixture();
+  try {
+    const entryPath = path.join(root, 'src/service/service-entry-generator.js');
+    const original = fs.readFileSync(entryPath, 'utf8');
+    const modified = original.replace(
+      /(lagrange: Object\.freeze\(\{[^}]*?)fanOut: fanOutOperation,/u, '$1',
+    );
+    assert.notEqual(modified, original);
+    assert.ok(modified.includes('fanOut: fanOutOperation'));
+    fs.writeFileSync(entryPath, modified);
+    assert.match(checkCurrentCapabilities(root).problems.join('\n'), /successor contract/u);
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+});
+
 test('current capabilities detect drift in both raft-rs source owners', () => {
   const driftCases = [
     ['src/partition/partition-service-core-base.js',
