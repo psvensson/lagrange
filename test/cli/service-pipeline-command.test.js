@@ -446,7 +446,7 @@ async () => withProject(async (project) => {
 // a fake builder (its real path is covered by the lifecycle CLI tests);
 // what this test binds is generated entry -> component.wasm -> stamped
 // manifest.
-test('build componentizes the generated entry through the real ' +
+test('build componentizes a relative project path through the real ' +
   'toolchain and stamps the artifact descriptor',
 {timeout: 120000},
 async () => withProject(async (project) => {
@@ -458,7 +458,7 @@ async () => withProject(async (project) => {
   const output = [];
   const errors = [];
   const exit = await runServicePipelineCommand(
-    ['build', project],
+    ['build', path.relative(process.cwd(), project)],
     {
       createLocalOciLayoutBuilder: () => ({
         async build(request) {
