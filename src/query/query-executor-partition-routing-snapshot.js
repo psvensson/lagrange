@@ -491,7 +491,7 @@ const queryExecutorPartitionRoutingSnapshotMethods = {
       routingReadinessDimension,
     );
     const postOverlayDeniedNodeIds =
-      this.collectAllFilteredRoutingRepairNodeIds(postOverlaySnapshot);
+      this.collectAllFilteredRoutingRepairNodeIds(postOverlaySnapshot, options);
     if (postOverlayDeniedNodeIds.length === 0) {
       return;
     }

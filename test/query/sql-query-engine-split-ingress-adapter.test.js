@@ -544,6 +544,115 @@ async (t) => {
     dim: CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
     minimumRoutableCount: 2,
   }]);
+  t.throws(
+    () => new ManagedMergeTopologyAdapter({
+      sqlQueryEngine: {...mergeStubEngine, maybeAwaitPartitionRoutingRepair: null},
+    }),
+    /ManagedMergeTopologyAdapter requires sqlQueryEngine\.maybeAwaitPartitionRoutingRepair\(\)/,
+    'ManagedMergeTopologyAdapter fails fast when maybeAwaitPartitionRoutingRepair is missing',
+  );
+});
+
+test('QueryExecutor post-overlay routing repair forwards minimumRoutableCount options ' +
+  'to drive SERVE_ELIGIBLE refresh for newly discovered denied quorum peers',
+async (t) => {
+  const {TABLES} = await import('../../src/constants/index.js');
+  const {
+    SERVE_ELIGIBILITY_DECISION,
+    SERVE_ELIGIBILITY_STATE,
+  } = await import('../../src/control-plane/serve-eligibility-owner.js');
+  const {seedCanonicalSystemMetadata} = await import(
+    '../test-helpers/canonical-system-metadata-seed.js'
+  );
+  const partitionId = 'users-quorum-overlay-p1';
+  const leaderServiceRow = {
+    service_id: `${partitionId}-r1`,
+    replica_id: `${partitionId}-r1`,
+    partition_id: partitionId,
+    service_type: 'partition',
+    status: 'active',
+    node_id: 'node-a',
+    raft_role: 'leader',
+    address: 'node-a/partition/users-quorum-overlay-p1',
+  };
+  const peerServiceRow = {
+    service_id: `${partitionId}-r2`,
+    replica_id: `${partitionId}-r2`,
+    partition_id: partitionId,
+    service_type: 'partition',
+    status: 'active',
+    node_id: 'node-b',
+    raft_role: 'follower',
+    address: 'node-b/partition/users-quorum-overlay-p1',
+  };
+  const systemCache = createCanonicalSystemCache({
+    [TABLES.PARTITIONS]: [{
+      partition_id: partitionId,
+      table_id: 'tbl-users',
+      table_name: 'users',
+      leader_node_id: 'node-a',
+    }],
+    [TABLES.SERVICES]: [leaderServiceRow],
+  });
+  let peerServeRefreshed = false;
+  let readServeEligibilityCount = 0;
+  const engine = new SQLQueryEngine({
+    nodeId: 'node-a',
+    systemCache,
+    messageRouter: {deliver: async () => buildDeliveryEnvelope({acknowledged: true})},
+    controlPlaneReadinessService: {
+      answerServeEligibility(nodeId) {
+        if (nodeId === 'node-a' || (nodeId === 'node-b' && peerServeRefreshed)) {
+          return {
+            state: SERVE_ELIGIBILITY_STATE.READY,
+            decision: SERVE_ELIGIBILITY_DECISION.ELIGIBLE,
+            epoch: 2,
+            reasons: [],
+          };
+        }
+        return {
+          state: SERVE_ELIGIBILITY_STATE.READY,
+          decision: SERVE_ELIGIBILITY_DECISION.NOT_ELIGIBLE,
+          epoch: 1,
+          reasons: ['epoch_behind'],
+        };
+      },
+      async readServeEligibility() {
+        readServeEligibilityCount += 1;
+        peerServeRefreshed = true;
+        return {epoch: 2};
+      },
+    },
+  });
+  const executor = engine.queryExecutor;
+  executor.refreshRoutingMetadataOverlay = async () => {
+    seedCanonicalSystemMetadata(systemCache, {[TABLES.SERVICES]: [peerServiceRow]});
+    return true;
+  };
+  const initialSnapshot = executor.getPartitionRoutingSnapshot(
+    partitionId,
+    CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
+  );
+  t.equal(initialSnapshot.routableServiceCount, 1);
+
+  const repaired = await executor.maybeAwaitDeniedPartitionRoutingRepair(
+    initialSnapshot,
+    {allowReadinessAuthoritativeRefresh: true, minimumRoutableCount: 2},
+  );
+  t.equal(repaired, true, 'combined overlay + post-overlay serve-eligibility repair succeeds');
+  t.equal(
+    readServeEligibilityCount,
+    1,
+    'post-overlay repair forwards minimumRoutableCount=2 and refreshes newly discovered denied peer',
+  );
+  t.equal(
+    executor.getPartitionRoutingSnapshot(
+      partitionId,
+      CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
+    ).routableServiceCount,
+    2,
+    'both leader and peer are SERVE_ELIGIBLE routable after combined quorum-gap repair',
+  );
 });
 
 test('ManagedSplitWorkflow repairs source quorum before admission and gives each ' +
@@ -608,3 +717,44 @@ async (t) => {
   t.equal(childBudgets[1].routingReadinessDimension,
     CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE);
 });
+
+test('ManagedSplitWorkflow shares an explicit caller timeoutBudget across both children',
+  async (t) => {
+    const {buildWorkflow} = await import(
+      '../partition/managed-split-workflow-test-helpers.js'
+    );
+    const {TimeoutPolicy} = await import('../../src/workflow/timeout-policy.js');
+    const {getRemainingBudgetMs} = await import(
+      '../../src/control-plane/timeout-budget.js'
+    );
+    let clock = 20_000;
+    const childBudgets = [];
+    const callerTimeoutBudget = new TimeoutPolicy({
+      operationName: 'caller-split-test',
+      now: () => clock,
+    }).createTopLevelBudget({configuredBudgetMs: 30_000});
+    const {workflow} = buildWorkflow({
+      now: () => clock,
+      getRoutablePartitionServiceNodeIds: () => ['node-a', 'node-b'],
+      provisionInitialTablePartition: async (context) => {
+        childBudgets.push({
+          partitionId: context.partitionId,
+          remainingMs: getRemainingBudgetMs(context.timeoutBudget, {now: () => clock}),
+        });
+        clock += 12_000;
+        return {partitionId: context.partitionId};
+      },
+    });
+
+    const result = await workflow.execute('users-p1', {
+      timeoutBudget: callerTimeoutBudget,
+    });
+    t.equal(result.success, true);
+    t.equal(childBudgets.length, 2);
+    t.equal(childBudgets[0].remainingMs, 30_000);
+    t.equal(
+      childBudgets[1].remainingMs,
+      18_000,
+      'explicit caller timeoutBudget remains strictly shared across left and right children',
+    );
+  });

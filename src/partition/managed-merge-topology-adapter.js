@@ -34,6 +34,7 @@ const REQUIRED_MERGE_ENGINE_METHODS = Object.freeze([
   'resolveActivePartitionVersion',
   'resolveProvisionTargetNodeIds',
   'getRoutablePartitionServiceNodeIds',
+  'maybeAwaitPartitionRoutingRepair',
   'calculateQuorumReplicaCount',
   'createControlPlaneTimeoutBudget',
   'waitForTablePartitionMetadata',

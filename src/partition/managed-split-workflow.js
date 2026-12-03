@@ -231,9 +231,6 @@ class ManagedSplitWorkflow {
     const sourceRoutableNodeIds = this.getRoutablePartitionServiceNodeIds(
       partitionId,
     );
-    const discoveredTargetNodeIds = this.resolveProvisionTargetNodeIds(
-      Number.MAX_SAFE_INTEGER,
-    );
     const targetVersion = this.resolveTargetPartitionVersion(
       tableInfo,
       existingTransition,
@@ -319,6 +316,9 @@ class ManagedSplitWorkflow {
           cancellationToken: executionContext.cancellationToken,
         },
       );
+    const discoveredTargetNodeIds = this.resolveProvisionTargetNodeIds(
+      Number.MAX_SAFE_INTEGER,
+    );
     const resolvedCandidateTargetNodeIds = this.resolveAdmissionCandidateTargetNodeIds(
       discoveredTargetNodeIds,
       repairedSourceRoutableNodeIds,

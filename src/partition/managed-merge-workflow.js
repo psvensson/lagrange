@@ -279,9 +279,6 @@ class ManagedMergeWorkflow {
       ...this.getRoutablePartitionServiceNodeIds(sourcePartitionIds[0]),
       ...this.getRoutablePartitionServiceNodeIds(sourcePartitionIds[1]),
     ]);
-    const discoveredTargetNodeIds = this.resolveProvisionTargetNodeIds(
-      Number.MAX_SAFE_INTEGER,
-    );
     const targetVersion = this.resolveTargetPartitionVersion(
       tableInfo,
       existingTransition,
@@ -346,6 +343,9 @@ class ManagedMergeWorkflow {
         timeoutBudget: executionTimeoutBudget,
         cancellationToken: executionContext.cancellationToken,
       },
+    );
+    const discoveredTargetNodeIds = this.resolveProvisionTargetNodeIds(
+      Number.MAX_SAFE_INTEGER,
     );
     const candidateTargetNodeIds = this.resolveAdmissionCandidateTargetNodeIds(
       discoveredTargetNodeIds, sourceRoutableNodeIds, mergeBootstrapReplicaCount,
