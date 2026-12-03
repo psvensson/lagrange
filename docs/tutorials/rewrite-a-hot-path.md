@@ -73,12 +73,54 @@ weights. Empty partitions contribute nothing. A ranking policy must also return
 all eligible movies when there are fewer than ten, and resolve ties the same way
 on either side of the tenth place.
 
-The current MovieLens service has a known cutoff error. Given twelve movie IDs
-in order, rate IDs 1 and 12 one star each and IDs 2 through 11 five stars each.
-The ten winners are IDs 2 through 11. The partition function reserves two slots
-for the end groups and emits only eight interior candidates. The reducer gets
-IDs 2 through 9, 1 and 12. It cannot recover the two omitted winners. Keep this
-case in mind when reading the [partition function and reducer](../../examples/service-data-affinity/lagrange.service.js).
+Run the authored partition function and reducer directly in Node.js. Each row
+below has the three columns returned by the operation's local SQL query. Movie
+20 has one vote in the first batch and two in the last. The middle batch is
+empty. The [existing split test](../../test/runtime/movielens-affinity-demo-wiring.test.js)
+compares the ranked IDs and unrounded scores for these ratings with the
+independent reference calculation.
+
+```sh
+node --input-type=module <<'JS'
+import {topnRun, topnReduce} from './examples/service-data-affinity/lagrange.service.js';
+
+const group = (movie_id, rating_sum, rating_count) => ({movie_id, rating_sum, rating_count});
+function rank(batches) {
+  const partials = [];
+  const emit = (key, value) => partials.push([key, value]);
+  const emitted = batches.map(rows => topnRun(rows, {}, {emit}).emitted);
+  const movieIds = topnReduce(partials).map(row => row.movie_id);
+  return {emitted, movieIds};
+}
+
+const split = [
+  [group(10, 10, 2), group(20, 4, 1)],
+  [],
+  [group(20, 10, 2), group(30, 4, 1)],
+];
+console.log(JSON.stringify(rank(split)));
+
+const cutoff = Array.from({length: 12}, (_, i) =>
+  group(i + 1, i === 0 || i === 11 ? 1 : 5, 1));
+console.log(JSON.stringify(rank([cutoff])));
+JS
+```
+
+```jsonl
+{"emitted":[2,0,2],"movieIds":[20,10,30]}
+{"emitted":[10],"movieIds":[2,3,4,5,6,7,8,9,1,12]}
+```
+
+In the first case, try combining movie 20's rows into `group(20, 14, 3)` at
+the end of the first batch and removing its row from the last batch. The
+counts become `[2,0,1]` and the ranking stays the same.
+
+The second case exposes a cutoff error. IDs 2 through 11 each have a five-star
+vote, so those ten IDs should win. The [partition function](../../examples/service-data-affinity/lagrange.service.js)
+reserves two of its ten entries for the end groups. It sends low-scoring IDs
+1 and 12 and only eight interior candidates. The reducer cannot recover IDs 10
+and 11. Here the caller supplies the SQL groups and collects the partials in
+memory on one host.
 
 The [MovieLens example](../../examples/service-data-affinity/README.md) shows
 how the checkout harness invokes this operation and checks its answer. For
