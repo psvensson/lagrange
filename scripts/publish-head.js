@@ -16,8 +16,9 @@ import {spawnGit} from './checks/git-invocation.js';
 import {EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, openExecutionSections}
   from './test-execution-report.js';
 import {LOCAL_CORPUS_REPORT, LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedExecutionState,
-  observedGroup, ownsCorpusLeader, requireGroupTermination, retainCorpusAttempt, withCorpusMutation,
-  writeLocalCorpusReport} from './checks/local-corpus-observation.js';
+  corpusStateDirectoryExists, observedGroup, ownsCorpusLeader, readLocalCorpusRecord,
+  requireGroupTermination, retainCorpusAttempt, withCorpusMutation, writeLocalCorpusReport}
+  from './checks/local-corpus-observation.js';
 
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
@@ -612,6 +613,7 @@ const CORPUS_WORKER = Object.freeze({script: fileURLToPath(import.meta.url),
 const MUTATION = Object.freeze({START: 'start', FINISH: 'finish', RECONCILE: 'reconcile',
   SUPERSEDE: 'supersede', PRUNE: 'prune', SPAWN_ERROR: 'spawn-error'});
 const NO_PROCESS = 'ESRCH';
+const CORPUS_SPAWN_FAILED = 'local-corpus-worker-not-started';
 const UNREGISTERED_WORKER = 'local-corpus-worker-not-registered';
 const LOCAL_CORPUS_OWED = Object.freeze({
   REST: 'the rest of the corpus',
@@ -657,24 +659,12 @@ function localCorpusPlaces(root) {
   };
 }
 
-// Every record in the directory, newest first; a directory that cannot be read
-// holds none.
 function readLocalCorpusRecords(recordDir) {
-  let names = [];
-  try {
-    names = fs.readdirSync(recordDir);
-  } catch {
-    names = [];
-  }
+  if (!corpusStateDirectoryExists(recordDir)) return [];
   const records = [];
-  for (const name of names) {
-    if (!/^[a-f0-9]{40}\.json$/u.test(name)) continue;
-    try {
-      const record = JSON.parse(fs.readFileSync(path.join(recordDir, name), UTF8));
-      if (record?.sha + LOCAL_CORPUS_SUFFIX.STATE === name &&
-          Object.values(LOCAL_CORPUS_STATE).includes(record.state)) records.push(record);
-    } catch {
-      // A record half written or damaged is not a result.
+  for (const entry of fs.readdirSync(recordDir, {withFileTypes: true})) {
+    if (/^[a-f0-9]{40}\.json$/u.test(entry.name)) {
+      records.push(readLocalCorpusRecord(recordDir, entry));
     }
   }
   return records.sort((left, right) => (right.startedAt || 0) - (left.startedAt || 0));
@@ -771,17 +761,19 @@ function launchLocalCorpus({root, stateDir, head, files, spawnProcess = spawn,
   } finally {
     fs.closeSync(log);
   }
+  const launch = child.pid ? {...record, pid: child.pid} :
+    {...record, state: LOCAL_CORPUS_STATE.LOST, reason: CORPUS_SPAWN_FAILED};
   child.on?.(LOCAL_CORPUS_ERROR_EVENT, (error) => withCorpusMutation(stateDir,
     MUTATION.SPAWN_ERROR, () => {
       const current = readLocalCorpusRecords(stateDir).find((entry) => entry.sha === head);
-      if (current?.state === LOCAL_CORPUS_STATE.RUNNING && current.startedAt === record.startedAt &&
-          current.pid === child.pid) {
+      if (current?.state === launch.state && current.startedAt === launch.startedAt &&
+          current.pid === launch.pid) {
         writeLocalCorpusState(stateDir, {...record,
           state: LOCAL_CORPUS_STATE.LOST, reason: error.message});
       }
     }, true));
   child.unref?.();
-  writeLocalCorpusState(stateDir, {...record, pid: child.pid});
+  writeLocalCorpusState(stateDir, launch);
   return child.pid;
 }
 
@@ -865,7 +857,7 @@ function finishLocalCorpus({root, head, stateDir, run, now, gated, base, section
  * @param {string} stateDir
  */
 export function reconcileLocalCorpus(stateDir) {
-  if (!fs.existsSync(stateDir)) return;
+  if (!corpusStateDirectoryExists(stateDir)) return;
   withCorpusMutation(stateDir, MUTATION.RECONCILE, () => reconcileCorpusRecords(stateDir));
 }
 
@@ -894,7 +886,7 @@ function reconcileCorpusRecords(stateDir) {
  * @param {Function} write
  */
 export function supersedeLocalCorpus(stateDir, head, write) {
-  if (!fs.existsSync(stateDir)) return;
+  if (!corpusStateDirectoryExists(stateDir)) return;
   withCorpusMutation(stateDir, MUTATION.SUPERSEDE, () => {
     reconcileCorpusRecords(stateDir);
     for (const state of readLocalCorpusRecords(stateDir)) {

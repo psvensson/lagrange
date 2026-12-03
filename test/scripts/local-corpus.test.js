@@ -129,9 +129,60 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
     spawnProcess: () => ({pid: undefined, unref: () => {}, on: (event, handler) => {
       if (event === 'error') onError = handler;
     }})});
+  assert.equal(stateOf(stateDir, 'c'.repeat(40)).reason, 'local-corpus-worker-not-started');
   onError(new Error('spawn EAGAIN'));
   assert.deepEqual({state: stateOf(stateDir, 'c'.repeat(40)).state,
     reason: stateOf(stateDir, 'c'.repeat(40)).reason}, {state: 'lost', reason: 'spawn EAGAIN'});
+});
+
+test('a damaged record for another SHA prevents launch and retains the original evidence', (t) => {
+  const stateDir = scratch(t, 'local-corpus-damaged-');
+  const other = 'b'.repeat(40);
+  const name = other + '.json';
+  const file = path.join(stateDir, name);
+  let starts = 0;
+  const start = () => startLocalCorpus({root: process.cwd(), stateDir, head: HEAD, files: [],
+    spawnProcess: () => {
+      starts++;
+      return {pid: 4242};
+    }});
+  const census = () => reportLocalCorpus(stateDir, () => assert.fail('damaged census reported'));
+  for (const bytes of ['{', 'null', JSON.stringify({sha: HEAD, state: 'red'}),
+    JSON.stringify({sha: other, state: 'unknown'}), JSON.stringify({sha: other, state: 'running'}),
+    JSON.stringify({sha: other, state: 'lost', pid: -1, cleanupPending: true})]) {
+    fs.writeFileSync(file, bytes);
+    for (const observe of [census, () => reconcileLocalCorpus(stateDir), start]) {
+      assert.throws(observe, (error) =>
+        error.message.includes('invalid local corpus state record') &&
+        error.message.includes(file));
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+    assert.deepEqual(fs.readdirSync(stateDir), [name]);
+  }
+  fs.unlinkSync(file);
+  fs.symlinkSync('missing-record', file);
+  assert.throws(start, /invalid local corpus state record/u);
+  assert.equal(fs.readlinkSync(file), 'missing-record');
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.throws(start, /invalid local corpus state record/u);
+  assert.equal(starts, 0);
+  assert.deepEqual(fs.readdirSync(stateDir), [name]);
+
+  const invalidDirectory = path.join(stateDir, 'state-is-a-file');
+  fs.writeFileSync(invalidDirectory, 'incomplete');
+  assert.throws(() => reportLocalCorpus(invalidDirectory, () => {}),
+    /invalid local corpus state directory/u);
+  assert.equal(fs.readFileSync(invalidDirectory, 'utf8'), 'incomplete');
+  const target = scratch(t, 'local-corpus-outside-');
+  const unrelated = path.join(target, 'mutation.lock');
+  fs.writeFileSync(unrelated, 'unrelated owner');
+  const link = path.join(stateDir, 'linked-directory');
+  fs.symlinkSync(target, link, 'dir');
+  assert.throws(() => startLocalCorpus({
+    root: process.cwd(), stateDir: link, head: HEAD, files: [],
+  }), /invalid local corpus state directory/u);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated owner');
 });
 
 test('a second coordinator cannot replace the first attempt during launch', (t) => {

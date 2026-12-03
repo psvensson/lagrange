@@ -81,11 +81,25 @@ in its original log. The [retained timing sample](../specs/apparatus-release-con
 establishes the pre-cutover cost. Measurement of the first twenty ordinary
 integration attempts starts after cutover.
 
-Current installation evidence shows personal SSH worker accounts, shared
-machine locks under their home directories and no commissioned isolated nightly
-executor. Source admission requires independent confirmation of the frozen
-head's review. Existing lab execution, GCP formation and post-push triggers
-retain their current operating schedule pending verified replacement.
+The branch includes disabled Stockholm source admission and a restricted
+pending-status reporter at `fb1be4db059e6c9c1f633e7459cc73a192ff4f65`.
+The integration policy and corpus coordinator checkpoint is
+`bcf7edd733e5436c5077d1ddb313df60dd9d4515`. The original four-file publication took 1,405 seconds before an upstream
+advance rejected the push. Correctly scoped integration keeps the complete
+selected plan at any size. The exact-source corpus and release requirements
+remain intact. The scoped decision tests and controls are in the integration
+Quest. No ordinary post-cutover publication has occurred.
+
+Commissioning still requires an installed observer on each participating
+host, protection of the shared locks, an independent review decision for the
+selected head and separately provisioned credentials for status and evidence.
+The installation commands in the [lab guide](../../docs/development/home-lab.md#local-nightly-candidate-admission)
+and [evidence guide](../../docs/development/quest-artifacts.md#nightly-lab-source-admissions)
+stage the admission and reporting roles. The shipped timer freezes the
+reviewed source and can report pending. Starting it does not execute or
+qualify the nightly suites. Terminal reporting, cleanup across independent
+hosts and a complete overnight run still require demonstration.
+
 
 ## Proof execution economy (2026-12-01)
 

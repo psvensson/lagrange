@@ -6,6 +6,7 @@ import {THERMAL_REFUSAL_EXIT} from './wait-for-thermal-headroom.js';
 import {TAP_ASSERTIONS_FAILED, buildExecutionReport, readExecutionReport,
   readExecutionRuns, writeExecutionReport} from '../test-execution-report.js';
 
+const stringSlice = Function.call.bind(String.prototype.slice);
 const stringSplit = Function.call.bind(String.prototype.split);
 const stringTrim = Function.call.bind(String.prototype.trim);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -46,6 +47,8 @@ const EXISTS = 'EEXIST';
 const RESERVATION_WAIT_MS = 65000;
 const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
+const INVALID_CORPUS_RECORD = 'invalid local corpus state record';
+const INVALID_CORPUS_DIRECTORY = 'invalid local corpus state directory';
 const RETAINED_ATTEMPTS = 'retained-attempts';
 const STATE_ERROR = Object.freeze({IDENTITY: 'local-corpus-state-identity-mismatch',
   ACTIVE: 'local-corpus-attempt-still-running', TYPE: 'local-corpus-state-not-regular',
@@ -129,6 +132,9 @@ function localCorpusCandidate(root, head, runs) {
 // crashed owner leaves its PID and operation for operator reconciliation.
 function withCorpusMutation(directory, operation, work, wait = false) {
   fs.mkdirSync(directory, {recursive: true});
+  if (!corpusStateDirectoryExists(directory)) {
+    throw new Error(`${INVALID_CORPUS_DIRECTORY}: ${directory}`);
+  }
   const lock = path.join(directory, RESERVATION);
   const deadline = Date.now() + RESERVATION_WAIT_MS;
   for (;;) {
@@ -193,6 +199,40 @@ function requireGroupTermination(pid, wait = false) {
   }
 }
 
+// A new repository has no records. Once present, unreadable or damaged
+// custody can conceal a live group, so every consumer refuses the census.
+function corpusStateDirectoryExists(directory) {
+  const stat = fs.lstatSync(directory, {throwIfNoEntry: false});
+  if (!stat) return false;
+  if (!stat.isDirectory()) throw new Error(`${INVALID_CORPUS_DIRECTORY}: ${directory}`);
+  return true;
+}
+
+function readLocalCorpusRecord(directory, entry) {
+  const file = path.join(directory, entry.name);
+  const invalid = `${INVALID_CORPUS_RECORD}: ${file}`;
+  if (!entry.isFile()) throw new Error(invalid);
+  const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+  const fd = fs.openSync(file, flags);
+  let record;
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error(invalid);
+    record = JSON.parse(fs.readFileSync(fd, UTF8));
+  } catch (cause) {
+    throw new Error(invalid, {cause});
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (record?.sha !== stringSlice(entry.name, 0, -LOCAL_CORPUS_SUFFIX.STATE.length) ||
+      !arrayIncludes(Object.values(LOCAL_CORPUS_STATE), record.state)) throw new Error(invalid);
+  if (record.cleanupPending !== undefined && typeof record.cleanupPending !== 'boolean') {
+    throw new Error(invalid);
+  }
+  if ((record.state === LOCAL_CORPUS_STATE.RUNNING || record.cleanupPending) &&
+      !(Number.isSafeInteger(record.pid) && record.pid > 1)) throw new Error(invalid);
+  return record;
+}
+
 // Before a retry replaces the live files, preserve its predecessor's actual
 // bytes together. The same custody rule applies when an old result is pruned.
 // All copies complete first; an error leaves every original in place.
@@ -246,5 +286,5 @@ function failedExecutionState(gate, failedFile) {
 }
 
 export {LOCAL_CORPUS_REPORT, LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedExecutionState,
-  observedGroup, ownsCorpusLeader, requireGroupTermination, retainCorpusAttempt, withCorpusMutation,
-  writeLocalCorpusReport};
+  corpusStateDirectoryExists, observedGroup, ownsCorpusLeader, readLocalCorpusRecord,
+  requireGroupTermination, retainCorpusAttempt, withCorpusMutation, writeLocalCorpusReport};
