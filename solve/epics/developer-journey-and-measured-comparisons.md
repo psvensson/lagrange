@@ -123,8 +123,22 @@ does not qualify the current published package.
   the PostgreSQL-wire listener allowed authenticated fixture creation and readback.
   The compiled component's publish request exceeded the wire frame limit and
   returned `08P01`. The [first-hour guide](../../docs/tutorials/first-hour.md)
-  gives the demonstrated steps. J1 endpoint update and J2 remote activation
-  require original public execution through the artifact owner.
+  distinguishes these released-artifact and source-tag observations.
+- **Source invocation.** Using the installed 0.4.2 CLI with the isolated
+  [8b338ade8 server](https://github.com/psvensson/lagrange/commit/8b338ade822e70a399b4033fca680cbe289c3494),
+  one local host and one fixture partition, public SQL seeded four payments.
+  Once inspection reported the desired version ready, authenticated POSTs to
+  the same route returned 4,000 cents for account 101 and 6,000 for 202.
+  Version 0.1.1 added the review flag for 202 and refused an empty object
+  with HTTP 400. Both components were published and deployed from their own
+  receipts. The CLI recorded removal intent and the node shut down cleanly.
+  The [walkthrough](../../docs/tutorials/first-hour.md#invoke-both-revisions-on-a-source-node)
+  explains that exact composition. The source server predates integration.
+  The publish receipt computes a package ID for tenant `default`, whereas
+  install returns the authenticated tenant's package ID (`postgres` in this
+  run). The service lifecycle and client owners retain that identity discrepancy
+  and clean remote deployment. J1 installed-server qualification and J2 remote
+  activation remain open.
 - **Motivating workload.** The [MovieLens tutorial](../../docs/tutorials/rewrite-a-hot-path.md)
   gives the SQL and application baselines and a twelve-group counterexample.
   The partition function discards two winners before reduction. The example
