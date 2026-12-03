@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "integration-proof-scope-and-hosted-ci",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Keep integration qualification on its complete known change plan independently of its size, retain explicit high-risk and unknown-scope proof, and align hosted and local integration obligations without substituting integration evidence for release evidence.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/integration-proof-scope-and-hosted-ci/evidence/receipt.json",
+      "requiredReceipts": [
+        "known-broad-plan",
+        "changed-tests-and-critical-contracts",
+        "unknown-and-foundational-controls",
+        "independent-hosted-integration",
+        "release-boundary",
+        "predecessor-transition-proof"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "transition-boundary",
+      "statement": "Use the dedicated branch. Preserve independent review, predecessor qualification, Agent A priority and historical evidence. No automatic policy activation, privileged workload activation or cloud spending."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "admission-gating",
+    "harness-fidelity"
+  ],
+  "sealedAt": "8e39d517f00542ba314ea9f60f24eb6d1f0bc475"
+}

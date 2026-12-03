@@ -38,6 +38,8 @@ quests:
   - landing-static-check-deduplication
   - publication-proof-exact-candidate-continuation
   - proof-obligation-input-precision
+  - integration-proof-scope-and-hosted-ci
+  - nightly-lab-verification
 authorizes:
   - scripts
   - test
@@ -61,7 +63,31 @@ authorizes:
 
 # Apparatus and release consolidation
 
-## Current work — proof execution economy (2026-12-01)
+## Current work — integration and nightly qualification (2026-12-03)
+
+Agent B owns the branch `work/nightly-lab-and-fast-integration`, based on
+`8e39d517f00542ba314ea9f60f24eb6d1f0bc475`. The open Quests cover
+[integration scope](../quests/integration-proof-scope-and-hosted-ci/quest.json)
+and [nightly verification](../quests/nightly-lab-verification/quest.json).
+Agent A owns product publication, physical lab priority and comparative work.
+Integration waits for that publication, a reconciled candidate, independent
+review and qualification under the predecessor gate.
+
+T1 through T3 remain on main. T4 development is suspended. Its separate branch
+`work/wip-t4-continuation-20261203` preserves the seal and evidence at
+`c7f57ddc6f72524c5e4bdff2895165a77a12922a`. T5's terminal supersession
+links to the integration Quest. Its unresolved static-input observation remains
+in its original log. The [retained timing sample](../specs/apparatus-release-consolidation/testing-tax-baseline.md)
+establishes the pre-cutover cost. Measurement of the first twenty ordinary
+integration attempts starts after cutover.
+
+Current installation evidence shows personal SSH worker accounts, shared
+machine locks under their home directories and no commissioned isolated nightly
+executor. Source admission requires independent confirmation of the frozen
+head's review. Existing lab execution, GCP formation and post-push triggers
+retain their current operating schedule pending verified replacement.
+
+## Proof execution economy (2026-12-01)
 
 The operator requests less repeated testing through author/review/land/publish/CI,
 with adversarial safeguards. The bounded plan and local start instructions are
@@ -84,8 +110,8 @@ or workflows, `test-file-content-receipts` remains superseded):
   local pre-push and `test:static:from-reports` in CI: 3.21s vs ~230s live
   recomputation, `duplicate_metric_productions = 0/0`).
 
-Remaining proposals (`publication-proof-exact-candidate-continuation` T4 and
-`proof-obligation-input-precision` T5) stay honestly open and unsealed, gated by
+At the December 1 baseline, the remaining proposals (`publication-proof-exact-candidate-continuation` T4 and
+`proof-obligation-input-precision` T5) were open and unsealed, gated by
 measured benefit rather than treated as prerequisites to Scenario B / 0.4.3 work.
 Existing `workflow-budget` and other obligations retain their scope; this batch
 does not close the epic. Scope note (R16, 2026-12-01): `authorizes` explicitly
