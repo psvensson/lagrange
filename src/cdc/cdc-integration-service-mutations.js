@@ -8,6 +8,9 @@ import {
   buildSystemTableMutationSqlParts,
   buildSystemTableUpsert,
 } from './cdc-system-table-mutation-sql-helpers.js';
+import {
+  resolveSystemCacheRowMergeKey,
+} from '../cache/system-cache-key-descriptor.js';
 import {TABLES} from '../constants/index.js';
 import {
   CONTROL_PLANE_GATEWAY_ERROR_CODE,
@@ -30,19 +33,43 @@ const {
   logSystemTableWriteFailure,
 } = CDC_INTEGRATION_SERVICE_SHARED;
 
-const COMPOSITE_PK_FIELD_SEPARATOR = ', ';
+const EMPTY_PRIMARY_KEY_VALUE = '';
+const FIRST_INDEX = 0;
 
-export function requireSinglePrimaryKeyField(context, tableName) {
-  if (hasSystemCacheKeyDescriptor(tableName)) {
-    const pkFields = getSystemCachePrimaryKeyFields(tableName);
-    if (pkFields.length > 1) {
-      throw new Error(
-        `${CDC_ERROR_MSG.COMPOSITE_PRIMARY_KEY_UNSUPPORTED_PREFIX}` +
-        `${tableName} (${pkFields.join(COMPOSITE_PK_FIELD_SEPARATOR)})`,
-      );
+function isPresentPrimaryKeyValue(value) {
+  return value !== undefined &&
+    value !== null &&
+    value !== EMPTY_PRIMARY_KEY_VALUE;
+}
+
+export function resolveSystemTableMutationPrimaryKey(
+  context,
+  tableName,
+  record,
+  errorPrefix,
+  errorSuffix,
+) {
+  const hasDescriptor = hasSystemCacheKeyDescriptor(tableName);
+  const pkFields = hasDescriptor ?
+    getSystemCachePrimaryKeyFields(tableName) :
+    [context.getPrimaryKeyField(tableName)];
+  const primaryKeyObject = {};
+  for (const field of pkFields) {
+    const value = record?.[field];
+    if (!isPresentPrimaryKeyValue(value)) {
+      throw new Error(`${errorPrefix}${field}${errorSuffix}`);
     }
+    primaryKeyObject[field] = value;
   }
-  return context.getPrimaryKeyField(tableName);
+  const key = hasDescriptor ?
+    resolveSystemCacheRowMergeKey(tableName, record) :
+    primaryKeyObject[pkFields[FIRST_INDEX]];
+  return {
+    pkFields,
+    pkFieldSet: new Set(pkFields),
+    key,
+    primaryKeyObject,
+  };
 }
 
 // A committed DELETE that removed nothing emits no CDC event, so a cache row
@@ -54,11 +81,17 @@ export function requireSinglePrimaryKeyField(context, tableName) {
 // trigger reconciliation, it never answers a write). A conditional delete
 // that removed nothing is a failed comparison: the row stands, nothing
 // should disappear, and nothing is repaired.
-function reconcileZeroRowDeletion(context, tableName, id, whereClause, result) {
+function reconcileZeroRowDeletion(
+  context,
+  tableName,
+  id,
+  pkFieldSet,
+  whereClause,
+  result,
+) {
   const effect = classifyControlPlaneMutationResult(result);
-  const idField = context.getPrimaryKeyField(tableName);
   if (!effect.affectedRowsPresent || effect.affectedRows !== 0 ||
-      Object.keys(whereClause).some((field) => field !== idField) ||
+      Object.keys(whereClause).some((field) => !pkFieldSet.has(field)) ||
       typeof context.repairCacheVisibilityHole !== 'function') {
     return;
   }
@@ -81,14 +114,14 @@ function reconcileZeroRowDeletion(context, tableName, id, whereClause, result) {
 export async function deleteSystemTableRow(context, tableName, whereClause, options = {}) {
   context.validateTableName(tableName);
   context.validateData(whereClause, CDC_OPERATION_LABEL.DELETE_WHERE);
-  const idField = requireSinglePrimaryKeyField(context, tableName);
-  const id = whereClause[idField];
-  if (!id) {
-    throw new Error(
-      `${CDC_ERROR_MSG.DELETE_PRIMARY_KEY_PREFIX}${idField}` +
-        `${CDC_ERROR_MSG.DELETE_PRIMARY_KEY_SUFFIX}`,
+  const {key: id, pkFieldSet, primaryKeyObject} =
+    resolveSystemTableMutationPrimaryKey(
+      context,
+      tableName,
+      whereClause,
+      CDC_ERROR_MSG.DELETE_PRIMARY_KEY_PREFIX,
+      CDC_ERROR_MSG.DELETE_PRIMARY_KEY_SUFFIX,
     );
-  }
   const singleFlightKey = context.buildMutationSingleFlightKey(
     CDC_OPERATION.DELETE,
     tableName,
@@ -117,7 +150,14 @@ export async function deleteSystemTableRow(context, tableName, whereClause, opti
           CDC_ERROR_MSG.DELETE_FAILED,
         );
       }
-      reconcileZeroRowDeletion(context, tableName, id, whereClause, result);
+      reconcileZeroRowDeletion(
+        context,
+        tableName,
+        id,
+        pkFieldSet,
+        whereClause,
+        result,
+      );
       context.stats.deletes++;
       context.logger.debug(CDC_LOG_MSG.DELETED_ROW, {
         tableName,
@@ -157,9 +197,7 @@ export async function deleteSystemTableRow(context, tableName, whereClause, opti
                 options.causeId :
                 null,
             operation: CDC_OPERATION.DELETE,
-            primaryKey: {
-              [idField]: id,
-            },
+            primaryKey: primaryKeyObject,
           },
           error,
         );
@@ -193,15 +231,16 @@ export async function upsertSystemTableRow(context, tableName, data, options = {
   context.validateData(data, CDC_OPERATION_LABEL.UPSERT);
   const upsertData = context.prepareInsertData(tableName, data, {
     generatePrimaryKey: false,
+    primaryKeyErrorPrefix: CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_PREFIX,
+    primaryKeyErrorSuffix: CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_SUFFIX,
   });
-  const idField = requireSinglePrimaryKeyField(context, tableName);
-  const id = upsertData[idField];
-  if (!id) {
-    throw new Error(
-      `${CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_PREFIX}${idField}` +
-        `${CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_SUFFIX}`,
-    );
-  }
+  const {key: id, primaryKeyObject} = resolveSystemTableMutationPrimaryKey(
+    context,
+    tableName,
+    upsertData,
+    CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_PREFIX,
+    CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_SUFFIX,
+  );
   const singleFlightKey = context.buildMutationSingleFlightKey(
     CDC_OPERATION.UPSERT,
     tableName,
@@ -262,9 +301,7 @@ export async function upsertSystemTableRow(context, tableName, data, options = {
                 options.causeId :
                 null,
             operation: CDC_OPERATION.UPSERT,
-            primaryKey: {
-              [idField]: id,
-            },
+            primaryKey: primaryKeyObject,
           },
           error,
         );
@@ -281,19 +318,21 @@ export async function upsertSystemTableRow(context, tableName, data, options = {
 }
 
 function prepareBatchUpsertRows(context, tableName, rows) {
-  const idField = requireSinglePrimaryKeyField(context, tableName);
   return rows.map((row) => {
     context.validateData(row, CDC_OPERATION_LABEL.UPSERT);
     const prepared = context.prepareInsertData(tableName, row, {
       generatePrimaryKey: false,
+      primaryKeyErrorPrefix: CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_PREFIX,
+      primaryKeyErrorSuffix: CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_SUFFIX,
     });
-    if (!prepared[idField]) {
-      throw new Error(
-        `${CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_PREFIX}${idField}` +
-          `${CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_SUFFIX}`,
-      );
-    }
-    return prepared;
+    const primaryKey = resolveSystemTableMutationPrimaryKey(
+      context,
+      tableName,
+      prepared,
+      CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_PREFIX,
+      CDC_ERROR_MSG.UPSERT_PRIMARY_KEY_SUFFIX,
+    );
+    return {prepared, primaryKey};
   });
 }
 
@@ -335,9 +374,10 @@ export async function upsertSystemTableRows(context, tableName, rows, options = 
   if (!Array.isArray(rows) || rows.length === 0) {
     throw new Error(GATEWAY_ERROR_MSG.MUTATION_ROW_REQUIRED);
   }
-  const preparedRows = prepareBatchUpsertRows(context, tableName, rows);
-  const idField = context.getPrimaryKeyField(tableName);
-  const firstId = preparedRows[0][idField];
+  const preparedEntries = prepareBatchUpsertRows(context, tableName, rows);
+  const preparedRows = preparedEntries.map((entry) => entry.prepared);
+  const firstPrimaryKey = preparedEntries[FIRST_INDEX].primaryKey;
+  const firstId = firstPrimaryKey.key;
   try {
     const {sql, params} = buildSystemTableBatchUpsert(tableName, preparedRows);
     const result = await context.executeSQL(sql, params, buildSqlExecutionOptions(options));
@@ -368,13 +408,13 @@ export async function upsertSystemTableRows(context, tableName, rows, options = 
         nodeId: context.nodeId,
         causeId: typeof options?.causeId === 'string' ? options.causeId : null,
         operation: CDC_OPERATION.UPSERT,
-        primaryKey: {[idField]: firstId},
+        primaryKey: firstPrimaryKey.primaryKeyObject,
       }, error);
     }
     context.emitErrorEvent({
       operation: CDCOperationType.UPSERT,
       tableName,
-      data: preparedRows[0],
+      data: preparedRows[FIRST_INDEX],
       error: error.message,
     });
     throw error;

@@ -16,10 +16,42 @@ import {
   CDC_OPERATIONS,
 } from '../../src/cache/system-table-cache.js';
 import {
-  getSystemCachePrimaryKeyField,
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
+import {
+  COLUMN_TYPE,
+} from '../../src/bootstrap/system-table-schema-shared-constants.js';
+import {
+  getSystemCachePrimaryKeyFields,
+  resolveSystemCacheRowMergeKey,
 } from '../../src/cache/system-cache-key-descriptor.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
+
+const ZERO_INDEX = 0;
+
+function buildCanonicalCdcData(tableName, data) {
+  const schema = getSchemaByTableName(tableName);
+  const columnsByName = new Map(
+    (schema?.columns || []).map((column) => [column.name, column]),
+  );
+  const pkFields = getSystemCachePrimaryKeyFields(tableName);
+  const canonical = {...data};
+  pkFields.forEach((fieldName, index) => {
+    const column = columnsByName.get(fieldName);
+    if (
+      column?.type === COLUMN_TYPE.INTEGER ||
+      column?.type === COLUMN_TYPE.REAL
+    ) {
+      canonical[fieldName] = data.value;
+    } else if (index === ZERO_INDEX) {
+      canonical[fieldName] = data.id;
+    } else if (canonical[fieldName] === undefined) {
+      canonical[fieldName] = `${fieldName}-${data.id}`;
+    }
+  });
+  return canonical;
+}
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();
@@ -53,10 +85,7 @@ const cdcEventArbitrary = fc.record({
   }),
 }).map((event) => ({
   ...event,
-  data: {
-    ...event.data,
-    [getSystemCachePrimaryKeyField(event.tableName)]: event.data.id,
-  },
+  data: buildCanonicalCdcData(event.tableName, event.data),
 }));
 
 /**
@@ -97,7 +126,11 @@ test('Property 4: All listeners receive CDC events with correct data', async (t)
         for (const event of events) {
           // For UPDATE/DELETE, ensure the record exists first
           if (event.operation !== CDC_OPERATIONS.INSERT) {
-            if (!cache.has(event.tableName, event.data.id)) {
+            const recordKey = resolveSystemCacheRowMergeKey(
+              event.tableName,
+              event.data,
+            );
+            if (!cache.has(event.tableName, recordKey)) {
               cache.applySystemTableChange(
                 event.tableName,
                 CDC_OPERATIONS.INSERT,
@@ -277,10 +310,7 @@ test('Property 4: Notification record matches applied change', async (t) => {
           receivedRecord = record;
         });
 
-        const canonicalData = {
-          ...data,
-          [getSystemCachePrimaryKeyField(tableName)]: data.id,
-        };
+        const canonicalData = buildCanonicalCdcData(tableName, data);
         cache.applySystemTableChange(tableName, CDC_OPERATIONS.INSERT, canonicalData);
 
         await new Promise((resolve) => setImmediate(resolve));

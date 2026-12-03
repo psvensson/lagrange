@@ -1329,62 +1329,136 @@ describe('L1–L4: Composite-PK preservation & legacy id fallback removal', () =
     assert.equal(gatewayCache.count(TABLES.NODES), 0);
   });
 
-  it('L3: CDC single-PK mutation helpers reject legacy id fallback and composite-PK tables', async () => {
+  it('L3: CDC mutation helpers support composite PKs (including 0), reject missing PKs & legacy id fallback, and scope zero-row deletion reconcile', async () => {
     ensureSingletons();
+    const executed = [];
+    let nextAffectedRows = 1;
     const cdc = new CDCIntegrationService({
       nodeId: 'node-1',
       sqlQueryEngine: {
-        async executeQuery() {
-          return {success: true, rows: []};
+        async executeQuery(sql, params = []) {
+          executed.push({sql, params});
+          return {
+            success: true,
+            rows: [],
+            affectedRows: nextAffectedRows,
+            originHlc: '100-0-node-1',
+          };
         },
       },
     });
     cdc.initialize();
 
+    const chunkTable = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS;
+    const chunkZeroKey = JSON.stringify(['sha256-a', 0]);
+    const chunkRow = (chunkNumber, bytes = 'aa') => ({
+      payload_digest: 'sha256-a',
+      chunk_number: chunkNumber,
+      chunk_digest: `cd-${chunkNumber}`,
+      chunk_size: 2,
+      chunk_bytes_base64: bytes,
+    });
+
+    // Full composite-PK support across all 5 CDC mutation helpers, preserving chunk_number = 0
+    const insertRes = await cdc.insertSystemTableRow(chunkTable, chunkRow(0));
+    assert.equal(insertRes.success, true);
+    assert.equal(insertRes.data.chunk_number, 0);
+    assert.equal(insertRes.position.key, chunkZeroKey);
+
+    const updateRes = await cdc.updateSystemTableRow(
+      chunkTable, {payload_digest: 'sha256-a', chunk_number: 0}, {chunk_bytes_base64: 'bb'},
+    );
+    assert.equal(updateRes.success, true);
+    assert.equal(updateRes.position.key, chunkZeroKey);
+    assert.deepEqual(executed[executed.length - 1].params, ['bb', 'sha256-a', 0]);
+
+    const deleteRes = await cdc.deleteSystemTableRow(
+      chunkTable, {payload_digest: 'sha256-a', chunk_number: 0},
+    );
+    assert.equal(deleteRes.success, true);
+    assert.equal(deleteRes.id, chunkZeroKey);
+    assert.equal(deleteRes.position.key, chunkZeroKey);
+    assert.deepEqual(executed[executed.length - 1].params, ['sha256-a', 0]);
+
+    const upsertRes = await cdc.upsertSystemTableRow(chunkTable, chunkRow(0, 'cc'));
+    assert.equal(upsertRes.success, true);
+    assert.equal(upsertRes.data.chunk_number, 0);
+    assert.equal(upsertRes.position.key, chunkZeroKey);
+
+    const batchRes = await cdc.upsertSystemTableRows(
+      chunkTable, [chunkRow(0, 'c0'), chunkRow(1, 'c1')],
+    );
+    assert.equal(batchRes.success, true);
+    assert.equal(batchRes.rows.length, 2);
+    assert.equal(batchRes.rows[0].chunk_number, 0);
+    assert.equal(batchRes.position.key, chunkZeroKey);
+
+    // Zero-row deletion reconciliation fires on pure composite-PK deletes only
+    const repairs = [];
+    cdc.repairCacheVisibilityHole = async (...args) => {
+      repairs.push(args);
+      return {};
+    };
+    nextAffectedRows = 0;
+
+    const conditionalZeroDel = await cdc.deleteSystemTableRow(
+      chunkTable, {payload_digest: 'sha256-a', chunk_number: 0, chunk_size: 2},
+    );
+    assert.equal(conditionalZeroDel.position, null);
+    assert.equal(repairs.length, 0);
+
+    const pureZeroDel = await cdc.deleteSystemTableRow(
+      chunkTable, {payload_digest: 'sha256-a', chunk_number: 0},
+    );
+    assert.equal(pureZeroDel.position, null);
+    assert.deepEqual(repairs, [
+      [chunkTable, chunkZeroKey, false, {payload_digest: 'sha256-a', chunk_number: 0}],
+    ]);
+
+    // Fail-closed refusal on legacy id fallback and missing/null/empty composite PK columns
     await assert.rejects(
       () => cdc.updateSystemTableRow(TABLES.NODES, {id: 'node-1'}, {status: 'failed'}),
-      /UPDATE requires primary key \(node_id\)/,
+      /UPDATE requires primary key \(node_id\) in whereClause/,
     );
     await assert.rejects(
       () => cdc.deleteSystemTableRow(TABLES.NODES, {id: 'node-1'}),
-      /DELETE requires primary key \(node_id\)/,
+      /DELETE requires primary key \(node_id\) in whereClause/,
     );
     await assert.rejects(
-      () => cdc.insertSystemTableRow(SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS, {
-        payload_digest: 'sha256-a',
-        chunk_number: 0,
-        chunk_bytes_base64: 'aa',
-      }),
-      /composite-primary-key table artifact_payload_chunks/,
+      () => cdc.upsertSystemTableRow(TABLES.NODES, {id: 'node-1', status: 'active'}),
+      /UPSERT requires primary key \(node_id\) in data/,
+    );
+    assert.throws(
+      () => cdc.prepareInsertData(chunkTable, {payload_digest: 'sha256-a'}),
+      /INSERT requires primary key \(chunk_number\) in data/,
+    );
+    await assert.rejects(
+      () => cdc.insertSystemTableRow(chunkTable, chunkRow(null)),
+      /INSERT requires primary key \(chunk_number\) in data/,
+    );
+    await assert.rejects(
+      () => cdc.insertSystemTableRow(chunkTable, {...chunkRow(0), payload_digest: ''}),
+      /INSERT requires primary key \(payload_digest\) in data/,
     );
     await assert.rejects(
       () => cdc.updateSystemTableRow(
-        SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
-        {payload_digest: 'sha256-a', chunk_number: 0},
-        {chunk_bytes_base64: 'bb'},
+        chunkTable, {payload_digest: 'sha256-a', id: 'legacy'}, {chunk_bytes_base64: 'bb'},
       ),
-      /composite-primary-key table artifact_payload_chunks/,
+      /UPDATE requires primary key \(chunk_number\) in whereClause/,
     );
     await assert.rejects(
-      () => cdc.deleteSystemTableRow(
-        SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
-        {payload_digest: 'sha256-a', chunk_number: 0},
-      ),
-      /composite-primary-key table artifact_payload_chunks/,
+      () => cdc.deleteSystemTableRow(chunkTable, {payload_digest: 'sha256-a', id: 'legacy'}),
+      /DELETE requires primary key \(chunk_number\) in whereClause/,
     );
     await assert.rejects(
-      () => cdc.upsertSystemTableRow(SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS, {
-        payload_digest: 'sha256-a',
-        chunk_number: 0,
-        chunk_bytes_base64: 'aa',
+      () => cdc.upsertSystemTableRow(chunkTable, {
+        payload_digest: 'sha256-a', chunk_bytes_base64: 'aa',
       }),
-      /composite-primary-key table artifact_payload_chunks/,
+      /UPSERT requires primary key \(chunk_number\) in data/,
     );
-    assert.throws(
-      () => cdc.prepareInsertData(SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS, {
-        payload_digest: 'sha256-a',
-      }),
-      /composite-primary-key table artifact_payload_chunks/,
+    await assert.rejects(
+      () => cdc.upsertSystemTableRows(chunkTable, [chunkRow(0, 'c0'), chunkRow(null, 'c1')]),
+      /UPSERT requires primary key \(chunk_number\) in data/,
     );
   });
 });

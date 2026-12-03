@@ -39,7 +39,10 @@ export function buildMutationSingleFlightKey(
   return stableSerializeMutationKey({
     operation,
     tableName,
-    identity: identity || null,
+    identity:
+      identity === undefined || identity === null || identity === '' ?
+        null :
+        identity,
     coalescingKey:
       typeof options?.coalescingKey === 'string' &&
       options.coalescingKey.length > 0 ?
