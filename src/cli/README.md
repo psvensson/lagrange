@@ -15,39 +15,35 @@ The command is `lagrange-admin`.
 
 ## Installation
 
-### From npm (recommended)
+### From the main checkout
+
+Use the same checkout as the node you are administering. If you already set
+it up in the [first-hour guide](../../docs/tutorials/first-hour.md), run the
+quick-start commands below from the root of that checkout. To start fresh:
 
 ```bash
-npm install -g lagrange-server
-```
-
-### From source
-
-```bash
-# Clone the repository
-git clone <repository-url>
+git clone --branch main https://github.com/psvensson/lagrange.git lagrange
 cd lagrange
-
-# Install dependencies
-npm install
-
-# Link the CLI globally
-npm link
+npm ci
+git rev-parse HEAD
 ```
+
+### For a published release
+
+Use the matching [release notes and tagged source](https://github.com/psvensson/lagrange/releases).
+The released package installs the `lagrange-admin` executable.
 
 ## Quick Start
 
 ### Connect to a Node
 
+From the checkout, connect to the node's admin WebSocket or start the address
+prompt. The third command opens the CLI in read-only mode.
+
 ```bash
-# Connect to a specific node
-lagrange-admin localhost:8081
-
-# Start with address prompt
-lagrange-admin
-
-# Connect in read-only mode (SELECT queries only)
-lagrange-admin --read-only localhost:8081
+npm run cli -- localhost:8081
+npm run cli
+npm run cli -- --read-only localhost:8081
 ```
 
 ### Basic Navigation
@@ -106,7 +102,7 @@ Configuration is loaded from `~/.lagrange-admin/config.json`:
 ### Command-Line Arguments
 
 ```bash
-lagrange-admin [options] [node-address]
+npm run cli -- [options] [node-address]
 
 Options:
   -h, --help       Show help message

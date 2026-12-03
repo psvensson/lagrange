@@ -261,8 +261,10 @@ not successful publication or deployment on current main.
 
 For an installed release, use the [release notes and tagged sources](https://github.com/psvensson/lagrange/releases).
 The historical [0.4.2 evaluation](https://github.com/psvensson/lagrange/pull/247)
-records its installed startup and publication failures. Do not infer the
-behavior of main or of a future published package from those observations.
+records two separate attempts. The installed 0.4.2 server stopped during
+startup because its package lock was missing. With a server started from the
+`v0.4.2` source tag, the installed CLI reached publication and received
+SQLSTATE `08P01`.
 
 See the [JavaScript service reference](../reference/javascript-service-reference.md)
 for more about the application interface.
