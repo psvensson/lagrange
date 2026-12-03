@@ -27,9 +27,12 @@
  * runner, the producers and the authority can all hold it.
  */
 
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
+import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
 
@@ -37,6 +40,7 @@ const EXECUTION_REPORT_SCHEMA = 'lagrange-test-execution-report/v1';
 const EXECUTION_SECTIONS_ENV = 'LAGRANGE_EXECUTION_REPORT';
 const EXECUTION_SECTIONS_PATH = 'test-output/reports/execution-sections.ndjson';
 const EXECUTION_REPORT_PATH = 'test-output/reports/execution-report.json';
+const RUN_ID_NONCE_LEN = 8;
 const UTF8 = 'utf8';
 const NEWLINE = '\n';
 const FULL_SHA = /^[0-9a-f]{40}$/u;
@@ -373,21 +377,24 @@ function commandProblems(commands) {
       `${command?.label ?? DETAIL.UNNAMED_COMMAND} exited ${command?.exitStatus}`));
 }
 
-function runCheckoutProblem(run, sha) {
+function runCheckoutProblem(run, sha, tree = null) {
   const checkout = run.checkout;
-  if (checkout?.head === sha && checkout?.clean === true) return [];
+  if (checkout?.head === sha && checkout?.clean === true && (!tree || checkout?.tree === tree)) {
+    return [];
+  }
   return [problem(EXECUTION_PROBLEM.RUN_OTHER_CHECKOUT,
-    `${run.runId} ran in ${checkout?.head ?? DETAIL.UNKNOWN_HEAD} (clean=${checkout?.clean})`)];
+    `${run.runId} ran in ${checkout?.head ?? DETAIL.UNKNOWN_HEAD} ` +
+    `(tree=${checkout?.tree ?? DETAIL.UNKNOWN_HEAD}, clean=${checkout?.clean})`)];
 }
 
-function runProblems(runs, sha) {
+function runProblems(runs, sha, tree = null) {
   const problems = [];
   for (const run of runs) {
     if (run?.complete !== true) {
       problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
       continue;
     }
-    problems.push(...runCheckoutProblem(run, sha));
+    problems.push(...runCheckoutProblem(run, sha, tree));
     if (run.exitStatus !== 0) {
       problems.push(problem(EXECUTION_PROBLEM.RUN_FAILED,
         `${run.runId} exited ${run.exitStatus}`));
@@ -504,7 +511,7 @@ function executionReportProblems(report, {sha, tree, identity = null,
     problems: [
       ...candidateProblems(report.candidate, {sha, tree, identity}),
       ...commandProblems(report.commands),
-      ...runProblems(report.runs, sha),
+      ...runProblems(report.runs, sha, tree),
       ...corpus.problems,
     ],
     qualification: corpus.qualification,
@@ -632,27 +639,161 @@ function receiptExecutionStructureProblems({execution, outcome, contract} = {}) 
   return problems;
 }
 
+function newExecutionRunId() {
+  return `${os.hostname()}-${process.pid}-${Date.now()}-${randomUUID().slice(0, RUN_ID_NONCE_LEN)}`;
+}
+function envelopePreconditionProblems(recorded, current, authorizedProducers) {
+  const problems = [];
+  const committed = ACCEPTANCE_PROOF.COMMITTED_RANGE_SOURCES;
+  if (!FULL_SHA.test(String(current?.base))) {
+    problems.push(ACCEPTANCE_PROOF.REASON_CURRENT_BASE_INVALID);
+  }
+  if (!committed.includes(current?.rangeSource) || !committed.includes(recorded.rangeSource)) {
+    problems.push(ACCEPTANCE_PROOF.REASON_WORKTREE_RANGE);
+  }
+  if (!isHexDigest(current?.lockfileDigest) || !isNonEmptyString(current?.repoRoot)) {
+    problems.push(ACCEPTANCE_PROOF.REASON_ENVELOPE_INCOMPLETE);
+  }
+  if (Array.isArray(authorizedProducers) && !authorizedProducers.includes(recorded.producer)) {
+    problems.push(`unauthorized-producer:${recorded.producer}`);
+  }
+  return problems;
+}
+function envelopeEnvProblems(recordedEnv, currentEnv) {
+  const problems = [];
+  const rec = isPlainObject(recordedEnv) ? recordedEnv : {};
+  const cur = isPlainObject(currentEnv) ? currentEnv : {};
+  for (const key of ACCEPTANCE_PROOF.CONTINUATION_ENV_KEYS) {
+    if ((rec[key] ?? null) !== (cur[key] ?? null)) problems.push(`env-mismatch:${key}`);
+  }
+  return problems;
+}
+function executionEnvelopeProblems(recorded, current, {authorizedProducers = null} = {}) {
+  if (!isPlainObject(recorded) ||
+      recorded.schema !== ACCEPTANCE_PROOF.CONTINUATION_ENVELOPE_SCHEMA) {
+    return [ACCEPTANCE_PROOF.REASON_ENVELOPE_INVALID];
+  }
+  const problems = envelopePreconditionProblems(recorded, current, authorizedProducers);
+  for (const field of ACCEPTANCE_PROOF.ENVELOPE_SCALAR_FIELDS) {
+    if (recorded[field] !== current?.[field]) problems.push(`envelope-mismatch:${field}`);
+  }
+  return [...problems, ...envelopeEnvProblems(recorded.envVector, current?.envVector)];
+}
+function isUnfilteredRun(run) {
+  return !isList(run?.argv) || !run.argv.some((arg) => typeof arg === 'string' &&
+    ACCEPTANCE_PROOF.FILTER_ARG_PREFIXES.some((prefix) =>
+      arg === prefix || arg.startsWith(`${prefix}=`)));
+}
+function isCleanFileResult(result) {
+  return result?.ok === true && Number(result.assertions) > 0 && isList(result.attempts) &&
+    result.attempts.length === 1 && result.attempts[0]?.ok === true;
+}
+function runNonCleanFiles(run) {
+  const byFile = new Map();
+  for (const result of isList(run.results) ? run.results : []) byFile.set(result?.file, result);
+  const bad = [];
+  for (const file of isList(run.planned) ? run.planned : []) {
+    if (!isCleanFileResult(byFile.get(file))) bad.push(file);
+  }
+  for (const [file, result] of byFile) if (!isCleanFileResult(result)) bad.push(file);
+  return bad;
+}
+function deduplicateContinuationRun(run, state) {
+  if (!isNonEmptyString(run?.runId)) return false;
+  const serialized = JSON.stringify(run);
+  const prior = state.seenRuns.get(run.runId);
+  if (prior === undefined) {
+    state.seenRuns.set(run.runId, serialized);
+    return false;
+  }
+  if (prior !== serialized) {
+    state.refusedReasons.push(`${ACCEPTANCE_PROOF.REASON_CONFLICTING_RUN_ID}:${run.runId}`);
+    for (const file of isList(run.planned) ? run.planned : []) state.invalidatedFiles.add(file);
+  }
+  return true;
+}
+function inspectContinuationRun(run, ctx, state, allowExtraPlanned) {
+  if (deduplicateContinuationRun(run, state)) return;
+  if (run?.complete !== true) {
+    state.truncatedRuns.push(run);
+    state.refusedReasons.push(EXECUTION_PROBLEM.RUN_TRUNCATED);
+    return;
+  }
+  if (runCheckoutProblem(run, ctx.sha, ctx.tree).length > 0) {
+    state.refusedReasons.push(EXECUTION_PROBLEM.RUN_OTHER_CHECKOUT);
+    return;
+  }
+  const nonClean = runNonCleanFiles(run);
+  if (run.exitStatus !== 0 || nonClean.length > 0) {
+    for (const file of nonClean.length > 0 ? nonClean : (run.planned || [])) {
+      state.invalidatedFiles.add(file);
+    }
+    state.preservedFailureRuns.push(run);
+    return;
+  }
+  if (!isUnfilteredRun(run)) {
+    state.refusedReasons.push(ACCEPTANCE_PROOF.REASON_FILTERED_RUN);
+    return;
+  }
+  state.cleanCandidates.push({run, allowExtraPlanned});
+}
+function inspectContinuationEntry(entry, ctx, state) {
+  if (entry?.envelope !== undefined && ctx.envelope) {
+    const envProblems = executionEnvelopeProblems(entry.envelope, ctx.envelope,
+      {authorizedProducers: ctx.authorizedProducers});
+    if (envProblems.length > 0) return state.refusedReasons.push(...envProblems);
+  }
+  const report = entry?.report;
+  if (!isPlainObject(report) || !isPlainObject(report.candidate) || !isList(report.runs)) {
+    return state.refusedReasons.push(ACCEPTANCE_PROOF.REASON_REPORT_MALFORMED);
+  }
+  const cand = candidateProblems(report.candidate, {sha: ctx.sha, tree: ctx.tree, identity: null});
+  if (cand.length > 0) return state.refusedReasons.push(...cand.map((item) => item.code));
+  for (const run of report.runs) {
+    inspectContinuationRun(run, ctx, state, entry.allowExtraPlanned === true);
+  }
+  return 0;
+}
+function collectAdmissibleRuns(cleanCandidates, invalidatedFiles, plannedSet) {
+  const admissibleRuns = [];
+  const coveredFiles = new Set();
+  const extraCoveredFiles = new Set();
+  for (const {run, allowExtraPlanned} of cleanCandidates) {
+    const files = isList(run.planned) ? run.planned : [];
+    if (files.length === 0 || files.some((file) => invalidatedFiles.has(file))) continue;
+    if (!allowExtraPlanned && !files.every((file) => plannedSet.has(file))) continue;
+    admissibleRuns.push(run);
+    for (const file of files) {
+      coveredFiles.add(file);
+      if (!plannedSet.has(file)) extraCoveredFiles.add(file);
+    }
+  }
+  return {admissibleRuns, coveredFiles, extraCoveredFiles};
+}
+function extractContinuationTestEvidence(priorEntries, {sha, tree, envelope = null,
+  planned = [], authorizedProducers = null} = {}) {
+  const state = {
+    cleanCandidates: [], preservedFailureRuns: [], truncatedRuns: [],
+    invalidatedFiles: new Set(), refusedReasons: [], seenRuns: new Map(),
+  };
+  const ctx = {sha, tree, envelope, authorizedProducers};
+  for (const entry of isList(priorEntries) ? priorEntries : []) {
+    inspectContinuationEntry(entry, ctx, state);
+  }
+  return {
+    ...collectAdmissibleRuns(state.cleanCandidates, state.invalidatedFiles, new Set(planned)),
+    preservedFailureRuns: state.preservedFailureRuns, truncatedRuns: state.truncatedRuns,
+    invalidatedFiles: state.invalidatedFiles, refusedReasons: state.refusedReasons,
+  };
+}
+
 export {
-  EXECUTION_PROBLEM,
-  EXECUTION_REPORT_PATH,
-  EXECUTION_REPORT_SCHEMA,
-  EXECUTION_SECTIONS_ENV,
-  EXECUTION_SECTIONS_PATH,
-  RETRY_POLICY,
-  SECTION_KIND,
-  appendExecutionSection,
-  buildExecutionReport,
-  citesContractProof,
-  describeCheckout,
-  executionReportProblems,
-  fileResultRecord,
-  hasProducerIdentity,
-  isHexDigest,
-  isNonEmptyString,
-  openExecutionSections,
-  readExecutionReport,
-  readExecutionRuns,
-  receiptExecutionStructureProblems,
-  receiptIdentityProblems,
+  EXECUTION_PROBLEM, EXECUTION_REPORT_PATH, EXECUTION_REPORT_SCHEMA, EXECUTION_SECTIONS_ENV,
+  EXECUTION_SECTIONS_PATH, RETRY_POLICY, SECTION_KIND, appendExecutionSection,
+  buildExecutionReport, candidateProblems, citesContractProof, describeCheckout,
+  executionEnvelopeProblems, executionReportProblems, extractContinuationTestEvidence,
+  fileResultRecord, hasProducerIdentity, isHexDigest, isNonEmptyString, isUnfilteredRun,
+  newExecutionRunId, openExecutionSections, readExecutionReport, readExecutionRuns,
+  receiptExecutionStructureProblems, receiptIdentityProblems, runCheckoutProblem,
   writeExecutionReport,
 };

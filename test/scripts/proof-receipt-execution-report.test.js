@@ -25,6 +25,11 @@ import {
 import {computeReleaseProofIdentity} from '../../scripts/release-proof-identity.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
+import * as executionReportMod from '../../scripts/test-execution-report.js';
+import {RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
+import {
+  describeExecutionEnvelope,
+} from '../../scripts/checks/acceptance-proof-manifest-runner.js';
 import {
   REPORT_FILE_A, REPORT_FILE_B, passingResult, validExecutionReport,
 } from './execution-report-fixture.js';
@@ -646,4 +651,135 @@ test('trusted-producer-and-retry-qualification: refuses zero-assertion, truncate
   const admitted = record(context, validExecutionReport(context));
   assert.equal(admitted.outcome, OUTCOME.PROVEN, admitted.because);
   assert.equal(admitted.receipt.outcome, 'passed');
+});
+
+test('continuation preserves failed, truncated, and retried attempts so a later pass never erases a prior failure at the same candidate', () => {
+  assert.equal(typeof executionReportMod.extractContinuationTestEvidence, 'function',
+    'extractContinuationTestEvidence must be exported by test-execution-report');
+  const context = fixture();
+  // 1. Run checkout tree mismatch must be refused by executionReportProblems.
+  assertRefused(context, mutated(context, (report) => {
+    report.runs[0].checkout.tree = 'f'.repeat(40);
+  }), 'execution-report-run-other-checkout');
+
+  const env = describeExecutionEnvelope({
+    root: process.cwd(),
+    base: context.sha,
+    rangeSource: RANGE_SOURCE.ENVIRONMENT,
+    env: {...process.env, LAGRANGE_CHECK_BASE: context.sha},
+    repoRoot: process.cwd(),
+    producer: 'publish-head',
+  });
+  const cleanRunA = {
+    runId: 'attempt1-clean-a',
+    complete: true,
+    checkout: {head: context.sha, tree: context.tree, clean: true},
+    argv: ['scripts/run-test-files.js', REPORT_FILE_A],
+    planned: [REPORT_FILE_A],
+    results: [passingResult(REPORT_FILE_A)],
+    exitStatus: 0,
+  };
+  const failedRunB = {
+    runId: 'attempt1-failed-b',
+    complete: true,
+    checkout: {head: context.sha, tree: context.tree, clean: true},
+    argv: ['scripts/run-test-files.js', REPORT_FILE_B],
+    planned: [REPORT_FILE_B],
+    results: [{file: REPORT_FILE_B, ok: false, assertions: 1,
+      attempts: [{attempt: 1, ok: false, assertions: 1, reasons: ['boom']}]}],
+    exitStatus: 1,
+  };
+  const freshPassB = {
+    runId: 'attempt2-pass-b',
+    complete: true,
+    checkout: {head: context.sha, tree: context.tree, clean: true},
+    argv: ['scripts/run-test-files.js', REPORT_FILE_B],
+    planned: [REPORT_FILE_B],
+    results: [passingResult(REPORT_FILE_B)],
+    exitStatus: 0,
+  };
+
+  // 2. Prior failure at the same SHA: file B is invalidated AND failed run is preserved,
+  //    so a later green pass of B cannot mint a clean corpus-full-v1 receipt.
+  const priorFailedReport = executionReportMod.buildExecutionReport({
+    candidate: {sha: context.sha, tree: context.tree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'attempt-1'},
+    commands: [{label: 'full-corpus', argv: ['node'], exitStatus: 1}],
+    planned: [REPORT_FILE_A, REPORT_FILE_B],
+    runs: [cleanRunA, failedRunB],
+  });
+  const fromFailed = executionReportMod.extractContinuationTestEvidence(
+    [{report: priorFailedReport, envelope: env}],
+    {sha: context.sha, tree: context.tree, envelope: env,
+      planned: [REPORT_FILE_A, REPORT_FILE_B], authorizedProducers: ['publish-head']},
+  );
+  assert.ok(fromFailed.coveredFiles.has(REPORT_FILE_A));
+  assert.ok(!fromFailed.coveredFiles.has(REPORT_FILE_B), 'failed file must re-run');
+  assert.equal(fromFailed.preservedFailureRuns.length, 1, 'prior failure must be preserved');
+  const composedAfterFailure = executionReportMod.buildExecutionReport({
+    candidate: {sha: context.sha, tree: context.tree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'attempt-2'},
+    commands: [{label: 'full-corpus', argv: ['node'], exitStatus: 0}],
+    planned: [REPORT_FILE_A, REPORT_FILE_B],
+    runs: [...fromFailed.admissibleRuns, ...fromFailed.preservedFailureRuns, freshPassB],
+  });
+  assertRefused(context, composedAfterFailure, 'execution-report-planned-file-failed');
+
+  // 3. Prior truncated (cleanly interrupted) batch: never reused, tracked in priorAttempts,
+  //    and once completed cleanly on Attempt 2, passes real corpus-full-v1 authority.
+  const truncatedRunB = {
+    runId: 'attempt1-truncated-b',
+    complete: false,
+    checkout: {head: context.sha, tree: context.tree, clean: true},
+    argv: ['scripts/run-test-files.js', REPORT_FILE_B],
+    planned: [REPORT_FILE_B],
+  };
+  const priorTruncatedReport = executionReportMod.buildExecutionReport({
+    candidate: {sha: context.sha, tree: context.tree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'attempt-1'},
+    commands: [{label: 'full-corpus', argv: ['node'], exitStatus: 75}],
+    planned: [REPORT_FILE_A, REPORT_FILE_B],
+    runs: [cleanRunA, truncatedRunB],
+  });
+  const fromTruncated = executionReportMod.extractContinuationTestEvidence(
+    [{report: priorTruncatedReport, envelope: env}],
+    {sha: context.sha, tree: context.tree, envelope: env,
+      planned: [REPORT_FILE_A, REPORT_FILE_B], authorizedProducers: ['publish-head']},
+  );
+  assert.ok(fromTruncated.coveredFiles.has(REPORT_FILE_A));
+  assert.ok(!fromTruncated.coveredFiles.has(REPORT_FILE_B), 'truncated file must re-run');
+  assert.equal(fromTruncated.truncatedRuns.length, 1, 'truncated history must be retained');
+  const composedClean = executionReportMod.buildExecutionReport({
+    candidate: {sha: context.sha, tree: context.tree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'attempt-2'},
+    commands: [{label: 'full-corpus', argv: ['node'], exitStatus: 0}],
+    planned: [REPORT_FILE_A, REPORT_FILE_B],
+    runs: [...fromTruncated.admissibleRuns, freshPassB],
+  });
+  const admitted = record(context, composedClean);
+  assert.equal(admitted.outcome, OUTCOME.PROVEN, admitted.because);
+  assert.equal(admitted.receipt.outcome, 'passed');
+
+  // 4. Identical runId across multiple prior artifacts is deduplicated idempotently,
+  //    while conflicting runs sharing a runId are refused and invalidate their files.
+  const deduped = executionReportMod.extractContinuationTestEvidence(
+    [{report: priorTruncatedReport, envelope: env}, {report: priorTruncatedReport, envelope: env}],
+    {sha: context.sha, tree: context.tree, envelope: env,
+      planned: [REPORT_FILE_A, REPORT_FILE_B], authorizedProducers: ['publish-head']},
+  );
+  assert.equal(deduped.admissibleRuns.length, 1,
+    'identical runId repeated across execution-report and sections must deduplicate to 1');
+  const conflictingRunA = {
+    ...cleanRunA,
+    results: [{...passingResult(REPORT_FILE_A), assertions: 99}],
+  };
+  const conflictReport = {...priorTruncatedReport, runs: [conflictingRunA]};
+  const conflicted = executionReportMod.extractContinuationTestEvidence(
+    [{report: priorTruncatedReport, envelope: env}, {report: conflictReport, envelope: env}],
+    {sha: context.sha, tree: context.tree, envelope: env,
+      planned: [REPORT_FILE_A, REPORT_FILE_B], authorizedProducers: ['publish-head']},
+  );
+  assert.equal(conflicted.coveredFiles.has(REPORT_FILE_A), false,
+    'conflicting duplicate runId must invalidate its files');
+  assert.ok(conflicted.refusedReasons.some((reason) => reason.startsWith('duplicate-conflicting-run-id:')));
 });

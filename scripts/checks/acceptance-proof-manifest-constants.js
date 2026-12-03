@@ -1,3 +1,5 @@
+import {RANGE_SOURCE} from './change-selection-constants.js';
+
 export const ACCEPTANCE_MANIFEST_SCHEMA_VERSION = 1;
 export const DEFAULT_ACCEPTANCE_MANIFEST =
   'test/manifests/project-hardening-proof-manifest.json';
@@ -41,4 +43,55 @@ export const ACCEPTANCE_PROOF = Object.freeze({
   FLAG_MANIFEST: '--manifest',
   FLAG_SCENARIO: '--scenario',
   FLAG_RECEIPT_DIR: '--receipt-dir',
+  CONTINUATION_DIR_ENV: 'LAGRANGE_CONTINUATION_EVIDENCE_DIR',
+  PUBLICATION_REPO_ROOT_ENV: 'LAGRANGE_PUBLICATION_REPO_ROOT',
+  MANIFEST_SECTIONS_ENV: 'LAGRANGE_MANIFEST_SECTIONS_FILE',
+  MANIFEST_SHA256_ENV: 'LAGRANGE_ACCEPTANCE_MANIFEST_SHA256',
+  MANIFEST_SECTIONS_PATH: 'test-output/reports/manifest-execution-sections.ndjson',
+  ATTEMPTS_DIR: 'attempts',
+  ENVELOPE_FILE: 'envelope.json',
+  ACCEPTANCE_REPORT_FILE: 'acceptance.report.json',
+  EXECUTION_REPORT_FILE: 'execution-report.json',
+  MANIFEST_SECTIONS_FILE: 'manifest-execution-sections.ndjson',
+  ARTIFACTS_DIR: 'artifacts',
+  PRODUCER_PUBLISH: 'publish-head',
+  GATE_DIAGNOSTIC_DIR: 'test-output/push-gate',
+  GATE_DIAGNOSTIC_KEEP: 5,
+  GATE_DIAGNOSTIC_REPLACED: ' (replacing an earlier failed run of this sha)',
+  ACCEPTANCE_OUTPUT_DIR: 'test-output/acceptance',
+  REPORT_SUFFIX: '.report.json',
+  CHECK_BASE_ENV: 'LAGRANGE_CHECK_BASE',
+  COMMITTED_RANGE_SOURCES: Object.freeze([
+    RANGE_SOURCE.FLAG,
+    RANGE_SOURCE.ENVIRONMENT,
+    RANGE_SOURCE.PUBLICATION,
+  ]),
+  CHANGE_PROOF_SCRIPT: 'scripts/checks/push-gate-change-proof.js',
+  RUN_TEST_FILES_SCRIPT: 'scripts/run-test-files.js',
+  CONTINUATION_ENVELOPE_SCHEMA: 'lagrange-execution-envelope/v1',
+  PACKAGE_LOCK_FILE: 'package-lock.json',
+  INSTALLED_LOCK_FILE: 'node_modules/.package-lock.json',
+  MOVIELENS_FILE: 'data/examples/movielens-100k/u.data',
+  ABSENT_DIGEST: 'absent',
+  STAMP_SEPARATOR: '-',
+  REASON_ENVELOPE_INVALID: 'envelope-invalid',
+  REASON_CURRENT_BASE_INVALID: 'current-base-invalid',
+  REASON_WORKTREE_RANGE: 'worktree-range-not-reusable',
+  REASON_ENVELOPE_INCOMPLETE: 'current-envelope-incomplete',
+  REASON_FILTERED_RUN: 'filtered-run-not-reusable',
+  REASON_REPORT_MALFORMED: 'report-malformed',
+  REASON_CONFLICTING_RUN_ID: 'duplicate-conflicting-run-id',
+  CONTINUATION_ENV_KEYS: Object.freeze([
+    'LAGRANGE_CHECK_BASE', 'LAGRANGE_PUSH_FULL_CORPUS', 'LAGRANGE_RETRY_FAILED_ONCE',
+    'LAGRANGE_TEST_MACHINE_FACTOR', 'TAP_TIMEOUT', 'TAP_TIMEOUT_FLOOR',
+    'LAGRANGE_TEST_MAX_OLD_SPACE_MB', 'LAGRANGE_WORKSPACE_INJECTIONS',
+    'FORCE_COLOR', 'CI', 'GITHUB_ACTIONS',
+  ]),
+  ENVELOPE_SCALAR_FIELDS: Object.freeze([
+    'base', 'rangeSource', 'manifestSha256', 'repoRoot', 'nodeVersion',
+    'platform', 'arch', 'lockfileDigest', 'installedLockDigest', 'datasetDigest',
+  ]),
+  FILTER_ARG_PREFIXES: Object.freeze([
+    '--filter', '--test-name-pattern', '--test-skip-pattern', '--grep',
+  ]),
 });

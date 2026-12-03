@@ -24,7 +24,7 @@ import {
 } from './checks/test-timeout-declarations.js';
 import {
   EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
-  fileResultRecord,
+  fileResultRecord, newExecutionRunId,
 } from './test-execution-report.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 
@@ -869,7 +869,7 @@ async function main() {
 function executionSections(files, env = process.env) {
   const file = env[EXECUTION_SECTIONS_ENV];
   if (!file) return {end: () => {}};
-  const runId = `${process.pid}-${Date.now()}`;
+  const runId = newExecutionRunId();
   appendExecutionSection(file, {kind: SECTION_KIND.START, runId,
     argv: process.argv.slice(2), checkout: describeCheckout(process.cwd()),
     planned: [...files]});

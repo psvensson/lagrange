@@ -8,7 +8,10 @@ import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {fileURLToPath} from 'node:url';
 
 import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
-import {PROOF_SCOPE_PATH, WORKSPACE_INJECTION_ENV} from './checks/change-selection-constants.js';
+import {retainPublicationDiagnostics} from './checks/acceptance-proof-manifest-runner.js';
+import {
+  PROOF_SCOPE_PATH, RANGE_SOURCE, WORKSPACE_INJECTION_ENV,
+} from './checks/change-selection-constants.js';
 import {prepareProofCheckout} from './checks/proof-checkout-preparation.js';
 import {wholeCorpusFiles} from './plan-test-lane.js';
 import {THERMAL_REFUSAL_EXIT} from './checks/wait-for-thermal-headroom.js';
@@ -173,19 +176,10 @@ const INJECTION_SEPARATOR = ',';
 // one artifact naming the failing command - three ~17-minute runs on
 // 2026-08-19 were spent rediscovering what a retained receipt would have said.
 const GATE_DIAGNOSTIC_DIR = path.join('test-output', 'push-gate');
-// Each kept failure holds a capture of up to 64 MB: keep the newest few.
-const GATE_DIAGNOSTIC_KEEP = 5;
-const GATE_DIAGNOSTIC_REPLACED = ' (replacing an earlier failed run of this sha)';
-const ACCEPTANCE_OUTPUT_DIR = path.join('test-output', 'acceptance');
-const REPORT_SUFFIX = '.report.json';
 const UTF8 = 'utf8';
 const REMOTE_MAIN_REF = 'refs/heads/main';
 const GATE_DESCRIPTION = `${BASH_COMMAND} ${PRE_PUSH_HOOK}`;
 const RETAINED_PREFIX = 'publish: gate diagnostics retained in ';
-const arrayFilter = Function.call.bind(Array.prototype.filter);
-const arraySort = Function.call.bind(Array.prototype.sort);
-const arrayFind = Function.call.bind(Array.prototype.find);
-const stringEndsWith = Function.call.bind(String.prototype.endsWith);
 const DEPENDENCY_LINK_ERROR =
   'publish: pre-push gate mutated the temporary dependency link';
 const DIRECTORY_LINK_TYPE = 'dir';
@@ -387,40 +381,8 @@ function assertWorkspaceDependencyLinks(dependencyLinks) {
 // shas. Best-effort by design: a diagnostic that throws would replace the real
 // gate error with its own, which is exactly the failure this function exists
 // to prevent; a kept receipt is reported whatever fails after it.
-function retainGateDiagnostics(root, worktree, head) {
-  let kept = null;
-  try {
-    const source = path.join(worktree, ACCEPTANCE_OUTPUT_DIR);
-    const reports = arrayFilter(fs.readdirSync(source),
-      (name) => stringEndsWith(name, REPORT_SUFFIX));
-    if (reports.length === 0) return null;
-    const newest = arraySort(reports)[reports.length - 1];
-    const parent = path.join(root, GATE_DIAGNOSTIC_DIR);
-    const destination = path.join(parent, head);
-    const replaced = fs.existsSync(destination);
-    fs.rmSync(destination, {recursive: true, force: true});
-    fs.mkdirSync(destination, {recursive: true});
-    fs.copyFileSync(
-      path.join(source, newest), path.join(destination, newest));
-    kept = replaced ? `${destination}${GATE_DIAGNOSTIC_REPLACED}` : destination;
-    const age = (name) => -fs.statSync(path.join(parent, name)).mtimeMs;
-    const older = arraySort(fs.readdirSync(parent), (left, right) => age(left) - age(right))
-      .slice(GATE_DIAGNOSTIC_KEEP);
-    for (const name of older) fs.rmSync(path.join(parent, name), {recursive: true, force: true});
-    const report = JSON.parse(
-      fs.readFileSync(path.join(source, newest), UTF8));
-    const failing = arrayFind(report.commands || [],
-      (command) => command.status === ACCEPTANCE_PROOF.STATUS_FAIL);
-    const artifact = failing &&
-      (failing.artifactIdentity || failing.requiredArtifact || {}).path;
-    for (const file of artifact ?
-      [artifact, `${artifact}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`] : []) {
-      fs.copyFileSync(path.join(worktree, file), path.join(destination, path.basename(file)));
-    }
-  } catch {
-    // kept as far as it got
-  }
-  return kept;
+function retainGateDiagnostics(root, worktree, head, options = {}) {
+  return retainPublicationDiagnostics(root, worktree, head, options);
 }
 
 function gateExactHead(run, root, worktree, head, remoteBefore, args) {
@@ -431,6 +393,15 @@ function gateExactHead(run, root, worktree, head, remoteBefore, args) {
   // otherwise report as untracked repository content.
   gateEnv[WORKSPACE_INJECTION_ENV] =
     GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR);
+  gateEnv[ACCEPTANCE_PROOF.PUBLICATION_REPO_ROOT_ENV] = fs.realpathSync(root);
+  delete gateEnv[ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV];
+  delete gateEnv[ACCEPTANCE_PROOF.MANIFEST_SHA256_ENV];
+  const continuationDir = path.join(root, GATE_DIAGNOSTIC_DIR, head);
+  if (fs.existsSync(continuationDir)) {
+    gateEnv[ACCEPTANCE_PROOF.CONTINUATION_DIR_ENV] = continuationDir;
+  } else {
+    delete gateEnv[ACCEPTANCE_PROOF.CONTINUATION_DIR_ENV];
+  }
   if (args.fixesRed) gateEnv.LAGRANGE_PUSH_ON_RED = ENABLED_ENV_VALUE;
   const preparation = prepareProofCheckout(worktree, {env: gateEnv});
   if (!preparation.ok) throw new Error(preparation.problem);
@@ -1261,6 +1232,7 @@ export function publishExactHead(root, args = {}, options = {}) {
     if (localCorpus.stateDir) {
       localCorpusBookkeeping(writeLine, () => localCorpusAfterPush(worktree, head, localCorpus));
     }
+    fs.rmSync(path.join(root, GATE_DIAGNOSTIC_DIR, head), {recursive: true, force: true});
     publishStage(PUBLISH_STAGE_LABEL.RECEIPT +
       remoteAfter.slice(0, PUBLISH_SHORT_SHA_LENGTH));
     retained = null;
@@ -1271,7 +1243,15 @@ export function publishExactHead(root, args = {}, options = {}) {
     fs.writeFileSync(file, `${JSON.stringify(receipt, null, 2)}\n`);
     return {...receipt, receipt: file};
   } catch (error) {
-    retained = retainGateDiagnostics(root, worktree, head);
+    retained = retainGateDiagnostics(root, worktree, head, {
+      base: remoteBefore,
+      rangeSource: RANGE_SOURCE.ENVIRONMENT,
+      env: {
+        ...process.env,
+        [ACCEPTANCE_PROOF.CHECK_BASE_ENV]: remoteBefore,
+        [WORKSPACE_INJECTION_ENV]: GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR),
+      },
+    });
     throw error;
   } finally {
     if (retained) process.stderr.write(`${RETAINED_PREFIX}${retained}\n`);

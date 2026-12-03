@@ -599,6 +599,7 @@ export function runPlacedClassifiedTestFiles(files, options = {}) {
   return runPlacedTestFiles(files, placementDeps({
     root,
     failFast,
+    env: options.env || process.env,
     planCosts: (planned) => estimateFileCosts(
       planClassifiedTestFiles(root, planned), lastResultsRoots(root)),
     runLocal: (planned, localOptions) =>

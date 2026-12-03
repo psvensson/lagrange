@@ -341,6 +341,8 @@ tap.test('retained gate diagnostics are bounded, replaced aloud, and honest', (t
     `${path.join(kept, 'sha6')} (replacing an earlier failed run of this sha)`,
     'a second failure of one sha says it replaced the first');
   t.equal(fs.readFileSync(path.join(kept, 'sha6', 'proof.json'), 'utf8'), 'again');
+  t.equal(fs.readdirSync(path.join(kept, 'sha6', 'attempts')).length, 2,
+    'append-only attempt history preserves both failed attempts under attempts/');
   t.equal(retainGateDiagnostics(root,
     failedGateCheckout(parent, 'missing', 'test-output/acceptance/p/gone.json'), 'shaM'),
   path.join(kept, 'shaM'), 'a kept receipt is reported even when its artifact is missing');

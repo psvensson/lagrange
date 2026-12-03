@@ -38,9 +38,16 @@ import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {loadSealedImporters} from '../../scripts/checks/helper-import-closure.js';
 import {CORPUS_FULL_PROOF} from '../../scripts/proof-authority.js';
 import {buildExecutionPlan} from '../../scripts/select-change-tests.js';
+import * as executionReportMod from '../../scripts/test-execution-report.js';
 import {
   buildExecutionReport, executionReportProblems,
 } from '../../scripts/test-execution-report.js';
+import {
+  ACCEPTANCE_PROOF,
+} from '../../scripts/checks/acceptance-proof-manifest-constants.js';
+import {
+  describeExecutionEnvelope,
+} from '../../scripts/checks/acceptance-proof-manifest-runner.js';
 
 const UTF8 = 'utf8';
 const CORPUS_SIZE = 2000;
@@ -948,4 +955,280 @@ test('push-gate never skips owed tests from common-dir land-proof and writes pro
     sha: PROVED_SHA,
     tree: '1'.repeat(40),
   }).problems, []);
+});
+
+function writeMockSections(sectionsFile, checkout, files, extraArgv = []) {
+  const runId = `mock-${path.basename(sectionsFile)}-${files.length}-${extraArgv.length}`;
+  executionReportMod.appendExecutionSection(sectionsFile, {
+    kind: executionReportMod.SECTION_KIND.START,
+    runId,
+    checkout,
+    argv: ['scripts/run-test-files.js', '--jobs=1', ...extraArgv, ...files],
+    planned: [...files],
+  });
+  executionReportMod.appendExecutionSection(sectionsFile, {
+    kind: executionReportMod.SECTION_KIND.END,
+    runId,
+    exitStatus: 0,
+    results: files.map((file) => ({
+      file,
+      ok: true,
+      assertions: 3,
+      attempts: [{attempt: 1, ok: true, assertions: 3, reasons: []}],
+    })),
+  });
+}
+
+test('within-plan coalescing unions focused-contracts sections with change-proof without duplicate test runs and refuses mismatched filter or env', (t) => {
+  assert.equal(typeof executionReportMod.extractContinuationTestEvidence, 'function',
+    'extractContinuationTestEvidence must be exported by test-execution-report');
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'change-proof-coalesce-'));
+  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+  const observed = executionReportMod.describeCheckout(process.cwd());
+  const checkout = {head: observed.head, tree: observed.tree, clean: true};
+  const f1 = 'test/release/release-pipeline-proof-reuse.test.js';
+  const f2 = 'test/runtime/pgwire-protocol-ordering.test.js';
+  const c1 = 'test/scripts/push-gate-change-proof.test.js';
+  const focusedSections = path.join(scratch, 'focused-sections.ndjson');
+  writeMockSections(focusedSections, checkout, [f1, f2]);
+  const ranTests = [];
+  let writtenScope = null;
+  const plan = {tests: [{path: f1}, {path: c1}]};
+  const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    reportRoot: scratch,
+    head: () => checkout.head,
+    checkout,
+    range: {base: checkout.head, source: RANGE_SOURCE.ENVIRONMENT},
+    env: {
+      ...process.env,
+      LAGRANGE_CHECK_BASE: checkout.head,
+      [ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV]: focusedSections,
+    },
+    runCone(tests, {env}) {
+      ranTests.push(...tests);
+      writeMockSections(env[executionReportMod.EXECUTION_SECTIONS_ENV], checkout, tests);
+      return 0;
+    },
+    writeScope(scope) {
+      writtenScope = scope;
+    },
+  });
+  assert.equal(status, 0);
+  assert.deepEqual(ranTests, [c1], 'f1 already proved by focused-contracts must not re-run');
+  const scopePaths = new Set((writtenScope?.plan?.tests || []).map((entry) => entry.path));
+  assert.ok(scopePaths.has(f1) && scopePaths.has(f2) && scopePaths.has(c1),
+    'proof-scope.json must union admitted focused-contracts files so local-corpus does not repeat them');
+  const composed = JSON.parse(fs.readFileSync(
+    path.join(scratch, 'test-output/reports/execution-report.json'), UTF8));
+  assert.deepEqual(executionReportProblems(composed, {
+    sha: checkout.head,
+    tree: checkout.tree,
+    requiredFiles: [f1, f2, c1],
+  }).problems, []);
+
+  // Filtered focused-contracts invocation must NOT be coalesced.
+  const filteredSections = path.join(scratch, 'filtered-sections.ndjson');
+  writeMockSections(filteredSections, checkout, [f1], ['--test-name-pattern=only-one']);
+  const ranWithFilter = [];
+  const filterStatus = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    reportRoot: scratch,
+    head: () => checkout.head,
+    checkout,
+    range: {base: checkout.head, source: RANGE_SOURCE.ENVIRONMENT},
+    env: {
+      ...process.env,
+      LAGRANGE_CHECK_BASE: checkout.head,
+      [ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV]: filteredSections,
+    },
+    runCone(tests, {env}) {
+      ranWithFilter.push(...tests);
+      writeMockSections(env[executionReportMod.EXECUTION_SECTIONS_ENV], checkout, tests);
+      return 0;
+    },
+    writeScope() {},
+  });
+  assert.equal(filterStatus, 0);
+  assert.deepEqual(ranWithFilter, [f1, c1],
+    'filtered run must never satisfy full-file proof coalescing');
+
+  // Dirty checkout must refuse coalescing.
+  const ranDirty = [];
+  runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    reportRoot: scratch,
+    head: () => checkout.head,
+    checkout: {...checkout, clean: false},
+    range: {base: checkout.head, source: RANGE_SOURCE.ENVIRONMENT},
+    env: {
+      ...process.env,
+      LAGRANGE_CHECK_BASE: checkout.head,
+      [ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV]: focusedSections,
+    },
+    runCone(tests, {env}) {
+      ranDirty.push(...tests);
+      writeMockSections(env[executionReportMod.EXECUTION_SECTIONS_ENV], checkout, tests);
+      return 0;
+    },
+    writeScope() {},
+  });
+  assert.deepEqual(ranDirty, [f1, c1], 'dirty checkout must refuse within-plan coalescing');
+
+  // External / cross-worktree LAGRANGE_MANIFEST_SECTIONS_FILE outside reportRoot must be refused.
+  const externalDir = fs.mkdtempSync(path.join(os.tmpdir(), 'external-sections-'));
+  t.after(() => fs.rmSync(externalDir, {recursive: true, force: true}));
+  const externalSections = path.join(externalDir, 'focused-sections.ndjson');
+  writeMockSections(externalSections, checkout, [f1, f2]);
+  const ranExternal = [];
+  runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    reportRoot: scratch,
+    head: () => checkout.head,
+    checkout,
+    range: {base: checkout.head, source: RANGE_SOURCE.ENVIRONMENT},
+    env: {
+      ...process.env,
+      LAGRANGE_CHECK_BASE: checkout.head,
+      [ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV]: externalSections,
+    },
+    runCone(tests, {env}) {
+      ranExternal.push(...tests);
+      writeMockSections(env[executionReportMod.EXECUTION_SECTIONS_ENV], checkout, tests);
+      return 0;
+    },
+    writeScope() {},
+  });
+  assert.deepEqual(ranExternal, [f1, c1],
+    'manifest sections outside reportRoot must be refused to prevent cross-worktree leakage');
+
+  // Unresolved prior failure at the same SHA must fail closed (exit 1, no proof-scope written).
+  const priorDir = path.join(scratch, 'prior-failed-continuation');
+  const attemptDir = path.join(priorDir, 'attempts', 'attempt-1');
+  fs.mkdirSync(attemptDir, {recursive: true});
+  const envForPrior = {
+    ...process.env,
+    LAGRANGE_CHECK_BASE: checkout.head,
+    [ACCEPTANCE_PROOF.CONTINUATION_DIR_ENV]: priorDir,
+    [ACCEPTANCE_PROOF.PUBLICATION_REPO_ROOT_ENV]: process.cwd(),
+  };
+  const priorEnvelope = describeExecutionEnvelope({
+    root: process.cwd(),
+    base: checkout.head,
+    rangeSource: RANGE_SOURCE.ENVIRONMENT,
+    env: envForPrior,
+    repoRoot: process.cwd(),
+    producer: ACCEPTANCE_PROOF.PRODUCER_PUBLISH,
+  });
+  fs.writeFileSync(path.join(attemptDir, 'envelope.json'), JSON.stringify({
+    attemptId: 'attempt-1',
+    candidate: checkout,
+    envelope: priorEnvelope,
+  }));
+  fs.writeFileSync(path.join(attemptDir, 'execution-report.json'), JSON.stringify(
+    buildExecutionReport({
+      candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
+      producer: {kind: 'push-gate', id: 'attempt-1'},
+      commands: [{label: 'cone', argv: ['node'], exitStatus: 1}],
+      planned: [f1, c1],
+      runs: [{
+        runId: 'prior-fail-c1',
+        complete: true,
+        checkout,
+        argv: ['scripts/run-test-files.js', c1],
+        planned: [c1],
+        results: [{file: c1, ok: false, assertions: 1,
+          attempts: [{attempt: 1, ok: false, assertions: 1, reasons: ['failed']}]}],
+        exitStatus: 1,
+      }],
+    }),
+  ));
+  let scopeWrittenAfterPriorFail = false;
+  const statusAfterPriorFail = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    reportRoot: scratch,
+    head: () => checkout.head,
+    checkout,
+    range: {base: checkout.head, source: RANGE_SOURCE.ENVIRONMENT},
+    env: envForPrior,
+    runCone(tests, {env}) {
+      writeMockSections(env[executionReportMod.EXECUTION_SECTIONS_ENV], checkout, tests);
+      return 0;
+    },
+    writeScope() {
+      scopeWrittenAfterPriorFail = true;
+    },
+  });
+  assert.equal(statusAfterPriorFail, 1,
+    'unresolved prior failure at the same SHA must keep runDecision failing closed');
+  assert.equal(scopeWrittenAfterPriorFail, false,
+    'proof-scope.json must not be written when prior unresolved failure is preserved');
+});
+
+test('continuation refuses reuse on changed candidate sha, tree, base, worktree range, env vector, lockfile, dataset, or cross-worktree custody', () => {
+  assert.equal(typeof describeExecutionEnvelope, 'function');
+  assert.equal(typeof executionReportMod.executionEnvelopeProblems, 'function');
+  assert.equal(typeof executionReportMod.extractContinuationTestEvidence, 'function');
+  const baseSha = 'a'.repeat(40);
+  const headSha = 'b'.repeat(40);
+  const treeSha = 'c'.repeat(40);
+  const env = {...process.env, LAGRANGE_CHECK_BASE: baseSha};
+  const current = describeExecutionEnvelope({
+    root: process.cwd(),
+    base: baseSha,
+    rangeSource: RANGE_SOURCE.ENVIRONMENT,
+    env,
+    manifestSha256: '1'.repeat(64),
+    repoRoot: process.cwd(),
+    producer: 'publish-head',
+  });
+  assert.deepEqual(executionReportMod.executionEnvelopeProblems(current, current, {
+    authorizedProducers: ['publish-head'],
+  }), []);
+  // Identical worktree-only envelopes must still be refused by REASON_WORKTREE_RANGE.
+  const worktreeEnv = {...current, rangeSource: RANGE_SOURCE.WORKTREE};
+  const worktreeProblems = executionReportMod.executionEnvelopeProblems(
+    worktreeEnv, worktreeEnv, {authorizedProducers: ['publish-head']});
+  assert.ok(worktreeProblems.includes(ACCEPTANCE_PROOF.REASON_WORKTREE_RANGE),
+    `expected ${ACCEPTANCE_PROOF.REASON_WORKTREE_RANGE} among ${JSON.stringify(worktreeProblems)}`);
+  const mutations = [
+    ['changed-base', {...current, base: 'd'.repeat(40)}],
+    ['worktree-range', {...current, rangeSource: RANGE_SOURCE.WORKTREE}],
+    ['changed-manifest', {...current, manifestSha256: '2'.repeat(64)}],
+    ['cross-worktree', {...current, repoRoot: '/tmp/other-worktree'}],
+    ['unauthorized-producer', {...current, producer: 'unknown-producer'}],
+    ['changed-lockfile', {...current, lockfileDigest: '3'.repeat(64)}],
+    ['changed-dataset', {...current, datasetDigest: '4'.repeat(64)}],
+    ['changed-machine-factor', {...current, envVector: {...current.envVector, LAGRANGE_TEST_MACHINE_FACTOR: '9'}}],
+    ['changed-tap-timeout', {...current, envVector: {...current.envVector, TAP_TIMEOUT: '1234'}}],
+    ['changed-retry-policy', {...current, envVector: {...current.envVector, LAGRANGE_RETRY_FAILED_ONCE: '1'}}],
+    ['changed-full-corpus', {...current, envVector: {...current.envVector, LAGRANGE_PUSH_FULL_CORPUS: '1'}}],
+    ['changed-ci-domain', {...current, envVector: {...current.envVector, CI: 'true'}}],
+  ];
+  for (const [label, mutatedEnv] of mutations) {
+    const problems = executionReportMod.executionEnvelopeProblems(mutatedEnv, current, {
+      authorizedProducers: ['publish-head'],
+    });
+    assert.ok(problems.length > 0, `expected refusal for ${label}`);
+  }
+  const cleanRun = {
+    runId: 'run-clean-1',
+    complete: true,
+    checkout: {head: headSha, tree: treeSha, clean: true},
+    argv: ['scripts/run-test-files.js', 'test/a.test.js'],
+    planned: ['test/a.test.js'],
+    results: [{file: 'test/a.test.js', ok: true, assertions: 2,
+      attempts: [{attempt: 1, ok: true, assertions: 2, reasons: []}]}],
+    exitStatus: 0,
+  };
+  const badReports = [
+    ['changed-sha', {candidate: {sha: 'e'.repeat(40), tree: treeSha, clean: true}, runs: [cleanRun]}],
+    ['changed-tree', {candidate: {sha: headSha, tree: 'f'.repeat(40), clean: true}, runs: [cleanRun]}],
+    ['dirty-candidate', {candidate: {sha: headSha, tree: treeSha, clean: false}, runs: [cleanRun]}],
+    ['malformed', null],
+  ];
+  for (const [label, badReport] of badReports) {
+    const extracted = executionReportMod.extractContinuationTestEvidence(
+      [{report: badReport, envelope: current}],
+      {sha: headSha, tree: treeSha, envelope: current, planned: ['test/a.test.js'],
+        authorizedProducers: ['publish-head']},
+    );
+    assert.equal(extracted.coveredFiles.size, 0, `expected 0 covered files for ${label}`);
+    assert.ok(extracted.refusedReasons.length > 0, `expected refusal reason for ${label}`);
+  }
 });

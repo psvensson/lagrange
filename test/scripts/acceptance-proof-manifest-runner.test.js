@@ -4,11 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import * as manifestRunner from '../../scripts/checks/acceptance-proof-manifest-runner.js';
 import {
   ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
   runAcceptanceManifest,
   validateAcceptanceManifest,
 } from '../../scripts/checks/acceptance-proof-manifest-runner.js';
+import {RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
+import {
+  SECTION_KIND, appendExecutionSection, describeCheckout,
+} from '../../scripts/test-execution-report.js';
+import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {
   renderRunSummary,
   runProjectHardeningAcceptance,
@@ -529,5 +536,214 @@ describe('failing-file run summary completeness', () => {
     assert.deepEqual(named, ['test/b1/red.test.js'], summary);
     assert.doesNotMatch(summaryOfFailedOutput('src/a.js: 1 lint problem\n').summary,
       /failing test files/u);
+  });
+});
+
+function initCleanContinuationRepo(manifestData) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acceptance-continuation-'));
+  const env = gitProcessEnvironment();
+  const git = (...args) => {
+    const res = spawnGit(args, {cwd: root, encoding: 'utf8', env});
+    if (res.status !== 0) throw new Error(res.stderr || res.stdout);
+    return res.stdout.trim();
+  };
+  git('init', '--quiet');
+  git('config', 'user.email', 'continuation@example.invalid');
+  git('config', 'user.name', 'Continuation Fixture');
+  fs.writeFileSync(path.join(root, 'package-lock.json'), '{"name":"fixture","lockfileVersion":3}\n');
+  fs.writeFileSync(path.join(root, 'proof-manifest.json'), JSON.stringify(manifestData, null, 2));
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(root, 'subject.txt'), 'candidate\n');
+  git('add', 'subject.txt');
+  git('commit', '--quiet', '-m', 'candidate');
+  const head = git('rev-parse', 'HEAD');
+  return {root, base, head, manifestPath: 'proof-manifest.json'};
+}
+
+describe('exact-candidate manifest continuation', () => {
+  it('exact-candidate continuation reuses validated prior passing commands and artifacts while running outstanding commands fresh', () => {
+    assert.equal(typeof manifestRunner.retainPublicationDiagnostics, 'function',
+      'retainPublicationDiagnostics must be exported by acceptance-proof-manifest-runner');
+    const data = manifest([
+      command('cmd-a'),
+      command('cmd-b'),
+      command('cmd-c'),
+    ]);
+    const repo = initCleanContinuationRepo(data);
+    try {
+      const env = {...process.env, LAGRANGE_CHECK_BASE: repo.base};
+      const attempt1Executed = [];
+      const first = runAcceptanceManifest({
+        root: repo.root,
+        manifestPath: repo.manifestPath,
+        base: repo.base,
+        rangeSource: RANGE_SOURCE.ENVIRONMENT,
+        repoRoot: repo.root,
+        env,
+        execute(cmd) {
+          attempt1Executed.push(cmd.id);
+          return cmd.id === 'cmd-c' ?
+            {status: 1, signal: null, stdout: 'boom\n', stderr: '', error: null} :
+            successfulExecution();
+        },
+      });
+      assert.equal(first.passed, false);
+      assert.deepEqual(attempt1Executed, ['cmd-a', 'cmd-b', 'cmd-c']);
+      const reportFile = path.join(repo.root, 'test-output/acceptance/test-acceptance-manifest.report.json');
+      fs.mkdirSync(path.dirname(reportFile), {recursive: true});
+      fs.writeFileSync(reportFile, JSON.stringify(first, null, 2));
+      manifestRunner.retainPublicationDiagnostics(repo.root, repo.root, repo.head, {
+        base: repo.base,
+        rangeSource: RANGE_SOURCE.ENVIRONMENT,
+        env,
+        manifestPath: repo.manifestPath,
+      });
+
+      const continuationDir = path.join(repo.root, 'test-output/push-gate', repo.head);
+      const attempt2Executed = [];
+      const second = runAcceptanceManifest({
+        root: repo.root,
+        manifestPath: repo.manifestPath,
+        continuationDir,
+        base: repo.base,
+        rangeSource: RANGE_SOURCE.ENVIRONMENT,
+        repoRoot: repo.root,
+        env,
+        execute(cmd) {
+          attempt2Executed.push(cmd.id);
+          return successfulExecution();
+        },
+      });
+      assert.equal(second.passed, true);
+      assert.deepEqual(attempt2Executed, ['cmd-c'],
+        'validated cmd-a and cmd-b must be reused while cmd-c runs fresh');
+      assert.equal(second.commands[0].reused, true);
+      assert.equal(second.commands[1].reused, true);
+      assert.equal(second.commands[2].reused, undefined);
+      assert.ok(second.commands[0].reusedFrom?.attemptId, 'reused command must cite attemptId');
+      assert.equal(second.summary.reused, 2);
+
+      // Tampering with a retained artifact refuses reuse of that command.
+      const attemptsDir = path.join(continuationDir, 'attempts');
+      const attemptId = fs.readdirSync(attemptsDir).sort().at(-1);
+      fs.writeFileSync(path.join(attemptsDir, attemptId, 'artifacts', 'cmd-a.json'), 'tampered');
+      const attempt3Executed = [];
+      const third = runAcceptanceManifest({
+        root: repo.root,
+        manifestPath: repo.manifestPath,
+        continuationDir,
+        base: repo.base,
+        rangeSource: RANGE_SOURCE.ENVIRONMENT,
+        repoRoot: repo.root,
+        env,
+        execute(cmd) {
+          attempt3Executed.push(cmd.id);
+          return successfulExecution();
+        },
+      });
+      assert.equal(third.passed, true);
+      assert.deepEqual(attempt3Executed, ['cmd-a', 'cmd-c'],
+        'tampered retained artifact must fail SHA-256 verification and re-execute cmd-a');
+
+      // Monotonic failure tracking: a command that failed in Attempt 1 and passed in Attempt 2
+      // must NOT be reused on Attempt 3.
+      const monoRepo = initCleanContinuationRepo(manifest([command('cmd-a'), command('cmd-b')]));
+      try {
+        const monoEnv = {...process.env, LAGRANGE_CHECK_BASE: monoRepo.base};
+        const monoReportFile = path.join(
+          monoRepo.root, 'test-output/acceptance/test-acceptance-manifest.report.json');
+        fs.mkdirSync(path.dirname(monoReportFile), {recursive: true});
+        const r1 = runAcceptanceManifest({
+          root: monoRepo.root, manifestPath: monoRepo.manifestPath, base: monoRepo.base,
+          rangeSource: RANGE_SOURCE.ENVIRONMENT, repoRoot: monoRepo.root, env: monoEnv,
+          execute: () => ({status: 1, signal: null, stdout: 'fail\n', stderr: '', error: null}),
+        });
+        fs.writeFileSync(monoReportFile, JSON.stringify(r1, null, 2));
+        manifestRunner.retainPublicationDiagnostics(monoRepo.root, monoRepo.root, monoRepo.head,
+          {base: monoRepo.base, rangeSource: RANGE_SOURCE.ENVIRONMENT, env: monoEnv});
+        const r2 = runAcceptanceManifest({
+          root: monoRepo.root, manifestPath: monoRepo.manifestPath, base: monoRepo.base,
+          rangeSource: RANGE_SOURCE.ENVIRONMENT, repoRoot: monoRepo.root, env: monoEnv,
+          execute: (cmd) => (cmd.id === 'cmd-a' ? successfulExecution() :
+            {status: 1, signal: null, stdout: 'fail-b\n', stderr: '', error: null}),
+        });
+        fs.writeFileSync(monoReportFile, JSON.stringify(r2, null, 2));
+        manifestRunner.retainPublicationDiagnostics(monoRepo.root, monoRepo.root, monoRepo.head,
+          {base: monoRepo.base, rangeSource: RANGE_SOURCE.ENVIRONMENT, env: monoEnv});
+        const a3Ran = [];
+        runAcceptanceManifest({
+          root: monoRepo.root, manifestPath: monoRepo.manifestPath,
+          continuationDir: path.join(monoRepo.root, 'test-output/push-gate', monoRepo.head),
+          base: monoRepo.base, rangeSource: RANGE_SOURCE.ENVIRONMENT,
+          repoRoot: monoRepo.root, env: monoEnv,
+          execute: (cmd) => {
+            a3Ran.push(cmd.id);
+            return successfulExecution();
+          },
+        });
+        assert.deepEqual(a3Ran, ['cmd-a', 'cmd-b'],
+          'prior failure of cmd-a in Attempt 1 must permanently forbid reusing cmd-a at this SHA');
+      } finally {
+        fs.rmSync(monoRepo.root, {recursive: true, force: true});
+      }
+
+      // Retry-qualified focused-contracts must NOT be reused even when status === PASS.
+      const focusedManifest = manifest([
+        command('focused-contracts', {
+          argv: ['scripts/run-test-files.js', '--jobs=1', 'test/a.test.js'],
+        }),
+        command('cmd-tail'),
+      ]);
+      const focusedRepo = initCleanContinuationRepo(focusedManifest);
+      try {
+        const fEnv = {...process.env, LAGRANGE_CHECK_BASE: focusedRepo.base};
+        const fCheckout = describeCheckout(focusedRepo.root);
+        const fReport = runAcceptanceManifest({
+          root: focusedRepo.root, manifestPath: focusedRepo.manifestPath, base: focusedRepo.base,
+          rangeSource: RANGE_SOURCE.ENVIRONMENT, repoRoot: focusedRepo.root, env: fEnv,
+          execute: (cmd) => {
+            if (cmd.id === 'focused-contracts') {
+              const sec = path.join(focusedRepo.root, 'test-output/reports/manifest-execution-sections.ndjson');
+              appendExecutionSection(sec, {kind: SECTION_KIND.START, runId: 'retried-1',
+                checkout: fCheckout, argv: cmd.argv, planned: ['test/a.test.js']});
+              appendExecutionSection(sec, {kind: SECTION_KIND.END, runId: 'retried-1',
+                exitStatus: 0, results: [{file: 'test/a.test.js', ok: true, assertions: 2,
+                  attempts: [
+                    {attempt: 1, ok: false, assertions: 0, reasons: ['flake']},
+                    {attempt: 2, ok: true, assertions: 2, reasons: []},
+                  ]}]});
+              return successfulExecution();
+            }
+            return {status: 1, signal: null, stdout: 'tail-fail\n', stderr: '', error: null};
+          },
+        });
+        const fReportFile = path.join(
+          focusedRepo.root, 'test-output/acceptance/test-acceptance-manifest.report.json');
+        fs.mkdirSync(path.dirname(fReportFile), {recursive: true});
+        fs.writeFileSync(fReportFile, JSON.stringify(fReport, null, 2));
+        manifestRunner.retainPublicationDiagnostics(
+          focusedRepo.root, focusedRepo.root, focusedRepo.head,
+          {base: focusedRepo.base, rangeSource: RANGE_SOURCE.ENVIRONMENT, env: fEnv});
+        const fAttempt2 = [];
+        runAcceptanceManifest({
+          root: focusedRepo.root, manifestPath: focusedRepo.manifestPath,
+          continuationDir: path.join(focusedRepo.root, 'test-output/push-gate', focusedRepo.head),
+          base: focusedRepo.base, rangeSource: RANGE_SOURCE.ENVIRONMENT,
+          repoRoot: focusedRepo.root, env: fEnv,
+          execute: (cmd) => {
+            fAttempt2.push(cmd.id);
+            return successfulExecution();
+          },
+        });
+        assert.deepEqual(fAttempt2, ['focused-contracts', 'cmd-tail'],
+          'retry-qualified focused-contracts must not be reused as a clean PASS');
+      } finally {
+        fs.rmSync(focusedRepo.root, {recursive: true, force: true});
+      }
+    } finally {
+      fs.rmSync(repo.root, {recursive: true, force: true});
+    }
   });
 });

@@ -29,6 +29,10 @@ import {
   startRemoteShard,
 } from '../../scripts/lab/probe.js';
 import {
+  OUTCOME, PROOF, recordProof, resolveProof,
+} from '../../scripts/proof-authority.js';
+import {corpusNeeded} from '../../scripts/checks/canary-corpus-needed.js';
+import {
   EXECUTION_PROBLEM,
   EXECUTION_SECTIONS_ENV,
   SECTION_KIND,
@@ -327,4 +331,135 @@ test('runLabTest resolves relative LAGRANGE_EXECUTION_REPORT against root and st
     runs,
   });
   assert.deepEqual(executionReportProblems(report, {sha, tree}).problems, []);
+});
+
+test('distributed placed shards relay sections under relative report path, requeue dropped-relay files, and pass corpus-full-v1 authority plus canary parity', async (t) => {
+  const {scratch, controller, env, machine, sha, tree, basis} = createRelayFixture(t);
+  const relativeSectionsPath = 'test-output/reports/placed-relative-sections.ndjson';
+  const expectedSectionsFile = openExecutionSections(path.join(controller, relativeSectionsPath));
+  const placedEnv = {...env, [EXECUTION_SECTIONS_ENV]: relativeSectionsPath};
+
+  // 1. Relative LAGRANGE_EXECUTION_REPORT in runPlacedTestFiles resolves against deps.root,
+  //    AND a dropped-relay shard that only printed stdout "ok <file>" requeues that file.
+  const secondFile = 'test/address/address-dropped-relay.test.js';
+  const checkout = {head: sha, tree, clean: true};
+  const fallbackRan = [];
+  const relayedLine = (section) => `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(section)}`;
+  const validStart = relayedLine({
+    kind: SECTION_KIND.START,
+    runId: 'remote-ok-1',
+    checkout,
+    argv: ['scripts/run-test-files.js', REMOTE_PASS_TEST],
+    planned: [REMOTE_PASS_TEST],
+  });
+  const validEnd = relayedLine({
+    kind: SECTION_KIND.END,
+    runId: 'remote-ok-1',
+    exitStatus: 0,
+    results: [{file: REMOTE_PASS_TEST, ok: true, assertions: 4,
+      attempts: [{attempt: 1, ok: true, assertions: 4, reasons: []}]}],
+  });
+  let remoteCall = 0;
+  const status = await runPlacedTestFiles([REMOTE_PASS_TEST, secondFile], {
+    root: controller,
+    env: placedEnv,
+    write: () => {},
+    planCosts: (files) => files.map((file) => ({
+      file, ms: PLACEMENT_MIN_PLAN_MS, jobs: 1, lane: 'ordinary',
+    })),
+    runLocal: (files) => {
+      fallbackRan.push(...files);
+      const localRunId = 'controller-fallback-1';
+      relayExecutionReportLines([
+        relayedLine({
+          kind: SECTION_KIND.START, runId: localRunId, checkout,
+          argv: ['scripts/run-test-files.js', ...files], planned: [...files],
+        }),
+        relayedLine({
+          kind: SECTION_KIND.END, runId: localRunId, exitStatus: 0,
+          results: files.map((file) => ({
+            file, ok: true, assertions: 2,
+            attempts: [{attempt: 1, ok: true, assertions: 2, reasons: []}],
+          })),
+        }),
+      ], expectedSectionsFile);
+      return 0;
+    },
+    lastGreen: () => true,
+    commitAt: () => sha,
+    checkBase: () => basis,
+    discover: async () => ({
+      machines: [machine, {...machine, name: 'worker-b', gapsKey: 'worker-b'}],
+      record: async () => {},
+    }),
+    controllerHeadroom: () => ({fit: false, reason: 'force-remote'}),
+    runRemote: (shard) => {
+      remoteCall += 1;
+      const isDropped = shard.files.includes(secondFile) && !shard.files.includes(REMOTE_PASS_TEST);
+      const log = isDropped ?
+        `ok ${secondFile} (1 assertions, 5ms)\n` :
+        (shard.files.includes(secondFile) ?
+          `ok ${REMOTE_PASS_TEST} (4 assertions, 5ms)\nok ${secondFile} (1 assertions, 5ms)\n${validStart}\n${validEnd}\n` :
+          `ok ${REMOTE_PASS_TEST} (4 assertions, 5ms)\n${validStart}\n${validEnd}\n`);
+      return {
+        machine: shard.machine,
+        abort: () => {},
+        done: Promise.resolve({status: isDropped ? 143 : 0, log, errors: '', reason: null}),
+      };
+    },
+  });
+
+  assert.equal(status, 0);
+  assert.ok(remoteCall >= 1);
+  assert.deepEqual(fallbackRan, [secondFile],
+    'file whose remote shard printed ok on stdout without complete relayed sections must re-run on controller');
+  const runs = readExecutionRuns(expectedSectionsFile);
+  assert.equal(runs.length, 2,
+    'relative LAGRANGE_EXECUTION_REPORT must resolve against deps.root and hold both remote + fallback runs');
+
+  // 2. End-to-end authority + canary parity on a compact bare remote fixture.
+  const parityRepo = path.join(scratch, 'parity-repo');
+  const bareRemote = path.join(scratch, 'origin.git');
+  fs.mkdirSync(parityRepo, {recursive: true});
+  git(scratch, 'init', '--bare', '--quiet', bareRemote);
+  git(parityRepo, 'init', '--quiet');
+  git(parityRepo, 'config', 'user.email', 'relay-parity@example.invalid');
+  git(parityRepo, 'config', 'user.name', 'Relay Parity');
+  fs.writeFileSync(path.join(parityRepo, 'subject.txt'), 'parity\n');
+  git(parityRepo, 'add', 'subject.txt');
+  git(parityRepo, 'commit', '--quiet', '-m', 'parity commit');
+  git(parityRepo, 'remote', 'add', 'origin', bareRemote);
+  git(parityRepo, 'push', '--quiet', 'origin', 'HEAD:main');
+  const paritySha = git(parityRepo, 'rev-parse', 'HEAD');
+  const parityTree = git(parityRepo, 'rev-parse', `${paritySha}^{tree}`);
+  const parityRuns = runs.map((run) => ({
+    ...run,
+    checkout: {head: paritySha, tree: parityTree, clean: true},
+  }));
+  const report = buildExecutionReport({
+    candidate: {sha: paritySha, tree: parityTree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'distributed-parity'},
+    commands: [{label: 'full-corpus', argv: ['node'], exitStatus: 0}],
+    planned: [REMOTE_PASS_TEST, secondFile],
+    runs: parityRuns,
+  });
+  const recorded = recordProof({
+    proofId: PROOF.CORPUS_FULL,
+    sha: paritySha,
+    cwd: parityRepo,
+    report,
+    completedAt: '2026-12-03T03:00:00.000Z',
+    now: Date.parse('2026-12-03T03:00:00.000Z'),
+    producer: {kind: 'push-gate', id: 'distributed-parity'},
+    subjectFiles: [REMOTE_PASS_TEST, secondFile],
+  });
+  assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
+  const resolved = resolveProof({proofId: PROOF.CORPUS_FULL, sha: paritySha, cwd: parityRepo});
+  assert.equal(resolved.outcome, OUTCOME.PROVEN);
+  const decision = corpusNeeded({
+    sha: paritySha,
+    resolve: ({sha: lookupSha}) => resolveProof(
+      {proofId: PROOF.CORPUS_FULL, sha: lookupSha, cwd: parityRepo}).outcome === OUTCOME.PROVEN,
+  });
+  assert.equal(decision.needed, false, 'canary must see needed=false once distributed corpus-full-v1 is recorded');
 });

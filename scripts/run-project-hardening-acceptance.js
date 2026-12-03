@@ -121,6 +121,11 @@ export function runProjectHardeningAcceptance(options = {}) {
     root,
     manifestPath: options.manifestPath || DEFAULT_ACCEPTANCE_MANIFEST,
     execute: options.execute,
+    continuationDir: options.continuationDir,
+    base: options.base,
+    rangeSource: options.rangeSource,
+    repoRoot: options.repoRoot,
+    env: options.env,
   });
   const receiptPath = writeAcceptanceReport(
     root,

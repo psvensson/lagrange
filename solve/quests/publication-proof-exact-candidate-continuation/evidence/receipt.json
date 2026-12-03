@@ -1,0 +1,57 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "publication-proof-exact-candidate-continuation",
+  "status": "pass",
+  "testFileDigests": {
+    "test/scripts/acceptance-proof-manifest-runner.test.js": "9a80b8956f20435f106265e9e652c885c8cb765f3e30d88cebdf72aabc531e7c",
+    "test/scripts/push-gate-change-proof.test.js": "da90a1fe65a886ae480b49d19f1e2e4e28a6448357accd92067baec1c1bfed30",
+    "test/scripts/proof-receipt-execution-report.test.js": "818dad5a69dd2a5a34dffabba8edfde28a624df81edd39c2aa1642e3e4a71a01",
+    "test/scripts/lab-placement-execution-report-relay.test.js": "dd46162566770bdb360057ca37697d4613ab8fca30fa172f6eef127e5530fe9a",
+    "test/scripts/local-corpus.test.js": "8810d30c889d62da563ec8031a6e89e01b163573a4643d799c77e83cadfb172c"
+  },
+  "generatedAt": "2026-12-03T04:14:45.862Z",
+  "receipts": [
+    {
+      "id": "exact-candidate-completed-obligation-reuse",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test --test-reporter=tap --test-name-pattern=\"^exact-candidate continuation reuses validated prior passing commands and artifacts while running outstanding commands fresh$\" test/scripts/acceptance-proof-manifest-runner.test.js",
+      "detail": "Validated prior passing manifest commands and SHA-256 verified artifacts reuse while tampered, monotonically failed, and retry-qualified focused-contracts commands run fresh",
+      "testFile": "test/scripts/acceptance-proof-manifest-runner.test.js"
+    },
+    {
+      "id": "union-of-duplicate-test-selections",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test --test-reporter=tap --test-name-pattern=\"^within-plan coalescing unions focused-contracts sections with change-proof without duplicate test runs and refuses mismatched filter or env$\" test/scripts/push-gate-change-proof.test.js",
+      "detail": "Focused-contracts sections union cleanly into change-proof and proof-scope without duplicate execution while filtered, dirty, cross-worktree, and unresolved-prior-failure runs fail closed",
+      "testFile": "test/scripts/push-gate-change-proof.test.js"
+    },
+    {
+      "id": "failed-truncated-and-retry-preservation",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test --test-reporter=tap --test-name-pattern=\"^continuation preserves failed, truncated, and retried attempts so a later pass never erases a prior failure at the same candidate$\" test/scripts/proof-receipt-execution-report.test.js",
+      "detail": "Prior failures and retried passes stay preserved, duplicate runIds deduplicate idempotently while conflicting runIds invalidate files, and clean interrupted batches pass corpus-full-v1",
+      "testFile": "test/scripts/proof-receipt-execution-report.test.js"
+    },
+    {
+      "id": "changed-candidate-and-environment-refusal",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test --test-reporter=tap --test-name-pattern=\"^continuation refuses reuse on changed candidate sha, tree, base, worktree range, env vector, lockfile, dataset, or cross-worktree custody$\" test/scripts/push-gate-change-proof.test.js",
+      "detail": "Strict execution envelope and canonical RANGE_SOURCE validation refuse every candidate, base, worktree-only, env, dependency, dataset, and custody mutation",
+      "testFile": "test/scripts/push-gate-change-proof.test.js"
+    },
+    {
+      "id": "actual-publication-report-and-consumer-parity",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test --test-reporter=tap --test-name-pattern=\"^distributed placed shards relay sections under relative report path, requeue dropped-relay files, and pass corpus-full-v1 authority plus canary parity$\" test/scripts/lab-placement-execution-report-relay.test.js",
+      "detail": "Placed remote shards resolve relative LAGRANGE_EXECUTION_REPORT against root, requeue dropped-relay files, and pass corpus-full-v1 and canary checks",
+      "testFile": "test/scripts/lab-placement-execution-report-relay.test.js"
+    },
+    {
+      "id": "measured-retry-savings-and-independent-review",
+      "passed": true,
+      "command": "/home/peter/.nvm/versions/node/v22.23.2/bin/node --test --test-reporter=tap --test-name-pattern=\"^two-attempt exact-candidate publication retry reuses completed obligations, unions focused-contracts into local-corpus plan, and measures reduced invocations$\" test/scripts/local-corpus.test.js",
+      "detail": "Two-attempt exact-HEAD publication retry under LAGRANGE_RETRY_FAILED_ONCE=1 reduces manifest command invocations 3 -> 1 (-67%) and omits unioned focused-contracts from local-corpus",
+      "testFile": "test/scripts/local-corpus.test.js"
+    }
+  ]
+}

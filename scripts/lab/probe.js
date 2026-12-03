@@ -19,8 +19,8 @@ import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../run-test-f
 import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
   executionReportOption, isRelayedMetadataLine, relayExecutionReportLines,
-  relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
-  from './placement-execution-report-relay.js';
+  relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines,
+  settleRelayedShardVerdicts} from './placement-execution-report-relay.js';
 import {capture, killGroup, run} from './process.js';
 import {loadState, saveState} from './state.js';
 
@@ -1700,7 +1700,7 @@ export async function runPlacedTestFiles(files, deps) {
   }
   reportPlacement({files, shards, headroom, aloneMs, write});
   // Every lab shard is on its way before the controller's own files start.
-  const executionReportFile = executionReportFileOf(env);
+  const executionReportFile = executionReportFileOf(env, deps.root);
   const context = {deps, sha, forward: forwardedPolicy(env, checkBase), costs, write,
     executionReportFile, machines: fleet.machines,
     tried: new Set(remote.map((shard) => shard.machine.name)), runs: [], leftover: []};
@@ -1796,9 +1796,8 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
   settled.forEach(({shard, outcome}) => {
     relayShardLines(shard, outcome, write);
     relayOutcomeExecutionReport(outcome, executionReportFile);
-    // Its files not proved there are placed once more, on the controller:
-    // never retried on the machine within this run.
-    const {red, fallback: back} = shardVerdicts(shard, outcome);
+    const {red, fallback: back} = settleRelayedShardVerdicts(
+      shard, outcome, shardVerdicts(shard, outcome), executionReportFile);
     if (back.length > 0) {
       write(`${PLACEMENT_TEXT.PREFIX}${shard.machine.name}: ${back.length}` +
         `${PLACEMENT_TEXT.UNREPORTED}${outcome.reason || `exit ${outcome.status}`}`);
@@ -2505,7 +2504,7 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
 export function placementDeps({root, failFast = false, env = process.env,
   planCosts, runLocal, lastGreen}) {
   return {
-    failFast, env, planCosts, runLocal, lastGreen,
+    root, failFast, env, planCosts, runLocal, lastGreen,
     runLocalChild: (files) => runClassifiedChild(root, files, env),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),

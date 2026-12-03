@@ -24,6 +24,7 @@ import {PROOF_MODE} from '../../scripts/checks/change-selection-constants.js';
 import {planTestPaths, writeProofScope} from '../../scripts/select-change-tests.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import * as manifestRunner from '../../scripts/checks/acceptance-proof-manifest-runner.js';
 import {
   SECTION_KIND, appendExecutionSection, executionReportProblems, fileResultRecord,
 } from '../../scripts/test-execution-report.js';
@@ -575,4 +576,113 @@ test('a process whose command line cannot be read is never taken for a local cor
   writeState(stateDir, {sha: '5'.repeat(40), state: 'running', pid: zombie, startedAt: 0});
   reconcileLocalCorpus(stateDir);
   assert.equal(stateOf(stateDir, '5'.repeat(40)).state, 'lost');
+});
+
+test('two-attempt exact-candidate publication retry reuses completed obligations, unions focused-contracts into local-corpus plan, and measures reduced invocations', (t) => {
+  assert.equal(typeof manifestRunner.retainPublicationDiagnostics, 'function');
+  const dir = scratch(t, 'publish-retry-savings-');
+  const root = path.join(dir, 'repo');
+  const remote = path.join(dir, 'remote.git');
+  const env = gitProcessEnvironment();
+  const git = (cwd, ...args) => {
+    const res = spawnGit(args, {cwd, encoding: 'utf8', env});
+    if (res.status !== 0) throw new Error(res.stderr || res.stdout);
+    return res.stdout.trim();
+  };
+  fs.mkdirSync(root, {recursive: true});
+  git(dir, 'init', '--bare', '--quiet', remote);
+  git(root, 'init', '--quiet');
+  git(root, 'config', 'user.email', 'retry@example.invalid');
+  git(root, 'config', 'user.name', 'Retry Fixture');
+  git(root, 'remote', 'add', 'origin', remote);
+  fs.writeFileSync(path.join(root, '.gitignore'), 'test-output/\nnode_modules/\ndata/\ntools/\n');
+  fs.writeFileSync(path.join(root, 'package-lock.json'), '{"name":"retry","lockfileVersion":3}\n');
+  fs.mkdirSync(path.join(root, 'node_modules'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'data'), {recursive: true});
+  fs.mkdirSync(path.join(root, 'tools'), {recursive: true});
+  const counterFile = path.join(dir, 'counts.ndjson');
+  const failFlagFile = path.join(dir, 'fail-once.flag');
+  fs.writeFileSync(failFlagFile, '1');
+  const manifestData = {
+    schemaVersion: 1,
+    id: 'project-hardening-proof-postpush',
+    environment: {inherit: true, set: {FORCE_COLOR: '0'}},
+    commands: [
+      {
+        id: 'focused-contracts',
+        executable: process.execPath,
+        argv: ['-e', `require('fs').appendFileSync(${JSON.stringify(counterFile)}, 'focused\\n');`],
+        timeoutMs: 10000,
+        acceptableExitCodes: [0],
+        requiredArtifact: {mode: 'captured-output', path: 'test-output/acceptance/focused.json'},
+      },
+      {
+        id: 'static-analysis',
+        executable: process.execPath,
+        argv: ['-e', `require('fs').appendFileSync(${JSON.stringify(counterFile)}, 'static\\n');`],
+        timeoutMs: 10000,
+        acceptableExitCodes: [0],
+        requiredArtifact: {mode: 'captured-output', path: 'test-output/acceptance/static.json'},
+      },
+      {
+        id: 'change-proof',
+        executable: process.execPath,
+        argv: ['-e', `const fs=require('fs'); fs.appendFileSync(${JSON.stringify(counterFile)}, 'change\\n'); if (fs.existsSync(${JSON.stringify(failFlagFile)})) { fs.unlinkSync(${JSON.stringify(failFlagFile)}); process.exit(1); }`],
+        timeoutMs: 10000,
+        acceptableExitCodes: [0],
+        requiredArtifact: {mode: 'captured-output', path: 'test-output/acceptance/change.json'},
+      },
+    ],
+  };
+  fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify(manifestData, null, 2));
+  fs.mkdirSync(path.join(root, '.githooks'), {recursive: true});
+  const runnerPath = path.resolve('scripts/run-project-hardening-acceptance.js');
+  const hook = [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'read -r _local_ref local_sha _remote_ref remote_sha',
+    'export LAGRANGE_CHECK_BASE="$remote_sha"',
+    'export LAGRANGE_RETRY_FAILED_ONCE=1',
+    `"${process.execPath}" "${runnerPath}" --manifest manifest.json`,
+  ].join('\n');
+  fs.writeFileSync(path.join(root, '.githooks', 'pre-push'), `${hook}\n`, {mode: 0o755});
+  git(root, 'add', '.gitignore', 'package-lock.json', 'manifest.json', '.githooks/pre-push');
+  git(root, 'commit', '--quiet', '-m', 'base');
+  git(root, 'branch', '-M', 'main');
+  git(root, 'push', '--quiet', '-u', 'origin', 'main');
+  fs.writeFileSync(path.join(root, 'feature.txt'), 'v1\n');
+  git(root, 'add', 'feature.txt');
+  git(root, 'commit', '--quiet', '-m', 'candidate change');
+  const head = git(root, 'rev-parse', 'HEAD');
+
+  assert.throws(() => publishExactHead(root, {}, {queryCi: false, localCorpusDir: path.join(dir, 'lc')}));
+  const afterAttempt1 = fs.readFileSync(counterFile, 'utf8').trim().split('\n');
+  assert.deepEqual(afterAttempt1, ['focused', 'static', 'change'],
+    'attempt 1 runs all 3 manifest commands');
+
+  publishExactHead(root, {}, {queryCi: false, localCorpusDir: path.join(dir, 'lc')});
+  const totalInvocations = fs.readFileSync(counterFile, 'utf8').trim().split('\n');
+  const attempt2Invocations = totalInvocations.slice(afterAttempt1.length);
+  assert.deepEqual(attempt2Invocations, ['change'],
+    'attempt 2 reuses focused-contracts and static-analysis (3 -> 1 commands)');
+  assert.equal(fs.existsSync(path.join(root, 'test-output/push-gate', head)), false,
+    'successful retry cleans up retained diagnostics for the published sha');
+
+  // Verify localCorpusPlan omits unioned focused-contracts + cone testPaths.
+  const focusedFile = 'test/release/release-pipeline-proof-reuse.test.js';
+  const coneFile = 'test/scripts/push-gate-change-proof.test.js';
+  const scopeDir = scratch(t, 'local-corpus-union-');
+  writeProofScope({
+    head,
+    fullCorpus: false,
+    plan: {tests: [{path: focusedFile}, {path: coneFile}]},
+    scopeRoot: scopeDir,
+  });
+  const scopeFile = path.join(scopeDir, 'test-output', 'proof-scope.json');
+  const plan = localCorpusPlan(process.cwd(), head, {scopeFile});
+  assert.equal(plan.owed, LOCAL_CORPUS_OWED.REST);
+  assert.equal(plan.files.includes(focusedFile), false,
+    'localCorpusPlan must not repeat focused-contracts file recorded in unioned proof-scope');
+  assert.equal(plan.files.includes(coneFile), false,
+    'localCorpusPlan must not repeat cone file recorded in proof-scope');
 });

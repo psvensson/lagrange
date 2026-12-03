@@ -28,7 +28,7 @@
   "censusSize": 2934,
   "digest": "fnv1a32-5e6727ce",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4be2b1b9",
+  "observationDigest": "fnv1a32-3668f84f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -29051,6 +29051,7 @@
     },
     "test/scripts/acceptance-proof-manifest-runner.test.js": {
       "files": [
+        "package-lock.json",
         "package.json",
         "scripts/run-test-files.js",
         "scripts/test-machine-factor.js",
@@ -30952,6 +30953,7 @@
     },
     "test/scripts/lab-placement-execution-report-relay.test.js": {
       "files": [
+        "CHANGELOG.md",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -30959,9 +30961,16 @@
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/probe.js",
         "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js",
-        "test/address/address-round-trip.property.test.js"
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "test/address/address-round-trip.property.test.js",
+        "test/shards/primary-classes.json"
+      ],
+      "directories": [
+        "data/releases"
       ],
       "env": [
         "APPDATA",
@@ -31038,9 +31047,12 @@
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
         "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-machine-factor.js",
+        "test/release/release-pipeline-proof-reuse.test.js",
+        "test/scripts/push-gate-change-proof.test.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -31599,6 +31611,8 @@
         "test/manifests/pre-push-stages.json",
         "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/manifests/proof-obligations.json",
+        "test/release/release-pipeline-proof-reuse.test.js",
+        "test/runtime/pgwire-protocol-ordering.test.js",
         "test/shards/impact-contracts.json",
         "test/shards/impact-coverage.json",
         "test/shards/impact-graph-seal.json",

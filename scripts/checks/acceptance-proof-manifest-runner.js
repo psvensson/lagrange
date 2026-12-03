@@ -1,5 +1,5 @@
 import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -8,11 +8,34 @@ import {
   ACCEPTANCE_PROOF,
   DEFAULT_ACCEPTANCE_MANIFEST,
 } from './acceptance-proof-manifest-constants.js';
+import {RANGE_SOURCE} from './change-selection-constants.js';
+import {
+  EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, candidateProblems, describeCheckout,
+  executionEnvelopeProblems, extractContinuationTestEvidence, isHexDigest, isNonEmptyString,
+  isUnfilteredRun, openExecutionSections, readExecutionReport, readExecutionRuns,
+} from '../test-execution-report.js';
 
 export {
-  ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
-  DEFAULT_ACCEPTANCE_MANIFEST,
+  ACCEPTANCE_MANIFEST_SCHEMA_VERSION, DEFAULT_ACCEPTANCE_MANIFEST,
+  executionEnvelopeProblems, extractContinuationTestEvidence,
 };
+
+const NONCE_LENGTH = 8;
+const AUTHORIZED_CONTINUATION_PRODUCERS = Object.freeze([
+  ACCEPTANCE_PROOF.PRODUCER_PUBLISH,
+  ACCEPTANCE_PROOF.PRODUCER,
+]);
+const arrayEvery = Function.call.bind(Array.prototype.every);
+const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFind = Function.call.bind(Array.prototype.find);
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
+const arrayMap = Function.call.bind(Array.prototype.map);
+const arraySlice = Function.call.bind(Array.prototype.slice);
+const arraySome = Function.call.bind(Array.prototype.some);
+const stringEndsWith = Function.call.bind(String.prototype.endsWith);
+const stringReplace = Function.call.bind(String.prototype.replace);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 
 const CAPTURED_OUTPUT = 'captured-output';
 const EXTERNAL_ARTIFACT = 'external';
@@ -178,8 +201,8 @@ export function acceptanceArtifactIdentity(root, artifactPath) {
   };
 }
 
-function commandEnvironment(manifestEnvironment) {
-  const base = manifestEnvironment.inherit ? {...process.env} : {};
+function commandEnvironment(manifestEnvironment, sourceEnv = process.env) {
+  const base = manifestEnvironment.inherit ? {...sourceEnv} : {};
   return {...base, ...manifestEnvironment.set};
 }
 
@@ -348,12 +371,343 @@ function notRunCommand(command) {
 function commandSummary(commands) {
   return {
     total: commands.length,
-    passed: commands.filter((command) =>
+    passed: arrayFilter(commands, (command) =>
       command.status === ACCEPTANCE_PROOF.STATUS_PASS).length,
-    failed: commands.filter((command) =>
+    failed: arrayFilter(commands, (command) =>
       command.status === ACCEPTANCE_PROOF.STATUS_FAIL).length,
-    notRun: commands.filter((command) =>
+    notRun: arrayFilter(commands, (command) =>
       command.status === ACCEPTANCE_PROOF.STATUS_NOT_RUN).length,
+    reused: arrayFilter(commands, (command) => command.reused === true).length,
+  };
+}
+
+function fileDigestOr(filePath, absentValue) {
+  if (!fs.existsSync(filePath)) return absentValue;
+  try {
+    return sha256(fs.readFileSync(filePath));
+  } catch {
+    return null;
+  }
+}
+
+function safeRealpath(target) {
+  if (!isNonEmptyString(target)) return null;
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+export function describeExecutionEnvelope({root, base = null, rangeSource = null,
+  env = process.env, manifestSha256 = null, repoRoot = null, producer = null} = {}) {
+  const envVector = {};
+  for (const key of ACCEPTANCE_PROOF.CONTINUATION_ENV_KEYS) {
+    envVector[key] = typeof env?.[key] === 'string' ? env[key] : null;
+  }
+  return {
+    schema: ACCEPTANCE_PROOF.CONTINUATION_ENVELOPE_SCHEMA,
+    base: base ?? null, rangeSource: rangeSource ?? null,
+    manifestSha256: manifestSha256 ?? null, repoRoot: safeRealpath(repoRoot || root),
+    producer: producer ?? null, nodeVersion: process.version,
+    platform: process.platform, arch: process.arch,
+    lockfileDigest: root ?
+      fileDigestOr(path.join(root, ACCEPTANCE_PROOF.PACKAGE_LOCK_FILE), null) : null,
+    installedLockDigest: root ? fileDigestOr(
+      path.join(root, ACCEPTANCE_PROOF.INSTALLED_LOCK_FILE), ACCEPTANCE_PROOF.ABSENT_DIGEST) : null,
+    datasetDigest: root ? fileDigestOr(
+      path.join(root, ACCEPTANCE_PROOF.MOVIELENS_FILE), ACCEPTANCE_PROOF.ABSENT_DIGEST) : null,
+    envVector,
+  };
+}
+
+function readJsonOrNull(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, ACCEPTANCE_PROOF.TEXT_ENCODING));
+  } catch {
+    return null;
+  }
+}
+
+function sortedAttemptDirs(continuationDir) {
+  const attemptsRoot = path.join(continuationDir, ACCEPTANCE_PROOF.ATTEMPTS_DIR);
+  if (!fs.existsSync(attemptsRoot)) return [];
+  const dirs = arrayFilter(fs.readdirSync(attemptsRoot),
+    (name) => fs.statSync(path.join(attemptsRoot, name)).isDirectory()).sort();
+  return arrayMap(dirs, (name) => ({attemptId: name, dir: path.join(attemptsRoot, name)}));
+}
+
+export function loadPriorContinuationEntries(continuationDir) {
+  if (!isNonEmptyString(continuationDir)) return [];
+  const entries = [];
+  for (const {attemptId, dir} of sortedAttemptDirs(continuationDir)) {
+    const envelopeRecord = readJsonOrNull(path.join(dir, ACCEPTANCE_PROOF.ENVELOPE_FILE));
+    const envelope = envelopeRecord?.envelope ?? null;
+    const candidate = envelopeRecord?.candidate ?? null;
+    const execReport = readExecutionReport(path.join(dir, ACCEPTANCE_PROOF.EXECUTION_REPORT_FILE));
+    if (execReport !== null) entries.push({attemptId, envelope, report: execReport});
+    const sectionsPath = path.join(dir, ACCEPTANCE_PROOF.MANIFEST_SECTIONS_FILE);
+    if (fs.existsSync(sectionsPath) && candidate) {
+      entries.push({
+        attemptId,
+        envelope,
+        allowExtraPlanned: true,
+        report: {candidate, runs: readExecutionRuns(sectionsPath)},
+      });
+    }
+  }
+  return entries;
+}
+
+function copyIfPresent(source, destination) {
+  if (!fs.existsSync(source) || !fs.statSync(source).isFile()) return false;
+  fs.mkdirSync(path.dirname(destination), {recursive: true});
+  fs.copyFileSync(source, destination);
+  return true;
+}
+
+function saveAttemptSnapshot(destination, worktree, reportPath, report, options) {
+  const stamp = stringReplace(new Date().toISOString(), /[:.]/gu, ACCEPTANCE_PROOF.STAMP_SEPARATOR);
+  const attemptId = `${stamp}-${process.pid}-${randomUUID().slice(0, NONCE_LENGTH)}`;
+  const attemptDir = path.join(destination, ACCEPTANCE_PROOF.ATTEMPTS_DIR, attemptId);
+  fs.mkdirSync(attemptDir, {recursive: true});
+  const checkout = describeCheckout(worktree);
+  const rawEnv = options.env || process.env;
+  const env = validEnvironmentContract(report?.environment) ?
+    commandEnvironment(report.environment, rawEnv) : rawEnv;
+  const base = options.base ?? env[ACCEPTANCE_PROOF.CHECK_BASE_ENV] ?? null;
+  const rangeSource = options.rangeSource ??
+    (base ? RANGE_SOURCE.ENVIRONMENT : RANGE_SOURCE.WORKTREE);
+  const envelope = report?.executionEnvelope || describeExecutionEnvelope({
+    root: worktree,
+    base,
+    rangeSource,
+    env,
+    manifestSha256: report?.manifest?.sha256 ?? null,
+    repoRoot: options.repoRoot ?? options.root,
+    producer: ACCEPTANCE_PROOF.PRODUCER_PUBLISH,
+  });
+  fs.writeFileSync(path.join(attemptDir, ACCEPTANCE_PROOF.ENVELOPE_FILE), JSON.stringify({
+    attemptId,
+    candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean},
+    envelope,
+  }, null, 2));
+  fs.copyFileSync(reportPath, path.join(attemptDir, ACCEPTANCE_PROOF.ACCEPTANCE_REPORT_FILE));
+  copyIfPresent(path.join(worktree, EXECUTION_REPORT_PATH),
+    path.join(attemptDir, ACCEPTANCE_PROOF.EXECUTION_REPORT_FILE));
+  copyIfPresent(path.join(worktree, ACCEPTANCE_PROOF.MANIFEST_SECTIONS_PATH),
+    path.join(attemptDir, ACCEPTANCE_PROOF.MANIFEST_SECTIONS_FILE));
+  for (const cmd of report?.commands || []) {
+    if (cmd.status !== ACCEPTANCE_PROOF.STATUS_PASS || !cmd.artifactIdentity?.path) continue;
+    const srcArtifact = path.join(worktree, cmd.artifactIdentity.path);
+    const dstArtifact = path.join(attemptDir, ACCEPTANCE_PROOF.ARTIFACTS_DIR, `${cmd.id}.json`);
+    copyIfPresent(srcArtifact, dstArtifact);
+    copyIfPresent(`${srcArtifact}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`,
+      `${dstArtifact}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`);
+  }
+}
+
+export function retainPublicationDiagnostics(root, worktree, head, options = {}) {
+  let kept = null;
+  try {
+    const source = path.join(worktree, ACCEPTANCE_PROOF.ACCEPTANCE_OUTPUT_DIR);
+    const reports = arrayFilter(fs.readdirSync(source),
+      (name) => stringEndsWith(name, ACCEPTANCE_PROOF.REPORT_SUFFIX));
+    if (reports.length === 0) return kept;
+    const newest = [...reports].sort().at(-1);
+    const reportPath = path.join(source, newest);
+    const parent = path.join(root, ACCEPTANCE_PROOF.GATE_DIAGNOSTIC_DIR);
+    const destination = path.join(parent, head);
+    const replaced = fs.existsSync(destination);
+    fs.mkdirSync(destination, {recursive: true});
+    for (const entry of fs.readdirSync(destination)) {
+      if (entry !== ACCEPTANCE_PROOF.ATTEMPTS_DIR) {
+        fs.rmSync(path.join(destination, entry), {recursive: true, force: true});
+      }
+    }
+    fs.copyFileSync(reportPath, path.join(destination, newest));
+    kept = replaced ? `${destination}${ACCEPTANCE_PROOF.GATE_DIAGNOSTIC_REPLACED}` : destination;
+    const age = (name) => -fs.statSync(path.join(parent, name)).mtimeMs;
+    const older = fs.readdirSync(parent).sort((left, right) => age(left) - age(right))
+      .slice(ACCEPTANCE_PROOF.GATE_DIAGNOSTIC_KEEP);
+    for (const name of older) fs.rmSync(path.join(parent, name), {recursive: true, force: true});
+    const report = JSON.parse(fs.readFileSync(reportPath, ACCEPTANCE_PROOF.TEXT_ENCODING));
+    saveAttemptSnapshot(destination, worktree, reportPath, report, {...options, root});
+    const failing = arrayFind(report.commands || [],
+      (command) => command.status === ACCEPTANCE_PROOF.STATUS_FAIL);
+    const artifact = failing &&
+      (failing.artifactIdentity || failing.requiredArtifact || {}).path;
+    for (const file of artifact ?
+      [artifact, `${artifact}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`] : []) {
+      fs.copyFileSync(path.join(worktree, file), path.join(destination, path.basename(file)));
+    }
+  } catch {
+    // kept as far as it got
+  }
+  return kept;
+}
+
+function isChangeProofCommand(command) {
+  return Array.isArray(command?.argv) &&
+    arrayIncludes(command.argv, ACCEPTANCE_PROOF.CHANGE_PROOF_SCRIPT);
+}
+
+function isUnfilteredRunTestFilesCommand(command) {
+  if (!Array.isArray(command?.argv) ||
+      !arrayIncludes(command.argv, ACCEPTANCE_PROOF.RUN_TEST_FILES_SCRIPT)) {
+    return false;
+  }
+  return isUnfilteredRun({argv: command.argv});
+}
+
+function commandSpecMatches(prior, command) {
+  if (command.requiredArtifact.mode !== CAPTURED_OUTPUT || isChangeProofCommand(command)) {
+    return false;
+  }
+  return prior.id === command.id && prior.executable === command.executable &&
+    prior.timeoutMs === command.timeoutMs &&
+    JSON.stringify(prior.argv) === JSON.stringify(command.argv) &&
+    prior.artifactIdentity?.path === command.requiredArtifact.path &&
+    isHexDigest(prior.artifactIdentity?.sha256);
+}
+
+function testFilesFromRunTestFilesArgv(argv) {
+  const scriptIndex = arrayIndexOf(argv, ACCEPTANCE_PROOF.RUN_TEST_FILES_SCRIPT);
+  if (scriptIndex < 0) return NO_COMMAND_FAILURE_REASONS;
+  return arrayFilter(arraySlice(argv, scriptIndex + 1),
+    (arg) => typeof arg === 'string' && !stringStartsWith(arg, ACCEPTANCE_PROOF.STAMP_SEPARATOR));
+}
+
+function focusedSectionsValid(dir, currentCmd, checkout) {
+  if (!isUnfilteredRunTestFilesCommand(currentCmd)) return true;
+  const expectedFiles = testFilesFromRunTestFilesArgv(currentCmd.argv);
+  if (expectedFiles.length === 0) return true;
+  const sectionsPath = path.join(dir, ACCEPTANCE_PROOF.MANIFEST_SECTIONS_FILE);
+  if (!fs.existsSync(sectionsPath)) return false;
+  const extracted = extractContinuationTestEvidence([{
+    allowExtraPlanned: true,
+    report: {
+      candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean},
+      runs: readExecutionRuns(sectionsPath),
+    },
+  }], {sha: checkout.head, tree: checkout.tree, planned: expectedFiles});
+  if (extracted.preservedFailureRuns.length > 0 || extracted.truncatedRuns.length > 0) {
+    return false;
+  }
+  return arrayEvery(expectedFiles, (file) => extracted.coveredFiles.has(file));
+}
+
+function admitPriorCommand({priorCmd, currentCmd, dir, attemptId, reportSha256,
+  checkout, failedCommands, reusable}) {
+  if (priorCmd.status !== ACCEPTANCE_PROOF.STATUS_PASS) {
+    if (priorCmd.status === ACCEPTANCE_PROOF.STATUS_FAIL) failedCommands.add(priorCmd.id);
+    reusable.delete(priorCmd.id);
+    return;
+  }
+  if (failedCommands.has(priorCmd.id)) return;
+  const artifactFile = path.join(dir, ACCEPTANCE_PROOF.ARTIFACTS_DIR, `${priorCmd.id}.json`);
+  if (!commandSpecMatches(priorCmd, currentCmd) || !fs.existsSync(artifactFile)) return;
+  if (sha256(fs.readFileSync(artifactFile)) !== priorCmd.artifactIdentity.sha256) return;
+  if (!focusedSectionsValid(dir, currentCmd, checkout)) return;
+  reusable.set(priorCmd.id, {
+    attemptId, reportSha256, priorCmd, artifactFile,
+    stdoutFile: `${artifactFile}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`,
+  });
+}
+
+function loadReusableCommands({continuationDir, checkout, envelope, manifestCommands}) {
+  const reusable = new Map();
+  const failedCommands = new Set();
+  const priorAttempts = [];
+  const refusedReasons = Array.from(NO_COMMAND_FAILURE_REASONS);
+  if (!isNonEmptyString(continuationDir) || !checkout.clean || !checkout.head || !checkout.tree) {
+    return {reusable, priorAttempts, refusedReasons};
+  }
+  const byId = new Map(arrayMap(manifestCommands, (cmd) => [cmd.id, cmd]));
+  for (const {attemptId, dir} of sortedAttemptDirs(continuationDir)) {
+    const envDoc = readJsonOrNull(path.join(dir, ACCEPTANCE_PROOF.ENVELOPE_FILE));
+    const reportPath = path.join(dir, ACCEPTANCE_PROOF.ACCEPTANCE_REPORT_FILE);
+    const priorReport = readJsonOrNull(reportPath);
+    if (!envDoc || !priorReport) {
+      refusedReasons.push(`attempt-malformed:${attemptId}`);
+      continue;
+    }
+    priorAttempts.push({attemptId, passed: priorReport.passed === true});
+    const candProblems = candidateProblems(envDoc.candidate || {},
+      {sha: checkout.head, tree: checkout.tree, identity: null});
+    const envProblems = executionEnvelopeProblems(envDoc.envelope, envelope,
+      {authorizedProducers: AUTHORIZED_CONTINUATION_PRODUCERS});
+    if (candProblems.length > 0 || envProblems.length > 0) {
+      refusedReasons.push(...arrayMap(candProblems, (item) => item.code), ...envProblems);
+      continue;
+    }
+    const reportSha256 = sha256(fs.readFileSync(reportPath));
+    for (const priorCmd of priorReport.commands || []) {
+      const currentCmd = byId.get(priorCmd.id);
+      if (currentCmd) {
+        admitPriorCommand({priorCmd, currentCmd, dir, attemptId, reportSha256,
+          checkout, failedCommands, reusable});
+      }
+    }
+  }
+  return {reusable, priorAttempts, refusedReasons};
+}
+
+function reuseManifestCommand(root, command, match) {
+  const dest = rootRelativePath(root, command.requiredArtifact.path);
+  if (!dest) return null;
+  fs.mkdirSync(path.dirname(dest.absolute), {recursive: true});
+  fs.copyFileSync(match.artifactFile, dest.absolute);
+  copyIfPresent(match.stdoutFile, `${dest.absolute}${ACCEPTANCE_PROOF.CAPTURED_STDOUT_SUFFIX}`);
+  const identity = acceptanceArtifactIdentity(root, command.requiredArtifact.path);
+  if (!identity.exists || identity.sha256 !== match.priorCmd.artifactIdentity.sha256) return null;
+  return {
+    ...match.priorCmd,
+    status: ACCEPTANCE_PROOF.STATUS_PASS,
+    reasons: Array.from(NO_COMMAND_FAILURE_REASONS),
+    reused: true,
+    reusedFrom: {
+      attemptId: match.attemptId,
+      reportSha256: match.reportSha256,
+      originalStartedAt: match.priorCmd.startedAt || null,
+      originalFinishedAt: match.priorCmd.finishedAt || null,
+    },
+    artifactIdentity: identity,
+  };
+}
+
+function commandEnvFor(command, env, manifestSha256, manifestSectionsFile) {
+  const clean = {...env};
+  delete clean[ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV];
+  delete clean[ACCEPTANCE_PROOF.MANIFEST_SHA256_ENV];
+  if (manifestSectionsFile && isUnfilteredRunTestFilesCommand(command)) {
+    clean[EXECUTION_SECTIONS_ENV] = manifestSectionsFile;
+    return clean;
+  }
+  if (!isChangeProofCommand(command)) return clean;
+  clean[ACCEPTANCE_PROOF.MANIFEST_SHA256_ENV] = manifestSha256;
+  if (manifestSectionsFile) clean[ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV] = manifestSectionsFile;
+  return clean;
+}
+
+function resolveManifestContinuation({root, options, env, initial}) {
+  const continuationDir = options.continuationDir ??
+    env[ACCEPTANCE_PROOF.CONTINUATION_DIR_ENV] ?? null;
+  const base = options.base ?? env[ACCEPTANCE_PROOF.CHECK_BASE_ENV] ?? null;
+  const rangeSource = options.rangeSource ??
+    (base ? RANGE_SOURCE.ENVIRONMENT : RANGE_SOURCE.WORKTREE);
+  const repoRoot = options.repoRoot ?? env[ACCEPTANCE_PROOF.PUBLICATION_REPO_ROOT_ENV] ?? root;
+  const checkout = describeCheckout(root);
+  const envelope = describeExecutionEnvelope({
+    root, base, rangeSource, env, manifestSha256: initial.sha256, repoRoot,
+    producer: ACCEPTANCE_PROOF.PRODUCER_PUBLISH,
+  });
+  return {
+    envelope,
+    ...loadReusableCommands({
+      continuationDir, checkout, envelope, manifestCommands: initial.manifest.commands,
+    }),
   };
 }
 
@@ -377,31 +731,47 @@ export function runAcceptanceManifest(options = {}) {
     validationProblems,
     environment: initial.manifest?.environment || null,
     commands: [],
-    summary: {total: 0, passed: 0, failed: 0, notRun: 0},
+    summary: {total: 0, passed: 0, failed: 0, notRun: 0, reused: 0},
     passed: false,
   };
   if (validationProblems.length > 0) return report;
 
   const execute = options.execute || defaultExecute;
-  const env = commandEnvironment(initial.manifest.environment);
+  const env = commandEnvironment(initial.manifest.environment, options.env || process.env);
+  const continuation = resolveManifestContinuation({root, options, env, initial});
+  report.executionEnvelope = continuation.envelope;
+  const hasChangeProof = arraySome(initial.manifest.commands, isChangeProofCommand);
+  const manifestSectionsFile = hasChangeProof && !env[EXECUTION_SECTIONS_ENV] ?
+    openExecutionSections(path.join(root, ACCEPTANCE_PROOF.MANIFEST_SECTIONS_PATH)) : null;
+
   let stopped = false;
   for (const command of initial.manifest.commands) {
     if (stopped) {
       report.commands.push(notRunCommand(command));
       continue;
     }
-    const result = executeManifestCommand({
+    const match = continuation.reusable.get(command.id);
+    const reusedResult = match ? reuseManifestCommand(root, command, match) : null;
+    const result = reusedResult || executeManifestCommand({
       root,
       manifestPath,
       manifestSha256: initial.sha256,
       command,
-      env,
+      env: commandEnvFor(command, env, initial.sha256, manifestSectionsFile),
       execute,
     });
     report.commands.push(result);
     stopped = result.status !== ACCEPTANCE_PROOF.STATUS_PASS;
   }
   report.summary = commandSummary(report.commands);
+  report.continuation = {
+    admittedCommands: arrayMap(
+      arrayFilter(report.commands, (cmd) => cmd.reused === true),
+      (cmd) => cmd.id,
+    ),
+    priorAttempts: continuation.priorAttempts,
+    refusedReasons: continuation.refusedReasons,
+  };
   report.passed = report.summary.total > 0 &&
     report.summary.passed === report.summary.total;
   return report;
@@ -410,7 +780,7 @@ export function runAcceptanceManifest(options = {}) {
 export function writeAcceptanceReport(root, report, directory, prefix) {
   const absoluteDir = path.resolve(root, directory);
   fs.mkdirSync(absoluteDir, {recursive: true});
-  const stamp = report.timestamp.replace(/[:.]/gu, '-');
+  const stamp = stringReplace(report.timestamp, /[:.]/gu, ACCEPTANCE_PROOF.STAMP_SEPARATOR);
   const file = path.join(absoluteDir, `${prefix}-${stamp}.report.json`);
   fs.writeFileSync(file, JSON.stringify(report, null, 2));
   return path.relative(root, file)

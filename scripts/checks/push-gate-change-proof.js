@@ -56,15 +56,21 @@ import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   SUBSYSTEM_MANIFEST_PATH,
 } from './test-subsystem-classification-constants.js';
+import {ACCEPTANCE_PROOF} from './acceptance-proof-manifest-constants.js';
+import {
+  describeExecutionEnvelope,
+  loadPriorContinuationEntries,
+} from './acceptance-proof-manifest-runner.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
-  buildExecutionReport, describeCheckout, openExecutionSections, readExecutionRuns,
-  writeExecutionReport,
+  buildExecutionReport, describeCheckout, extractContinuationTestEvidence,
+  openExecutionSections, readExecutionRuns, writeExecutionReport,
 } from '../test-execution-report.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const regExpTest = Function.call.bind(RegExp.prototype.test);
 const jsonParse = JSON.parse.bind(JSON);
 const objectKeys = Object.keys;
@@ -367,6 +373,87 @@ function treeIsCommit(sha, options = {}) {
  * @param {Object} [runners]
  * @return {number} the exit status
  */
+function isPathWithinRoot(candidatePath, baseRoot) {
+  try {
+    const resolvedBase = fs.realpathSync(baseRoot);
+    const resolvedCandidate = fs.realpathSync(candidatePath);
+    const relative = path.relative(resolvedBase, resolvedCandidate);
+    return Boolean(relative) &&
+      !stringStartsWith(relative, ACCEPTANCE_PROOF.PARENT_SEGMENT) &&
+      !path.isAbsolute(relative);
+  } catch {
+    return false;
+  }
+}
+
+function buildPriorContinuationEntries(checkout, env, reportRoot) {
+  const entries = [];
+  const manifestSections = env[ACCEPTANCE_PROOF.MANIFEST_SECTIONS_ENV];
+  if (typeof manifestSections === 'string' && manifestSections.length > 0 &&
+      fs.existsSync(manifestSections) && isPathWithinRoot(manifestSections, reportRoot)) {
+    appendArrayValue(entries, {
+      allowExtraPlanned: true,
+      report: {
+        candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean},
+        runs: readExecutionRuns(manifestSections),
+      },
+    });
+  }
+  const continuationDir = env[ACCEPTANCE_PROOF.CONTINUATION_DIR_ENV];
+  if (typeof continuationDir === 'string' && continuationDir.length > 0) {
+    appendArrayValues(entries, loadPriorContinuationEntries(continuationDir));
+  }
+  return entries;
+}
+
+const NO_CONTINUATION_ITEMS = Object.freeze([]);
+
+function emptyContinuationEvidence() {
+  return {
+    admissibleRuns: NO_CONTINUATION_ITEMS,
+    preservedFailureRuns: NO_CONTINUATION_ITEMS,
+    truncatedRuns: NO_CONTINUATION_ITEMS,
+    coveredFiles: new Set(),
+    extraCoveredFiles: new Set(),
+    invalidatedFiles: new Set(),
+    refusedReasons: NO_CONTINUATION_ITEMS,
+  };
+}
+
+function collectContinuationEvidence({checkout, planned, range, env, reportRoot}) {
+  const eligible = Boolean(checkout.clean && checkout.head && checkout.tree &&
+    range?.source !== RANGE_SOURCE.WORKTREE);
+  const entries = eligible ?
+    buildPriorContinuationEntries(checkout, env, reportRoot) : NO_CONTINUATION_ITEMS;
+  if (entries.length === 0) return emptyContinuationEvidence();
+  const base = range?.base ?? env[ACCEPTANCE_PROOF.CHECK_BASE_ENV] ?? null;
+  const rangeSource = range?.source ??
+    (base ? RANGE_SOURCE.ENVIRONMENT : RANGE_SOURCE.WORKTREE);
+  const envelope = describeExecutionEnvelope({
+    root, base, rangeSource, env,
+    manifestSha256: env[ACCEPTANCE_PROOF.MANIFEST_SHA256_ENV] || null,
+    repoRoot: env[ACCEPTANCE_PROOF.PUBLICATION_REPO_ROOT_ENV] || root,
+    producer: ACCEPTANCE_PROOF.PRODUCER_PUBLISH,
+  });
+  return extractContinuationTestEvidence(entries, {
+    sha: checkout.head,
+    tree: checkout.tree,
+    envelope,
+    planned,
+    authorizedProducers: [ACCEPTANCE_PROOF.PRODUCER_PUBLISH, ACCEPTANCE_PROOF.PRODUCER],
+  });
+}
+
+function unionedPlanForScope(plan, extraCoveredFiles) {
+  if (!extraCoveredFiles || extraCoveredFiles.size === 0) return plan;
+  const existing = new Set(planTestPaths(plan));
+  const tests = [...(plan.tests || [])];
+  for (const file of extraCoveredFiles) {
+    if (!existing.has(file)) appendArrayValue(tests, {path: file});
+  }
+  return {...plan, tests};
+}
+
 export function runDecision(plan, decision, runners = {}) {
   const {
     reportRoot = root,
@@ -374,18 +461,28 @@ export function runDecision(plan, decision, runners = {}) {
     runCone = runClassifiedCone,
     record = recordCorpusProof,
     head = headRevision,
+    range = null,
+    env = process.env,
+    checkout = null,
     writeScope = (scope) => writeProofScope({...scope, scopeRoot: reportRoot}),
     clearScope = runners.writeScope ? () => {} : () => clearProofScope({scopeRoot: reportRoot}),
   } = runners;
   const sha = head();
   const fullCorpus = decision.mode === PROOF_MODE.FULL_CORPUS;
   clearScope();
-  const status = reportedGateRun({reportRoot, fullCorpus, plan}, (env) =>
-    (fullCorpus ? runFull({env}) : runCone(planTestPaths(plan), {env})));
+  const {status, extraCoveredFiles} = reportedGateRun(
+    {reportRoot, fullCorpus, plan, range, env, checkout},
+    (runnerEnv, outstanding, totalPlanned) => {
+      if (outstanding.length === 0) return EXIT_SUCCESS;
+      if (fullCorpus && outstanding.length === totalPlanned) return runFull({env: runnerEnv});
+      return runCone(outstanding, {env: runnerEnv});
+    },
+  );
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
   if (status === EXIT_SUCCESS) {
-    writeScope({head: sha, fullCorpus, plan});
+    const scopePlan = fullCorpus ? plan : unionedPlanForScope(plan, extraCoveredFiles);
+    writeScope({head: sha, fullCorpus, plan: scopePlan});
     if (fullCorpus) record(sha, {reportRoot});
   }
   return status;
@@ -397,14 +494,34 @@ export function runDecision(plan, decision, runners = {}) {
  * anything runs, the command's status, the files the run owes (the whole
  * corpus, or the cone) and every runner section (proof-receipt-bound-to-
  * validated-execution). A cone's report is what the local corpus completes.
- * @param {{reportRoot: string, fullCorpus: boolean, plan: Object}} input
+ * @param {{reportRoot: string, fullCorpus: boolean, plan: Object,
+ *   range?: Object|null, env?: Object, checkout?: Object|null}} input
  * @param {Function} run called with the environment the runner must see
- * @return {number} the run's status
+ * @return {{status: number, extraCoveredFiles: Set<string>}} the run's status and unioned files
  */
-export function reportedGateRun({reportRoot, fullCorpus, plan}, run) {
-  const checkout = describeCheckout(root);
+export function reportedGateRun({reportRoot, fullCorpus, plan, range = null,
+  env = process.env, checkout: overrideCheckout = null}, run) {
+  const checkout = overrideCheckout || describeCheckout(root);
+  const basePlanned = fullCorpus ? wholeCorpusFiles(root) : planTestPaths(plan);
+  const continuation = collectContinuationEvidence(
+    {checkout, planned: basePlanned, range, env, reportRoot});
+  const outstanding = [];
+  for (let index = 0; index < basePlanned.length; index += 1) {
+    const file = basePlanned[index];
+    if (!continuation.coveredFiles.has(file)) appendArrayValue(outstanding, file);
+  }
   const sections = openExecutionSections(path.join(reportRoot, EXECUTION_SECTIONS_PATH));
-  const status = run({...process.env, [EXECUTION_SECTIONS_ENV]: sections});
+  const runStatus = run({...env, [EXECUTION_SECTIONS_ENV]: sections},
+    outstanding, basePlanned.length);
+  const hasUnresolvedPriorFailure = continuation.preservedFailureRuns.length > 0;
+  const status = hasUnresolvedPriorFailure ? EXIT_FAILURE : runStatus;
+  const finalPlanned = [...basePlanned];
+  for (const file of continuation.extraCoveredFiles) appendArrayValue(finalPlanned, file);
+  const composedRuns = [
+    ...continuation.admissibleRuns,
+    ...continuation.preservedFailureRuns,
+    ...readExecutionRuns(sections),
+  ];
   // Bookkeeping never changes the gate's verdict: a report that cannot be
   // written is absent, and an absent report mints no receipt.
   try {
@@ -414,13 +531,13 @@ export function reportedGateRun({reportRoot, fullCorpus, plan}, run) {
       producer: {kind: REPORT_PRODUCER_KIND, id: `${REPORT_PRODUCER_ID_PREFIX}${process.pid}`},
       commands: [{label: fullCorpus ? REPORT_LABEL.FULL : REPORT_LABEL.CONE,
         argv: process.argv, exitStatus: status}],
-      planned: fullCorpus ? wholeCorpusFiles(root) : planTestPaths(plan),
-      runs: readExecutionRuns(sections),
+      planned: finalPlanned,
+      runs: composedRuns,
     }));
   } catch (error) {
     process.stdout.write(`${LOG_PREFIX} ${LABEL_REPORT_UNWRITTEN} ${error.message}${NEWLINE}`);
   }
-  return status;
+  return {status, extraCoveredFiles: continuation.extraCoveredFiles};
 }
 
 function headRevision() {
@@ -448,7 +565,7 @@ function main() {
     process.exitCode = datasetStatus;
     return;
   }
-  process.exitCode = runDecision(plan, decision);
+  process.exitCode = runDecision(plan, decision, {range});
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();

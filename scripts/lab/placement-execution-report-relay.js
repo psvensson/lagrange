@@ -63,7 +63,7 @@ function isValidRelayedExecutionSection(section) {
   if (typeof section.runId !== 'string' || section.runId.length === 0) return false;
   if (section.kind === SECTION_KIND.START) {
     return Boolean(section.checkout && typeof section.checkout === 'object' &&
-      Array.isArray(section.planned));
+      !Array.isArray(section.checkout) && Array.isArray(section.planned));
   }
   if (section.kind === SECTION_KIND.END) {
     return Array.isArray(section.results) && Number.isInteger(section.exitStatus);
@@ -79,6 +79,49 @@ function parseRelayedExecutionSection(line) {
   } catch {
     return null;
   }
+}
+
+function completeRelayedFiles(log) {
+  const started = new Set();
+  const endedByRun = new Map();
+  for (const line of String(log || EMPTY).split(PLACEMENT_LINE)) {
+    const section = parseRelayedExecutionSection(line);
+    if (section === null) continue;
+    if (section.kind === SECTION_KIND.START) started.add(section.runId);
+    else if (section.kind === SECTION_KIND.END) endedByRun.set(section.runId, section.results);
+  }
+  const covered = new Set();
+  for (const [runId, results] of endedByRun) {
+    if (!started.has(runId)) continue;
+    for (const entry of results) {
+      if (typeof entry?.file === 'string' && entry.file.length > 0) covered.add(entry.file);
+    }
+  }
+  return covered;
+}
+
+/**
+ * When execution-report recording is active, a remote shard file that only
+ * printed stdout `ok` without a complete relayed `start`+`end` section is
+ * treated as unreported fallback rather than trusted from stdout prose alone.
+ * @param {Object} shard
+ * @param {Object} outcome
+ * @param {{red: string[], fallback: string[]}} verdicts
+ * @param {string} executionReportFile
+ * @return {{red: string[], fallback: string[]}}
+ */
+function settleRelayedShardVerdicts(shard, outcome, verdicts, executionReportFile) {
+  if (!executionReportFile) return verdicts;
+  const covered = completeRelayedFiles(outcome.log);
+  const redSet = new Set(verdicts.red);
+  const fallbackSet = new Set(verdicts.fallback);
+  const fallback = [...verdicts.fallback];
+  for (const file of shard.files) {
+    if (!redSet.has(file) && !fallbackSet.has(file) && !covered.has(file)) {
+      fallback.push(file);
+    }
+  }
+  return {red: verdicts.red, fallback};
 }
 
 /**
@@ -127,4 +170,5 @@ export {
   relayOutcomeExecutionReport,
   relayRemoteShareExecutionReport,
   relayShardLines,
+  settleRelayedShardVerdicts,
 };
