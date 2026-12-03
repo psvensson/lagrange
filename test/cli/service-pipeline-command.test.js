@@ -18,8 +18,23 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {test} from '../../src/test-helpers/tap.js';
+import {
+  SERVICE_PIPELINE_COMMAND_ERROR_CODE,
+  runDeploy,
+} from '../../src/cli/service-pipeline-command.js';
 import {runServicePipelineCommand} from
   '../../src/cli/service-pipeline-router.js';
+import {
+  canonicalJson,
+  deriveTenantPackageId,
+  sha256Json,
+} from '../../src/control-plane/owners/service-install-catalog-contract.js';
+import {
+  MAX_LIFECYCLE_PAYLOAD_BYTES,
+  PUBLISH_ARTIFACT_ACTION,
+} from '../../src/query/service-lifecycle-sql-contract.js';
+import {normalizeExternalServiceManifest} from
+  '../../src/service/external-service-manifest.js';
 import {normalizeServiceSource} from
   '../../src/service/service-source-contract.js';
 
@@ -90,7 +105,40 @@ async function markProjectBuilt(project) {
   return path.join(project, '.lagrange', 'a'.repeat(64));
 }
 
-function recordingDependencies() {
+function buildMockPublishRow(payload, tenantId) {
+  const normalized = payload.manifest ?
+    normalizeExternalServiceManifest(payload.manifest).manifest :
+    null;
+  const isSeal = payload.action === PUBLISH_ARTIFACT_ACTION.SEAL;
+  return {
+    action: payload.action,
+    already_sealed: false,
+    artifact_digest: payload.artifact_digest,
+    chunk_count: payload.chunk_count ?? 1,
+    chunk_number: payload.chunk_number ?? null,
+    manifest_digest: normalized ? sha256Json(canonicalJson(normalized)) : null,
+    media_type: payload.media_type || 'application/wasm',
+    package_id: normalized ? deriveTenantPackageId(normalized, tenantId) : null,
+    payload_digest: payload.payload_digest,
+    sealed_at: isSeal ? '1000' : null,
+    state: isSeal ? 'SEALED' : 'UPLOADING',
+    tenant_id: tenantId,
+    total_size: payload.total_size ?? 1,
+  };
+}
+
+function buildMockInstallRow(payload, tenantId) {
+  const normalized = payload.manifest ?
+    normalizeExternalServiceManifest(payload.manifest).manifest :
+    null;
+  const packageId = normalized ?
+    deriveTenantPackageId(normalized, tenantId) :
+    'service-package-'.padEnd(80, 'ab');
+  return {package_id: packageId};
+}
+
+function recordingDependencies(options = {}) {
+  const tenantId = options.tenantId || 'postgres';
   const calls = [];
   const output = [];
   const errors = [];
@@ -104,9 +152,13 @@ function recordingDependencies() {
       createSqlClient() {
         return {
           async execute(statement, parameters) {
-            calls.push({statement, payload: JSON.parse(parameters[0])});
+            const payload = JSON.parse(parameters[0]);
+            calls.push({payload, rawParameter: parameters[0], statement});
+            if (statement.startsWith('PUBLISH SERVICE ARTIFACT')) {
+              return {rows: [buildMockPublishRow(payload, tenantId)]};
+            }
             if (statement.startsWith('INSTALL SERVICE')) {
-              return {rows: [{package_id: 'service-package-'.padEnd(80, 'ab')}]};
+              return {rows: [buildMockInstallRow(payload, tenantId)]};
             }
             return {rows: [{action: 'ok'}]};
           },
@@ -279,7 +331,10 @@ async () => withProject(async (project) => {
 
   // Every CREATE BINDING payload substitutes the INSTALL-returned
   // package id for the placeholder and carries no other drift.
-  const packageId = calls[0].payload && 'service-package-'.padEnd(80, 'ab');
+  const normalizedInstallManifest = normalizeExternalServiceManifest(
+    install.manifest,
+  ).manifest;
+  const packageId = deriveTenantPackageId(normalizedInstallManifest, 'postgres');
   for (const call of calls.slice(1, 4)) {
     assert.equal(call.payload.target.package_id, packageId,
       `${call.payload.name} binds the real package id`);
@@ -360,36 +415,99 @@ async () => withProject(async (project) => {
   assert.match(errors.at(-1), /CREATE BINDING rejected/u);
 }));
 
-test('publish uploads component wasm and seals payload via ' +
-  'PUBLISH SERVICE ARTIFACT $1',
+test('publish uploads >1 MiB component as bounded chunks and persists ' +
+  'server-derived non-default tenant packageId in receipt',
 async () => withProject(async (project) => {
   assert.equal(await runServicePipelineCommand(
     ['generate', project], recordingDependencies().dependencies),
   SUCCESS_EXIT_CODE);
   await markProjectBuilt(project);
   const wasmPath = path.join(project, '.lagrange', 'component.wasm');
-  await writeFile(wasmPath, Buffer.from('mock-wasm-binary-component'));
+  // 1.5 MiB component -> 2 bounded 1 MiB chunks (1 MiB + 512 KiB).
+  const multiChunkBytes = Buffer.alloc(1_572_864, 0x5a);
+  await writeFile(wasmPath, multiChunkBytes);
 
-  const {calls, dependencies, output, errors} = recordingDependencies();
+  const {calls, dependencies, output, errors} = recordingDependencies({
+    tenantId: 'postgres',
+  });
   const exit = await runServicePipelineCommand(
     ['publish', project],
     dependencies);
   assert.equal(exit, SUCCESS_EXIT_CODE, errors.join('\n'));
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].statement, 'PUBLISH SERVICE ARTIFACT $1');
-  assert.equal(calls[0].payload.media_type, 'application/wasm');
+  assert.equal(calls.length, 4, 'begin + 2 chunks + seal');
+  assert.deepEqual(
+    calls.map((c) => c.payload.action),
+    [
+      PUBLISH_ARTIFACT_ACTION.BEGIN,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.SEAL,
+    ],
+  );
+  for (const call of calls) {
+    assert.equal(call.statement, 'PUBLISH SERVICE ARTIFACT $1');
+    assert.equal(Object.hasOwn(call.payload, 'bytes'), false);
+    assert.equal(Object.hasOwn(call.payload, 'chunks'), false);
+    assert.ok(
+      Buffer.byteLength(call.rawParameter, 'utf8') <= MAX_LIFECYCLE_PAYLOAD_BYTES,
+      'every publish RPC stays under 2 MiB',
+    );
+  }
+  assert.equal(calls[0].payload.chunk_count, 2);
+  assert.equal(calls[0].payload.total_size, multiChunkBytes.length);
+  assert.equal(calls[1].payload.chunk_size, 1_048_576);
+  assert.equal(calls[2].payload.chunk_size, 524_288);
+
+  const manifest = JSON.parse(await readFile(
+    path.join(project, '.lagrange', 'deployment', 'manifest.json'), 'utf8'));
+  const normalized = normalizeExternalServiceManifest(manifest).manifest;
+  const expectedPostgresPackageId = deriveTenantPackageId(normalized, 'postgres');
+  const wrongDefaultPackageId = deriveTenantPackageId(normalized, 'default');
+  assert.notEqual(expectedPostgresPackageId, wrongDefaultPackageId);
 
   const receiptPath = path.join(
     project, '.lagrange', 'publish-receipt.json');
   const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
   assert.equal(receipt.service, 'account-summary');
-  assert.match(receipt.packageId, /^service-package-[0-9a-f]{64}$/);
+  assert.equal(receipt.tenantId, 'postgres');
+  assert.equal(receipt.packageId, expectedPostgresPackageId);
+  assert.notEqual(receipt.packageId, wrongDefaultPackageId);
+  assert.ok(receipt.payloadDigest.startsWith('sha256:'));
+  assert.ok(receipt.manifestDigest.startsWith('sha256:'));
   assert.ok(receipt.artifactDigest);
 
   const summary = JSON.parse(output.at(-1));
   assert.equal(summary.service, 'account-summary');
-  assert.match(summary.packageId, /^service-package-[0-9a-f]{64}$/);
+  assert.equal(summary.tenantId, 'postgres');
+  assert.equal(summary.packageId, expectedPostgresPackageId);
+  assert.equal(summary.chunkCount, 2);
   assert.equal(summary.receipt, receiptPath);
+
+  // Deploy against a mismatched tenant fails closed with PACKAGE_ID_MISMATCH.
+  const mismatchClient = recordingDependencies({tenantId: 'other-tenant'});
+  await assert.rejects(
+    () => runDeploy({
+      createSqlClient: mismatchClient.dependencies.createSqlClient,
+      idempotencyKey: 'deploy-mismatch-1',
+      projectDirectory: project,
+    }),
+    (err) => err.code === SERVICE_PIPELINE_COMMAND_ERROR_CODE.PACKAGE_ID_MISMATCH &&
+      /PACKAGE_ID_MISMATCH/u.test(err.message),
+  );
+
+  // Deploy fails closed when INSTALL SERVICE omits package_id (no receipt fallback).
+  await assert.rejects(
+    () => runDeploy({
+      createSqlClient: () => ({
+        async execute() {
+          return {rows: [{}]};
+        },
+      }),
+      idempotencyKey: 'deploy-missing-pkg-1',
+      projectDirectory: project,
+    }),
+    /returned no package_id row/u,
+  );
 }));
 
 test('malformed pipeline argv exits with usage before touching ' +

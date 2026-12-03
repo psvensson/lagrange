@@ -3,8 +3,6 @@
  * binding creation, access policy configuration, and provisioning retry owner.
  */
 
-import {createHash} from 'node:crypto';
-
 import {
   deriveRequestServiceDefinitionId,
 } from '../../src/control-plane/owners/request-binding-service-definition-contract.js';
@@ -12,10 +10,10 @@ import {
   canonicalJson,
   sha256Json,
 } from '../../src/control-plane/owners/service-install-catalog-contract.js';
+import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
 
-const SHA256_ALGORITHM = 'sha256';
-const HEX_ENCODING = 'hex';
-const BASE64_ENCODING = 'base64';
 const DEFAULT_MEDIA_TYPE = 'application/wasm';
 
 const SCENARIO_B_SERVICE_DEPLOY_PHASE = Object.freeze({
@@ -318,17 +316,16 @@ async function configureServiceAccessPoliciesOverPgWire(executeSql, pkg, activeB
 async function publishArtifactIfNeeded(executeSql, compiled, manifest, serviceName, shouldPublish) {
   if (!shouldPublish) return;
   const componentBytes = Buffer.from(compiled.componentBytes);
-  const digest = createHash(SHA256_ALGORITHM).update(componentBytes).digest(HEX_ENCODING);
-  await executeWithProvisioningRetry(() => executeSql('PUBLISH SERVICE ARTIFACT $1', [
-    JSON.stringify({
-      artifact_digest: compiled.artifactDigest,
-      bytes: componentBytes.toString(BASE64_ENCODING),
-      manifest,
-      media_type: (manifest.artifact && manifest.artifact.media_type) || DEFAULT_MEDIA_TYPE,
-      payload_digest: `${SHA256_ALGORITHM}:${digest}`,
-      total_size: componentBytes.byteLength,
-    }),
-  ]), DEFAULT_RETRY_ATTEMPTS, DEFAULT_RETRY_DELAY_MS, `publish-artifact:${serviceName}`);
+  await publishArtifactThroughLifecycleSql({
+    artifactDigest: compiled.artifactDigest,
+    bytes: componentBytes,
+    execute: executeSql,
+    manifest,
+    mediaType: (manifest.artifact && manifest.artifact.media_type) || DEFAULT_MEDIA_TYPE,
+    retryExecute: (fn, label) => executeWithProvisioningRetry(
+      fn, DEFAULT_RETRY_ATTEMPTS, DEFAULT_RETRY_DELAY_MS, `${label}:${serviceName}`,
+    ),
+  });
 }
 
 async function deployLagrangeServicePackageOverPgWire(

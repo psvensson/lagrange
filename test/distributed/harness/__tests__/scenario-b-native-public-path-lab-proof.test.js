@@ -79,6 +79,7 @@ import {
   populateScenarioBSqlTables,
   verifyScenarioBDecisionResult,
 } from '../scenario-b-risk-oracle.js';
+import {handleSqlitePublishArtifact} from './scenario-b-campaign-test-helpers.js';
 
 const arrayEvery = Function.call.bind(Array.prototype.every);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -234,7 +235,7 @@ function createScenarioBDeploymentMockFixture(overrides = {}) {
   };
 
   const sqlMatchers = [
-    [(sql) => stringStartsWith(sql, 'PUBLISH SERVICE'), () => ({rows: [{published: true}]})],
+    [(sql) => stringStartsWith(sql, 'PUBLISH SERVICE'), (_sql, params) => handleSqlitePublishArtifact(params)],
     [(sql) => stringStartsWith(sql, 'INSTALL SERVICE'), (_sql, params) => handleInstallService(params)],
     [(sql) => stringStartsWith(sql, 'CREATE BINDING'), (_sql, params) => handleCreateBinding(params)],
     [(sql) => stringStartsWith(sql, 'CONFIGURE SERVICE ACCESS'), (_sql, params) => {

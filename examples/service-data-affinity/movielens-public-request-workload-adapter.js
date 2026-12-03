@@ -3,6 +3,9 @@ import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
+import {
   BENCHMARK_DURABILITY_CONTRACT,
 } from '../../test/distributed/harness/benchmark-workload-semantics-constants.js';
 import {
@@ -184,31 +187,23 @@ async function deployWorkload(ports, artifactReceipt) {
   let bytes = artifactReceipt.componentBytes;
   if (!bytes && artifactReceipt.payloadDescriptors?.[0] && artifactReceipt.layoutPath) {
     try {
-      const blobHash = artifactReceipt.payloadDescriptors[0].digest.replace(
-        /^sha256:/u,
-        '',
-      );
-      const blobPath = path.join(
-        artifactReceipt.layoutPath,
-        'blobs',
-        'sha256',
-        blobHash,
-      );
+      const blobHash = artifactReceipt.payloadDescriptors[0].digest.replace(/^sha256:/u, '');
+      const blobPath = path.join(artifactReceipt.layoutPath, 'blobs', 'sha256', blobHash);
       bytes = await readFile(blobPath);
     } catch {
       // ignore
     }
   }
   if (bytes) {
-    await executeSql(
-      ports,
-      'PUBLISH SERVICE ARTIFACT $1',
-      [JSON.stringify({
-        artifact_digest: manifest.artifact.digest,
-        bytes: Buffer.isBuffer(bytes) ? bytes.toString('base64') : bytes,
-        media_type: manifest.artifact.media_type || 'application/wasm',
-      })],
-    );
+    const componentBytes = Buffer.isBuffer(bytes) || bytes instanceof Uint8Array ?
+      bytes : Buffer.from(String(bytes), 'base64');
+    await publishArtifactThroughLifecycleSql({
+      artifactDigest: manifest.artifact.digest,
+      bytes: componentBytes,
+      execute: (statement, parameters) => executeSql(ports, statement, parameters),
+      manifest,
+      mediaType: manifest.artifact.media_type || 'application/wasm',
+    });
   }
   const installed = await executeSql(
     ports,

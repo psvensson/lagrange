@@ -216,8 +216,8 @@ const PG_HANDLER_LOG = Object.freeze({
 // --- Buffer size limits ---
 
 const PG_BUFFER_LIMIT = Object.freeze({
-  /** Maximum single message size (64 MB, matching MAX_LIFECYCLE_PAYLOAD_BYTES) */
-  MAX_MESSAGE_SIZE: 64 * 1024 * 1024,
+  /** Maximum single message size (16 MiB) */
+  MAX_MESSAGE_SIZE: 16 * 1024 * 1024,
   /** Minimum bytes needed to read message header (type + length) */
   MSG_HEADER_SIZE: 5,
   /** Startup message header size (length only, no type byte) */

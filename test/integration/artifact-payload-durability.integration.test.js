@@ -45,6 +45,9 @@ import {createSystemMetadataOwners} from
 import {WasiComponentCellRuntime} from
   '../../src/runtime/wasi-component-cell-runtime.js';
 import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
+import {
   ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ArtifactPayloadStoreError,
@@ -412,15 +415,21 @@ describe('artifact payload durability across nodes', () => {
     const installNodeOwner = composeNodeOwner(
       fixture.catalogOwner, fixture.cacheDir.NODE_ONE, fixture.store,
     );
-    await installNodeOwner.execute(
-      SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
-      {
-        artifact_digest: fixture.artifactDigest,
-        bytes: fixture.componentBytes,
-        media_type: WASM_MEDIA_TYPE,
+    await publishArtifactThroughLifecycleSql({
+      artifactDigest: fixture.artifactDigest,
+      bytes: fixture.componentBytes,
+      execute: async (_statement, parameters) => {
+        const res = await installNodeOwner.execute(
+          SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+          JSON.parse(parameters[0]),
+          SECURITY_CONTEXT,
+        );
+        assert.equal(res.success, true, JSON.stringify(res));
+        return res;
       },
-      SECURITY_CONTEXT,
-    );
+      manifest: serviceManifest(fixture.artifactDigest),
+      mediaType: WASM_MEDIA_TYPE,
+    });
     fixture.installResult = await installNodeOwner.execute(
       SERVICE_LIFECYCLE_COMMAND.INSTALL,
       installPayload(fixture.artifactDigest),

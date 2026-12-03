@@ -36,6 +36,9 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {monitorEventLoopDelay} from 'node:perf_hooks';
 
+import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   managedSleep,
@@ -397,10 +400,14 @@ test('public Binding invocation through the authenticated PostgreSQL-wire ' +
 
   await t.test('Artifact identity is immutable', async (st) => {
     const componentBytes = await readFile(path.join(root, 'component.wasm'));
-    await runLifecycle(client, LIFECYCLE_SQL.PUBLISH_SERVICE_ARTIFACT, {
-      artifact_digest: artifact.manifest.artifact.digest,
-      bytes: componentBytes.toString('base64'),
-      media_type: artifact.manifest.artifact.media_type || 'application/wasm',
+    await publishArtifactThroughLifecycleSql({
+      artifactDigest: artifact.manifest.artifact.digest,
+      bytes: componentBytes,
+      execute: async (statement, parameters) => ({
+        rows: await runLifecycle(client, statement, JSON.parse(parameters[0])),
+      }),
+      manifest: artifact.manifest,
+      mediaType: artifact.manifest.artifact.media_type || 'application/wasm',
     });
     const install = installPayload(
       artifact.manifest, INSTALL_IDEMPOTENCY_KEY);

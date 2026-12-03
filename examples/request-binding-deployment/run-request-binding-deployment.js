@@ -16,6 +16,9 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
+import {
   buildAccessPayload,
   buildBindingPayload,
   buildComponent,
@@ -153,15 +156,13 @@ async function deploy(node, receipt, paths) {
   );
   const manifest = buildManifest(receipt);
   const componentBytes = await readFile(paths.componentPath);
-  await executeSql(
-    node,
-    'PUBLISH SERVICE ARTIFACT $1',
-    [JSON.stringify({
-      artifact_digest: manifest.artifact.digest,
-      bytes: componentBytes.toString('base64'),
-      media_type: manifest.artifact.media_type || 'application/wasm',
-    })],
-  );
+  await publishArtifactThroughLifecycleSql({
+    artifactDigest: manifest.artifact.digest,
+    bytes: componentBytes,
+    execute: (statement, parameters) => executeSql(node, statement, parameters),
+    manifest,
+    mediaType: manifest.artifact.media_type || 'application/wasm',
+  });
   const installed = await executeSql(
     node,
     'INSTALL SERVICE $1',

@@ -13,7 +13,10 @@ import {
 import {DeploymentBindingError} from
   '../control-plane/owners/deployment-binding-contract.js';
 import {deepFreeze} from '../utils/deep-freeze.js';
-import {ArtifactPayloadStoreError} from './artifact-payload-store.js';
+import {
+  ARTIFACT_PAYLOAD_ERROR_CODE,
+  ArtifactPayloadStoreError,
+} from './artifact-payload-store.js';
 import {
   CALL_OUTCOME_CLASS,
   CallCellRoutingError,
@@ -43,6 +46,9 @@ const SERVICE_LIFECYCLE_COMMAND_ERROR_CODE = Object.freeze({
   LEGACY_ARTIFACT_ABI_UNSUPPORTED: 'LEGACY_ARTIFACT_ABI_UNSUPPORTED',
   MANIFEST_REJECTED: 'service_lifecycle_manifest_rejected',
   PAYLOAD_MISSING: 'service_lifecycle_payload_missing',
+  PAYLOAD_RECLAIMING: 'service_lifecycle_payload_reclaiming',
+  PENDING_UPLOAD_LIMIT_EXCEEDED:
+    'service_lifecycle_pending_upload_limit_exceeded',
   SERVICE_NOT_FOUND: 'service_lifecycle_service_not_found',
   SIGNATURE_POLICY_INVALID: 'service_lifecycle_signature_policy_invalid',
   SOURCE_UNSUPPORTED: 'service_lifecycle_source_unsupported',
@@ -104,6 +110,40 @@ function commandFailure(code, stage, path, message, detail = {}) {
   throw new ServiceLifecycleCommandError(code, stage, path, message, detail);
 }
 
+const ARTIFACT_PAYLOAD_FAILURE_CLASS = Object.freeze({
+  [LOCAL_STR_ARTIFACT_PAYLOAD_STORE_UNAVAILABLE]: Object.freeze({
+    code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.STORE_UNAVAILABLE,
+    known: true,
+    stage: SERVICE_LIFECYCLE_COMMAND_STAGE.COMMAND,
+  }),
+  [LOCAL_STR_ARTIFACT_PAYLOAD_MISSING]: Object.freeze({
+    code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PAYLOAD_MISSING,
+    known: true,
+    stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
+  }),
+  [ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_RECLAIMING]: Object.freeze({
+    code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PAYLOAD_RECLAIMING,
+    known: true,
+    stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
+  }),
+  [ARTIFACT_PAYLOAD_ERROR_CODE.PENDING_UPLOAD_LIMIT_EXCEEDED]: Object.freeze({
+    code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PENDING_UPLOAD_LIMIT_EXCEEDED,
+    known: true,
+    stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
+  }),
+});
+
+function classifyArtifactPayloadFailure(error) {
+  if (Object.hasOwn(ARTIFACT_PAYLOAD_FAILURE_CLASS, error.code)) {
+    return ARTIFACT_PAYLOAD_FAILURE_CLASS[error.code];
+  }
+  return {
+    code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.ARTIFACT_REJECTED,
+    known: true,
+    stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
+  };
+}
+
 function classifyDelegatedFailure(error, command) {
   if (error instanceof RuntimeAccessPolicyError) {
     return {
@@ -138,25 +178,7 @@ function classifyDelegatedFailure(error, command) {
     };
   }
   if (error instanceof ArtifactPayloadStoreError) {
-    if (error.code === LOCAL_STR_ARTIFACT_PAYLOAD_STORE_UNAVAILABLE) {
-      return {
-        code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.STORE_UNAVAILABLE,
-        known: true,
-        stage: SERVICE_LIFECYCLE_COMMAND_STAGE.COMMAND,
-      };
-    }
-    if (error.code === LOCAL_STR_ARTIFACT_PAYLOAD_MISSING) {
-      return {
-        code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PAYLOAD_MISSING,
-        known: true,
-        stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
-      };
-    }
-    return {
-      code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.ARTIFACT_REJECTED,
-      known: true,
-      stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
-    };
+    return classifyArtifactPayloadFailure(error);
   }
   return unclassifiedFailure(command);
 }

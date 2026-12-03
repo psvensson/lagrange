@@ -61,6 +61,9 @@ import {
   projectBinding,
 } from '../../src/control-plane/owners/deployment-binding-contract.js';
 import {createSystemMetadataOwners} from '../../src/control-plane/owners/index.js';
+import {
+  deriveTenantPackageId,
+} from '../../src/control-plane/owners/service-install-catalog-contract.js';
 import {PostgresWireAdapter} from '../../src/query/pg/postgres-wire-adapter.js';
 import {
   SERVICE_LIFECYCLE_SQL_ERROR_CODE,
@@ -77,6 +80,11 @@ import {
 import {
   loadComponentPayloadThroughStore,
 } from '../../src/service/artifact-payload-loader.js';
+import {normalizeExternalServiceManifest} from
+  '../../src/service/external-service-manifest.js';
+import {
+  InstallableServiceArtifactResolver,
+} from '../../src/service/installable-service-artifact-resolver.js';
 import {
   runBuild,
   runDeploy,
@@ -111,7 +119,7 @@ import {
 } from '../../src/service/service-installation-reconciler.js';
 
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
-const TENANT_ID = 'default';
+const TENANT_ID = 'postgres';
 const USER = 'developer';
 const NODE_ONE = 'node-worker-1';
 const HTTP_METHOD = 'POST';
@@ -267,37 +275,8 @@ function createStoreDatabase() {
   return {database, executeInternal};
 }
 
-class PassthroughArtifactResolver {
-  constructor(payloadStore) {
-    this._payloadStore = payloadStore;
-  }
-
-  async resolve(request) {
-    const manifest = request.manifest;
-    const digest = manifest?.artifact?.digest;
-    const found = await this._payloadStore.findSealedPayloadByArtifactDigest(digest);
-    if (!found?.found) {
-      return Object.freeze({
-        errors: Object.freeze([Object.freeze({
-          code: 'artifact_not_sealed',
-          message: `artifact ${digest} not sealed`,
-          path: '/artifact/digest',
-        })]),
-        status: 'rejected',
-      });
-    }
-    return Object.freeze({
-      artifact: Object.freeze({
-        digest,
-        payloadMediaType: manifest.artifact.media_type || 'application/wasm',
-        signature: Object.freeze({
-          keyId: null,
-          status: 'unsigned_allowed',
-        }),
-      }),
-      status: 'resolved',
-    });
-  }
+function createArtifactResolver() {
+  return new InstallableServiceArtifactResolver();
 }
 
 function createAuthHandler() {
@@ -371,7 +350,7 @@ describe('developer-journey-j1-j2-j3.integration', () => {
     });
     systemMetadataOwners.deploymentBindingOwner.artifactPayloadStore = artifactPayloadStore;
 
-    const artifactResolver = new PassthroughArtifactResolver(artifactPayloadStore);
+    const artifactResolver = createArtifactResolver();
     commandOwner = new ServiceLifecycleCommandOwner({
       artifactPayloadStore,
       artifactResolver,
@@ -597,6 +576,18 @@ describe('developer-journey-j1-j2-j3.integration', () => {
         projectDirectory: projectDir,
       });
       assert.equal(initialReceipt.service, 'amounts-service-j1');
+      assert.equal(initialReceipt.tenantId, TENANT_ID);
+      const normalizedJ1Manifest = normalizeExternalServiceManifest(
+        initialReceipt.manifest,
+      ).manifest;
+      assert.equal(
+        initialReceipt.packageId,
+        deriveTenantPackageId(normalizedJ1Manifest, TENANT_ID),
+      );
+      assert.notEqual(
+        initialReceipt.packageId,
+        deriveTenantPackageId(normalizedJ1Manifest, 'default'),
+      );
       assert.ok(initialReceipt.artifactDigest.startsWith('sha256:'));
 
       // Verify sealed in payload store
@@ -1089,7 +1080,7 @@ describe('developer-journey-j1-j2-j3.integration', () => {
       });
       const storelessCommandOwner = new ServiceLifecycleCommandOwner({
         artifactPayloadStore: null,
-        artifactResolver: new PassthroughArtifactResolver(artifactPayloadStore),
+        artifactResolver: createArtifactResolver(),
         bindingOwner: storelessMetadataOwners.deploymentBindingOwner,
         catalogOwner: storelessMetadataOwners.serviceInstallCatalogOwner,
         runtimeAccessPolicyOwner: storelessMetadataOwners.runtimeAccessPolicyOwner,
