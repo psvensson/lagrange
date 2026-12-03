@@ -6,8 +6,12 @@ import {CONTROL_PLANE_AUTHORITATIVE_READ_MODE} from
   '../../src/control-plane/control-plane-system-table-gateway.js';
 import {
   executeAuthoritativeSystemTableRead,
+  mergeAuthoritativeSystemTableRowSets,
   queryLocalAuthoritativeSystemTableRows,
 } from '../../src/cdc/cdc-integration-service-authoritative-read-flow.js';
+import {buildControlPlaneReadAuthority} from
+  '../../src/control-plane/control-plane-system-table-gateway-read-contracts.js';
+import {CDCIntegrationService} from '../../src/cdc/cdc-integration-service.js';
 
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
 import {createCanonicalSystemCache} from
@@ -628,4 +632,207 @@ test('QueryExecutorBase.executeSelect preserves participant rowSetComplete, read
   t.equal(envelope.rowSetComplete, true);
   t.same(envelope.readAuthorityWitness, witness);
   t.same(envelope.authoritativeObservation, authoritativeObservation);
+});
+
+test('SQLQueryEngine + CDC local leader read preserves PK-less bounded lookups, ' +
+  'aliases, aggregates, composite PKs, and fails closed on multi-replica unkeyed merge',
+async (t) => {
+  let ownerRpcCalls = 0;
+  const localLeader = (partitionId, rows) => ({
+    partitionId,
+    replicaId: `${partitionId}-r1`,
+    initialized: true,
+    getRole: () => 'leader',
+    async executeLocalQuery() {
+      return {success: true, rows, rowSetComplete: true};
+    },
+  });
+  const servicesMap = new Map([
+    ['config-p1', localLeader('config-p1', [{config_value: 'cluster-123'}])],
+    ['schema_operations-p1', localLeader('schema_operations-p1', [
+      {table_id: 'orders', status: 'RUNNING'},
+    ])],
+    ['logs-p1', localLeader('logs-p1', [{ack_id: 'log-1'}])],
+    ['replica_operations-p1', localLeader('replica_operations-p1', [{total_count: 5}])],
+    ['artifact_payload_chunks-p1', localLeader('artifact_payload_chunks-p1', [
+      {payload_digest: 'sha256-art-1', chunk_number: 0, chunk_bytes_base64: 'aa'},
+      {payload_digest: 'sha256-art-1', chunk_number: 1, chunk_bytes_base64: 'bb'},
+    ])],
+  ]);
+  const cdcService = new CDCIntegrationService({
+    nodeId: 'leader-node',
+    sqlQueryEngine: {
+      queryExecutor: {
+        async executeOnPartition() {
+          ownerRpcCalls += 1;
+          return {success: true, rows: [{from_owner_rpc: true}], participantNodeId: 'remote-leader'};
+        },
+        getPartitionRoutingSnapshot() {
+          return {canonicalLeaderNodeId: 'remote-leader', serviceRowCount: 1, routableServiceCount: 1};
+        },
+      },
+      async executeQuery() {
+        return {success: true, rows: []};
+      },
+    },
+    partitionServicesProvider: () => servicesMap,
+  });
+  cdcService.initialize();
+
+  const cache = createCanonicalSystemCache({
+    tables: [
+      {table_name: SYSTEM_TABLE_NAME.CONFIG, primaryKey: 'config_key', active_partition_version: 1},
+      {table_name: SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, primaryKey: 'job_id', active_partition_version: 1},
+      {table_name: SYSTEM_TABLE_NAME.LOGS, primaryKey: 'log_id', active_partition_version: 1},
+    ],
+    partitions: [
+      {partition_id: 'config-p1', table_name: 'config', partition_version: 1, state: 'NORMAL', leader_node_id: 'leader-node'},
+      {partition_id: 'schema_operations-p1', table_name: 'schema_operations', partition_version: 1, state: 'NORMAL', leader_node_id: 'leader-node'},
+      {partition_id: 'logs-p1', table_name: 'logs', partition_version: 1, state: 'NORMAL', leader_node_id: 'leader-node'},
+    ],
+    services: [
+      {service_id: 'config-p1', service_type: 'partition', partition_id: 'config-p1', node_id: 'leader-node', raft_role: 'leader', address: 'leader-node/partition/config-p1', status: 'active'},
+      {service_id: 'schema_operations-p1', service_type: 'partition', partition_id: 'schema_operations-p1', node_id: 'leader-node', raft_role: 'leader', address: 'leader-node/partition/schema_operations-p1', status: 'active'},
+      {service_id: 'logs-p1', service_type: 'partition', partition_id: 'logs-p1', node_id: 'leader-node', raft_role: 'leader', address: 'leader-node/partition/logs-p1', status: 'active'},
+    ],
+  });
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache: cache,
+    cdcIntegrationService: cdcService,
+  });
+
+  const configResult = await engine.executeQuery(
+    'SELECT config_value FROM config WHERE config_key = ?',
+    ['cluster_id'],
+  );
+  t.equal(configResult.success, true);
+  t.equal(configResult.localReadHit, true);
+  t.same(configResult.rows, [{config_value: 'cluster-123'}],
+    'PK-less bounded config lookup on local leader preserves projected value');
+
+  const pgSchemaResult = await engine.executeQuery(
+    'SELECT table_id, status FROM schema_operations WHERE job_id = $1',
+    ['job-1'],
+    {dialect: 'postgresql'},
+  );
+  t.equal(pgSchemaResult.success, true);
+  t.equal(pgSchemaResult.localReadHit, true);
+  t.same(pgSchemaResult.rows, [{table_id: 'orders', status: 'RUNNING'}],
+    'PK-less bounded PG-wire schema_operations lookup on local leader preserves rows');
+
+  const aliasedLogsResult = await engine.executeQuery(
+    'SELECT log_id AS ack_id FROM logs WHERE log_id IN (\'log-1\', \'log-2\')',
+  );
+  t.equal(aliasedLogsResult.success, true);
+  t.equal(aliasedLogsResult.localReadHit, true);
+  t.same(aliasedLogsResult.rows, [{ack_id: 'log-1'}],
+    'aliased PK bounded lookup on local leader preserves projected alias');
+
+  const countResult = await executeAuthoritativeSystemTableRead(
+    cdcService,
+    SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
+    'SELECT COUNT(*) AS total_count FROM replica_operations',
+    [],
+    {
+      readAuthority: buildControlPlaneReadAuthority({
+        authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY,
+        localReadConsistency: 'any_replica',
+        replicaFallbackConsistency: 'any_replica',
+      }),
+    },
+  );
+  t.equal(countResult.success, true);
+  t.same(countResult.rows, [{total_count: 5}],
+    'OWNER_LOCAL_ONLY COUNT(*) aggregate on local leader is preserved');
+
+  const chunksResult = await queryLocalAuthoritativeSystemTableRows(
+    cdcService,
+    SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
+    'SELECT * FROM artifact_payload_chunks WHERE payload_digest = ?',
+    ['sha256-art-1'],
+    {consistency: 'local_leader'},
+  );
+  t.equal(chunksResult.available, true);
+  t.equal(chunksResult.rows.length, 2,
+    'single-replica composite-PK local read preserves all chunks');
+
+  const mergedChunks = mergeAuthoritativeSystemTableRowSets(
+    cdcService,
+    SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
+    [
+      [{payload_digest: 'sha256-art-1', chunk_number: 0, chunk_bytes_base64: 'aa'}],
+      [{payload_digest: 'sha256-art-1', chunk_number: 1, chunk_bytes_base64: 'bb'}],
+    ],
+  );
+  t.equal(mergedChunks.length, 2,
+    'multi-replica composite-PK merge keeps distinct (payload_digest, chunk_number) rows');
+  t.equal(ownerRpcCalls, 0,
+    'all local-leader reads above must complete locally without owner RPC');
+
+  // Multi-replica local read with PK-less rows must fail closed (available: false)
+  // rather than silently dropping rows to [].
+  const multiReplicaCdc = new CDCIntegrationService({
+    nodeId: 'leader-node',
+    sqlQueryEngine: cdcService.sqlQueryEngine,
+    partitionServicesProvider: () => new Map([
+      ['config-p1', localLeader('config-p1', [{config_value: 'v1'}])],
+      ['config-p1-extra', {
+        partitionId: 'config-p1',
+        replicaId: 'config-p1-r2',
+        initialized: true,
+        getRole: () => 'leader',
+        async executeLocalQuery() {
+          return {success: true, rows: [{config_value: 'v1'}], rowSetComplete: true};
+        },
+      }],
+    ]),
+  });
+  multiReplicaCdc.initialize();
+  const multiResult = await queryLocalAuthoritativeSystemTableRows(
+    multiReplicaCdc,
+    SYSTEM_TABLE_NAME.CONFIG,
+    'SELECT config_value FROM config WHERE config_key = ?',
+    ['cluster_id'],
+    {consistency: 'local_leader'},
+  );
+  t.equal(multiResult.available, false,
+    'multi-replica local read lacking primary-key columns must fail closed');
+
+  // Empty read served by a local follower under localReadConsistency=any_replica
+  // must still confirm via owner RPC.
+  const followerOnlyCdc = new CDCIntegrationService({
+    nodeId: 'follower-node',
+    sqlQueryEngine: cdcService.sqlQueryEngine,
+    partitionServicesProvider: () => new Map([
+      ['config-p1', {
+        partitionId: 'config-p1',
+        replicaId: 'config-p1-r2',
+        initialized: true,
+        getRole: () => 'follower',
+        async executeLocalQuery() {
+          return {success: true, rows: [], rowSetComplete: true};
+        },
+      }],
+    ]),
+  });
+  followerOnlyCdc.initialize();
+  const followerEmpty = await executeAuthoritativeSystemTableRead(
+    followerOnlyCdc,
+    SYSTEM_TABLE_NAME.CONFIG,
+    'SELECT config_value FROM config WHERE config_key = ?',
+    ['cluster_id'],
+    {
+      readAuthority: buildControlPlaneReadAuthority({
+        authoritativeReadMode:
+          CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC,
+        localReadConsistency: 'any_replica',
+        replicaFallbackConsistency: 'any_replica',
+      }),
+    },
+  );
+  t.equal(ownerRpcCalls, 1,
+    'empty local read from follower under any_replica must confirm via owner RPC');
+  t.equal(followerEmpty.success, true);
+  t.same(followerEmpty.rows, [{from_owner_rpc: true}]);
 });

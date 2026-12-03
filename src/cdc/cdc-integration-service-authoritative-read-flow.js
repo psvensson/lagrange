@@ -3,10 +3,14 @@ import {CDC_INTEGRATION_SERVICE_SHARED} from './cdc-integration-service-shared.j
 import {
   buildLocalAuthoritativeObservation,
   executeLocalSystemTableRead,
+  isLocalPartitionServiceLeader,
   resolveLocalSystemTableServices,
   resolveSystemTablePartitionIds,
   selectLocalPartitionWitness,
 } from './cdc-integration-service-local-system-table-routing.js';
+import {
+  resolveSystemCacheRowMergeKey,
+} from '../cache/system-cache-key-descriptor.js';
 import {
   buildOwnerRpcSqlFallbackQueryOptions,
   executeAuthoritativeOwnerRpcRead,
@@ -50,8 +54,10 @@ const ABSENT_WITNESS_VALUE = null;
 const EMPTY_WITNESS_ARRAY = Object.freeze([]);
 const ABSENT_OBSERVATION_VALUE = null;
 const EMPTY_ROW_ARRAY = Object.freeze([]);
+const SINGLE_ROW_SET_COUNT = 1;
 const UNAVAILABLE_LOCAL_READ_SNAPSHOT = Object.freeze({
   available: false,
+  servedByLocalFollower: false,
   rows: EMPTY_ROW_ARRAY,
   rowSetComplete: false,
   readAuthorityWitness: ABSENT_WITNESS_VALUE,
@@ -215,31 +221,38 @@ function compareAuthoritativeRepairRows(
     getAuthoritativeRepairRowSerializedLength(existingRank);
 }
 
-function mergeAuthoritativeSystemTableRowSets(service, tableName, rowSets) {
-  const keyField = service.getPrimaryKeyField(tableName);
+function mergeAuthoritativeRowSetsWithKeyAudit(service, tableName, rowSets) {
   const mergedRows = new Map();
   const rowRanks = new Map();
-
+  let unkeyedRowCount = 0;
   for (const rowSet of rowSets) {
-    const rows = Array.isArray(rowSet) ? rowSet : [];
+    const rows = arrayIsArray(rowSet) ? rowSet : EMPTY_ROW_ARRAY;
     for (const row of rows) {
-      const key = row?.[keyField] ?? row?.id ?? null;
-      if (key === null || key === undefined) {
+      const key = resolveSystemCacheRowMergeKey(tableName, row);
+      if (key === undefined) {
+        unkeyedRowCount += 1;
         continue;
       }
       const existing = mergedRows.get(key);
-      if (!existing || compareAuthoritativeRepairRows(
-        service,
-        row,
-        existing,
-        rowRanks,
-      )) {
+      if (!existing || compareAuthoritativeRepairRows(service, row, existing, rowRanks)) {
         mergedRows.set(key, row);
       }
     }
   }
+  return {rows: [...mergedRows.values()], unkeyedRowCount};
+}
 
-  return [...mergedRows.values()];
+function mergeAuthoritativeSystemTableRowSets(service, tableName, rowSets) {
+  return mergeAuthoritativeRowSetsWithKeyAudit(service, tableName, rowSets).rows;
+}
+
+function resolveLocalAuthoritativeMergedRows(service, tableName, rowSets) {
+  if (rowSets.length === 0) return {usable: true, rows: EMPTY_ROW_ARRAY};
+  if (rowSets.length === SINGLE_ROW_SET_COUNT) return {usable: true, rows: [...rowSets[0]]};
+  const merged = mergeAuthoritativeRowSetsWithKeyAudit(service, tableName, rowSets);
+  return merged.unkeyedRowCount > 0 ?
+    {usable: false, rows: EMPTY_ROW_ARRAY} :
+    {usable: true, rows: merged.rows};
 }
 
 function hasLocalAuthoritativeReadFailureEvidence(result) {
@@ -293,54 +306,33 @@ function haveAllExpectedSystemTablePartitions(
 }
 
 async function queryLocalAuthoritativeSystemTableRows(
-  service,
-  tableName,
-  sql,
-  params = [],
-  options = {},
+  service, tableName, sql, params = [], options = {},
 ) {
-  const expectedPartitionIds = resolveSystemTablePartitionIds(
-    service,
-    tableName,
-  );
+  const expectedPartitionIds = resolveSystemTablePartitionIds(service, tableName);
   const localServices = resolveLocalSystemTableServices(service, tableName, {
     consistency: options.consistency,
   });
-
-  if (localServices.length === 0) {
-    return UNAVAILABLE_LOCAL_READ_SNAPSHOT;
-  }
+  if (localServices.length === 0) return UNAVAILABLE_LOCAL_READ_SNAPSHOT;
 
   const rowSets = [];
   const collectedWitnesses = [];
   let completePartitionCount = 0;
+  let leaderReadCount = 0;
   let available = false;
 
   for (const partitionService of localServices) {
     try {
       const result = await executeLocalSystemTableRead(
-        service,
-        partitionService,
-        sql,
-        params,
+        service, partitionService, sql, params,
       );
-
-      if (!localAuthoritativeReadRowsAreUsable(result)) {
-        continue;
-      }
-
+      if (!localAuthoritativeReadRowsAreUsable(result)) continue;
       rowSets.push(result.rows);
-      const witness = selectLocalPartitionWitness(
-        service,
-        partitionService,
-        result,
-      );
+      const witness = selectLocalPartitionWitness(service, partitionService, result);
       if (witness) {
         collectedWitnesses.push(witness);
-        if (isLocalPartitionRowSetComplete(result)) {
-          completePartitionCount += 1;
-        }
+        if (isLocalPartitionRowSetComplete(result)) completePartitionCount += 1;
       }
+      leaderReadCount += Number(isLocalPartitionServiceLeader(partitionService));
       available = true;
     } catch (error) {
       service.logger.warn(
@@ -357,29 +349,24 @@ async function queryLocalAuthoritativeSystemTableRows(
     }
   }
 
-  const rowSetComplete = available &&
+  if (!available) return UNAVAILABLE_LOCAL_READ_SNAPSHOT;
+  const mergedResult = resolveLocalAuthoritativeMergedRows(service, tableName, rowSets);
+  if (!mergedResult.usable) return UNAVAILABLE_LOCAL_READ_SNAPSHOT;
+
+  const rowSetComplete =
     completePartitionCount === localServices.length &&
     rowSets.length === localServices.length &&
     collectedWitnesses.length === localServices.length &&
-    haveAllExpectedSystemTablePartitions(
-      tableName,
-      expectedPartitionIds,
-      collectedWitnesses,
-    );
+    haveAllExpectedSystemTablePartitions(tableName, expectedPartitionIds, collectedWitnesses);
   const primaryWitness = collectedWitnesses[0] || ABSENT_WITNESS_VALUE;
   const authoritativeObservation = buildLocalAuthoritativeObservation(
-    tableName,
-    rowSetComplete,
-    collectedWitnesses,
-    sql,
-    params,
+    tableName, rowSetComplete, collectedWitnesses, sql, params,
   );
 
   return {
-    available,
-    rows: available ?
-      mergeAuthoritativeSystemTableRowSets(service, tableName, rowSets) :
-      EMPTY_ROW_ARRAY,
+    available: true,
+    servedByLocalFollower: leaderReadCount < rowSets.length,
+    rows: mergedResult.rows,
     rowSetComplete,
     readAuthorityWitness: primaryWitness,
     readAuthorityWitnesses: collectedWitnesses,
@@ -555,9 +542,8 @@ async function executeAuthoritativeSystemTableRead(
   const baseDiagnostics = buildSystemTableOperationDiagnostics(
     service, tableName, canonicalOptions,
   );
-  let localRead = {available: false, rows: []};
+  let localRead = UNAVAILABLE_LOCAL_READ_SNAPSHOT;
   let localReplicaFallbackHit = false;
-  let readFromLocalFollower = false;
   const readLocalAuthoritativeRows = async () => {
     localRead = await queryLocalAuthoritativeSystemTableRows(
       service, tableName, statement, params,
@@ -573,7 +559,6 @@ async function executeAuthoritativeSystemTableRead(
         {consistency: readAuthority.replicaFallbackConsistency},
       );
       localReplicaFallbackHit = localRead.available;
-      readFromLocalFollower = localRead.available;
     }
   };
 
@@ -615,7 +600,7 @@ async function executeAuthoritativeSystemTableRead(
   const shouldConfirmEmptyLocalReadWithOwnerRpc =
     authoritativeReadModeContract.confirmEmptyLocalReadWithOwnerRpc === true &&
     allowOwnerRpcFallback &&
-    localReadSatisfiesAuthority && readFromLocalFollower &&
+    localReadSatisfiesAuthority && localRead.servedByLocalFollower &&
     localRead.rows.length === 0 &&
     !preferOwnerRpcRead &&
     !requireOwnerRpcRead;

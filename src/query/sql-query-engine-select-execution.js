@@ -518,10 +518,10 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
     ) {
       return null;
     }
-    // The node-local read merges per-replica row sets keyed by the primary
-    // key, so a projection without the key would have every row silently
-    // dropped. Bounded pk lookups are exempt: their empty local reads are
-    // confirmed through the owner lane, which masks the drop.
+    // Non-bounded pk-less projections take the routed SQL path; bounded pk
+    // lookups use the authoritative local-read lane where single-replica reads
+    // preserve projected rows directly and multi-replica merges fail closed to
+    // owner RPC if any primary-key column is absent.
     if (
       !this.systemTableSelectProjectsPrimaryKey(tableName, ast) &&
       !this.shouldConfirmEmptyAuthoritativeSystemTableRead(tableName, ast)
