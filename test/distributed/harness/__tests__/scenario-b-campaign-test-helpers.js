@@ -7,9 +7,15 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 import {
+  SCENARIO_B_RISK_CALL_BINDINGS,
+} from '../../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
+import {
   compileScenarioBRiskDecisionService,
   createScenarioBCompiledServiceHarness,
 } from '../../../../examples/scenario-b-risk-decision/scenario-b-service-harness.js';
+import {
+  deriveRequestServiceDefinitionId,
+} from '../../../../src/control-plane/owners/request-binding-service-definition-contract.js';
 import {CLAIM_KIND} from '../benchmark-claim-admission.js';
 import {
   buildFixtureRun,
@@ -210,11 +216,141 @@ async function evaluateSqliteV2StoredDecisionFunction(db, params) {
   };
 }
 
+const SQLITE_CLUSTER_NODE_IDS = Object.freeze(['node-1', 'node-2', 'node-3']);
+
+const CALL_BINDING_STAGE_MAP = Object.freeze({
+  [SCENARIO_B_RISK_CALL_BINDINGS.account]: Object.freeze({
+    stageName: 'account', paramName: 'accountId',
+  }),
+  [SCENARIO_B_RISK_CALL_BINDINGS.merchant]: Object.freeze({
+    stageName: 'merchant', paramName: 'merchantId',
+  }),
+  [SCENARIO_B_RISK_CALL_BINDINGS.device]: Object.freeze({
+    stageName: 'device', paramName: 'deviceId',
+  }),
+  [SCENARIO_B_RISK_CALL_BINDINGS['related-account']]: Object.freeze({
+    stageName: 'related-account', paramName: 'relatedAccountId',
+  }),
+});
+
+function initializeSqliteServiceCatalogTables(db) {
+  db.exec(
+    'CREATE TABLE IF NOT EXISTS nodes (node_id TEXT PRIMARY KEY, status TEXT, ' +
+      'connection_state TEXT);' +
+    'CREATE TABLE IF NOT EXISTS service_bindings (binding_id TEXT PRIMARY KEY, ' +
+      'binding_name TEXT, binding_version_id TEXT, source_kind TEXT, service_name TEXT);' +
+    'CREATE TABLE IF NOT EXISTS service_definitions (service_id TEXT PRIMARY KEY, ' +
+      'binding_version_id TEXT, status TEXT);' +
+    'CREATE TABLE IF NOT EXISTS services (service_id TEXT PRIMARY KEY, node_id TEXT, ' +
+      'status TEXT, service_type TEXT, partition_id TEXT, raft_role TEXT);' +
+    'CREATE TABLE IF NOT EXISTS replica_operations (operation_id TEXT PRIMARY KEY, ' +
+      'entity_type TEXT, entity_id TEXT, replica_id TEXT, partition_id TEXT, type TEXT, ' +
+      'source_node_id TEXT, target_node_id TEXT, workflow_step TEXT, status TEXT, ' +
+      'create_admission_state TEXT, error_message TEXT, completed_at INTEGER);' +
+    'CREATE TABLE IF NOT EXISTS installed_services (service_name TEXT PRIMARY KEY, ' +
+      'package_id TEXT, desired_state TEXT, rollout_state TEXT, readiness_state TEXT, ' +
+      'latest_failure_id TEXT);',
+  );
+  const insertNode = db.prepare(
+    'INSERT OR REPLACE INTO nodes (node_id, status, connection_state) VALUES (?, ?, ?)',
+  );
+  for (const nodeId of SQLITE_CLUSTER_NODE_IDS) {
+    insertNode.run(nodeId, 'active', 'ready');
+  }
+}
+
+function handleSqliteInstallService(db, params) {
+  const payload = JSON.parse(String(params?.[0] || '{}'));
+  const manifest = payload?.manifest || {};
+  const serviceName = String(
+    manifest?.service?.name || manifest?.service_name || manifest?.name ||
+      payload?.service_name || payload?.name || 'unknown-service',
+  );
+  const packageId = `service-package-${sha256Hex(`sqlite-pkg:${serviceName}`)}`;
+  db.prepare(
+    'INSERT OR REPLACE INTO installed_services (service_name, package_id, desired_state, ' +
+      'rollout_state, readiness_state, latest_failure_id) VALUES (?, ?, ?, ?, ?, NULL)',
+  ).run(serviceName, packageId, 'active', 'converged', 'ready');
+  return {rows: [{package_id: packageId}], rowCount: 1, command: 'INSTALL'};
+}
+
+function handleSqliteCreateBinding(db, params) {
+  const payload = JSON.parse(String(params?.[0] || '{}'));
+  const bindingName = String(payload?.name || payload?.binding_name || 'unknown-binding');
+  const serviceName = String(
+    payload?.target?.service_name || payload?.service_name || 'unknown-service',
+  );
+  const sourceKind = String(payload?.source?.kind || payload?.source_kind || 'request');
+  const bindingId = `binding-${bindingName}`;
+  const bindingVersionId = `bv-${bindingName}-v1`;
+  const serviceId = deriveRequestServiceDefinitionId(bindingVersionId);
+  db.prepare(
+    'INSERT OR REPLACE INTO service_bindings (binding_id, binding_name, binding_version_id, ' +
+      'source_kind, service_name) VALUES (?, ?, ?, ?, ?)',
+  ).run(bindingId, bindingName, bindingVersionId, sourceKind, serviceName);
+  db.prepare(
+    'INSERT OR REPLACE INTO service_definitions (service_id, binding_version_id, status) ' +
+      'VALUES (?, ?, ?)',
+  ).run(serviceId, bindingVersionId, 'active');
+  const insertSvc = db.prepare(
+    'INSERT OR REPLACE INTO services (service_id, node_id, status, service_type, partition_id, ' +
+      'raft_role) VALUES (?, ?, ?, ?, NULL, NULL)',
+  );
+  for (let idx = 0; idx < SQLITE_CLUSTER_NODE_IDS.length; idx += 1) {
+    const nodeId = SQLITE_CLUSTER_NODE_IDS[idx];
+    insertSvc.run(`${serviceId}-r${idx + 1}`, nodeId, 'active', 'runtime_service');
+  }
+  return {
+    rows: [{
+      binding_id: bindingId,
+      binding_name: bindingName,
+      binding_version_id: bindingVersionId,
+      source_kind: sourceKind,
+    }],
+    rowCount: 1,
+    command: 'CREATE',
+  };
+}
+
+function handleSqliteShowServices(db) {
+  const rows = db.prepare(
+    'SELECT service_name, desired_state, rollout_state, readiness_state, latest_failure_id ' +
+      'FROM installed_services ORDER BY service_name ASC',
+  ).all();
+  return {rows, rowCount: rows.length, command: 'SHOW'};
+}
+
+function handleSqliteCallBinding(db, params) {
+  const payload = JSON.parse(String(params?.[0] || '{}'));
+  const bindingName = String(payload?.name || '');
+  const spec = CALL_BINDING_STAGE_MAP[bindingName];
+  if (!spec) {
+    throw Object.assign(new Error(`Unknown CALL BINDING "${bindingName}"`), {
+      code: 'CALL_BINDING_NOT_FOUND',
+    });
+  }
+  const entityId = String(payload?.arguments?.[spec.paramName] || '');
+  const stageResult = reduceStageFromSqliteDb(db, spec.stageName, entityId);
+  return {
+    rows: [{name: bindingName, result: JSON.stringify(stageResult)}],
+    rowCount: 1,
+    command: 'CALL',
+  };
+}
+
 const SQLITE_SPECIAL_HANDLERS = [
-  [/^(?:PUBLISH\s+SERVICE|INSTALL\s+SERVICE|CREATE\s+BINDING|CONFIGURE\s+SERVICE|CALL\s+BINDING)/iu,
-    (_db, upper) => ({
-      rows: [{package_id: `service-package-${'e'.repeat(64)}`}], rowCount: 1, command: upper,
-    })],
+  [/^PUBLISH\s+SERVICE\b/iu,
+    (_db, upper) => ({rows: [{published: true}], rowCount: 1, command: upper})],
+  [/^INSTALL\s+SERVICE\b/iu,
+    (db, _upper, params) => handleSqliteInstallService(db, params)],
+  [/^CREATE\s+BINDING\b/iu,
+    (db, _upper, params) => handleSqliteCreateBinding(db, params)],
+  [/^CONFIGURE\s+SERVICE\b/iu,
+    (_db, upper) => ({rows: [{configured: true}], rowCount: 1, command: upper})],
+  [/^SHOW\s+SERVICES\b/iu,
+    (db) => handleSqliteShowServices(db)],
+  [/^CALL\s+BINDING\b/iu,
+    (db, _upper, params) => handleSqliteCallBinding(db, params)],
   [/^SELECT\s+create_distributed_(?:table|function)/iu,
     () => ({rows: [{create_distributed_table: ''}], rowCount: 1, command: 'SELECT'})],
   [/^CREATE\s+DATABASE\b/iu,
@@ -263,6 +399,7 @@ async function runSqliteStatement(db, sql, parameters = []) {
 
 function createRealSqliteScenarioBProduct({queryDelayMs = 0} = {}) {
   const db = new Database(':memory:');
+  initializeSqliteServiceCatalogTables(db);
   let nextConnId = 100;
   const waitDelay = async () => {
     if (queryDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, queryDelayMs));

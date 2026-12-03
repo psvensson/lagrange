@@ -35,7 +35,9 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const numberToFixed = Function.call.bind(Number.prototype.toFixed);
+const regexpTest = Function.call.bind(RegExp.prototype.test);
 const stringReplace = Function.call.bind(String.prototype.replace);
+const stringTrim = Function.call.bind(String.prototype.trim);
 const objectFreeze = Object.freeze;
 const objectKeys = Object.keys;
 export const SCENARIO_B_DECISION_OUTCOME = objectFreeze({
@@ -383,13 +385,25 @@ async function installServerProceduresForDataset(executeSql, dataset, config) {
   }
 }
 
+const DROP_TABLE_DDL_RE = /^DROP\s+TABLE\s+IF\s+EXISTS\s+/iu;
+
+function isDropTableDdl(ddl) {
+  return regexpTest(DROP_TABLE_DDL_RE, stringTrim(String(ddl ?? '')));
+}
+
+async function applyLagrangeScenarioBDdl(executeSql, ddlStatements) {
+  for (let i = 0; i < ddlStatements.length; i += 1) {
+    const ddl = ddlStatements[i];
+    if (isDropTableDdl(ddl)) continue;
+    await ensureLagrangeScenarioBTable(executeSql, ddl);
+  }
+}
+
 export async function populateScenarioBSqlTables(
   executeSql, dialect, dataset, config, onEventInserted = null,
 ) {
   if (config?.engineFamily === 'lagrange') {
-    for (const ddl of SCENARIO_B_DDL_STATEMENTS) {
-      await ensureLagrangeScenarioBTable(executeSql, ddl);
-    }
+    await applyLagrangeScenarioBDdl(executeSql, SCENARIO_B_DDL_STATEMENTS);
   } else {
     for (const ddl of SCENARIO_B_DDL_STATEMENTS) await executeSql(ddl, []);
   }
@@ -947,11 +961,12 @@ async function applyStreamingDdlStatements(executeSql, options) {
     includeV2PlpgsqlFunction: false,
     partitionPolicies: options.partitionPolicies || null,
   });
-  const runner = engine === 'lagrange' ?
-    (ddl) => ensureLagrangeScenarioBTable(executeSql, ddl) :
-    (ddl) => executeSql(ddl, []);
+  if (engine === 'lagrange') {
+    await applyLagrangeScenarioBDdl(executeSql, ddlStatements);
+    return;
+  }
   for (let i = 0; i < ddlStatements.length; i += 1) {
-    await runner(ddlStatements[i]);
+    await executeSql(ddlStatements[i], []);
   }
 }
 
