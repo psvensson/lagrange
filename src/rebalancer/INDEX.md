@@ -194,7 +194,7 @@ documentClass: generated
 - [replica-operation-message-group-membership-authorization.js](replica-operation-message-group-membership-authorization.js) - One operation-row CAS selects promotion or pre-promotion abandonment. (importers: many)
 - [replica-operation-message-group-membership-fields.js](replica-operation-message-group-membership-fields.js) - No leading comment; first export: REPLICA_OPERATION_MESSAGE_GROUP_MEMBERSHIP_FIELDS. (importers: few)
 - [replica-operation-message-group-membership-owner-claim.js](replica-operation-message-group-membership-owner-claim.js) - Exact membership holder in the existing operation row; not an action permit. (importers: many)
-- [replica-operation-message-group-membership-permit.js](replica-operation-message-group-membership-permit.js) - Durable membership permit codec, subordinate to ReplicaOperationRepository. (importers: many)
+- [replica-operation-message-group-membership-permit.js](replica-operation-message-group-membership-permit.js) - Durable membership permit codec, subordinate to ReplicaOperationRepository. (importers: hub)
 - [replica-operation-message-group-promotion.js](replica-operation-message-group-promotion.js) - Promotion of a recorded message-group learner to voter (FreshMG 6.C slice C2), subordinate to... (importers: few)
 - [replica-operation-message-group-removal.js](replica-operation-message-group-removal.js) - Source voter removal, pre-promotion target learner removal recording, source-own applied absence exit, and... (importers: few)
 - [replica-operation-observed-completion.js](replica-operation-observed-completion.js) - No leading comment; first export: findObservedTargetReplicaServiceRows. (importers: few)

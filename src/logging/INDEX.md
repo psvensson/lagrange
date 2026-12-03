@@ -8,7 +8,7 @@ documentClass: generated
 ## Files
 
 - [log-query-service.js](log-query-service.js) - Log Query Service - SQL interface for querying logs. (importers: one)
-- [log-retention-service.js](log-retention-service.js) - Log Retention Service - Automatic cleanup of old log entries. (importers: one)
+- [log-retention-service.js](log-retention-service.js) - Log Retention Service - Automatic cleanup of old log entries. (importers: few)
 - [log-throttle.js](log-throttle.js) - Per-key, time-windowed log throttle for hot diagnostic paths. (importers: few)
 - [logging-constants.js](logging-constants.js) - No leading comment; first export: LOG_LEVELS. (importers: many)
 - [logging-service-metrics-diagnostics.js](logging-service-metrics-diagnostics.js) - LoggingService metrics policy and diagnostics prototype helpers. (importers: one)

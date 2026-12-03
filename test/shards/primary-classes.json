@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2552,
+    "unit": 2554,
     "integration": 138,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2934,
-  "digest": "fnv1a32-1b0dd3ac",
+  "censusSize": 2936,
+  "digest": "fnv1a32-14ec79f8",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1677,6 +1677,7 @@
     "test/policy/table-policy-target-refusal.test.js": "unit",
     "test/query/aggregate-function-correctness.property.test.js": "unit",
     "test/query/application-database.test.js": "unit",
+    "test/query/authoritative-read-and-composite-pk-consumers.test.js": "unit",
     "test/query/automatic-partition-key.property.test.js": "unit",
     "test/query/broadcast-primitive.test.js": "unit",
     "test/query/budget-enforcer.test.js": "unit",
@@ -2300,6 +2301,7 @@
     "test/rebalancer/runtime-service-affinity-policy-lift.test.js": "unit",
     "test/rebalancer/runtime-service-affinity-suboptimality-observer.test.js": "unit",
     "test/rebalancer/runtime-service-create-add-budget-reservation.test.js": "unit",
+    "test/rebalancer/runtime-service-deployment-during-partition-split-churn.test.js": "unit",
     "test/rebalancer/runtime-service-entity.test.js": "unit",
     "test/rebalancer/runtime-service-expired-lease-candidate-admission.test.js": "unit",
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": "unit",

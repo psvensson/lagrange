@@ -64,7 +64,7 @@ documentClass: generated
 - [message-group-assignment-constants.js](message-group-assignment-constants.js) - No leading comment; first export: MESSAGE_GROUP_ASSIGNMENT_DEFAULT. (importers: few)
 - [message-group-assignment.js](message-group-assignment.js) - Message Group Assignment - how a new node gets its message group. (importers: hub)
 - [node-joining-admission-readiness.js](node-joining-admission-readiness.js) - When a preserved retryable resume skips the INFRASTRUCTURE checkpoint (the infrastructure survived the failed... (importers: one)
-- [node-joining-backfill-merge-and-status.js](node-joining-backfill-merge-and-status.js) - Query all known routable replicas for one propagated table and return successful row sets. (importers: one)
+- [node-joining-backfill-merge-and-status.js](node-joining-backfill-merge-and-status.js) - Query all known routable replicas for one propagated table and return successful row sets. (importers: few)
 - [node-joining-cdc-subscription-and-backfill.js](node-joining-cdc-subscription-and-backfill.js) - Phase 2: Connect to seed node via WebSocket for cross-node communication. (importers: one)
 - [node-joining-constants.js](node-joining-constants.js) - No leading comment; first export: CDC_REESTABLISHMENT. (importers: hub)
 - [node-joining-delegate-bundles.js](node-joining-delegate-bundles.js) - Normalize the optional seed contact candidate list. (importers: one)

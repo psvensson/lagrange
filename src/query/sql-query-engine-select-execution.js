@@ -101,6 +101,32 @@ function resolveSuppliedSystemTableReadAuthority(queryOptions) {
     ) ? candidate : null;
 }
 
+function buildAuthoritativeSystemTableReadOptions(
+  queryOptions,
+  expectedUniqueKeyCount,
+) {
+  const confirmEmpty = expectedUniqueKeyCount !== null;
+  const suppliedReadAuthority =
+    resolveSuppliedSystemTableReadAuthority(queryOptions);
+  const readAuthority = suppliedReadAuthority ||
+    buildControlPlaneReadAuthority({
+      authoritativeReadMode: confirmEmpty ?
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+          .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC :
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY,
+      localReadConsistency:
+        LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.LOCAL_LEADER,
+      replicaFallbackConsistency: confirmEmpty ?
+        LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.ANY_REPLICA :
+        null,
+    });
+  return {
+    readAuthority,
+    queryTimeoutMs: queryOptions?.timeoutMs,
+    ...(confirmEmpty ? {queryOptions: {expectedUniqueKeyCount}} : {}),
+  };
+}
+
 function isRoutableJoinPlan(joinPlan) {
   return Boolean(
     joinPlan &&
@@ -529,32 +555,15 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
     ) {
       return null;
     }
-    const suppliedReadAuthority =
-      resolveSuppliedSystemTableReadAuthority(queryOptions);
-    const readAuthority = suppliedReadAuthority ||
-      buildControlPlaneReadAuthority({
-        authoritativeReadMode: confirmEmptyLocalReadWithOwnerRpc ?
-          CONTROL_PLANE_AUTHORITATIVE_READ_MODE
-            .OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC :
-          CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY,
-        localReadConsistency:
-          LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.LOCAL_LEADER,
-        replicaFallbackConsistency: confirmEmptyLocalReadWithOwnerRpc ?
-          LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.ANY_REPLICA :
-          null,
-      });
     const executableSql = this.queryExecutor.buildSelectSQL(ast);
     const localResult = await authoritativeControlPlaneView.readRows(
       tableName,
       executableSql,
       params,
-      {
-        readAuthority,
-        queryTimeoutMs: queryOptions?.timeoutMs,
-        ...(confirmEmptyLocalReadWithOwnerRpc ? {
-          queryOptions: {expectedUniqueKeyCount},
-        } : {}),
-      },
+      buildAuthoritativeSystemTableReadOptions(
+        queryOptions,
+        expectedUniqueKeyCount,
+      ),
     );
     if (!localResult?.success) {
       return null;

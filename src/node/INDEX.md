@@ -8,7 +8,7 @@ documentClass: generated
 ## Files
 
 - [failure-detector-control-plane-guards.js](failure-detector-control-plane-guards.js) - No leading comment; first export: buildObservedNodeWhereClause. (importers: few)
-- [failure-detector-replica-failures.js](failure-detector-replica-failures.js) - No leading comment; first export: markFailureDetectorMessageGroupReplicaAsFailed. (importers: one)
+- [failure-detector-replica-failures.js](failure-detector-replica-failures.js) - No leading comment; first export: FAILURE_DETECTOR_READ_OPERATION. (importers: one)
 - [failure-detector.js](failure-detector.js) - Failure Detector - Detects node failures via heartbeat timeout. (importers: many)
 - [failure-repair-intent-contract.js](failure-repair-intent-contract.js) - No leading comment; first export: FAILURE_REPAIR_INTENT_ABSENT_VALUE. (importers: few)
 - [group-retired-tombstone-store.js](group-retired-tombstone-store.js) - Owner contract: Owner: the member node's durable proof that ONE of its replicas was retired with its whole group... (importers: few)

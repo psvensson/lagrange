@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-30T16:25:22.321Z",
+  "generatedAt": "2026-12-03T11:31:40.621Z",
   "rawViolationCount": 59,
   "violations": [
     {
@@ -95,7 +95,7 @@
     },
     {
       "filePath": "src/migration/migration-coordinator-lifecycle-methods.js",
-      "line": 334,
+      "line": 332,
       "column": 4,
       "functionName": "createMigrationCoordinatorLifecycleMethods",
       "kind": "prototype_copy_bags",
@@ -302,7 +302,7 @@
     },
     {
       "filePath": "src/partition/partition-service-lifecycle-methods.js",
-      "line": 258,
+      "line": 262,
       "column": 21,
       "functionName": "createPartitionServiceLifecycleMethods",
       "kind": "prototype_copy_bags",
@@ -356,7 +356,7 @@
     },
     {
       "filePath": "src/partition/partition-service-split-mirror-queue-methods.js",
-      "line": 359,
+      "line": 394,
       "column": 25,
       "functionName": "createPartitionServiceSplitMirrorQueueMethods",
       "kind": "prototype_copy_bags",
@@ -365,7 +365,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 615,
+      "line": 669,
       "column": 21,
       "functionName": "createPartitionSplitMergeManagerCoreMethods",
       "kind": "prototype_copy_bags",
@@ -374,7 +374,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-proposal-methods.js",
-      "line": 240,
+      "line": 298,
       "column": 16,
       "functionName": "createPartitionSplitMergeManagerProposalMethods",
       "kind": "prototype_copy_bags",
@@ -383,7 +383,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-transition-methods.js",
-      "line": 744,
+      "line": 769,
       "column": 4,
       "functionName": "createPartitionSplitMergeManagerTransitionMethods",
       "kind": "prototype_copy_bags",
@@ -410,7 +410,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-entity-read-methods.js",
-      "line": 439,
+      "line": 449,
       "column": 24,
       "functionName": "assignReplicaOperationRepositoryEntityReadMethods",
       "kind": "prototype_copy_bags",
@@ -419,7 +419,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 567,
+      "line": 553,
       "column": 24,
       "functionName": "assignReplicaOperationRepositoryIncompleteReadMethods",
       "kind": "prototype_copy_bags",
@@ -455,7 +455,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-mutation-persistence-methods.js",
-      "line": 737,
+      "line": 761,
       "column": 24,
       "functionName": "assignReplicaOperationRepositoryMutationPersistenceMethods",
       "kind": "prototype_copy_bags",
@@ -500,7 +500,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-read-methods.js",
-      "line": 707,
+      "line": 730,
       "column": 24,
       "functionName": "assignReplicaOperationRepositoryReadMethods",
       "kind": "prototype_copy_bags",
@@ -518,7 +518,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-visibility-methods.js",
-      "line": 744,
+      "line": 754,
       "column": 24,
       "functionName": "assignReplicaOperationRepositoryVisibilityMethods",
       "kind": "prototype_copy_bags",
@@ -527,7 +527,7 @@
     },
     {
       "filePath": "src/workflow/durable-workflow-coordinator.js",
-      "line": 722,
+      "line": 734,
       "column": 25,
       "functionName": "<anonymous>",
       "kind": "prototype_copy_bags",

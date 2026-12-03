@@ -81,7 +81,7 @@ documentClass: generated
 - [control-plane-system-table-gateway-retention-metrics.js](control-plane-system-table-gateway-retention-metrics.js) - No leading comment; first export: assignControlPlaneSystemTableGatewayRetentionMetrics. (importers: one)
 - [control-plane-system-table-gateway-shared.js](control-plane-system-table-gateway-shared.js) - No leading comment; first export: CANONICAL_LEADER_ROUTING_GAP_STATE. (importers: many)
 - [control-plane-system-table-gateway-telemetry.js](control-plane-system-table-gateway-telemetry.js) - No leading comment; first export: assignControlPlaneSystemTableGatewayTelemetry. (importers: one)
-- [control-plane-system-table-gateway.js](control-plane-system-table-gateway.js) - No leading comment; first export: ControlPlaneSystemTableGateway. (importers: hub)
+- [control-plane-system-table-gateway.js](control-plane-system-table-gateway.js) - Validate whether a non-leader-required control-plane row read result is usable and complete. (importers: hub)
 - [control-plane-system-table-visibility-constants.js](control-plane-system-table-visibility-constants.js) - No leading comment; first export: CONTROL_PLANE_SYSTEM_TABLE_VISIBILITY_STATE. (importers: many)
 - [control-plane-workload-profile.js](control-plane-workload-profile.js) - No leading comment; first export: buildControlPlaneWorkloadProfile. (importers: hub)
 - [control-plane-write-identity.js](control-plane-write-identity.js) - Mint one control-plane write's idempotency key (a write delivered under a key of its own, or a retry loop's own name). (importers: hub)

@@ -184,7 +184,7 @@ documentClass: generated
 - [partition-split-merge-manager.js](partition-split-merge-manager.js) - Partition Split/Merge Manager - Handles partition splitting and merging operations. (importers: many)
 - [partition-split-merge-policy.js](partition-split-merge-policy.js) - The automatic split/merge policy: hysteresis thresholds, the minimum age a partition must reach before it may be... (importers: few)
 - [partition-split-routing.js](partition-split-routing.js) - Preserve the source write's idempotency identity through the mirror: the child partition's replay registry keys on... (importers: many)
-- [partition-sql-parser.js](partition-sql-parser.js) - SQL parsing helpers for CDC event generation. (importers: few)
+- [partition-sql-parser.js](partition-sql-parser.js) - SQL parsing helpers for CDC event generation. (importers: many)
 - [partition-statement-admission-constants.js](partition-statement-admission-constants.js) - The vocabulary of the statement-admission owner (partition-statement-admission.js): the one owner of what... (importers: hub)
 - [partition-statement-admission-lexer.js](partition-statement-admission-lexer.js) - The statement-admission owner's lexer: a pure function of the SQL text, pinned to SQLite's own tokenizer... (importers: many)
 - [partition-statement-admission-names.js](partition-statement-admission-names.js) - The statement-admission owner's reading of names (TX1 design revision 10, section 3.3; independent review of... (importers: many)

@@ -233,6 +233,24 @@ function createScenarioBDeploymentMockFixture(overrides = {}) {
     };
   };
 
+  const sqlMatchers = [
+    [(sql) => stringStartsWith(sql, 'PUBLISH SERVICE'), () => ({rows: [{published: true}]})],
+    [(sql) => stringStartsWith(sql, 'INSTALL SERVICE'), (_sql, params) => handleInstallService(params)],
+    [(sql) => stringStartsWith(sql, 'CREATE BINDING'), (_sql, params) => handleCreateBinding(params)],
+    [(sql) => stringStartsWith(sql, 'CONFIGURE SERVICE ACCESS'), (_sql, params) => {
+      configuredPolicies.push(JSON.parse(params[0]));
+      return {rows: [{configured: true}]};
+    }],
+    [(sql) => sql === 'SHOW SERVICES', () => ({rows: overrides.showServicesRows ?? showServicesRows})],
+    [(sql) => stringIncludes(sql, 'FROM nodes'), () => ({rows: nodeRows})],
+    [(sql) => stringIncludes(sql, 'FROM service_bindings'), () => ({rows: bindingRows})],
+    [(sql) => stringIncludes(sql, 'FROM service_definitions'), () => ({rows: definitionRows})],
+    [(sql) => stringIncludes(sql, 'FROM services'), () => ({rows: runtimeServiceRows})],
+    [(sql) => stringIncludes(sql, 'FROM replica_operations'), () => ({rows: replicaOperationRows})],
+    [(sql) => stringStartsWith(sql, 'CALL BINDING'), (_sql, params) => handleCallBinding(params)],
+    [(sql) => stringIncludes(sql, 'FROM accounts'), () => ({rows: seededAccounts})],
+  ];
+
   const executeSql = async (sql, params = []) => {
     if (overrides.onSql) {
       const custom = await overrides.onSql(sql, params, {
@@ -240,25 +258,9 @@ function createScenarioBDeploymentMockFixture(overrides = {}) {
       });
       if (custom !== undefined) return custom;
     }
-    if (stringStartsWith(sql, 'PUBLISH SERVICE')) return {rows: [{published: true}]};
-    if (stringStartsWith(sql, 'INSTALL SERVICE')) return handleInstallService(params);
-    if (stringStartsWith(sql, 'CREATE BINDING')) return handleCreateBinding(params);
-    if (stringStartsWith(sql, 'CONFIGURE SERVICE ACCESS')) {
-      configuredPolicies.push(JSON.parse(params[0]));
-      return {rows: [{configured: true}]};
+    for (const [matches, handler] of sqlMatchers) {
+      if (matches(sql)) return handler(sql, params);
     }
-    if (sql === 'SHOW SERVICES') {
-      return {rows: overrides.showServicesRows ?? showServicesRows};
-    }
-    if (stringIncludes(sql, 'FROM nodes')) {
-      return {rows: nodeRows};
-    }
-    if (stringIncludes(sql, 'FROM service_bindings')) return {rows: bindingRows};
-    if (stringIncludes(sql, 'FROM service_definitions')) return {rows: definitionRows};
-    if (stringIncludes(sql, 'FROM services')) return {rows: runtimeServiceRows};
-    if (stringIncludes(sql, 'FROM replica_operations')) return {rows: replicaOperationRows};
-    if (stringStartsWith(sql, 'CALL BINDING')) return handleCallBinding(params);
-    if (stringIncludes(sql, 'FROM accounts')) return {rows: seededAccounts};
     return {rows: []};
   };
 

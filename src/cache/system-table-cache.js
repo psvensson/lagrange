@@ -63,6 +63,21 @@ const SYSTEM_TABLES = CACHE_SYSTEM_TABLES;
  */
 const CDC_OPERATIONS = CACHE_CDC_OPERATIONS;
 
+function resolveSystemTableCacheMutationKey(tableName, data) {
+  const pkFields = getSystemCachePrimaryKeyFields(tableName);
+  const key = resolveSystemCacheRowMergeKey(tableName, data);
+  if (!data || typeof key === 'undefined') {
+    const missingField = pkFields.find(
+      (field) =>
+        data?.[field] === undefined ||
+        data?.[field] === null ||
+        data?.[field] === '',
+    ) ?? pkFields[0];
+    throw new Error(CACHE_ERROR_MSG.primaryKeyMissing(missingField));
+  }
+  return key;
+}
+
 // The production next-turn hop for a cache-change notification. Listeners are
 // deliberately NOT called inside the mutating turn, so a listener can never
 // observe a half-applied batch or re-enter the cache mid-apply. A
@@ -285,18 +300,7 @@ class SystemTableCache {
     this.validateMutationMode(mutationMode, operation, tableName, options);
 
     // Resolve full primary key (supports single and composite primary keys)
-    const pkFields = getSystemCachePrimaryKeyFields(tableName);
-    const key = resolveSystemCacheRowMergeKey(tableName, data);
-
-    if (!data || typeof key === 'undefined') {
-      const missingField = pkFields.find(
-        (field) =>
-          data?.[field] === undefined ||
-          data?.[field] === null ||
-          data?.[field] === '',
-      ) ?? pkFields[0];
-      throw new Error(CACHE_ERROR_MSG.primaryKeyMissing(missingField));
-    }
+    const key = resolveSystemTableCacheMutationKey(tableName, data);
     this.validateMutationKey(mutationMode, operation, key);
 
     const table = this.tables.get(tableName);

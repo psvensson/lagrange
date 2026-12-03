@@ -274,13 +274,25 @@ function initializeSqliteServiceCatalogTables(db) {
   ).run('sys-postgres-wire-r1', SQLITE_CLUSTER_NODE_IDS[0], 'active', 'runtime_service');
 }
 
+function firstNonEmptyString(values, fallback) {
+  for (const value of values) {
+    if (value !== undefined && value !== null && String(value).length > 0) {
+      return String(value);
+    }
+  }
+  return fallback;
+}
+
 function handleSqliteInstallService(db, params) {
-  const payload = JSON.parse(String(params?.[0] || '{}'));
-  const manifest = payload?.manifest || {};
-  const serviceName = String(
-    manifest?.service?.name || manifest?.service_name || manifest?.name ||
-      payload?.service_name || payload?.name || 'unknown-service',
-  );
+  const payload = JSON.parse(String(params?.[0] ?? '{}'));
+  const manifest = payload?.manifest ?? {};
+  const serviceName = firstNonEmptyString([
+    manifest?.service?.name,
+    manifest?.service_name,
+    manifest?.name,
+    payload?.service_name,
+    payload?.name,
+  ], 'unknown-service');
   const packageId = `service-package-${sha256Hex(`sqlite-pkg:${serviceName}`)}`;
   db.prepare(
     'INSERT OR REPLACE INTO installed_services (service_name, package_id, desired_state, ' +
@@ -290,12 +302,19 @@ function handleSqliteInstallService(db, params) {
 }
 
 function handleSqliteCreateBinding(db, params) {
-  const payload = JSON.parse(String(params?.[0] || '{}'));
-  const bindingName = String(payload?.name || payload?.binding_name || 'unknown-binding');
-  const serviceName = String(
-    payload?.target?.service_name || payload?.service_name || 'unknown-service',
+  const payload = JSON.parse(String(params?.[0] ?? '{}'));
+  const bindingName = firstNonEmptyString(
+    [payload?.name, payload?.binding_name],
+    'unknown-binding',
   );
-  const sourceKind = String(payload?.source?.kind || payload?.source_kind || 'request');
+  const serviceName = firstNonEmptyString(
+    [payload?.target?.service_name, payload?.service_name],
+    'unknown-service',
+  );
+  const sourceKind = firstNonEmptyString(
+    [payload?.source?.kind, payload?.source_kind],
+    'request',
+  );
   const bindingId = `binding-${bindingName}`;
   const bindingVersionId = `bv-${bindingName}-v1`;
   const serviceId = deriveRequestServiceDefinitionId(bindingVersionId);

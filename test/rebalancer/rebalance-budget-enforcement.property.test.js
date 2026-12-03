@@ -124,6 +124,225 @@ function buildRuntimeStatementWithLimit({
   return customized.statement;
 }
 
+function matchesPartitionCopyDecision(result, srcOcc, expectedSrcLimit, tgtOcc, kTgt) {
+  if (srcOcc >= expectedSrcLimit) {
+    return result.outcome === PLACEMENT_OUTCOME.REFUSED &&
+      result.reason === PLACEMENT_REFUSAL.SOURCE_AT_CAPACITY &&
+      result.occupancy.sourceOccupancy === srcOcc &&
+      result.occupancy.sourceLimit === expectedSrcLimit;
+  }
+  if (tgtOcc >= kTgt) {
+    return result.outcome === PLACEMENT_OUTCOME.REFUSED &&
+      result.reason === PLACEMENT_REFUSAL.TARGET_AT_CAPACITY &&
+      result.occupancy.targetOccupancy === tgtOcc &&
+      result.occupancy.targetLimit === kTgt;
+  }
+  return result.outcome === PLACEMENT_OUTCOME.ADMITTED;
+}
+
+function buildCopyStatement(partitionId, moveType, source, target, context) {
+  return buildPlacementAdmissionStatement(
+    {
+      partitionId,
+      placementClass: PLACEMENT_CLASS.USER,
+      repair: context.repair,
+      move: {
+        type: moveType,
+        targetNodeId: target,
+        copySourceNodeId: source,
+        sourceReplicaId: moveType === OperationType.REPLACE ? `${partitionId}-r0` : null,
+      },
+    },
+    {
+      sourceNodeId: source,
+      repairWaitingSourceNodeIds: context.repairWaitingSourceNodeIds,
+      formationLatchEpoch: FORMATION_LATCH_EPOCH,
+      membershipPublicationEpoch: MEMBERSHIP_EPOCH,
+      positions: {ledgerAppliedIndex: context.logIndex},
+      kSrc: context.kSrc,
+      kTgt: context.kTgt,
+    },
+  );
+}
+
+function buildRuntimeRemoveStatement(entityId, source, target, logIndex) {
+  return canonicalPlacementStatement({
+    transitionKind: PLACEMENT_TRANSITION_KIND.RUNTIME_SERVICE,
+    entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+    entityId,
+    partitionId: entityId,
+    placementClass: PLACEMENT_CLASS.SYSTEM,
+    repair: false,
+    kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+    kTgt: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
+    kSrcForClass: PLACEMENT_COPY_CAPACITY.K_SRC,
+    dispatchHold: null,
+    formationLatchEpoch: FORMATION_LATCH_EPOCH,
+    foundingIntentId: null,
+    sourceNodeId: source,
+    membershipPublicationEpoch: null,
+    positions: {ledgerAppliedIndex: logIndex},
+    moves: [{
+      type: OperationType.REMOVE,
+      targetNodeId: target,
+      replicaId: `${entityId}-r1`,
+      sourceReplicaId: null,
+      copySourceNodeId: null,
+      targetNodeBootIncarnation: null,
+      targetNodeStorageIncarnation: null,
+    }],
+  }).statement;
+}
+
+function admitAllStatements(db, count, buildStmt, nextIndex) {
+  for (let i = 0; i < count; i += 1) {
+    const idx = nextIndex();
+    if (admit(db, buildStmt(i, idx), idx).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function runPartitionCopyCapacityTrial(kSrc, kTgt, repairWaiting, requests) {
+  const db = openLedgerDb();
+  try {
+    const sourceCounts = new Map(NODES.map((n) => [n, 0]));
+    const targetCounts = new Map(NODES.map((n) => [n, 0]));
+    let logIndex = 1;
+
+    for (const [idx, req] of requests.entries()) {
+      const source = NODES[req.sourceIdx];
+      const targetIdx = req.targetIdx === req.sourceIdx ?
+        (req.targetIdx + 1) % NODES.length :
+        req.targetIdx;
+      const target = NODES[targetIdx];
+      const moveType = req.isReplace ? OperationType.REPLACE : OperationType.ADD;
+      const statement = buildCopyStatement(`user-p${idx + 1}`, moveType, source, target, {
+        repair: req.isRepair,
+        repairWaitingSourceNodeIds: repairWaiting ? new Set([source]) : new Set(),
+        logIndex,
+        kSrc,
+        kTgt,
+      });
+      const expectedSrcLimit = !req.isRepair && repairWaiting ? kSrc - 1 : kSrc;
+      const srcOcc = sourceCounts.get(source);
+      const tgtOcc = targetCounts.get(target);
+      const {result} = admit(db, statement, logIndex++);
+
+      if (!matchesPartitionCopyDecision(result, srcOcc, expectedSrcLimit, tgtOcc, kTgt)) {
+        return false;
+      }
+      if (result.outcome === PLACEMENT_OUTCOME.ADMITTED) {
+        sourceCounts.set(source, srcOcc + 1);
+        targetCounts.set(target, tgtOcc + 1);
+      }
+    }
+    return true;
+  } finally {
+    db.close();
+  }
+}
+
+function admitOtherNodePartitionCopies(db, source, target, nextIndex) {
+  for (let i = 0; i < 12; i += 1) {
+    const otherSource = NODES[i % NODES.length];
+    const otherTarget = NODES[(i + 1) % NODES.length];
+    if (otherSource === source || otherTarget === target) continue;
+    const idx = nextIndex();
+    const stmt = buildCopyStatement(`copy-other-${i}`, OperationType.ADD, otherSource, otherTarget, {
+      repair: false,
+      repairWaitingSourceNodeIds: new Set(),
+      logIndex: idx,
+      kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+      kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+    });
+    admit(db, stmt, idx);
+  }
+}
+
+function runIsolationAndExemptionsTrial(partitionCopyCount, runtimeCount, targetIdx) {
+  const db = openLedgerDb();
+  try {
+    const target = NODES[targetIdx];
+    const source = NODES[(targetIdx + 1) % NODES.length];
+    const altSource = NODES[(targetIdx + 2) % NODES.length];
+    let logIndex = 1;
+    const nextIndex = () => logIndex++;
+    const defaultCopyContext = (idx) => ({
+      repair: false,
+      repairWaitingSourceNodeIds: new Set(),
+      logIndex: idx,
+      kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+      kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+    });
+
+    if (!admitAllStatements(db, partitionCopyCount, (i, idx) =>
+      buildCopyStatement(`copy-t-${i}`, OperationType.ADD, source, target, defaultCopyContext(idx)),
+    nextIndex)) {
+      return false;
+    }
+    admitOtherNodePartitionCopies(db, source, target, nextIndex);
+    if (!admitAllStatements(db, runtimeCount, (i) =>
+      buildRuntimeStatementWithLimit({
+        serviceId: `iso-rt-${i}`, targetNodeId: target, replicaId: `iso-rt-${i}-r1`,
+      }), nextIndex)) {
+      return false;
+    }
+    const remainingCopySlots = PLACEMENT_COPY_CAPACITY.K_TGT - partitionCopyCount;
+    if (!admitAllStatements(db, remainingCopySlots, (i, idx) =>
+      buildCopyStatement(`copy-rem-${i}`, OperationType.ADD, altSource, target, defaultCopyContext(idx)),
+    nextIndex)) {
+      return false;
+    }
+    const remainingRuntimeSlots = PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT - runtimeCount;
+    if (!admitAllStatements(db, remainingRuntimeSlots, (i) =>
+      buildRuntimeStatementWithLimit({
+        serviceId: `iso-rt-fill-${i}`, targetNodeId: target, replicaId: `iso-rt-fill-${i}-r1`,
+      }), nextIndex)) {
+      return false;
+    }
+
+    const foundStmt = buildFoundingAdmissionStatement({
+      partitionId: 'found-saturated-p1',
+      placementClass: PLACEMENT_CLASS.USER,
+      foundingIntentId: 'intent-found-saturated',
+      targetNodeIds: [target, source, altSource],
+      sourceNodeId: source,
+      formationLatchEpoch: FORMATION_LATCH_EPOCH,
+      positions: {ledgerAppliedIndex: logIndex},
+    });
+    const partRemove = buildPlacementAdmissionStatement(
+      {
+        partitionId: 'remove-part-p1',
+        placementClass: PLACEMENT_CLASS.USER,
+        repair: false,
+        move: {
+          type: OperationType.REMOVE,
+          targetNodeId: target,
+          replicaId: 'remove-part-p1-r1',
+          voterRetirement: {nodeBootIncarnation: 1, replicaCreatedAt: 100},
+        },
+      },
+      {
+        sourceNodeId: source,
+        repairWaitingSourceNodeIds: new Set(),
+        formationLatchEpoch: FORMATION_LATCH_EPOCH,
+        membershipPublicationEpoch: MEMBERSHIP_EPOCH,
+        positions: {ledgerAppliedIndex: logIndex},
+        kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+        kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+      },
+    );
+    const rtRemove = buildRuntimeRemoveStatement('remove-rt-svc', source, target, logIndex);
+    return [foundStmt, partRemove, rtRemove].every(
+      (stmt) => admit(db, stmt, nextIndex()).result.outcome === PLACEMENT_OUTCOME.ADMITTED,
+    );
+  } finally {
+    db.close();
+  }
+}
+
 test('Canonical Layer 3 placement admission capacity invariants', async (t) => {
   await t.test(
     'partition copy admission strictly enforces kSrcForClass and kTgt',
@@ -142,84 +361,7 @@ test('Canonical Layer 3 placement admission capacity invariants', async (t) => {
             }),
             {minLength: 4, maxLength: 20},
           ),
-          (kSrc, kTgt, repairWaiting, requests) => {
-            const db = openLedgerDb();
-            try {
-              const sourceCounts = new Map(NODES.map((n) => [n, 0]));
-              const targetCounts = new Map(NODES.map((n) => [n, 0]));
-              let logIndex = 1;
-
-              for (const [idx, req] of requests.entries()) {
-                const source = NODES[req.sourceIdx];
-                const target = NODES[(req.targetIdx === req.sourceIdx ?
-                  (req.targetIdx + 1) % NODES.length :
-                  req.targetIdx)];
-                const partitionId = `user-p${idx + 1}`;
-                const moveType = req.isReplace ?
-                  OperationType.REPLACE :
-                  OperationType.ADD;
-                const statement = buildPlacementAdmissionStatement(
-                  {
-                    partitionId,
-                    placementClass: PLACEMENT_CLASS.USER,
-                    repair: req.isRepair,
-                    move: {
-                      type: moveType,
-                      targetNodeId: target,
-                      copySourceNodeId: source,
-                      sourceReplicaId: req.isReplace ? `${partitionId}-r0` : null,
-                    },
-                  },
-                  {
-                    sourceNodeId: source,
-                    repairWaitingSourceNodeIds: repairWaiting ?
-                      new Set([source]) :
-                      new Set(),
-                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
-                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
-                    positions: {ledgerAppliedIndex: logIndex},
-                    kSrc,
-                    kTgt,
-                  },
-                );
-
-                const expectedSrcLimit =
-                  !req.isRepair && repairWaiting ? kSrc - 1 : kSrc;
-                const srcOcc = sourceCounts.get(source);
-                const tgtOcc = targetCounts.get(target);
-                const {result} = admit(db, statement, logIndex++);
-
-                if (srcOcc >= expectedSrcLimit) {
-                  if (
-                    result.outcome !== PLACEMENT_OUTCOME.REFUSED ||
-                    result.reason !== PLACEMENT_REFUSAL.SOURCE_AT_CAPACITY ||
-                    result.occupancy.sourceOccupancy !== srcOcc ||
-                    result.occupancy.sourceLimit !== expectedSrcLimit
-                  ) {
-                    return false;
-                  }
-                } else if (tgtOcc >= kTgt) {
-                  if (
-                    result.outcome !== PLACEMENT_OUTCOME.REFUSED ||
-                    result.reason !== PLACEMENT_REFUSAL.TARGET_AT_CAPACITY ||
-                    result.occupancy.targetOccupancy !== tgtOcc ||
-                    result.occupancy.targetLimit !== kTgt
-                  ) {
-                    return false;
-                  }
-                } else {
-                  if (result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
-                    return false;
-                  }
-                  sourceCounts.set(source, srcOcc + 1);
-                  targetCounts.set(target, tgtOcc + 1);
-                }
-              }
-              return true;
-            } finally {
-              db.close();
-            }
-          },
+          runPartitionCopyCapacityTrial,
         ),
         {numRuns: NUM_RUNS},
       );
@@ -322,201 +464,7 @@ test('Canonical Layer 3 placement admission capacity invariants', async (t) => {
           fc.integer({min: 1, max: PLACEMENT_COPY_CAPACITY.K_TGT}),
           fc.integer({min: 1, max: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT}),
           fc.integer({min: 0, max: NODES.length - 1}),
-          (partitionCopyCount, runtimeCount, targetIdx) => {
-            const db = openLedgerDb();
-            try {
-              const target = NODES[targetIdx];
-              const source = NODES[(targetIdx + 1) % NODES.length];
-              const altSource = NODES[(targetIdx + 2) % NODES.length];
-              let logIndex = 1;
-
-              // Fill up to K_TGT partition copies on target + extra copies on other nodes.
-              for (let i = 0; i < partitionCopyCount; i += 1) {
-                const stmt = buildPlacementAdmissionStatement(
-                  {
-                    partitionId: `copy-t-${i}`,
-                    placementClass: PLACEMENT_CLASS.USER,
-                    repair: false,
-                    move: {
-                      type: OperationType.ADD,
-                      targetNodeId: target,
-                      copySourceNodeId: source,
-                    },
-                  },
-                  {
-                    sourceNodeId: source,
-                    repairWaitingSourceNodeIds: new Set(),
-                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
-                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
-                    positions: {ledgerAppliedIndex: logIndex},
-                    kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
-                    kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
-                  },
-                );
-                if (admit(db, stmt, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
-                  return false;
-                }
-              }
-
-              // Add 12 more partition copies on other targets (total > 10) to prove no global cap.
-              for (let i = 0; i < 12; i += 1) {
-                const otherSource = NODES[i % NODES.length];
-                const otherTarget = NODES[(i + 1) % NODES.length];
-                if (otherSource === source || otherTarget === target) continue;
-                const stmt = buildPlacementAdmissionStatement(
-                  {
-                    partitionId: `copy-other-${i}`,
-                    placementClass: PLACEMENT_CLASS.USER,
-                    repair: false,
-                    move: {
-                      type: OperationType.ADD,
-                      targetNodeId: otherTarget,
-                      copySourceNodeId: otherSource,
-                    },
-                  },
-                  {
-                    sourceNodeId: otherSource,
-                    repairWaitingSourceNodeIds: new Set(),
-                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
-                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
-                    positions: {ledgerAppliedIndex: logIndex},
-                    kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
-                    kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
-                  },
-                );
-                admit(db, stmt, logIndex++);
-              }
-
-              // Runtime activations on the same target still get their full independent K_TGT.
-              for (let i = 0; i < runtimeCount; i += 1) {
-                const rtStmt = buildRuntimeStatementWithLimit({
-                  serviceId: `iso-rt-${i}`,
-                  targetNodeId: target,
-                  replicaId: `iso-rt-${i}-r1`,
-                });
-                if (admit(db, rtStmt, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
-                  return false;
-                }
-              }
-
-              // Remaining partition copy slots on target are completely unaffected by runtimeCount.
-              const remainingCopySlots =
-                PLACEMENT_COPY_CAPACITY.K_TGT - partitionCopyCount;
-              for (let i = 0; i < remainingCopySlots; i += 1) {
-                const extraCopy = buildPlacementAdmissionStatement(
-                  {
-                    partitionId: `copy-rem-${i}`,
-                    placementClass: PLACEMENT_CLASS.USER,
-                    repair: false,
-                    move: {
-                      type: OperationType.ADD,
-                      targetNodeId: target,
-                      copySourceNodeId: altSource,
-                    },
-                  },
-                  {
-                    sourceNodeId: altSource,
-                    repairWaitingSourceNodeIds: new Set(),
-                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
-                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
-                    positions: {ledgerAppliedIndex: logIndex},
-                    kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
-                    kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
-                  },
-                );
-                const extraAdmit = admit(db, extraCopy, logIndex++);
-                if (extraAdmit.result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
-                  return false;
-                }
-              }
-
-              // Saturate runtime activations on target as well.
-              for (let i = runtimeCount; i < PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT; i += 1) {
-                const rtFill = buildRuntimeStatementWithLimit({
-                  serviceId: `iso-rt-fill-${i}`,
-                  targetNodeId: target,
-                  replicaId: `iso-rt-fill-${i}-r1`,
-                });
-                if (admit(db, rtFill, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
-                  return false;
-                }
-              }
-
-              // Even with BOTH partition copy K_TGT and runtime K_TGT saturated on target:
-              // 1) KIND.FOUND is admitted.
-              const foundStmt = buildFoundingAdmissionStatement({
-                partitionId: 'found-saturated-p1',
-                placementClass: PLACEMENT_CLASS.USER,
-                foundingIntentId: 'intent-found-saturated',
-                targetNodeIds: [target, source, altSource],
-                sourceNodeId: source,
-                formationLatchEpoch: FORMATION_LATCH_EPOCH,
-                positions: {ledgerAppliedIndex: logIndex},
-              });
-              if (admit(db, foundStmt, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
-                return false;
-              }
-
-              // 2) Partition REMOVE targeting saturated target is admitted.
-              const partRemove = buildPlacementAdmissionStatement(
-                {
-                  partitionId: 'remove-part-p1',
-                  placementClass: PLACEMENT_CLASS.USER,
-                  repair: false,
-                  move: {
-                    type: OperationType.REMOVE,
-                    targetNodeId: target,
-                    replicaId: 'remove-part-p1-r1',
-                    voterRetirement: {nodeBootIncarnation: 1, replicaCreatedAt: 100},
-                  },
-                },
-                {
-                  sourceNodeId: source,
-                  repairWaitingSourceNodeIds: new Set(),
-                  formationLatchEpoch: FORMATION_LATCH_EPOCH,
-                  membershipPublicationEpoch: MEMBERSHIP_EPOCH,
-                  positions: {ledgerAppliedIndex: logIndex},
-                  kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
-                  kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
-                },
-              );
-              if (admit(db, partRemove, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
-                return false;
-              }
-
-              // 3) Runtime-service REMOVE targeting saturated target is admitted.
-              const rtRemove = canonicalPlacementStatement({
-                transitionKind: PLACEMENT_TRANSITION_KIND.RUNTIME_SERVICE,
-                entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
-                entityId: 'remove-rt-svc',
-                partitionId: 'remove-rt-svc',
-                placementClass: PLACEMENT_CLASS.SYSTEM,
-                repair: false,
-                kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
-                kTgt: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
-                kSrcForClass: PLACEMENT_COPY_CAPACITY.K_SRC,
-                dispatchHold: null,
-                formationLatchEpoch: FORMATION_LATCH_EPOCH,
-                foundingIntentId: null,
-                sourceNodeId: source,
-                membershipPublicationEpoch: null,
-                positions: {ledgerAppliedIndex: logIndex},
-                moves: [{
-                  type: OperationType.REMOVE,
-                  targetNodeId: target,
-                  replicaId: 'remove-rt-svc-r1',
-                  sourceReplicaId: null,
-                  copySourceNodeId: null,
-                  targetNodeBootIncarnation: null,
-                  targetNodeStorageIncarnation: null,
-                }],
-              }).statement;
-              return admit(db, rtRemove, logIndex++).result.outcome ===
-                PLACEMENT_OUTCOME.ADMITTED;
-            } finally {
-              db.close();
-            }
-          },
+          runIsolationAndExemptionsTrial,
         ),
         {numRuns: NUM_RUNS},
       );

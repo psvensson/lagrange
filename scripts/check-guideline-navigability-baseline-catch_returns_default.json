@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-02T15:47:34.908Z",
+  "generatedAt": "2026-12-03T11:31:40.659Z",
   "rawViolationCount": 349,
   "violations": [
     {
@@ -554,7 +554,7 @@
     },
     {
       "filePath": "src/cli/core/connection-manager.js",
-      "line": 188,
+      "line": 192,
       "column": 8,
       "functionName": "<anonymous>",
       "kind": "catch_returns_default",
@@ -707,7 +707,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-system-table-gateway-cache-reconciliation.js",
-      "line": 535,
+      "line": 536,
       "column": 4,
       "functionName": "publishAuthoritativeObservation",
       "kind": "catch_returns_default",
@@ -1526,7 +1526,7 @@
     },
     {
       "filePath": "src/partition/partition-participant-release-contract.js",
-      "line": 113,
+      "line": 115,
       "column": 4,
       "functionName": "rowidValid",
       "kind": "catch_returns_default",
@@ -1571,7 +1571,7 @@
     },
     {
       "filePath": "src/partition/partition-service-cdc-stream-base.js",
-      "line": 669,
+      "line": 670,
       "column": 6,
       "functionName": "calculatePartitionSize",
       "kind": "catch_returns_default",
@@ -1751,7 +1751,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-routing-snapshot.js",
-      "line": 535,
+      "line": 543,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "catch_returns_default",
@@ -1823,7 +1823,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 526,
+      "line": 560,
       "column": 6,
       "functionName": "maybeAwaitPartitionRoutingRepair",
       "kind": "catch_returns_default",
@@ -1832,7 +1832,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 536,
+      "line": 570,
       "column": 6,
       "functionName": "maybeAwaitPartitionRoutingRepair",
       "kind": "catch_returns_default",
@@ -1877,7 +1877,7 @@
     },
     {
       "filePath": "src/query/sql-select-execution-helpers.js",
-      "line": 40,
+      "line": 313,
       "column": 4,
       "functionName": "observeConditionWait",
       "kind": "catch_returns_default",
@@ -2309,7 +2309,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-operation-creation-support.js",
-      "line": 772,
+      "line": 779,
       "column": 6,
       "functionName": "runCoordinatorCreatedOperationProgressStep",
       "kind": "catch_returns_default",
@@ -2462,7 +2462,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-message-group-removal.js",
-      "line": 188,
+      "line": 196,
       "column": 4,
       "functionName": "observeLeaderHandoff",
       "kind": "catch_returns_default",
@@ -2534,7 +2534,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-available-nodes.js",
-      "line": 300,
+      "line": 286,
       "column": 6,
       "functionName": "getStartupAuthorityNodeIdSet",
       "kind": "catch_returns_default",
@@ -3020,7 +3020,7 @@
     },
     {
       "filePath": "src/wasm-service/meta-write-executor.js",
-      "line": 37,
+      "line": 53,
       "column": 4,
       "functionName": "executeMetaWrite",
       "kind": "catch_returns_default",
@@ -3029,7 +3029,7 @@
     },
     {
       "filePath": "src/wasm-service/meta-write-executor.js",
-      "line": 66,
+      "line": 85,
       "column": 4,
       "functionName": "executeMetaRead",
       "kind": "catch_returns_default",
