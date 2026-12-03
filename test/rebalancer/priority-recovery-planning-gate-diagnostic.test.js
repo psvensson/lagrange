@@ -434,8 +434,6 @@ test(
     rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
     rebalancer.getOrdinaryPriorityRecoverySerialGateSnapshot = async () =>
       null;
-    rebalancer.getConfiguredRebalanceBudget = async () => 5;
-    rebalancer.getGlobalInFlightOperationCount = async () => 0;
     rebalancer.getReservedPriorityRecoveryMoveSlots = () => 0;
     let plannedMoves = [];
     rebalancer.executeRebalancingMoves = async (moves) => {

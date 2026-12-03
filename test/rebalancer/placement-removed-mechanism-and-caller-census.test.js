@@ -49,6 +49,8 @@ const REMOVED_IDENTIFIERS = Object.freeze([
   'PRIORITY_SPREAD_RELEASE_WAKE',
   'phase-b-system-spread-policy-admission',
   'readiness-lifecycle-traffic-ready-rebalancer-wake',
+  'getGlobalInFlightOperationCount',
+  'computeRebalanceAvailableBudget',
 ]);
 
 const SCANNED_EXTENSIONS = new Set(['.js', '.json', '.md']);

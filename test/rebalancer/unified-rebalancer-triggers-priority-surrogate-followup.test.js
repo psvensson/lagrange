@@ -448,9 +448,6 @@ test('UnifiedRebalancer - Rebalancing Triggers chunk 4', async (t) => {
       rebalancer.getCriticalSystemTrafficReadinessBlocker = () => null;
       rebalancer.getCriticalSystemLocalServeReadinessBlocker = () => null;
       rebalancer.getLocalControlPlaneMutationReadinessBlocker = () => null;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        TEST_REQUIRED_DISTINCT_NODE_COUNT;
-      rebalancer.getGlobalInFlightOperationCount = async () => 0;
       rebalancer.scheduleNextCheck = () => {};
 
       const gateSnapshot =
@@ -646,9 +643,6 @@ test('UnifiedRebalancer - Rebalancing Triggers chunk 4', async (t) => {
       rebalancer.getCriticalSystemTrafficReadinessBlocker = () => null;
       rebalancer.getCriticalSystemLocalServeReadinessBlocker = () => null;
       rebalancer.getLocalControlPlaneMutationReadinessBlocker = () => null;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        TEST_REQUIRED_DISTINCT_NODE_COUNT;
-      rebalancer.getGlobalInFlightOperationCount = async () => 0;
       rebalancer.scheduleNextCheck = () => {};
 
       const gateSnapshot =
@@ -1018,9 +1012,6 @@ test('UnifiedRebalancer - Rebalancing Triggers chunk 4', async (t) => {
       rebalancer.isLeader = true;
       rebalancer.clusterReadinessConfirmed = true;
       rebalancer.isStabilized = () => true;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        TEST_REQUIRED_DISTINCT_NODE_COUNT;
-      rebalancer.getGlobalInFlightOperationCount = async () => 1;
       rebalancer.scheduleNextCheck = () => {};
       rebalancer.movePlanner.calculateTargetState = async () => ({
         targetReplicaCount: TEST_REQUIRED_DISTINCT_NODE_COUNT,

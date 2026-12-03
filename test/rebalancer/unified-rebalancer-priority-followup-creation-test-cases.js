@@ -1,17 +1,13 @@
 export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) {
   const {
-    CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
     CONTROL_PLANE_READINESS_DIMENSION,
-    createMockCdcService,
     createMockCoordinator,
     createMockMembershipPublicationService,
     createMockMessageRouter,
     createTestRebalancer,
     EntityType,
     initializeTestEnvironment,
-    LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY,
     MoveType,
-    NO_GLOBAL_IN_FLIGHT_OPERATIONS,
     NodeStatus,
     OperationType,
     PRIORITY_FOLLOW_UP_CREATED_OPERATION_ID,
@@ -35,7 +31,6 @@ export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) 
     PRIORITY_RECOVERY_SPREAD_GAP,
     PRIORITY_RECOVERY_WORKFLOW_STATE_TERMINAL,
     PRIORITY_VISIBILITY_OPERATION_STATUS_FAILED,
-    REBALANCER_CONCURRENT_BUDGET_READ_MODE,
     REPLICA_OPERATION_PRIORITY_PARTITION_ID,
     REPLICA_OPERATION_PRIORITY_REPLICA_ID_B,
     REPLICA_OPERATION_PRIORITY_REPLICA_ID_C,
@@ -48,77 +43,11 @@ export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) 
     WORKFLOW_STEP,
   } = context;
 
-  test('UnifiedRebalancer budget queries use gateway authoritative owner reads',
-    async (t) => {
-      initializeTestEnvironment();
-
-      const cdcCalls = [];
-      const gatewayCalls = [];
-      const cdcIntegrationService = {
-        ...createMockCdcService(),
-        async executeAuthoritativeSystemTableRead(tableName, sql, params, options) {
-          cdcCalls.push({tableName, sql, params, options});
-          if (tableName === 'config') {
-            return {success: true, rows: [{config_value: '6'}]};
-          }
-          return {success: true, rows: [{total_count: 2}]};
-        },
-      };
-      const rebalancer = createTestRebalancer({
-        entityId: 'replica_operations-p1',
-        entityType: EntityType.PARTITION,
-        cdcIntegrationService,
-        controlPlaneSystemTableGateway: {
-          async readAuthoritativeRows(tableName, sql, params, options) {
-            gatewayCalls.push({tableName, sql, params, options});
-            return cdcIntegrationService.executeAuthoritativeSystemTableRead(
-              tableName,
-              sql,
-              params,
-              options,
-            );
-          },
-          async executeQuery(sql, params, queryOptions) {
-            throw new Error(
-              'budget reads should use authoritative gateway rows',
-              {cause: {sql, params, queryOptions}},
-            );
-          },
-        },
-      });
-
-      const configuredBudget = await rebalancer.getConfiguredRebalanceBudget();
-      const inFlightCount = await rebalancer.getGlobalInFlightOperationCount();
-
-      t.equal(configuredBudget, 6,
-        'authoritative gateway reads should provide config-backed budget');
-      t.equal(inFlightCount, 2,
-        'authoritative gateway reads should provide in-flight count');
-      t.equal(gatewayCalls.length, 2,
-        'budget probes should use the authoritative gateway owner path');
-      t.equal(cdcCalls.length, 2,
-        'the gateway owner should delegate into the CDC owner implementation');
-      t.equal(
-        cdcCalls[0]?.options?.localReadConsistency,
-        LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.ANY_REPLICA,
-        'budget probes should allow any local authoritative replica for config reads',
-      );
-      t.equal(
-        cdcCalls[0]?.options?.authoritativeReadMode,
-        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY,
-        'budget probes should report the canonical local-only authoritative read mode',
-      );
-      t.equal(
-        cdcCalls[1]?.options?.queryOptions?.deliveryPriority,
-        'critical',
-        'priority control-plane budget probes should preserve critical delivery priority on owner reads',
-      );
-    });
-
-  test('UnifiedRebalancer allows priority spread scheduling when global budget is ' +
-  'saturated by non-priority work', async (t) => {
+  test('UnifiedRebalancer schedules priority spread moves directly without ' +
+  'Layer 1 global budget reads', async (t) => {
     initializeTestEnvironment();
 
+    let budgetGatewayCalls = 0;
     const rebalancer = createTestRebalancer({
       entityId: 'control_plane_publications-p1',
       entityType: EntityType.PARTITION,
@@ -127,13 +56,25 @@ export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) 
         {node_id: 'node-1', status: NodeStatus.ACTIVE},
         {node_id: 'node-2', status: NodeStatus.ACTIVE},
       ],
+      controlPlaneSystemTableGateway: {
+        async readAuthoritativeRows(tableName, sql) {
+          const text = String(sql || '');
+          if (tableName === 'config' || text.includes('COUNT(*)')) {
+            budgetGatewayCalls += 1;
+            throw new Error('retired Layer 1 global budget read must not run');
+          }
+          return {success: true, rows: []};
+        },
+        async executeQuery(sql) {
+          const text = String(sql || '');
+          if (text.includes('config_value') || text.includes('COUNT(*)')) {
+            budgetGatewayCalls += 1;
+            throw new Error('retired Layer 1 global budget query must not run');
+          }
+          return {success: true, rows: []};
+        },
+      },
     });
-
-    const priorityBudgetLaneChecks = [];
-    rebalancer.rebalanceCoordinator.canStartPriorityAddOperation = async (options) => {
-      priorityBudgetLaneChecks.push(options || null);
-      return true;
-    };
 
     rebalancer.setLeader(true);
     rebalancer.getCurrentReplicas = () => [];
@@ -153,8 +94,6 @@ export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) 
     ]);
     rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
     rebalancer.movePlanner.isCriticalState = () => true;
-    rebalancer.getConfiguredRebalanceBudget = async () => 1;
-    rebalancer.getGlobalInFlightOperationCount = async () => 2;
     rebalancer.executeRebalancingMoves = async (moves) => moves.map((move) => ({
       success: true,
       skipped: false,
@@ -168,28 +107,17 @@ export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) 
       {targetReplicaCount: 2, placementConstraints: {}},
     );
 
-    t.equal(result.success, true, 'priority partition should still schedule recovery work');
-    t.equal(result.moves.length, 1, 'priority partition should schedule one move');
+    t.equal(result.success, true, 'priority partition schedules recovery work cleanly');
+    t.equal(result.moves.length, 1, 'priority partition schedules one move');
     t.equal(
       result.moves[0]?.operation,
       MoveType.ADD,
-      'scheduled move should remain an add-like spread operation',
+      'scheduled move remains an add-like spread operation',
     );
     t.equal(
-      priorityBudgetLaneChecks.length,
-      1,
-      'rebalancer should consult coordinator priority add lane before bypassing global budget',
-    );
-    t.same(
-      priorityBudgetLaneChecks[0],
-      {
-        concurrentBudgetReadMode:
-        REBALANCER_CONCURRENT_BUDGET_READ_MODE
-          .OWNER_RPC_RECHECK_ON_SATURATION,
-        bypassEmptyQueryDelay: true,
-        partitionId: 'control_plane_publications-p1',
-      },
-      'priority bypass should use authoritative coordinator lane checks',
+      budgetGatewayCalls,
+      0,
+      'no retired Layer 1 global budget read should occur during rebalance',
     );
 
     rebalancer.shutdown();
@@ -379,10 +307,6 @@ export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) 
     rebalancer.setLeader(true);
     rebalancer.clusterReadinessConfirmed = true;
     rebalancer.isStabilized = () => true;
-    rebalancer.getConfiguredRebalanceBudget = async () =>
-      PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT;
-    rebalancer.getGlobalInFlightOperationCount = async () =>
-      NO_GLOBAL_IN_FLIGHT_OPERATIONS;
     rebalancer.movePlanner.calculateTargetState = async () => ({
       targetReplicaCount: PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT,
       targetNodes: [
@@ -637,10 +561,6 @@ export function registerUnifiedRebalancerPriorityFollowupCreationTests(context) 
     rebalancer.setLeader(true);
     rebalancer.clusterReadinessConfirmed = true;
     rebalancer.isStabilized = () => true;
-    rebalancer.getConfiguredRebalanceBudget = async () =>
-      PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT;
-    rebalancer.getGlobalInFlightOperationCount = async () =>
-      NO_GLOBAL_IN_FLIGHT_OPERATIONS;
     rebalancer.movePlanner.calculateTargetState = async () => ({
       targetReplicaCount: PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT,
       targetNodes: [

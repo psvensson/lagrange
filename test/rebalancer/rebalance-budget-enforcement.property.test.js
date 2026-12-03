@@ -1,402 +1,526 @@
 /**
- * Property Test: Rebalance Budget Enforcement (Property 11)
+ * Property Test: Canonical Layer 3 Placement Admission Capacity Invariants.
  *
- * For any rebalance cycle, the number of proposed moves shall be at most
- * max(0, rebalance_budget - in_flight_count). When in_flight_count >=
- * rebalance_budget, zero moves shall be proposed.
- *
- * Validates: Requirements 6.3, 6.4
- *
- * Feature: system-architecture-consolidation, Property 11: Rebalance budget
- * enforcement
+ * Replaces the retired Layer 1 global rebalanceBudget property test.
+ * Verifies the single canonical admission owner (`decidePlacementAdmission` at
+ * `replica_operations-p1` apply) across randomized operation sequences:
+ *   1. Partition copies enforce `kSrc` / `kSrcForClass` / `kTgt`
+ *      (`SOURCE_AT_CAPACITY` and `TARGET_AT_CAPACITY`).
+ *   2. Runtime-service activations enforce per-target `kTgt`
+ *      (`RUNTIME_TARGET_AT_CAPACITY`) independently of source limits.
+ *   3. Partition copies and runtime-service activations are mutually isolated
+ *      and never starve each other.
+ *   4. `KIND.FOUND` and `REMOVE` (partition and runtime-service) are never
+ *      blocked by copy or runtime-service capacity saturation.
  */
 
-import {test} from '../../src/test-helpers/tap.js';
+import Database from 'better-sqlite3';
 import fc from 'fast-check';
-import {EntityType} from '../../src/rebalancer/unified-rebalancer.js';
-import {ConfigurationManager} from '../../src/config/configuration-manager.js';
-import {LoggingService} from '../../src/logging/logging-service.js';
-import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
+import {test} from '../../src/test-helpers/tap.js';
 import {
-  createMockCache,
-  createMockCdcService,
-  createMockControlPlaneReadinessService,
-  createMockControlPlaneSystemTableGateway,
-  createMockPolicyService,
-  createMockMessageRouter,
-  createMockCoordinator,
-} from './test-helpers.js';
-import {UnifiedRebalancer} from '../../src/rebalancer/unified-rebalancer.js';
+  generateCreateIndexSQL,
+  generateCreateTableSQL,
+} from '../../src/bootstrap/system-table-schema-sql.js';
+import {REPLICA_OPERATIONS_SCHEMA} from
+  '../../src/bootstrap/system-table-schemas-constants.js';
+import {UNIFIED_SERVICE_TYPE} from
+  '../../src/constants/unified-service-lifecycle.js';
+import {WORKFLOW_STEP} from '../../src/constants/workflow.js';
 import {
-  REBALANCER_SKIP_REASON,
-  REBALANCER_DEFAULT,
-} from '../../src/rebalancer/rebalancer-constants.js';
+  LEDGER_PARTITION_ID,
+  decidePlacementAdmission,
+} from '../../src/partition/partition-placement-admission-decision.js';
 import {
-  CONTROL_PLANE_READINESS_DIMENSION,
-} from '../../src/control-plane/control-plane-readiness-constants.js';
+  OperationType,
+  ReplicaStatus,
+  WORKFLOW_STEP_TO_STATUS,
+} from '../../src/rebalancer/replica-operation-progress.js';
+import {
+  buildFoundingAdmissionStatement,
+  buildPlacementAdmissionStatement,
+  buildRuntimeServiceAdmissionStatement,
+  canonicalPlacementStatement,
+} from '../../src/rebalancer/replica-placement-owner-admission-statement.js';
+import {
+  PLACEMENT_CLASS,
+  PLACEMENT_COPY_CAPACITY,
+  PLACEMENT_OUTCOME,
+  PLACEMENT_REFUSAL,
+  PLACEMENT_RUNTIME_SERVICE_CAPACITY,
+  PLACEMENT_TRANSITION_KIND,
+} from '../../src/rebalancer/replica-placement-owner-constants.js';
 
-const CRITICAL_MULTIPLIER =
-  REBALANCER_DEFAULT.UNIFIED.CRITICAL_BUDGET_MULTIPLIER;
+const NODES = Object.freeze(['node-a', 'node-b', 'node-c', 'node-d']);
+const FORMATION_LATCH_EPOCH = 5;
+const MEMBERSHIP_EPOCH = 9;
+const PROPOSED_AT_MS = 1_700_000_000_000;
+const NUM_RUNS = 20;
 
-/**
- * Initialize test environment with clean singletons.
- */
-function initializeTestEnvironment() {
-  ConfigurationManager.resetInstance();
-  const config = ConfigurationManager.getInstance();
-  if (!config.isInitialized()) {
-    config.initialize({
-      node: {id: 'test-node'},
-      logging: {level: 'error'},
-    });
+const LEDGER_DB_IMAGE = (() => {
+  const db = new Database(':memory:');
+  db.exec(generateCreateTableSQL(REPLICA_OPERATIONS_SCHEMA));
+  for (const indexSql of generateCreateIndexSQL(REPLICA_OPERATIONS_SCHEMA)) {
+    db.exec(indexSql);
   }
+  const image = db.serialize();
+  db.close();
+  return image;
+})();
 
-  const logging = LoggingService.getInstance();
-  if (!logging.isInitialized()) {
-    logging.initialize({level: 'error'});
-  }
+function openLedgerDb() {
+  return new Database(LEDGER_DB_IMAGE);
 }
 
-/**
- * Create a SQL query engine mock that returns specific budget and in-flight
- * count values.
- * @param {number} budget - The rebalance budget to return.
- * @param {number} inFlightCount - The in-flight operation count to return.
- * @return {Object} Mock SQL query engine.
- */
-function createBudgetSqlEngine(budget, inFlightCount) {
-  return {
-    executeQuery: async (sql, _params) => {
-      if (sql.includes('COUNT(*)')) {
-        return {
-          success: true,
-          rows: [{total_count: inFlightCount, count: inFlightCount}],
-        };
-      }
-      if (sql.includes('config_value')) {
-        return {
-          success: true,
-          rows: [{config_value: String(budget)}],
-        };
-      }
-      return {success: true, rows: []};
+function admit(db, statement, index) {
+  return decidePlacementAdmission(db, {
+    command: {
+      entryId: `prop-entry-${index}`,
+      partitionId: LEDGER_PARTITION_ID,
+      proposedAt: PROPOSED_AT_MS + index,
     },
-  };
+    statement,
+    index,
+  });
 }
 
-function createReadyControlPlaneReadinessService(systemTableCache, nodes) {
-  const readinessByNodeId = Object.fromEntries(nodes.map(({node_id: nodeId}) => [
-    nodeId,
-    {
-      nodeId,
-      dimensions: {
-        [CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE]: true,
-        [CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE]: true,
-      },
+function stepRow(db, operationId, step) {
+  const status = step === WORKFLOW_STEP.FAILED ?
+    ReplicaStatus.FAILED :
+    WORKFLOW_STEP_TO_STATUS[step];
+  db.prepare(
+    'UPDATE replica_operations SET workflow_step = ?, status = ? ' +
+      'WHERE operation_id = ?',
+  ).run(step, status, operationId);
+}
+
+function buildRuntimeStatementWithLimit({
+  serviceId,
+  targetNodeId,
+  replicaId,
+  type = OperationType.ADD,
+  sourceReplicaId = null,
+  kTgt = PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
+}) {
+  const base = buildRuntimeServiceAdmissionStatement({
+    serviceId,
+    sourceNodeId: NODES[0],
+    formationLatchEpoch: FORMATION_LATCH_EPOCH,
+    membershipPublicationEpoch: null,
+    positions: {ledgerAppliedIndex: 1},
+    move: {
+      type,
+      targetNodeId,
+      replicaId,
+      sourceReplicaId,
+      copySourceNodeId: null,
+      targetNodeBootIncarnation: null,
+      targetNodeStorageIncarnation: null,
     },
-  ]));
-  const livenessProjectionByNodeId = Object.fromEntries(
-    nodes.map(({node_id: nodeId}) => [
-      nodeId,
-      Object.freeze({readyNow: true}),
-    ]),
-  );
-  return createMockControlPlaneReadinessService({
-    systemTableCache,
-    readinessByNodeId,
-    livenessProjectionByNodeId,
   });
-}
-
-/**
- * Create a rebalancer in a critical state (under-replicated).
- * Has 1 replica but policy wants more — triggers critical budget multiplier.
- * @param {Object} options - Options.
- * @param {number} options.budget - Rebalance budget.
- * @param {number} options.inFlightCount - In-flight operations count.
- * @param {number} options.neededMoves - How many moves the rebalancer wants.
- * @return {UnifiedRebalancer} Configured rebalancer.
- */
-function createCriticalRebalancer({budget, inFlightCount, neededMoves}) {
-  const nodeId = 'node-1';
-  const entityId = 'partition-1';
-
-  const totalNodes = neededMoves + 1;
-  const nodes = [];
-  for (let i = 0; i < totalNodes; i++) {
-    nodes.push({
-      node_id: `node-${i + 1}`,
-      status: 'active',
-      connection_state: 'ready',
-      ready_lease_expires_at: Date.now() + 60000,
-    });
+  if (kTgt === base.kTgt) {
+    return base;
   }
-
-  // 1 replica — below minReplicaCount=3, so critical state
-  const services = [{
-    service_id: `${entityId}-${nodeId}`,
-    partition_id: entityId,
-    node_id: nodeId,
-    service_type: 'partition',
-    status: ReplicaStatus.ACTIVE,
-  }];
-
-  const targetCount = 1 + neededMoves;
-  const adjustedTarget = targetCount % 2 === 0 ?
-    targetCount + 1 : targetCount;
-
-  const partitions = [{partition_id: entityId, table_id: 'table-1', replica_count: adjustedTarget}];
-  const tables = [{
-    table_id: 'table-1',
-    table_policies: JSON.stringify({
-      minReplicaCount: 3,
-      maxReplicaCount: adjustedTarget + 2,
-    }),
-  }];
-
-  const cache = createMockCache({
-    nodes, services, partitions, tables,
-  });
-  const sqlEngine = createBudgetSqlEngine(budget, inFlightCount);
-  const controlPlaneReadinessService =
-    createReadyControlPlaneReadinessService(cache, nodes);
-  const rebalanceCoordinator = createMockCoordinator();
-  rebalanceCoordinator.controlPlaneReadinessService =
-    controlPlaneReadinessService;
-
-  const rebalancer = new UnifiedRebalancer({
-    entityId,
-    entityType: EntityType.PARTITION,
-    nodeId,
-    systemTableCache: cache,
-    cdcIntegrationService: createMockCdcService(),
-    tablePolicyService: createMockPolicyService({partitions, tables}),
-    messageRouter: createMockMessageRouter(),
-    rebalanceCoordinator,
-    sqlQueryEngine: sqlEngine,
-    controlPlaneSystemTableGateway:
-      createMockControlPlaneSystemTableGateway(sqlEngine),
-    controlPlaneReadinessService,
-  });
-
-  rebalancer.initialize();
-  rebalancer.isLeader = true;
-  // Bypass stabilization
-  rebalancer.lastStateChangeTime = 0;
-  // Disable inter-batch delay for fast tests
-  rebalancer.interBatchDelayMs = 0;
-
-  return rebalancer;
+  const customized = canonicalPlacementStatement({...base, kTgt});
+  return customized.statement;
 }
 
-// Initialize once before all tests
-initializeTestEnvironment();
-
-test('Property 11: Rebalance budget enforcement', async (t) => {
+test('Canonical Layer 3 placement admission capacity invariants', async (t) => {
   await t.test(
-    'when in-flight >= effective budget, zero moves are proposed',
+    'partition copy admission strictly enforces kSrcForClass and kTgt',
     async (t) => {
-      /**
-       * **Validates: Requirements 6.3**
-       *
-       * The rebalancer is in critical state (1 replica, min=3), so
-       * effectiveBudget = budget * CRITICAL_MULTIPLIER.
-       * When inFlight >= effectiveBudget, it must skip.
-       */
-      await fc.assert(
-        fc.asyncProperty(
-          fc.integer({min: 1, max: 20}),
-          fc.integer({min: 0, max: 20}),
-          async (budget, extra) => {
-            const effectiveBudget = budget * CRITICAL_MULTIPLIER;
-            const inFlightCount = effectiveBudget + extra;
+      fc.assert(
+        fc.property(
+          fc.integer({min: 2, max: 6}),
+          fc.integer({min: 1, max: 4}),
+          fc.boolean(),
+          fc.array(
+            fc.record({
+              sourceIdx: fc.integer({min: 0, max: NODES.length - 1}),
+              targetIdx: fc.integer({min: 0, max: NODES.length - 1}),
+              isReplace: fc.boolean(),
+              isRepair: fc.boolean(),
+            }),
+            {minLength: 4, maxLength: 20},
+          ),
+          (kSrc, kTgt, repairWaiting, requests) => {
+            const db = openLedgerDb();
+            try {
+              const sourceCounts = new Map(NODES.map((n) => [n, 0]));
+              const targetCounts = new Map(NODES.map((n) => [n, 0]));
+              let logIndex = 1;
 
-            const rebalancer = createCriticalRebalancer({
-              budget,
-              inFlightCount,
-              neededMoves: 4,
-            });
+              for (const [idx, req] of requests.entries()) {
+                const source = NODES[req.sourceIdx];
+                const target = NODES[(req.targetIdx === req.sourceIdx ?
+                  (req.targetIdx + 1) % NODES.length :
+                  req.targetIdx)];
+                const partitionId = `user-p${idx + 1}`;
+                const moveType = req.isReplace ?
+                  OperationType.REPLACE :
+                  OperationType.ADD;
+                const statement = buildPlacementAdmissionStatement(
+                  {
+                    partitionId,
+                    placementClass: PLACEMENT_CLASS.USER,
+                    repair: req.isRepair,
+                    move: {
+                      type: moveType,
+                      targetNodeId: target,
+                      copySourceNodeId: source,
+                      sourceReplicaId: req.isReplace ? `${partitionId}-r0` : null,
+                    },
+                  },
+                  {
+                    sourceNodeId: source,
+                    repairWaitingSourceNodeIds: repairWaiting ?
+                      new Set([source]) :
+                      new Set(),
+                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
+                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
+                    positions: {ledgerAppliedIndex: logIndex},
+                    kSrc,
+                    kTgt,
+                  },
+                );
 
-            const result = await rebalancer.rebalance('periodic');
+                const expectedSrcLimit =
+                  !req.isRepair && repairWaiting ? kSrc - 1 : kSrc;
+                const srcOcc = sourceCounts.get(source);
+                const tgtOcc = targetCounts.get(target);
+                const {result} = admit(db, statement, logIndex++);
 
-            // Clean up timers
-            rebalancer.setLeader(false);
-            if (rebalancer.stabilizationTimer) {
-              clearTimeout(rebalancer.stabilizationTimer);
-            }
-            if (rebalancer.scheduledCheck) {
-              clearTimeout(rebalancer.scheduledCheck);
-            }
-
-            return result.reason === REBALANCER_SKIP_REASON.BUDGET_EXCEEDED ||
-              result.reason === 'no_changes_needed';
-          },
-        ),
-        {numRuns: 10},
-      );
-
-      t.pass('Zero moves proposed when in-flight >= effective budget');
-    },
-  );
-
-  await t.test(
-    'moves are capped at max(0, effectiveBudget - inFlight)',
-    async (t) => {
-      /**
-       * **Validates: Requirements 6.4**
-       *
-       * When there is available budget, the number of executed moves
-       * must not exceed (effectiveBudget - inFlight).
-       */
-      await fc.assert(
-        fc.asyncProperty(
-          fc.integer({min: 3, max: 6}),
-          fc.integer({min: 0, max: 2}),
-          async (budget, inFlightCount) => {
-            const neededMoves = budget * CRITICAL_MULTIPLIER + 1;
-            const rebalancer = createCriticalRebalancer({
-              budget,
-              inFlightCount,
-              neededMoves,
-            });
-
-            let executedMoveCount = 0;
-            const originalExecute =
-              rebalancer.executeRebalancingMoves.bind(rebalancer);
-            rebalancer.executeRebalancingMoves = async (moves) => {
-              executedMoveCount = moves.length;
-              return originalExecute(moves);
-            };
-
-            const result = await rebalancer.rebalance('periodic');
-
-            // Clean up timers
-            rebalancer.setLeader(false);
-            if (rebalancer.stabilizationTimer) {
-              clearTimeout(rebalancer.stabilizationTimer);
-            }
-            if (rebalancer.scheduledCheck) {
-              clearTimeout(rebalancer.scheduledCheck);
-            }
-
-            if (result.skipped || !result.success) {
+                if (srcOcc >= expectedSrcLimit) {
+                  if (
+                    result.outcome !== PLACEMENT_OUTCOME.REFUSED ||
+                    result.reason !== PLACEMENT_REFUSAL.SOURCE_AT_CAPACITY ||
+                    result.occupancy.sourceOccupancy !== srcOcc ||
+                    result.occupancy.sourceLimit !== expectedSrcLimit
+                  ) {
+                    return false;
+                  }
+                } else if (tgtOcc >= kTgt) {
+                  if (
+                    result.outcome !== PLACEMENT_OUTCOME.REFUSED ||
+                    result.reason !== PLACEMENT_REFUSAL.TARGET_AT_CAPACITY ||
+                    result.occupancy.targetOccupancy !== tgtOcc ||
+                    result.occupancy.targetLimit !== kTgt
+                  ) {
+                    return false;
+                  }
+                } else {
+                  if (result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                    return false;
+                  }
+                  sourceCounts.set(source, srcOcc + 1);
+                  targetCounts.set(target, tgtOcc + 1);
+                }
+              }
               return true;
+            } finally {
+              db.close();
             }
-
-            const effectiveBudget = budget * CRITICAL_MULTIPLIER;
-            const maxAllowed = Math.max(
-              0, effectiveBudget - inFlightCount,
-            );
-            return executedMoveCount <= maxAllowed;
           },
         ),
-        {numRuns: 10},
+        {numRuns: NUM_RUNS},
       );
-
-      t.pass('Moves capped at available budget');
+      t.pass('kSrc / kSrcForClass / kTgt invariants hold across all trials');
     },
   );
 
   await t.test(
-    'missing budget config falls back to default',
+    'runtime-service activations enforce per-target RUNTIME_TARGET_AT_CAPACITY ' +
+      'and release capacity on terminal completion',
     async (t) => {
-      /**
-       * When the config table has no rebalance_budget entry,
-       * the default budget (10) is used.
-       */
-      const emptySqlEngine = {
-        executeQuery: async (sql, _params) => {
-          if (sql.includes('COUNT(*)')) {
-            return {success: true, rows: [{count: 0}]};
-          }
-          // No config row found
-          if (sql.includes('config_value')) {
-            return {success: true, rows: []};
-          }
-          return {success: true, rows: []};
-        },
-      };
+      fc.assert(
+        fc.property(
+          fc.integer({min: 1, max: 4}),
+          fc.array(
+            fc.record({
+              targetIdx: fc.integer({min: 0, max: NODES.length - 1}),
+              isReplace: fc.boolean(),
+            }),
+            {minLength: 4, maxLength: 20},
+          ),
+          (kRuntimeTgt, requests) => {
+            const db = openLedgerDb();
+            try {
+              const targetActiveOps = new Map(NODES.map((n) => [n, []]));
+              let logIndex = 1;
 
-      const rebalancer = createCriticalRebalancer({
-        budget: 1,
-        inFlightCount: 0,
-        neededMoves: 4,
-      });
-      // Override with empty config engine
-      rebalancer.sqlQueryEngine = emptySqlEngine;
-      rebalancer.controlPlaneSystemTableGateway =
-        createMockControlPlaneSystemTableGateway(emptySqlEngine);
+              for (const [idx, req] of requests.entries()) {
+                const target = NODES[req.targetIdx];
+                const serviceId = `rt-svc-${idx + 1}`;
+                const type = req.isReplace ?
+                  OperationType.REPLACE :
+                  OperationType.ADD;
+                const statement = buildRuntimeStatementWithLimit({
+                  serviceId,
+                  targetNodeId: target,
+                  replicaId: `${serviceId}-r1`,
+                  type,
+                  sourceReplicaId: req.isReplace ? `${serviceId}-r0` : null,
+                  kTgt: kRuntimeTgt,
+                });
+                const activeOnTarget = targetActiveOps.get(target);
+                const {result} = admit(db, statement, logIndex++);
 
-      const result = await rebalancer.rebalance('periodic');
-
-      // Clean up timers
-      rebalancer.setLeader(false);
-      if (rebalancer.stabilizationTimer) {
-        clearTimeout(rebalancer.stabilizationTimer);
-      }
-      if (rebalancer.scheduledCheck) {
-        clearTimeout(rebalancer.scheduledCheck);
-      }
-
-      // With default budget (10) and 0 in-flight, rebalancing proceeds
-      t.not(result.skipped, true,
-        'Should not skip with default budget and 0 in-flight');
+                if (activeOnTarget.length >= kRuntimeTgt) {
+                  if (
+                    result.outcome !== PLACEMENT_OUTCOME.REFUSED ||
+                    result.reason !==
+                      PLACEMENT_REFUSAL.RUNTIME_TARGET_AT_CAPACITY ||
+                    result.occupancy.targetOccupancy !== activeOnTarget.length ||
+                    result.occupancy.targetLimit !== kRuntimeTgt
+                  ) {
+                    return false;
+                  }
+                  // Completing the oldest activation on this target frees a slot.
+                  const freed = activeOnTarget.shift();
+                  stepRow(
+                    db,
+                    freed.operationId,
+                    freed.type === OperationType.REPLACE ?
+                      WORKFLOW_STEP.REMOVED :
+                      WORKFLOW_STEP.ACTIVE,
+                  );
+                  const retry = admit(db, statement, logIndex++);
+                  if (retry.result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                    return false;
+                  }
+                  activeOnTarget.push({
+                    operationId: retry.result.operationIds[0],
+                    type,
+                  });
+                } else {
+                  if (result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                    return false;
+                  }
+                  activeOnTarget.push({
+                    operationId: result.operationIds[0],
+                    type,
+                  });
+                }
+              }
+              return true;
+            } finally {
+              db.close();
+            }
+          },
+        ),
+        {numRuns: NUM_RUNS},
+      );
+      t.pass('per-target runtime-service activation bounds hold across all trials');
     },
   );
 
   await t.test(
-    'budget query failure causes cycle skip',
+    'partition copies and runtime-service activations are mutually isolated; ' +
+      'FOUND and REMOVE are never blocked',
     async (t) => {
-      const failingSqlEngine = {
-        executeQuery: async () => {
-          throw new Error('SQL engine unavailable');
-        },
-      };
+      fc.assert(
+        fc.property(
+          fc.integer({min: 1, max: PLACEMENT_COPY_CAPACITY.K_TGT}),
+          fc.integer({min: 1, max: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT}),
+          fc.integer({min: 0, max: NODES.length - 1}),
+          (partitionCopyCount, runtimeCount, targetIdx) => {
+            const db = openLedgerDb();
+            try {
+              const target = NODES[targetIdx];
+              const source = NODES[(targetIdx + 1) % NODES.length];
+              const altSource = NODES[(targetIdx + 2) % NODES.length];
+              let logIndex = 1;
 
-      const nodes = [{
-        node_id: 'node-1',
-        status: 'active',
-        connection_state: 'ready',
-        ready_lease_expires_at: Date.now() + 60000,
-      }];
-      const systemTableCache = createMockCache({nodes});
-      const controlPlaneReadinessService =
-        createReadyControlPlaneReadinessService(systemTableCache, nodes);
-      const rebalanceCoordinator = createMockCoordinator();
-      rebalanceCoordinator.controlPlaneReadinessService =
-        controlPlaneReadinessService;
-      const rebalancer = new UnifiedRebalancer({
-        entityId: 'partition-1',
-        entityType: EntityType.PARTITION,
-        nodeId: 'node-1',
-        systemTableCache,
-        cdcIntegrationService: createMockCdcService(),
-        tablePolicyService: createMockPolicyService(),
-        messageRouter: createMockMessageRouter(),
-        rebalanceCoordinator,
-        sqlQueryEngine: failingSqlEngine,
-        controlPlaneSystemTableGateway:
-          createMockControlPlaneSystemTableGateway(failingSqlEngine),
-        controlPlaneReadinessService,
-      });
+              // Fill up to K_TGT partition copies on target + extra copies on other nodes.
+              for (let i = 0; i < partitionCopyCount; i += 1) {
+                const stmt = buildPlacementAdmissionStatement(
+                  {
+                    partitionId: `copy-t-${i}`,
+                    placementClass: PLACEMENT_CLASS.USER,
+                    repair: false,
+                    move: {
+                      type: OperationType.ADD,
+                      targetNodeId: target,
+                      copySourceNodeId: source,
+                    },
+                  },
+                  {
+                    sourceNodeId: source,
+                    repairWaitingSourceNodeIds: new Set(),
+                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
+                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
+                    positions: {ledgerAppliedIndex: logIndex},
+                    kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+                    kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+                  },
+                );
+                if (admit(db, stmt, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                  return false;
+                }
+              }
 
-      rebalancer.initialize();
-      rebalancer.isLeader = true;
-      rebalancer.lastStateChangeTime = 0;
+              // Add 12 more partition copies on other targets (total > 10) to prove no global cap.
+              for (let i = 0; i < 12; i += 1) {
+                const otherSource = NODES[i % NODES.length];
+                const otherTarget = NODES[(i + 1) % NODES.length];
+                if (otherSource === source || otherTarget === target) continue;
+                const stmt = buildPlacementAdmissionStatement(
+                  {
+                    partitionId: `copy-other-${i}`,
+                    placementClass: PLACEMENT_CLASS.USER,
+                    repair: false,
+                    move: {
+                      type: OperationType.ADD,
+                      targetNodeId: otherTarget,
+                      copySourceNodeId: otherSource,
+                    },
+                  },
+                  {
+                    sourceNodeId: otherSource,
+                    repairWaitingSourceNodeIds: new Set(),
+                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
+                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
+                    positions: {ledgerAppliedIndex: logIndex},
+                    kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+                    kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+                  },
+                );
+                admit(db, stmt, logIndex++);
+              }
 
-      const result = await rebalancer.rebalance('periodic');
+              // Runtime activations on the same target still get their full independent K_TGT.
+              for (let i = 0; i < runtimeCount; i += 1) {
+                const rtStmt = buildRuntimeStatementWithLimit({
+                  serviceId: `iso-rt-${i}`,
+                  targetNodeId: target,
+                  replicaId: `iso-rt-${i}-r1`,
+                });
+                if (admit(db, rtStmt, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                  return false;
+                }
+              }
 
-      if (result.reason === REBALANCER_SKIP_REASON.BUDGET_QUERY_FAILED) {
-        t.equal(result.skipped, true, 'Should skip when budget query fails');
-      } else {
-        t.equal(result.reason, 'no_changes_needed',
-          'No-change planning may short-circuit before budget query');
-      }
-      t.match(
-        result.reason,
-        /^(budget_query_failed|no_changes_needed)$/,
-        'Reason should indicate budget query failure or no available changes',
+              // Remaining partition copy slots on target are completely unaffected by runtimeCount.
+              const remainingCopySlots =
+                PLACEMENT_COPY_CAPACITY.K_TGT - partitionCopyCount;
+              for (let i = 0; i < remainingCopySlots; i += 1) {
+                const extraCopy = buildPlacementAdmissionStatement(
+                  {
+                    partitionId: `copy-rem-${i}`,
+                    placementClass: PLACEMENT_CLASS.USER,
+                    repair: false,
+                    move: {
+                      type: OperationType.ADD,
+                      targetNodeId: target,
+                      copySourceNodeId: altSource,
+                    },
+                  },
+                  {
+                    sourceNodeId: altSource,
+                    repairWaitingSourceNodeIds: new Set(),
+                    formationLatchEpoch: FORMATION_LATCH_EPOCH,
+                    membershipPublicationEpoch: MEMBERSHIP_EPOCH,
+                    positions: {ledgerAppliedIndex: logIndex},
+                    kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+                    kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+                  },
+                );
+                const extraAdmit = admit(db, extraCopy, logIndex++);
+                if (extraAdmit.result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                  return false;
+                }
+              }
+
+              // Saturate runtime activations on target as well.
+              for (let i = runtimeCount; i < PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT; i += 1) {
+                const rtFill = buildRuntimeStatementWithLimit({
+                  serviceId: `iso-rt-fill-${i}`,
+                  targetNodeId: target,
+                  replicaId: `iso-rt-fill-${i}-r1`,
+                });
+                if (admit(db, rtFill, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                  return false;
+                }
+              }
+
+              // Even with BOTH partition copy K_TGT and runtime K_TGT saturated on target:
+              // 1) KIND.FOUND is admitted.
+              const foundStmt = buildFoundingAdmissionStatement({
+                partitionId: 'found-saturated-p1',
+                placementClass: PLACEMENT_CLASS.USER,
+                foundingIntentId: 'intent-found-saturated',
+                targetNodeIds: [target, source, altSource],
+                sourceNodeId: source,
+                formationLatchEpoch: FORMATION_LATCH_EPOCH,
+                positions: {ledgerAppliedIndex: logIndex},
+              });
+              if (admit(db, foundStmt, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                return false;
+              }
+
+              // 2) Partition REMOVE targeting saturated target is admitted.
+              const partRemove = buildPlacementAdmissionStatement(
+                {
+                  partitionId: 'remove-part-p1',
+                  placementClass: PLACEMENT_CLASS.USER,
+                  repair: false,
+                  move: {
+                    type: OperationType.REMOVE,
+                    targetNodeId: target,
+                    replicaId: 'remove-part-p1-r1',
+                    voterRetirement: {nodeBootIncarnation: 1, replicaCreatedAt: 100},
+                  },
+                },
+                {
+                  sourceNodeId: source,
+                  repairWaitingSourceNodeIds: new Set(),
+                  formationLatchEpoch: FORMATION_LATCH_EPOCH,
+                  membershipPublicationEpoch: MEMBERSHIP_EPOCH,
+                  positions: {ledgerAppliedIndex: logIndex},
+                  kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+                  kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+                },
+              );
+              if (admit(db, partRemove, logIndex++).result.outcome !== PLACEMENT_OUTCOME.ADMITTED) {
+                return false;
+              }
+
+              // 3) Runtime-service REMOVE targeting saturated target is admitted.
+              const rtRemove = canonicalPlacementStatement({
+                transitionKind: PLACEMENT_TRANSITION_KIND.RUNTIME_SERVICE,
+                entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+                entityId: 'remove-rt-svc',
+                partitionId: 'remove-rt-svc',
+                placementClass: PLACEMENT_CLASS.SYSTEM,
+                repair: false,
+                kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
+                kTgt: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
+                kSrcForClass: PLACEMENT_COPY_CAPACITY.K_SRC,
+                dispatchHold: null,
+                formationLatchEpoch: FORMATION_LATCH_EPOCH,
+                foundingIntentId: null,
+                sourceNodeId: source,
+                membershipPublicationEpoch: null,
+                positions: {ledgerAppliedIndex: logIndex},
+                moves: [{
+                  type: OperationType.REMOVE,
+                  targetNodeId: target,
+                  replicaId: 'remove-rt-svc-r1',
+                  sourceReplicaId: null,
+                  copySourceNodeId: null,
+                  targetNodeBootIncarnation: null,
+                  targetNodeStorageIncarnation: null,
+                }],
+              }).statement;
+              return admit(db, rtRemove, logIndex++).result.outcome ===
+                PLACEMENT_OUTCOME.ADMITTED;
+            } finally {
+              db.close();
+            }
+          },
+        ),
+        {numRuns: NUM_RUNS},
       );
+      t.pass('isolation, FOUND exemption, and REMOVE exemption hold across all trials');
     },
   );
 });

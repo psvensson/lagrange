@@ -62,9 +62,9 @@ function makeOwner(definitions, record) {
     filter: (table, predicate) => definitions.filter(predicate),
     onCacheChange: (listener) => listeners.add(listener),
     offCacheChange: (listener) => listeners.delete(listener),
-    emitChange: (tableName) => {
+    emitChange: (tableName, operation = 'INSERT', row = {}) => {
       for (const listener of listeners) {
-        listener(tableName, 'INSERT', {});
+        listener(tableName, operation, row);
       }
     },
     listeners,
@@ -159,6 +159,69 @@ test('RuntimeServiceRebalancerOwner', async (t) => {
         [1, 1],
         'a non-leader owns nothing and wakes nothing',
       );
+    },
+  );
+
+  await t.test(
+    'terminal runtime_service replica_operations and runtime_service services changes wake owned rebalancers',
+    async (t) => {
+      const record = [];
+      const owner = makeOwner([PG, ANOTHER_ACTIVE], record);
+      owner.setLeader(true);
+      for (const rebalancer of record) rebalancer.wakeReasons.length = 0;
+
+      // Partition churn on replica_operations and services must not wake runtime-service rebalancers.
+      owner.testCache.emitChange('replica_operations', 'UPDATE', {
+        entity_type: 'partition',
+        type: 'ADD',
+        workflow_step: 'ACTIVE',
+      });
+      owner.testCache.emitChange('services', 'UPSERT', {
+        service_type: 'partition',
+      });
+      // Non-terminal runtime_service steps must not spuriously wake.
+      owner.testCache.emitChange('replica_operations', 'UPDATE', {
+        entity_type: 'runtime_service',
+        type: 'ADD',
+        workflow_step: 'CREATING',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [0, 0],
+        'partition churn and non-terminal runtime ops do not wake runtime rebalancers',
+      );
+
+      // Terminal runtime_service ADD wakes owned rebalancers immediately.
+      owner.testCache.emitChange('replica_operations', 'UPDATE', {
+        entity_type: 'runtime_service',
+        type: 'ADD',
+        workflow_step: 'ACTIVE',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [1, 1],
+        'terminal runtime_service operation wakes owned rebalancers',
+      );
+
+      // Batch/unavailable row on replica_operations wakes owned rebalancers.
+      owner.testCache.emitChange('replica_operations', 'UPDATE', null);
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [2, 2],
+        'unavailable/batch replica_operations change wakes owned rebalancers',
+      );
+
+      // runtime_service row change on services wakes owned rebalancers.
+      owner.testCache.emitChange('services', 'UPSERT', {
+        service_type: 'runtime_service',
+        service_id: 'sys-postgres-wire-r1',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [3, 3],
+        'runtime_service services row change wakes owned rebalancers',
+      );
+      owner.shutdown();
     },
   );
 

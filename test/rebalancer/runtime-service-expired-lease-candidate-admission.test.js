@@ -138,8 +138,6 @@ test('ordinary runtime-service placement excludes an expired-lease ' +
   t.teardown(() => rebalancer.shutdown());
   rebalancer.initialize();
   rebalancer.setLeader(true);
-  rebalancer.getConfiguredRebalanceBudget = async () => 5;
-  rebalancer.getGlobalInFlightOperationCount = async () => 0;
 
   t.same(
     rebalancer.getAvailableNodes().map((node) => node.node_id).sort(),

@@ -230,8 +230,6 @@ function createHarness(options = {}) {
   rebalancer.isLeader = options.isLeader !== false;
   rebalancer.isStabilized = () => true;
   rebalancer.scheduleNextCheck = () => {};
-  rebalancer.getConfiguredRebalanceBudget = async () => 5;
-  rebalancer.getGlobalInFlightOperationCount = async () => 0;
   if (options.inventoryUnavailable === true) {
     let captureCount = 0;
     rebalancer.movePlanner.captureReplicaInventorySourceState = () => {

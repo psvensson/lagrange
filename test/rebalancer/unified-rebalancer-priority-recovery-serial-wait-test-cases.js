@@ -258,10 +258,6 @@ export async function registerPriorityRecoverySerialWaitTestCases(t, context) {
       missingSerialWaitRebalancer.setLeader(true);
       missingSerialWaitRebalancer.clusterReadinessConfirmed = true;
       missingSerialWaitRebalancer.isStabilized = () => true;
-      missingSerialWaitRebalancer.getConfiguredRebalanceBudget = async () =>
-        PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT;
-      missingSerialWaitRebalancer.getGlobalInFlightOperationCount = async () =>
-        TEST_NUMBER.ZERO;
       missingSerialWaitRebalancer.scheduleNextCheck = () => {};
       missingSerialWaitRebalancer.movePlanner.calculateTargetState =
         async () => ({
@@ -342,10 +338,6 @@ export async function registerPriorityRecoverySerialWaitTestCases(t, context) {
       rebalancer.setLeader(true);
       rebalancer.clusterReadinessConfirmed = true;
       rebalancer.isStabilized = () => true;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT;
-      rebalancer.getGlobalInFlightOperationCount = async () =>
-        TEST_NUMBER.ZERO;
       rebalancer.scheduleNextCheck = () => {};
       rebalancer.movePlanner.calculateTargetState = async () => ({
         targetReplicaCount: PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT,
@@ -506,10 +498,6 @@ export async function registerPriorityRecoverySerialWaitTestCases(t, context) {
       rebalancer.setLeader(true);
       rebalancer.clusterReadinessConfirmed = true;
       rebalancer.isStabilized = () => true;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT;
-      rebalancer.getGlobalInFlightOperationCount = async () =>
-        TEST_NUMBER.ZERO;
       rebalancer.scheduleNextCheck = () => {};
       rebalancer.movePlanner.calculateTargetState = async () => ({
         targetReplicaCount: PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT,
@@ -793,10 +781,6 @@ export async function registerPriorityRecoverySerialWaitTestCases(t, context) {
       rebalancer.setLeader(true);
       rebalancer.clusterReadinessConfirmed = true;
       rebalancer.isStabilized = () => true;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT;
-      rebalancer.getGlobalInFlightOperationCount = async () =>
-        TEST_NUMBER.ZERO;
       rebalancer.scheduleNextCheck = () => {};
       rebalancer.movePlanner.calculateTargetState = async () => ({
         targetReplicaCount: PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT,

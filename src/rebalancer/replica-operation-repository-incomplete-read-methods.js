@@ -401,8 +401,6 @@ function assignReplicaOperationRepositoryIncompleteReadMethods(
 
     async queryIncompleteOperations(options = {}) {
       const visibilityReadMode = resolveReplicaOperationVisibilityReadMode(options);
-      const requireAuthoritativeOutcome =
-        options.requireAuthoritativeOutcome === true;
       const authoritativeReadOptions =
         buildReplicaOperationVisibilityReadOptions(visibilityReadMode);
       const cachedOperations = this.queryCachedIncompleteOperations();
@@ -445,20 +443,11 @@ function assignReplicaOperationRepositoryIncompleteReadMethods(
       const rowCount = Array.isArray(result?.rows) ? result.rows.length : 0;
       const planningSnapshot = this.resolvePriorityRecoveryPlanningSnapshotForOwnerRead();
 
-      if (!result.success || !result.rows) {
+      if (!result?.success || !Array.isArray(result.rows)) {
         const fallbackOperations =
         this.resolveDeferredIncompleteOperationReadFallback(cachedOperations);
         const deferredOutcome = this.buildDeferredIncompleteOperationReadOutcome({
-          priorityRecoveryActive:
-            requireAuthoritativeOutcome ||
-            this.shouldDeferIncompleteOperationReadFailure(
-              result,
-              planningSnapshot,
-              {
-                cachedOperations,
-                fallbackOperations,
-              },
-            ),
+          priorityRecoveryActive: true,
           retryAfterMs: this.getRetryableIncompleteOperationReadBackoffMs(result),
           cachedOperations,
           fallbackOperations,
@@ -480,11 +469,8 @@ function assignReplicaOperationRepositoryIncompleteReadMethods(
           this.logger.error(REBALANCE_COORDINATOR_LOG_MSG.QUERY_OPERATIONS_FAILED, logPayload);
         }
 
-        if (deferredOutcome) {
-          this.lastIncompleteOperationReadOutcome = deferredOutcome;
-          return fallbackOperations;
-        }
-        return [];
+        this.lastIncompleteOperationReadOutcome = deferredOutcome;
+        return fallbackOperations;
       }
 
       this.nextIncompleteOperationSqlRetryAtMs = 0;

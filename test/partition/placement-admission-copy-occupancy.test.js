@@ -31,7 +31,8 @@ import {readCommittedStatementOutcome} from
 import {canonicalPlacementStatement} from
   '../../src/rebalancer/replica-placement-owner-admission-statement.js';
 import {PLACEMENT_CLASS, PLACEMENT_COPY_CAPACITY, PLACEMENT_OUTCOME, PLACEMENT_REFUSAL,
-  PLACEMENT_TRANSITION_KIND} from '../../src/rebalancer/replica-placement-owner-constants.js';
+  PLACEMENT_RUNTIME_SERVICE_CAPACITY, PLACEMENT_TRANSITION_KIND} from
+  '../../src/rebalancer/replica-placement-owner-constants.js';
 import {OperationType} from '../../src/rebalancer/replica-operation-progress.js';
 import {applyCommitted, awaitProposal, clearFixtureSingletons, resetFixtureSingletons,
   shutdownAll, startLeader, track} from '../test-helpers/participant-transaction-fixture.js';
@@ -139,6 +140,52 @@ test('pending runtime-service starts on a target occupy no target budget; genuin
     sourceOccupancy: 3, sourceLimit: 6, targetNodeId: NODE.B, targetOccupancy: 3,
     targetLimit: 3});
 }));
+
+test('pending runtime-service activations are bounded per target by ' +
+  'RUNTIME_TARGET_AT_CAPACITY without competing with partition copies or REMOVE', () =>
+  onLedgerLeader(async (leader, proposed) => {
+    // Saturate partition copy K_tgt on node-b first: runtime-service activations stay unaffected.
+    for (const [index, partitionId] of ['tables-p1', 'indices-p1', 'services-p1'].entries()) {
+      const copy = await admitOnLeader(leader, proposed, `part-copy-${index}`,
+        placementStatement({partitionId, target: NODE.B}));
+      assert.equal(resultOf(copy.answer).outcome, PLACEMENT_OUTCOME.ADMITTED);
+    }
+    const admittedIds = await admitRuntimeServices(leader, proposed, [NODE.B, NODE.B, NODE.B]);
+    const fourth = await admitOnLeader(leader, proposed, 'svc-fourth-on-b',
+      runtimeServiceStatement('svc-fourth', NODE.B));
+    assert.equal(resultOf(fourth.answer).reason, PLACEMENT_REFUSAL.RUNTIME_TARGET_AT_CAPACITY);
+    assert.deepEqual(resultOf(fourth.answer).occupancy, {
+      targetNodeId: NODE.B,
+      targetOccupancy: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
+      targetLimit: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
+    });
+    // Another target node still admits runtime-service starts.
+    const otherTarget = await admitOnLeader(leader, proposed, 'svc-on-c',
+      runtimeServiceStatement('svc-on-c', NODE.C));
+    assert.equal(resultOf(otherTarget.answer).outcome, PLACEMENT_OUTCOME.ADMITTED);
+    // Runtime-service REMOVE on the saturated target is never blocked.
+    const removeOnB = canonicalPlacementStatement({
+      transitionKind: PLACEMENT_TRANSITION_KIND.RUNTIME_SERVICE,
+      entityType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE, entityId: 'svc-remove',
+      partitionId: 'svc-remove', placementClass: PLACEMENT_CLASS.SYSTEM, repair: false,
+      kSrc: PLACEMENT_COPY_CAPACITY.K_SRC, kTgt: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
+      kSrcForClass: PLACEMENT_COPY_CAPACITY.K_SRC, dispatchHold: null,
+      formationLatchEpoch: 4, foundingIntentId: null, sourceNodeId: NODE.A,
+      membershipPublicationEpoch: null, positions: {ledgerAppliedIndex: 1},
+      moves: [{type: OperationType.REMOVE, targetNodeId: NODE.B, replicaId: 'svc-remove-r1',
+        sourceReplicaId: null, copySourceNodeId: null, targetNodeBootIncarnation: null,
+        targetNodeStorageIncarnation: null}],
+    });
+    assert.equal(removeOnB.validity, 'valid');
+    const removeAnswer = await admitOnLeader(leader, proposed, 'svc-remove-on-b',
+      removeOnB.statement);
+    assert.equal(resultOf(removeAnswer.answer).outcome, PLACEMENT_OUTCOME.ADMITTED);
+    // Stepping one runtime-service ADD to ACTIVE frees a slot on node-b.
+    assert.equal(stepLedgerRow(leader, admittedIds[0], WORKFLOW_STEP.ACTIVE), null);
+    const unblocked = await admitOnLeader(leader, proposed, 'svc-fourth-on-b-retry',
+      runtimeServiceStatement('svc-fourth', NODE.B));
+    assert.equal(resultOf(unblocked.answer).outcome, PLACEMENT_OUTCOME.ADMITTED);
+  }));
 
 test('a partition copy without a recorded copy source occupies every source; a ' +
   'runtime-service start without one occupies none', () =>

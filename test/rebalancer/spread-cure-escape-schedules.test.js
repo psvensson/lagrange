@@ -64,8 +64,6 @@ const FREE_NODE_C = 'free-node-c';
 const FREE_NODE_D = 'free-node-d';
 const FIXTURE_NODE_IDS = Object.freeze([NODE.PLANNER, NODE.PEER_A, NODE.PEER_B]);
 const READY_LEASE_MS = 3600000;
-const REBALANCE_BUDGET = 5;
-const NO_GLOBAL_IN_FLIGHT_OPERATIONS = 0;
 // Real time: raft elections and check_quorum run on the host clock.
 const LEADERSHIP_BUDGET_MS = 30000;
 const POLL_MS = 50;
@@ -187,8 +185,6 @@ function openCurePlanner(t, host, partitionId, readiness, storage) {
   rebalancer.isLeader = true;
   rebalancer.clusterReadinessConfirmed = true;
   rebalancer.isStabilized = () => true;
-  rebalancer.getConfiguredRebalanceBudget = async () => REBALANCE_BUDGET;
-  rebalancer.getGlobalInFlightOperationCount = async () => NO_GLOBAL_IN_FLIGHT_OPERATIONS;
   t.teardown(() => rebalancer.shutdown());
   return rebalancer;
 }

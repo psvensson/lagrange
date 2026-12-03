@@ -182,8 +182,6 @@ test('UnifiedRebalancer serializes ordinary priority recovery moves while anothe
     ]);
     rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
     rebalancer.movePlanner.isCriticalState = () => true;
-    rebalancer.getConfiguredRebalanceBudget = async () => 5;
-    rebalancer.getGlobalInFlightOperationCount = async () => 0;
     rebalancer.executeRebalancingMoves = async () => {
       t.fail(
         'ordinary priority recovery should not launch another move while one ordinary priority add is already in flight',
@@ -272,8 +270,6 @@ test('UnifiedRebalancer keeps emergency priority recovery eligible while ordinar
     ]);
     rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
     rebalancer.movePlanner.isCriticalState = () => true;
-    rebalancer.getConfiguredRebalanceBudget = async () => 5;
-    rebalancer.getGlobalInFlightOperationCount = async () => 0;
     rebalancer.executeRebalancingMoves = async (moves) => moves.map((move) => ({
       success: true,
       skipped: false,

@@ -137,6 +137,11 @@ function isOccupyingCopy(row) {
     row.entityType === UNIFIED_SERVICE_TYPE.PARTITION;
 }
 
+function isOccupyingRuntimeActivation(row) {
+  return row.incomplete && COPY_TYPES.has(row.type) &&
+    row.entityType === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE;
+}
+
 // Step 4 (FOUND only): a static-catalog partition is founded by the seed;
 // any other partition is founded while some founder row is incomplete or
 // ACTIVE. A set whose founders all FAILED leaves it unfounded.
@@ -182,9 +187,27 @@ function copyCapacityObservationAffects(statement, row) {
       peer.targetNodeId === move.targetNodeId);
 }
 
+function readRuntimeServiceActivationOccupancy(statement, census) {
+  const move = statement.moves[0];
+  const activations = census.filter(isOccupyingRuntimeActivation);
+  const targetOccupancy = activations.filter((row) =>
+    row.targetNodeId === move.targetNodeId).length;
+  return Object.freeze({
+    targetNodeId: move.targetNodeId,
+    targetOccupancy,
+    targetLimit: statement.kTgt,
+  });
+}
+
 function capacityRefusal(statement, census) {
   const move = statement.moves[0];
-  if (statement.transitionKind !== KIND.PLACEMENT || !COPY_TYPES.has(move.type)) return null;
+  if (!COPY_TYPES.has(move.type)) return null;
+  if (statement.transitionKind === KIND.RUNTIME_SERVICE) {
+    const occupancy = readRuntimeServiceActivationOccupancy(statement, census);
+    return occupancy.targetOccupancy >= occupancy.targetLimit ?
+      refused(REFUSAL.RUNTIME_TARGET_AT_CAPACITY, {occupancy}) : null;
+  }
+  if (statement.transitionKind !== KIND.PLACEMENT) return null;
   const occupancy = readPlacementCopyOccupancy(statement, census);
   if (occupancy.sourceOccupancy >= occupancy.sourceLimit) {
     return refused(REFUSAL.SOURCE_AT_CAPACITY, {occupancy});

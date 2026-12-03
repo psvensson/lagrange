@@ -592,9 +592,6 @@ test('UnifiedRebalancer - Rebalancing Triggers chunk 3', async (t) => {
       rebalancer.getCriticalSystemTrafficReadinessBlocker = () => null;
       rebalancer.getCriticalSystemLocalServeReadinessBlocker = () => null;
       rebalancer.getLocalControlPlaneMutationReadinessBlocker = () => null;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        TEST_REQUIRED_DISTINCT_NODE_COUNT;
-      rebalancer.getGlobalInFlightOperationCount = async () => 0;
       rebalancer.scheduleNextCheck = () => {};
 
       const gateSnapshot =

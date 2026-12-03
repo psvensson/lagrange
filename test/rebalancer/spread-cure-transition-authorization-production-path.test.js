@@ -50,7 +50,6 @@ const SEED_NODE_ID = 'node-a';
 const CURE_TARGET_NODE_ID = 'node-c';
 const PUBLISHED_EPOCH = 4;
 const DECLARED_REPLICATION_FACTOR = 3;
-const REBALANCE_BUDGET = 5;
 const REPLICA_OPERATIONS_TABLE = 'replica_operations';
 const SERVICES_QUERY_FRAGMENT = 'FROM services';
 const NODE_IDS = Object.freeze(
@@ -144,8 +143,6 @@ async function driveOneRebalance(options) {
   rebalancer.setLeader(true);
   rebalancer.clusterReadinessConfirmed = true;
   rebalancer.isStabilized = () => true;
-  rebalancer.getConfiguredRebalanceBudget = async () => REBALANCE_BUDGET;
-  rebalancer.getGlobalInFlightOperationCount = async () => 0;
 
   // One cycle calls the planner more than once (the priority-recovery
   // follow-up augmentation re-plans over the same state), so the plans are

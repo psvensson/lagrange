@@ -49,6 +49,9 @@ import {PARTITION_REPLICA_MEMBERSHIP_STATE} from
 import {
   ReplicaOperationField, ReplicaOperationMessageType, ReplicaOperationResponseStatus,
 } from '../../src/rebalancer/replica-operation-constants.js';
+import {
+  INCOMPLETE_OPERATION_OBSERVATION_STATE,
+} from '../../src/rebalancer/replica-operation-repository.js';
 import {buildFailedCreateCleanupToken} from
   '../../src/rebalancer/failed-create-cleanup-token.js';
 
@@ -705,6 +708,15 @@ function createMockCoordinator({controlPlaneReadinessService = null,
     executeOperation: async () => ({success: true}),
     canStartAddOperation: async () => true,
     canStartRemoveOperation: async () => true,
+    getIncompleteOperationObservation: () => Object.freeze({
+      state: INCOMPLETE_OPERATION_OBSERVATION_STATE.EMPTY,
+      operationCount: 0,
+      deferredOutcome: null,
+      retryAfterMs: null,
+    }),
+    shouldBlockOperationAdmissionOnIncompleteOperationObservation:
+      (observation = null) =>
+        observation?.state === INCOMPLETE_OPERATION_OBSERVATION_STATE.DEFERRED,
     getStats: () => ({
       operationsCreated: 0,
       operationsCompleted: 0,

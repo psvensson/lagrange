@@ -28,6 +28,7 @@ import {
 import {
   PLACEMENT_CLASS_ORDER,
   PLACEMENT_COPY_CAPACITY,
+  PLACEMENT_RUNTIME_SERVICE_CAPACITY,
   PLACEMENT_DISPATCH_HOLD,
   PLACEMENT_CLASS,
   PLACEMENT_FORMATION_GATED_CLASSES,
@@ -445,7 +446,7 @@ function buildRuntimeServiceAdmissionStatement(input) {
     placementClass: PLACEMENT_CLASS.SYSTEM,
     repair: false,
     kSrc: PLACEMENT_COPY_CAPACITY.K_SRC,
-    kTgt: PLACEMENT_COPY_CAPACITY.K_TGT,
+    kTgt: PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT,
     kSrcForClass: PLACEMENT_COPY_CAPACITY.K_SRC,
     dispatchHold: null,
     formationLatchEpoch: record.formationLatchEpoch,

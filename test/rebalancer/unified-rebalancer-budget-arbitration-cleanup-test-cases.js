@@ -7,13 +7,11 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
     initializeTestEnvironment,
     MOVE_REASON,
     MoveType,
-    NO_GLOBAL_IN_FLIGHT_OPERATIONS,
     NodeStatus,
     PRIORITY_FOLLOW_UP_NODE_ID_D,
     PRIORITY_RECOVERY_PUBLICATION_EPOCH,
     PRIORITY_RECOVERY_REQUIRED_DISTINCT_NODE_COUNT,
     PRIORITY_RECOVERY_SPREAD_GAP,
-    REBALANCER_SKIP_REASON,
     REBALANCER_TEST_NODE_ID_A,
     REBALANCER_TEST_NODE_ID_B,
     REBALANCER_TEST_NODE_ID_C,
@@ -95,9 +93,6 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
         rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
         rebalancer.movePlanner.isCriticalState = () => false;
         rebalancer.maxConcurrentMoves = 5;
-        rebalancer.getConfiguredRebalanceBudget = async () => 5;
-        rebalancer.getGlobalInFlightOperationCount = async () =>
-          NO_GLOBAL_IN_FLIGHT_OPERATIONS;
         rebalancer.executeRebalancingMoves = async (moves) => {
           executedMoves.push(...moves);
           return moves.map((move) => ({success: true, operation: move.type}));
@@ -122,8 +117,8 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
       }
     });
 
-  test('UnifiedRebalancer prioritizes safe priority cleanup removes when ' +
-  'the global budget is saturated', async (t) => {
+  test('UnifiedRebalancer prioritizes safe priority cleanup removes across ' +
+  'a bounded move limit', async (t) => {
     initializeTestEnvironment();
 
     const executedMoves = [];
@@ -211,10 +206,7 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
       ]);
       rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
       rebalancer.movePlanner.isCriticalState = () => false;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        PRIORITY_RECOVERY_SPREAD_GAP;
-      rebalancer.getGlobalInFlightOperationCount = async () =>
-        PRIORITY_RECOVERY_SPREAD_GAP;
+      rebalancer.maxConcurrentMoves = PRIORITY_RECOVERY_SPREAD_GAP;
       rebalancer.executeRebalancingMoves = async (moves) => {
         executedMoves.push(...moves);
         return moves.map((move) => ({
@@ -338,10 +330,7 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
       ]);
       rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
       rebalancer.movePlanner.isCriticalState = () => false;
-      rebalancer.getConfiguredRebalanceBudget = async () =>
-        PRIORITY_RECOVERY_SPREAD_GAP;
-      rebalancer.getGlobalInFlightOperationCount = async () =>
-        NO_GLOBAL_IN_FLIGHT_OPERATIONS;
+      rebalancer.maxConcurrentMoves = PRIORITY_RECOVERY_SPREAD_GAP;
       rebalancer.executeRebalancingMoves = async (moves) => {
         executedMoves.push(...moves);
         return moves.map((move) => ({
@@ -378,10 +367,11 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
     }
   });
 
-  test('UnifiedRebalancer reserves one global move slot for priority recovery ' +
-  'while priority spread is still unsatisfied', async (t) => {
+  test('UnifiedRebalancer does not starve non-priority planning on a ' +
+  'retired Layer 1 global slot reservation', async (t) => {
     initializeTestEnvironment();
 
+    const executedMoves = [];
     const rebalancer = createTestRebalancer({
       entityId: 'tables-p1',
       entityType: EntityType.PARTITION,
@@ -420,12 +410,14 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
     ]);
     rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
     rebalancer.movePlanner.isCriticalState = () => false;
-    rebalancer.getConfiguredRebalanceBudget = async () => 1;
-    rebalancer.getGlobalInFlightOperationCount = async () => 0;
-    rebalancer.executeRebalancingMoves = async () => {
-      t.fail(
-        'non-priority system rebalancing should not consume the reserved global priority recovery slot',
-      );
+    rebalancer.executeRebalancingMoves = async (moves) => {
+      executedMoves.push(...moves);
+      return moves.map((move) => ({
+        success: true,
+        operation: move.type,
+        nodeId: move.nodeId,
+        replicaId: move.replicaId,
+      }));
     };
 
     const result = await rebalancer.rebalance(
@@ -436,17 +428,12 @@ export function registerUnifiedRebalancerBudgetArbitrationCleanupTests(context) 
     t.equal(
       result.success,
       true,
-      'reserved-slot deferral should remain a clean skip, not a rebalance failure',
+      'planning delegates admission capacity to Layer 3 instead of a Layer 1 global budget gate',
     );
     t.equal(
-      result.skipped,
-      true,
-      'non-priority system rebalancing should yield while the reserved priority slot is held back',
-    );
-    t.equal(
-      result.reason,
-      REBALANCER_SKIP_REASON.BUDGET_EXCEEDED,
-      'reserved global slot should surface through the existing budget skip reason',
+      executedMoves.length,
+      1,
+      'planned move reaches coordinator/Layer 3 admission rather than failing Layer 1 budget',
     );
 
     rebalancer.shutdown();

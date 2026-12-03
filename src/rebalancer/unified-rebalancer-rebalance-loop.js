@@ -180,52 +180,6 @@ function resolveRebalancePreflightRefusal(rebalancer) {
   return null;
 }
 
-async function resolveZeroBudgetBypassAllowance(
-  rebalancer,
-  moves,
-  shouldPrioritizeBudgetedTopologyCleanup,
-) {
-  if (shouldPrioritizeBudgetedTopologyCleanup === true) {
-    return true;
-  }
-  return (await rebalancer.canBypassGlobalBudgetForPriorityRecovery(moves)) === true;
-}
-
-async function computeRebalanceAvailableBudget(
-  rebalancer,
-  moves,
-  currentReplicas,
-  effectivePolicy,
-  availableNodes,
-  shouldPrioritizeBudgetedTopologyCleanup,
-) {
-  const configuredBudget = await rebalancer.getConfiguredRebalanceBudget();
-  const inFlightCount = await rebalancer.getGlobalInFlightOperationCount();
-  const isCritical = rebalancer.movePlanner.isCriticalState(
-    currentReplicas,
-    effectivePolicy,
-    availableNodes,
-  );
-  const effectiveBudget = isCritical ?
-    configuredBudget * rebalancer.criticalBudgetMultiplier :
-    configuredBudget;
-  const reservedPriorityRecoveryMoveSlots =
-    rebalancer.getReservedPriorityRecoveryMoveSlots();
-  const availableBudget = Math.max(
-    0,
-    effectiveBudget - inFlightCount - reservedPriorityRecoveryMoveSlots,
-  );
-  if (availableBudget > UNIFIED_REBALANCER_LITERAL.ZERO) {
-    return availableBudget;
-  }
-  const allowZeroBudgetBypass = await resolveZeroBudgetBypassAllowance(
-    rebalancer,
-    moves,
-    shouldPrioritizeBudgetedTopologyCleanup,
-  );
-  return allowZeroBudgetBypass ? 1 : 0;
-}
-
 async function planRebalanceCycleMoves(
   rebalancer,
   effectivePolicy,
@@ -423,42 +377,13 @@ class UnifiedRebalancerRebalanceLoop extends UnifiedRebalancerMoveExecution {
     }
     const {
       currentReplicas,
-      availableNodes,
       targetState,
       planningMembershipPublicationEpoch,
       moves,
     } = plannedCycle;
 
-    let availableBudget = this.maxConcurrentMoves;
     const shouldPrioritizeBudgetedTopologyCleanup =
       this.hasPriorityTopologyCleanupBudgetBypassCandidateMove(moves);
-    try {
-      availableBudget = await computeRebalanceAvailableBudget(
-        this,
-        moves,
-        currentReplicas,
-        effectivePolicy,
-        availableNodes,
-        shouldPrioritizeBudgetedTopologyCleanup,
-      );
-      if (availableBudget <= UNIFIED_REBALANCER_LITERAL.ZERO) {
-        return this.buildRebalanceResult(true, {
-          skipped: true,
-          reason: REBALANCER_SKIP_REASON.BUDGET_EXCEEDED,
-          moves: [],
-        });
-      }
-    } catch (error) {
-      this.logger.warn(REBALANCER_LOG_MSG.REBALANCE_ERROR, {
-        entityId: this.entityId,
-        error: error.message,
-      });
-      return this.buildRebalanceResult(false, {
-        skipped: true,
-        reason: REBALANCER_SKIP_REASON.BUDGET_QUERY_FAILED,
-        moves: [],
-      });
-    }
 
     this.logger.info(REBALANCER_LOG_MSG.START_REBALANCE, {
       entityId: this.entityId,
@@ -469,10 +394,13 @@ class UnifiedRebalancerRebalanceLoop extends UnifiedRebalancerMoveExecution {
       targetCount: targetState.targetReplicaCount,
     });
 
-    const moveLimit = Math.max(
+    const configuredMaxConcurrentMoves = Math.max(
       UNIFIED_REBALANCER_LITERAL.ZERO,
-      Math.min(this.maxConcurrentMoves, availableBudget),
+      this.maxConcurrentMoves,
     );
+    const moveLimit = this.entityType === EntityType.RUNTIME_SERVICE ?
+      Math.min(UNIFIED_REBALANCER_LITERAL.ONE, configuredMaxConcurrentMoves) :
+      configuredMaxConcurrentMoves;
     const budgetOrderedMoves = shouldPrioritizeBudgetedTopologyCleanup ?
       this.prioritizePriorityTopologyCleanupMoves(moves) :
       this.prioritizeOperationLedgerQuorumCureMoves(moves);

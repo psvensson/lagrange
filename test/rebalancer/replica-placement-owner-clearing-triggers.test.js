@@ -148,6 +148,10 @@ test('F11: every code on the admission path maps to a definite answer (null) or 
     /retry/iu.test(reason)), false);
   const used = new Set(triggers.filter((trigger) => trigger !== null));
   assert.deepEqual([...used].filter((trigger) => !TRIGGER_SOURCES[trigger]?.()), []);
+  assert.equal(
+    PLACEMENT_CLEARING_TRIGGER[PLACEMENT_REFUSAL.RUNTIME_TARGET_AT_CAPACITY],
+    PLACEMENT_TRIGGER.LEDGER_COMMIT,
+  );
 });
 
 test('WRITE_PATH_RELEASED: the cutover pause refuses the admission typed and its release ' +

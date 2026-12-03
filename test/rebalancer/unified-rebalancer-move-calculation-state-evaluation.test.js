@@ -991,8 +991,6 @@ test('UnifiedRebalancer - Rebalancing', async (t) => {
 
       rebalancer.initialize();
       rebalancer.setLeader(true);
-      rebalancer.getConfiguredRebalanceBudget = async () => 4;
-      rebalancer.getGlobalInFlightOperationCount = async () => 0;
 
       const result = await rebalancer.rebalance(
         TriggerType.PERIODIC,

@@ -11,24 +11,22 @@ import {
 import {UNIFIED_REBALANCER_FOLLOW_UP_SHARED as SHARED} from './unified-rebalancer-follow-up-shared.js';
 
 const {
-  CONTROL_PLANE_WORKLOAD_CLASS,
   MoveType,
   OperationType,
-  PRESSURE_WORK_CLASS,
-  PRIORITY_BUDGET_BYPASS_COORDINATOR_OPTIONS,
   PRIORITY_RECOVERY_FOLLOW_UP_FIELD,
   PRIORITY_RECOVERY_FOLLOW_UP_MOVE_FIELD,
   PRIORITY_RECOVERY_FOLLOW_UP_MOVE_STATE,
   PRIORITY_TOPOLOGY_CLEANUP_MOVE_REASON_SET,
-  REBALANCER_BUDGET_READ_OPTIONS,
-  REBALANCER_CONFIG_KEY,
   REPLICA_OPERATION_VISIBILITY_READ_MODE,
   ReplicaStatus,
-  SQL_BUDGET,
-  SYSTEM_TABLE_NAME,
   UNIFIED_REBALANCER_LITERAL,
-  buildControlPlaneWorkloadProfile,
 } = SHARED;
+
+const ORDINARY_PRIORITY_SERIAL_GATE_REASON = Object.freeze({
+  INCOMPLETE_OPERATION_AUTHORITY_UNAVAILABLE:
+    'incomplete_operation_authority_unavailable',
+  MALFORMED_COUNT: 'malformed_count',
+});
 
 const PRIORITY_RECOVERY_ORDINARY_SERIAL_GATE_STATE = Object.freeze({
   FOLLOW_UP_WITHOUT_SERIAL_WAIT: 'follow_up_without_serial_wait',
@@ -59,95 +57,6 @@ class UnifiedRebalancerBudgetPlanning extends UnifiedRebalancerReplicaState {
       return false;
     }
     return !this.isReplaceRemoveDispatchPhaseOperation(operation);
-  }
-
-  getBudgetQueryOptions() {
-    const criticalQuery =
-      this.isControlPlanePriorityPartition() ||
-      this.isSystemPartitionEntity();
-    const workloadProfile = buildControlPlaneWorkloadProfile(
-      criticalQuery ?
-        CONTROL_PLANE_WORKLOAD_CLASS.REBALANCER_PRIORITY_VISIBILITY :
-        CONTROL_PLANE_WORKLOAD_CLASS.REBALANCER_BACKGROUND_VISIBILITY,
-      {
-      },
-    );
-    return {
-      controlPlaneOperationKind: UNIFIED_REBALANCER_LITERAL.READ,
-      workloadClass: workloadProfile.workloadClass,
-      workClass:
-        workloadProfile.workClass ||
-        (criticalQuery ?
-          PRESSURE_WORK_CLASS.CRITICAL :
-          PRESSURE_WORK_CLASS.BACKGROUND),
-      deliveryPriority: criticalQuery ?
-        UNIFIED_REBALANCER_LITERAL.CRITICAL :
-        UNIFIED_REBALANCER_LITERAL.BACKGROUND,
-    };
-  }
-
-  async executeBudgetRead(tableName, sql, params = []) {
-    const queryOptions = this.getBudgetQueryOptions();
-    if (
-      typeof this.controlPlaneSystemTableGateway?.readAuthoritativeRows ===
-      UNIFIED_REBALANCER_LITERAL.FUNCTION
-    ) {
-      return this.controlPlaneSystemTableGateway.readAuthoritativeRows(
-        tableName,
-        sql,
-        params,
-        {
-          ...REBALANCER_BUDGET_READ_OPTIONS,
-          queryOptions,
-        },
-      );
-    }
-    return this.controlPlaneSystemTableGateway.executeQuery(sql, params, {
-      controlPlaneTableName: tableName,
-      ...queryOptions,
-    });
-  }
-
-  async getConfiguredRebalanceBudget() {
-    const result = await this.executeBudgetRead(
-      SYSTEM_TABLE_NAME.CONFIG,
-      SQL_BUDGET.SELECT_REBALANCE_BUDGET,
-      [REBALANCER_CONFIG_KEY.REBALANCE_BUDGET],
-    );
-
-    if (
-      !result.success ||
-      !result.rows ||
-      result.rows.length === UNIFIED_REBALANCER_LITERAL.ZERO
-    ) {
-      return this.rebalanceBudget;
-    }
-
-    const parsed = Number(result.rows[0].config_value);
-    return Number.isFinite(parsed) && parsed > UNIFIED_REBALANCER_LITERAL.ZERO ?
-      parsed :
-      this.rebalanceBudget;
-  }
-
-  async getGlobalInFlightOperationCount() {
-    const result = await this.executeBudgetRead(
-      SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
-      SQL_BUDGET.SELECT_IN_FLIGHT_COUNT,
-      [],
-    );
-
-    if (
-      !result.success ||
-      !result.rows ||
-      result.rows.length === UNIFIED_REBALANCER_LITERAL.ZERO
-    ) {
-      return UNIFIED_REBALANCER_LITERAL.ZERO;
-    }
-
-    const parsed = Number(result.rows[0].total_count);
-    return Number.isFinite(parsed) && parsed >= UNIFIED_REBALANCER_LITERAL.ZERO ?
-      parsed :
-      UNIFIED_REBALANCER_LITERAL.ZERO;
   }
 
   hasPriorityBudgetBypassCandidateMove(moves = []) {
@@ -229,29 +138,6 @@ class UnifiedRebalancerBudgetPlanning extends UnifiedRebalancerReplicaState {
     return this.resolvePriorityRecoveryOrdinarySerialGateState(evidence) ===
       PRIORITY_RECOVERY_ORDINARY_SERIAL_GATE_STATE
         .FOLLOW_UP_WITHOUT_SERIAL_WAIT;
-  }
-
-  async canBypassGlobalBudgetForPriorityRecovery(moves = []) {
-    if (!this.isControlPlanePriorityPartition()) {
-      return false;
-    }
-    if (!this.hasPriorityBudgetBypassCandidateMove(moves)) {
-      return false;
-    }
-    if (
-      !this.rebalanceCoordinator ||
-      typeof this.rebalanceCoordinator.canStartPriorityAddOperation !==
-        'function'
-    ) {
-      return false;
-    }
-    const partitionId = this.resolvePriorityRecoveryBudgetPartitionId(moves);
-    const allowed =
-      await this.rebalanceCoordinator.canStartPriorityAddOperation({
-        ...PRIORITY_BUDGET_BYPASS_COORDINATOR_OPTIONS,
-        partitionId,
-      });
-    return allowed === true;
   }
 
   isPriorityTopologyCleanupBudgetBypassMove(move) {
@@ -340,16 +226,43 @@ class UnifiedRebalancerBudgetPlanning extends UnifiedRebalancerReplicaState {
         visibilityReadMode:
           REPLICA_OPERATION_VISIBILITY_READ_MODE.OWNER_RPC_REQUIRED,
       });
-    const ordinaryPriorityInFlightCount = Number.isFinite(
-      counts?.ordinaryPriorityCount,
-    ) ?
-      counts.ordinaryPriorityCount :
-      0;
+    const observation =
+      this.rebalanceCoordinator.getIncompleteOperationObservation();
+    if (
+      this.rebalanceCoordinator
+        .shouldBlockOperationAdmissionOnIncompleteOperationObservation(
+          observation,
+        )
+    ) {
+      return Object.freeze({
+        applicable: true,
+        serialLimit: UNIFIED_REBALANCER_LITERAL.ONE,
+        ordinaryPriorityInFlightCount: null,
+        blocked: true,
+        reason:
+          ORDINARY_PRIORITY_SERIAL_GATE_REASON
+            .INCOMPLETE_OPERATION_AUTHORITY_UNAVAILABLE,
+      });
+    }
+    const ordinaryPriorityInFlightCount = counts?.ordinaryPriorityCount;
+    if (
+      !Number.isSafeInteger(ordinaryPriorityInFlightCount) ||
+      ordinaryPriorityInFlightCount < UNIFIED_REBALANCER_LITERAL.ZERO
+    ) {
+      return Object.freeze({
+        applicable: true,
+        serialLimit: UNIFIED_REBALANCER_LITERAL.ONE,
+        ordinaryPriorityInFlightCount: null,
+        blocked: true,
+        reason: ORDINARY_PRIORITY_SERIAL_GATE_REASON.MALFORMED_COUNT,
+      });
+    }
     return Object.freeze({
       applicable: true,
-      serialLimit: 1,
+      serialLimit: UNIFIED_REBALANCER_LITERAL.ONE,
       ordinaryPriorityInFlightCount,
-      blocked: ordinaryPriorityInFlightCount >= 1,
+      blocked:
+        ordinaryPriorityInFlightCount >= UNIFIED_REBALANCER_LITERAL.ONE,
     });
   }
 

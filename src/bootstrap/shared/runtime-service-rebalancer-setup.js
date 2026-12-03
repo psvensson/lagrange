@@ -26,7 +26,10 @@ import {
   SYSTEM_TABLE_NAME,
   INITIAL_PARTITION_IDS,
 } from '../system-table-schemas-constants.js';
+import {CDC_OPERATION} from '../../constants/index.js';
 import {UNIFIED_SERVICE_TYPE} from '../../constants/unified-service-lifecycle.js';
+import {isIncompleteOperationRowStep} from
+  '../../rebalancer/replica-operation-step-policy.js';
 import {resolveRuntimeServiceDefinitionPolicy, RUNTIME_SERVICE_POLICY_STATE} from
   '../../rebalancer/runtime-service-policy.js';
 import {LoggingService} from '../../logging/logging-service.js';
@@ -53,9 +56,48 @@ const WAKE_REBALANCER_TRIGGER_TABLES = new Set([
   SYSTEM_TABLE_NAME.SERVICE_PARTITION_ACCESS,
 ]);
 const RUNTIME_SERVICE_REBALANCER_OWNER_NAME = 'RuntimeServiceRebalancerOwner';
+const TYPEOF_OBJECT = 'object';
 const TYPEOF_STRING = 'string';
 const SINK_WIRING_RETRY_INTERVAL_MS = 5000;
 const BINDING_RECONCILE_INTERVAL_MS = 5000;
+
+const SERVICE_COLUMN = Object.freeze({
+  SERVICE_TYPE: 'service_type',
+});
+const REPLICA_OPERATION_COLUMN = Object.freeze({
+  ENTITY_TYPE: 'entity_type',
+  TYPE: 'type',
+  WORKFLOW_STEP: 'workflow_step',
+});
+
+function shouldWakeOwnedRebalancersForCacheChange(tableName, operation, row) {
+  if (WAKE_REBALANCER_TRIGGER_TABLES.has(tableName)) {
+    return true;
+  }
+  if (tableName === SYSTEM_TABLE_NAME.SERVICES) {
+    return row?.[SERVICE_COLUMN.SERVICE_TYPE] ===
+      UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE;
+  }
+  if (tableName === SYSTEM_TABLE_NAME.REPLICA_OPERATIONS) {
+    if (!row || typeof row !== TYPEOF_OBJECT) {
+      return true;
+    }
+    if (
+      row[REPLICA_OPERATION_COLUMN.ENTITY_TYPE] !==
+      UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE
+    ) {
+      return false;
+    }
+    if (operation === CDC_OPERATION.DELETE) {
+      return true;
+    }
+    return !isIncompleteOperationRowStep(
+      row[REPLICA_OPERATION_COLUMN.TYPE],
+      row[REPLICA_OPERATION_COLUMN.WORKFLOW_STEP],
+    );
+  }
+  return false;
+}
 
 // `service_definitions` is the desired-state table for runtime services ONLY
 // (partitions/message-groups live in their own tables), so every row is a
@@ -141,11 +183,11 @@ class RuntimeServiceRebalancerOwner {
     // services already owned (replica_count, runtime_config): the owned
     // rebalancer is level-triggered at once instead of waiting out its
     // periodic cadence.
-    this._cacheChangeListener = (tableName) => {
+    this._cacheChangeListener = (tableName, operation, row) => {
       if (REFRESH_TRIGGER_TABLES.has(tableName)) {
         this.refresh();
       }
-      if (WAKE_REBALANCER_TRIGGER_TABLES.has(tableName)) {
+      if (shouldWakeOwnedRebalancersForCacheChange(tableName, operation, row)) {
         this._wakeOwnedRebalancers();
       }
     };

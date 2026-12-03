@@ -373,8 +373,18 @@ function assignReplicaOperationRepositoryEntityReadMethods(
         [OperationType.REMOVE],
         buildReplicaOperationVisibilityReadOptions(visibilityReadMode),
       );
-      if (!result.success || !result.rows) {
-        return 0;
+      if (!result?.success || !Array.isArray(result.rows)) {
+        const error = new Error(
+          typeof result?.error === 'string' && result.error.length > 0 ?
+            result.error :
+            REPLICA_OPERATION_REPOSITORY_ERROR_MSG
+              .CONCURRENT_REMOVE_COUNT_READ_UNAVAILABLE,
+        );
+        error.code =
+          REPLICA_OPERATION_REPOSITORY_ERROR_CODE
+            .CONCURRENT_REMOVE_COUNT_READ_UNAVAILABLE;
+        error.reasonCode = error.code;
+        throw error;
       }
 
       return result.rows

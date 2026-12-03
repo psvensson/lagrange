@@ -79,8 +79,6 @@ const TEST_ADDRESS_PREFIX = 'local/partition/';
 const TEST_RAFT_ROLE_LEADER = 'leader';
 const TEST_RAFT_ROLE_FOLLOWER = 'follower';
 const TEST_TARGET_REPLICA_COUNT = 3;
-const TEST_REBALANCE_BUDGET = 5;
-const TEST_NO_GLOBAL_IN_FLIGHT_OPERATIONS = 0;
 // The live failure signature this repro re-creates: the authoritative
 // services owner read stays unavailable while the cache remains readable
 // (run archive: authoritativeAvailable:false, authoritativeReasonCode:null,
@@ -197,10 +195,6 @@ async function createStallReproStack(cache, options = {}) {
   rebalancer.isLeader = true;
   rebalancer.clusterReadinessConfirmed = true;
   rebalancer.isStabilized = () => true;
-  rebalancer.getConfiguredRebalanceBudget = async () =>
-    TEST_REBALANCE_BUDGET;
-  rebalancer.getGlobalInFlightOperationCount = async () =>
-    TEST_NO_GLOBAL_IN_FLIGHT_OPERATIONS;
   return {coordinator, rebalancer, servicesRead};
 }
 
