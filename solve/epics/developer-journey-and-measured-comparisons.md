@@ -105,27 +105,39 @@ records remain intact; successor work records the correction explicitly.
 
 ## Current work
 
-Checked 3 December 2026 under rule-set revision 5. From the inspected main
-`0f17d9496b2995caa4a481a9ccadb8825fcf01f8`, the project adopted the
-[amended requirements](https://github.com/psvensson/lagrange/pull/246),
-published the [public introduction](https://github.com/psvensson/lagrange/pull/247)
-at `36f972333` and published the
-[two-revision walkthrough](https://github.com/psvensson/lagrange/pull/250)
-at `17eed9799`.
+Checked 3 December 2026 under rule-set revision 5. The main-first guides
+merged at [`978824cfd`](https://github.com/psvensson/lagrange/pull/253).
+The source walkthrough used `cbbe002aa` on one Linux host.
 The [2 December amendment](../specs/developer-journey-and-measured-comparisons/requirements.md#public-entry-point-and-first-use-correction-2-december-2026)
 defines P0-a, P3-a/b and P6-a. The October
 [journey acceptance record](../quests/developer-journey-and-measured-comparisons-acceptance/log.ndjson)
 is terminal and retains its exact original evidence. Its historical receipt
 does not qualify the current published package.
 
-- **First use.** Clean Linux npm consumers of 0.4.2 generated the Hono account
-  service, tested two accounts and an invalid Fetch request, and rebuilt a
-  changed review policy. The installed node exited at original seed allocation
-  because its own package lock was missing. With the source-tag server, scaling
-  the PostgreSQL-wire listener allowed authenticated fixture creation and readback.
-  The compiled component's publish request exceeded the wire frame limit and
-  returned `08P01`. The [first-hour guide](../../docs/tutorials/first-hour.md)
-  distinguishes these released-artifact and source-tag observations.
+- **First-use blocker on main.** Both generated Hono service revisions passed
+  their route tests and compiled. The source node started and authenticated SQL
+  returned the expected payment totals. On the first publish the CLI sent
+  17,720,888 bytes of base64 for a 13,290,666-byte component in one message.
+  The server's 16,777,216-byte limit produced `08P01`. No receipt was written
+  and the walkthrough stopped before activation or HTTP invocation.
+  [Execution record](https://github.com/psvensson/lagrange/pull/253)
+- **Publication repair and replay.** P1 owns bounded authenticated transfer,
+  verification and durable sealing through the existing lifecycle ingress and
+  `ArtifactPayloadStore`, together with the tenant/package identity discrepancy
+  below. Reconcile this work with the Scenario A/B integration owner before
+  editing either path. At [`7f4226b22`](https://github.com/psvensson/lagrange/commit/7f4226b22d00e7b2691ae8050a5ddd00fd142c46)
+  that branch raised the frame limit to 64 MiB and still sent the component
+  in one message. After P1 lands on main, the J1 walkthrough owner replays the
+  [first-hour tutorial](../../docs/tutorials/first-hour.md) from an empty
+  directory through publish, activation, authenticated HTTP and a changed
+  response at the same endpoint. On that evidence, update the README and
+  tutorial to replace the failure instructions. J2 retains the separate clean
+  remote deployment proof.
+  [Ingestion and identity contract](../specs/developer-journey-and-measured-comparisons/requirements.md#51-ingestion-and-identity)
+- **Released 0.4.2.** The installed server stopped during original seed
+  allocation because its package lock was missing. With the source-tag server,
+  authenticated SQL succeeded and component publication returned `08P01`.
+  [Release evaluation](https://github.com/psvensson/lagrange/pull/247)
 - **Source invocation.** Using the installed 0.4.2 CLI with the isolated
   [8b338ade8 server](https://github.com/psvensson/lagrange/commit/8b338ade822e70a399b4033fca680cbe289c3494),
   one local host and one fixture partition, public SQL seeded four payments.
