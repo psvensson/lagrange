@@ -125,9 +125,18 @@ path and artifact digest. Use the absolute project directory with this
 release. Its generated build script passes `.` and the bundler rejects that
 relative working directory. Keep the first digest for the next step.
 
+If you plan to [invoke both revisions on the pinned source node](#invoke-both-revisions-on-a-source-node),
+save the original build before editing:
+
+```sh
+mkdir ../amounts-original
+cp -R .lagrange ../amounts-original/
+```
+
 ## Change the review policy and rebuild
 
-In the reducer in `lagrange.service.js`, add the following property to the
+In `lagrange.service.js`, change `const VERSION = '0.1.0'` to
+`const VERSION = '0.1.1'`. In the reducer, add the following property to the
 object returned with `accountId` and `totalCents`:
 
 ```js
@@ -177,24 +186,119 @@ CLI then ran `lagrange service publish` and the server rejected the lifecycle
 query with SQLSTATE `08P01`. No publish receipt was issued. Deployment and
 HTTP invocation require that receipt.
 
-For a service evaluation, configure the server's
-`PGWIRE_AUTH_DATABASE`, `PGWIRE_AUTH_USER` and `PGWIRE_AUTH_PASSWORD` for the
-disposable fixture. A client in a second terminal needs matching
-`PGDATABASE`, `PGUSER` and `PGPASSWORD`, plus `PGHOST` and `PGPORT` for the
-actual listener. Review the [security boundaries](../security.md) before
-running a node.
+The [deployment guide](../service-deployment-guide.md) explains the receipt
+and SQL connection requirements. You can finish the installed exercise here
+and discard its evaluation directory, or use the following source node to
+invoke your two components.
 
-The lifecycle after successful publication takes
-`.lagrange/publish-receipt.json` as a positional argument to
-`lagrange service deploy`, with a distinct idempotency key for each revision.
-Inspect service readiness before sending an authenticated request to
-`POST /amounts/summary`. To verify the changed policy on a running service,
-invoke the same URL with each account and check the returned total and review
-flag. That part of the installed walkthrough still needs execution evidence.
+## Invoke both revisions on a source node
 
-This exercise created files under the evaluation directory and started no
-persistent process. After leaving the directory, you can discard it, including
-the generated component, installed dependencies and test data. For more about
-what the application can express, see the [JavaScript service
-reference](../reference/javascript-service-reference.md) and the [account
-summary source example](../../examples/call-binding-account-summary/README.md).
+This optional Linux walkthrough uses your installed 0.4.2 author tools with
+a server built from [source commit 8b338ade8](https://github.com/psvensson/lagrange/commit/8b338ade822e70a399b4033fca680cbe289c3494).
+This unmerged revision accepts the larger publish message. The observed setup
+used Linux x86-64, Node 22.23.2, one node and one fixture partition.
+
+Start inside the edited `amounts` project, with the original build saved as
+above. You need Git, npm, Bash, curl, jq, the PostgreSQL clients
+`psql` and `pg_isready`, GNU `timeout`, and Linux `unshare` and `ip`. The host must allow
+unprivileged user and network namespaces. The build and dependency download
+happen on the host. The server will run in a private loopback network with
+fresh storage and disposable credentials. See [security](../security.md).
+
+```sh
+export amounts_dir="$PWD"
+run_dir="$(mktemp -d "$amounts_dir/../source-eval.XXXXXX")"
+export run_dir
+printf 'Disposable checkout and logs in %s\n' "$run_dir"
+revision=8b338ade822e70a399b4033fca680cbe289c3494
+git init -q "$run_dir/server"
+git -C "$run_dir/server" fetch --depth 1 https://github.com/psvensson/lagrange.git "$revision"
+git -C "$run_dir/server" checkout --detach FETCH_HEAD
+(cd "$run_dir/server" && npm ci)
+```
+
+Run the following block in the same shell. It creates the four payments, then
+publishes, deploys and waits for each specific version before sending requests.
+An install acknowledgement or a ready node alone cannot tell you when the
+account endpoint is usable.
+
+```bash
+unshare --user --map-root-user --net bash <<'SH'
+set -eu -o pipefail
+ip link set lo up
+cd "$run_dir"
+cli="$amounts_dir/../node_modules/.bin/lagrange"
+export NODE_HOST_ID=onboarding-host PARTITION_DEFAULT_REPLICA_COUNT=1
+export REST_API_PORT=8080 ADMIN_WS_PORT=8081 TRANSPORT_WS_PORT=8082
+export ADMIN_WS_HOST=127.0.0.1 TRANSPORT_WS_HOST=127.0.0.1
+export PGHOST=127.0.0.1 PGPORT=5432 PGUSER=evaluator PGDATABASE=postgres
+export PGPASSWORD="$(node --input-type=module -e 'console.log(crypto.randomUUID())')"
+export PGWIRE_AUTH_USER="$PGUSER" PGWIRE_AUTH_DATABASE="$PGDATABASE"
+export PGWIRE_AUTH_PASSWORD="$PGPASSWORD" PGCONNECT_TIMEOUT=3
+node server/src/sea-entry.js --data-dir "$run_dir/node-data" > node.log 2>&1 &
+node_pid=$!
+trap 'kill -INT "$node_pid" 2>/dev/null || true; wait "$node_pid" || true' EXIT
+
+wait_for() {
+  local deadline=$((SECONDS + 90))
+  until "$@"; do
+    kill -0 "$node_pid" && (( SECONDS < deadline )) || return 1
+    sleep 1
+  done
+}
+wait_for curl -fsS --max-time 2 -o ready.json http://127.0.0.1:8080/readyz
+scale='{"replicaCount":1,"runtimeConfig":{"host":"127.0.0.1","authMode":"password","tlsMode":"disable","portRangeStart":5432,"portRangeEnd":5432}}'
+curl -fsS --max-time 10 -H 'content-type: application/json' -d "$scale" \
+  http://127.0.0.1:8081/api/admin/services/sys-postgres-wire/scale
+wait_for pg_isready -q -t 2
+psql -X --no-password -v ON_ERROR_STOP=1 <<'SQL'
+CREATE TABLE account_activity (id INTEGER PRIMARY KEY, account_id INTEGER, amount_cents INTEGER);
+INSERT INTO account_activity (id,account_id,amount_cents) VALUES
+  (1,101,1500),(2,101,2500),(3,202,4200),(4,202,1800);
+SQL
+
+ready_version() {
+  timeout 5 "$cli" service inspect amounts > inspect.json &&
+    jq -e --arg v "$1" '.ready and .row.version == $v' inspect.json >/dev/null
+}
+deploy() {
+  "$cli" service publish "$1"
+  "$cli" service deploy "$1/.lagrange/publish-receipt.json" --idempotency-key "amounts-$2"
+  wait_for ready_version "$2"
+}
+summary() {
+  local status
+  status=$(curl -sS --max-time 10 -u "$PGUSER:$PGPASSWORD" \
+    -H 'content-type: application/json' -d "$1" -o response.json -w '%{http_code}' \
+    http://127.0.0.1:8080/amounts/summary)
+  cat response.json
+  printf '\nHTTP %s\n' "$status"
+  test "$status" = "$2"
+}
+deploy "$amounts_dir/../amounts-original" 0.1.0
+summary '{"accountId":101}' 200
+summary '{"accountId":202}' 200
+deploy "$amounts_dir" 0.1.1
+summary '{"accountId":202}' 200
+summary '{}' 400
+"$cli" service remove amounts --idempotency-key amounts-remove
+SH
+```
+
+| Request at `POST /amounts/summary` | Expected observation |
+| --- | --- |
+| 0.1.0, account 101 | HTTP 200, two transactions, 4,000 cents |
+| 0.1.0, account 202 | HTTP 200, two transactions, 6,000 cents |
+| 0.1.1, same account 202 | HTTP 200, the same count and total plus `"needsReview":true` |
+| 0.1.1, empty object | HTTP 400, `{"error":"invalid_account_id"}` |
+
+The successful responses each have `"contributingShards":1`. This was a real
+service update on one fixture partition. It does not measure network savings
+or qualify the released server. Removal records the service removal intent.
+Exiting the block sends SIGINT to the node and waits for it to stop. If a
+readiness check expires, examine `inspect.json` and `node.log` in the printed
+evaluation directory. After reviewing them you can discard that directory
+and your disposable service projects.
+
+See the [JavaScript service reference](../reference/javascript-service-reference.md)
+for more about the application interface.
