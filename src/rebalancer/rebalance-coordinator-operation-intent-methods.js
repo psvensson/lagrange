@@ -19,7 +19,6 @@ import {
 
 const {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
-  CONTROL_PLANE_READ_LEADER_MODE,
   INCOMPLETE_OPERATION_OBSERVATION_STATE,
   NUM,
   OPERATION_METADATA_KEY,
@@ -340,7 +339,7 @@ class RebalanceCoordinatorOperationIntentMethods {
   observeExactCreationOperation(operationId) {
     return this.repository.queryAuthoritativeOperationVisibilityObservation(operationId, {
       authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+      ownerFact: true,
       requireCompleteExactKey: true,
     });
   }

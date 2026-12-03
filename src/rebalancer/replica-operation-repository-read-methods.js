@@ -369,17 +369,10 @@ function assignReplicaOperationRepositoryReadMethods(ReplicaOperationRepository,
         readQueryOptions = REPLICA_OPERATION_STRICT_VISIBILITY_QUERY_OPTIONS;
       }
       const queryStartedAtMs = this.timeSource.now();
-      const result = await this.executeReplicaOperationsRead(
-        SQL.SELECT_OPERATION_BY_ID,
-        [operationId],
-        {
-          ...readQueryOptions,
-          leaderMode: options?.leaderMode,
-          retryOnRetryableFailure:
-            options?.authoritativeReadMode !==
-            CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY,
-          timeoutBudget: options?.timeoutBudget,
-        },
+      const result = await this.dispatchOperationVisibilityRead(
+        operationId,
+        readQueryOptions,
+        options,
       );
       const queryDurationMs = this.timeSource.now() - queryStartedAtMs;
       if (options.requireCompleteExactKey === true) {
@@ -522,10 +515,39 @@ function assignReplicaOperationRepositoryReadMethods(ReplicaOperationRepository,
       });
     }
 
+    dispatchOperationVisibilityRead(operationId, readQueryOptions, options = {}) {
+      const retryOnRetryableFailure =
+        options?.authoritativeReadMode !==
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY;
+      if (options?.ownerFact === true) {
+        return this.executeReplicaOperationsOwnerFactRead(
+          SQL.SELECT_OPERATION_BY_ID,
+          [operationId],
+          readQueryOptions,
+          {
+            ...readQueryOptions,
+            retryOnRetryableFailure,
+            timeoutBudget: options?.timeoutBudget,
+          },
+        );
+      }
+      return this.executeReplicaOperationsRead(
+        SQL.SELECT_OPERATION_BY_ID,
+        [operationId],
+        {
+          ...readQueryOptions,
+          leaderMode: options?.leaderMode,
+          retryOnRetryableFailure,
+          timeoutBudget: options?.timeoutBudget,
+        },
+      );
+    }
+
     async queryAuthoritativeOperationById(operationId, options = {}) {
       const observation = await this.queryAuthoritativeOperationVisibilityObservation(operationId, {
         authoritativeReadMode: options?.authoritativeReadMode,
         leaderMode: options?.leaderMode,
+        ownerFact: options?.ownerFact === true,
         allowPriorityRecoveryDeferredVisibility: false,
       });
       return observation.operation;

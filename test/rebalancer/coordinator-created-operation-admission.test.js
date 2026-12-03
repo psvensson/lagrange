@@ -13,7 +13,6 @@ import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outc
 import {test} from '../../src/test-helpers/tap.js';
 import {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
-  CONTROL_PLANE_READ_LEADER_MODE,
 } from '../../src/control-plane/control-plane-system-table-gateway.js';
 import {RebalanceCoordinator} from '../../src/rebalancer/rebalance-coordinator.js';
 import {WORKFLOW_STEP} from '../../src/constants/index.js';
@@ -537,9 +536,9 @@ test('operations with bootstrapTopologyDispatchDeferred are not claimed or execu
 test('native placement founding, hold release, and exact creation observation require leader reads',
   async (t) => {
     const coordinator = createAdmissionCoordinator();
-    const expectedLeaderRead = {
+    const expectedOwnerFactRead = {
       authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+      ownerFact: true,
     };
     const exactReadCalls = [];
     const visibilityCalls = [];
@@ -561,7 +560,7 @@ test('native placement founding, hold release, and exact creation observation re
     };
     coordinator.repository.queryAuthoritativeOperationById = async (operationId, options) => {
       exactReadCalls.push({operationId, options});
-      if (options?.leaderMode !== CONTROL_PLANE_READ_LEADER_MODE.REQUIRED) {
+      if (options?.ownerFact !== true) {
         return null;
       }
       return {...sampleOp, operationId};
@@ -580,10 +579,10 @@ test('native placement founding, hold release, and exact creation observation re
       const materialized = await coordinator.materializePlacementFoundingOperations({
         operationIds: ['op-found-leader-1', 'op-found-leader-2'],
       });
-      t.equal(materialized.length, 2, 'materializes founding operations via linearizable leader reads');
+      t.equal(materialized.length, 2, 'materializes founding operations via owner-fact leader reads');
       for (const call of exactReadCalls) {
-        t.same(call.options, expectedLeaderRead,
-          'materializePlacementFoundingOperations passes OWNER_RPC_REQUIRED + leaderMode.REQUIRED');
+        t.same(call.options, expectedOwnerFactRead,
+          'materializePlacementFoundingOperations passes OWNER_RPC_REQUIRED + ownerFact: true');
       }
       exactReadCalls.length = 0;
 
@@ -592,18 +591,42 @@ test('native placement founding, hold release, and exact creation observation re
         'stamp-1',
       );
       t.equal(releaseOutcome.released, false, 'non-committed CAS returns unreleased outcome');
-      t.equal(exactReadCalls.length, 2, 'hold release reads and re-reads via leader');
+      t.equal(exactReadCalls.length, 2, 'hold release reads and re-reads via owner-fact leader');
       for (const call of exactReadCalls) {
-        t.same(call.options, expectedLeaderRead,
-          'releaseBootstrapTopologyDispatchHoldUnderLane passes leader read options');
+        t.same(call.options, expectedOwnerFactRead,
+          'releaseBootstrapTopologyDispatchHoldUnderLane passes owner-fact read options');
       }
 
       await coordinator.observeExactCreationOperation('op-found-leader-1');
       t.equal(visibilityCalls.length, 1);
       t.same(visibilityCalls[0].options, {
-        ...expectedLeaderRead,
+        ...expectedOwnerFactRead,
         requireCompleteExactKey: true,
-      }, 'observeExactCreationOperation passes OWNER_RPC_REQUIRED + leaderMode.REQUIRED');
+      }, 'observeExactCreationOperation passes OWNER_RPC_REQUIRED + ownerFact: true');
+
+      // Real repository owner-fact path refuses an unverified empty read instead
+      // of treating it as confirmed absence, and succeeds with a valid witness.
+      const originalExec = coordinator.repository.executeReplicaOperationsRead
+        .bind(coordinator.repository);
+      let witnessedReadOptions = null;
+      coordinator.repository.executeReplicaOperationsRead = async (sql, params, opts) => {
+        witnessedReadOptions = opts;
+        return {success: true, rows: [], rowSetComplete: true};
+      };
+      try {
+        const unverified = await coordinator.repository.executeReplicaOperationsOwnerFactRead(
+          'SELECT * FROM replica_operations WHERE operation_id = ?',
+          ['op-unverified'],
+          {timeoutMs: 5000, routingReadinessDimension: 'controlPlaneRecoveryEligible'},
+        );
+        t.equal(unverified.success, false,
+          'executeReplicaOperationsOwnerFactRead refuses empty rows lacking a leader witness');
+        t.equal(unverified.retryable, true);
+        t.ok(witnessedReadOptions?.ownerFactFloor,
+          'executeReplicaOperationsOwnerFactRead forwards canonical ownerFactFloor');
+      } finally {
+        coordinator.repository.executeReplicaOperationsRead = originalExec;
+      }
 
       // Reordered identical founding cohort aligns without topology_cohort_mismatch
       // and preserves the durable canonical order; a different target node still fails.

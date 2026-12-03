@@ -900,7 +900,7 @@
   "src/rebalancer/replica-operation-repository-mutation-update-methods.js::Async method 'observeOperationTransition'#1": 16,
   "src/rebalancer/replica-operation-repository-mutation-update-methods.js::Async method 'persistOperationUpdate'#1": 22,
   "src/rebalancer/replica-operation-repository-read-methods.js::Async method 'executeReplicaOperationsRead'#1": 26,
-  "src/rebalancer/replica-operation-repository-read-methods.js::Async method 'queryAuthoritativeOperationVisibilityObservation'#1": 52,
+  "src/rebalancer/replica-operation-repository-read-methods.js::Async method 'queryAuthoritativeOperationVisibilityObservation'#1": 49,
   "src/rebalancer/replica-operation-repository-read-methods.js::Async method 'queryExistingInFlightOperation'#1": 17,
   "src/rebalancer/replica-operation-repository-read-methods.js::Method 'buildReplicaOperationReadParticipationFailure'#1": 14,
   "src/rebalancer/replica-operation-repository-row-methods.js::Function 'decodeReplicaOperationRow'#1": 20,

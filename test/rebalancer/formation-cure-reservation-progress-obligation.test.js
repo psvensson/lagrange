@@ -8,7 +8,10 @@ import {OperationType} from '../../src/rebalancer/replica-status.js';
 import {
   OPERATION_RESERVATION_ATTEMPT_OUTCOME,
 } from '../../src/rebalancer/operation-reservation-attempt-outcome.js';
-import {createTestCoordinator} from './test-helpers.js';
+import {
+  buildMockPolicyAuthorityWitness,
+  createTestCoordinator,
+} from './test-helpers.js';
 
 const NODE_ID = 'formation-progress-seed';
 const TARGET_NODE_ID = 'formation-progress-joiner';
@@ -198,6 +201,10 @@ test(
         return {
           success: true,
           source: OWNER_RPC_SOURCE,
+          rowSetComplete: true,
+          readAuthorityWitness: buildMockPolicyAuthorityWitness(
+            `${SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS}-p1`,
+          ),
           rows: Array.from(reservationRows.values()).filter(
             (row) =>
               (!operationId || row.operation_id === operationId) &&

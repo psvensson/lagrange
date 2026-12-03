@@ -306,16 +306,38 @@ function servedByLedgerLeader(tableName, result, query) {
   if (tableName === TABLES.SERVICES) {
     return {
       ...result,
+      rowSetComplete: true,
       readAuthorityWitness: buildMockPolicyAuthorityWitness('services-p1'),
+    };
+  }
+  if (tableName === TABLES.STORAGE_RESERVATIONS) {
+    return {
+      ...result,
+      rowSetComplete: true,
+      readAuthorityWitness: buildMockPolicyAuthorityWitness(
+        'storage_reservations-p1',
+      ),
     };
   }
   if (tableName !== TABLES.REPLICA_OPERATIONS) {
     return result;
   }
+  const baseWitness = PARTITION_SERVICE_REMOTE_QUERY_METHODS
+    .buildRemoteReadAuthorityWitness.call(LEDGER_LEADER, false);
   return {
     ...result,
-    readAuthorityWitness: PARTITION_SERVICE_REMOTE_QUERY_METHODS
-      .buildRemoteReadAuthorityWitness.call(LEDGER_LEADER, false),
+    rowSetComplete: true,
+    readAuthorityWitness: query?.ownerFactFloor ?
+      Object.freeze({
+        ...baseWitness,
+        currentTermApplied: true,
+        electionLogApplied: true,
+        leaderRead: Object.freeze({
+          kind: 'owner_fact',
+          floor: Object.freeze({...query.ownerFactFloor}),
+        }),
+      }) :
+      baseWitness,
   };
 }
 

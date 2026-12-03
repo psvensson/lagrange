@@ -5,7 +5,14 @@
  * hold instead of colliding with it or allocating another hold.
  */
 
-import {createFixtureSystemMutationPort, createOperationRowInsertPort} from './test-helpers.js';
+import {
+  OWNER_FACT_UNAVAILABLE_REASON,
+} from '../../src/control-plane/control-plane-owner-fact-read.js';
+import {
+  buildMockPolicyAuthorityWitness,
+  createFixtureSystemMutationPort,
+  createOperationRowInsertPort,
+} from './test-helpers.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {ERRORS, NUM, TIME_MS, WORKFLOW_STEP} from '../../src/constants/index.js';
@@ -325,8 +332,19 @@ function createCoordinator(sqlEngine) {
       (row) => !sqlEngine.operations.has(row.operation_id) &&
         Boolean(sqlEngine.operations.set(row.operation_id, row)),
       createFixtureSystemMutationPort((...args) => sqlEngine.executeQuery(...args))),
-    readAuthoritativeRows: async (_table, sql, params = [], options = {}) =>
-      sqlEngine.executeQuery(sql, params, options),
+    readAuthoritativeRows: async (table, sql, params = [], options = {}) => {
+      const answer = await sqlEngine.executeQuery(sql, params, options);
+      if (answer?.success !== true || !Array.isArray(answer.rows)) {
+        return answer;
+      }
+      return {
+        ...answer,
+        rowSetComplete: answer.rowSetComplete ?? answer.partial !== true,
+        readAuthorityWitness:
+          answer.readAuthorityWitness ??
+          buildMockPolicyAuthorityWitness(`${table}-p1`),
+      };
+    },
     readRows: async (_table, sql, params = [], options = {}) =>
       sqlEngine.executeQuery(sql, params, options),
     executeQuery: async (sql, params = [], options = {}) =>
@@ -678,8 +696,10 @@ test('owner unavailability is distinct from confirmed absence', async (t) => {
       .ensureReservationForOperation(operation);
     t.equal(result.outcome, OPERATION_RESERVATION_ATTEMPT_OUTCOME.FAILED,
       'unavailable reservation owner fails closed');
-    t.equal(result.error, 'reservation owner unavailable',
-      'the reservation owner failure remains observable');
+    t.equal(result.authorityUnavailable, true,
+      'unavailable reservation owner marks authorityUnavailable');
+    t.equal(result.error, OWNER_FACT_UNAVAILABLE_REASON.READ_FAILED,
+      'the reservation owner failure surfaces typed owner-fact unavailability');
   } finally {
     await reservationUnavailableCoordinator.shutdown();
   }

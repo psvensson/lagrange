@@ -1,3 +1,11 @@
+import {
+  INITIAL_PARTITION_IDS,
+} from '../bootstrap/system-table-schemas-constants.js';
+import {
+  OWNER_FACT_STATE,
+  ownerFactRows,
+  readOwnerFact,
+} from '../control-plane/control-plane-owner-fact-read.js';
 import {REBALANCE_COORDINATOR_SHARED} from './rebalance-coordinator-shared.js';
 import {
   OPERATION_RESERVATION_ATTEMPT_OUTCOME,
@@ -9,7 +17,6 @@ import {
 } from './storage-reservation-authority.js';
 
 const {
-  CONTROL_PLANE_READ_LEADER_MODE,
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
   DEFAULT_AMPLIFICATION_FACTOR,
   REBALANCE_COORDINATOR_LOG_MSG,
@@ -19,6 +26,11 @@ const {
   SYSTEM_TABLE_NAME,
   readAuthoritativeControlPlaneRows,
 } = REBALANCE_COORDINATOR_SHARED;
+const NO_STORAGE_RESERVATIONS_POSITION = Object.freeze({
+  partitionId: INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS],
+  index: 0,
+  term: 0,
+});
 
 function buildFailedReservationAdoption(
   owner,
@@ -97,7 +109,7 @@ async function observeAuthoritativeOperationObservationForReservation(
       {
         authoritativeReadMode:
           CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-        leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+        ownerFact: true,
         allowOwnerPersistedTransitionDeferredVisibility: false,
         requireAbsenceConfirmation: true,
         timeoutBudget: options.timeoutBudget,
@@ -170,29 +182,38 @@ async function adoptAuthoritativeReservationForOperation(
   operation,
   options = {},
 ) {
-  const activeResult = await readAuthoritativeControlPlaneRows(
-    owner.controlPlaneSystemTableGateway,
-    SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
-    SQL.SELECT_ACTIVE_RESERVATIONS_BY_OPERATION,
-    [operation.operationId, RESERVATION_STATUS.ACTIVE],
+  const activeAnswer = await readOwnerFact(
+    (tableName, sql, params, readOptions) => readAuthoritativeControlPlaneRows(
+      owner.controlPlaneSystemTableGateway,
+      tableName,
+      sql,
+      params,
+      {
+        ...STORAGE_RESERVATION_READ_QUERY_OPTIONS,
+        ...readOptions,
+        timeoutBudget: options.timeoutBudget,
+      },
+    ),
     {
-      ...STORAGE_RESERVATION_READ_QUERY_OPTIONS,
-      authoritativeReadMode:
-        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
-      timeoutBudget: options.timeoutBudget,
+      tableName: SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
+      sql: SQL.SELECT_ACTIVE_RESERVATIONS_BY_OPERATION,
+      params: [operation.operationId, RESERVATION_STATUS.ACTIVE],
+      floor: NO_STORAGE_RESERVATIONS_POSITION,
+      deadline: {timeoutMs: STORAGE_RESERVATION_READ_QUERY_OPTIONS.timeoutMs},
+      routingReadinessDimension:
+        STORAGE_RESERVATION_READ_QUERY_OPTIONS.routingReadinessDimension,
     },
   );
-  if (!activeResult.success) {
+  if (activeAnswer.state !== OWNER_FACT_STATE.READY) {
     return buildFailedReservationAdoption(
       owner,
       operation,
-      activeResult.error ||
+      activeAnswer.reason ||
         STORAGE_RESERVATION_AUTHORITY_ERROR.RESERVATION_AUTHORITY_UNAVAILABLE,
       {authorityUnavailable: true},
     );
   }
-  const rows = Array.isArray(activeResult.rows) ? activeResult.rows : [];
+  const rows = ownerFactRows(activeAnswer);
   // Observe the operation after the awaited reservation read so a stale live
   // observation cannot authorize adoption after the operation has completed.
   const {error: operationError, authoritativeOperation} =

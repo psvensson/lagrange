@@ -1,13 +1,16 @@
 import {TABLES} from '../constants/index.js';
 import {
+  INITIAL_PARTITION_IDS,
+} from '../bootstrap/system-table-schemas-constants.js';
+import {
   CONTROL_PLANE_FAILURE_REASON,
 } from '../control-plane/control-plane-error-classification.js';
 import {
-  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
-  CONTROL_PLANE_READ_LEADER_MODE,
-} from '../control-plane/control-plane-system-table-gateway-constants.js';
+  OWNER_FACT_STATE,
+  ownerFactRows,
+  readOwnerFact,
+} from '../control-plane/control-plane-owner-fact-read.js';
 import {
-  isAuthoritativeControlPlaneRowReadSuccessful,
   readAuthoritativeControlPlaneRows,
 } from '../control-plane/control-plane-system-table-gateway.js';
 
@@ -18,6 +21,13 @@ const CHILD_PARTITION_READ_SQL_PREFIX =
 const CHILD_PARTITION_READ_SQL_SUFFIX = ')';
 const CHILD_PARTITION_READ_UNAVAILABLE =
   CONTROL_PLANE_FAILURE_REASON.AUTHORITATIVE_ROW_SOURCE_UNAVAILABLE;
+// ends-on: partitions-p1 leader owner-fact read answer
+const CHILD_PARTITION_READ_TIMEOUT_MS = 10000;
+const NO_PARTITIONS_POSITION = Object.freeze({
+  partitionId: INITIAL_PARTITION_IDS[TABLES.PARTITIONS],
+  index: 0,
+  term: 0,
+});
 import {readCommittedGroupMemberIds} from './group-retirement-members.js';
 import {observeSystemRows} from './group-retirement-redrive.js';
 import {
@@ -82,28 +92,32 @@ class ManagedSplitTopologyAdapter {
     const placeholders = ids
       .map(() => CHILD_PARTITION_READ_PLACEHOLDER)
       .join(CHILD_PARTITION_READ_SEPARATOR);
-    const result = await readAuthoritativeControlPlaneRows(
-      this.sqlQueryEngine.controlPlaneSystemTableGateway,
-      TABLES.PARTITIONS,
-      `${CHILD_PARTITION_READ_SQL_PREFIX}${placeholders}${CHILD_PARTITION_READ_SQL_SUFFIX}`,
-      ids,
+    const answer = await readOwnerFact(
+      (tableName, sql, params, readOptions) => readAuthoritativeControlPlaneRows(
+        this.sqlQueryEngine.controlPlaneSystemTableGateway,
+        tableName,
+        sql,
+        params,
+        readOptions,
+      ),
       {
-        authoritativeReadMode:
-          CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-        leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+        tableName: TABLES.PARTITIONS,
+        sql: `${CHILD_PARTITION_READ_SQL_PREFIX}${placeholders}${CHILD_PARTITION_READ_SQL_SUFFIX}`,
+        params: ids,
+        floor: NO_PARTITIONS_POSITION,
+        deadline: {timeoutMs: CHILD_PARTITION_READ_TIMEOUT_MS},
+        routingReadinessDimension:
+          CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
       },
     );
-    if (!isAuthoritativeControlPlaneRowReadSuccessful(result) ||
-        !Array.isArray(result.rows) ||
-        result.partial === true ||
-        result.rowSetComplete === false) {
-      const errorMessage = result?.error || CHILD_PARTITION_READ_UNAVAILABLE;
+    if (answer.state !== OWNER_FACT_STATE.READY) {
+      const errorMessage = answer.reason || CHILD_PARTITION_READ_UNAVAILABLE;
       throw Object.assign(
         new Error(errorMessage),
-        {cause: result, retryable: true},
+        {cause: answer, retryable: true},
       );
     }
-    return result.rows;
+    return ownerFactRows(answer);
   }
 
   getTableInfo(tableNameOrId) {

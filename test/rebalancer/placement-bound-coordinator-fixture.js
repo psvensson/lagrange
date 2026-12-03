@@ -131,16 +131,28 @@ function bindPlacementAdmission(coordinator, ledger, ownsLedger = true) {
   const gateway = coordinator.controlPlaneSystemTableGateway;
   if (typeof gateway?.readAuthoritativeRows === 'function') {
     const baseReadAuthoritativeRows = gateway.readAuthoritativeRows.bind(gateway);
-    gateway.readAuthoritativeRows = async (tableName, ...args) => {
-      const answer = await baseReadAuthoritativeRows(tableName, ...args);
+    gateway.readAuthoritativeRows = async (tableName, sql, params, queryOptions) => {
+      const answer = await baseReadAuthoritativeRows(tableName, sql, params, queryOptions);
       if (
         tableName === SYSTEM_TABLE_NAME.REPLICA_OPERATIONS &&
         answer?.success === true &&
-        answer.readAuthorityWitness?.servingReplicaId !== ledger.leader.replicaId
+        (answer.readAuthorityWitness?.servingReplicaId !== ledger.leader.replicaId ||
+          (queryOptions?.ownerFactFloor && !answer.readAuthorityWitness?.leaderRead))
       ) {
+        const baseWitness = ledger.leader.buildRemoteReadAuthorityWitness(false);
         return {
           ...answer,
-          readAuthorityWitness: ledger.leader.buildRemoteReadAuthorityWitness(false),
+          readAuthorityWitness: queryOptions?.ownerFactFloor ?
+            Object.freeze({
+              ...baseWitness,
+              currentTermApplied: true,
+              electionLogApplied: true,
+              leaderRead: Object.freeze({
+                kind: 'owner_fact',
+                floor: Object.freeze({...queryOptions.ownerFactFloor}),
+              }),
+            }) :
+            baseWitness,
         };
       }
       return answer;
