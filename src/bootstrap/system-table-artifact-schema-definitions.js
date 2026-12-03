@@ -35,14 +35,16 @@ import {
   SYSTEM_TABLE_NAME,
 } from './system-table-schema-shared-constants.js';
 
-// Monotonic payload lifecycle: rows are created UPLOADING and flip to
-// SEALED exactly once, after every chunk is durable and the assembled
-// payload re-verified. There is no third state and no regression edge;
-// failures before sealing leave a reclaimable UPLOADING row that never
-// becomes bindable.
+// Monotonic payload lifecycle: rows are created UPLOADING and transition at
+// most once to either SEALED (immutable terminal state after every chunk is
+// durable and the assembled payload re-verified) or RECLAIMING (tombstone
+// fencing state that holds the payload_digest PK while abandoned chunks are
+// deleted, before removing the row). There is no regression edge out of
+// SEALED or RECLAIMING.
 const ARTIFACT_PAYLOAD_STATE = Object.freeze({
-  UPLOADING: 'UPLOADING',
+  RECLAIMING: 'RECLAIMING',
   SEALED: 'SEALED',
+  UPLOADING: 'UPLOADING',
 });
 
 const ARTIFACT_PAYLOADS_SCHEMA = {

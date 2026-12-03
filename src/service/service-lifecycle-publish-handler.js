@@ -18,6 +18,8 @@ import {
 import {PUBLISH_ARTIFACT_ACTION} from
   '../query/service-lifecycle-sql-contract.js';
 import {deepFreeze} from '../utils/deep-freeze.js';
+import {ARTIFACT_SIGNATURE_POLICY_MODE} from
+  './installable-service-artifact-resolver.js';
 import {OCI_IMAGE_MANIFEST_MEDIA_TYPE} from './oci-image-layout-contract.js';
 import {
   SERVICE_LIFECYCLE_COMMAND_ERROR_CODE,
@@ -61,6 +63,8 @@ const PUBLISH_MESSAGE = Object.freeze({
     'manifest artifact.digest does not match artifact_digest',
   MANIFEST_MEDIA_TYPE_MISMATCH:
     'manifest artifact.media_type does not match media_type',
+  MANIFEST_REQUIRED_BY_SIGNATURE_POLICY:
+    'manifest with a verified artifact signature is required by signature policy',
 });
 
 const EMPTY_MANIFEST_IDENTITY = Object.freeze({
@@ -142,6 +146,15 @@ async function resolvePublishManifestIdentity({
   securityContext,
 }) {
   if (payload.manifest === undefined) {
+    if (owner.signaturePolicy?.mode ===
+        ARTIFACT_SIGNATURE_POLICY_MODE.REQUIRED) {
+      commandFailure(
+        SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.ARTIFACT_REJECTED,
+        SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
+        SERVICE_LIFECYCLE_COMMAND_PATH.MANIFEST,
+        PUBLISH_MESSAGE.MANIFEST_REQUIRED_BY_SIGNATURE_POLICY,
+      );
+    }
     return EMPTY_MANIFEST_IDENTITY;
   }
   const normalizedManifest = owner.normalizeManifest(payload);
@@ -162,11 +175,13 @@ async function resolvePublishManifestIdentity({
       PUBLISH_MESSAGE.MANIFEST_MEDIA_TYPE_MISMATCH,
     );
   }
-  const effectiveHint = {
-    mediaType: normalizedManifest.artifact.media_type,
-    payloadDigest: sealedPayloadHint.payloadDigest,
-    totalSize: sealedPayloadHint.totalSize,
-  };
+  const effectiveHint = sealedPayloadHint ?
+    {
+      mediaType: normalizedManifest.artifact.media_type,
+      payloadDigest: sealedPayloadHint.payloadDigest,
+      totalSize: sealedPayloadHint.totalSize,
+    } :
+    null;
   await owner.resolveArtifact(normalizedManifest, null, effectiveHint);
   return Object.freeze({
     manifestDigest: sha256Json(canonicalJson(normalizedManifest)),
@@ -322,15 +337,18 @@ async function handleChunkAction(owner, command, payload, securityContext) {
 }
 
 async function handleSealAction(owner, command, payload, securityContext) {
+  const sealedPayloadHint = payload.total_size === undefined ?
+    null :
+    {
+      payloadDigest: payload.payload_digest,
+      totalSize: payload.total_size,
+    };
   const manifestIdentity = await resolvePublishManifestIdentity({
     artifactDigest: payload.artifact_digest,
     expectedMediaType: payload.media_type,
     owner,
     payload,
-    sealedPayloadHint: {
-      payloadDigest: payload.payload_digest,
-      totalSize: payload.total_size === undefined ? 0 : payload.total_size,
-    },
+    sealedPayloadHint,
     securityContext,
   });
   const sealMediaType = manifestIdentity.normalizedManifest !== null ?

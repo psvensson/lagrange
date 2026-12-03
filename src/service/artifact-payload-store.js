@@ -39,6 +39,7 @@ import {
   isDigestString,
   newestSealedFirst,
   oldestUploadingFirst,
+  parseNonNegativeInt,
   payloadIdentityConflicts,
   projectPayloadRow,
   sha256DigestOf,
@@ -65,7 +66,7 @@ const SELECT_PAYLOAD_SQL =
 const SELECT_PAYLOADS_BY_ARTIFACT_SQL =
   `SELECT ${PAYLOAD_COLUMN_LIST} FROM ${PAYLOAD_TABLE} ` +
   'WHERE artifact_digest = $1';
-const SELECT_UPLOADING_PAYLOADS_SQL =
+const SELECT_PAYLOADS_BY_STATE_SQL =
   `SELECT ${PAYLOAD_COLUMN_LIST} FROM ${PAYLOAD_TABLE} ` +
   'WHERE state = $1';
 const INSERT_PAYLOAD_SQL =
@@ -74,7 +75,10 @@ const INSERT_PAYLOAD_SQL =
 const SEAL_PAYLOAD_SQL =
   `UPDATE ${PAYLOAD_TABLE} SET state = $1, sealed_at = $2 ` +
   'WHERE payload_digest = $3 AND state = $4';
-const DELETE_UPLOADING_PAYLOAD_SQL =
+const MARK_PAYLOAD_RECLAIMING_SQL =
+  `UPDATE ${PAYLOAD_TABLE} SET state = $1 ` +
+  'WHERE payload_digest = $2 AND state = $3';
+const DELETE_RECLAIMING_PAYLOAD_SQL =
   `DELETE FROM ${PAYLOAD_TABLE} WHERE payload_digest = $1 AND state = $2`;
 const SELECT_CHUNK_SQL =
   `SELECT ${CHUNK_COLUMN_LIST} FROM ${CHUNK_TABLE} ` +
@@ -97,6 +101,7 @@ const DELETE_PAYLOAD_CHUNKS_SQL =
   `DELETE FROM ${CHUNK_TABLE} WHERE payload_digest = $1`;
 
 const TYPE_FUNCTION = 'function';
+const SQL_PARAM_PATTERN = /\$(\d+)/gu;
 
 function resultRows(result) {
   return result?.results || result?.rows || [];
@@ -107,13 +112,46 @@ function positiveIntOrDefault(value, defaultValue) {
 }
 
 function renderParamsInline(sql, params) {
-  let rendered = sql;
-  for (let index = params.length; index >= 1; index -= 1) {
-    rendered = rendered
-      .split(`$${index}`)
-      .join(sqlLiteral(params[index - 1]));
+  return sql.replace(SQL_PARAM_PATTERN, (_match, rawIndex) => {
+    const paramIndex = Number(rawIndex) - 1;
+    if (paramIndex < 0 || paramIndex >= params.length) {
+      failTyped(
+        ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
+        ARTIFACT_PAYLOAD_MESSAGE.QUERY_FAILED,
+      );
+    }
+    return sqlLiteral(params[paramIndex]);
+  });
+}
+
+function chunkNumberSortKey(row) {
+  const parsed = parseNonNegativeInt(row?.chunk_number);
+  return parsed === null ? Number.MAX_SAFE_INTEGER : parsed;
+}
+
+function assertPayloadWritableOrSealed(row, payloadDigest) {
+  if (row.state === ARTIFACT_PAYLOAD_STATE.RECLAIMING) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_RECLAIMING,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_RECLAIMING,
+      {payloadDigest, state: row.state},
+    );
   }
-  return rendered;
+  if (row.state !== ARTIFACT_PAYLOAD_STATE.UPLOADING &&
+      row.state !== ARTIFACT_PAYLOAD_STATE.SEALED) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_UNSEALED,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_UNSEALED,
+      {payloadDigest, state: row.state},
+    );
+  }
+}
+
+function isReclaimCandidateRow(row, cutoff) {
+  if (!row) return false;
+  if (row.state === ARTIFACT_PAYLOAD_STATE.RECLAIMING) return true;
+  return row.state === ARTIFACT_PAYLOAD_STATE.UPLOADING &&
+    Number(row.created_at) <= cutoff;
 }
 
 function verifyStoredChunkMatches(existing, chunk) {
@@ -130,7 +168,7 @@ function verifyStoredChunkMatches(existing, chunk) {
 }
 
 function requireVerifiedChunkBytes(chunkRow, chunkNumber, payloadDigest) {
-  if (!chunkRow || Number(chunkRow.chunk_number) !== chunkNumber) {
+  if (!chunkRow || parseNonNegativeInt(chunkRow.chunk_number) !== chunkNumber) {
     failTyped(
       ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_MISSING,
       ARTIFACT_PAYLOAD_MESSAGE.CHUNK_MISSING,
@@ -274,16 +312,26 @@ function createArtifactPayloadStore(options = {}) {
     return result;
   }
 
+  const activeReclaims = new Set();
+
   async function readPayloadRow(payloadDigest) {
     const result = await runQuery(SELECT_PAYLOAD_SQL, [payloadDigest]);
     return resultRows(result)[0] || null;
   }
 
-  async function readUploadingPayloadRows() {
-    const result = await runQuery(
-      SELECT_UPLOADING_PAYLOADS_SQL, [ARTIFACT_PAYLOAD_STATE.UPLOADING],
-    );
+  async function readPayloadsByState(state) {
+    const result = await runQuery(SELECT_PAYLOADS_BY_STATE_SQL, [state]);
     return resultRows(result);
+  }
+
+  async function readPendingPayloadRows() {
+    const uploading = await readPayloadsByState(
+      ARTIFACT_PAYLOAD_STATE.UPLOADING,
+    );
+    const reclaiming = await readPayloadsByState(
+      ARTIFACT_PAYLOAD_STATE.RECLAIMING,
+    );
+    return [...uploading, ...reclaiming];
   }
 
   async function readChunkRow(payloadDigest, chunkNumber) {
@@ -305,15 +353,16 @@ function createArtifactPayloadStore(options = {}) {
   }
 
   async function enforcePendingUploadBounds(identity) {
-    const uploadingRows = await readUploadingPayloadRows();
-    const concurrent = uploadingRows.find(
+    const pendingRows = await readPendingPayloadRows();
+    const concurrent = pendingRows.find(
       (row) => row.payload_digest === identity.payloadDigest,
     );
     if (concurrent) {
+      assertPayloadWritableOrSealed(concurrent, identity.payloadDigest);
       return requireIdentityMatch(concurrent, identity);
     }
-    const pendingCount = uploadingRows.length;
-    const pendingBytes = uploadingRows.reduce(
+    const pendingCount = pendingRows.length;
+    const pendingBytes = pendingRows.reduce(
       (sum, row) => sum + Number(row.total_size), 0,
     );
     if (pendingCount + 1 > maxPendingUploads ||
@@ -350,6 +399,7 @@ function createArtifactPayloadStore(options = {}) {
       if (!concurrent) {
         throw insertError;
       }
+      assertPayloadWritableOrSealed(concurrent, identity.payloadDigest);
       return requireIdentityMatch(concurrent, identity);
     }
     const written = await readPayloadRow(identity.payloadDigest);
@@ -360,6 +410,7 @@ function createArtifactPayloadStore(options = {}) {
         {payloadDigest: identity.payloadDigest},
       );
     }
+    assertPayloadWritableOrSealed(written, identity.payloadDigest);
     return requireIdentityMatch(written, identity);
   }
 
@@ -391,7 +442,7 @@ function createArtifactPayloadStore(options = {}) {
     // Re-establish numeric chunk ordering in JS because distributed ORDER BY
     // compares as strings (10 sorts before 2).
     const chunkRows = resultRows(result).slice().sort(
-      (left, right) => Number(left.chunk_number) - Number(right.chunk_number));
+      (left, right) => chunkNumberSortKey(left) - chunkNumberSortKey(right));
     if (chunkRows.length > expectedChunkCount) {
       failTyped(
         ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_SIZE_MISMATCH,
@@ -451,6 +502,7 @@ function createArtifactPayloadStore(options = {}) {
     );
     const existing = await readPayloadRow(identity.payloadDigest);
     if (existing) {
+      assertPayloadWritableOrSealed(existing, identity.payloadDigest);
       const matched = requireIdentityMatch(existing, identity);
       return Object.freeze({
         alreadySealed: matched.state === ARTIFACT_PAYLOAD_STATE.SEALED,
@@ -475,6 +527,7 @@ function createArtifactPayloadStore(options = {}) {
         {payloadDigest: chunk.payloadDigest},
       );
     }
+    assertPayloadWritableOrSealed(payloadRow, chunk.payloadDigest);
     assertChunkRowFitsPayload(payloadRow, chunk, chunkSizeBytes);
     const alreadySealed = payloadRow.state === ARTIFACT_PAYLOAD_STATE.SEALED;
     if (alreadySealed) {
@@ -482,8 +535,14 @@ function createArtifactPayloadStore(options = {}) {
         chunk.payloadDigest, chunk.chunkNumber,
       );
       verifyStoredChunkMatches(existing, chunk);
-    } else {
+    } else if (payloadRow.state === ARTIFACT_PAYLOAD_STATE.UPLOADING) {
       await writeChunkIdempotently(chunk);
+    } else {
+      failTyped(
+        ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_UNSEALED,
+        ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_UNSEALED,
+        {payloadDigest: chunk.payloadDigest, state: payloadRow.state},
+      );
     }
     const payload = projectPayloadRow(payloadRow);
     return Object.freeze({
@@ -509,6 +568,7 @@ function createArtifactPayloadStore(options = {}) {
         {payloadDigest: validated.payloadDigest},
       );
     }
+    assertPayloadWritableOrSealed(payloadRow, validated.payloadDigest);
     assertSealRowMatches(payloadRow, validated);
     if (payloadRow.state === ARTIFACT_PAYLOAD_STATE.SEALED) {
       return Object.freeze({
@@ -533,18 +593,43 @@ function createArtifactPayloadStore(options = {}) {
   async function selectReclaimCandidates(validated, cutoff) {
     if (validated.payloadDigest !== undefined) {
       const row = await readPayloadRow(validated.payloadDigest);
-      const eligible = row &&
-        row.state === ARTIFACT_PAYLOAD_STATE.UPLOADING &&
-        Number(row.created_at) <= cutoff;
-      return eligible ? [row] : [];
+      return isReclaimCandidateRow(row, cutoff) ? [row] : [];
     }
-    const uploading = await readUploadingPayloadRows();
-    return uploading
-      .filter((row) =>
-        row.state === ARTIFACT_PAYLOAD_STATE.UPLOADING &&
-        Number(row.created_at) <= cutoff)
+    const pending = await readPendingPayloadRows();
+    return pending
+      .filter((row) => isReclaimCandidateRow(row, cutoff))
       .sort(oldestUploadingFirst)
       .slice(0, validated.maxReclaimCount);
+  }
+
+  async function reclaimOneCandidate(row) {
+    const digest = row.payload_digest;
+    if (activeReclaims.has(digest)) return null;
+    activeReclaims.add(digest);
+    try {
+      if (row.state === ARTIFACT_PAYLOAD_STATE.UPLOADING) {
+        await runQuery(MARK_PAYLOAD_RECLAIMING_SQL, [
+          ARTIFACT_PAYLOAD_STATE.RECLAIMING,
+          digest,
+          ARTIFACT_PAYLOAD_STATE.UPLOADING,
+        ]);
+      }
+      // Monotonic PK fence: chunks are deleted ONLY while the row holds
+      // payload_digest in RECLAIMING, preventing any concurrent upload/seal
+      // for the same digest from losing chunks.
+      const fenced = await readPayloadRow(digest);
+      if (!fenced || fenced.state !== ARTIFACT_PAYLOAD_STATE.RECLAIMING) {
+        return null;
+      }
+      await runQuery(DELETE_PAYLOAD_CHUNKS_SQL, [digest]);
+      await runQuery(DELETE_RECLAIMING_PAYLOAD_SQL, [
+        digest,
+        ARTIFACT_PAYLOAD_STATE.RECLAIMING,
+      ]);
+      return {bytes: Number(fenced.total_size), digest};
+    } finally {
+      activeReclaims.delete(digest);
+    }
   }
 
   async function reclaimAbandonedUploads(request = {}) {
@@ -554,17 +639,10 @@ function createArtifactPayloadStore(options = {}) {
     const reclaimedDigests = [];
     let reclaimedBytes = 0;
     for (const row of candidates) {
-      await runQuery(DELETE_UPLOADING_PAYLOAD_SQL, [
-        row.payload_digest,
-        ARTIFACT_PAYLOAD_STATE.UPLOADING,
-      ]);
-      // Race-safe barrier: re-read before touching chunks so a concurrent
-      // seal winner's chunks are never deleted.
-      const remaining = await readPayloadRow(row.payload_digest);
-      if (remaining) continue;
-      await runQuery(DELETE_PAYLOAD_CHUNKS_SQL, [row.payload_digest]);
-      reclaimedDigests.push(row.payload_digest);
-      reclaimedBytes += Number(row.total_size);
+      const outcome = await reclaimOneCandidate(row);
+      if (!outcome) continue;
+      reclaimedDigests.push(outcome.digest);
+      reclaimedBytes += outcome.bytes;
     }
     return Object.freeze({
       reclaimedBytes,

@@ -105,6 +105,38 @@ async function markProjectBuilt(project) {
   return path.join(project, '.lagrange', 'a'.repeat(64));
 }
 
+function buildMockPublishRow(payload, tenantId) {
+  const normalized = payload.manifest ?
+    normalizeExternalServiceManifest(payload.manifest).manifest :
+    null;
+  const isSeal = payload.action === PUBLISH_ARTIFACT_ACTION.SEAL;
+  return {
+    action: payload.action,
+    already_sealed: false,
+    artifact_digest: payload.artifact_digest,
+    chunk_count: payload.chunk_count ?? 1,
+    chunk_number: payload.chunk_number ?? null,
+    manifest_digest: normalized ? sha256Json(canonicalJson(normalized)) : null,
+    media_type: payload.media_type || 'application/wasm',
+    package_id: normalized ? deriveTenantPackageId(normalized, tenantId) : null,
+    payload_digest: payload.payload_digest,
+    sealed_at: isSeal ? '1000' : null,
+    state: isSeal ? 'SEALED' : 'UPLOADING',
+    tenant_id: tenantId,
+    total_size: payload.total_size ?? 1,
+  };
+}
+
+function buildMockInstallRow(payload, tenantId) {
+  const normalized = payload.manifest ?
+    normalizeExternalServiceManifest(payload.manifest).manifest :
+    null;
+  const packageId = normalized ?
+    deriveTenantPackageId(normalized, tenantId) :
+    'service-package-'.padEnd(80, 'ab');
+  return {package_id: packageId};
+}
+
 function recordingDependencies(options = {}) {
   const tenantId = options.tenantId || 'postgres';
   const calls = [];
@@ -123,40 +155,10 @@ function recordingDependencies(options = {}) {
             const payload = JSON.parse(parameters[0]);
             calls.push({payload, rawParameter: parameters[0], statement});
             if (statement.startsWith('PUBLISH SERVICE ARTIFACT')) {
-              const normalized = payload.manifest ?
-                normalizeExternalServiceManifest(payload.manifest).manifest :
-                null;
-              const isSeal = payload.action === PUBLISH_ARTIFACT_ACTION.SEAL;
-              return {
-                rows: [{
-                  action: payload.action,
-                  already_sealed: false,
-                  artifact_digest: payload.artifact_digest,
-                  chunk_count: payload.chunk_count ?? 1,
-                  chunk_number: payload.chunk_number ?? null,
-                  manifest_digest: normalized ?
-                    sha256Json(canonicalJson(normalized)) :
-                    null,
-                  media_type: payload.media_type || 'application/wasm',
-                  package_id: normalized ?
-                    deriveTenantPackageId(normalized, tenantId) :
-                    null,
-                  payload_digest: payload.payload_digest,
-                  sealed_at: isSeal ? '1000' : null,
-                  state: isSeal ? 'SEALED' : 'UPLOADING',
-                  tenant_id: tenantId,
-                  total_size: payload.total_size ?? 1,
-                }],
-              };
+              return {rows: [buildMockPublishRow(payload, tenantId)]};
             }
             if (statement.startsWith('INSTALL SERVICE')) {
-              const normalized = payload.manifest ?
-                normalizeExternalServiceManifest(payload.manifest).manifest :
-                null;
-              const packageId = normalized ?
-                deriveTenantPackageId(normalized, tenantId) :
-                'service-package-'.padEnd(80, 'ab');
-              return {rows: [{package_id: packageId}]};
+              return {rows: [buildMockInstallRow(payload, tenantId)]};
             }
             return {rows: [{action: 'ok'}]};
           },

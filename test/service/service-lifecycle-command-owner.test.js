@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 import {
   ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
   ARTIFACT_PAYLOADS_SCHEMA,
+  ARTIFACT_PAYLOAD_STATE,
 } from '../../src/bootstrap/system-table-artifact-schema-definitions.js';
 import {generateCreateIndexSQL, generateCreateTableSQL} from
   '../../src/bootstrap/system-table-schema-sql.js';
@@ -554,16 +555,34 @@ describe('service lifecycle command and catalog composition', () => {
     assert.equal(signedBegin.rows[0].package_id, expectedPgPkg);
     assert.equal(signedBegin.rows[0].tenant_id, 'postgres');
 
-    // Second concurrent upload hits maxPendingUploads and preserves ownerCode.
+    // Second concurrent upload with valid signed manifest hits
+    // maxPendingUploads and preserves ownerCode.
     const secondBytes = Buffer.from('second-pending-component');
     const secondDigest =
       `sha256:${createHash('sha256').update(secondBytes).digest('hex')}`;
+    const secondSig = sign(
+      null, buildArtifactSignaturePayload(DIGEST_B), privateKey,
+    ).toString('base64');
+    const secondSignedManifest = {
+      ...unsignedManifest,
+      artifact: {
+        ...unsignedManifest.artifact,
+        digest: DIGEST_B,
+        ref: `registry.example.test/signed-svc@${DIGEST_B}`,
+        signature: {
+          algorithm: 'ed25519',
+          key_id: 'release-key-1',
+          value: secondSig,
+        },
+      },
+    };
     const limitHit = await owner.execute(
       SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
       {
         action: PUBLISH_ARTIFACT_ACTION.BEGIN,
         artifact_digest: DIGEST_B,
         chunk_count: Math.ceil(secondBytes.length / 8),
+        manifest: secondSignedManifest,
         media_type: 'application/wasm',
         payload_digest: secondDigest,
         total_size: secondBytes.length,
@@ -625,6 +644,222 @@ describe('service lifecycle command and catalog composition', () => {
     assert.equal(checkTenantB.success, true);
     assert.equal(checkTenantB.rows[0].package_id, expectedTenantBPkg);
     assert.notEqual(checkTenantB.rows[0].package_id, expectedPgPkg);
+    db.close();
+  });
+
+  it('refuses omitted manifest on begin and seal under REQUIRED signature ' +
+    'policy, avoids synthetic totalSize=0 on seal, and maps PAYLOAD_RECLAIMING',
+  async () => {
+    const db = new Database(':memory:');
+    for (const schema of [
+      ARTIFACT_PAYLOADS_SCHEMA,
+      ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
+    ]) {
+      db.exec(generateCreateTableSQL(schema));
+      for (const indexSql of generateCreateIndexSQL(schema)) {
+        db.exec(indexSql);
+      }
+    }
+    const store = createArtifactPayloadStore({
+      chunkSizeBytes: 16,
+      executeInternal: async (sql) => {
+        try {
+          const stmt = db.prepare(sql);
+          return stmt.reader ?
+            {rows: stmt.all(), success: true} :
+            {affectedRows: stmt.run().changes, success: true};
+        } catch (error) {
+          return {error: error.message, success: false};
+        }
+      },
+    });
+    const {privateKey, publicKey} = generateKeyPairSync('ed25519');
+    const signaturePolicy = {
+      mode: ARTIFACT_SIGNATURE_POLICY_MODE.REQUIRED,
+      trusted_keys: {
+        'release-key-1': publicKey.export({format: 'pem', type: 'spki'}),
+      },
+    };
+    const resolver = new InstallableServiceArtifactResolver();
+    const observedHints = [];
+    const spyingResolver = {
+      async resolve(request) {
+        observedHints.push(request.sealedPayload);
+        return resolver.resolve(request);
+      },
+    };
+    const gateway = new LifecycleCatalogGateway();
+    let now = 5_000;
+    const catalogOwner = createSystemMetadataOwners({
+      controlPlaneSystemTableGateway: gateway,
+      now: () => now++,
+    }).serviceInstallCatalogOwner;
+    const owner = new ServiceLifecycleCommandOwner({
+      artifactPayloadStore: store,
+      artifactResolver: spyingResolver,
+      catalogOwner,
+      signaturePolicy,
+    });
+
+    const bytes = Buffer.from('required-policy-wasm-bytes-12345');
+    const payloadDigest =
+      `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    const artifactDigest = `sha256:${'7'.repeat(64)}`;
+
+    // 1. Omitted manifest on BEGIN fails closed under REQUIRED policy with
+    // zero rows created in artifact_payloads.
+    const omittedBegin = await owner.execute(
+      SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+      {
+        action: PUBLISH_ARTIFACT_ACTION.BEGIN,
+        artifact_digest: artifactDigest,
+        chunk_count: Math.ceil(bytes.length / 16),
+        media_type: 'application/wasm',
+        payload_digest: payloadDigest,
+        total_size: bytes.length,
+      },
+      securityContext('postgres'),
+    );
+    assert.equal(omittedBegin.success, false);
+    assert.equal(
+      omittedBegin.errorCode,
+      SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.ARTIFACT_REJECTED,
+    );
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS count FROM artifact_payloads').get().count,
+      0,
+    );
+
+    const signedManifest = {
+      artifact: {
+        digest: artifactDigest,
+        media_type: 'application/wasm',
+        ref: `registry.example.test/strict-svc@${artifactDigest}`,
+        signature: {
+          algorithm: 'ed25519',
+          key_id: 'release-key-1',
+          value: sign(
+            null, buildArtifactSignaturePayload(artifactDigest), privateKey,
+          ).toString('base64'),
+        },
+        size_bytes: 256,
+        type: 'oci',
+      },
+      exports: [{interface: 'request_v2', name: 'handle-request'}],
+      name: 'strict-svc',
+      runtime: {kind: 'wasm_component'},
+      schema_version: 3,
+      version: '1.0.0',
+    };
+
+    // Valid signed BEGIN + chunks.
+    const begun = await owner.execute(
+      SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+      {
+        action: PUBLISH_ARTIFACT_ACTION.BEGIN,
+        artifact_digest: artifactDigest,
+        chunk_count: Math.ceil(bytes.length / 16),
+        manifest: signedManifest,
+        media_type: 'application/wasm',
+        payload_digest: payloadDigest,
+        total_size: bytes.length,
+      },
+      securityContext('postgres'),
+    );
+    assert.equal(begun.success, true, JSON.stringify(begun));
+    for (let i = 0; i < Math.ceil(bytes.length / 16); i += 1) {
+      const slice = bytes.subarray(i * 16, Math.min((i + 1) * 16, bytes.length));
+      const chunkRes = await owner.execute(
+        SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+        {
+          action: PUBLISH_ARTIFACT_ACTION.CHUNK,
+          artifact_digest: artifactDigest,
+          chunk_bytes: slice.toString('base64'),
+          chunk_digest:
+            `sha256:${createHash('sha256').update(slice).digest('hex')}`,
+          chunk_number: i,
+          chunk_size: slice.length,
+          payload_digest: payloadDigest,
+        },
+        securityContext('postgres'),
+      );
+      assert.equal(chunkRes.success, true, JSON.stringify(chunkRes));
+    }
+
+    // 2. Omitted manifest on SEAL fails closed under REQUIRED policy and
+    // leaves the payload row unsealed.
+    const omittedSeal = await owner.execute(
+      SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+      {
+        action: PUBLISH_ARTIFACT_ACTION.SEAL,
+        artifact_digest: artifactDigest,
+        payload_digest: payloadDigest,
+      },
+      securityContext('postgres'),
+    );
+    assert.equal(omittedSeal.success, false);
+    assert.equal(
+      omittedSeal.errorCode,
+      SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.ARTIFACT_REJECTED,
+    );
+    const stillUploading = db.prepare(
+      'SELECT state FROM artifact_payloads WHERE payload_digest = ?',
+    ).get(payloadDigest);
+    assert.equal(stillUploading.state, ARTIFACT_PAYLOAD_STATE.UPLOADING);
+
+    // 3. Signed SEAL with omitted total_size passes sealedPayload=null (no
+    // fabricated totalSize=0) and seals cleanly.
+    const sealed = await owner.execute(
+      SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+      {
+        action: PUBLISH_ARTIFACT_ACTION.SEAL,
+        artifact_digest: artifactDigest,
+        manifest: signedManifest,
+        payload_digest: payloadDigest,
+      },
+      securityContext('postgres'),
+    );
+    assert.equal(sealed.success, true, JSON.stringify(sealed));
+    assert.equal(observedHints.at(-1), null);
+
+    // 4. RECLAIMING row maps cleanly to PAYLOAD_RECLAIMING with ownerCode.
+    const reclaimingDigest = `sha256:${'8'.repeat(64)}`;
+    db.prepare(
+      'INSERT INTO artifact_payloads (payload_digest, artifact_digest, ' +
+      'media_type, total_size, chunk_count, state, created_at, sealed_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      reclaimingDigest,
+      artifactDigest,
+      'application/wasm',
+      bytes.length,
+      2,
+      ARTIFACT_PAYLOAD_STATE.RECLAIMING,
+      100,
+      0,
+    );
+    const reclaimingBegin = await owner.execute(
+      SERVICE_LIFECYCLE_COMMAND.PUBLISH_ARTIFACT,
+      {
+        action: PUBLISH_ARTIFACT_ACTION.BEGIN,
+        artifact_digest: artifactDigest,
+        chunk_count: 2,
+        manifest: signedManifest,
+        media_type: 'application/wasm',
+        payload_digest: reclaimingDigest,
+        total_size: bytes.length,
+      },
+      securityContext('postgres'),
+    );
+    assert.equal(reclaimingBegin.success, false);
+    assert.equal(
+      reclaimingBegin.errorCode,
+      SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PAYLOAD_RECLAIMING,
+    );
+    assert.equal(
+      reclaimingBegin.detail.ownerCode,
+      ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_RECLAIMING,
+    );
     db.close();
   });
 });

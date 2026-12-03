@@ -20,6 +20,7 @@ const ARTIFACT_PAYLOAD_DEFAULT_RECLAIM_MIN_AGE_MS = 15 * 60 * 1000;
 const ARTIFACT_PAYLOAD_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 const CANONICAL_BASE64_PATTERN =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const NON_NEGATIVE_INT_PATTERN = /^\d+$/u;
 const ARTIFACT_PAYLOAD_HASH_ALGORITHM = 'sha256';
 const ARTIFACT_PAYLOAD_DIGEST_PREFIX = 'sha256:';
 const ARTIFACT_PAYLOAD_HEX_ENCODING = 'hex';
@@ -39,6 +40,7 @@ const ARTIFACT_PAYLOAD_ERROR_CODE = Object.freeze({
   PAYLOAD_DIGEST_MISMATCH: 'artifact_payload_digest_mismatch',
   PAYLOAD_MISSING: 'artifact_payload_missing',
   PAYLOAD_OVERSIZED: 'artifact_payload_oversized',
+  PAYLOAD_RECLAIMING: 'artifact_payload_reclaiming',
   PAYLOAD_SIZE_MISMATCH: 'artifact_payload_size_mismatch',
   PAYLOAD_UNSEALED: 'artifact_payload_unsealed',
   PENDING_UPLOAD_LIMIT_EXCEEDED:
@@ -77,6 +79,8 @@ const ARTIFACT_PAYLOAD_MESSAGE = Object.freeze({
     'the reassembled payload fails digest verification',
   PAYLOAD_MISSING: 'no payload row exists for the requested digest',
   PAYLOAD_OVERSIZED: 'the payload exceeds the configured byte bound',
+  PAYLOAD_RECLAIMING:
+    'the payload row is actively being reclaimed and cannot accept writes',
   PAYLOAD_ROW_UNREADABLE:
     'the payload row is unreadable after a verified write',
   PAYLOAD_SIZE_MISMATCH:
@@ -124,6 +128,17 @@ function sha256DigestOf(bytes) {
 function isDigestString(value) {
   return typeof value === TYPE_STRING &&
     ARTIFACT_PAYLOAD_DIGEST_PATTERN.test(value);
+}
+
+function parseNonNegativeInt(value) {
+  if (typeof value === TYPE_NUMBER) {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === TYPE_STRING && NON_NEGATIVE_INT_PATTERN.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 function toPayloadBuffer(bytes) {
@@ -435,6 +450,7 @@ export {
   isDigestString,
   newestSealedFirst,
   oldestUploadingFirst,
+  parseNonNegativeInt,
   payloadIdentityConflicts,
   projectPayloadRow,
   sha256DigestOf,

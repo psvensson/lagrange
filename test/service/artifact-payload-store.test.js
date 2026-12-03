@@ -33,6 +33,9 @@ import {
   ARTIFACT_PAYLOADS_SCHEMA,
 } from '../../src/bootstrap/system-table-artifact-schema-definitions.js';
 import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
+import {
   ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ArtifactPayloadStoreError,
@@ -96,10 +99,12 @@ function chunkSlicesOf(bytes, chunkSize) {
 function createExecuteInternal(database) {
   return async (sql, params = []) => {
     const ordered = [];
-    const translated = sql.replace(/\$(\d+)/g, (_match, position) => {
-      ordered.push(params[Number(position) - 1]);
-      return '?';
-    });
+    const translated = params.length === 0 ?
+      sql :
+      sql.replace(/\$(\d+)/g, (_match, position) => {
+        ordered.push(params[Number(position) - 1]);
+        return '?';
+      });
     try {
       const statement = database.prepare(translated);
       if (statement.reader) {
@@ -1089,13 +1094,13 @@ test('reclaimAbandonedUploads never touches SEALED payloads and survives ' +
   );
   t.ok(stillSealed.bytes.equals(sealedBytes), 'SEALED payload untouched');
 
-  // Reclaim-vs-seal race: concurrent sealer wins before DELETE executes.
+  // Reclaim-vs-seal race: concurrent sealer wins before RECLAIMING update.
   const raceBytes = Buffer.from('raced-seal-wins-payload', 'utf8');
   const raceDigest = sha256Of(raceBytes);
   const raceArtifact = artifactDigestOf('race-artifact');
   const raceFixture = createPayloadStoreFixture({
     wrapExecute: (base, database) => async (sql, params) => {
-      if (sql.startsWith('DELETE FROM artifact_payloads')) {
+      if (sql.startsWith('UPDATE artifact_payloads SET state = \'RECLAIMING\'')) {
         database.prepare(
           'UPDATE artifact_payloads SET state = ?, sealed_at = ? ' +
           'WHERE payload_digest = ?',
@@ -1134,5 +1139,231 @@ test('reclaimAbandonedUploads never touches SEALED payloads and survives ' +
   );
   t.ok(readAfterRace.bytes.equals(raceBytes),
     'concurrently sealed payload keeps every chunk intact');
+  t.end();
+});
+
+test('reclaimAbandonedUploads holds RECLAIMING PK fence against concurrent ' +
+  're-upload/seal before chunk deletion and completes crashed RECLAIMING rows',
+async (t) => {
+  const bytes = Buffer.from('reclaim-pk-fence-payload-bytes', 'utf8');
+  const digest = sha256Of(bytes);
+  const artifactDigest = artifactDigestOf('reclaim-fence');
+  const slices = chunkSlicesOf(bytes, TEST_CHUNK_SIZE);
+  const concurrentErrors = [];
+  let injectedRace = false;
+
+  let outerFixture = null;
+  outerFixture = createPayloadStoreFixture({
+    wrapExecute: (base) => async (sql, params) => {
+      if (!injectedRace &&
+          sql.startsWith('DELETE FROM artifact_payload_chunks')) {
+        injectedRace = true;
+        const peer = healthyStore(outerFixture);
+        const attempts = [
+          peer.beginStagedPayload({
+            artifactDigest,
+            chunkCount: slices.length,
+            mediaType: MEDIA_TYPE,
+            payloadDigest: digest,
+            totalSize: bytes.length,
+          }),
+          peer.putStagedChunk({
+            artifactDigest,
+            chunkBytes: slices[0].toString('base64'),
+            chunkDigest: sha256Of(slices[0]),
+            chunkNumber: 0,
+            chunkSize: slices[0].length,
+            payloadDigest: digest,
+          }),
+          peer.sealStagedPayload({
+            artifactDigest,
+            payloadDigest: digest,
+          }),
+          peer.putPayload({
+            artifactDigest,
+            bytes,
+            mediaType: MEDIA_TYPE,
+            payloadDigest: digest,
+          }),
+        ];
+        for (const attempt of attempts) {
+          try {
+            await attempt;
+          } catch (error) {
+            concurrentErrors.push(error.code);
+          }
+        }
+      }
+      return base(sql, params);
+    },
+  });
+
+  await outerFixture.store.beginStagedPayload({
+    artifactDigest,
+    chunkCount: slices.length,
+    mediaType: MEDIA_TYPE,
+    payloadDigest: digest,
+    totalSize: bytes.length,
+  });
+  await outerFixture.store.putStagedChunk({
+    artifactDigest,
+    chunkBytes: slices[0].toString('base64'),
+    chunkDigest: sha256Of(slices[0]),
+    chunkNumber: 0,
+    chunkSize: slices[0].length,
+    payloadDigest: digest,
+  });
+
+  outerFixture.nowRef.now += 60_000;
+  const reclaimed = await outerFixture.store.reclaimAbandonedUploads({
+    minAgeMs: 1_000,
+    payloadDigest: digest,
+  });
+  t.equal(reclaimed.reclaimedCount, 1);
+  t.same(concurrentErrors, [
+    ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_RECLAIMING,
+    ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_RECLAIMING,
+    ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_RECLAIMING,
+    ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_RECLAIMING,
+  ], 'every concurrent begin/chunk/seal/putPayload fails closed during RECLAIMING');
+  t.equal(allChunkRows(outerFixture.database).length, 0);
+
+  // After reclaim finishes removing the PK row, fresh putPayload succeeds.
+  const freshSeal = await healthyStore(outerFixture).putPayload({
+    artifactDigest,
+    bytes,
+    mediaType: MEDIA_TYPE,
+    payloadDigest: digest,
+  });
+  t.equal(freshSeal.alreadySealed, false);
+  t.ok((await healthyStore(outerFixture).getSealedPayload(digest)).bytes.equals(
+    bytes,
+  ));
+
+  // Simulate crash mid-reclaim: row stuck in RECLAIMING with leftover chunk
+  // and fresh created_at (newer than minAgeMs).
+  const crashBytes = Buffer.from('crashed-mid-reclaim-bytes', 'utf8');
+  const crashDigest = sha256Of(crashBytes);
+  const crashArtifact = artifactDigestOf('crash-reclaim');
+  const crashSlices = chunkSlicesOf(crashBytes, TEST_CHUNK_SIZE);
+  const crashFixture = createPayloadStoreFixture();
+  await crashFixture.store.beginStagedPayload({
+    artifactDigest: crashArtifact,
+    chunkCount: crashSlices.length,
+    mediaType: MEDIA_TYPE,
+    payloadDigest: crashDigest,
+    totalSize: crashBytes.length,
+  });
+  await crashFixture.store.putStagedChunk({
+    artifactDigest: crashArtifact,
+    chunkBytes: crashSlices[0].toString('base64'),
+    chunkDigest: sha256Of(crashSlices[0]),
+    chunkNumber: 0,
+    chunkSize: crashSlices[0].length,
+    payloadDigest: crashDigest,
+  });
+  crashFixture.database.prepare(
+    'UPDATE artifact_payloads SET state = ? WHERE payload_digest = ?',
+  ).run(ARTIFACT_PAYLOAD_STATE.RECLAIMING, crashDigest);
+
+  // Sweep with large minAgeMs still completes the crashed RECLAIMING row.
+  const recovered = await crashFixture.store.reclaimAbandonedUploads({
+    minAgeMs: 999_999,
+  });
+  t.equal(recovered.reclaimedCount, 1);
+  t.same(recovered.reclaimedDigests, [crashDigest]);
+  t.equal(allChunkRows(crashFixture.database).length, 0);
+  const resealed = await crashFixture.store.putPayload({
+    artifactDigest: crashArtifact,
+    bytes: crashBytes,
+    mediaType: MEDIA_TYPE,
+    payloadDigest: crashDigest,
+  });
+  t.equal(resealed.alreadySealed, false);
+  t.end();
+});
+
+test('renderParamsInline preserves literal $1/$2 sequences in parameter ' +
+  'values without second-order substitution', async (t) => {
+  const fixture = createPayloadStoreFixture();
+  const bytes = Buffer.from('dollar-placeholder-safety-payload', 'utf8');
+  const digest = sha256Of(bytes);
+  const artifactDigest = artifactDigestOf('dollar-media');
+  const mediaTypeWithPlaceholders = 'application/wasm+$1+$2';
+
+  await fixture.store.putPayload({
+    artifactDigest,
+    bytes,
+    mediaType: mediaTypeWithPlaceholders,
+    payloadDigest: digest,
+  });
+  const read = await fixture.store.getSealedPayload(digest);
+  t.equal(read.mediaType, mediaTypeWithPlaceholders);
+  t.ok(read.bytes.equals(bytes));
+  t.end();
+});
+
+test('chunk_number null is rejected for chunk 0 in both ArtifactPayloadStore ' +
+  'and publishArtifactThroughLifecycleSql', async (t) => {
+  const bytes = Buffer.from('null-chunk-zero-check', 'utf8');
+  const digest = sha256Of(bytes);
+  const artifactDigest = artifactDigestOf('null-chunk-zero');
+
+  // 1. Store rejects a corrupt chunk row whose chunk_number is null.
+  const storeFixture = createPayloadStoreFixture({
+    wrapExecute: (base) => async (sql, params) => {
+      const res = await base(sql, params);
+      if (sql.startsWith('SELECT chunk_number, chunk_digest')) {
+        return {
+          ...res,
+          rows: res.rows.map((row) => ({...row, chunk_number: null})),
+        };
+      }
+      return res;
+    },
+  });
+  await healthyStore(storeFixture).putPayload({
+    artifactDigest,
+    bytes,
+    mediaType: MEDIA_TYPE,
+    payloadDigest: digest,
+  });
+  await expectTypedFailure(
+    t,
+    storeFixture.store.getSealedPayload(digest),
+    ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_MISSING,
+    'null chunk_number must not coerce to chunk 0',
+  );
+
+  // 2. Publish client rejects a chunk response with chunk_number: null for 0.
+  let clientRejected = null;
+  try {
+    await publishArtifactThroughLifecycleSql({
+      artifactDigest,
+      bytes,
+      chunkSizeBytes: 64,
+      execute: async (_sql, [rawParam]) => {
+        const req = JSON.parse(rawParam);
+        return {
+          rows: [{
+            action: req.action,
+            already_sealed: false,
+            artifact_digest: artifactDigest,
+            chunk_count: 1,
+            chunk_number: null,
+            media_type: MEDIA_TYPE,
+            payload_digest: digest,
+            state: ARTIFACT_PAYLOAD_STATE.UPLOADING,
+            total_size: bytes.length,
+          }],
+        };
+      },
+      mediaType: MEDIA_TYPE,
+    });
+  } catch (error) {
+    clientRejected = error;
+  }
+  t.ok(clientRejected instanceof Error, 'publish client must reject null chunk_number');
+  t.match(clientRejected.message, /chunk_number/u);
   t.end();
 });

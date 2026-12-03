@@ -14,7 +14,10 @@ import {
   MAX_LIFECYCLE_PAYLOAD_BYTES,
   PUBLISH_ARTIFACT_ACTION,
 } from '../query/service-lifecycle-sql-contract.js';
-import {ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES} from './artifact-payload-store.js';
+import {
+  ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
+  parseNonNegativeInt,
+} from './artifact-payload-store-contract.js';
 
 const PUBLISH_ARTIFACT_SQL = 'PUBLISH SERVICE ARTIFACT $1';
 const PUBLISH_RPC_LABEL = Object.freeze({
@@ -174,7 +177,7 @@ async function uploadBoundedChunks(params) {
     assertRowIdentityMatches(
       chunkRow, params.artifactDigest, params.payloadDigest,
     );
-    if (Number(chunkRow.chunk_number) !== chunkNumber) {
+    if (parseNonNegativeInt(chunkRow.chunk_number) !== chunkNumber) {
       throw new Error(PUBLISH_CLIENT_MESSAGE.CHUNK_NUMBER_MISMATCH);
     }
   }

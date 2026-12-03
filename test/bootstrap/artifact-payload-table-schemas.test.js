@@ -95,11 +95,11 @@ describe('artifact payload schema shapes', () => {
     assert.deepEqual(uniqueIndex.columns, ['payload_digest', 'chunk_number']);
   });
 
-  it('defaults the payload lifecycle to UPLOADING and names both ' +
+  it('defaults the payload lifecycle to UPLOADING and names all ' +
     'monotonic states', () => {
     assert.deepEqual(
       Object.keys(ARTIFACT_PAYLOAD_STATE).sort(),
-      ['SEALED', 'UPLOADING'],
+      ['RECLAIMING', 'SEALED', 'UPLOADING'],
     );
     const stateColumn = ARTIFACT_PAYLOADS_SCHEMA.columns.find(
       (column) => column.name === 'state');
