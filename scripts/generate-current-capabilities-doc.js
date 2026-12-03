@@ -69,13 +69,13 @@ const DISPLAY_LABEL = Object.freeze({
   single_table_select_with_typed_positional_parameters:
     'Single-table SELECT with typed positional parameters ($1..$N)',
   bounded_recoverable_page_accumulator:
-    'Bounded recoverable page accumulator (initialState / step / finish) over pinned shard read view',
+    'Bounded recoverable page accumulator over a pinned shard read view',
   bounded_canonical_finite_json_v1:
     'Bounded canonical finite JSON (lagrange.partial.v1)',
   semantic_group_keys_with_distinct_delivery_identity:
     'Semantic group keys preserved in deterministic order; distinct delivery identity',
-  bounded_sequential_calls:
-    'Bounded sequential awaited calls (one outstanding child call at a time)',
+  bounded_sequential_calls_and_explicit_fanout:
+    'Await individual calls in sequence. The checked-in Fetch client also exposes an explicit bounded fanOut group. See [execution semantics](execution-semantics.md).',
   invocation_owned_with_waiter_detach:
     'Invocation-owned cancellation with multi-waiter detach',
 });

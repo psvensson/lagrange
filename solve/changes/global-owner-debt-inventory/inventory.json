@@ -24,7 +24,7 @@
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4114212,
-        "sha256": "3517c319c4fdb62cdd491612741a93f6b47f21d7767ef6539fadff4b72f6d5b4"
+        "sha256": "0a768a0b32fdefe59ce5bf31fe01c70364e01f0f70761499b71e8596038f4600"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "d499df5a8ee6c19028b28759154d825e34bbb67e9d9c23fa51572ee4415aefc6"
+        "sha256": "066358073b330fb7a8737eb322a29106dba352c3ff2b0252dcbd91fa2fa36742"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "e389fb09d8f478832f83134265d89d8808bb57d3f3fd005f930698ae97f9421e"
+        "sha256": "ca64b6946d6312416fc699b47e494bc3de91fd7c76e53d0ccaf12b0b9c9b52d7"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "d12cd9a2afb2dd86770975e3267bc477690c1c0c9d56da86d8828e14f62ca995"
+    "inputDigest": "8c565a86dbc9b62f3ef7d3c57dde3efa90199bd797bc3a91dd8947a285409c12"
   },
   "reconciliation": {
     "complexity": {
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "d499df5a8ee6c19028b28759154d825e34bbb67e9d9c23fa51572ee4415aefc6"
+          "sha256": "066358073b330fb7a8737eb322a29106dba352c3ff2b0252dcbd91fa2fa36742"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "e389fb09d8f478832f83134265d89d8808bb57d3f3fd005f930698ae97f9421e"
+          "sha256": "ca64b6946d6312416fc699b47e494bc3de91fd7c76e53d0ccaf12b0b9c9b52d7"
         },
         "cloneGroups": 588,
         "duplicatedLines": 20880,
@@ -174,14 +174,14 @@
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4114212,
-        "sha256": "3517c319c4fdb62cdd491612741a93f6b47f21d7767ef6539fadff4b72f6d5b4"
+        "sha256": "0a768a0b32fdefe59ce5bf31fe01c70364e01f0f70761499b71e8596038f4600"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "43fd316250124246e31e3fca4626b56f3996faadb2c4ba1e02329fb75d3640f7",
+      "sourceDigest": "ab964e06766007f738cc8be5e161120ec71b6a2842571276a705a59c73ddc76a",
       "moduleCount": 6728,
       "edgeCount": 42165,
       "unresolvedCount": 41
