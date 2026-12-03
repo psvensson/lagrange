@@ -189,7 +189,8 @@ function classifyBundleFailureCode(message) {
   return SERVICE_COMPONENT_BUILD_ERROR_CODE.COMPONENTIZE_FAILED;
 }
 
-async function bundleGuestEntry(resolvedEntryPath) {
+async function bundleGuestEntry(entryPath) {
+  const resolvedEntryPath = path.resolve(entryPath);
   const {build} = await loadEsbuild();
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), BUNDLE_TEMP_PREFIX));
   const bundledEntryPath = path.join(tempDir, BUNDLED_ENTRY_FILE_NAME);
