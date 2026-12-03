@@ -145,7 +145,6 @@ const UNIFIED_REBALANCER_LITERAL = Object.freeze({
   EMPTY_STRING: '',
   FUNCTION: 'function',
   MESSAGEROUTER: 'messageRouter',
-  MOVE: 'move',
   NODES: 'nodes',
   NUMBER: 'number',
   ONE: 1,

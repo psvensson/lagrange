@@ -368,26 +368,50 @@ test('UnifiedRebalancer keeps reserved priority move capacity during transient p
     };
 
     t.equal(
-      rebalancer.getReservedPriorityRecoveryMoveSlots(),
+      rebalancer.getPriorityRecoveryAdmissionPlan().recoveryActive,
+      true,
+      'active priority recovery should mark recovery active on the admission plan',
+    );
+    t.equal(
+      rebalancer.getPriorityRecoveryAdmissionPlan().getReservedNonPrioritySlots(
+        'tables-p1',
+        'move',
+      ),
       1,
-      'active priority recovery should reserve one global move slot',
+      'active priority recovery should preserve reserved slot count on the admission plan',
     );
 
     publicationRow = null;
     nowMs += 5_000;
 
     t.equal(
-      rebalancer.getReservedPriorityRecoveryMoveSlots(),
-      1,
+      rebalancer.getPriorityRecoveryAdmissionPlan().recoveryActive,
+      true,
       'transient publication read gaps should reuse the last active recovery plan within stale grace',
+    );
+    t.equal(
+      rebalancer.getPriorityRecoveryAdmissionPlan().getReservedNonPrioritySlots(
+        'tables-p1',
+        'move',
+      ),
+      1,
+      'transient publication read gaps should preserve reserved slots within stale grace',
     );
 
     nowMs += 20_000;
 
     t.equal(
-      rebalancer.getReservedPriorityRecoveryMoveSlots(),
+      rebalancer.getPriorityRecoveryAdmissionPlan().recoveryActive,
+      false,
+      'once stale grace expires the tracked recovery plan should clear',
+    );
+    t.equal(
+      rebalancer.getPriorityRecoveryAdmissionPlan().getReservedNonPrioritySlots(
+        'tables-p1',
+        'move',
+      ),
       0,
-      'once stale grace expires the reserved move slot should clear',
+      'once stale grace expires reserved slots should clear',
     );
 
     rebalancer.shutdown();

@@ -179,19 +179,26 @@ test('RuntimeServiceRebalancerOwner', async (t) => {
       owner.testCache.emitChange('services', 'UPSERT', {
         service_type: 'partition',
       });
-      // Non-terminal runtime_service steps must not spuriously wake.
+      // Non-terminal runtime_service steps must not spuriously wake
+      // (including REPLACE -> ACTIVE, which still occupies source-removal).
       owner.testCache.emitChange('replica_operations', 'UPDATE', {
         entity_type: 'runtime_service',
         type: 'ADD',
         workflow_step: 'CREATING',
       });
+      owner.testCache.emitChange('replica_operations', 'UPDATE', {
+        entity_type: 'runtime_service',
+        type: 'REPLACE',
+        workflow_step: 'ACTIVE',
+      });
       t.same(
         record.map((rebalancer) => rebalancer.wakeReasons.length),
         [0, 0],
-        'partition churn and non-terminal runtime ops do not wake runtime rebalancers',
+        'partition churn and non-terminal runtime ops (including REPLACE -> ACTIVE) ' +
+          'do not wake runtime rebalancers',
       );
 
-      // Terminal runtime_service ADD wakes owned rebalancers immediately.
+      // Terminal runtime_service ADD -> ACTIVE wakes owned rebalancers immediately.
       owner.testCache.emitChange('replica_operations', 'UPDATE', {
         entity_type: 'runtime_service',
         type: 'ADD',
@@ -200,14 +207,50 @@ test('RuntimeServiceRebalancerOwner', async (t) => {
       t.same(
         record.map((rebalancer) => rebalancer.wakeReasons.length),
         [1, 1],
-        'terminal runtime_service operation wakes owned rebalancers',
+        'terminal runtime_service ADD -> ACTIVE wakes owned rebalancers',
+      );
+
+      // Terminal runtime_service ADD -> FAILED wakes owned rebalancers immediately.
+      owner.testCache.emitChange('replica_operations', 'UPDATE', {
+        entity_type: 'runtime_service',
+        type: 'ADD',
+        workflow_step: 'FAILED',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [2, 2],
+        'terminal runtime_service ADD -> FAILED wakes owned rebalancers',
+      );
+
+      // Terminal runtime_service REPLACE -> REMOVED wakes owned rebalancers immediately.
+      owner.testCache.emitChange('replica_operations', 'UPDATE', {
+        entity_type: 'runtime_service',
+        type: 'REPLACE',
+        workflow_step: 'REMOVED',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [3, 3],
+        'terminal runtime_service REPLACE -> REMOVED wakes owned rebalancers',
+      );
+
+      // REPLICA_OPERATIONS DELETE for runtime_service wakes owned rebalancers.
+      owner.testCache.emitChange('replica_operations', 'DELETE', {
+        entity_type: 'runtime_service',
+        type: 'ADD',
+        workflow_step: 'CREATING',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [4, 4],
+        'runtime_service replica_operations DELETE wakes owned rebalancers',
       );
 
       // Batch/unavailable row on replica_operations wakes owned rebalancers.
       owner.testCache.emitChange('replica_operations', 'UPDATE', null);
       t.same(
         record.map((rebalancer) => rebalancer.wakeReasons.length),
-        [2, 2],
+        [5, 5],
         'unavailable/batch replica_operations change wakes owned rebalancers',
       );
 
@@ -218,7 +261,7 @@ test('RuntimeServiceRebalancerOwner', async (t) => {
       });
       t.same(
         record.map((rebalancer) => rebalancer.wakeReasons.length),
-        [3, 3],
+        [6, 6],
         'runtime_service services row change wakes owned rebalancers',
       );
       owner.shutdown();

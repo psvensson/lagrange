@@ -24,7 +24,6 @@ import {
 const {
   CONTROL_PLANE_PUBLICATION_STATUS,
   CONTROL_PLANE_READINESS_DIMENSION,
-  UNIFIED_REBALANCER_LITERAL,
   buildPriorityRecoveryOperationAssessment,
   classifySystemPartition,
   getPartitionRowFromCache,
@@ -85,19 +84,6 @@ const AVAILABLE_NODE_MEMBERSHIP_CONSTRAINT_STATE_TABLE = Object.freeze([
 ]);
 
 class UnifiedRebalancerAvailableNodes extends UnifiedRebalancerLifecycleBase {
-  getReservedPriorityRecoveryMoveSlots() {
-    if (
-      !this.isSystemPartitionEntity() ||
-      this.isControlPlanePriorityPartition()
-    ) {
-      return 0;
-    }
-    return this.getPriorityRecoveryAdmissionPlan().getReservedNonPrioritySlots(
-      this.entityId,
-      UNIFIED_REBALANCER_LITERAL.MOVE,
-    );
-  }
-
   /**
    * During active priority control-plane recovery we must not deadlock by
    * filtering candidate nodes to the last published active membership set.

@@ -156,11 +156,6 @@ class UnifiedRebalancerLifecycleBase extends EventEmitter {
     this.interBatchDelayMs =
       config.get(REBALANCER_CONFIG_KEY.INTER_BATCH_DELAY_MS) ||
       REBALANCER_DEFAULT.UNIFIED.INTER_BATCH_DELAY_MS;
-    this.rebalanceBudget =
-      config.get(REBALANCER_CONFIG_KEY.REBALANCE_BUDGET) ||
-      REBALANCER_DEFAULT.UNIFIED.REBALANCE_BUDGET;
-    this.criticalBudgetMultiplier =
-      REBALANCER_DEFAULT.UNIFIED.CRITICAL_BUDGET_MULTIPLIER;
     this.nodeCpuThreshold =
       config.get(REBALANCER_CONFIG_KEY.NODE_CPU_THRESHOLD) ||
       REBALANCER_DEFAULT.UNIFIED.NODE_CPU_THRESHOLD;

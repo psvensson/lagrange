@@ -748,25 +748,63 @@ test('per-target runtime activation cap enforces RUNTIME_TARGET_AT_CAPACITY ' +
         'excess runtime-service ADDs on node-b receive RUNTIME_TARGET_AT_CAPACITY',
       );
 
-      // Complete the 3 admitted runtime-service ADDs and mirror terminal rows to cache.
+      // Verify REPLICA_OPERATIONS-only wake path independently of SERVICES:
+      // 1) A non-terminal CREATING update must NOT wake owned rebalancers.
       const pendingRuntime = ledgerRows(leader).filter(
         (row) =>
           row.entity_type === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE &&
           row.workflow_step === WORKFLOW_STEP.PENDING,
       );
       assert.equal(pendingRuntime.length, PLACEMENT_RUNTIME_SERVICE_CAPACITY.K_TGT);
-      for (const row of pendingRuntime) {
+      assert.equal(
+        stepLedgerRow(leader, pendingRuntime[0].operation_id, WORKFLOW_STEP.CREATING),
+        null,
+      );
+      const creatingRow = leader.db
+        .prepare('SELECT * FROM replica_operations WHERE operation_id = ?')
+        .get(pendingRuntime[0].operation_id);
+      mirrorLedgerRowToCache(cache, creatingRow);
+      await flushMicrotasks();
+      for (const serviceId of serviceIds) {
+        assert.equal(
+          wakeCounts.get(serviceId),
+          0,
+          `non-terminal CREATING row must not spuriously wake ${serviceId}`,
+        );
+      }
+
+      // 2) Transition pendingRuntime[0] to terminal ACTIVE on REPLICA_OPERATIONS
+      //    ONLY (before ANY SERVICES row upsert!) and prove immediate wake.
+      assert.equal(
+        stepLedgerRow(leader, pendingRuntime[0].operation_id, WORKFLOW_STEP.ACTIVE),
+        null,
+      );
+      const terminalOnlyRow = leader.db
+        .prepare('SELECT * FROM replica_operations WHERE operation_id = ?')
+        .get(pendingRuntime[0].operation_id);
+      mirrorLedgerRowToCache(cache, terminalOnlyRow);
+      await flushMicrotasks();
+      for (const serviceId of serviceIds) {
+        assert.equal(
+          wakeCounts.get(serviceId),
+          1,
+          `REPLICA_OPERATIONS terminal completion alone must wake ${serviceId} ` +
+            'before any SERVICES upsert',
+        );
+      }
+
+      // Now project the SERVICES row for pendingRuntime[0] and finish the rest.
+      cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, CDC_OPERATION.UPSERT, {
+        service_id: pendingRuntime[0].replica_id,
+        service_type: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+        partition_id: pendingRuntime[0].entity_id,
+        node_id: pendingRuntime[0].target_node_id,
+        status: ReplicaStatus.ACTIVE,
+      });
+      for (const row of pendingRuntime.slice(1)) {
         completeRuntimeAddOnLedgerAndCache(leader, cache, row);
       }
       await flushMicrotasks();
-
-      // Verify RuntimeServiceRebalancerOwner woke waiting rebalancers immediately on completion!
-      for (const serviceId of serviceIds) {
-        assert.ok(
-          wakeCounts.get(serviceId) >= 1,
-          `REPLICA_OPERATIONS completion must wake waiting rebalancer for ${serviceId}`,
-        );
-      }
 
       // Wave 2: the 2 waiting services now admit cleanly on node-b!
       const wave2 = [];

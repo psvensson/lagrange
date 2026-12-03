@@ -66,7 +66,6 @@ const REBALANCER_CONFIG_KEY = Object.freeze({
   MOVE_TIMEOUT_MS: 'rebalancer.moveTimeoutMs',
   MOVE_BATCH_SIZE: 'rebalancer.moveBatchSize',
   INTER_BATCH_DELAY_MS: 'rebalancer.interBatchDelayMs',
-  REBALANCE_BUDGET: 'rebalancer.rebalanceBudget',
   NODE_CPU_THRESHOLD: 'rebalancer.nodeCpuThreshold',
   NODE_MEMORY_THRESHOLD: 'rebalancer.nodeMemoryThreshold',
   NODE_DISK_THRESHOLD: 'rebalancer.nodeDiskThreshold',
@@ -104,8 +103,6 @@ const REBALANCER_DEFAULT = Object.freeze({
     MAX_CONCURRENT_MOVES: NUM.FIVE,
     MOVE_BATCH_SIZE: 2,
     INTER_BATCH_DELAY_MS: 100,
-    REBALANCE_BUDGET: 10,
-    CRITICAL_BUDGET_MULTIPLIER: 2,
     NODE_CPU_THRESHOLD: 0.8,
     NODE_MEMORY_THRESHOLD: 0.8,
     NODE_DISK_THRESHOLD: 0.9,
@@ -428,7 +425,6 @@ const PLACEMENT_DEGRADED_REASON = Object.freeze({
 
 const REBALANCER_SKIP_REASON = Object.freeze({
   BUDGET_EXCEEDED: 'budget_exceeded',
-  BUDGET_QUERY_FAILED: 'budget_query_failed',
   CONFLICTING_OPERATION_IN_FLIGHT: 'conflicting_operation_in_flight',
   MEMBERSHIP_EPOCH_CHANGED: 'membership_epoch_changed',
   MEMBERSHIP_EPOCH_UNAVAILABLE: 'membership_epoch_unavailable',
