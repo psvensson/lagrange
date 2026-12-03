@@ -17,16 +17,17 @@ operation declares the data and functions needed to answer it.
 | Term | Meaning |
 | --- | --- |
 | Handler | Function behind an HTTP route |
-| Distributed operation | A fixed SQL selector, a partition function, and a reducer |
+| Distributed operation | A declared SQL selector, a partition function and a reducer |
 | Selector | SQL statement that determines the input rows and target partitions |
 | `run(rows, arguments, context)` | Function executed beside each selected partition |
-| `emit(key, value)` | Adds a numeric intermediate result for reduction; the return value of `run()` is only bookkeeping |
+| `emit(key, value)` | Emits one bounded finite-JSON contribution under a semantic group key |
 | `reduce(partials, arguments)` | Combines the complete set of emitted partials |
-| `call(operation, arguments)` | Handler context helper that invokes a declared operation |
+| `c.env.lagrange.call(operation, args)` | Request-scoped Hono client method that invokes a declared operation |
 
 An operation is a descriptor, not a remote JavaScript closure. The compiler
 turns the declarations into component code and deployment records. Per-call
-arguments reach `run()`; they do not rewrite the fixed SQL selector.
+arguments can supply values for declared typed SQL parameters and are passed
+to the operation's functions.
 See the [programming model](native-programming-model.md).
 
 ## Data Hierarchy
@@ -93,7 +94,7 @@ managed service path executes a WASI component.
 
 | Term | Meaning in the call path |
 | --- | --- |
-| Partial | A numeric intermediate result emitted by one shard, under a key that does not overlap another shard's keys |
+| Partial | A bounded value emitted by a shard; several shards may contribute to the same group key |
 | Slot | One expected shard's contribution to a particular invocation |
 | Lease | Time-limited coordination ownership or activation demand; it is not a permanent placement promise |
 | Epoch | A version of partition topology; a mismatched version lets the receiver reject an obsolete target |

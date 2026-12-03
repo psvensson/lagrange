@@ -103,7 +103,43 @@ product results, and deployment guidance permitting local artifact sources,
 external repair or optional-store success. Historical observations and sealed
 records remain intact; successor work records the correction explicitly.
 
-## Current summary (20 November 2026)
+## Current work
+
+Checked 3 December 2026 under rule-set revision 5. The public documentation
+integration uses main `0f17d9496b2995caa4a481a9ccadb8825fcf01f8`,
+the [adopted requirements](https://github.com/psvensson/lagrange/pull/246)
+at `af9f89ff90dd8f30f39e936593926429e352b6c2` and the existing
+[public introduction candidate and review](https://github.com/psvensson/lagrange/pull/247).
+The [2 December amendment](../specs/developer-journey-and-measured-comparisons/requirements.md#public-entry-point-and-first-use-correction-2-december-2026)
+defines P0-a, P3-a/b and P6-a. The October
+[journey acceptance record](../quests/developer-journey-and-measured-comparisons-acceptance/log.ndjson)
+is terminal and retains its exact original evidence. Its historical receipt
+does not qualify the current published package.
+
+- **First use.** Clean Linux npm consumers of 0.4.2 generated the Hono account
+  service, tested two accounts and an invalid Fetch request, and rebuilt a
+  changed review policy. The installed node exited at original seed allocation
+  because its own package lock was missing. With the source-tag server, scaling
+  the PostgreSQL-wire listener allowed authenticated fixture creation and readback.
+  The compiled component's publish request exceeded the wire frame limit and
+  returned `08P01`. The [first-hour guide](../../docs/tutorials/first-hour.md)
+  gives the demonstrated steps. J1 endpoint update and J2 remote activation
+  require original public execution through the artifact owner.
+- **Motivating workload.** The [MovieLens tutorial](../../docs/tutorials/rewrite-a-hot-path.md)
+  gives the SQL and application baselines and a twelve-group counterexample.
+  The partition function discards two winners before reduction. The example
+  and comparison owner must restore ranking parity on partition splits and
+  exercise the public invocation before using this arm in a comparison.
+- **Parallel owners.** The Scenario A/B integration at `8b338ade8` already
+  contains the [PR 244](https://github.com/psvensson/lagrange/pull/244)
+  reader-first renderer and pre-release installed artifact work. That owner
+  retains its campaigns, receipts and release decisions. Documentation uses
+  the [current evidence projection](../../docs/benchmarks/README.md).
+  The public documentation reviewer owns the bounded guide checks on PR 247.
+  The installed-artifact and service owners retain the endpoint and remote
+  qualification. All eight section 10 receipt definitions continue to apply.
+
+## Retained summary (20 November 2026)
 
 - Current candidate and correction integration are owned by
   [operation integrity](operation-integrity-and-reliable-formation.md), checked

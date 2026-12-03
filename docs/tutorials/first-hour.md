@@ -3,505 +3,198 @@ audience: developer
 documentClass: current
 ---
 
-# First Hour With Lagrange
+# Build an account-summary service
 
-This tutorial guides you through your first hour with Lagrange: starting a persistent
-cluster node, seeding sample data, scaffolding and building a data-local service,
-publishing and deploying it by immutable identity, invoking it over authenticated HTTP,
-updating the service behind a stable endpoint, cleanly resetting state, and adopting
-the remote deployment pattern.
+Suppose an account has payments in two partitions. An application wants one
+total, and a reviewer wants to know which accounts cross a threshold. In this
+exercise you generate a service, run its account policy against two small input
+batches, then change the policy and compile it to a new WASI component.
 
-## Prerequisites
+The published `lagrange-server@0.4.2` CLI can do this in an empty directory.
+Its installed node has a [startup limitation](#deploy-and-invoke). The local
+tests below exercise your JavaScript. They need no server or database credentials.
 
-Before starting, ensure your system meets the platform requirements:
+## Generate the service
 
-- **Node.js**: Version 22.12.0 or newer (`node --version`)
-- **Platform**: Linux (x86_64, aarch64) or macOS (Apple Silicon, x86_64)
-- **Tools**: `curl`, `git`, and `npm`
+Use Node.js 22.12 or newer, npm and a POSIX shell. Start in an empty directory
+that you can discard after the exercise.
 
-Verify your Node.js runtime:
-
-```bash
-node --version
-```
-
-If you are working from a repository checkout, install project dependencies:
-
-```bash
-git clone https://github.com/psvensson/lagrange
-cd lagrange
+```sh
+npm init -y
+npm install --save-exact lagrange-server@0.4.2
+./node_modules/.bin/lagrange service init amounts --framework hono
+cd amounts
 npm install
+npm run generate
 ```
 
-> [!NOTE]
-> The repository includes a self-contained test demo (`npm run demo:account-summary`)
-> which starts and stops its own in-process ephemeral node. While useful for automated
-> checks, that in-process demo terminates upon completion. For developing and testing
-> your own services, you will run a persistent node as shown below.
+Open `lagrange.service.js`. Its Hono route, `POST /amounts/summary`, reads the
+account ID and calls `await c.env.lagrange.call(summarizeAmounts, {accountId})`.
+The operation selects account activity, totals the cents in a local row batch
+and emits a count and sum. Its reducer combines contributions for the account.
+For a sum alone, a grouped SQL query is also a good fit.
 
----
+Generation prints `"handlers":["fetch"]`, `"operations":["summarizeAmounts"]`
+and two binding names, `amounts--request--fetch` and
+`amounts--call--summarize-amounts`. These connect the HTTP entry and the
+distributed operation to their deployment records. You edit
+`lagrange.service.js`. The compiler writes `generated-entry.js` and
+`runtime-types.d.ts` at the project root and records under
+`.lagrange/deployment/`. The generated project's `./src/handler.js` and bundled test in this release
+exercise a separate helper. Editing that file has no effect on the Hono route.
 
-## 1. Start a Persistent Disposable Node
+## See what the reducer returns
 
-Configure the environment for your local development node. Lagrange exposes three
-primary network surfaces:
-- **REST / HTTP Ingress**: `REST_API_PORT=8080` (health probes and service endpoints)
-- **Admin WebSocket**: `ADMIN_WS_PORT=8081` (operator stream and cluster diagnostics)
-- **Transport WebSocket**: `TRANSPORT_WS_PORT=8082` (inter-node cluster transport)
-- **PostgreSQL Wire Protocol**: `PGPORT=5432` on `PGHOST=127.0.0.1`
+Run the generated reducer with the contributions from two example batches.
 
-Export the credential and network configuration in your terminal session:
-
-```bash
-export PGHOST=127.0.0.1
-export PGPORT=5432
-export PGUSER=postgres
-export PGPASSWORD=lagrange-dev-password
-export REST_API_PORT=8080
-export ADMIN_WS_PORT=8081
-export TRANSPORT_WS_PORT=8082
-export DATA_DIR=/tmp/lagrange-first-hour
-# Required: the machine the node runs on (replica placement spreads across hosts).
-export NODE_HOST_ID="$(hostname)"
+```sh
+node --input-type=module <<'JS'
+import {operations} from './lagrange.service.js';
+const partials = [
+  ['101', {count: 1, totalCents: 1500}],
+  ['101', {count: 1, totalCents: 2500}],
+];
+console.log(JSON.stringify(operations.summarizeAmounts.reduce(partials, {accountId: 101})));
+JS
 ```
-
-Create the disposable data directory and start the persistent node:
-
-```bash
-mkdir -p "$DATA_DIR"
-DATA_DIR="$DATA_DIR" npm start
-```
-
-Keep this process running in the background or in a dedicated terminal window.
-
-### Verify Node Readiness
-
-In another terminal, verify that the node has initialized and passed its readiness
-probes:
-
-```bash
-curl -fsS http://127.0.0.1:8080/livez
-curl -fsS http://127.0.0.1:8080/startupz
-curl -fsS http://127.0.0.1:8080/readyz
-```
-
-When `/readyz` responds with HTTP 200 `{"status":"ok"}`, the node's SQLite storage,
-consensus group, and PostgreSQL-wire listener are active and ready to accept traffic.
-
----
-
-## 2. Create and Seed the Fixture Table
-
-Lagrange stores user data in ordinary partitioned relational tables. Create an
-`account_activity` table and seed rows for two separate accounts (`account_id = 101`
-and `account_id = 202`) via public PostgreSQL wire.
-
-Using standard `psql` (or any PostgreSQL client):
-
-```bash
-psql -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d postgres <<'SQL'
-CREATE TABLE account_activity (
-  id INTEGER PRIMARY KEY,
-  account_id INTEGER,
-  amount_cents INTEGER
-);
-
-INSERT INTO account_activity (id, account_id, amount_cents) VALUES
-  (1, 101, 1500),
-  (2, 101, 2500),
-  (3, 202, 4200),
-  (4, 202, 1800);
-SQL
-```
-
-Alternatively, if `psql` is not installed on your host, execute the same statements
-using a one-line Node.js script:
-
-```bash
-node -e '
-const pg = require("pg");
-const client = new pg.Client();
-async function seed() {
-  await client.connect();
-  await client.query(`
-    CREATE TABLE account_activity (
-      id INTEGER PRIMARY KEY,
-      account_id INTEGER,
-      amount_cents INTEGER
-    );
-    INSERT INTO account_activity (id, account_id, amount_cents) VALUES
-      (1, 101, 1500),
-      (2, 101, 2500),
-      (3, 202, 4200),
-      (4, 202, 1800);
-  `);
-  await client.end();
-}
-seed().catch(console.error);
-'
-```
-
----
-
-## 3. Scaffold a New Service
-
-Use the CLI to generate a code-first service project:
-
-```bash
-npx lagrange service init my-service
-cd my-service
-```
-
-This generates a project structure separating developer-authored code from
-compiler-generated deployment artifacts:
-
-```text
-my-service/
-├── authoring/                 <- Vendored guest-safe authoring library
-├── lagrange.service.js        <- Editable: service declarations and operations
-├── package.json               <- Editable: project scripts and engines
-├── src/
-│   └── handler.js             <- Editable: endpoint business logic (host unit-testable)
-├── test/
-│   └── handler.test.js        <- Editable: unit tests with mocked collaborators
-└── .lagrange/                 <- Compiler-generated build outputs
-```
-
-### Developer-Editable Files
-
-- `lagrange.service.js`: Declares the service identity, HTTP endpoints (`http.post('/amounts/summary', ...)`),
-  and distributed data-local operations (`distributed({ statement: sql`...`, run, reduce })`).
-- `src/` directory (e.g. `handler.js`): Houses the request handling logic (`handleAmountSummary(request, {call, json}, operation)`).
-  This module has no WASM toolchain dependencies, making it fast and easy to test on the host.
-- `test/` directory: Contains unit tests validating handler logic using plain JavaScript mocks.
-
-Test the scaffolded handler on your host immediately:
-
-```bash
-npm test
-```
-
-### Compiler-Generated Files (`.lagrange/`)
-
-When compiled, Lagrange writes deterministic records under `.lagrange/`:
-- `.lagrange/entry.js`: Component entry point bridging WASI host imports to your service definition.
-- `.lagrange/runtime-types.d.ts`: Editor typings derived from your SQL queries and service contract.
-- `.lagrange/deployment/`: Deterministic deployment manifests (`manifest.json`), bindings (`bindings.json`),
-  and outbound call authorization policies (`access-policy.json`).
-- `.lagrange/component.wasm`: The compiled WebAssembly bytecode component.
-
-> [!IMPORTANT]
-> Never manually edit files inside `.lagrange/`. They are generated deterministically by the
-> compiler and will be overwritten during each build.
-
----
-
-## 4. Build, Publish, and Deploy
-
-Lagrange strictly enforces a clean three-phase deployment lifecycle:
-1. **Build**: Compiles source code into a verified WebAssembly component.
-2. **Publish**: Ingests and seals component bytes into the replicated `ArtifactPayloadStore`.
-3. **Deploy**: Installs and activates a registered immutable identity.
-
-### Step 4a: Build the Component
-
-Execute the build script:
-
-```bash
-npm run build
-```
-
-This runs `lagrange service generate . && lagrange service build .`, creating the compiled
-WASM component at `.lagrange/component.wasm`.
-
-### Step 4b: Publish into the Replicated Artifact Store
-
-Publish the built package into the cluster's replicated `ArtifactPayloadStore`:
-
-```bash
-npx lagrange service publish .
-```
-
-The CLI connects to the cluster, validates the component descriptor, streams the payload
-chunks, and verifies the final SHA-256 digest. Upon durable replication, the cluster
-returns a registered immutable package identity, for example:
-
-```text
-Published artifact package: pkg_01jbc45d6e7f8a9b0c1d2e3f4a
-Descriptor digest: sha256:d41d8cd98f00b204e9800998ecf8427e...
-```
-
-Save this `<package-id>` for deployment.
-
-### Step 4c: Deploy by Registered Immutable Identity
-
-Deploy the service to the cluster using its registered package ID and an idempotency key:
-
-```bash
-npx lagrange service deploy --package-id pkg_01jbc45d6e7f8a9b0c1d2e3f4a --idempotency-key deploy-key-v1
-```
-
-> [!TIP]
-> Notice that `deploy` does **not** read your local filesystem, source files, or `.lagrange/`
-> directory. It requires only cluster credentials, the registered package identity, and an
-> explicit idempotency key.
-
----
-
-## 5. Inspect Service Readiness
-
-Inspect achieved service readiness through the CLI:
-
-```bash
-npx lagrange service inspect .
-```
-
-Or query the service catalog directly through SQL:
-
-```sql
-SHOW SERVICE $1;
-```
-
-Expected output separates desired intent (`desired_state`), durable rollout
-progress (`rollout_state`), and achieved invocable readiness
-(`readiness_state` / `readiness_reason`). Until the service's Cells are active
-and converged, `inspect` reports `"ready": false` and `SHOW SERVICE` reports
-`readiness_state = not_ready`. Once activated and converged:
-
-```text
- service_name | desired_state | rollout_state | readiness_state | readiness_reason | revision_id
---------------+---------------+---------------+-----------------+------------------+-------------
- my-service   | active        | converged     | ready           | ready            | rev_01...
-```
-
----
-
-## 6. Invoke Over Authenticated JSON HTTP
-
-Lagrange routes inbound HTTP traffic to the active service revision. Invoke the
-`/amounts/summary` endpoint over authenticated JSON HTTP for both test accounts.
-
-### Query Account 101
-
-```bash
-curl -fsS -u postgres:lagrange-dev-password \
-  -H 'content-type: application/json' \
-  -d '{"accountId": 101}' \
-  http://127.0.0.1:8080/amounts/summary
-```
-
-Expected output (Account 101 has two transactions: 1500 + 2500 cents):
 
 ```json
-{
-  "accountId": 101,
-  "contributingShards": 1,
-  "totalCents": 4000,
-  "transactions": 2
+{"accountId":101,"contributingShards":2,"totalCents":4000,"transactions":2}
+```
+
+Here you supplied the two contributions yourself. In a deployed service the
+runtime selects the partitions, runs the operation there and delivers the
+complete contributions to the reducer.
+
+## Test two accounts and an invalid request
+
+Save the following as `./test/policy.test.js` in your generated project. The first test passes sample
+payment rows to the same partition function and reducer you will compile.
+The second sends a standard Fetch request to the actual Hono route. A negative
+account ID must return HTTP 400 before the handler asks for a distributed call.
+Neither test opens a network listener.
+
+```js
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import service, {operations} from '../lagrange.service.js';
+
+const batches = [
+  [{id: 1, account_id: 101, amount_cents: 1500},
+   {id: 2, account_id: 202, amount_cents: 4200}],
+  [{id: 3, account_id: 101, amount_cents: 2500},
+   {id: 4, account_id: 202, amount_cents: 1800}],
+];
+
+test('two accounts have different totals', () => {
+  const operation = operations.summarizeAmounts;
+  for (const [accountId, totalCents] of [[101, 4000], [202, 6000]]) {
+    const args = {accountId};
+    const partials = [];
+    for (const rows of batches) {
+      operation.run(rows, args, {emit: (key, value) => partials.push([key, value])});
+    }
+    const result = operation.reduce(partials, args);
+    assert.equal(result.totalCents, totalCents);
+    assert.equal(result.transactions, 2);
+    assert.equal(result.contributingShards, 2);
+  }
+});
+
+test('invalid input stops in the Hono route', async () => {
+  const request = new Request('http://localhost/amounts/summary', {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify({accountId: -1}),
+  });
+  const response = await service.fetch(request);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), {error: 'invalid_account_id'});
+});
+```
+
+From inside `amounts`, run the tests and compile the component.
+
+```sh
+node --test test/policy.test.js
+../node_modules/.bin/lagrange service build "$PWD"
+```
+
+Both tests should pass. The build prints a JSON object with the component
+path and artifact digest. Use the absolute project directory with this
+release. Its generated build script passes `.` and the bundler rejects that
+relative working directory. Keep the first digest for the next step.
+
+## Change the review policy and rebuild
+
+In the reducer in `lagrange.service.js`, add the following property to the
+object returned with `accountId` and `totalCents`:
+
+```js
+needsReview: totalCents >= 5000,
+```
+
+Add `assert.equal(result.needsReview, accountId === 202)` after the total
+assertion in your test. Account 101 totals 4,000 cents. Account 202 totals
+6,000 cents and now needs review.
+
+The generated service also accepts a missing or null account ID for an
+all-account query. To make this an account-only endpoint, replace the block
+from `const rawAccountId` up to the call to `c.env.lagrange.call` with:
+
+```js
+const accountId = body.accountId;
+if (!Number.isSafeInteger(accountId) || accountId < 0) {
+  return c.json({error: 'invalid_account_id'}, 400);
 }
 ```
 
-### Query Account 202
+Change the test request body to `JSON.stringify({})` to exercise this refusal.
+Run the tests and rebuild from the edited source.
 
-```bash
-curl -fsS -u postgres:lagrange-dev-password \
-  -H 'content-type: application/json' \
-  -d '{"accountId": 202}' \
-  http://127.0.0.1:8080/amounts/summary
+```sh
+node --test test/policy.test.js
+npm run generate
+../node_modules/.bin/lagrange service build "$PWD"
 ```
 
-Expected output (Account 202 has two transactions: 4200 + 1800 cents):
+Both tests should pass. The route and operation names stay the same. The assertions show which account now needs review. Keep the new component
+and its artifact digest together for publication.
 
-```json
-{
-  "accountId": 202,
-  "contributingShards": 1,
-  "totalCents": 6000,
-  "transactions": 2
-}
-```
+## Deploy and invoke
 
-Observe that the service filters partition rows directly on the storage host, emits numeric
-partials, and combines them in the reducer before returning distinct, correctly filtered JSON
-responses.
+A clean installation of the published 0.4.2 npm package on Linux exits during
+node startup with `ORIGINAL_ALLOCATION_HOLD`. The diagnostic names a missing
+`package-lock.json` inside the installed package. The node exits before it can
+serve SQL, publish the component or receive an HTTP request. A successful
+compile therefore reaches the end of the verified installed exercise.
 
----
+A separate one-node run from the v0.4.2 **source checkout** reached
+`"ready":true`. PostgreSQL wire initially refused connections. After the
+operator configured the `sys-postgres-wire` listener, a client created
+`account_activity` and inserted and read back four payments. The installed
+CLI then ran `lagrange service publish` and the server rejected the lifecycle
+query with SQLSTATE `08P01`. No publish receipt was issued. Deployment and
+HTTP invocation require that receipt.
 
-## 7. Update the Service Behind the Same Stable Endpoint
+For a service evaluation, configure the server's
+`PGWIRE_AUTH_DATABASE`, `PGWIRE_AUTH_USER` and `PGWIRE_AUTH_PASSWORD` for the
+disposable fixture. A client in a second terminal needs matching
+`PGDATABASE`, `PGUSER` and `PGPASSWORD`, plus `PGHOST` and `PGPORT` for the
+actual listener. Review the [security boundaries](../security.md) before
+running a node.
 
-To change business logic, update your code, rebuild, publish the new revision, and deploy
-it. The public HTTP route `/amounts/summary` remains completely stable.
+The lifecycle after successful publication takes
+`.lagrange/publish-receipt.json` as a positional argument to
+`lagrange service deploy`, with a distinct idempotency key for each revision.
+Inspect service readiness before sending an authenticated request to
+`POST /amounts/summary`. To verify the changed policy on a running service,
+invoke the same URL with each account and check the returned total and review
+flag. That part of the installed walkthrough still needs execution evidence.
 
-### Modify the Rule
-
-Open your handler file (`src/` directory, e.g. `handler.js`) and enrich the response object with a
-currency indicator and formatted amount:
-
-```javascript
-export function handleAmountSummary(request, {call, json}, operation) {
-  const rawBody = typeof request.body === 'string' && request.body ?
-    request.body : (request.body ? JSON.stringify(request.body) : '{}');
-  const body = JSON.parse(rawBody);
-  const summary = call(operation, {accountId: body.accountId ?? null});
-
-  return json({
-    ...summary,
-    currency: 'USD',
-    formattedTotal: `$${(summary.totalCents / 100).toFixed(2)}`,
-  }, 200);
-}
-```
-
-Verify your unit test passes:
-
-```bash
-npm test
-```
-
-### Rebuild and Publish New Revision
-
-Compile the updated component:
-
-```bash
-npm run build
-```
-
-Publish the new component to obtain a new package ID:
-
-```bash
-npx lagrange service publish .
-```
-
-Output:
-
-```text
-Published artifact package: pkg_02kcd56e7f8a9b0c1d2e3f4b
-```
-
-### Deploy to the Stable Endpoint
-
-Deploy the new revision using a new idempotency key:
-
-```bash
-npx lagrange service deploy --package-id pkg_02kcd56e7f8a9b0c1d2e3f4b --idempotency-key deploy-key-v2
-```
-
-The cluster transitions the `/amounts/summary` endpoint to the new revision without downtime.
-In-flight requests complete against the prior revision, and subsequent requests immediately
-reach the new revision.
-
-### Re-Invoke the Stable Endpoint
-
-Invoke the exact same endpoint URL again:
-
-```bash
-curl -fsS -u postgres:lagrange-dev-password \
-  -H 'content-type: application/json' \
-  -d '{"accountId": 101}' \
-  http://127.0.0.1:8080/amounts/summary
-```
-
-Updated response:
-
-```json
-{
-  "accountId": 101,
-  "contributingShards": 1,
-  "totalCents": 4000,
-  "transactions": 2,
-  "currency": "USD",
-  "formattedTotal": "$40.00"
-}
-```
-
----
-
-## 8. Inspect Diagnostics and Reset State
-
-### Diagnostics and Error Inspection
-
-If a service deployment or invocation encounters an issue:
-- **Inspect Service Errors**: Run `SHOW SERVICE 'my-service'` to inspect the `latest_failure_id`
-  and rollout details.
-- **Admin Diagnostics Stream**: Connect to `ws://127.0.0.1:8081/api/admin/stream` to receive
-  real-time node events, CDC notifications, and dispatch logs.
-- **Node Probes**: Check `http://127.0.0.1:8080/readyz` to ensure cluster health and quorum availability.
-
-### Clean Repeatable Reset
-
-When testing is complete, cleanly stop the persistent node and remove its disposable data:
-
-```bash
-# 1. Stop the node process
-kill $NODE_PID   # or press Ctrl+C in the terminal running npm start
-
-# 2. Remove the disposable directory to ensure a clean slate for future runs
-rm -rf "$DATA_DIR"
-```
-
-Because the entire cluster state (SQLite partitions, Raft consensus logs, and artifact store)
-lives inside `$DATA_DIR`, deleting this directory completely resets the node to a clean state.
-
----
-
-## 9. Remote Client Deployment Pattern
-
-In real production environments, build systems and production clusters run on distinct
-machines. Lagrange's architecture explicitly decouples the build environment from the
-cluster hosts:
-
-```mermaid
-%%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%
-flowchart LR
-  subgraph BUILD["Build Client / CI"]
-    SRC["Source Code<br/>lagrange.service.js"] --> BLD["npm run build"]
-    BLD --> WASM[".lagrange/component.wasm"]
-    WASM --> PUB["lagrange service publish ."]
-  end
-
-  subgraph STORE["Lagrange Cluster"]
-    APS["Replicated<br/>ArtifactPayloadStore"]
-    META["Service Catalog<br/>SHOW SERVICE"]
-  end
-
-  subgraph DEPLOY["Operator / Deployment Runner"]
-    DEP["lagrange service deploy<br/>--package-id &lt;id&gt;"]
-  end
-
-  PUB -- "authenticated upload" --> APS
-  APS -- "returns &lt;package-id&gt;" --> PUB
-  DEP -- "identity-only deploy" --> META
-  META -- "activates bytecode" --> APS
-
-  classDef build fill:#dbeafe,stroke:#1e40af,color:#0b2545
-  classDef store fill:#dcfce7,stroke:#166534,color:#052e16
-  classDef deploy fill:#fef3c7,stroke:#b45309,color:#451a03
-```
-
-1. **Build Client (e.g. CI / GitHub Actions)**:
-   - Contains Node.js toolchains, dependencies, and source files.
-   - Runs `npm run build` and `npx lagrange service publish .`.
-   - The publisher uploads the component bytes to the cluster's `ArtifactPayloadStore` and outputs
-     an immutable `<package-id>`.
-   - The build client can immediately wipe its workspace or shut down.
-2. **Deploy Client (e.g. CD runner, Kubernetes job, or operator laptop)**:
-   - **Has no project files, source code, or shared filesystem.**
-   - Only requires connection credentials (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`) and the `<package-id>`.
-   - Runs `npx lagrange service deploy --package-id <package-id> --idempotency-key <key>`.
-3. **Cluster Activation**:
-   - Cluster nodes stream the verified, sealed bytecode directly from the replicated `ArtifactPayloadStore`.
-   - No local volume mounting, container registry dependencies, or shared NFS mounts are required.
-
-For a guide on deploying Lagrange to an existing Kubernetes cluster via Helm and running cloud benchmarks, see [Kubernetes Deployment and Cloud Benchmarks](../kubernetes-and-cloud-benchmarks.md).
-
----
-
-## Continue
-
-- [Kubernetes Deployment and Cloud Benchmarks](../kubernetes-and-cloud-benchmarks.md)
-- [JavaScript Service Reference](../reference/javascript-service-reference.md)
-- [The Lagrange Native Programming Model](../native-programming-model.md)
-- [Execution Semantics](../execution-semantics.md)
-- [Evaluating Lagrange](../evaluate.md)
-- [Migration and Adoption](../migration.md)
-- [Architecture Index](../../architecture/INDEX.md)
+This exercise created files under the evaluation directory and started no
+persistent process. After leaving the directory, you can discard it, including
+the generated component, installed dependencies and test data. For more about
+what the application can express, see the [JavaScript service
+reference](../reference/javascript-service-reference.md) and the [account
+summary source example](../../examples/call-binding-account-summary/README.md).

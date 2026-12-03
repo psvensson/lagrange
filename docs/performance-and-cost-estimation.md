@@ -223,18 +223,12 @@ product-wide promise.
 
 ## Evidence status
 
-The current repository contains:
-
-- a single-node, two-partition code-first WASM functional proof;
-- multi-node integration tests for host-local row reads and bounded shard
-  dispatch; and
-- a multi-process MovieLens comparison whose service phase runs a code-first
-  WASI call Binding across a local three-node cluster.
-
-It does not yet contain a multi-node, public code-first WASM benchmark
-compared against a controlled conventional deployment. Treat performance
-numbers outside these repository fixtures as workload hypotheses until that
-exists.
+The [account-summary example](../examples/call-binding-account-summary/README.md)
+explains partition-local processing and how it counts contributions. The
+[MovieLens workload](../examples/service-data-affinity/README.md) shows why a
+ranking must be checked against a full SQL answer before its transfer or
+execution costs are compared. For measured profiles, topology, results and
+admission status, use the [benchmark evidence](benchmarks/README.md).
 
 ## Continue
 

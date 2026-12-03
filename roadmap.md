@@ -5,12 +5,9 @@ documentClass: planning
 
 # Lagrange Roadmap
 
-Lagrange is one product: a distributed runtime for data-intensive services,
-backed by partitioned and replicated SQL storage. Its AGPL runtime remains
-complete for supported regional placement, latency groups, security, recovery
-and efficient operation. Enterprise adds organization-wide operating services,
-governance, identity/billing integrations and continuing evidence without an
-alternative placement or service lifecycle.
+Lagrange is a distributed runtime for data-intensive services, with partitioned
+and replicated SQL storage. This roadmap describes the intended scope of its
+AGPL runtime and proposed enterprise operating services.
 
 Lagrange Images and Lagrange Object Environment are optional development
 companions, never prerequisites for any Lagrange Enterprise operation.
@@ -26,16 +23,14 @@ they add. Independent bounded implementation may proceed concurrently when its
 consumed contracts are defined. One writer owns each changing interaction;
 dependent changes integrate in order and publication follows one release train.
 
-The published baseline is **0.4.0 (experimental alpha)**. Publication does not
-complete every obligation previously allocated to the 0.4 milestone.
-**0.4.1 is the next bounded correctness and claim-repair release**; **0.5 owns
-the remaining Queryable Core, practical service, developer-journey and measured
-comparison obligations, together with standard HTTP authoring and pilot
-qualification**. Existing acceptance owners and applicable evidence carry
-forward. Version targets express scope and priority, not shipping dates or
-claims of current support.
-Use [Current Capabilities And Limitations](docs/current-capabilities-and-limitations.md)
-for availability and [CHANGELOG.md](CHANGELOG.md) for released changes.
+The latest published experimental alpha is
+[0.4.2](https://github.com/psvensson/lagrange/releases/tag/v0.4.2).
+The 0.4.1 release included bounded correctness repairs, and 0.4.2 repaired
+startup of the packaged single executable. The remaining Queryable Core,
+service, developer-journey, comparison and pilot qualifications belong to 0.5.
+For available behavior and exact release changes, see
+[Current capabilities](docs/current-capabilities-and-limitations.md) and
+the [changelog](CHANGELOG.md).
 
 ## Release sequence
 
@@ -43,6 +38,7 @@ for availability and [CHANGELOG.md](CHANGELOG.md) for released changes.
 | --- | --- | --- |
 | 0.4.0 | Published implementation baseline | Released alpha implementation; outstanding feature and comparison acceptance remains explicit. |
 | 0.4.1 | Bounded correctness, operation integrity and claim repairs | Complete admitted generic results or refuse them explicitly, enforce byte bounds, preserve end-to-end operation contracts for reliable three-node formation and user-table routability, repair stale checks and align published claims with measured support. |
+| 0.4.2 | Released packaging repair | Fix worker path resolution when booting the single executable. |
 | 0.5 | Standard HTTP services and pilot-ready operation | Hono/Fetch authoring, remaining query and practical-service journeys, reproducible measured comparisons, working latency groups with topology-scoped locality diagnostics, and a secure, recoverable pilot envelope (not yet named cross-region qualification). |
 | 0.6 | Native OCI Call Cells | Real managed native services execute functions at the data through the same service model. |
 | 0.7 | Transport independence and NATS | Complete NATS-only cluster operation and effective Raft timing profiles follow a measured transport baseline. |
@@ -58,13 +54,6 @@ Major product capabilities require a tangible, credible journey through their
 ordinary public entrypoint and real production composition. Existing applicable
 evidence is reused; a bounded repair can complete while a wider feature remains
 open with a named owner. Publication alone does not complete a feature.
-
-The 12 November review keeps 0.4.1 first. Its next decision consumes the frozen
-candidate, actual formation result and remaining material findings; an elapsed
-calendar horizon cannot establish readiness. Use observed repair, review and
-integration throughput to set the 0.5 window after that evidence is available.
-Independent bounded research and implementation can advance when their consumed
-contracts are defined, without assigning two writers to one changing interaction.
 
 ## Released - 0.1 Internal coherence
 
@@ -103,14 +92,14 @@ certify the current milestone.
 
 ## Released - 0.4.0 Implementation baseline
 
-[0.4.0](https://github.com/psvensson/lagrange/releases/tag/v0.4.0) is the published
-alpha baseline, including its JSON-object HTTP-body correction. Preserve the
+[0.4.0](https://github.com/psvensson/lagrange/releases/tag/v0.4.0) established an
+alpha implementation baseline, including its JSON-object HTTP-body correction. Preserve the
 delivered implementation and its applicable evidence. Release publication is
 separate from completing the broader practical-service and comparison promises.
 Those unfinished obligations, including inherited 0.3.1/0.3.2 work, retain their
 existing acceptance owners under the 0.4.1 and 0.5 allocations below.
 
-## Next - 0.4.1 Bounded correctness, operation integrity and claim repairs
+## Released - 0.4.1 Bounded correctness, operation integrity and claim repairs
 
 Repair current admitted behavior and enforce one coherent operation contract
 across authority, readiness, lifecycle, configuration, CDC propagation and
