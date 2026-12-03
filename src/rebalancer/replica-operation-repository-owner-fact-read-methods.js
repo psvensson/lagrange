@@ -12,6 +12,9 @@ import {
   ownerFactRows,
   readOwnerFact,
 } from '../control-plane/control-plane-owner-fact-read.js';
+import {
+  resolveControlPlaneQueryTimeoutMs,
+} from '../control-plane/timeout-budget.js';
 
 const NO_REPLICA_OPERATIONS_POSITION = Object.freeze({
   partitionId: INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.REPLICA_OPERATIONS],
@@ -57,11 +60,16 @@ function assignReplicaOperationOwnerFactReadMethods(Repository) {
       readQueryOptions,
       executionOptions = null,
     ) {
+      const timeoutMs = resolveControlPlaneQueryTimeoutMs({
+        requestedTimeoutMs: readQueryOptions.timeoutMs,
+        timeoutBudget: executionOptions?.timeoutBudget,
+        now: this.timeSource ? () => this.timeSource.now() : undefined,
+      });
       const answer = await this.readOwnerFact({
         sql,
         params,
         floor: NO_REPLICA_OPERATIONS_POSITION,
-        deadline: {timeoutMs: readQueryOptions.timeoutMs},
+        deadline: {timeoutMs},
         routingReadinessDimension: readQueryOptions.routingReadinessDimension,
       }, executionOptions);
       if (answer.state === OWNER_FACT_STATE.READY) {
@@ -76,6 +84,8 @@ function assignReplicaOperationOwnerFactReadMethods(Repository) {
         success: false,
         error: answer.reason,
         errorCode: answer.reason,
+        failureCode: answer.reason,
+        deferRetry: true,
         retryable: true,
         retryAfterMs: answer.retryAfterMs ?? null,
       };

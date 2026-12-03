@@ -298,46 +298,51 @@ async function publishLedgerRoute(cache) {
 // An owner read is served by its table's leader: replica_operations carries the
 // witness built from LEDGER_LEADER, and services carries the services-p1 leader
 // witness.
+const POLICY_WITNESS_PARTITIONS = Object.freeze({
+  [TABLES.SERVICES]: 'services-p1',
+  [TABLES.STORAGE_RESERVATIONS]: 'storage_reservations-p1',
+});
+
+function buildLedgerLeaderWitness(query) {
+  const baseWitness = PARTITION_SERVICE_REMOTE_QUERY_METHODS
+    .buildRemoteReadAuthorityWitness.call(LEDGER_LEADER, false);
+  if (!query?.ownerFactFloor || baseWitness?.role !== 'leader') {
+    return baseWitness;
+  }
+  return Object.freeze({
+    ...baseWitness,
+    currentTermApplied: true,
+    electionLogApplied: true,
+    leaderRead: Object.freeze({
+      kind: 'owner_fact',
+      floor: Object.freeze({...query.ownerFactFloor}),
+    }),
+  });
+}
+
 function servedByLedgerLeader(tableName, result, query) {
   if (result?.success !== true ||
       query?.authoritativeReadMode !== READ_MODE.OWNER_RPC_REQUIRED) {
     return result;
   }
-  if (tableName === TABLES.SERVICES) {
-    return {
-      ...result,
-      rowSetComplete: true,
-      readAuthorityWitness: buildMockPolicyAuthorityWitness('services-p1'),
-    };
-  }
-  if (tableName === TABLES.STORAGE_RESERVATIONS) {
+  const policyPartitionId = POLICY_WITNESS_PARTITIONS[tableName];
+  if (policyPartitionId) {
     return {
       ...result,
       rowSetComplete: true,
       readAuthorityWitness: buildMockPolicyAuthorityWitness(
-        'storage_reservations-p1',
+        policyPartitionId,
+        query?.ownerFactFloor ?? null,
       ),
     };
   }
   if (tableName !== TABLES.REPLICA_OPERATIONS) {
     return result;
   }
-  const baseWitness = PARTITION_SERVICE_REMOTE_QUERY_METHODS
-    .buildRemoteReadAuthorityWitness.call(LEDGER_LEADER, false);
   return {
     ...result,
     rowSetComplete: true,
-    readAuthorityWitness: query?.ownerFactFloor ?
-      Object.freeze({
-        ...baseWitness,
-        currentTermApplied: true,
-        electionLogApplied: true,
-        leaderRead: Object.freeze({
-          kind: 'owner_fact',
-          floor: Object.freeze({...query.ownerFactFloor}),
-        }),
-      }) :
-      baseWitness,
+    readAuthorityWitness: buildLedgerLeaderWitness(query),
   };
 }
 

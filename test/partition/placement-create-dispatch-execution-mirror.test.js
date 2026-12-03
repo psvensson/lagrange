@@ -101,14 +101,33 @@ async function withPlacementExecution(measure, {duringCreate, ledgerRoute} = {})
     // With a declared ledger route, a read carries the witness of the ledger
     // replica that actually served it (the leader unless a witness redirects).
     const served = {replica: leader};
-    const servedBy = () => ledgerRoute === undefined ? {} :
-      {readAuthorityWitness: served.replica.buildRemoteReadAuthorityWitness(false)};
+    const servedBy = (queryOptions) => {
+      if (ledgerRoute === undefined) return {};
+      const witness = served.replica.buildRemoteReadAuthorityWitness(false);
+      if (!queryOptions?.ownerFactFloor || witness?.role !== 'leader') {
+        return {readAuthorityWitness: witness};
+      }
+      return {
+        readAuthorityWitness: Object.freeze({
+          ...witness,
+          leaderRead: Object.freeze({
+            kind: 'owner_fact',
+            floor: Object.freeze({...queryOptions.ownerFactFloor}),
+          }),
+        }),
+      };
+    };
     const reservations = createCoordinatorSqlStore(createMockCache());
-    const sqlQueryEngine = {async executeQuery(sql, params = []) {
+    const sqlQueryEngine = {async executeQuery(sql, params = [], queryOptions = {}) {
       if (!/\breplica_operations\b/u.test(sql)) return reservations.execute(sql, params);
       const statement = served.replica.db.prepare(sql);
       assert.equal(statement.reader, true, 'only committed apply writes this operation ledger');
-      return {success: true, rowSetComplete: true, rows: statement.all(...params), ...servedBy()};
+      return {
+        success: true,
+        rowSetComplete: true,
+        rows: statement.all(...params),
+        ...servedBy(queryOptions),
+      };
     }};
     const gateway = createMockControlPlaneSystemTableGateway(sqlQueryEngine);
     let nextMutation = 0;

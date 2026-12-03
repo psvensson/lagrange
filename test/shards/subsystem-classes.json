@@ -28,7 +28,7 @@
   "censusSize": 2934,
   "digest": "fnv1a32-5e6727ce",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4be2b1b9",
+  "observationDigest": "fnv1a32-4f856ab6",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -6760,8 +6760,7 @@
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/storage-capacity-accounting-service.js",
-        "test/rebalancer/committed-membership-fixture.js",
-        "test/rebalancer/test-helpers.js"
+        "test/rebalancer/committed-membership-fixture.js"
       ]
     },
     "test/control-plane/readiness-time-source-seam.test.js": {
@@ -16181,14 +16180,20 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",
@@ -16196,6 +16201,7 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
+        "src/rebalancer/failed-create-cleanup-token.js",
         "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"

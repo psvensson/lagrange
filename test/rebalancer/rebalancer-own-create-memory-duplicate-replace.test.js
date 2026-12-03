@@ -10,8 +10,10 @@ import {
   buildSuccessorReplaceIntentIdentity,
 } from '../../src/rebalancer/rebalance-replace-intent-identity.js';
 import {
+  buildMockPolicyAuthorityWitness,
   createCoordinatorSqlStore,
   createTestCoordinator,
+  withAuthoritativeReadDefaults,
 } from './test-helpers.js';
 import {engineCommittedWriteAnswer} from '../test-helpers/committed-write-answer.js';
 
@@ -54,8 +56,8 @@ function createSharedOperationGateway() {
       insertSystemTableRow: async () => ({success: true}),
       updateSystemTableRow: async () => ({success: true}),
     },
-    readAuthoritativeRows: async (tableName, sql, params) =>
-      read(tableName, sql, params),
+    readAuthoritativeRows: async (tableName, sql, params, options) =>
+      withAuthoritativeReadDefaults(tableName, read(tableName, sql, params), options),
     readRows: async (tableName, sql, params) => read(tableName, sql, params),
     executeQuery: async (sql, params) => read(null, sql, params),
     async submitMutation(mutation) {
@@ -329,6 +331,18 @@ test('collision visibility loss defers only the colliding move identity', async 
     'collision visibility loss does not blanket-block unrelated healing');
 });
 
+function buildCommittedCreationWitness(partitionId, executionOptions) {
+  return Object.freeze({
+    ...buildMockPolicyAuthorityWitness(
+      partitionId,
+      executionOptions?.ownerFactFloor ?? null,
+    ),
+    servingNodeId: 'creator-sqlite',
+    leaderNodeId: 'creator-sqlite',
+    observedAtMs: Date.now(),
+  });
+}
+
 function createCommittedCreationFixture(t, {hideCensus = false} = {}) {
   const cache = new SystemTableCache();
   const ledger = createCoordinatorSqlStore(cache);
@@ -347,18 +361,16 @@ function createCommittedCreationFixture(t, {hideCensus = false} = {}) {
         result;
     },
     queryExecutor: {
-      async executeOnPartition(partitionId, sql, params) {
+      async executeOnPartition(
+        partitionId, sql, params, _txn, _leader, _budget, executionOptions,
+      ) {
         const raw = ledger.execute(sql, params);
         const result = raw.success ? {
           ...raw,
-          readAuthorityWitness: Object.freeze({
-            state: 'observed',
+          readAuthorityWitness: buildCommittedCreationWitness(
             partitionId,
-            role: 'leader',
-            servingNodeId: 'creator-sqlite',
-            servingReplicaId: `${partitionId}-r1`,
-            observedAtMs: Date.now(),
-          }),
+            executionOptions,
+          ),
         } : raw;
         if (partitionId !== LEDGER_PARTITION_ID) return result;
         const isPoint = sql.includes('WHERE operation_id = ?');

@@ -500,8 +500,8 @@ describe('WP-F: RUNTIME_SERVICE, PARTITION & FOUND production routing via PLACEM
         const repo = coordinator.repository;
         const read = repo.executeReplicaOperationsRead.bind(repo);
         let readable = false;
-        repo.executeReplicaOperationsRead = async (sql, params) =>
-          readable ? read(sql, params) : {success: false, retryAfterMs: 20};
+        repo.executeReplicaOperationsRead = async (sql, params, readOptions) =>
+          readable ? read(sql, params, readOptions) : {success: false, retryAfterMs: 20};
         const original = {
           type: OperationType.ADD,
           partitionId: USER_PARTITION_ID,

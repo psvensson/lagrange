@@ -14,6 +14,13 @@ import {test} from '../../src/test-helpers/tap.js';
 import {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
 } from '../../src/control-plane/control-plane-system-table-gateway.js';
+import {
+  OWNER_FACT_UNAVAILABLE_REASON,
+} from '../../src/control-plane/control-plane-owner-fact-read.js';
+import {
+  isRetryableControlPlaneError,
+} from '../../src/control-plane/control-plane-error-classification.js';
+import {createTimeoutBudget} from '../../src/control-plane/timeout-budget.js';
 import {RebalanceCoordinator} from '../../src/rebalancer/rebalance-coordinator.js';
 import {WORKFLOW_STEP} from '../../src/constants/index.js';
 import {OperationType, ReplicaStatus} from '../../src/rebalancer/replica-status.js';
@@ -25,6 +32,7 @@ import {
 } from '../../src/rebalancer/operation-workflow-owner-shared.js';
 const {OPERATION_WORKFLOW_OWNER_REASON} = OPERATION_WORKFLOW_OWNER_SHARED;
 import {
+  buildMockPolicyAuthorityWitness,
   createMockControlPlaneReadinessService,
   createMockTransactionCoordinator,
 } from './test-helpers.js';
@@ -605,25 +613,74 @@ test('native placement founding, hold release, and exact creation observation re
       }, 'observeExactCreationOperation passes OWNER_RPC_REQUIRED + ownerFact: true');
 
       // Real repository owner-fact path refuses an unverified empty read instead
-      // of treating it as confirmed absence, and succeeds with a valid witness.
+      // of treating it as confirmed absence, clamps deadline to timeoutBudget,
+      // and succeeds with a valid echoing leader witness.
       const originalExec = coordinator.repository.executeReplicaOperationsRead
         .bind(coordinator.repository);
       let witnessedReadOptions = null;
+      let nextReadResult = () => ({success: true, rows: [], rowSetComplete: true});
       coordinator.repository.executeReplicaOperationsRead = async (sql, params, opts) => {
         witnessedReadOptions = opts;
-        return {success: true, rows: [], rowSetComplete: true};
+        return nextReadResult(opts);
       };
       try {
+        const tightBudget = createTimeoutBudget({
+          configuredBudgetMs: 250,
+          now: () => coordinator.repository.timeSource.now(),
+        });
         const unverified = await coordinator.repository.executeReplicaOperationsOwnerFactRead(
           'SELECT * FROM replica_operations WHERE operation_id = ?',
           ['op-unverified'],
           {timeoutMs: 5000, routingReadinessDimension: 'controlPlaneRecoveryEligible'},
+          {timeoutBudget: tightBudget},
         );
         t.equal(unverified.success, false,
           'executeReplicaOperationsOwnerFactRead refuses empty rows lacking a leader witness');
+        t.equal(unverified.failureCode, OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER);
+        t.equal(unverified.deferRetry, true);
+        t.equal(isRetryableControlPlaneError(unverified), true,
+          'owner-fact unavailability is classified retryable by control-plane error classifier');
         t.equal(unverified.retryable, true);
-        t.ok(witnessedReadOptions?.ownerFactFloor,
+        t.same(witnessedReadOptions?.ownerFactFloor,
+          {partitionId: 'replica_operations-p1', index: 0, term: 0},
           'executeReplicaOperationsOwnerFactRead forwards canonical ownerFactFloor');
+        t.ok(witnessedReadOptions?.timeoutMs <= 250,
+          'executeReplicaOperationsOwnerFactRead clamps deadline to enclosing timeoutBudget');
+
+        nextReadResult = (opts) => ({
+          success: true,
+          rows: [],
+          rowSetComplete: false,
+          readAuthorityWitness: buildMockPolicyAuthorityWitness(
+            'replica_operations-p1',
+            opts.ownerFactFloor,
+          ),
+        });
+        const incomplete = await coordinator.repository.executeReplicaOperationsOwnerFactRead(
+          'SELECT * FROM replica_operations WHERE operation_id = ?',
+          ['op-incomplete'],
+          {timeoutMs: 5000, routingReadinessDimension: 'controlPlaneRecoveryEligible'},
+        );
+        t.equal(incomplete.success, false, 'refuses incomplete row set');
+        t.equal(incomplete.failureCode, OWNER_FACT_UNAVAILABLE_REASON.INCOMPLETE_ROW_SET);
+
+        nextReadResult = (opts) => ({
+          success: true,
+          rows: [],
+          rowSetComplete: true,
+          readAuthorityWitness: buildMockPolicyAuthorityWitness(
+            'replica_operations-p1',
+            opts.ownerFactFloor,
+          ),
+        });
+        const confirmedAbsent = await coordinator.repository.executeReplicaOperationsOwnerFactRead(
+          'SELECT * FROM replica_operations WHERE operation_id = ?',
+          ['op-absent'],
+          {timeoutMs: 5000, routingReadinessDimension: 'controlPlaneRecoveryEligible'},
+        );
+        t.equal(confirmedAbsent.success, true, 'valid echoing leader witness confirms absence');
+        t.same(confirmedAbsent.rows, []);
+        t.equal(confirmedAbsent.rowSetComplete, true);
       } finally {
         coordinator.repository.executeReplicaOperationsRead = originalExec;
       }

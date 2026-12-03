@@ -631,6 +631,7 @@ function assignReplicaOperationRepositoryReadMethods(ReplicaOperationRepository,
         {
           authoritativeReadMode: readOptions.authoritativeReadMode,
           leaderMode: readOptions.leaderMode,
+          ownerFact: readOptions.ownerFact === true,
           allowPriorityRecoveryDeferredVisibility:
             readOptions.allowPriorityRecoveryDeferredVisibility === true,
           allowOwnerPersistedTransitionDeferredVisibility,

@@ -128,10 +128,22 @@ function createAuthoritativeLedgerRepository(leader) {
     },
   });
   return Object.assign(repository, {
-    async executeReplicaOperationsRead(sql, params) {
+    async executeReplicaOperationsRead(sql, params, readOptions = {}) {
+      const baseWitness = leader.buildRemoteReadAuthorityWitness(false);
+      const readAuthorityWitness = readOptions?.ownerFactFloor &&
+          baseWitness?.role === 'leader' ?
+        Object.freeze({
+          ...baseWitness,
+          leaderRead: Object.freeze({
+            kind: 'owner_fact',
+            floor: Object.freeze({...readOptions.ownerFactFloor}),
+          }),
+        }) :
+        baseWitness;
       return {
         success: true,
         rowSetComplete: true,
+        readAuthorityWitness,
         rows: leader.db.prepare(sql).all(...params),
       };
     },

@@ -29,7 +29,10 @@ import {CONTROL_PLANE_MUTATION_OPERATION} from
   '../../src/control-plane/control-plane-system-table-gateway.js';
 import {SYSTEM_TABLE_NAME} from
   '../../src/bootstrap/system-table-schema-shared-constants.js';
-import {createFixtureSystemMutationPort, withServicesLeaderWitness} from './test-helpers.js';
+import {
+  createFixtureSystemMutationPort,
+  withAuthoritativeReadDefaults,
+} from './test-helpers.js';
 import {WORKFLOW_STEP} from '../../src/constants/index.js';
 import {REBALANCER_SKIP_REASON} from '../../src/rebalancer/rebalancer-constants.js';
 import {DurableWorkflowCoordinator} from
@@ -259,8 +262,11 @@ function createCoordinator(overrides = {}) {
       {
         submitMutation: sqlQueryEngine.submitMutation,
         async readAuthoritativeRows(tableName, sql, params = [], options = {}) {
-          return withServicesLeaderWitness(tableName,
-            await sqlQueryEngine.executeQuery(sql, params, options));
+          return withAuthoritativeReadDefaults(
+            tableName,
+            await sqlQueryEngine.executeQuery(sql, params, options),
+            options,
+          );
         },
         async readRows(_tableName, sql, params = [], options = {}) {
           return sqlQueryEngine.executeQuery(sql, params, options);

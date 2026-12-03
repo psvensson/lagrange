@@ -20,6 +20,7 @@ import {
   createMockControlPlaneReadinessService,
   createMockControlPlaneSystemTableGateway,
   createMockTransactionCoordinator,
+  withAuthoritativeReadDefaults,
 } from './test-helpers.js';
 
 export const REMOTE_HANDOFF_TEST_INITIAL_NOW_MS = 1_000_000;
@@ -569,10 +570,9 @@ export function createRemoteHandoffCoordinator({
       async readRows(tableName, sql, params = []) {
         return authoritativeRead(tableName, sql, params);
       },
-      async readAuthoritativeRows(tableName, sql, params = []) {
+      async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
         const result = await authoritativeRead(tableName, sql, params);
-        return result?.success === true && Array.isArray(result.rows) ?
-          {...result, rowSetComplete: true} : result;
+        return withAuthoritativeReadDefaults(tableName, result, queryOptions);
       },
       async executeQuery(sql, params = []) {
         return executeQuery(sql, params);

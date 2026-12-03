@@ -27,6 +27,21 @@ import {
 import {
   PARTITION_WRITE_LEADERSHIP_REFUSAL,
 } from '../../src/partition/partition-service-constants.js';
+import {
+  ManagedSplitTopologyAdapter,
+} from '../../src/partition/managed-split-topology-adapter.js';
+import {
+  OWNER_FACT_UNAVAILABLE_REASON,
+} from '../../src/control-plane/control-plane-owner-fact-read.js';
+import {
+  CONTROL_PLANE_READINESS_DIMENSION,
+} from '../../src/control-plane/control-plane-readiness-constants.js';
+import {
+  isRetryableControlPlaneError,
+} from '../../src/control-plane/control-plane-error-classification.js';
+import {
+  buildMockPolicyAuthorityWitness,
+} from '../rebalancer/test-helpers.js';
 
 const FIXTURE_SIBLING_PARTITION_ID = 'users-p3';
 
@@ -513,3 +528,91 @@ test('insertPartitionMetadataAtomically carries sessionId into both child insert
     code: 'split_child_descriptor_owner_invalid',
   }), false);
 });
+
+test('ManagedSplitTopologyAdapter.readAuthoritativeChildPartitionRows enforces owner-fact contract',
+  async (t) => {
+    const calls = [];
+    let nextAnswer = null;
+    const stubEngine = {
+      getPartitionInfo: () => null,
+      getTableInfo: () => null,
+      parsePartitionTransition: () => null,
+      isLocalManagedSplitLeader: () => true,
+      resolveActivePartitionVersion: () => 1,
+      buildManagedSplitPlan: () => null,
+      resolveProvisionTargetNodeIds: () => [],
+      getRoutablePartitionServiceNodeIds: () => [],
+      captureManagedSplitTopologySnapshot: () => null,
+      calculateQuorumReplicaCount: () => 2,
+      createControlPlaneTimeoutBudget: () => ({}),
+      estimateSplitAdmissionBytes: () => 0,
+      waitForTablePartitionMetadata: async () => {},
+      probeInitialTablePartitionProvisioning: async () => ({}),
+      provisionInitialTablePartition: async () => ({}),
+      startSplitReplicationOnSourcePartition: async () => ({}),
+      maybeAwaitPartitionRoutingRepair: async () => false,
+      sleep: async () => {},
+      controlPlaneSystemTableGateway: {
+        async readAuthoritativeRows(tableName, sql, params, options) {
+          calls.push({tableName, sql, params, options});
+          return nextAnswer(options);
+        },
+      },
+    };
+    const adapter = new ManagedSplitTopologyAdapter({sqlQueryEngine: stubEngine});
+
+    // 1. Confirmed absence: READY with valid leader witness and rowSetComplete: true returns [].
+    nextAnswer = (opts) => ({
+      success: true,
+      rows: [],
+      rowSetComplete: true,
+      readAuthorityWitness: buildMockPolicyAuthorityWitness('partitions-p1', opts.ownerFactFloor),
+    });
+    const emptyRows = await adapter.readAuthoritativeChildPartitionRows(['p-left', 'p-right']);
+    t.same(emptyRows, [], 'confirmed empty owner-fact read returns []');
+    t.equal(calls.length, 1);
+    t.equal(calls[0].tableName, TABLES.PARTITIONS);
+    t.same(calls[0].options.ownerFactFloor, {partitionId: 'partitions-p1', index: 0, term: 0},
+      'forwards canonical partitions-p1 floor');
+    t.ok(Number.isSafeInteger(calls[0].options.timeoutMs) && calls[0].options.timeoutMs > 0,
+      'forwards canonical positive deadline');
+    t.equal(
+      calls[0].options.routingReadinessDimension,
+      CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+    );
+
+    // 2. Missing leader witness refuses as typed retryable unavailability (never confirmed absence).
+    nextAnswer = () => ({success: true, rows: [], rowSetComplete: true});
+    const noWitnessErr = await adapter.readAuthoritativeChildPartitionRows(['p-left'])
+      .then(() => null, (err) => err);
+    t.equal(noWitnessErr?.failureCode, OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER);
+    t.equal(noWitnessErr?.deferRetry, true);
+    t.equal(isRetryableControlPlaneError(noWitnessErr), true);
+
+    // 3. Incomplete row set refuses with INCOMPLETE_ROW_SET.
+    nextAnswer = (opts) => ({
+      success: true,
+      rows: [],
+      rowSetComplete: false,
+      readAuthorityWitness: buildMockPolicyAuthorityWitness('partitions-p1', opts.ownerFactFloor),
+    });
+    const incompleteErr = await adapter.readAuthoritativeChildPartitionRows(['p-left'])
+      .then(() => null, (err) => err);
+    t.equal(incompleteErr?.failureCode, OWNER_FACT_UNAVAILABLE_REASON.INCOMPLETE_ROW_SET);
+    t.equal(incompleteErr?.deferRetry, true);
+
+    // 4. Wrong floor echo refuses with ANSWER_FOR_ANOTHER_REQUEST.
+    nextAnswer = () => ({
+      success: true,
+      rows: [],
+      rowSetComplete: true,
+      readAuthorityWitness: buildMockPolicyAuthorityWitness(
+        'partitions-p1',
+        {partitionId: 'partitions-p1', index: 99, term: 1},
+      ),
+    });
+    const mismatchErr = await adapter.readAuthoritativeChildPartitionRows(['p-left'])
+      .then(() => null, (err) => err);
+    t.equal(mismatchErr?.failureCode, OWNER_FACT_UNAVAILABLE_REASON.ANSWER_FOR_ANOTHER_REQUEST);
+  },
+);

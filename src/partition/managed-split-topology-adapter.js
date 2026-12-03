@@ -13,6 +13,9 @@ import {
 import {
   readAuthoritativeControlPlaneRows,
 } from '../control-plane/control-plane-system-table-gateway.js';
+import {
+  resolveControlPlaneQueryTimeoutMs,
+} from '../control-plane/timeout-budget.js';
 
 const CHILD_PARTITION_READ_PLACEHOLDER = '?';
 const CHILD_PARTITION_READ_SEPARATOR = ', ';
@@ -21,8 +24,6 @@ const CHILD_PARTITION_READ_SQL_PREFIX =
 const CHILD_PARTITION_READ_SQL_SUFFIX = ')';
 const CHILD_PARTITION_READ_UNAVAILABLE =
   CONTROL_PLANE_FAILURE_REASON.AUTHORITATIVE_ROW_SOURCE_UNAVAILABLE;
-// ends-on: partitions-p1 leader owner-fact read answer
-const CHILD_PARTITION_READ_TIMEOUT_MS = 10000;
 const NO_PARTITIONS_POSITION = Object.freeze({
   partitionId: INITIAL_PARTITION_IDS[TABLES.PARTITIONS],
   index: 0,
@@ -105,7 +106,7 @@ class ManagedSplitTopologyAdapter {
         sql: `${CHILD_PARTITION_READ_SQL_PREFIX}${placeholders}${CHILD_PARTITION_READ_SQL_SUFFIX}`,
         params: ids,
         floor: NO_PARTITIONS_POSITION,
-        deadline: {timeoutMs: CHILD_PARTITION_READ_TIMEOUT_MS},
+        deadline: {timeoutMs: resolveControlPlaneQueryTimeoutMs()},
         routingReadinessDimension:
           CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
       },
@@ -114,7 +115,12 @@ class ManagedSplitTopologyAdapter {
       const errorMessage = answer.reason || CHILD_PARTITION_READ_UNAVAILABLE;
       throw Object.assign(
         new Error(errorMessage),
-        {cause: answer, retryable: true},
+        {
+          cause: answer,
+          failureCode: answer.reason,
+          deferRetry: true,
+          retryable: true,
+        },
       );
     }
     return ownerFactRows(answer);

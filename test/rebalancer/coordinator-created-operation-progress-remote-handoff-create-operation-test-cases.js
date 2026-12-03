@@ -24,6 +24,7 @@ import {
   createAllowAllStorageAdmissionService,
   createMockControlPlaneReadinessService,
   createMockTransactionCoordinator,
+  withAuthoritativeReadDefaults,
   withSuccessfulStorageReservationInsert,
 } from './test-helpers.js';
 import {
@@ -230,8 +231,12 @@ export function registerCoordinatorCreatedRemoteHandoffCreateOperationTests({
         async readRows(tableName, sql, params = []) {
           return authoritativeRead(tableName, sql, params);
         },
-        async readAuthoritativeRows(tableName, sql, params = []) {
-          return authoritativeRead(tableName, sql, params);
+        async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
+          return withAuthoritativeReadDefaults(
+            tableName,
+            await authoritativeRead(tableName, sql, params),
+            queryOptions,
+          );
         },
         async executeQuery() {
           return {success: true, rows: [], affectedRows: 0};
@@ -399,8 +404,12 @@ export function registerCoordinatorCreatedRemoteHandoffCreateOperationTests({
         async readRows(tableName, sql, params = []) {
           return authoritativeRead(tableName, sql, params);
         },
-        async readAuthoritativeRows(tableName, sql, params = []) {
-          return authoritativeRead(tableName, sql, params);
+        async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
+          return withAuthoritativeReadDefaults(
+            tableName,
+            await authoritativeRead(tableName, sql, params),
+            queryOptions,
+          );
         },
         async executeQuery(sql, params = []) {
           return reservationAwareExecuteQuery(sql, params);
@@ -568,8 +577,12 @@ export function registerCoordinatorCreatedRemoteHandoffCreateOperationTests({
         async readRows(tableName, sql, params = []) {
           return authoritativeRead(tableName, sql, params);
         },
-        async readAuthoritativeRows(tableName, sql, params = []) {
-          return authoritativeRead(tableName, sql, params);
+        async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
+          return withAuthoritativeReadDefaults(
+            tableName,
+            await authoritativeRead(tableName, sql, params),
+            queryOptions,
+          );
         },
         async executeQuery(sql, params = []) {
           return reservationAwareExecuteQuery(sql, params);

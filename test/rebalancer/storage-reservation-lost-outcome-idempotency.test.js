@@ -342,7 +342,7 @@ function createCoordinator(sqlEngine) {
         rowSetComplete: answer.rowSetComplete ?? answer.partial !== true,
         readAuthorityWitness:
           answer.readAuthorityWitness ??
-          buildMockPolicyAuthorityWitness(`${table}-p1`),
+          buildMockPolicyAuthorityWitness(`${table}-p1`, options?.ownerFactFloor ?? null),
       };
     },
     readRows: async (_table, sql, params = [], options = {}) =>

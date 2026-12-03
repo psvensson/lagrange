@@ -6,6 +6,9 @@ import {
   ownerFactRows,
   readOwnerFact,
 } from '../control-plane/control-plane-owner-fact-read.js';
+import {
+  resolveControlPlaneQueryTimeoutMs,
+} from '../control-plane/timeout-budget.js';
 import {REBALANCE_COORDINATOR_SHARED} from './rebalance-coordinator-shared.js';
 import {
   OPERATION_RESERVATION_ATTEMPT_OUTCOME,
@@ -182,6 +185,11 @@ async function adoptAuthoritativeReservationForOperation(
   operation,
   options = {},
 ) {
+  const timeoutMs = resolveControlPlaneQueryTimeoutMs({
+    requestedTimeoutMs: STORAGE_RESERVATION_READ_QUERY_OPTIONS.timeoutMs,
+    timeoutBudget: options.timeoutBudget,
+    now: owner.timeSource ? () => owner.timeSource.now() : undefined,
+  });
   const activeAnswer = await readOwnerFact(
     (tableName, sql, params, readOptions) => readAuthoritativeControlPlaneRows(
       owner.controlPlaneSystemTableGateway,
@@ -199,7 +207,7 @@ async function adoptAuthoritativeReservationForOperation(
       sql: SQL.SELECT_ACTIVE_RESERVATIONS_BY_OPERATION,
       params: [operation.operationId, RESERVATION_STATUS.ACTIVE],
       floor: NO_STORAGE_RESERVATIONS_POSITION,
-      deadline: {timeoutMs: STORAGE_RESERVATION_READ_QUERY_OPTIONS.timeoutMs},
+      deadline: {timeoutMs},
       routingReadinessDimension:
         STORAGE_RESERVATION_READ_QUERY_OPTIONS.routingReadinessDimension,
     },

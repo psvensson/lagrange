@@ -7,13 +7,13 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "e08e6a787a32c6a9793790af0090e1009d2098ad6533060363cf02bc82f7b2c7"
+        "sha256": "226c5dd83f1c61fff8bdc9899bc22bab9e6bac009515db5bbb9c0ad1f6590071"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "e98398c74342d31868d83ab9dc2c46f38a6ad5129788a43efe61bc0b87b01b8e"
+        "sha256": "2b7cd32ff92bcaa75f84b1e4f7a20b38ffb898a703918c6f936405c1d50df7a0"
       },
       {
         "path": "test-output/analysis/madge-circular-src-scripts-test.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4160654,
-        "sha256": "2fc744edeb1bff21ba101be665886a98112b9938e15017ab9def87463d73c762"
+        "bytes": 4161611,
+        "sha256": "ff368f84fbe4c55391959cd311b928019d943e92e03c4171501abf072695ca24"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "aa7d2373a5ee1be4a61d9b068d49a654effeb3e2971ee97476183cd68b9980cc"
+        "sha256": "35ea74951301af87cb2027359b292584def590648fa5fdc4e571fe3930471773"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "12a8d53d637ee3aed2bf29017ecdd6526071de8037e6bb3c017d8893046c6aba"
+        "sha256": "2d386cc0632894c2d96303e08901ebe153151310660a493828100af518880240"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "727fce4239124a702c1cfd53ca349b36aa5fa4933139e80a20d0cb1df9a52021"
+    "inputDigest": "c6dae6943bef583d016d515b99f5f1708eb56c02f9c6ad56b6f7d253452ed55e"
   },
   "reconciliation": {
     "complexity": {
@@ -73,7 +73,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "e08e6a787a32c6a9793790af0090e1009d2098ad6533060363cf02bc82f7b2c7"
+        "sha256": "226c5dd83f1c61fff8bdc9899bc22bab9e6bac009515db5bbb9c0ad1f6590071"
       },
       "declaredCount": 1574,
       "observedCount": 1574,
@@ -84,7 +84,7 @@
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "e98398c74342d31868d83ab9dc2c46f38a6ad5129788a43efe61bc0b87b01b8e"
+        "sha256": "2b7cd32ff92bcaa75f84b1e4f7a20b38ffb898a703918c6f936405c1d50df7a0"
       },
       "declaredCount": 141,
       "observedCount": 141,
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "aa7d2373a5ee1be4a61d9b068d49a654effeb3e2971ee97476183cd68b9980cc"
+          "sha256": "35ea74951301af87cb2027359b292584def590648fa5fdc4e571fe3930471773"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,12 +135,12 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "12a8d53d637ee3aed2bf29017ecdd6526071de8037e6bb3c017d8893046c6aba"
+          "sha256": "2d386cc0632894c2d96303e08901ebe153151310660a493828100af518880240"
         },
         "cloneGroups": 588,
-        "duplicatedLines": 20880,
+        "duplicatedLines": 20884,
         "sourceCloneTouches": 1176,
-        "sourceDuplicatedLineTouches": 41760,
+        "sourceDuplicatedLineTouches": 41768,
         "nonzeroSourceCount": 393,
         "touchMultiplicity": 2
       }
@@ -173,17 +173,17 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4160654,
-        "sha256": "2fc744edeb1bff21ba101be665886a98112b9938e15017ab9def87463d73c762"
+        "bytes": 4161611,
+        "sha256": "ff368f84fbe4c55391959cd311b928019d943e92e03c4171501abf072695ca24"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "580d2315f8e9f21ee6e18eaef4ec19c693c60110216207f9beaebe57c2d9958b",
+      "sourceDigest": "7394b3a4f1daa4b8c820b9e2a7de99658a7aecf583b20ac4b3b81d7fb1014ccd",
       "moduleCount": 6769,
-      "edgeCount": 42709,
+      "edgeCount": 42724,
       "unresolvedCount": 43
     }
   },
@@ -191,7 +191,7 @@
     "sourceSignalCount": 2233,
     "assignedSignalCount": 2233,
     "uniqueAssignmentCount": 2233,
-    "digest": "907c9e40c59899c7d253b34a5390a0ac4bc5e2264fe8f91d8b599694215e1d2c"
+    "digest": "03e94a765046c581c0a0ad53d159f403bab2138d2d2bb602390ea5823e1839e0"
   },
   "signalCounts": {
     "cognitive": 141,
@@ -1115,13 +1115,13 @@
       "complexity": 50,
       "cognitive": 0,
       "oversizedFiles": 4,
-      "duplicatedLines": 10898,
+      "duplicatedLines": 10906,
       "cloneTouches": 258,
       "cycleGroups": 0,
       "lintExclusions": 15,
-      "importIn": 303,
+      "importIn": 304,
       "importOut": 981,
-      "score": 1348.8,
+      "score": 1349.6,
       "topPaths": [
         "test/rebalancer/quorum-conditioned-remove-safety-tail-more-test-cases.js",
         "test/rebalancer/rebalance-coordinator-operation-ownership-priority-admission-test-cases.js",
@@ -4390,11 +4390,11 @@
           }
         ],
         "baseline": {
-          "score": 1348.8,
+          "score": 1349.6,
           "complexity": 50,
           "cognitive": 0,
           "oversizedFiles": 4,
-          "duplicatedLines": 10898,
+          "duplicatedLines": 10906,
           "lintExclusions": 15
         },
         "proof": "focused behavior or decision-trace parity, scoped strict metrics, and a lower committed global signal count"

@@ -204,6 +204,7 @@ test(
           rowSetComplete: true,
           readAuthorityWitness: buildMockPolicyAuthorityWitness(
             `${SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS}-p1`,
+            options?.ownerFactFloor ?? null,
           ),
           rows: Array.from(reservationRows.values()).filter(
             (row) =>

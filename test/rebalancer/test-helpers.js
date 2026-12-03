@@ -159,7 +159,7 @@ function createMockCdcService() {
   };
 }
 
-function withAuthoritativeReadDefaults(tableName, rawResult) {
+function withAuthoritativeReadDefaults(tableName, rawResult, queryOptions = null) {
   if (!rawResult || rawResult.success !== true || !Array.isArray(rawResult.rows)) {
     return rawResult;
   }
@@ -170,6 +170,7 @@ function withAuthoritativeReadDefaults(tableName, rawResult) {
   if (next.readAuthorityWitness === undefined) {
     next.readAuthorityWitness = buildMockPolicyAuthorityWitness(
       `${tableName || SYSTEM_TABLE_NAME.SERVICES}-p1`,
+      queryOptions?.ownerFactFloor ?? null,
     );
   }
   return next;
@@ -264,6 +265,7 @@ function createMockControlPlaneSystemTableGateway(sqlQueryEngine = null) {
       return withAuthoritativeReadDefaults(
         tableName,
         await gateway.executeQuery(sql, params, queryOptions),
+        queryOptions,
       );
     },
     async readRows(_tableName, sql, params = [], queryOptions = {}) {
@@ -291,13 +293,18 @@ function withServicesLeaderWitness(tableName, answer) {
     answer;
 }
 
-function buildMockPolicyAuthorityWitness(partitionId) {
+function buildMockPolicyAuthorityWitness(partitionId, ownerFactFloor = null) {
+  const floor = ownerFactFloor && typeof ownerFactFloor === 'object' ?
+    Object.freeze({...ownerFactFloor}) :
+    Object.freeze({partitionId, index: 0, term: 0});
+  const term = Math.max(1, Number.isSafeInteger(floor.term) ? floor.term : 0);
+  const appliedIndex = Math.max(1, Number.isSafeInteger(floor.index) ? floor.index : 0);
   return Object.freeze({
     state: 'observed', partitionId, servingNodeId: 'test-node-1',
     servingReplicaId: `${partitionId}-r1`, role: 'leader', leaderNodeId: 'test-node-1',
-    term: 1, commitIndex: 1, appliedIndex: 1, currentTermApplied: true, electionLogApplied: true,
-    leaderRead: Object.freeze({kind: 'owner_fact',
-      floor: Object.freeze({partitionId, index: 0, term: 0})}),
+    term, commitIndex: appliedIndex, appliedIndex,
+    currentTermApplied: true, electionLogApplied: true,
+    leaderRead: Object.freeze({kind: 'owner_fact', floor}),
     observedAtMs: 1_000_000,
   });
 }
@@ -978,8 +985,12 @@ function createTestCoordinator(options = {}) {
   };
   const initialControlPlaneGateway =
     options.controlPlaneSystemTableGateway || {
-      readAuthoritativeRows: async (tableName, sql, params = []) =>
-        withAuthoritativeReadDefaults(tableName, await mockSqlEngine.executeQuery(sql, params)),
+      readAuthoritativeRows: async (tableName, sql, params = [], queryOptions = {}) =>
+        withAuthoritativeReadDefaults(
+          tableName,
+          await mockSqlEngine.executeQuery(sql, params, queryOptions),
+          queryOptions,
+        ),
       readRows: async (_tableName, sql, params = []) => mockSqlEngine.executeQuery(sql, params),
       executeQuery: async (sql, params = []) => mockSqlEngine.executeQuery(sql, params),
       async submitMutation(mutation) {
@@ -1261,6 +1272,7 @@ function installActualReplicaObservationResolver(coordinator, resolver) {
 }
 
 export {
+  withAuthoritativeReadDefaults,
   withServicesLeaderWitness,
   createFixtureSystemMutationPort, createObservationOnlyMutationPort, withExecutorMutationPort,
   applyOperationRowUpdate, createOperationRowInsertPort, createOperationRowUpdatePort,

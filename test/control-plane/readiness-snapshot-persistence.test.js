@@ -3,8 +3,10 @@
  * Task 4.2 — Requirements 4, 7, 9.
  */
 
-import {createFixtureSystemMutationPort, withServicesLeaderWitness} from
-  '../rebalancer/test-helpers.js';
+import {
+  createFixtureSystemMutationPort,
+  withAuthoritativeReadDefaults,
+} from '../rebalancer/test-helpers.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {test} from '../../src/test-helpers/tap.js';
 import Database from 'better-sqlite3';
@@ -223,8 +225,12 @@ function createCanonicalOperationStore(t) {
   const gateway = {
     submitMutation: createFixtureSystemMutationPort(executeQuery),
     executeQuery,
-    async readAuthoritativeRows(tableName, sql, params) {
-      return withServicesLeaderWitness(tableName, await executeQuery(sql, params));
+    async readAuthoritativeRows(tableName, sql, params, queryOptions = {}) {
+      return withAuthoritativeReadDefaults(
+        tableName,
+        await executeQuery(sql, params),
+        queryOptions,
+      );
     },
     async readRows(_tableName, sql, params) {
       return executeQuery(sql, params);
