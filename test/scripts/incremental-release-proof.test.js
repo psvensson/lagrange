@@ -19,6 +19,7 @@ import {
   RESOLUTION,
   buildReceipt,
   buildTagBody,
+  identityRef,
   proofRef,
   recordProof,
   resolveProof,
@@ -246,7 +247,7 @@ function identityOf(source) {
   return {algorithm: id.algorithm, digest: id.digest};
 }
 
-function plantTag(source, proofId, sha, receipt) {
+function plantTag(source, proofId, sha, receipt, {publishIdentity = false} = {}) {
   const objectSha = execGit(['mktag'], {
     cwd: source,
     encoding: UTF8,
@@ -255,6 +256,10 @@ function plantTag(source, proofId, sha, receipt) {
   }).trim();
   git(source, 'update-ref', 'refs/tmp/planted', objectSha);
   git(source, 'push', '--quiet', 'origin', `refs/tmp/planted:${proofRef(proofId, sha)}`);
+  if (publishIdentity && receipt?.identity?.digest) {
+    git(source, 'push', '--quiet', 'origin',
+      `refs/tmp/planted:${identityRef(proofId, receipt.identity.digest)}`);
+  }
   git(source, 'update-ref', '-d', 'refs/tmp/planted');
   return objectSha;
 }
@@ -354,6 +359,13 @@ test('incremental release proof records, verifies with import graph, verifies in
   });
   assert.equal(checkedBareCi.outcome, OUTCOME.PROVEN, checkedBareCi.because);
 
+  // Verify exact-SHA check also succeeds from a dirty working tree (reads committed objects only).
+  writeFile(bareCi, 'src/raft/sample.js', 'export const raftValue = 999;\n');
+  const checkedDirty = resolveProof({
+    proofId: PROOF.RELEASE_FULL, sha: subjectSha, cwd: bareCi,
+  });
+  assert.equal(checkedDirty.outcome, OUTCOME.PROVEN, checkedDirty.because);
+
   // Verify pure version bump on top of incremental release proof reuses via content identity.
   writeVersionAuthorities(source, VERSION_NEXT, VERSION_BASE);
   const versionBumpSha = commitAll(source, 'bump 0.4.2 -> 0.4.3');
@@ -396,8 +408,10 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
     code: 'execution-report-reused-proof-not-citable',
   });
 
-  // 2. Malformed / empty / self / non-ancestor baseSha.
-  for (const badBase of ['not-a-sha', '', null, subjectSha, siblingSha]) {
+  // 2. Malformed / whitespace-padded / empty / self / non-ancestor baseSha.
+  for (const badBase of [
+    'not-a-sha', '', null, ` ${baseSha}`, `${baseSha}\n`, ` ${subjectSha}`, subjectSha, siblingSha,
+  ]) {
     const objectSha = badBase === siblingSha ? siblingCorpus.objectSha : baseCorpus.objectSha;
     assertRecordRefused({
       source, sha: subjectSha,
@@ -524,6 +538,18 @@ test('falsifiers at record time: trigger rules, release surface, dependency chan
     ['cone above 50% of classified corpus (query-sql 3 + spine 1 = 4/6)', (source) => {
       writeFile(source, 'src/query/sample.js', 'export const queryValue = 2;\n');
     }],
+    ['test support helper under test/', (source) => {
+      writeFile(source, 'test/scripts/support-helper.js', 'export const helper = 1;\n');
+    }],
+    ['test support helper under src/test-helpers/', (source) => {
+      writeFile(source, 'src/test-helpers/shared-helper.js', 'export const helper = 2;\n');
+    }],
+    ['unknown source owner', (source) => {
+      writeFile(source, 'mystery/unowned.js', 'export const mystery = 1;\n');
+    }],
+    ['unclassified test file', (source) => {
+      writeFile(source, 'test/raft/unclassified.test.js', '// unclassified\n');
+    }],
   ];
 
   for (const [label, mutate] of cases) {
@@ -591,39 +617,105 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
     assert.match(resolved.because, /affectedCount 1 != planned 2/u);
   }
 
-  // 3. Bare CI check (NO import-graph) STILL rejects Dockerfile / trigger-rule / dep-change tampering.
-  for (const [label, mutate] of [
-    ['Dockerfile tampering in bare CI', (source) => {
+  // 3. Zero-fallback check falsifiers across ALL THREE non-full-local environments:
+  //    (a) bare CI clone (NO import-graph.json),
+  //    (b) RELEASE_CONTENT_IDENTITY reuse (HEAD !== subjectSha),
+  //    (c) dirty working tree on subjectSha.
+  const forgedCases = [
+    ['understated affectedCount: 1', (source) => {
+      writeFile(source, 'src/raft/sample.js', 'export const raftValue = 2;\n');
+    }, 1, /affectedCount 1 != planned 2/u],
+    ['cone above 50% FULL_CORPUS_SHARE', (source) => {
+      writeFile(source, 'src/query/sample.js', 'export const queryValue = 2;\n');
+    }, 1, /requires full-corpus/u],
+    ['UNKNOWN_SCOPE unowned source file', (source) => {
+      writeFile(source, 'mystery/unowned.js', 'export const mystery = 1;\n');
+    }, 1, /requires full-corpus/u],
+    ['unclassified test file', (source) => {
+      writeFile(source, 'test/raft/unclassified.test.js', '// unclassified\n');
+    }, 1, /requires full-corpus/u],
+    ['changed test-support helper (isTestSupportPath)', (source) => {
+      writeFile(source, 'test/scripts/support-helper.js', 'export const helper = 1;\n');
+    }, 1, /requires full-corpus/u],
+    ['Dockerfile release surface', (source) => {
       writeFile(source, 'Dockerfile', 'FROM node:22-slim\n');
-    }],
-    ['trigger-rule tampering in bare CI', (source) => {
+    }, 2, /requires full-corpus/u],
+    ['trigger-rule file (test-execution-report.js)', (source) => {
       writeFile(source, 'scripts/test-execution-report.js', '// tampered\n');
-    }],
-    ['package.json dep tampering in bare CI', (source) => {
+    }, 2, /requires full-corpus/u],
+    ['package.json dependencies change', (source) => {
       writeVersionAuthorities(source, VERSION_BASE, VERSION_NEXT);
-    }],
-  ]) {
+    }, 2, /requires full-corpus/u],
+  ];
+
+  for (const [label, mutate, forgedCount, expectedPattern] of forgedCases) {
     const {root, source, remote, baseSha, baseCorpus} = createIncrementalFixture();
     mutate(source);
     const subjectSha = commitAll(source, label);
     git(source, 'push', '--quiet', 'origin', 'HEAD:main');
+    const subjectIdentity = identityOf(source);
+    const receipt = buildManualIncrementalReceipt({
+      sha: subjectSha,
+      identity: subjectIdentity,
+      reusedProofs: [{
+        proofId: PROOF.CORPUS_FULL,
+        objectSha: baseCorpus.objectSha,
+        baseSha,
+        affectedCount: forgedCount,
+      }],
+      summaryOverrides: {planned: forgedCount, executed: forgedCount},
+    });
+    plantTag(source, PROOF.RELEASE_FULL, subjectSha, receipt, {publishIdentity: true});
+
+    // (a) Bare CI checkout (no IMPORT_GRAPH_PATH): must refuse!
+    const bareCi = path.join(root, 'bare-ci-forged');
+    git(root, 'clone', '--quiet', remote, bareCi);
+    git(bareCi, 'checkout', '--quiet', subjectSha);
+    assert.equal(fs.existsSync(path.join(bareCi, IMPORT_GRAPH_PATH)), false);
+    const bareResult = resolveProof({proofId: PROOF.RELEASE_FULL, sha: subjectSha, cwd: bareCi});
+    assert.equal(bareResult.outcome, OUTCOME.UNAVAILABLE, `${label} must fail in bare CI`);
+    assert.match(bareResult.because, expectedPattern, `${label} bare CI reason`);
+
+    // (b) Dirty working tree on subjectSha: must refuse!
+    writeFile(bareCi, 'src/raft/sample.js', 'export const raftValue = 999;\n');
+    const dirtyResult = resolveProof({proofId: PROOF.RELEASE_FULL, sha: subjectSha, cwd: bareCi});
+    assert.equal(dirtyResult.outcome, OUTCOME.UNAVAILABLE, `${label} must fail on dirty tree`);
+    assert.match(dirtyResult.because, expectedPattern, `${label} dirty tree reason`);
+
+    // (c) Identity reuse from version-bumped HEAD !== subjectSha: must refuse!
+    writeVersionAuthorities(source, VERSION_NEXT,
+      label.includes('dependencies') ? VERSION_NEXT : VERSION_BASE);
+    const bumpSha = commitAll(source, `bump over ${label}`);
+    git(source, 'push', '--quiet', 'origin', 'HEAD:main');
+    const identityResult = resolveProof({
+      proofId: PROOF.RELEASE_FULL, sha: bumpSha, cwd: source,
+    });
+    assert.equal(identityResult.outcome, OUTCOME.UNAVAILABLE,
+      `${label} must fail under identity reuse`);
+    assert.match(identityResult.because, expectedPattern, `${label} identity reuse reason`);
+  }
+
+  // 4. Whitespace-padded baseSha in a planted tag fails closed as invalid baseSha.
+  {
+    const {source, baseSha, baseCorpus} = createIncrementalFixture();
+    const subjectSha = commitBoundedRaftChange(source);
     const receipt = buildManualIncrementalReceipt({
       sha: subjectSha,
       identity: identityOf(source),
       reusedProofs: [{
-        proofId: PROOF.CORPUS_FULL, objectSha: baseCorpus.objectSha, baseSha, affectedCount: 2,
+        proofId: PROOF.CORPUS_FULL,
+        objectSha: baseCorpus.objectSha,
+        baseSha: ` ${baseSha}`,
+        affectedCount: 2,
       }],
     });
     plantTag(source, PROOF.RELEASE_FULL, subjectSha, receipt);
-    const bareCi = path.join(root, 'bare-ci-tamper');
-    git(root, 'clone', '--quiet', remote, bareCi);
-    git(bareCi, 'checkout', '--quiet', subjectSha);
-    assert.equal(fs.existsSync(path.join(bareCi, IMPORT_GRAPH_PATH)), false);
-    const resolved = resolveProof({proofId: PROOF.RELEASE_FULL, sha: subjectSha, cwd: bareCi});
-    assert.equal(resolved.outcome, OUTCOME.UNAVAILABLE, `${label} must fail closed in bare CI`);
+    const resolved = resolveProof({proofId: PROOF.RELEASE_FULL, sha: subjectSha, cwd: source});
+    assert.equal(resolved.outcome, OUTCOME.UNAVAILABLE);
+    assert.match(resolved.because, /full 40-char commit SHA/u);
   }
 
-  // 4. Planted corpus-full-v1 tag citing baseSha fails closed at check time.
+  // 5. Planted corpus-full-v1 tag citing baseSha fails closed at check time.
   {
     const {source, baseSha, baseCorpus} = createIncrementalFixture();
     const subjectSha = commitBoundedRaftChange(source);
@@ -709,20 +801,21 @@ test('run-release-proof selects incremental mode, disables retries, and falls th
     baseSha,
     affectedCount: 2,
   }]);
-  assert.equal(incrementalPlan.steps[0].label, 'incremental-affected-tests');
-  assert.deepEqual(incrementalPlan.steps[0].args, [
-    'scripts/run-classified-test-files.js', '--stdin',
-  ]);
-  assert.equal(incrementalPlan.steps[0].input, `${RAFT_TEST}\n${SPINE_TEST}\n`);
   assert.deepEqual(
-    incrementalPlan.steps.slice(1).map((step) => step.label),
+    incrementalPlan.steps.map((step) => step.label),
     [
       'complete-ci-static-proof',
       'complete-ci-model-contracts',
+      'incremental-affected-tests',
       'complete-ci-chart-endpoint-sync',
       'release-hardening-tail',
     ],
   );
+  const incrementalStep = incrementalPlan.steps[2];
+  assert.deepEqual(incrementalStep.args, [
+    'scripts/run-classified-test-files.js', '--stdin',
+  ]);
+  assert.equal(incrementalStep.input, `${RAFT_TEST}\n${SPINE_TEST}\n`);
 
   // buildStepEnv enforces zero retries even if caller env sets LAGRANGE_RETRY_FAILED_ONCE=1.
   const stepEnv = buildStepEnv({[RETRY_ENV]: '1'}, '/tmp/sections.ndjson');

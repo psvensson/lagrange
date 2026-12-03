@@ -141,8 +141,8 @@ const CONTRACTS = Object.freeze({
     identityReuse: true,
     // Sealed: a file green only on its retry is not a release proof.
     retryPolicy: RETRY_POLICY.REFUSE,
-    // Sealed: the only proof a release report may cite instead of running is
-    // the exact commit's own whole-corpus receipt.
+    // Sealed: may cite this commit's exact-SHA corpus-full-v1 receipt, or a
+    // proven ancestor's exact-SHA corpus-full-v1 + zero-retry affected cone.
     citableProofs: Object.freeze([PROOF.CORPUS_FULL]),
     description: 'complete release proof for one immutable repository commit',
   }),

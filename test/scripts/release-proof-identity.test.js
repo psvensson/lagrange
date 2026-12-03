@@ -16,7 +16,7 @@ import {
 } from '../../scripts/proof-authority.js';
 import {executionReportProblems} from '../../scripts/test-execution-report.js';
 import {
-  VERSION_AUTHORITIES, computeReleaseProofIdentity,
+  RELEASE_PROOF_IDENTITY_ALGORITHM, VERSION_AUTHORITIES, computeReleaseProofIdentity,
 } from '../../scripts/release-proof-identity.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {checkoutExecutionReport} from './execution-report-fixture.js';
@@ -353,4 +353,47 @@ test('version masking targets only own version fields and preserves third-party 
   commitAll(source, 'extra constant containing version substring');
   assert.notEqual(computeReleaseProofIdentity(source).digest, id042.digest,
     'non-version lines containing the version substring must change identity');
+});
+
+test('identity algorithm is v2 and malformed or non-object JSON manifests fail closed without throwing', () => {
+  assert.match(RELEASE_PROOF_IDENTITY_ALGORITHM, /^release-proof-identity-v2-/u,
+    'canonical JSON masking bumps identity algorithm to v2');
+
+  // Malformed and non-object package.json: never throws, releaseVersion stays null, bytes hashed raw.
+  for (const [label, rawA, rawB] of [
+    ['syntax error', '{"version":"0.4.3"', '{"version":"0.4.4"'],
+    ['JSON null', 'null\n', 'null \n'],
+    ['JSON array', '["0.4.3"]\n', '["0.4.4"]\n'],
+  ]) {
+    const {source} = fixture();
+    write(source, 'package.json', rawA);
+    commitAll(source, `bad package.json A (${label})`);
+    const idA = computeReleaseProofIdentity(source);
+    assert.equal(idA.releaseVersion, null, `${label}: releaseVersion must be null`);
+    assert.equal(idA.algorithm, RELEASE_PROOF_IDENTITY_ALGORITHM);
+
+    write(source, 'package.json', rawB);
+    commitAll(source, `bad package.json B (${label})`);
+    const idB = computeReleaseProofIdentity(source);
+    assert.equal(idB.releaseVersion, null);
+    assert.notEqual(idB.digest, idA.digest, `${label}: raw bytes must remain unmasked`);
+  }
+
+  // Valid package.json + malformed/non-object package-lock.json: never throws, lockfile stays unmasked.
+  for (const [label, badLockA, badLockB] of [
+    ['syntax error lockfile', '{"version":"0.4.3"', '{"version":"0.4.3" '],
+    ['JSON null lockfile', 'null\n', '[]\n'],
+  ]) {
+    const {source} = fixture();
+    writeCollidingCandidate(source, COLLIDING_TO_VERSION, COLLIDING_FROM_VERSION);
+    write(source, 'package-lock.json', badLockA);
+    commitAll(source, `bad lockfile A (${label})`);
+    const idA = computeReleaseProofIdentity(source);
+    assert.equal(idA.releaseVersion, COLLIDING_TO_VERSION);
+
+    write(source, 'package-lock.json', badLockB);
+    commitAll(source, `bad lockfile B (${label})`);
+    const idB = computeReleaseProofIdentity(source);
+    assert.notEqual(idB.digest, idA.digest, `${label}: malformed lockfile must not be masked`);
+  }
 });

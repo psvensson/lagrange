@@ -83,6 +83,8 @@ const STEPS_WITH_PROVEN_CORPUS = Object.freeze([
   STEPS[1],
 ]);
 
+const [STATIC_STEP, MODEL_STEP, CHART_STEP, TAIL_STEP] = STEPS_WITH_PROVEN_CORPUS;
+
 function gitOutput(args, cwd = process.cwd()) {
   const result = spawnGit(args, {
     cwd,
@@ -149,7 +151,13 @@ function resolveIncrementalReleasePlan({
       existing,
       baseSha: ancestor.baseSha,
       baseProof: ancestor.proof,
-      steps: [buildIncrementalStep(incremental.files), ...STEPS_WITH_PROVEN_CORPUS],
+      steps: [
+        STATIC_STEP,
+        MODEL_STEP,
+        buildIncrementalStep(incremental.files),
+        CHART_STEP,
+        TAIL_STEP,
+      ],
       planned: incremental.files,
       reusedProofs: [{
         proofId: PROOF.CORPUS_FULL,

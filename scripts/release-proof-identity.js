@@ -35,7 +35,7 @@ const jsonStringify = JSON.stringify.bind(JSON);
 const objectHasOwn = Object.hasOwn;
 
 const RELEASE_PROOF_IDENTITY_ALGORITHM =
-  `release-proof-identity-v1-${SOURCE_FINGERPRINT_ALGORITHM}`;
+  `release-proof-identity-v2-${SOURCE_FINGERPRINT_ALGORITHM}`;
 const UTF8 = 'utf8';
 const NUL_SEPARATOR = '\u0000';
 const GIT_DIR_FLAG = '-C';
@@ -71,16 +71,27 @@ function isPlainRecord(value) {
   return value !== null && typeof value === 'object' && !arrayIsArray(value);
 }
 
+function parseJsonRecord(text) {
+  try {
+    const parsed = jsonParse(text);
+    return isPlainRecord(parsed) ? {ok: true, value: parsed} : {ok: false, value: null};
+  } catch (error) {
+    return {ok: false, value: null, detail: error.message};
+  }
+}
+
 function escapeRegExp(value) {
   return stringReplace(value, REGEXP_SPECIAL_CHARS, REGEXP_ESCAPE_REPLACEMENT);
 }
 
 // Mask ONLY the package's own top-level version field so third-party
 // dependency versions that happen to equal the release version stay untouched.
+// Malformed JSON or non-object manifests are left unmasked (fail-closed bytes).
 function maskPackageJson(text, version) {
-  const parsed = jsonParse(text);
-  if (isPlainRecord(parsed) && objectHasOwn(parsed, VERSION_FIELD) &&
-      parsed[VERSION_FIELD] === version) {
+  const result = parseJsonRecord(text);
+  if (!result.ok) return text;
+  const parsed = result.value;
+  if (objectHasOwn(parsed, VERSION_FIELD) && parsed[VERSION_FIELD] === version) {
     parsed[VERSION_FIELD] = VERSION_PLACEHOLDER;
   }
   return jsonStringify(parsed);
@@ -88,19 +99,20 @@ function maskPackageJson(text, version) {
 
 // Mask ONLY the root package's own top-level version and packages[""].version
 // so third-party dependency versions and resolved URLs stay untouched.
+// Malformed JSON or non-object manifests are left unmasked (fail-closed bytes).
 function maskPackageLockJson(text, version) {
-  const parsed = jsonParse(text);
-  if (isPlainRecord(parsed)) {
-    if (objectHasOwn(parsed, VERSION_FIELD) && parsed[VERSION_FIELD] === version) {
-      parsed[VERSION_FIELD] = VERSION_PLACEHOLDER;
-    }
-    const packages = objectHasOwn(parsed, PACKAGES_FIELD) ? parsed[PACKAGES_FIELD] : null;
-    if (isPlainRecord(packages) && objectHasOwn(packages, ROOT_PACKAGE_KEY)) {
-      const rootPackage = packages[ROOT_PACKAGE_KEY];
-      if (isPlainRecord(rootPackage) && objectHasOwn(rootPackage, VERSION_FIELD) &&
-          rootPackage[VERSION_FIELD] === version) {
-        rootPackage[VERSION_FIELD] = VERSION_PLACEHOLDER;
-      }
+  const result = parseJsonRecord(text);
+  if (!result.ok) return text;
+  const parsed = result.value;
+  if (objectHasOwn(parsed, VERSION_FIELD) && parsed[VERSION_FIELD] === version) {
+    parsed[VERSION_FIELD] = VERSION_PLACEHOLDER;
+  }
+  const packages = objectHasOwn(parsed, PACKAGES_FIELD) ? parsed[PACKAGES_FIELD] : null;
+  if (isPlainRecord(packages) && objectHasOwn(packages, ROOT_PACKAGE_KEY)) {
+    const rootPackage = packages[ROOT_PACKAGE_KEY];
+    if (isPlainRecord(rootPackage) && objectHasOwn(rootPackage, VERSION_FIELD) &&
+        rootPackage[VERSION_FIELD] === version) {
+      rootPackage[VERSION_FIELD] = VERSION_PLACEHOLDER;
     }
   }
   return jsonStringify(parsed);
@@ -145,7 +157,9 @@ function listIdentityFiles(root) {
 function readReleaseVersion(root) {
   const packagePath = path.join(root, PACKAGE_JSON);
   if (!fs.existsSync(packagePath)) return null;
-  const version = jsonParse(fs.readFileSync(packagePath, UTF8)).version;
+  const parsed = parseJsonRecord(fs.readFileSync(packagePath, UTF8));
+  if (!parsed.ok) return null;
+  const version = parsed.value[VERSION_FIELD];
   return typeof version === 'string' && version.length > 0 ? version : null;
 }
 
