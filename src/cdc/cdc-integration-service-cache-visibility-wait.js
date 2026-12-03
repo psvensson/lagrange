@@ -77,6 +77,26 @@ function buildRefreshRepairOptions(
   });
 }
 
+function buildInvalidVisibilityReadResult(queryResult) {
+  const retryAfterMs = getControlPlaneRetryAfterMs(queryResult);
+  if (
+    retryAfterMs > 0 ||
+    queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.DEFER ||
+    queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.REJECT ||
+    isRetryableControlPlaneError(queryResult)
+  ) {
+    return buildSystemTableVisibilityResult({
+      visibilityState: SYSTEM_TABLE_VISIBILITY_STATE.DEFERRED_BY_PRESSURE,
+      retryAfterMs,
+      pressureAction: queryResult?.pressureAction,
+      pressureReason: queryResult?.pressureReason,
+    });
+  }
+  return buildSystemTableVisibilityResult({
+    visibilityState: null,
+  });
+}
+
 function extractFirstCanonicalQueryRow(tableName, queryResult) {
   if (!authoritativeReadRowsAreValid(queryResult)) {
     return null;
@@ -290,23 +310,7 @@ class CDCIntegrationServiceCacheVisibilityWait {
       {readAuthority},
     );
     if (!authoritativeReadRowsAreValid(queryResult)) {
-      const retryAfterMs = getControlPlaneRetryAfterMs(queryResult);
-      if (
-        retryAfterMs > 0 ||
-        queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.DEFER ||
-        queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.REJECT ||
-        isRetryableControlPlaneError(queryResult)
-      ) {
-        return buildSystemTableVisibilityResult({
-          visibilityState: SYSTEM_TABLE_VISIBILITY_STATE.DEFERRED_BY_PRESSURE,
-          retryAfterMs,
-          pressureAction: queryResult?.pressureAction,
-          pressureReason: queryResult?.pressureReason,
-        });
-      }
-      return buildSystemTableVisibilityResult({
-        visibilityState: null,
-      });
+      return buildInvalidVisibilityReadResult(queryResult);
     }
     const rows = queryResult.rows;
     const cachedRecordAfterAuthoritativeRead =
