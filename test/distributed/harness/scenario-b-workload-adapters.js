@@ -5,11 +5,16 @@ import {
   arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze, objectKeys,
   stringSlice, stringStartsWith, stringTrim,
 } from './real-product-captured-intrinsics.js';
+import {
+  awaitScenarioBBindingPlacement,
+  deployLagrangeScenarioBServices,
+  verifyScenarioBHttpAndCallIngress,
+} from '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
 import {
   SCENARIO_B_WORKLOAD_VERSION,
   buildLagrangeHttpDecisionBody,
-  deployAndAwaitLagrangeHttpServices, isV2DynamicRequest, optionalV2DecisionFields,
+  isV2DynamicRequest, optionalV2DecisionFields,
 } from './scenario-b-dynamic-investigation-dataset.js';
 import {
   executeBatchedLevelDynamicInvestigation, executeDynamicInvestigationWorkflow,
@@ -725,18 +730,38 @@ function rehydrateRuntimeExecutionTrace(parsed) {
   return {...parsed, branchTraces};
 }
 
+const RUNTIME_TRACE_HEADER_ERROR_CODE = objectFreeze({
+  CORRUPT: 'RUNTIME_TRACE_HEADER_CORRUPT',
+  UNSUPPORTED_FORMAT: 'RUNTIME_TRACE_HEADER_UNSUPPORTED_FORMAT',
+});
+
+function makeTraceHeaderError(code, message) {
+  return {error: objectFreeze({code, message}), trace: null};
+}
+
 function extractRuntimeExecutionTraceHeader(responseHeaders) {
   const raw = responseHeaders?.['x-lagrange-runtime-execution-trace'] ?? null;
-  if (typeof raw !== 'string' ||
-      !stringStartsWith(raw, RUNTIME_EXECUTION_TRACE_HEADER_PREFIX)) {
-    return null;
+  if (raw === null || raw === '') return {error: null, trace: null};
+  if (typeof raw !== 'string' || !stringStartsWith(raw, RUNTIME_EXECUTION_TRACE_HEADER_PREFIX)) {
+    return makeTraceHeaderError(
+      RUNTIME_TRACE_HEADER_ERROR_CODE.UNSUPPORTED_FORMAT,
+      'Runtime execution trace header does not start with required z1: prefix',
+    );
   }
   try {
     const encoded = stringSlice(raw, RUNTIME_EXECUTION_TRACE_HEADER_PREFIX.length);
     const inflated = inflateRawSync(Buffer.from(encoded, 'base64')).toString('utf8');
-    return rehydrateRuntimeExecutionTrace(JSON.parse(inflated));
-  } catch {
-    return null;
+    const rehydrated = rehydrateRuntimeExecutionTrace(JSON.parse(inflated));
+    return rehydrated ?
+      {error: null, trace: rehydrated} :
+      makeTraceHeaderError(
+        RUNTIME_TRACE_HEADER_ERROR_CODE.CORRUPT,
+        'Decoded runtime execution trace header did not produce an object payload',
+      );
+  } catch (err) {
+    return makeTraceHeaderError(
+      RUNTIME_TRACE_HEADER_ERROR_CODE.CORRUPT, String(err?.message || err),
+    );
   }
 }
 
@@ -794,7 +819,8 @@ function buildLagrangeHttpServiceResponse(
   const {
     body, execution, stageSpans: bodySpans, servicesInvoked, fanOutMaxInFlight: bodyMaxInFlight,
   } = extractHttpServerExecution(parsed);
-  const runtimeTrace = extractRuntimeExecutionTraceHeader(responseHeaders);
+  const {error: runtimeTraceError, trace: runtimeTrace} =
+    extractRuntimeExecutionTraceHeader(responseHeaders);
   const {bridgeTrace, fanOutMaxInFlight, stageSpans} = resolveRuntimeHttpTraceEvidence(
     runtimeTrace, bodySpans, bodyMaxInFlight,
   );
@@ -809,6 +835,7 @@ function buildLagrangeHttpServiceResponse(
   const meta = objectFreeze({
     artifactDigest: registration.artifactDigest,
     ...(bridgeTrace ? {bridgeTrace} : {}),
+    ...(runtimeTraceError ? {runtimeExecutionTraceError: runtimeTraceError} : {}),
     compiledServiceArtifactDigest: registration.artifactDigest,
     compiledServiceManifestDigest: registration.manifestDigest,
     compiledServicePackageId: registration.packageId,
@@ -938,17 +965,17 @@ async function prepareMaterializedValkeyDataset({
   return projectAsyncCdcStreamFromPostgresToValkey(executeAdminSql, vClient, dataset, cdcStartLsn);
 }
 
-async function setupLagrangeHttpIngress({
-  executeAdminSql, httpTargets, httpClients, createHttpServiceClient, profileId,
-}) {
+async function connectLagrangeHttpClients(httpTargets, httpClients, createHttpServiceClient) {
+  if (httpClients.length > 0) return httpClients;
   for (const ht of httpTargets) {
     const hc = createHttpServiceClient(ht);
     if (typeof hc.connect === 'function') await hc.connect();
     httpClients.push(hc);
   }
-  const registration = await deployAndAwaitLagrangeHttpServices(
-    executeAdminSql, extractRowsArray, createTypedError, httpClients, {profileId},
-  );
+  return httpClients;
+}
+
+function createLagrangeHttpRoundRobinInvoker(httpClients, registration) {
   let rr = 0;
   return async (cleanReq) => {
     const hc = httpClients[rr % httpClients.length];
@@ -1074,12 +1101,13 @@ function formatStreamingSnapshotResult(res) {
   });
 }
 
-async function createScenarioBTargetAdapter({
-  targetId, dataset, createPgClient, createMysqlConnection,
-  createValkeyClient = null, createHttpServiceClient = null,
-  endpoint, valkeyEndpoint = null, httpEndpoint = null, httpEndpoints = null,
-  credentials, databaseName, serviceInvoker = null,
-}) {
+async function createScenarioBTargetAdapter(opts) {
+  const {
+    targetId, dataset, createPgClient, createMysqlConnection,
+    createValkeyClient, createHttpServiceClient,
+    endpoint, valkeyEndpoint, httpEndpoint, httpEndpoints,
+    credentials, databaseName, serviceInvoker,
+  } = opts;
   const config = getScenarioBConfiguration(targetId);
   const isMysql = config.protocolFamily === SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE;
   const requiresValkey = Boolean(config.adapters.requiresCachePreloadVerification);
@@ -1092,12 +1120,18 @@ async function createScenarioBTargetAdapter({
   let streamingLoadSummary = null;
   let datasetVerified = false;
   let activeHttpInvoker = null;
+  let deployedServicesManifest = null;
+  let bindingPlacementReceipt = null;
   const workerClientPools = new Map();
   const workerValkeyPools = new Map();
   const httpClients = [];
   const connParams = resolveConnectionParams(endpoint, credentials, databaseName, isMysql);
   const valkeyParams = resolveValkeyConnectionParams(endpoint, credentials, valkeyEndpoint);
   const httpTargets = resolveHttpTargets(endpoint, credentials, httpEndpoint, httpEndpoints);
+  const hasHttpIngress = config.adapters.requiresCompiledServiceInstall === true &&
+    typeof serviceInvoker !== 'function' &&
+    typeof createHttpServiceClient === 'function' &&
+    httpTargets.length > 0;
 
   const createNewSqlClient = async () => {
     if (isMysql) return createMysqlConnection(connParams);
@@ -1212,11 +1246,8 @@ async function createScenarioBTargetAdapter({
 
   return {
     targetId, adapterId: config.adapters.workloadAdapterId, config,
+    requiresServiceDeployment: hasHttpIngress,
     async prepareDataset() {
-      const hasHttpIngress = config.adapters.requiresCompiledServiceInstall === true &&
-        typeof serviceInvoker !== 'function' &&
-        typeof createHttpServiceClient === 'function' &&
-        httpTargets.length > 0;
       if (config.executionMode === SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE &&
           !hasHttpIngress) {
         requireColocatedServiceInvoker(serviceInvoker, config, targetId);
@@ -1238,13 +1269,64 @@ async function createScenarioBTargetAdapter({
           await populateScenarioBSqlTables(executeAdminSql, dialect, dataset, config, null);
         }
       }
-      if (hasHttpIngress) {
-        activeHttpInvoker = await setupLagrangeHttpIngress({
-          executeAdminSql, httpTargets, httpClients, createHttpServiceClient,
-          profileId: dataset.profileId,
-        });
-      }
       return {resetMethod: 'created-and-loaded'};
+    },
+    async deployServices(options = {}) {
+      if (!hasHttpIngress) {
+        throw createTypedError(
+          'COMPILED_RISK_SERVICE_MISSING',
+          `Target "${targetId}" is not configured for Lagrange HTTP service deployment`,
+        );
+      }
+      deployedServicesManifest = await deployLagrangeScenarioBServices({
+        executeSql: executeAdminSql, extractRowsArray, ...options,
+      });
+      return deployedServicesManifest;
+    },
+    async verifyBindingPlacement(options = {}) {
+      if (!deployedServicesManifest) {
+        throw Object.assign(
+          createTypedError('SCENARIO_B_SERVICES_NOT_DEPLOYED', `Services not deployed for "${targetId}"`),
+          {phase: 'binding_cells_ready'},
+        );
+      }
+      bindingPlacementReceipt = await awaitScenarioBBindingPlacement({
+        deployedBindings: deployedServicesManifest.deployedBindings,
+        executeSql: executeAdminSql, extractRowsArray,
+        expectedClusterNodeCount: httpTargets.length,
+        expectedReplicationFactor: dataset?.profileConfig?.replicationFactor, ...options,
+      });
+      return bindingPlacementReceipt;
+    },
+    async verifyIngress(options = {}) {
+      if (!deployedServicesManifest) {
+        throw Object.assign(
+          createTypedError('SCENARIO_B_SERVICES_NOT_DEPLOYED', `Services not deployed for "${targetId}"`),
+          {phase: 'ingress_verified'},
+        );
+      }
+      if (!bindingPlacementReceipt) {
+        throw Object.assign(
+          createTypedError(
+            'SCENARIO_B_BINDING_PLACEMENT_NOT_VERIFIED',
+            `Binding placement not verified for "${targetId}"`,
+          ),
+          {phase: 'ingress_verified'},
+        );
+      }
+      await connectLagrangeHttpClients(httpTargets, httpClients, createHttpServiceClient);
+      const ingressReceipt = await verifyScenarioBHttpAndCallIngress({
+        deployedBindings: deployedServicesManifest.deployedBindings,
+        executeSql: executeAdminSql, extractRowsArray, httpClients,
+        oracleLookup: (probeReq) => evaluateScenarioBRequestOracle(dataset, probeReq),
+        profileId: dataset.profileId,
+        workloadVersion: dataset.workloadVersion || SCENARIO_B_WORKLOAD_VERSION.V1_SHALLOW,
+        ...options,
+      });
+      activeHttpInvoker = createLagrangeHttpRoundRobinInvoker(
+        httpClients, deployedServicesManifest,
+      );
+      return ingressReceipt;
     },
     async verifyDataset() {
       if (isStreamingV3) {
@@ -1380,6 +1462,12 @@ async function createScenarioBTargetAdapter({
           config, serviceInvoker: activeHttpInvoker, request: cleanReq, targetId, adapterId,
           preloadVerified: datasetVerified, statementsExecuted: 1,
         }));
+      }
+      if (hasHttpIngress) {
+        throw createTypedError(
+          'SCENARIO_B_INGRESS_NOT_VERIFIED',
+          `Target "${targetId}" must verify HTTP ingress before executing decisions`,
+        );
       }
       return executeTransactionalSqlDecision(cleanReq, workerId, adapterId, checkOracle);
     },

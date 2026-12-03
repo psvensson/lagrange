@@ -68,12 +68,25 @@ import {
   createStreamingScenarioBV3Dataset,
 } from '../scenario-b-risk-dataset.js';
 import {TABLE_TO_DATASET_KEY} from '../scenario-b-risk-oracle.js';
-import {describeScenarioBWorkloadIdentity} from '../scenario-b-run.js';
 import {
+  SCENARIO_B_SETUP_ERROR_CODE,
+  SCENARIO_B_SETUP_PHASE,
+  SCENARIO_B_SETUP_PHASE_ORDER,
+  SCENARIO_B_SETUP_PHASE_STATUS,
+  describeScenarioBWorkloadIdentity,
+} from '../scenario-b-run.js';
+import {
+  buildLagrangeHttpServiceResponse,
   createScenarioBTargetAdapter,
   hasGenuineOverlappingFanOutStageSpans,
 } from '../scenario-b-workload-adapters.js';
+import {
+  SCENARIO_B_DEPLOY_ERROR_CODE,
+} from '../../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
+import {runScenarioBDriverForTarget} from './scenario-b-campaign-test-helpers.js';
 import {createFakeOltpProduct} from './real-product-workload-driver-fake-product.js';
+
+const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -924,6 +937,7 @@ tap.test('Pre-measurement partition layout settling waits for target partitions 
     },
   );
   t.equal(settled.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.SETTLED);
+  t.equal(settled.expectedReplicaCount, 3, 'settled layout reports expectedReplicaCount === 3');
   t.equal(settled.polls, 4, 'poll 1 transitioning, poll 2 active table transition, polls 3-4 stable settled');
   t.equal(settled.stableSamplesObserved, 2);
   t.equal(settled.placement.activeTransitionsPresent, false);
@@ -1164,5 +1178,319 @@ tap.test('Scenario B TiDB adapter bootstraps CREATE DATABASE IF NOT EXISTS befor
     );
   } finally {
     await adapter.close();
+  }
+});
+
+function buildV3PartitionPlacementFixture(policies, nodes, replicaOverrideByPartition = {}) {
+  const partitionsById = {};
+  let idx = 0;
+  for (const [sqlTable] of TABLE_TO_DATASET_KEY) {
+    for (let part = 1; part <= policies[sqlTable].targetPartitions; part += 1) {
+      const partitionId = `${sqlTable}-p${part}`;
+      partitionsById[partitionId] = {
+        partitionId, tableName: sqlTable, state: 'NORMAL',
+        leaderNodeId: nodes[idx % nodes.length],
+        replicas: replicaOverrideByPartition[partitionId] ??
+          arrayMap(nodes, (nodeId) => ({nodeId, status: 'active'})),
+      };
+      idx += 1;
+    }
+  }
+  return {nodeId: nodes[0], partitionsById};
+}
+
+tap.test('Step 04 negative controls: under-replicated partitions and missing observeTableTransitions fail closed', async (t) => {
+  const policies = createStreamingScenarioBV3Dataset({
+    profileId: 'b0-lab-partitioned-v3', seed: 20261130,
+  }).partitionPolicies;
+  const nodes = ['node-1', 'node-2', 'node-3'];
+
+  // Negative control 9a: missing observeTableTransitions fails closed immediately
+  const missingObs = await awaitSettledScenarioBPartitionLayout(
+    [{nodeId: 'node-1', address: '10.0.0.1'}],
+    {
+      partitionPolicies: policies, observeTableTransitions: null,
+      runtime: {
+        partitionSettlePollMs: 10, partitionSettleTimeoutMs: 500,
+        fetchTelemetryHttpJson: async () => ({
+          status: 200, json: buildV3PartitionPlacementFixture(policies, nodes),
+        }),
+      },
+    },
+  );
+  t.equal(missingObs.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED);
+  t.equal(missingObs.reason, 'table_transition_query_failed:observe_table_transitions_missing');
+  t.equal(missingObs.polls, 0);
+
+  const runUnderReplicatedCase = async (replicaOverride) => {
+    let clock = 1000;
+    return awaitSettledScenarioBPartitionLayout(
+      arrayMap(nodes, (nodeId, i) => ({nodeId, address: `10.0.0.${i + 1}`})),
+      {
+        partitionPolicies: policies,
+        observeTableTransitions: async () => [],
+        expectedReplicationFactor: 3,
+        runtime: {
+          telemetryNow: () => clock,
+          sleepMs: async (ms) => {
+            clock += Math.max(1, ms);
+          },
+          partitionSettlePollMs: 50, partitionSettleTimeoutMs: 120,
+          partitionSettleStableSamples: 2,
+          fetchTelemetryHttpJson: async () => ({
+            status: 200, json: buildV3PartitionPlacementFixture(policies, nodes, replicaOverride),
+          }),
+        },
+      },
+    );
+  };
+
+  const backfilling = await runUnderReplicatedCase({
+    'account_events-p1': [
+      {nodeId: 'node-1', status: 'active'}, {nodeId: 'node-2', status: 'active'},
+      {nodeId: 'node-3', status: 'backfilling'},
+    ],
+  });
+  t.equal(backfilling.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED);
+  t.equal(backfilling.reason, 'under_replicated_partitions');
+  t.equal(backfilling.deficits[0].partitionId, 'account_events-p1');
+  t.equal(backfilling.deficits[0].observedActiveDistinctNodes, 2);
+  t.equal(backfilling.deficits[0].nonActiveReplicaCount, 1);
+
+  const dupNodeSkew = await runUnderReplicatedCase({
+    'merchant_events-p2': [
+      {nodeId: 'node-1', status: 'active'}, {nodeId: 'node-1', status: 'active'},
+      {nodeId: 'node-2', status: 'active'},
+    ],
+  });
+  t.equal(dupNodeSkew.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED);
+  t.equal(dupNodeSkew.reason, 'under_replicated_partitions');
+  t.equal(dupNodeSkew.deficits[0].partitionId, 'merchant_events-p2');
+  t.equal(dupNodeSkew.deficits[0].observedActiveDistinctNodes, 2);
+});
+
+tap.test('Step 04 negative controls: missing telemetryNodes on partitioned Lagrange fails closed & corrupt trace header preserved', async (t) => {
+  const traceResp = buildLagrangeHttpServiceResponse(
+    {
+      requestId: 'req-trace-1', actualGraphShape: 'local-only', decision: 'APPROVE',
+      totalScoreBps: 100, stageDigests: {account: 'a'.repeat(64)},
+      oracleDigest: 'b'.repeat(64), decisionBytes: 200,
+      execution: {servicesInvoked: ['account-risk'], stageSpans: []},
+    },
+    1000,
+    1010,
+    {
+      artifactDigest: 'sha256:' + '1'.repeat(64),
+      manifestDigest: 'sha256:' + '2'.repeat(64),
+      packageId: 'service-package-' + '3'.repeat(64),
+    },
+    {requestId: 'req-trace-1'},
+    {'x-lagrange-runtime-execution-trace': 'z1:!!!not-valid-zlib-base64!!!'},
+  );
+  t.equal(
+    traceResp.executionMetadata.runtimeExecutionTraceError?.code,
+    'RUNTIME_TRACE_HEADER_CORRUPT',
+    'corrupt z1 runtime trace header surfaces explicit RUNTIME_TRACE_HEADER_CORRUPT diagnostic',
+  );
+
+  // Negative control 8: missing telemetryNodes on partitioned Lagrange fails closed in phase 2
+  const evidenceDir = makeTempDir('scenario-b-step04-no-tel-');
+  const sqlEvents = [];
+  try {
+    const noOpLagrangePgClient = () => ({
+      connect: async () => {}, end: async () => {},
+      async query(sql) {
+        const s = String(sql);
+        if (stringIncludes(s, 'INSTALL SERVICE')) arrayPush(sqlEvents, 'INSTALL_SERVICE');
+        if (/^SELECT COUNT\(\*\)/iu.test(s)) {
+          throw Object.assign(new Error('table missing'), {code: '42P01'});
+        }
+        return {rows: [], rowCount: 0};
+      },
+    });
+    const baseOpts = {
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+      system: 'lagrange', scenario: 'scenarioB', subkind: 'aggregate-mix',
+      connection: {
+        endpoint: {host: '127.0.0.1', port: 5433},
+        httpEndpoint: {host: '127.0.0.1', port: 18080},
+      },
+      drivers: {
+        createPgClient: noOpLagrangePgClient,
+        createHttpServiceClient: () => ({
+          getJson: async () => ({statusCode: 200, json: {ok: true}}),
+          postJson: async () => ({statusCode: 200, json: {}}),
+          end: async () => {},
+        }),
+      },
+      plan: {
+        offeredRatePerSec: 10, repetition: 1, orderIndex: 0, sweepPlanSha256: null,
+        workload: {
+          profileId: 'b0-lab-partitioned-v3', seed: 20261130, workers: 1,
+          warmupOperationsPerWorker: 0, measurementOperationsPerWorker: 2,
+          targetGraphShape: 'aggregate-mix',
+        },
+      },
+      evidenceDir,
+    };
+    const res = await executeBenchmarkWorkload({...baseOpts, telemetryNodes: []});
+    const phasesByName = res.observations.setupPhases.byName;
+    const dsPhase = phasesByName.dataset_loaded_and_verified;
+    const layoutKey = SCENARIO_B_SETUP_PHASE.PARTITION_LAYOUT_SETTLED;
+    t.equal(res.observations.runStatus, 'setup-failed');
+    t.equal(
+      res.observations.setup.code,
+      SCENARIO_B_SETUP_ERROR_CODE.PARTITION_LAYOUT_TELEMETRY_UNAVAILABLE,
+    );
+    t.equal(res.observations.setup.phase, layoutKey);
+    t.equal(res.observations.setupPhases.failingPhase, layoutKey);
+    t.equal(dsPhase.status, SCENARIO_B_SETUP_PHASE_STATUS.PARTIAL);
+    t.ok(typeof dsPhase.startedAt === 'string' && dsPhase.elapsedMs >= 0);
+    t.equal(dsPhase.detail.datasetLoad.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+    const notReached = SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED;
+    t.equal(phasesByName.service_definitions_deployed.status, notReached);
+    t.equal(sqlEvents.length, 0, 'INSTALL SERVICE was never issued before layout settlement');
+
+    const labPol = createStreamingScenarioBV3Dataset({
+      profileId: 'b0-lab-partitioned-v3', seed: 20261130,
+    }).partitionPolicies;
+    const nodes3 = ['node-1', 'node-2', 'node-3'];
+    const placementJson = buildV3PartitionPlacementFixture(labPol, nodes3);
+    const settledRes = await executeBenchmarkWorkload({
+      ...baseOpts,
+      telemetryNodes: arrayMap(nodes3, (nodeId, i) => ({nodeId, address: `10.0.0.${i + 1}`})),
+      runtime: {
+        partitionSettlePollMs: 1, partitionSettleTimeoutMs: 500, partitionSettleStableSamples: 1,
+        fetchTelemetryHttpJson: async () => ({status: 200, json: placementJson}),
+      },
+    });
+    const layoutPhase = settledRes.observations.setupPhases.byName.partition_layout_settled;
+    t.equal(layoutPhase.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+    t.equal(layoutPhase.detail.expectedReplicaCount, 3);
+  } finally {
+    fs.rmSync(evidenceDir, {recursive: true, force: true});
+  }
+});
+
+tap.test('Step 04 phase order & 7 attributable setupPhases: services deploy strictly after dataset verification on completed and SETUP_FAILED runs', async (t) => {
+  const completedRes = await runScenarioBDriverForTarget({
+    targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+    subkind: 'fan-out', useHttpIngress: true, queryDelayMs: 1,
+  });
+  const completedPhases = completedRes.output.observations.setupPhases;
+  t.equal(completedRes.output.observations.runStatus, 'completed');
+  t.equal(completedPhases.failingPhase, null);
+  t.same(completedPhases.order, SCENARIO_B_SETUP_PHASE_ORDER);
+  t.equal(completedPhases.phases.length, 7);
+  const byName = completedPhases.byName;
+  t.equal(byName.dataset_loaded_and_verified.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+  t.equal(byName.service_definitions_deployed.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+  t.equal(byName.binding_cells_ready.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+  t.equal(byName.ingress_verified.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+  t.equal(byName.warmup_completed.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+  t.equal(byName.measurement_started.status, SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED);
+  t.ok(
+    Date.parse(byName.dataset_loaded_and_verified.endedAt) <=
+      Date.parse(byName.service_definitions_deployed.startedAt),
+    'services deploy strictly after dataset verified',
+  );
+  t.ok(
+    Date.parse(byName.service_definitions_deployed.endedAt) <=
+      Date.parse(byName.binding_cells_ready.startedAt),
+    'binding readiness runs after service deployment',
+  );
+  t.ok(
+    Date.parse(byName.binding_cells_ready.endedAt) <=
+      Date.parse(byName.ingress_verified.startedAt),
+    'ingress verification runs after binding readiness',
+  );
+  t.equal(byName.binding_cells_ready.detail.bindings.length, 5);
+  t.equal(byName.ingress_verified.detail.oracleVerified, true);
+  t.same(
+    [...byName.service_definitions_deployed.detail.serviceNames].sort(),
+    ['account-risk', 'device-risk', 'merchant-risk', 'related-account-risk'],
+    'service_definitions_deployed.detail.serviceNames lists all 4 Scenario B services',
+  );
+
+  // Negative control 10: SETUP_FAILED at binding_cells_ready preserves exact phase & typed code
+  const evidenceDir = makeTempDir('scenario-b-step04-phase-fail-');
+  const orderLog = [];
+  try {
+    const product = createFakeOltpProduct();
+    const wrappedPgClient = (opts) => {
+      const inner = product.createPgClient(opts);
+      return {
+        ...inner,
+        async query(sql, params) {
+          const s = String(sql);
+          if (stringIncludes(s, 'INSERT INTO accounts')) arrayPush(orderLog, 'dataset_load');
+          if (stringIncludes(s, 'ORDER BY account_id')) arrayPush(orderLog, 'dataset_verify');
+          if (stringIncludes(s, 'PUBLISH SERVICE')) return {rows: [{published: true}]};
+          if (stringIncludes(s, 'INSTALL SERVICE')) {
+            arrayPush(orderLog, 'service_deploy');
+            return {rows: [{package_id: `service-package-${'a'.repeat(64)}`}]};
+          }
+          if (stringIncludes(s, 'CREATE BINDING')) {
+            const p = JSON.parse(params[0]);
+            return {
+              rows: [{
+                binding_id: `b-${p.name}`, binding_name: p.name,
+                binding_version_id: `bv-${p.name}`, source_kind: p.source.kind,
+              }],
+            };
+          }
+          if (stringIncludes(s, 'CONFIGURE SERVICE ACCESS')) return {rows: [{ok: true}]};
+          if (s === 'SHOW SERVICES') {
+            arrayPush(orderLog, 'binding_placement');
+            throw Object.assign(new Error('relation "services" does not exist'), {code: '42P01'});
+          }
+          return inner.query(sql, params);
+        },
+      };
+    };
+    const failedRun = await executeBenchmarkWorkload({
+      targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
+      system: 'lagrange', scenario: 'scenarioB', subkind: 'aggregate-mix',
+      connection: {
+        endpoint: {host: '127.0.0.1', port: 5433},
+        httpEndpoint: {host: '127.0.0.1', port: 18080},
+      },
+      drivers: {
+        createPgClient: wrappedPgClient,
+        createHttpServiceClient: () => ({
+          getJson: async () => ({statusCode: 200, json: {ok: true}}),
+          postJson: async () => ({statusCode: 200, json: {}}),
+          end: async () => {},
+        }),
+      },
+      runtime: {placementMaxAttempts: 1, placementPollDelayMs: 0},
+      plan: {
+        offeredRatePerSec: 100, repetition: 1, orderIndex: 0, sweepPlanSha256: null,
+        workload: {
+          profileId: 'b0-smoke', seed: 20261130, workers: 1,
+          warmupOperationsPerWorker: 0, measurementOperationsPerWorker: 2,
+          targetGraphShape: 'aggregate-mix',
+        },
+      },
+      evidenceDir,
+    });
+    const failedPhases = failedRun.observations.setupPhases;
+    const expectedCode = SCENARIO_B_DEPLOY_ERROR_CODE.BINDING_PLACEMENT_UNREADY;
+    t.equal(failedRun.observations.runStatus, 'setup-failed');
+    t.equal(failedRun.observations.setup.code, expectedCode);
+    t.equal(failedRun.observations.setup.phase, SCENARIO_B_SETUP_PHASE.BINDING_CELLS_READY);
+    t.equal(failedPhases.failingPhase, SCENARIO_B_SETUP_PHASE.BINDING_CELLS_READY);
+    const doneStatus = SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED;
+    t.equal(failedPhases.byName.dataset_loaded_and_verified.status, doneStatus);
+    t.equal(failedPhases.byName.service_definitions_deployed.status, doneStatus);
+    t.equal(failedPhases.byName.binding_cells_ready.status, SCENARIO_B_SETUP_PHASE_STATUS.FAILED);
+    t.equal(failedPhases.byName.ingress_verified.status, SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED);
+    const firstVerifyIdx = arrayIndexOf(orderLog, 'dataset_verify');
+    const firstDeployIdx = arrayIndexOf(orderLog, 'service_deploy');
+    const firstPlacementIdx = arrayIndexOf(orderLog, 'binding_placement');
+    t.ok(firstVerifyIdx >= 0 && firstDeployIdx > firstVerifyIdx, 'deploy after dataset_verify');
+    t.ok(firstPlacementIdx > firstDeployIdx, 'placement runs after service_deploy');
+  } finally {
+    fs.rmSync(evidenceDir, {recursive: true, force: true});
   }
 });

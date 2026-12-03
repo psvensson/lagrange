@@ -54,6 +54,9 @@ const DEFAULT_TELEMETRY_TIMEOUT_MS = 5000;
 const DEFAULT_PARTITION_SETTLE_TIMEOUT_MS = 180000;
 const DEFAULT_PARTITION_SETTLE_POLL_MS = 2000;
 const DEFAULT_PARTITION_SETTLE_STABLE_SAMPLES = 2;
+const DEFAULT_EXPECTED_REPLICATION_FACTOR = 3;
+const ACTIVE_REPLICA_STATUS = 'active';
+const OBSERVE_TABLE_TRANSITIONS_MISSING_REASON = 'observe_table_transitions_missing';
 const NORMAL_PARTITION_STATE = 'NORMAL';
 const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
@@ -728,13 +731,39 @@ function isTransitioningPartitionState(rawState) {
   return stringToLowerCase(stringTrim(rawState)) !== stringToLowerCase(NORMAL_PARTITION_STATE);
 }
 
+function summarizePartitionReplicas(partition, clusterNodesSet) {
+  const rawReplicas = arrayIsArray(partition.replicas) ? partition.replicas : [];
+  const activeDistinctNodes = new Set();
+  let nonActiveReplicaCount = 0;
+  for (let i = 0; i < rawReplicas.length; i += 1) {
+    const rep = rawReplicas[i];
+    const nodeId = nonEmptyString(rep?.nodeId, nonEmptyString(rep?.node_id, ''));
+    const status = stringToLowerCase(stringTrim(nonEmptyString(rep?.status, '')));
+    if (nodeId !== '') clusterNodesSet.add(nodeId);
+    if (nodeId !== '' && status === ACTIVE_REPLICA_STATUS) {
+      activeDistinctNodes.add(nodeId);
+    } else {
+      nonActiveReplicaCount += 1;
+    }
+  }
+  const activeReplicaNodeIds = objectFreeze(arraySort([...activeDistinctNodes], compareAsc));
+  return {
+    activeDistinctNodeCount: activeReplicaNodeIds.length,
+    activeReplicaNodeIds,
+    nonActiveReplicaCount,
+    totalReplicaCount: rawReplicas.length,
+  };
+}
+
 function collectScenarioBPartitionStats(scenarioBPartitions) {
   const nodesSet = new Set();
+  const clusterNodesSet = new Set();
   const partitionsSet = new Set();
   const partitionCountByTable = {};
   const leadersSetByTable = {};
   const transitioningPartitionIds = [];
   const leaderlessPartitionIds = [];
+  const partitionReplicaSummaries = [];
   const layoutEntries = [];
   for (const tableName of SCENARIO_B_TABLE_NAMES) {
     partitionCountByTable[tableName] = 0;
@@ -746,6 +775,7 @@ function collectScenarioBPartitionStats(scenarioBPartitions) {
     const leaderNodeId = nonEmptyString(partition.leaderNodeId, '');
     const state = nonEmptyString(partition.state, NORMAL_PARTITION_STATE);
     const transitioning = isTransitioningPartitionState(partition.state);
+    const replicaSummary = summarizePartitionReplicas(partition, clusterNodesSet);
     if (transitioning && partitionId !== '') {
       arrayPush(transitioningPartitionIds, partitionId);
     } else {
@@ -753,10 +783,21 @@ function collectScenarioBPartitionStats(scenarioBPartitions) {
     }
     if (partitionId !== '') {
       partitionsSet.add(partitionId);
-      arrayPush(layoutEntries, `${partitionId}|${tableName}|${state}|${leaderNodeId}`);
+      arrayPush(partitionReplicaSummaries, objectFreeze({
+        partitionId,
+        tableName,
+        ...replicaSummary,
+      }));
+      const replicaSig = replicaSummary.activeReplicaNodeIds.join(',');
+      arrayPush(
+        layoutEntries,
+        `${partitionId}|${tableName}|${state}|${leaderNodeId}|` +
+          `${replicaSig}|${replicaSummary.nonActiveReplicaCount}`,
+      );
     }
     if (leaderNodeId !== '') {
       nodesSet.add(leaderNodeId);
+      clusterNodesSet.add(leaderNodeId);
       leadersSetByTable[tableName].add(leaderNodeId);
     } else if (partitionId !== '') {
       arrayPush(leaderlessPartitionIds, partitionId);
@@ -764,9 +805,11 @@ function collectScenarioBPartitionStats(scenarioBPartitions) {
   }
   return {
     nodesSet,
+    clusterNodesSet,
     partitionsSet,
     partitionCountByTable,
     leadersSetByTable,
+    partitionReplicaSummaries: objectFreeze(partitionReplicaSummaries),
     transitioningPartitionIds: objectFreeze(arraySort(transitioningPartitionIds, compareAsc)),
     leaderlessPartitionIds: objectFreeze(arraySort(leaderlessPartitionIds, compareAsc)),
     layoutSignature: arraySort(layoutEntries, compareAsc).join(';'),
@@ -809,8 +852,8 @@ function extractScenarioBPlacementFromBody(body, observedFromNode) {
     return {ok: false, reason: 'no_scenario_b_partitions_observed'};
   }
   const {
-    nodesSet, partitionsSet, partitionCountByTable, leadersSetByTable,
-    transitioningPartitionIds, leaderlessPartitionIds, layoutSignature,
+    nodesSet, clusterNodesSet, partitionsSet, partitionCountByTable, leadersSetByTable,
+    partitionReplicaSummaries, transitioningPartitionIds, leaderlessPartitionIds, layoutSignature,
   } = collectScenarioBPartitionStats(scenarioBPartitions);
   const distinctNodesEngaged = arraySort([...nodesSet], compareAsc);
   const distinctPartitionsTouched = arraySort([...partitionsSet], compareAsc);
@@ -832,6 +875,8 @@ function extractScenarioBPlacementFromBody(body, observedFromNode) {
       observedFromNode,
       observedPartitionPlacement,
       partitionCountByTable: objectFreeze(partitionCountByTable),
+      distinctClusterNodeCount: clusterNodesSet.size,
+      partitionReplicaSummaries,
       minPartitionsPerTable,
       minEventPartitionsPerTable,
       totalScenarioBPartitions: scenarioBPartitions.length,
@@ -957,9 +1002,50 @@ function resolvePartitionSettleOptions(runtime = {}) {
   };
 }
 
+function resolveExpectedReplicaCount(roles, placement, options = {}) {
+  if (numberIsSafeInteger(options.targetReplicaCount) && options.targetReplicaCount >= 1) {
+    return options.targetReplicaCount;
+  }
+  const expectedRf = safeIntAtLeast(
+    options.expectedReplicationFactor, 1, DEFAULT_EXPECTED_REPLICATION_FACTOR,
+  );
+  const observedClusterNodes = Math.max(
+    roles.length, Number(placement?.distinctClusterNodeCount || 0),
+  );
+  const clusterNodeCount = safeIntAtLeast(
+    options.clusterNodeCount, 1, Math.max(1, observedClusterNodes),
+  );
+  return Math.min(expectedRf, clusterNodeCount);
+}
+
+function collectUnderReplicatedPartitionDeficits(partitionReplicaSummaries, expectedReplicas) {
+  const deficits = [];
+  const summaries = arrayIsArray(partitionReplicaSummaries) ? partitionReplicaSummaries : [];
+  for (let i = 0; i < summaries.length; i += 1) {
+    const summary = summaries[i];
+    if (summary.activeDistinctNodeCount < expectedReplicas ||
+        summary.nonActiveReplicaCount > 0) {
+      arrayPush(deficits, objectFreeze({
+        kind: 'under_replicated_partition',
+        partitionId: summary.partitionId,
+        tableName: summary.tableName,
+        observedActiveDistinctNodes: summary.activeDistinctNodeCount,
+        expectedReplicas,
+        nonActiveReplicaCount: summary.nonActiveReplicaCount,
+        activeReplicaNodeIds: summary.activeReplicaNodeIds,
+      }));
+    }
+  }
+  return objectFreeze(deficits);
+}
+
 async function readActiveTableTransitions(observeTableTransitions) {
   if (typeof observeTableTransitions !== 'function') {
-    return {ok: true, activeTransitions: objectFreeze([])};
+    return {
+      ok: false,
+      reason: OBSERVE_TABLE_TRANSITIONS_MISSING_REASON,
+      activeTransitions: objectFreeze([]),
+    };
   }
   try {
     const raw = await observeTableTransitions();
@@ -974,7 +1060,9 @@ async function readActiveTableTransitions(observeTableTransitions) {
   }
 }
 
-function evaluateSingleLayoutSample(placement, transitionRead, partitionPolicies) {
+function evaluateSingleLayoutSample(
+  placement, transitionRead, partitionPolicies, expectedReplicas,
+) {
   if (placement.status !== SCENARIO_B_TELEMETRY_STATUS.MEASURED) {
     return {settled: false, reason: placement.reason || 'partition_placement_unavailable', deficits: []};
   }
@@ -997,16 +1085,36 @@ function evaluateSingleLayoutSample(placement, transitionRead, partitionPolicies
   if (placement.leaderlessPartitionIds.length > 0) {
     return {settled: false, reason: 'partitions_without_leader', deficits};
   }
+  const replicaDeficits = collectUnderReplicatedPartitionDeficits(
+    placement.partitionReplicaSummaries, expectedReplicas,
+  );
+  if (replicaDeficits.length > 0) {
+    return {settled: false, reason: 'under_replicated_partitions', deficits: replicaDeficits};
+  }
   if (transitionRead.activeTransitions.length > 0) {
     return {settled: false, reason: 'active_table_transitions_present', deficits};
   }
   return {settled: true, reason: null, deficits};
 }
 
+function buildImmediateUnsettledResult(reason) {
+  return objectFreeze({
+    status: SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED,
+    reason,
+    elapsedMs: 0,
+    polls: 0,
+    stableSamplesObserved: 0,
+    placement: null,
+    activeTableTransitions: objectFreeze([]),
+    deficits: objectFreeze([]),
+  });
+}
+
 /**
  * Wait until all Scenario B tables reach at least their policy `targetPartitions`
- * with zero active partition or table transitions and hold that exact layout
- * across `stableSamples` consecutive observations.
+ * with full RF active replicas across distinct nodes, zero active partition or
+ * table transitions, and hold that exact layout across `stableSamples`
+ * consecutive observations.
  *
  * @param {Array<string|Object>} telemetryNodes
  * @param {Object} options
@@ -1018,16 +1126,12 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
   const settleOpts = resolvePartitionSettleOptions(options.runtime);
   const startedAtMs = rt.clock();
   if (roles.length === 0) {
-    return objectFreeze({
-      status: SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED,
-      reason: 'no_telemetry_nodes',
-      elapsedMs: 0,
-      polls: 0,
-      stableSamplesObserved: 0,
-      placement: null,
-      activeTableTransitions: objectFreeze([]),
-      deficits: objectFreeze([]),
-    });
+    return buildImmediateUnsettledResult('no_telemetry_nodes');
+  }
+  if (typeof options.observeTableTransitions !== 'function') {
+    return buildImmediateUnsettledResult(
+      `table_transition_query_failed:${OBSERVE_TABLE_TRANSITIONS_MISSING_REASON}`,
+    );
   }
   const deadlineMs = startedAtMs + settleOpts.timeoutMs;
   let polls = 0;
@@ -1037,6 +1141,7 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
   let lastTransitions = objectFreeze([]);
   let lastReason = 'unsettled';
   let lastDeficits = objectFreeze([]);
+  let lastExpectedReplicas = null;
 
   for (;;) {
     polls += 1;
@@ -1044,8 +1149,10 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
     const transitionRead = await readActiveTableTransitions(options.observeTableTransitions);
     lastPlacement = placement;
     lastTransitions = transitionRead.activeTransitions;
+    const expectedReplicas = resolveExpectedReplicaCount(roles, placement, options);
+    lastExpectedReplicas = expectedReplicas;
     const evalRes = evaluateSingleLayoutSample(
-      placement, transitionRead, options.partitionPolicies,
+      placement, transitionRead, options.partitionPolicies, expectedReplicas,
     );
     if (evalRes.settled) {
       stableSamplesObserved = placement.layoutSignature === lastSignature ?
@@ -1060,6 +1167,7 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
           elapsedMs: roundMs(Math.max(0, rt.clock() - startedAtMs)) ?? 0,
           polls,
           stableSamplesObserved,
+          expectedReplicaCount: expectedReplicas,
           placement,
           activeTableTransitions: objectFreeze([]),
           deficits: objectFreeze([]),
@@ -1079,6 +1187,7 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
         elapsedMs: roundMs(Math.max(0, nowMs - startedAtMs)) ?? 0,
         polls,
         stableSamplesObserved,
+        expectedReplicaCount: lastExpectedReplicas,
         placement: lastPlacement,
         activeTableTransitions: lastTransitions,
         deficits: lastDeficits,
