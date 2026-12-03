@@ -239,11 +239,10 @@ class QueryExecutorPartitionServiceResolution extends QueryExecutorCancellationR
     if (classifySystemPartition({partitionId, partitionRow}).systemTable) {
       return this.evaluateSystemTableRoutability();
     }
-    // User-table serving consumes the readiness owner's committed-epoch
-    // answer and nothing else. A non-serve dimension on a user partition
-    // (managed split/merge source-quorum admission, Q6 rows R24/R25) still
-    // reads the readiness projection: a recorded attempt-3 item of quest
-    // serve-eligibility-committed-epoch-read, not a serve path.
+    // User-table serving and managed split/merge source-quorum admission
+    // consume the readiness owner's committed-epoch SERVE_ELIGIBLE answer
+    // directly (completing Q6 rows R24/R25). Non-serve dimensions are only
+    // retained for explicit recovery callers.
     if (
       routingReadinessDimension ===
         CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE

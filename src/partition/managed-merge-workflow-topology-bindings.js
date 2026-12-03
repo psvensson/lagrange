@@ -29,6 +29,7 @@ const TOPOLOGY_METHOD_BINDINGS = Object.freeze([
   {property: 'resolveActivePartitionVersion', inertBinding: () => () => 1},
   {property: 'resolveProvisionTargetNodeIds', required: true},
   {property: 'getRoutablePartitionServiceNodeIds', required: true},
+  {property: 'repairPartitionRouting', inertBinding: () => async () => false},
   {property: 'isSystemTablePartitionId', inertBinding: returnsFalse},
   {property: 'calculateQuorumReplicaCount', required: true},
   {property: 'createExecutionTimeoutBudget', inertBinding: absent},

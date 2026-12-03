@@ -3,8 +3,6 @@ import {createGroupRetirementRedrive} from
 import {
   attachGroupRetirementResume,
 } from './group-retirement-resume.js';
-import {CONTROL_PLANE_READINESS_DIMENSION} from
-  '../control-plane/control-plane-readiness-constants.js';
 import {TIMEOUT_BUDGET_DEFAULT} from '../control-plane/timeout-budget.js';
 import {RecordProjectedWorkflowCoordinator} from
   './managed-workflow-record-coordinator.js';
@@ -38,7 +36,11 @@ import {
   applyManagedMergeTopologyBindings,
 } from './managed-merge-workflow-topology-bindings.js';
 import {markTargetProvisioningDispatched} from './target-provisioning-mark.js';
-import {registerWorkflowWithClaim} from './managed-workflow-ownership-core.js';
+import {
+  registerWorkflowWithClaim,
+  resolvePartitionWorkflowRoutingReadinessDimension,
+  resolveRepairedSourceRoutableNodeIds,
+} from './managed-workflow-ownership-core.js';
 import {resolveDeclaredPartitionKeyType} from './partition-boundary-representation.js';
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
@@ -53,8 +55,6 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 60000;
 // the split owner: covers an idle ack gap during backfill, stolen
 // promptly after lease expiry, renewed on every owner-lane step).
 const DEFAULT_WORKFLOW_LEASE_MS = 60000;
-const MERGE_BOOTSTRAP_ROUTING_READINESS_DIMENSION =
-  CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE;
 
 /**
  * Plain option fields resolved in constructor order. Each resolver owns
@@ -275,17 +275,12 @@ class ManagedMergeWorkflow {
     const replicaCount = desiredTarget.replicationFactor;
     const mergeBootstrapReplicaCount =
       this.calculateQuorumReplicaCount(replicaCount);
-    const sourceRoutableNodeIds = this.normalizeNodeIdList([
+    const initialSourceRoutableNodeIds = this.normalizeNodeIdList([
       ...this.getRoutablePartitionServiceNodeIds(sourcePartitionIds[0]),
       ...this.getRoutablePartitionServiceNodeIds(sourcePartitionIds[1]),
     ]);
     const discoveredTargetNodeIds = this.resolveProvisionTargetNodeIds(
       Number.MAX_SAFE_INTEGER,
-    );
-    const candidateTargetNodeIds = this.resolveAdmissionCandidateTargetNodeIds(
-      discoveredTargetNodeIds,
-      sourceRoutableNodeIds,
-      mergeBootstrapReplicaCount,
     );
     const targetVersion = this.resolveTargetPartitionVersion(
       tableInfo,
@@ -345,18 +340,21 @@ class ManagedMergeWorkflow {
     const hasCallerTimeoutBudget = Boolean(executionContext.timeoutBudget);
     const executionTimeoutBudget =
       this.resolveMergeExecutionTimeoutBudget(executionContext);
+    const sourceRoutableNodeIds = await resolveRepairedSourceRoutableNodeIds(
+      this, sourcePartitionIds, mergeBootstrapReplicaCount,
+      initialSourceRoutableNodeIds, {
+        timeoutBudget: executionTimeoutBudget,
+        cancellationToken: executionContext.cancellationToken,
+      },
+    );
+    const candidateTargetNodeIds = this.resolveAdmissionCandidateTargetNodeIds(
+      discoveredTargetNodeIds, sourceRoutableNodeIds, mergeBootstrapReplicaCount,
+    );
     const topologySnapshot = await this.resolveTopologySnapshot({
-      tableId,
-      tableName,
-      tableInfo,
-      partitionId: sourcePartitionIds[0],
-      partitionInfo: leftInfo,
-      targetVersion,
-      requiredReplicaCount: mergeBootstrapReplicaCount,
-      sourceRoutableNodeIds,
-      discoveredTargetNodeIds,
-      candidateTargetNodeIds,
-      retryMetadata,
+      tableId, tableName, tableInfo, partitionId: sourcePartitionIds[0],
+      partitionInfo: leftInfo, targetVersion,
+      requiredReplicaCount: mergeBootstrapReplicaCount, sourceRoutableNodeIds,
+      discoveredTargetNodeIds, candidateTargetNodeIds, retryMetadata,
     });
     // The workflow-mutating phase runs as ONE FIFO owner-lane slot: the
     // FIFO is the single serialization owner for every durable mutation
@@ -539,7 +537,8 @@ class ManagedMergeWorkflow {
     const provisioningAdmissionByPartitionId =
       await this.probeChildProvisioningAdmissions({
         partitionWorkflowId: input.workflowId,
-        routingReadinessDimension: MERGE_BOOTSTRAP_ROUTING_READINESS_DIMENSION,
+        routingReadinessDimension:
+          resolvePartitionWorkflowRoutingReadinessDimension(input.mergedPartitionId),
         childProvisioningTargetNodeIdsByPartitionId:
           targetNodeIdsByPartitionId,
         minimumRoutableReplicaCount: input.mergeBootstrapReplicaCount,
@@ -689,7 +688,7 @@ class ManagedMergeWorkflow {
       timeoutBudget: input.executionTimeoutBudget,
       topologySnapshot: input.topologySnapshot,
       routingReadinessDimension:
-        MERGE_BOOTSTRAP_ROUTING_READINESS_DIMENSION,
+        resolvePartitionWorkflowRoutingReadinessDimension(input.mergedPartitionId),
     });
     await this.workflowCoordinator.acknowledgeOwnerOutcome(input.workflowId, {
       [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]:

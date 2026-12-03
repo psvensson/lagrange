@@ -28,7 +28,7 @@
   "censusSize": 2934,
   "digest": "fnv1a32-5e6727ce",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-5eae9a90",
+  "observationDigest": "fnv1a32-f7a6163c",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -21056,6 +21056,9 @@
       "files": [
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
+        "src/control-plane/timeout-budget.js",
+        "src/partition/managed-merge-topology-adapter.js",
+        "test/partition/managed-split-workflow-test-helpers.js",
         "test/test-helpers/canonical-system-metadata-seed.js"
       ]
     },

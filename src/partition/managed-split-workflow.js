@@ -7,9 +7,6 @@ import {
   QUERY_ERROR_MSG,
   QUERY_LOG_MSG,
 } from '../query/query-constants.js';
-import {
-  CONTROL_PLANE_READINESS_DIMENSION,
-} from '../control-plane/control-plane-readiness-constants.js';
 import {TIMEOUT_BUDGET_DEFAULT} from '../control-plane/timeout-budget.js';
 import {RecordProjectedWorkflowCoordinator} from
   './managed-workflow-record-coordinator.js';
@@ -63,7 +60,11 @@ import {
   ManagedSplitWorkflowOwnershipMethods,
 } from './managed-split-workflow-ownership-methods.js';
 import {markTargetProvisioningDispatched} from './target-provisioning-mark.js';
-import {registerWorkflowWithClaim} from './managed-workflow-ownership-core.js';
+import {
+  registerWorkflowWithClaim,
+  resolvePartitionWorkflowRoutingReadinessDimension,
+  resolveRepairedSourceRoutableNodeIds,
+} from './managed-workflow-ownership-core.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_MANAGED_SPLIT = 'managed_split';
@@ -79,8 +80,6 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 60000;
 // is stolen promptly after lease expiry. Renewal happens on every
 // owner-lane step.
 const DEFAULT_WORKFLOW_LEASE_MS = 60000;
-const SPLIT_BOOTSTRAP_ROUTING_READINESS_DIMENSION =
-  CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE;
 /**
  * First-class managed split workflow owner.
  */
@@ -235,11 +234,6 @@ class ManagedSplitWorkflow {
     const discoveredTargetNodeIds = this.resolveProvisionTargetNodeIds(
       Number.MAX_SAFE_INTEGER,
     );
-    const candidateTargetNodeIds = this.resolveAdmissionCandidateTargetNodeIds(
-      discoveredTargetNodeIds,
-      sourceRoutableNodeIds,
-      splitBootstrapReplicaCount,
-    );
     const targetVersion = this.resolveTargetPartitionVersion(
       tableInfo,
       existingTransition,
@@ -300,13 +294,36 @@ class ManagedSplitWorkflow {
     });
     const now = this.now();
     const hasCallerTimeoutBudget = Boolean(executionContext.timeoutBudget);
-    const executionTimeoutBudget = executionContext.timeoutBudget ||
-      (typeof this.createExecutionTimeoutBudget === 'function' ?
+    const createDefaultExecutionTimeoutBudget = () => (
+      this.createExecutionTimeoutBudget ?
         this.createExecutionTimeoutBudget() :
         this.executionTimeoutPolicy.createTopLevelBudget({
           configuredBudgetMs:
             TIMEOUT_BUDGET_DEFAULT.SPLIT_OPERATION_BUDGET_MS,
-        }));
+        })
+    );
+    const executionTimeoutBudget = executionContext.timeoutBudget ||
+      createDefaultExecutionTimeoutBudget();
+    const minimumRoutableSourceCount = this.resolveSplitMinimumRoutableSourceCount({
+      requiredReplicaCount: splitBootstrapReplicaCount,
+      isCriticalSystemPartition: criticalSystemPartition,
+    });
+    const repairedSourceRoutableNodeIds =
+      await resolveRepairedSourceRoutableNodeIds(
+        this,
+        [partitionId],
+        minimumRoutableSourceCount,
+        sourceRoutableNodeIds,
+        {
+          timeoutBudget: executionTimeoutBudget,
+          cancellationToken: executionContext.cancellationToken,
+        },
+      );
+    const resolvedCandidateTargetNodeIds = this.resolveAdmissionCandidateTargetNodeIds(
+      discoveredTargetNodeIds,
+      repairedSourceRoutableNodeIds,
+      splitBootstrapReplicaCount,
+    );
     const estimatedBytes = this.estimateSplitAdmissionBytes(
       partitionInfo,
       tableInfo,
@@ -319,27 +336,23 @@ class ManagedSplitWorkflow {
       partitionInfo,
       targetVersion,
       requiredReplicaCount: splitBootstrapReplicaCount,
-      sourceRoutableNodeIds,
+      sourceRoutableNodeIds: repairedSourceRoutableNodeIds,
       discoveredTargetNodeIds,
-      candidateTargetNodeIds,
+      candidateTargetNodeIds: resolvedCandidateTargetNodeIds,
       retryMetadata,
     });
     const snapshotSourceRoutableNodeIds = this.normalizeNodeIdList(
       topologySnapshot?.sourceRoutableNodeIds,
-      sourceRoutableNodeIds,
+      repairedSourceRoutableNodeIds,
     );
     const snapshotCandidateTargetNodeIds = this.normalizeNodeIdList(
       topologySnapshot?.candidateTargetNodeIds,
-      candidateTargetNodeIds,
+      resolvedCandidateTargetNodeIds,
     );
     const snapshotDiscoveredTargetNodeIds = this.normalizeNodeIdList(
       topologySnapshot?.discoveredTargetNodeIds,
       discoveredTargetNodeIds,
     );
-    const minimumRoutableSourceCount = this.resolveSplitMinimumRoutableSourceCount({
-      requiredReplicaCount: splitBootstrapReplicaCount,
-      isCriticalSystemPartition: criticalSystemPartition,
-    });
     const persistedTopologySnapshot = {
       ...topologySnapshot,
       discoveredTargetNodeIds: snapshotDiscoveredTargetNodeIds,
@@ -471,17 +484,27 @@ class ManagedSplitWorkflow {
             partitionInfo.leaderNodeId ||
             this.nodeId,
         });
+      const bootstrapRoutingReadinessDimension =
+        resolvePartitionWorkflowRoutingReadinessDimension(partitionId);
       const childProvisioningAttempt = {
         timeoutBudget: executionTimeoutBudget,
         cancellationToken: executionContext.cancellationToken,
       };
+      const resolveChildProvisioningAttempt = () => (
+        hasCallerTimeoutBudget ?
+          childProvisioningAttempt :
+          {
+            timeoutBudget: createDefaultExecutionTimeoutBudget(),
+            cancellationToken: executionContext.cancellationToken,
+          }
+      );
       const assertCurrentAttempt = () =>
         assertChildProvisioningAttempt(childProvisioningAttempt, this.now);
       const childProvisioningAdmissionByPartitionId =
         await this.probeChildProvisioningAdmissions({
           ...childProvisioningAttempt,
           partitionWorkflowId: workflowId,
-          routingReadinessDimension: SPLIT_BOOTSTRAP_ROUTING_READINESS_DIMENSION,
+          routingReadinessDimension: bootstrapRoutingReadinessDimension,
           childProvisioningTargetNodeIdsByPartitionId,
           minimumRoutableReplicaCount: splitBootstrapReplicaCount,
         });
@@ -600,7 +623,8 @@ class ManagedSplitWorkflow {
         ),
       ]);
 
-      assertCurrentAttempt();
+      const leftChildAttempt = resolveChildProvisioningAttempt();
+      assertChildProvisioningAttempt(leftChildAttempt, this.now);
       await markTargetProvisioningDispatched(this, workflowId,
         splitPlan.leftPartition.partitionId);
       await this.provisionInitialTablePartition({
@@ -620,12 +644,12 @@ class ManagedSplitWorkflow {
           childProvisioningAdmissionByPartitionId[
             splitPlan.leftPartition.partitionId
           ] || null,
-        ...childProvisioningAttempt,
+        ...leftChildAttempt,
         topologySnapshot: transitionTopologySnapshot,
-        routingReadinessDimension:
-          SPLIT_BOOTSTRAP_ROUTING_READINESS_DIMENSION,
+        routingReadinessDimension: bootstrapRoutingReadinessDimension,
       });
-      assertCurrentAttempt();
+      const rightChildAttempt = resolveChildProvisioningAttempt();
+      assertChildProvisioningAttempt(rightChildAttempt, this.now);
       await markTargetProvisioningDispatched(this, workflowId,
         splitPlan.rightPartition.partitionId);
       await this.provisionInitialTablePartition({
@@ -645,10 +669,9 @@ class ManagedSplitWorkflow {
           childProvisioningAdmissionByPartitionId[
             splitPlan.rightPartition.partitionId
           ] || null,
-        ...childProvisioningAttempt,
+        ...rightChildAttempt,
         topologySnapshot: transitionTopologySnapshot,
-        routingReadinessDimension:
-          SPLIT_BOOTSTRAP_ROUTING_READINESS_DIMENSION,
+        routingReadinessDimension: bootstrapRoutingReadinessDimension,
       });
 
       const backfilling = await this.workflowCoordinator.updateWorkflow(

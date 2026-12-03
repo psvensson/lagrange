@@ -7,6 +7,12 @@
  */
 
 import {
+  classifySystemPartition,
+} from '../bootstrap/system-partition-classification.js';
+import {
+  CONTROL_PLANE_READINESS_DIMENSION,
+} from '../control-plane/control-plane-readiness-constants.js';
+import {
   WORKFLOW_CLAIM_RESULT,
 } from '../workflow/workflow-constants.js';
 import {
@@ -174,11 +180,80 @@ async function assertWorkflowRecordHeld(owner, workflowId, states = null, attemp
   }
 }
 
+/**
+ * Canonical routing readiness dimension for managed split/merge workflows:
+ * user-table partitions consume committed-epoch SERVE_ELIGIBLE (ServeEligibilityOwner);
+ * system-table partitions retain CONTROL_PLANE_RECOVERY_ELIGIBLE.
+ * @param {string} partitionId
+ * @return {string}
+ */
+function resolvePartitionWorkflowRoutingReadinessDimension(partitionId) {
+  return classifySystemPartition({partitionId}).systemTable ?
+    CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE :
+    CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE;
+}
+
+function readWorkflowRoutablePartitionServiceNodeIds(sqlQueryEngine, partitionId) {
+  return sqlQueryEngine.getRoutablePartitionServiceNodeIds(
+    partitionId,
+    resolvePartitionWorkflowRoutingReadinessDimension(partitionId),
+  ) || [];
+}
+
+function repairWorkflowPartitionRouting(sqlQueryEngine, partitionId, options = {}) {
+  return sqlQueryEngine.maybeAwaitPartitionRoutingRepair(
+    partitionId,
+    resolvePartitionWorkflowRoutingReadinessDimension(partitionId),
+    options,
+  );
+}
+
+/**
+ * Perform one bounded routing repair when initial source-quorum observation
+ * falls below minimumRoutableCount, then re-read source routability. Never
+ * grants admission when the repaired observation remains below quorum.
+ * @param {Object} owner - Split or merge workflow owner.
+ * @param {string[]} partitionIds - Source partition IDs.
+ * @param {number} minimumRoutableCount - Required routable source replicas.
+ * @param {string[]} currentNodeIds - Initial observed routable node IDs.
+ * @param {Object} [repairOptions] - Timeout/cancellation options.
+ * @return {Promise<string[]>}
+ */
+async function resolveRepairedSourceRoutableNodeIds(
+  owner,
+  partitionIds,
+  minimumRoutableCount,
+  currentNodeIds,
+  repairOptions = {},
+) {
+  if (currentNodeIds.length >= minimumRoutableCount) {
+    return currentNodeIds;
+  }
+  const collected = new Set();
+  for (const sourcePartitionId of partitionIds) {
+    const existing = owner.getRoutablePartitionServiceNodeIds(sourcePartitionId);
+    if (existing.length < minimumRoutableCount) {
+      await owner.repairPartitionRouting(sourcePartitionId, {
+        ...repairOptions,
+        minimumRoutableCount,
+      });
+    }
+    for (const nodeId of owner.getRoutablePartitionServiceNodeIds(sourcePartitionId)) {
+      collected.add(nodeId);
+    }
+  }
+  return owner.normalizeNodeIdList([...collected]);
+}
+
 export {
   assertWorkflowRecordHeld,
   claimWorkflowOwnershipCore,
   durableOwnershipClaimOf,
+  readWorkflowRoutablePartitionServiceNodeIds,
   registerWorkflowWithClaim,
   renewWorkflowOwnershipCore,
+  repairWorkflowPartitionRouting,
+  resolvePartitionWorkflowRoutingReadinessDimension,
+  resolveRepairedSourceRoutableNodeIds,
   stampOwnershipClaimMetadata,
 };

@@ -14,6 +14,14 @@ const {
   resolveReadinessObservedAgeMs,
 } = QUERY_EXECUTOR_SHARED;
 
+const DEFAULT_MINIMUM_ROUTABLE_COUNT = 1;
+
+function resolveMinimumRoutableCount(options) {
+  const value = Number(options?.minimumRoutableCount);
+  return Number.isSafeInteger(value) && value > DEFAULT_MINIMUM_ROUTABLE_COUNT ?
+    value : DEFAULT_MINIMUM_ROUTABLE_COUNT;
+}
+
 // The typed denial reason and the committed serve answer a denial rests on.
 function readRoutingDenialAnswer(routing) {
   return {
@@ -418,9 +426,9 @@ const queryExecutorPartitionRoutingSnapshotMethods = {
     const allowReadinessAuthoritativeRefresh =
       this.shouldAllowRoutingAuthoritativeRefresh(options);
     const deniedNodeIds =
-      this.collectAllFilteredRoutingRepairNodeIds(routingSnapshot);
+      this.collectAllFilteredRoutingRepairNodeIds(routingSnapshot, options);
     const shouldRepairServiceGap =
-      this.shouldRepairCanonicalLeaderServiceGap(routingSnapshot);
+      this.shouldRepairCanonicalLeaderServiceGap(routingSnapshot, options);
     const repairNodeIds = new Set(deniedNodeIds);
     if (
       shouldRepairServiceGap &&
@@ -575,11 +583,16 @@ const queryExecutorPartitionRoutingSnapshotMethods = {
    * @return {Array<string>}
    * @private
    */
-  collectAllFilteredRoutingRepairNodeIds(routingSnapshot) {
+  collectAllFilteredRoutingRepairNodeIds(routingSnapshot, options = {}) {
+    const minimumRoutableCount = resolveMinimumRoutableCount(options);
+    const belowMinimumRoutable =
+      minimumRoutableCount > DEFAULT_MINIMUM_ROUTABLE_COUNT &&
+      Number(routingSnapshot?.routableServiceCount) < minimumRoutableCount;
     if (
-      routingSnapshot?.reasonCode !==
-        QUERY_ROUTING_DIAGNOSTIC_REASON.ALL_SERVICES_FILTERED_BY_READINESS ||
-      Number(routingSnapshot.activeAddressedServiceCount) <= 0
+      (!belowMinimumRoutable &&
+        routingSnapshot?.reasonCode !==
+          QUERY_ROUTING_DIAGNOSTIC_REASON.ALL_SERVICES_FILTERED_BY_READINESS) ||
+      Number(routingSnapshot?.activeAddressedServiceCount) <= 0
     ) {
       return [];
     }
@@ -589,22 +602,25 @@ const queryExecutorPartitionRoutingSnapshotMethods = {
   /**
    * Return true when authoritative node/service repair should refresh the
    * canonical leader node because its service rows are missing locally, either
-   * while peer replicas remain visible or when the local cache has no service
-   * rows for the partition at all.
+   * while peer replicas remain visible, when local cache has fewer active
+   * addressed services than minimumRoutableCount, or when the local cache has
+   * no service rows for the partition at all.
    * @param {Object|null} routingSnapshot
+   * @param {Object} [options]
    * @return {boolean}
    * @private
    */
-  shouldRepairCanonicalLeaderServiceGap(routingSnapshot) {
+  shouldRepairCanonicalLeaderServiceGap(routingSnapshot, options = {}) {
     if (!routingSnapshot) {
       return false;
     }
+    const minimumRoutableCount = resolveMinimumRoutableCount(options);
     if (
       routingSnapshot.reasonCode ===
         QUERY_ROUTING_DIAGNOSTIC_REASON.NO_SERVICE_ROWS ||
       routingSnapshot.reasonCode ===
         QUERY_ROUTING_DIAGNOSTIC_REASON.NO_ACTIVE_ADDRESSED_SERVICES ||
-      Number(routingSnapshot.activeAddressedServiceCount) === 0
+      Number(routingSnapshot.activeAddressedServiceCount) < minimumRoutableCount
     ) {
       return true;
     }

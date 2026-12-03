@@ -40,6 +40,10 @@ import {
 import {
   validateSqlQueryEngineTopologyAdapter,
 } from './managed-workflow-topology-binding-contract.js';
+import {
+  readWorkflowRoutablePartitionServiceNodeIds,
+  repairWorkflowPartitionRouting,
+} from './managed-workflow-ownership-core.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_REPLICA_HANDLER_ADDRESS_SUFFIX = '/service/replica-handler';
@@ -157,10 +161,11 @@ class ManagedSplitTopologyAdapter {
   }
 
   getRoutablePartitionServiceNodeIds(partitionId) {
-    return this.sqlQueryEngine.getRoutablePartitionServiceNodeIds(
-      partitionId,
-      CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
-    ) || [];
+    return readWorkflowRoutablePartitionServiceNodeIds(this.sqlQueryEngine, partitionId);
+  }
+
+  repairPartitionRouting(partitionId, options = {}) {
+    return repairWorkflowPartitionRouting(this.sqlQueryEngine, partitionId, options);
   }
 
   isSystemTablePartitionId(partitionId) {

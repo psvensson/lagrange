@@ -633,18 +633,18 @@ test('ManagedSplitWorkflow uses source-routable nodes when active target ' +
         admissionTargetNodeIds: ['node-a', 'node-b'],
         admittedTargetNodeIds: ['node-a', 'node-b'],
         routingReadinessDimension:
-          CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+          CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
       },
       {
         targetNodeIds: ['node-a', 'node-b'],
         admissionTargetNodeIds: ['node-a', 'node-b'],
         admittedTargetNodeIds: ['node-a', 'node-b'],
         routingReadinessDimension:
-          CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+          CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
       },
     ],
     'child provisioning should reuse the admission-selected target nodes ' +
-      'under recovery-eligible bootstrap routing',
+      'under committed-epoch serve-eligible bootstrap routing',
   );
 });
 
@@ -695,7 +695,7 @@ test('ManagedSplitWorkflow spreads child bootstrap cohorts across newly ' +
           'node-c',
         ],
         routingReadinessDimension:
-          CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+          CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
       },
       {
         targetNodeIds: [
@@ -708,11 +708,11 @@ test('ManagedSplitWorkflow spreads child bootstrap cohorts across newly ' +
           'node-c',
         ],
         routingReadinessDimension:
-          CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+          CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
       },
     ],
     'child provisioning should expand onto newly eligible nodes and preserve ' +
-      'ordered fallbacks under recovery-eligible bootstrap routing',
+      'ordered fallbacks under committed-epoch serve-eligible bootstrap routing',
   );
   const preparingUpdate = updateCalls.find((entry) =>
     entry.tableName === TABLES.TABLES &&

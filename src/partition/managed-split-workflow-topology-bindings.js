@@ -22,6 +22,7 @@ const LOCAL_STR_BUILDMANAGEDSPLITPLAN = 'buildManagedSplitPlan';
 const LOCAL_STR_RESOLVEPROVISIONTARGETNODEIDS = 'resolveProvisionTargetNodeIds';
 const LOCAL_STR_GETROUTABLEPARTITIONSERVICENODEIDS =
   'getRoutablePartitionServiceNodeIds';
+const LOCAL_STR_REPAIRPARTITIONROUTING = 'repairPartitionRouting';
 const LOCAL_STR_ISSYSTEMTABLEPARTITIONID = 'isSystemTablePartitionId';
 const LOCAL_STR_CAPTURETOPOLOGYSNAPSHOT = 'captureTopologySnapshot';
 const LOCAL_STR_CALCULATEQUORUMREPLICACOUNT = 'calculateQuorumReplicaCount';
@@ -86,6 +87,10 @@ const TOPOLOGY_METHOD_BINDINGS = Object.freeze([
   },
   {property: LOCAL_STR_RESOLVEPROVISIONTARGETNODEIDS, required: true},
   {property: LOCAL_STR_GETROUTABLEPARTITIONSERVICENODEIDS, required: true},
+  {
+    property: LOCAL_STR_REPAIRPARTITIONROUTING,
+    inertBinding: () => async () => false,
+  },
   {property: LOCAL_STR_ISSYSTEMTABLEPARTITIONID, inertBinding: returnsFalse},
   {property: LOCAL_STR_CAPTURETOPOLOGYSNAPSHOT, inertBinding: absent},
   {property: LOCAL_STR_CALCULATEQUORUMREPLICACOUNT, required: true},

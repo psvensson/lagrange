@@ -152,6 +152,7 @@ function buildWorkflow(options = {}) {
     getRoutablePartitionServiceNodeIds:
       options.getRoutablePartitionServiceNodeIds ||
       (() => ['node-a', 'node-b']),
+    repairPartitionRouting: options.repairPartitionRouting || null,
     isSystemTablePartitionId:
       options.isSystemTablePartitionId ||
       (() => false),

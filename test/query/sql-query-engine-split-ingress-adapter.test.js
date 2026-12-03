@@ -262,16 +262,25 @@ test('split source routability helper uses control-plane recovery eligibility ' 
 
   const nodeIds =
     engine.managedSplitWorkflow.getRoutablePartitionServiceNodeIds('users-p1');
+  const systemNodeIds =
+    engine.managedSplitWorkflow.getRoutablePartitionServiceNodeIds('tables-p1');
 
   t.same(
     observedCalls,
-    [{
-      partitionId: 'users-p1',
-      readinessDimension:
-        CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
-    }],
-    'ManagedSplitWorkflow source-routability ingress must use recovery ' +
-    'dimension during control-plane convergence',
+    [
+      {
+        partitionId: 'users-p1',
+        readinessDimension:
+          CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
+      },
+      {
+        partitionId: 'tables-p1',
+        readinessDimension:
+          CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+      },
+    ],
+    'ManagedSplitWorkflow source-routability ingress uses SERVE_ELIGIBLE for ' +
+    'user partitions and CONTROL_PLANE_RECOVERY_ELIGIBLE for system partitions',
   );
   t.same(
     nodeIds,
@@ -279,6 +288,7 @@ test('split source routability helper uses control-plane recovery eligibility ' 
     'ManagedSplitWorkflow source-routability ingress must return the routed ' +
     'node cohort from the query executor',
   );
+  t.same(systemNodeIds, ['node-a']);
 
   t.end();
 });
@@ -442,4 +452,159 @@ test('listManagedSplitPartitions keeps retryable split states eligible ' +
   );
 
   t.end();
+});
+
+test('QueryExecutor quorum-gap routing repair triggers on minimumRoutableCount shortfall ' +
+  'and ManagedMergeTopologyAdapter routes user partitions via SERVE_ELIGIBLE',
+async (t) => {
+  const {QueryExecutor} = await import('../../src/query/query-executor.js');
+  const {ManagedMergeTopologyAdapter} = await import(
+    '../../src/partition/managed-merge-topology-adapter.js'
+  );
+  const executor = new QueryExecutor({
+    nodeId: 'node-a',
+    systemCache: createMockSystemCache([], []),
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+  });
+  const deniedPeerSnapshot = {
+    partitionId: 'users-p1',
+    reasonCode: 'routable',
+    routableServiceCount: 1,
+    activeAddressedServiceCount: 2,
+    serviceRowCount: 2,
+    leaderKnown: true,
+    canonicalLeaderNodeId: 'node-a',
+    canonicalLeaderServiceCount: 1,
+    deniedByNodeId: {'node-b': {reason: 'serve_eligibility_unavailable'}},
+    routingReadinessDimension: CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
+  };
+  t.same(
+    executor.collectAllFilteredRoutingRepairNodeIds(deniedPeerSnapshot),
+    [],
+    'default minimumRoutableCount=1 keeps existing single-route behavior',
+  );
+  t.same(
+    executor.collectAllFilteredRoutingRepairNodeIds(deniedPeerSnapshot, {
+      minimumRoutableCount: 2,
+    }),
+    ['node-b'],
+    'minimumRoutableCount=2 collects denied peer nodes when routable count is below quorum',
+  );
+  const missingPeerSnapshot = {
+    ...deniedPeerSnapshot,
+    activeAddressedServiceCount: 1,
+    deniedByNodeId: {},
+  };
+  t.equal(
+    executor.shouldRepairCanonicalLeaderServiceGap(missingPeerSnapshot),
+    false,
+    'default minimumRoutableCount=1 does not trigger service-gap overlay refresh when leader is present',
+  );
+  t.equal(
+    executor.shouldRepairCanonicalLeaderServiceGap(missingPeerSnapshot, {
+      minimumRoutableCount: 2,
+    }),
+    true,
+    'minimumRoutableCount=2 triggers service-gap overlay refresh when active services are below quorum',
+  );
+
+  const mergeObserved = [];
+  const mergeRepairs = [];
+  const mergeStubEngine = {
+    getPartitionInfo: () => null,
+    getTableInfo: () => null,
+    parsePartitionTransition: () => null,
+    isLocalManagedSplitLeader: () => true,
+    resolveActivePartitionVersion: () => 1,
+    resolveProvisionTargetNodeIds: () => [],
+    getRoutablePartitionServiceNodeIds(partitionId, dim) {
+      mergeObserved.push({partitionId, dim});
+      return ['node-a', 'node-b'];
+    },
+    async maybeAwaitPartitionRoutingRepair(partitionId, dim, opts) {
+      mergeRepairs.push({partitionId, dim, minimumRoutableCount: opts.minimumRoutableCount});
+      return true;
+    },
+    calculateQuorumReplicaCount: () => 2,
+    createControlPlaneTimeoutBudget: () => ({}),
+    waitForTablePartitionMetadata: async () => {},
+    probeInitialTablePartitionProvisioning: async () => ({}),
+    provisionInitialTablePartition: async () => ({}),
+  };
+  const mergeAdapter = new ManagedMergeTopologyAdapter({sqlQueryEngine: mergeStubEngine});
+  mergeAdapter.getRoutablePartitionServiceNodeIds('users-p1');
+  mergeAdapter.getRoutablePartitionServiceNodeIds('tables-p1');
+  await mergeAdapter.repairPartitionRouting('users-p1', {minimumRoutableCount: 2});
+  t.same(mergeObserved, [
+    {partitionId: 'users-p1', dim: CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE},
+    {partitionId: 'tables-p1', dim: CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE},
+  ]);
+  t.same(mergeRepairs, [{
+    partitionId: 'users-p1',
+    dim: CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
+    minimumRoutableCount: 2,
+  }]);
+});
+
+test('ManagedSplitWorkflow repairs source quorum before admission and gives each ' +
+  'child a fresh default provisioning budget without starving the right sibling',
+async (t) => {
+  const {buildWorkflow, createAdmissionResult} = await import(
+    '../partition/managed-split-workflow-test-helpers.js'
+  );
+  const {TimeoutPolicy} = await import('../../src/workflow/timeout-policy.js');
+  const {getRemainingBudgetMs} = await import(
+    '../../src/control-plane/timeout-budget.js'
+  );
+  let clock = 10_000;
+  let repaired = false;
+  const repairCalls = [];
+  const childBudgets = [];
+  const {workflow} = buildWorkflow({
+    now: () => clock,
+    getRoutablePartitionServiceNodeIds: () => (repaired ? ['node-a', 'node-b'] : ['node-a']),
+    repairPartitionRouting: async (partitionId, options) => {
+      repairCalls.push({partitionId, minimumRoutableCount: options.minimumRoutableCount});
+      repaired = true;
+      return true;
+    },
+    createExecutionTimeoutBudget: () =>
+      new TimeoutPolicy({operationName: 'split-test', now: () => clock})
+        .createTopLevelBudget({configuredBudgetMs: 30_000}),
+    storageAdmissionService: {
+      async checkSplit(payload) {
+        const hasQuorum =
+          payload.sourceRoutableNodeIds.length >= payload.minimumRoutableSourceCount;
+        return createAdmissionResult({
+          admitted: hasQuorum,
+          blockingReasons: hasQuorum ? [] : ['source_quorum_not_routable'],
+          requiredReplicaCount: 2,
+          eligibleNodeIds: payload.targetNodeIds,
+        });
+      },
+    },
+    provisionInitialTablePartition: async (context) => {
+      childBudgets.push({
+        partitionId: context.partitionId,
+        remainingMs: getRemainingBudgetMs(context.timeoutBudget, {now: () => clock}),
+        routingReadinessDimension: context.routingReadinessDimension,
+      });
+      // Left child consumes 28s of its 30s budget; right child must still get 30s.
+      clock += 28_000;
+      return {partitionId: context.partitionId};
+    },
+  });
+
+  const result = await workflow.execute('users-p1');
+  t.equal(result.success, true, 'split succeeds after bounded quorum-gap repair');
+  t.same(repairCalls, [{partitionId: 'users-p1', minimumRoutableCount: 2}],
+    'bounded source routing repair ran before failing admission');
+  t.equal(childBudgets.length, 2);
+  t.equal(childBudgets[0].remainingMs, 30_000);
+  t.equal(childBudgets[1].remainingMs, 30_000,
+    'right child receives its own fresh 30s default budget instead of inheriting 2s');
+  t.equal(childBudgets[0].routingReadinessDimension,
+    CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE);
+  t.equal(childBudgets[1].routingReadinessDimension,
+    CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE);
 });
