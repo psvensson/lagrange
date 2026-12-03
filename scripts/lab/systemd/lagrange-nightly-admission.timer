@@ -1,0 +1,11 @@
+[Unit]
+Description=Local midnight admission of the reviewed Lagrange main SHA
+
+[Timer]
+OnCalendar=*-*-* 00:00:00 Europe/Stockholm
+Persistent=false
+AccuracySec=1s
+Unit=lagrange-nightly-admission.service
+
+[Install]
+WantedBy=timers.target

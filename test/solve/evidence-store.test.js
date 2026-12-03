@@ -7,6 +7,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -15,6 +16,10 @@ import {
   ASSET_SEPARATOR, EVIDENCE_RELEASE_TAG, assetName,
   deleteSharedEvidenceAsset, sha256Of, uploadAndVerify,
 } from '../../scripts/solve/evidence-store.js';
+
+import {
+  deliverPendingAdmission, reportNightlyAdmission,
+} from '../../scripts/solve/nightly-admission-status.js';
 
 function scratchFile(name, content) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evidence-store-'));
@@ -144,4 +149,110 @@ test('a deletion removes only the asset the operator named', () => {
   assert.deepEqual(allowed.calls, [
     `release delete-asset ${EVIDENCE_RELEASE_TAG} quest-a--one.tar.gz --yes`,
   ]);
+});
+
+// These transport witnesses begin at the validated-admission boundary. The
+// installed reader and its filesystem security checks belong to the controller.
+function admittedSource() {
+  const sha = 'a'.repeat(40);
+  return {sha, credential: () => 'isolated-test-token'};
+}
+
+test('lost commit-status response reconciles the exact protected admission on retry', async (t) => {
+  const admission = admittedSource();
+  let published = [];
+  let posts = 0;
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET') {
+      res.end(JSON.stringify({sha: admission.sha, statuses: published,
+        total_count: published.length}));
+      return;
+    }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    posts++;
+    published = [{...JSON.parse(body), target_url: null}];
+    res.destroy(); // GitHub accepted the POST before the connection broke.
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections(); server.close();
+  });
+  const request = (url, options) => {
+    const expected = options.method === 'GET' ?
+      `commits/${admission.sha}/status?per_page=100&page=1` : `statuses/${admission.sha}`;
+    assert.equal(url, `https://api.github.com/repos/psvensson/lagrange/${expected}`);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.authorization, 'Bearer isolated-test-token');
+    return fetch(`http://127.0.0.1:${server.address().port}/`, options);
+  };
+  await assert.rejects(deliverPendingAdmission({...admission, request}), /POST transport unavailable/u);
+  assert.equal(await deliverPendingAdmission({...admission, request}), 'already delivered');
+  assert.equal(posts, 1);
+  assert.deepEqual(published, [{context: 'nightly/lab', state: 'pending',
+    description: 'Source admitted; lab verification outstanding', target_url: null}]);
+  published[0].state = 'error';
+  await assert.rejects(deliverPendingAdmission({...admission, request}), /different observation/u);
+  assert.equal(posts, 1, 'a retried admission must preserve an existing terminal result');
+});
+
+test('nightly status rejects malformed source and incomplete or wrong-SHA status history',
+  async () => {
+    const admission = admittedSource();
+    let posts = 0;
+    const cases = [
+      {sha: admission.sha, statuses: [], total_count: 7},
+      {sha: 'b'.repeat(40), statuses: [], total_count: 0},
+    ];
+    for (const result of cases) {
+      const request = async (_url, options) => {
+        if (options.method === 'POST') posts++;
+        return {status: 200, json: async () => result};
+      };
+      await assert.rejects(deliverPendingAdmission({...admission, request}),
+        /GitHub combined status response/u);
+    }
+    assert.equal(posts, 0);
+    // The installed loader must reject an untrusted source identifier before
+    // any credential read, including on a host without POSIX account APIs.
+    await assert.rejects(reportNightlyAdmission({date: '../forged-verdict', credential: () => {
+      assert.fail('read credential for invalid admission');
+    }}), /nightly-admission-invalid-date/u);
+  });
+
+test('new admission delivery requires GitHub to confirm the same exact status', async () => {
+  const admission = admittedSource();
+  let confirmed = true;
+  const request = async (url, options) => {
+    if (options.method === 'GET') {
+      return {status: 200, json: async () => ({
+        sha: admission.sha, statuses: [], total_count: 0,
+      })};
+    }
+    return {status: 201, json: async () => ({...JSON.parse(options.body), target_url: null,
+      url: confirmed ? url : 'https://example.invalid/another-commit'})};
+  };
+  assert.equal(await deliverPendingAdmission({...admission, request}), 'delivered');
+  confirmed = false;
+  await assert.rejects(deliverPendingAdmission({...admission, request}), /did not confirm/u);
+});
+
+
+test('credentials and transport error text stay outside service diagnostics', async () => {
+  const admission = admittedSource();
+  const marker = 'fixture-private-value';
+  for (const suffix of ['\u0000', '\u007f', '\u00ff', '\nX-Test: value']) {
+    await assert.rejects(deliverPendingAdmission({...admission,
+      credential: () => marker + suffix, request: () => assert.fail('sent malformed token')}),
+    {message: 'invalid status credential'});
+  }
+  await assert.rejects(deliverPendingAdmission({...admission, request: async () => {
+    throw new TypeError(marker);
+  }}), {message: 'nightly status GET transport unavailable'});
+  await assert.rejects(deliverPendingAdmission({...admission, request: async () => ({status: 200,
+    json: async () => {
+      throw new SyntaxError(marker);
+    },
+  })}), {message: 'nightly status GET response unreadable'});
 });

@@ -1,0 +1,33 @@
+[Unit]
+Description=Report protected Lagrange nightly source admission (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=lagrange-nightly-publisher
+Group=lagrange-nightly-publisher
+SupplementaryGroups=lagrange-nightly-readers
+StateDirectory=lagrange-nightly-publisher
+StateDirectoryMode=0700
+LoadCredential=github-status-token:/etc/lagrange-nightly/github-status-token
+WorkingDirectory=/usr/local/lib/lagrange-nightly
+ExecStart=/usr/bin/flock --wait 60 /var/lib/lagrange-nightly-publisher/status.lock /usr/local/lib/lagrange-nightly/node /usr/local/lib/lagrange-nightly/solve/nightly-admission-status.js %i
+TimeoutStartSec=3min
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+InaccessiblePaths=-/mnt/data -/run/docker.sock -/run/user
+RestrictAddressFamilies=AF_INET AF_INET6
+Environment=HOME=/nonexistent
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH NODE_OPTIONS NODE_PATH GH_TOKEN GITHUB_TOKEN SSH_AUTH_SOCK HTTP_PROXY HTTPS_PROXY ALL_PROXY NODE_EXTRA_CA_CERTS NODE_TLS_REJECT_UNAUTHORIZED

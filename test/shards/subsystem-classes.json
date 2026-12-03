@@ -20,15 +20,15 @@
     "solver-tooling": 7,
     "storage-partition": 280,
     "storage-raft": 171,
-    "test-infrastructure": 177,
+    "test-infrastructure": 178,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2914,
-  "digest": "fnv1a32-13ae8952",
+  "censusSize": 2915,
+  "digest": "fnv1a32-015eac5c",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-602d4a83",
+  "observationDigest": "fnv1a32-8f20e2c5",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2599,6 +2599,7 @@
     "test/scripts/model-invariants.test.js": "test-infrastructure",
     "test/scripts/model-tlc-mode-selection.test.js": "test-infrastructure",
     "test/scripts/model-tlc-output-tail.test.js": "test-infrastructure",
+    "test/scripts/nightly-lab-admission.test.js": "test-infrastructure",
     "test/scripts/no-external-llm-guards.test.js": "test-infrastructure",
     "test/scripts/no-legacy-consensus-reference-audit.test.js": "test-infrastructure",
     "test/scripts/no-legacy-consensus-reference-ratchet.test.js": "test-infrastructure",
@@ -30764,6 +30765,11 @@
         "TLA_TOOLS_JAR"
       ]
     },
+    "test/scripts/nightly-lab-admission.test.js": {
+      "files": [
+        "scripts/nightly-lab-admission.js"
+      ]
+    },
     "test/scripts/no-external-llm-guards.test.js": {
       "files": [
         ".env.example",
@@ -32356,6 +32362,7 @@
         "solve/quests"
       ],
       "env": [
+        "CREDENTIALS_DIRECTORY",
         "LAGRANGE_PROBE"
       ]
     },

@@ -11,8 +11,8 @@ validation paths.
 
 Use it for two different kinds of evidence:
 
-1. Native OS and hardware diversity through GitHub self-hosted runners on Linux,
-   macOS, and Windows.
+1. Native OS and hardware diversity through locally initiated execution on
+   authorized Linux, macOS and Windows hosts.
 2. Real multi-machine distributed-system behavior through Linux Docker hosts and
    an optional K3s cluster.
 
@@ -118,6 +118,16 @@ resource obligations settle; an upload failure alone does not justify holding
 a healthy host. Dispose of temporary workspaces once their evidence custody
 also settles; do not retain every checkout indefinitely. These are acceptance
 requirements, not a claim that every installed runner already enforces them automatically.
+
+When nightly execution is commissioned, give a new safety or durability
+failure highest priority and hold affected integration and release until its
+scope is known. Route a product regression to its owner. A fixture repair
+keeps a negative witness for the defect it corrects. Link repeated failures
+to the existing owner and use the exact-head, bounded attributed-red process
+where applicable. Restore capacity for infrastructure failures. Retain the
+original results and retry delivery after a reporting outage. Two consecutive
+nights without comprehensive verification require an investigation and an
+owner for restoring coverage.
 
 ## Recommended topology
 
@@ -324,105 +334,82 @@ in another project - never a raw ssh runner invocation such as
 which no other agent can see. A hardening contract refuses one anywhere in
 `scripts/` or `.github/`.
 
-## Native GitHub runners
+## Local nightly candidate admission
 
-Use native runners for portability and hardware-specific work. Labels are
-calculated from inventory metadata:
+The system timer prepares the nightly candidate at midnight Europe/Stockholm.
+The admission service reads a locally approved full SHA, observes the exact
+`refs/heads/main` of the canonical repository over anonymous HTTPS, and freezes
+their matching identity once per Stockholm date. Install an approval only after
+checking independent review of that exact source. A protected local file
+supplies this decision even when repository branch protection is unavailable.
+
+The service writes
+`/var/lib/lagrange-local-corpus/nightly-admissions/YYYY-MM-DD.json`. Its
+`nightly-lab-admission/1` record contains the date, SHA and admission time.
+A retry within the window reads the day's frozen SHA, including after main
+advances. A late start at or beyond 06:00, unavailable main, or missing or
+changed approval refuses a new admission. Systemd records refusals in the
+journal. An abrupt shutdown before publication can leave a hidden
+`.pending-*` staging file. Only a complete dated record admits a candidate.
+The released capacity, deadlines, host accounting and evidence obligations of
+a subsequent workload belong to its own execution.
+
+Admission exposes a candidate for the reporting account. Execution and proof
+remain outstanding. Keep the timer disabled during commissioning. The home
+fleet receives execution authority locally. Keep public GitHub self-hosted
+runners off all home machines and run independent integration CI on GitHub
+hosted machines.
+
+### Stage the admission unit on a Linux controller
+
+Use systemd 249 or newer. From the independently reviewed controller checkout,
+install its exact bytes and a trusted Node executable meeting the repository's
+engine floor. Set `CONTROLLER_SHA` to the independently reviewed full commit
+containing these files and `NODE_BINARY` to the verified Node executable.
+Install the reporting unit from [Quest Artifacts](quest-artifacts.md) before
+triggering admission.
+These commands stage the service on a new installation.
 
 ```bash
-node scripts/lab.js runner labels macbook
+set -euo pipefail
+test "$(git rev-parse --verify "$CONTROLLER_SHA^{commit}")" = "$CONTROLLER_SHA" || exit 1
+sudo groupadd --system lagrange-nightly-readers
+sudo useradd --system --no-create-home --home-dir /nonexistent \
+  --shell /usr/sbin/nologin --gid lagrange-nightly-readers lagrange-admission
+sudo install -d -o root -g root -m 0755 /usr/local/lib/lagrange-nightly /etc/lagrange-nightly
+sudo install -o root -g root -m 0755 "$NODE_BINARY" /usr/local/lib/lagrange-nightly/node
+git show "$CONTROLLER_SHA:scripts/nightly-lab-admission.js" | \
+  sudo install -o root -g root -m 0644 /dev/stdin /usr/local/lib/lagrange-nightly/nightly-lab-admission.js
+for unit in lagrange-nightly-admission.service lagrange-nightly-admission.timer; do
+  git show "$CONTROLLER_SHA:scripts/lab/systemd/$unit" | \
+    sudo install -o root -g root -m 0644 /dev/stdin "/etc/systemd/system/$unit" || exit 1
+done
+sudo systemctl daemon-reload
+systemd-analyze calendar '*-*-* 00:00:00 Europe/Stockholm'
 ```
 
-Runner registration requires a repository explicitly. Prefer a private control
-repository such as a dedicated `lagrange-lab` repository. Do not attach trusted
-home machines to pull-request workflows in the public Lagrange repository.
+For an update, verify the existing account is dedicated to admission, has the
+expected group and has no Docker or sudo membership. Preserve the existing
+state directory. The system service runs a root-installed program with personal
+home directories, the shared project volume and Docker socket hidden. The
+readers group grants read access to reviewed admissions. Reserve membership
+for the admission service and the credential-isolated reporter. Test workers
+must use independent accounts or isolated VMs.
 
-```bash
-node scripts/lab.js runner configure macbook \
-  --repo psvensson/lagrange-lab
+To approve an independently reviewed candidate, set `REVIEWED_SHA` to its
+full canonical commit. Publish the approval atomically before midnight.
+
+```sh
+approval_tmp=$(sudo mktemp /etc/lagrange-nightly/.reviewed-main-sha.XXXXXXXX) || exit 1
+printf '%s\n' "$REVIEWED_SHA" | sudo tee "$approval_tmp" >/dev/null &&
+  sudo chmod 0644 "$approval_tmp" &&
+  sudo mv -T "$approval_tmp" /etc/lagrange-nightly/reviewed-main-sha
 ```
 
-The command uses the local `gh` login to request a short-lived registration
-token. The token is streamed over SSH and is not written to the inventory.
-
-On Linux and macOS, add `--service` to install/start the generated GitHub runner
-service as part of configuration:
-
-```bash
-node scripts/lab.js runner configure main-linux \
-  --repo psvensson/lagrange-lab \
-  --service
-```
-
-Linux service setup is non-interactive and therefore requires suitable
-passwordless sudo for the runner service commands. Without `--service`, start
-the runner manually from `~/.lagrange-actions-runner/run.sh`.
-
-Windows runner service setup is part of runner configuration. `--service`
-passes the Windows service option, but the remote shell must have the
-administrator privileges required by GitHub's runner installer. Otherwise
-configure without `--service` and run `run.cmd` interactively until the machine
-is prepared for service installation.
-
-The private control workflow should check out an explicit Lagrange commit SHA
-and invoke the repo's existing commands. Suggested label examples are:
-
-- `home,lagrange,linux,x64,role-runner`
-- `home,lagrange,macos,arm64,role-runner`
-- `home,lagrange,windows,x64,role-runner`
-- hardware labels such as `gpu-rtx3080` or `storage-nvme`
-
-A minimal private-control-repository workflow can stay intentionally dumb: it
-chooses a machine and delegates the proof definition back to this repository.
-For example (the available remote workflow must be checked separately):
-
-```yaml
-name: lagrange-home-lab
-on:
-  workflow_dispatch:
-    inputs:
-      lagrange_sha:
-        description: Exact 40-character Lagrange commit SHA
-        required: true
-        type: string
-      runner_os:
-        required: true
-        type: choice
-        options: [linux, macos, windows]
-      profile:
-        required: true
-        type: choice
-        options: [smoke, all, gate]
-
-permissions:
-  contents: read
-
-jobs:
-  test:
-    runs-on:
-      - self-hosted
-      - home
-      - lagrange
-      - ${{ inputs.runner_os }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          repository: psvensson/lagrange
-          ref: ${{ inputs.lagrange_sha }}
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci
-      - run: node scripts/lab.js test ${{ inputs.profile }}
-```
-
-Keep this workflow in the private control repository, not under this public
-repository's workflows. That keeps untrusted public pull-request code away from
-trusted home machines while still making every test command come from the
-checked-out Lagrange commit.
+Inspect the installed unit and any subsequent invocation with
+`systemctl cat lagrange-nightly-admission.service` and
+`journalctl -u lagrange-nightly-admission.service`. Enable the timer only
+after the independently reviewed deployment and authorized cutover.
 
 ## Existing test entry points
 
@@ -803,7 +790,7 @@ placement rules when a scenario needs a controlled fast/slow storage mix.
 Keep the boundaries explicit:
 
 1. Inventory and SSH connectivity are owned by the home-lab adapter.
-2. Native OS execution is owned by the self-hosted runner on that machine.
+2. Native OS execution is owned by the admitted local runner on that machine.
 3. Distributed scenario and matrix semantics remain owned by
    `test/distributed/run.js` and the canonical scenario registry.
 4. Local Docker, lab Docker, and GCP are execution substrates for that same

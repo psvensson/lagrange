@@ -95,3 +95,57 @@ work records, and `solve/epics/` for milestone coordination. Implementations,
 tests and contracts remain in their owning directories. Keep each attempt's
 changed interaction reviewable; put unrelated work in its own unit rather
 than adding it to the same patch or replicating its status in another ledger.
+
+## Nightly lab source admissions
+
+The installed local controller freezes the Stockholm date and reviewed canonical
+commit before handing the protected admission to `lagrange-nightly-report@today`.
+The reporter reads this file through the controller's validation code. It sends
+only `nightly/lab`, `pending` and `Source admitted; lab verification outstanding`
+to the status endpoint for that commit in `psvensson/lagrange`. Its claim ends
+at source admission. Test outcomes, infrastructure refusal, cleanup, verified
+asset URLs and corpus qualification require their own observed evidence.
+The existing `solve-evidence` release owns verified evidence asset URLs. An
+admission carries no asset, so its status has no details link.
+
+Install the reporting role alongside the separately reviewed controller described
+in [the home lab guide](home-lab.md). The following commands assume the dedicated
+reader group, root-owned controller directory and supported Node executable are
+already present. Use the same independently reviewed `CONTROLLER_SHA` and Node
+executable as the admission unit. Both roles require Node 22.12 or newer.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse --verify "$CONTROLLER_SHA^{commit}")" = "$CONTROLLER_SHA" || exit 1
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin lagrange-nightly-publisher
+sudo install -d -o root -g root -m 0755 /usr/local/lib/lagrange-nightly/solve
+git show "$CONTROLLER_SHA:scripts/solve/nightly-admission-status.js" | \
+  sudo install -o root -g root -m 0644 /dev/stdin /usr/local/lib/lagrange-nightly/solve/nightly-admission-status.js
+git show "$CONTROLLER_SHA:scripts/lab/systemd/lagrange-nightly-report@.service" | \
+  sudo install -o root -g root -m 0644 /dev/stdin /etc/systemd/system/lagrange-nightly-report@.service
+sudo systemctl daemon-reload
+```
+
+Provision `/etc/lagrange-nightly/github-status-token` as a root-owned 0400 file
+using the operator's secret provisioning mechanism. Restrict its token to commit
+statuses write permission for `psvensson/lagrange`. The systemd unit supplies it
+to the publisher using `LoadCredential`. Workers and the admission account must
+have no access to the publisher account, secret or privileged Docker sockets.
+Activate the admission timer only after its execution boundary is commissioned.
+
+A failed delivery exits unsuccessfully in the local service journal. Retry the
+same dated admission, even after midnight, with
+`sudo systemctl start lagrange-nightly-report@YYYY-MM-DD.service`. Inspect the
+outcome with `journalctl -u lagrange-nightly-report@YYYY-MM-DD.service`. A
+single trusted publisher writes the context. A local file lock serializes its
+instances. GitHub commit statuses do not provide compare-and-set. Each attempt reads the
+latest exact-SHA status for this context before posting. An identical pending
+status settles delivery, including a lost HTTP acknowledgment. An existing
+terminal or conflicting status stops delivery. New main commits leave the dated
+admission intact. No proof record or Quest is created by a reporting attempt.
+
+Repeated admissions of the same SHA share this pending source projection.
+Before commissioning recurring execution, the trusted observer must distinguish
+new freshness-bound runs from retries of an older run and publish the current
+run's observed result. A previous night's terminal result leaves those new
+obligations outstanding.
