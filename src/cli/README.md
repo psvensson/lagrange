@@ -37,8 +37,9 @@ The released package installs the `lagrange-admin` executable.
 
 ### Connect to a Node
 
-From the checkout, connect to the node's admin WebSocket or start the address
-prompt. The third command opens the CLI in read-only mode.
+Supply a node's admin WebSocket address, or omit it to use
+`LAGRANGE_NODE_ADDRESS` (default `localhost:8081`). The third command
+opens the CLI in read-only mode.
 
 ```bash
 npm run cli -- localhost:8081
@@ -101,16 +102,10 @@ Configuration is loaded from `~/.lagrange-admin/config.json`:
 
 ### Command-Line Arguments
 
-```bash
-npm run cli -- [options] [node-address]
+Print the options supported by your checkout:
 
-Options:
-  -h, --help       Show help message
-  -v, --version    Show version information
-  --read-only      Enable read-only mode (SELECT queries only)
-  --monochrome     Use monochrome color scheme
-  --refresh <ms>   Set refresh interval
-  --view <name>    Start with specific view
+```bash
+npm run cli -- --help
 ```
 
 ## Basic Usage Examples
