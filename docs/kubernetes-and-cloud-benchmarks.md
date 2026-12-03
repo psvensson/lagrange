@@ -14,20 +14,27 @@ their own workload definitions, deployment conditions and evidence.
 
 ### Install the chart
 
-Use the chart from the [release tag](https://github.com/psvensson/lagrange/releases)
-you intend to evaluate. Run Helm from that checkout with the intended Kubernetes
-context and namespace selected. The chart chooses the runtime image tag from
-its own `appVersion`. The default topology has one seed pod and two joiner
-pods. Use a cluster with persistent volumes and enough distinct schedulable
-hosts for the replica placement you intend to exercise.
+To evaluate main, use the chart from your exact source checkout and an image
+built from that same revision. Record `git rev-parse HEAD`, make the built
+image available to your private cluster, and set `IMAGE_REPOSITORY` and
+`IMAGE_TAG` to its actual repository and immutable tag before running Helm.
+The default chart `appVersion` selects a published image, not the latest
+source. The default topology has one seed pod and two joiner pods. Use a
+cluster with persistent volumes and enough distinct schedulable hosts for the
+replica placement you intend to exercise. Select the intended Kubernetes
+context and namespace.
 
 ```sh
-helm install lagrange charts/lagrange-node
+helm install lagrange charts/lagrange-node \
+  --set-string image.repository="${IMAGE_REPOSITORY:?Set the repository of your source-built image}" \
+  --set-string image.tag="${IMAGE_TAG:?Set the immutable tag of that image}"
 kubectl get pods -l app.kubernetes.io/instance=lagrange
 ```
 
-Set `joiners.replicas` to change the number of joiners. For a custom build,
-supply your image repository and the tag you actually built. Consult the
+Set `joiners.replicas` to change the number of joiners. For a published
+release instead, use its [matching tagged chart and image](https://github.com/psvensson/lagrange/releases).
+Neither image construction nor chart rendering proves useful service execution.
+Consult the
 [chart values and deployment model](../charts/lagrange-node/README.md)
 before changing resource, network or persistence settings.
 

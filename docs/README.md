@@ -2,6 +2,10 @@
 
 New to Lagrange? [Start here](start-here.md) for a guided evaluation, or
 [build your first account-summary service](tutorials/first-hour.md).
+These guides describe the checked-in source on main. Use the same checkout
+for author tools and runtime. For published npm packages and images, consult
+the [release notes and matching tagged sources](https://github.com/psvensson/lagrange/releases).
+A release version and an exact source revision are different identities.
 
 ## Decide whether to evaluate it
 
@@ -19,7 +23,7 @@ New to Lagrange? [Start here](start-here.md) for a guided evaluation, or
 
 ## Explore service development
 
-- [First hour](tutorials/first-hour.md) - generate and edit a Hono service, exercise its account policy and build a WASI component with the published CLI.
+- [First hour](tutorials/first-hour.md) - generate and edit a Hono service, exercise its account policy and build a WASI component from main.
 - [Account-summary example](../examples/call-binding-account-summary/README.md) - read the authored function alongside the source-checkout harness.
 - [Examples](../examples/README.md) - service, SQL client and operator exercises, with prerequisites and evidence boundaries.
 

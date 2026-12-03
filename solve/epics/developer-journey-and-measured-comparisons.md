@@ -134,7 +134,7 @@ does not qualify the current published package.
   Version 0.1.1 added the review flag for 202 and refused an empty object
   with HTTP 400. Both components were published and deployed from their own
   receipts. The CLI recorded removal intent and the node shut down cleanly.
-  The [walkthrough](../../docs/tutorials/first-hour.md#invoke-both-revisions-on-a-source-node)
+  The [verified walkthrough](https://github.com/psvensson/lagrange/blob/aa24ba8cefb559d3088e9c8c99d920c65023ca1e/docs/tutorials/first-hour.md#invoke-both-revisions-on-a-source-node)
   explains that exact composition. The source server predates integration.
   The publish receipt computes a package ID for tenant `default`, whereas
   install returns the authenticated tenant's package ID (`postgres` in this
@@ -151,8 +151,9 @@ does not qualify the current published package.
   The [capability check](https://github.com/psvensson/lagrange/pull/249)
   rejects a sequential-only declaration on a source client that exposes
   grouped calls, and rejects a declaration of grouped calls when the scoped
-  client loses that method. These are source improvements. The public guide
-  retains the commands that worked with the installed 0.4.2 CLI.
+  client loses that method. These are source improvements. The [first-hour guide](../../docs/tutorials/first-hour.md) uses the CLI
+  and compiler from the same main checkout. The linked release evaluations
+  retain the commands and observations for 0.4.2.
 - **Motivating workload.** The [MovieLens tutorial](../../docs/tutorials/rewrite-a-hot-path.md)
   compares full SQL and grouped SQL plus application code. Readers can execute
   the partition and reducer functions on split and empty batches, then see the

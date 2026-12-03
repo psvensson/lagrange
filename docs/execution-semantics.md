@@ -55,9 +55,9 @@ The default shard pool admits eight runs at once. One component instance accepts
 invocation at a time. A host may have several instance slots. Actual overlap
 depends on placement and available slots.
 
-The published 0.4.2 Fetch client exposes the individual `lagrange.call` API.
-In the source tree, an HTTP handler can also await a bounded
-`c.env.lagrange.fanOut(...)` group of declared child operations. The
+An HTTP handler can await one declared child operation with
+`c.env.lagrange.call(...)` or a bounded group of declared child operations
+with `c.env.lagrange.fanOut(...)`. The
 [risk-decision service](../examples/scenario-b-risk-decision/lagrange.service.js)
 shows a group whose results feed a subsequent decision. A grouped request and
 physical overlap across hosts require different evidence. For observed
@@ -353,7 +353,8 @@ The public surface does not yet provide:
 - general SQL mutation idempotency keys or public outcome reconciliation;
 - unbounded streaming shard input;
 - concurrent invocations on one component instance;
-- concurrent child calls or grandchildren;
+- arbitrary concurrent individual child calls or grandchildren (the explicit
+  bounded child group described above is a distinct interface);
 - arbitrary per-call selector SQL;
 - a global snapshot for one distributed call; or
 - a JavaScript client SDK for direct external calls.
