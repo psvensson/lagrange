@@ -101,9 +101,11 @@ function isCancellationRequested(cancellationToken) {
 }
 
 function readSharedDeadlineBudget(opts, startedAtMs, nowFn) {
+  const parentBudget = isObjectRecord(opts.timeoutBudget) ? opts.timeoutBudget : null;
+  const parentRemaining = parentBudget ? getRemainingBudgetMs(parentBudget, {now: nowFn}) : null;
   const candidates = [];
-  if (isObjectRecord(opts.timeoutBudget)) {
-    candidates.push(getRemainingBudgetMs(opts.timeoutBudget, {now: nowFn}));
+  if (parentRemaining !== null) {
+    candidates.push(parentRemaining);
   }
   const rawDeadline = opts.deadlineAtMs ?? opts.deadlineMs;
   if (typeof rawDeadline === NUMBER_TYPE && Number.isFinite(rawDeadline)) {
@@ -114,8 +116,12 @@ function readSharedDeadlineBudget(opts, startedAtMs, nowFn) {
     candidates.push(Math.floor(rawTimeout));
   }
   if (candidates.length === 0) return null;
+  const effectiveMs = Math.max(0, Math.min(...candidates));
+  if (parentBudget !== null && effectiveMs >= parentRemaining) {
+    return parentBudget;
+  }
   return createTimeoutBudget({
-    configuredBudgetMs: Math.max(0, Math.min(...candidates)),
+    configuredBudgetMs: effectiveMs,
     startedAtMs,
     now: nowFn,
   });
@@ -244,7 +250,7 @@ async function executeReplanAttempt(state, attempt) {
  * @param {Object} context - {tableName, sessionId, queryOptions, runOnce}.
  * @return {Promise<Object>} Statement result.
  */
-async function executeAutocommitWriteWithEpochReplan(engine, context) {
+function executeAutocommitWriteWithEpochReplan(engine, context) {
   const {tableName, sessionId, queryOptions, runOnce} = context;
   const opts = normalizeQueryOptions(queryOptions);
   const hasExplicitTx = Boolean(engine.transactionCoordinator?.getTransaction?.(sessionId)) ||

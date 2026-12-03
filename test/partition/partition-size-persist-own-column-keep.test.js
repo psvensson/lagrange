@@ -112,10 +112,14 @@ test('site 7: persisted size growth notifies split evaluation and trailing debou
   };
 
   await partition.persistPartitionSize(4096);
-  await partition.persistPartitionSize(4096);
-  await partition.persistPartitionSize(16384);
-  await partition.persistPartitionSize(8192);
-  t.equal(requested.length, 2, 'split evaluation notified only on initial persist and growth, not dedupe or shrink');
+  t.equal(requested.length, 0,
+    'physical size_bytes persistence alone must not trigger split evaluation on WAL/bookkeeping');
+
+  partition.maybeNotifySplitEvaluationOnLogicalSizeGrowth(4096);
+  partition.maybeNotifySplitEvaluationOnLogicalSizeGrowth(4096);
+  partition.maybeNotifySplitEvaluationOnLogicalSizeGrowth(16384);
+  partition.maybeNotifySplitEvaluationOnLogicalSizeGrowth(8192);
+  t.equal(requested.length, 2, 'split evaluation notified only on initial logical size and growth, not dedupe or shrink');
   t.equal(requested[1].partitionId, 'size-keep-p1');
   t.equal(requested[1].tableName, 'account_events');
 

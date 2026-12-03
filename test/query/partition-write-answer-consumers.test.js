@@ -68,6 +68,7 @@ const TEST_TIMEOUT_MS = 30000;
 const GROUP_BUDGET_MS = 10000;
 const VIRTUAL_START_MS = 1000000;
 const EXECUTOR_BUDGET_MS = 8000;
+const ROUTED_DEADLINE_BUDGET_MS = 150;
 const EXECUTOR_RETRY_DELAY_MS = 5;
 const SETTLE_MS = 300;
 const TABLE_NAME = 'answer_rows';
@@ -148,11 +149,16 @@ test('B7 / F-am: the SQL engine never records a partition write released ' +
   const nodeId = 'answer-consumer-node';
   const address = `${nodeId}/partition/${replicaId}`;
   const clock = new VirtualTimeSource({startMs: VIRTUAL_START_MS});
+  const systemCache = systemCacheOf({
+    partitionId,
+    leaderNodeId: nodeId,
+    services: [serviceRow({replicaId, nodeId, address, role: 'leader'})],
+  });
   const partition = createControllablePartitionService({
     ...tableOptions(), partitionId, replicaId, replicaIds: [replicaId],
     nodeId, dbPath: path.join(directory, 'partition.sqlite'),
     timeSource: clock,
-    systemTableCache: {getAll: () => [], get: () => null, filter: () => []},
+    systemTableCache: systemCache,
   });
   try {
     await partition.initialize();
@@ -161,9 +167,7 @@ test('B7 / F-am: the SQL engine never records a partition write released ' +
     // pending-commit deadline (its proposal is accepted, never committed).
     const engine = new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
-      systemCache: systemCacheOf({partitionId, leaderNodeId: nodeId,
-        services: [serviceRow({replicaId, nodeId, address,
-          role: 'leader'})]}),
+      systemCache,
       messageRouter: {
         async deliver(_address, message) {
           const answer = partition.handleRemoteQuery(message);
@@ -189,9 +193,19 @@ test('B7 / F-am: the SQL engine never records a partition write released ' +
       tracked.push({writePlan, type, result});
       return fire(writePlan, type, result);
     };
-    const routed = await engine.executeQuery(INSERT_SQL, ['row-a', 'a']);
+    const routed = await engine.executeQuery(
+      INSERT_SQL,
+      ['row-a', 'a'],
+      {timeoutMs: ROUTED_DEADLINE_BUDGET_MS},
+    );
     assert.equal(routed.success, false, 'setup: the routed write was ' +
       `released at its deadline (${JSON.stringify(routed.error)})`);
+    assert.equal(
+      routed.firstFailedParticipant?.failureCode,
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.OUTCOME_UNKNOWN,
+      'setup: the routed write reached the partition commit-deadline unknown ' +
+        `outcome (${JSON.stringify(routed.firstFailedParticipant)})`,
+    );
     assert.equal(tracked.length, 1, 'setup: the engine tracked its result');
     assert.deepEqual(recorded, [], 'the routed release is not recorded as ' +
       'a failed write');

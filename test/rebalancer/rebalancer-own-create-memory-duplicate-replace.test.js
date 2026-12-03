@@ -348,14 +348,28 @@ function createCommittedCreationFixture(t, {hideCensus = false} = {}) {
     },
     queryExecutor: {
       async executeOnPartition(partitionId, sql, params) {
-        const result = ledger.execute(sql, params);
+        const raw = ledger.execute(sql, params);
+        const result = raw.success ? {
+          ...raw,
+          readAuthorityWitness: Object.freeze({
+            state: 'observed',
+            partitionId,
+            role: 'leader',
+            servingNodeId: 'creator-sqlite',
+            servingReplicaId: `${partitionId}-r1`,
+            observedAtMs: Date.now(),
+          }),
+        } : raw;
         if (partitionId !== LEDGER_PARTITION_ID) return result;
         const isPoint = sql.includes('WHERE operation_id = ?');
         if (isPoint && readMode === 'unavailable') {
           return {success: false, error: 'owner not reachable'};
         }
         if (isPoint && readMode === 'absent') {
-          return ledger.execute(sql, ['missing-commit-at-owner']);
+          return {
+            ...ledger.execute(sql, ['missing-commit-at-owner']),
+            readAuthorityWitness: result.readAuthorityWitness,
+          };
         }
         if (isPoint && readMode === 'foreign') {
           return {...result, rows: result.rows.map((row) => ({

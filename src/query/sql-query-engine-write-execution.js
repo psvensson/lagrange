@@ -310,7 +310,7 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
    * @return {Promise<Object>} Insert result.
    * @private
    */
-  async executeInsert(ast, params, sessionId, queryOptions = {}) {
+  executeInsert(ast, params, sessionId, queryOptions = {}) {
     const tableName = ast.table;
     return executeAutocommitWriteWithEpochReplan(this, {
       tableName,
@@ -432,7 +432,7 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
    * @return {Promise<Object>} The statement result.
    * @private
    */
-  async executePartitionRoutedWrite(ast, params, sessionId, queryOptions,
+  executePartitionRoutedWrite(ast, params, sessionId, queryOptions,
     statementType) {
     const statement = PARTITION_ROUTED_WRITE[statementType];
     const tableName = ast.table;

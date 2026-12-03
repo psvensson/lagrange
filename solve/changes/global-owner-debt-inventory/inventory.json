@@ -7,7 +7,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "03e73d1b33681e4a2bd95a5bc5647f2d01975566bdcf0447e0984b9e3016829e"
+        "sha256": "9344bfd0ccdaf1240e3a6c2cfed56da6e614a57794a3066776df6b4f85ce130f"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
@@ -24,7 +24,7 @@
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4159839,
-        "sha256": "bc19ea508635c7485dd2cbe09b458a598154bdd3afd3441d2b27eba343bd32f3"
+        "sha256": "9980af7494b41ea0ea58ca684801f4931b93bc30396e466f1d07107f5348559d"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "16a23167b2f0ff723703f356bf7292f0def7bef2371d6fd678804df9f24d1e10"
+        "sha256": "0a6e01834a82b0324f4693d17a8e2e236a5ab52ab5309f4e002e80915675e97e"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "e59e15eb7d9d73fb39ff5c876611724fcb77b40d808619591a612269638a08f6"
+        "sha256": "fce59f5806ececce6c0017644a5e6dbea02f46ea04e4ec19a0de8bb8d061bccb"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "36a3c5ebf8633fba96578a74ca12149bf039913a843bb7507d3f30d1007f1d94"
+    "inputDigest": "465825728bb3029e99847c0c574429e4d3b705554160bdf7872bfd6c65f9e718"
   },
   "reconciliation": {
     "complexity": {
@@ -73,11 +73,11 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "03e73d1b33681e4a2bd95a5bc5647f2d01975566bdcf0447e0984b9e3016829e"
+        "sha256": "9344bfd0ccdaf1240e3a6c2cfed56da6e614a57794a3066776df6b4f85ce130f"
       },
-      "declaredCount": 1576,
-      "observedCount": 1576,
-      "assignedCount": 1576
+      "declaredCount": 1577,
+      "observedCount": 1577,
+      "assignedCount": 1577
     },
     "cognitive": {
       "identity": {
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "16a23167b2f0ff723703f356bf7292f0def7bef2371d6fd678804df9f24d1e10"
+          "sha256": "0a6e01834a82b0324f4693d17a8e2e236a5ab52ab5309f4e002e80915675e97e"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "e59e15eb7d9d73fb39ff5c876611724fcb77b40d808619591a612269638a08f6"
+          "sha256": "fce59f5806ececce6c0017644a5e6dbea02f46ea04e4ec19a0de8bb8d061bccb"
         },
         "cloneGroups": 588,
         "duplicatedLines": 20880,
@@ -174,34 +174,34 @@
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4159839,
-        "sha256": "bc19ea508635c7485dd2cbe09b458a598154bdd3afd3441d2b27eba343bd32f3"
+        "sha256": "9980af7494b41ea0ea58ca684801f4931b93bc30396e466f1d07107f5348559d"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "0626815d9665b2c466fe8ddd6d5b634d3ee3a0fab56061de203718a825d8243a",
+      "sourceDigest": "36ef2d8fb400bf366f9ae5ddbe115946c016e29f4a686415b9f2ebe6286abf42",
       "moduleCount": 6769,
       "edgeCount": 42695,
       "unresolvedCount": 43
     }
   },
   "assignment": {
-    "sourceSignalCount": 2236,
-    "assignedSignalCount": 2236,
-    "uniqueAssignmentCount": 2236,
-    "digest": "024e7afb04408925c52e7e89f00b1e84eacbe08c90d6ce0a22a96ad1414c7007"
+    "sourceSignalCount": 2237,
+    "assignedSignalCount": 2237,
+    "uniqueAssignmentCount": 2237,
+    "digest": "897ba33b2a143e9e4f97da02e150cf69f3bc7f0112fa4a362aa7062dace4d14d"
   },
   "signalCounts": {
     "cognitive": 142,
-    "complexity": 1576,
+    "complexity": 1577,
     "duplication": 438,
     "fileSize": 40,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1229,
+    "filesWithDebt": 1230,
     "rankedBoundaryCount": 109,
     "semanticBoundaryCount": 19,
     "fallbackBoundaryCount": 90,
@@ -214,9 +214,9 @@
     "declaredLogicalOwnerCount": 18,
     "multiBoundaryLogicalOwnerCount": 1,
     "crossAreaLogicalOwnerCount": 0,
-    "declaredOwnerFileCount": 139,
-    "declaredOwnerSignalCount": 339,
-    "declaredOwnerScore": 1560.8,
+    "declaredOwnerFileCount": 140,
+    "declaredOwnerSignalCount": 340,
+    "declaredOwnerScore": 1564.8,
     "logicalOwners": [
       {
         "owner": "admin_control_snapshot_owner",
@@ -269,17 +269,17 @@
         "ownerAreas": [
           "src/query"
         ],
-        "fileCount": 14,
-        "signalCount": 38,
-        "complexity": 31,
+        "fileCount": 15,
+        "signalCount": 39,
+        "complexity": 32,
         "cognitive": 7,
         "oversizedFiles": 0,
         "duplicatedLines": 0,
         "cycleGroups": 0,
         "lintExclusions": 0,
-        "importIn": 182,
-        "importOut": 100,
-        "score": 180
+        "importIn": 184,
+        "importOut": 108,
+        "score": 184
       },
       {
         "owner": "replica_handler_owner",
@@ -1446,18 +1446,18 @@
       "ownerAreas": [
         "src/query"
       ],
-      "fileCount": 14,
-      "signalCount": 38,
-      "complexity": 31,
+      "fileCount": 15,
+      "signalCount": 39,
+      "complexity": 32,
       "cognitive": 7,
       "oversizedFiles": 0,
       "duplicatedLines": 0,
       "cloneTouches": 0,
       "cycleGroups": 0,
       "lintExclusions": 0,
-      "importIn": 182,
-      "importOut": 100,
-      "score": 180,
+      "importIn": 184,
+      "importOut": 108,
+      "score": 184,
       "topPaths": [
         "src/query/sql-query-engine-provision-target-methods.js",
         "src/query/sql-query-engine-provisioning-admission-methods.js",
@@ -4243,8 +4243,8 @@
         ],
         "engagementTargets": [],
         "baseline": {
-          "score": 180,
-          "complexity": 31,
+          "score": 184,
+          "complexity": 32,
           "cognitive": 7,
           "oversizedFiles": 0,
           "duplicatedLines": 0,
