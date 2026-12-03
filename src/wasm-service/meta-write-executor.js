@@ -12,6 +12,19 @@ const META_WRITE_ERROR_MSG = Object.freeze({
   EXECUTION_FAILED: 'SQL execution failed',
 });
 
+const LOCAL_STR_STRING = 'string';
+
+function buildMetaExecutionFailure(result) {
+  const error = typeof result?.error === LOCAL_STR_STRING && result.error.length > 0 ?
+    result.error :
+    META_WRITE_ERROR_MSG.EXECUTION_FAILED;
+  return {
+    success: false,
+    error,
+    ...(typeof result?.errorCode === LOCAL_STR_STRING ? {errorCode: result.errorCode} : {}),
+  };
+}
+
 /**
  * Execute a write command through the SQL query engine.
  * @param {Object} sqlQueryEngine - SQL query engine instance.
@@ -32,6 +45,9 @@ async function executeMetaWrite(sqlQueryEngine, commandResult) {
       commandResult.sql,
       commandResult.params,
     );
+    if (result?.success !== true) {
+      return buildMetaExecutionFailure(result);
+    }
     const {sql: _sql, params: _params, ...rest} = commandResult;
     return {success: true, result, ...rest};
   } catch (err) {
@@ -62,7 +78,10 @@ async function executeMetaRead(sqlQueryEngine, commandResult) {
       commandResult.sql,
       commandResult.params,
     );
-    return {success: true, rows: result.rows || []};
+    if (result?.success !== true || !Array.isArray(result.rows)) {
+      return buildMetaExecutionFailure(result);
+    }
+    return {success: true, rows: result.rows};
   } catch (err) {
     return {
       success: false,

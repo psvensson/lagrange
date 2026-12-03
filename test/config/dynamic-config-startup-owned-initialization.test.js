@@ -45,11 +45,11 @@ function lateSqlQueryEngine(rowsByKey) {
   const answersFrom = Date.now() + LATE_MS;
   return {
     async executeQuery(sql, params = []) {
-      if (!sql.includes('WHERE config_key = ?')) return {rows: []};
+      if (!sql.includes('WHERE config_key = ?')) return {success: true, rows: []};
       const waitMs = answersFrom - Date.now();
       if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
       const row = rowsByKey[params[0]] || null;
-      return {rows: row ? [row] : []};
+      return {success: true, rows: row ? [row] : []};
     },
   };
 }
@@ -222,11 +222,11 @@ function heldSqlQueryEngine(rowsByKey, heldKeys) {
       for (const answer of held.splice(0)) answer();
     },
     async executeQuery(sql, params = []) {
-      if (!sql.includes('WHERE config_key = ?')) return {rows: []};
+      if (!sql.includes('WHERE config_key = ?')) return {success: true, rows: []};
       const key = params[0];
       if (heldKeys.has(key)) await new Promise((resolve) => held.push(resolve));
       const row = rowsByKey[key] || null;
-      return {rows: row ? [row] : []};
+      return {success: true, rows: row ? [row] : []};
     },
   };
 }
@@ -477,7 +477,7 @@ test('F5 w9: a failed initialize is FAILED and its controller shut down', async 
   const engine = {
     async executeQuery(sql, params = []) {
       if (params[0] === key) throw new Error('read refused');
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
   const wiring = await createDynamicConfigStartupWiring(wiringOptions({

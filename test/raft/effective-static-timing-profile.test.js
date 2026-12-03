@@ -87,11 +87,11 @@ function createLocalConfigSqlEngine(rowsByKey) {
   return {
     async executeQuery(sql, params = []) {
       if (!sql.includes('WHERE config_key = ?')) {
-        return {rows: []};
+        return {success: true, rows: []};
       }
       const key = params[0];
       const row = rowsByKey[key];
-      return {rows: row ? [row] : []};
+      return {success: true, rows: row ? [row] : []};
     },
   };
 }
@@ -730,9 +730,9 @@ test('DynamicConfigService and startup wiring never overwrite experimental-wifi-
       async executeQuery(sql, params = []) {
         if (sql.includes('WHERE config_key = ?')) {
           const row = staleSystemRows[params[0]];
-          return {rows: row ? [row] : []};
+          return {success: true, rows: row ? [row] : []};
         }
-        return {rows: Object.values(staleSystemRows)};
+        return {success: true, rows: Object.values(staleSystemRows)};
       },
     };
 
@@ -923,10 +923,10 @@ async function snapshotProfileBounds(t, profileName) {
   const slowEngine = {
     executeQuery() {
       if (released) {
-        return Promise.resolve({rows: []});
+        return Promise.resolve({success: true, rows: []});
       }
       return new Promise((resolve) => {
-        resolvers.push(() => resolve({rows: []}));
+        resolvers.push(() => resolve({success: true, rows: []}));
       });
     },
   };

@@ -21,7 +21,7 @@ const GATEWAY_ONLY_LOG_LEVEL_VALUE = 'warn';
 const GATEWAY_ONLY_AFFECTED_ROWS = 1;
 const EXPECTED_SINGLE_GATEWAY_MUTATION_COUNT = 1;
 const FIRST_GATEWAY_MUTATION_INDEX = 0;
-const GATEWAY_ONLY_READ_RESULT = Object.freeze({rows: []});
+const GATEWAY_ONLY_READ_RESULT = Object.freeze({success: true, rows: []});
 const GATEWAY_ONLY_MUTATION_RESULT = Object.freeze({
   success: true,
   affectedRows: GATEWAY_ONLY_AFFECTED_ROWS,
@@ -118,7 +118,7 @@ function createMockControlPlaneGateway(options = {}) {
       return GATEWAY_ONLY_MUTATION_RESULT;
     },
     async readRows() {
-      return {rows: readRows};
+      return {success: true, rows: readRows};
     },
   };
 }
@@ -138,13 +138,13 @@ function createMockSqlEngine(initialData = {}) {
     async executeQuery(sql, params) {
       if (sql.includes('WHERE config_key = ?') && params?.[0]) {
         const row = cache.get(params[0]) || null;
-        return {rows: row ? [row] : []};
+        return {success: true, rows: row ? [row] : []};
       }
       if (sql.includes('FROM config') &&
           !sql.includes('WHERE')) {
-        return {rows: Array.from(cache.values())};
+        return {success: true, rows: Array.from(cache.values())};
       }
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
 }

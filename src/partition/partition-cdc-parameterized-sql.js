@@ -3,6 +3,11 @@
  */
 
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
+import {
+  getSystemCachePrimaryKeyFields,
+  hasSystemCacheKeyDescriptor,
+  resolvePrimaryKeyLookupEntries,
+} from '../cache/system-cache-key-descriptor.js';
 import {trackSyncSection} from '../diagnostics/event-loop-gap-watchdog.js';
 import {
   extractDataFromParameterizedSQL,
@@ -51,7 +56,8 @@ export function extractParamInsertData({
     return {};
   }
 
-  const keyColumn = columns[0];
+  const lookupEntries = resolvePrimaryKeyLookupEntries(tableName, columns, data);
+  const keyColumn = lookupEntries.length > 0 ? lookupEntries[0][0] : columns[0];
   return fetchInsertRow(tableName, keyColumn, data[keyColumn], data);
 }
 
@@ -135,31 +141,72 @@ export function extractParamDeleteData({
  * @param {string} options.tableName - Table name.
  * @param {string|undefined} options.keyColumn - Key column.
  * @param {*} options.keyValue - Key value.
- * @param {Object} options.fallbackData - Fallback CDC data.
+ * @param {Object} options.extractedRow - Extracted CDC row payload.
  * @param {Object} options.db - SQLite database handle.
  * @param {Object} options.logger - Logger instance.
- * @return {Object} Stored row or fallback data.
+ * @return {Object} Stored row or extracted row.
  */
+const SQL_AND_SEPARATOR = ' AND ';
+
+function resolveInsertRowLookupEntries(tableName, keyColumn, keyValue, extractedRow) {
+  if (extractedRow && typeof extractedRow === 'object') {
+    const entries = resolvePrimaryKeyLookupEntries(
+      tableName,
+      keyColumn ? [keyColumn] : [],
+      extractedRow,
+    );
+    if (entries.length > 0) {
+      return entries;
+    }
+    if (hasSystemCacheKeyDescriptor(tableName) &&
+        getSystemCachePrimaryKeyFields(tableName).length > 1) {
+      return [];
+    }
+  }
+  if (!keyColumn || keyValue === null || keyValue === undefined) {
+    return [];
+  }
+  if (hasSystemCacheKeyDescriptor(tableName) &&
+      getSystemCachePrimaryKeyFields(tableName).length > 1) {
+    return [];
+  }
+  return [[keyColumn, keyValue]];
+}
+
 export function fetchInsertRow({
   tableName,
   keyColumn,
   keyValue,
-  fallbackData,
+  extractedRow,
   db,
   logger,
   partitionId = null,
   replicaId = null,
 }) {
-  if (!keyColumn || keyValue === null || keyValue === undefined || !db) {
-    return fallbackData;
+  if (!db) {
+    return extractedRow;
   }
+  const lookupEntries = resolveInsertRowLookupEntries(
+    tableName,
+    keyColumn,
+    keyValue,
+    extractedRow,
+  );
+  if (lookupEntries.length === 0) {
+    return extractedRow;
+  }
+
+  const whereSql = lookupEntries
+    .map(([col]) => `${col} = ?`)
+    .join(SQL_AND_SEPARATOR);
+  const whereValues = lookupEntries.map(([, val]) => val);
 
   try {
     const row = trackSyncSection(CDC_SYNC_SECTION.INSERT_ROW_FETCH, () => {
       const stmt = db.prepare(
-        `SELECT * FROM ${tableName} WHERE ${keyColumn} = ?`,
+        `SELECT * FROM ${tableName} WHERE ${whereSql}`,
       );
-      return stmt.get(keyValue);
+      return stmt.get(...whereValues);
     });
     if (row) {
       if (tableName !== SYSTEM_TABLE_NAME.LOGS) {
@@ -190,7 +237,7 @@ export function fetchInsertRow({
     throw err;
   }
 
-  return fallbackData;
+  return extractedRow;
 }
 
 /**

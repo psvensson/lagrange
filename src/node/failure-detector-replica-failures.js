@@ -5,6 +5,8 @@ import {
 import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
+  FAILURE_DETECTOR_ERROR_CODE,
+  FAILURE_DETECTOR_ERROR_MSG,
   FAILURE_DETECTOR_EVENT,
   FAILURE_DETECTOR_LOG_MSG,
   FAILURE_DETECTOR_REPLICA_TYPE,
@@ -17,15 +19,67 @@ import {
   guardedUpdateApplied,
 } from './failure-detector-control-plane-guards.js';
 
+const FAILURE_DETECTOR_READ_OPERATION = Object.freeze({
+  GET_NODES: 'getNodes',
+  GET_PARTITION_REPLICAS: 'getPartitionReplicasOnNode',
+  GET_MESSAGE_GROUP_REPLICAS: 'getMessageGroupReplicasOnNode',
+});
+
+const LOCAL_STR_STRING = 'string';
+
+function buildFailureDetectorReadUnavailableError(tableName, operation, result = null) {
+  let detail = FAILURE_DETECTOR_ERROR_MSG.AUTHORITATIVE_READ_UNAVAILABLE;
+  if (typeof result?.error === LOCAL_STR_STRING && result.error.length > 0) {
+    detail = result.error;
+  } else if (result?.rowSetComplete === false) {
+    detail = FAILURE_DETECTOR_ERROR_MSG.INCOMPLETE_AUTHORITATIVE_READ;
+  }
+  const error = new Error(
+    `${FAILURE_DETECTOR_ERROR_MSG.AUTHORITATIVE_READ_FAILED_PREFIX}` +
+      `${operation} (${tableName}): ${detail}`,
+  );
+  error.code = FAILURE_DETECTOR_ERROR_CODE.AUTHORITATIVE_READ_UNAVAILABLE;
+  if (typeof result?.errorCode === LOCAL_STR_STRING) {
+    error.sourceErrorCode = result.errorCode;
+  }
+  error.tableName = tableName;
+  error.operation = operation;
+  error.retryable = true;
+  return error;
+}
+
+function requireFailureDetectorAuthoritativeRows(result, tableName, operation) {
+  if (
+    result?.success !== true ||
+    !Array.isArray(result.rows) ||
+    result.rowSetComplete === false
+  ) {
+    throw buildFailureDetectorReadUnavailableError(tableName, operation, result);
+  }
+  return result.rows;
+}
+
 async function markFailureDetectorReplicasAsFailed(detector, nodeId, now) {
   // Keep class method dispatch so tests or subclasses can override each step.
   const partitionReplicas = await detector.getPartitionReplicasOnNode(nodeId);
+  if (!Array.isArray(partitionReplicas)) {
+    throw buildFailureDetectorReadUnavailableError(
+      SYSTEM_TABLE_NAME.SERVICES,
+      FAILURE_DETECTOR_READ_OPERATION.GET_PARTITION_REPLICAS,
+    );
+  }
   for (const replica of partitionReplicas) {
     await detector.markReplicaAsFailed(replica, nodeId, now);
   }
 
   const messageGroupReplicas =
     await detector.getMessageGroupReplicasOnNode(nodeId);
+  if (!Array.isArray(messageGroupReplicas)) {
+    throw buildFailureDetectorReadUnavailableError(
+      SYSTEM_TABLE_NAME.SERVICES,
+      FAILURE_DETECTOR_READ_OPERATION.GET_MESSAGE_GROUP_REPLICAS,
+    );
+  }
   for (const replica of messageGroupReplicas) {
     await detector.markMessageGroupReplicaAsFailed(replica, nodeId, now);
   }
@@ -168,7 +222,9 @@ async function markFailureDetectorMessageGroupReplicaAsFailed(
 }
 
 export {
+  FAILURE_DETECTOR_READ_OPERATION,
   markFailureDetectorMessageGroupReplicaAsFailed,
   markFailureDetectorPartitionReplicaAsFailed,
   markFailureDetectorReplicasAsFailed,
+  requireFailureDetectorAuthoritativeRows,
 };

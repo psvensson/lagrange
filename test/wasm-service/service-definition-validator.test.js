@@ -20,9 +20,9 @@ function createMockSqlEngine(knownIds) {
     async executeQuery(_sql, params) {
       const functionId = params[0];
       if (knownIds.has(functionId)) {
-        return {rows: [{function_id: functionId}]};
+        return {success: true, rows: [{function_id: functionId}]};
       }
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
 }
@@ -137,20 +137,23 @@ describe('ServiceDefinitionValidator', () => {
       ));
     });
 
-    it('should reject when result has no rows', async () => {
+    it('should surface typed unavailability when code table read fails', async () => {
       const engine = {
         async executeQuery() {
-          return {rows: null};
+          return {success: false, rows: null, error: 'code table unavailable'};
         },
       };
       const validator = new ServiceDefinitionValidator({
         sqlQueryEngine: engine,
       });
-      const result = await validator.validate(buildDefinition());
-      assert.equal(result.valid, false);
-      assert.ok(result.errors.includes(
-        WASM_SERVICE_ERROR_MSG.HANDLER_FUNCTION_NOT_FOUND,
-      ));
+      await assert.rejects(
+        () => validator.validate(buildDefinition()),
+        (err) => {
+          assert.equal(err.code, 'WASM_SERVICE_HANDLER_LOOKUP_UNAVAILABLE');
+          assert.equal(err.retryable, true);
+          return true;
+        },
+      );
     });
   });
 

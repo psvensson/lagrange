@@ -44,6 +44,7 @@ import {
 
 const CONFIG_SELECT_ALL_SQL = CONFIG_SQL.SELECT_ALL;
 const CONFIG_SELECT_BY_KEY_SQL = CONFIG_SQL.SELECT_BY_KEY;
+const CONFIG_READ_OP = Object.freeze({GET_ALL: 'getAll', GET_BY_KEY: 'getConfigFromTable'});
 const CONFIG_MUTATION_DELIVERY_PRIORITY = 'critical';
 const CONFIG_MUTATION_CONFIRMATION = Object.freeze({
   ownerName: CONFIG_SUBSYSTEM.DYNAMIC_CONFIG,
@@ -53,6 +54,17 @@ const CONFIG_MUTATION_CONFIRMATION = Object.freeze({
   unconfirmed: Object.freeze({code: CONFIG_ERROR_CODE.OUTCOME_UNCONFIRMED,
     message: 'The configuration mutation application is not confirmed'}),
 });
+
+function requireConfigReadRows(queryResult, operation) {
+  if (queryResult?.success === true && Array.isArray(queryResult.rows)) return queryResult.rows;
+  const detail = typeof queryResult?.error === 'string' && queryResult.error.length > 0 ?
+    queryResult.error : CONFIG_ERROR_MSG.READ_UNAVAILABLE;
+  const error = new Error(`${operation}: ${detail}`);
+  error.code = CONFIG_ERROR_CODE.READ_UNAVAILABLE;
+  if (typeof queryResult?.errorCode === 'string') error.sourceErrorCode = queryResult.errorCode;
+  error.retryable = true;
+  throw error;
+}
 
 const ConfigValueType = CONFIG_VALUE_TYPE;
 
@@ -358,7 +370,7 @@ class DynamicConfigService extends EventEmitter {
         CONFIG_SELECT_ALL_SQL,
         [],
       );
-      const configs = queryResult.rows || [];
+      const configs = requireConfigReadRows(queryResult, CONFIG_READ_OP.GET_ALL);
       for (const config of configs) {
         const key = config[CONFIG_TABLE_COLUMN.KEY];
         const val = this.deserializeValue(
@@ -608,7 +620,8 @@ class DynamicConfigService extends EventEmitter {
         CONFIG_SELECT_BY_KEY_SQL,
         [key],
       );
-      return result.rows?.[0] || null;
+      const rows = requireConfigReadRows(result, CONFIG_READ_OP.GET_BY_KEY);
+      return rows[0] || null;
     }
     return null;
   }

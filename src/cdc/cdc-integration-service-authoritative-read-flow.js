@@ -55,6 +55,12 @@ const EMPTY_WITNESS_ARRAY = Object.freeze([]);
 const ABSENT_OBSERVATION_VALUE = null;
 const EMPTY_ROW_ARRAY = Object.freeze([]);
 const SINGLE_ROW_SET_COUNT = 1;
+function resolveExpectedMinimumRowCount(options) {
+  const candidate = options?.queryOptions?.expectedUniqueKeyCount;
+  return Number.isSafeInteger(candidate) && candidate > 0 ?
+    candidate :
+    SINGLE_ROW_SET_COUNT;
+}
 const UNAVAILABLE_LOCAL_READ_SNAPSHOT = Object.freeze({
   available: false,
   servedByLocalFollower: false,
@@ -597,11 +603,12 @@ async function executeAuthoritativeSystemTableRead(
     localRead.available &&
     (!leaderRequired ||
       (localRead.rowSetComplete === true && Boolean(localRead.readAuthorityWitness)));
+  const expectedMinimumRowCount = resolveExpectedMinimumRowCount(options);
   const shouldConfirmEmptyLocalReadWithOwnerRpc =
     authoritativeReadModeContract.confirmEmptyLocalReadWithOwnerRpc === true &&
     allowOwnerRpcFallback &&
     localReadSatisfiesAuthority && localRead.servedByLocalFollower &&
-    localRead.rows.length === 0 &&
+    localRead.rows.length < expectedMinimumRowCount &&
     !preferOwnerRpcRead &&
     !requireOwnerRpcRead;
 

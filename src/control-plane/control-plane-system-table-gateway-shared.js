@@ -13,9 +13,6 @@ export {
   SYSTEM_TABLE_NAME,
 } from '../bootstrap/system-table-schemas-constants.js';
 export {
-  getSystemCachePrimaryKeyField,
-} from '../cache/system-cache-key-descriptor.js';
-export {
   CONTROL_PLANE_READINESS_DIMENSION,
 } from './control-plane-readiness-constants.js';
 export {

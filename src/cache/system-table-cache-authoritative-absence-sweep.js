@@ -2,7 +2,7 @@ import {normalizeCauseId} from '../utils/cause-id.js';
 import {CACHE_CDC_OPERATIONS, CACHE_LOG_MSG} from './cache-constants.js';
 import {
   isUsableSystemCacheKey,
-  resolveSystemCacheRowKey,
+  resolveSystemCacheRowMergeKey,
 } from
   './system-cache-key-descriptor.js';
 import {getRecordTimestamp} from './system-table-cache-row-merge.js';
@@ -10,7 +10,7 @@ import {getRecordTimestamp} from './system-table-cache-row-merge.js';
 const AUTHORITATIVE_OBSERVED_AT_FIELD = 'authoritativeObservedAtMs';
 
 function rowKey(tableName, row) {
-  return resolveSystemCacheRowKey(tableName, row);
+  return resolveSystemCacheRowMergeKey(tableName, row);
 }
 
 function buildAuthoritativeKeySet(tableName, authoritativeRows) {

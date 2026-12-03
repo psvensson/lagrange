@@ -19,9 +19,9 @@ function createMockSqlQueryEngine(rowsByKey = {}) {
       if (sql.includes('WHERE config_key = ?')) {
         const key = params[0];
         const row = rowsByKey[key] || null;
-        return {rows: row ? [row] : []};
+        return {success: true, rows: row ? [row] : []};
       }
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
 }
@@ -36,7 +36,7 @@ function createNeverResolvingConfigSqlQueryEngine() {
       if (sql.includes('WHERE config_key = ?')) {
         return new Promise(() => {});
       }
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
 }

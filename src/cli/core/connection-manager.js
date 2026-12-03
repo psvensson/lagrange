@@ -10,6 +10,11 @@ import {CLI_STREAM} from '../cli-constants.js';
 import {ADMIN_MESSAGE_TYPE} from '../../admin/admin-constants.js';
 import {ADMIN_OWNER_OPERATION_PATH} from
   '../../admin/admin-owner-operations.js';
+import {
+  SYSTEM_CACHE_PRIMARY_KEY_FIELDS,
+  hasSystemCacheKeyDescriptor,
+  resolveSystemCacheRowMergeKey,
+} from '../../cache/system-cache-key-descriptor.js';
 
 const LOCAL_NUM_TEN = 10;
 const LOCAL_NUM_THOUSAND = 1000;
@@ -40,7 +45,6 @@ const LOCAL_STR_MESSAGE = 'message';
 const LOCAL_STR_CLOSE = 'close';
 const LOCAL_STR_ERROR = 'error';
 const LOCAL_STR_UNKNOWN_ERROR = 'Unknown error';
-const LOCAL_STR_ID = 'id';
 const LOCAL_STR_FAILED = 'failed';
 const LOCAL_STR_RECONNECTING = 'reconnecting';
 
@@ -261,7 +265,7 @@ export class ConnectionManager {
             table: message.table,
             operation: message.operation?.toUpperCase(),
             data: message.record,
-            key: message.record?.[this.getPrimaryKeyField(message.table)],
+            key: this.resolveRecordKey(message.table, message.record),
             timestamp: message.timestamp,
           });
         }
@@ -295,23 +299,30 @@ export class ConnectionManager {
   }
 
   /**
-   * Get the primary key field name for a table
+   * Get the canonical primary key field (or tuple for composite-PK tables).
+   * Returns null for unknown tables instead of guessing generic `id`.
    * @param {string} tableName - Table name
-   * @return {string} Primary key field name
+   * @return {string|readonly string[]|null} Primary key field(s), or null.
    */
   getPrimaryKeyField(tableName) {
-    const primaryKeys = {
-      nodes: 'node_id',
-      services: 'service_id',
-      partitions: 'partition_id',
-      tables: 'table_id',
-      message_groups: 'group_id',
-      indices: 'index_id',
-      logs: 'log_id',
-      config: 'key',
-      contexts: 'context_id',
-    };
-    return primaryKeys[tableName] || LOCAL_STR_ID;
+    if (!hasSystemCacheKeyDescriptor(tableName)) {
+      return null;
+    }
+    const keyFields = SYSTEM_CACHE_PRIMARY_KEY_FIELDS[tableName];
+    return keyFields.length === 1 ? keyFields[0] : keyFields;
+  }
+
+  /**
+   * Resolve the canonical single or composite merge key for a CDC record.
+   * @param {string} tableName - System table name
+   * @param {Object} record - Row payload
+   * @return {*|undefined} Resolved key, or undefined if table/key is absent
+   */
+  resolveRecordKey(tableName, record) {
+    if (!hasSystemCacheKeyDescriptor(tableName)) {
+      return undefined;
+    }
+    return resolveSystemCacheRowMergeKey(tableName, record);
   }
 
   /**

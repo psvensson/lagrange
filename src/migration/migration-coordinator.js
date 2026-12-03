@@ -15,6 +15,7 @@ import {
   MIGRATION_CANCELLABLE_STAGES,
   MIGRATION_COLUMN,
   MIGRATION_DEFAULT,
+  MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
   MIGRATION_LOG_MSG,
   MIGRATION_PARTITION_OPERATION,
@@ -294,31 +295,28 @@ class MigrationCoordinator {
       return null;
     }
 
-    const byId = await this.executeSql(
+    const byId = await this.executeReadSql(
       MIGRATION_SQL.SELECT_TABLE_BY_ID,
       [normalized],
       {},
-      true,
     );
     if (byId.rows.length > LOCAL_NUM_ZERO) {
       return byId.rows[LOCAL_NUM_ZERO];
     }
 
-    const byName = await this.executeSql(
+    const byName = await this.executeReadSql(
       MIGRATION_SQL.SELECT_TABLE_BY_NAME,
       [normalized],
       {},
-      true,
     );
     return byName.rows[LOCAL_NUM_ZERO] || null;
   }
 
   async findActiveMigrationByTableId(tableId) {
-    const result = await this.executeSql(
+    const result = await this.executeReadSql(
       MIGRATION_SQL.SELECT_MIGRATIONS_BY_TABLE,
       [tableId],
       {},
-      true,
     );
     return result.rows.find((row) => {
       // schema_migrations.status is NOT NULL.
@@ -332,36 +330,48 @@ class MigrationCoordinator {
   }
 
   async getMigrationById(migrationId) {
-    const result = await this.executeSql(
+    const result = await this.executeReadSql(
       MIGRATION_SQL.SELECT_MIGRATION_BY_ID,
       [migrationId],
       {},
-      true,
     );
     return result.rows[LOCAL_NUM_ZERO] || null;
   }
 
   async getPartitionMigrationRows(migrationId) {
-    const result = await this.executeSql(
+    const result = await this.executeReadSql(
       MIGRATION_SQL.SELECT_PARTITION_MIGRATIONS,
       [migrationId],
       {},
-      true,
     );
     return result.rows;
   }
 
-  async executeSql(sql, params = [], options = {}, allowReadFailure = false) {
-    const result = await this.sqlCore.executeQuery(sql, params, options);
-    if (!allowReadFailure && result?.success !== true) {
-      throw new Error(result?.error || MIGRATION_ERROR_MSG.RETRY_EXHAUSTED);
+  async executeReadSql(sql, params = [], options = {}) {
+    const result = await this.executeSql(sql, params, options);
+    if (!Array.isArray(result.rows)) {
+      const error = new Error(MIGRATION_ERROR_MSG.READ_UNAVAILABLE);
+      error.code = MIGRATION_ERROR_CODE.STORAGE_UNAVAILABLE;
+      error.retryable = true;
+      throw error;
     }
-    if (allowReadFailure && result?.success !== true) {
-      return {
-        success: false,
-        rows: [],
-        error: result?.error || null,
-      };
+    return result;
+  }
+
+  async executeSql(sql, params = [], options = {}) {
+    const result = await this.sqlCore.executeQuery(sql, params, options);
+    if (result?.success !== true) {
+      const detail =
+        typeof result?.error === LOCAL_STR_STRING && result.error.length > 0 ?
+          result.error :
+          MIGRATION_ERROR_MSG.READ_UNAVAILABLE;
+      const error = new Error(detail);
+      error.code = MIGRATION_ERROR_CODE.STORAGE_UNAVAILABLE;
+      if (typeof result?.errorCode === LOCAL_STR_STRING) {
+        error.sourceErrorCode = result.errorCode;
+      }
+      error.retryable = true;
+      throw error;
     }
     return result;
   }

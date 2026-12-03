@@ -26,9 +26,9 @@ import {
 import {reconcileSystemTableCacheAgainstAuthoritativeTruth} from
   './system-table-cache-authoritative-absence-sweep.js';
 import {
-  getSystemCachePrimaryKeyField,
+  getSystemCachePrimaryKeyFields,
   isUsableSystemCacheKey,
-  resolveSystemCacheRowKey,
+  resolveSystemCacheRowMergeKey,
 } from './system-cache-key-descriptor.js';
 import {
   applyStaleRowBackfill,
@@ -284,12 +284,18 @@ class SystemTableCache {
       SYSTEM_TABLE_CACHE_MUTATION_MODE.CDC_MERGE;
     this.validateMutationMode(mutationMode, operation, tableName, options);
 
-    // Get the primary key field for this table
-    const pkField = getSystemCachePrimaryKeyField(tableName);
-    const key = resolveSystemCacheRowKey(tableName, data);
+    // Resolve full primary key (supports single and composite primary keys)
+    const pkFields = getSystemCachePrimaryKeyFields(tableName);
+    const key = resolveSystemCacheRowMergeKey(tableName, data);
 
     if (!data || typeof key === 'undefined') {
-      throw new Error(CACHE_ERROR_MSG.primaryKeyMissing(pkField));
+      const missingField = pkFields.find(
+        (field) =>
+          data?.[field] === undefined ||
+          data?.[field] === null ||
+          data?.[field] === '',
+      ) ?? pkFields[0];
+      throw new Error(CACHE_ERROR_MSG.primaryKeyMissing(missingField));
     }
     this.validateMutationKey(mutationMode, operation, key);
 

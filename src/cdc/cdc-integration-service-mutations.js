@@ -22,12 +22,28 @@ const {
   CDC_LOG_MSG,
   CDC_OPERATION,
   CDC_OPERATION_LABEL,
-  CDC_PRIMARY_KEY,
   SQL,
   buildSystemTableMutationError,
+  getSystemCachePrimaryKeyFields,
+  hasSystemCacheKeyDescriptor,
   shouldLogTableWriteFailure,
   logSystemTableWriteFailure,
 } = CDC_INTEGRATION_SERVICE_SHARED;
+
+const COMPOSITE_PK_FIELD_SEPARATOR = ', ';
+
+export function requireSinglePrimaryKeyField(context, tableName) {
+  if (hasSystemCacheKeyDescriptor(tableName)) {
+    const pkFields = getSystemCachePrimaryKeyFields(tableName);
+    if (pkFields.length > 1) {
+      throw new Error(
+        `${CDC_ERROR_MSG.COMPOSITE_PRIMARY_KEY_UNSUPPORTED_PREFIX}` +
+        `${tableName} (${pkFields.join(COMPOSITE_PK_FIELD_SEPARATOR)})`,
+      );
+    }
+  }
+  return context.getPrimaryKeyField(tableName);
+}
 
 // A committed DELETE that removed nothing emits no CDC event, so a cache row
 // at that key that the committed deletion says is absent would stay stale
@@ -65,8 +81,8 @@ function reconcileZeroRowDeletion(context, tableName, id, whereClause, result) {
 export async function deleteSystemTableRow(context, tableName, whereClause, options = {}) {
   context.validateTableName(tableName);
   context.validateData(whereClause, CDC_OPERATION_LABEL.DELETE_WHERE);
-  const idField = context.getPrimaryKeyField(tableName);
-  const id = whereClause[idField] || whereClause[CDC_PRIMARY_KEY.FALLBACK];
+  const idField = requireSinglePrimaryKeyField(context, tableName);
+  const id = whereClause[idField];
   if (!id) {
     throw new Error(
       `${CDC_ERROR_MSG.DELETE_PRIMARY_KEY_PREFIX}${idField}` +
@@ -178,7 +194,7 @@ export async function upsertSystemTableRow(context, tableName, data, options = {
   const upsertData = context.prepareInsertData(tableName, data, {
     generatePrimaryKey: false,
   });
-  const idField = context.getPrimaryKeyField(tableName);
+  const idField = requireSinglePrimaryKeyField(context, tableName);
   const id = upsertData[idField];
   if (!id) {
     throw new Error(
@@ -265,7 +281,7 @@ export async function upsertSystemTableRow(context, tableName, data, options = {
 }
 
 function prepareBatchUpsertRows(context, tableName, rows) {
-  const idField = context.getPrimaryKeyField(tableName);
+  const idField = requireSinglePrimaryKeyField(context, tableName);
   return rows.map((row) => {
     context.validateData(row, CDC_OPERATION_LABEL.UPSERT);
     const prepared = context.prepareInsertData(tableName, row, {

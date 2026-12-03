@@ -40,9 +40,11 @@ import {
   guardedUpdateApplied,
 } from './failure-detector-control-plane-guards.js';
 import {
+  FAILURE_DETECTOR_READ_OPERATION,
   markFailureDetectorMessageGroupReplicaAsFailed,
   markFailureDetectorPartitionReplicaAsFailed,
   markFailureDetectorReplicasAsFailed,
+  requireFailureDetectorAuthoritativeRows,
 } from './failure-detector-replica-failures.js';
 import {ReplicaStateMachine} from './replica-state-machine.js';
 
@@ -603,7 +605,11 @@ class FailureDetector extends EventEmitter {
         workClass: PRESSURE_WORK_CLASS.CRITICAL,
       },
     );
-    return result.rows || [];
+    return requireFailureDetectorAuthoritativeRows(
+      result,
+      SYSTEM_TABLE_NAME.NODES,
+      FAILURE_DETECTOR_READ_OPERATION.GET_NODES,
+    );
   }
 
   /**
@@ -623,7 +629,11 @@ class FailureDetector extends EventEmitter {
         workClass: PRESSURE_WORK_CLASS.CRITICAL,
       },
     );
-    return result.rows || [];
+    return requireFailureDetectorAuthoritativeRows(
+      result,
+      SYSTEM_TABLE_NAME.SERVICES,
+      FAILURE_DETECTOR_READ_OPERATION.GET_PARTITION_REPLICAS,
+    );
   }
 
   /**
@@ -666,7 +676,11 @@ class FailureDetector extends EventEmitter {
         workClass: PRESSURE_WORK_CLASS.CRITICAL,
       },
     );
-    return result.rows || [];
+    return requireFailureDetectorAuthoritativeRows(
+      result,
+      SYSTEM_TABLE_NAME.SERVICES,
+      FAILURE_DETECTOR_READ_OPERATION.GET_MESSAGE_GROUP_REPLICAS,
+    );
   }
 
   /**

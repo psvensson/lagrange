@@ -92,7 +92,7 @@ function replicaCtx(definition) {
   return {definition};
 }
 
-function createMockEngine(result = {rows: []}) {
+function createMockEngine(result = {success: true, rows: []}) {
   return {executeQuery: async () => result};
 }
 
@@ -315,7 +315,7 @@ describe('MetaWriteExecutor routes writes through SQL engine', () => {
     const engine = {
       executeQuery: async (sql, params) => {
         calls.push({sql, params});
-        return {rows: [{id: 1}]};
+        return {success: true, rows: [{id: 1}]};
       },
     };
     const commandResult = {
@@ -341,7 +341,7 @@ describe('MetaWriteExecutor routes writes through SQL engine', () => {
       const engine = {
         executeQuery: async () => {
           queryCalled = true;
-          return {rows: []};
+          return {success: true, rows: []};
         },
       };
       await executeMetaWrite(engine, {
@@ -381,7 +381,7 @@ describe('MetaWriteExecutor routes reads through SQL engine', () => {
     const engine = {
       executeQuery: async (sql, params) => {
         calls.push({sql, params});
-        return {rows: [{id: 1, name: 'test'}]};
+        return {success: true, rows: [{id: 1, name: 'test'}]};
       },
     };
     const commandResult = {
@@ -400,6 +400,7 @@ describe('MetaWriteExecutor routes reads through SQL engine', () => {
 
   it('returns rows from query result', async () => {
     const engine = createMockEngine({
+      success: true,
       rows: [{a: 1}, {a: 2}],
     });
     const result = await executeMetaRead(engine, {

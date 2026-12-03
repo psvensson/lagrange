@@ -7,7 +7,7 @@
 import {CDC_OPERATION, COLUMN, SQL} from '../constants/index.js';
 import {
   hasSystemCacheKeyDescriptor,
-  resolveSystemCacheRowKey,
+  resolveSystemCacheRowMergeKey,
 } from '../cache/system-cache-key-descriptor.js';
 import {
   extractDeleteDataFromSQL as extractDeleteDataFromSQLImpl,
@@ -76,7 +76,7 @@ function isPlainRecordObject(value) {
 function hasValidPartitionCdcRowPayload(tableName, data) {
   if (!isPlainRecordObject(data)) return false;
   if (typeof tableName === 'string' && hasSystemCacheKeyDescriptor(tableName)) {
-    return resolveSystemCacheRowKey(tableName, data) !== undefined;
+    return resolveSystemCacheRowMergeKey(tableName, data) !== undefined;
   }
   return Object.keys(data).some(
     (key) => key !== COLUMN.UPDATED_AT_HLC && data[key] !== undefined && data[key] !== null,
@@ -729,16 +729,16 @@ class PartitionCDCGenerator {
    * @param {string} tableName
    * @param {string|undefined} keyColumn
    * @param {*} keyValue
-   * @param {Object} fallbackData
+   * @param {Object} extractedRow
    * @return {Object}
    * @private
    */
-  fetchInsertRow(tableName, keyColumn, keyValue, fallbackData) {
+  fetchInsertRow(tableName, keyColumn, keyValue, extractedRow) {
     return fetchInsertRowImpl({
       tableName,
       keyColumn,
       keyValue,
-      fallbackData,
+      extractedRow,
       db: this.db,
       logger: this.logger,
       partitionId: this.partitionId,

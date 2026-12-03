@@ -70,10 +70,6 @@ const CDC_OPERATION_LABEL = Object.freeze({
   UPSERT: CDC_OPERATION.UPSERT,
 });
 
-const CDC_PRIMARY_KEY = Object.freeze({
-  FALLBACK: 'id',
-});
-
 const CDC_STATS_DEFAULT = Object.freeze({
   inserts: 0,
   updates: 0,
@@ -156,6 +152,8 @@ const CDC_ERROR_MSG = Object.freeze({
   UPSERT_PRIMARY_KEY_PREFIX: 'UPSERT requires primary key (',
   UPSERT_PRIMARY_KEY_SUFFIX: ') in data',
   UPSERT_VALID_COLUMNS_PREFIX: 'UPSERT requires data with valid columns for ',
+  COMPOSITE_PRIMARY_KEY_UNSUPPORTED_PREFIX:
+    'Single-primary-key CDC mutation helper does not support composite-primary-key table ',
   CDC_ENGINE_MISSING_PREFIX: 'CDCIntegrationService not properly initialized: ',
   CDC_ENGINE_MISSING_DETAIL: 'sqlQueryEngine not provided',
   CDC_SHUT_DOWN:
@@ -233,7 +231,6 @@ export {
   CDC_ERROR_MSG,
   CDC_LOG_MSG,
   CDC_OPERATION_LABEL,
-  CDC_PRIMARY_KEY,
   CDC_RETRY,
   CDC_SESSION,
   CDC_SHUT_DOWN_WRITE_OUTCOME,
