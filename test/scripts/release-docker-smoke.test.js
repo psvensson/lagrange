@@ -403,7 +403,10 @@ describe('release-docker-smoke qualification journey and negative controls', () 
   it('sends timeoutMs matching SQL_TIMEOUT_MS on default admin WS query frames', async (t) => {
     const receivedFrames = [];
     const wss = new WebSocketServer({host: '127.0.0.1', port: 0});
-    t.after(() => new Promise((resolve) => wss.close(resolve)));
+    t.after(() => new Promise((resolve) => {
+      for (const client of wss.clients) client.terminate();
+      wss.close(resolve);
+    }));
     await new Promise((resolve) => wss.once('listening', resolve));
     const harness = createFakeDockerHarness({adminWsPort: wss.address().port});
     wss.on('connection', (ws) => {
