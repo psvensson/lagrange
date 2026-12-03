@@ -28,7 +28,7 @@
   "censusSize": 2914,
   "digest": "fnv1a32-13ae8952",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-68a3ad94",
+  "observationDigest": "fnv1a32-602d4a83",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -5320,6 +5320,7 @@
         "package-lock.json",
         "package.json",
         "src/cli/service-command-router.js",
+        "src/cli/service-hono-scaffold-content.js",
         "src/cli/service-wasm-scaffold.js",
         "src/sea-entry.js"
       ],
