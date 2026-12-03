@@ -48,6 +48,15 @@ import {
   REMOTE_HANDOFF_TIMEOUT_OVERRUN_MS,
 } from './coordinator-created-operation-progress-remote-handoff-fixture-builders.js';
 
+function createAuthoritativeRowsReader(authoritativeRead) {
+  return async (tableName, sql, params = [], queryOptions = {}) =>
+    withAuthoritativeReadDefaults(
+      tableName,
+      await authoritativeRead(tableName, sql, params),
+      queryOptions,
+    );
+}
+
 function bindOperationRowInsert(operationRows) {
   return async ({operation, tableName, row}) => {
     if (operation !== CONTROL_PLANE_MUTATION_OPERATION.INSERT ||
@@ -231,13 +240,7 @@ export function registerCoordinatorCreatedRemoteHandoffCreateOperationTests({
         async readRows(tableName, sql, params = []) {
           return authoritativeRead(tableName, sql, params);
         },
-        async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
-          return withAuthoritativeReadDefaults(
-            tableName,
-            await authoritativeRead(tableName, sql, params),
-            queryOptions,
-          );
-        },
+        readAuthoritativeRows: createAuthoritativeRowsReader(authoritativeRead),
         async executeQuery() {
           return {success: true, rows: [], affectedRows: 0};
         },
@@ -404,13 +407,7 @@ export function registerCoordinatorCreatedRemoteHandoffCreateOperationTests({
         async readRows(tableName, sql, params = []) {
           return authoritativeRead(tableName, sql, params);
         },
-        async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
-          return withAuthoritativeReadDefaults(
-            tableName,
-            await authoritativeRead(tableName, sql, params),
-            queryOptions,
-          );
-        },
+        readAuthoritativeRows: createAuthoritativeRowsReader(authoritativeRead),
         async executeQuery(sql, params = []) {
           return reservationAwareExecuteQuery(sql, params);
         },
@@ -577,13 +574,7 @@ export function registerCoordinatorCreatedRemoteHandoffCreateOperationTests({
         async readRows(tableName, sql, params = []) {
           return authoritativeRead(tableName, sql, params);
         },
-        async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
-          return withAuthoritativeReadDefaults(
-            tableName,
-            await authoritativeRead(tableName, sql, params),
-            queryOptions,
-          );
-        },
+        readAuthoritativeRows: createAuthoritativeRowsReader(authoritativeRead),
         async executeQuery(sql, params = []) {
           return reservationAwareExecuteQuery(sql, params);
         },

@@ -109,6 +109,29 @@ async function startPlacementLedger({nodeId = DEFAULT_NODE_ID, timeSource} = {})
   };
 }
 
+function buildLedgerOwnerFactWitness(ledger, queryOptions) {
+  const baseWitness = ledger.leader.buildRemoteReadAuthorityWitness(false);
+  if (!queryOptions?.ownerFactFloor || baseWitness?.role !== 'leader') {
+    return baseWitness;
+  }
+  return Object.freeze({
+    ...baseWitness,
+    leaderRead: Object.freeze({
+      kind: 'owner_fact',
+      floor: Object.freeze({...queryOptions.ownerFactFloor}),
+    }),
+  });
+}
+
+function shouldAttachLedgerWitness(ledger, tableName, answer, queryOptions) {
+  if (tableName !== SYSTEM_TABLE_NAME.REPLICA_OPERATIONS || answer?.success !== true) {
+    return false;
+  }
+  const witness = answer.readAuthorityWitness;
+  return witness?.servingReplicaId !== ledger.leader.replicaId ||
+    Boolean(queryOptions?.ownerFactFloor && !witness?.leaderRead);
+}
+
 /**
  * Bind a constructed coordinator as ControlPlaneSetup.create does, with the
  * ledger as its local ledger replica and the ledger's placement owner in its
@@ -133,29 +156,13 @@ function bindPlacementAdmission(coordinator, ledger, ownsLedger = true) {
     const baseReadAuthoritativeRows = gateway.readAuthoritativeRows.bind(gateway);
     gateway.readAuthoritativeRows = async (tableName, sql, params, queryOptions) => {
       const answer = await baseReadAuthoritativeRows(tableName, sql, params, queryOptions);
-      if (
-        tableName === SYSTEM_TABLE_NAME.REPLICA_OPERATIONS &&
-        answer?.success === true &&
-        (answer.readAuthorityWitness?.servingReplicaId !== ledger.leader.replicaId ||
-          (queryOptions?.ownerFactFloor && !answer.readAuthorityWitness?.leaderRead))
-      ) {
-        const baseWitness = ledger.leader.buildRemoteReadAuthorityWitness(false);
-        return {
-          ...answer,
-          readAuthorityWitness: queryOptions?.ownerFactFloor ?
-            Object.freeze({
-              ...baseWitness,
-              currentTermApplied: true,
-              electionLogApplied: true,
-              leaderRead: Object.freeze({
-                kind: 'owner_fact',
-                floor: Object.freeze({...queryOptions.ownerFactFloor}),
-              }),
-            }) :
-            baseWitness,
-        };
+      if (!shouldAttachLedgerWitness(ledger, tableName, answer, queryOptions)) {
+        return answer;
       }
-      return answer;
+      return {
+        ...answer,
+        readAuthorityWitness: buildLedgerOwnerFactWitness(ledger, queryOptions),
+      };
     };
   }
   if (!ownsLedger) return;

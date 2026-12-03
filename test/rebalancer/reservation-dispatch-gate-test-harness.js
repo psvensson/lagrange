@@ -311,8 +311,6 @@ function buildLedgerLeaderWitness(query) {
   }
   return Object.freeze({
     ...baseWitness,
-    currentTermApplied: true,
-    electionLogApplied: true,
     leaderRead: Object.freeze({
       kind: 'owner_fact',
       floor: Object.freeze({...query.ownerFactFloor}),
@@ -325,11 +323,12 @@ function servedByLedgerLeader(tableName, result, query) {
       query?.authoritativeReadMode !== READ_MODE.OWNER_RPC_REQUIRED) {
     return result;
   }
+  const rowSetComplete = result.rowSetComplete ?? result.partial !== true;
   const policyPartitionId = POLICY_WITNESS_PARTITIONS[tableName];
   if (policyPartitionId) {
     return {
       ...result,
-      rowSetComplete: true,
+      rowSetComplete,
       readAuthorityWitness: buildMockPolicyAuthorityWitness(
         policyPartitionId,
         query?.ownerFactFloor ?? null,
@@ -341,7 +340,7 @@ function servedByLedgerLeader(tableName, result, query) {
   }
   return {
     ...result,
-    rowSetComplete: true,
+    rowSetComplete,
     readAuthorityWitness: buildLedgerLeaderWitness(query),
   };
 }

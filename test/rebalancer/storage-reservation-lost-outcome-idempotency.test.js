@@ -9,9 +9,9 @@ import {
   OWNER_FACT_UNAVAILABLE_REASON,
 } from '../../src/control-plane/control-plane-owner-fact-read.js';
 import {
-  buildMockPolicyAuthorityWitness,
   createFixtureSystemMutationPort,
   createOperationRowInsertPort,
+  withAuthoritativeReadDefaults,
 } from './test-helpers.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
@@ -332,19 +332,12 @@ function createCoordinator(sqlEngine) {
       (row) => !sqlEngine.operations.has(row.operation_id) &&
         Boolean(sqlEngine.operations.set(row.operation_id, row)),
       createFixtureSystemMutationPort((...args) => sqlEngine.executeQuery(...args))),
-    readAuthoritativeRows: async (table, sql, params = [], options = {}) => {
-      const answer = await sqlEngine.executeQuery(sql, params, options);
-      if (answer?.success !== true || !Array.isArray(answer.rows)) {
-        return answer;
-      }
-      return {
-        ...answer,
-        rowSetComplete: answer.rowSetComplete ?? answer.partial !== true,
-        readAuthorityWitness:
-          answer.readAuthorityWitness ??
-          buildMockPolicyAuthorityWitness(`${table}-p1`, options?.ownerFactFloor ?? null),
-      };
-    },
+    readAuthoritativeRows: async (table, sql, params = [], options = {}) =>
+      withAuthoritativeReadDefaults(
+        table,
+        await sqlEngine.executeQuery(sql, params, options),
+        options,
+      ),
     readRows: async (_table, sql, params = [], options = {}) =>
       sqlEngine.executeQuery(sql, params, options),
     executeQuery: async (sql, params = [], options = {}) =>

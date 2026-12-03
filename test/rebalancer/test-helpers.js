@@ -22,7 +22,11 @@ import {
   generateCreateIndexSQL, generateCreateTableSQL,
 } from '../../src/bootstrap/system-table-schema-sql.js';
 import {
-  PARTITIONS_SCHEMA, REPLICA_OPERATIONS_SCHEMA, STORAGE_RESERVATIONS_SCHEMA, SYSTEM_TABLE_NAME,
+  INITIAL_PARTITION_IDS,
+  PARTITIONS_SCHEMA,
+  REPLICA_OPERATIONS_SCHEMA,
+  STORAGE_RESERVATIONS_SCHEMA,
+  SYSTEM_TABLE_NAME,
 } from '../../src/bootstrap/system-table-schemas-constants.js';
 import {
   extractSqlOperationKind, extractSystemTableNameFromSql,
@@ -168,8 +172,9 @@ function withAuthoritativeReadDefaults(tableName, rawResult, queryOptions = null
     next.rowSetComplete = true;
   }
   if (next.readAuthorityWitness === undefined) {
+    const resolvedTable = tableName || SYSTEM_TABLE_NAME.SERVICES;
     next.readAuthorityWitness = buildMockPolicyAuthorityWitness(
-      `${tableName || SYSTEM_TABLE_NAME.SERVICES}-p1`,
+      INITIAL_PARTITION_IDS[resolvedTable] ?? `${resolvedTable}-p1`,
       queryOptions?.ownerFactFloor ?? null,
     );
   }

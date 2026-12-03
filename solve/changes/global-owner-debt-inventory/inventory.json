@@ -7,7 +7,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "c3ccaaa547032f95d90bddd134f25f556b44e5b39cdb353d30ecfae9ee82cc96"
+        "sha256": "80b25b1a2151cef3a81e3ae51b2cc71a2f95e23b9bfa16bb7b6b6bcfc9f1e43b"
       },
       {
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
@@ -24,7 +24,7 @@
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4161601,
-        "sha256": "2c5daa7d7bce331b5d932b0478d637c8962637ceb0cce01fc4c5f6e9c552f667"
+        "sha256": "f3fe56bc3de0808bcce8912734b6bc049445aaab50ab68d6ea95fc25196f13cf"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "a997a5f112815c1de4c4384feac77ccf7f0d752a28ea05fd80c183b11893e053"
+        "sha256": "280959d82b08203854f1cc1d25cdd8945e6c1f6132aa0ecef251cb3807dbce96"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "e9064329c6d7bfb16b203dcb5f984c6a0a9dcb1abe031bcbcd248ec31aad3166"
+        "sha256": "5e849a0bcba49a789f5537b5a9b92862b93705200dbae1bbaea9464233dbb202"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "03b679657215fc328411c46edcc59523567e42dbad39af89a177422aecd187a0"
+    "inputDigest": "5d2af5ad259fba5a7a10559c65f797bbbbc4a7ed34c76d6039701bfff12eae14"
   },
   "reconciliation": {
     "complexity": {
@@ -73,7 +73,7 @@
         "path": "test-output/analysis/complexity-src-test.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "c3ccaaa547032f95d90bddd134f25f556b44e5b39cdb353d30ecfae9ee82cc96"
+        "sha256": "80b25b1a2151cef3a81e3ae51b2cc71a2f95e23b9bfa16bb7b6b6bcfc9f1e43b"
       },
       "declaredCount": 1574,
       "observedCount": 1574,
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "a997a5f112815c1de4c4384feac77ccf7f0d752a28ea05fd80c183b11893e053"
+          "sha256": "280959d82b08203854f1cc1d25cdd8945e6c1f6132aa0ecef251cb3807dbce96"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,12 +135,12 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "e9064329c6d7bfb16b203dcb5f984c6a0a9dcb1abe031bcbcd248ec31aad3166"
+          "sha256": "5e849a0bcba49a789f5537b5a9b92862b93705200dbae1bbaea9464233dbb202"
         },
         "cloneGroups": 588,
-        "duplicatedLines": 20884,
+        "duplicatedLines": 20878,
         "sourceCloneTouches": 1176,
-        "sourceDuplicatedLineTouches": 41768,
+        "sourceDuplicatedLineTouches": 41756,
         "nonzeroSourceCount": 393,
         "touchMultiplicity": 2
       }
@@ -174,14 +174,14 @@
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
         "bytes": 4161601,
-        "sha256": "2c5daa7d7bce331b5d932b0478d637c8962637ceb0cce01fc4c5f6e9c552f667"
+        "sha256": "f3fe56bc3de0808bcce8912734b6bc049445aaab50ab68d6ea95fc25196f13cf"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "58cf9767b2a345c1b135affef9964b819a8769af21b98143edacb0c8f3210809",
+      "sourceDigest": "87bae9d27808768b6b75283b56fcef6a611e28588c034e6123e49643baccb520",
       "moduleCount": 6769,
       "edgeCount": 42724,
       "unresolvedCount": 43
@@ -191,7 +191,7 @@
     "sourceSignalCount": 2233,
     "assignedSignalCount": 2233,
     "uniqueAssignmentCount": 2233,
-    "digest": "e845a3b1f58c2f19cc1de43f3c3116138757cb1636682b068fb5f6e1a7258d9b"
+    "digest": "9772c770da8355055536aa07a48a6ba9e802f9dacb442e60cc574c6e4749fd0b"
   },
   "signalCounts": {
     "cognitive": 141,
@@ -1115,13 +1115,13 @@
       "complexity": 50,
       "cognitive": 0,
       "oversizedFiles": 4,
-      "duplicatedLines": 10906,
+      "duplicatedLines": 10894,
       "cloneTouches": 258,
       "cycleGroups": 0,
       "lintExclusions": 15,
       "importIn": 304,
       "importOut": 981,
-      "score": 1349.6,
+      "score": 1348.4,
       "topPaths": [
         "test/rebalancer/quorum-conditioned-remove-safety-tail-more-test-cases.js",
         "test/rebalancer/rebalance-coordinator-operation-ownership-priority-admission-test-cases.js",
@@ -4390,11 +4390,11 @@
           }
         ],
         "baseline": {
-          "score": 1349.6,
+          "score": 1348.4,
           "complexity": 50,
           "cognitive": 0,
           "oversizedFiles": 4,
-          "duplicatedLines": 10906,
+          "duplicatedLines": 10894,
           "lintExclusions": 15
         },
         "proof": "focused behavior or decision-trace parity, scoped strict metrics, and a lower committed global signal count"
