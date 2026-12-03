@@ -105,11 +105,13 @@ records remain intact; successor work records the correction explicitly.
 
 ## Current work
 
-Checked 3 December 2026 under rule-set revision 5. The public documentation
-integration uses main `0f17d9496b2995caa4a481a9ccadb8825fcf01f8`,
-the [adopted requirements](https://github.com/psvensson/lagrange/pull/246)
-at `af9f89ff90dd8f30f39e936593926429e352b6c2` and the existing
-[public introduction candidate and review](https://github.com/psvensson/lagrange/pull/247).
+Checked 3 December 2026 under rule-set revision 5. From the inspected main
+`0f17d9496b2995caa4a481a9ccadb8825fcf01f8`, the project adopted the
+[amended requirements](https://github.com/psvensson/lagrange/pull/246),
+published the [public introduction](https://github.com/psvensson/lagrange/pull/247)
+at `36f972333` and published the
+[two-revision walkthrough](https://github.com/psvensson/lagrange/pull/250)
+at `17eed9799`.
 The [2 December amendment](../specs/developer-journey-and-measured-comparisons/requirements.md#public-entry-point-and-first-use-correction-2-december-2026)
 defines P0-a, P3-a/b and P6-a. The October
 [journey acceptance record](../quests/developer-journey-and-measured-comparisons-acceptance/log.ndjson)
@@ -139,17 +141,30 @@ does not qualify the current published package.
   run). The service lifecycle and client owners retain that identity discrepancy
   and clean remote deployment. J1 installed-server qualification and J2 remote
   activation remain open.
+- **Generated project and capability checks.** The
+  [relative build repair](https://github.com/psvensson/lagrange/pull/248)
+  makes the generated project's own build script work. The
+  [Hono scaffold](https://github.com/psvensson/lagrange/pull/251) exercises
+  its real Fetch route, applies the authored account policy to local fixture
+  rows and deploys a published receipt with a caller-supplied key. Independent
+  clean builds produced distinct components for versions 0.1.0 and 0.1.1.
+  The [capability check](https://github.com/psvensson/lagrange/pull/249)
+  rejects a sequential-only declaration on a source client that exposes
+  grouped calls, and rejects a declaration of grouped calls when the scoped
+  client loses that method. These are source improvements. The public guide
+  retains the commands that worked with the installed 0.4.2 CLI.
 - **Motivating workload.** The [MovieLens tutorial](../../docs/tutorials/rewrite-a-hot-path.md)
-  gives the SQL and application baselines and a twelve-group counterexample.
-  The partition function discards two winners before reduction. The example
-  and comparison owner must restore ranking parity on partition splits and
-  exercise the public invocation before using this arm in a comparison.
+  compares full SQL and grouped SQL plus application code. Readers can execute
+  the partition and reducer functions on split and empty batches, then see the
+  twelve-group case where two winners disappear before reduction.
+  The [service-data-affinity placement owner](service-data-affinity-placement.md)
+  retains the ranking repair and its bounded-partial contract. Correct ordered
+  results through the public invocation are required before comparison.
 - **Parallel owners.** The Scenario A/B integration at `8b338ade8` already
   contains the [PR 244](https://github.com/psvensson/lagrange/pull/244)
   reader-first renderer and pre-release installed artifact work. That owner
   retains its campaigns, receipts and release decisions. Documentation uses
   the [current evidence projection](../../docs/benchmarks/README.md).
-  The public documentation reviewer owns the bounded guide checks on PR 247.
   The installed-artifact and service owners retain the endpoint and remote
   qualification. All eight section 10 receipt definitions continue to apply.
 
