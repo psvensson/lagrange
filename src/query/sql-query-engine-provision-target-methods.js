@@ -332,41 +332,6 @@ class SQLQueryEngineProvisionTargetMethods {
     const seenReplicaIds = new Set();
     const currentServices = this.getPartitionServiceRows(partitionId);
 
-    for (const service of currentServices) {
-      const serviceReplicaId =
-        service?.service_id || service?.replica_id || null;
-      const nodeId = service?.node_id || service?.nodeId || null;
-      if (
-        typeof serviceReplicaId !== LOCAL_STR_STRING ||
-        serviceReplicaId.length === 0
-      ) {
-        continue;
-      }
-      if (!seenReplicaIds.has(serviceReplicaId)) {
-        seenReplicaIds.add(serviceReplicaId);
-        replicaIds.push(serviceReplicaId);
-      }
-      if (
-        typeof service?.address === LOCAL_STR_STRING &&
-        service.address.length > 0
-      ) {
-        peerAddresses.push(service.address);
-        continue;
-      }
-      if (
-        typeof nodeId === LOCAL_STR_STRING &&
-        nodeId.length > 0
-      ) {
-        peerAddresses.push(
-          addressManager.format(
-            nodeId,
-            ENTITY_TYPE.PARTITION,
-            serviceReplicaId,
-          ),
-        );
-      }
-    }
-
     for (const operation of plannedOperations) {
       const existingReplicaIds = Array.isArray(operation?.replicaIds) ?
         operation.replicaIds :
@@ -410,6 +375,41 @@ class SQLQueryEngineProvisionTargetMethods {
       ) {
         peerAddresses.push(
           addressManager.format(nodeId, ENTITY_TYPE.PARTITION, replicaId),
+        );
+      }
+    }
+
+    for (const service of currentServices) {
+      const serviceReplicaId =
+        service?.service_id || service?.replica_id || null;
+      const nodeId = service?.node_id || service?.nodeId || null;
+      if (
+        typeof serviceReplicaId !== LOCAL_STR_STRING ||
+        serviceReplicaId.length === 0
+      ) {
+        continue;
+      }
+      if (!seenReplicaIds.has(serviceReplicaId)) {
+        seenReplicaIds.add(serviceReplicaId);
+        replicaIds.push(serviceReplicaId);
+      }
+      if (
+        typeof service?.address === LOCAL_STR_STRING &&
+        service.address.length > 0
+      ) {
+        peerAddresses.push(service.address);
+        continue;
+      }
+      if (
+        typeof nodeId === LOCAL_STR_STRING &&
+        nodeId.length > 0
+      ) {
+        peerAddresses.push(
+          addressManager.format(
+            nodeId,
+            ENTITY_TYPE.PARTITION,
+            serviceReplicaId,
+          ),
         );
       }
     }

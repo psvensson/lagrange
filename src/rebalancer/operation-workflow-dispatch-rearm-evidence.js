@@ -247,6 +247,16 @@ function isSafetyDeferredRetryableOperation(owner, operation) {
     owner.repository.isReplaceRemoveDispatchPhase(operation)
   );
 }
+function isPriorityOrFoundingRearmPartition(operation) {
+  const partitionClassification = classifySystemPartition({
+    partitionId: operation?.partitionId || null,
+  });
+  return (
+    partitionClassification.systemTable ||
+    partitionClassification.priorityControlPlane ||
+    isGenesisFoundingCreateOperation(operation)
+  );
+}
 function buildDispatchRearmFromProgressReconcileEvidence(
   owner,
   operation,
@@ -261,9 +271,6 @@ function buildDispatchRearmFromProgressReconcileEvidence(
   const createRearmPhase = owner.isCreateRearmDispatchPhase(operation);
   const timeoutDecision =
     owner.buildCoordinatorCreatedRemoteHandoffTimeoutDecision(operation, now);
-  const partitionClassification = classifySystemPartition({
-    partitionId: operation?.partitionId || null,
-  });
   return Object.freeze({
     operationAvailable: Boolean(operation),
     observedCreatingWithoutCreateRearm:
@@ -284,8 +291,7 @@ function buildDispatchRearmFromProgressReconcileEvidence(
       !isBootstrapTopologyDispatchDeferred(operation) &&
       owner.isDispatchRetryableWorkflowStep(operation),
     priorityRecoveryPartition:
-      partitionClassification.systemTable ||
-      partitionClassification.priorityControlPlane,
+      isPriorityOrFoundingRearmPartition(operation),
     dispatchRearmBudgetAvailable:
       timeoutDecision.stepTimedOut !== true ||
       timeoutDecision.operationBudgetActive === true,

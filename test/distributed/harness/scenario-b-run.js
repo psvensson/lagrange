@@ -425,6 +425,24 @@ function resolveServiceInvoker(drivers, connection) {
   return null;
 }
 
+async function attachLeaderlessPartitionDiagnostics(adapter, settled) {
+  const leaderlessIds = settled.placement?.leaderlessPartitionIds;
+  if (typeof adapter.observeLeaderlessPartitionDiagnostics !== 'function' ||
+      !Array.isArray(leaderlessIds) || leaderlessIds.length === 0) {
+    return settled;
+  }
+  try {
+    const leaderlessPartitionDiagnostics =
+      await adapter.observeLeaderlessPartitionDiagnostics(leaderlessIds);
+    return objectFreeze({...settled, leaderlessPartitionDiagnostics});
+  } catch (diagErr) {
+    return objectFreeze({
+      ...settled,
+      leaderlessPartitionDiagnosticsError: String(diagErr?.message || diagErr),
+    });
+  }
+}
+
 async function settlePreMeasurementPartitionLayout({
   adapter, config, identity, resolvedTelemetryNodes, runtime,
   adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
@@ -445,12 +463,13 @@ async function settlePreMeasurementPartitionLayout({
   if (settled.status === SCENARIO_B_LAYOUT_SETTLE_STATUS.SETTLED) {
     return {stoppedRun: null, preMeasurementPartitionLayout: settled};
   }
+  const detail = await attachLeaderlessPartitionDiagnostics(adapter, settled);
   const setup = objectFreeze({
     failureClass: 'setup_error',
     sqlState: null,
     code: 'SCENARIO_B_PARTITION_LAYOUT_UNSETTLED',
     message: `Scenario B partition layout failed to settle before measurement (${settled.reason})`,
-    detail: settled,
+    detail,
   });
   return {
     stoppedRun: buildStoppedScenarioBRun({

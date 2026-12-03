@@ -1,17 +1,16 @@
 import {provePlacementFounders} from '../partition/partition-placement-founder-proof.js';
 import {
-  isBootstrapTopologyDispatchDeferred,
   readOriginalCreateBootstrapMembership,
   readOriginalCreatePlacementAdmission,
 } from '../rebalancer/replica-status.js';
-import {WORKFLOW_STEP} from '../constants/workflow.js';
 import {isServeEligibilityAnswerEligible} from '../control-plane/serve-eligibility-owner.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineStatementExecution} from './sql-query-engine-statement-execution.js';
-import {createSQLQueryEngineProvisioningAdmissionMethods} from
-  './sql-query-engine-provisioning-admission-methods.js';
+import {
+  createSQLQueryEngineProvisioningAdmissionMethods,
+  releaseAndDispatchProvisioningOperations,
+} from './sql-query-engine-provisioning-admission-methods.js';
 import {resolveQueryCancellationToken, throwIfCancellationRequested} from './query-cancellation.js';
-import {OPERATION_OWNER_TURN_POLICY} from '../rebalancer/operation-owner-turn-policy.js';
 import {genesisStamp} from '../raft/raft-committed-membership-stamp.js';
 import {buildProvisioningCompletionSummary} from './provisioning-completion-summary.js';
 import {shouldRetainDurableSchemaPlanningOperations} from './durable-schema-planning-retention.js';
@@ -93,55 +92,6 @@ const {
   SERVICE_TYPE,
   getRemainingBudgetMs,
 } = SQL_QUERY_ENGINE_SHARED;
-
-function isDispatchableFoundingRelease(release, foundedProvisioned) {
-  if (release?.released === true) return true;
-  if (!foundedProvisioned || release?.reason) return false;
-  const op = release?.operation;
-  return op?.workflowStep === WORKFLOW_STEP.PENDING &&
-    op.completedAt === null &&
-    !isBootstrapTopologyDispatchDeferred(op);
-}
-
-async function releaseAndDispatchProvisioningOperations(
-  coordinator, plannedOperations, bootstrapStamp, options,
-) {
-  const {cancellationToken, foundedProvisioned, enforceEveryProvisioningOperation} = options;
-  const holdReleases = await Promise.all(plannedOperations.map((operation) => {
-    throwIfCancellationRequested(cancellationToken);
-    return coordinator.releaseBootstrapTopologyDispatchHold(operation.operationId, bootstrapStamp);
-  }));
-  const releasedOperations = plannedOperations.map((_op, idx) =>
-    (isDispatchableFoundingRelease(holdReleases[idx], foundedProvisioned) ?
-      holdReleases[idx].operation : null));
-  const executionResults = await Promise.all(releasedOperations.map((releasedOperation) => {
-    throwIfCancellationRequested(cancellationToken);
-    return releasedOperation ? coordinator.executeOperation(releasedOperation, {
-      ownerTurnPolicy: OPERATION_OWNER_TURN_POLICY.RETAIN,
-    }) : null;
-  }));
-  throwIfCancellationRequested(cancellationToken);
-  const metadataWaitReplicaIds = [];
-  for (let idx = 0; idx < plannedOperations.length; idx += 1) {
-    const releasedOperation = releasedOperations[idx];
-    const executionResult = executionResults[idx];
-    if (releasedOperation && executionResult &&
-        executionResult.success === false && executionResult.skipped !== true) {
-      if (enforceEveryProvisioningOperation) {
-        const message = typeof executionResult.error === LOCAL_STR_STRING ?
-          executionResult.error :
-          QUERY_ERROR_MSG.TABLE_PARTITION_PROVISION_DISPATCH_FAILED;
-        throw new Error(message);
-      }
-      continue;
-    }
-    const {replicaId} = plannedOperations[idx];
-    if (typeof replicaId === LOCAL_STR_STRING && replicaId.length > 0) {
-      metadataWaitReplicaIds.push(replicaId);
-    }
-  }
-  return metadataWaitReplicaIds;
-}
 
 function selectFoundingNodeCandidates(routableNodeIdSet, nodeIds, requiredNew, targetCount) {
   return routableNodeIdSet.size === 0 ?

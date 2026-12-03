@@ -101,6 +101,7 @@ const {
   STORAGE_RESERVATION_READ_QUERY_OPTIONS,
   SYSTEM_TABLE_NAME,
   assertCritical,
+  isRetryableControlPlaneError,
   readAuthoritativeControlPlaneRows,
 } = REBALANCE_COORDINATOR_SHARED;
 
@@ -384,6 +385,7 @@ class RebalanceCoordinatorReservationLifecycleMethods {
         outcome: OPERATION_RESERVATION_ATTEMPT_OUTCOME.FAILED,
         reservationId,
         error: result.error || null,
+        authorityUnavailable: isRetryableControlPlaneError(result),
       });
     }
 

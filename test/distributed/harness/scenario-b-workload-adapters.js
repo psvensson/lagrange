@@ -990,6 +990,55 @@ function buildObservedTransitionEntry(row, tableName, transitionState) {
   return objectFreeze(entry);
 }
 
+function optionalDiagnosticText(value) {
+  return value === null || value === undefined || value === '' ? null : String(value);
+}
+
+function parseOperationStepsHistorySummary(stepsHistory) {
+  if (typeof stepsHistory !== 'string' || stepsHistory.length === 0) {
+    return {bootstrapDeferred: null, stepCount: 0};
+  }
+  try {
+    const parsed = JSON.parse(stepsHistory);
+    if (!Array.isArray(parsed)) return {bootstrapDeferred: null, stepCount: 0};
+    return {
+      bootstrapDeferred: Boolean(parsed[0]?.bootstrapTopologyDispatchDeferred),
+      stepCount: parsed.length,
+    };
+  } catch {
+    return {bootstrapDeferred: null, stepCount: 0};
+  }
+}
+
+function summarizeLeaderlessReplicaOperationRow(row) {
+  const r = row || {};
+  const history = parseOperationStepsHistorySummary(r.steps_history);
+  return objectFreeze({
+    operationId: String(r.operation_id ?? ''),
+    partitionId: String(r.partition_id ?? ''),
+    type: String(r.type ?? ''),
+    sourceNodeId: optionalDiagnosticText(r.source_node_id),
+    targetNodeId: optionalDiagnosticText(r.target_node_id),
+    workflowStep: optionalDiagnosticText(r.workflow_step),
+    status: optionalDiagnosticText(r.status),
+    createAdmissionState: optionalDiagnosticText(r.create_admission_state),
+    errorMessage: optionalDiagnosticText(r.error_message),
+    completedAt: r.completed_at ?? null,
+    bootstrapDeferred: history.bootstrapDeferred,
+    stepCount: history.stepCount,
+  });
+}
+
+function summarizeLeaderlessServiceRow(row) {
+  return objectFreeze({
+    serviceId: String(row?.service_id ?? ''),
+    partitionId: String(row?.partition_id ?? ''),
+    nodeId: optionalDiagnosticText(row?.node_id),
+    status: optionalDiagnosticText(row?.status),
+    raftRole: optionalDiagnosticText(row?.raft_role),
+  });
+}
+
 function formatStreamingSnapshotResult(res) {
   return objectFreeze({
     tableRows: res.observedTableRowCounts,
@@ -1223,6 +1272,45 @@ async function createScenarioBTargetAdapter({
         active.push(buildObservedTransitionEntry(row, tableName, transitionState));
       }
       return objectFreeze(active);
+    },
+    async observeLeaderlessPartitionDiagnostics(partitionIds) {
+      if (config.engineFamily !== 'lagrange' || !Array.isArray(partitionIds)) {
+        return objectFreeze({replicaOperations: objectFreeze([]), services: objectFreeze([])});
+      }
+      const validIds = arrayFilter(
+        partitionIds,
+        (id) => typeof id === 'string' && id.length > 0,
+      );
+      const targetIds = new Set(validIds.slice(0, 8));
+      if (targetIds.size === 0) {
+        return objectFreeze({replicaOperations: objectFreeze([]), services: objectFreeze([])});
+      }
+      const [opsRaw, svcRaw] = await Promise.all([
+        executeAdminSql(
+          'SELECT operation_id, partition_id, type, source_node_id, target_node_id, ' +
+            'workflow_step, status, create_admission_state, error_message, completed_at, ' +
+            'steps_history FROM replica_operations',
+          [],
+        ),
+        executeAdminSql(
+          'SELECT service_id, partition_id, node_id, status, raft_role FROM services',
+          [],
+        ),
+      ]);
+      const matchingOps = arrayFilter(
+        extractRowsArray(opsRaw),
+        (row) => targetIds.has(String(row?.partition_id ?? '')),
+      ).slice(0, 32);
+      const matchingSvcs = arrayFilter(
+        extractRowsArray(svcRaw),
+        (row) => targetIds.has(String(row?.partition_id ?? '')),
+      ).slice(0, 32);
+      return objectFreeze({
+        replicaOperations: objectFreeze(
+          arrayMap(matchingOps, summarizeLeaderlessReplicaOperationRow),
+        ),
+        services: objectFreeze(arrayMap(matchingSvcs, summarizeLeaderlessServiceRow)),
+      });
     },
     getExpectedDatasetVerification() {
       if (isStreamingV3 && streamingLoadSummary) {

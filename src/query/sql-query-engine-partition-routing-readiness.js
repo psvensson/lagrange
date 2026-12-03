@@ -15,6 +15,7 @@ const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_TABLE_PARTITION_METADATA_WAIT = 'table_partition_metadata_wait';
 const LOCAL_STR_PARTITION_ROUTING_WAIT = 'partition_routing_wait';
 const LOCAL_STR_PARTITION_LEADER_WAIT = 'partition_leader_wait';
+const METADATA_HYDRATION_BUDGET_DIVISOR = 2;
 
 const {
   DEFAULT_PARTITION_VERSION,
@@ -27,6 +28,30 @@ const {
   getRemainingBudgetMs,
   isRetryableManagedSplitTransition,
 } = SQL_QUERY_ENGINE_SHARED;
+
+function resolveMinimumHydrationCount(minimumCount, replicaCount) {
+  const normalized = Number.isInteger(minimumCount) && minimumCount > 0 ? minimumCount : 1;
+  return Math.max(1, Math.min(normalized, replicaCount));
+}
+
+function countPresentReplicaServiceMetadata(engine, replicaIds) {
+  let count = 0;
+  for (const replicaId of replicaIds) {
+    if (engine.hasServiceMetadata(replicaId)) count += 1;
+  }
+  return count;
+}
+
+function resolveMetadataHydrationCapMs(engine, timeoutBudget) {
+  const remainingMs = timeoutBudget ?
+    getRemainingBudgetMs(timeoutBudget, {now: engine.nowFn}) :
+    engine.tablePartitionProvisioningTimeoutMs;
+  const halfBudgetMs = Math.floor(remainingMs / METADATA_HYDRATION_BUDGET_DIVISOR);
+  return Math.min(
+    engine.tablePartitionProvisioningTimeoutMs,
+    Math.max(engine.tablePartitionProvisioningPollIntervalMs, halfBudgetMs),
+  );
+}
 
 class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialPartitionProvisioning {
   listManagedSplitPartitions() {
@@ -320,16 +345,26 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
     timeoutBudget = null,
     waitOptions = {},
   ) {
-    throwIfCancellationRequested(waitOptions.cancellationToken);
-    const conditionFn = () => this.hasServiceMetadata(replicaId);
+    const {
+      cancellationToken = null,
+      conditionFn = () => this.hasServiceMetadata(replicaId),
+      maxWaitMs = null,
+      scope = {replicaId},
+      observe = () => ({hasServiceMetadata: this.hasServiceMetadata(replicaId)}),
+    } = waitOptions;
+    throwIfCancellationRequested(cancellationToken);
     if (conditionFn()) {
       return;
     }
 
     const nestedOperation = 'partition_service_metadata_wait';
+    const hasMaxWait = Number.isFinite(maxWaitMs) && maxWaitMs > 0;
+    const requestedBudgetMs = hasMaxWait ?
+      Math.min(this.tablePartitionProvisioningTimeoutMs, maxWaitMs) :
+      this.tablePartitionProvisioningTimeoutMs;
     const effectiveBudget = this.allocateControlPlaneTimeoutBudget({
       timeoutBudget,
-      requestedBudgetMs: this.tablePartitionProvisioningTimeoutMs,
+      requestedBudgetMs,
       minimumBudgetMs: this.tablePartitionProvisioningPollIntervalMs,
       classification: TIMEOUT_BUDGET_CLASSIFICATION.CACHE_VISIBILITY_TIMEOUT,
       nestedOperation,
@@ -337,9 +372,12 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
         QUERY_ERROR_MSG.TABLE_PARTITION_SERVICE_METADATA_TIMEOUT_PREFIX +
         replicaId,
     });
-    const waitBudgetMs = getRemainingBudgetMs(effectiveBudget, {
+    const remainingBudgetMs = getRemainingBudgetMs(effectiveBudget, {
       now: this.nowFn,
     });
+    const waitBudgetMs = hasMaxWait ?
+      Math.min(requestedBudgetMs, remainingBudgetMs) :
+      remainingBudgetMs;
 
     await this.waitForCondition(
       conditionFn,
@@ -349,11 +387,11 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
         replicaId,
       {
         timeoutBudget: effectiveBudget,
-        cancellationToken: waitOptions.cancellationToken || null,
+        cancellationToken,
         classification: TIMEOUT_BUDGET_CLASSIFICATION.CACHE_VISIBILITY_TIMEOUT,
         nestedOperation,
-        scope: {replicaId},
-        observe: () => ({hasServiceMetadata: this.hasServiceMetadata(replicaId)}),
+        scope,
+        observe,
       },
     );
   }
@@ -368,44 +406,40 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
    * @private
    */
   async waitForMinimumRoutableReplicaMetadata(
-    partitionId,
-    replicaIds,
-    minimumRoutableReplicaCount,
-    timeoutBudget = null,
-    routingReadinessDimension = this.queryExecutor
-      ?.defaultRoutingReadinessDimension,
+    partitionId, replicaIds, minimumRoutableReplicaCount, timeoutBudget = null,
+    routingReadinessDimension = this.queryExecutor?.defaultRoutingReadinessDimension,
     waitOptions = {},
   ) {
     throwIfCancellationRequested(waitOptions.cancellationToken);
-    const uniqueReplicaIds = [
-      ...new Set(
-        (Array.isArray(replicaIds) ? replicaIds : []).filter(
-          (replicaId) => typeof replicaId === 'string' && replicaId.length > 0,
-        ),
+    const uniqueReplicaIds = [...new Set(
+      (Array.isArray(replicaIds) ? replicaIds : []).filter(
+        (replicaId) => typeof replicaId === 'string' && replicaId.length > 0,
       ),
-    ];
-    if (uniqueReplicaIds.length === 0) {
-      return;
-    }
-
-    for (const replicaId of uniqueReplicaIds) {
+    )];
+    if (uniqueReplicaIds.length === 0) return;
+    const requiredCount = resolveMinimumHydrationCount(
+      minimumRoutableReplicaCount, uniqueReplicaIds.length,
+    );
+    const isHydrated = () =>
+      countPresentReplicaServiceMetadata(this, uniqueReplicaIds) >= requiredCount ||
+      this.getRoutablePartitionServiceNodeIds(
+        partitionId, routingReadinessDimension,
+      ).length >= requiredCount;
+    if (isHydrated()) return;
+    try {
+      await this.waitForPartitionServiceMetadata(partitionId, timeoutBudget, {
+        cancellationToken: waitOptions.cancellationToken || null,
+        conditionFn: isHydrated,
+        maxWaitMs: resolveMetadataHydrationCapMs(this, timeoutBudget),
+        scope: {partitionId, replicaIds: uniqueReplicaIds, requiredCount},
+        observe: () => ({
+          presentMetadataCount: countPresentReplicaServiceMetadata(this, uniqueReplicaIds),
+          requiredCount,
+        }),
+      });
+    } catch (_error) {
       throwIfCancellationRequested(waitOptions.cancellationToken);
-      if (
-        this.getRoutablePartitionServiceNodeIds(
-          partitionId,
-          routingReadinessDimension,
-        ).length >= minimumRoutableReplicaCount
-      ) {
-        return;
-      }
-      try {
-        await this.waitForPartitionServiceMetadata(replicaId, timeoutBudget, {
-          cancellationToken: waitOptions.cancellationToken || null,
-        });
-      } catch (_error) {
-        throwIfCancellationRequested(waitOptions.cancellationToken);
-        // Best-effort hydration: aggregate routable-count wait is authoritative.
-      }
+      // Best-effort hydration: aggregate routable-count wait with routing repair is authoritative.
     }
   }
 

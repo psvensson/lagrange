@@ -758,7 +758,6 @@
   "src/rebalancer/operation-workflow-coordinator-handoff-retry.js::Function 'deferCoordinatorCreatedRemoteHandoffRetry'#1": 15,
   "src/rebalancer/operation-workflow-create-satisfied-response.js::Async function 'reconcileSatisfiedCreateResponse'#1": 15,
   "src/rebalancer/operation-workflow-dispatch-execution.js::Async method 'resolveDispatchOperation'#1": 16,
-  "src/rebalancer/operation-workflow-dispatch-rearm-evidence.js::Function 'buildDispatchRearmFromProgressReconcileEvidence'#1": 14,
   "src/rebalancer/operation-workflow-dispatch-rearm-evidence.js::Function 'handleDeferredDispatchRetryFailure'#1": 19,
   "src/rebalancer/operation-workflow-dispatch-rearm-evidence.js::Function 'handleDeferredSafetyRetryFailure'#1": 17,
   "src/rebalancer/operation-workflow-dispatch-response-reconcile.js::Arrow function#1": 14,

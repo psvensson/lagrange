@@ -14,9 +14,12 @@ import {
   ReplicaStatus,
 } from '../rebalancer/replica-operation-progress.js';
 import {
+  isBootstrapTopologyDispatchDeferred,
   readOriginalCreateBootstrapMembership,
   readOriginalCreatePlacementAdmission,
 } from '../rebalancer/replica-status.js';
+import {OPERATION_OWNER_TURN_POLICY} from '../rebalancer/operation-owner-turn-policy.js';
+import {REBALANCER_SKIP_REASON} from '../rebalancer/rebalancer-constants.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_STRING = 'string';
@@ -25,27 +28,19 @@ const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_SEMI_SPACE = '; ';
 const LOCAL_STR_WARN = 'warn';
 const LOCAL_STR_ADMISSION_REENTER_CODE = 'OPERATION_CREATION_ADMISSION_REENTER';
-const LOCAL_STR_PLANNING_IDENTITY_CHANGED =
-  'readiness_planning_identity_changed';
-const PROVEN_FOUNDING_COHORT_STATE = Object.freeze({
-  FOUNDED: 'founded',
-  ABSENT: 'absent',
-});
+const LOCAL_STR_PLANNING_IDENTITY_CHANGED = 'readiness_planning_identity_changed';
+const PROMISE_REJECTED_STATUS = 'rejected';
+const PROVEN_FOUNDING_COHORT_STATE = Object.freeze({FOUNDED: 'founded', ABSENT: 'absent'});
 const ABSENT_PROVEN_FOUNDING_COHORT = Object.freeze({
-  state: PROVEN_FOUNDING_COHORT_STATE.ABSENT,
-  viableNodeIds: Object.freeze([]),
+  state: PROVEN_FOUNDING_COHORT_STATE.ABSENT, viableNodeIds: Object.freeze([]),
 });
 const DEAD_FOUNDING_OPERATION_STATUSES = Object.freeze(new Set([
-  ReplicaStatus.FAILED,
-  ReplicaStatus.REMOVING,
-  ReplicaStatus.REMOVED,
-  REPLICA_OPERATION_SUPERSEDED_STATUS,
+  ReplicaStatus.FAILED, ReplicaStatus.REMOVING,
+  ReplicaStatus.REMOVED, REPLICA_OPERATION_SUPERSEDED_STATUS,
 ]));
 const DEAD_FOUNDING_WORKFLOW_STEPS = Object.freeze(new Set([
-  WORKFLOW_STEP.FAILED,
-  WORKFLOW_STEP.STOPPING,
-  WORKFLOW_STEP.REMOVED,
-  WORKFLOW_STEP.SUPERSEDED,
+  WORKFLOW_STEP.FAILED, WORKFLOW_STEP.STOPPING,
+  WORKFLOW_STEP.REMOVED, WORKFLOW_STEP.SUPERSEDED,
 ]));
 
 function isViableFounderOperation(operation) {
@@ -699,14 +694,98 @@ class SQLQueryEngineProvisioningAdmissionMethods {
   }
 }
 
-function createSQLQueryEngineProvisioningAdmissionMethods() {
-  return Object.fromEntries(
-    Object.entries(
-      Object.getOwnPropertyDescriptors(
-        SQLQueryEngineProvisioningAdmissionMethods.prototype,
-      ),
-    ).filter(([name]) => name !== 'constructor'),
-  );
+function isDispatchableFoundingRelease(release, foundedProvisioned) {
+  if (release?.released === true) return true;
+  if (!foundedProvisioned || release?.reason) return false;
+  const op = release?.operation;
+  return op?.workflowStep === WORKFLOW_STEP.PENDING &&
+    op.completedAt === null && !isBootstrapTopologyDispatchDeferred(op);
 }
 
-export {createSQLQueryEngineProvisioningAdmissionMethods};
+function createRetryableProvisioningError(message, cause = null) {
+  const error = cause ? new Error(message, {cause}) : new Error(message);
+  error.code = QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE;
+  error.retryable = true;
+  error.deferRetry = true;
+  return error;
+}
+
+function isRemoteOwnedSkippedDispatch(releasedOperation, executionResult) {
+  return Boolean(releasedOperation) && executionResult?.skipped === true &&
+    executionResult.reason === REBALANCER_SKIP_REASON.OPERATION_OWNED_BY_ANOTHER_NODE;
+}
+
+function wakeRemoteFoundingOperationOwner(coordinator, releasedOperation) {
+  const wake = coordinator.workflowOwner?.wakeCoordinatorCreatedRemoteOwner;
+  return wake ? wake.call(coordinator.workflowOwner, releasedOperation) : Promise.resolve(false);
+}
+
+async function settleRemoteOwnerWakes(remoteOwnerWakes, enforceEveryProvisioningOperation) {
+  if (remoteOwnerWakes.length === 0) return;
+  const outcomes = await Promise.allSettled(remoteOwnerWakes);
+  if (!enforceEveryProvisioningOperation) return;
+  const rejected = outcomes.find((outcome) => outcome.status === PROMISE_REJECTED_STATUS);
+  if (rejected) {
+    const msg = typeof rejected.reason?.message === LOCAL_STR_STRING &&
+      rejected.reason.message.length > 0 ?
+      rejected.reason.message : QUERY_ERROR_MSG.TABLE_PARTITION_PROVISION_DISPATCH_FAILED;
+    throw createRetryableProvisioningError(msg, rejected.reason);
+  }
+}
+
+async function releaseAndDispatchProvisioningOperations(
+  coordinator, plannedOperations, bootstrapStamp, options,
+) {
+  const {cancellationToken, foundedProvisioned, enforceEveryProvisioningOperation} = options;
+  const holdReleases = await Promise.all(plannedOperations.map((operation) => {
+    throwIfCancellationRequested(cancellationToken);
+    return coordinator.releaseBootstrapTopologyDispatchHold(operation.operationId, bootstrapStamp);
+  }));
+  const releasedOperations = plannedOperations.map((operation, idx) => {
+    const release = holdReleases[idx];
+    if (release?.reason && (enforceEveryProvisioningOperation || foundedProvisioned)) {
+      throw createRetryableProvisioningError(
+        `Bootstrap dispatch hold release refused for ${operation.operationId}: ${release.reason}`,
+      );
+    }
+    return isDispatchableFoundingRelease(release, foundedProvisioned) ? release.operation : null;
+  });
+  const executionResults = await Promise.all(releasedOperations.map((releasedOperation) => {
+    throwIfCancellationRequested(cancellationToken);
+    return releasedOperation ? coordinator.executeOperation(releasedOperation, {
+      ownerTurnPolicy: OPERATION_OWNER_TURN_POLICY.RETAIN,
+    }) : null;
+  }));
+  throwIfCancellationRequested(cancellationToken);
+  const remoteOwnerWakes = [];
+  const metadataWaitReplicaIds = [];
+  for (let idx = 0; idx < plannedOperations.length; idx += 1) {
+    const releasedOperation = releasedOperations[idx];
+    const executionResult = executionResults[idx];
+    if (isRemoteOwnedSkippedDispatch(releasedOperation, executionResult)) {
+      remoteOwnerWakes.push(wakeRemoteFoundingOperationOwner(coordinator, releasedOperation));
+    }
+    if (releasedOperation && executionResult &&
+        executionResult.success === false && executionResult.skipped !== true) {
+      if (enforceEveryProvisioningOperation) {
+        throw new Error(typeof executionResult.error === LOCAL_STR_STRING ?
+          executionResult.error : QUERY_ERROR_MSG.TABLE_PARTITION_PROVISION_DISPATCH_FAILED);
+      }
+      continue;
+    }
+    const {replicaId} = plannedOperations[idx];
+    if (typeof replicaId === LOCAL_STR_STRING && replicaId.length > 0) {
+      metadataWaitReplicaIds.push(replicaId);
+    }
+  }
+  await settleRemoteOwnerWakes(remoteOwnerWakes, enforceEveryProvisioningOperation);
+  return metadataWaitReplicaIds;
+}
+
+function createSQLQueryEngineProvisioningAdmissionMethods() {
+  return Object.fromEntries(Object.entries(
+    Object.getOwnPropertyDescriptors(SQLQueryEngineProvisioningAdmissionMethods.prototype),
+  ).filter(([name]) => name !== 'constructor'));
+}
+
+export {createSQLQueryEngineProvisioningAdmissionMethods, releaseAndDispatchProvisioningOperations};

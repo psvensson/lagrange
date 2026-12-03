@@ -604,6 +604,97 @@ test('native placement founding, hold release, and exact creation observation re
         ...expectedLeaderRead,
         requireCompleteExactKey: true,
       }, 'observeExactCreationOperation passes OWNER_RPC_REQUIRED + leaderMode.REQUIRED');
+
+      // Reordered identical founding cohort aligns without topology_cohort_mismatch
+      // and preserves the durable canonical order; a different target node still fails.
+      let persistedRelease = null;
+      coordinator.repository.queryAuthoritativeOperationById = async () => ({
+        operationId: 'op-found-order-1',
+        type: 'ADD',
+        entityType: 'partition',
+        entityId: 'tbl-user-split_left',
+        partitionId: 'tbl-user-split_left',
+        replicaId: 'r-0',
+        sourceNodeId: 'node-1',
+        targetNodeId: 'node-1',
+        status: ReplicaStatus.PENDING,
+        workflowStep: WORKFLOW_STEP.PENDING,
+        createdAt: 10,
+        completedAt: null,
+        updatedAt: 10,
+        stepsHistory: [{
+          step: WORKFLOW_STEP.PENDING,
+          replicaIds: ['r-0', 'r-1', 'r-2'],
+          bootstrapMembership: {
+            kind: 'genesis',
+            founders: ['r-0', 'r-1', 'r-2'],
+            founderNodeIds: {'r-0': 'node-1', 'r-1': 'node-2', 'r-2': 'node-3'},
+          },
+          bootstrapTopologyDispatchDeferred: true,
+        }],
+      });
+      coordinator.repository.persistOperationUpdate = async (op) => {
+        persistedRelease = op;
+        return buildOperationUpdateOutcome({
+          persisted: true,
+          operation: op,
+          disposition: REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED,
+        });
+      };
+      const aligned = await coordinator.releaseBootstrapTopologyDispatchHoldUnderLane(
+        'op-found-order-1',
+        {
+          replicaIds: ['r-2', 'r-0', 'r-1'],
+          bootstrapMembership: {
+            kind: 'genesis',
+            founders: ['r-2', 'r-0', 'r-1'],
+            founderNodeIds: {'r-2': 'node-3', 'r-0': 'node-1', 'r-1': 'node-2'},
+          },
+          peerAddresses: ['node-1/partition/r-0', 'node-2/partition/r-1', 'node-3/partition/r-2'],
+        },
+      );
+      t.equal(aligned.released, true, 'reordered identical cohort aligns and releases');
+      t.same(persistedRelease.replicaIds, ['r-0', 'r-1', 'r-2'],
+        'preserves canonical durable founding replicaIds order');
+
+      const mismatchedTarget = await coordinator.releaseBootstrapTopologyDispatchHoldUnderLane(
+        'op-found-order-1',
+        {
+          replicaIds: ['r-0', 'r-1', 'r-2'],
+          bootstrapMembership: {
+            kind: 'genesis',
+            founders: ['r-0', 'r-1', 'r-2'],
+            founderNodeIds: {'r-0': 'node-1', 'r-1': 'node-2', 'r-2': 'node-9'},
+          },
+        },
+      );
+      t.equal(mismatchedTarget.released, false);
+      t.equal(mismatchedTarget.reason, 'topology_cohort_mismatch',
+        'changed target node placement is still rejected');
+
+      const duplicateIncoming = await coordinator.releaseBootstrapTopologyDispatchHoldUnderLane(
+        'op-found-order-1',
+        {replicaIds: ['r-0', 'r-0', 'r-1']},
+      );
+      t.equal(duplicateIncoming.released, false);
+      t.equal(duplicateIncoming.reason, 'topology_cohort_mismatch',
+        'duplicate incoming replicaIds fail exact set bijection');
+
+      // User-table GENESIS founding create is eligible for progress-reconcile dispatch rearm.
+      const rearmEvidence =
+        coordinator.workflowOwner.buildDispatchRearmFromProgressReconcileEvidence(
+          {
+            operationId: 'op-found-order-1',
+            type: 'ADD',
+            partitionId: 'tbl-user-split_left',
+            workflowStep: WORKFLOW_STEP.SENDING,
+            bootstrapMembership: {kind: 'genesis', founders: ['r-0', 'r-1', 'r-2']},
+            stepsHistory: [{step: WORKFLOW_STEP.PENDING}, {step: WORKFLOW_STEP.SENDING}],
+          },
+          null,
+        );
+      t.equal(rearmEvidence.priorityRecoveryPartition, true,
+        'GENESIS founding create on user partition is eligible for progress-reconcile rearm');
     } finally {
       await coordinator.shutdown();
     }

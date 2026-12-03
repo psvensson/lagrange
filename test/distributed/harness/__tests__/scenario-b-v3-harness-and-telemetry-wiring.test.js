@@ -1046,3 +1046,74 @@ tap.test('observePartitionTransitions surfaces transition metadata diagnostics c
   }]);
   await adapter.close();
 });
+
+tap.test('observeLeaderlessPartitionDiagnostics summarizes replica_operations and services', async (t) => {
+  const dataset = createStreamingScenarioBV3Dataset({
+    profileId: 'b0-lab-partitioned-v3',
+    entityCount: 16,
+    seed: 20261130,
+  });
+  const adapter = await createScenarioBTargetAdapter({
+    targetId: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
+    dataset,
+    createPgClient: () => ({
+      async connect() {},
+      async end() {},
+      async query(sql) {
+        if (/FROM replica_operations/u.test(sql)) {
+          return {
+            rows: [{
+              operation_id: 'op-1',
+              partition_id: 'tbl-m_p_left',
+              type: 'ADD',
+              source_node_id: 'n1',
+              target_node_id: 'n2',
+              workflow_step: 'SENDING',
+              status: 'in_progress',
+              create_admission_state: null,
+              error_message: null,
+              completed_at: null,
+              steps_history: JSON.stringify([{step: 'PENDING'}, {step: 'SENDING'}]),
+            }],
+          };
+        }
+        return {
+          rows: [{
+            service_id: 'r-1',
+            partition_id: 'tbl-m_p_left',
+            node_id: 'n1',
+            status: 'syncing',
+            raft_role: 'follower',
+          }],
+        };
+      },
+    }),
+    serviceInvoker: async () => ({status: 200, json: {}}),
+    endpoint: {host: '127.0.0.1', port: 5433},
+  });
+  const diag = await adapter.observeLeaderlessPartitionDiagnostics(['tbl-m_p_left']);
+  t.same(diag, {
+    replicaOperations: [{
+      operationId: 'op-1',
+      partitionId: 'tbl-m_p_left',
+      type: 'ADD',
+      sourceNodeId: 'n1',
+      targetNodeId: 'n2',
+      workflowStep: 'SENDING',
+      status: 'in_progress',
+      createAdmissionState: null,
+      errorMessage: null,
+      completedAt: null,
+      bootstrapDeferred: false,
+      stepCount: 2,
+    }],
+    services: [{
+      serviceId: 'r-1',
+      partitionId: 'tbl-m_p_left',
+      nodeId: 'n1',
+      status: 'syncing',
+      raftRole: 'follower',
+    }],
+  });
+  await adapter.close();
+});

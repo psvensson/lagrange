@@ -97,7 +97,7 @@ async function observeAuthoritativeOperationObservationForReservation(
       {
         authoritativeReadMode:
           CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-        leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
+        leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
         allowOwnerPersistedTransitionDeferredVisibility: false,
         requireAbsenceConfirmation: true,
         timeoutBudget: options.timeoutBudget,
@@ -179,7 +179,7 @@ async function adoptAuthoritativeReservationForOperation(
       ...STORAGE_RESERVATION_READ_QUERY_OPTIONS,
       authoritativeReadMode:
         CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
+      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
       timeoutBudget: options.timeoutBudget,
     },
   );

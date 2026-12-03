@@ -46,8 +46,7 @@ import {resolvePlacementLedgerDelivery, resolvePlacementLedgerRoute} from
 const DEFAULT_PLACEMENT_ADMISSION_TIMEOUT_MS = 5000;
 const PLACEMENT_ENTRY_PREFIX = 'placement-admit';
 const DEFAULT_NODE_ID = 'node-1';
-const PLACEMENT_LEDGER_LEADER_UNAVAILABLE_CODE =
-  'PLACEMENT_LEDGER_LEADER_UNAVAILABLE';
+const PLACEMENT_LEDGER_LEADER_UNAVAILABLE_CODE = 'PLACEMENT_LEDGER_LEADER_UNAVAILABLE';
 const PLACEMENT_ADMISSION_REFUSED_CODE = 'PLACEMENT_ADMISSION_REFUSED';
 const HOLD_RELEASE_NOT_FOUND_REASON = 'operation_not_found';
 const HOLD_RELEASE_COHORT_MISMATCH_REASON = 'topology_cohort_mismatch';
@@ -56,10 +55,8 @@ const LOCAL_STR_FAILED_TO_PRIME_COORDINATOR_CREATED_OPER =
   'Failed to prime coordinator-created operation progress';
 const OWNER_PROGRESS_STEP_METHOD = Object.freeze({
   ARM: 'armCoordinatorCreatedOperation',
-  DISPATCH_AFTER_CREATE_BUDGET_TURN:
-    'dispatchCoordinatorCreatedOperationAfterCreateBudgetTurn',
+  DISPATCH_AFTER_CREATE_BUDGET_TURN: 'dispatchCoordinatorCreatedOperationAfterCreateBudgetTurn',
 });
-
 const {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE, CONTROL_PLANE_READ_LEADER_MODE,
   OPERATION_METADATA_KEY, OperationType, REBALANCE_COORDINATOR_EVENT,
@@ -69,20 +66,16 @@ const LEADER_EXACT_OPERATION_READ = Object.freeze({
   authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
   leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
 });
-
 const MANAGED_PLACEMENT_ENTITY_TYPES = Object.freeze(new Set([
   UNIFIED_SERVICE_TYPE.PARTITION, UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
 ]));
-
 const BOOTSTRAP_TOPOLOGY_STAMP_FIELDS = Object.freeze([
   [ReplicaOperationField.REPLICA_IDS, OPERATION_METADATA_KEY.REPLICA_IDS],
   [ReplicaOperationField.PEER_ADDRESSES, OPERATION_METADATA_KEY.PEER_ADDRESSES],
   [ReplicaOperationField.BOOTSTRAP_MEMBERSHIP, OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP],
   [ReplicaOperationField.BOOTSTRAP_TABLE_METADATA, OPERATION_METADATA_KEY.BOOTSTRAP_TABLE_METADATA],
-  [
-    ReplicaOperationField.BOOTSTRAP_PARTITION_METADATA,
-    OPERATION_METADATA_KEY.BOOTSTRAP_PARTITION_METADATA,
-  ],
+  [ReplicaOperationField.BOOTSTRAP_PARTITION_METADATA,
+    OPERATION_METADATA_KEY.BOOTSTRAP_PARTITION_METADATA],
 ]);
 
 function isHeldPendingBootstrapOperation(operation) {
@@ -101,25 +94,37 @@ function extractStampNodeMap(membership) {
     membership.peerNodes : null;
 }
 
+const PRESERVED_FOUNDING_STAMP_KEYS = Object.freeze(new Set([
+  OPERATION_METADATA_KEY.REPLICA_IDS,
+  OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP,
+]));
+
 function isStampNodeMapAligned(durableOperation, existingMap, incomingMap) {
   if (!incomingMap) return true;
-  const targetNodes = Object.values(incomingMap);
-  if (durableOperation.targetNodeId && !targetNodes.includes(durableOperation.targetNodeId)) {
+  if (durableOperation.targetNodeId &&
+      !Object.values(incomingMap).includes(durableOperation.targetNodeId)) {
     return false;
   }
   const mappedNode = incomingMap[durableOperation.replicaId];
   if (mappedNode !== undefined && mappedNode !== durableOperation.targetNodeId) return false;
-  return !existingMap || JSON.stringify(existingMap) === JSON.stringify(incomingMap);
+  if (!existingMap) return true;
+  const entries = Object.entries(existingMap);
+  return entries.length === Object.keys(incomingMap).length &&
+    entries.every(([id, nodeId]) => Object.hasOwn(incomingMap, id) && incomingMap[id] === nodeId);
 }
 
 function isBootstrapTopologyStampCohortAligned(durableOperation, stamp) {
   if (!stamp || typeof stamp !== 'object') return true;
   const [creationEntry] = durableOperation.stepsHistory || [];
-  const existingReplicaIds = creationEntry?.[OPERATION_METADATA_KEY.REPLICA_IDS];
-  const incomingReplicaIds = stamp[ReplicaOperationField.REPLICA_IDS];
-  if (Array.isArray(existingReplicaIds) && Array.isArray(incomingReplicaIds) &&
-      JSON.stringify(existingReplicaIds) !== JSON.stringify(incomingReplicaIds)) {
-    return false;
+  const existingIds = creationEntry?.[OPERATION_METADATA_KEY.REPLICA_IDS];
+  const incomingIds = stamp[ReplicaOperationField.REPLICA_IDS];
+  if (Array.isArray(existingIds) && Array.isArray(incomingIds)) {
+    const existingSet = new Set(existingIds);
+    const incomingSet = new Set(incomingIds);
+    if (existingIds.length !== incomingIds.length || existingSet.size !== existingIds.length ||
+        incomingSet.size !== existingSet.size || !incomingIds.every((id) => existingSet.has(id))) {
+      return false;
+    }
   }
   return isStampNodeMapAligned(
     durableOperation,
@@ -127,12 +132,13 @@ function isBootstrapTopologyStampCohortAligned(durableOperation, stamp) {
     extractStampNodeMap(stamp[ReplicaOperationField.BOOTSTRAP_MEMBERSHIP]),
   );
 }
-
 function buildBootstrapTopologyReleasedOperation(durableOperation, stamp, now) {
   const released = structuredClone(durableOperation);
   const [creationEntry] = released.stepsHistory;
   for (const [operationField, metadataKey] of BOOTSTRAP_TOPOLOGY_STAMP_FIELDS) {
-    const value = stamp[operationField];
+    const existing = PRESERVED_FOUNDING_STAMP_KEYS.has(metadataKey) ?
+      creationEntry[metadataKey] : undefined;
+    const value = existing !== undefined && existing !== null ? existing : stamp[operationField];
     if (value === null || value === undefined) continue;
     creationEntry[metadataKey] = structuredClone(value);
     released[operationField] = structuredClone(value);
@@ -141,24 +147,19 @@ function buildBootstrapTopologyReleasedOperation(durableOperation, stamp, now) {
     delete entry[OPERATION_METADATA_KEY.BOOTSTRAP_TOPOLOGY_DISPATCH_DEFERRED];
   }
   const priorUpdatedAt = Number(durableOperation.updatedAt);
-  released.updatedAt = Number.isFinite(priorUpdatedAt) ?
-    Math.max(now, priorUpdatedAt + 1) :
-    now;
+  released.updatedAt = Number.isFinite(priorUpdatedAt) ? Math.max(now, priorUpdatedAt + 1) : now;
   return released;
 }
-
 function buildBootstrapTopologyHoldReleaseOutcome(released, operation, reason = null) {
   return Object.freeze({
     released, ...(reason ? {reason} : {}),
     operation: operation ? structuredClone(operation) : null,
   });
 }
-
 function isMatchingVoterReplicaRow(row, partitionId, move) {
   return row[COLUMN.REPLICA_ID] === move.replicaId &&
     row[COLUMN.PARTITION_ID] === partitionId &&
-    row[COLUMN.NODE_ID] === move.nodeId &&
-    isVoterRaftRole(row[COLUMN.RAFT_ROLE]);
+    row[COLUMN.NODE_ID] === move.nodeId && isVoterRaftRole(row[COLUMN.RAFT_ROLE]);
 }
 
 function readCommittedTargetNodeBootIncarnation(readiness, move) {

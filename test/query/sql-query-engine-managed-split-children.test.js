@@ -1341,3 +1341,140 @@ test('SQLQueryEngine - provisionInitialTablePartition tolerates one failed ' +
     'split provisioning should continue when quorum becomes routable despite one failed dispatch',
   );
 });
+
+test('SQLQueryEngine - founding topology preserves canonical planned order, wakes remote owner on skip, and bounds quorum metadata hydration', async (t) => {
+  const partitionId = 'tbl-split-founding-order-p1';
+  const nodes = [
+    {node_id: 'node-a', status: 'active', connection_state: 'ready'},
+    {node_id: 'node-b', status: 'active', connection_state: 'ready'},
+    {node_id: 'node-c', status: 'active', connection_state: 'ready'},
+  ];
+  const services = [
+    {
+      service_id: 'r-2',
+      replica_id: 'r-2',
+      partition_id: partitionId,
+      service_type: 'partition',
+      status: 'active',
+      node_id: 'node-c',
+      raft_role: 'follower',
+      address: 'node-c/partition/r-2',
+    },
+  ];
+  const cache = {
+    get: () => null,
+    has: () => false,
+    find: () => null,
+    filter: (type, pred) => (type === TABLES.SERVICES ? services.filter(pred) : []),
+    getAll: (type) => (type === TABLES.NODES ? nodes : type === TABLES.SERVICES ? services : []),
+  };
+  const wokeOperations = [];
+  const coordinator = {
+    async releaseBootstrapTopologyDispatchHold(operationId) {
+      return {
+        released: true,
+        operation: {
+          operationId,
+          partitionId,
+          replicaId: operationId === 'op-0' ? 'r-0' : 'r-1',
+          sourceNodeId: 'node-b',
+          targetNodeId: operationId === 'op-0' ? 'node-a' : 'node-b',
+          workflowStep: 'PENDING',
+          completedAt: null,
+          stepsHistory: [{step: 'PENDING'}],
+        },
+      };
+    },
+    async executeOperation(op) {
+      return {skipped: true, reason: 'operation_owned_by_another_node', operationId: op.operationId};
+    },
+    workflowOwner: {
+      async wakeCoordinatorCreatedRemoteOwner(op) {
+        wokeOperations.push(op.operationId);
+        return true;
+      },
+    },
+  };
+  const engine = new SQLQueryEngine({
+    nodeId: 'node-a',
+    systemCache: cache,
+    controlPlaneReadinessService: createProvisioningReadyService(nodes),
+    messageRouter: createMockMessageRouter(),
+    rebalanceCoordinator: coordinator,
+    tablePartitionProvisioningTimeoutMs: 400,
+    tablePartitionProvisioningPollIntervalMs: 5,
+  });
+
+  // 1. Canonical founding order preserved even when r-2 already exists in SERVICES cache.
+  const topology = engine.buildInitialPartitionBootstrapTopology(partitionId, [
+    {replicaId: 'r-0', targetNodeId: 'node-a'},
+    {replicaId: 'r-1', targetNodeId: 'node-b'},
+    {replicaId: 'r-2', targetNodeId: 'node-c'},
+  ]);
+  t.same(topology.replicaIds, ['r-0', 'r-1', 'r-2']);
+  t.same(Object.keys(topology.founderNodeIds), ['r-0', 'r-1', 'r-2']);
+
+  // 2. waitForMinimumRoutableReplicaMetadata satisfies quorum from r-1 & r-2 without blocking on r-0.
+  services.push({
+    service_id: 'r-1',
+    replica_id: 'r-1',
+    partition_id: partitionId,
+    service_type: 'partition',
+    status: 'active',
+    node_id: 'node-b',
+    raft_role: 'leader',
+    address: 'node-b/partition/r-1',
+  });
+  const waitStart = Date.now();
+  await engine.waitForMinimumRoutableReplicaMetadata(partitionId, ['r-0', 'r-1', 'r-2'], 2);
+  t.ok(Date.now() - waitStart < 200, 'quorum metadata wait does not stall on missing replica #0');
+
+  // 3. Remote-owned skipped founding dispatch wakes its remote owner immediately.
+  const {releaseAndDispatchProvisioningOperations} = await import(
+    '../../src/query/sql-query-engine-provisioning-admission-methods.js'
+  );
+  await releaseAndDispatchProvisioningOperations(
+    coordinator,
+    [{operationId: 'op-0', replicaId: 'r-0'}, {operationId: 'op-1', replicaId: 'r-1'}],
+    {},
+    {foundedProvisioned: true, enforceEveryProvisioningOperation: false},
+  );
+  t.same(wokeOperations, ['op-0', 'op-1']);
+
+  // 3b. Rejected remote-owner wake tolerates quorum mode, throws typed retryable when strict.
+  coordinator.workflowOwner.wakeCoordinatorCreatedRemoteOwner = async () => {
+    throw new Error('Message not acknowledged');
+  };
+  const quorumWaitIds = await releaseAndDispatchProvisioningOperations(
+    coordinator,
+    [{operationId: 'op-0', replicaId: 'r-0'}, {operationId: 'op-1', replicaId: 'r-1'}],
+    {},
+    {foundedProvisioned: true, enforceEveryProvisioningOperation: false},
+  );
+  t.same(quorumWaitIds, ['r-0', 'r-1'], 'quorum mode continues when remote wake rejects');
+  await t.rejects(
+    releaseAndDispatchProvisioningOperations(
+      coordinator,
+      [{operationId: 'op-0', replicaId: 'r-0'}],
+      {},
+      {foundedProvisioned: true, enforceEveryProvisioningOperation: true},
+    ),
+    {code: 'TABLE_PARTITION_PROVISIONING_RETRYABLE', retryable: true},
+  );
+
+  // 4. Explicit hold-release refusal fails fast with a retryable error instead of silently waiting.
+  coordinator.releaseBootstrapTopologyDispatchHold = async () => ({
+    released: false,
+    reason: 'topology_cohort_mismatch',
+    operation: null,
+  });
+  await t.rejects(
+    releaseAndDispatchProvisioningOperations(
+      coordinator,
+      [{operationId: 'op-0', replicaId: 'r-0'}],
+      {},
+      {foundedProvisioned: true, enforceEveryProvisioningOperation: false},
+    ),
+    {code: 'TABLE_PARTITION_PROVISIONING_RETRYABLE', retryable: true},
+  );
+});
