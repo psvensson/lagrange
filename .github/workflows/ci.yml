@@ -14,10 +14,8 @@
 # question eventually disagree. The taxonomy is exhaustive and fails closed; a
 # YAML case statement cannot be either.
 #
-# Runner selection for pushes: GitHub-hosted by default; '[ci:self-hosted]' in
-# the head commit message routes that push to the maintainer's box. Pull
-# requests always run GitHub-hosted regardless of any marker, because fork code
-# on a public repo must never reach a self-hosted runner.
+# Independent integration runs on GitHub-hosted machines for every event.
+# Physical lab work is initiated by the local controller.
 #
 # The statistical rolling-restart convergence gate is deliberately not run
 # here: its pass rate is variance-bounded and is promoted only through the
@@ -67,11 +65,7 @@ permissions:
 jobs:
   gate:
     name: gate
-    # Expression rather than a preceding job: routing needs only the head
-    # commit message, which is already on the event, so a whole extra job and
-    # checkout would buy nothing. `github.event.head_commit` exists for push
-    # events only, which is exactly the restriction we want.
-    runs-on: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[ci:self-hosted]')) && 'self-hosted' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     # GitHub's maximum for a hosted job, for every event. A product change's
     # proof is far larger than a scripts-only one: PR #184's 1892-file proof
     # was killed at the former 120-minute limit (run 41431327759, 2026-11-02)
@@ -136,7 +130,6 @@ jobs:
           cache: npm
 
       - name: Install gate CLI tools
-        if: runner.environment == 'github-hosted'
         # Bounds a HANG, not the normal duration. Measured on hosted runners:
         # 115s, and 1252s on a run that succeeded, and once 62 minutes hung
         # until cancelled by hand. The spread is wide, so this sits well above
@@ -207,6 +200,11 @@ jobs:
           npm run test:complexity
           npm run test:unused:ratchet
           npm run audit:file-size
+
+      # A foundational PR must use local exact-head publication. On main,
+      # require the corpus receipt for this SHA before the independent proof.
+      - name: Check foundational integration qualification
+        run: node scripts/checks/push-gate-change-proof.js --check-hosted-qualification
 
       # The ordinary proof: fast static over the changed paths, then the
       # safety spine plus whatever this change's subsystems oblige. It fails

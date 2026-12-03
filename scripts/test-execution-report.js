@@ -49,6 +49,7 @@ const RECEIPT_OUTCOME = Object.freeze({
   QUALIFIED: 'passed-qualified',
 });
 
+const TAP_ASSERTIONS_FAILED = 'TAP assertions failed (observed test point)';
 const SECTION_KIND = Object.freeze({START: 'start', END: 'end'});
 const GIT_REV_PARSE = 'rev-parse';
 // The fields a report cannot be read without, and how a problem names them.
@@ -640,6 +641,7 @@ export {
   EXECUTION_SECTIONS_PATH,
   RETRY_POLICY,
   SECTION_KIND,
+  TAP_ASSERTIONS_FAILED,
   appendExecutionSection,
   buildExecutionReport,
   citesContractProof,

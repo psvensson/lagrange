@@ -13,7 +13,7 @@
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "3771d96142c1de2d1c479ce45615350307603fcf4e64b7d2962c9708fadd1570"
+        "sha256": "a069fa1d67a0f26bf0b66744e857c97c26aa95e2773fb2db22f5559cab994753"
       },
       {
         "path": "test-output/analysis/madge-circular-src-scripts-test.json",
@@ -23,8 +23,8 @@
       },
       {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4115778,
-        "sha256": "eaf908ebebda2cec333c99897973f1eeea9d8bff249bcb495325214233c6d4ef"
+        "bytes": 4116456,
+        "sha256": "5b1253a722fc5b7ab1d1e9386bb1d24aa1cc9a16702657ac8edcf2764824bcac"
       },
       {
         "path": "test-output/analysis/jscpd-src-scripts/jscpd-report.json",
@@ -33,7 +33,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "cb090d534a3e510b950dce224e649a82a3115555b2f786edce22dcc85de974f9"
+        "sha256": "91874f113559fc2bd893462e5639810fb0b1b9de5ea4dc976d53f2500f6bc9f8"
       },
       {
         "path": "test-output/analysis/jscpd-test/jscpd-report.json",
@@ -42,7 +42,7 @@
           "duplicates",
           "statistics.detectionDate"
         ],
-        "sha256": "4ee46684eec2f0eb435bcb42d1bad4194a22d5a8b189e775b2c5b082f5128620"
+        "sha256": "3938110941d5ec43ec0a4077d36827dc48f3d9c83115130a652440bd3c4b950c"
       },
       {
         "path": "scripts/check-file-size-thresholds.js",
@@ -65,7 +65,7 @@
         "sha256": "22430e3b8414261751b9b67dbc6249dfec175aa6036fc4af2f9cb965b7c0e805"
       }
     ],
-    "inputDigest": "0544a12c8394826011cabd7feab52a086d53f4204b24723060f5b8c3f72ec6f2"
+    "inputDigest": "ceeaac1a049a32a2f179a5fd833aa9d74c37b8d2f257cf297030481748bc1773"
   },
   "reconciliation": {
     "complexity": {
@@ -84,11 +84,11 @@
         "path": "test-output/analysis/cognitive-complexity-src-scripts.json",
         "identityKind": "logical-json",
         "ignoredFields": [],
-        "sha256": "3771d96142c1de2d1c479ce45615350307603fcf4e64b7d2962c9708fadd1570"
+        "sha256": "a069fa1d67a0f26bf0b66744e857c97c26aa95e2773fb2db22f5559cab994753"
       },
-      "declaredCount": 141,
-      "observedCount": 141,
-      "assignedCount": 141
+      "declaredCount": 142,
+      "observedCount": 142,
+      "assignedCount": 142
     },
     "fileSize": {
       "authority": {
@@ -117,7 +117,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "cb090d534a3e510b950dce224e649a82a3115555b2f786edce22dcc85de974f9"
+          "sha256": "91874f113559fc2bd893462e5639810fb0b1b9de5ea4dc976d53f2500f6bc9f8"
         },
         "cloneGroups": 32,
         "duplicatedLines": 1025,
@@ -135,7 +135,7 @@
             "duplicates",
             "statistics.detectionDate"
           ],
-          "sha256": "4ee46684eec2f0eb435bcb42d1bad4194a22d5a8b189e775b2c5b082f5128620"
+          "sha256": "3938110941d5ec43ec0a4077d36827dc48f3d9c83115130a652440bd3c4b950c"
         },
         "cloneGroups": 588,
         "duplicatedLines": 20880,
@@ -173,35 +173,35 @@
     "importGraph": {
       "identity": {
         "path": "test-output/analysis/global-owner-debt-import-graph.json",
-        "bytes": 4115778,
-        "sha256": "eaf908ebebda2cec333c99897973f1eeea9d8bff249bcb495325214233c6d4ef"
+        "bytes": 4116456,
+        "sha256": "5b1253a722fc5b7ab1d1e9386bb1d24aa1cc9a16702657ac8edcf2764824bcac"
       },
       "authority": {
         "path": "dependency-cruiser.config.cjs",
         "bytes": 9776,
         "sha256": "94a0181aa0d56c84540c59b8e6aae07e36cd8d56aeb4a95539fce8ec12555f7b"
       },
-      "sourceDigest": "2f7bb5c69262f0a91906d9fe4677fcd80b88a8761f20804c8d60f00798f2579c",
-      "moduleCount": 6732,
-      "edgeCount": 42184,
+      "sourceDigest": "d237f7a744a4689e26452b91ff6534713006273b3066616ececc22cc228843d7",
+      "moduleCount": 6733,
+      "edgeCount": 42195,
       "unresolvedCount": 41
     }
   },
   "assignment": {
-    "sourceSignalCount": 2237,
-    "assignedSignalCount": 2237,
-    "uniqueAssignmentCount": 2237,
-    "digest": "18a4c0feb223b2c09e2ad2644c8583dccc18b7987b4fc4e3c203e641220c19c5"
+    "sourceSignalCount": 2238,
+    "assignedSignalCount": 2238,
+    "uniqueAssignmentCount": 2238,
+    "digest": "a70aedb5e737d8470a7e2ac2ff28173fb81544de7ae1fa45514d01608232ee14"
   },
   "signalCounts": {
-    "cognitive": 141,
+    "cognitive": 142,
     "complexity": 1578,
     "duplication": 438,
     "fileSize": 40,
     "lintExclusion": 40
   },
   "summary": {
-    "filesWithDebt": 1229,
+    "filesWithDebt": 1230,
     "rankedBoundaryCount": 109,
     "semanticBoundaryCount": 19,
     "fallbackBoundaryCount": 90,
@@ -2704,6 +2704,33 @@
       ]
     },
     {
+      "key": "area:scripts/checks",
+      "owner": null,
+      "boundary": "scripts/checks",
+      "classification": "tool-owner-area",
+      "ownerAreas": [
+        "scripts/checks"
+      ],
+      "fileCount": 4,
+      "signalCount": 4,
+      "complexity": 0,
+      "cognitive": 2,
+      "oversizedFiles": 0,
+      "duplicatedLines": 48,
+      "cloneTouches": 2,
+      "cycleGroups": 0,
+      "lintExclusions": 0,
+      "importIn": 6,
+      "importOut": 32,
+      "score": 20.8,
+      "topPaths": [
+        "scripts/checks/formation-health.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/run-dockerized-pg-client-compatibility-example-scenarios.js",
+        "scripts/checks/run-minimal-deployment-request-binding-example-scenarios.js"
+      ]
+    },
+    {
       "key": "area:test/service",
       "owner": null,
       "boundary": "test/service",
@@ -2905,32 +2932,6 @@
         "test/distributed/reference-client/lagrange-delivery-observer.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
         "test/distributed/reference-client/lagrange-payment-observer.js"
-      ]
-    },
-    {
-      "key": "area:scripts/checks",
-      "owner": null,
-      "boundary": "scripts/checks",
-      "classification": "tool-owner-area",
-      "ownerAreas": [
-        "scripts/checks"
-      ],
-      "fileCount": 3,
-      "signalCount": 3,
-      "complexity": 0,
-      "cognitive": 1,
-      "oversizedFiles": 0,
-      "duplicatedLines": 48,
-      "cloneTouches": 2,
-      "cycleGroups": 0,
-      "lintExclusions": 0,
-      "importIn": 3,
-      "importOut": 17,
-      "score": 12.8,
-      "topPaths": [
-        "scripts/checks/formation-health.js",
-        "scripts/checks/run-dockerized-pg-client-compatibility-example-scenarios.js",
-        "scripts/checks/run-minimal-deployment-request-binding-example-scenarios.js"
       ]
     },
     {

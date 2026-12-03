@@ -577,8 +577,8 @@ export function selectChangedTests({
   const classes = manifest?.classes || {};
   // The committed observation census is an authority only while it is the
   // live one: a test whose surfaces changed without the manifest following
-  // could be silently unselected, so drift refuses (the gate then runs the
-  // whole corpus) and names the regeneration.
+  // could be silently unselected, so drift refuses integration and names the
+  // regeneration that restores an established scope.
   const changedTests = Object.create(null);
   for (let index = 0; index < changedPaths.length; index += 1) {
     changedTests[changedPaths[index]] = true;

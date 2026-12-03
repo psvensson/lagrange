@@ -211,6 +211,17 @@ blockers, and publish small coherent batches within existing authority through
 the exact-candidate gates (R22, R23). Neither repair acceptance nor an earlier
 receipt grants broader readiness.
 
+Main admits reviewed integration candidates. For a known change, run the
+complete selected plan, including the safety spine, changed tests, causal and
+affected interaction witnesses, and applicable static checks. Independent
+hosted CI proves its own range. Repair unknown impact before integration.
+Foundational changes require a validated full-corpus execution before the push. Qualify
+this gate itself under its predecessor before adopting it.
+
+The five-minute ordinary publication objective measures blocking time. It
+never limits proof. Corpus qualification and release qualification retain
+their own exact-source contracts and evidence obligations in `RELEASE.md`.
+
 For missing inputs, pending runs and terminal dispositions, follow
 [Quest Closure](../../development/quest-closure.md#blocked-exhausted-and-superseded).
 Name the actual next owner and action; unavailable measurement is not exhaustion,

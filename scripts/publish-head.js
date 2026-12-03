@@ -11,18 +11,21 @@ import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js'
 import {PROOF_SCOPE_PATH, WORKSPACE_INJECTION_ENV} from './checks/change-selection-constants.js';
 import {prepareProofCheckout} from './checks/proof-checkout-preparation.js';
 import {wholeCorpusFiles} from './plan-test-lane.js';
-import {THERMAL_REFUSAL_EXIT} from './checks/wait-for-thermal-headroom.js';
+import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {spawnGit} from './checks/git-invocation.js';
-import {
-  EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, buildExecutionReport, openExecutionSections,
-  readExecutionReport, readExecutionRuns, writeExecutionReport,
-} from './test-execution-report.js';
+import {EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, openExecutionSections}
+  from './test-execution-report.js';
+import {LOCAL_CORPUS_REPORT, LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedExecutionState,
+  observedGroup, ownsCorpusLeader, requireGroupTermination, retainCorpusAttempt, withCorpusMutation,
+  writeLocalCorpusReport} from './checks/local-corpus-observation.js';
 
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
   INVALID_RECORD: 'publish: invalid retained receipt',
 });
 
+const FULL_SHA = /^[0-9a-f]{40}$/u;
+const CORPUS_SHA_REQUIRED = 'name the exact 40-character sha of a head on origin/main';
 const ZERO_SHA = '0'.repeat(40);
 const PIPE_STDIO = 'pipe';
 const INHERIT_STDIO = 'inherit';
@@ -75,11 +78,9 @@ function reportPublishFailure(error) {
 }
 // ------------------------------------------------------------------------
 
-const SELF_HOSTED_RUNNER_MARKER = '[ci:self-hosted]';
 const ARG_SEPARATOR = ' ';
 const RUNNER_GITHUB = 'github';
-const RUNNER_SELF_HOSTED = 'self-hosted';
-const INVALID_RUNNER_ERROR = 'publish: --runner must be github|self-hosted';
+const INVALID_RUNNER_ERROR = 'publish: integration CI requires a GitHub-hosted runner';
 const HEAD_REF = 'HEAD';
 const REV_PARSE_COMMAND = 'rev-parse';
 const FAST_FORWARD_ERROR = 'publish: HEAD is not a fast-forward of origin/main';
@@ -105,8 +106,6 @@ const HEAD_TO_MAIN_REFSPEC = 'HEAD:refs/heads/main';
 const RUNNER_ARGUMENT = '--runner';
 const FIXES_RED_ARGUMENT = '--fixes-red';
 const RED_REPAIR_REFUSED_PREFIX = 'publish: repairing a red shared branch is ';
-const ROUTING_REFUSED_PREFIX = 'publish: routing this push to ';
-const ROUTING_REFUSED_SUFFIX = '. It requires ';
 const PUSH_REFUSED_PREFIX = 'publish: pushing the gated head is ';
 // The whole corpus is a fact about the commit, so a gate run that proved it
 // leaves a durable receipt - but only AFTER the push, when the commit is on
@@ -237,33 +236,8 @@ function remoteMainSha(root) {
   return line ? line.split(/\s+/u)[0] : ZERO_SHA;
 }
 
-// Which runner a push routes to is this module's business; whether routing
-// away from the default is authorized is not. The marker in the reviewed head
-// and the caller's explicit request are the two halves of that authority, and
-// the authority requires both.
-function resolvePublishRunner(headMessage, runner) {
-  if (runner && runner !== RUNNER_GITHUB && runner !== RUNNER_SELF_HOSTED) {
-    throw new Error(INVALID_RUNNER_ERROR);
-  }
-  const marked = headMessage.includes(SELF_HOSTED_RUNNER_MARKER);
-  const requested = runner === RUNNER_SELF_HOSTED;
-  if (!marked && !requested) return RUNNER_GITHUB;
-  const decision = authorizeAction({
-    action: ACTION.ROUTE_SELF_HOSTED_RUNNER,
-    signal: {action: ACTION.ROUTE_SELF_HOSTED_RUNNER, requested},
-    context: {headCarriesMarker: marked},
-  });
-  if (!isAuthorized(decision)) {
-    throw new Error(`${ROUTING_REFUSED_PREFIX}${RUNNER_SELF_HOSTED} is ` +
-      `${decision.outcome}: ${decision.because}${ROUTING_REFUSED_SUFFIX}` +
-      `${decision.requires}`);
-  }
-  return RUNNER_SELF_HOSTED;
-}
-
-export function validatePublishRequest({headMessage, runner, fixesRed, reason,
-  remoteSha}) {
-  const routedRunner = resolvePublishRunner(headMessage, runner);
+export function validatePublishRequest({runner, fixesRed, reason, remoteSha}) {
+  if (runner && runner !== RUNNER_GITHUB) throw new Error(INVALID_RUNNER_ERROR);
   // Whether a red-branch repair is authorized is not the publisher's decision.
   // It presents the operator's signal and the context it already knows, and
   // acts on the answer.
@@ -278,7 +252,7 @@ export function validatePublishRequest({headMessage, runner, fixesRed, reason,
         `${decision.because}${RED_REPAIR_REFUSED_SUFFIX}${decision.requires}`);
     }
   }
-  return routedRunner;
+  return RUNNER_GITHUB;
 }
 
 // A fast-forward only: origin/main must be an ancestor of head, or the
@@ -309,7 +283,7 @@ function receiptPath(root, head) {
 
 // Consumers read publication evidence from this owner, never from a second path.
 export function readPublishReceipt(root, head) {
-  if (!/^[0-9a-f]{40}$/u.test(head)) throw new Error(RECEIPT_REFUSAL.INVALID_HEAD);
+  if (!FULL_SHA.test(head)) throw new Error(RECEIPT_REFUSAL.INVALID_HEAD);
   const receipt = JSON.parse(fs.readFileSync(receiptPath(root, head), UTF8));
   if (receipt.schemaVersion !== 1 || receipt.head !== head || receipt.remoteAfter !== head ||
     receipt.remote !== ORIGIN_REMOTE || receipt.remoteRef !== REMOTE_MAIN_REF ||
@@ -423,9 +397,20 @@ function retainGateDiagnostics(root, worktree, head) {
   return kept;
 }
 
+// Internal state from a previous hook invocation cannot authorize the
+// first gate on this candidate. Only its caller establishes these facts.
+export function firstPublicationGateEnvironment() {
+  const env = gitProcessEnvironment();
+  delete env.LAGRANGE_PUSH_SKIP_TESTS;
+  delete env[GATE_ALREADY_PROVED_SHA_ENV];
+  delete env.LAGRANGE_PUSH_ON_RED;
+  delete env.LAGRANGE_GATE_RED_MAIN_CHECKED;
+  return env;
+}
+
 function gateExactHead(run, root, worktree, head, remoteBefore, args) {
   const dependencyLinks = linkWorkspaceDependencies(root, worktree);
-  const gateEnv = {...process.env};
+  const gateEnv = firstPublicationGateEnvironment();
   // Declare what this layer injected. Repository code decides what must be
   // proved; the workspace only says which paths it put there that git will
   // otherwise report as untracked repository content.
@@ -604,9 +589,6 @@ const LOCAL_CORPUS_DIRECTORY = 'lagrange-local-corpus';
 const LOCAL_CORPUS_KEEP = 20;
 const LOCAL_CORPUS_COMMON_DIR = Object.freeze(['rev-parse', '--git-common-dir']);
 const LOCAL_CORPUS_GIT_DIR_NAME = '.git';
-const LOCAL_CORPUS_STATE = Object.freeze({
-  RUNNING: 'running', GREEN: 'green', RED: 'red', SUPERSEDED: 'superseded', LOST: 'lost',
-});
 const LOCAL_CORPUS_RUNNER = 'scripts/run-classified-test-files.js';
 const LOCAL_CORPUS_GATE = 'scripts/checks/push-gate-corpus-worktree.js';
 const LOCAL_CORPUS_GATE_FLAG = '--gate';
@@ -625,14 +607,12 @@ const LOCAL_CORPUS_RUN_SCRIPT =
 const LOCAL_CORPUS_RETRY_ENV = 'LAGRANGE_RETRY_FAILED_ONCE';
 const LOCAL_CORPUS_FIELD_TESTS = 'testPaths';
 const LOCAL_CORPUS_SIGNAL = 'SIGTERM';
-const LOCAL_CORPUS_SUFFIX = Object.freeze({STATE: '.json', LOG: '.log', FILES: '.files',
-  CONE_REPORT: '.cone-report.json', SECTIONS: '.sections.ndjson', REPORT: '.report.json'});
-const LOCAL_CORPUS_REPORT = Object.freeze({
-  PRODUCER_KIND: 'local-corpus', PRODUCER_ID_PREFIX: 'pid-', LABEL: 'local-corpus',
-  TREE_SUFFIX: '^{tree}',
-});
-const LOCAL_CORPUS_PROC = Object.freeze({DIRECTORY: '/proc', COMMAND: 'cmdline'});
-const LOCAL_CORPUS_PS = Object.freeze(['ps', '-o', 'command=', '-p']);
+const CORPUS_WORKER = Object.freeze({script: fileURLToPath(import.meta.url),
+  executable: process.execPath});
+const MUTATION = Object.freeze({START: 'start', FINISH: 'finish', RECONCILE: 'reconcile',
+  SUPERSEDE: 'supersede', PRUNE: 'prune', SPAWN_ERROR: 'spawn-error'});
+const NO_PROCESS = 'ESRCH';
+const UNREGISTERED_WORKER = 'local-corpus-worker-not-registered';
 const LOCAL_CORPUS_OWED = Object.freeze({
   REST: 'the rest of the corpus',
   NOTHING: 'nothing: the gate proved the whole corpus',
@@ -647,11 +627,11 @@ const LOCAL_CORPUS_TEXT = Object.freeze({
   NO_CONE: 'the proof scope lists no cone',
   FILES: ' file(s), log ',
   RED_BANNER: 'publish: !!! the local corpus was RED for ',
+  UNRECORDED_BANNER: 'publish: !!! local corpus proof unrecorded for ',
   LOST_BANNER: 'publish: !!! the local corpus was LOST for ',
   SUPERSEDED_BY: 'superseded by ',
   NEWER_HEAD: ', a newer head on main',
   LOST: 'its process ended without a verdict',
-  HOT: 'the machine stayed too hot to run it (thermal-headroom-exhausted)',
   PROOF_NOT_RECORDED: 'proof-receipt-not-recorded',
   UNRECORDED: 'receipt not recorded: ',
   BOOKKEEPING: 'bookkeeping failed: ',
@@ -688,9 +668,11 @@ function readLocalCorpusRecords(recordDir) {
   }
   const records = [];
   for (const name of names) {
-    if (!name.endsWith(LOCAL_CORPUS_SUFFIX.STATE)) continue;
+    if (!/^[a-f0-9]{40}\.json$/u.test(name)) continue;
     try {
-      records.push(JSON.parse(fs.readFileSync(path.join(recordDir, name), UTF8)));
+      const record = JSON.parse(fs.readFileSync(path.join(recordDir, name), UTF8));
+      if (record?.sha + LOCAL_CORPUS_SUFFIX.STATE === name &&
+          Object.values(LOCAL_CORPUS_STATE).includes(record.state)) records.push(record);
     } catch {
       // A record half written or damaged is not a result.
     }
@@ -745,10 +727,23 @@ export function localCorpusPlan(checkout, head,
  *   spawnProcess?: Function, env?: Object, now?: number, coneReport?: string}} input
  * @return {number}
  */
-export function startLocalCorpus({root, stateDir, head, files, spawnProcess = spawn,
+export function startLocalCorpus(options) {
+  if (!FULL_SHA.test(options.head)) throw new Error(CORPUS_SHA_REQUIRED);
+  return withCorpusMutation(options.stateDir, MUTATION.START, () => launchLocalCorpus(options));
+}
+
+function launchLocalCorpus({root, stateDir, head, files, spawnProcess = spawn,
   env = process.env, now = Date.now(), coneReport = null}) {
-  fs.mkdirSync(stateDir, {recursive: true});
+  for (const prior of readLocalCorpusRecords(stateDir)) {
+    if (prior.state === LOCAL_CORPUS_STATE.RUNNING || prior.cleanupPending || prior.sha === head) {
+      requireGroupTermination(prior.pid);
+    }
+  }
   const base = path.join(stateDir, head);
+  retainCorpusAttempt(base, CORPUS_PROOF_ID);
+  for (const suffix of [LOCAL_CORPUS_SUFFIX.REPORT, LOCAL_CORPUS_SUFFIX.SECTIONS]) {
+    fs.rmSync(base + suffix, {force: true});
+  }
   fs.writeFileSync(`${base}${LOCAL_CORPUS_SUFFIX.FILES}`, files.join(NEWLINE) + NEWLINE);
   // The gate's report of the cone it proved: the rest completes it. A stale
   // one from an earlier publish of this head never stands in for it.
@@ -759,21 +754,32 @@ export function startLocalCorpus({root, stateDir, head, files, spawnProcess = sp
   const log = fs.openSync(`${base}${LOCAL_CORPUS_SUFFIX.LOG}`, 'w');
   // A run handed the rest of a cone owes the cone's report: without it the
   // rest is no whole corpus, whatever the run finds.
-  const record = {sha: head, state: LOCAL_CORPUS_STATE.RUNNING, pid: null,
+  const record = {sha: head, state: LOCAL_CORPUS_STATE.RUNNING, pid: null, worker: CORPUS_WORKER,
     files: files.length, startedAt: now, log: `${base}${LOCAL_CORPUS_SUFFIX.LOG}`,
     ...(coneReport ? {coneOwed: true} : {})};
-  const child = spawnProcess(process.execPath,
-    [fileURLToPath(import.meta.url), LOCAL_CORPUS_ARGUMENT, head], {
-      cwd: root,
-      // The gate's own retry policy, and a group of its own to supersede.
-      env: {...env, [LOCAL_CORPUS_RETRY_ENV]: ENABLED_ENV_VALUE},
-      detached: true,
-      stdio: ['ignore', log, log],
+  let child;
+  try {
+    const args = [CORPUS_WORKER.script, LOCAL_CORPUS_ARGUMENT, head];
+    child = spawnProcess(CORPUS_WORKER.executable, args, {
+      cwd: root, env: {...env, [LOCAL_CORPUS_RETRY_ENV]: ENABLED_ENV_VALUE},
+      detached: true, stdio: ['ignore', log, log],
     });
-  fs.closeSync(log);
-  // A child that could not start is lost, not an exception after the publish.
-  child.on?.(LOCAL_CORPUS_ERROR_EVENT, (error) => writeLocalCorpusState(stateDir,
-    {...record, state: LOCAL_CORPUS_STATE.LOST, reason: error.message}));
+  } catch (error) {
+    writeLocalCorpusState(stateDir, {...record,
+      state: LOCAL_CORPUS_STATE.LOST, reason: error.message});
+    throw error;
+  } finally {
+    fs.closeSync(log);
+  }
+  child.on?.(LOCAL_CORPUS_ERROR_EVENT, (error) => withCorpusMutation(stateDir,
+    MUTATION.SPAWN_ERROR, () => {
+      const current = readLocalCorpusRecords(stateDir).find((entry) => entry.sha === head);
+      if (current?.state === LOCAL_CORPUS_STATE.RUNNING && current.startedAt === record.startedAt &&
+          current.pid === child.pid) {
+        writeLocalCorpusState(stateDir, {...record,
+          state: LOCAL_CORPUS_STATE.LOST, reason: error.message});
+      }
+    }, true));
   child.unref?.();
   writeLocalCorpusState(stateDir, {...record, pid: child.pid});
   return child.pid;
@@ -790,32 +796,46 @@ export function startLocalCorpus({root, stateDir, head, files, spawnProcess = sp
  * @return {number} exit status
  */
 export function runLocalCorpus(root, head, {stateDir, run = spawnSync, now = Date.now}) {
-  const current = () => readLocalCorpusRecords(stateDir).find((entry) => entry.sha === head);
+  if (!FULL_SHA.test(head)) throw new Error(CORPUS_SHA_REQUIRED);
   const base = path.join(stateDir, head);
   const files = `${base}${LOCAL_CORPUS_SUFFIX.FILES}`;
-  const sections = openExecutionSections(`${base}${LOCAL_CORPUS_SUFFIX.SECTIONS}`);
+  const sections = `${base}${LOCAL_CORPUS_SUFFIX.SECTIONS}`;
+  const startedAt = withCorpusMutation(stateDir, MUTATION.START, () => {
+    const current = readLocalCorpusRecords(stateDir).find((state) => state.sha === head);
+    if (current?.state !== LOCAL_CORPUS_STATE.RUNNING || current.pid !== process.pid ||
+        current.worker?.script !== CORPUS_WORKER.script ||
+        current.worker.executable !== CORPUS_WORKER.executable || current.supersededBy) {
+      throw new Error(UNREGISTERED_WORKER);
+    }
+    openExecutionSections(sections);
+    return current.startedAt;
+  }, true);
   const gateArgs = [LOCAL_CORPUS_GATE, LOCAL_CORPUS_GATE_FLAG, head,
     LOCAL_CORPUS_RUN_FLAG, LOCAL_CORPUS_SHELL, LOCAL_CORPUS_SHELL_COMMAND,
     LOCAL_CORPUS_RUN_SCRIPT, LOCAL_CORPUS_SHELL, files, process.execPath];
   const gated = run(process.execPath, gateArgs,
     {cwd: root, stdio: INHERIT_STDIO, env: {...process.env, [EXECUTION_SECTIONS_ENV]: sections}});
-  const state = current();
-  // Superseded meanwhile: a newer head on main owns the verdict now.
-  if (state?.state !== LOCAL_CORPUS_STATE.RUNNING) return gated.status ?? 1;
-  if (gated.status === THERMAL_REFUSAL_EXIT) {
-    writeLocalCorpusState(stateDir, {...state, state: LOCAL_CORPUS_STATE.LOST,
-      reason: LOCAL_CORPUS_TEXT.HOT, finishedAt: now()});
-    return gated.status;
+  return withCorpusMutation(stateDir, MUTATION.FINISH, () => finishLocalCorpus(
+    {root, head, stateDir, run, now, gated, base, sections, gateArgs, startedAt}), true);
+}
+
+function finishLocalCorpus({root, head, stateDir, run, now, gated, base, sections, gateArgs,
+  startedAt}) {
+  const state = readLocalCorpusRecords(stateDir).find((entry) => entry.sha === head);
+  if (state?.state !== LOCAL_CORPUS_STATE.RUNNING || state.supersededBy) return gated.status ?? 1;
+  if (state.pid !== process.pid || state.startedAt !== startedAt) {
+    throw new Error(UNREGISTERED_WORKER);
   }
-  if (gated.status !== 0) {
-    writeLocalCorpusState(stateDir, {...state, state: LOCAL_CORPUS_STATE.RED,
-      status: gated.status, finishedAt: now()});
-    return gated.status ?? 1;
-  }
-  const report = writeLocalCorpusReport({root, base, head, sections,
+  const {file: report, failedFile} = writeLocalCorpusReport({root, base, head, sections,
     coneOwed: state.coneOwed === true,
     command: {label: LOCAL_CORPUS_REPORT.LABEL, argv: [process.execPath, ...gateArgs],
-      exitStatus: gated.status}});
+      exitStatus: gated.status, signal: gated.signal ?? null,
+      errorCode: gated.error?.code ?? null}});
+  if (gated.status !== 0 || failedFile) {
+    writeLocalCorpusState(stateDir, {...state, ...failedExecutionState(gated, failedFile),
+      report, status: gated.status, finishedAt: now(), cleanupPending: true});
+    return gated.status || 1;
+  }
   const recorded = run(process.execPath,
     [PROOF_AUTHORITY_SCRIPT, PROOF_RECORD_COMMAND, CORPUS_PROOF_ID, head,
       PROOF_REPORT_FLAG, report],
@@ -823,87 +843,19 @@ export function runLocalCorpus(root, head, {stateDir, run = spawnSync, now = Dat
   if (recorded?.status !== 0) {
     writeLocalCorpusState(stateDir, {
       ...state,
-      state: LOCAL_CORPUS_STATE.RED,
+      state: LOCAL_CORPUS_STATE.UNRECORDED,
+      cleanupPending: true, report,
       status: recorded?.status ?? 1,
       reason: LOCAL_CORPUS_TEXT.PROOF_NOT_RECORDED,
+      signal: recorded?.signal ?? null, errorCode: recorded?.error?.code ?? null,
       receipt: String(recorded?.stderr || recorded?.stdout || RECEIPT_NO_REASON).trim(),
       finishedAt: now(),
     });
     return recorded?.status || 1;
   }
   writeLocalCorpusState(stateDir, {...state, state: LOCAL_CORPUS_STATE.GREEN,
-    finishedAt: now(), receipt: CORPUS_PROOF_ID});
+    finishedAt: now(), receipt: CORPUS_PROOF_ID, cleanupPending: true});
   return 0;
-}
-
-/**
- * The whole-corpus execution report of a local corpus run: the gate's cone
- * report (when the gate proved one) completed by this run's sections. The
- * planned manifest is the cone plus the rest this run was handed; the
- * candidate is the cone's, or this head's tree when the whole corpus ran here.
- * A rest run whose cone report is missing has no candidate: the authority
- * refuses that report as partial, never a whole corpus.
- * @return {string} the report file
- */
-function writeLocalCorpusReport({root, base, head, sections, command, coneOwed}) {
-  const coneReport = readExecutionReport(`${base}${LOCAL_CORPUS_SUFFIX.CONE_REPORT}`);
-  // A malformed cone report contributes nothing; what it fails to carry the
-  // authority then finds missing.
-  const cone = {commands: listOf(coneReport?.commands), planned: listOf(coneReport?.planned),
-    runs: listOf(coneReport?.runs)};
-  const runs = [...cone.runs, ...readExecutionRuns(sections)];
-  const candidate = coneReport ? coneReport.candidate ?? null :
-    (coneOwed ? null : localCorpusCandidate(root, head, runs));
-  return writeExecutionReport(`${base}${LOCAL_CORPUS_SUFFIX.REPORT}`, buildExecutionReport({
-    candidate,
-    producer: {kind: LOCAL_CORPUS_REPORT.PRODUCER_KIND,
-      id: `${LOCAL_CORPUS_REPORT.PRODUCER_ID_PREFIX}${process.pid}`},
-    commands: [...cone.commands, command],
-    planned: [...cone.planned, ...localCorpusRest(base)],
-    runs,
-  }));
-}
-
-function listOf(value) {
-  return Array.isArray(value) ? value : [];
-}
-
-// The files this run was handed. The gate script reads the same list, so a
-// missing one fails the run before any report is written.
-function localCorpusRest(base) {
-  const restFile = `${base}${LOCAL_CORPUS_SUFFIX.FILES}`;
-  if (!fs.existsSync(restFile)) return [];
-  return fs.readFileSync(restFile, UTF8).split(NEWLINE).filter((line) => line.trim() !== '');
-}
-
-// The whole corpus ran here, in a fresh exact checkout of head: its tree, and
-// clean only when every run recorded a clean checkout.
-function localCorpusCandidate(root, head, runs) {
-  const tree = spawnGit([REV_PARSE_COMMAND, `${head}${LOCAL_CORPUS_REPORT.TREE_SUFFIX}`],
-    {cwd: root, encoding: UTF8});
-  return {sha: head, tree: String(tree.stdout || '').trim(),
-    clean: runs.length > 0 && runs.every((entry) => entry.checkout?.clean === true),
-    identity: null};
-}
-
-// Whether a pid is a live local corpus of ours. Fails closed: a pid it cannot
-// identify is not signalled - a reused pid leading some other group would be.
-function isLocalCorpusProcess(pid) {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  let command = '';
-  try {
-    command = fs.readFileSync(path.join(LOCAL_CORPUS_PROC.DIRECTORY, String(pid),
-      LOCAL_CORPUS_PROC.COMMAND), UTF8);
-  } catch {
-    const listed = spawnSync(LOCAL_CORPUS_PS[0], [...LOCAL_CORPUS_PS.slice(1), String(pid)],
-      {encoding: UTF8});
-    command = listed.status === 0 ? String(listed.stdout) : '';
-  }
-  return command.includes(LOCAL_CORPUS_ARGUMENT);
 }
 
 /**
@@ -913,10 +865,24 @@ function isLocalCorpusProcess(pid) {
  * @param {string} stateDir
  */
 export function reconcileLocalCorpus(stateDir) {
+  if (!fs.existsSync(stateDir)) return;
+  withCorpusMutation(stateDir, MUTATION.RECONCILE, () => reconcileCorpusRecords(stateDir));
+}
+
+function reconcileCorpusRecords(stateDir) {
   for (const state of readLocalCorpusRecords(stateDir)) {
-    if (state.state === LOCAL_CORPUS_STATE.RUNNING && !isLocalCorpusProcess(state.pid)) {
-      writeLocalCorpusState(stateDir, {...state, state: LOCAL_CORPUS_STATE.LOST});
+    if (state.state !== LOCAL_CORPUS_STATE.RUNNING) {
+      if (state.cleanupPending && !observedGroup(state.pid)) {
+        const outcome = state.supersededBy ? LOCAL_CORPUS_STATE.SUPERSEDED : state.state;
+        writeLocalCorpusState(stateDir, {...state, state: outcome, cleanupPending: false});
+      }
+      continue;
     }
+    if (ownsCorpusLeader(state, LOCAL_CORPUS_ARGUMENT)) continue;
+    const cleanupPending = observedGroup(state.pid);
+    const outcome = state.supersededBy && !cleanupPending ?
+      LOCAL_CORPUS_STATE.SUPERSEDED : LOCAL_CORPUS_STATE.LOST;
+    writeLocalCorpusState(stateDir, {...state, state: outcome, cleanupPending});
   }
 }
 
@@ -928,18 +894,26 @@ export function reconcileLocalCorpus(stateDir) {
  * @param {Function} write
  */
 export function supersedeLocalCorpus(stateDir, head, write) {
-  reconcileLocalCorpus(stateDir);
-  for (const state of readLocalCorpusRecords(stateDir)) {
-    if (state.state !== LOCAL_CORPUS_STATE.RUNNING || state.sha === head) continue;
-    const superseded = {...state, state: LOCAL_CORPUS_STATE.SUPERSEDED, supersededBy: head};
-    writeLocalCorpusState(stateDir, superseded);
-    try {
-      process.kill(-state.pid, LOCAL_CORPUS_SIGNAL);
-    } catch {
-      // Ended between the check and the signal.
+  if (!fs.existsSync(stateDir)) return;
+  withCorpusMutation(stateDir, MUTATION.SUPERSEDE, () => {
+    reconcileCorpusRecords(stateDir);
+    for (const state of readLocalCorpusRecords(stateDir)) {
+      if (state.state !== LOCAL_CORPUS_STATE.RUNNING || state.sha === head) continue;
+      const stopping = {...state, supersededBy: head, cleanupPending: true};
+      writeLocalCorpusState(stateDir, stopping);
+      if (ownsCorpusLeader(state, LOCAL_CORPUS_ARGUMENT)) {
+        try {
+          process.kill(-state.pid, LOCAL_CORPUS_SIGNAL);
+        } catch (error) {
+          if (error.code !== NO_PROCESS) throw error;
+        }
+      }
+      requireGroupTermination(state.pid, true);
+      const superseded = {...stopping, state: LOCAL_CORPUS_STATE.SUPERSEDED, cleanupPending: false};
+      writeLocalCorpusState(stateDir, superseded);
+      write(`${localCorpusLine(superseded)}${LOCAL_CORPUS_TEXT.NEWER_HEAD}`);
     }
-    write(`${localCorpusLine(superseded)}${LOCAL_CORPUS_TEXT.NEWER_HEAD}`);
-  }
+  });
 }
 
 function localCorpusDetail(state) {
@@ -973,16 +947,24 @@ export function reportLocalCorpus(stateDir, write) {
       const detail = state.receipt && state.receipt !== CORPUS_PROOF_ID ?
         `${LOCAL_CORPUS_TEXT.UNRECORDED}${state.receipt}` : state.log;
       write(`${LOCAL_CORPUS_TEXT.RED_BANNER}${state.sha}: ${detail}`);
+    } else if (state.state === LOCAL_CORPUS_STATE.UNRECORDED) {
+      write(`${LOCAL_CORPUS_TEXT.UNRECORDED_BANNER}${state.sha}: ${localCorpusDetail(state)}`);
     } else if (state.state === LOCAL_CORPUS_STATE.LOST) {
       write(`${LOCAL_CORPUS_TEXT.LOST_BANNER}${state.sha}: ${localCorpusDetail(state)}`);
     }
   }
   if (states.length > 0) write(localCorpusLine(states[0]));
-  for (const state of states.slice(LOCAL_CORPUS_KEEP)) {
-    for (const suffix of Object.values(LOCAL_CORPUS_SUFFIX)) {
-      fs.rmSync(path.join(stateDir, `${state.sha}${suffix}`), {force: true});
+  if (states.length <= LOCAL_CORPUS_KEEP) return;
+  withCorpusMutation(stateDir, MUTATION.PRUNE, () => {
+    for (const state of readLocalCorpusRecords(stateDir).slice(LOCAL_CORPUS_KEEP)) {
+      const active = state.state === LOCAL_CORPUS_STATE.RUNNING || state.cleanupPending;
+      if (active || observedGroup(state.pid)) continue;
+      retainCorpusAttempt(path.join(stateDir, state.sha), CORPUS_PROOF_ID);
+      for (const suffix of Object.values(LOCAL_CORPUS_SUFFIX)) {
+        fs.rmSync(path.join(stateDir, `${state.sha}${suffix}`), {force: true});
+      }
     }
-  }
+  });
 }
 
 // After the verified push: supersede what the new head replaces, then start
@@ -1036,7 +1018,6 @@ function localCorpusBookkeeping(write, action) {
 // is asked here, before a run that could not record, and again by the proof
 // authority when it writes.
 const POST_MERGE_ARGUMENT = '--post-merge';
-const POST_MERGE_FULL_SHA = /^[0-9a-f]{40}$/u;
 const POST_MERGE_FIRST_PARENT = Object.freeze(['rev-list', '--first-parent']);
 // The proof authority is spawned, never imported, as on the record path: an
 // import would put its whole closure into the push gate's (the gate imports
@@ -1064,7 +1045,7 @@ const POST_MERGE_REFUSAL = Object.freeze({
 const POST_MERGE_TEXT = Object.freeze({
   REFUSED: 'publish --post-merge: refused (',
   CLOSE: '): ',
-  NOT_A_SHA: 'name the exact 40-character sha of a head on origin/main',
+  NOT_A_SHA: CORPUS_SHA_REQUIRED,
   NOT_ON_MAIN: ' is not a head of origin/main (not on its first-parent history)',
   ALREADY_PROVEN: ` already holds a ${CORPUS_PROOF_ID} receipt; nothing is owed`,
   UNAVAILABLE: 'the proof store could not answer: ',
@@ -1145,7 +1126,7 @@ function corpusProofAnswer(run, root, sha) {
 
 // Refuse before any work when the head is owed nothing or cannot be proved.
 function assertMergedHeadOwed(run, root, sha) {
-  if (!POST_MERGE_FULL_SHA.test(String(sha))) {
+  if (!FULL_SHA.test(String(sha))) {
     throw postMergeRefusal(POST_MERGE_REFUSAL.NOT_A_SHA, POST_MERGE_TEXT.NOT_A_SHA);
   }
   if (!isMainHead(root, sha)) {
@@ -1215,12 +1196,10 @@ export function publishExactHead(root, args = {}, options = {}) {
   const run = options.run || spawnSync;
   publishStage(PUBLISH_STAGE_LABEL.RESOLVE_HEAD);
   const head = git(root, [REV_PARSE_COMMAND, HEAD_REF]);
-  const headMessage = git(root, ['log', '-1', '--format=%B', head]);
   const remoteBefore = remoteMainSha(root);
   publishStage(PUBLISH_STAGE_LABEL.VALIDATE_REQUEST +
     head.slice(0, PUBLISH_SHORT_SHA_LENGTH));
   const runner = validatePublishRequest({
-    headMessage,
     runner: args.runner || null,
     fixesRed: args.fixesRed || null,
     reason: args.reason || null,
@@ -1318,8 +1297,8 @@ function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === LOCAL_CORPUS_ARGUMENT && argv.length === 2) {
     const root = process.cwd();
-    process.exitCode = runLocalCorpus(root, argv[1],
-      {stateDir: localCorpusPlaces(root).stateDir});
+    const stateDir = localCorpusPlaces(root).stateDir;
+    process.exitCode = runLocalCorpus(root, argv[1], {stateDir});
     return;
   }
   try {
