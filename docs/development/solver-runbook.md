@@ -234,13 +234,19 @@ npm run publish -- --fixes-red <origin-main-sha> --reason "<why this fixes red>"
 
 Select the authorized execution route before publication under
 [home-lab workload policy](home-lab.md#workload-capability-and-continuation).
-The publisher's current default CI route is GitHub-hosted; selecting self-hosted
-CI requires `[ci:self-hosted]` in the already-reviewed HEAD commit message and
-`--runner self-hosted`. The publisher validates the marker and never amends it.
-This CI switch alone does not place every preparation or local gate stage on the
-lab. Do not invoke a default or fallback that violates the current work's runner
-restriction; inspect the installed route and record any capability gap with its
-existing owner.
+Independent CI runs on GitHub-hosted machines for PRs and pushes to main.
+Only the local controller initiates lab work. For a change to the proof
+machinery or Raft safety, qualify the reviewed integration commit through the
+local exact-head publication gate. GitHub creates a new SHA on merge, so a
+foundational change must use that local route. Ordinary PRs retain independent
+hosted CI. After a successful push, the publisher can still record the tested
+SHA if a later commit advanced main and the SHA is on its first-parent history.
+The publication result continues to report that the tip advanced.
+Main CI checks that exact receipt for foundational changes. While it is absent,
+CI checks every five seconds for up to sixty seconds of waiting time. A malformed
+receipt or an unavailable store fails immediately. The step has a two-minute
+limit including Git transport. On failure, verify delivery for the tested SHA
+and rerun its CI run. A later commit cannot qualify it.
 
 The publisher publishes a fast-forward of origin/main only: when origin/main
 has moved, rebase or merge it into the work and publish again. The nightly
@@ -253,12 +259,12 @@ branch is not Quest-land, merge, release or publication approval.
 `LAGRANGE_PUSH_PROVE_BRANCH=1` requests the full branch push gate only where its
 execution route is authorized.
 
-Pushes that update `main` still take the full gate. If that exact tree already
-passed `test:gate:postpush`, the existing proof owner must establish receipt
-applicability before the supported repeated-test-stage reuse is used; required
-static and exact-candidate publication checks still run. A skip flag is not
-evidence. `--no-verify` bypasses every gate and is not an acceptance or emergency
-publication route under R23.
+The initial main publication gate clears inherited skip and red-main signals.
+An explicit `--fixes-red` repair must name the exact red head and a reason.
+The red-main guard also checks the existing bounded red acknowledgment. The
+publisher marks its second Git hook invocation for the exact SHA it has just
+proved. Direct pushes and standalone skip flags still owe the initial gate.
+R23 forbids bypassing the gate with Git `--no-verify`.
 
 Whichever path runs the hook, it proves the pushed sha and nothing else: outside
 an exact checkout it materialises the first pushed local sha once into a
@@ -278,7 +284,8 @@ evidence. Before accepted integration, satisfy the applicable guards on the
 actual candidate; skipping a gate to obtain a green state is what R23 forbids.
 
 The pre-push hook is fast-fail ordered: unused files, tracked-file lint,
-duplication/file-size ratchets, cycles, unused exports, then the test stage
+the whole-tree file-size ratchet and benchmark guards, cycles, unused exports,
+then the test stage
 (`npm run test:static:from-reports` in CI and `audit:file-size:from-report` in
 `test:static:postpush` consume provenance-bound reports produced earlier in the
 same stage rather than recomputing them, while `solve land` delegates staged JS
@@ -286,11 +293,23 @@ checks once to `.githooks/pre-commit` with `LAGRANGE_SKIP_PRECOMMIT` refused
 under `SOLVER_AUTHORIZED=1`):
 the focused contracts and audits, and last the change proof - the same
 `npm test` selection CI runs, fed the remote sha of main as its base - or the
-whole corpus when that proof cannot stand for it (a refused selection, a change
-to the selection machinery, runner, hook or package manifests, a cone above
-half the corpus, no committed range, or `LAGRANGE_PUSH_FULL_CORPUS=1`). The
-stage prints which it chose and why. The current publisher can then start a
-detached remainder-corpus run placed across local/lab machines; the next publish
+whole corpus for an unresolved committed range, a
+foundational trigger in `FULL_CORPUS_TRIGGER_RULES`, or an explicit
+`LAGRANGE_PUSH_FULL_CORPUS=1`. Every file in a known plan runs regardless of
+its size or duration. The stage prints its decision and reasons. Unknown impact refuses integration
+until the selector can establish scope. A release-specific refusal still
+requires its applicable release receipt. The proof authority validates every
+full-corpus report before the gate allows the push. Incomplete runs and files
+that passed only on retry leave the remote main ref at its predecessor.
+
+The full gate runs the duplication ratchet before the corpus. A scoped plan
+also runs it when package inputs change. On ordinary source changes the
+comprehensive static qualification command (`npm run test:static`) scans both
+`test` and `src+scripts`. Standalone whole-tree ratchet commands also run both
+checks. Activation requires a demonstrated nightly static run.
+
+The current publisher can then start a detached remainder-corpus run placed
+across local/lab machines; the next publish
 reports a recorded red result first (`publish: !!! the local corpus was RED`).
 This behavior is subject to the authorized substrate and
 [proof coordination and custody](home-lab.md#proof-coordination-and-custody)
@@ -298,6 +317,14 @@ requirements. A process exit or receipt file alone does not establish every
 required invocation and its retained evidence. The hosted `full-corpus-canary`
 is a manual capability, not authority to use hosted execution. Fix one-way
 ratchets rather than raising their baselines.
+
+The local corpus coordinator serializes changes to its attempt records with
+`mutation.lock` in the shared local-corpus state directory. A crash can leave
+that reservation behind. Stop new coordinator admission before investigating
+a stranded reservation. Compare its owning process with the SHA records,
+detached process groups, machine locks and retained attempt files. Remove
+the reservation only after confirming that the owner and workers have exited
+and securing the evidence. The lock's age cannot establish quiescence.
 
 Thermal headroom is the classified runner's to gate
 (`scripts/run-classified-test-files.js`), on every host it runs on - the
@@ -344,14 +371,28 @@ That arm refuses a sha that is not on the first-parent history of origin/main
 or that already holds the whole-corpus receipt, then starts the same detached
 local corpus - the whole corpus, since no local gate proved a cone - which
 records the receipt when green; it pushes, stages and amends nothing. Prefer
-landing source changes through the publisher. The generated test metadata,
-the owner-debt inventory and the src directory indexes carry
-`merge=lagrange-generated` in `.gitattributes`, a driver `npm run hooks:install`
-configures: a merge keeps ours instead of conflicting, and the merged tree owes
-`npm run -s test:metadata:refresh` and
-`node scripts/generate-global-owner-debt-inventory.js` (`--refresh` when its
-inputs are absent), then `npm run generate:source-owner-index`, before it is
-pushed.
+landing source changes through the publisher.
+
+Direct commits and Solver landings regenerate the test classifications,
+exact import-graph seal and source-owner indexes with
+`npm run -s generate:integration-metadata`. Their `merge=lagrange-generated`
+driver keeps one copy during a merge. Stage the resolved inputs, then run the same
+command. It derives and stages the generated files from a private checkout of
+the indexed tree, including newly added source directories. Account-level
+checkout filters and template hooks are disabled in this private tree. Git refuses a
+generated patch if the affected working file and its index entry disagree.
+The generator also checks the final whole index against the expected tree.
+[Git's indexed patch behavior](https://git-scm.com/docs/git-apply#Documentation/git-apply.txt---index)
+
+The tracked global-owner-debt and priority-recovery inventories under
+`solve/changes/` are retained structural measurements. Each describes the
+inputs identified in that file. For a new measurement of the current checkout,
+`npm run test:owner-debt:prepare` produces its global inventory and structural
+reports in `test-output/analysis`. Run
+`node scripts/generate-priority-recovery-owner-inventory.js --output test-output/analysis/priority-recovery-owner-inventory.json`
+for the corresponding priority-recovery measurement. Updating a tracked
+planning snapshot is an explicit measurement change. Its prior contents remain
+in Git history.
 
 `solve land` measures the Quest delta with the change-proof base pinned to
 `HEAD`: the index it is about to commit differs from HEAD by the staged Quest

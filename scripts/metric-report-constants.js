@@ -13,6 +13,7 @@ export const METRIC_GENERATED_OUTPUTS = new Set([
 // One catalogue for producer scope, report locations and inventory refresh.
 export const METRIC_CYCLE_DISCOVERY = 'madge-resolution';
 export const FROM_REPORT_FLAG = '--from-report';
+export const DUPLICATION_CHECKER = 'scripts/check-duplication.js';
 const ANALYSIS = 'test-output/analysis';
 export const METRIC_REPORTS = Object.freeze({
   complexity: {
@@ -33,12 +34,12 @@ export const METRIC_REPORTS = Object.freeze({
   },
   duplicationSource: {
     targets: ['src', 'scripts'], tools: ['jscpd'], targetName: 'src+scripts',
-    command: ['scripts/check-duplication.js', '--target', 'src+scripts'],
+    command: [DUPLICATION_CHECKER, '--target', 'src+scripts'],
     reportPath: `${ANALYSIS}/jscpd-src-scripts/jscpd-report.json`,
   },
   duplicationTest: {
     targets: ['test'], tools: ['jscpd'], targetName: 'test',
-    command: ['scripts/check-duplication.js', '--target', 'test'],
+    command: [DUPLICATION_CHECKER, '--target', 'test'],
     reportPath: `${ANALYSIS}/jscpd-test/jscpd-report.json`,
   },
   fileSize: {

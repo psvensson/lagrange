@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "nightly-lab-verification",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Freeze one independently authorized canonical main head each Stockholm night, qualify it across admitted isolated lab hosts under existing locks and thermal limits, observe and publish its scoped verdicts across an OS boundary, and cut over only after real end-to-end proof.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/nightly-lab-verification/evidence/receipt.json",
+      "requiredReceipts": [
+        "locally-frozen-reviewed-main",
+        "isolated-physical-placement",
+        "complete-outstanding-qualification",
+        "exact-sha-report-and-custody",
+        "failure-and-interruption-controls",
+        "cleanup-and-cutover"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "transition-boundary",
+      "statement": "Use the dedicated branch. Preserve independent review, predecessor qualification, Agent A priority and historical evidence. No automatic policy activation, privileged workload activation or cloud spending."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "admission-gating",
+    "harness-fidelity"
+  ],
+  "sealedAt": "8e39d517f00542ba314ea9f60f24eb6d1f0bc475"
+}

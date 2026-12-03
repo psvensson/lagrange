@@ -1,0 +1,14 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "integration-proof-scope-and-hosted-ci",
+  "status": "fail",
+  "receipts": [
+    {
+      "id": "known-broad-plan",
+      "passed": false,
+      "source": "8e39d517f00542ba314ea9f60f24eb6d1f0bc475",
+      "comparison": "30842fd826ac7b8dd9d3f21918e2fe87cda6e233..c8fae847637be7e27e22b8c5384bab2ba8a8ac29",
+      "observation": "Replayed committed changed paths through buildExecutionPlan and decidePushProof on the baseline. WIDENED, 32 spine, 1468 of 2914; sole escalation was 'above 50%'."
+    }
+  ]
+}

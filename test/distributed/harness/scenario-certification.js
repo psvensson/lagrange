@@ -604,21 +604,23 @@ async function crossCheckPartitionSet(nodes, expected) {
     problems, reads};
 }
 
-/**
- * The run's placed nodes and their host identities, captured while the
- * cluster still holds them (teardown clears the node map).
- * @param {Object} cluster
- * @return {Array<{id, hostIdentity}>}
- */
-function captureCertificationNodes(cluster) {
+function liveCertificationNodes(cluster) {
   try {
-    return arrayMap(cluster.getNodes() || [], (node) => ({
-      hostIdentity: node?.hostIdentity ? {...node.hostIdentity} : null,
-      id: node?.id ?? null,
-    }));
+    const nodes = cluster?.getNodes();
+    return Array.isArray(nodes) ? nodes : [];
   } catch (_error) {
     return [];
   }
+}
+
+// Observe the placed images before teardown even when the scenario threw.
+// Only the success path observes convergence and publication.
+async function captureCertificationPlacement(cluster, liveNodes = liveCertificationNodes(cluster)) {
+  return {nodeImages: await observeNodeImages(liveNodes),
+    nodes: arrayMap(liveCertificationNodes(cluster), (node) => ({
+      hostIdentity: node?.hostIdentity ? {...node.hostIdentity} : null,
+      id: node?.id ?? null,
+    }))};
 }
 
 /**
@@ -634,15 +636,9 @@ function captureCertificationNodes(cluster) {
 async function runCertificationStage(cluster, clock = {}) {
   const convergence = await runStageConvergenceWait(cluster, clock);
   const publication = await observePublicationConvergence(cluster, clock);
-  let liveNodes = [];
-  try {
-    liveNodes = cluster.getNodes() || [];
-  } catch (_error) {
-    liveNodes = [];
-  }
+  const liveNodes = liveCertificationNodes(cluster);
   return {convergence, convergenceError: convergence.error,
-    nodeImages: await observeNodeImages(liveNodes),
-    nodes: captureCertificationNodes(cluster),
+    ...await captureCertificationPlacement(cluster, liveNodes),
     partitionCrossCheck: await crossCheckPartitionSet(liveNodes,
       convergence.lastObserved?.expectedPartitionIds ?? null),
     publication};
@@ -1208,7 +1204,7 @@ function buildCertificationVerdict(evidence) {
  * Gather the run's observations and decide its certification. Called by
  * the runner after teardown (full node logs are final); never throws.
  * @param {Object} input {certification, cluster, config, scenarioName,
- *   scenarioResult, topology, stage, nodes, census?, policy?}
+ *   scenarioResult, topology, stage, placement, census?, policy?}
  * @return {Promise<Object>} The certification block of the report entry.
  */
 async function certifyScenarioRun(input) {
@@ -1243,7 +1239,7 @@ function classifyRunSpentWaits(input, collected, nodes) {
 
 async function decideScenarioCertification(input) {
   const stage = input.stage || null;
-  const nodes = stage?.nodes || input.nodes || [];
+  const {nodes, nodeImages} = input.placement;
   const ledger = readLedger(input.cluster);
   const collected = await collectSpentWaitsFromNodeLogs({
     nodeIds: arrayMap(nodes, (node) => node.id),
@@ -1255,7 +1251,7 @@ async function decideScenarioCertification(input) {
     certification: input.certification,
     convergenceWaits: ledger.convergenceWaits,
     gates: ledger.gates,
-    nodeImages: stage?.nodeImages ?? [],
+    nodeImages,
     nodes,
     scenarioResult: input.scenarioResult,
     spentWaits: classifyRunSpentWaits(input, collected, nodes),
@@ -1364,7 +1360,7 @@ export {
   CERTIFICATION_KNOWN_FINDING_SPENT_WAIT_POLICY,
   CERTIFICATION_NOT_REQUESTED,
   KNOWN_FINDING_SPENT_WAIT_POLICY_MODE,
-  captureCertificationNodes,
+  captureCertificationPlacement,
   certifyScenarioRun,
   certifyUnstartedScenario,
   classifySpentWaits,

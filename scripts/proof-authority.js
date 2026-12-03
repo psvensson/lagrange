@@ -623,14 +623,18 @@ function reusedProofProblems({report, sha, contract, remote, cwd, git}) {
 }
 
 /**
- * Validate the execution report a passing receipt would rest on, and answer
- * the receipt's execution record. Refuses (throws ProofRecordRefused) on any
- * problem: absent, partial, another candidate, a failed command, a failed,
- * skipped or zero-assertion file, a truncated run, a retry the contract's
- * sealed policy does not admit, or a cited proof that does not resolve.
+ * Validate the subject's required corpus, checkout, attempts and cited proofs.
+ * The pre-push gate and receipt recorder both use this read-only operation.
+ * @throws {ProofRecordRefused} when the report cannot establish the contract
  * @return {Object} the receipt's execution record
  */
-function validatedExecution({proofId, sha, contract, report, remote, cwd, git}) {
+function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
+  cwd = process.cwd(), git = runGit}) {
+  const contract = contractFor(proofId);
+  if (!contract || contract.reuse !== REUSE.IMMUTABLE_SHA) {
+    throw new Error(`proof contract is not permanently recordable: ${proofId}`);
+  }
+  if (!validSha(sha)) throw new Error(SUBJECT_NOT_FULL_SHA);
   const identity = contract.identityReuse === true ? checkedOutIdentity({sha, cwd, git}) : null;
   // An identity-reusable proof is recorded only where the subject's identity
   // can be computed: a clean checkout of it. Elsewhere the report's identity
@@ -708,13 +712,8 @@ function recordProof({
   env = process.env,
   report,
 }) {
+  const execution = validatedExecution({proofId, sha, report, remote, cwd, git});
   const contract = contractFor(proofId);
-  if (!contract || contract.reuse !== REUSE.IMMUTABLE_SHA) {
-    throw new Error(`proof contract is not permanently recordable: ${proofId}`);
-  }
-  if (!validSha(sha)) throw new Error(SUBJECT_NOT_FULL_SHA);
-  // The pass is the report's to prove, never the caller's control flow.
-  const execution = validatedExecution({proofId, sha, contract, report, remote, cwd, git});
 
   const authorization = authorizeAction({action: ACTION.RECORD_PROOF, signal: null});
   if (!isAuthorized(authorization)) {
@@ -933,4 +932,5 @@ export {
   resolveProof,
   runCli,
   subjectCorpusFiles,
+  validatedExecution,
 };

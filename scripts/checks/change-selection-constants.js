@@ -218,11 +218,9 @@ export const HELPER_IMPORT_GRAPH_HINT =
 export const PUSH_FULL_CORPUS_ENV = 'LAGRANGE_PUSH_FULL_CORPUS';
 export const PROOF_MODE = Object.freeze({
   CHANGE_PROOF: 'change-proof',
+  REFUSED: 'refused',
   FULL_CORPUS: 'full-corpus',
 });
-// Above this share of the classified corpus the cone is no longer a saving
-// worth the selection risk; the whole corpus is a few minutes more.
-export const FULL_CORPUS_SHARE = 0.5;
 // A change to any of these makes the change proof self-referential: it would
 // be selected, scheduled or executed by the thing the change altered. Only
 // CURATED selection state counts: the generated census manifests change with
@@ -254,8 +252,6 @@ export const FULL_CORPUS_TRIGGER_RULES = Object.freeze([
         'named only by the epic budget, scripts/checks/apparatus-release-consolidation-budget.js',
       'test/manifests/proof-authority-falsifiers.receipt.json':
         'named only by the epic budget, scripts/checks/apparatus-release-consolidation-budget.js, and scripts/quest-evidence/proof-authority-integrity.js',
-      'test/manifests/project-hardening-proof-release-tail-manifest.json':
-        'named only by the release proof, scripts/run-release-proof.js (check:release)',
       'test/manifests/developer-smoke-proof-manifest.json':
         'named only by the test:smoke package script',
     })},
@@ -264,7 +260,11 @@ export const FULL_CORPUS_TRIGGER_RULES = Object.freeze([
   // the gate (proof-receipt-bound-to-validated-execution).
   {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-machine-factor|plan-test-lane|select-change-tests|check-subsystem|test-execution-report|checks\/(wait-for-thermal-headroom|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
   {id: 'selection-machinery', pattern: /^scripts\/checks\/(change-selection[a-z-]*|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|push-gate-change-proof|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*)\.js$/u},
-  {id: 'classification-generator', pattern: /^scripts\/generate-test-(?:primary|resource|subsystem)-classes\.js$/u},
+  {id: 'qualification-authority', pattern: /^(?:src\/(?:diagnostics\/source-fingerprint|utils\/certification-evidence-record)\.js|test\/distributed\/(?:run-runtime-helpers|harness\/scenario-certification|scenarios\/public-path-baseline-helpers)\.js|scripts\/(?:proof-authority|release-proof-identity|action-authority|publish-head|run-release-proof|checks\/(?:push-gate-corpus-worktree|local-corpus-observation)|solve\/evidence-store)\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
+  {id: 'duplication-policy', pattern: /^scripts\/(?:check-duplication|metric-check-helpers|metric-report-(?:inputs|constants|provenance)|metric-cycle-input-facts|checks\/run-static-audits)\.js$/u},
+  {id: 'nightly-controller', pattern: /^scripts\/(?:nightly-lab-[^/]+\.js|(?:solve|checks|lab)\/nightly-[^/]+\.js|lab\/systemd\/)/u},
+  {id: 'consensus-safety', pattern: /^(?:src\/raft\/(?!.*\.md$)|vendor\/raft-rs-wasm\/)/u},
+  {id: 'classification-generator', pattern: /^scripts\/generate-(?:integration-metadata|test-(?:primary|resource|subsystem)-classes)\.js$/u},
   // Placement hands the runner's files to lab machines, so the modules that
   // choose, send and run them execute the proof (test-placement). The load
   // headroom module's threshold decides which hosts the probe calls ready.

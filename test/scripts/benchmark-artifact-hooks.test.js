@@ -148,7 +148,10 @@ async function createBenchmarkFixtureRepo(t) {
     'dir',
   );
   writeFile(repo, 'eslint.config.js', 'export default [];\n');
+  // This fixture proves the real benchmark guards. The independent ratchets
+  // run through their real command paths with controlled exit codes here.
   for (const stub of [
+    'scripts/check-duplication.js',
     'scripts/check-file-size-thresholds.js',
     'scripts/check-staged-constant-names.js',
     'scripts/check-guideline-literals.js',
@@ -164,7 +167,7 @@ async function createBenchmarkFixtureRepo(t) {
     type: 'module',
     scripts: {
       'audit:guideline:hot-path-diagnostics': 'node -e ""',
-      'test:duplication': 'node -e ""',
+      'generate:integration-metadata': 'node -e ""',
     },
   }, null, 2)}\n`);
   writeFile(repo, 'README.md', 'fixture\n');
@@ -205,8 +208,22 @@ test('pre-commit regenerates and stages derived benchmark artifacts from RED to 
     assert.equal(beforeRecompute.ok, false,
       'stale derived artifacts must fail recompute before pre-commit');
 
-    // Stage only the history append and invoke the real pre-commit hook.
     git(repo, ['add', HISTORY_PATH]);
+    // Collect independent staged failures before either generator changes the index.
+    const rejectedGuards = [
+      'scripts/check-staged-constant-names.js', 'scripts/check-guideline-literals.js',
+    ];
+    for (const guard of rejectedGuards) writeFile(repo, guard, 'process.exit(1);\n');
+    git(repo, ['add', '--', ...rejectedGuards]);
+    const stagedBeforeRefusal = git(repo, ['write-tree']);
+    const refused = runBashHook(repo, PRE_COMMIT_HOOK);
+    assert.equal(refused.status, 1, refused.output);
+    assert.match(refused.output, /FAIL - staged constant names/u);
+    assert.match(refused.output, /FAIL - literal guideline/u);
+    assert.doesNotMatch(refused.output, /refreshing the exact import graph|regenerating comparative/u);
+    assert.equal(git(repo, ['write-tree']), stagedBeforeRefusal);
+
+    git(repo, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...rejectedGuards]);
     const hookRun = runBashHook(repo, PRE_COMMIT_HOOK);
     assert.equal(hookRun.status, 0, hookRun.output);
     assert.match(hookRun.output, /regenerating comparative benchmark artifacts/u);
@@ -343,8 +360,34 @@ test('push-gate-corpus-worktree runs benchmark checks when raw-observations.ndjs
   assert.match(freshGate.stdout, /comparative-benchmark-recompute: PASS/u);
   assert.match(freshGate.stdout, /corpus gates passed on the pushed tree/u);
 
-  // Removing raw-observations.ndjson fails closed rather than silently skipping benchmark gates.
+  // The unconditional publication stage still rejects stale benchmark data.
+  // A deliberately failing duplication checker belongs to the later plan
+  // decision; a standalone in-place request still owes that checker itself.
+  writeFile(repo, 'scripts/check-duplication.js', 'process.exit(19);\n');
+  const integration = spawnSync(process.execPath, [CORPUS_WORKTREE_SCRIPT, '--integration-prerequisites'],
+    {cwd: repo, encoding: UTF8, env: cleanHookEnv()});
+  assert.equal(integration.status, 1, integration.stdout + integration.stderr);
+  assert.match(integration.stdout + integration.stderr, /comparative-benchmark-recompute: FAIL/u);
+  assert.doesNotMatch(integration.stdout + integration.stderr, /scripts\/check-duplication\.js/u);
+  assert.match(integration.stdout, /scripts\/check-file-size-thresholds\.js/u);
+  const manual = spawnSync(process.execPath, [CORPUS_WORKTREE_SCRIPT, '--in-place'],
+    {cwd: repo, encoding: UTF8, env: cleanHookEnv()});
+  assert.equal(manual.status, 19, manual.stdout + manual.stderr);
+  assert.match(manual.stdout + manual.stderr, /scripts\/check-duplication\.js/u);
+
+  // The benchmark data is now fresh. A killed prerequisite alone must fail
+  // publication, name the interrupted command and preserve the signal status.
   git(repo, ['reset', '--hard', '--quiet', baseSha]);
+  writeFile(repo, 'scripts/check-file-size-thresholds.js',
+    'process.kill(process.pid, "SIGTERM");\n');
+  const interrupted = spawnSync(process.execPath, [CORPUS_WORKTREE_SCRIPT, '--integration-prerequisites'],
+    {cwd: repo, encoding: UTF8, env: cleanHookEnv()});
+  assert.equal(interrupted.status, 128 + os.constants.signals.SIGTERM, interrupted.stderr);
+  assert.match(interrupted.stderr, /check-file-size-thresholds[.]js failed [(]SIGTERM[)]/u);
+  assert.match(interrupted.stdout, /comparative-benchmark-recompute: PASS/u);
+  assert.doesNotMatch(interrupted.stdout, /corpus gates passed/u);
+
+  // Removing raw-observations.ndjson fails closed rather than silently skipping benchmark gates.
   fs.rmSync(path.join(repo, RAW_OBSERVATIONS_PATH));
   const missingRawGate = spawnSync(process.execPath, [CORPUS_WORKTREE_SCRIPT, '--in-place'], {
     cwd: repo,

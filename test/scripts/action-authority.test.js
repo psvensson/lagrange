@@ -127,13 +127,11 @@ test('unavailable never permits an action', () => {
     context: {redHead: HEAD_SHA}})), false);
 });
 
-test('publication consumes the authority and interprets no signals', () => {
-  // Behavioural, not textual: with a routing request the reviewed head does not
-  // carry, the publisher must refuse rather than decide for itself.
+test('publication uses hosted integration and the red-repair authority', () => {
   assert.throws(() => validatePublishRequest({
     headMessage: 'an ordinary reviewed commit', runner: 'self-hosted',
     fixesRed: null, reason: null, remoteSha: HEAD_SHA,
-  }), /is refused/u, 'the publisher routed without the authority');
+  }), /requires a GitHub-hosted runner/u, 'private execution cannot be requested by a publish');
   assert.throws(() => validatePublishRequest({
     headMessage: 'an ordinary reviewed commit', runner: null,
     fixesRed: OTHER_SHA, reason: 'a reason', remoteSha: HEAD_SHA,

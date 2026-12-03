@@ -47,6 +47,7 @@ import {
 } from '../scenario-host-topology.js';
 import {resolveRunExitCode} from '../scenario-outcome.js';
 import {recordScenarioGate} from '../scenario-step-log.js';
+import {verifyNightlyFormationArchives} from '../__fixtures__/nightly-formation-archives.js';
 import {
   buildUserActivityTableSql,
   createTableTopologyHelpers,
@@ -174,7 +175,7 @@ async function writeNodeLogs(config, nodes, plan) {
     if (plan.missingLogFor === node.id) {
       continue;
     }
-    const path = fullLogDestPath(config.outputDir, SCENARIO, node.id);
+    const path = fullLogDestPath(config.outputDir, plan.scenarioName, node.id);
     await mkdir(dirname(path), {recursive: true});
     if (plan.corruptLogFor === node.id) {
       await writeFile(path, 'not gzip');
@@ -197,7 +198,7 @@ function fakeNodeProvider(nodeId, plan) {
 }
 
 async function defaultScenario(cluster, nodes, plan) {
-  const helpers = createTableTopologyHelpers({scenarioName: SCENARIO,
+  const helpers = createTableTopologyHelpers({scenarioName: plan.scenarioName,
     sql: SQL, tableName: 't_table'});
   for (const options of plan.scenarioConvergenceWaits || []) {
     await cluster.waitForConvergence(options);
@@ -268,8 +269,7 @@ function fakeCluster(config, plan, counters) {
     getLogCollector: () => ({collectContainerFallback: async () => {},
       getBuffer: () => [], writeOutput: async () => {}}),
     getNodes: () => nodes,
-    getPlaybackManifest: () => ({files: {}, scenarioName: SCENARIO,
-      warnings: []}),
+    getPlaybackManifest: () => ({files: {}, scenarioName: plan.scenarioName, warnings: []}),
     getTraceManifest: () => null,
     recordScenarioEvent: () => true,
     runFakeScenario: () => (plan.scenario || defaultScenario)(cluster,
@@ -372,27 +372,25 @@ function certificationRequest(overrides = {}) {
 async function runFixture(planOverrides = {}, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'certification-'));
   const counters = {built: 0, printed: [], probeModes: []};
-  const plan = {truth: splitTruth(), ...planOverrides};
+  const plan = {truth: splitTruth(), scenarioName: SCENARIO, ...planOverrides};
   try {
     if (options.evidenceRootBlocked) {
       // A file where the evidence directory must be: archiving fails.
       await writeFile(join(dir, 'blocked'), 'not a directory');
     }
     const config = labConfig(join(dir, 'out'), options.machines);
-    const result = await runScenarios(config,
-      [{name: SCENARIO, path: FIXTURE_PATH}], {
-        certification: options.certification === undefined ?
-          certificationRequest(options.request) :
-          options.certification,
-        certificationEvidenceRoot: options.evidenceRootBlocked ?
-          join(dir, 'blocked', 'certification') :
-          join(dir, 'certification'),
-        certificationEvidenceWrite: (text) => counters.printed.push(text),
-        clusterFactory: (clusterConfig) => fakeCluster(clusterConfig, plan,
-          counters),
-        output: join(dir, 'report.json'), stateMachinePressurePreflight:
-          {ready: true}, verbose: false,
-      });
+    const result = await runScenarios(config, [{name: plan.scenarioName, path: FIXTURE_PATH}], {
+      certification: options.certification === undefined ?
+        certificationRequest(options.request) :
+        options.certification,
+      certificationEvidenceRoot: options.evidenceRootBlocked ?
+        join(dir, 'blocked', 'certification') :
+        join(options.work ?? dir, 'certification'),
+      certificationEvidenceWrite: (text) => counters.printed.push(text),
+      clusterFactory: (clusterConfig) => fakeCluster(clusterConfig, plan, counters),
+      output: join(dir, 'report.json'), stateMachinePressurePreflight: {ready: true},
+      verbose: false,
+    });
     return {...result, counters, entry: result.report.scenarios[0]};
   } finally {
     await rm(dir, {force: true, recursive: true});
@@ -400,11 +398,12 @@ async function runFixture(planOverrides = {}, options = {}) {
 }
 
 function conditionOf(certification, name) {
-  return arrayFind(certification.conditions, (entry) =>
-    entry.condition === name);
+  return arrayFind(certification.conditions, (entry) => entry.condition === name);
 }
 
 describe('certification-grade verdict (owner rulings 5 and 6)', () => {
+  it('projects only exact observed formation failures from verified nightly archives',
+    (t) => verifyNightlyFormationArchives(t, runFixture, SHA));
   it('every condition observed: certified at the exact sha, each condition ' +
     'listed with its evidence, units explicit', async () => {
     const run = await runFixture();
@@ -875,8 +874,9 @@ describe('certification-grade verdict (owner rulings 5 and 6)', () => {
       assert.equal(run.entry.outcome, 'failed');
       assert.deepEqual(run.entry.certification.failures, [
         CERTIFICATION_FAILURE.SCENARIO_NOT_PASSED,
-        CERTIFICATION_FAILURE.PUBLICATION, CERTIFICATION_FAILURE.VOTERS,
-        CERTIFICATION_FAILURE.COMMIT_IDENTITY]);
+        CERTIFICATION_FAILURE.PUBLICATION, CERTIFICATION_FAILURE.VOTERS]);
+      const identity = conditionOf(run.entry.certification, 'commit_identity');
+      assert.equal(identity.met, true);
     });
 
   it('S7: a host-spread gate record that did not pass, two placed nodes on ' +

@@ -15,12 +15,15 @@ import {
   runLocalCorpus,
   validatePublishRequest,
 } from '../../scripts/publish-head.js';
+import {checkHostedQualification, decidePushProof, recordCorpusProof, runDecision}
+  from '../../scripts/checks/push-gate-change-proof.js';
+import {RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
 import {recordProof} from '../../scripts/proof-authority.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
 import {
   SECTION_KIND, appendExecutionSection, fileResultRecord,
 } from '../../scripts/test-execution-report.js';
-import {validExecutionReport} from './execution-report-fixture.js';
+import {REPORT_FILE_A, REPORT_FILE_B, validExecutionReport} from './execution-report-fixture.js';
 
 function git(cwd, args) {
   return execGit(args, {cwd, encoding: 'utf8'}).trim();
@@ -88,24 +91,12 @@ tap.test('publish validates runner and red-main attribution without mutation', (
     reason: null, remoteSha: 'a'.repeat(40),
   }), 'github', 'GitHub-hosted is the default push runner');
   t.throws(() => validatePublishRequest({
-    headMessage: 'plain commit', runner: 'self-hosted', fixesRed: null,
-    reason: null, remoteSha: 'a'.repeat(40),
-  }), /the reviewed head carries no marker for that runner/u,
-  'the authority refuses routing the reviewed head does not carry');
-  t.equal(validatePublishRequest({
     headMessage: 'local gate [ci:self-hosted]', runner: 'self-hosted',
-    fixesRed: null, reason: null, remoteSha: 'a'.repeat(40),
-  }), 'self-hosted', 'the marker enables the explicit self-hosted route');
-  t.throws(() => validatePublishRequest({
-    headMessage: 'local gate [ci:self-hosted]', runner: null, fixesRed: null,
-    reason: null, remoteSha: 'a'.repeat(40),
-  }), /routing there was not asked for/u,
-  'the authority refuses a marked head nobody asked to route');
-  t.throws(() => validatePublishRequest({
-    headMessage: 'local gate [ci:self-hosted]', runner: 'github', fixesRed: null,
-    reason: null, remoteSha: 'a'.repeat(40),
-  }), /routing there was not asked for/u,
-  'and refuses when the caller asks for a different runner than the marker');
+  }), /requires a GitHub-hosted runner/u,
+  'a commit message cannot route CI to a private machine');
+  t.equal(validatePublishRequest({
+    headMessage: 'local gate [ci:self-hosted]', runner: 'github',
+  }), 'github', 'a commit message cannot alter the independent CI route');
   t.throws(() => validatePublishRequest({
     headMessage: 'plain commit', runner: null, fixesRed: 'a'.repeat(40),
     reason: 'fix', remoteSha: 'b'.repeat(40),
@@ -114,6 +105,170 @@ tap.test('publish validates runner and red-main attribution without mutation', (
   t.throws(() => parsePublishArgs(['--runner']), /requires a value/u);
   t.throws(() => parsePublishArgs(['--reason', '--runner', 'github']),
     /requires a value/u);
+  t.end();
+});
+
+tap.test('foundational changes require local publication and exact main proof', async (t) => {
+  const {root, parent, remote} = fixture();
+  t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
+  const base = git(root, ['rev-parse', 'HEAD']);
+  const range = {source: RANGE_SOURCE.ENVIRONMENT, base};
+  const neverWait = () => {
+    throw new Error('an authoritative answer must be immediate');
+  };
+  const hosted = (event, wait = neverWait) => checkHostedQualification(event, range, root, wait);
+  fs.writeFileSync(path.join(root, 'README.md'), 'Updated documentation.\n');
+  git(root, ['add', 'README.md']);
+  git(root, ['commit', '-m', 'update documentation']);
+  t.equal(await hosted('pull_request'), 0, 'documentation keeps the normal PR route');
+  t.equal(await hosted('push'), 0, 'ordinary integrations need no corpus proof');
+
+  const relay = 'scripts/lab/placement-execution-report-relay.js';
+  fs.mkdirSync(path.join(root, 'scripts', 'lab'), {recursive: true});
+  fs.writeFileSync(path.join(root, relay), '// run evidence crosses this boundary\n');
+  git(root, ['add', relay]);
+  git(root, ['commit', '-m', 'add a placement evidence relay']);
+  const sha = git(root, ['rev-parse', 'HEAD']);
+  git(root, ['push', 'origin', 'main']);
+  t.equal(await hosted('pull_request'), 1, 'the relay PR cannot qualify its future merge SHA');
+
+  let deliveries = 0;
+  t.equal(await hosted('push', () => {
+    deliveries++;
+    recordProof({proofId: 'corpus-full-v1', sha, cwd: root,
+      report: validExecutionReport({sha, tree: git(root, ['rev-parse', 'HEAD^{tree}'])})});
+  }), 0, 'CI observes an exact validated receipt delivered after its first lookup');
+  t.equal(deliveries, 1, 'one authoritative recheck resolves delivery');
+  t.equal(await hosted('push'), 0, 'a visible receipt resolves immediately');
+
+  git(root, ['commit', '--allow-empty', '-m', 'new exact subject, identical tree']);
+  git(root, ['push', 'origin', 'main']);
+  let waited = 0;
+  t.equal(await hosted('push', (ms) => {
+    waited += ms;
+  }), 1, 'an absent exact receipt expires despite an identical qualified tree');
+  t.equal(waited, 60000, 'wait is bounded by the delivery window');
+  const next = git(root, ['rev-parse', 'HEAD']);
+  git(remote, ['update-ref', CORPUS_REF_ROOT + next, next]);
+  t.equal(await hosted('push'), 1, 'a malformed remote ref fails immediately');
+  git(root, ['remote', 'remove', 'origin']);
+  t.equal(await hosted('push'), 1, 'an unavailable proof store fails immediately');
+  await t.rejects(checkHostedQualification('push', {source: RANGE_SOURCE.WORKTREE}, root),
+    /committed PR or push event base/u, 'a working-tree diff cannot qualify a push');
+});
+
+tap.test('an initial publication cannot inherit authority from a previous gate', (t) => {
+  const {root, parent, remote} = fixture();
+  t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
+  fs.writeFileSync(path.join(root, '.githooks', 'pre-push'), '#!/bin/sh\ncat >/dev/null\n' +
+    'test -z "${LAGRANGE_GATE_ALREADY_PROVED_SHA:-}${LAGRANGE_PUSH_SKIP_TESTS:-}" && ' +
+    'test -z "${LAGRANGE_PUSH_ON_RED:-}${LAGRANGE_GATE_RED_MAIN_CHECKED:-}" && exit 19\nexit 0');
+  git(root, ['commit', '-am', 'install rejecting initial gate']);
+  const head = git(root, ['rev-parse', 'HEAD']);
+  const before = git(remote, ['rev-parse', 'refs/heads/main']);
+  const stale = {LAGRANGE_GATE_ALREADY_PROVED_SHA: head, LAGRANGE_PUSH_SKIP_TESTS: '1',
+    LAGRANGE_PUSH_ON_RED: '1', LAGRANGE_GATE_RED_MAIN_CHECKED: '1'};
+  const previous = {...process.env};
+  try {
+    Object.assign(process.env, stale);
+    t.throws(() => publishExactHead(root, {}, {queryCi: false}), /pre-push failed/u,
+      'the rejecting initial gate runs even when all prior approvals are exported');
+    t.equal(git(remote, ['rev-parse', 'refs/heads/main']), before,
+      'the failed candidate stays unpublished');
+  } finally {
+    for (const key of Object.keys(stale)) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+  t.end();
+});
+
+function foundationalFixture(t) {
+  const {root, parent, remote} = fixture();
+  t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
+  fs.mkdirSync(path.join(root, 'test'));
+  fs.mkdirSync(path.join(root, 'src', 'raft'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'src', 'raft', 'fixture.js'), 'export const epoch = 1;\n');
+  for (const file of [REPORT_FILE_A, REPORT_FILE_B]) fs.writeFileSync(path.join(root, file), '');
+  fs.writeFileSync(path.join(root, '.gitignore'), 'test-output/\ndata/\n');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({scripts: {
+    'test:all': 'node scripts/run-classified-test-files.js --primary unit',
+  }}));
+  git(root, ['add', '.']);
+  git(root, ['commit', '-m', 'qualify the complete fixture corpus']);
+  const before = git(remote, ['rev-parse', 'refs/heads/main']);
+  const sha = git(root, ['rev-parse', 'HEAD']);
+  const tree = git(root, ['rev-parse', 'HEAD^{tree}']);
+  const plan = {kind: 'WIDENED', changedPaths: git(root, ['diff', '--name-only', before, sha]).split('\n')};
+  const decision = decidePushProof({plan, rangeSource: RANGE_SOURCE.PUBLICATION, env: {}});
+  const run = (control) => (command, args, options) => {
+    if (args[0] === 'scripts/proof-authority.js') {
+      return spawnSync(command, [PROOF_AUTHORITY, ...args.slice(1)], options);
+    }
+    if (args[0] !== '.githooks/pre-push') return spawnSync(command, args, options);
+    const checkout = options.cwd;
+    return {status: runDecision(plan, decision, {head: () => sha, checkoutRoot: checkout,
+      reportRoot: checkout, runDuplication: () => 0,
+      record: (head) => recordCorpusProof(head, {git: (argv) =>
+        spawnSync('git', argv, {cwd: checkout, encoding: 'utf8'})}),
+      runFull: ({env}) => {
+        const [section] = validExecutionReport({sha, tree}).runs;
+        const sections = env.LAGRANGE_EXECUTION_REPORT;
+        appendExecutionSection(sections, {kind: SECTION_KIND.START, runId: section.runId,
+          planned: section.planned, argv: section.argv, checkout: section.checkout});
+        if (control !== 'truncated') {
+          if (control === 'retry') {
+            section.results[0] = fileResultRecord(
+              {file: REPORT_FILE_A, ok: false, assertions: 1, reasons: ['failed assertion']},
+              {file: REPORT_FILE_A, ok: true, assertions: 2});
+          }
+          appendExecutionSection(sections, {kind: SECTION_KIND.END, runId: section.runId,
+            results: section.results, exitStatus: 0});
+        }
+        return 0;
+      },
+    })};
+  };
+  return {root, remote, sha, before, run};
+}
+
+tap.test('a foundational push validates its report before the remote main ref changes', (t) => {
+  const {root, remote, sha, before, run} = foundationalFixture(t);
+  for (const control of ['truncated', 'retry']) {
+    t.throws(() => publishExactHead(root, {}, {run: run(control), queryCi: false}),
+      /pre-push failed/u, control);
+    t.equal(git(remote, ['rev-parse', 'refs/heads/main']), before, 'main retains its predecessor');
+    t.equal(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), '', 'no receipt was minted');
+  }
+  publishExactHead(root, {}, {run: run('complete'), queryCi: false});
+  t.equal(git(remote, ['rev-parse', 'refs/heads/main']), sha);
+  t.match(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), sha, 'exact receipt delivered after push');
+  t.end();
+});
+
+tap.test('a second main advance preserves only the receipt of the proven main head', (t) => {
+  const {root, remote, sha, before, run} = foundationalFixture(t);
+  const publish = () => publishExactHead(root, {}, {run: run('complete'), queryCi: false});
+  const rejection = path.join(remote, 'hooks', 'pre-receive');
+  fs.writeFileSync(rejection, '#!/bin/sh\nexit 1\n', {mode: 0o755});
+  t.throws(publish, /failed/u, 'the remote rejects the main push');
+  t.equal(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), '', 'no receipt for a refused push');
+  fs.unlinkSync(rejection);
+  const after = path.join(remote, 'hooks', 'post-receive');
+  const onMain = '#!/bin/sh\nread -r old new ref\n[ "$ref" = refs/heads/main ] || exit 0\n';
+  fs.writeFileSync(after, onMain + 'git update-ref "$ref" "$old" "$new"\n', {mode: 0o755});
+  t.throws(publish, /remote verification failed/u, 'the candidate left main before observation');
+  t.equal(git(remote, ['rev-parse', 'refs/heads/main']), before);
+  t.equal(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), '', 'no receipt for a removed head');
+
+  fs.writeFileSync(after, onMain +
+    'next=$(git commit-tree "$new^{tree}" -p "$new" -m successor) || exit 1\n' +
+    'git update-ref "$ref" "$next" "$new"\n');
+  t.throws(publish, /remote verification failed/u, 'the candidate is no longer the current tip');
+  t.equal(git(remote, ['rev-parse', 'refs/heads/main^']), sha, 'the pushed SHA is on main');
+  t.equal(git(remote, ['for-each-ref', '--format=%(refname)', CORPUS_REF_ROOT]),
+    CORPUS_REF_ROOT + sha, 'only the qualified main ancestor received a receipt');
   t.end();
 });
 
@@ -413,7 +568,7 @@ function mergedFixture() {
     wholeCorpus: () => ['a.test.js', 'b.test.js'],
     spawnProcess: (command, args) => {
       spawned.push(args.slice(1));
-      return {pid: 777, unref: () => {}};
+      return {pid: process.pid, unref: () => {}};
     },
   });
   const receiptRef = (sha) => git(fixed.remote,
@@ -456,8 +611,8 @@ tap.test('a GitHub-merged head with no receipt gets one from the post-merge arm'
     'a green exit without an execution report mints no receipt');
   const silentRecord = JSON.parse(fs.readFileSync(
     path.join(merged.stateDir, `${merged.merged}.json`), 'utf8'));
-  t.equal(silentRecord.state, 'red',
-    'a refused proof receipt is recorded red, never green');
+  t.equal(silentRecord.state, 'unrecorded',
+    'an incomplete execution report leaves proof unrecorded');
   t.equal(silentRecord.reason, 'proof-receipt-not-recorded');
   t.match(silentRecord.receipt, /execution-report-planned-file-not-executed/u,
     'and the refusal is named in the local corpus record');
@@ -465,7 +620,9 @@ tap.test('a GitHub-merged head with no receipt gets one from the post-merge arm'
   // clean checkout, every planned file green with assertions - is evidence.
   const tree = git(merged.root, ['rev-parse', `${merged.merged}^{tree}`]);
   fs.writeFileSync(path.join(merged.stateDir, `${merged.merged}.json`), JSON.stringify(
-    {sha: merged.merged, state: 'running', pid: 1, files: 2, startedAt: 1}));
+    {sha: merged.merged, state: 'running', pid: process.pid,
+      worker: {executable: process.execPath, script: path.resolve('scripts/publish-head.js')},
+      files: 2, startedAt: 1}));
   const status = runLocalCorpus(merged.root, merged.merged, {
     stateDir: merged.stateDir,
     run: (command, args, options) => {
@@ -564,9 +721,11 @@ tap.test('the post-merge arm runs one local corpus at a time', (t) => {
     write: () => {},
     wholeCorpus: () => ['a.test.js'],
     spawnProcess: () => {
-      const child = spawn(process.execPath,
-        ['-e', 'setTimeout(() => {}, 60000)', '--', '--local-corpus'],
-        {detached: true, stdio: 'ignore'});
+      const hold = encodeURIComponent('await new Promise(r=>setTimeout(r,60000))');
+      const command = [path.resolve('scripts/publish-head.js'), '--local-corpus', sha];
+      const child = spawn(process.execPath, command,
+        {detached: true, stdio: 'ignore', env: {...process.env,
+          NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --import=data:text/javascript,${hold}`}});
       children.push(child);
       return child;
     },

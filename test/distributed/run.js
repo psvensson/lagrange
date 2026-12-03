@@ -1121,10 +1121,8 @@ async function main() {
     }
     const config = await parseConfig(args.config);
     const outputDir = config.outputDir || deriveRunOutputDir(args.output);
-    let runConfig = {
-      ...config,
-      outputDir,
-    };
+    const buildContext = config.docker.buildContext;
+    let runConfig = {...config, outputDir};
     if (isLocalDockerConfig(runConfig)) {
       runConfig = await applyScenarioArtifactBind(runConfig);
     }
@@ -1137,7 +1135,7 @@ async function main() {
         process.stdout.write(FAST_LOCAL_LOG_PREFIX);
       }
     } else {
-      runConfig = await applySourceFingerprintConfig(runConfig);
+      runConfig = await applySourceFingerprintConfig(runConfig, buildContext);
     }
     const gcpResult = await provisionGcpDockerHosts(runConfig, args.verbose);
     runConfig = gcpResult.runConfig;
@@ -1200,7 +1198,7 @@ async function main() {
     // A certification run observes the checkout and the build context the
     // images are built from BEFORE the build (certification-image-identity).
     const certification = args.certify === null ? null :
-      await prepareCertificationBuild({dockerfile: runConfig.dockerfile,
+      await prepareCertificationBuild({cwd: buildContext, dockerfile: runConfig.dockerfile,
         requestedSha: args.certify,
         srcFingerprint: runConfig?.docker?.srcFingerprint ?? null});
 
@@ -1298,7 +1296,7 @@ async function main() {
 
     runPhaseTiming.setupEndMs = Date.now();
     if (certification !== null) {
-      await completeCertificationBuild(certification, imageResult);
+      await completeCertificationBuild(certification, imageResult, {cwd: buildContext});
     }
     const {report, hasFailures, hasRefusals, hasUncertified} =
       await runScenarios(runConfig, scenarios, {

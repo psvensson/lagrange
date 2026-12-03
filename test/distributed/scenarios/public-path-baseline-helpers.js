@@ -58,6 +58,32 @@ const MIN_PARTITION_COUNT = 2;
 const MIN_DISTINCT_PARTITION_HOSTS = 2;
 const MIN_LOCAL_READ_NODES = 2;
 const MIN_PARITY_ACCOUNTS = 2;
+const MEASURED_FAILURE = Object.freeze({PARITY: 'public_path_oracle_mismatch',
+  FIDELITY: 'public_path_native_runtime_observed'});
+
+function measuredFailure(message, classification, partialResult) {
+  return Object.assign(new Error(message), {classification, diagnostics: {partialResult}});
+}
+
+function positiveCount(value) {
+  return Number.isSafeInteger(value) && value > ZERO;
+}
+
+// Only two assertions carry measured counterevidence. Missing rows, absent
+// metrics, transport errors and a vacuous parity oracle do not enter here.
+function observedPublicPathFailure(entry) {
+  const measured = entry.details?.diagnostics?.partialResult;
+  if (entry.classification === MEASURED_FAILURE.FIDELITY) {
+    return measured?.fidelity?.runtimeKind === FORBIDDEN_RUNTIME_KIND;
+  }
+  const parity = measured?.parity;
+  if (entry.classification !== MEASURED_FAILURE.PARITY || parity?.oracle !== PARITY_ORACLE_KIND) {
+    return false;
+  }
+  const counts = [parity.mismatches, parity.seededRows, parity.accounts, parity.invocations];
+  return counts.every(positiveCount) && parity.accounts >= MIN_PARITY_ACCOUNTS &&
+    parity.invocations >= parity.accounts;
+}
 
 const SQLITE_METRIC_TAG = 'metrics.partition.sqlite';
 const SQLITE_SELECT_OPERATION = 'SELECT';
@@ -171,9 +197,10 @@ function assertWasmFidelity({manifest, buildDigest, runtimeKindRows}) {
     runtimeKindRows.map((row) => row?.runtime_kind),
   )];
   if (runtimeKinds.includes(FORBIDDEN_RUNTIME_KIND)) {
-    throw new Error(
+    throw measuredFailure(
       'public-path fidelity violated: service_definitions reports ' +
-      FORBIDDEN_RUNTIME_KIND,
+      FORBIDDEN_RUNTIME_KIND, MEASURED_FAILURE.FIDELITY,
+      {fidelity: {runtimeKind: FORBIDDEN_RUNTIME_KIND}},
     );
   }
   if (runtimeKinds.length !== ONE ||
@@ -309,9 +336,11 @@ function assertParity({responses, rows, partitionCount}) {
     );
   }
   if (mismatches.length > ZERO) {
-    throw new Error(
+    throw measuredFailure(
       `parity violated (${mismatches.length} mismatch(es)): ` +
-      mismatches.join('; '),
+      mismatches.join('; '), MEASURED_FAILURE.PARITY, {parity: {oracle: PARITY_ORACLE_KIND,
+        invocations: responses.length, mismatches: mismatches.length,
+        accounts: queriedAccounts.size, seededRows: rows.length}},
     );
   }
   return {
@@ -565,5 +594,6 @@ export {
   computeLatencySummary,
   expectedAccountSummary,
   generateDatasetRows,
+  observedPublicPathFailure,
   summarizeInvokerTelemetry,
 };

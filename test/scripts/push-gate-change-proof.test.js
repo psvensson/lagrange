@@ -12,7 +12,6 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {
-  FULL_CORPUS_SHARE,
   FULL_CORPUS_TRIGGER_RULES,
   PROOF_MODE,
   PUSH_FULL_CORPUS_ENV,
@@ -44,18 +43,20 @@ import {
 
 const UTF8 = 'utf8';
 const CORPUS_SIZE = 2000;
-const SPINE_COUNT = 29;
+const PROVED_SHA = 'c'.repeat(40);
+const SPINE_COUNT = 32;
 const CHANGE_PROOF_SCRIPT = 'scripts/checks/push-gate-change-proof.js';
 const POSTPUSH_MANIFEST =
   'test/manifests/project-hardening-proof-postpush-manifest.json';
 const PRE_PUSH_HOOK = '.githooks/pre-push';
-const ORDINARY_SOURCE = 'src/raft/log.js';
+const ORDINARY_SOURCE = 'src/cli/admin-cli-render-methods.js';
 const ENV_UNSET = Object.freeze({});
 // One real file per trigger rule, so a rule can never match nothing.
 const TRIGGERING_FILES = Object.freeze([
   'test/shards/safety-spine.json',
   'test/shards/impact-contracts.json',
   'test/manifests/project-hardening-proof-postpush-manifest.json',
+  'test/manifests/project-hardening-proof-release-tail-manifest.json',
   'scripts/run-test-files.js',
   'scripts/run-classified-test-files.js',
   'scripts/lab/probe.js',
@@ -74,9 +75,25 @@ const TRIGGERING_FILES = Object.freeze([
   'scripts/checks/impact-proof-cone-constants.js',
   'scripts/checks/test-timeout-declarations.js',
   'scripts/generate-test-subsystem-classes.js',
+  'scripts/generate-integration-metadata.js',
   'scripts/run-project-hardening-acceptance.js',
   'scripts/checks/acceptance-proof-manifest-runner.js',
   '.githooks/pre-push',
+  'scripts/proof-authority.js',
+  'scripts/publish-head.js',
+  'scripts/run-release-proof.js',
+  'scripts/release-proof-identity.js',
+  'scripts/action-authority.js',
+  'scripts/checks/push-gate-corpus-worktree.js',
+  'scripts/checks/local-corpus-observation.js',
+  'scripts/solve/evidence-store.js',
+  'scripts/nightly-lab-admission.js',
+  'scripts/solve/nightly-admission-status.js',
+  'scripts/lab/systemd/lagrange-nightly-admission.timer',
+  'scripts/check-duplication.js',
+  'scripts/metric-report-constants.js',
+  '.github/workflows/ci.yml',
+  'src/raft/raft-rs-binding-owner.js',
   '.taprc',
 ]);
 // Generated state travels with ordinary changes: the seal with every JS edit,
@@ -119,7 +136,7 @@ function planOf(overrides = {}) {
 function decide(overrides = {}, env = ENV_UNSET,
   rangeSource = RANGE_SOURCE.ENVIRONMENT) {
   return decidePushProof({
-    plan: planOf(overrides), corpusSize: CORPUS_SIZE, rangeSource, env,
+    plan: planOf(overrides), rangeSource, env,
   });
 }
 
@@ -135,14 +152,18 @@ test('the operator can ask for the whole corpus', () => {
   assert.match(decision.reasons[0], new RegExp(PUSH_FULL_CORPUS_ENV));
 });
 
-test('a refused selection runs the whole corpus, never nothing', () => {
-  const decision = decide({
-    kind: SELECTION_REFUSED, refusalCode: REFUSAL_UNKNOWN_SCOPE,
-    refusals: ['SAFE TEST SCOPE UNKNOWN'], selectedCount: 0,
-  });
-  assert.equal(decision.mode, PROOF_MODE.FULL_CORPUS);
-  assert.deepEqual(decision.reasons,
-    [`selection refused: ${REFUSAL_UNKNOWN_SCOPE}`]);
+test('unknown impact refuses integration even when an operator requests the corpus', () => {
+  const change = {kind: SELECTION_REFUSED, refusalCode: REFUSAL_UNKNOWN_SCOPE,
+    refusals: ['SAFE TEST SCOPE UNKNOWN'], selectedCount: 0};
+  for (const env of [{}, {[PUSH_FULL_CORPUS_ENV]: '1'}]) {
+    const decision = decide(change, env);
+    assert.equal(decision.mode, PROOF_MODE.REFUSED);
+    assert.ok(decision.reasons.includes(`selection refused: ${REFUSAL_UNKNOWN_SCOPE}`));
+    const forbidden = () => assert.fail('refused scope cannot execute or publish');
+    const status = runDecision(planOf(change), decision, {head: () => PROVED_SHA,
+      runFull: forbidden, runDuplication: forbidden, runCone: forbidden, writeScope: forbidden});
+    assert.equal(status, 1);
+  }
 });
 
 test('a change to the selection machinery, runner, curated state or hook runs the whole corpus', () => {
@@ -164,15 +185,85 @@ test('a change to the selection machinery, runner, curated state or hook runs th
   }
 });
 
-test('a cone above half the corpus runs the whole corpus', () => {
-  const limit = CORPUS_SIZE * FULL_CORPUS_SHARE;
-  const large = planOf().tests.slice(0, 1);
-  while (large.length <= limit) large.push({path: `t${large.length}`, reasons: ['r']});
-  const decision = decide({tests: large, selectedCount: large.length - SPINE_COUNT});
-  assert.equal(decision.mode, PROOF_MODE.FULL_CORPUS);
-  assert.match(decision.reasons[0], /cone is 1001 of 2000/u);
-  assert.equal(decide({tests: large.slice(0, limit)}).mode,
-    PROOF_MODE.CHANGE_PROOF, 'exactly half is still a saving');
+test('new nightly proof and placement owners require the full corpus', () => {
+  for (const owner of [
+    'scripts/lab/placement-execution-report-relay.js',
+    'scripts/nightly-lab-admission.js',
+    'scripts/nightly-lab-observation.js',
+    'scripts/lab/nightly-worker-config.js',
+    'scripts/lab/nightly-execution.js',
+    'scripts/lab/nightly-guest.js',
+    'scripts/lab/nightly-source.js',
+    'scripts/lab/nightly-thermal.js',
+    'scripts/lab/nightly-worker.js',
+    'scripts/checks/nightly-static-models.js',
+    'scripts/checks/nightly-verifier-modules.js',
+    'scripts/checks/nightly-physical.js',
+    'src/utils/certification-evidence-record.js',
+    'test/distributed/scenarios/public-path-baseline-helpers.js',
+    'test/distributed/harness/scenario-certification.js',
+    'test/distributed/run-runtime-helpers.js',
+    'scripts/solve/nightly-admission-status.js',
+    'scripts/solve/nightly-evidence.js',
+    'scripts/solve/nightly-corpus-proof.js',
+    'scripts/lab/systemd/lagrange-nightly-observe@.service',
+    'scripts/lab/systemd/lagrange-nightly-dispatch.service',
+    'scripts/lab/systemd/lagrange-nightly-admission.timer',
+    'scripts/lab/systemd/lagrange-nightly-evidence@.service',
+    'scripts/lab/systemd/lagrange-nightly-proof@.service',
+    'scripts/lab/systemd/lagrange-nightly-report@.service',
+  ]) {
+    assert.equal(decide({changedPaths: [owner]}).mode, PROOF_MODE.FULL_CORPUS);
+  }
+});
+
+test('a complete known plan runs in full even when it covers most of the corpus', () => {
+  const tests = Array.from({length: CORPUS_SIZE - 1}, (_, index) =>
+    ({path: `test/x/${index}.test.js`, reasons: ['subsystem']}));
+  const plan = planOf({tests, selectedCount: tests.length - SPINE_COUNT});
+  const decision = decidePushProof({plan, rangeSource: RANGE_SOURCE.PUBLICATION, env: {}});
+  assert.deepEqual(decision, {mode: PROOF_MODE.CHANGE_PROOF, reasons: []});
+  const reportRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'broad-plan-'));
+  try {
+    const status = runDecision(plan, decision, {
+      reportRoot,
+      runDuplication: () => assert.fail('known source changes defer duplication'),
+      runFull: () => assert.fail('known breadth alone must never start the full corpus'),
+      runCone: (files) => {
+        assert.deepEqual(files, tests.map((entry) => entry.path));
+        return 0;
+      },
+      record: () => assert.fail('integration does not record corpus qualification'),
+      writeScope: (scope) => assert.equal(scope.fullCorpus, false),
+    });
+    assert.equal(status, 0);
+  } finally {
+    fs.rmSync(reportRoot, {recursive: true, force: true});
+  }
+});
+
+test('changes to the duplication contract retain a blocking whole-tree scan', () => {
+  for (const change of [
+    {changedPaths: ['scripts/check-duplication.js']},
+    {changedPaths: ['scripts/metric-report-provenance.js']},
+    {changedPaths: ['package.json']},
+    {changedPaths: ['package-lock.json']},
+  ]) {
+    const plan = planOf(change);
+    const decision = decidePushProof({plan, rangeSource: RANGE_SOURCE.PUBLICATION, env: {}});
+    let scans = 0;
+    const status = runDecision(plan, decision, {
+      runDuplication: () => {
+        scans += 1;
+        return 7;
+      },
+      runCone: () => assert.fail('a failed duplication scan stops the gate'),
+      runFull: () => assert.fail('a failed duplication scan stops the gate'),
+      writeScope: () => assert.fail('a failed scan proves no qualification'),
+    });
+    assert.equal(scans, 1);
+    assert.equal(status, 7);
+  }
 });
 
 test('a proof range that is only the working tree runs the whole corpus', () => {
@@ -197,7 +288,7 @@ test('the gate is wired to the decision', () => {
   const hook = fs.readFileSync(PRE_PUSH_HOOK, UTF8);
   assert.match(hook, /export LAGRANGE_CHECK_BASE="\$\{MAIN_REMOTE_SHA\}"/u,
     'the hook feeds the remote sha of main as the proof base');
-  assert.match(hook, /push-gate-corpus-worktree\.js --in-place/u,
+  assert.match(hook, /push-gate-corpus-worktree\.js --integration-prerequisites/u,
     'inside the exact-HEAD worktree the ratchets run in place');
   assert.match(hook, /test:gate:postpush/u);
 });
@@ -478,14 +569,10 @@ function realDecision(...files) {
   return {
     plan,
     decision: decidePushProof({
-      plan, corpusSize: corpusSizeNow(), rangeSource: RANGE_SOURCE.ENVIRONMENT,
+      plan, rangeSource: RANGE_SOURCE.ENVIRONMENT,
       env: ENV_UNSET,
     }),
   };
-}
-
-function corpusSizeNow() {
-  return Object.keys(subsystemManifest().classes).length;
 }
 
 // The proof path's file reads, traced at run time: a fresh process wraps fs
@@ -533,7 +620,7 @@ for (const file of input.files) {
   trace[file] = {content: [], listing: []};
   const plan = buildExecutionPlan(
     {changedPaths: [file], packageFields: [], lockfileGraphChanged: false});
-  const decision = decidePushProof({plan, corpusSize: input.corpusSize,
+  const decision = decidePushProof({plan,
     rangeSource: input.rangeSource, env: {}});
   results.push({file, decision, cone: plan.tests.map((entry) => entry.path)});
 }
@@ -546,7 +633,7 @@ function exemptSelections() {
   const result = spawnSync(process.execPath,
     ['--input-type=module', '-e', TRACE_SCRIPT, JSON.stringify({
       files: EXEMPT_FILES, selector: 'scripts/select-change-tests.js',
-      proof: CHANGE_PROOF_SCRIPT, corpusSize: corpusSizeNow(),
+      proof: CHANGE_PROOF_SCRIPT,
       rangeSource: RANGE_SOURCE.ENVIRONMENT, loadPhase: TRACE_LOAD_PHASE,
       contentCalls: TRACE_CONTENT_CALLS, listingCalls: TRACE_LISTING_CALLS,
     })], {encoding: UTF8, maxBuffer: 64 * 1024 * 1024});
@@ -660,9 +747,7 @@ test('an exemption holds only while a test observes the file by name', () => {
 // A green whole-corpus run is a durable fact about that commit: the gate
 // records it so the post-push canary can skip a corpus already proved for the
 // same sha (before this, a gate that refused early cost a 74-minute re-proof).
-// The authority is spawned, never imported, so the gate's import closure keeps
-// tripping its own triggers.
-const PROVED_SHA = 'c'.repeat(40);
+// The same authority checks the report before the push and records it after the push.
 const STATUS_ARGUMENTS = Object.freeze(['status', '--porcelain']);
 const ANCESTOR_ARGUMENTS = Object.freeze(['merge-base', '--is-ancestor']);
 // A tree that IS the commit: HEAD equals the sha, nothing modified. The spy
@@ -755,8 +840,8 @@ test('only a tree that is the commit may mint its receipt', () => {
 
 // The seam the whole reuse rests on: a cone proof proves no corpus, so it must
 // never mint a corpus receipt, and neither may a red full-corpus run.
-test('only a green whole-corpus run records, never a cone and never a red run', () => {
-  const plan = {tests: [{path: 'test/a.test.js'}]};
+test('an empty full-corpus run cannot publish a scope or ask for a receipt', () => {
+  const plan = {changedPaths: [ORDINARY_SOURCE], tests: [{path: 'test/a.test.js'}]};
   const recordedFor = [];
   const scopes = [];
   // The scope writer is injected: this file is in the safety spine, so a
@@ -772,6 +857,7 @@ test('only a green whole-corpus run records, never a cone and never a red run', 
     record: (sha) => recordedFor.push([mode, sha]),
     runCone: () => status,
     runFull: () => status,
+    runDuplication: () => 0,
     writeScope: (scope) => scopes.push(scope),
     reportRoot,
   });
@@ -786,16 +872,14 @@ test('only a green whole-corpus run records, never a cone and never a red run', 
   assert.deepEqual(recordedFor, [], 'a red corpus records nothing');
 
   assert.equal(runDecision(plan, {mode: PROOF_MODE.FULL_CORPUS},
-    runners('full-green', 0)), 0);
-  assert.deepEqual(recordedFor, [['full-green', PROVED_SHA]],
-    'the green whole-corpus run records exactly one receipt, for its own head');
+    runners('no-sections', 0)), 1);
+  assert.deepEqual(recordedFor, [], 'a zero exit without execution proves no corpus');
 
   // Only passing runs record proof scope, and to the injected writer only:
   // a failed full-corpus run must never claim fullCorpus: true in proof-scope.json.
   assert.deepEqual(scopes.map((scope) => scope.fullCorpus),
-    [false, true]);
-  assert.deepEqual(scopes.map((scope) => scope.head),
-    [PROVED_SHA, PROVED_SHA]);
+    [false]);
+  assert.deepEqual(scopes.map((scope) => scope.head), [PROVED_SHA]);
   const scopeAfter = fs.existsSync(realScopeFile) ?
     fs.readFileSync(realScopeFile, UTF8) : null;
   assert.equal(scopeAfter, scopeBefore,
@@ -893,10 +977,11 @@ test('push-gate never skips owed tests from common-dir land-proof and writes pro
     fs.readFileSync(realScopeFile, UTF8) : null;
   fs.mkdirSync(path.dirname(scopeFile), {recursive: true});
   fs.writeFileSync(scopeFile, JSON.stringify({sha: base, fullCorpus: true}));
-  const plan = {kind: 'SELECTED', tests: [{path: 'test/a.test.js'}]};
+  const plan = {kind: 'SELECTED', changedPaths: [ORDINARY_SOURCE], tests: [{path: 'test/a.test.js'}]};
   const failedStatus = runDecision(plan, {mode: PROOF_MODE.FULL_CORPUS}, {
     head: () => PROVED_SHA,
     runFull: () => 3,
+    runDuplication: () => 0,
     record: () => {
       throw new Error('failed run must never record');
     },

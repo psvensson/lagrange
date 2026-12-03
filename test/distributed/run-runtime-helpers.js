@@ -7,7 +7,7 @@ import {
   evaluateScenarioTopologyRequirement,
 } from './harness/scenario-host-topology.js';
 import {
-  captureCertificationNodes,
+  captureCertificationPlacement,
   certifyScenarioRun,
   certifyUnstartedScenario,
   runCertificationStage,
@@ -715,9 +715,8 @@ function createDistributedRunRuntimeBundle(deps = {}) {
         let playbackWarning = null;
         let trace = null;
         let captureCompletenessByNodeId = null;
-        const certificationNodes = certification !== null && cluster ?
-          captureCertificationNodes(cluster) :
-          [];
+        const placement = certification !== null && !certificationStage ?
+          await captureCertificationPlacement(cluster) : certificationStage;
         if (cluster) {
           try {
             await cluster.stop();
@@ -846,7 +845,7 @@ function createDistributedRunRuntimeBundle(deps = {}) {
         // Decided last, on the final outcome, after teardown made the full
         // node logs final.
         scenarioResult.certification = await certifyScenarioRun({
-          certification, cluster, config, nodes: certificationNodes,
+          certification, cluster, config, placement,
           scenarioName: scenario.name, scenarioResult,
           stage: certificationStage,
           topology: topology.certificationTopology,
@@ -855,7 +854,7 @@ function createDistributedRunRuntimeBundle(deps = {}) {
           scenarioResult.certification.certified !== true);
         report.addResult(scenario.name, scenarioResult);
         await archiveCertification(scenario.name, startedAt,
-          {cluster, nodes: certificationNodes});
+          {cluster, nodes: placement?.nodes});
       }
     }
 

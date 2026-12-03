@@ -131,19 +131,16 @@ async function ensureJar() {
   await download(JAR_URL, JAR_PATH);
 }
 
+export function tlcArguments(config, jar, metadir) {
+  return [JAVA_MAXIMUM_HEAP_FLAG, '-cp', jar, 'tlc2.TLC', '-deadlock', '-metadir', metadir,
+    '-config', config.cfg, config.module];
+}
+
 function runTlc(config) {
   const metadir = path.join(META_ROOT, config.id || config.mode);
   fs.mkdirSync(metadir, {recursive: true});
   return new Promise((resolve, reject) => {
-    const child = spawn('java', [
-      JAVA_MAXIMUM_HEAP_FLAG,
-      '-cp', JAR_PATH,
-      'tlc2.TLC',
-      '-deadlock',
-      '-metadir', metadir,
-      '-config', config.cfg,
-      config.module,
-    ], {stdio: TLC_STREAM_MODES});
+    const child = spawn('java', tlcArguments(config, JAR_PATH, metadir), {stdio: TLC_STREAM_MODES});
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding(UTF_EIGHT_ENCODING);

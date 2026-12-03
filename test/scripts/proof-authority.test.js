@@ -15,6 +15,8 @@ import {
   resolveProof,
 } from '../../scripts/proof-authority.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
+import {fetchNightlySource} from '../../scripts/nightly-lab-admission.js';
+import {writeNightlyReceipt} from '../../scripts/solve/nightly-corpus-proof.js';
 import {checkoutExecutionReport} from './execution-report-fixture.js';
 
 function git(cwd, ...args) {
@@ -169,4 +171,38 @@ test('buildReceipt and recordProof populate non-empty producer attribution by de
   assert.equal(recorded.outcome, OUTCOME.PROVEN);
   assert.ok(recorded.receipt.producer.kind && recorded.receipt.producer.kind.length > 0);
   assert.ok(recorded.receipt.producer.id && recorded.receipt.producer.id.length > 0);
+});
+
+test('nightly recorder validates the exact corpus before pushing from its private bare clone', (t) => {
+  const {root, source, remote, sha} = fixture();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const params = {sha, date: '2026-12-03', report: checkoutExecutionReport(source)};
+  git(source, 'commit', '--quiet', '--allow-empty', '-m', 'main advances after admission');
+  git(source, 'push', '--quiet', remote, 'HEAD:main');
+  const mirror = path.join(root, 'mirror.git');
+  git(root, 'init', '--template=', '--bare', '--quiet', mirror);
+  fs.chmodSync(mirror, 0o750);
+  const localTransport = {mirror, remote, env: {PATH: '/usr/bin:/bin', HOME: '/nonexistent',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file'}};
+  fetchNightlySource(sha, localTransport);
+  assert.equal(git(mirror, 'rev-parse', 'refs/lagrange-nightly/frozen'), sha);
+  assert.throws(() => fetchNightlySource('a'.repeat(40), localTransport), /fetch-incomplete/u);
+  assert.throws(() => fetchNightlySource(sha, {...localTransport, deadline: 0}), /window-closed/u);
+  assert.equal(git(mirror, 'rev-parse', 'refs/lagrange-nightly/frozen'), sha);
+  const facade = path.join(root, 'reader-view');
+  fs.mkdirSync(facade, {mode: 0o750});
+  fs.cpSync(path.join(mirror, 'objects'), path.join(facade, 'objects'), {recursive: true});
+  const transport = {source: facade, sourceUid: process.getuid(), remote, credential: () => 'fixture'};
+  const ref = proofRef(PROOF.CORPUS_FULL, sha);
+  const malformed = structuredClone(params);
+  malformed.report.candidate.sha = 'b'.repeat(40);
+  assert.throws(() => writeNightlyReceipt(malformed, transport), {name: 'ProofRecordRefused'});
+  assert.equal(git(source, 'ls-remote', '--refs', remote, ref), '');
+  const first = writeNightlyReceipt(params, transport);
+  assert.equal(first.outcome, OUTCOME.PROVEN);
+  assert.equal(first.reused, false);
+  assert.equal(writeNightlyReceipt(params, transport).objectSha, first.objectSha);
+  assert.equal(git(source, 'ls-remote', '--refs', remote, ref).split(/\s/u)[0], first.objectSha);
+  const release = resolveProof({proofId: PROOF.RELEASE_FULL, sha, cwd: source});
+  assert.equal(release.outcome, OUTCOME.UNPROVEN);
 });

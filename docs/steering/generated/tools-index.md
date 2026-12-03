@@ -154,6 +154,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ## generate
 
+- `generate:integration-metadata` — `node scripts/generate-integration-metadata.js`
 - `generate:source-owner-index` — Regenerate the INDEX.md in every src directory (file summaries and importer counts from the sealed import graph).
 
 ## guard
@@ -306,4 +307,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-207 scripts indexed; 38 have a curated description, 169 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+208 scripts indexed; 38 have a curated description, 170 fall back to their raw command. Improve coverage in the two sources named in the header comment.
