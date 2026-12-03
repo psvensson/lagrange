@@ -891,7 +891,7 @@ function createReleaseRouteObserver(router, {gate, leader, statuses, settled,
   };
 }
 
-function assertHeldEdge({gate, route, group, leader, settled, edge}) {
+async function assertHeldEdge({gate, route, group, leader, settled, edge}) {
   const routeFacts = route.facts();
   assert.deepEqual(routeFacts.errors, [], 'route observation has no error');
   assert.equal(routeFacts.dropped, 0,
@@ -934,6 +934,18 @@ function assertHeldEdge({gate, route, group, leader, settled, edge}) {
       carrier.first.msgType === RAFT_RS_MESSAGE_TYPE.HEARTBEAT);
   }
 
+  // 3-node Raft commits K on 2/3 quorum (leader + one follower), so the other
+  // follower's unheld APPEND(commit=settled.index) may still be flushing to
+  // SQLite when ENABLE answers. Wait for both followers to durably append K
+  // while the commit-advancing carriers stay held in the gate.
+  const followersAppended = await group.waitFor(() => {
+    const currentViews = allDurableViews(group);
+    return MEMBER_IDS.every((replicaId) =>
+      replicaId === leader.service.replicaId ||
+      currentViews.get(replicaId)?.last === k);
+  });
+  assert.equal(followersAppended, true,
+    'both followers durably append K while commit carriers stay held');
   const views = allDurableViews(group);
   for (const replicaId of MEMBER_IDS) {
     const view = views.get(replicaId);
@@ -1360,7 +1372,7 @@ test('the real participant release owner waits for every native voter origin ' +
     exitDiagnostic.phase = 'release-edge';
     const edge = await Promise.race([releaseSettled, route.entered]);
     exitDiagnostic.edgeKind = edge.kind;
-    const held = assertHeldEdge({gate, route, group, edge,
+    const held = await assertHeldEdge({gate, route, group, edge,
       leader: current.leader, settled});
     membershipReads.expectCurrent(held.k);
 

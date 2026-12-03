@@ -564,7 +564,9 @@ function isEligibleForReader(readinessService, reader, nodeId) {
 async function readAtSettledPlacement(owners, settledPoint, read) {
   const expected = [...settledPoint.publishedNodeIds].sort().join(',');
   const readinessService = owners.controlPlaneReadinessService;
-  const {eligibleNodeId, readers} = settledPoint;
+  const {eligibleNodeId, eligibleNodeIds, readers} = settledPoint;
+  const targetNodeIds = Array.isArray(eligibleNodeIds) && eligibleNodeIds.length > 0 ?
+    eligibleNodeIds : [eligibleNodeId];
   let value = null;
   const settled = await waitForCondition(async () => {
     if (!isPublishedMembershipSettled(owners.cache, expected)) {
@@ -573,11 +575,14 @@ async function readAtSettledPlacement(owners, settledPoint, read) {
     // The owner's asynchronous evaluation schedules the planning-snapshot
     // refresh (as waitForPlacementEligible drives it); each reader's own
     // synchronous read is then checked below.
-    await readinessService.getNodeReadiness(eligibleNodeId);
+    for (const nodeId of targetNodeIds) {
+      await readinessService.getNodeReadiness(nodeId);
+    }
     if (
       !isPublishedMembershipSettled(owners.cache, expected) ||
-      !readers.every((reader) =>
-        isEligibleForReader(readinessService, reader, eligibleNodeId))
+      !targetNodeIds.every((nodeId) =>
+        readers.every((reader) =>
+          isEligibleForReader(readinessService, reader, nodeId)))
     ) {
       return false;
     }

@@ -601,18 +601,19 @@ test(SUITE_NAME, {timeout: scaleByMachineFactor(SUITE_TIMEOUT_MS)}, async (t) =>
       const cdcService = owners.cdcIntegrationService;
       const now = Date.now();
 
-      // Additional node rows with live ready leases: the publication owner
-      // witnesses them READY and publishes them.
+      // Additional node rows with live ready leases (live for the whole
+      // subtest since synthetic peers run no heartbeat renewal loop): the
+      // publication owner witnesses them READY and publishes them.
       await cdcService.insertSystemTableRow(
         SYSTEM_TABLE_NAME.NODES,
         createNodeEntry('node-2', {
-          ready_lease_expires_at: now + TEST_TIMEOUTS.READY_LEASE_DURATION,
+          ready_lease_expires_at: now + TEST_TIMEOUTS.TEST_TIMEOUT,
         }),
       );
       await cdcService.insertSystemTableRow(
         SYSTEM_TABLE_NAME.NODES,
         createNodeEntry('node-3', {
-          ready_lease_expires_at: now + TEST_TIMEOUTS.READY_LEASE_DURATION,
+          ready_lease_expires_at: now + TEST_TIMEOUTS.TEST_TIMEOUT,
         }),
       );
       const publishedNodeIds = [seedNodeId, 'node-2', 'node-3'];
@@ -662,6 +663,7 @@ test(SUITE_NAME, {timeout: scaleByMachineFactor(SUITE_TIMEOUT_MS)}, async (t) =>
       const settled = await readAtSettledPlacement(owners, {
         publishedNodeIds,
         eligibleNodeId: seedNodeId,
+        eligibleNodeIds: publishedNodeIds,
         readers: [rebalancer1, rebalancer2],
       }, () => [rebalancer1.getAvailableNodes(), rebalancer2.getAvailableNodes()]);
       t.equal(settled.settled, true,
