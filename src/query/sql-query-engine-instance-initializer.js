@@ -141,6 +141,18 @@ function attachEngineIndexService(engine, options) {
   });
 }
 
+function wireDefaultManagedSplitWorkflow(engine, options) {
+  if (engine.managedSplitWorkflow || options.managedSplitWorkflowAutoWire === false) {
+    return;
+  }
+  engine.managedSplitWorkflow = new ManagedSplitWorkflow({
+    nodeId: engine.nodeId,
+    topologyAdapter: new ManagedSplitTopologyAdapter({
+      sqlQueryEngine: engine,
+    }),
+  });
+}
+
 function initializeSqlQueryEngineInstance(engine, options = {}) {
   engine.systemCache = options.systemCache || null;
   engine.messageRouter = options.messageRouter || null;
@@ -419,14 +431,7 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
       logger: engine.logger,
     });
   }
-  if (!engine.managedSplitWorkflow && options.managedSplitWorkflowAutoWire !== false) {
-    engine.managedSplitWorkflow = new ManagedSplitWorkflow({
-      nodeId: engine.nodeId,
-      topologyAdapter: new ManagedSplitTopologyAdapter({
-        sqlQueryEngine: engine,
-      }),
-    });
-  }
+  wireDefaultManagedSplitWorkflow(engine, options);
 
   const config = ConfigurationManager.getInstance();
   engine.queryTimeoutMs =

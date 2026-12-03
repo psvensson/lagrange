@@ -8,34 +8,21 @@ import {WORKFLOW_STEP} from '../constants/workflow.js';
 import {isServeEligibilityAnswerEligible} from '../control-plane/serve-eligibility-owner.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineStatementExecution} from './sql-query-engine-statement-execution.js';
-import {
-  createSQLQueryEngineProvisioningAdmissionMethods,
-} from './sql-query-engine-provisioning-admission-methods.js';
-import {
-  resolveQueryCancellationToken,
-  throwIfCancellationRequested,
-} from './query-cancellation.js';
+import {createSQLQueryEngineProvisioningAdmissionMethods} from
+  './sql-query-engine-provisioning-admission-methods.js';
+import {resolveQueryCancellationToken, throwIfCancellationRequested} from './query-cancellation.js';
 import {OPERATION_OWNER_TURN_POLICY} from '../rebalancer/operation-owner-turn-policy.js';
 import {genesisStamp} from '../raft/raft-committed-membership-stamp.js';
-import {
-  buildProvisioningCompletionSummary,
-} from './provisioning-completion-summary.js';
-import {shouldRetainDurableSchemaPlanningOperations} from
-  './durable-schema-planning-retention.js';
-import {buildSchemaProvisioningChildIntent} from
-  './schema-provisioning-child-intent.js';
+import {buildProvisioningCompletionSummary} from './provisioning-completion-summary.js';
+import {shouldRetainDurableSchemaPlanningOperations} from './durable-schema-planning-retention.js';
+import {buildSchemaProvisioningChildIntent} from './schema-provisioning-child-intent.js';
 import {PLACEMENT_RESULT_FIELD, RETAINED_PLACEMENT_ATTEMPT} from
   '../partition/partition-placement-admission-constants.js';
-import {
-  buildFoundingAdmissionStatement,
-} from '../rebalancer/replica-placement-owner-admission-statement.js';
-import {
-  PLACEMENT_OUTCOME,
-  PLACEMENT_REFUSAL,
-} from '../rebalancer/replica-placement-owner-constants.js';
-import {
-  classifyPlacementClass,
-} from '../rebalancer/replica-placement-owner-order.js';
+import {buildFoundingAdmissionStatement} from
+  '../rebalancer/replica-placement-owner-admission-statement.js';
+import {PLACEMENT_OUTCOME, PLACEMENT_REFUSAL} from
+  '../rebalancer/replica-placement-owner-constants.js';
+import {classifyPlacementClass} from '../rebalancer/replica-placement-owner-order.js';
 
 const PLACEMENT_FOUND_IDENTITY_REQUIRED = 'PLACEMENT_FOUND_IDENTITY_REQUIRED';
 const PLACEMENT_FOUND_IDENTITY_ERROR =
@@ -154,6 +141,31 @@ async function releaseAndDispatchProvisioningOperations(
     }
   }
   return metadataWaitReplicaIds;
+}
+
+function selectFoundingNodeCandidates(routableNodeIdSet, nodeIds, requiredNew, targetCount) {
+  return routableNodeIdSet.size === 0 ?
+    nodeIds.slice(0, requiredNew) :
+    [...new Set([...routableNodeIdSet, ...nodeIds])].slice(0, targetCount);
+}
+
+function canAttemptFoundingPlacementAdmission(
+  coordinator, routableNodeIdSet, context, admittedTargetNodeIds, requiredNewReplicaCount,
+) {
+  return coordinator?.placementAdmissionEnabled === true &&
+    (routableNodeIdSet.size === 0 || Boolean(context?.partitionWorkflowId)) &&
+    admittedTargetNodeIds.length > 0 && requiredNewReplicaCount > 0;
+}
+
+function countMaximumProvisionableReplicas(routableNodeIdSet, plannedOperations) {
+  const provisionableNodeIds = new Set(routableNodeIdSet);
+  let unattributedPlannedCount = 0;
+  for (const op of plannedOperations) {
+    const nodeId = op?.targetNodeId || op?.nodeId || null;
+    if (nodeId) provisionableNodeIds.add(nodeId);
+    else unattributedPlannedCount += 1;
+  }
+  return provisionableNodeIds.size + unattributedPlannedCount;
 }
 
 class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatementExecution {
@@ -410,34 +422,28 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
 
     let foundedProvisioned = false;
     let foundedDeferred = false;
-    if (this.rebalanceCoordinator?.placementAdmissionEnabled === true &&
-        (routableNodeIdSet.size === 0 || Boolean(context?.partitionWorkflowId)) &&
-        admittedTargetNodeIds.length > 0 &&
-        requiredNewReplicaCount > 0) {
-      const foundingCandidates = routableNodeIdSet.size === 0 ?
-        admittedTargetNodeIds.slice(0, requiredNewReplicaCount) :
-        [...routableNodeIdSet, ...admittedTargetNodeIds].slice(0, targetReplicaCount);
+    if (canAttemptFoundingPlacementAdmission(
+      this.rebalanceCoordinator, routableNodeIdSet, context,
+      admittedTargetNodeIds, requiredNewReplicaCount,
+    )) {
+      const foundingCandidates = selectFoundingNodeCandidates(
+        routableNodeIdSet, admittedTargetNodeIds, requiredNewReplicaCount, targetReplicaCount,
+      );
       const prepareFreshTargets = () => {
         throwIfCancellationRequested(cancellationToken);
         this.assertProvisioningAttemptBudget(timeoutBudget);
         if (!discoverTargets) return foundingCandidates;
         const fresh = this.requireFreshFoundingTargets({
-          partitionId,
-          jobId: context?.schemaJobId ?? null,
-          nodeIds: admittedTargetNodeIds,
-          requiredReplicaCount: requestedReplicaCount,
-          quorumReplicaCount,
+          partitionId, jobId: context?.schemaJobId ?? null, nodeIds: admittedTargetNodeIds,
+          requiredReplicaCount: requestedReplicaCount, quorumReplicaCount,
         });
         provisioningEpoch = fresh.epoch;
-        return routableNodeIdSet.size === 0 ?
-          fresh.nodeIds.slice(0, requiredNewReplicaCount) :
-          [...new Set([...routableNodeIdSet, ...fresh.nodeIds])].slice(0, targetReplicaCount);
+        return selectFoundingNodeCandidates(
+          routableNodeIdSet, fresh.nodeIds, requiredNewReplicaCount, targetReplicaCount,
+        );
       };
       const founded = await this.tryProvisionFoundingSetViaPlacementAdmission({
-        partitionId,
-        targetNodeIds: foundingCandidates,
-        context,
-        prepareFreshTargets,
+        partitionId, targetNodeIds: foundingCandidates, context, prepareFreshTargets,
       });
       foundedProvisioned = Boolean(founded.provisioned);
       foundedDeferred = founded.deferred === true;
@@ -548,15 +554,8 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       }
     }
 
-    const provisionableNodeIds = new Set(routableNodeIdSet);
-    let unattributedPlannedCount = 0;
-    for (const op of plannedOperations) {
-      const nodeId = op?.targetNodeId || op?.nodeId || null;
-      if (nodeId) provisionableNodeIds.add(nodeId);
-      else unattributedPlannedCount += 1;
-    }
     const maximumProvisionableReplicaCount =
-      provisionableNodeIds.size + unattributedPlannedCount;
+      countMaximumProvisionableReplicas(routableNodeIdSet, plannedOperations);
     if (maximumProvisionableReplicaCount < minimumRoutableReplicaCount) {
       const retryable = foundedDeferred || !hasExplicitMinimumRoutableReplicaCount;
       const retainDurableSchemaPlanningOperations =

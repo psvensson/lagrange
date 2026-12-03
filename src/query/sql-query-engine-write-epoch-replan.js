@@ -100,9 +100,7 @@ function isCancellationRequested(cancellationToken) {
   return cancellationToken.cancelled === true || cancellationToken.aborted === true;
 }
 
-function readSharedDeadlineBudget(opts, startedAtMs, nowFn) {
-  const parentBudget = isObjectRecord(opts.timeoutBudget) ? opts.timeoutBudget : null;
-  const parentRemaining = parentBudget ? getRemainingBudgetMs(parentBudget, {now: nowFn}) : null;
+function collectDeadlineCandidatesMs(opts, startedAtMs, parentRemaining) {
   const candidates = [];
   if (parentRemaining !== null) {
     candidates.push(parentRemaining);
@@ -115,6 +113,13 @@ function readSharedDeadlineBudget(opts, startedAtMs, nowFn) {
   if (typeof rawTimeout === NUMBER_TYPE && Number.isFinite(rawTimeout) && rawTimeout > 0) {
     candidates.push(Math.floor(rawTimeout));
   }
+  return candidates;
+}
+
+function readSharedDeadlineBudget(opts, startedAtMs, nowFn) {
+  const parentBudget = isObjectRecord(opts.timeoutBudget) ? opts.timeoutBudget : null;
+  const parentRemaining = parentBudget ? getRemainingBudgetMs(parentBudget, {now: nowFn}) : null;
+  const candidates = collectDeadlineCandidatesMs(opts, startedAtMs, parentRemaining);
   if (candidates.length === 0) return null;
   const effectiveMs = Math.max(0, Math.min(...candidates));
   if (parentBudget !== null && effectiveMs >= parentRemaining) {

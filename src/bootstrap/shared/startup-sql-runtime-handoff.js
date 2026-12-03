@@ -96,6 +96,27 @@ function bindCallCellTelemetryStore(
   owner.callCellTelemetry = telemetryStore;
 }
 
+function shutdownOneReplacedSqlEngine(previousEngine, runtimeHandoffOwner) {
+  previousEngine.transactionCoordinator?.stopRecoverySweep?.();
+  previousEngine.managedSplitWorkflow?.shutdown?.();
+  previousEngine.managedMergeWorkflow?.shutdown?.();
+  if (!runtimeHandoffOwner) return;
+  runtimeHandoffOwner.transactionRecoveryActivationStarted = false;
+  runtimeHandoffOwner.transactionRecoveryActivationResult = null;
+  runtimeHandoffOwner.transactionRecoveryActivationError = null;
+}
+
+function shutdownReplacedSqlEngines(owner, sqlQueryEngine) {
+  const previousSqlEngines = new Set([
+    owner.sqlQueryEngine || null,
+    owner.cdcIntegrationService?.sqlQueryEngine || null,
+  ]);
+  for (const previousEngine of previousSqlEngines) {
+    if (!previousEngine || previousEngine === sqlQueryEngine) continue;
+    shutdownOneReplacedSqlEngine(previousEngine, owner.runtimeHandoffOwner);
+  }
+}
+
 /**
  * Attach the final runtime SQL engine to the canonical startup owner.
  *
@@ -160,23 +181,7 @@ function attachSqlRuntimeToStartupOwner(options) {
     sqlQueryEngine,
   });
   attachRuntimeAccessPolicyOwner(owner, sqlQueryEngine);
-  const previousSqlEngines = new Set([
-    owner.sqlQueryEngine || null,
-    owner.cdcIntegrationService?.sqlQueryEngine || null,
-  ]);
-  for (const previousEngine of previousSqlEngines) {
-    if (!previousEngine || previousEngine === sqlQueryEngine) {
-      continue;
-    }
-    previousEngine.transactionCoordinator?.stopRecoverySweep?.();
-    previousEngine.managedSplitWorkflow?.shutdown?.();
-    previousEngine.managedMergeWorkflow?.shutdown?.();
-    if (owner.runtimeHandoffOwner) {
-      owner.runtimeHandoffOwner.transactionRecoveryActivationStarted = false;
-      owner.runtimeHandoffOwner.transactionRecoveryActivationResult = null;
-      owner.runtimeHandoffOwner.transactionRecoveryActivationError = null;
-    }
-  }
+  shutdownReplacedSqlEngines(owner, sqlQueryEngine);
   owner.sqlQueryEngine = sqlQueryEngine;
 
   const bootstrapTopologySnapshotOwner =

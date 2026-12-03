@@ -248,6 +248,14 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
     }
   }
 
+  stopBackgroundWorkflowOwners() {
+    this.queryExecutor?.markShuttingDown?.();
+    this.servicePartitionAccessPublisher?.stop?.();
+    this.managedSplitWorkflow?.shutdown?.();
+    this.managedMergeWorkflow?.shutdown?.();
+    this.transactionCoordinator?.stopRecoverySweep?.();
+  }
+
   /**
    * Shutdown lifecycle-owned query services.
    * @return {Promise<void>}
@@ -256,11 +264,7 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
     resetRoutingOverlaysOnShutdown(this);
     // Abort in-flight query retry loops so they stop re-arming backoff timers
     // (otherwise a query retrying a torn-down cluster keeps the loop alive).
-    this.queryExecutor?.markShuttingDown?.();
-    this.servicePartitionAccessPublisher?.stop?.();
-    this.managedSplitWorkflow?.shutdown?.();
-    this.managedMergeWorkflow?.shutdown?.();
-    this.transactionCoordinator?.stopRecoverySweep?.();
+    this.stopBackgroundWorkflowOwners();
     await drainPendingTransactionRecordWorkOnShutdown(this.transactionCoordinator);
     this.releasePendingReservations();
     await this.tableCreationService?.shutdown?.();
