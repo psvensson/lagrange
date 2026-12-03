@@ -1,23 +1,25 @@
-# Start Here
+# Start here
 
-There are three useful entry points:
+Pick an endpoint where you read many rows to return a small answer. With
+Lagrange, a service can apply a rule on the partitions holding those rows and
+combine the results. The rows live in Lagrange's own SQL storage. A grouped
+SQL query is a good starting comparison.
 
-1. **Decide whether the product fits:** read
-   [Evaluating Lagrange](evaluate.md).
-2. **Run the current public service path:** follow the
-   [first-hour tutorial](tutorials/first-hour.md).
-3. **Understand the distributed system:** open the
-   [architecture index](../architecture/INDEX.md).
+## Build your first service
 
-The complete task-based map is [Documentation](README.md).
+Follow the [account-summary tutorial](tutorials/first-hour.md) with Node.js
+22.12 or newer and npm. The 0.4.2 CLI generates a Hono endpoint and a
+partition operation from a single JavaScript service. Trace a request for one
+account, change the policy and build the component. The guide identifies the
+first failure observed when starting the published server and the boundary of
+the installed exercise. You can complete the authoring steps without a cluster.
 
-Before planning a pilot, also read:
+## Choose a second step
 
-- [Current capabilities and limitations](current-capabilities-and-limitations.md)
-- [Migration and adoption](migration.md)
-- [Security](security.md)
-- [Operations readiness](operations-readiness.md)
+- [Rewrite a hot path](tutorials/rewrite-a-hot-path.md) follows a movie-ranking rule from a SQL baseline to partition-local work. See why a local top ten can lose a global winner.
+- [Programming model](native-programming-model.md) explains what you author and where the work executes.
+- [Evaluate Lagrange](evaluate.md) covers workload fit, SQL compatibility and the cost of moving data.
+- [Benchmarks](benchmarks/README.md) shows which scenarios have observations and which qualify for comparison.
+- [Operations readiness](operations-readiness.md) and [security](security.md) describe what to check before starting a persistent node. Use disposable data on a trusted private network.
 
-Lagrange includes its own partitioned SQL storage. It is not a PostgreSQL
-extension. PostgreSQL-wire compatibility can reduce application changes, but
-services execute data-locally only against data stored in Lagrange.
+The [documentation index](README.md) groups the remaining guides by task.

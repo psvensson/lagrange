@@ -17,7 +17,7 @@ This is the contract behind one distributed operation invoked directly over
 | Are writes allowed in a call operation? | The current call path does not write user tables |
 | Can the caller cancel? | Request invocations support cancellation and waiter detachment; cancellation does not establish rollback of committed effects |
 | Can a retired partition target serve the call? | Stale topology is fenced and returned as a typed failure; this is not a global read-freshness guarantee |
-| Can an HTTP handler call several operations? | Bounded sequential calls, one outstanding child at a time and no grandchildren |
+| Can an HTTP handler call several operations? | Await individual calls in sequence. The checked-in Fetch client also exposes an explicit bounded group for child operations. |
 | Can one component contain several operations? | `service-cell-v2` admits zero, one or multiple declared operations |
 
 Here, a **shard** is one selected partition's task. A **slot** is that shard's
@@ -51,9 +51,17 @@ request or CALL BINDING
   -> return the reduced JSON
 ```
 
-The default shard pool admits eight runs at once. Work on distinct hosts can
-overlap. One component instance accepts one invocation at a time, so same-host
-shards serialize.
+The default shard pool admits eight runs at once. One component instance accepts one
+invocation at a time. A host may have several instance slots. Actual overlap
+depends on placement and available slots.
+
+The published 0.4.2 Fetch client exposes the individual `lagrange.call` API.
+In the source tree, an HTTP handler can also await a bounded
+`c.env.lagrange.fanOut(...)` group of declared child operations. The
+[risk-decision service](../examples/scenario-b-risk-decision/lagrange.service.js)
+shows a group whose results feed a subsequent decision. A grouped request and
+physical overlap across hosts require different evidence. For observed
+workloads, see the [benchmark evidence](benchmarks/README.md).
 
 ## Deadlines
 
@@ -284,7 +292,7 @@ rolling-upgrade contract.
 | Reduce lease | 30,000 ms |
 | Activation lease | 60,000 ms |
 | Coordination retention | 600,000 ms |
-| Nested distributed calls per HTTP request | 16 sequential calls, depth 1 |
+| Individual child calls per HTTP request | 16 by default, depth 1 |
 | Direct-call payload | 1 MiB |
 
 Binding budgets permit bounded CPU, wall time, memory, input, output, and
