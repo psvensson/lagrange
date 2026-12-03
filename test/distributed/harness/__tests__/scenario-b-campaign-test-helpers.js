@@ -217,6 +217,8 @@ const SQLITE_SPECIAL_HANDLERS = [
     })],
   [/^SELECT\s+create_distributed_(?:table|function)/iu,
     () => ({rows: [{create_distributed_table: ''}], rowCount: 1, command: 'SELECT'})],
+  [/^CREATE\s+DATABASE\b/iu,
+    () => ({rows: [], rowCount: 0, command: 'CREATE'})],
   [/^CREATE\s+OR\s+REPLACE\s+FUNCTION/iu,
     () => ({rows: [], rowCount: 0, command: 'CREATE'})],
   [/pg_create_logical_replication_slot/iu,

@@ -1117,3 +1117,48 @@ tap.test('observeLeaderlessPartitionDiagnostics summarizes replica_operations an
   });
   await adapter.close();
 });
+
+tap.test('Scenario B TiDB adapter bootstraps CREATE DATABASE IF NOT EXISTS before database-scoped admin connection', async (t) => {
+  const connLog = [];
+  const createSqls = [];
+  const tidbProduct = createFakeOltpProduct();
+  const dataset = createStreamingScenarioBV3Dataset({
+    profileId: 'b0-lab-partitioned-v3',
+    entityCount: 4,
+    seed: 20261130,
+  });
+  const adapter = await createScenarioBTargetAdapter({
+    targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV,
+    dataset,
+    endpoint: {host: '127.0.0.1', port: 4000},
+    databaseName: 'lagrange_tidb_oltp',
+    createMysqlConnection: async (opts) => {
+      arrayPush(connLog, {database: opts?.database ?? null});
+      const inner = await tidbProduct.createMysqlConnection(opts);
+      const origQuery = inner.query;
+      const origExecute = inner.execute;
+      return {
+        ...inner,
+        query: async (sql, params) => {
+          if (/CREATE DATABASE/iu.test(String(sql))) arrayPush(createSqls, String(sql));
+          return origQuery(sql, params);
+        },
+        execute: async (sql, params) => {
+          if (/CREATE DATABASE/iu.test(String(sql))) arrayPush(createSqls, String(sql));
+          return origExecute(sql, params);
+        },
+      };
+    },
+  });
+  try {
+    await adapter.prepareDataset();
+    t.equal(connLog[0].database, null, 'bootstrap connection omits database so fresh TiDB accepts it');
+    t.equal(connLog[1].database, 'lagrange_tidb_oltp', 'admin connection targets created database');
+    t.ok(
+      arraySome(createSqls, (sql) => stringIncludes(sql, 'CREATE DATABASE IF NOT EXISTS `lagrange_tidb_oltp`')),
+      `expected CREATE DATABASE IF NOT EXISTS, saw: ${JSON.stringify(createSqls)}`,
+    );
+  } finally {
+    await adapter.close();
+  }
+});

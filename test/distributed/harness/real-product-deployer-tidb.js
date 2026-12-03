@@ -473,17 +473,20 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
   const storage = arrayMap(arrayFilter(products, (product) => product.role !== ROLE.TIDB),
     (product) => classifyStorage(product, DATA_DIR));
   const databaseName = opts.tidbDatabase || DEFAULT_DATABASE;
-  const runPlacement = (opCtx, placementTimeoutMs = budget.timeoutMs) =>
-    typedReadiness('tidb-physical-placement', () =>
+  const runPlacement = (opCtx, placementTimeoutMs = budget.timeoutMs, requiredTables = null) => {
+    const tableSelection = Array.isArray(requiredTables) && requiredTables.length > 0 ?
+      {tableNames: requiredTables} : {tableName: PLACEMENT_TABLE};
+    return typedReadiness('tidb-physical-placement', () =>
       waitForPhysicalTablePlacement({provider: opCtx.provider,
         clientContainerId: opCtx.sqlClient.containerId, endpoint, replicaTarget: STORE_COUNT,
         expectedAddresses: arrayMap(hosts.slice(0, STORE_COUNT),
           (host) => `${host}:${P.tikvPort}`),
-        databaseName, tableName: PLACEMENT_TABLE, timeoutMs: placementTimeoutMs,
+        databaseName, ...tableSelection, timeoutMs: placementTimeoutMs,
         pollIntervalMs: budget.pollIntervalMs,
         signal: opCtx.signal ?? null,
         deadlineAtMs: opCtx.deadlineAtMs ?? null,
         now: opCtx.now}));
+  };
   const stopped = await stopReadinessClient(ctx);
   const cleanOpts = stripTransientExecutionOptions(opts);
   const postTracker = createTrackedSshRun(rawSshRun, null);
@@ -552,7 +555,7 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
         }
       },
       observePlacement: async ({signal: opSignal, deadlineAtMs: opDeadlineAtMs,
-        deadlineMs: opDeadlineMs} = {}) => {
+        deadlineMs: opDeadlineMs, requiredTables = null} = {}) => {
         const window = resolveOperationWindow({
           clock: postBaseCtx.now,
           defaultDeadlineMs: DEFAULT_TIDB_PLACEMENT_DEADLINE_MS,
@@ -576,7 +579,7 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
             withReadinessClient(opCtx, async () => ({
               observedAt: dateToISOString(new DateConstructor(opCtx.now())),
               source: 'tidb-reference-physical-placement-proof',
-              ...(await runPlacement(opCtx, placementTimeoutMs)),
+              ...(await runPlacement(opCtx, placementTimeoutMs, requiredTables)),
             })));
         } finally {
           await postBaseCtx.settleInFlight();

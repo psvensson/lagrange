@@ -57,24 +57,49 @@ function storeStatusSql() {
   ].join(' ');
 }
 
-function regionPeerPlacementSql(databaseName, tableName) {
+function normalizePlacementTables(tableNames, tableName) {
+  const raw = Array.isArray(tableNames) && tableNames.length > ZERO ?
+    tableNames : [tableName];
+  const validated = arrayMap(raw, (name) => assertIdentifier(name, 'TiDB placement table'));
+  return [...new Set(validated)];
+}
+
+function regionPeerPlacementSql(databaseName, tables) {
   const database = assertIdentifier(databaseName, 'TiDB placement database');
-  const table = assertIdentifier(tableName, 'TiDB placement table');
+  if (tables.length === ONE) {
+    return [
+      'SELECT r.REGION_ID, p.PEER_ID, p.STORE_ID, s.ADDRESS,',
+      'p.IS_LEARNER, p.IS_LEADER, p.STATUS',
+      'FROM (',
+      'SELECT DISTINCT REGION_ID',
+      'FROM INFORMATION_SCHEMA.TIKV_REGION_STATUS',
+      `WHERE DB_NAME = '${database}'`,
+      `AND TABLE_NAME = '${tables[ZERO]}'`,
+      'AND IS_INDEX = 0',
+      ') AS r',
+      'JOIN INFORMATION_SCHEMA.TIKV_REGION_PEERS AS p',
+      'ON p.REGION_ID = r.REGION_ID',
+      'JOIN INFORMATION_SCHEMA.TIKV_STORE_STATUS AS s',
+      'ON s.STORE_ID = p.STORE_ID',
+      'ORDER BY r.REGION_ID, p.STORE_ID;',
+    ].join(' ');
+  }
+  const tableList = arrayMap(tables, (table) => `'${table}'`).join(', ');
   return [
     'SELECT r.REGION_ID, p.PEER_ID, p.STORE_ID, s.ADDRESS,',
-    'p.IS_LEARNER, p.IS_LEADER, p.STATUS',
+    'p.IS_LEARNER, p.IS_LEADER, p.STATUS, r.TABLE_NAME',
     'FROM (',
-    'SELECT DISTINCT REGION_ID',
+    'SELECT DISTINCT TABLE_NAME, REGION_ID',
     'FROM INFORMATION_SCHEMA.TIKV_REGION_STATUS',
     `WHERE DB_NAME = '${database}'`,
-    `AND TABLE_NAME = '${table}'`,
+    `AND TABLE_NAME IN (${tableList})`,
     'AND IS_INDEX = 0',
     ') AS r',
     'JOIN INFORMATION_SCHEMA.TIKV_REGION_PEERS AS p',
     'ON p.REGION_ID = r.REGION_ID',
     'JOIN INFORMATION_SCHEMA.TIKV_STORE_STATUS AS s',
     'ON s.STORE_ID = p.STORE_ID',
-    'ORDER BY r.REGION_ID, p.STORE_ID;',
+    'ORDER BY r.TABLE_NAME, r.REGION_ID, p.STORE_ID;',
   ].join(' ');
 }
 
@@ -99,6 +124,7 @@ function parsePeerRows(stdout) {
       isLearner,
       isLeader,
       status,
+      tableName,
     ] = stringSplit(stringTrim(line), /\s+/u);
     return {
       regionId,
@@ -108,6 +134,7 @@ function parsePeerRows(stdout) {
       isLearner: Number.parseInt(isLearner, 10),
       isLeader: Number.parseInt(isLeader, 10),
       status,
+      ...(tableName ? {tableName} : {}),
     };
   });
 }
@@ -141,6 +168,13 @@ function groupPeerRows(rows) {
   ).sort((left, right) => String(left.regionId).localeCompare(String(right.regionId)));
 }
 
+function missingExpectedTables(expectedTables, peerRows) {
+  if (!Array.isArray(expectedTables) || expectedTables.length <= ONE) return [];
+  const observed = new Set(arrayMap(arrayFilter(peerRows, (row) => Boolean(row.tableName)),
+    (row) => row.tableName));
+  return arrayFilter(expectedTables, (table) => !observed.has(table));
+}
+
 function evaluatePhysicalPlacement(options = {}) {
   const replicaTarget = options.replicaTarget ?? DEFAULT_REPLICA_TARGET;
   if (!Number.isInteger(replicaTarget) || replicaTarget < ONE) {
@@ -152,6 +186,7 @@ function evaluatePhysicalPlacement(options = {}) {
   );
   const stores = Array.isArray(options.stores) ? options.stores : [];
   const peerRows = Array.isArray(options.peers) ? options.peers : [];
+  const missingTables = missingExpectedTables(options.expectedTables, peerRows);
 
   const upStoreAddresses = sortedUnique(
     arrayMap(arrayFilter(stores, ({state}) => state === 'Up'), ({address}) => address),
@@ -196,10 +231,12 @@ function evaluatePhysicalPlacement(options = {}) {
   });
 
   return {
-    ready: storesReady && regions.length > ZERO && arrayEvery(regions, ({ready}) => ready),
+    ready: storesReady && missingTables.length === ZERO &&
+      regions.length > ZERO && arrayEvery(regions, ({ready}) => ready),
     replicaTarget,
     expectedAddresses,
     storesReady,
+    ...(missingTables.length > ZERO ? {missingTables} : {}),
     upStores: stores,
     regions,
   };
@@ -235,6 +272,7 @@ function resolvePlacementTarget(options) {
 
 function resolvePlacementOptions(options = {}) {
   const target = resolvePlacementTarget(options);
+  const expectedTables = normalizePlacementTables(options.tableNames, options.tableName);
   return {
     ...target,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -243,7 +281,8 @@ function resolvePlacementOptions(options = {}) {
     signal: options.signal ?? null,
     deadlineAtMs: numberIsFinite(options.deadlineAtMs) ? options.deadlineAtMs : null,
     now: resolvePlacementClock(options),
-    peerSql: regionPeerPlacementSql(options.databaseName, options.tableName),
+    expectedTables,
+    peerSql: regionPeerPlacementSql(options.databaseName, expectedTables),
   };
 }
 
@@ -263,6 +302,7 @@ function evaluatePlacementAttempt(
   lastPeerResult,
   expectedAddresses,
   replicaTarget,
+  expectedTables,
 ) {
   if (lastStoreResult?.exitCode !== ZERO || lastPeerResult?.exitCode !== ZERO) {
     return null;
@@ -272,6 +312,7 @@ function evaluatePlacementAttempt(
     peers: parsePeerRows(lastPeerResult.stdout),
     expectedAddresses,
     replicaTarget,
+    expectedTables,
   });
 }
 
@@ -348,7 +389,7 @@ async function runPlacementAttempt(cfg, state, storeSql, effectiveEndMs) {
   );
   state.lastPeerResult = peerResult;
   const evaluation = evaluatePlacementAttempt(
-    storeResult, peerResult, cfg.expectedAddresses, cfg.replicaTarget,
+    storeResult, peerResult, cfg.expectedAddresses, cfg.replicaTarget, cfg.expectedTables,
   );
   if (evaluation) {
     state.lastEvaluation = evaluation;

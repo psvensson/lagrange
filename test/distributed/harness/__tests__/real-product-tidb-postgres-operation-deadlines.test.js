@@ -793,3 +793,90 @@ test('deployTiDbCluster and deployPostgresCluster forward top-level deadlineAtMs
   assert.ok(pgInspectCalls.length > 0);
   assert.equal(pgInspectCalls[0].signal, pgController.signal);
 });
+
+test('TiDB waitForPhysicalTablePlacement honors multi-table tableNames and fails closed when any ' +
+  'required table is missing regions', async () => {
+  const endpoint = {host: '10.0.0.1', port: 4000};
+  const expectedAddresses = ['10.0.0.1:20160', '10.0.0.2:20160', '10.0.0.3:20160'];
+  const storesStdout = [
+    '1 10.0.0.1:20160 Up',
+    '2 10.0.0.2:20160 Up',
+    '3 10.0.0.3:20160 Up',
+  ].join('\n');
+  const observedPeerSqls = [];
+  let peerPoll = 0;
+  const provider = createFakeTiDbProvider({
+    execImpl: async (_cid, command) => {
+      const sql = command.at(-1);
+      if (stringIncludes(sql, 'TIKV_REGION_STATUS')) {
+        observedPeerSqls.push(sql);
+        peerPoll += 1;
+        const rows = [
+          '101 1 1 10.0.0.1:20160 0 1 NORMAL accounts',
+          '101 2 2 10.0.0.2:20160 0 0 NORMAL accounts',
+          '101 3 3 10.0.0.3:20160 0 0 NORMAL accounts',
+        ];
+        if (peerPoll >= 2) {
+          rows.push(
+            '102 4 1 10.0.0.1:20160 0 1 NORMAL account_events',
+            '102 5 2 10.0.0.2:20160 0 0 NORMAL account_events',
+            '102 6 3 10.0.0.3:20160 0 0 NORMAL account_events',
+          );
+        }
+        return {exitCode: 0, stdout: rows.join('\n'), stderr: ''};
+      }
+      return {exitCode: 0, stdout: storesStdout, stderr: ''};
+    },
+  });
+  const result = await waitForPhysicalTablePlacement({
+    provider,
+    clientContainerId: 'cid-1',
+    endpoint,
+    expectedAddresses,
+    databaseName: 'lagrange_tidb_oltp',
+    tableNames: ['accounts', 'account_events'],
+    timeoutMs: 5000,
+    pollIntervalMs: 0,
+  });
+  assert.equal(result.ready, true);
+  assert.equal(result.attempts, 2, 'must stay unready while account_events lacks regions');
+  assert.equal(result.regions.length, 2);
+  assert.ok(stringIncludes(observedPeerSqls[0], 'TABLE_NAME IN (\'accounts\', \'account_events\')'));
+
+  let missingClock = 1000;
+  const missingProvider = createFakeTiDbProvider({
+    execImpl: async (_cid, command) => {
+      missingClock += 100;
+      const sql = command.at(-1);
+      if (stringIncludes(sql, 'TIKV_REGION_STATUS')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '101 1 1 10.0.0.1:20160 0 1 NORMAL accounts',
+            '101 2 2 10.0.0.2:20160 0 0 NORMAL accounts',
+            '101 3 3 10.0.0.3:20160 0 0 NORMAL accounts',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return {exitCode: 0, stdout: storesStdout, stderr: ''};
+    },
+  });
+  await assert.rejects(
+    waitForPhysicalTablePlacement({
+      provider: missingProvider,
+      clientContainerId: 'cid-1',
+      endpoint,
+      expectedAddresses,
+      databaseName: 'lagrange_tidb_oltp',
+      tableNames: ['accounts', 'account_events'],
+      timeoutMs: 250,
+      pollIntervalMs: 0,
+      now: () => missingClock,
+    }),
+    (error) => {
+      assert.deepEqual(error.lastEvaluation?.missingTables, ['account_events']);
+      return true;
+    },
+  );
+});

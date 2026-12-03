@@ -830,6 +830,28 @@ function buildLagrangeHttpServiceResponse(
   });
   return objectFreeze(out);
 }
+const MYSQL_DATABASE_IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/u;
+
+async function ensureMysqlDatabaseExists(createMysqlConnection, connParams) {
+  const databaseName = connParams?.database;
+  if (typeof databaseName !== 'string' || !MYSQL_DATABASE_IDENTIFIER_PATTERN.test(databaseName)) {
+    throw createTypedError(
+      'SCENARIO_B_INVALID_MYSQL_DATABASE',
+      `Invalid MySQL/TiDB database identifier: ${String(databaseName)}`,
+    );
+  }
+  const bootstrapParams = {...connParams};
+  delete bootstrapParams.database;
+  const bootstrapClient = await createMysqlConnection(bootstrapParams);
+  try {
+    const createSql = `CREATE DATABASE IF NOT EXISTS \`${databaseName}\``;
+    if (typeof bootstrapClient.query === 'function') await bootstrapClient.query(createSql);
+    else await bootstrapClient.execute(createSql);
+  } finally {
+    if (typeof bootstrapClient.end === 'function') await bootstrapClient.end();
+  }
+}
+
 function resolveConnectionParams(endpoint, credentials, databaseName, isMysql) {
   const user = credentials?.user || (isMysql ? 'root' : 'bench');
   const password = credentials?.password ?? (isMysql ? '' : 'bench');
@@ -1188,6 +1210,9 @@ async function createScenarioBTargetAdapter({
       if (config.executionMode === SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE &&
           !hasHttpIngress) {
         requireColocatedServiceInvoker(serviceInvoker, config, targetId);
+      }
+      if (isMysql) {
+        await ensureMysqlDatabaseExists(createMysqlConnection, connParams);
       }
       if (isStreamingV3) {
         streamingLoadSummary = await prepareStreamingDataset({
