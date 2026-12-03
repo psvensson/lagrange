@@ -36,7 +36,7 @@ The operation selects account activity, totals the cents in a local row batch
 and emits a count and sum. Its reducer combines contributions for the account.
 For a sum alone, a grouped SQL query is also a good fit.
 
-The generated `test/amounts.test.js` sends Fetch requests through the actual
+The generated project's `./test/amounts.test.js` sends Fetch requests through the actual
 route and supplies fixture rows to the real partition and reducer functions.
 It checks three accounts and rejects invalid input before a host call. The
 test is not a distributed invocation; it supplies the host-call collaborator
@@ -63,11 +63,10 @@ and two binding names, `amounts--request--fetch` and
 distributed operation to their deployment records. You edit
 `lagrange.service.js` and its tests. The compiler writes
 `generated-entry.js` and `runtime-types.d.ts` at the project root and
-records under `.lagrange/deployment/`. Build creates
-`.lagrange/component.wasm` and prints the artifact digest. Main includes
-the relative-path build repair. These commands run the same generate and
-build stages as the generated project's npm script without downloading
-another Lagrange version.
+records under `.lagrange/deployment/`. Build writes the compiled service to
+`.lagrange/component.wasm`. The printed `digest` and `sizeBytes` describe
+the OCI manifest. To measure the component sent during publication, run
+`wc -c < .lagrange/component.wasm`.
 
 If you plan to [try the source node](#try-publication-and-invocation-on-main),
 save the original build before editing:
@@ -87,7 +86,7 @@ object returned with `accountId` and `totalCents`:
 needsReview: totalCents > 4000,
 ```
 
-In `test/amounts.test.js`, change the assertion comparing the JSON response
+In `./test/amounts.test.js`, change the assertion comparing the JSON response
 with `summary` to:
 
 ```js
@@ -126,14 +125,13 @@ component bytes for publication.
 
 ## Try publication and invocation on main
 
-The authoring exercise above is useful on its own. The remaining service
-journey has a known blocker: at the inspected main source, the current CLI
-encodes the component in one PostgreSQL-wire message. The generated Hono
-component is larger after encoding than the current message limit.
-See the [deployment guide](../service-deployment-guide.md#publish-and-deploy).
-Do not expect the entire following exercise to pass until that boundary is
-repaired and verified on main. Do not switch to another branch or raise the
-protocol limit just to make a demonstration pass.
+On [`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515),
+the source node started and returned the expected totals through SQL.
+Publishing the first component then failed with SQLSTATE `08P01`. The CLI
+sends the entire base64-encoded component in one PostgreSQL-wire message.
+The [deployment guide](../service-deployment-guide.md#publish-and-deploy)
+gives the measured size and the server limit. The commands below reproduce
+the attempt. The deploy, HTTP and update steps depend on publication succeeding.
 
 This optional diagnostic and conditional continuation uses the source node
 from the same checkout as the authoring tools. It requires Git, npm, Bash,
@@ -247,13 +245,14 @@ multi-host deployment. Removal records lifecycle intent.
 
 ## Evidence and released artifacts
 
-The independently verified [main composition](https://github.com/psvensson/lagrange/pull/252)
-at [cbbe002aa](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
-was packed and installed as a fresh authoring consumer: both generated
-policy revisions passed their tests and produced distinct validated WASI
-components. This evidence is scoped to the authoring exercise and exact
-candidate; the source-checkout command sequence above has not been
-independently replayed at that head.
+On Linux with Node.js 22.23.2, a clean checkout of
+[`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
+generated the service, passed its route tests before and after the edit, and
+built two distinct components. Both passed `wasm-tools validate`. The
+one-node exercise reached SQL fixture readback and stopped at the first
+publish. No receipt was written. The HTTP responses above remain expectations
+for this revision. [PR #252](https://github.com/psvensson/lagrange/pull/252)
+records the separate packed-consumer authoring check.
 
 The earlier [two-revision HTTP walkthrough](https://github.com/psvensson/lagrange/pull/250)
 used 0.4.2 author tools with a different, unmerged server revision and a

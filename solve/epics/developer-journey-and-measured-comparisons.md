@@ -151,8 +151,9 @@ does not qualify the current published package.
   The [capability check](https://github.com/psvensson/lagrange/pull/249)
   rejects a sequential-only declaration on a source client that exposes
   grouped calls, and rejects a declaration of grouped calls when the scoped
-  client loses that method. These are source improvements. The public guide
-  retains the commands that worked with the installed 0.4.2 CLI.
+  client loses that method. These are source improvements. The [first-hour guide](../../docs/tutorials/first-hour.md) uses the CLI
+  and compiler from the same main checkout. The linked release evaluations
+  retain the commands and observations for 0.4.2.
 - **Motivating workload.** The [MovieLens tutorial](../../docs/tutorials/rewrite-a-hot-path.md)
   compares full SQL and grouped SQL plus application code. Readers can execute
   the partition and reducer functions on split and empty batches, then see the

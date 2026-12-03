@@ -65,8 +65,9 @@ node ../lagrange/src/sea-entry.js service build .
 ```
 
 [Continue the account-summary tutorial](docs/tutorials/first-hour.md) to
-change the policy and try deployment on a source node. The current main
-publication boundary and original proof scope are described there.
+change the policy and rebuild. The tutorial also shows how to start a source
+node, query the payments through SQL and reproduce the message-size failure
+that currently blocks publishing this service.
 For packaged distributions, see the [release notes and tagged sources](https://github.com/psvensson/lagrange/releases);
 a released package may lag behind this documentation.
 

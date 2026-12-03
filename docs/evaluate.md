@@ -92,9 +92,9 @@ PostgreSQL compatibility boundary.
 
 The [account-summary exercise](tutorials/first-hour.md) follows the main
 source CLI, exercises the generated Hono route with local fixture batches and
-builds a component. The independently packed main candidate passed the
-updated authoring exercise. Publication and the full source-node invocation
-remain unqualified at the documented message-size boundary. Earlier
+builds a component. Both service revisions passed the generated tests and compiled on the
+checked-out source. The source node served the SQL fixture, then refused
+publication of the first component at its wire message limit. Earlier
 one-node invocation and the two-partition repository fixture are separately
 scoped evidence, not proof of multi-host traffic, throughput or fault tolerance.
 See the [example guide](../examples/call-binding-account-summary/README.md)

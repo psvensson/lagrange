@@ -26,8 +26,8 @@ context and namespace.
 
 ```sh
 helm install lagrange charts/lagrange-node \
-  --set-string image.repository="$IMAGE_REPOSITORY" \
-  --set-string image.tag="$IMAGE_TAG"
+  --set-string image.repository="${IMAGE_REPOSITORY:?Set the repository of your source-built image}" \
+  --set-string image.tag="${IMAGE_TAG:?Set the immutable tag of that image}"
 kubectl get pods -l app.kubernetes.io/instance=lagrange
 ```
 

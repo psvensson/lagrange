@@ -59,15 +59,12 @@ node ../lagrange/src/sea-entry.js service publish .
 
 **Current source boundary.** At main commit
 [cbbe002aa](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
-the CLI still encodes the whole WASM component into one SQL parameter, and
-the PostgreSQL-wire single-message limit is 16 MiB. The independently packed
-candidate produced a component of about 13.29 MB before encoding; its base64
-representation alone exceeds that message limit. The earlier released
-composition refused publication with SQLSTATE `08P01`. The larger-limit
-server used in the subsequent source invocation proof is not part of this
-main revision. This is a source-identified blocker, not a newly executed
-main failure. Do not bypass the limit or create a synthetic receipt. See
-the [first-hour evidence](tutorials/first-hour.md#evidence-and-released-artifacts).
+the original tutorial component was 13,290,666 bytes. The CLI encoded it
+as 17,720,888 bytes of base64 in one SQL parameter. The server accepts at
+most 16,777,216 bytes per PostgreSQL-wire message. In the
+[first-hour walkthrough](tutorials/first-hour.md#try-publication-and-invocation-on-main)
+the source node served SQL, then refused the first publish with SQLSTATE
+`08P01`. Deployment stopped there.
 
 On a deployment where publication succeeds, the CLI writes a receipt
 containing the package identity, manifest, bindings and access policies. These
