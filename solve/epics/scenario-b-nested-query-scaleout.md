@@ -143,8 +143,49 @@ baseline tightening):
 - **Repository Ratchets**: All 7 pre-existing `30c53f277` complexity violations resolved and
   ratchets tightened (`check-complexity.js` 0 new / 0 worsened / 5 improved;
   `check-unused-exports.js` 1291/1292; `test:cycles` 0/0; `test:deps` 0; `test:unused` 0;
-  `audit:comparative-recompute` PASS). Next: home-lab fleet multi-host test & 3-physical-host
-  Scenario B qualification gate (still zero cloud provisioning or release tagging).
+  `audit:comparative-recompute` PASS).
+
+### Attempt 10 — 3-Physical-Host Lab Qualification Evidence (`8c8838d4f`, 2026-12-03)
+
+Full original evidence is stored in `solve-evidence` custody under
+`scenario-b-call-path-cost-attribution` (round-trip SHA-256 verified):
+- Raw observations (`638,287` bytes, `sha256:a023a173db37507458ac078c63e296bd71b1fd1b28f97b0f9a4d00eb9aa9007d`):
+  `scenario-b-call-path-cost-attribution--scenario-b-v3-lab-qual-attempt10-8c8838d4f-raw-observations.ndjson`
+  (`rawObservationsDigest: sha256:6955a6403f2974a7b93fef88d9dcd3336e746bbdaacb4ef561ce13a33d3bf2e1`,
+  `manifestDigest: sha256:1c35ee0895a09616e253d2a09a76c80c4421f2d512a6de8f42006b43e73dd074`)
+- Summary (`778` bytes, `sha256:0bc7f8cd8a68a25d95375f914f2f670a5162756ca441fa54c2180fc0e81c859d`):
+  `scenario-b-call-path-cost-attribution--scenario-b-v3-lab-qual-attempt10-8c8838d4f-summary.json`
+  (`state: completed`, `failureCode: null`, `closureComplete: true`; single-arm Lagrange-only
+  lab run with `comparable: false` and expected single-arm `exitCode: 3`).
+
+Verified facts from `raw-observations.ndjson` (`b0-lab-partitioned-v3`, `adam-laptop`
+`192.168.86.34`, `adams-gamla` `192.168.86.41`, `tv-dator` `192.168.86.32`, controller client
+`192.168.86.210`; measurement window `2026-12-03T03:24:12.761Z`–`03:24:58.315Z`, `45.555s`):
+- **Correctness**: `32/32` committed, `0` errors/conflicts/unresolved, `32/32` oracle verified
+  across all 8 graph shapes (4 requests/shape), immutable read-only storage checksum
+  `d8bdb4e8f8a53c8723f6b2b8baf311df9e1de1e137ebd5a9e81c321ee3e4791c`.
+- **Execution latencies (`executionElapsedMs`, min / median / max) & descendant traces**:
+  - `local-only`: `763 / 1,993 / 4,781 ms` (1 stage, 0 nested calls, depth 1, `request-cell`)
+  - `one-remote-stage`: `1,132 / 1,818 / 5,744 ms` (2 stages, 1 nested call, depth 1, 1–2 nodes, 2 partitions)
+  - `sequential`: `1,546 / 2,539 / 3,619 ms` (3 stages, 2 nested calls, depth 2, 2–3 nodes, 3 partitions)
+  - `fan-out`: `1,305 / 2,132 / 2,717 ms` (**4/4 `fanOutConcurrent`, 4/4 `overlappingExecutionProven`**, `maxInFlight=3`, 4 stages, 3 nested calls, 4 partitions; ~6.0× faster than Q3 `12.90s`)
+  - `nested-two-hop-fanout`: `2,365 / 3,141 / 3,679 ms` (`maxInFlight=3`, 6 stages, 5 nested calls, depth 2, 5–6 partitions)
+  - `nested-three-hop-chain`: `2,283 / 3,589 / 4,084 ms` (4 stages, 3 nested calls, depth 3, 4 partitions)
+  - `nested-cycle-bounded-dag`: `2,358 / 3,416 / 4,266 ms` (`maxInFlight=3`, 10 stages, 9 nested calls, depth 2, 3/3 nodes, 7–8 partitions)
+  - `nested-wide-correlation`: `2,537 / 3,007 / 3,594 ms` (`maxInFlight=3`, **13 stages, 12 descendant calls**, depth 2, 3/3 nodes, 8–9 partitions; ~13.9× faster than Q3 `41.71s`)
+  - Achieved throughput `0.702 req/s` (vs Q3 `0.0604 req/s`); open-loop total latency
+    (`p50=23.35s`, `p99=42.55s`) reflects queue wait behind 4 client workers at 10 offered/s.
+- **Partition distribution**: `18/18` settled user partitions touched across all 3 physical hosts
+  (`accounts=1`, `account_events=5`, `merchants=1`, `merchant_events=5`, `devices=1`,
+  `device_events=2`, `related_accounts=1`, `related_account_events=2`), `0` transitioning,
+  `0` leaderless.
+- **Replicated-operation & Raft durability census**: `172/172` Call Cell invocations succeeded
+  (`readyCellHits: 173`, `activationLeasesPublished: 0`, `bytesEmittedAsPartialsTotal: 288,748`,
+  mean invocation `942.8 ms`), `1,034` coordination writes (`344 seed`, `345 lease`,
+  `173 publishPartial`, `172 publishFinal`) + `172` `resolvePartials` reads; `205` active Raft
+  groups across 3 nodes (`69 + 68 + 68`), `1,327` proposals (`1,209` turns, `90` batched),
+  `3,875` synced commits (`6,503.4 ms` total sync, mean `1.68 ms`), `3,987` applied entries
+  (`1,329`/node), `commitIndexWrites: 0`, `126,706 / 134,568` (`94.16%`) empty Readies.
 
 ### Prior baseline (2026-12-01)
 
