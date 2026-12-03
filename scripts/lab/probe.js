@@ -21,7 +21,8 @@ import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE
   executionReportOption, isRelayedMetadataLine, relayExecutionReportLines,
   relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
   from './placement-execution-report-relay.js';
-import {capture, killGroup, run} from './process.js';
+import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
+  placementNicePrefix, placementRunnerLaunchLines, remoteLaneJobsCap, run} from './process.js';
 import {loadState, saveState} from './state.js';
 
 const OS = Object.freeze({LINUX: 'linux', MACOS: 'macos', WINDOWS: 'windows', UNKNOWN: 'unknown'});
@@ -1396,11 +1397,9 @@ function assignByCost(costs, machines, setupMs) {
   return shards;
 }
 
-// The workers a file's lane gets on a machine: the lane's own on the
-// controller, and on a lab machine at most its cores less one.
 function jobsOn(machine, cost) {
-  return machine.controller || !(machine.cores > 1) ? cost.jobs :
-    Math.min(cost.jobs, machine.cores - 1);
+  return machine.controller || (!(machine.cores > 1) && !(machine.memKiB > 0)) ? cost.jobs :
+    Math.min(cost.jobs, remoteLaneJobsCap(machine.cores, machine.memKiB));
 }
 
 // Whether a file may go to a machine: the controller takes anything; a lab
@@ -1948,7 +1947,8 @@ const PLACEMENT_SCRIPT_TAIL = [
   // generated test metadata"), produced for this commit by its own producer:
   // without it the tests that read the sealed graph are red only here.
   `if [ -f ${PLACEMENT_IMPORT_GRAPH.PRODUCER} ]; then`,
-  `  node ${PLACEMENT_IMPORT_GRAPH.PRODUCER} ${PLACEMENT_IMPORT_GRAPH.FLAG} >/dev/null || ` +
+  `  ${placementNicePrefix()} node ${PLACEMENT_IMPORT_GRAPH.PRODUCER} ` +
+    `${PLACEMENT_IMPORT_GRAPH.FLAG} >/dev/null || ` +
     `{ echo "placement: the import graph could not be generated" >&2; exit ${PLACEMENT_EXIT.SETUP}; }`,
   // A producer that rewrote tracked metadata means the commit's generated
   // metadata is stale: refused, as the local materializer refuses it.
@@ -1968,17 +1968,13 @@ const PLACEMENT_SCRIPT_TAIL = [
   // The controller's check base, or none: never this checkout's own.
   `if [ -n "$check_base" ]; then export ${PLACEMENT_FORWARDED_ENV.CHECK_BASE}="$check_base"; ` +
     `else unset ${PLACEMENT_FORWARDED_ENV.CHECK_BASE}; fi`,
-  // Every lane capped at this host's own processors less one, counted here at
-  // run time: never a per-host constant, never a host's name.
-  `unset ${LANE_JOBS_CAP_ENV}`,
-  'cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)"',
-  `case "$cores" in ""|*[!0-9]*) ;; 0|1) export ${LANE_JOBS_CAP_ENV}=1;; ` +
-    `*) export ${LANE_JOBS_CAP_ENV}=$((cores - 1));; esac`,
+  // Every lane capped by this host's interactive CPU/RAM budget at run time.
+  ...placementLaneCapScriptLines(LANE_JOBS_CAP_ENV),
   `echo "placement-env=factor:$${PLACEMENT_MACHINE_FACTOR_ENV} mode:$${PLACEMENT_ENV} ` +
     `retry:\${${PLACEMENT_FORWARDED_ENV.RETRY}:-} timeout:\${${PLACEMENT_FORWARDED_ENV.TAP_TIMEOUT}:-} ` +
     `lanecap:\${${LANE_JOBS_CAP_ENV}:-} base:\${${PLACEMENT_FORWARDED_ENV.CHECK_BASE}:-}"`,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE,
-  'setsid node scripts/run-classified-test-files.js --stdin < "$list" 8>&- 9>&- &',
+  ...placementRunnerLaunchLines('node scripts/run-classified-test-files.js --stdin < "$list" 8>&- 9>&- &'),
   'pid=$!',
   'echo "placement-pid=$pid"',
   'wait "$pid"; status=$?',
@@ -2477,6 +2473,7 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
       stdio: [input, output, output],
       detached: true,
     });
+    applyPlacementNiceLevel(child);
   } finally {
     fs.closeSync(input);
     fs.rmSync(list, {force: true});

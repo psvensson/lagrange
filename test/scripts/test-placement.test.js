@@ -940,6 +940,17 @@ function labFixture(t, {realProducer = false} = {}) {
     releaseGate: () => fs.writeFileSync(gate, 'go')};
 }
 
+function expectedLocalLaneCap() {
+  const cores = Number(spawnSync('getconf', ['_NPROCESSORS_ONLN'], {encoding: 'utf8'}).stdout.trim());
+  const memMatch = fs.existsSync('/proc/meminfo') ?
+    /^MemTotal:\s+(\d+)/mu.exec(fs.readFileSync('/proc/meminfo', 'utf8')) : null;
+  const memKiB = memMatch ? Number(memMatch[1]) : 0;
+  const cpuCap = Math.max(1, Math.floor(cores / 2));
+  return memKiB > 0 ?
+    Math.min(cpuCap, Math.max(1, Math.floor((memKiB - 4 * 1024 * 1024) / (4 * 1024 * 1024)))) :
+    cpuCap;
+}
+
 test('a lab machine proves the exact commit in a throwaway worktree and leaves nothing behind',
   async (t) => {
     const {node, controller, parent, machine, sha, basis, env, start} = labFixture(t);
@@ -951,10 +962,14 @@ test('a lab machine proves the exact commit in a throwaway worktree and leaves n
     const sent = fs.readFileSync(path.join(controller, 'test-output', 'placement',
       'capped-lab.sh'), 'utf8');
     const green = await started.done;
-    // The lane cap comes from the host's own processor count at run time,
-    // never from a host name.
+    // The lane cap comes from the host's own processor count and RAM at run
+    // time, never from a host name, and test processes always run nice'd.
     assert.match(sent, /^cores="\$\(getconf _NPROCESSORS_ONLN 2>\/dev\/null \|\| nproc 2>\/dev\/null\)"$/mu,
       'the remote host counts its own processors');
+    assert.match(sent, /^mem_kib="\$\(awk '\/\^MemTotal:\/\{print \$2\}' \/proc\/meminfo 2>\/dev\/null\)"$/mu,
+      'the remote host reads its own memory ceiling');
+    assert.match(sent, /setsid nice -n 15 (?:ionice -c 2 -n 7 )?node scripts\/run-classified-test-files\.js/mu,
+      'the remote test runner is always launched nice\'d');
     // The lab convention's default lock directory is `$HOME/.lab` on every
     // host; the fixture's machine is also called lab.
     assert.doesNotMatch(sent.replaceAll('$HOME/.lab', ''), /\blab\b/u,
@@ -963,12 +978,10 @@ test('a lab machine proves the exact commit in a throwaway worktree and leaves n
     assert.match(green.log, new RegExp(`^placement-head=${sha}$`, 'mu'),
       'the worktree is at the commit the controller holds, sent as a bundle');
     assert.match(green.log, new RegExp(`^ok ${FAST_TEST} `, 'mu'));
-    const cores = Number(spawnSync('getconf', ['_NPROCESSORS_ONLN'], {encoding: 'utf8'})
-      .stdout.trim());
     assert.match(green.log, new RegExp('^placement-env=factor:1\\.5 mode:local retry:1 ' +
-      `timeout:900 lanecap:${Math.max(1, cores - 1)} base:${basis}$`, 'mu'),
+      `timeout:900 lanecap:${expectedLocalLaneCap()} base:${basis}$`, 'mu'),
     'its own budgets scaled, the controller\'s retry and timeout policy and check base, ' +
-      'never placed again, and its lanes capped at its cores less one');
+      'never placed again, and its lanes capped by its interactive CPU/RAM budget');
     assert.match(sent, /else unset LAGRANGE_CHECK_BASE; fi$/mu, 'none forwarded, none kept');
     assert.match(green.log, /^placement-link=node_modules$/mu);
     assert.match(green.log, /^placement-link=data\/examples$/mu, 'an ignored entry is linked');

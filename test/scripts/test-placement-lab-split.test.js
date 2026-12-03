@@ -267,3 +267,23 @@ test('a split prints its plan and every skipped machine before any share starts'
   assert.ok(reserved.includes('lab test: skipped (controller): reserve - 4 free lab hosts'),
     reserved.join('\n'));
 });
+
+test('a split caps low-RAM hosts to one concurrent worker in proportion to interactive RAM headroom',
+  () => {
+    const lowRam = lab('low-ram', 1.5, {cores: 12, memKiB: Math.floor(7.5 * 1024 * 1024)});
+    const desktop = lab('desktop', 1.5, {cores: 12, memKiB: 16 * 1024 * 1024});
+    const workstation = lab('workstation', 1.5, {cores: 12, memKiB: 32 * 1024 * 1024});
+    const split = placeLabLanes(CHANGED_367, [lowRam, desktop, workstation], {
+      split: true,
+      controller: OBSERVED_CONTROLLER,
+      costs: CHANGED_COSTS,
+      controllerHeadroom: HOT,
+    });
+    const lowRamShare = shareOf(split, 'low-ram');
+    const desktopShare = shareOf(split, 'desktop');
+    const workstationShare = shareOf(split, 'workstation');
+    assert.equal(lowRamShare + desktopShare + workstationShare, 367, 'every file placed once');
+    assert.ok(workstationShare > desktopShare && desktopShare > lowRamShare,
+      '32GiB (cap 4) > 16GiB (cap 2) > 7.5GiB (cap 1) at equal speed: ' +
+      `[${workstationShare}, ${desktopShare}, ${lowRamShare}]`);
+  });

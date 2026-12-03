@@ -1,5 +1,6 @@
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
+import os from 'node:os';
 
 const CHILD_EVENT = Object.freeze({ERROR: 'error', EXIT: 'exit', DATA: 'data'});
 const STDIO_INHERIT = 'inherit';
@@ -21,6 +22,35 @@ const DOCKER_PING_TIMEOUT_TEXT = 'timeout';
 const EMPTY = '';
 const KILL_SIGNAL = 'SIGKILL';
 const TIMED_OUT_TEXT = 'timed out after';
+const PLACEMENT_NICE_LEVEL = 15;
+const PLACEMENT_IONICE_CLASS = 2;
+const PLACEMENT_IONICE_PRIORITY = 7;
+const PLACEMENT_CPU_DIVISOR = 2;
+const PLACEMENT_MIN_LANE_JOBS = 1;
+const PLACEMENT_MEM_RESERVE_KIB = 4 * 1024 * 1024;
+const PLACEMENT_MEM_PER_JOB_KIB = 4 * 1024 * 1024;
+const PLACEMENT_PRIORITY_IGNORED_ERRORS = Object.freeze(['ESRCH', 'EACCES']);
+const PLACEMENT_NICE_PREFIX = `nice -n ${PLACEMENT_NICE_LEVEL}`;
+const PLACEMENT_LANE_CAP_BODY = Object.freeze([
+  'cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)"',
+  'mem_kib="$(awk \'/^MemTotal:/{print $2}\' /proc/meminfo 2>/dev/null)"',
+  'cap=""',
+  `case "$cores" in ""|*[!0-9]*) ;; *) cap=$((cores / ${PLACEMENT_CPU_DIVISOR})); ` +
+    `[ "$cap" -lt ${PLACEMENT_MIN_LANE_JOBS} ] && cap=${PLACEMENT_MIN_LANE_JOBS};; esac`,
+  'case "$mem_kib" in ""|*[!0-9]*|0) ;; *) ' +
+    `mem_cap=$(((mem_kib - ${PLACEMENT_MEM_RESERVE_KIB}) / ${PLACEMENT_MEM_PER_JOB_KIB})); ` +
+    `[ "$mem_cap" -lt ${PLACEMENT_MIN_LANE_JOBS} ] && mem_cap=${PLACEMENT_MIN_LANE_JOBS}; ` +
+    'if [ -z "$cap" ] || [ "$mem_cap" -lt "$cap" ]; then cap="$mem_cap"; fi;; esac',
+]);
+const PLACEMENT_IONICE_PROBE =
+  `if command -v ionice >/dev/null 2>&1 && ionice -c ${PLACEMENT_IONICE_CLASS} ` +
+  `-n ${PLACEMENT_IONICE_PRIORITY} true 2>/dev/null; then`;
+const PLACEMENT_IONICE_LAUNCH_PREFIX =
+  `  setsid ${PLACEMENT_NICE_PREFIX} ionice -c ${PLACEMENT_IONICE_CLASS} ` +
+  `-n ${PLACEMENT_IONICE_PRIORITY} `;
+const PLACEMENT_NICE_LAUNCH_PREFIX = `  setsid ${PLACEMENT_NICE_PREFIX} `;
+const PLACEMENT_SHELL_ELSE = 'else';
+const PLACEMENT_SHELL_FI = 'fi';
 
 export function run(command, args, options = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -143,4 +173,63 @@ export async function waitForDockerPing(port, timeoutMs = DOCKER_PING_TIMEOUT_MS
   throw new Error(
     `Docker tunnel on port ${port} did not become ready: ${lastError || DOCKER_PING_TIMEOUT_TEXT}`,
   );
+}
+
+/**
+ * Interactive-host lane worker ceiling from measured host facts: keep at least
+ * half of online threads free and budget 4 GiB OS headroom + 4 GiB per worker.
+ * @param {number|null|undefined} cores
+ * @param {number|null|undefined} memKiB
+ * @return {number}
+ */
+export function remoteLaneJobsCap(cores, memKiB) {
+  let cap = cores > PLACEMENT_MIN_LANE_JOBS ?
+    Math.max(PLACEMENT_MIN_LANE_JOBS, Math.floor(cores / PLACEMENT_CPU_DIVISOR)) :
+    PLACEMENT_MIN_LANE_JOBS;
+  if (memKiB > 0) {
+    const memCap = Math.max(
+      PLACEMENT_MIN_LANE_JOBS,
+      Math.floor((memKiB - PLACEMENT_MEM_RESERVE_KIB) / PLACEMENT_MEM_PER_JOB_KIB),
+    );
+    cap = Math.min(cap, memCap);
+  }
+  return cap;
+}
+
+/**
+ * Lower a newly spawned test runner child's OS scheduling priority so
+ * interactive desktops stay responsive without failing on exited/stricter PIDs.
+ * @param {import('node:child_process').ChildProcess} child
+ */
+export function applyPlacementNiceLevel(child) {
+  if (!(child?.pid > 0) || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (os.getPriority(child.pid) < PLACEMENT_NICE_LEVEL) {
+      os.setPriority(child.pid, PLACEMENT_NICE_LEVEL);
+    }
+  } catch (error) {
+    if (!PLACEMENT_PRIORITY_IGNORED_ERRORS.includes(error?.code)) throw error;
+  }
+}
+
+export function placementNicePrefix() {
+  return PLACEMENT_NICE_PREFIX;
+}
+
+export function placementLaneCapScriptLines(laneJobsCapEnv) {
+  return [
+    `unset ${laneJobsCapEnv}`,
+    ...PLACEMENT_LANE_CAP_BODY,
+    `if [ -n "$cap" ]; then export ${laneJobsCapEnv}="$cap"; fi`,
+  ];
+}
+
+export function placementRunnerLaunchLines(runnerCommand) {
+  return [
+    PLACEMENT_IONICE_PROBE,
+    `${PLACEMENT_IONICE_LAUNCH_PREFIX}${runnerCommand}`,
+    PLACEMENT_SHELL_ELSE,
+    `${PLACEMENT_NICE_LAUNCH_PREFIX}${runnerCommand}`,
+    PLACEMENT_SHELL_FI,
+  ];
 }
