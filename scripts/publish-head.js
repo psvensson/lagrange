@@ -440,9 +440,7 @@ function gateExactHead(run, root, worktree, head, remoteBefore, args) {
 }
 
 function pushGatedHead(run, root, worktree, head, gateEnv, queryCi) {
-  // The push itself is the outward action. It carries a standing authority
-  // rather than a per-push signal, but it asks like everything else, so there
-  // is one place the answer comes from.
+  // The local gate and standing authority both precede the outward push.
   const decision = authorizeAction({action: ACTION.PUBLISH_HEAD});
   if (!isAuthorized(decision)) {
     throw new Error(`${PUSH_REFUSED_PREFIX}${decision.outcome}: ` +
@@ -457,12 +455,14 @@ function pushGatedHead(run, root, worktree, head, gateEnv, queryCi) {
     },
   });
   const remoteAfter = remoteMainSha(root);
+  if (remoteAfter === head || (remoteAfter !== ZERO_SHA && isMainHead(root, head, remoteAfter))) {
+    recordProvedCorpus(run, root, worktree, head);
+  }
   if (remoteAfter !== head) {
     throw new Error(
       `publish: remote verification failed (expected ${head}, got ${remoteAfter})`,
     );
   }
-  recordProvedCorpus(run, root, worktree, head);
   pruneTestOutput(run, root);
   const ciUrl = queryCi === false ? '' : ciRunUrl(run, root, head);
   return {ciUrl, remoteAfter};
@@ -1060,10 +1060,9 @@ function postMergeRefusal(refusal, detail) {
 // Whether sha is a head of origin/main as the remote holds it now: a commit on
 // its first-parent history, which is what a merge through GitHub leaves. A
 // branch commit reached only through a merge commit was never a main head.
-function isMainHead(root, sha) {
+function isMainHead(root, sha, tip = `${ORIGIN_REMOTE}/${MAIN_BRANCH}`) {
   checkedGit([FETCH_COMMAND, QUIET_ARGUMENT, ORIGIN_REMOTE, MAIN_BRANCH], {cwd: root});
-  const heads = git(root,
-    [...POST_MERGE_FIRST_PARENT, `${ORIGIN_REMOTE}/${MAIN_BRANCH}`]);
+  const heads = git(root, [...POST_MERGE_FIRST_PARENT, tip]);
   return heads.split(NEWLINE).includes(sha);
 }
 

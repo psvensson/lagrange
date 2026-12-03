@@ -239,10 +239,14 @@ Only the local controller initiates lab work. For a change to the proof
 machinery or Raft safety, qualify the reviewed integration commit through the
 local exact-head publication gate. GitHub creates a new SHA on merge, so a
 foundational change must use that local route. Ordinary PRs retain independent
-hosted CI. The publisher records a new corpus receipt after a successful push.
-Main CI also checks that receipt for foundational changes. If CI starts before
-delivery, or the proof store is unavailable, the run stays red. Verify delivery
-for its exact SHA and rerun that CI run. A later commit cannot qualify it.
+hosted CI. After a successful push, the publisher can still record the tested
+SHA if a later commit advanced main and the SHA is on its first-parent history.
+The publication result continues to report that the tip advanced.
+Main CI checks that exact receipt for foundational changes. While it is absent,
+CI checks every five seconds for up to sixty seconds of waiting time. A malformed
+receipt or an unavailable store fails immediately. The step has a two-minute
+limit including Git transport. On failure, verify delivery for the tested SHA
+and rerun its CI run. A later commit cannot qualify it.
 
 The publisher publishes a fast-forward of origin/main only: when origin/main
 has moved, rebase or merge it into the work and publish again. The nightly

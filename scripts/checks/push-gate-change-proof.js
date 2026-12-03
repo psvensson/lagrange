@@ -30,6 +30,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 import {
@@ -121,6 +122,7 @@ const REPORT_LABEL = Object.freeze({FULL: 'full-corpus', CONE: 'cone'});
 const LABEL_REPORT_UNWRITTEN = 'execution report unavailable for qualification:';
 const EMPTY_REASON = 'the authority gave no reason';
 const RECORD_TIMEOUT_MS = 60000;
+const RECEIPT_POLL_MS = 5000;
 const EMPTY_TEXT = '';
 const LABEL_CORPUS_RECEIPT_UNPROVED_TREE =
   'whole-corpus receipt not recorded: this tree is not that commit';
@@ -207,9 +209,8 @@ export function decidePushProof({plan, rangeSource,
 }
 
 // A PR cannot qualify the future merge SHA. On main an exact receipt can
-// arrive after CI starts: surface the missing proof and let that same run be
-// retried after recording. Neither event can initiate a lab workload.
-export function checkHostedQualification(event, range, checkout = root) {
+// arrive after CI starts. Observe only that ref while its publisher records it.
+export async function checkHostedQualification(event, range, checkout = root, wait = delay) {
   if (range.source !== RANGE_SOURCE.ENVIRONMENT ||
       (event !== HOSTED_PR && event !== HOSTED_PUSH)) {
     throw new Error(HOSTED_BASE_REQUIRED);
@@ -223,9 +224,16 @@ export function checkHostedQualification(event, range, checkout = root) {
     return EXIT_FAILURE;
   }
   const sha = resolvedCheckBaseCommit(DEFAULT_HEAD, {}, checkout);
-  const proof = resolveProof({proofId: CORPUS_FULL_PROOF, sha, cwd: checkout});
+  const subject = {proofId: CORPUS_FULL_PROOF, sha, cwd: checkout};
+  let proof = resolveProof(subject);
+  for (let remaining = RECORD_TIMEOUT_MS; remaining > 0 && proof.outcome === OUTCOME.UNPROVEN;
+    remaining -= RECEIPT_POLL_MS) {
+    await wait(RECEIPT_POLL_MS);
+    proof = resolveProof(subject);
+  }
   if (proof.outcome === OUTCOME.PROVEN) return EXIT_SUCCESS;
   process.stderr.write(`${LOG_PREFIX} ${CORPUS_FULL_PROOF} for ${sha} is ${proof.outcome}. ` +
+    `${proof.because || EMPTY_TEXT} ` +
     `Verify local qualification and receipt delivery, then rerun CI for this SHA.${NEWLINE}`);
   return EXIT_FAILURE;
 }
@@ -467,11 +475,11 @@ function headRevision() {
   return resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
 }
 
-function main() {
+async function main() {
   const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
   if (arrayIncludes(process.argv, HOSTED_QUALIFICATION_FLAG)) {
-    process.exitCode = checkHostedQualification(process.env.GITHUB_EVENT_NAME, range);
+    process.exitCode = await checkHostedQualification(process.env.GITHUB_EVENT_NAME, range);
     return;
   }
   const plan = planChangeProof({base: range.base});
@@ -499,4 +507,4 @@ function main() {
   process.exitCode = runDecision(plan, decision);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

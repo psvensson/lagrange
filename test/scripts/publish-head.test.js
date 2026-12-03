@@ -108,33 +108,53 @@ tap.test('publish validates runner and red-main attribution without mutation', (
   t.end();
 });
 
-tap.test('foundational changes require local publication and exact main proof', (t) => {
-  const {root, parent} = fixture();
+tap.test('foundational changes require local publication and exact main proof', async (t) => {
+  const {root, parent, remote} = fixture();
   t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
   const base = git(root, ['rev-parse', 'HEAD']);
   const range = {source: RANGE_SOURCE.ENVIRONMENT, base};
-  const hosted = (event) => checkHostedQualification(event, range, root);
+  const neverWait = () => {
+    throw new Error('an authoritative answer must be immediate');
+  };
+  const hosted = (event, wait = neverWait) => checkHostedQualification(event, range, root, wait);
   fs.writeFileSync(path.join(root, 'README.md'), 'Updated documentation.\n');
   git(root, ['add', 'README.md']);
   git(root, ['commit', '-m', 'update documentation']);
-  t.equal(hosted('pull_request'), 0, 'documentation keeps the normal PR route');
-  t.equal(hosted('push'), 0, 'ordinary integrations need no corpus proof');
-  fs.appendFileSync(path.join(root, '.githooks', 'pre-push'), '# changed guard\n');
-  git(root, ['commit', '-am', 'change the local gate']);
+  t.equal(await hosted('pull_request'), 0, 'documentation keeps the normal PR route');
+  t.equal(await hosted('push'), 0, 'ordinary integrations need no corpus proof');
+
+  const relay = 'scripts/lab/placement-execution-report-relay.js';
+  fs.mkdirSync(path.join(root, 'scripts', 'lab'), {recursive: true});
+  fs.writeFileSync(path.join(root, relay), '// run evidence crosses this boundary\n');
+  git(root, ['add', relay]);
+  git(root, ['commit', '-m', 'add a placement evidence relay']);
   const sha = git(root, ['rev-parse', 'HEAD']);
   git(root, ['push', 'origin', 'main']);
-  t.equal(hosted('push'), 1, 'main CI before receipt delivery stays red');
-  recordProof({proofId: 'corpus-full-v1', sha, cwd: root,
-    report: validExecutionReport({sha, tree: git(root, ['rev-parse', 'HEAD^{tree}'])})});
-  t.equal(hosted('push'), 0, 'the same SHA qualifies after validated delivery');
-  t.equal(hosted('pull_request'), 1, 'a PR head cannot qualify its future merge SHA');
+  t.equal(await hosted('pull_request'), 1, 'the relay PR cannot qualify its future merge SHA');
+
+  let deliveries = 0;
+  t.equal(await hosted('push', () => {
+    deliveries++;
+    recordProof({proofId: 'corpus-full-v1', sha, cwd: root,
+      report: validExecutionReport({sha, tree: git(root, ['rev-parse', 'HEAD^{tree}'])})});
+  }), 0, 'CI observes an exact validated receipt delivered after its first lookup');
+  t.equal(deliveries, 1, 'one authoritative recheck resolves delivery');
+  t.equal(await hosted('push'), 0, 'a visible receipt resolves immediately');
+
   git(root, ['commit', '--allow-empty', '-m', 'new exact subject, identical tree']);
-  t.equal(hosted('push'), 1, 'identical trees cannot lend corpus proof');
+  git(root, ['push', 'origin', 'main']);
+  let waited = 0;
+  t.equal(await hosted('push', (ms) => {
+    waited += ms;
+  }), 1, 'an absent exact receipt expires despite an identical qualified tree');
+  t.equal(waited, 60000, 'wait is bounded by the delivery window');
+  const next = git(root, ['rev-parse', 'HEAD']);
+  git(remote, ['update-ref', CORPUS_REF_ROOT + next, next]);
+  t.equal(await hosted('push'), 1, 'a malformed remote ref fails immediately');
   git(root, ['remote', 'remove', 'origin']);
-  t.equal(hosted('push'), 1, 'unavailable proof storage keeps the gate red');
-  t.throws(() => checkHostedQualification('push', {source: RANGE_SOURCE.WORKTREE}, root),
+  t.equal(await hosted('push'), 1, 'an unavailable proof store fails immediately');
+  await t.rejects(checkHostedQualification('push', {source: RANGE_SOURCE.WORKTREE}, root),
     /committed PR or push event base/u, 'a working-tree diff cannot qualify a push');
-  t.end();
 });
 
 tap.test('an initial publication cannot inherit authority from a previous gate', (t) => {
@@ -164,7 +184,7 @@ tap.test('an initial publication cannot inherit authority from a previous gate',
   t.end();
 });
 
-tap.test('a foundational push validates its report before the remote main ref changes', (t) => {
+function foundationalFixture(t) {
   const {root, parent, remote} = fixture();
   t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
   fs.mkdirSync(path.join(root, 'test'));
@@ -210,6 +230,11 @@ tap.test('a foundational push validates its report before the remote main ref ch
       },
     })};
   };
+  return {root, remote, sha, before, run};
+}
+
+tap.test('a foundational push validates its report before the remote main ref changes', (t) => {
+  const {root, remote, sha, before, run} = foundationalFixture(t);
   for (const control of ['truncated', 'retry']) {
     t.throws(() => publishExactHead(root, {}, {run: run(control), queryCi: false}),
       /pre-push failed/u, control);
@@ -219,6 +244,31 @@ tap.test('a foundational push validates its report before the remote main ref ch
   publishExactHead(root, {}, {run: run('complete'), queryCi: false});
   t.equal(git(remote, ['rev-parse', 'refs/heads/main']), sha);
   t.match(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), sha, 'exact receipt delivered after push');
+  t.end();
+});
+
+tap.test('a second main advance preserves only the receipt of the proven main head', (t) => {
+  const {root, remote, sha, before, run} = foundationalFixture(t);
+  const publish = () => publishExactHead(root, {}, {run: run('complete'), queryCi: false});
+  const rejection = path.join(remote, 'hooks', 'pre-receive');
+  fs.writeFileSync(rejection, '#!/bin/sh\nexit 1\n', {mode: 0o755});
+  t.throws(publish, /failed/u, 'the remote rejects the main push');
+  t.equal(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), '', 'no receipt for a refused push');
+  fs.unlinkSync(rejection);
+  const after = path.join(remote, 'hooks', 'post-receive');
+  const onMain = '#!/bin/sh\nread -r old new ref\n[ "$ref" = refs/heads/main ] || exit 0\n';
+  fs.writeFileSync(after, onMain + 'git update-ref "$ref" "$old" "$new"\n', {mode: 0o755});
+  t.throws(publish, /remote verification failed/u, 'the candidate left main before observation');
+  t.equal(git(remote, ['rev-parse', 'refs/heads/main']), before);
+  t.equal(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), '', 'no receipt for a removed head');
+
+  fs.writeFileSync(after, onMain +
+    'next=$(git commit-tree "$new^{tree}" -p "$new" -m successor) || exit 1\n' +
+    'git update-ref "$ref" "$next" "$new"\n');
+  t.throws(publish, /remote verification failed/u, 'the candidate is no longer the current tip');
+  t.equal(git(remote, ['rev-parse', 'refs/heads/main^']), sha, 'the pushed SHA is on main');
+  t.equal(git(remote, ['for-each-ref', '--format=%(refname)', CORPUS_REF_ROOT]),
+    CORPUS_REF_ROOT + sha, 'only the qualified main ancestor received a receipt');
   t.end();
 });
 

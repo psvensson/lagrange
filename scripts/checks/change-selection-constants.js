@@ -262,13 +262,13 @@ export const FULL_CORPUS_TRIGGER_RULES = Object.freeze([
   {id: 'selection-machinery', pattern: /^scripts\/checks\/(change-selection[a-z-]*|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|push-gate-change-proof|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*)\.js$/u},
   {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release-proof-identity|action-authority|publish-head|run-release-proof|checks\/(?:push-gate-corpus-worktree|local-corpus-observation)|solve\/evidence-store)\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
   {id: 'duplication-policy', pattern: /^scripts\/(?:check-duplication|metric-check-helpers|metric-report-(?:inputs|constants|provenance)|metric-cycle-input-facts|checks\/run-static-audits)\.js$/u},
-  {id: 'nightly-controller', pattern: /^scripts\/(?:nightly-lab-[^/]+\.js|solve\/nightly-[^/]+\.js|lab\/systemd\/)/u},
+  {id: 'nightly-controller', pattern: /^scripts\/(?:nightly-lab-[^/]+\.js|(?:solve|checks|lab)\/nightly-[^/]+\.js|lab\/systemd\/)/u},
   {id: 'consensus-safety', pattern: /^(?:src\/raft\/(?!.*\.md$)|vendor\/raft-rs-wasm\/)/u},
   {id: 'classification-generator', pattern: /^scripts\/generate-test-(?:primary|resource|subsystem)-classes\.js$/u},
   // Placement hands the runner's files to lab machines, so the modules that
   // choose, send and run them execute the proof (test-placement). The load
   // headroom module's threshold decides which hosts the probe calls ready.
-  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state)|checks\/wait-for-load-headroom)\.js$/u},
+  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state|placement-execution-report-relay)|checks\/wait-for-load-headroom)\.js$/u},
   // The scheduler that launches the proof and hands it its environment.
   {id: 'gate-scheduler', pattern: /^scripts\/(run-project-hardening-acceptance|checks\/acceptance-proof-manifest-(?:runner|constants))\.js$/u},
   {id: 'push-gate', pattern: /^\.githooks\//u,

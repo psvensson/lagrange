@@ -184,6 +184,16 @@ test('a change to the selection machinery, runner, curated state or hook runs th
   }
 });
 
+test('new nightly proof and placement owners require the full corpus', () => {
+  for (const owner of [
+    'scripts/lab/placement-execution-report-relay.js',
+    'scripts/lab/nightly-worker-config.js',
+    'scripts/checks/nightly-static-models.js',
+  ]) {
+    assert.equal(decide({changedPaths: [owner]}).mode, PROOF_MODE.FULL_CORPUS);
+  }
+});
+
 test('a complete known plan runs in full even when it covers most of the corpus', () => {
   const tests = Array.from({length: CORPUS_SIZE - 1}, (_, index) =>
     ({path: `test/x/${index}.test.js`, reasons: ['subsystem']}));

@@ -204,6 +204,7 @@ jobs:
       # A foundational PR must use local exact-head publication. On main,
       # require the corpus receipt for this SHA before the independent proof.
       - name: Check foundational integration qualification
+        timeout-minutes: 2
         run: node scripts/checks/push-gate-change-proof.js --check-hosted-qualification
 
       # The ordinary proof: fast static over the changed paths, then the
