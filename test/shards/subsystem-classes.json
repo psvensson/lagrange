@@ -20,15 +20,15 @@
     "solver-tooling": 7,
     "storage-partition": 282,
     "storage-raft": 171,
-    "test-infrastructure": 180,
+    "test-infrastructure": 181,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2937,
-  "digest": "fnv1a32-ca994b3e",
+  "censusSize": 2938,
+  "digest": "fnv1a32-6877ad30",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-fb5b8f19",
+  "observationDigest": "fnv1a32-0592f4ba",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2593,6 +2593,7 @@
     "test/scripts/impact-proof-cone-producer.test.js": "test-infrastructure",
     "test/scripts/impact-proof-cone.test.js": "test-infrastructure",
     "test/scripts/import-graph-repository-boundary.test.js": "test-infrastructure",
+    "test/scripts/incremental-release-proof.test.js": "test-infrastructure",
     "test/scripts/install-git-hooks-stdout-purity.test.js": "test-infrastructure",
     "test/scripts/inventory-ordinal-segments.test.js": "test-infrastructure",
     "test/scripts/lab-census-benchmark-evidence-custody.test.js": "test-infrastructure",
@@ -29787,12 +29788,17 @@
         "CHANGELOG.md",
         "package-lock.json",
         "package.json",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases"
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
       ]
     },
     "test/scripts/certification-verdict.test.js": {
@@ -31058,6 +31064,48 @@
         "TZ"
       ]
     },
+    "test/scripts/incremental-release-proof.test.js": {
+      "files": [
+        ".gitignore",
+        "CHANGELOG.md",
+        "Dockerfile",
+        "examples/service-data-affinity/download-movielens.js",
+        "package-lock.json",
+        "package.json",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/process.js",
+        "scripts/proof-authority.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-project-hardening-acceptance.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-machine-factor.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "test/manifests/project-hardening-proof-release-tail-manifest.json",
+        "test/shards/convergence-probes.txt",
+        "test/shards/impact-contracts.json",
+        "test/shards/primary-classes.json",
+        "test/shards/safety-spine.json",
+        "test/shards/subsystem-classes.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "LAGRANGE_PROOF_REMOTE",
+        "XDG_CONFIG_HOME"
+      ]
+    },
     "test/scripts/install-git-hooks-stdout-purity.test.js": {
       "files": [
         "scripts/install-git-hooks.js",
@@ -31696,12 +31744,17 @@
         "CHANGELOG.md",
         "package-lock.json",
         "package.json",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases"
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
       ]
     },
     "test/scripts/proof-checkout-preparation.test.js": {
@@ -31751,6 +31804,7 @@
         "CHANGELOG.md",
         "package-lock.json",
         "package.json",
+        "scripts/generate-test-subsystem-classes.js",
         "scripts/proof-authority.js",
         "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
@@ -31758,7 +31812,10 @@
         "test/shards/primary-classes.json"
       ],
       "directories": [
+        "data",
         "data/releases",
+        "solve/quests",
+        "src/test-helpers",
         "test"
       ]
     },
@@ -31797,9 +31854,11 @@
         "package.json",
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
         "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -31807,7 +31866,9 @@
       "directories": [
         ".githooks",
         "data",
-        "data/releases"
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
       ]
     },
     "test/scripts/push-gate-change-proof.test.js": {
@@ -31936,12 +31997,17 @@
         "docs/dockerhub-overview.md",
         "package-lock.json",
         "package.json",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases"
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
       ]
     },
     "test/scripts/release-proof-identity.test.js": {
@@ -31949,12 +32015,17 @@
         "CHANGELOG.md",
         "package-lock.json",
         "package.json",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
-        "data/releases"
+        "data",
+        "data/releases",
+        "solve/quests",
+        "src/test-helpers"
       ]
     },
     "test/scripts/release-publication-receipt.test.js": {

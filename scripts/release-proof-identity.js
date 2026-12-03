@@ -23,12 +23,16 @@ import {
 import {execGit} from './checks/git-invocation.js';
 
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
-const stringReplaceAll = Function.call.bind(String.prototype.replaceAll);
+const stringReplace = Function.call.bind(String.prototype.replace);
 const stringSplit = Function.call.bind(String.prototype.split);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayMap = Function.call.bind(Array.prototype.map);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arraySome = Function.call.bind(Array.prototype.some);
+const arrayIsArray = Array.isArray;
+const jsonParse = JSON.parse.bind(JSON);
+const jsonStringify = JSON.stringify.bind(JSON);
+const objectHasOwn = Object.hasOwn;
 
 const RELEASE_PROOF_IDENTITY_ALGORITHM =
   `release-proof-identity-v1-${SOURCE_FINGERPRINT_ALGORITHM}`;
@@ -37,6 +41,18 @@ const NUL_SEPARATOR = '\u0000';
 const GIT_DIR_FLAG = '-C';
 const GIT_LS_FILES_ARGS = Object.freeze(['ls-files', '-z']);
 const PACKAGE_JSON = 'package.json';
+const PACKAGE_LOCK_JSON = 'package-lock.json';
+const CHART_YAML = 'charts/lagrange-node/Chart.yaml';
+const CLI_CONSTANTS_JS = 'src/cli/cli-constants.js';
+const ENTRYPOINT_CONSTANTS_JS = 'src/constants/entrypoint.js';
+const VERSION_FIELD = 'version';
+const PACKAGES_FIELD = 'packages';
+const ROOT_PACKAGE_KEY = '';
+const CLI_VERSION_CONSTANT = 'CLI_VERSION';
+const ENTRYPOINT_VERSION_CONSTANT = 'ENTRYPOINT_VERSION';
+const REGEXP_SPECIAL_CHARS = /[.*+?^${}()|[\]\\]/gu;
+const REGEXP_ESCAPE_REPLACEMENT = '\\$&';
+const MASK_REGEX_FLAGS = 'gmu';
 const VERSION_PLACEHOLDER = '<release-version>';
 // Paths whose content never reaches the shipped logic.
 const EXCLUDED_PREFIXES = Object.freeze(['solve/', 'data/releases/']);
@@ -44,12 +60,79 @@ const EXCLUDED_FILES = Object.freeze(['CHANGELOG.md']);
 // The version authorities release:preflight keeps in agreement; the release
 // version string is masked in exactly these files and nowhere else.
 const VERSION_AUTHORITIES = Object.freeze([
-  'package.json',
-  'package-lock.json',
-  'charts/lagrange-node/Chart.yaml',
-  'src/cli/cli-constants.js',
-  'src/constants/entrypoint.js',
+  PACKAGE_JSON,
+  PACKAGE_LOCK_JSON,
+  CHART_YAML,
+  CLI_CONSTANTS_JS,
+  ENTRYPOINT_CONSTANTS_JS,
 ]);
+
+function isPlainRecord(value) {
+  return value !== null && typeof value === 'object' && !arrayIsArray(value);
+}
+
+function escapeRegExp(value) {
+  return stringReplace(value, REGEXP_SPECIAL_CHARS, REGEXP_ESCAPE_REPLACEMENT);
+}
+
+// Mask ONLY the package's own top-level version field so third-party
+// dependency versions that happen to equal the release version stay untouched.
+function maskPackageJson(text, version) {
+  const parsed = jsonParse(text);
+  if (isPlainRecord(parsed) && objectHasOwn(parsed, VERSION_FIELD) &&
+      parsed[VERSION_FIELD] === version) {
+    parsed[VERSION_FIELD] = VERSION_PLACEHOLDER;
+  }
+  return jsonStringify(parsed);
+}
+
+// Mask ONLY the root package's own top-level version and packages[""].version
+// so third-party dependency versions and resolved URLs stay untouched.
+function maskPackageLockJson(text, version) {
+  const parsed = jsonParse(text);
+  if (isPlainRecord(parsed)) {
+    if (objectHasOwn(parsed, VERSION_FIELD) && parsed[VERSION_FIELD] === version) {
+      parsed[VERSION_FIELD] = VERSION_PLACEHOLDER;
+    }
+    const packages = objectHasOwn(parsed, PACKAGES_FIELD) ? parsed[PACKAGES_FIELD] : null;
+    if (isPlainRecord(packages) && objectHasOwn(packages, ROOT_PACKAGE_KEY)) {
+      const rootPackage = packages[ROOT_PACKAGE_KEY];
+      if (isPlainRecord(rootPackage) && objectHasOwn(rootPackage, VERSION_FIELD) &&
+          rootPackage[VERSION_FIELD] === version) {
+        rootPackage[VERSION_FIELD] = VERSION_PLACEHOLDER;
+      }
+    }
+  }
+  return jsonStringify(parsed);
+}
+
+function maskChartYaml(text, version) {
+  const escaped = escapeRegExp(version);
+  const pattern = new RegExp(
+    `^((?:version|appVersion):[ \\t]*)(["']?)${escaped}\\2([ \\t]*\\r?)$`,
+    MASK_REGEX_FLAGS,
+  );
+  return stringReplace(text, pattern, `$1$2${VERSION_PLACEHOLDER}$2$3`);
+}
+
+function maskJsVersionConstant(text, constantName, version) {
+  const escaped = escapeRegExp(version);
+  const pattern = new RegExp(
+    `^((?:export\\s+)?const\\s+${constantName}\\s*=\\s*)(['"])${escaped}\\2(;[ \\t]*\\r?)$`,
+    MASK_REGEX_FLAGS,
+  );
+  return stringReplace(text, pattern, `$1$2${VERSION_PLACEHOLDER}$2$3`);
+}
+
+const VERSION_AUTHORITY_MASKERS = Object.freeze({
+  [PACKAGE_JSON]: maskPackageJson,
+  [PACKAGE_LOCK_JSON]: maskPackageLockJson,
+  [CHART_YAML]: maskChartYaml,
+  [CLI_CONSTANTS_JS]: (text, version) =>
+    maskJsVersionConstant(text, CLI_VERSION_CONSTANT, version),
+  [ENTRYPOINT_CONSTANTS_JS]: (text, version) =>
+    maskJsVersionConstant(text, ENTRYPOINT_VERSION_CONSTANT, version),
+});
 
 function listIdentityFiles(root) {
   const stdout = execGit([GIT_DIR_FLAG, root, ...GIT_LS_FILES_ARGS], {encoding: UTF8});
@@ -62,7 +145,7 @@ function listIdentityFiles(root) {
 function readReleaseVersion(root) {
   const packagePath = path.join(root, PACKAGE_JSON);
   if (!fs.existsSync(packagePath)) return null;
-  const version = JSON.parse(fs.readFileSync(packagePath, UTF8)).version;
+  const version = jsonParse(fs.readFileSync(packagePath, UTF8)).version;
   return typeof version === 'string' && version.length > 0 ? version : null;
 }
 
@@ -71,11 +154,11 @@ function readRecordContent(root, relativePath, version) {
   const stats = fs.lstatSync(absolute);
   if (stats.isSymbolicLink()) return Buffer.from(fs.readlinkSync(absolute), UTF8);
   const content = fs.readFileSync(absolute);
-  if (version === null || !arrayIncludes(VERSION_AUTHORITIES, relativePath)) {
+  if (version === null || !objectHasOwn(VERSION_AUTHORITY_MASKERS, relativePath)) {
     return content;
   }
-  return Buffer.from(
-    stringReplaceAll(content.toString(UTF8), version, VERSION_PLACEHOLDER), UTF8);
+  const mask = VERSION_AUTHORITY_MASKERS[relativePath];
+  return Buffer.from(mask(content.toString(UTF8), version), UTF8);
 }
 
 /**

@@ -254,3 +254,103 @@ test('a dirty checkout answers nothing: the identity is of the commit, not the t
   const solverDirty = resolveProof({proofId: PROOF.RELEASE_FULL, sha: releaseSha, cwd: source});
   assert.equal(solverDirty.outcome, OUTCOME.PROVEN, solverDirty.because);
 });
+
+const COLLIDING_FROM_VERSION = '0.4.2';
+const COLLIDING_TO_VERSION = '0.4.3';
+
+function writeCollidingCandidate(root, version, depVersion = COLLIDING_FROM_VERSION) {
+  const pkg = {
+    name: 'lagrange-server',
+    version,
+    dependencies: {
+      '@bytecodealliance/jco-transpile': depVersion,
+      'lru-cache': `1${depVersion}`,
+    },
+  };
+  const lockfile = {
+    name: 'lagrange-server',
+    version,
+    lockfileVersion: 3,
+    requires: true,
+    packages: {
+      '': {
+        name: 'lagrange-server',
+        version,
+        dependencies: {
+          '@bytecodealliance/jco-transpile': depVersion,
+          'lru-cache': `1${depVersion}`,
+        },
+      },
+      'node_modules/@bytecodealliance/jco-transpile': {
+        version: depVersion,
+        resolved: `https://registry.npmjs.org/@bytecodealliance/jco-transpile/-/jco-transpile-${depVersion}.tgz`,
+      },
+      'node_modules/lru-cache': {
+        version: `1${depVersion}`,
+        resolved: `https://registry.npmjs.org/lru-cache/-/lru-cache-1${depVersion}.tgz`,
+      },
+    },
+  };
+  write(root, 'package.json', `${JSON.stringify(pkg, null, 2)}\n`);
+  write(root, 'package-lock.json', `${JSON.stringify(lockfile, null, 2)}\n`);
+  write(root, 'charts/lagrange-node/Chart.yaml',
+    `apiVersion: v2\nname: lagrange-node\nversion: ${version}\nappVersion: "${version}"\n`);
+  write(root, 'src/cli/cli-constants.js', `const CLI_VERSION = '${version}';\nexport {CLI_VERSION};\n`);
+  write(root, 'src/constants/entrypoint.js',
+    `const ENTRYPOINT_VERSION = '${version}';\nexport {ENTRYPOINT_VERSION};\n`);
+  write(root, LOGIC_FILE, 'export const answer = 42;\n');
+  write(root, 'CHANGELOG.md', `## [${version}]\n\nnotes for ${version}\n`);
+}
+
+test('version masking targets only own version fields and preserves third-party dependency versions', () => {
+  const {source} = fixture();
+  writeCollidingCandidate(source, COLLIDING_FROM_VERSION, COLLIDING_FROM_VERSION);
+  const sha042 = commitAll(source, '0.4.2 with colliding third-party dep 0.4.2');
+  const id042 = computeReleaseProofIdentity(source);
+  const recorded = recordProof({
+    proofId: PROOF.RELEASE_FULL, sha: sha042, cwd: source, report: checkoutExecutionReport(source),
+    completedAt: '2026-12-03T18:00:00.000Z', now: Date.parse('2026-12-03T18:00:00.000Z'),
+    producer: {kind: 'test-fixture', id: '042-run'},
+  });
+  assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
+
+  // Pure version bump 0.4.2 -> 0.4.3 while third-party dep stays 0.4.2 keeps identity.
+  writeCollidingCandidate(source, COLLIDING_TO_VERSION, COLLIDING_FROM_VERSION);
+  const sha043 = commitAll(source, 'bump 0.4.2 -> 0.4.3');
+  const id043 = computeReleaseProofIdentity(source);
+  assert.equal(id043.digest, id042.digest,
+    'bumping own version while third-party dep holds prior version preserves identity');
+  const reused = resolveProof({proofId: PROOF.RELEASE_FULL, sha: sha043, cwd: source});
+  assert.equal(reused.outcome, OUTCOME.PROVEN, reused.because);
+  assert.equal(reused.resolution, RESOLUTION.RELEASE_CONTENT_IDENTITY);
+  assert.equal(reused.provenBy, sha042);
+
+  // Falsifier: upgrading third-party dep 0.4.2 -> 0.4.3 alongside own bump MUST change identity.
+  writeCollidingCandidate(source, COLLIDING_TO_VERSION, COLLIDING_TO_VERSION);
+  const shaDepUpgrade = commitAll(source, 'bump 0.4.3 plus dep 0.4.3');
+  const idDepUpgrade = computeReleaseProofIdentity(source);
+  assert.notEqual(idDepUpgrade.digest, id042.digest,
+    'third-party dependency bump matching release version must change identity');
+  assert.equal(
+    resolveProof({proofId: PROOF.RELEASE_FULL, sha: shaDepUpgrade, cwd: source}).outcome,
+    OUTCOME.UNPROVEN,
+  );
+
+  // Falsifier: drifted package-lock.json root version is NOT masked and changes identity.
+  writeCollidingCandidate(source, COLLIDING_TO_VERSION, COLLIDING_FROM_VERSION);
+  const driftedLock = JSON.parse(fs.readFileSync(path.join(source, 'package-lock.json'), 'utf8'));
+  driftedLock.packages[''].version = COLLIDING_FROM_VERSION;
+  write(source, 'package-lock.json', `${JSON.stringify(driftedLock, null, 2)}\n`);
+  commitAll(source, 'drifted lockfile root version');
+  assert.notEqual(computeReleaseProofIdentity(source).digest, id042.digest,
+    'drifted package-lock.json packages[""].version must change identity');
+
+  // Falsifier: unrelated constant containing the version string in cli-constants.js is not masked.
+  writeCollidingCandidate(source, COLLIDING_TO_VERSION, COLLIDING_FROM_VERSION);
+  write(source, 'src/cli/cli-constants.js',
+    `const CLI_VERSION = '${COLLIDING_TO_VERSION}';\n` +
+    `const OTHER = '1${COLLIDING_TO_VERSION}';\nexport {CLI_VERSION, OTHER};\n`);
+  commitAll(source, 'extra constant containing version substring');
+  assert.notEqual(computeReleaseProofIdentity(source).digest, id042.digest,
+    'non-version lines containing the version substring must change identity');
+});

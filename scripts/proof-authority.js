@@ -31,6 +31,9 @@ import {CONVERGENCE_PROBES_SHARD_PATH} from './checks/test-primary-classificatio
 import {isTestCensusPath} from './checks/test-primary-classification.js';
 import {computeReleaseProofIdentity} from './release-proof-identity.js';
 import {
+  INCREMENTAL_VALIDATION_MODE, evaluateIncrementalCitations, isIncrementalCitation,
+} from './incremental-release-proof.js';
+import {
   EXECUTION_PROBLEM, RETRY_POLICY, citesContractProof, describeCheckout,
   executionReportProblems, hasProducerIdentity, readExecutionReport,
   receiptExecutionStructureProblems, receiptIdentityProblems,
@@ -269,14 +272,10 @@ function parseLsRemoteProblem({lines, fields, expectedRef}) {
 
 function parseLsRemote(stdout, expectedRef) {
   const lines = text(stdout).split('\n').map((line) => line.trim()).filter(Boolean);
-  if (lines.length === 0) {
-    return absentParse();
-  }
+  if (lines.length === 0) return absentParse();
   const fields = lines[0].split(/\s+/u);
   const because = parseLsRemoteProblem({lines, fields, expectedRef});
-  if (because) {
-    return invalidParse(because);
-  }
+  if (because) return invalidParse(because);
   return {kind: PARSE_KIND_PRESENT, objectSha: fields[0]};
 }
 
@@ -308,17 +307,23 @@ function passOutcome(proofId, outcome) {
     contractFor(proofId)?.retryPolicy === RETRY_POLICY.ADMIT_QUALIFIED;
 }
 
+function receiptCitationProblems({summary, subject, contract, remote, cwd, git}) {
+  const entries = hasIncrementalReusedProof(summary) ?
+    evaluateIncremental({
+      report: summary, sha: subject, contract, remote, cwd, git,
+      mode: INCREMENTAL_VALIDATION_MODE.CHECK, summary,
+    }).problems :
+    reusedProofProblems({report: summary, sha: subject, contract, remote, cwd, git});
+  return entries.map((entry) => `${entry.code} (${entry.detail})`);
+}
+
 function receiptExecutionProblems({receipt, contract, subject, remote, cwd, git}) {
   const structure = receiptExecutionStructureProblems({
-    execution: receipt?.execution,
-    outcome: receipt?.outcome,
-    contract,
+    execution: receipt?.execution, outcome: receipt?.outcome, contract,
   });
   if (structure.length > 0 || !contract || !validSha(subject)) return structure;
   const summary = receipt.execution.summary;
-  const problems = reusedProofProblems({
-    report: summary, sha: subject, contract, remote, cwd, git,
-  }).map((entry) => `${entry.code} (${entry.detail})`);
+  const problems = receiptCitationProblems({summary, subject, contract, remote, cwd, git});
   if (!citesContractProof(summary, contract) && cwd) {
     const corpus = subjectCorpusFiles({sha: subject, cwd, git});
     if (!corpus.ok) problems.push(corpus.reason || SUBJECT_CORPUS_UNREADABLE);
@@ -468,15 +473,8 @@ function materializedProofObject({proofId, sha, remote, cwd, git, objectSha, ide
     return unavailableProof(`proof object unavailable: ${gitFailure(body)}`);
   }
   return evaluateReceipt({
-    proofId,
-    sha,
-    objectSha,
-    objectType: text(typed.stdout),
-    objectBody: body.stdout,
-    identity,
-    remote,
-    cwd,
-    git,
+    proofId, sha, objectSha, objectType: text(typed.stdout), objectBody: body.stdout,
+    identity, remote, cwd, git,
   });
 }
 
@@ -517,13 +515,8 @@ function defaultProducer(producer = {}, env = process.env) {
 }
 
 function buildReceipt({
-  proofId,
-  sha,
-  completedAt = new Date().toISOString(),
-  producer = {},
-  identity = null,
-  execution = null,
-  env = process.env,
+  proofId, sha, completedAt = new Date().toISOString(), producer = {},
+  identity = null, execution = null, env = process.env,
 }) {
   const attributableProducer = defaultProducer(producer, env);
   const qualified = execution?.qualification?.length > 0;
@@ -593,6 +586,20 @@ function subjectCorpusFiles({sha, cwd, git = runGit}) {
   };
 }
 
+function hasIncrementalReusedProof(report) {
+  return Array.isArray(report?.reusedProofs) && report.reusedProofs.some(isIncrementalCitation);
+}
+
+function evaluateIncremental({report, sha, contract, remote, cwd, git, mode, summary = null}) {
+  return evaluateIncrementalCitations({
+    reusedProofs: report.reusedProofs, subjectSha: sha, contract,
+    releaseContract: CONTRACTS[PROOF.RELEASE_FULL], corpusProofId: PROOF.CORPUS_FULL,
+    summary, mode, remote, cwd, git, resolveProof,
+    provenOutcome: OUTCOME.PROVEN, exactResolution: RESOLUTION.EXACT_SHA,
+    problemCodes: EXECUTION_PROBLEM,
+  });
+}
+
 function requiredCorpusFiles({sha, contract, report, cwd, git}) {
   if (!report || typeof report !== 'object' || Array.isArray(report) ||
       citesContractProof(report, contract)) {
@@ -622,29 +629,30 @@ function reusedProofProblems({report, sha, contract, remote, cwd, git}) {
   return problems;
 }
 
-/**
- * Validate the execution report a passing receipt would rest on, and answer
- * the receipt's execution record. Refuses (throws ProofRecordRefused) on any
- * problem: absent, partial, another candidate, a failed command, a failed,
- * skipped or zero-assertion file, a truncated run, a retry the contract's
- * sealed policy does not admit, or a cited proof that does not resolve.
- * @return {Object} the receipt's execution record
- */
-function validatedExecution({proofId, sha, contract, report, remote, cwd, git}) {
-  const identity = contract.identityReuse === true ? checkedOutIdentity({sha, cwd, git}) : null;
-  // An identity-reusable proof is recorded only where the subject's identity
-  // can be computed: a clean checkout of it. Elsewhere the report's identity
-  // cannot be checked, and an unchecked identity is never admitted.
-  const unverifiable = contract.identityReuse === true && identity === null ?
-    [{code: EXECUTION_PROBLEM.IDENTITY_MISMATCH, detail: IDENTITY_UNVERIFIABLE}] : [];
+function executionCorpusPlan({sha, contract, report, remote, cwd, git}) {
+  if (hasIncrementalReusedProof(report)) {
+    const incremental = evaluateIncremental({
+      report, sha, contract, remote, cwd, git, mode: INCREMENTAL_VALIDATION_MODE.RECORD,
+    });
+    return {files: incremental.requiredFiles, corpusProblems: [], reused: incremental.problems};
+  }
   const corpus = requiredCorpusFiles({sha, contract, report, cwd, git});
   const corpusProblems = corpus.ok ? [] :
     [{code: EXECUTION_PROBLEM.PLANNED_FILE_NOT_EXECUTED, detail: corpus.reason}];
+  return {files: corpus.files, corpusProblems, reused: null};
+}
+
+function validatedExecution({proofId, sha, contract, report, remote, cwd, git}) {
+  const identity = contract.identityReuse === true ? checkedOutIdentity({sha, cwd, git}) : null;
+  const unverifiable = contract.identityReuse === true && identity === null ?
+    [{code: EXECUTION_PROBLEM.IDENTITY_MISMATCH, detail: IDENTITY_UNVERIFIABLE}] : [];
+  const plan = executionCorpusPlan({sha, contract, report, remote, cwd, git});
   const checked = executionReportProblems(report, {sha, tree: subjectTree({sha, cwd, git}),
-    identity, retryPolicy: contract.retryPolicy, requiredFiles: corpus.files});
+    identity, retryPolicy: contract.retryPolicy, requiredFiles: plan.files});
+  const reusedProblems = plan.reused ||
+    (checked.summary ? reusedProofProblems({report, sha, contract, remote, cwd, git}) : []);
   const problems = checked.summary ?
-    [...unverifiable, ...corpusProblems, ...checked.problems,
-      ...reusedProofProblems({report, sha, contract, remote, cwd, git})] :
+    [...unverifiable, ...plan.corpusProblems, ...checked.problems, ...reusedProblems] :
     checked.problems;
   if (problems.length > 0) throw new ProofRecordRefused(proofId, sha, problems);
   const execution = {
@@ -697,16 +705,9 @@ function buildTagBody({proofId, sha, receipt, now = Date.now()}) {
  * being replaced.
  */
 function recordProof({
-  proofId,
-  sha,
-  remote = DEFAULT_REMOTE,
-  cwd = process.cwd(),
-  producer = {},
-  completedAt = new Date().toISOString(),
-  now = Date.now(),
-  git = runGit,
-  env = process.env,
-  report,
+  proofId, sha, remote = DEFAULT_REMOTE, cwd = process.cwd(), producer = {},
+  completedAt = new Date().toISOString(), now = Date.now(), git = runGit,
+  env = process.env, report,
 }) {
   const contract = contractFor(proofId);
   if (!contract || contract.reuse !== REUSE.IMMUTABLE_SHA) {
@@ -910,27 +911,10 @@ function resolveCorpusProof({sha, remote = DEFAULT_REMOTE, cwd = process.cwd(),
 const CORPUS_FULL_PROOF = PROOF.CORPUS_FULL;
 
 export {
-  CONTRACTS,
-  CORPUS_FULL_PROOF,
-  OUTCOME,
-  PROOF,
-  ProofRecordRefused,
-  RECEIPT_REF_ROOT,
-  RECEIPT_SCHEMA,
-  RESOLUTION,
-  REUSE,
-  identityRef,
-  indexProof,
-  buildReceipt,
-  buildTagBody,
-  defaultProducer,
-  describeCandidate,
-  evaluateReceipt,
-  proofRef,
-  recordProof,
-  registeredProofs,
-  resolveCorpusProof,
-  resolveProof,
-  runCli,
+  CONTRACTS, CORPUS_FULL_PROOF, OUTCOME, PROOF, ProofRecordRefused,
+  RECEIPT_REF_ROOT, RECEIPT_SCHEMA, RESOLUTION, REUSE,
+  buildReceipt, buildTagBody, defaultProducer, describeCandidate,
+  evaluateReceipt, identityRef, indexProof, proofRef, recordProof,
+  registeredProofs, resolveCorpusProof, resolveProof, runCli,
   subjectCorpusFiles,
 };
