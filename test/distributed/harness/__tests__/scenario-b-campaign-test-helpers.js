@@ -233,6 +233,10 @@ const CALL_BINDING_STAGE_MAP = Object.freeze({
   }),
 });
 
+const BUILTIN_META_SERVICE_IDS = Object.freeze([
+  'sys-wasm-meta', 'sys-admin-meta', 'sys-postgres-wire',
+]);
+
 function initializeSqliteServiceCatalogTables(db) {
   db.exec(
     'CREATE TABLE IF NOT EXISTS nodes (node_id TEXT PRIMARY KEY, status TEXT, ' +
@@ -257,6 +261,17 @@ function initializeSqliteServiceCatalogTables(db) {
   for (const nodeId of SQLITE_CLUSTER_NODE_IDS) {
     insertNode.run(nodeId, 'active', 'ready');
   }
+  const insertDef = db.prepare(
+    'INSERT OR REPLACE INTO service_definitions (service_id, binding_version_id, status) ' +
+      'VALUES (?, NULL, ?)',
+  );
+  for (const builtinId of BUILTIN_META_SERVICE_IDS) {
+    insertDef.run(builtinId, 'active');
+  }
+  db.prepare(
+    'INSERT OR REPLACE INTO services (service_id, node_id, status, service_type, ' +
+      'partition_id, raft_role) VALUES (?, ?, ?, ?, NULL, NULL)',
+  ).run('sys-postgres-wire-r1', SQLITE_CLUSTER_NODE_IDS[0], 'active', 'runtime_service');
 }
 
 function handleSqliteInstallService(db, params) {

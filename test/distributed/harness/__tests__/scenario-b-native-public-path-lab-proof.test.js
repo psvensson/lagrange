@@ -149,11 +149,20 @@ function buildMockDecisionBody(reqBody) {
 
 function createScenarioBDeploymentMockFixture(overrides = {}) {
   const readyNodes = overrides.readyNodes ?? ['node-1', 'node-2', 'node-3'];
+  const nodeRows = overrides.nodeRows ?? arrayMap(readyNodes, (nodeId) => ({
+    node_id: nodeId, status: 'active', connection_state: 'ready',
+  }));
   const configuredPolicies = [];
   const showServicesRows = [];
   const bindingRows = [];
-  const definitionRows = [];
-  const runtimeServiceRows = [];
+  const definitionRows = [
+    {service_id: 'sys-wasm-meta', binding_version_id: null, status: 'active'},
+    {service_id: 'sys-admin-meta', binding_version_id: null, status: 'active'},
+    {service_id: 'sys-postgres-wire', binding_version_id: null, status: 'active'},
+  ];
+  const runtimeServiceRows = [
+    {service_id: 'sys-postgres-wire-r1', node_id: readyNodes[0] || 'node-1', status: 'active'},
+  ];
   const replicaOperationRows = overrides.replicaOperations ?? [];
   const seededAccounts = overrides.seededAccounts ?? [{account_id: 'acc-seeded-1'}];
 
@@ -242,7 +251,7 @@ function createScenarioBDeploymentMockFixture(overrides = {}) {
       return {rows: overrides.showServicesRows ?? showServicesRows};
     }
     if (stringIncludes(sql, 'FROM nodes')) {
-      return {rows: arrayMap(readyNodes, (nodeId) => ({node_id: nodeId}))};
+      return {rows: nodeRows};
     }
     if (stringIncludes(sql, 'FROM service_bindings')) return {rows: bindingRows};
     if (stringIncludes(sql, 'FROM service_definitions')) return {rows: definitionRows};
@@ -860,9 +869,10 @@ describe('Step 04 Fail-Closed Negative Controls: Deployment, Placement & Ingress
     const bloatedBinding = deployed.deployedBindings[0];
     const skewedRows = arrayFilter(
       fixture.runtimeServiceRows,
-      (row) => !stringStartsWith(row.service_id, zeroBinding.serviceId),
+      (row) => !stringStartsWith(row.service_id, zeroBinding.serviceId) &&
+        !stringStartsWith(row.service_id, 'sys-'),
     );
-    // Add 3 extra rows for bloatedBinding so total active rows remain 15
+    // Add 3 extra rows for bloatedBinding so total binding active rows remain 15
     for (let extra = 4; extra <= 6; extra += 1) {
       skewedRows.push({
         service_id: `${bloatedBinding.serviceId}-r${extra}`,
@@ -1154,6 +1164,225 @@ describe('Step 04 Fail-Closed Negative Controls: Deployment, Placement & Ingress
     assert.equal(
       isTransientProvisioningError({code: 'CALL_BINDING_NOT_FOUND', message: 'binding x not found'}),
       false,
+    );
+  });
+
+  it('succeeds cleanly with built-in meta service_definitions (binding_version_id: null) and rejects invalid non-null values', async () => {
+    const fixture = createScenarioBDeploymentMockFixture();
+    const deployed = await deployLagrangeScenarioBServices({
+      compiled: compiledService,
+      executeSql: fixture.executeSql,
+      extractRowsArray,
+    });
+    assert.deepEqual(
+      [...deployed.serviceNames].sort(),
+      [...SCENARIO_B_RISK_SERVICE_NAMES].sort(),
+    );
+    assert.ok(
+      arraySome(
+        fixture.definitionRows,
+        (r) => r.service_id === 'sys-wasm-meta' && r.binding_version_id === null,
+      ),
+      'fixture includes real built-in meta service_definitions with binding_version_id: null',
+    );
+    const receipt = await awaitScenarioBBindingPlacement({
+      deployedBindings: deployed.deployedBindings,
+      executeSql: fixture.executeSql,
+      extractRowsArray,
+      placementMaxAttempts: 2,
+      placementPollDelayMs: 0,
+    });
+    assert.equal(receipt.servicesShowReady, true);
+    assert.equal(receipt.expectedReplicaCount, 3);
+    assert.equal(receipt.bindings.length, 5);
+
+    // Negative control: empty string (non-null invalid) binding_version_id still fails closed
+    await assert.rejects(
+      () => awaitScenarioBBindingPlacement({
+        deployedBindings: deployed.deployedBindings,
+        executeSql: async (sql, params) => {
+          if (stringIncludes(sql, 'FROM service_definitions')) {
+            return {
+              rows: [
+                {service_id: 'sys-wasm-meta', binding_version_id: '', status: 'active'},
+                ...fixture.definitionRows.slice(1),
+              ],
+            };
+          }
+          return fixture.executeSql(sql, params);
+        },
+        extractRowsArray,
+        placementMaxAttempts: 1,
+        placementPollDelayMs: 0,
+      }),
+      {code: SCENARIO_B_DEPLOY_ERROR_CODE.BINDING_PLACEMENT_UNREADY},
+    );
+  });
+
+  it('prevents silent RF shrinkage when cluster nodes are transiently not ready or missing from nodes table', async () => {
+    // 3 cluster nodes in `nodes`, but node-3 is transiently connecting (only 2 ready nodes/cells)
+    const degradedFixture = createScenarioBDeploymentMockFixture({
+      readyNodes: ['node-1', 'node-2'],
+      nodeRows: [
+        {node_id: 'node-1', status: 'active', connection_state: 'ready'},
+        {node_id: 'node-2', status: 'active', connection_state: 'ready'},
+        {node_id: 'node-3', status: 'active', connection_state: 'connecting'},
+      ],
+    });
+    const deployedA = await deployLagrangeScenarioBServices({
+      compiled: compiledService,
+      executeSql: degradedFixture.executeSql,
+      extractRowsArray,
+    });
+    await assert.rejects(
+      () => awaitScenarioBBindingPlacement({
+        deployedBindings: deployedA.deployedBindings,
+        executeSql: degradedFixture.executeSql,
+        extractRowsArray,
+        placementMaxAttempts: 1,
+        placementPollDelayMs: 0,
+      }),
+      (err) => {
+        assert.equal(err.code, SCENARIO_B_DEPLOY_ERROR_CODE.BINDING_PLACEMENT_UNREADY);
+        assert.equal(err.detail.expectedReplicaCount, 3);
+        assert.deepEqual(err.detail.unreadyNodeIds, ['node-3']);
+        assert.equal(err.detail.deficientBindings.length, 5);
+        return true;
+      },
+    );
+
+    // 2 ready rows in `nodes`, but caller specifies expectedClusterNodeCount: 3 -> fails closed
+    const missingNodeFixture = createScenarioBDeploymentMockFixture({
+      readyNodes: ['node-1', 'node-2'],
+    });
+    const deployedB = await deployLagrangeScenarioBServices({
+      compiled: compiledService,
+      executeSql: missingNodeFixture.executeSql,
+      extractRowsArray,
+    });
+    await assert.rejects(
+      () => awaitScenarioBBindingPlacement({
+        deployedBindings: deployedB.deployedBindings,
+        executeSql: missingNodeFixture.executeSql,
+        expectedClusterNodeCount: 3,
+        extractRowsArray,
+        placementMaxAttempts: 1,
+        placementPollDelayMs: 0,
+      }),
+      (err) => {
+        assert.equal(err.code, SCENARIO_B_DEPLOY_ERROR_CODE.BINDING_PLACEMENT_UNREADY);
+        assert.equal(err.detail.expectedReplicaCount, 3);
+        assert.equal(err.detail.readyNodeIds.length, 2);
+        return true;
+      },
+    );
+  });
+
+  it('validates all 4 service_bindings columns and wraps raw ingress errors into typed Scenario B codes with cause', async () => {
+    const fixture = createScenarioBDeploymentMockFixture();
+    const deployed = await deployLagrangeScenarioBServices({
+      compiled: compiledService,
+      executeSql: fixture.executeSql,
+      extractRowsArray,
+    });
+    const targetBinding = deployed.deployedBindings[0];
+
+    // Missing NOT NULL column (source_kind) in service_bindings fails closed
+    await assert.rejects(
+      () => awaitScenarioBBindingPlacement({
+        deployedBindings: deployed.deployedBindings,
+        executeSql: async (sql, params) => {
+          if (stringIncludes(sql, 'FROM service_bindings')) {
+            return {
+              rows: arrayMap(fixture.bindingRows, (r) => (
+                r.binding_version_id === targetBinding.bindingVersionId ?
+                  {...r, source_kind: ''} : r
+              )),
+            };
+          }
+          return fixture.executeSql(sql, params);
+        },
+        extractRowsArray,
+        placementMaxAttempts: 1,
+        placementPollDelayMs: 0,
+      }),
+      {code: SCENARIO_B_DEPLOY_ERROR_CODE.BINDING_PLACEMENT_UNREADY},
+    );
+
+    // Mismatched binding_id and source_kind in service_bindings fails closed with explicit reasons
+    const wrongSourceKind = targetBinding.sourceKind === 'call' ? 'request' : 'call';
+    await assert.rejects(
+      () => awaitScenarioBBindingPlacement({
+        deployedBindings: deployed.deployedBindings,
+        executeSql: async (sql, params) => {
+          if (stringIncludes(sql, 'FROM service_bindings')) {
+            return {
+              rows: arrayMap(fixture.bindingRows, (r) => (
+                r.binding_version_id === targetBinding.bindingVersionId ?
+                  {...r, binding_id: 'binding-wrong', source_kind: wrongSourceKind} : r
+              )),
+            };
+          }
+          return fixture.executeSql(sql, params);
+        },
+        extractRowsArray,
+        placementMaxAttempts: 1,
+        placementPollDelayMs: 0,
+      }),
+      (err) => {
+        assert.equal(err.code, SCENARIO_B_DEPLOY_ERROR_CODE.BINDING_PLACEMENT_UNREADY);
+        const def = err.detail.deficientBindings[0];
+        assert.equal(arrayIncludes(def.reasons, 'binding_id_mismatch'), true);
+        assert.equal(arrayIncludes(def.reasons, 'binding_source_kind_mismatch'), true);
+        return true;
+      },
+    );
+
+    // Raw CALL BINDING error wraps into typed CALL_BINDING_INGRESS_FAILED with cause & phase
+    const rawCallErr = Object.assign(new Error('binding missing'), {code: 'CALL_BINDING_NOT_FOUND'});
+    await assert.rejects(
+      () => verifyScenarioBHttpAndCallIngress({
+        executeSql: async (sql, params) => {
+          if (stringStartsWith(sql, 'CALL BINDING')) throw rawCallErr;
+          return fixture.executeSql(sql, params);
+        },
+        extractRowsArray,
+        healthMaxAttempts: 1,
+        healthPollDelayMs: 0,
+        httpClients: fixture.createHttpClients(1),
+        ingressMaxAttempts: 1,
+        ingressPollDelayMs: 0,
+      }),
+      (err) => {
+        assert.equal(err.code, SCENARIO_B_DEPLOY_ERROR_CODE.CALL_BINDING_INGRESS_FAILED);
+        assert.equal(err.phase, SCENARIO_B_SERVICE_DEPLOY_PHASE.INGRESS_VERIFIED);
+        assert.equal(err.cause, rawCallErr);
+        return true;
+      },
+    );
+
+    // Raw postJson transport error wraps into typed HTTP_DECISION_INGRESS_FAILED with cause & phase
+    const rawPostErr = Object.assign(new Error('connect ECONNREFUSED'), {code: 'ECONNREFUSED'});
+    await assert.rejects(
+      () => verifyScenarioBHttpAndCallIngress({
+        executeSql: fixture.executeSql,
+        extractRowsArray,
+        healthMaxAttempts: 1,
+        healthPollDelayMs: 0,
+        httpClients: fixture.createHttpClients(1, {
+          postJson: async () => {
+            throw rawPostErr;
+          },
+        }),
+        ingressMaxAttempts: 1,
+        ingressPollDelayMs: 0,
+      }),
+      (err) => {
+        assert.equal(err.code, SCENARIO_B_DEPLOY_ERROR_CODE.HTTP_DECISION_INGRESS_FAILED);
+        assert.equal(err.phase, SCENARIO_B_SERVICE_DEPLOY_PHASE.INGRESS_VERIFIED);
+        assert.equal(err.cause, rawPostErr);
+        return true;
+      },
     );
   });
 });

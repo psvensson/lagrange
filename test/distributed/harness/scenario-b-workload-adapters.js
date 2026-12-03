@@ -1292,7 +1292,9 @@ async function createScenarioBTargetAdapter(opts) {
       }
       bindingPlacementReceipt = await awaitScenarioBBindingPlacement({
         deployedBindings: deployedServicesManifest.deployedBindings,
-        executeSql: executeAdminSql, extractRowsArray, ...options,
+        executeSql: executeAdminSql, extractRowsArray,
+        expectedClusterNodeCount: httpTargets.length,
+        expectedReplicationFactor: dataset?.profileConfig?.replicationFactor, ...options,
       });
       return bindingPlacementReceipt;
     },

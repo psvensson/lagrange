@@ -377,7 +377,9 @@ async function deployLagrangeServicePackageOverPgWire(
 
 function isValidDeployedBindingEntry(entry) {
   if (!entry || typeof entry !== 'object') return false;
-  if (!isNonEmptyString(entry.bindingName) || !isNonEmptyString(entry.bindingVersionId)) {
+  if (!isNonEmptyString(entry.bindingId) ||
+      !isNonEmptyString(entry.bindingName) ||
+      !isNonEmptyString(entry.bindingVersionId)) {
     return false;
   }
   if (!isNonEmptyString(entry.serviceId) || !isNonEmptyString(entry.sourceKind)) return false;
@@ -479,6 +481,7 @@ async function deployLagrangeScenarioBServices({
     manifestDigest: accountRegistration.manifestDigest,
     packageId: accountRegistration.packageId,
     serviceName: accountRegistration.serviceName,
+    serviceNames: Object.freeze(services.map((s) => s.serviceName)),
     services: Object.freeze(services),
     servicesByName: Object.freeze(servicesByName),
   });

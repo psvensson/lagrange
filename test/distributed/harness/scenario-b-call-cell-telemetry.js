@@ -1141,6 +1141,7 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
   let lastTransitions = objectFreeze([]);
   let lastReason = 'unsettled';
   let lastDeficits = objectFreeze([]);
+  let lastExpectedReplicas = null;
 
   for (;;) {
     polls += 1;
@@ -1149,6 +1150,7 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
     lastPlacement = placement;
     lastTransitions = transitionRead.activeTransitions;
     const expectedReplicas = resolveExpectedReplicaCount(roles, placement, options);
+    lastExpectedReplicas = expectedReplicas;
     const evalRes = evaluateSingleLayoutSample(
       placement, transitionRead, options.partitionPolicies, expectedReplicas,
     );
@@ -1165,6 +1167,7 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
           elapsedMs: roundMs(Math.max(0, rt.clock() - startedAtMs)) ?? 0,
           polls,
           stableSamplesObserved,
+          expectedReplicaCount: expectedReplicas,
           placement,
           activeTableTransitions: objectFreeze([]),
           deficits: objectFreeze([]),
@@ -1184,6 +1187,7 @@ async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}
         elapsedMs: roundMs(Math.max(0, nowMs - startedAtMs)) ?? 0,
         polls,
         stableSamplesObserved,
+        expectedReplicaCount: lastExpectedReplicas,
         placement: lastPlacement,
         activeTableTransitions: lastTransitions,
         deficits: lastDeficits,

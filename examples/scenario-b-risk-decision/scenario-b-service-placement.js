@@ -25,8 +25,7 @@ const DEFAULT_PLACEMENT_MAX_ATTEMPTS = 180;
 const DEFAULT_PLACEMENT_POLL_DELAY_MS = 500;
 
 const SQL_SHOW_SERVICES = 'SHOW SERVICES';
-const SQL_READY_NODES =
-  'SELECT node_id FROM nodes WHERE status = \'active\' AND connection_state = \'ready\'';
+const SQL_CLUSTER_NODES = 'SELECT node_id, status, connection_state FROM nodes';
 const SQL_SERVICE_BINDINGS =
   'SELECT binding_version_id, binding_id, binding_name, source_kind FROM service_bindings';
 const SQL_SERVICE_DEFINITIONS =
@@ -95,6 +94,20 @@ function assertRowsHaveStringColumns(rows, columns, queryLabel) {
   }
 }
 
+function assertRowsHaveNullableStringColumn(rows, column, queryLabel) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const val = rows[i][column];
+    if (val !== null && !isNonEmptyString(val)) {
+      throw createDeploymentError(
+        PLACEMENT_ERR_CODE,
+        PLACEMENT_PHASE,
+        `Query "${queryLabel}" row[${i}] has invalid nullable string column "${column}"`,
+        {column, queryLabel, reason: 'invalid_nullable_string_column', rowIndex: i},
+      );
+    }
+  }
+}
+
 function isShowServiceRowReady(row) {
   return row.desired_state === SERVICE_STATUS.ACTIVE &&
     row.rollout_state === SERVICE_STATUS.CONVERGED &&
@@ -125,14 +138,17 @@ function evaluateShowServicesReadiness(showRows) {
   return Object.freeze(unreadyServices);
 }
 
-function collectBindingCatalogReasons(binding, bindingRow, defRow) {
+function collectBindingRowReasons(binding, bindingRow) {
+  if (!bindingRow) return ['missing_service_binding_row'];
   const reasons = [];
-  if (!bindingRow) {
-    reasons.push('missing_service_binding_row');
-  } else if (bindingRow.binding_name !== undefined &&
-      bindingRow.binding_name !== binding.bindingName) {
-    reasons.push('binding_name_mismatch');
-  }
+  if (bindingRow.binding_id !== binding.bindingId) reasons.push('binding_id_mismatch');
+  if (bindingRow.binding_name !== binding.bindingName) reasons.push('binding_name_mismatch');
+  if (bindingRow.source_kind !== binding.sourceKind) reasons.push('binding_source_kind_mismatch');
+  return reasons;
+}
+
+function collectBindingCatalogReasons(binding, bindingRow, defRow) {
+  const reasons = collectBindingRowReasons(binding, bindingRow);
   if (!defRow) {
     reasons.push('missing_service_definition_row');
     return reasons;
@@ -201,19 +217,21 @@ async function queryPlacementSnapshot(executeSql, rowsExtractor) {
     'SHOW SERVICES',
   );
   const nodeRows = extractStrictRows(
-    await executeSql(SQL_READY_NODES, []), rowsExtractor, 'ready_nodes',
+    await executeSql(SQL_CLUSTER_NODES, []), rowsExtractor, 'nodes',
   );
-  assertRowsHaveStringColumns(nodeRows, ['node_id'], 'ready_nodes');
+  assertRowsHaveStringColumns(nodeRows, ['node_id', 'status', 'connection_state'], 'nodes');
   const bindingRows = extractStrictRows(
     await executeSql(SQL_SERVICE_BINDINGS, []), rowsExtractor, 'service_bindings',
   );
-  assertRowsHaveStringColumns(bindingRows, ['binding_version_id'], 'service_bindings');
+  assertRowsHaveStringColumns(
+    bindingRows, ['binding_version_id', 'binding_id', 'binding_name', 'source_kind'],
+    'service_bindings',
+  );
   const defRows = extractStrictRows(
     await executeSql(SQL_SERVICE_DEFINITIONS, []), rowsExtractor, 'service_definitions',
   );
-  assertRowsHaveStringColumns(
-    defRows, ['service_id', 'binding_version_id', 'status'], 'service_definitions',
-  );
+  assertRowsHaveStringColumns(defRows, ['service_id', 'status'], 'service_definitions');
+  assertRowsHaveNullableStringColumn(defRows, 'binding_version_id', 'service_definitions');
   const svcRows = extractStrictRows(
     await executeSql(SQL_ACTIVE_RUNTIME_SERVICES, []), rowsExtractor, 'services',
   );
@@ -221,11 +239,33 @@ async function queryPlacementSnapshot(executeSql, rowsExtractor) {
   return {bindingRows, defRows, nodeRows, showRows, svcRows};
 }
 
-function evaluatePlacementSnapshot(snapshot, deployedBindings) {
-  const unreadyServices = evaluateShowServicesReadiness(snapshot.showRows);
-  const readyNodeIds = [...new Set(snapshot.nodeRows.map((row) => row.node_id))].sort();
+function summarizeClusterNodeReadiness(nodeRows, clusterTarget) {
+  const clusterNodeIds = [...new Set(nodeRows.map((row) => row.node_id))].sort();
+  const readyNodeIds = [...new Set(
+    nodeRows
+      .filter((row) =>
+        row.status === SERVICE_STATUS.ACTIVE && row.connection_state === SERVICE_STATUS.READY)
+      .map((row) => row.node_id),
+  )].sort();
   const readyNodeSet = new Set(readyNodeIds);
-  const expectedReplicaCount = Math.min(MAX_REPLICATION_FACTOR, readyNodeIds.length);
+  const unreadyNodeIds = clusterNodeIds.filter((id) => !readyNodeSet.has(id));
+  const clusterNodeCount = Math.max(
+    clusterNodeIds.length, readyNodeIds.length, clusterTarget.expectedClusterNodeCount,
+  );
+  const expectedReplicaCount = Math.min(clusterTarget.expectedReplicationFactor, clusterNodeCount);
+  return {
+    clusterNodeCount,
+    clusterNodeIds: Object.freeze(clusterNodeIds),
+    expectedReplicaCount,
+    readyNodeIds: Object.freeze(readyNodeIds),
+    readyNodeSet,
+    unreadyNodeIds: Object.freeze(unreadyNodeIds),
+  };
+}
+
+function evaluatePlacementSnapshot(snapshot, deployedBindings, clusterTarget) {
+  const unreadyServices = evaluateShowServicesReadiness(snapshot.showRows);
+  const nodeSummary = summarizeClusterNodeReadiness(snapshot.nodeRows, clusterTarget);
   const bindingsByVersionId = new Map(
     snapshot.bindingRows.map((row) => [row.binding_version_id, row]),
   );
@@ -235,20 +275,24 @@ function evaluatePlacementSnapshot(snapshot, deployedBindings) {
   for (const binding of deployedBindings) {
     const evaluated = evaluateSingleBindingPlacement(
       binding, bindingsByVersionId, defsByServiceId,
-      snapshot.svcRows, readyNodeSet, expectedReplicaCount,
+      snapshot.svcRows, nodeSummary.readyNodeSet, nodeSummary.expectedReplicaCount,
     );
     bindings.push(evaluated.receipt);
     if (evaluated.deficiency) deficientBindings.push(evaluated.deficiency);
   }
+  const hasEnoughReadyNodes = nodeSummary.expectedReplicaCount > 0 &&
+    nodeSummary.readyNodeIds.length >= nodeSummary.expectedReplicaCount;
   const ready = unreadyServices.length === 0 &&
-    readyNodeIds.length > 0 &&
+    hasEnoughReadyNodes &&
     deficientBindings.length === 0;
   return {
     bindings: Object.freeze(bindings),
+    clusterNodeIds: nodeSummary.clusterNodeIds,
     deficientBindings: Object.freeze(deficientBindings),
-    expectedReplicaCount,
+    expectedReplicaCount: nodeSummary.expectedReplicaCount,
     ready,
-    readyNodeIds: Object.freeze(readyNodeIds),
+    readyNodeIds: nodeSummary.readyNodeIds,
+    unreadyNodeIds: nodeSummary.unreadyNodeIds,
     unreadyServices,
   };
 }
@@ -274,7 +318,10 @@ function formatPlacementUnreadyMessage(lastEval, lastError) {
     return `Scenario B binding placement failed before evaluation: ${cause}`;
   }
   const parts = [];
-  if (lastEval.readyNodeIds.length === 0) parts.push('readyNodes=0');
+  if (lastEval.readyNodeIds.length === 0 ||
+      lastEval.readyNodeIds.length < lastEval.expectedReplicaCount) {
+    parts.push(`readyNodes=${lastEval.readyNodeIds.length}/${lastEval.expectedReplicaCount}`);
+  }
   if (lastEval.unreadyServices.length > 0) {
     const names = lastEval.unreadyServices.map((s) => s.serviceName).join(', ');
     parts.push(`unreadyServices=[${names}]`);
@@ -305,6 +352,21 @@ function validatePlacementInputs(executeSql, deployedBindings, placementMaxAttem
   }
 }
 
+function resolvePlacementClusterTarget(options) {
+  const rawExpectedNodes = options.expectedClusterNodeCount;
+  const expectedClusterNodeCount = Number.isInteger(rawExpectedNodes) && rawExpectedNodes > 0 ?
+    rawExpectedNodes : 0;
+  const rawRf = options.expectedReplicationFactor;
+  const expectedReplicationFactor = Number.isInteger(rawRf) && rawRf > 0 ?
+    rawRf : MAX_REPLICATION_FACTOR;
+  const rawPoll = options.placementPollDelayMs;
+  const pollMs = Number.isInteger(rawPoll) && rawPoll >= 0 ?
+    rawPoll : DEFAULT_PLACEMENT_POLL_DELAY_MS;
+  const maxAttempts = options.placementMaxAttempts === undefined ?
+    DEFAULT_PLACEMENT_MAX_ATTEMPTS : options.placementMaxAttempts;
+  return {expectedClusterNodeCount, expectedReplicationFactor, maxAttempts, pollMs};
+}
+
 function wrapPlacementQueryFailure(err) {
   if (err && err.code === PLACEMENT_ERR_CODE) return err;
   const causeCode = err && err.code ? err.code : null;
@@ -325,49 +387,46 @@ function buildPlacementUnreadyError(lastEval, lastError, opsDiag) {
     PLACEMENT_PHASE,
     formatPlacementUnreadyMessage(lastEval, lastError),
     Object.freeze({
+      clusterNodeIds: lastEval ? lastEval.clusterNodeIds : emptyList,
       deficientBindings: lastEval ? lastEval.deficientBindings : emptyList,
       expectedReplicaCount: lastEval ? lastEval.expectedReplicaCount : 0,
       readyNodeIds: lastEval ? lastEval.readyNodeIds : emptyList,
       replicaOperations: opsDiag.replicaOperations,
       replicaOperationsDiagnosticError: opsDiag.replicaOperationsDiagnosticError,
+      unreadyNodeIds: lastEval ? lastEval.unreadyNodeIds : emptyList,
       unreadyServices: lastEval ? lastEval.unreadyServices : emptyList,
     }),
   );
 }
 
-async function awaitScenarioBBindingPlacement({
-  executeSql,
-  extractRowsArray,
-  deployedBindings,
-  placementMaxAttempts = DEFAULT_PLACEMENT_MAX_ATTEMPTS,
-  placementPollDelayMs = DEFAULT_PLACEMENT_POLL_DELAY_MS,
-}) {
-  validatePlacementInputs(executeSql, deployedBindings, placementMaxAttempts);
-  const pollMs = Number.isInteger(placementPollDelayMs) && placementPollDelayMs >= 0 ?
-    placementPollDelayMs : DEFAULT_PLACEMENT_POLL_DELAY_MS;
+async function awaitScenarioBBindingPlacement(options) {
+  const {executeSql, extractRowsArray, deployedBindings} = options;
+  const target = resolvePlacementClusterTarget(options);
+  validatePlacementInputs(executeSql, deployedBindings, target.maxAttempts);
   const rowsExtractor = resolveRowsExtractor(extractRowsArray);
   let lastEval = null;
   let lastError = null;
-  for (let attempt = 1; attempt <= placementMaxAttempts; attempt += 1) {
+  for (let attempt = 1; attempt <= target.maxAttempts; attempt += 1) {
     try {
       const snapshot = await queryPlacementSnapshot(executeSql, rowsExtractor);
       lastError = null;
-      lastEval = evaluatePlacementSnapshot(snapshot, deployedBindings);
+      lastEval = evaluatePlacementSnapshot(snapshot, deployedBindings, target);
       if (lastEval.ready) {
         return Object.freeze({
           bindings: lastEval.bindings,
+          clusterNodeIds: lastEval.clusterNodeIds,
           expectedReplicaCount: lastEval.expectedReplicaCount,
           readyNodeIds: lastEval.readyNodeIds,
           servicesShowReady: true,
         });
       }
     } catch (err) {
-      if (!isTransientProvisioningError(err) || attempt === placementMaxAttempts) {
+      if (!isTransientProvisioningError(err) || attempt === target.maxAttempts) {
         throw wrapPlacementQueryFailure(err);
       }
       lastError = err;
     }
-    if (attempt < placementMaxAttempts && pollMs > 0) await sleepDelayMs(pollMs);
+    if (attempt < target.maxAttempts && target.pollMs > 0) await sleepDelayMs(target.pollMs);
   }
   const opsDiag = await queryRuntimeReplicaOperationsDiagnostic(executeSql, rowsExtractor);
   throw buildPlacementUnreadyError(lastEval, lastError, opsDiag);

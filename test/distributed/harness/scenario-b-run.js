@@ -108,6 +108,7 @@ const SCENARIO_B_SETUP_PHASE_STATUS = objectFreeze({
   FAILED: 'failed',
   NOT_APPLICABLE: 'not_applicable',
   NOT_REACHED: 'not_reached',
+  PARTIAL: 'partial',
 });
 
 const SCENARIO_B_SETUP_ERROR_CODE = objectFreeze({
@@ -412,9 +413,15 @@ function createSetupPhaseTracker(nowFn = Date.now) {
         error: null,
       });
     },
-    setPartialDetail(phase, detail) {
-      const existing = entries.get(phase);
-      setEntry(phase, {...existing, detail});
+    markPartial(phase, {startedAt, endedAt, elapsedMs, detail = null}) {
+      setEntry(phase, {
+        status: SCENARIO_B_SETUP_PHASE_STATUS.PARTIAL,
+        startedAt,
+        endedAt,
+        elapsedMs: Math.max(0, elapsedMs),
+        detail,
+        error: null,
+      });
     },
     snapshot(overrideFailingPhase = null) {
       const phases = arrayMap(SCENARIO_B_SETUP_PHASE_ORDER, (phase) => entries.get(phase));
@@ -646,12 +653,20 @@ function buildPhaseStoppedRun(params, setup, datasetVerification, phaseTracker) 
   });
 }
 
+function resolveDeployedServiceNames(receipt) {
+  if (Array.isArray(receipt.serviceNames)) return receipt.serviceNames;
+  if (Array.isArray(receipt.services)) {
+    return objectFreeze(arrayMap(receipt.services, (s) => s.serviceName));
+  }
+  return objectFreeze([]);
+}
+
 function summarizeServiceDeployReceipt(receipt) {
   if (!receipt || typeof receipt !== 'object') return null;
   return objectFreeze({
     artifactDigest: receipt.artifactDigest ?? null,
     bindingCount: Array.isArray(receipt.deployedBindings) ? receipt.deployedBindings.length : 0,
-    serviceNames: Array.isArray(receipt.serviceNames) ? receipt.serviceNames : [],
+    serviceNames: resolveDeployedServiceNames(receipt),
   });
 }
 
@@ -720,7 +735,7 @@ function summarizeSettledLayout(settled) {
     polls: settled.polls,
     stableSamplesObserved: settled.stableSamplesObserved,
     totalScenarioBPartitions: settled.placement ? settled.placement.totalScenarioBPartitions : null,
-    expectedReplicaCount: settled.placement ? settled.placement.expectedReplicaCount : null,
+    expectedReplicaCount: settled.expectedReplicaCount ?? null,
   });
 }
 
@@ -966,12 +981,14 @@ async function prepareAndVerifyScenarioBDataset({
   if (loaded.stoppedRun) {
     return {stoppedRun: loaded.stoppedRun, verification: null, preMeasurementPartitionLayout: null};
   }
-  phaseTracker.setPartialDetail(
-    SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED,
-    buildDatasetPhaseDetail(
+  phaseTracker.markPartial(SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED, {
+    startedAt: loaded.loadReceipt.startedAt,
+    endedAt: loaded.loadReceipt.endedAt,
+    elapsedMs: loaded.loadReceipt.elapsedMs,
+    detail: buildDatasetPhaseDetail(
       loaded.loadReceipt, objectFreeze({status: SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED}),
     ),
-  );
+  });
   const layout = await settlePreMeasurementPartitionLayout({
     adapter, config, identity, resolvedTelemetryNodes, runtime, phaseTracker,
     adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,

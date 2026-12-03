@@ -184,20 +184,48 @@ function validateCallBindingIngressPayload(res, rowsExtractor, spec, probeEntity
   });
 }
 
+const SCENARIO_B_ERROR_PREFIX = 'SCENARIO_B_';
+
+function wrapIngressError(err, code, contextLabel, detail = null) {
+  if (err && typeof err.code === 'string' && err.code.startsWith(SCENARIO_B_ERROR_PREFIX)) {
+    return err;
+  }
+  const causeCode = err && err.code ? err.code : null;
+  const causeMessage = err && err.message ? String(err.message) : String(err);
+  const fullDetail = detail ? {...detail, causeCode, causeMessage} : {causeCode, causeMessage};
+  return createDeploymentError(
+    code,
+    INGRESS_PHASE,
+    `${contextLabel}: ${causeMessage}`,
+    fullDetail,
+    {cause: err, sqlState: causeCode},
+  );
+}
+
 async function verifyCallBindingIngressSlot(
   executeSql, rowsExtractor, spec, slot, maxAttempts, delayMs,
 ) {
   let callAttempt = 0;
   const probeEntityId = `__ingress_probe_${slot}__`;
-  const res = await executeWithProvisioningRetry(() => {
-    callAttempt += 1;
-    return executeSql('CALL BINDING $1', [JSON.stringify({
-      arguments: {[spec.paramName]: probeEntityId},
-      idempotency_key: `ingress-${spec.bindingName}-${slot}-a${callAttempt}`,
-      name: spec.bindingName,
-      schema_version: CALL_BINDING_SCHEMA_VERSION,
-    })]);
-  }, maxAttempts, delayMs, `ingress-call:${spec.bindingName}:${slot}`);
+  let res;
+  try {
+    res = await executeWithProvisioningRetry(() => {
+      callAttempt += 1;
+      return executeSql('CALL BINDING $1', [JSON.stringify({
+        arguments: {[spec.paramName]: probeEntityId},
+        idempotency_key: `ingress-${spec.bindingName}-${slot}-a${callAttempt}`,
+        name: spec.bindingName,
+        schema_version: CALL_BINDING_SCHEMA_VERSION,
+      })]);
+    }, maxAttempts, delayMs, `ingress-call:${spec.bindingName}:${slot}`);
+  } catch (err) {
+    throw wrapIngressError(
+      err,
+      SCENARIO_B_DEPLOY_ERROR_CODE.CALL_BINDING_INGRESS_FAILED,
+      `CALL BINDING "${spec.bindingName}" ingress probe failed`,
+      {bindingName: spec.bindingName, slot},
+    );
+  }
   return validateCallBindingIngressPayload(res, rowsExtractor, spec, probeEntityId);
 }
 
@@ -372,14 +400,26 @@ async function verifySingleHttpDecisionClient({
   let attempt = 0;
   let lastReqId = '';
   let lastProbeRequest = null;
-  const res = await executeWithProvisioningRetry(() => {
-    attempt += 1;
-    lastReqId = `ingress-http-${clientIndex}-a${attempt}`;
-    lastProbeRequest = buildProbeDecisionRequest(
-      probeEntities, profileId, workloadVersion, lastReqId,
+  let res;
+  try {
+    res = await executeWithProvisioningRetry(() => {
+      attempt += 1;
+      lastReqId = `ingress-http-${clientIndex}-a${attempt}`;
+      lastProbeRequest = buildProbeDecisionRequest(
+        probeEntities, profileId, workloadVersion, lastReqId,
+      );
+      return httpClient.postJson(
+        RISK_DECISION_PATH, lastProbeRequest, {'idempotency-key': lastReqId},
+      );
+    }, maxAttempts, delayMs, `ingress-http:${clientIndex}`);
+  } catch (err) {
+    throw wrapIngressError(
+      err,
+      SCENARIO_B_DEPLOY_ERROR_CODE.HTTP_DECISION_INGRESS_FAILED,
+      `HTTP POST ${RISK_DECISION_PATH} on httpClients[${clientIndex}] failed`,
+      {clientIndex, requestId: lastReqId},
     );
-    return httpClient.postJson(RISK_DECISION_PATH, lastProbeRequest, {'idempotency-key': lastReqId});
-  }, maxAttempts, delayMs, `ingress-http:${clientIndex}`);
+  }
   const {body, statusCode} = validateHttpDecisionStructure(res, lastReqId, clientIndex);
   if (oracleLookup !== null && oracleLookup !== undefined) {
     if (typeof oracleLookup !== 'function') {
@@ -525,6 +565,9 @@ async function deployAndAwaitLagrangeHttpServices(
   const placement = await awaitScenarioBBindingPlacement({
     deployedBindings: deployment.deployedBindings,
     executeSql,
+    expectedClusterNodeCount: options.expectedClusterNodeCount ??
+      (Array.isArray(httpClients) ? httpClients.length : 0),
+    expectedReplicationFactor: options.expectedReplicationFactor,
     extractRowsArray,
     placementMaxAttempts: options.placementMaxAttempts,
     placementPollDelayMs: options.placementPollDelayMs,
