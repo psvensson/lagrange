@@ -43,7 +43,6 @@ const SQL_MULTI_TUPLE_CONTINUATION_PATTERN = /^\s*,\s*\(/;
 const SQL_SET_CLAUSE_PATTERN = /\bSET\s+/i;
 const SQL_WHERE_CLAUSE_PATTERN = /\bWHERE\s+/i;
 const SQL_AND_CONJUNCT_PATTERN = /\bAND\b/gi;
-const SQL_ASSIGNMENT_LHS_PATTERN = /^(\w+)\s*=/;
 const SQL_SIMPLE_IDENT_PATTERN = /^(\w+)$/;
 const SQL_ESCAPED_SINGLE_QUOTE_PATTERN = /''/g;
 const SQL_ESCAPED_DOUBLE_QUOTE_PATTERN = /""/g;
@@ -298,7 +297,7 @@ export function extractConjunctiveWhereColumns(whereContent) {
   return splitSqlByPattern(trimmed, masked, SQL_AND_CONJUNCT_PATTERN)
     .map(({raw, masked: partMasked}) => {
       const clean = stripOuterParensOutsideLiterals(raw, partMasked);
-      return clean.masked.match(SQL_ASSIGNMENT_LHS_PATTERN)?.[1] ?? null;
+      return parseAssignmentParts(clean.raw, clean.masked)?.column ?? null;
     })
     .filter(Boolean);
 }

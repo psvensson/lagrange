@@ -22,6 +22,7 @@ import {assertCritical} from '../utils/assert.js';
 import {
   FAILURE_DETECTOR_ACTION,
   FAILURE_DETECTOR_DEFAULT,
+  FAILURE_DETECTOR_ERROR_CODE,
   FAILURE_DETECTOR_ERROR_MSG,
   FAILURE_DETECTOR_EVENT,
   FAILURE_DETECTOR_LOG_MSG,
@@ -56,6 +57,11 @@ import {ReplicaStateMachine} from './replica-state-machine.js';
  * - Layer 1 (Raft-Level): Fast detection of replica failures (150-500ms)
  * - Layer 2 (Node-Level): Confirmation of node failures (15 seconds)
  */
+function isTransientHealthCheckError(error) {
+  return error?.code === FAILURE_DETECTOR_ERROR_CODE.AUTHORITATIVE_READ_UNAVAILABLE ||
+    error?.retryable === true;
+}
+
 const NodeStatus = NODE_STATUS;
 
 class FailureDetector extends EventEmitter {
@@ -206,7 +212,11 @@ class FailureDetector extends EventEmitter {
         this.logger.error(FAILURE_DETECTOR_LOG_MSG.CHECK_ERROR, {
           nodeId: this.nodeId,
           error: error.message,
+          errorCode: error?.code ?? null,
         });
+        if (isTransientHealthCheckError(error)) {
+          return;
+        }
         throw error;
       }
     }, this.checkIntervalMs);

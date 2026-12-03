@@ -35,6 +35,8 @@ const AST_EXPR_TYPE = Object.freeze({
   FUNCTION_CALL: 'function_call',
   LITERAL: 'literal',
   PARAMETER: 'parameter',
+  SUBQUERY: 'subquery',
+  EXISTS: 'exists',
 });
 const AGGREGATE_FUNCTION_NAMES = new Set([
   'COUNT',
@@ -58,15 +60,36 @@ const CHILD_EXPR_KEYS = Object.freeze([
   'value',
   'values',
   'cases',
+  'conditions',
   'when',
   'then',
+  'thenExpression',
   'else',
   'elseExpr',
+  'low',
+  'high',
+  'pattern',
+  'escape',
+  'query',
+  'subquery',
   'filter',
   'over',
   'orderBy',
   'partitionBy',
 ]);
+
+function isAggregateOrSubqueryNode(node) {
+  if (
+    node.type === AST_EXPR_TYPE.AGGREGATE ||
+    node.type === AST_EXPR_TYPE.SUBQUERY ||
+    node.type === AST_EXPR_TYPE.EXISTS ||
+    Boolean(node.over)
+  ) {
+    return true;
+  }
+  return node.type === AST_EXPR_TYPE.FUNCTION_CALL &&
+    AGGREGATE_FUNCTION_NAMES.has(String(node.name || '').toUpperCase());
+}
 
 function containsAggregateExpression(node) {
   if (!node || typeof node !== LOCAL_STR_OBJECT) {
@@ -75,13 +98,7 @@ function containsAggregateExpression(node) {
   if (Array.isArray(node)) {
     return node.some(containsAggregateExpression);
   }
-  if (node.type === AST_EXPR_TYPE.AGGREGATE) {
-    return true;
-  }
-  if (
-    node.type === AST_EXPR_TYPE.FUNCTION_CALL &&
-    AGGREGATE_FUNCTION_NAMES.has(String(node.name || '').toUpperCase())
-  ) {
+  if (isAggregateOrSubqueryNode(node)) {
     return true;
   }
   return CHILD_EXPR_KEYS.some(
@@ -97,20 +114,24 @@ function hasGroupedOrCompoundClause(ast) {
     (Array.isArray(ast?.ctes) && ast.ctes.length > 0);
 }
 
-function hasAggregateProjectionColumn(ast) {
-  return Array.isArray(ast?.columns) &&
-    ast.columns.some((col) => containsAggregateExpression(col?.expression));
+function hasAggregateOrSubqueryExpression(ast) {
+  return (Array.isArray(ast?.columns) &&
+      ast.columns.some((col) => containsAggregateExpression(col?.expression))) ||
+    (Array.isArray(ast?.orderBy) &&
+      ast.orderBy.some((term) => containsAggregateExpression(term?.expression))) ||
+    containsAggregateExpression(ast?.where);
 }
 
 /**
- * Whether a SELECT AST aggregates, groups, deduplicates, or compounds rows,
- * making local follower confirm-empty or primary-key row merging unsound.
+ * Whether a SELECT AST aggregates, groups, deduplicates, uses subqueries or
+ * window functions, or compounds rows, making local follower confirm-empty or
+ * primary-key row merging unsound.
  *
  * @param {Object|null} ast - Parsed SELECT AST.
  * @return {boolean}
  */
 export function isAggregateOrGroupedSystemTableSelect(ast) {
-  return hasGroupedOrCompoundClause(ast) || hasAggregateProjectionColumn(ast);
+  return hasGroupedOrCompoundClause(ast) || hasAggregateOrSubqueryExpression(ast);
 }
 
 /**

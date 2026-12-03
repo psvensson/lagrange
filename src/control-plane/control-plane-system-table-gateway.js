@@ -1,6 +1,7 @@
 import {
   CONTROL_PLANE_GATEWAY_LIMIT,
   CONTROL_PLANE_OPERATION_LEDGER_LIMIT,
+  CONTROL_PLANE_READ_STRATEGY,
   ControlPlaneDiagnosticsLedger,
   buildAuthoritativeControlPlaneReadIntent,
   buildProjectionControlPlaneReadIntent,
@@ -226,6 +227,31 @@ function isAuthoritativeControlPlaneRowReadSuccessful(result) {
   return result?.success === true;
 }
 
+function hasIncompleteNonFollowerRowSet(result) {
+  return result.rowSetComplete === false &&
+    result.localReplicaFallbackHit !== true &&
+    result.strategyUsed !== CONTROL_PLANE_READ_STRATEGY.OWNER_LOCAL_NON_PROPAGATED;
+}
+
+/**
+ * Validate whether a non-leader-required control-plane row read result is
+ * usable and complete. Local follower reads (`localReplicaFallbackHit: true`)
+ * and unwitnessed SQL-strategy reads (`OWNER_LOCAL_NON_PROPAGATED`) do not
+ * mint a leader Raft witness (`rowSetComplete: false`) even when complete, so
+ * explicit partial/degraded evidence or an incomplete authoritative leader or
+ * owner-RPC row set fails closed while healthy follower reads remain usable.
+ *
+ * @param {Object|null|undefined} result
+ * @return {boolean}
+ */
+function isUsableControlPlaneRowReadResult(result) {
+  return result?.success === true &&
+    Array.isArray(result.rows) &&
+    result.partial !== true &&
+    result.degraded !== true &&
+    !hasIncompleteNonFollowerRowSet(result);
+}
+
 async function readProjectionControlPlaneRows(
   gateway,
   tableName,
@@ -252,6 +278,7 @@ export {
   applyAuthoritativeSystemTableRowsToCache,
   evictAuthoritativeAbsentSystemTableRowsFromCache,
   isAuthoritativeControlPlaneRowReadSuccessful,
+  isUsableControlPlaneRowReadResult,
   readAuthoritativeControlPlaneRows,
   readProjectionControlPlaneRows,
 };

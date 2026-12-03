@@ -11,6 +11,7 @@ import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js'
 import {
   CONTROL_PLANE_MUTATION_OPERATION,
   CONTROL_PLANE_MUTATION_OUTCOME,
+  isUsableControlPlaneRowReadResult,
 } from '../control-plane/control-plane-system-table-gateway.js';
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
@@ -21,25 +22,11 @@ import {createControlPlaneRuntimeBundle} from
 import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
 import {createDynamicConfigProfileResolver} from './network-timing-profile-resolver.js';
 import {
-  CONFIG_DEFINITIONS,
-  CONFIG_ENV,
-  CONFIG_ENV_REGEX,
-  CONFIG_ENV_REPLACE,
-  CONFIG_ERROR_CODE,
-  CONFIG_ERROR_MSG,
-  CONFIG_EVENT,
-  CONFIG_KEY,
-  CONFIG_KEY_FRAGMENT,
-  CONFIG_LOG_LEVELS,
-  CONFIG_LOG_MSG,
-  CONFIG_SEPARATOR,
-  CONFIG_SEED_SOURCE,
-  CONFIG_SQL,
-  CONFIG_STATS_DEFAULT,
-  CONFIG_SUBSYSTEM,
-  CONFIG_TABLE_COLUMN,
-  CONFIG_VALUE_DEFAULT,
-  CONFIG_VALUE_TYPE,
+  CONFIG_DEFINITIONS, CONFIG_ENV, CONFIG_ENV_REGEX, CONFIG_ENV_REPLACE,
+  CONFIG_ERROR_CODE, CONFIG_ERROR_MSG, CONFIG_EVENT, CONFIG_KEY,
+  CONFIG_KEY_FRAGMENT, CONFIG_LOG_LEVELS, CONFIG_LOG_MSG, CONFIG_SEPARATOR,
+  CONFIG_SEED_SOURCE, CONFIG_SQL, CONFIG_STATS_DEFAULT, CONFIG_SUBSYSTEM,
+  CONFIG_TABLE_COLUMN, CONFIG_VALUE_DEFAULT, CONFIG_VALUE_TYPE,
 } from './config-constants.js';
 
 const CONFIG_SELECT_ALL_SQL = CONFIG_SQL.SELECT_ALL;
@@ -56,7 +43,7 @@ const CONFIG_MUTATION_CONFIRMATION = Object.freeze({
 });
 
 function requireConfigReadRows(queryResult, operation) {
-  if (queryResult?.success === true && Array.isArray(queryResult.rows)) return queryResult.rows;
+  if (isUsableControlPlaneRowReadResult(queryResult)) return queryResult.rows;
   const detail = typeof queryResult?.error === 'string' && queryResult.error.length > 0 ?
     queryResult.error : CONFIG_ERROR_MSG.READ_UNAVAILABLE;
   const error = new Error(`${operation}: ${detail}`);

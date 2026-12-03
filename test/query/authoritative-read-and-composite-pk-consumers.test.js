@@ -42,6 +42,8 @@ import {
 } from '../../src/control-plane/control-plane-system-table-gateway-constants.js';
 import {buildControlPlaneReadAuthority} from
   '../../src/control-plane/control-plane-system-table-gateway-read-contracts.js';
+import {AuthoritativeControlPlaneView} from
+  '../../src/control-plane/authoritative-control-plane-view.js';
 import {ControlPlaneSystemTableGateway} from
   '../../src/control-plane/control-plane-system-table-gateway.js';
 import {LeaseService} from '../../src/control-plane/lease-service.js';
@@ -65,8 +67,11 @@ import {
   hasValidPartitionCdcRowPayload,
 } from '../../src/partition/partition-cdc-generator.js';
 import {
+  extractParamDeleteData,
   extractParamInsertData,
+  extractParamUpdateData,
   fetchInsertRow,
+  fetchUpdatedRow,
 } from '../../src/partition/partition-cdc-parameterized-sql.js';
 import {
   extractDeleteDataFromSQL,
@@ -74,6 +79,11 @@ import {
   extractInsertRowsFromSQL,
   extractUpdateDataFromSQL,
 } from '../../src/partition/partition-sql-parser.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
+import {
+  isAggregateOrGroupedSystemTableSelect,
+  resolveConfirmEmptyExpectedUniqueKeyCount,
+} from '../../src/query/sql-select-execution-helpers.js';
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {
   COMMITTED_MEMBERSHIP_ANSWER_KIND,
@@ -402,6 +412,64 @@ describe('B3: FailureDetector throws typed unavailability on failed authoritativ
       'must not emit nodeFailure when replica inventory read failed',
     );
   });
+
+  it('FailureDetector.start() handles retryable authoritative read outages without unhandledRejection', async (t) => {
+    ensureSingletons();
+    const rejections = [];
+    const onUnhandled = (reason) => rejections.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    t.after(() => process.off('unhandledRejection', onUnhandled));
+
+    const now = 500_000;
+    let tickCount = 0;
+    const gateway = {
+      async readRows(_table, sql) {
+        tickCount += 1;
+        if (tickCount === 1 && sql === FAILURE_DETECTOR_SQL.SELECT_ALL_NODES) {
+          return {success: false, rows: [], error: 'nodes leader unavailable'};
+        }
+        if (sql === FAILURE_DETECTOR_SQL.SELECT_ALL_NODES) {
+          return {
+            success: true,
+            rows: [{
+              node_id: 'node-2',
+              status: NODE_STATUS.SUSPECTED,
+              last_heartbeat: now - 30_000,
+            }],
+          };
+        }
+        return {success: false, rows: [], error: 'services leader unavailable'};
+      },
+      async submitMutation() {
+        return {success: true, partitionResult: {affectedRows: 1}};
+      },
+    };
+    const detector = new FailureDetector({
+      nodeId: 'node-1',
+      now: () => now,
+      sqlQueryEngine: {
+        async executeQuery() {
+          return {success: true, rows: []};
+        },
+      },
+      controlPlaneSystemTableGateway: gateway,
+    });
+    detector.initialize();
+    detector.checkIntervalMs = 10;
+    detector.start();
+    t.after(() => detector.stop());
+
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    detector.stop();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.ok(tickCount >= 2, 'periodic check must run across both nodes and services failures');
+    assert.equal(
+      rejections.length,
+      0,
+      'periodic authoritative read outage must never cause unhandledRejection',
+    );
+  });
 });
 
 describe('B4: Authoritative read stale-follower aggregate & partial IN protection', () => {
@@ -531,6 +599,83 @@ describe('B4: Authoritative read stale-follower aggregate & partial IN protectio
     assert.equal(ownerRpcCalls, 1, 'stale partial IN must confirm via owner RPC');
     assert.deepEqual(partialResult.rows, [{ack_id: 'log-1'}, {ack_id: 'log-2'}]);
   });
+
+  it('disqualifies real SQLParser CASE/subquery/ORDER BY/BETWEEN aggregates and handles duplicate/NULL IN', async () => {
+    const disqualifiedSqls = [
+      'SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END AS x FROM logs WHERE log_id = \'a\'',
+      'SELECT CASE log_id WHEN \'a\' THEN MAX(timestamp) ELSE 0 END AS x ' +
+        'FROM logs WHERE log_id = \'a\'',
+      'SELECT (SELECT COUNT(*) FROM logs) AS x FROM logs WHERE log_id = \'a\'',
+      'SELECT log_id FROM logs WHERE log_id = \'a\' ORDER BY COUNT(*)',
+      'SELECT 1 BETWEEN 0 AND COUNT(*) AS x FROM logs WHERE log_id = \'a\'',
+      'SELECT log_id FROM logs WHERE log_id = \'a\' AND EXISTS(SELECT 1 FROM logs)',
+    ];
+    for (const sql of disqualifiedSqls) {
+      const ast = new SQLParser(sql).parse();
+      assert.equal(
+        isAggregateOrGroupedSystemTableSelect(ast),
+        true,
+        `expected disqualifying AST for: ${sql}`,
+      );
+      assert.equal(
+        resolveConfirmEmptyExpectedUniqueKeyCount(SYSTEM_TABLE_NAME.LOGS, ast, ['log_id'], []),
+        null,
+        `must not allow confirm-empty fast path for: ${sql}`,
+      );
+    }
+
+    const dupInAst = new SQLParser('SELECT log_id FROM logs WHERE log_id IN (?, ?)').parse();
+    assert.equal(
+      resolveConfirmEmptyExpectedUniqueKeyCount(
+        SYSTEM_TABLE_NAME.LOGS, dupInAst, ['log_id'], ['a', 'a'],
+      ),
+      1,
+    );
+    const nullInAst = new SQLParser('SELECT log_id FROM logs WHERE log_id IN (?, NULL)').parse();
+    assert.equal(
+      resolveConfirmEmptyExpectedUniqueKeyCount(
+        SYSTEM_TABLE_NAME.LOGS, nullInAst, ['log_id'], ['a'],
+      ),
+      null,
+    );
+
+    // MINOR-2: AuthoritativeControlPlaneView does not coalesce different expectedUniqueKeyCount.
+    const startedCounts = [];
+    let releaseReads = null;
+    const gate = new Promise((resolve) => {
+      releaseReads = resolve;
+    });
+    const view = new AuthoritativeControlPlaneView({
+      nodeId: 'node-1',
+      cdcIntegrationService: {
+        async executeAuthoritativeSystemTableRead(_t, _sql, _params, opts) {
+          startedCounts.push(opts?.queryOptions?.expectedUniqueKeyCount ?? null);
+          await gate;
+          return {success: true, rows: [], rowCount: 0, source: 'owner_rpc_lane'};
+        },
+      },
+    });
+    const readAuthority = buildControlPlaneReadAuthority({
+      authoritativeReadMode:
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_CONFIRM_EMPTY_WITH_OWNER_RPC,
+    });
+    const p1 = view.readRows(
+      SYSTEM_TABLE_NAME.LOGS,
+      'SELECT log_id FROM logs WHERE log_id IN (?, ?)',
+      ['a', 'b'],
+      {readAuthority, queryOptions: {expectedUniqueKeyCount: 1}},
+    );
+    const p2 = view.readRows(
+      SYSTEM_TABLE_NAME.LOGS,
+      'SELECT log_id FROM logs WHERE log_id IN (?, ?)',
+      ['a', 'b'],
+      {readAuthority, queryOptions: {expectedUniqueKeyCount: 2}},
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    releaseReads();
+    await Promise.all([p1, p2]);
+    assert.deepEqual(startedCounts, [1, 2]);
+  });
 });
 
 describe('B5: LeaseService preserves leaseSkipObservations on failed nodes read', () => {
@@ -611,6 +756,7 @@ describe('B7: Composite-PK CDC hydration across multiple rows sharing keyFields[
         SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
         SYSTEM_TABLE_NAME.CALL_CELL_REDUCE_SLOTS,
         SYSTEM_TABLE_NAME.MODULE_MANIFESTS,
+        SYSTEM_TABLE_NAME.PACKAGE_REGISTRY_OVERRIDES,
         SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS,
       ]) {
         db.exec(generateCreateTableSQL(getSchemaByTableName(tableName)));
@@ -723,6 +869,118 @@ describe('B7: Composite-PK CDC hydration across multiple rows sharing keyFields[
       assert.equal(built.cdcEvent.data.slot_id, 'slot-1');
       assert.equal(built.cdcEvent.data.partial_json, '{"n":1}');
 
+      // Parameterized UPDATE with CAS non-literal SET expression hydrates live retry_count=1
+      const casUpdateSql =
+        'UPDATE schema_migration_partitions ' +
+        'SET retry_count = retry_count + 1, status = ? ' +
+        'WHERE migration_id = ? AND partition_id = ? AND retry_count = ?';
+      db.prepare(casUpdateSql).run('retrying', 'mig-1', 'p2', 0);
+      const casUpdated = extractParamUpdateData({
+        sql: casUpdateSql,
+        params: ['retrying', 'mig-1', 'p2', 0],
+        tableName: SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS,
+        db,
+        logger: NOOP_LOGGER,
+        fetchUpdatedRow: (tableName, whereClause) =>
+          fetchUpdatedRow({tableName, whereClause, db, logger: NOOP_LOGGER}),
+      });
+      assert.equal(casUpdated.partition_id, 'p2');
+      assert.equal(casUpdated.status, 'retrying');
+      assert.equal(casUpdated.retry_count, 1);
+
+      // Parameterized UPDATE with quoted identifiers + falsy chunk_number = 0
+      const quotedChunkUpdateSql =
+        'UPDATE artifact_payload_chunks SET "chunk_bytes_base64" = ? ' +
+        'WHERE "payload_digest" = ? AND "chunk_number" = ?';
+      db.prepare(quotedChunkUpdateSql).run('chunk-zero-updated', 'sha256-x', 0);
+      const quotedUpdated = extractParamUpdateData({
+        sql: quotedChunkUpdateSql,
+        params: ['chunk-zero-updated', 'sha256-x', 0],
+        tableName: SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
+        db,
+        logger: NOOP_LOGGER,
+        fetchUpdatedRow: (tableName, whereClause) =>
+          fetchUpdatedRow({tableName, whereClause, db, logger: NOOP_LOGGER}),
+      });
+      assert.equal(quotedUpdated.chunk_number, 0);
+      assert.equal(quotedUpdated.chunk_bytes_base64, 'chunk-zero-updated');
+
+      // Partial composite-PK parameterized UPDATE fails closed (never emits chunk 0)
+      const partialUpdateRes = extractParamUpdateData({
+        sql: 'UPDATE artifact_payload_chunks SET chunk_size = ? WHERE payload_digest = ?',
+        params: [42, 'sha256-x'],
+        tableName: SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
+        db,
+        logger: NOOP_LOGGER,
+        fetchUpdatedRow: (tableName, whereClause) =>
+          fetchUpdatedRow({tableName, whereClause, db, logger: NOOP_LOGGER}),
+      });
+      assert.deepEqual(partialUpdateRes, {});
+      assert.equal(
+        fetchUpdatedRow({
+          tableName: SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS,
+          whereClause: {payload_digest: 'sha256-x'},
+          db,
+          logger: NOOP_LOGGER,
+        }),
+        null,
+      );
+
+      // package_registry_overrides + module_manifests: parameterized INSERT/UPDATE/DELETE
+      const overrideInsertSql =
+        'INSERT INTO package_registry_overrides ' +
+        '(namespace, name, registry_url, policy_metadata, created_at, updated_at) ' +
+        'VALUES (?, ?, ?, ?, ?, ?)';
+      db.prepare(overrideInsertSql).run('acme', 'pkg-a', 'https://a', '{}', 1, 1);
+      db.prepare(overrideInsertSql).run('acme', 'pkg-b', 'https://b', '{}', 2, 2);
+      const overrideHydrated = extractParamInsertData({
+        sql: overrideInsertSql,
+        params: ['acme', 'pkg-b', 'https://b', '{}', 2, 2],
+        tableName: SYSTEM_TABLE_NAME.PACKAGE_REGISTRY_OVERRIDES,
+        db,
+        logger: NOOP_LOGGER,
+        fetchInsertRow: (tableName, keyColumn, keyValue, extractedRow) =>
+          fetchInsertRow({
+            tableName, keyColumn, keyValue, extractedRow, db, logger: NOOP_LOGGER,
+          }),
+      });
+      assert.equal(overrideHydrated.name, 'pkg-b');
+      assert.equal(overrideHydrated.registry_url, 'https://b');
+
+      const overrideDel = extractParamDeleteData({
+        sql: 'DELETE FROM package_registry_overrides WHERE "namespace" = ? AND "name" = ?',
+        params: ['acme', 'pkg-b'],
+        tableName: SYSTEM_TABLE_NAME.PACKAGE_REGISTRY_OVERRIDES,
+        db,
+        logger: NOOP_LOGGER,
+      });
+      assert.deepEqual(overrideDel, {namespace: 'acme', name: 'pkg-b'});
+
+      const manifestInsertSql =
+        'INSERT INTO module_manifests ' +
+        '(namespace, name, version, digest, run_export, exports, ' +
+        'dependencies, capabilities, created_at) ' +
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
+      db.prepare(manifestInsertSql).run(
+        'acme', 'pkg', '1.0.0', 'd1', 'run', '[]', '[]', '[]', 10,
+      );
+      db.prepare(manifestInsertSql).run(
+        'acme', 'pkg', '2.0.0', 'd2', 'run', '[]', '[]', '[]', 20,
+      );
+      const manifestHydrated = extractParamInsertData({
+        sql: manifestInsertSql,
+        params: ['acme', 'pkg', '2.0.0', 'd2', 'run', '[]', '[]', '[]', 20],
+        tableName: SYSTEM_TABLE_NAME.MODULE_MANIFESTS,
+        db,
+        logger: NOOP_LOGGER,
+        fetchInsertRow: (tableName, keyColumn, keyValue, extractedRow) =>
+          fetchInsertRow({
+            tableName, keyColumn, keyValue, extractedRow, db, logger: NOOP_LOGGER,
+          }),
+      });
+      assert.equal(manifestHydrated.version, '2.0.0');
+      assert.equal(manifestHydrated.digest, 'd2');
+
       // Full composite-PK validation refuses partial keys and accepts integer 0
       assert.equal(
         hasValidPartitionCdcRowPayload(SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS, {
@@ -775,6 +1033,39 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
     await assert.rejects(() => coordinator.hasActiveMigrationForTable('t1'), isUnavailable);
     await assert.rejects(() => coordinator.getMigrationById('m1'), isUnavailable);
     await assert.rejects(() => coordinator.getPartitionMigrationRows('m1'), isUnavailable);
+    await assert.rejects(() => coordinator.recoverMigrations(), isUnavailable);
+
+    // initiateMigration() partition read must also fail closed when cache misses
+    const startFailCoord = new MigrationCoordinator({
+      sqlCore: {
+        async executeQuery(sql) {
+          if (sql.includes('FROM partitions')) {
+            return {success: false, error: 'partitions leader unavailable'};
+          }
+          if (sql.includes('FROM tables')) {
+            return {
+              success: true,
+              rows: [{
+                table_id: 't1',
+                table_name: 'users',
+                schema_definition: '{"columns":[{"name":"id","type":"TEXT"}]}',
+              }],
+            };
+          }
+          return {success: true, rows: []};
+        },
+      },
+      systemTableCache: new SystemTableCache(),
+      logger: NOOP_LOGGER,
+    });
+    await assert.rejects(
+      () => startFailCoord.initiateMigration('users', {
+        migrationType: 'add_column',
+        columnName: 'extra',
+        columnDefinition: {type: 'TEXT'},
+      }),
+      isUnavailable,
+    );
   });
 
   it('B9: executeMetaWrite and executeMetaRead propagate engine failure', async () => {
@@ -829,6 +1120,25 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
       () => service.set('logging.level', 'warn', 'admin'),
       (err) => err.code === CONFIG_ERROR_CODE.READ_UNAVAILABLE,
     );
+
+    const incompleteGateway = {
+      async readRows() {
+        return {success: true, rows: [], rowSetComplete: false};
+      },
+    };
+    const incompleteService = new DynamicConfigService({
+      nodeId: 'node-1',
+      controlPlaneSystemTableGateway: incompleteGateway,
+    });
+    await incompleteService.initialize();
+    await assert.rejects(
+      () => incompleteService.getAll(),
+      (err) => err.code === CONFIG_ERROR_CODE.READ_UNAVAILABLE,
+    );
+    await assert.rejects(
+      () => incompleteService.getConfigFromTable('logging.level'),
+      (err) => err.code === CONFIG_ERROR_CODE.READ_UNAVAILABLE,
+    );
   });
 
   it('B11: ServiceDefinitionValidator distinguishes read unavailability from not-found', async () => {
@@ -839,17 +1149,43 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
         },
       },
     });
+    const sampleDef = {
+      serviceId: 'svc-1',
+      serviceName: 'test-svc',
+      handlerFunctionId: 'fn-1',
+      readConsistency: READ_CONSISTENCY_MODE.STRONG,
+      writeConsistency: WRITE_CONSISTENCY_MODE.STRONG,
+      replicaCount: 3,
+    };
     await assert.rejects(
-      () => validator.validate({
-        serviceId: 'svc-1',
-        serviceName: 'test-svc',
-        handlerFunctionId: 'fn-1',
-        readConsistency: READ_CONSISTENCY_MODE.STRONG,
-        writeConsistency: WRITE_CONSISTENCY_MODE.STRONG,
-        replicaCount: 3,
-      }),
+      () => validator.validate(sampleDef),
       (err) => err.code === 'WASM_SERVICE_HANDLER_LOOKUP_UNAVAILABLE' && err.retryable === true,
     );
+    const incompleteValidator = new ServiceDefinitionValidator({sqlQueryEngine: null});
+    incompleteValidator.controlPlaneSystemTableGateway = {
+      async readRows() {
+        return {success: true, rows: [], rowSetComplete: false};
+      },
+    };
+    await assert.rejects(
+      () => incompleteValidator.validate(sampleDef),
+      (err) => err.code === 'WASM_SERVICE_HANDLER_LOOKUP_UNAVAILABLE' && err.retryable === true,
+    );
+
+    // Local follower fallback read (rowSetComplete=false only due to non-leader witness) stays usable
+    const followerValidator = new ServiceDefinitionValidator({sqlQueryEngine: null});
+    followerValidator.controlPlaneSystemTableGateway = {
+      async readRows() {
+        return {
+          success: true,
+          rows: [{function_id: 'fn-1'}],
+          rowSetComplete: false,
+          localReplicaFallbackHit: true,
+        };
+      },
+    };
+    const followerRes = await followerValidator.validate(sampleDef);
+    assert.equal(followerRes.valid, true);
   });
 
   it('B12: LogRetentionService fails closed on failed SELECT/DELETE and honors affectedRows=0', async () => {

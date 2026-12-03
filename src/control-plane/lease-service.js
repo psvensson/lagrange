@@ -28,6 +28,7 @@ import {
   createControlPlaneRuntimeBundle,
 } from './control-plane-runtime-bundle.js';
 import {
+  isUsableControlPlaneRowReadResult,
   readAuthoritativeControlPlaneRows,
 } from './control-plane-system-table-gateway.js';
 import {
@@ -54,9 +55,7 @@ const LEASE_SKIP_FIRST_OBSERVATION_MS = 0;
 const createDefaultMessageGroupServices = () => new Set();
 
 function isAuthoritativeNodesReadAvailable(result) {
-  return result?.success === true &&
-    Array.isArray(result.rows) &&
-    result.rowSetComplete !== false;
+  return isUsableControlPlaneRowReadResult(result);
 }
 
 /**

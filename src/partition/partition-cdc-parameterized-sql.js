@@ -72,6 +72,17 @@ export function extractParamInsertData({
  * @param {Function} options.fetchUpdatedRow - Row fetch callback.
  * @return {Object} Extracted data.
  */
+function hasIncompleteCompositePrimaryKey(tableName, row) {
+  if (!hasSystemCacheKeyDescriptor(tableName)) {
+    return false;
+  }
+  const pkFields = getSystemCachePrimaryKeyFields(tableName);
+  if (pkFields.length <= 1) {
+    return false;
+  }
+  return resolvePrimaryKeyLookupEntries(tableName, [], row).length !== pkFields.length;
+}
+
 export function extractParamUpdateData({
   sql,
   params,
@@ -98,6 +109,10 @@ export function extractParamUpdateData({
     if (Object.prototype.hasOwnProperty.call(data, col)) {
       whereClause[col] = data[col];
     }
+  }
+
+  if (hasIncompleteCompositePrimaryKey(tableName, whereClause)) {
+    return {};
   }
 
   const authoritativeRow = fetchUpdatedRow(tableName, whereClause);
@@ -249,6 +264,24 @@ export function fetchInsertRow({
  * @param {Object} options.logger - Logger instance.
  * @return {Object|null} Stored row or null.
  */
+function resolveUpdatedRowLookupEntries(tableName, whereClause) {
+  if (!whereClause || typeof whereClause !== 'object') {
+    return [];
+  }
+  if (hasSystemCacheKeyDescriptor(tableName)) {
+    const pkFields = getSystemCachePrimaryKeyFields(tableName);
+    const pkEntries = resolvePrimaryKeyLookupEntries(tableName, [], whereClause);
+    if (pkEntries.length === pkFields.length) {
+      return pkEntries;
+    }
+    if (pkFields.length > 1) {
+      return [];
+    }
+  }
+  return Object.entries(whereClause)
+    .filter(([_key, value]) => value !== null && value !== undefined);
+}
+
 export function fetchUpdatedRow({
   tableName,
   whereClause,
@@ -257,15 +290,11 @@ export function fetchUpdatedRow({
   partitionId = null,
   replicaId = null,
 }) {
-  if (!db ||
-    !whereClause ||
-    typeof whereClause !== 'object' ||
-    Object.keys(whereClause).length === 0) {
+  if (!db) {
     return null;
   }
 
-  const entries = Object.entries(whereClause)
-    .filter(([_key, value]) => value !== null && value !== undefined);
+  const entries = resolveUpdatedRowLookupEntries(tableName, whereClause);
   if (entries.length === 0) {
     return null;
   }

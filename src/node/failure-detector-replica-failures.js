@@ -1,6 +1,7 @@
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {
   CONTROL_PLANE_MUTATION_OPERATION,
+  isUsableControlPlaneRowReadResult,
 } from '../control-plane/control-plane-system-table-gateway.js';
 import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
@@ -49,11 +50,7 @@ function buildFailureDetectorReadUnavailableError(tableName, operation, result =
 }
 
 function requireFailureDetectorAuthoritativeRows(result, tableName, operation) {
-  if (
-    result?.success !== true ||
-    !Array.isArray(result.rows) ||
-    result.rowSetComplete === false
-  ) {
+  if (!isUsableControlPlaneRowReadResult(result)) {
     throw buildFailureDetectorReadUnavailableError(tableName, operation, result);
   }
   return result.rows;

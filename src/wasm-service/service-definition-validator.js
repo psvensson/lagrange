@@ -3,6 +3,8 @@ import {RUNTIME_KIND} from '../constants/runtime.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {createControlPlaneRuntimeBundle} from
   '../control-plane/control-plane-runtime-bundle.js';
+import {isUsableControlPlaneRowReadResult} from
+  '../control-plane/control-plane-system-table-gateway.js';
 import {
   READ_CONSISTENCY_MODE,
   WRITE_CONSISTENCY_MODE,
@@ -152,7 +154,7 @@ class ServiceDefinitionValidator {
       SQL_CHECK_HANDLER,
       [handlerFunctionId],
     );
-    if (result?.success !== true || !Array.isArray(result.rows)) {
+    if (!isUsableControlPlaneRowReadResult(result)) {
       const detail =
         typeof result?.error === LOCAL_STR_STRING && result.error.length > 0 ?
           result.error :
