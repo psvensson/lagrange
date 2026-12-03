@@ -329,18 +329,23 @@ function parse(file) {
     ecmaVersion: 'latest', sourceType: 'module', range: true});
 }
 
-// Every node of an AST, with its ancestor chain.
+// Every node of an AST, with its mutable ancestor chain (read synchronously).
 function walk(node, visit, ancestors = []) {
   if (!node || typeof node.type !== 'string') return;
   visit(node, ancestors);
-  const chain = [...ancestors, node];
-  for (const [key, value] of Object.entries(node)) {
-    if (key === 'parent' || key === 'range') continue;
-    if (Array.isArray(value)) {
-      for (const child of value) walk(child, visit, chain);
-    } else if (value && typeof value.type === 'string') {
-      walk(value, visit, chain);
+  ancestors.push(node);
+  try {
+    for (const key of Object.keys(node)) {
+      if (key === 'parent' || key === 'range') continue;
+      const value = node[key];
+      if (Array.isArray(value)) {
+        for (const child of value) walk(child, visit, ancestors);
+      } else if (value && typeof value.type === 'string') {
+        walk(value, visit, ancestors);
+      }
     }
+  } finally {
+    ancestors.pop();
   }
 }
 
@@ -401,38 +406,95 @@ function referencesCache(fnNode) {
   return reads;
 }
 
-test('(f) static: the request owner is the only producer of a partition ' +
-  'admission and no services-cache event or cache read reaches it',
-async (t) => {
-  const asts = new Map(sourceFiles(SRC_ROOT).map((file) =>
-    [file.slice(SRC_ROOT.length), parse(file)]));
+const OWNER_MODULE = 'partition/partition-replica-admission.js';
+const ADMINISTRATION_MODULE =
+  'partition/partition-service-raft-membership-administration.js';
+const CORE_BASE_MODULE = 'partition/partition-service-core-base.js';
+const ADMISSION_PATH = [
+  'admitPartitionRaftPeer',
+  'reservePartitionRaftPeerIdentity',
+  'admissionGroupOf',
+  'groupRetiringRefusal',
+];
+const RECONCILE_IDENTIFIER =
+  /^reconcileRaftPeersFromCache(ForService)?$|^scheduleRaftPeerReconciliation$/;
+
+function inspectOwnerModule(ast) {
+  const answerCallers = [];
+  walk(ast, (node, ancestors) => {
+    if (calleeName(node) === 'admissionAnswer') {
+      answerCallers.push(enclosingFunctionName(ancestors));
+    }
+  });
+  return {
+    answerCallers,
+    ownerCount: functionNodesNamed(ast, 'admitFromCommittedOperation').length,
+    touchesCache: referencesCache(ast),
+  };
+}
+
+function inspectAdministrationModule(ast) {
+  return ADMISSION_PATH.filter((name) =>
+    functionNodesNamed(ast, name).some(referencesCache));
+}
+
+function inspectCoreBaseModule(ast) {
+  const cacheHandlers = functionNodesNamed(ast, 'handleSystemTableCacheChange');
+  const calls = [];
+  walk(cacheHandlers[0], (node) => {
+    const name = calleeName(node);
+    if (name) calls.push(name);
+  });
+  return {handlerCount: cacheHandlers.length, calls};
+}
+
+function scanAdmissionSources() {
   const callers = [];
-  for (const [file, ast] of asts) {
+  const reconcileReferences = [];
+  let answerCallers = [];
+  let owner = null;
+  let cacheReaders = [];
+  let coreBase = {handlerCount: 0, calls: []};
+  for (const fullPath of sourceFiles(SRC_ROOT)) {
+    const file = fullPath.slice(SRC_ROOT.length);
+    const ast = parse(fullPath);
     walk(ast, (node, ancestors) => {
       if (calleeName(node) === 'admitPartitionRaftPeer') {
         callers.push(`${file}#${enclosingFunctionName(ancestors)}`);
       }
-    });
-  }
-  t.same(callers, ['partition/partition-replica-admission.js#' +
-    'admissionAnswer'],
-  'exactly one call site admits a partition peer: the request owner');
-  const answerCallers = [];
-  walk(asts.get('partition/partition-replica-admission.js'),
-    (node, ancestors) => {
-      if (calleeName(node) === 'admissionAnswer') {
-        answerCallers.push(enclosingFunctionName(ancestors));
+      if (node.type === 'Identifier' && RECONCILE_IDENTIFIER.test(node.name)) {
+        reconcileReferences.push(`${file}:${node.name}`);
       }
     });
+    if (file === OWNER_MODULE) {
+      owner = inspectOwnerModule(ast);
+      answerCallers = owner.answerCallers;
+    } else if (file === ADMINISTRATION_MODULE) {
+      cacheReaders = inspectAdministrationModule(ast);
+    } else if (file === CORE_BASE_MODULE) {
+      coreBase = inspectCoreBaseModule(ast);
+    }
+  }
+  return {
+    callers, answerCallers, reconcileReferences, owner, cacheReaders, coreBase,
+  };
+}
+
+test('(f) static: the request owner is the only producer of a partition ' +
+  'admission and no services-cache event or cache read reaches it',
+async (t) => {
+  const {
+    callers, answerCallers, reconcileReferences, owner, cacheReaders, coreBase,
+  } = scanAdmissionSources();
+  t.same(callers, [`${OWNER_MODULE}#admissionAnswer`],
+    'exactly one call site admits a partition peer: the request owner');
   t.same(answerCallers, ['admitFromCommittedOperation'],
     'and only the committed-operation decision reaches it');
 
-  const ownerAst = asts.get('partition/partition-replica-admission.js');
-  t.ok(ownerAst, 'the request owner module exists');
-  if (ownerAst) {
-    const owner = functionNodesNamed(ownerAst, 'admitFromCommittedOperation');
-    t.equal(owner.length, 1, 'the owner function is declared once');
-    t.notOk(referencesCache(ownerAst),
+  t.ok(owner, 'the request owner module exists');
+  if (owner) {
+    t.equal(owner.ownerCount, 1, 'the owner function is declared once');
+    t.notOk(owner.touchesCache,
       'no function of the request owner module touches a services cache ' +
       '(no cache fallback on an unavailable authority)');
   }
@@ -441,43 +503,19 @@ async (t) => {
   // R17 finding for the projection-authority census): groupRetiringRefusal
   // reads the cache, refuse-only, owned by the group-retirement owner. No
   // other function on the admission path reads it.
-  const administration = asts.get(
-    'partition/partition-service-raft-membership-administration.js');
-  const admissionPath = ['admitPartitionRaftPeer',
-    'reservePartitionRaftPeerIdentity', 'admissionGroupOf',
-    'groupRetiringRefusal'];
-  const cacheReaders = admissionPath.filter((name) =>
-    functionNodesNamed(administration, name).some(referencesCache));
   t.same(cacheReaders, ['groupRetiringRefusal'],
     'the only cache read on the admission path is the refuse-only ' +
     'group-retiring fence (named exemption)');
 
-  const reconcileReferences = [];
-  for (const [file, ast] of asts) {
-    walk(ast, (node) => {
-      if (node.type === 'Identifier' &&
-          /^reconcileRaftPeersFromCache(ForService)?$|^scheduleRaftPeerReconciliation$/
-            .test(node.name)) {
-        reconcileReferences.push(`${file}:${node.name}`);
-      }
-    });
-  }
   t.same(reconcileReferences.filter((entry) =>
     entry.startsWith('partition/')), [],
   'the cache-row admission producer is gone from src/partition');
 
-  const coreBase = asts.get('partition/partition-service-core-base.js');
-  const cacheHandlers = functionNodesNamed(coreBase,
-    'handleSystemTableCacheChange');
-  t.equal(cacheHandlers.length, 1, 'one services-cache handler');
-  const calls = [];
-  walk(cacheHandlers[0], (node) => {
-    const name = calleeName(node);
-    if (name) calls.push(name);
-  });
-  t.notOk(calls.some((name) => /admit|reconcileRaftPeers|schedule.*Reconcil/
-    .test(name)),
-  `a services-cache event triggers no admission (calls: ${calls.join(',')})`);
+  t.equal(coreBase.handlerCount, 1, 'one services-cache handler');
+  t.notOk(coreBase.calls.some((name) =>
+    /admit|reconcileRaftPeers|schedule.*Reconcil/.test(name)),
+  'a services-cache event triggers no admission ' +
+    `(calls: ${coreBase.calls.join(',')})`);
 });
 
 // The committed-membership stamp a CREATE target is created from: the

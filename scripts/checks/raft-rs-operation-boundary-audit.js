@@ -306,17 +306,15 @@ function stringConstants(tree, imported = new Map()) {
   return constants;
 }
 
-// One parse and one export table per module for a whole census run.
+// One export table per module for a whole census run; parsed ASTs stay
+// transient so full-tree audits never retain every module's AST in memory.
 function moduleTables() {
-  return Object.freeze({trees: new Map(), exports: new Map()});
+  return Object.freeze({exports: new Map()});
 }
 
-function parseModule(file, tables) {
-  if (!tables.trees.has(file)) {
-    tables.trees.set(file, fs.existsSync(file) ?
-      parse(fs.readFileSync(file, AUDIT_SYNTAX.SOURCE_ENCODING), AUDIT_PARSE_OPTIONS) : null);
-  }
-  return tables.trees.get(file);
+function parseModule(file) {
+  return fs.existsSync(file) ?
+    parse(fs.readFileSync(file, AUDIT_SYNTAX.SOURCE_ENCODING), AUDIT_PARSE_OPTIONS) : null;
 }
 
 function relativeModule(file, specifier) {
@@ -334,7 +332,7 @@ function exportedConstants(file, tables) {
   }
   const exported = new Map();
   tables.exports.set(file, exported);
-  const tree = parseModule(file, tables);
+  const tree = parseModule(file);
   if (tree === null) {
     return exported;
   }
@@ -614,8 +612,8 @@ function auditRaftRsOperationBoundary({root}) {
 
   for (const file of javascriptFiles(sourceRoot)) {
     const fileName = relative(root, file);
-    const source = fs.readFileSync(file, 'utf8');
-    const tree = parseModule(file, modules);
+    const source = fs.readFileSync(file, AUDIT_SYNTAX.SOURCE_ENCODING);
+    const tree = parse(source, AUDIT_PARSE_OPTIONS);
     const constants = moduleConstants(tree, file, modules);
     const primitiveAliases = collectPrimitiveAliases(tree, runtimePrimitives, constants);
     walk(tree, (node) => {
@@ -694,7 +692,7 @@ function lifecycleTableWriters({root}) {
   const modules = moduleTables();
   const writers = [];
   for (const file of javascriptFiles(path.join(root, AUDIT_SYNTAX.SOURCE_DIRECTORY))) {
-    const tree = parseModule(file, modules);
+    const tree = parseModule(file);
     if (lifecycleSqlWrites(tree, moduleConstants(tree, file, modules)).length > 0) {
       arrayPush(writers, relative(root, file));
     }
