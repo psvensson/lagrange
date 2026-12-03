@@ -375,7 +375,7 @@ test('2. recompute-before-trust refuses mutated plans (unchanged or forged diges
       SEVEN_NODE_BUDGET_REFUSAL.ALLOCATION_IDENTITY_MISMATCH],
     [{runtimeContext: {...bundle.runtimeContext, candidate: {...CANDIDATE, productCommitSha: '9'.repeat(40)}}},
       SEVEN_NODE_BUDGET_REFUSAL.CANDIDATE_IDENTITY_MISMATCH],
-    [{nowMs: Date.parse('2026-12-03T00:00:00Z')},
+    [{nowMs: Date.parse(bundle.approval.expiresAt) + 60_000},
       SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_EXPIRED],
     [{approval: {...bundle.approval, approvedMaxAttempts: 0}},
       SEVEN_NODE_BUDGET_REFUSAL.OVER_BUDGET_ATTEMPTS],

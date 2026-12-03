@@ -2,6 +2,10 @@ import {UNIFIED_SERVICE_TYPE} from '../constants/unified-service-lifecycle.js';
 import {COMMITTED_MEMBERSHIP_STAMP_KIND} from '../raft/raft-committed-membership-constants.js';
 import {validateBootstrapMembershipStamp} from '../raft/raft-committed-membership-stamp.js';
 import {OperationType} from '../rebalancer/replica-operation-progress.js';
+import {
+  readOriginalCreateBootstrapMembership,
+  readOriginalCreatePlacementAdmission,
+} from '../rebalancer/replica-status.js';
 import {PLACEMENT_TRANSITION_KIND} from '../rebalancer/replica-placement-owner-constants.js';
 import {placementOperationPositionOf, placementReplicaIdOf} from
   './partition-placement-admission-identity.js';
@@ -59,4 +63,15 @@ function provePlacementFounders(members, {partitionId, foundingIntentId}) {
     Object.freeze({entryId}) : null;
 }
 
-export {provePlacementFounders};
+function provePlacementFounderOperations(operations, {partitionId, foundingIntentId}) {
+  return provePlacementFounders(
+    operations.map((operation) => ({
+      ...operation,
+      bootstrapMembership: readOriginalCreateBootstrapMembership(operation.stepsHistory),
+      admission: readOriginalCreatePlacementAdmission(operation.stepsHistory),
+    })),
+    {partitionId, foundingIntentId},
+  );
+}
+
+export {provePlacementFounderOperations, provePlacementFounders};

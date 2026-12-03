@@ -169,7 +169,7 @@ test('(c) a founding cohort with such a row records no node for that ' +
     PARTITION_ID,
     [{replicaId: LEADER, targetNodeId: LEADER_NODE}],
   );
-  assert.deepEqual(topology.replicaIds, [PEER, LEADER]);
+  assert.deepEqual(topology.replicaIds, [LEADER, PEER]);
   assert.deepEqual(topology.founderNodeIds, {[LEADER]: LEADER_NODE},
     'the parsable founder keeps its node; the other has none recorded');
 });

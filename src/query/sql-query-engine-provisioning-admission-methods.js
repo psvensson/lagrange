@@ -6,7 +6,7 @@ import {
 import {
   buildSchemaProvisioningChildIntent,
 } from './schema-provisioning-child-intent.js';
-import {provePlacementFounders} from
+import {provePlacementFounderOperations} from
   '../partition/partition-placement-founder-proof.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
 import {
@@ -15,7 +15,6 @@ import {
 } from '../rebalancer/replica-operation-progress.js';
 import {
   isBootstrapTopologyDispatchDeferred,
-  readOriginalCreateBootstrapMembership,
   readOriginalCreatePlacementAdmission,
 } from '../rebalancer/replica-status.js';
 import {OPERATION_OWNER_TURN_POLICY} from '../rebalancer/operation-owner-turn-policy.js';
@@ -79,11 +78,10 @@ function collectProvenFounderCohort(operations, partitionId, foundingIntentId) {
   const matching = operations
     .map((operation) => ({
       ...operation,
-      bootstrapMembership: readOriginalCreateBootstrapMembership(operation.stepsHistory),
       admission: readOriginalCreatePlacementAdmission(operation.stepsHistory),
     }))
     .filter((operation) => operation.admission?.foundingIntentId === foundingIntentId);
-  if (!provePlacementFounders(matching, {partitionId, foundingIntentId})) {
+  if (!provePlacementFounderOperations(matching, {partitionId, foundingIntentId})) {
     return ABSENT_PROVEN_FOUNDING_COHORT;
   }
   const viableNodeIds = [...new Set(

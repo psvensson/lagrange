@@ -21,7 +21,10 @@ import {
   buildSystemTableBatchUpsert,
   buildSystemTableMutationSqlParts,
 } from '../../src/cdc/cdc-system-table-mutation-sql-helpers.js';
-import {getSchemaByTableName} from '../../src/bootstrap/system-table-schemas-constants.js';
+import {
+  INITIAL_PARTITION_IDS,
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {generateCreateTableSQL} from '../../src/bootstrap/system-table-schema-sql.js';
 
 const COORDINATOR_TABLES = Object.freeze([
@@ -90,6 +93,31 @@ function executeMutation(db, mutation) {
  *   coordinator reads the same durable rows).
  * @return {Object} The gateway double.
  */
+function buildGatewayLeaderWitness(tableName, queryOptions) {
+  const partitionId = INITIAL_PARTITION_IDS[tableName] ?? `${tableName}-p1`;
+  const floor = queryOptions?.ownerFactFloor &&
+      typeof queryOptions.ownerFactFloor === 'object' ?
+    Object.freeze({...queryOptions.ownerFactFloor}) :
+    Object.freeze({partitionId, index: 0, term: 0});
+  const term = Math.max(1, Number.isSafeInteger(floor.term) ? floor.term : 0);
+  const appliedIndex = Math.max(1, Number.isSafeInteger(floor.index) ? floor.index : 0);
+  return Object.freeze({
+    state: 'observed',
+    partitionId,
+    servingNodeId: 'transaction-persistence-gateway',
+    servingReplicaId: `${partitionId}-r1`,
+    role: 'leader',
+    leaderNodeId: 'transaction-persistence-gateway',
+    term,
+    commitIndex: appliedIndex,
+    appliedIndex,
+    currentTermApplied: true,
+    electionLogApplied: true,
+    leaderRead: Object.freeze({kind: 'owner_fact', floor}),
+    observedAtMs: 1_000_000,
+  });
+}
+
 function createTransactionPersistenceGateway(options = {}) {
   const db = options.db ?? new Database(':memory:');
   for (const tableName of COORDINATOR_TABLES) {
@@ -123,8 +151,13 @@ function createTransactionPersistenceGateway(options = {}) {
     async readRows(_tableName, sql, params = []) {
       return {success: true, rows: db.prepare(sql).all(...params)};
     },
-    async readAuthoritativeRows(_tableName, sql, params = []) {
-      return {success: true, rows: db.prepare(sql).all(...params)};
+    async readAuthoritativeRows(tableName, sql, params = [], queryOptions = {}) {
+      return {
+        success: true,
+        rowSetComplete: true,
+        rows: db.prepare(sql).all(...params),
+        readAuthorityWitness: buildGatewayLeaderWitness(tableName, queryOptions),
+      };
     },
     rows(tableName) {
       return db.prepare(`SELECT * FROM ${tableName}`).all();
