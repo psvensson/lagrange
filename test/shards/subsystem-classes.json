@@ -28,7 +28,7 @@
   "censusSize": 2937,
   "digest": "fnv1a32-ca994b3e",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d65997a8",
+  "observationDigest": "fnv1a32-fb5b8f19",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -31565,6 +31565,7 @@
         "ADMIN_WS_PORT",
         "FRAMES_LOG",
         "LAGRANGE_PROBE",
+        "NODE_HOST_ID",
         "NODE_ID",
         "REST_API_PORT"
       ]

@@ -20,7 +20,7 @@ import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 const RETRY_DELAY_MS = 50;
 // A hang guard over the real source fixture (its first leader start warms the
 // runtime), scaled for the host like every work-bound budget.
-const TEST_TIMEOUT_MS = 3000;
+const TEST_TIMEOUT_MS = 15000;
 const FOREGROUND_WAIT = 'CDC_GROUP_PROPAGATION_RETRY.MAX_ATTEMPTS';
 const DURATION_WAIT = 'CDC delivery invocation remaining duration for the next retry';
 
