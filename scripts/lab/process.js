@@ -29,13 +29,13 @@ const PLACEMENT_CPU_DIVISOR = 2;
 const PLACEMENT_MIN_LANE_JOBS = 1;
 const PLACEMENT_MEM_RESERVE_KIB = 4 * 1024 * 1024;
 const PLACEMENT_MEM_PER_JOB_KIB = 4 * 1024 * 1024;
-const PLACEMENT_PRIORITY_IGNORED_ERRORS = Object.freeze(['ESRCH', 'EACCES']);
+const PLACEMENT_PRIORITY_IGNORED_ERRORS = Object.freeze(['ESRCH', 'EPERM', 'EACCES']);
 const PLACEMENT_NICE_PREFIX = `nice -n ${PLACEMENT_NICE_LEVEL}`;
 const PLACEMENT_LANE_CAP_BODY = Object.freeze([
   'cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)"',
   'mem_kib="$(awk \'/^MemTotal:/{print $2}\' /proc/meminfo 2>/dev/null)"',
   'cap=""',
-  `case "$cores" in ""|*[!0-9]*) ;; *) cap=$((cores / ${PLACEMENT_CPU_DIVISOR})); ` +
+  `case "$cores" in ""|*[!0-9]*|0) ;; *) cap=$((cores / ${PLACEMENT_CPU_DIVISOR})); ` +
     `[ "$cap" -lt ${PLACEMENT_MIN_LANE_JOBS} ] && cap=${PLACEMENT_MIN_LANE_JOBS};; esac`,
   'case "$mem_kib" in ""|*[!0-9]*|0) ;; *) ' +
     `mem_cap=$(((mem_kib - ${PLACEMENT_MEM_RESERVE_KIB}) / ${PLACEMENT_MEM_PER_JOB_KIB})); ` +
@@ -178,22 +178,23 @@ export async function waitForDockerPing(port, timeoutMs = DOCKER_PING_TIMEOUT_MS
 /**
  * Interactive-host lane worker ceiling from measured host facts: keep at least
  * half of online threads free and budget 4 GiB OS headroom + 4 GiB per worker.
+ * Returns null when neither fact is positive (matching unset shell cap).
  * @param {number|null|undefined} cores
  * @param {number|null|undefined} memKiB
- * @return {number}
+ * @return {number|null}
  */
 export function remoteLaneJobsCap(cores, memKiB) {
-  let cap = cores > PLACEMENT_MIN_LANE_JOBS ?
+  const cpuCap = cores > 0 ?
     Math.max(PLACEMENT_MIN_LANE_JOBS, Math.floor(cores / PLACEMENT_CPU_DIVISOR)) :
-    PLACEMENT_MIN_LANE_JOBS;
-  if (memKiB > 0) {
-    const memCap = Math.max(
+    null;
+  const memCap = memKiB > 0 ?
+    Math.max(
       PLACEMENT_MIN_LANE_JOBS,
       Math.floor((memKiB - PLACEMENT_MEM_RESERVE_KIB) / PLACEMENT_MEM_PER_JOB_KIB),
-    );
-    cap = Math.min(cap, memCap);
-  }
-  return cap;
+    ) :
+    null;
+  if (cpuCap === null) return memCap;
+  return memCap === null ? cpuCap : Math.min(cpuCap, memCap);
 }
 
 /**
@@ -208,7 +209,8 @@ export function applyPlacementNiceLevel(child) {
       os.setPriority(child.pid, PLACEMENT_NICE_LEVEL);
     }
   } catch (error) {
-    if (!PLACEMENT_PRIORITY_IGNORED_ERRORS.includes(error?.code)) throw error;
+    const errnoCode = error?.info?.code ?? error?.code;
+    if (!PLACEMENT_PRIORITY_IGNORED_ERRORS.includes(errnoCode)) throw error;
   }
 }
 

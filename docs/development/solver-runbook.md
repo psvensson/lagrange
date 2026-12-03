@@ -314,9 +314,10 @@ started hot, and a summary line naming every file not run. Placement reports
 `placement: host-thermal-unfit NAME`. Keep the refusal and unexecuted invocations
 visible; re-place only work that did not execute, on another authorized host,
 under the same coordinator and plan. A current runner that falls back to the
-controller cannot be used that way for lab-only work. A lab shard also caps every
-lane at the host's own processor count less one (`LAGRANGE_LANE_JOBS_CAP`, shown
-in its `placement-env` line). `LAGRANGE_SKIP_THERMAL_GATE=1` is carried by an
+controller cannot be used that way for lab-only work. A lab shard runs under
+`nice -n 15` (plus `ionice -c 2 -n 7` when available) and caps every lane by
+the host's interactive CPU/RAM budget (`LAGRANGE_LANE_JOBS_CAP`, shown in its
+`placement-env` line). `LAGRANGE_SKIP_THERMAL_GATE=1` is carried by an
 already-gated batch to avoid gating a nested runner twice; it is not permission
 for an operator to bypass thermal admission.
 

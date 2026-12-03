@@ -3,6 +3,7 @@
 // test-placement.test.js, which holds the placed runner's own witnesses).
 
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import {
   controllerHeadroom, formatLabController, formatLabDecision, formatLabSkipped, placeLabLanes,
   placementMachines, planLabSplit, runLabTest,
 } from '../../scripts/lab/probe.js';
+import {applyPlacementNiceLevel, remoteLaneJobsCap} from '../../scripts/lab/process.js';
 import {CONTROLLER, LANE, fakeInventory, lab} from './test-placement-fixtures.js';
 
 const SECOND = 1000;
@@ -284,6 +286,38 @@ test('a split caps low-RAM hosts to one concurrent worker in proportion to inter
     const workstationShare = shareOf(split, 'workstation');
     assert.equal(lowRamShare + desktopShare + workstationShare, 367, 'every file placed once');
     assert.ok(workstationShare > desktopShare && desktopShare > lowRamShare,
-      '32GiB (cap 4) > 16GiB (cap 2) > 7.5GiB (cap 1) at equal speed: ' +
+      '32GiB (cap 6, clamped to 4) > 16GiB (cap 3) > 7.5GiB (cap 1) at equal speed: ' +
       `[${workstationShare}, ${desktopShare}, ${lowRamShare}]`);
+  });
+
+test('remoteLaneJobsCap matches the interactive CPU/RAM ceiling across edge tuples', () => {
+  const GiB = 1024 * 1024;
+  assert.equal(remoteLaneJobsCap(null, null), null);
+  assert.equal(remoteLaneJobsCap(0, 0), null);
+  assert.equal(remoteLaneJobsCap(null, 32 * GiB), 7);
+  assert.equal(remoteLaneJobsCap(0, 16 * GiB), 3);
+  assert.equal(remoteLaneJobsCap(1, null), 1);
+  assert.equal(remoteLaneJobsCap(12, Math.floor(7.5 * GiB)), 1);
+  assert.equal(remoteLaneJobsCap(12, Math.floor(15.5 * GiB)), 2);
+  assert.equal(remoteLaneJobsCap(12, 16 * GiB), 3);
+  assert.equal(remoteLaneJobsCap(12, 32 * GiB), 6);
+});
+
+test('applyPlacementNiceLevel lowers live child priority and ignores ESRCH on exited PIDs',
+  async (t) => {
+    // Exited/absent PID: Node throws SystemError with info.code === 'ESRCH'.
+    assert.doesNotThrow(() => applyPlacementNiceLevel({
+      pid: 99999999, exitCode: null, signalCode: null,
+    }));
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {stdio: 'ignore'});
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    });
+    applyPlacementNiceLevel(child);
+    assert.ok(os.getPriority(child.pid) >= 15,
+      `expected child nice >= 15, got ${os.getPriority(child.pid)}`);
+    // Calling again on an already-lowered priority (19) must not attempt to raise it or throw.
+    os.setPriority(child.pid, 19);
+    assert.doesNotThrow(() => applyPlacementNiceLevel(child));
+    assert.equal(os.getPriority(child.pid), 19);
   });

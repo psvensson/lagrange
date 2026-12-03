@@ -1341,7 +1341,7 @@ const PLACEMENT_TEXT = Object.freeze({
 /**
  * Split files over machines by measured cost. Longest first, each file goes to
  * the machine that would finish it soonest: its duration over the lanes'
- * workers that machine runs (its own cores less one, as its runner caps them),
+ * workers that machine runs (capped by its interactive CPU/RAM budget),
  * scaled by the machine's measured speed, after the machine's setup. A
  * machine's `tier` orders who may take a file at all: a file goes to the
  * lowest tier with a machine that fits it - 0 a free machine, then a lab host
@@ -1398,8 +1398,8 @@ function assignByCost(costs, machines, setupMs) {
 }
 
 function jobsOn(machine, cost) {
-  return machine.controller || (!(machine.cores > 1) && !(machine.memKiB > 0)) ? cost.jobs :
-    Math.min(cost.jobs, remoteLaneJobsCap(machine.cores, machine.memKiB));
+  const cap = machine.controller ? null : remoteLaneJobsCap(machine.cores, machine.memKiB);
+  return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
 }
 
 // Whether a file may go to a machine: the controller takes anything; a lab
