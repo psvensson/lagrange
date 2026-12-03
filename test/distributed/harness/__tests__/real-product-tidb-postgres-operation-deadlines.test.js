@@ -879,4 +879,113 @@ test('TiDB waitForPhysicalTablePlacement honors multi-table tableNames and fails
       return true;
     },
   );
+
+  // PD cross-table merge: one healthy physical region spanning both `accounts` and
+  // `account_events` (6 raw join rows for 3 physical peers) must converge as ready: true.
+  const mergedProvider = createFakeTiDbProvider({
+    execImpl: async (_cid, command) => {
+      const sql = command.at(-1);
+      if (stringIncludes(sql, 'TIKV_REGION_STATUS')) {
+        return {
+          exitCode: 0,
+          stdout: [
+            '101 1 1 10.0.0.1:20160 0 1 NORMAL accounts',
+            '101 2 2 10.0.0.2:20160 0 0 NORMAL accounts',
+            '101 3 3 10.0.0.3:20160 0 0 NORMAL accounts',
+            '101 1 1 10.0.0.1:20160 0 1 NORMAL account_events',
+            '101 2 2 10.0.0.2:20160 0 0 NORMAL account_events',
+            '101 3 3 10.0.0.3:20160 0 0 NORMAL account_events',
+          ].join('\n'),
+          stderr: '',
+        };
+      }
+      return {exitCode: 0, stdout: storesStdout, stderr: ''};
+    },
+  });
+  const merged = await waitForPhysicalTablePlacement({
+    provider: mergedProvider,
+    clientContainerId: 'cid-1',
+    endpoint,
+    expectedAddresses,
+    databaseName: 'lagrange_tidb_oltp',
+    tableNames: ['accounts', 'account_events'],
+    timeoutMs: 5000,
+    pollIntervalMs: 0,
+  });
+  assert.equal(merged.ready, true);
+  assert.equal(merged.regions.length, 1);
+  assert.equal(merged.regions[0].peerCount, 3);
+
+  // Explicit empty tableNames fails closed instead of silently falling back to 'stock'.
+  await assert.rejects(
+    waitForPhysicalTablePlacement({
+      provider: mergedProvider,
+      clientContainerId: 'cid-1',
+      endpoint,
+      expectedAddresses,
+      databaseName: 'lagrange_tidb_oltp',
+      tableNames: [],
+      timeoutMs: 1000,
+      pollIntervalMs: 0,
+    }),
+    /at least one tableName/u,
+  );
+});
+
+test('deployTiDbCluster observePlacement forwards requiredTables and defaults to stock only when omitted', async () => {
+  const fastOpts = {
+    readiness: {stablePolls: 1, attempts: 3, intervalMs: 0, timeoutMs: 30, pollIntervalMs: 1},
+  };
+  const tidbLedger = createContainerLedger();
+  const observedPeerCommands = [];
+  const multiTablePeerRows = [
+    '101 1 1 10.0.0.1:20160 0 1 NORMAL accounts',
+    '101 2 2 10.0.0.2:20160 0 0 NORMAL accounts',
+    '101 3 3 10.0.0.3:20160 0 0 NORMAL accounts',
+    '101 1 1 10.0.0.1:20160 0 1 NORMAL account_events',
+    '101 2 2 10.0.0.2:20160 0 0 NORMAL account_events',
+    '101 3 3 10.0.0.3:20160 0 0 NORMAL account_events',
+  ].join('\n');
+  const {sshRun} = createScriptedSsh([
+    [
+      (command) => stringIncludes(command, 'TIKV_REGION_STATUS'),
+      (command) => {
+        observedPeerCommands.push(command);
+        return stringIncludes(command, 'TABLE_NAME IN') ?
+          `${multiTablePeerRows}\n__exit_code=0` :
+          `${[
+            '201 1 1 10.0.0.1:20160 0 1 NORMAL',
+            '201 2 2 10.0.0.2:20160 0 0 NORMAL',
+            '201 3 3 10.0.0.3:20160 0 0 NORMAL',
+          ].join('\n')}\n__exit_code=0`;
+      },
+    ],
+    ...tidbPlacementRules(tidbLedger),
+  ]);
+  const deployment = await deployers.deployTiDbCluster({
+    hosts: HOSTS,
+    clientIp: CLIENT,
+    sshRun,
+    campaignId: CAMPAIGN,
+    sleep: NO_SLEEP,
+    nowFn: () => 500_000,
+    opts: fastOpts,
+  });
+  const scenarioBPlacement = await deployment.operations.observePlacement({
+    requiredTables: ['accounts', 'account_events'],
+  });
+  assert.equal(scenarioBPlacement.ready, true);
+  assert.ok(stringIncludes(observedPeerCommands[0], 'TABLE_NAME IN'));
+  assert.ok(stringIncludes(observedPeerCommands[0], 'accounts'));
+  assert.ok(stringIncludes(observedPeerCommands[0], 'account_events'));
+
+  const scenarioAPlacement = await deployment.operations.observePlacement();
+  assert.equal(scenarioAPlacement.ready, true);
+  assert.ok(stringIncludes(observedPeerCommands[1], 'TABLE_NAME ='));
+  assert.ok(stringIncludes(observedPeerCommands[1], 'stock'));
+
+  await assert.rejects(
+    deployment.operations.observePlacement({requiredTables: []}),
+    /at least one tableName/u,
+  );
 });

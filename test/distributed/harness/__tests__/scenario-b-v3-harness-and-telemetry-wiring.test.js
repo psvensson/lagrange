@@ -1144,7 +1144,11 @@ tap.test('Scenario B TiDB adapter bootstraps CREATE DATABASE IF NOT EXISTS befor
           return origQuery(sql, params);
         },
         execute: async (sql, params) => {
-          if (/CREATE DATABASE/iu.test(String(sql))) arrayPush(createSqls, String(sql));
+          if (/^\s*(?:CREATE\s+DATABASE|DROP\s+TABLE|CREATE\s+TABLE|CREATE\s+INDEX)\b/iu.test(String(sql))) {
+            const err = new Error('It is not supported to prepare DDL statements');
+            err.errno = 8116;
+            throw err;
+          }
           return origExecute(sql, params);
         },
       };

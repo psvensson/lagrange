@@ -474,7 +474,7 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
     (product) => classifyStorage(product, DATA_DIR));
   const databaseName = opts.tidbDatabase || DEFAULT_DATABASE;
   const runPlacement = (opCtx, placementTimeoutMs = budget.timeoutMs, requiredTables = null) => {
-    const tableSelection = Array.isArray(requiredTables) && requiredTables.length > 0 ?
+    const tableSelection = requiredTables !== null && requiredTables !== undefined ?
       {tableNames: requiredTables} : {tableName: PLACEMENT_TABLE};
     return typedReadiness('tidb-physical-placement', () =>
       waitForPhysicalTablePlacement({provider: opCtx.provider,

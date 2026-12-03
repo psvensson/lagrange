@@ -58,10 +58,13 @@ function storeStatusSql() {
 }
 
 function normalizePlacementTables(tableNames, tableName) {
-  const raw = Array.isArray(tableNames) && tableNames.length > ZERO ?
-    tableNames : [tableName];
-  const validated = arrayMap(raw, (name) => assertIdentifier(name, 'TiDB placement table'));
-  return [...new Set(validated)];
+  if (Array.isArray(tableNames)) {
+    if (tableNames.length === ZERO) {
+      throw new Error('TiDB physical placement requires at least one tableName');
+    }
+    return [...new Set(arrayMap(tableNames, (name) => assertIdentifier(name, 'TiDB placement table')))];
+  }
+  return [assertIdentifier(tableName, 'TiDB placement table')];
 }
 
 function regionPeerPlacementSql(databaseName, tables) {
@@ -156,15 +159,34 @@ function normalizeExpectedAddresses(addresses, replicaTarget) {
   return normalized;
 }
 
+function isCrossTablePeerDuplicate(tablesByPeerId, row) {
+  if (!row.tableName) return false;
+  let seenTables = tablesByPeerId.get(row.peerId);
+  if (!seenTables) {
+    seenTables = new Set([row.tableName]);
+    tablesByPeerId.set(row.peerId, seenTables);
+    return false;
+  }
+  if (seenTables.has(row.tableName)) return false;
+  seenTables.add(row.tableName);
+  return true;
+}
+
 function groupPeerRows(rows) {
   const grouped = new Map();
   for (const row of rows) {
-    if (!grouped.has(row.regionId)) grouped.set(row.regionId, []);
-    grouped.get(row.regionId).push(row);
+    let entry = grouped.get(row.regionId);
+    if (!entry) {
+      entry = {peers: [], tablesByPeerId: new Map()};
+      grouped.set(row.regionId, entry);
+    }
+    if (!isCrossTablePeerDuplicate(entry.tablesByPeerId, row)) {
+      entry.peers.push(row);
+    }
   }
   return arrayMap(
     [...grouped.entries()],
-    ([regionId, peers]) => ({regionId, peers}),
+    ([regionId, entry]) => ({regionId, peers: entry.peers}),
   ).sort((left, right) => String(left.regionId).localeCompare(String(right.regionId)));
 }
 

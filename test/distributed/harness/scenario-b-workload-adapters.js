@@ -1151,6 +1151,16 @@ async function createScenarioBTargetAdapter({
     }
     return targetClient.query(sql, params);
   };
+  const runAdminSqlOnClient = async (targetClient, sql, params = []) => {
+    if (isMysql) {
+      const runner = typeof targetClient.query === 'function' ?
+        targetClient.query.bind(targetClient) :
+        targetClient.execute.bind(targetClient);
+      const [rows] = await runner(sql, params);
+      return rows;
+    }
+    return targetClient.query(sql, params);
+  };
   const dispatchSqlModeDecision = async (cleanReq, adapterId, executeSql, executeSlotSql) => {
     const profileConfig = dataset?.profileConfig || null;
     if (config.executionMode === SCENARIO_B_EXECUTION_MODE.SERVER_FUNCTION_OR_PROCEDURE) {
@@ -1198,7 +1208,7 @@ async function createScenarioBTargetAdapter({
   };
 
   const executeAdminSql = async (sql, params = []) =>
-    runSqlOnClient(await ensureAdminClient(), sql, params);
+    runAdminSqlOnClient(await ensureAdminClient(), sql, params);
 
   return {
     targetId, adapterId: config.adapters.workloadAdapterId, config,
