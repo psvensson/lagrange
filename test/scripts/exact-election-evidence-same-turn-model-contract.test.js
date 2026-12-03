@@ -1,5 +1,6 @@
 import t from 'tap';
 
+import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 import {assertFreshModelTlcCases} from '../test-helpers/model-tlc-contract.js';
 
 // The spawned TLC run is bounded at 60s below; under full-suite load the file
@@ -11,7 +12,7 @@ import {assertFreshModelTlcCases} from '../test-helpers/model-tlc-contract.js';
 // so declare the file's real budget explicitly.
 const FILE_TIMEOUT_MS = 120000;
 
-t.setTimeout(FILE_TIMEOUT_MS);
+t.setTimeout(scaleByMachineFactor(FILE_TIMEOUT_MS));
 
 const CASES = Object.freeze([
   Object.freeze({
@@ -33,7 +34,7 @@ const CASES = Object.freeze([
 
 t.test(
   'focused exact-election evidence TLC route and mutants meet their declared outcomes',
-  {timeout: FILE_TIMEOUT_MS},
+  {timeout: scaleByMachineFactor(FILE_TIMEOUT_MS)},
   (t) => {
     assertFreshModelTlcCases(t, CASES);
     t.end();

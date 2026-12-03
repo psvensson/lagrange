@@ -1,6 +1,9 @@
 import t from 'tap';
 
+import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 import {assertFreshModelTlcCases} from '../test-helpers/model-tlc-contract.js';
+
+const FILE_TIMEOUT_MS = 120000;
 
 const CASES = Object.freeze([
   Object.freeze({
@@ -34,8 +37,12 @@ const CASES = Object.freeze([
 // default 30s budget (both the root file watchdog and the per-test
 // timeout) is too tight for a model-checker-bound test. The inner
 // spawn keeps its own 60s bound.
-t.setTimeout(120000);
-t.test('focused local leader-row TLC route and mutants meet their declared outcomes', {timeout: 120000}, (t) => {
-  assertFreshModelTlcCases(t, CASES);
-  t.end();
-});
+t.setTimeout(scaleByMachineFactor(FILE_TIMEOUT_MS));
+t.test(
+  'focused local leader-row TLC route and mutants meet their declared outcomes',
+  {timeout: scaleByMachineFactor(FILE_TIMEOUT_MS)},
+  (t) => {
+    assertFreshModelTlcCases(t, CASES);
+    t.end();
+  },
+);

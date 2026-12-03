@@ -11,6 +11,7 @@ import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 
 import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {spawnGit} from './checks/git-invocation.js';
+import {scaleByMachineFactor} from './test-machine-factor.js';
 import {createHash} from 'node:crypto';
 import {
   mkdir, mkdtemp, readFile, realpath, rm, writeFile,
@@ -24,7 +25,8 @@ const REPOSITORY_ROOT = resolve(SCRIPT_DIRECTORY, '..');
 const PACKAGE_NAME = 'lagrange-server';
 const PRODUCT_NAME = 'lagrange';
 const REGISTRY_URL = 'https://registry.npmjs.org/';
-const COMMAND_TIMEOUT_MS = 120000;
+const BASE_COMMAND_TIMEOUT_MS = 120000;
+const COMMAND_TIMEOUT_MS = scaleByMachineFactor(BASE_COMMAND_TIMEOUT_MS);
 const COMMAND_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 // npm processes a provenance-signed publish asynchronously and says so:
 // "Your package is being processed and may take a few minutes to become

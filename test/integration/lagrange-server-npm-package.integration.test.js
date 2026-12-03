@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {basename, join} from 'node:path';
 import {describe, it} from 'node:test';
 import {unreachableSrcModules, unresolvedPackageImports} from '../../scripts/checks/push-gate-unused-files.js';
+import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 
 import {
   PACKAGE_NAME,
@@ -74,7 +75,7 @@ async function assertPackedSourceReferences(packed, directory, exclusions) {
 
 describe('lagrange-server npm distribution', () => {
   it('packs one commit-bound artifact and proves installed public start/stop, API and CLIs', {
-    timeout: PACKAGE_TEST_TIMEOUT_MS,
+    timeout: scaleByMachineFactor(PACKAGE_TEST_TIMEOUT_MS),
   }, async (t) => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), 'lagrange-server-npm-'));
     t.after(async () => rm(temporaryRoot, {recursive: true, force: true}));

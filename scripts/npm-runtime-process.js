@@ -1,7 +1,9 @@
 // Owns the bounded installed runtime process, its group and pipe settlement.
 import {spawn} from 'node:child_process';
+import {scaleByMachineFactor} from './test-machine-factor.js';
 
-const TIMEOUT_MS = 180000;
+const BASE_TIMEOUT_MS = 180000;
+const TIMEOUT_MS = scaleByMachineFactor(BASE_TIMEOUT_MS);
 const CLOSE_GRACE_MS = 5000;
 const OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 const NPM_RUNTIME_MARKER = Object.freeze({
