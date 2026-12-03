@@ -17,6 +17,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {buildImage} from '../../build-image.js';
+import {applySourceFingerprintConfig} from '../../source-fingerprint-config.js';
 import {
   CERTIFICATION_IMAGE_LABEL,
   baseImageContentDigests,
@@ -29,6 +30,7 @@ import {
 } from '../certification-image-identity.js';
 import {CLI} from '../constants.js';
 import {DockerProvider} from '../docker-provider.js';
+import {mergeWithDefaults} from '../config-parser.js';
 import {createDistributedRunArgHelpers} from '../../run-args-helpers.js';
 import {execGit} from '../../../../scripts/checks/git-invocation.js';
 
@@ -44,7 +46,7 @@ const TWO_HOSTS = Object.freeze({buildOnHosts: true,
 
 // The daemon side of DockerProvider, per host: the image each tag names.
 function stubDaemon(t, initialLabels) {
-  const daemon = {builds: [], images: new Map()};
+  const daemon = {contexts: [], builds: [], images: new Map()};
   const original = {
     buildImage: DockerProvider.prototype.buildImage,
     getImageLabel: DockerProvider.prototype.getImageLabel,
@@ -69,8 +71,9 @@ function stubDaemon(t, initialLabels) {
   DockerProvider.prototype.getImageLabel = async function label(tag, key) {
     return (await this.inspectImage(tag))?.Config?.Labels?.[key] ?? null;
   };
-  DockerProvider.prototype.buildImage = async function build(_context, tag,
+  DockerProvider.prototype.buildImage = async function build(context, tag,
     _dockerfile, _progress, labels) {
+    daemon.contexts.push(context);
     daemon.builds.push(labels);
     daemon.images.set(`${hostOf(this)}|${tag}`, labels);
   };
@@ -136,6 +139,22 @@ describe('certification build: fresh, labelled, read back (B1)', () => {
       assert.equal(entry.labels[CERTIFICATION_IMAGE_LABEL.BUILD_ID], 'run-1');
       assert.equal(entry.labels['ddb.git-hash'], SHORT);
     }
+  });
+
+  it('takes the image bytes and provenance from the admitted checkout for each build', async (t) => {
+    const {dir, sha} = checkout();
+    const daemon = stubDaemon(t, null);
+    const parsed = mergeWithDefaults({docker: {...TWO_HOSTS, buildContext: dir}, image: 'x:test'});
+    const config = await applySourceFingerprintConfig(parsed, parsed.docker.buildContext);
+    const certification = await prepareCertificationBuild({requestedSha: sha, cwd: dir,
+      srcFingerprint: config.docker.srcFingerprint});
+    const result = await buildImage(config, false, null, {certification: certification.build});
+    for (const host of result.imageReadback) {
+      assert.equal(host.labels[CERTIFICATION_IMAGE_LABEL.SHA], sha);
+      assert.equal(host.labels['ddb.git-hash'], git(dir, 'rev-parse', '--short=12', 'HEAD'));
+    }
+    await buildImage({...config, image: 'x:ordinary'}, false);
+    assert.deepEqual(daemon.contexts, [dir, dir, dir, dir]);
   });
 
   it('R1: after the build each host\'s base images (the Dockerfile FROM ' +

@@ -1,0 +1,18 @@
+[Unit]
+Description=Dispatch the admitted local Lagrange night
+
+[Service]
+Type=oneshot
+User=root
+SupplementaryGroups=lagrange-nightly-readers
+ExecStart=/usr/local/lib/lagrange-nightly/node /usr/local/lib/lagrange-nightly/runtime/scripts/nightly-lab-admission.js --dispatch
+TimeoutStartSec=15
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+UnsetEnvironment=NODE_OPTIONS NODE_PATH LD_PRELOAD LD_LIBRARY_PATH

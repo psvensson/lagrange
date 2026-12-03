@@ -171,7 +171,7 @@ function assetUrl(name, run) {
  * @return {{sha256: string, bytes: number, asset: string, url: string}}
  */
 function uploadAndVerify({
-  file, questId, replace = false, run = gh, tmpdir = os.tmpdir(),
+  file, questId, replace = false, reuseVerified = false, run = gh, tmpdir = os.tmpdir(),
   root = process.cwd(),
 }) {
   const name = assetName(questId, file, root);
@@ -195,8 +195,12 @@ function uploadAndVerify({
   try {
     const staged = path.join(scratch, name);
     fs.copyFileSync(file, staged);
-    run([GH_RELEASE, GH_UPLOAD, EVIDENCE_RELEASE_TAG, staged,
-      ...(replace ? [GH_CLOBBER_FLAG] : [])]);
+    // A lost upload acknowledgement can leave the immutable asset in place.
+    // Reuse still owes the same download, digest and canonical asset lookup.
+    if (!reuseVerified || !assetUrl(name, run)) {
+      run([GH_RELEASE, GH_UPLOAD, EVIDENCE_RELEASE_TAG, staged,
+        ...(replace ? [GH_CLOBBER_FLAG] : [])]);
+    }
     const downloadDir = path.join(scratch, VERIFY_DIR);
     fs.mkdirSync(downloadDir);
     run([GH_RELEASE, GH_DOWNLOAD, EVIDENCE_RELEASE_TAG, GH_PATTERN_FLAG, name,

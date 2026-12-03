@@ -168,11 +168,7 @@ const LAB_LOCK_PATHS = Object.freeze([
 // A record read bounded and onto one line: another project may write it over
 // several.
 const LAB_HOLDER_READ = 'head -c 4096 "$lab_holder" 2>/dev/null | tr -d \'\\r\\n\'';
-// Discovery's view of the lock: whether it is held - asked with `flock -n`,
-// which releases at once, and never of a lock file it would have to create -
-// and the holder record as written, with whether its pid still runs. The
-// probe reads; it never takes the lock. A host that cannot say reports
-// nothing, which reads as unknown.
+// Discovery probes an existing lock without creating it, and checks its recorded pid.
 const LAB_LOCK_PROBE = Object.freeze([
   ...LAB_LOCK_PATHS,
   'if [ -f "$lab_holder" ]; then',
@@ -188,9 +184,7 @@ const LAB_LOCK_PROBE = Object.freeze([
   '  case $? in 0) say machine_lock free;; 1) say machine_lock held;; esac',
   'fi',
 ]);
-// Take the lock on fd 9, waiting at most $lock_wait seconds - as a job, so a
-// stop signal ends the wait at once - and, busy, name the holder's record and
-// exit busy without touching it.
+// Acquire fd 9 with a bounded, interruptible wait. A busy peer never rewrites the holder.
 const LAB_LOCK_TAKE = Object.freeze([
   `mkdir -p "$lab_dir" || exit ${LAB_LOCK_EXIT.SETUP}`,
   `exec 9>"$lab_lock" || exit ${LAB_LOCK_EXIT.SETUP}`,
@@ -199,23 +193,18 @@ const LAB_LOCK_TAKE = Object.freeze([
   `if [ "$locked" != 0 ]; then echo "${LAB_LOCK_LINE.BUSY}$(${LAB_HOLDER_READ})"; ` +
     `exit ${LAB_LOCK_EXIT.BUSY}; fi`,
 ]);
-// Under the lock, the holder record: the caller's fields ($holder_head,
-// $expected_minutes) around what only the holder knows - when it started and
-// its pid. Whoever sets `holding` removes it on exit.
+// The locked owner records its PID and start instant, and removes its own record on exit.
 const LAB_LOCK_RECORD = Object.freeze([
   'printf \'{%s,"startedAt":"%s","expectedMinutes":%s,"pid":%s}\\n\' "$holder_head" ' +
     '"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$expected_minutes" "$$" > "$lab_holder" || ' +
     `exit ${LAB_LOCK_EXIT.SETUP}`,
   'holding=1',
 ]);
-// A formation's hold on one node: the lock taken and recorded as above, then
-// kept for as long as the controller keeps this session's input open. Its
-// end - a release, or the session's own - lets the shell exit, which removes
-// the record and frees the machine.
-const LAB_HOLD_SCRIPT = [
+// The same holder prelude serves an open formation session and a supervised command.
+const LAB_HOLD_ENTRY = Object.freeze([
   'set -u',
   'lock_wait="$1"; holder_head="$2"; expected_minutes="$3"',
-  'set --',
+  'shift 3',
   'pid=""; holding=""',
   ...LAB_LOCK_PATHS,
   'trap \'if [ -n "$holding" ]; then rm -f "$lab_holder"; fi\' EXIT',
@@ -225,9 +214,13 @@ const LAB_HOLD_SCRIPT = [
     `exit ${LAB_LOCK_EXIT.SETUP}; fi`,
   ...LAB_LOCK_TAKE,
   ...LAB_LOCK_RECORD,
+]);
+const LAB_HOLD_SCRIPT = [
+  ...LAB_HOLD_ENTRY,
   `echo ${LAB_LOCK_LINE.HELD}`,
   'cat >/dev/null 9>&-',
 ].join('\n');
+const LAB_HELD_COMMAND = [...LAB_HOLD_ENTRY, '"$@"'].join('\n');
 
 // Seconds for `flock -w`: the caller's budget, at least a second, never more
 // than the lab's cap.
@@ -236,10 +229,7 @@ function labLockWaitSeconds(waitMs) {
     Math.ceil(Math.min(waitMs, LAB_LOCK_WAIT_MAX_MS) / MS_PER_SECOND));
 }
 
-// The arguments a lab shell takes the lock with: its wait, the head of its
-// holder record - this project, the agent, the controller, the purpose and
-// the commit, as JSON members - and the minutes it expects to hold the
-// machine.
+// Serialize the caller-owned identity, SHA, wait and duration for the holder record.
 function labLockArgs({waitMs, purpose, expectedMs, sha, env}) {
   const controller = os.hostname();
   const agent = env[LAB_AGENT_ENV] ||
@@ -2321,6 +2311,14 @@ export function holdLabMachine(machine, {waitMs, purpose, expectedMs, env = proc
     return released;
   };
   return {outcome, release};
+}
+
+// A supervised local job inherits the same kernel lock as its holder. Even if
+// the holder dies while waiting, the job retains exclusion until it exits.
+export function startHeldLabCommand({command, args, waitMs, expectedMs, purpose, sha, env}) {
+  return spawn(PLACEMENT_SHELL, [PLACEMENT_SHELL_COMMAND, LAB_HELD_COMMAND, PLACEMENT_SHELL,
+    ...labLockArgs({waitMs, purpose, expectedMs, sha, env}), command, ...args],
+  {env, stdio: PLACEMENT_STDIO_PIPE});
 }
 
 // A hold whose session ended before it held: busy, naming the holder, or

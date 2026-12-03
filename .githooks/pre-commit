@@ -3,24 +3,25 @@
 # would otherwise discover one 15-minute cycle at a time (2026-08-04
 # retrospective: nine push-gate failures, six of them commit-time
 # catchable). Selects STAGED paths for per-file checks; generated inventories
-# may need a longer refresh. Whole-corpus ratchets (duplication, aggregate
+# are generated from the candidate. Whole-corpus ratchets (duplication, aggregate
 # file-size, cycles, unused-exports) remain push-time concerns.
 #
-# Also regenerates the checked-in deterministic inventories AND test
-# classification metadata whenever staged work touches their source surface.
+# Regenerate the exact import-graph seal, test census and source-owner indexes
+# when staged work touches their inputs. Comprehensive debt reports are measured
+# by their structural-analysis owners.
 # Their freshness guards are intentionally fail-closed; automating the derived
 # state here prevents CI from discovering one stale manifest/seal per push.
 #
 # Extends the original fast structural guards (file-size,
 # hot-path-diagnostics, staged constant names, cached staged eslint)
-# with the staged guideline checks and inventory freshness.
+# with the staged guideline checks and integration metadata freshness.
 #
 # Unverified non-main WIP preservation only: LAGRANGE_SKIP_PRECOMMIT=1 git commit.
 # This records no acceptance; required checks still precede accepted integration.
 set -euo pipefail
 
 # A Solver landing (`node scripts/solve.js land`) sets LAGRANGE_SOLVER_LANDING=1:
-# it has already refreshed the inventories and run the change proof, so the
+# it has already refreshed the integration metadata and run the change proof, so the
 # regeneration below is skipped for that commit (solve-v2 phase 2).
 SOLVER_AUTHORIZED=0
 if [ "${LAGRANGE_SOLVER_LANDING:-}" = "1" ]; then
@@ -40,7 +41,7 @@ fi
 # file left to scan. Derived test metadata MUST include deletions: removing a
 # test/helper changes the complete census and observation closure.
 mapfile -d '' -t STAGED < <(git diff --cached --name-only -z --diff-filter=ACMR)
-mapfile -d '' -t STAGED_METADATA < <(git diff --cached --name-only -z --diff-filter=ACMRD)
+mapfile -d '' -t STAGED_METADATA < <(git diff --cached --no-renames --name-only -z --diff-filter=ACMRTD)
 if [ "${#STAGED_METADATA[@]}" -eq 0 ]; then
   exit 0
 fi
@@ -48,8 +49,7 @@ fi
 JS_FILES=()
 CODE_JS_FILES=()
 DOC_FILES=()
-REGEN_INVENTORIES=0
-REGEN_TEST_METADATA=0
+REGEN_INTEGRATION_METADATA=0
 REGEN_BENCHMARK_ARTIFACTS=0
 for f in "${STAGED[@]}"; do
   [ -f "$f" ] || continue
@@ -63,9 +63,6 @@ for f in "${STAGED[@]}"; do
   esac
   case "$f" in
     docs/*.md|examples/*) DOC_FILES+=("$f") ;;
-  esac
-  case "$f" in
-    src/*|scripts/*|test/*) REGEN_INVENTORIES=1 ;;
   esac
 done
 
@@ -82,6 +79,7 @@ if [ "$SOLVER_AUTHORIZED" = "0" ] && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]
     echo "pre-commit: FAIL - missing required scripts/checks/check-pushed-benchmark-freshness.js"
     exit 1
   fi
+  REGEN_INTEGRATION_METADATA="$(node scripts/generate-integration-metadata.js --needs-staged-refresh)"
   mapfile -t BENCHMARK_PUBLICATION_PRODUCER_PATHS < <(
     node scripts/checks/check-pushed-benchmark-freshness.js --list-producers
   )
@@ -96,12 +94,6 @@ fi
 
 for f in "${STAGED_METADATA[@]}"; do
   case "$f" in
-    src/*|scripts/*|test/*) REGEN_INVENTORIES=1 ;;
-  esac
-  case "$f" in
-    test/*|scripts/*) REGEN_TEST_METADATA=1 ;;
-  esac
-  case "$f" in
     data/tidb-comparison/*|docs/benchmarks/*)
       REGEN_BENCHMARK_ARTIFACTS=1 ;;
     *)
@@ -112,12 +104,34 @@ for f in "${STAGED_METADATA[@]}"; do
   esac
 done
 
+# The per-file checks below still read working files. Refuse mixed source inputs
+# before running them. Metadata generation itself consumes only the staged tree.
+if [ "$REGEN_INTEGRATION_METADATA" = "1" ] && [ "$SOLVER_AUTHORIZED" = "0" ] \
+  && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]; then
+  INPUTS=(src scripts test examples package.json package-lock.json dependency-cruiser.config.cjs dependency-policy.json)
+  UNSTAGED_DERIVED_INPUTS="$(git diff --name-only -- "${INPUTS[@]}" &&
+    git ls-files --others --exclude-standard -- "${INPUTS[@]}")"
+  if [ -n "$UNSTAGED_DERIVED_INPUTS" ]; then
+    echo "pre-commit: integration metadata needs its generator inputs to match the staged index"
+    printf '%s\n' "$UNSTAGED_DERIVED_INPUTS"
+    exit 1
+  fi
+fi
+
 FAILURES=0
 run_check() {
   local label="$1"; shift
   if ! "$@"; then
     echo "pre-commit: FAIL - ${label}"
     FAILURES=$((FAILURES + 1))
+  fi
+}
+
+refuse_failed_checks() {
+  if [ "$FAILURES" -gt 0 ]; then
+    echo "pre-commit: ${FAILURES} staged check(s) failed - fix and re-commit"
+    echo "pre-commit: (bypass for WIP: LAGRANGE_SKIP_PRECOMMIT=1 git commit)"
+    exit 1
   fi
 }
 
@@ -165,78 +179,13 @@ if [ "${#DOC_FILES[@]}" -gt 0 ]; then
     node scripts/checks/check-doc-ascii-hyphens.js "${DOC_FILES[@]}"
 fi
 
-# Derived-state freshness: regenerate and stage the deterministic
-# inventories so their push-gate freshness guards can never stale-fail
-# (they re-stale on every js commit by construction - the import graph
-# is digest-pinned over all js sources). The fast path needs a current
-# import-graph report; when stale, fall back to the ~2-minute --refresh
-# rather than deferring the failure to a ~15-minute gate cycle. Skip for
-# rapid WIP loops: LAGRANGE_SKIP_INVENTORY_REGEN=1 (the push gate's
-# freshness guard then catches it).
-# Generators read repository bytes from the worktree. Before auto-refreshing,
-# require the derived-state source roots to match the staged index; otherwise an
-# unstaged or untracked test/helper/source file could leak into a committed
-# manifest/seal that does not describe the commit being made.
-if { [ "$REGEN_INVENTORIES" = "1" ] || [ "$REGEN_TEST_METADATA" = "1" ]; } \
-  && { [ -f "solve/changes/global-owner-debt-inventory/inventory.json" ] \
-    || [ -f "test/shards/primary-classes.json" ]; } \
-  && [ "$SOLVER_AUTHORIZED" = "0" ] \
-  && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]; then
-  mapfile -t UNSTAGED_DERIVED_INPUTS < <(
-    {
-      git diff --name-only -- src scripts test
-      git ls-files --others --exclude-standard -- src scripts test
-    } | sort -u
-  )
-  if [ "${#UNSTAGED_DERIVED_INPUTS[@]}" -gt 0 ]; then
-    echo "pre-commit: derived metadata needs src/scripts/test to match the staged index"
-    printf 'pre-commit: stage/stash or remove: %s\n' "${UNSTAGED_DERIVED_INPUTS[@]}"
-    echo "pre-commit: WIP bypass: LAGRANGE_SKIP_INVENTORY_REGEN=1 git commit"
-    exit 1
-  fi
-fi
+refuse_failed_checks
 
-if [ "$REGEN_INVENTORIES" = "1" ] \
-  && [ -f "solve/changes/global-owner-debt-inventory/inventory.json" ] \
-  && [ "$SOLVER_AUTHORIZED" = "0" ] \
+# Only the artifacts consumed by integration are regenerated in the commit.
+if [ "$REGEN_INTEGRATION_METADATA" = "1" ] && [ "$SOLVER_AUTHORIZED" = "0" ] \
   && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]; then
-  if ! node scripts/generate-global-owner-debt-inventory.js \
-    > /dev/null 2>&1; then
-    echo "pre-commit: import graph stale - refreshing inventories" \
-      "(~2 min; skip with LAGRANGE_SKIP_INVENTORY_REGEN=1)"
-    node scripts/generate-global-owner-debt-inventory.js --refresh \
-      > /dev/null
-  fi
-  node scripts/generate-priority-recovery-owner-inventory.js > /dev/null
-  # The --refresh fallback also rewrites the tracked import-graph seal; ship
-  # it with the same commit or the publisher's exact-HEAD worktree check fails.
-  git add solve/changes/global-owner-debt-inventory/inventory.json \
-    solve/changes/priority-recovery-owner-inventory/inventory.json \
-    test/shards/impact-graph-seal.json
-fi
-
-if [ "$REGEN_TEST_METADATA" = "1" ] \
-  && [ -f "test/shards/primary-classes.json" ] \
-  && [ "$SOLVER_AUTHORIZED" = "0" ] \
-  && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]; then
-  echo "pre-commit: refreshing generated test metadata"
-  npm run -s test:metadata:refresh > /dev/null
-  git add \
-    test/shards/primary-classes.json \
-    test/shards/resource-classes.json \
-    test/shards/subsystem-classes.json \
-    test/shards/impact-graph-seal.json
-fi
-
-# The src directory indexes read the sealed import graph the two blocks above
-# refresh, so they regenerate after them and ship in the same commit. The
-# pathspec stages a removed directory's index deletion too.
-if { [ "$REGEN_INVENTORIES" = "1" ] || [ "$REGEN_TEST_METADATA" = "1" ]; } \
-  && [ -f "test/shards/impact-graph-seal.json" ] \
-  && [ "$SOLVER_AUTHORIZED" = "0" ] \
-  && [ -z "${LAGRANGE_SKIP_INVENTORY_REGEN:-}" ]; then
-  node scripts/generate-source-owner-index.js --write > /dev/null
-  git add -A -- ':(glob)src/**/INDEX.md'
+  echo "pre-commit: refreshing the exact import graph, test classifications and source-owner indexes"
+  npm run -s generate:integration-metadata
 fi
 
 if [ "$REGEN_BENCHMARK_ARTIFACTS" = "1" ] \
@@ -269,8 +218,4 @@ if [ "$REGEN_BENCHMARK_ARTIFACTS" = "1" ] \
     node scripts/checks/comparative-benchmark-recompute.js
 fi
 
-if [ "$FAILURES" -gt 0 ]; then
-  echo "pre-commit: ${FAILURES} staged check(s) failed - fix and re-commit"
-  echo "pre-commit: (bypass for WIP: LAGRANGE_SKIP_PRECOMMIT=1 git commit)"
-  exit 1
-fi
+refuse_failed_checks

@@ -93,6 +93,7 @@ function mergeWithDefaults(partial = {}) {
     {socketPath: docker.socketPath || DOCKER_DEFAULTS.socketPath};
   const mergedDocker = {
     ...mergedDockerBase,
+    buildContext: docker.buildContext,
     // Per-host reachability (external + internal IP) injected by GCP
     // provisioning for host-network multi-host runs. Passed through verbatim;
     // only present on remote provisioned runs.

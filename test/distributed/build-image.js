@@ -196,6 +196,7 @@ function createBuildProviders(config, dockerOperationSink) {
 }
 
 async function ensureImageOnProvider({
+  buildContext,
   provider,
   config,
   verbose,
@@ -235,7 +236,7 @@ async function ensureImageOnProvider({
   logBuildStart({config, verbose, gitHash, gitDirty});
   const progressSink = buildProgressSink(verbose, extractBuildProgressLine);
   await provider.buildImage(
-    BUILD_CONTEXT_PATH,
+    buildContext,
     config.image,
     config.dockerfile || DEFAULT_DOCKERFILE,
     progressSink,
@@ -258,7 +259,7 @@ function describeBuildHost(config, index) {
 // identity.js): never reuses an image by label, builds fresh on EVERY
 // provider with the certification labels, and reads the labels BACK from
 // each host's image. A request the checkout cannot honour builds nothing.
-async function buildCertificationImages({providers, config, verbose, gitHash,
+async function buildCertificationImages({providers, config, buildContext, verbose, gitHash,
   gitDirty, extractBuildProgressLine, certification}) {
   if (certification.refusal) {
     throw new Error(CERTIFICATION_BUILD_REFUSED + certification.refusal);
@@ -268,7 +269,7 @@ async function buildCertificationImages({providers, config, verbose, gitHash,
     const provider = providers[index];
     logBuildStart({config, verbose, gitHash, gitDirty});
     await provider.buildImage(
-      BUILD_CONTEXT_PATH,
+      buildContext,
       config.image,
       config.dockerfile || DEFAULT_DOCKERFILE,
       buildProgressSink(verbose, extractBuildProgressLine),
@@ -311,19 +312,21 @@ async function buildImage(
     typeof options.extractBuildProgressLine === 'function' ?
       options.extractBuildProgressLine :
       defaultExtractBuildProgressLine;
-  const gitHash = options.gitHash || await resolveGitHash();
+  const buildContext = config.docker?.buildContext ?? BUILD_CONTEXT_PATH;
+  const gitHash = options.gitHash || await resolveGitHash(buildContext);
   const gitDirty = typeof options.gitDirty === 'boolean' ?
     options.gitDirty :
-    await resolveGitDirty();
+    await resolveGitDirty(buildContext);
   const providers = createBuildProviders(config, dockerOperationSink);
   if (options.certification) {
-    return buildCertificationImages({providers, config, verbose, gitHash,
+    return buildCertificationImages({providers, config, buildContext, verbose, gitHash,
       gitDirty, extractBuildProgressLine,
       certification: options.certification});
   }
   const results = [];
   for (const provider of providers) {
     results.push(await ensureImageOnProvider({
+      buildContext,
       provider,
       config,
       verbose,

@@ -193,6 +193,7 @@
     "audit:doc-ascii": "node scripts/checks/check-doc-ascii-hyphens.js",
     "audit:documentation-current": "node scripts/check-documentation-current-state.js",
     "audit:source-owner-index": "node scripts/generate-source-owner-index.js --check",
+    "generate:integration-metadata": "node scripts/generate-integration-metadata.js",
     "generate:source-owner-index": "node scripts/generate-source-owner-index.js",
     "audit:roadmap-authority": "node scripts/check-roadmap-authority.js",
     "audit:current-capabilities": "node scripts/check-current-capabilities.js",

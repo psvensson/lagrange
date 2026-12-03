@@ -1,0 +1,404 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {spawn, spawnSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
+import {performance} from 'node:perf_hooks';
+import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
+import {assertNightlyDirectory, fetchNightlySource, readNightlyAdmission, NIGHTLY_ADMISSIONS_DIRECTORY, stockholmDate}
+  from '../nightly-lab-admission.js';
+import {MALFORMED_NIGHTLY_PHASE, NIGHTLY_OBSERVATIONS_DIRECTORY, closeNightlyObservation, consistentPhaseCleanup, readNightlyObservation, readProtectedPhase, validPhase}
+  from '../nightly-lab-observation.js';
+import {buildExecutionReport, describeCheckout} from '../test-execution-report.js';
+import {CORPUS_FULL_PROOF, OUTCOME, RESOLUTION, resolveProof, validatedExecution}
+  from '../proof-authority.js';
+import {failedAssertionFile} from '../checks/local-corpus-observation.js';
+import {validNightlyCheckProgress} from '../checks/nightly-static-models.js';
+import {spawnGit} from '../checks/git-invocation.js';
+import {stageNightlySource} from './nightly-source.js';
+import {wholeCorpusFiles} from '../plan-test-lane.js';
+import {planClassifiedTestFiles, estimateFileCosts} from '../run-classified-test-files.js';
+import {placeTestFiles} from './probe.js';
+import {NIGHTLY_SOURCE_MIRROR, nightlyDeadline, nightlySshArgs, readNightlyWorkers} from './nightly-worker-config.js';
+
+const PROOF_REMOTE = 'https://github.com/psvensson/lagrange.git';
+const PROOF_TIMEOUT_MS = 30000;
+const PROOF_ENV = {PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0'};
+const PHYSICAL_LEAD_MS = 3 * 60 * 60 * 1000;
+const SSH_BIN = '/usr/bin/ssh';
+const PHASES = ['corpus', 'static', 'models', 'physical'];
+const SSH_ENV = {HOME: '/nonexistent', PATH: '/usr/bin:/bin'};
+const PRIVATE = 0o750;
+const SEALED = 0o440;
+const TEXT = 'utf8';
+const OUTPUT_LIMIT = 16 * 1024 * 1024;
+const NOT_FOUND = 'ENOENT';
+const EXISTS = 'EEXIST';
+const WORKER_SCHEMA = 'nightly-lab-worker/1';
+const NO_WORK = {outcome: 'complete', reason: 'nothing-admitted'};
+const ACCOUNTED = {outcome: 'complete', reason: 'resources-released'};
+const INTERRUPTED = {outcome: 'error', reason: 'execution-interrupted'};
+const CLEANUP_UNKNOWN = {outcome: 'error', reason: 'cleanup-unconfirmed'};
+const INVALID = {outcome: 'error', reason: 'invalid-evidence'};
+const UNREADABLE = {outcome: 'error', reason: 'evidence-unreadable'};
+const UNREACHABLE = {outcome: 'error', reason: 'worker-unavailable'};
+const NON_ADMISSION = {outcome: 'outstanding', reason: 'not-admitted'};
+
+const OUTSTANDING = 'outstanding';
+const WINDOW_CLOSED = 'window-closed';
+const EMPTY_FLEET = 'no-commissioned-workers';
+const CORPUS = 'corpus';
+const INSPECT = 'inspect';
+const EXECUTE = 'execute';
+const SERIAL_CAPACITY = {speed: 1, cores: 1, controller: false};
+const PHYSICAL = 'physical';
+const ERROR = 'error';
+const PROVEN = {outcome: 'complete', reason: 'validated-corpus-proof'};
+const EXECUTED = {outcome: 'complete', reason: 'validated-corpus-execution'};
+const ASSERTION_FAILURE = {outcome: 'failure', reason: 'observed-test-failure'};
+const WORKER_FILES = {intent: '-intent.json', stdout: '.stdout', stderr: '.stderr'};
+const RUNS = 'runs';
+const PHASE_FILE = '-phase.json';
+const CORPUS_FILE = 'corpus-report.json';
+const SOURCE = 'source';
+const JSON_SUFFIX = '.json';
+const CLEANUP_PHASE = 'cleanup';
+const SOURCE_UNAVAILABLE = {outcome: 'error', reason: 'source-unavailable'};
+const MISSING_OBJECT = 'source-object-unavailable';
+const CORPUS_PRODUCER = 'local-corpus';
+const CORPUS_LABEL = '-corpus';
+const SEPARATOR = '-';
+const NEWLINE = '\n';
+const CREATE = 'wx';
+const PROCESS = {cwd: '/', pipe: 'pipe', kill: 'SIGKILL', closed: 'close'};
+const SOURCE_MISMATCH = 'nightly-candidate-checkout-mismatch';
+const ADMISSION_UID = ['/usr/bin/id', ['-u', 'lagrange-admission']];
+const OWNER_UNAVAILABLE = 'nightly-admission-owner-unavailable';
+const CLI_ARGC = 3;
+const INTERRUPTED_CALL = '--interrupted';
+const OBSERVATION_FAILURE = 'Nightly observation unavailable; existing evidence retained.\n';
+
+function initialPhases(reason) {
+  return {...Object.fromEntries(PHASES.map((phase) => [phase, {outcome: OUTSTANDING, reason}])),
+    cleanup: NO_WORK};
+}
+
+function protectedWrite(directory, file, value) {
+  fs.writeFileSync(path.join(directory, file), JSON.stringify(value) + NEWLINE,
+    {flag: CREATE, mode: SEALED});
+}
+
+const RESPONSE_FIELD = {verdict: 'verdict', runs: 'runs', eligible: 'eligible'};
+const PROGRESS = 'progress';
+const DECISIVE = new Set(['complete', 'failure']);
+const RESPONSE_KEYS = new Set(['schema', 'request', 'observedAt', 'cleanup',
+  ...Object.values(RESPONSE_FIELD), PROGRESS]);
+
+function validWorkerPayload(result, request) {
+  if (!Object.keys(result).every((key) => RESPONSE_KEYS.has(key))) return false;
+  const verdict = Object.hasOwn(result, RESPONSE_FIELD.verdict);
+  const runs = Object.hasOwn(result, RESPONSE_FIELD.runs);
+  const eligible = Object.hasOwn(result, RESPONSE_FIELD.eligible);
+  const progress = Object.hasOwn(result, PROGRESS);
+  if (verdict && !validPhase(request.phase, result.verdict)) return false;
+  if (request.operation === INSPECT) {
+    return !progress && !runs && (eligible ? result.eligible === true && !verdict :
+      result.verdict?.outcome === ERROR);
+  }
+  if (eligible) return false;
+  if (request.phase !== CORPUS) {
+    return verdict && !runs && (progress ? validNightlyCheckProgress(result.progress, request,
+      result.verdict) : !DECISIVE.has(result.verdict.outcome));
+  }
+  return !progress && (!verdict || result.verdict.outcome === ERROR) &&
+    (runs ? Array.isArray(result.runs) : verdict);
+}
+
+export function workerResult(text, status, request, admittedAt, deadline) {
+  if (status !== 0) return {verdict: UNREACHABLE, cleanup: CLEANUP_UNKNOWN};
+  try {
+    const result = JSON.parse(text);
+    const time = Date.parse(result.observedAt);
+    const validTime = Number.isFinite(time) && new Date(time).toISOString() === result.observedAt &&
+      time >= Date.parse(admittedAt) && time < deadline;
+    if (result.schema === WORKER_SCHEMA && validTime &&
+        isDeepStrictEqual(request, result.request) && validPhase(CLEANUP_PHASE, result.cleanup) &&
+        consistentPhaseCleanup(request.phase, result) && validWorkerPayload(result, request)) {
+      return result;
+    }
+  } catch {
+    // Preserve the actual remote bytes; a missing terminal record has no proof ceiling.
+  }
+  return {verdict: INVALID, cleanup: CLEANUP_UNKNOWN};
+}
+
+async function remoteJob({worker, admission, phase, operation = EXECUTE, files = [],
+  deadline, directory}) {
+  if (Date.now() >= deadline) return {verdict: INTERRUPTED, cleanup: NO_WORK};
+  const request = {date: admission.date, sha: admission.sha, files, phase, operation,
+    worker: worker.name};
+  const prefix = [worker.name, phase, operation].join(SEPARATOR);
+  protectedWrite(directory, prefix + WORKER_FILES.intent, request);
+  const stdout = fs.openSync(path.join(directory, prefix + WORKER_FILES.stdout), CREATE, SEALED);
+  let stderr;
+  try {
+    stderr = fs.openSync(path.join(directory, prefix + WORKER_FILES.stderr), CREATE, SEALED);
+    const child = spawn(SSH_BIN, nightlySshArgs(worker), {env: SSH_ENV, cwd: PROCESS.cwd,
+      stdio: [PROCESS.pipe, stdout, stderr], timeout: Math.max(1, deadline - Date.now()),
+      killSignal: PROCESS.kill});
+    const ended = new Promise((resolve) => {
+      child.once(ERROR, () => resolve(null));
+      child.once(PROCESS.closed, (status) => resolve(status));
+    });
+    child.stdin.on(ERROR, () => {}); // The process result retains a rejected peer.
+    child.stdin.end(JSON.stringify(request) + NEWLINE);
+    const status = await ended;
+    const captured = path.join(directory, prefix + WORKER_FILES.stdout);
+    const bytes = fs.statSync(captured).size;
+    return workerResult(bytes <= OUTPUT_LIMIT ? fs.readFileSync(captured, TEXT) : '', status,
+      request, admission.admittedAt, deadline);
+  } finally {
+    fs.closeSync(stdout);
+    if (stderr !== undefined) fs.closeSync(stderr);
+  }
+}
+
+function cleanupVerdict(cleanups) {
+  if (cleanups.some((c) => !isDeepStrictEqual(c, NO_WORK) && !isDeepStrictEqual(c, ACCOUNTED))) {
+    return CLEANUP_UNKNOWN;
+  }
+  return cleanups.some((c) => isDeepStrictEqual(c, ACCOUNTED)) ? ACCOUNTED : NO_WORK;
+}
+
+async function admittedWorkers(context, workers, phase) {
+  const inspected = await Promise.all(workers.map((worker) =>
+    remoteJob({...context, worker, phase, operation: INSPECT})));
+  const eligible = workers.filter((worker, index) => inspected[index].eligible === true);
+  const cleanup = cleanupVerdict(inspected.map((value) => value.cleanup));
+  const declined = inspected.find((value) => value.verdict);
+  return {eligible, cleanup, verdict: declined?.verdict ?? NON_ADMISSION};
+}
+
+function sourceCheckout(context) {
+  const {sourceRoot, admission} = context;
+  assertNightlyDirectory(sourceRoot, process.getuid());
+  const checkout = describeCheckout(sourceRoot);
+  if (!checkout.clean || checkout.head !== admission.sha || checkout.root !== sourceRoot) {
+    throw new Error(SOURCE_MISMATCH);
+  }
+  return checkout;
+}
+
+function corpusReport(context, checkout, planned, shards, observations) {
+  const runs = [];
+  const commands = [];
+  for (const [index, shard] of shards.entries()) {
+    const {machine, files} = shard;
+    const received = observations[index].runs;
+    if (!Array.isArray(received)) continue;
+    const plannedFiles = new Set(files);
+    for (const run of received) {
+      const file = run?.planned?.[0];
+      if (run?.checkout?.head !== checkout.head || run.checkout.tree !== checkout.tree ||
+          !run.checkout.clean || !isDeepStrictEqual(run.planned, [file]) ||
+          !plannedFiles.delete(file)) throw new Error(SOURCE_MISMATCH);
+      runs.push(run);
+    }
+    const passed = !plannedFiles.size && received.every((run) => run.exitStatus === 0);
+    commands.push({label: machine.name + CORPUS_LABEL, exitStatus: passed ? 0 : 1});
+  }
+  return buildExecutionReport({candidate: {sha: checkout.head, tree: checkout.tree, clean: true},
+    producer: {kind: CORPUS_PRODUCER, id: context.admission.date}, commands, planned, runs});
+}
+
+async function runCorpus(context, workers) {
+  const {admission, sourceRoot, directory} = context;
+  const checkout = sourceCheckout(context);
+  const proof = {proofId: CORPUS_FULL_PROOF, sha: admission.sha, remote: PROOF_REMOTE};
+  const prior = resolveProof({...proof, cwd: sourceRoot, git: (args, {cwd, input}) =>
+    spawnGit(args, {cwd, input, env: PROOF_ENV, encoding: TEXT,
+      timeout: Math.max(1, Math.min(PROOF_TIMEOUT_MS, context.deadline - Date.now()))})});
+  if (prior.outcome === OUTCOME.PROVEN && prior.resolution === RESOLUTION.EXACT_SHA) {
+    return {verdict: PROVEN, cleanup: NO_WORK};
+  }
+  if (prior.outcome !== OUTCOME.UNPROVEN) return {verdict: UNREACHABLE, cleanup: NO_WORK};
+  if (!workers.length) return {verdict: NON_ADMISSION, cleanup: NO_WORK};
+  const admissionResult = await admittedWorkers(context, workers, CORPUS);
+  if (!admissionResult.eligible.length) return admissionResult;
+  const planned = wholeCorpusFiles(sourceRoot);
+  // A supervised shard executes one file at a time; the lane's regular
+  // parallelism therefore cannot discount that file's placement cost.
+  const costs = estimateFileCosts(planClassifiedTestFiles(sourceRoot, planned, []), [])
+    .map((cost) => ({...cost, jobs: 1}));
+  const machines = admissionResult.eligible.map((worker) => ({...worker, ...SERIAL_CAPACITY}));
+  const shards = placeTestFiles(costs, machines);
+  const observations = await Promise.all(shards.map(({machine, files}) =>
+    remoteJob({...context, worker: machine, phase: CORPUS, files})));
+  const cleanup = cleanupVerdict([admissionResult.cleanup, ...observations.map((v) => v.cleanup)]);
+  const report = corpusReport(context, checkout, planned, shards, observations);
+  protectedWrite(directory, CORPUS_FILE, report);
+  if (failedAssertionFile(report.runs, admission.sha)) {
+    return {verdict: ASSERTION_FAILURE, cleanup};
+  }
+  const rejected = observations.find((value) => value.verdict);
+  if (rejected) {
+    const verdict = rejected.verdict.outcome === ERROR ? rejected.verdict : INVALID;
+    return {verdict, cleanup};
+  }
+  try {
+    validatedExecution({...proof, cwd: sourceRoot, report});
+    return {verdict: EXECUTED, cleanup};
+  } catch {
+    return {verdict: INVALID, cleanup};
+  }
+}
+
+async function runPhase(context, phase, workers) {
+  if (Date.now() >= context.deadline) {
+    return {verdict: {outcome: OUTSTANDING, reason: WINDOW_CLOSED}, cleanup: NO_WORK};
+  }
+  const eligible = workers.filter((worker) => worker.roles.includes(phase));
+  if (phase === CORPUS) return runCorpus(context, eligible);
+  if (phase === PHYSICAL) {
+    const {runNightlyPhysical} = await import('../checks/nightly-physical.js');
+    if (eligible.length) await delay(Math.max(0, context.deadline - PHYSICAL_LEAD_MS - Date.now()));
+    return runNightlyPhysical({...context, workers: eligible,
+      evidenceDirectory: context.directory});
+  }
+  if (!eligible.length) return {verdict: NON_ADMISSION, cleanup: NO_WORK};
+  const inspected = await admittedWorkers(context, eligible, phase);
+  if (!inspected.eligible.length) return inspected;
+  const result = await remoteJob({...context, phase, worker: inspected.eligible[0]});
+  return {verdict: result.verdict, progress: result.progress,
+    cleanup: cleanupVerdict([inspected.cleanup, result.cleanup])};
+}
+
+// A host authorized for two phases admits them in policy order. Disjoint
+// host sets start independently, including while the corpus is in progress.
+export async function planNightlyPhases(workers, run) {
+  const occupying = new Map();
+  const phases = PHASES.map((phase) => {
+    const hosts = workers.filter((w) => w.roles.includes(phase));
+    const waits = hosts.map((w) => occupying.get(w.name)).filter(Boolean);
+    const task = Promise.all(waits).then(() => run(phase));
+    for (const host of hosts) occupying.set(host.name, task);
+    return task;
+  });
+  return Promise.all(phases);
+}
+
+async function observePhases(context, workers) {
+  const observations = await planNightlyPhases(workers, async (phase) => {
+    const started = performance.now();
+    let observation;
+    try {
+      observation = await runPhase(context, phase, workers);
+    } catch (error) {
+      observation = {verdict: INVALID, cleanup: CLEANUP_UNKNOWN};
+      protectedWrite(context.directory, phase + JSON_SUFFIX, {reason: String(error.message)});
+    }
+    const {verdict, cleanup, progress} = observation;
+    protectedWrite(context.directory, phase + PHASE_FILE,
+      {sha: context.admission.sha, verdict, cleanup, progress,
+        elapsedMs: Math.round(performance.now() - started)});
+    return retainedPhase(context.directory, phase, context.admission.sha);
+  });
+  const phases = Object.fromEntries(PHASES.map((phase, i) => [phase, observations[i].verdict]));
+  return {...phases, cleanup: cleanupVerdict(observations.map((v) => v.cleanup))};
+}
+
+function retainedPhase(run, phase, sha) {
+  try {
+    return readProtectedPhase(run, phase, process.getuid(), sha);
+  } catch (error) {
+    // Keep individual malformed or unreadable records from erasing a
+    // separate completed result on either normal collection or replay.
+    const failures = {[NOT_FOUND]: INTERRUPTED, [MALFORMED_NIGHTLY_PHASE]: INVALID};
+    return {verdict: failures[error.code] ?? UNREADABLE, cleanup: CLEANUP_UNKNOWN};
+  }
+}
+
+function interruptedPhases(run, sha) {
+  const phases = Object.fromEntries(PHASES.map((phase) =>
+    [phase, retainedPhase(run, phase, sha).verdict]));
+  return {...phases, cleanup: CLEANUP_UNKNOWN};
+}
+
+async function collectRun({directory, admission, interrupted}) {
+  const deadline = nightlyDeadline(admission.date);
+  const spool = path.join(directory, RUNS);
+  const run = path.join(spool, admission.date);
+  if (interrupted) return interruptedPhases(run, admission.sha);
+  fs.mkdirSync(spool, {recursive: true, mode: PRIVATE});
+  assertNightlyDirectory(spool, process.getuid());
+  try {
+    fs.mkdirSync(run, {mode: PRIVATE});
+  } catch (error) {
+    if (error.code !== EXISTS) throw error;
+    return interruptedPhases(run, admission.sha);
+  }
+  if (stockholmDate() !== admission.date || Date.now() >= deadline) {
+    return initialPhases(WINDOW_CLOSED);
+  }
+  const workers = readNightlyWorkers();
+  if (!workers.length) return initialPhases(EMPTY_FLEET);
+  try {
+    fetchNightlySource(admission.sha, {deadline});
+  } catch (error) {
+    protectedWrite(run, SOURCE + JSON_SUFFIX, {reason: String(error.message)});
+    return initialPhases(MISSING_OBJECT);
+  }
+  if (Date.now() >= deadline) return initialPhases(WINDOW_CLOSED);
+  const provisioned = NIGHTLY_SOURCE_MIRROR;
+  const sourceRoot = path.join(run, SOURCE);
+  let phases;
+  try {
+    try {
+      assertNightlyDirectory(provisioned, 0);
+      stageNightlySource(provisioned, sourceRoot, admission.sha);
+    } catch (error) {
+      protectedWrite(run, SOURCE + JSON_SUFFIX, {reason: String(error.message)});
+      const missing = Object.fromEntries(PHASES.map((phase) => [phase, SOURCE_UNAVAILABLE]));
+      return {...missing, cleanup: NO_WORK};
+    }
+    phases = await observePhases({admission, deadline, sourceRoot, directory: run}, workers);
+  } finally {
+    fs.rmSync(sourceRoot, {recursive: true, force: true});
+  }
+  return phases;
+}
+
+// The installed service encloses this entire operation in one exclusive flock.
+// A replay preserves completed phases and reports interrupted admissions.
+export async function observeNightlyLab({date, ownerUid, interrupted = false,
+  admissionDirectory = NIGHTLY_ADMISSIONS_DIRECTORY,
+  directory = NIGHTLY_OBSERVATIONS_DIRECTORY}) {
+  const admission = readNightlyAdmission(admissionDirectory, date, ownerUid);
+  const uid = process.getuid();
+  assertNightlyDirectory(directory, uid);
+  try {
+    return readNightlyObservation({directory, date, sha: admission.sha, ownerUid: uid});
+  } catch (error) {
+    if (error.code !== NOT_FOUND) throw error;
+  }
+  const phases = await collectRun({directory, admission, interrupted});
+  return closeNightlyObservation({admission, directory, ownerUid: uid,
+    observedAt: new Date().toISOString(), phases});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const owner = spawnSync(...ADMISSION_UID, {encoding: TEXT, env: SSH_ENV});
+    const interrupted = process.argv[2] === INTERRUPTED_CALL;
+    if (owner.status !== 0 || !/^\d+\n$/u.test(owner.stdout) ||
+        process.argv.length !== CLI_ARGC + Number(interrupted)) {
+      throw new Error(OWNER_UNAVAILABLE);
+    }
+    await observeNightlyLab({date: process.argv.at(-1), ownerUid: Number(owner.stdout),
+      interrupted});
+  } catch {
+    process.stderr.write(OBSERVATION_FAILURE);
+    process.exitCode = 1;
+  }
+}

@@ -95,3 +95,22 @@ work records, and `solve/epics/` for milestone coordination. Implementations,
 tests and contracts remain in their owning directories. Keep each attempt's
 changed interaction reviewable; put unrelated work in its own unit rather
 than adding it to the same patch or replicating its status in another ledger.
+
+## Nightly lab source admissions
+
+The trusted observer retains raw results privately for the frozen date and SHA.
+The evidence service publishes validated phase outcomes, durations, static and
+model check IDs, and corpus costs and failures keyed by hashed file paths. It
+stores this projection in the existing `solve-evidence` release, downloads the asset and checks
+its digest before authorizing a link in the exact-SHA `nightly/lab` status.
+Delivery retries verify existing bytes and preserve conflicting records. The
+canonical proof authority records a new `corpus-full-v1` receipt from the
+protected full execution report independently of status delivery.
+
+Each new dated public observation consumes one asset. On December 3, 2026,
+`solve-evidence` held 554 assets shared by all producers. GitHub allows 1,000
+assets per release. Track available slots at the existing store and arrange a
+reviewed rollover that preserves historical asset links before it fills.
+[GitHub release quotas](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas)
+
+Install and commission all roles using the [controller and worker procedure](home-lab.md#local-nightly-candidate-admission).

@@ -11,30 +11,33 @@
 // had not changed. Now it runs the change proof, and the WHOLE corpus
 // (test:all) only when the change proof cannot stand for it:
 //
-//   refused     the selector could not scope the change
+//   release     a release-specific refusal also requires its exact release proof
 //   machinery   the change touches the selector, the runner, the generated
 //               selection state, the hook or the package manifests - a proof
 //               selected by the thing the change altered proves nothing (a
 //               file under a trigger directory that the gate never reads is
 //               exempted by name in FULL_CORPUS_TRIGGER_RULES)
-//   size        the cone is more than half the corpus; the rest is cheap
+//   authority   proof admission, publication or consensus safety changes
 //   no range    no committed base could be resolved (working tree only)
 //   operator    LAGRANGE_PUSH_FULL_CORPUS=1
 //
 // The decision is a pure function of the plan (decidePushProof), so it is
-// tested without running a test. The whole corpus still runs on main after
-// every push, gating nothing, in the full-corpus canary workflow.
+// tested without running a test. A known change plan runs in full regardless
+// of its size. An unknown impact refuses integration until repaired. Only
+// a validated whole-corpus execution can qualify the SHA.
 
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 import {
   clearProofScope,
   planChangeProof,
   planTestPaths,
+  releaseProofSatisfiesRefusal,
   writeProofScope,
 } from '../select-change-tests.js';
 import {
@@ -42,20 +45,23 @@ import {
   appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
-  FULL_CORPUS_SHARE,
   FULL_CORPUS_TRIGGER_RULES,
+  PACKAGE_LOCKFILE_PATH,
+  PACKAGE_MANIFEST_PATH,
   PROOF_MODE,
   PUSH_FULL_CORPUS_ENV,
+  REFUSAL_RELEASE_PROOF_REQUIRED,
   RANGE_SOURCE,
   SELECTION_REFUSED,
   WORKSPACE_INJECTION_ENV,
 } from './change-selection-constants.js';
-import {resolvedCheckBaseCommit, resolvedCheckRange} from './changed-paths.js';
+import {
+  changedRecords, resolvedCheckBaseCommit, resolvedCheckRange, semanticPaths,
+} from './changed-paths.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
-import {
-  SUBSYSTEM_MANIFEST_PATH,
-} from './test-subsystem-classification-constants.js';
+import {CORPUS_FULL_PROOF, OUTCOME, resolveProof, validatedExecution} from '../proof-authority.js';
+import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
@@ -66,8 +72,6 @@ import {
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const regExpTest = Function.call.bind(RegExp.prototype.test);
-const jsonParse = JSON.parse.bind(JSON);
-const objectKeys = Object.keys;
 const objectHasOwn = Object.hasOwn;
 
 const root = path.resolve(
@@ -76,6 +80,14 @@ const UTF8 = 'utf8';
 const NEWLINE = '\n';
 const INDENT = '  ';
 const EXPLAIN_FLAG = '--explain';
+const HOSTED_QUALIFICATION_FLAG = '--check-hosted-qualification';
+const HOSTED_PUSH = 'push';
+const HOSTED_PR = 'pull_request';
+const HOSTED_BASE_REQUIRED = 'hosted integration requires a committed PR or push event base';
+const HOSTED_FOUNDATION_PATH = 'Foundational changes must qualify and publish the reviewed ' +
+  'main candidate through npm run publish.';
+const RELEASE_RECEIPT_REQUIRED = 'Release proof is required for this change. ' +
+  'Run npm run check:release and record the result.';
 const LOG_PREFIX = '[push-gate-change-proof]';
 const NPM = 'npm';
 const NPM_RUN_SILENT = Object.freeze(['run', '-s']);
@@ -88,7 +100,6 @@ const STDIN_FLAG = '--stdin';
 const STDIO_INPUT_THEN_INHERIT = Object.freeze(['pipe', 'inherit', 'inherit']);
 const STDIO_INHERIT = 'inherit';
 const WORKTREE_RANGE_LABEL = 'working tree';
-const PERCENT = 100;
 const EXIT_FAILURE = 1;
 const EXIT_SUCCESS = 0;
 // The same digest-pinned dataset prerequisite CI's gate workflow provisions
@@ -102,21 +113,16 @@ const MOVIELENS_FETCH_SCRIPT =
 const SHA_BINARY = 'sha256sum';
 const LABEL_CORPUS_RECEIPT = 'whole-corpus receipt for';
 const LABEL_CORPUS_RECEIPT_SKIPPED = 'whole-corpus receipt not recorded:';
-// The proof authority owns this contract (scripts/proof-authority.js exports
-// it as CORPUS_FULL_PROOF); it is spawned rather than imported so the gate's
-// own import closure keeps proving itself - every module in it trips a
-// full-corpus trigger, and the authority is not selection machinery. A
-// witness pins this literal to the authority's exported id.
-const CORPUS_PROOF_ID = 'corpus-full-v1';
 const PROOF_AUTHORITY_SCRIPT = 'scripts/proof-authority.js';
 const PROOF_RECORD_COMMAND = 'record';
 const PROOF_REPORT_FLAG = '--report';
 const REPORT_PRODUCER_KIND = 'push-gate';
 const REPORT_PRODUCER_ID_PREFIX = 'pid-';
 const REPORT_LABEL = Object.freeze({FULL: 'full-corpus', CONE: 'cone'});
-const LABEL_REPORT_UNWRITTEN = 'execution report not written (no receipt can rest on it):';
+const LABEL_REPORT_UNWRITTEN = 'execution report unavailable for qualification:';
 const EMPTY_REASON = 'the authority gave no reason';
 const RECORD_TIMEOUT_MS = 60000;
+const RECEIPT_POLL_MS = 5000;
 const EMPTY_TEXT = '';
 const LABEL_CORPUS_RECEIPT_UNPROVED_TREE =
   'whole-corpus receipt not recorded: this tree is not that commit';
@@ -178,11 +184,11 @@ export function fullCorpusTriggers(changedPaths) {
 
 /**
  * Whether the push runs its change proof or the whole corpus, and why.
- * @param {{plan: object, corpusSize: number, rangeSource: string,
+ * @param {{plan: object, rangeSource: string,
  *   env?: object}} input
  * @return {{mode: string, reasons: string[]}}
  */
-export function decidePushProof({plan, corpusSize, rangeSource,
+export function decidePushProof({plan, rangeSource,
   env = process.env}) {
   const because = [];
   if (env[PUSH_FULL_CORPUS_ENV]) appendArrayValue(because, TRIGGER.OPERATOR);
@@ -191,27 +197,45 @@ export function decidePushProof({plan, corpusSize, rangeSource,
   }
   if (plan.kind === SELECTION_REFUSED) {
     appendArrayValue(because, `${TRIGGER.REFUSED}: ${plan.refusalCode}`);
+    if (plan.refusalCode !== REFUSAL_RELEASE_PROOF_REQUIRED) {
+      return {mode: PROOF_MODE.REFUSED, reasons: because};
+    }
   }
   appendArrayValues(because, fullCorpusTriggers(plan.changedPaths));
-  if (plan.tests.length > corpusSize * FULL_CORPUS_SHARE) {
-    appendArrayValue(because, `cone is ${plan.tests.length} of ${corpusSize} ` +
-      `classified tests, above ${FULL_CORPUS_SHARE * PERCENT}%`);
-  }
   return {
     mode: because.length > 0 ? PROOF_MODE.FULL_CORPUS : PROOF_MODE.CHANGE_PROOF,
     reasons: because,
   };
 }
 
-/**
- * How many tests the classified corpus holds.
- * @param {string} planRoot
- * @return {number}
- */
-function classifiedCorpusSize(planRoot = root) {
-  const manifest = jsonParse(fs.readFileSync(
-    path.join(planRoot, SUBSYSTEM_MANIFEST_PATH), UTF8));
-  return objectKeys(manifest.classes).length;
+// A PR cannot qualify the future merge SHA. On main an exact receipt can
+// arrive after CI starts. Observe only that ref while its publisher records it.
+export async function checkHostedQualification(event, range, checkout = root, wait = delay) {
+  if (range.source !== RANGE_SOURCE.ENVIRONMENT ||
+      (event !== HOSTED_PR && event !== HOSTED_PUSH)) {
+    throw new Error(HOSTED_BASE_REQUIRED);
+  }
+  const changedPaths = semanticPaths(changedRecords({root: checkout, base: range.base}));
+  const reasons = fullCorpusTriggers(changedPaths);
+  if (reasons.length === 0) return EXIT_SUCCESS;
+  process.stdout.write(`${LOG_PREFIX} ${arrayJoin(reasons, NEWLINE)}${NEWLINE}`);
+  if (event === HOSTED_PR) {
+    process.stderr.write(HOSTED_FOUNDATION_PATH + NEWLINE);
+    return EXIT_FAILURE;
+  }
+  const sha = resolvedCheckBaseCommit(DEFAULT_HEAD, {}, checkout);
+  const subject = {proofId: CORPUS_FULL_PROOF, sha, cwd: checkout};
+  let proof = resolveProof(subject);
+  for (let remaining = RECORD_TIMEOUT_MS; remaining > 0 && proof.outcome === OUTCOME.UNPROVEN;
+    remaining -= RECEIPT_POLL_MS) {
+    await wait(RECEIPT_POLL_MS);
+    proof = resolveProof(subject);
+  }
+  if (proof.outcome === OUTCOME.PROVEN) return EXIT_SUCCESS;
+  process.stderr.write(`${LOG_PREFIX} ${CORPUS_FULL_PROOF} for ${sha} is ${proof.outcome}. ` +
+    `${proof.because || EMPTY_TEXT} ` +
+    `Verify local qualification and receipt delivery, then rerun CI for this SHA.${NEWLINE}`);
+  return EXIT_FAILURE;
 }
 
 function renderDecision(range, plan, decision) {
@@ -274,6 +298,12 @@ export function provisionDatasetFixtures(options = {}) {
   return digestCheck.status ?? EXIT_FAILURE;
 }
 
+function checkDuplication() {
+  const result = spawnSync(process.execPath, [DUPLICATION_CHECKER],
+    {cwd: root, stdio: STDIO_INHERIT});
+  return result.status ?? EXIT_FAILURE;
+}
+
 function executeFullCorpus(options = {}) {
   const {spawn = spawnSync} = options;
   const result = spawn(NPM, [...NPM_RUN_SILENT, FULL_CORPUS_SCRIPT],
@@ -313,7 +343,7 @@ export function recordCorpusProof(sha, options = {}) {
     return null;
   }
   const result = spawn(process.execPath,
-    [PROOF_AUTHORITY_SCRIPT, PROOF_RECORD_COMMAND, CORPUS_PROOF_ID, sha,
+    [PROOF_AUTHORITY_SCRIPT, PROOF_RECORD_COMMAND, CORPUS_FULL_PROOF, sha,
       PROOF_REPORT_FLAG, gateReportFile(options)],
     {cwd: root, encoding: TEXT_ENCODING, timeout: RECORD_TIMEOUT_MS});
   const recorded = result?.status === EXIT_SUCCESS;
@@ -354,6 +384,14 @@ function treeIsCommit(sha, options = {}) {
     stringTrim(String(status.stdout || EMPTY_TEXT)) === EMPTY_TEXT;
 }
 
+// Full proof retains the whole-tree ratchet. Package and lockfile edits can
+// change its installed analyzer even on a scoped test plan.
+function runRequiredDuplicationCheck(fullCorpus, changedPaths, run) {
+  if (fullCorpus || arrayIncludes(changedPaths, PACKAGE_MANIFEST_PATH) ||
+      arrayIncludes(changedPaths, PACKAGE_LOCKFILE_PATH)) return run();
+  return EXIT_SUCCESS;
+}
+
 /**
  * Run what the decision chose, and record a whole-corpus receipt only when
  * the whole corpus actually ran and passed. Every effect is injectable so the
@@ -370,7 +408,9 @@ function treeIsCommit(sha, options = {}) {
 export function runDecision(plan, decision, runners = {}) {
   const {
     reportRoot = root,
+    checkoutRoot = root,
     runFull = runFullCorpus,
+    runDuplication = checkDuplication,
     runCone = runClassifiedCone,
     record = recordCorpusProof,
     head = headRevision,
@@ -380,15 +420,23 @@ export function runDecision(plan, decision, runners = {}) {
   const sha = head();
   const fullCorpus = decision.mode === PROOF_MODE.FULL_CORPUS;
   clearScope();
-  const status = reportedGateRun({reportRoot, fullCorpus, plan}, (env) =>
+  if (decision.mode === PROOF_MODE.REFUSED) return EXIT_FAILURE;
+  if (plan.refusalCode === REFUSAL_RELEASE_PROOF_REQUIRED &&
+      !releaseProofSatisfiesRefusal(plan, {sha})) {
+    process.stderr.write(RELEASE_RECEIPT_REQUIRED + NEWLINE);
+    return EXIT_FAILURE;
+  }
+  const duplicationStatus = runRequiredDuplicationCheck(fullCorpus, plan.changedPaths,
+    runDuplication);
+  if (duplicationStatus !== EXIT_SUCCESS) return duplicationStatus;
+  const status = reportedGateRun({checkoutRoot, reportRoot, fullCorpus, plan, sha}, (env) =>
     (fullCorpus ? runFull({env}) : runCone(planTestPaths(plan), {env})));
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
-  if (status === EXIT_SUCCESS) {
-    writeScope({head: sha, fullCorpus, plan});
-    if (fullCorpus) record(sha, {reportRoot});
-  }
-  return status;
+  if (status !== EXIT_SUCCESS) return status;
+  writeScope({head: sha, fullCorpus, plan});
+  if (fullCorpus) record(sha, {reportRoot});
+  return EXIT_SUCCESS;
 }
 
 /**
@@ -397,28 +445,31 @@ export function runDecision(plan, decision, runners = {}) {
  * anything runs, the command's status, the files the run owes (the whole
  * corpus, or the cone) and every runner section (proof-receipt-bound-to-
  * validated-execution). A cone's report is what the local corpus completes.
- * @param {{reportRoot: string, fullCorpus: boolean, plan: Object}} input
+ * @param {{reportRoot: string, checkoutRoot?: string, fullCorpus: boolean, plan: Object, sha: string}} input
  * @param {Function} run called with the environment the runner must see
  * @return {number} the run's status
  */
-export function reportedGateRun({reportRoot, fullCorpus, plan}, run) {
-  const checkout = describeCheckout(root);
+export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, plan, sha}, run) {
+  const checkout = describeCheckout(checkoutRoot);
   const sections = openExecutionSections(path.join(reportRoot, EXECUTION_SECTIONS_PATH));
   const status = run({...process.env, [EXECUTION_SECTIONS_ENV]: sections});
-  // Bookkeeping never changes the gate's verdict: a report that cannot be
-  // written is absent, and an absent report mints no receipt.
   try {
-    writeExecutionReport(path.join(reportRoot, EXECUTION_REPORT_PATH), buildExecutionReport({
+    const report = buildExecutionReport({
       candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean,
         identity: null},
       producer: {kind: REPORT_PRODUCER_KIND, id: `${REPORT_PRODUCER_ID_PREFIX}${process.pid}`},
       commands: [{label: fullCorpus ? REPORT_LABEL.FULL : REPORT_LABEL.CONE,
         argv: process.argv, exitStatus: status}],
-      planned: fullCorpus ? wholeCorpusFiles(root) : planTestPaths(plan),
+      planned: fullCorpus ? wholeCorpusFiles(checkoutRoot) : planTestPaths(plan),
       runs: readExecutionRuns(sections),
-    }));
+    });
+    writeExecutionReport(path.join(reportRoot, EXECUTION_REPORT_PATH), report);
+    if (fullCorpus && status === EXIT_SUCCESS) {
+      validatedExecution({proofId: CORPUS_FULL_PROOF, sha, report, cwd: checkoutRoot});
+    }
   } catch (error) {
-    process.stdout.write(`${LOG_PREFIX} ${LABEL_REPORT_UNWRITTEN} ${error.message}${NEWLINE}`);
+    process.stderr.write(`${LOG_PREFIX} ${LABEL_REPORT_UNWRITTEN} ${error.message}${NEWLINE}`);
+    if (fullCorpus && status === EXIT_SUCCESS) return EXIT_FAILURE;
   }
   return status;
 }
@@ -427,19 +478,27 @@ function headRevision() {
   return resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
 }
 
-function main() {
+async function main() {
   const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
+  if (arrayIncludes(process.argv, HOSTED_QUALIFICATION_FLAG)) {
+    process.exitCode = await checkHostedQualification(process.env.GITHUB_EVENT_NAME, range);
+    return;
+  }
   const plan = planChangeProof({base: range.base});
   const decision = decidePushProof({
-    plan, corpusSize: classifiedCorpusSize(root), rangeSource: range.source,
+    plan, rangeSource: range.source,
   });
   process.stdout.write(renderDecision(range, plan, decision));
-  // --explain exits 0 even on a REFUSED plan: for the gate a refusal is not
-  // an error but the full-corpus branch, and the decision above says so.
+  // Explanation inspects the decision without running its obligations.
   if (explain) return;
   if (process.env[WORKSPACE_INJECTION_ENV] && !treeIsCommit(headRevision())) {
     process.stdout.write(`${LOG_PREFIX} ${LABEL_DIRTY_GATE_CHECKOUT}${NEWLINE}`);
+    process.exitCode = EXIT_FAILURE;
+    return;
+  }
+  if (decision.mode === PROOF_MODE.REFUSED) {
+    clearProofScope();
     process.exitCode = EXIT_FAILURE;
     return;
   }
@@ -451,4 +510,4 @@ function main() {
   process.exitCode = runDecision(plan, decision);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();
