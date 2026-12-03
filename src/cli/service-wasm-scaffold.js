@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+import {honoReadme, honoTestSource} from './service-hono-scaffold-content.js';
 import {createScaffoldProject} from './service-scaffold-writer.js';
 import {typingsSource} from '../service/service-typings-generator.js';
 
@@ -47,6 +48,8 @@ const SERVICE_PACKAGE_TYPE = 'module';
 const SERVICE_BUILD_SCRIPT =
   'lagrange service generate . && lagrange service build .';
 const SERVICE_DEPLOY_SCRIPT = 'lagrange service deploy .';
+const HONO_PUBLISH_RECEIPT_PATH = '.lagrange/publish-receipt.json';
+const HONO_DEPLOY_SCRIPT = `lagrange service deploy ${HONO_PUBLISH_RECEIPT_PATH}`;
 const SERVICE_GENERATE_SCRIPT = 'lagrange service generate .';
 const SERVICE_TEST_SCRIPT = 'node --test';
 const SERVICE_NODE_ENGINE = '>=22.12.0';
@@ -58,6 +61,7 @@ const WASM_PROJECT_PATH = Object.freeze({
   AUTHORING_DIRECTORY: 'authoring',
   HANDLER_SOURCE: 'src/handler.js',
   HANDLER_TEST: 'test/handler.test.js',
+  HONO_TEST: 'test/amounts.test.js',
   JSCONFIG: 'jsconfig.json',
   RUNTIME_TYPES: 'runtime-types.d.ts',
   PACKAGE: 'package.json',
@@ -594,7 +598,7 @@ function honoPackageJson(serviceName) {
     },
     scripts: {
       build: SERVICE_BUILD_SCRIPT,
-      deploy: SERVICE_DEPLOY_SCRIPT,
+      deploy: HONO_DEPLOY_SCRIPT,
       generate: SERVICE_GENERATE_SCRIPT,
       test: SERVICE_TEST_SCRIPT,
     },
@@ -668,15 +672,14 @@ function honoProjectFiles(serviceName) {
   return Object.freeze([
     ...vendoredAuthoringFiles(true),
     [WASM_PROJECT_PATH.SERVICE_SOURCE, honoLagrangeServiceSource(serviceName)],
-    [WASM_PROJECT_PATH.HANDLER_SOURCE, handlerSource()],
-    [WASM_PROJECT_PATH.HANDLER_TEST, handlerTestSource()],
+    [WASM_PROJECT_PATH.HONO_TEST, honoTestSource()],
     [WASM_PROJECT_PATH.JSCONFIG, jsconfigJson()],
     [
       WASM_PROJECT_PATH.RUNTIME_TYPES,
       typingsSource(honoTemplateIr(serviceName)),
     ],
     [WASM_PROJECT_PATH.PACKAGE, honoPackageJson(serviceName)],
-    [WASM_PROJECT_PATH.README, readme(serviceName)],
+    [WASM_PROJECT_PATH.README, honoReadme(serviceName, HONO_PUBLISH_RECEIPT_PATH)],
   ]);
 }
 

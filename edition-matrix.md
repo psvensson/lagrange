@@ -27,14 +27,11 @@ outcomes in several releases; each outcome is assigned explicitly below and in
 the product planning surfaces. A release assignment does not alter edition
 ownership or authorize external commercial work in this repository.
 
-The published baseline is 0.4.0. Selected correctness, installed-product,
-publication and claim repairs belong to 0.4.1; remaining Queryable Core,
-practical-service/comparison and inherited stable-core acceptance belongs to
-0.5 alongside Hono and pilot qualification. Earlier unfinished implementation and acceptance obligations
-carry forward; the 2026-11-01 edition correction supersedes the previously
-overbroad paid allocations without changing historical roadmap IDs. Independently proved bounded repairs may ship in 0.4.1
-without completing the broader 0.5 outcome. Delivered work and applicable
-original evidence remain credited.
+The [human roadmap](roadmap.md#release-sequence) records published versions.
+The 0.4.1 allocation covers bounded correctness, installed-product, publication
+and claim repairs. The remaining Queryable Core, practical-service, comparison
+and pilot qualifications belong to 0.5. Earlier obligations and their evidence
+retain their original owners.
 
 Implementation rule:
 

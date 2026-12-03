@@ -46,6 +46,8 @@ const HTTP_AUTHENTICATOR_PATH =
   'src/service/request-cell-http-authenticator.js';
 const SERVICE_SOURCE_CONTRACT_PATH =
   'src/service/service-source-contract.js';
+const SERVICE_ENTRY_GENERATOR_PATH = 'src/service/service-entry-generator.js';
+const CALL_BRIDGE_PATH = 'src/service/request-cell-call-bridge.js';
 const SUPPORT_ENVELOPE_PATH = 'docs/support-envelope.json';
 
 // Single owner for the fixture's complete file-backed observation surface.
@@ -64,6 +66,8 @@ const CHECKED_FILE_PATHS = Object.freeze([
   RAFT_STORE_CONSTANTS_PATH,
   HTTP_AUTHENTICATOR_PATH,
   SERVICE_SOURCE_CONTRACT_PATH,
+  SERVICE_ENTRY_GENERATOR_PATH,
+  CALL_BRIDGE_PATH,
   SUPPORT_ENVELOPE_PATH,
 ]);
 
@@ -85,7 +89,7 @@ const EXPECTED_STATUS = Object.freeze({
   SHARD_PAGING: 'bounded_recoverable_page_accumulator',
   PARTIAL_VALUES: 'bounded_canonical_finite_json_v1',
   PARTIAL_KEYS: 'semantic_group_keys_with_distinct_delivery_identity',
-  NESTED_CALLS: 'bounded_sequential_calls',
+  NESTED_CALLS: 'bounded_sequential_calls_and_explicit_fanout',
   CALLER_CANCELLATION: 'invocation_owned_with_waiter_detach',
 });
 
@@ -119,6 +123,8 @@ const AUDIT_MARKER = Object.freeze({
     'operations status must not imply backup or upgrade guarantees',
   CALL_BOUNDS_POSITIVE: 'call execution bounds must be positive',
   SERVICE_V2_TARGET_SOURCE: 'SERVICE_CELL_V2: \'service-cell-v2\'',
+  SCOPED_FETCH_GROUPED_CALL: /\blagrange:\s*Object\.freeze\(\{[^}]*\bfanOut:\s*fanOutOperation\b/u,
+  BRIDGE_GROUPED_CALL: 'await executeFanOutEnvelope(validated, bridgeCall)',
   SERVICE_CONTRACT_MISMATCH:
     'service deployment and callExecution capabilities no longer match the successor contract',
 });
@@ -160,6 +166,8 @@ function serviceContractMatchesSource(capabilities, root) {
   const deployment = capabilities.deployment;
   const call = capabilities.callExecution;
   return sourceContract.includes(AUDIT_MARKER.SERVICE_V2_TARGET_SOURCE) &&
+    AUDIT_MARKER.SCOPED_FETCH_GROUPED_CALL.test(readText(SERVICE_ENTRY_GENERATOR_PATH, root)) &&
+    readText(CALL_BRIDGE_PATH, root).includes(AUDIT_MARKER.BRIDGE_GROUPED_CALL) &&
     deployment.httpApplicationBoundary ===
       EXPECTED_STATUS.HTTP_APPLICATION_BOUNDARY &&
     deployment.canonicalComponentTarget ===

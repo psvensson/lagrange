@@ -49,11 +49,10 @@ No status in this roadmap substitutes for that evidence.
 | 2.0 | Deeper execution, optimizer, advanced artifact storage and full Scenario B | Community |
 | 2.1 | Specialized search and data-local processing services | Community search substrate; AI edition remains unclassified |
 
-The published baseline is 0.4.0 (experimental alpha). Its publication does not
-complete every former 0.4 milestone obligation. The next bounded repair release
-is 0.4.1; 0.5 carries remaining 0.3.1/0.3.2/0.4 feature, developer-journey and
-comparison acceptance alongside standard HTTP authoring and existing pilot
-qualification. Original owners and applicable evidence remain in force. The
+See the [human roadmap](../../roadmap.md#release-sequence) and
+[changelog](../../CHANGELOG.md) for the published baseline. The numbered
+milestones here allocate obligations. Remaining service, developer-journey,
+comparison and pilot qualification stays with the existing 0.5 owners. The
 standing major-feature
 [user-journey rule](../../test/guidelines/release-gate.md#major-feature-user-journeys)
 governs useful public outcomes; this visibility document does not certify them.

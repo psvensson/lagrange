@@ -3,12 +3,11 @@
 Deploys a Lagrange cluster: **1 seed node + N joiners** (default N=2 -> a
 3-node cluster). Experimental alpha software under active development.
 
-- **Published Release**: `0.3.3` (latest tagged release on Docker Hub)
-- **Active Development**: `0.4.0` (source on `main`)
+Use the chart from the [release tag](https://github.com/psvensson/lagrange/releases)
+you are evaluating. The chart selects its matching image using `appVersion`.
 
 ```sh
-helm install lagrange charts/lagrange-node \
-  --set image.tag=0.3.3 --set joiners.replicas=2
+helm install lagrange charts/lagrange-node
 ```
 
 The default `image.repository` (`docker.io/psvensson/lagrange`) is the
@@ -72,49 +71,24 @@ For the complete guide on Kubernetes deployment and cloud benchmark automation, 
 | `admin.websocketPort` / `node.wsPort` | derived | Optional individual admin/transport WS overrides |
 | `node.maxOldSpaceSizeMb` | `1536` | V8 heap cap; keep under the memory limit |
 | `admin.websocketHost` / `admin.allowInsecureExternalBind` | `127.0.0.1` / `false` | Fixed pod-local admin posture; insecure overrides fail rendering |
-| `node.extraEnv` | `[]` | Extra env (e.g. `PGUSER`, `PGPASSWORD`, see `src/config/config-constants.js`); `NODE_HOST_ID` and the listener/admin names are reserved |
+| `node.extraEnv` | `[]` | Additional node environment variables; `NODE_HOST_ID` and the listener/admin names are reserved |
 | `persistence.size` | `10Gi` | Per-pod volume |
 | `resources` | 1 CPU / 2Gi | Per-pod resources |
 
 ## Deploying Services to the Cluster
 
-Lagrange services compile to WebAssembly components and deploy by registered immutable
-identity over authenticated PostgreSQL wire. Because deployment consumes sealed bytes
-from the replicated `ArtifactPayloadStore`, **no container volume mounts, shared NFS
-volumes, or custom Kubernetes CRDs are required**.
+The client-facing Kubernetes Service exposes REST. To inspect node readiness
+with this installation and its default port, run:
 
-1. Port-forward the REST and PostgreSQL services:
-   ```sh
-   kubectl port-forward svc/lagrange-lagrange-node 8080:8080 5432:5432
-   ```
+```sh
+kubectl port-forward svc/lagrange-lagrange-node 8080:8080
+```
 
-2. Configure environment credentials:
-   ```sh
-   export PGHOST=127.0.0.1
-   export PGPORT=5432
-   export PGUSER=postgres
-   export PGPASSWORD=lagrange-dev-password
-   ```
-
-3. Build, publish, and deploy:
-   ```sh
-   # Build the component locally
-   npm run build
-
-   # Publish bytecode to the cluster ArtifactPayloadStore
-   npx lagrange service publish .
-
-   # Deploy by registered immutable identity
-   npx lagrange service deploy --package-id <package-id> --idempotency-key deploy-k8s-v1
-   ```
-
-4. Invoke your endpoint over HTTP:
-   ```sh
-   curl -fsS -u postgres:lagrange-dev-password \
-     -H 'content-type: application/json' \
-     -d '{"accountId": 101}' \
-     http://127.0.0.1:8080/amounts/summary
-   ```
+In a second terminal, request `http://127.0.0.1:8080/readyz`. PostgreSQL wire
+needs a separately configured managed endpoint before the CLI can publish
+or deploy an application. Use the [operator guide](../../docs/kubernetes-and-cloud-benchmarks.md)
+for this boundary and the [deployment guide](../../docs/service-deployment-guide.md)
+for service lifecycle operations.
 
 ## Operational Considerations and Caveats
 

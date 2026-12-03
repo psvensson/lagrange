@@ -1,7 +1,7 @@
 {
   "name": "lagrange-server",
   "version": "0.4.2",
-  "description": "Lagrange experimental distributed SQL database and compute-near-data runtime",
+  "description": "Experimental distributed runtime for data-intensive services with integrated SQL storage and WebAssembly execution",
   "repository": {
     "type": "git",
     "url": "https://github.com/psvensson/lagrange.git"

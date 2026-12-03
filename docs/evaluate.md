@@ -67,56 +67,34 @@ application.
 
 ## Current public service path
 
-The recommended source model is code-first:
-
-- `defineService()` declares the service;
-- `http.get()` and `http.post()` declare handlers;
-- `distributed()` declares a partition function and reducer;
-- `sql` declares the operation's literal single-table selector;
-- a handler receives `call(descriptor, arguments)` and `json(...)` helpers;
-- a partition function receives rows plus `emit(key, numericPartial)`; and
-- the compiler generates manifests, Bindings, access policy, component entry
-  code, typings, and deployment records.
-
-The generated Artifact / Binding / Cell records remain the runtime contract.
-They are not the normal source-authoring interface.
+A JavaScript service exposes a Fetch entry point. Its Hono routes can call
+declared operations that read partition-local data and combine bounded
+partial results. The [programming model](native-programming-model.md) shows
+the author and runtime responsibilities; the [JavaScript reference](reference/javascript-service-reference.md)
+describes the source interface.
 
 ## Hard boundaries that affect a pilot
 
-| Concern | Current behavior |
-| --- | --- |
-| Selector | One literal, single-table `SELECT` fixed when the operation is deployed |
-| Per-call filtering | Arguments reach `run()`; they do not change the SQL selector |
-| Shard input | Bounded local batch; 4,096 rows by default |
-| Partials | Finite numbers keyed by strings |
-| Key overlap | The same partial key from two shards fails the invocation |
-| Emit budget | 64 calls by default |
-| Coordinated partial cap | 1,024 entries by default |
-| Parallelism | Eight shard runs by default; runs sharing one host serialize |
-| Nested calls | One distributed call from one HTTP request |
-| Cross-partition consistency | Independent shard reads, not one global snapshot |
-| Writes from call operations | The current call path is read-only against user tables |
-| Cancellation | Caller disconnect does not cancel in-flight work |
-| Direct-call idempotency | No caller-supplied idempotency key on direct PostgreSQL-wire calls |
-| HTTP authentication | Basic authentication using the configured PostgreSQL-wire credential tuple |
-| Node transport | Plain WebSocket on a trusted private network; no mTLS |
-| PostgreSQL compatibility | Measured subset, not arbitrary SQL or ORM compatibility |
+Data must live in Lagrange's own SQL partitions. A distributed operation reads
+one table, can bind typed selector parameters and needs an explicit bounded
+accumulator for multi-page inputs. Operations can emit structured values and
+several partitions can contribute to one group. Every required partition must
+complete; independent reads can observe different moments.
 
-A workload that exceeds these boundaries should not be forced into the current
-surface. Treat the mismatch as a product requirement, not as a tuning problem.
+Match the workload to the [current capabilities](current-capabilities-and-limitations.md)
+and [execution semantics](execution-semantics.md) before choosing a pilot.
+These specify call budgets, cancellation, keyed replay, local indexes and the
+PostgreSQL compatibility boundary.
 
 ## Evidence available today
 
-### Public code-first service proof
+### Account summary
 
-`npm run demo:account-summary` uses the current source model, compiles a genuine
-WASI component, generates deployment records, splits a table into two
-partitions, invokes the HTTP and direct call paths, and checks authorization and
-replay.
-
-It proves the current authoring and invocation chain. It does not prove
-multi-node throughput or large-shard behavior: both partitions run on one node
-and the dataset is deliberately small.
+The [account-summary exercise](tutorials/first-hour.md) shows where the service
+reads, computes and combines account activity. For the source example's
+topology, execution path and checks, see the [example guide](../examples/call-binding-account-summary/README.md).
+Two partitions of one node can demonstrate reduction without measuring
+multi-host traffic, throughput or fault tolerance.
 
 ### Multi-node call-path tests
 
@@ -128,19 +106,13 @@ That is useful engineering evidence. It is not yet a published buyer-grade
 benchmark with named hardware, steady-state latency distributions, resource
 measurements, and failure drills.
 
-### MovieLens comparison
+### MovieLens ranking and comparative measurements
 
-`npm run demo:movielens` compares a strong PostgreSQL grouped-query baseline,
-Lagrange distributed SQL, and shard-local policy with bounded reduction over
-100,000 ratings. It reports correctness, transfer shape, and placement evidence.
-
-The service phase compiles and deploys a code-first WASI `call` Binding
-(`examples/service-data-affinity/lagrange.service.js`) across a three-node local
-cluster and invokes `CALL BINDING $1` over authenticated PostgreSQL wire. Because
-all three node processes run on one machine and it does not include an outer
-HTTP request Binding or multi-host network benchmark, treat it as a local
-execution-shape and placement proof rather than a multi-machine production
-benchmark. It deliberately does not print a speedup ratio.
+The [hot-path example](tutorials/rewrite-a-hot-path.md) asks where to execute
+a ranking policy under the same correctness requirements as a grouped SQL
+query. For observed Scenario A smoke, separate research summaries, withdrawn
+results and remaining comparison gaps, use the [benchmark evidence](benchmarks/README.md).
+A measurement applies to the recorded workload, source and deployment.
 
 ### Replica rebuild evidence
 

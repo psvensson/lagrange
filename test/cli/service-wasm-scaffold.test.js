@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -9,8 +9,35 @@ import {describe, test} from 'node:test';
 import {
   createWasmServiceProject,
 } from '../../src/cli/service-wasm-scaffold.js';
+import {runServiceCommand} from '../../src/cli/service-command-router.js';
 
 describe('service-wasm-scaffold', () => {
+  test('the generated Hono project tests the HTTP route that developers edit', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'lagrange-hono-scaffold-'));
+    try {
+      const target = path.join(root, 'amounts');
+      assert.equal(await runServiceCommand(['init', target, '--framework', 'hono']), 0);
+      await symlink(path.resolve('node_modules'), path.join(target, 'node_modules'), 'dir');
+      // Start a consumer's npm test process, outside the enclosing node:test worker.
+      const env = {...process.env};
+      delete env.NODE_TEST_CONTEXT;
+      const options = {cwd: target, encoding: 'utf8', env};
+      const original = spawnSync('npm', ['test'], options);
+      assert.equal(original.status, 0, original.stdout + original.stderr);
+
+      const entry = path.join(target, 'lagrange.service.js');
+      const source = await readFile(entry, 'utf8');
+      const edited = source.replace('/amounts/summary', '/amounts/renamed');
+      assert.notEqual(edited, source);
+      await writeFile(entry, edited);
+      const renamed = spawnSync('npm', ['test'], options);
+      assert.equal(renamed.status, 1, renamed.stdout + renamed.stderr);
+      assert.match(renamed.stdout, /404/u);
+    } finally {
+      await rm(root, {force: true, recursive: true});
+    }
+  });
+
   test('scaffold generates valid project and handler unit tests pass with object body and distinct account IDs', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'lagrange-scaffold-test-'));
     try {

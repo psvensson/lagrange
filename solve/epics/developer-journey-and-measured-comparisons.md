@@ -113,7 +113,72 @@ product results, and deployment guidance permitting local artifact sources,
 external repair or optional-store success. Historical observations and sealed
 records remain intact; successor work records the correction explicitly.
 
-## Current summary (20 November 2026)
+## Current work
+
+Checked 3 December 2026 under rule-set revision 5. From the inspected main
+`0f17d9496b2995caa4a481a9ccadb8825fcf01f8`, the project adopted the
+[amended requirements](https://github.com/psvensson/lagrange/pull/246),
+published the [public introduction](https://github.com/psvensson/lagrange/pull/247)
+at `36f972333` and published the
+[two-revision walkthrough](https://github.com/psvensson/lagrange/pull/250)
+at `17eed9799`.
+The [2 December amendment](../specs/developer-journey-and-measured-comparisons/requirements.md#public-entry-point-and-first-use-correction-2-december-2026)
+defines P0-a, P3-a/b and P6-a. The October
+[journey acceptance record](../quests/developer-journey-and-measured-comparisons-acceptance/log.ndjson)
+is terminal and retains its exact original evidence. Its historical receipt
+does not qualify the current published package.
+
+- **First use.** Clean Linux npm consumers of 0.4.2 generated the Hono account
+  service, tested two accounts and an invalid Fetch request, and rebuilt a
+  changed review policy. The installed node exited at original seed allocation
+  because its own package lock was missing. With the source-tag server, scaling
+  the PostgreSQL-wire listener allowed authenticated fixture creation and readback.
+  The compiled component's publish request exceeded the wire frame limit and
+  returned `08P01`. The [first-hour guide](../../docs/tutorials/first-hour.md)
+  distinguishes these released-artifact and source-tag observations.
+- **Source invocation.** Using the installed 0.4.2 CLI with the isolated
+  [8b338ade8 server](https://github.com/psvensson/lagrange/commit/8b338ade822e70a399b4033fca680cbe289c3494),
+  one local host and one fixture partition, public SQL seeded four payments.
+  Once inspection reported the desired version ready, authenticated POSTs to
+  the same route returned 4,000 cents for account 101 and 6,000 for 202.
+  Version 0.1.1 added the review flag for 202 and refused an empty object
+  with HTTP 400. Both components were published and deployed from their own
+  receipts. The CLI recorded removal intent and the node shut down cleanly.
+  The [walkthrough](../../docs/tutorials/first-hour.md#invoke-both-revisions-on-a-source-node)
+  explains that exact composition. The source server predates integration.
+  The publish receipt computes a package ID for tenant `default`, whereas
+  install returns the authenticated tenant's package ID (`postgres` in this
+  run). The service lifecycle and client owners retain that identity discrepancy
+  and clean remote deployment. J1 installed-server qualification and J2 remote
+  activation remain open.
+- **Generated project and capability checks.** The
+  [relative build repair](https://github.com/psvensson/lagrange/pull/248)
+  makes the generated project's own build script work. The
+  [Hono scaffold](https://github.com/psvensson/lagrange/pull/251) exercises
+  its real Fetch route, applies the authored account policy to local fixture
+  rows and deploys a published receipt with a caller-supplied key. Independent
+  clean builds produced distinct components for versions 0.1.0 and 0.1.1.
+  The [capability check](https://github.com/psvensson/lagrange/pull/249)
+  rejects a sequential-only declaration on a source client that exposes
+  grouped calls, and rejects a declaration of grouped calls when the scoped
+  client loses that method. These are source improvements. The public guide
+  retains the commands that worked with the installed 0.4.2 CLI.
+- **Motivating workload.** The [MovieLens tutorial](../../docs/tutorials/rewrite-a-hot-path.md)
+  compares full SQL and grouped SQL plus application code. Readers can execute
+  the partition and reducer functions on split and empty batches, then see the
+  twelve-group case where two winners disappear before reduction.
+  The [service-data-affinity placement owner](service-data-affinity-placement.md)
+  retains the ranking repair and its bounded-partial contract. Correct ordered
+  results through the public invocation are required before comparison.
+- **Parallel owners.** The Scenario A/B integration at `8b338ade8` already
+  contains the [PR 244](https://github.com/psvensson/lagrange/pull/244)
+  reader-first renderer and pre-release installed artifact work. That owner
+  retains its campaigns, receipts and release decisions. Documentation uses
+  the [current evidence projection](../../docs/benchmarks/README.md).
+  The installed-artifact and service owners retain the endpoint and remote
+  qualification. All eight section 10 receipt definitions continue to apply.
+
+## Retained summary (20 November 2026)
 
 - Current candidate and correction integration are owned by
   [operation integrity](operation-integrity-and-reliable-formation.md), checked

@@ -407,10 +407,11 @@ existing service-envelope owner; the harness must not emulate missing APIs.
 
 ### Documentation completion
 
-- README leads with product, intended backend/data-platform audience, fit and
-  non-fit, bounded evaluation commitment, immediate limits, runnable action and
-  expected success. About 900-1,200 words is an editorial target, not a rigid
-  gate or justification to omit necessary facts.
+- README leads with the product and its value, a compact conceptual diagram,
+  a meaningful runnable action and expected success, followed by fit, essential
+  limitations and task-based links. Brevity is an editorial target, not a quota
+  or justification to omit necessary facts; see the public-entry-point
+  refinement below.
 - Preserve the integrated-storage boundary, PostgreSQL subset, JavaScript/WASI
   boundary, independent-read/partial-failure limits and honest SQL alternative.
 - Move future-provider policy and premature internals behind the appropriate
@@ -441,6 +442,256 @@ existing service-envelope owner; the harness must not emulate missing APIs.
   and external ingestion. A correction to one does not establish the others.
 - Preserve the useful task-oriented documentation index, related-systems guide,
   detailed execution contract, migration and operations references.
+
+### Public entry point and first-use correction (2 December 2026)
+
+This is the operator-requested adversarial refinement of P0, P3 and P6 and
+their existing receipt families, not a second epic, a new product category,
+an amended sealed predicate or a new release gate. It inherits the
+[original services brief](../../../docs/development/services-doc-tightening-brief.md)
+where consistent with current contracts. The historical documentation and
+adoption epics are not reopened. The objective is that a previously unfamiliar
+developer understands the product, recognizes a suitable problem and chooses
+to try a useful real service. Technical correctness, curiosity and friction
+matter more than word count, page count or marketing language.
+
+**Inspected baseline:** main `0f17d9496b2995caa4a481a9ccadb8825fcf01f8`
+(2026-12-01), latest GitHub release v0.4.2 (2026-11-24), rule-set revision 5.
+The release tag and main both contain the newer generated capability
+declaration; that fact alone does not establish a working installed public
+journey. The actual live local candidate, active writers, registry artifacts
+and original executable evidence were not established by this planning review.
+Refresh these before assigning any implementation.
+
+#### Adversarial decisions
+
+| Risk | Required resolution |
+| --- | --- |
+| A more exciting headline overpromises a general-purpose platform. | Keep the established service-first category. Explain the mechanism and relevant workloads, not unsupported runtime, database or production guarantees. |
+| A compute-pushdown-only pitch misses the larger developer abstraction. | Explain one logical service, distributed execution, versioned application logic and avoided application-level coordination. Integrated storage plus compute may simplify a deployment; contention, migration, recovery and operational cost still require measurement. |
+| Shortening the README hides a decisive limitation. | Keep alpha status, own-storage requirement, current language/runtime boundary, PostgreSQL subset and evaluation-only posture near the entry point; link the detailed support/security/semantics owners. |
+| A quickstart succeeds only through a special harness or a privileged internal route. | Use the real supported CLI/HTTP/SQL/lifecycle owners and exact installed artifact where advertised. A source demonstration has its own explicit scope; no demo-only API, alternate deployment path, fake response or public success inferred from readiness. |
+| A dramatic comparison requires a weak alternative or misleading bytes. | Choose a useful custom policy, compare the strongest applicable SQL and application approach, keep the same semantics, and distinguish observed network bytes from local accounting. A valid unfavorable result is still a result. |
+| Attractive use cases become implied feature commitments. | Separate runnable examples from candidate workloads; link the workload fit and limitations. Do not promise fraud, AI feature stores, IoT, vector search, multi-region support or regulated deployment merely by association. |
+| More documentation, generators or checks become another burden. | Prefer removal of duplication, links and existing generators/checkers; do not generate marketing prose from keywords or build another site/content stack. Only add narrowly discriminating regression coverage for demonstrated drift. |
+| An early-adopter pitch undermines license/copyright policy. | State AGPL-3.0-only and welcome reproducible issues, workload ideas and evaluation feedback; retain current code-contribution policy and avoid implying an enterprise offering or support contract that does not exist. |
+
+#### A. Baseline reconciliation and truthful front door (P0)
+
+Owner: existing developer-journey integration owner, one writer for the
+public introduction and related current claims. Read-only evidence inventory
+and independent editorial review may proceed in parallel. Do not take over
+runtime, comparison or release writers.
+
+1. Inventory the public surfaces that a new visitor encounters: root README,
+   repository description/homepage/topics, package description, Docker overview,
+   documentation index/start-here, first-hour and hot-path tutorials,
+   examples index and flagship example, programming model, JavaScript
+   reference, evaluate/migration, roadmap and benchmark entry. Follow linked
+   guides where a current claim or executable command depends on them.
+   Do not perform a full architecture/steering rewrite.
+2. Start from the concrete contradictions at the inspected baseline:
+   fixed literal vs typed selector parameters; batch limit vs bounded paging;
+   numeric-only vs bounded JSON partials; shard-disjoint vs semantic grouping
+   keys; unsupported vs partition-local indexes; custom HTTP helpers vs
+   standard Fetch/Hono; single vs zero/multiple operations; old nested-call,
+   cancellation and idempotency statements; README Helm tag 0.3.3; roadmap
+   published 0.4.0/next 0.4.1 vs v0.4.2; benchmark availability language vs
+   newer observed smoke and non-admitted research. Check the first-hour
+   prerequisite list (including a usable SQL client), single-node replica
+   configuration, readiness response and credential propagation against the
+   actual path, rather than assuming these are current defects.
+3. For each disputed claim/command, record the owner, relevant source and
+   release identity, user-facing boundary, applicable original proof and
+   disposition in the existing Quest/review record. Read the capability,
+   compatibility, support and comparison authorities; inspect actual public
+   entrypoints and evidence, not just generated descriptions. Distinguish
+   published usable, source-implemented but public proof outstanding, and
+   planned/unsupported. If proof is missing, qualify or omit the assertion
+   and route the gap to its owner. Do not infer the full 0.5 milestone from
+   a capability bit or release number.
+4. Rewrite the README in a natural reading order:
+   - Name and category: **Lagrange is a distributed runtime for data-intensive
+     services**, with integrated SQL storage and application execution.
+     Suggested short line: **Build one service. Run it across the data.**
+   - Explain the problem in familiar language: database/application round
+     trips and distributed application orchestration. Show how a single
+     invocation distributes selected work near relevant partitions and
+     combines results. Explicitly say that normal SQL already pushes much
+     work into the database and is often the right answer.
+   - Show a compact conventional-versus-Lagrange conceptual diagram (accessible
+     text/alt text, readable on GitHub in light/dark mode). Do not imply that
+     raw rows always cross the network in other systems or that all Lagrange
+     communication disappears. Distinguish this diagram from replica topology.
+   - Explain what the developer writes, what the runtime handles, and why that
+     might matter. Lead with ordinary language and second person; teach
+     technical terms when needed. Prefer concrete examples over adjectives.
+   - Put a single meaningful runnable action and expected output early,
+     alongside a source/release and prerequisite label. Before suggesting a
+     persistent node, expose the important security and disposal constraints.
+     Link the full first-hour guide rather than duplicating it.
+   - Include a concise fit/non-fit statement, immediate status/safety caveats,
+     links for learn/build/evaluate/operate/understand, license and invitation
+     to report useful feedback. Preserve the existing public limitation
+     authority and benchmark transparency; link historical invalidations
+     instead of opening with a forensic narrative.
+5. Keep the existing task-oriented docs index as the navigation owner and
+   make start-here a short guided route to the same tutorial. Move the detailed
+   protocol, Raft, WIT, artifact and deployment internals behind references.
+   Correct surrounding public prose and obsolete examples together with the
+   responsible API owners; do not teach both retired and successor authoring
+   paths as supported. Maintain a distinct, explicitly scoped tagged
+   documentation link when a released artifact differs from main.
+6. Align package/Docker descriptions and repository metadata with the same
+   proposition. Package changes belong in their owner and release process;
+   GitHub metadata/homepage mutation requires the actual destination authority.
+   If a homepage has no real maintained URL, leave it unset rather than invent
+   one. A short vision section in existing platform framing is preferable to
+   another long-form authority. Consider a separate public vision page only
+   if an actual navigation or comprehension gap remains.
+
+**Observable:** an unfamiliar reviewer can state what Lagrange is, what it
+changes, why it may help, that relevant data lives in Lagrange, and that it is
+alpha; identify a supported first action and current limitations without
+reading internal steering or architecture. An independent evidence reviewer
+can trace each positive disputed claim to its owner and applicable proof.
+Current claims/version and documentation-coherence receipts retain their
+existing definitions. This bounded correction can land before P5; it cannot
+close either full receipt family by itself.
+
+#### B. A meaningful first encounter (P3, J1 and J3)
+
+Use the existing account-summary exercise as the transparent starting point;
+repair rather than create a competing demo framework. The product benefit
+must be visible before teaching cluster internals.
+
+- **First useful result:** aim for a five-minute path on a documented supported
+  local setup, measuring both clean setup (including dependencies) and
+  subsequent invocation separately. A time target is not a guarantee or
+  reason to skip prerequisites or fail a correct implementation. Test the
+  actual exact version advertised, from a clean directory, with no checkout
+  imports in an installed example. Show one endpoint, useful deterministic
+  expected response, partition-local execution and result coordination.
+  Account-summary proves the mechanism, not comparative performance. Label
+  one-node/two-partition topology accurately; do not imply RF3 or physical
+  network savings. If available, show independently observed placement and
+  counts, with precise counter scope; distinguish counts derived from fixture
+  accounting and do not call those measured wire traffic.
+- **First change:** aim for a fifteen-minute developer edit/test/update
+  experience. Follow J1's real generated service, published immutable identity,
+  same stable endpoint and changed result, including a distinct second input,
+  invalid-input behavior, diagnostic and teardown. A tiny code excerpt must be
+  copied from or linked to an actually runnable current example, not invented
+  syntax. If release and source have different interfaces, use the proved
+  released path and route successor work to its existing Hono/API owner.
+- **First hour:** the existing complete J1 and remote J2 requirements remain
+  separate; preserve the programme's measured thirty-minute installed
+  getting-started requirement. Explain local topology and how to observe
+  placement; link an actual independent multi-host exercise when qualified.
+  Do not make a cloud account, Kubernetes, failure drill or full benchmark a
+  prerequisite for the first local useful result. Use disposable non-sensitive
+  fixtures, safe listener/credential defaults, bounded readiness, actionable
+  failures, no orphan processes/containers and non-destructive cleanup.
+- **Motivating second example:** strengthen the existing J3 hot-path example
+  with a bounded versioned application policy (e.g. explainable risk or
+  recommendation scoring) only if it fits supported selector, input,
+  execution and reduction contracts. Choose it by independent scrutiny:
+  correct result across partition splits including skew, ties, group identity,
+  empty partitions and limit boundaries; same input/semantics for alternatives;
+  no false claim that per-shard top-N is valid when a group spans shards.
+  Show what application code is authored vs generated vs proof-only. Retain
+  the strong full-SQL baseline where applicable and ordinary SQL/application
+  policy baseline; demonstrate developer expression or less orchestration
+  without requiring a performance win. Label hypothetical workloads as such.
+  Reuse actual installed/public-path proof; quantitative comparison requires
+  section 7, not a local stopwatch or planned constants.
+
+**Observable:** independent clean-environment execution yields the stated
+result, useful changed behavior through the same endpoint, correct refusal,
+and closed scope with original exact-version receipts. If a promised path is
+blocked, capture the first failing command and owner; keep documentation
+honest while that owner repairs the actual product. Source demos and local
+journeys are not distributed certification, comparator capacity or release
+acceptance. Preserve J1/J2/J3 and all eight section 10 receipt families.
+
+#### C. Coherent evidence, navigation and drift prevention (P6)
+
+- Reuse the reader-first comparative-presentation and installed-artifact
+  journey proposals in [PR 244](https://github.com/psvensson/lagrange/pull/244)
+  if adopted by the local integration owner. At inspection their Quest IDs
+  were `comparative-benchmark-reader-first-publication` (this epic) and
+  `release-installed-artifact-journey` (apparatus/release). Do not create
+  parallel benchmark renderers, receipt schemas, artifact smokes or registry
+  tests. If the proposals change or are not adopted, route through the same
+  existing owners. PR 123 is older unmerged adoption planning; reconcile
+  useful content by current contract, not wholesale merge.
+- Reader-first benchmark entry explains what was measured, version/topology,
+  semantics, date and result status. Keep unsupported/withdrawn/unmeasured,
+  smoke, research and full capacity clearly separate; preserve unfavorable
+  results. Numeric summaries and charts consume the existing admitted
+  observation renderer. No comparisons blocked on unavailable data need to
+  be invented to complete the editorial slice; final P6 and P7 remain open
+  where evidence is missing.
+- Inspect existing `audit:current-capabilities`,
+  `audit:documentation-current`, `audit:doc-audience`, `audit:doc-ascii`,
+  `audit:cli-docs` and the package/release proof owners. Prefer fewer
+  repeated factual assertions. Reuse the existing generators for exact values
+  and current authority links; extend existing checks where a minimal
+  deliberate contradiction demonstrates the gap (e.g. obsolete supported
+  target, stale advertised version or documented command mismatch). A regex
+  cannot establish semantic truth. Test that the known bad fixture fails
+  and a valid one passes; no brittle copy policing or duplicate truth store.
+  Extend executable example/consumer witnesses through existing test owners.
+  Where a feature or public contract changes, reconcile affected docs and
+  runnable example with the same change; record this within existing lifecycle
+  and review guidance only if current guidance fails to cover it.
+- Ask an independent reviewer unfamiliar with the rewrite to perform a short
+  cold-read: identify category, problem, differentiator, candidate workload,
+  limitations, correct starting link and expected output without coaching.
+  Record actual misunderstandings and repair them. This is a qualitative
+  readability check, not fabricated user research, a survey, or an arbitrary
+  conversion metric. Invite real early evaluators when the path is usable;
+  collect voluntary feedback without adding telemetry. A website, bespoke
+  branding, new docs platform and market campaign are deferred unless evidence
+  shows a need; no new parallel source of content.
+
+#### D. Execution handoff and bounded acceptance
+
+The local integration owner starts by reading AGENTS, current rules/router,
+the owning epic and section 6/9/10, then the current formation, Hono, pilot,
+comparison and release assignments as needed. Run the existing board and
+inspect actual branches/worktrees/PR 244. One coordinator assigns nonoverlapping
+paths and protects incumbent runtime work and existing sealed/terminal records.
+
+| Slice | Writable boundary to record before work | Completion witness |
+| --- | --- | --- |
+| P0-a: claim reconciliation + front door | README, current user-facing guides/indices, version/metadata prose; capability owner only for demonstrated authoritative defect | Source/release/receipt crosswalk for discrepancies, no known unsupported claim presented as shipped, cold-read, relevant doc checks and independent review. |
+| P3-a: first useful result + first change | Existing flagship and generated-service tutorial/scaffold/consumer proof owners; canonical public API fixes only through their assigned owner | Genuine failing clean consumer journey before repair (if defective), actual exact artifact public invocation and changed response, negative controls, teardown, measured setup/invocation times. Reuse J1/installed-artifact proof rather than create another gate. |
+| P3-b: motivating example | Existing J3 example/tutorial and its independent correctness witness | Equal semantics with strongest applicable alternatives and partition boundary cases; actual service invocation; any measured comparative values admitted only by section 7. |
+| P6-a: coherent navigation, evidence and drift checks | Public reference and current claim/checker owners, existing benchmark proposal/renderer owner | Deliberate stale-claim/command fixtures rejected by appropriate existing checks, applicable checks and cold-read; benchmark status/links accurate even when unavailable. Final P6 still depends on P5 and full receipt families. |
+
+These are work slices in existing packages, not registered Quests. Reuse an
+existing relevant Quest if its seal and scope apply. For known prose-only
+repairs follow the direct documentation route with review. For work meeting
+the Quest threshold, prepare only the necessary bounded proposal with exact
+paths, real red witness and measuring-only doneWhen; seal through the
+canonical Solver after checking the predicate is genuinely measuring. Do not
+treat a missing receipt as a reproduced failure, manufacture a metric or add
+a second tracker. For any change to a public contract, honor contract-first
+transition/review, owner boundaries and ES6-only/no-new-legacy rules.
+Independent reviews and inventory may overlap; only one writer per interaction.
+
+First report to the operator: exact baseline and live writer reconciliation,
+existing Quest reuse, concrete current-claim mismatches and evidence gaps,
+first chosen bounded change, paths/owners, validation plan, and blockers
+outside scope. Land small independently reviewed batches with appropriate
+documentation-only or runtime proof and existing publication authority. No
+new GCP/lab reservation, spend, external metadata/site mutation, release tag,
+registry publication or whole-product readiness claim follows from this
+planning amendment. Do not wait for favorable comparisons to land truthful
+P0 prose or prove a local journey; do not let their completion waive the
+remaining existing P3/P5/P6/P7 acceptance.
+
 
 ## 7. Original measurement admission
 
@@ -592,8 +843,11 @@ overlap, but integration and release acceptance follow this single sequence.
 | P6: Coherent presentation and developer reference | Use measured/public-journey facts; finish README, audience, SQL explanation, API/reference/locality, topology, troubleshooting, metadata and release interpretation; regenerate all comparison formats. | All current surfaces agree with canonical capability and admitted measurement records; no hardcoded outcome prose or obsolete lifecycle instructions. |
 | P7: Independent integrated acceptance | Review the exact composed candidate; rerun affected user journeys, validate/recompute retained comparison evidence and perform appropriate documentation checks. | The eight required receipt families in section 10 are satisfied by applicable original evidence; unresolved required acceptance keeps the epic open. |
 
-P0 can withdraw misleading claims before later measurements are available.
-P5 cannot be declared complete because P0 or the rendering checks pass.
+P0 can withdraw misleading claims and deliver the bounded truthful front-door
+correction in section 6 before later measurements are available. P3 may repair
+and prove a bounded installed/local journey without waiting for P5, subject to
+its real public-interface dependencies; final P6 and P7 still require all
+applicable evidence. P5 cannot be declared complete because P0 or the rendering checks pass.
 A blocked runtime feature goes to its existing semantic owner; it is not
 implemented inside a benchmark adapter to keep the sequence apparently green.
 

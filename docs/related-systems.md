@@ -39,7 +39,7 @@ back to the SQL layer. The execution plan makes the placement visible as
 
 The shared principle is reducing intermediate data movement. Lagrange exposes
 an explicitly authored service operation: its partition function can apply
-application filtering, scoring, or validation and emit bounded numeric
+application filtering, scoring, or validation and emit bounded
 partials. Those functions are deployed as WASM component code.
 
 **Where the analogy stops:** this is not a claim that Lagrange has TiDB's SQL
@@ -48,8 +48,9 @@ not a claim that storage-side computation is new. Evaluate whether exposing
 that mechanism as one service is useful for a particular application.
 
 In the current Lagrange [selector contract](native-programming-model.md#the-data-selector),
-per-call arguments affect `run()`, not SQL planning. The account-summary example
-therefore does not automatically prune partitions by `accountId`.
+declared typed parameters bind call arguments in a single-table query.
+Filtering by an account value reduces the rows delivered to the operation;
+partition pruning depends on the table's partition key and predicate.
 
 ## Durable Objects: colocating code and state
 

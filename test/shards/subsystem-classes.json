@@ -28,7 +28,7 @@
   "censusSize": 2934,
   "digest": "fnv1a32-5e6727ce",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f7a6163c",
+  "observationDigest": "fnv1a32-81f866e9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -5340,6 +5340,7 @@
         "package-lock.json",
         "package.json",
         "src/cli/service-command-router.js",
+        "src/cli/service-hono-scaffold-content.js",
         "src/cli/service-wasm-scaffold.js",
         "src/sea-entry.js"
       ],
@@ -29809,7 +29810,9 @@
         "src/partition/partition-service-core-base.js",
         "src/partition/partition-snapshot-cadence.js",
         "src/raft/raft-rs-durable-store-constants.js",
+        "src/service/request-cell-call-bridge.js",
         "src/service/request-cell-http-authenticator.js",
+        "src/service/service-entry-generator.js",
         "src/service/service-source-contract.js",
         "src/transport/router-server-manager.js"
       ]
@@ -32464,7 +32467,9 @@
         "src/partition/partition-snapshot-cadence.js",
         "src/raft/raft-rs-durable-store-constants.js",
         "src/runtime/oci-container-driver.js",
+        "src/service/request-cell-call-bridge.js",
         "src/service/request-cell-http-authenticator.js",
+        "src/service/service-entry-generator.js",
         "src/service/service-source-contract.js",
         "src/transport/router-server-manager.js"
       ]

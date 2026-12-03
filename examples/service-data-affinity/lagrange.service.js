@@ -1,10 +1,10 @@
 /**
  * Public WASI call-Binding service for the MovieLens service-data affinity demo.
  *
- * Each partition-local shard reads grouped movie aggregates from its local
- * ratings partition, computes confidence-adjusted Bayesian scores for interior
- * movies, and emits bounded partial candidates (top-10 interior scores plus
- * boundary movie sum/count pairs) so reduce produces the exact global top-10.
+ * Each shard reads movie aggregates from its local ratings partition. It emits
+ * up to ten entries, including sum/count pairs for boundary groups and the
+ * highest-scoring interior movies that fit. Reserving entries for the boundaries
+ * can omit a global winner. See docs/tutorials/rewrite-a-hot-path.md.
  */
 
 import {defineService} from '../../src/authoring/define-service.js';

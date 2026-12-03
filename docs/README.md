@@ -1,6 +1,7 @@
 # Documentation
 
-Use the shortest path that answers the question in front of you.
+New to Lagrange? [Start here](start-here.md) for a guided evaluation, or
+[build your first account-summary service](tutorials/first-hour.md).
 
 ## Decide whether to evaluate it
 
@@ -16,23 +17,16 @@ Use the shortest path that answers the question in front of you.
 - [Operations readiness](operations-readiness.md) - topology, recovery,
   upgrades, backups, observability, and pilot drills
 
-## Run the current service path
+## Explore service development
 
-- [First hour](tutorials/first-hour.md) - run the code-first account-summary
-  proof and scaffold a service
-- [Deploy on Kubernetes and run cloud benchmarks](kubernetes-and-cloud-benchmarks.md) -
-  deploy via Helm to an existing k8s cluster, configure credentials, and run cloud comparison suites
-- [Account-summary example](../examples/call-binding-account-summary/README.md)
-  - one HTTP endpoint, one distributed operation, two partitions, authorization,
-  and replay
-- [Examples](../examples/README.md) - public service examples, compatibility
-  examples, comparison studies, and legacy internals
+- [First hour](tutorials/first-hour.md) - generate and edit a Hono service, exercise its account policy and build a WASI component with the published CLI.
+- [Account-summary example](../examples/call-binding-account-summary/README.md) - read the authored function alongside the source-checkout harness.
+- [Examples](../examples/README.md) - service, SQL client and operator exercises, with prerequisites and evidence boundaries.
 
 ## Build a service
 
-- [Programming model](native-programming-model.md) - `defineService`, handlers,
-  distributed operations, reducers, generated deployment records, and current
-  limits
+- [Programming model](native-programming-model.md) - follow one account request from endpoint to partition to reducer.
+- [JavaScript service reference](reference/javascript-service-reference.md) - Fetch requests, selectors, partial results and component limits.
 - [Execution semantics](execution-semantics.md) - retries, idempotency,
   consistency, partial failure, movement, and budgets
 - [Building and deploying a service](service-deployment-guide.md) - scaffold,
@@ -42,25 +36,21 @@ Use the shortest path that answers the question in front of you.
 
 ## Measure a workload
 
-- [Cloud comparison benchmarks](kubernetes-and-cloud-benchmarks.md#part-2-running-all-comparison-scenarios-in-your-own-cloud-or-lab) -
-  execute Scenario A (OLTP), B (locality), C (freshness), and MovieLens on your cloud infrastructure
+- [Comparison workloads](kubernetes-and-cloud-benchmarks.md#part-2-running-all-comparison-scenarios-in-your-own-cloud-or-lab) - scenario definitions, execution prerequisites and measurement scope.
 - [Performance and network-cost measurement](performance-and-cost-estimation.md)
   - formulas and a measurement worksheet without product-wide speedup claims
 - [Infrastructure capacity measurement](infrastructure-cost-estimation.md) -
   compare separate and combined fleets without equating VM count with savings
 - [Rewrite a hot path](tutorials/rewrite-a-hot-path.md) - a strong grouped-SQL
   baseline and the partition-function shape
-- [MovieLens comparison](../examples/service-data-affinity/README.md) -
-  correctness, transfer shape, and placement evidence; runs a code-first WASI
-  `call` Binding across a local 3-node cluster (not a multi-machine production
-  benchmark)
-- [Comparative benchmark overview](benchmarks/README.md) - admission status of every advertised comparative claim across Lagrange, TiDB/TiKV, PostgreSQL, Citus, YugabyteDB, Ignite and PostgreSQL+Valkey; earlier results are withdrawn ([HTML page](benchmarks/index.html))
+- [MovieLens workload](../examples/service-data-affinity/README.md) - the ranking policy, SQL alternatives and a failing partition-boundary case.
+- [Comparative benchmarks](benchmarks/README.md) - Scenario A smoke outcomes, warm-cluster research and the admission status of full comparisons. The [HTML view](benchmarks/index.html) comes from the same evidence.
 - [TiDB/TiKV and Lagrange comparison history](benchmarks/tidb-comparison-progress.md) - the append-only comparison history as forensic records with their invalidation status ([HTML page](benchmarks/tidb-comparison-progress.html))
 
 ## Operate a cluster
 
 - [Kubernetes deployment with Helm](kubernetes-and-cloud-benchmarks.md#part-1-deploying-lagrange-on-an-existing-kubernetes-cluster-chartslagrange-node) -
-  StatefulSet topology, secret management, port-forwarding, and service lifecycle
+  StatefulSet topology, listener configuration and service access
 - [Bootstrap and readiness probes](bootstrap-readiness-probes.md)
 - [Listener port model](listener-port-model.md)
 - [Storage capacity operations](storage-capacity-operations.md)
@@ -90,8 +80,8 @@ application and evaluation surfaces first:
 
 | Directory | Audience | What is inside |
 | --- | --- | --- |
-| [`examples/`](../examples/README.md) | Application & platform evaluators | Runnable services (`call-binding-account-summary`, `service-data-affinity`) and cluster examples |
-| `src/authoring/` | Service authors | The four guest-safe authoring helpers (`defineService`, `distributed`, `http`, `sql`) |
+| [`examples/`](../examples/README.md) | Application & platform evaluators | Services, comparison workloads and their execution scope |
+| `src/authoring/` | Service authors | Service descriptors and SQL authoring helpers |
 | `src/service/` & `src/cli/` | Service toolchain | Compiler, IR normalizer, deployment-record generator, and `lagrange service` CLI |
 | `src/runtime/`, `src/query/`, `src/raft/` | Runtime engineers | Partition SQL engine, parallel `run`/`reduce` coordinator, and Rust/WASM Raft replication |
 | [`architecture/`](../architecture/INDEX.md) & `test/` | Contributors & auditors | Formal system model, TLA+/Alloy specifications, and unit/integration/distributed test suites |

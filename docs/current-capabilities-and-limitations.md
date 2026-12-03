@@ -61,14 +61,14 @@ programming model.
 | Selector | Single-table SELECT with typed positional parameters ($1..$N) |
 | Selector interpolation | No |
 | Default rows per shard | 4096 |
-| Shard paging | Bounded recoverable page accumulator (initialState / step / finish) over pinned shard read view |
+| Shard paging | Bounded recoverable page accumulator over a pinned shard read view |
 | Default emits per shard run | 64 |
 | Default coordinated partial entries | 1024 |
 | Default concurrent shard runs | 8 |
 | Same-host shard runs | Serialized per component instance |
 | Partial values | Bounded canonical finite JSON (lagrange.partial.v1) |
 | Partial keys | Semantic group keys preserved in deterministic order; distinct delivery identity |
-| Nested calls per HTTP request | Bounded sequential awaited calls (one outstanding child call at a time) |
+| Nested calls per HTTP request | Await individual calls in sequence. The checked-in Fetch client also exposes an explicit bounded fanOut group. See [execution semantics](execution-semantics.md). |
 | Global cross-partition snapshot | No |
 | Caller cancellation | Invocation-owned cancellation with multi-waiter detach |
 | Direct-call caller idempotency key | Yes |
@@ -186,7 +186,7 @@ turning evidence into a product claim.
 | Replication | Only what Raft promises to peers (a vote, appended log entries, a snapshot) and the replica lifecycle row are synced to disk before they are acknowledged; other writes (commit index, applied progress, application rows) survive a process crash but may roll back on power loss and are re-applied from the synced log. A disk that acknowledges a flush from a volatile write cache without power-loss protection voids the power-loss guarantee. |
 | Storage lifecycle | Replica cleanup and recreation are durably serialized by services.service_id. A directory-local SQLite ownership lock rejects a second live OS process before provenance, rejoin, or replica storage activity. |
 | Service execution | Request and call Bindings are publicly invocable. Change, time, once, boot, and pushdown Bindings may be declared but have no public invocation adapter. |
-| Service execution | A call selects bounded shard batches (4,096 rows per page by default) or folds multi-page partitions through an explicit bounded accumulator (initialState, step, finish) over a pinned shard read view; it is not an unbounded streaming cursor. |
+| Service execution | A single-batch operation must fit its shard bound. Multi-page reads use a bounded accumulator over a pinned shard read view. See the [JavaScript service reference](reference/javascript-service-reference.md) for the authoring interface. |
 | Service execution | Coordinated partial values use the bounded canonical finite-JSON v1 contract (lagrange.partial.v1), separating transport delivery identity from semantic group keys so repeated group keys reach reduce() in deterministic order. |
 | Service portability | Managed OCI container activation is unsupported; the recommended service path is a WASI component. |
 | PostgreSQL compatibility | Password authentication and TLS are implemented, but SCRAM and arbitrary PostgreSQL or ORM compatibility are not claimed. |

@@ -26,11 +26,13 @@ const SERVICE_OWNER_IMPORTS = Object.freeze({
   ],
   'src/cli/service-wasm-scaffold.js': [
     '../service/service-typings-generator.js',
+    './service-hono-scaffold-content.js',
     './service-scaffold-writer.js',
     'node:fs',
     'node:path',
     'node:url',
   ],
+  'src/cli/service-hono-scaffold-content.js': [],
   'src/sea-entry.js': [
     './cli/service-command-router.js',
     './constants/entrypoint.js',

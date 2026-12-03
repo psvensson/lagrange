@@ -15,12 +15,11 @@
 
 # Lagrange
 
-Lagrange is a distributed runtime for data-intensive services. A cluster of
-equal nodes stores partitioned, Raft-replicated SQL tables; services deploy
-as WASM, and Lagrange runs each part of a request on the nodes holding the
-relevant data, so only reduced results cross the network.
-
-> Logically one ordinary service. Physically distributed across the data.
+Lagrange is an open-source distributed runtime for data-intensive services. It
+combines partitioned, Raft-replicated SQL storage and WebAssembly execution.
+A service can run selected data-heavy functions on the nodes holding the
+relevant data and combine their results, reducing the need to transfer
+intermediate data to an application server. Benefits depend on the workload.
 
 > Read [Evaluating Lagrange](https://github.com/psvensson/lagrange/blob/main/docs/evaluate.md)
   before treating the image as more than a local or private-network,
@@ -62,6 +61,7 @@ This command is local-host only:
 ```bash
 docker run --rm \
   -e NODE_HOST_ID="$(hostname)" \
+  -e DATA_DIR=/data \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
   -p 127.0.0.1:8080:8080 \
@@ -99,6 +99,7 @@ docker network create lagrange-net
 
 docker run -d --name seed --network lagrange-net \
   -e NODE_HOST_ID="$(hostname)" \
+  -e DATA_DIR=/data \
   -e TRANSPORT_WS_HOST=0.0.0.0 \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
@@ -108,6 +109,7 @@ docker run -d --name seed --network lagrange-net \
 
 docker run -d --name node2 --network lagrange-net \
   -e NODE_HOST_ID="$(hostname)" \
+  -e DATA_DIR=/data \
   -e TRANSPORT_WS_HOST=0.0.0.0 \
   -e ADMIN_WS_HOST=0.0.0.0 \
   -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
@@ -149,30 +151,18 @@ Set via environment variables (`-e`):
 | `REST_API_PORT` | `8080` | REST base port (admin = +1; transport = +2) |
 | `ADMIN_WS_PORT` | `REST_API_PORT + 1` | Optional admin WebSocket override |
 | `TRANSPORT_WS_PORT` | `REST_API_PORT + 2` | Optional transport WebSocket override |
-| `DATA_DIR` | `/data` | Storage directory - `/data` inside the container (writable by UID `10001`; source default outside the image is `./data`) |
+| `DATA_DIR` | `/data` | Storage directory - `/data` inside the container (prepared for UID `10001`; source default outside the image is `./data`) |
 | `NODE_ID` | unset | Leave unset (UUID minted and persisted on first start) |
 | `LOG_LEVEL` / `LOG_PRETTY_PRINT` | `info` / `false` | Logging |
-
-Deprecated names `ADMIN_WEBSOCKET_HOST`, `ADMIN_WEBSOCKET_PORT`, and
-`NODE_WS_PORT` are still accepted (with a startup warning) when the canonical
-name is unset.
 
 ## Persistence
 
 All state - partition storage, Raft logs, and the node's durable identity -
-lives under `DATA_DIR` (`/data`, owned by UID `10001`). Mount a named volume
-at `/data` and keep `NODE_HOST_ID` set on every start:
-
-```bash
-docker run -d -v lagrange-data:/data \
-  -e NODE_HOST_ID="$(hostname)" \
-  -e ADMIN_WS_HOST=0.0.0.0 \
-  -e ADMIN_ALLOW_INSECURE_EXTERNAL_BIND=true \
-  -p 127.0.0.1:8080:8080 \
-  -p 127.0.0.1:8081:8081 \
-  -p 127.0.0.1:8082:8082 \
-  psvensson/lagrange:latest
-```
+lives under `DATA_DIR` (`/data`, owned by UID `10001`). The quick start sets
+`DATA_DIR=/data`. To keep partition storage, Raft logs and node identity when
+you replace the container, add
+`--mount type=volume,source=lagrange-data,target=/data` to that command.
+Keep its loopback port mappings and the same `NODE_HOST_ID` on restart.
 
 To replace or rolling-restart a container on a preserved `/data` volume, run a
 multi-node cluster so a live peer can confirm cluster identity during automatic
@@ -201,5 +191,5 @@ docker run ... psvensson/lagrange:latest --max-old-space-size=3072 src/index.js
 ## Learn more
 
 - [README - what Lagrange is, mental model, examples](https://github.com/psvensson/lagrange/blob/main/README.md)
-- [Architecture overview](https://github.com/psvensson/lagrange/blob/main/architecture.md)
+- [Architecture overview](https://github.com/psvensson/lagrange/blob/main/architecture/INDEX.md)
 - [Release process and guarantees](https://github.com/psvensson/lagrange/blob/main/RELEASE.md)
