@@ -3,13 +3,13 @@
   "id": "test-primary-classification",
   "counts": {
     "unit": 2554,
-    "integration": 138,
+    "integration": 139,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2936,
-  "digest": "fnv1a32-14ec79f8",
+  "censusSize": 2937,
+  "digest": "fnv1a32-8113baeb",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1181,6 +1181,7 @@
     "test/integration/debug-join-flow.test.js": "integration",
     "test/integration/developer-journey-j1-j2-j3.integration.test.js": "integration",
     "test/integration/failure-scenarios.integration.test.js": "integration",
+    "test/integration/first-hour-hono-onboarding-replay.integration.test.js": "integration",
     "test/integration/fresh-formation-without-admin-polling.integration.test.js": "integration",
     "test/integration/global-index-warm-owner-loss.integration.test.js": "integration",
     "test/integration/http-to-call-composition.integration.test.js": "integration",

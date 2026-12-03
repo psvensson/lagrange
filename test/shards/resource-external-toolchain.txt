@@ -44,6 +44,12 @@
 #   15.17s /  42.30s / 2.8x  q2-call-selector-typed-parameter-narrowing
 #   14.91s /  41.54s / 2.8x  h2-hono-source-ir-deployment-cutover
 #
+# Added 2026-12-03, measured at jobs=1 on the same 20-core box on e4e0aa8fd.
+# Step 04 subtests compile real Scenario B WASM components via jco and
+# timed out at 60s under ordinary jobs=2 contention on lab runners:
+#
+#   17.13s /  21.74s / 1.3x  scenario-b-v3-harness-and-telemetry-wiring
+#
 # Measured and deliberately EXCLUDED as ordinary despite matching the toolchain
 # grep — they reference the toolchain without driving it:
 #    1.10s /   0.94s / 0.9x  test/runtime/node-shutdown-cell-worker-teardown.test.js
@@ -54,6 +60,7 @@
 
 test/cli/service-init-wasm-scaffold.test.js
 test/cli/service-pipeline-command.test.js
+test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js
 test/examples/service-compiler-account-summary-parity.test.js
 test/runtime/call-cell-worker.test.js
 test/runtime/minimal-deployment-request-cell-runtime-readiness.test.js

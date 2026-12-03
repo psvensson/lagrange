@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T11:31:40.666Z",
+  "generatedAt": "2026-12-03T12:55:28.990Z",
   "rawViolationCount": 2506,
   "violations": [
     {
@@ -2489,7 +2489,7 @@
     },
     {
       "filePath": "src/cdc/cdc-cache-deletion-visibility.js",
-      "line": 8,
+      "line": 11,
       "column": 36,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -2498,7 +2498,7 @@
     },
     {
       "filePath": "src/cdc/cdc-cache-deletion-visibility.js",
-      "line": 71,
+      "line": 88,
       "column": 13,
       "functionName": "applyDeletionVisibilityRepair",
       "kind": "legacy_term_identifiers",
@@ -2651,7 +2651,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 52,
+      "line": 53,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -2984,16 +2984,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 26,
-      "column": 2,
-      "functionName": "<anonymous>",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 37,
+      "line": 27,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -3011,34 +3002,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 287,
-      "column": 23,
-      "functionName": "repairCacheVisibilityHole",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 344,
-      "column": 11,
-      "functionName": "repairCacheVisibilityHole",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 349,
-      "column": 17,
-      "functionName": "repairCacheVisibilityHole",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 392,
+      "line": 39,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -3047,7 +3011,43 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 394,
+      "line": 326,
+      "column": 23,
+      "functionName": "repairCacheVisibilityHole",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
+      "line": 383,
+      "column": 11,
+      "functionName": "repairCacheVisibilityHole",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
+      "line": 388,
+      "column": 17,
+      "functionName": "repairCacheVisibilityHole",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
+      "line": 436,
+      "column": 2,
+      "functionName": "<anonymous>",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
+      "line": 438,
       "column": 13,
       "functionName": "resolveAuthoritativeFallbackPhase",
       "kind": "legacy_term_identifiers",
@@ -3056,7 +3056,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 397,
+      "line": 441,
       "column": 13,
       "functionName": "resolveAuthoritativeFallbackPhase",
       "kind": "legacy_term_identifiers",
@@ -3065,7 +3065,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 399,
+      "line": 443,
       "column": 11,
       "functionName": "resolveAuthoritativeFallbackPhase",
       "kind": "legacy_term_identifiers",
@@ -16187,7 +16187,7 @@
     },
     {
       "filePath": "src/query/service-lifecycle-sql-contract.js",
-      "line": 39,
+      "line": 40,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -20201,7 +20201,7 @@
     },
     {
       "filePath": "src/service/service-lifecycle-command-failure.js",
-      "line": 33,
+      "line": 36,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -20210,7 +20210,7 @@
     },
     {
       "filePath": "src/service/service-lifecycle-command-failure.js",
-      "line": 43,
+      "line": 46,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",

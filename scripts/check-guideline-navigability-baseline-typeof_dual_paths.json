@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T11:31:40.656Z",
-  "rawViolationCount": 911,
+  "generatedAt": "2026-12-03T12:55:28.985Z",
+  "rawViolationCount": 910,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -2147,7 +2147,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 111,
+      "line": 112,
       "column": 4,
       "functionName": "completeObservationAdvances",
       "kind": "typeof_dual_paths",
@@ -2156,7 +2156,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 207,
+      "line": 221,
       "column": 14,
       "functionName": "hydrateCdcPropagatedTablesFromAuthority",
       "kind": "typeof_dual_paths",
@@ -2165,7 +2165,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 246,
+      "line": 260,
       "column": 8,
       "functionName": "hydrateCdcPropagatedTablesFromAuthority",
       "kind": "typeof_dual_paths",
@@ -2174,7 +2174,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 79,
+      "line": 84,
       "column": 4,
       "functionName": "captureAuthoritativeCacheSweepSnapshot",
       "kind": "typeof_dual_paths",
@@ -2183,7 +2183,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 83,
+      "line": 88,
       "column": 9,
       "functionName": "captureAuthoritativeCacheSweepSnapshot",
       "kind": "typeof_dual_paths",
@@ -2192,7 +2192,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 293,
+      "line": 451,
       "column": 4,
       "functionName": "applyAuthoritativeCacheRepairRow",
       "kind": "typeof_dual_paths",
@@ -2201,7 +2201,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 404,
+      "line": 562,
       "column": 4,
       "functionName": "captureCacheRecordBeforeAbsenceRepair",
       "kind": "typeof_dual_paths",
@@ -2210,7 +2210,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 408,
+      "line": 566,
       "column": 2,
       "functionName": "captureCacheRecordBeforeAbsenceRepair",
       "kind": "typeof_dual_paths",
@@ -2219,7 +2219,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 117,
+      "line": 167,
       "column": 4,
       "functionName": "hasCacheRecord",
       "kind": "typeof_dual_paths",
@@ -2228,7 +2228,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 120,
+      "line": 170,
       "column": 4,
       "functionName": "hasCacheRecord",
       "kind": "typeof_dual_paths",
@@ -7649,15 +7649,6 @@
       "line": 131,
       "column": 11,
       "functionName": "observeCurrentCreation",
-      "kind": "typeof_dual_paths",
-      "reason": "typeof dual path; keep one path and delete the other",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/service/artifact-payload-store.js",
-      "line": 241,
-      "column": 22,
-      "functionName": "createArtifactPayloadStore",
       "kind": "typeof_dual_paths",
       "reason": "typeof dual path; keep one path and delete the other",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"

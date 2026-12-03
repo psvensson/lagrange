@@ -4,11 +4,11 @@
   "counts": {
     "ordinary": 2910,
     "cpu-heavy": 0,
-    "external-toolchain": 23,
+    "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2936,
-  "digest": "fnv1a32-58eef981",
+  "censusSize": 2937,
+  "digest": "fnv1a32-5f3256d7",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1069,7 +1069,7 @@
     "test/distributed/harness/__tests__/scenario-b-live-product-qualification.test.js": "ordinary",
     "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": "ordinary",
     "test/distributed/harness/__tests__/scenario-b-primary-profile-realization.test.js": "ordinary",
-    "test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js": "ordinary",
+    "test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js": "external-toolchain",
     "test/distributed/harness/__tests__/scenario-certification.test.js": "ordinary",
     "test/distributed/harness/__tests__/scenario-config.test.js": "ordinary",
     "test/distributed/harness/__tests__/scenario-discovery.test.js": "ordinary",
@@ -1180,6 +1180,7 @@
     "test/integration/debug-join-flow.test.js": "ordinary",
     "test/integration/developer-journey-j1-j2-j3.integration.test.js": "ordinary",
     "test/integration/failure-scenarios.integration.test.js": "ordinary",
+    "test/integration/first-hour-hono-onboarding-replay.integration.test.js": "ordinary",
     "test/integration/fresh-formation-without-admin-polling.integration.test.js": "ordinary",
     "test/integration/global-index-warm-owner-loss.integration.test.js": "ordinary",
     "test/integration/http-to-call-composition.integration.test.js": "ordinary",

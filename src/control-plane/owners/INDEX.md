@@ -32,7 +32,7 @@ documentClass: generated
 - [runtime-access-policy-owner.js](runtime-access-policy-owner.js) - The policy write answers at its commit; the client's answer waits until this node's projection holds that commit, so... (importers: many)
 - [service-definitions-owner.js](service-definitions-owner.js) - Persist built-in listener intent; existing placement owns convergence. (importers: few)
 - [service-endpoints-owner.js](service-endpoints-owner.js) - No leading comment; first export: ServiceEndpointsOwner. (importers: many)
-- [service-install-catalog-contract.js](service-install-catalog-contract.js) - No leading comment; first export: FAILURE_FIELDS. (importers: many)
+- [service-install-catalog-contract.js](service-install-catalog-contract.js) - No leading comment; first export: FAILURE_FIELDS. (importers: hub)
 - [service-install-catalog-owner.js](service-install-catalog-owner.js) - No leading comment; first export: SERVICE_INSTALL_CATALOG_ERROR_CODE. (importers: few)
 - [service-instance-contract.js](service-instance-contract.js) - Bounded JSON capture and R2 request identity, owned by ServiceDefinitionsOwner. (importers: hub)
 - [service-instance-metadata.js](service-instance-metadata.js) - ServiceDefinitionsOwner's private row adapter and durable mutation interaction. (importers: one)

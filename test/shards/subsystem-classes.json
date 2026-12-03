@@ -16,7 +16,7 @@
     "query-sql": 251,
     "release-packaging": 15,
     "runtime-primitives": 24,
-    "services-runtime": 168,
+    "services-runtime": 169,
     "solver-tooling": 7,
     "storage-partition": 282,
     "storage-raft": 171,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2936,
-  "digest": "fnv1a32-2c815ad6",
+  "censusSize": 2937,
+  "digest": "fnv1a32-ca994b3e",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-356f7039",
+  "observationDigest": "fnv1a32-a17ad006",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1200,6 +1200,7 @@
     "test/integration/debug-join-flow.test.js": "admin-diagnostics",
     "test/integration/developer-journey-j1-j2-j3.integration.test.js": "services-runtime",
     "test/integration/failure-scenarios.integration.test.js": "distributed-harness",
+    "test/integration/first-hour-hono-onboarding-replay.integration.test.js": "services-runtime",
     "test/integration/fresh-formation-without-admin-polling.integration.test.js": "admin-diagnostics",
     "test/integration/global-index-warm-owner-loss.integration.test.js": "query-sql",
     "test/integration/http-to-call-composition.integration.test.js": "services-runtime",
@@ -4927,11 +4928,6 @@
         "src/config/configuration-manager.js"
       ]
     },
-    "test/cdc/cdc-delete-cache-absence-convergence.test.js": {
-      "files": [
-        "src/cdc/cdc-integration-service-cache-visibility-authority.js"
-      ]
-    },
     "test/cdc/cdc-delivery-complete-vector.test.js": {
       "files": [
         "src/cdc/cdc-delivery-outcome.js"
@@ -5377,6 +5373,7 @@
         "src/cli/service-pipeline-router.js",
         "src/control-plane/owners/deployment-binding-contract.js",
         "src/index.js",
+        "src/service/external-service-manifest.js",
         "src/service/index.js",
         "src/service/service-source-contract.js"
       ],
@@ -8083,6 +8080,7 @@
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/diagnostics/source-fingerprint.js",
+        "src/service/artifact-payload-publish-client.js",
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-gate-closure-classification.js",
@@ -9258,6 +9256,7 @@
         "scripts/checks/comparative-benchmark-recompute.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -9363,6 +9362,7 @@
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
@@ -9430,6 +9430,7 @@
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
@@ -9507,6 +9508,7 @@
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
@@ -9622,6 +9624,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
@@ -9684,6 +9687,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -9757,6 +9761,7 @@
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
@@ -9835,6 +9840,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
@@ -10406,6 +10412,7 @@
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/diagnostics/source-fingerprint.js",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "src/utils/canonical-json-data.js",
         "test/distributed/config/local.json",
@@ -10947,6 +10954,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
@@ -11006,6 +11014,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -11053,6 +11062,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -11100,6 +11110,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -11384,6 +11395,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
@@ -11460,6 +11472,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
@@ -11547,6 +11560,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -11599,6 +11613,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/benchmark-oltp-attempt-capture.js",
@@ -11639,15 +11654,67 @@
     "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": {
       "files": [
         "Dockerfile",
+        "README.md",
+        "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/gcp-warm-session-measurements.json",
+        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/multi-system-matrix.json",
+        "data/tidb-comparison/progress-summary.json",
+        "data/tidb-comparison/raw-observations.ndjson",
         "data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json",
+        "docs/benchmarks/README.md",
+        "docs/benchmarks/tidb-comparison-progress.html",
+        "docs/benchmarks/tidb-comparison-progress.md",
+        "docs/benchmarks/tidb-comparison-progress.svg",
+        "docs/benchmarks/tidb-scenario-b-comparison.svg",
+        "examples/scenario-b-risk-decision/lagrange.service.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-ingress.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
-        "test/distributed/harness/container-memory-working-set.js"
+        "test/distributed/harness/benchmark-oltp-attempt-capture.js",
+        "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
+        "test/distributed/harness/benchmark-operation-outcome.js",
+        "test/distributed/harness/benchmark-scenario-a-run.js",
+        "test/distributed/harness/benchmark-workload-dispatch.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/oltp-baseline-dataset.js",
+        "test/distributed/harness/oltp-baseline-transaction-executor.js",
+        "test/distributed/harness/oltp-baseline-workload.js",
+        "test/distributed/harness/oltp-error-classification.js",
+        "test/distributed/harness/oltp-open-loop-step-owner.js",
+        "test/distributed/harness/oltp-paired-retry-owner.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
+        "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
+        "test/distributed/harness/raw-observation-campaign-specs.js",
+        "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scaleout-series-experiments.js",
+        "test/distributed/harness/scenario-b-call-cell-telemetry.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
+        "test/distributed/harness/scenario-b-dynamic-investigation-oracle.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
+        "test/distributed/reference-client/lagrange-oltp-adapter.js",
+        "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
+        "test/distributed/reference-client/oltp-state-snapshot-shared.js",
+        "test/distributed/reference-client/postgresql-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
+        "data/tidb-comparison",
+        "data/tidb-comparison/forensic",
+        "docs/benchmarks",
         "src"
       ]
     },
@@ -11693,6 +11760,7 @@
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
         "src/index.js",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
@@ -12257,6 +12325,7 @@
         "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
+        "src/service/artifact-payload-publish-client.js",
         "src/topology/node-host-identity.js",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
@@ -13200,7 +13269,8 @@
       "files": [
         "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/control-plane-readiness-constants.js",
-        "src/control-plane/projection-readiness-constants.js"
+        "src/control-plane/projection-readiness-constants.js",
+        "src/service/external-service-manifest.js"
       ]
     },
     "test/integration/failure-scenarios.integration.test.js": {
@@ -13238,6 +13308,12 @@
       ],
       "env": [
         "TAP"
+      ]
+    },
+    "test/integration/first-hour-hono-onboarding-replay.integration.test.js": {
+      "files": [
+        "src/sea-entry.js",
+        "src/service/external-service-manifest.js"
       ]
     },
     "test/integration/fresh-formation-without-admin-polling.integration.test.js": {
@@ -19926,11 +20002,16 @@
         "src/cache/system-cache-key-descriptor.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
         "src/control-plane/owner-contract-outcome.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/control-plane/timeout-budget.js",
         "src/partition/partition-participant-transaction-constants.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
         "src/query/table-creation-service.js",
+        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "test/test-helpers/participant-protocol-double.js"
       ],
@@ -20846,10 +20927,12 @@
     },
     "test/query/service-lifecycle-sql-control-surface.test.js": {
       "files": [
+        "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/owners/index.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/query/pg/postgres-wire-adapter.js",
+        "src/service/external-service-manifest.js",
         "test/test-helpers/canonical-system-metadata-seed.js",
         "test/test-helpers/transaction-persistence-gateway.js"
       ]
@@ -32579,10 +32662,13 @@
         "src/authoring/index.js",
         "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/control-plane/owners/service-install-catalog-contract.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
         "src/runtime/wasi-component-cell-runtime.js",
-        "src/runtime/wasm-component-driver.js"
+        "src/runtime/wasm-component-driver.js",
+        "src/service/external-service-manifest.js",
+        "src/service/service-lifecycle-publish-handler.js"
       ]
     },
     "test/service/h6-successor-contract-and-evidence-cutover.test.js": {
@@ -32837,7 +32923,11 @@
     },
     "test/service/service-lifecycle-command-owner.test.js": {
       "files": [
+        "src/bootstrap/system-table-schema-sql.js",
         "src/control-plane/owners/index.js",
+        "src/query/service-lifecycle-sql-contract.js",
+        "src/service/external-service-manifest.js",
+        "src/service/oci-image-layout-contract.js",
         "src/service/service-lifecycle-command-contract.js"
       ]
     },

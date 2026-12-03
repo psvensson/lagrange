@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T11:31:40.625Z",
+  "generatedAt": "2026-12-03T12:55:28.982Z",
   "rawViolationCount": 1596,
   "violations": [
     {
@@ -1805,7 +1805,7 @@
     },
     {
       "filePath": "src/cdc/cdc-cache-deletion-visibility.js",
-      "line": 47,
+      "line": 64,
       "column": 14,
       "functionName": "deletionVisibilityRepair",
       "kind": "two_source_fallback_reads",
@@ -1823,7 +1823,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 150,
+      "line": 164,
       "column": 4,
       "functionName": "authoritativeReadFailure",
       "kind": "two_source_fallback_reads",
@@ -2084,7 +2084,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 575,
+      "line": 568,
       "column": 20,
       "functionName": "resolveEffectiveRegistration",
       "kind": "two_source_fallback_reads",
@@ -2093,7 +2093,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 576,
+      "line": 569,
       "column": 14,
       "functionName": "resolveEffectiveRegistration",
       "kind": "two_source_fallback_reads",
@@ -2102,7 +2102,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 577,
+      "line": 570,
       "column": 12,
       "functionName": "resolveEffectiveRegistration",
       "kind": "two_source_fallback_reads",
@@ -2111,7 +2111,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 578,
+      "line": 571,
       "column": 14,
       "functionName": "resolveEffectiveRegistration",
       "kind": "two_source_fallback_reads",
@@ -2120,7 +2120,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 689,
+      "line": 687,
       "column": 11,
       "functionName": "readServiceNameFromReceipt",
       "kind": "two_source_fallback_reads",
@@ -12551,7 +12551,7 @@
     },
     {
       "filePath": "src/service/artifact-payload-store.js",
-      "line": 278,
+      "line": 309,
       "column": 8,
       "functionName": "runQuery",
       "kind": "two_source_fallback_reads",

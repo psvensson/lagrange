@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T11:31:40.659Z",
+  "generatedAt": "2026-12-03T12:55:28.987Z",
   "rawViolationCount": 349,
   "violations": [
     {
@@ -599,7 +599,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 540,
+      "line": 533,
       "column": 6,
       "functionName": "resolveDeployRegistration",
       "kind": "catch_returns_default",
@@ -608,7 +608,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 690,
+      "line": 688,
       "column": 4,
       "functionName": "readServiceNameFromReceipt",
       "kind": "catch_returns_default",

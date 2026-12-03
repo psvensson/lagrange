@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T11:31:40.616Z",
-  "rawViolationCount": 1839,
+  "generatedAt": "2026-12-03T12:55:28.972Z",
+  "rawViolationCount": 1838,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -4298,7 +4298,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 111,
+      "line": 112,
       "column": 4,
       "functionName": "completeObservationAdvances",
       "kind": "owner_port_feature_detection",
@@ -4307,7 +4307,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 115,
+      "line": 116,
       "column": 6,
       "functionName": "completeObservationAdvances",
       "kind": "owner_port_feature_detection",
@@ -4316,7 +4316,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 207,
+      "line": 221,
       "column": 14,
       "functionName": "hydrateCdcPropagatedTablesFromAuthority",
       "kind": "owner_port_feature_detection",
@@ -4325,7 +4325,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 246,
+      "line": 260,
       "column": 8,
       "functionName": "hydrateCdcPropagatedTablesFromAuthority",
       "kind": "owner_port_feature_detection",
@@ -4334,7 +4334,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-catchup.js",
-      "line": 315,
+      "line": 328,
       "column": 12,
       "functionName": "hydrateCdcPropagatedTablesFromAuthority",
       "kind": "owner_port_feature_detection",
@@ -4352,7 +4352,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 53,
+      "line": 58,
       "column": 6,
       "functionName": "cacheRepairSatisfiedAfterApply",
       "kind": "owner_port_feature_detection",
@@ -4361,7 +4361,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 79,
+      "line": 84,
       "column": 4,
       "functionName": "captureAuthoritativeCacheSweepSnapshot",
       "kind": "owner_port_feature_detection",
@@ -4370,7 +4370,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 83,
+      "line": 88,
       "column": 9,
       "functionName": "captureAuthoritativeCacheSweepSnapshot",
       "kind": "owner_port_feature_detection",
@@ -4379,7 +4379,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 96,
+      "line": 253,
       "column": 4,
       "functionName": "authoritativeCacheSweepInputsValid",
       "kind": "owner_port_feature_detection",
@@ -4388,8 +4388,8 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 98,
-      "column": 4,
+      "line": 256,
+      "column": 6,
       "functionName": "authoritativeCacheSweepInputsValid",
       "kind": "owner_port_feature_detection",
       "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
@@ -4397,7 +4397,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 274,
+      "line": 432,
       "column": 4,
       "functionName": "applyAuthoritativeCacheRepairRow",
       "kind": "owner_port_feature_detection",
@@ -4406,7 +4406,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 293,
+      "line": 451,
       "column": 4,
       "functionName": "applyAuthoritativeCacheRepairRow",
       "kind": "owner_port_feature_detection",
@@ -4415,7 +4415,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 404,
+      "line": 562,
       "column": 4,
       "functionName": "captureCacheRecordBeforeAbsenceRepair",
       "kind": "owner_port_feature_detection",
@@ -4424,7 +4424,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-authority.js",
-      "line": 408,
+      "line": 566,
       "column": 6,
       "functionName": "captureCacheRecordBeforeAbsenceRepair",
       "kind": "owner_port_feature_detection",
@@ -4433,7 +4433,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 117,
+      "line": 167,
       "column": 8,
       "functionName": "hasCacheRecord",
       "kind": "owner_port_feature_detection",
@@ -4442,7 +4442,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 120,
+      "line": 170,
       "column": 8,
       "functionName": "hasCacheRecord",
       "kind": "owner_port_feature_detection",
@@ -4451,7 +4451,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-cache-visibility-wait.js",
-      "line": 135,
+      "line": 185,
       "column": 18,
       "functionName": "getCacheRecord",
       "kind": "owner_port_feature_detection",
@@ -4541,7 +4541,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-mutations.js",
-      "line": 62,
+      "line": 95,
       "column": 6,
       "functionName": "reconcileZeroRowDeletion",
       "kind": "owner_port_feature_detection",
@@ -4811,7 +4811,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 635,
+      "line": 633,
       "column": 6,
       "functionName": "runDeploy",
       "kind": "owner_port_feature_detection",
@@ -4820,7 +4820,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 749,
+      "line": 747,
       "column": 6,
       "functionName": "runInspect",
       "kind": "owner_port_feature_detection",
@@ -4829,7 +4829,7 @@
     },
     {
       "filePath": "src/cli/service-pipeline-command.js",
-      "line": 778,
+      "line": 776,
       "column": 6,
       "functionName": "runCall",
       "kind": "owner_port_feature_detection",
@@ -15178,15 +15178,6 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
-      "filePath": "src/service/artifact-payload-store.js",
-      "line": 241,
-      "column": 22,
-      "functionName": "createArtifactPayloadStore",
-      "kind": "owner_port_feature_detection",
-      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
       "filePath": "src/service/call-binding-route-resolver.js",
       "line": 155,
       "column": 6,
@@ -15566,7 +15557,7 @@
     },
     {
       "filePath": "src/service/service-lifecycle-command-owner.js",
-      "line": 572,
+      "line": 421,
       "column": 8,
       "functionName": "invokeCallBinding",
       "kind": "owner_port_feature_detection",
@@ -15575,7 +15566,7 @@
     },
     {
       "filePath": "src/service/service-lifecycle-command-owner.js",
-      "line": 603,
+      "line": 452,
       "column": 8,
       "functionName": "submitBinding",
       "kind": "owner_port_feature_detection",
