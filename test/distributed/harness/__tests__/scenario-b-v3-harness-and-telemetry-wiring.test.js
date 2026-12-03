@@ -83,7 +83,10 @@ import {
 import {
   SCENARIO_B_DEPLOY_ERROR_CODE,
 } from '../../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
-import {runScenarioBDriverForTarget} from './scenario-b-campaign-test-helpers.js';
+import {
+  runScenarioBDriverForTarget,
+  handleSqlitePublishArtifact,
+} from './scenario-b-campaign-test-helpers.js';
 import {createFakeOltpProduct} from './real-product-workload-driver-fake-product.js';
 
 const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
@@ -1425,7 +1428,7 @@ tap.test('Step 04 phase order & 7 attributable setupPhases: services deploy stri
           const s = String(sql);
           if (stringIncludes(s, 'INSERT INTO accounts')) arrayPush(orderLog, 'dataset_load');
           if (stringIncludes(s, 'ORDER BY account_id')) arrayPush(orderLog, 'dataset_verify');
-          if (stringIncludes(s, 'PUBLISH SERVICE')) return {rows: [{published: true}]};
+          if (stringIncludes(s, 'PUBLISH SERVICE')) return handleSqlitePublishArtifact(params);
           if (stringIncludes(s, 'INSTALL SERVICE')) {
             arrayPush(orderLog, 'service_deploy');
             return {rows: [{package_id: `service-package-${'a'.repeat(64)}`}]};

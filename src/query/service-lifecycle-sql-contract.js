@@ -30,6 +30,7 @@ const SERVICE_LIFECYCLE_SQL_ERROR_CODE = Object.freeze({
 });
 
 const SERVICE_LIFECYCLE_SQL_ERROR_PATH = Object.freeze({
+  ACTION: '/payload/action',
   PARAMETERS: '/parameters',
   PAYLOAD: '/payload',
   STATEMENT: '/statement',
@@ -44,12 +45,104 @@ const SERVICE_LIFECYCLE_SQL_MESSAGE = Object.freeze({
     'service lifecycle SQL requires exactly one JSON string parameter',
   PAYLOAD_INVALID: 'service lifecycle payload must be a JSON object',
   PAYLOAD_TOO_LARGE: 'service lifecycle payload exceeds its size bound',
+  PUBLISH_ACTION_INVALID:
+    'PUBLISH SERVICE ARTIFACT requires action in begin, chunk, seal, check, or reclaim',
+  PUBLISH_FIELD_UNSUPPORTED:
+    'single-blob bytes and inline chunks fields are unsupported; use bounded chunked begin/chunk/seal actions',
   SHOW_ALL_PARAMETERS_FORBIDDEN: 'SHOW SERVICES does not accept parameters',
 });
 
 const SERVICE_LIFECYCLE_SQL_LITERAL = Object.freeze({
   ERROR_NAME: 'ServiceLifecycleSqlError',
+  STRING_TYPE: 'string',
   UTF8: 'utf8',
+});
+
+const PUBLISH_ARTIFACT_ACTION = Object.freeze({
+  BEGIN: 'begin',
+  CHECK: 'check',
+  CHUNK: 'chunk',
+  RECLAIM: 'reclaim',
+  SEAL: 'seal',
+});
+
+const DISALLOWED_PUBLISH_FIELDS = Object.freeze([
+  'bytes',
+  'chunks',
+]);
+
+const PUBLISH_ACTION_ALLOWED_FIELDS = Object.freeze({
+  [PUBLISH_ARTIFACT_ACTION.BEGIN]: Object.freeze([
+    'action',
+    'artifact_digest',
+    'chunk_count',
+    'descriptor',
+    'manifest',
+    'media_type',
+    'payload_digest',
+    'total_size',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.CHECK]: Object.freeze([
+    'action',
+    'artifact_digest',
+    'manifest',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.CHUNK]: Object.freeze([
+    'action',
+    'artifact_digest',
+    'chunk_bytes',
+    'chunk_digest',
+    'chunk_number',
+    'chunk_size',
+    'payload_digest',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.RECLAIM]: Object.freeze([
+    'action',
+    'max_reclaim_count',
+    'min_age_ms',
+    'payload_digest',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.SEAL]: Object.freeze([
+    'action',
+    'artifact_digest',
+    'chunk_count',
+    'manifest',
+    'media_type',
+    'payload_digest',
+    'total_size',
+  ]),
+});
+
+const PUBLISH_ACTION_REQUIRED_FIELDS = Object.freeze({
+  [PUBLISH_ARTIFACT_ACTION.BEGIN]: Object.freeze([
+    'action',
+    'artifact_digest',
+    'chunk_count',
+    'media_type',
+    'payload_digest',
+    'total_size',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.CHECK]: Object.freeze([
+    'action',
+    'artifact_digest',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.CHUNK]: Object.freeze([
+    'action',
+    'artifact_digest',
+    'chunk_bytes',
+    'chunk_digest',
+    'chunk_number',
+    'chunk_size',
+    'payload_digest',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.RECLAIM]: Object.freeze([
+    'action',
+  ]),
+  [PUBLISH_ARTIFACT_ACTION.SEAL]: Object.freeze([
+    'action',
+    'artifact_digest',
+    'payload_digest',
+  ]),
 });
 
 const MUTATION_PAYLOAD_FIELDS = Object.freeze({
@@ -70,11 +163,6 @@ const MUTATION_PAYLOAD_FIELDS = Object.freeze({
   ]),
   [SERVICE_LIFECYCLE_SQL_COMMAND.INSTALL]: Object.freeze([
     'artifact_source', 'config', 'idempotency_key', 'manifest',
-  ]),
-  [SERVICE_LIFECYCLE_SQL_COMMAND.PUBLISH_ARTIFACT]: Object.freeze([
-    'action', 'artifact_digest', 'bytes', 'chunk_bytes', 'chunk_count',
-    'chunk_digest', 'chunk_number', 'chunks', 'descriptor', 'manifest',
-    'media_type', 'payload_digest', 'total_size',
   ]),
   [SERVICE_LIFECYCLE_SQL_COMMAND.UPGRADE]: Object.freeze([
     'artifact_source', 'config', 'idempotency_key', 'manifest',
@@ -100,9 +188,6 @@ const REQUIRED_PAYLOAD_FIELDS = Object.freeze({
   [SERVICE_LIFECYCLE_SQL_COMMAND.INSTALL]: Object.freeze([
     'idempotency_key', 'manifest',
   ]),
-  [SERVICE_LIFECYCLE_SQL_COMMAND.PUBLISH_ARTIFACT]: Object.freeze([
-    'artifact_digest',
-  ]),
   [SERVICE_LIFECYCLE_SQL_COMMAND.UPGRADE]: Object.freeze([
     'idempotency_key', 'manifest',
   ]),
@@ -114,7 +199,7 @@ const REQUIRED_PAYLOAD_FIELDS = Object.freeze({
   ]),
 });
 
-const MAX_LIFECYCLE_PAYLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_LIFECYCLE_PAYLOAD_BYTES = 2 * 1024 * 1024;
 
 const COMMAND_PREFIX = Object.freeze([
   Object.freeze({
@@ -255,18 +340,7 @@ function parsePayloadParameter(parameters) {
   return payload;
 }
 
-function validatePayloadShape(command, payload) {
-  if ((command === SERVICE_LIFECYCLE_SQL_COMMAND.INSTALL ||
-       command === SERVICE_LIFECYCLE_SQL_COMMAND.UPGRADE) &&
-      payload.artifact_source !== undefined) {
-    sqlFailure(
-      SERVICE_LIFECYCLE_SQL_ERROR_CODE.ARTIFACT_SOURCE_RETIRED,
-      `${SERVICE_LIFECYCLE_SQL_ERROR_PATH.PAYLOAD}/artifact_source`,
-      SERVICE_LIFECYCLE_SQL_MESSAGE.ARTIFACT_SOURCE_RETIRED,
-    );
-  }
-  const allowed = MUTATION_PAYLOAD_FIELDS[command];
-  const required = REQUIRED_PAYLOAD_FIELDS[command];
+function validateAllowedAndRequiredFields(payload, allowed, required) {
   for (const field of Object.keys(payload)) {
     if (!allowed.includes(field)) {
       sqlFailure(
@@ -285,6 +359,52 @@ function validatePayloadShape(command, payload) {
       );
     }
   }
+}
+
+function validatePublishArtifactPayload(payload) {
+  for (const disallowedField of DISALLOWED_PUBLISH_FIELDS) {
+    if (Object.hasOwn(payload, disallowedField)) {
+      sqlFailure(
+        SERVICE_LIFECYCLE_SQL_ERROR_CODE.INVALID_PAYLOAD,
+        `${SERVICE_LIFECYCLE_SQL_ERROR_PATH.PAYLOAD}/${disallowedField}`,
+        SERVICE_LIFECYCLE_SQL_MESSAGE.PUBLISH_FIELD_UNSUPPORTED,
+      );
+    }
+  }
+  if (typeof payload.action !== SERVICE_LIFECYCLE_SQL_LITERAL.STRING_TYPE ||
+      !Object.hasOwn(PUBLISH_ACTION_ALLOWED_FIELDS, payload.action)) {
+    sqlFailure(
+      SERVICE_LIFECYCLE_SQL_ERROR_CODE.INVALID_PAYLOAD,
+      SERVICE_LIFECYCLE_SQL_ERROR_PATH.ACTION,
+      SERVICE_LIFECYCLE_SQL_MESSAGE.PUBLISH_ACTION_INVALID,
+    );
+  }
+  validateAllowedAndRequiredFields(
+    payload,
+    PUBLISH_ACTION_ALLOWED_FIELDS[payload.action],
+    PUBLISH_ACTION_REQUIRED_FIELDS[payload.action],
+  );
+}
+
+function validatePayloadShape(command, payload) {
+  if ((command === SERVICE_LIFECYCLE_SQL_COMMAND.INSTALL ||
+       command === SERVICE_LIFECYCLE_SQL_COMMAND.UPGRADE) &&
+      payload.artifact_source !== undefined) {
+    sqlFailure(
+      SERVICE_LIFECYCLE_SQL_ERROR_CODE.ARTIFACT_SOURCE_RETIRED,
+      `${SERVICE_LIFECYCLE_SQL_ERROR_PATH.PAYLOAD}/artifact_source`,
+      SERVICE_LIFECYCLE_SQL_MESSAGE.ARTIFACT_SOURCE_RETIRED,
+    );
+  }
+  if (command === SERVICE_LIFECYCLE_SQL_COMMAND.PUBLISH_ARTIFACT) {
+    validatePublishArtifactPayload(payload);
+    return;
+  }
+  validateAllowedAndRequiredFields(
+    payload,
+    MUTATION_PAYLOAD_FIELDS[command],
+    REQUIRED_PAYLOAD_FIELDS[command],
+  );
 }
 
 function validateServiceLifecycleSqlGrammar(statement) {
@@ -325,6 +445,8 @@ function parseServiceLifecycleSql(statement, parameters = []) {
 }
 
 export {
+  MAX_LIFECYCLE_PAYLOAD_BYTES,
+  PUBLISH_ARTIFACT_ACTION,
   SERVICE_LIFECYCLE_SQL_CLASSIFICATION,
   SERVICE_LIFECYCLE_EXECUTION_DISPOSITION,
   SERVICE_LIFECYCLE_SQL_COMMAND,

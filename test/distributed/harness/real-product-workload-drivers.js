@@ -50,6 +50,7 @@ const DRIVER_SOURCES = Object.freeze([
   './scenario-b-dynamic-investigation-oracle.js',
   '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js',
   '../../../examples/scenario-b-risk-decision/scenario-b-service-deployment.js',
+  '../../../src/service/artifact-payload-publish-client.js',
   '../../../examples/scenario-b-risk-decision/scenario-b-service-placement.js',
   '../../../examples/scenario-b-risk-decision/scenario-b-service-ingress.js',
   '../../../examples/scenario-b-risk-decision/lagrange.service.js',

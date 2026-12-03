@@ -1,0 +1,447 @@
+/**
+ * Constants, typed errors, and pure validation/encoding helpers for the
+ * cluster-owned artifact payload store (src/service/artifact-payload-store.js).
+ */
+
+import {createHash} from 'node:crypto';
+
+const ARTIFACT_PAYLOAD_KIB = 1024;
+const ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES =
+  ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
+const ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES =
+  256 * ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
+const ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOADS = 32;
+const ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOAD_BYTES =
+  512 * ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
+const ARTIFACT_PAYLOAD_DEFAULT_RECLAIM_MAX_COUNT = 32;
+const ARTIFACT_PAYLOAD_MAX_RECLAIM_LIMIT = 256;
+const ARTIFACT_PAYLOAD_DEFAULT_RECLAIM_MIN_AGE_MS = 15 * 60 * 1000;
+
+const ARTIFACT_PAYLOAD_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
+const CANONICAL_BASE64_PATTERN =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const ARTIFACT_PAYLOAD_HASH_ALGORITHM = 'sha256';
+const ARTIFACT_PAYLOAD_DIGEST_PREFIX = 'sha256:';
+const ARTIFACT_PAYLOAD_HEX_ENCODING = 'hex';
+const ARTIFACT_PAYLOAD_BASE64_ENCODING = 'base64';
+const ARTIFACT_PAYLOAD_SQL_QUOTE_ESCAPE = '\'\'';
+const ARTIFACT_PAYLOAD_STORE_ERROR_NAME = 'ArtifactPayloadStoreError';
+const TYPE_NUMBER = 'number';
+const TYPE_STRING = 'string';
+
+const ARTIFACT_PAYLOAD_ERROR_CODE = Object.freeze({
+  CHUNK_DIGEST_MISMATCH: 'artifact_payload_chunk_digest_mismatch',
+  CHUNK_MISSING: 'artifact_payload_chunk_missing',
+  CHUNK_SIZE_MISMATCH: 'artifact_payload_chunk_size_mismatch',
+  CONFLICTING_PAYLOAD: 'artifact_payload_conflicting_payload',
+  DIGEST_FORMAT_INVALID: 'artifact_payload_digest_format_invalid',
+  INVALID_ARGUMENT: 'artifact_payload_invalid_argument',
+  PAYLOAD_DIGEST_MISMATCH: 'artifact_payload_digest_mismatch',
+  PAYLOAD_MISSING: 'artifact_payload_missing',
+  PAYLOAD_OVERSIZED: 'artifact_payload_oversized',
+  PAYLOAD_SIZE_MISMATCH: 'artifact_payload_size_mismatch',
+  PAYLOAD_UNSEALED: 'artifact_payload_unsealed',
+  PENDING_UPLOAD_LIMIT_EXCEEDED:
+    'artifact_payload_pending_upload_limit_exceeded',
+  QUERY_FAILED: 'artifact_payload_query_failed',
+  SEAL_FAILED: 'artifact_payload_seal_failed',
+});
+
+const ARTIFACT_PAYLOAD_MESSAGE = Object.freeze({
+  BYTES_REQUIRED:
+    'putPayload requires non-empty bytes as a Buffer or Uint8Array',
+  CHUNK_BASE64_INVALID:
+    'chunk_bytes must be a non-empty canonical base64 string',
+  CHUNK_CONFLICT:
+    'an existing chunk row conflicts with the payload chunk layout',
+  CHUNK_COUNT_INVALID:
+    'chunk_count must match the deterministic chunk layout for total_size',
+  CHUNK_DIGEST_MISMATCH:
+    'a chunk fails digest verification over its decoded bytes',
+  CHUNK_MISSING: 'a payload chunk row is missing',
+  CHUNK_NUMBER_INVALID:
+    'chunk_number must be an integer within [0, chunk_count)',
+  CHUNK_SIZE_INVALID: 'chunk_size must be a positive safe integer',
+  CHUNK_SIZE_MISMATCH:
+    'a chunk decoded size differs from its expected chunk size',
+  CONSTRUCTOR_REQUIRES:
+    'createArtifactPayloadStore requires an executeInternal function',
+  DIGEST_FORMAT_INVALID:
+    'digest must use the sha256:<64 lowercase hex> format',
+  INPUT_DIGEST_MISMATCH:
+    'the provided bytes do not hash to the claimed payload digest',
+  MEDIA_TYPE_REQUIRED: 'artifact payload requires a non-empty media type',
+  PAYLOAD_CONFLICT:
+    'an existing payload row conflicts with the requested identity',
+  PAYLOAD_DIGEST_MISMATCH:
+    'the reassembled payload fails digest verification',
+  PAYLOAD_MISSING: 'no payload row exists for the requested digest',
+  PAYLOAD_OVERSIZED: 'the payload exceeds the configured byte bound',
+  PAYLOAD_ROW_UNREADABLE:
+    'the payload row is unreadable after a verified write',
+  PAYLOAD_SIZE_MISMATCH:
+    'the stored payload size differs from the sealed metadata',
+  PAYLOAD_UNSEALED: 'the payload row exists but is not SEALED',
+  PENDING_UPLOAD_LIMIT_EXCEEDED:
+    'pending unsealed uploads exceed the configured bound',
+  QUERY_FAILED: 'artifact payload store query failed',
+  RECLAIM_LIMIT_INVALID:
+    'maxReclaimCount must be a bounded positive safe integer',
+  RECLAIM_MIN_AGE_INVALID:
+    'minAgeMs must be a non-negative safe integer',
+  SEALED_LOG: 'artifact payload sealed',
+  SEAL_UNVERIFIED:
+    'the payload row did not verify as SEALED after the guarded seal',
+  TOTAL_SIZE_INVALID: 'total_size must be a positive safe integer',
+});
+
+class ArtifactPayloadStoreError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.name = ARTIFACT_PAYLOAD_STORE_ERROR_NAME;
+    this.code = code;
+    this.details = Object.freeze({...details});
+  }
+}
+
+function failTyped(code, message, details) {
+  throw new ArtifactPayloadStoreError(code, message, details);
+}
+
+function sqlLiteral(value) {
+  return typeof value === TYPE_NUMBER && Number.isFinite(value) ?
+    String(value) :
+    `'${String(value).replace(/'/gu, ARTIFACT_PAYLOAD_SQL_QUOTE_ESCAPE)}'`;
+}
+
+function sha256DigestOf(bytes) {
+  return ARTIFACT_PAYLOAD_DIGEST_PREFIX +
+    createHash(ARTIFACT_PAYLOAD_HASH_ALGORITHM)
+      .update(bytes)
+      .digest(ARTIFACT_PAYLOAD_HEX_ENCODING);
+}
+
+function isDigestString(value) {
+  return typeof value === TYPE_STRING &&
+    ARTIFACT_PAYLOAD_DIGEST_PATTERN.test(value);
+}
+
+function toPayloadBuffer(bytes) {
+  if (Buffer.isBuffer(bytes)) {
+    return bytes;
+  }
+  if (bytes instanceof Uint8Array) {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+  return null;
+}
+
+function buildChunkLayout(buffer, chunkSizeBytes) {
+  const chunkCount = Math.ceil(buffer.length / chunkSizeBytes);
+  const chunks = [];
+  for (let index = 0; index < chunkCount; index += 1) {
+    const chunkBytes = buffer.subarray(
+      index * chunkSizeBytes,
+      Math.min((index + 1) * chunkSizeBytes, buffer.length),
+    );
+    chunks.push({
+      chunkBytes,
+      chunkDigest: sha256DigestOf(chunkBytes),
+      chunkNumber: index,
+      chunkSize: chunkBytes.length,
+    });
+  }
+  return chunks;
+}
+
+function expectedChunkSize(totalSize, chunkCount, chunkSizeBytes, chunkNumber) {
+  return chunkNumber < chunkCount - 1 ?
+    chunkSizeBytes :
+    totalSize - (chunkNumber * chunkSizeBytes);
+}
+
+function decodeCanonicalBase64(chunkBytes, chunkSize, chunkNumber, payloadDigest) {
+  if (typeof chunkBytes !== TYPE_STRING ||
+      chunkBytes.length === 0 ||
+      !CANONICAL_BASE64_PATTERN.test(chunkBytes)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_BASE64_INVALID,
+      {chunkNumber, payloadDigest},
+    );
+  }
+  const decoded = Buffer.from(chunkBytes, ARTIFACT_PAYLOAD_BASE64_ENCODING);
+  if (decoded.toString(ARTIFACT_PAYLOAD_BASE64_ENCODING) !== chunkBytes) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_BASE64_INVALID,
+      {chunkNumber, payloadDigest},
+    );
+  }
+  if (decoded.length !== chunkSize) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_SIZE_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_SIZE_MISMATCH,
+      {
+        actualSize: decoded.length,
+        chunkNumber,
+        expectedSize: chunkSize,
+        payloadDigest,
+      },
+    );
+  }
+  return decoded;
+}
+
+function payloadIdentityConflicts(row, identity) {
+  return row.artifact_digest !== identity.artifactDigest ||
+    row.media_type !== identity.mediaType ||
+    Number(row.total_size) !== identity.totalSize ||
+    Number(row.chunk_count) !== identity.chunkCount;
+}
+
+function projectPayloadRow(row) {
+  return Object.freeze({
+    artifactDigest: row.artifact_digest,
+    chunkCount: Number(row.chunk_count),
+    createdAt: Number(row.created_at),
+    mediaType: row.media_type,
+    payloadDigest: row.payload_digest,
+    sealedAt: Number(row.sealed_at),
+    state: row.state,
+    totalSize: Number(row.total_size),
+  });
+}
+
+function newestSealedFirst(left, right) {
+  return (Number(right.sealed_at) - Number(left.sealed_at)) ||
+    (Number(right.created_at) - Number(left.created_at)) ||
+    (left.payload_digest < right.payload_digest ? 1 : -1);
+}
+
+function oldestUploadingFirst(left, right) {
+  return (Number(left.created_at) - Number(right.created_at)) ||
+    (left.payload_digest < right.payload_digest ? -1 : 1);
+}
+
+function requirePositiveInt(value, message) {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    failTyped(ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT, message);
+  }
+  return value;
+}
+
+function requireMediaType(mediaType) {
+  if (typeof mediaType !== TYPE_STRING || mediaType.length === 0) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.MEDIA_TYPE_REQUIRED,
+    );
+  }
+  return mediaType;
+}
+
+function validateBeginRequest(request, chunkSizeBytes, maxPayloadBytes) {
+  if (!isDigestString(request.payloadDigest) ||
+      !isDigestString(request.artifactDigest)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.DIGEST_FORMAT_INVALID,
+      ARTIFACT_PAYLOAD_MESSAGE.DIGEST_FORMAT_INVALID,
+    );
+  }
+  const mediaType = requireMediaType(request.mediaType);
+  const totalSize = requirePositiveInt(
+    request.totalSize,
+    ARTIFACT_PAYLOAD_MESSAGE.TOTAL_SIZE_INVALID,
+  );
+  if (totalSize > maxPayloadBytes) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_OVERSIZED,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_OVERSIZED,
+      {maxPayloadBytes, totalSize},
+    );
+  }
+  const expectedCount = Math.ceil(totalSize / chunkSizeBytes);
+  if (!Number.isSafeInteger(request.chunkCount) ||
+      request.chunkCount !== expectedCount) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_COUNT_INVALID,
+      {chunkCount: request.chunkCount, expectedChunkCount: expectedCount},
+    );
+  }
+  return {
+    artifactDigest: request.artifactDigest,
+    chunkCount: request.chunkCount,
+    mediaType,
+    payloadDigest: request.payloadDigest,
+    totalSize,
+  };
+}
+
+function validateStagedChunkRequest(request) {
+  if (!isDigestString(request.payloadDigest) ||
+      !isDigestString(request.artifactDigest) ||
+      !isDigestString(request.chunkDigest)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.DIGEST_FORMAT_INVALID,
+      ARTIFACT_PAYLOAD_MESSAGE.DIGEST_FORMAT_INVALID,
+    );
+  }
+  if (!Number.isSafeInteger(request.chunkNumber) || request.chunkNumber < 0) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_NUMBER_INVALID,
+      {chunkNumber: request.chunkNumber, payloadDigest: request.payloadDigest},
+    );
+  }
+  const chunkSize = requirePositiveInt(
+    request.chunkSize,
+    ARTIFACT_PAYLOAD_MESSAGE.CHUNK_SIZE_INVALID,
+  );
+  const decoded = decodeCanonicalBase64(
+    request.chunkBytes,
+    chunkSize,
+    request.chunkNumber,
+    request.payloadDigest,
+  );
+  if (sha256DigestOf(decoded) !== request.chunkDigest) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_DIGEST_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_DIGEST_MISMATCH,
+      {chunkNumber: request.chunkNumber, payloadDigest: request.payloadDigest},
+    );
+  }
+  return {
+    artifactDigest: request.artifactDigest,
+    chunkBase64: request.chunkBytes,
+    chunkBytes: decoded,
+    chunkDigest: request.chunkDigest,
+    chunkNumber: request.chunkNumber,
+    chunkSize,
+    payloadDigest: request.payloadDigest,
+  };
+}
+
+function validateSealRequest(request) {
+  if (!isDigestString(request.payloadDigest) ||
+      !isDigestString(request.artifactDigest)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.DIGEST_FORMAT_INVALID,
+      ARTIFACT_PAYLOAD_MESSAGE.DIGEST_FORMAT_INVALID,
+    );
+  }
+  const totalSize = request.totalSize === undefined ?
+    undefined :
+    requirePositiveInt(
+      request.totalSize,
+      ARTIFACT_PAYLOAD_MESSAGE.TOTAL_SIZE_INVALID,
+    );
+  const chunkCount = request.chunkCount === undefined ?
+    undefined :
+    requirePositiveInt(
+      request.chunkCount,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_COUNT_INVALID,
+    );
+  const mediaType = request.mediaType === undefined ?
+    undefined :
+    requireMediaType(request.mediaType);
+  return {
+    artifactDigest: request.artifactDigest,
+    chunkCount,
+    mediaType,
+    payloadDigest: request.payloadDigest,
+    totalSize,
+  };
+}
+
+function validateReclaimRequest(request = {}) {
+  const payloadDigest = request.payloadDigest;
+  if (payloadDigest !== undefined && !isDigestString(payloadDigest)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.DIGEST_FORMAT_INVALID,
+      ARTIFACT_PAYLOAD_MESSAGE.DIGEST_FORMAT_INVALID,
+    );
+  }
+  const minAgeMs = request.minAgeMs === undefined ?
+    ARTIFACT_PAYLOAD_DEFAULT_RECLAIM_MIN_AGE_MS :
+    request.minAgeMs;
+  if (!Number.isSafeInteger(minAgeMs) || minAgeMs < 0) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.RECLAIM_MIN_AGE_INVALID,
+    );
+  }
+  const maxReclaimCount = request.maxReclaimCount === undefined ?
+    ARTIFACT_PAYLOAD_DEFAULT_RECLAIM_MAX_COUNT :
+    request.maxReclaimCount;
+  if (!Number.isSafeInteger(maxReclaimCount) ||
+      maxReclaimCount < 1 ||
+      maxReclaimCount > ARTIFACT_PAYLOAD_MAX_RECLAIM_LIMIT) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.RECLAIM_LIMIT_INVALID,
+    );
+  }
+  return {maxReclaimCount, minAgeMs, payloadDigest};
+}
+
+function validatePutRequest(request, maxPayloadBytes) {
+  if (!isDigestString(request.payloadDigest) ||
+      !isDigestString(request.artifactDigest)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.DIGEST_FORMAT_INVALID,
+      ARTIFACT_PAYLOAD_MESSAGE.DIGEST_FORMAT_INVALID,
+    );
+  }
+  requireMediaType(request.mediaType);
+  const buffer = toPayloadBuffer(request.bytes);
+  if (!buffer || buffer.length === 0) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.BYTES_REQUIRED,
+    );
+  }
+  const computedDigest = sha256DigestOf(buffer);
+  if (computedDigest !== request.payloadDigest) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_DIGEST_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.INPUT_DIGEST_MISMATCH,
+      {computedDigest, payloadDigest: request.payloadDigest},
+    );
+  }
+  if (buffer.length > maxPayloadBytes) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_OVERSIZED,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_OVERSIZED,
+      {maxPayloadBytes, totalSize: buffer.length},
+    );
+  }
+  return buffer;
+}
+
+export {
+  ARTIFACT_PAYLOAD_BASE64_ENCODING,
+  ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
+  ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES,
+  ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOADS,
+  ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOAD_BYTES,
+  ARTIFACT_PAYLOAD_ERROR_CODE,
+  ARTIFACT_PAYLOAD_MESSAGE,
+  ArtifactPayloadStoreError,
+  buildChunkLayout,
+  expectedChunkSize,
+  failTyped,
+  isDigestString,
+  newestSealedFirst,
+  oldestUploadingFirst,
+  payloadIdentityConflicts,
+  projectPayloadRow,
+  sha256DigestOf,
+  sqlLiteral,
+  validateBeginRequest,
+  validatePutRequest,
+  validateReclaimRequest,
+  validateSealRequest,
+  validateStagedChunkRequest,
+};

@@ -261,6 +261,7 @@ describe('service inspect achieved readiness end-to-end on real production node'
         projectDirectory: projectDir,
       });
       assert.equal(receipt.service, SERVICE_NAME);
+      assert.equal(receipt.tenantId, EXAMPLE_NODE.DATABASE);
       await mkdir(path.join(deployDir, '.lagrange'), {recursive: true});
       await copyFile(
         path.join(projectDir, '.lagrange', 'publish-receipt.json'),
@@ -286,6 +287,7 @@ describe('service inspect achieved readiness end-to-end on real production node'
         installed.rows[0].rollout_state,
         SERVICE_INSTALL_ROLLOUT_STATE.RECORDED_NOT_RUNNING,
       );
+      assert.equal(receipt.packageId, installed.rows[0].package_id);
 
       // Force a reconciler pass and confirm wasm_component without bindings stays
       // recorded_not_running with NO activation_unsupported failure and ready === false

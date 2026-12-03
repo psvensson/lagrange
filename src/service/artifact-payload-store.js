@@ -1,8 +1,8 @@
 /**
  * Cluster-owned artifact payload store (brief
  * docs/development/cluster-owned-artifacts-parallel-dispatch-brief.md §1):
- * the sole chunked write / seal / verified-read owner for the internal
- * `artifact_payloads` + `artifact_payload_chunks` system tables.
+ * the sole chunked write / seal / verified-read / reclaim owner for the
+ * internal `artifact_payloads` + `artifact_payload_chunks` system tables.
  *
  * All persistence goes through the injected `executeInternal(sql, params)`
  * executor on the NORMAL replicated write path — no filesystem, no CDC or
@@ -11,94 +11,44 @@
  * SQL parameters do not survive replication; every digest is computed
  * over the DECODED bytes.
  *
- * Write discipline (mirrors call-activation-lease-owner and the reduce
- * coordinator): a duplicate-key INSERT on a replicated table surfaces as
+ * Write discipline: a duplicate-key INSERT on a replicated table surfaces as
  * an opaque participant failure, never a clean constraint error, so no
  * caught INSERT error is ever trusted to mean "already exists" — the row
  * is re-read and compared instead. Sealing is a guarded single-row UPDATE
  * (state UPLOADING -> SEALED) verified by re-read, so byte-identical
  * retries converge to SEALED from any interruption point while a
- * conflicting retry (same digest, different identity or chunk layout)
- * fails closed with a typed error.
+ * conflicting retry fails closed with a typed error.
  */
-
-import {createHash} from 'node:crypto';
 
 import {SYSTEM_TABLE_NAME} from
   '../bootstrap/system-table-schemas-constants.js';
 import {ARTIFACT_PAYLOAD_STATE} from
   '../bootstrap/system-table-artifact-schema-definitions.js';
-
-// One fixed chunking policy constant (brief §1 "Chunk Payloads"): 1 MiB,
-// matching the Raft snapshot bulk-transfer chunk geometry
-// (src/raft/snapshot-transfer-constants.js).
-const ARTIFACT_PAYLOAD_KIB = 1024;
-const ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES =
-  ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
-// Default payload bound, matching DEFAULT_MAX_COMPONENT_BYTES in
-// src/service/installable-service-artifact-resolver.js (256 MiB).
-const ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES =
-  256 * ARTIFACT_PAYLOAD_KIB * ARTIFACT_PAYLOAD_KIB;
-
-// Digest grammar shared with the installable-service artifact resolver:
-// `sha256:<64 lowercase hex>`, computed over the raw payload bytes.
-const ARTIFACT_PAYLOAD_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
-const ARTIFACT_PAYLOAD_HASH_ALGORITHM = 'sha256';
-const ARTIFACT_PAYLOAD_DIGEST_PREFIX = 'sha256:';
-const ARTIFACT_PAYLOAD_HEX_ENCODING = 'hex';
-const ARTIFACT_PAYLOAD_BASE64_ENCODING = 'base64';
-
-const ARTIFACT_PAYLOAD_STORE_ERROR_NAME = 'ArtifactPayloadStoreError';
-
-const ARTIFACT_PAYLOAD_ERROR_CODE = Object.freeze({
-  CHUNK_DIGEST_MISMATCH: 'artifact_payload_chunk_digest_mismatch',
-  CHUNK_MISSING: 'artifact_payload_chunk_missing',
-  CHUNK_SIZE_MISMATCH: 'artifact_payload_chunk_size_mismatch',
-  CONFLICTING_PAYLOAD: 'artifact_payload_conflicting_payload',
-  DIGEST_FORMAT_INVALID: 'artifact_payload_digest_format_invalid',
-  INVALID_ARGUMENT: 'artifact_payload_invalid_argument',
-  PAYLOAD_DIGEST_MISMATCH: 'artifact_payload_digest_mismatch',
-  PAYLOAD_MISSING: 'artifact_payload_missing',
-  PAYLOAD_OVERSIZED: 'artifact_payload_oversized',
-  PAYLOAD_SIZE_MISMATCH: 'artifact_payload_size_mismatch',
-  PAYLOAD_UNSEALED: 'artifact_payload_unsealed',
-  QUERY_FAILED: 'artifact_payload_query_failed',
-  SEAL_FAILED: 'artifact_payload_seal_failed',
-});
-
-const ARTIFACT_PAYLOAD_MESSAGE = Object.freeze({
-  BYTES_REQUIRED:
-    'putPayload requires bytes as a Buffer or Uint8Array',
-  CHUNK_CONFLICT:
-    'an existing chunk row conflicts with the payload chunk layout',
-  CHUNK_DIGEST_MISMATCH:
-    'a stored chunk fails digest verification over its decoded bytes',
-  CHUNK_MISSING: 'a payload chunk row is missing',
-  CHUNK_SIZE_MISMATCH:
-    'a stored chunk decoded size differs from its recorded chunk size',
-  CONSTRUCTOR_REQUIRES:
-    'createArtifactPayloadStore requires an executeInternal function',
-  DIGEST_FORMAT_INVALID:
-    'digest must use the sha256:<64 lowercase hex> format',
-  INPUT_DIGEST_MISMATCH:
-    'the provided bytes do not hash to the claimed payload digest',
-  MEDIA_TYPE_REQUIRED: 'putPayload requires a non-empty media type',
-  PAYLOAD_CONFLICT:
-    'an existing payload row conflicts with the requested identity',
-  PAYLOAD_DIGEST_MISMATCH:
-    'the reassembled payload fails digest verification',
-  PAYLOAD_MISSING: 'no payload row exists for the requested digest',
-  PAYLOAD_OVERSIZED: 'the payload exceeds the configured byte bound',
-  PAYLOAD_ROW_UNREADABLE:
-    'the payload row is unreadable after a verified write',
-  PAYLOAD_SIZE_MISMATCH:
-    'the stored payload size differs from the sealed metadata',
-  PAYLOAD_UNSEALED: 'the payload row exists but is not SEALED',
-  QUERY_FAILED: 'artifact payload store query failed',
-  SEALED_LOG: 'artifact payload sealed',
-  SEAL_UNVERIFIED:
-    'the payload row did not verify as SEALED after the guarded seal',
-});
+import {
+  ARTIFACT_PAYLOAD_BASE64_ENCODING,
+  ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
+  ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES,
+  ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOADS,
+  ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOAD_BYTES,
+  ARTIFACT_PAYLOAD_ERROR_CODE,
+  ARTIFACT_PAYLOAD_MESSAGE,
+  ArtifactPayloadStoreError,
+  buildChunkLayout,
+  expectedChunkSize,
+  failTyped,
+  isDigestString,
+  newestSealedFirst,
+  oldestUploadingFirst,
+  payloadIdentityConflicts,
+  projectPayloadRow,
+  sha256DigestOf,
+  sqlLiteral,
+  validateBeginRequest,
+  validatePutRequest,
+  validateReclaimRequest,
+  validateSealRequest,
+  validateStagedChunkRequest,
+} from './artifact-payload-store-contract.js';
 
 const PAYLOAD_TABLE = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOADS;
 const CHUNK_TABLE = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS;
@@ -115,12 +65,17 @@ const SELECT_PAYLOAD_SQL =
 const SELECT_PAYLOADS_BY_ARTIFACT_SQL =
   `SELECT ${PAYLOAD_COLUMN_LIST} FROM ${PAYLOAD_TABLE} ` +
   'WHERE artifact_digest = $1';
+const SELECT_UPLOADING_PAYLOADS_SQL =
+  `SELECT ${PAYLOAD_COLUMN_LIST} FROM ${PAYLOAD_TABLE} ` +
+  'WHERE state = $1';
 const INSERT_PAYLOAD_SQL =
   `INSERT INTO ${PAYLOAD_TABLE} (${PAYLOAD_COLUMN_LIST}) ` +
   'VALUES ($1, $2, $3, $4, $5, $6, $7, $8)';
 const SEAL_PAYLOAD_SQL =
   `UPDATE ${PAYLOAD_TABLE} SET state = $1, sealed_at = $2 ` +
   'WHERE payload_digest = $3 AND state = $4';
+const DELETE_UPLOADING_PAYLOAD_SQL =
+  `DELETE FROM ${PAYLOAD_TABLE} WHERE payload_digest = $1 AND state = $2`;
 const SELECT_CHUNK_SQL =
   `SELECT ${CHUNK_COLUMN_LIST} FROM ${CHUNK_TABLE} ` +
   'WHERE payload_digest = $1 AND chunk_number = $2';
@@ -130,8 +85,7 @@ const SELECT_CHUNK_SQL =
 // authoritative view, which merges rows keyed by that single field - and
 // that would collapse every chunk row into one per payload. Omitting the
 // key (the caller already holds it) keeps this read on the normal
-// partition read path that returns every row. The reduce coordinator's
-// slot read omits invocation_id for the same reason.
+// partition read path that returns every row.
 const SELECT_CHUNKS_SQL =
   'SELECT chunk_number, chunk_digest, chunk_size, chunk_bytes_base64 ' +
   `FROM ${CHUNK_TABLE} ` +
@@ -139,135 +93,174 @@ const SELECT_CHUNKS_SQL =
 const INSERT_CHUNK_SQL =
   `INSERT INTO ${CHUNK_TABLE} (${CHUNK_COLUMN_LIST}) ` +
   'VALUES ($1, $2, $3, $4, $5)';
+const DELETE_PAYLOAD_CHUNKS_SQL =
+  `DELETE FROM ${CHUNK_TABLE} WHERE payload_digest = $1`;
 
-/**
- * Typed error surface of the artifact payload store. `code` is always a
- * value of ARTIFACT_PAYLOAD_ERROR_CODE; `details` carries the failing
- * identity (payload digest, chunk number) for corruption diagnosis.
- */
-class ArtifactPayloadStoreError extends Error {
-  constructor(code, message, details = {}) {
-    super(message);
-    this.name = ARTIFACT_PAYLOAD_STORE_ERROR_NAME;
-    this.code = code;
-    this.details = Object.freeze({...details});
-  }
-}
-
-function failTyped(code, message, details) {
-  throw new ArtifactPayloadStoreError(code, message, details);
-}
-
-const ARTIFACT_PAYLOAD_SQL_QUOTE_ESCAPE = '\'\'';
-
-function sqlLiteral(value) {
-  return typeof value === 'number' && Number.isFinite(value) ?
-    String(value) :
-    `'${String(value).replace(/'/g, ARTIFACT_PAYLOAD_SQL_QUOTE_ESCAPE)}'`;
-}
-
-function sha256DigestOf(bytes) {
-  return ARTIFACT_PAYLOAD_DIGEST_PREFIX +
-    createHash(ARTIFACT_PAYLOAD_HASH_ALGORITHM)
-      .update(bytes)
-      .digest(ARTIFACT_PAYLOAD_HEX_ENCODING);
-}
-
-function isDigestString(value) {
-  return typeof value === 'string' &&
-    ARTIFACT_PAYLOAD_DIGEST_PATTERN.test(value);
-}
-
-function toPayloadBuffer(bytes) {
-  if (Buffer.isBuffer(bytes)) {
-    return bytes;
-  }
-  if (bytes instanceof Uint8Array) {
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  }
-  return null;
-}
+const TYPE_FUNCTION = 'function';
 
 function resultRows(result) {
   return result?.results || result?.rows || [];
 }
 
-// Deterministic bounded chunk layout: zero-based chunk numbers, each
-// chunk digest computed over exactly its raw byte slice.
-function buildChunkLayout(buffer, chunkSizeBytes) {
-  const chunkCount = Math.ceil(buffer.length / chunkSizeBytes);
-  const chunks = [];
-  for (let index = 0; index < chunkCount; index += 1) {
-    const chunkBytes = buffer.subarray(
-      index * chunkSizeBytes,
-      Math.min((index + 1) * chunkSizeBytes, buffer.length),
-    );
-    chunks.push({
-      chunkBytes,
-      chunkDigest: sha256DigestOf(chunkBytes),
-      chunkNumber: index,
-      chunkSize: chunkBytes.length,
-    });
+function positiveIntOrDefault(value, defaultValue) {
+  return Number.isInteger(value) && value > 0 ? value : defaultValue;
+}
+
+function renderParamsInline(sql, params) {
+  let rendered = sql;
+  for (let index = params.length; index >= 1; index -= 1) {
+    rendered = rendered
+      .split(`$${index}`)
+      .join(sqlLiteral(params[index - 1]));
   }
-  return chunks;
+  return rendered;
 }
 
-function payloadIdentityConflicts(row, identity) {
-  return row.artifact_digest !== identity.artifactDigest ||
-    row.media_type !== identity.mediaType ||
-    Number(row.total_size) !== identity.totalSize ||
-    Number(row.chunk_count) !== identity.chunkCount;
+function verifyStoredChunkMatches(existing, chunk) {
+  if (!existing ||
+      existing.chunk_digest !== chunk.chunkDigest ||
+      Number(existing.chunk_size) !== chunk.chunkSize ||
+      existing.chunk_bytes_base64 !== chunk.chunkBase64) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_CONFLICT,
+      {chunkNumber: chunk.chunkNumber, payloadDigest: chunk.payloadDigest},
+    );
+  }
 }
 
-function newestSealedFirst(left, right) {
-  return (Number(right.sealed_at) - Number(left.sealed_at)) ||
-    (Number(right.created_at) - Number(left.created_at)) ||
-    (left.payload_digest < right.payload_digest ? 1 : -1);
+function requireVerifiedChunkBytes(chunkRow, chunkNumber, payloadDigest) {
+  if (!chunkRow || Number(chunkRow.chunk_number) !== chunkNumber) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_MISSING,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_MISSING,
+      {chunkNumber, payloadDigest},
+    );
+  }
+  const decoded = Buffer.from(
+    String(chunkRow.chunk_bytes_base64),
+    ARTIFACT_PAYLOAD_BASE64_ENCODING,
+  );
+  if (decoded.length !== Number(chunkRow.chunk_size)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_SIZE_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_SIZE_MISMATCH,
+      {chunkNumber, payloadDigest},
+    );
+  }
+  if (sha256DigestOf(decoded) !== chunkRow.chunk_digest) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_DIGEST_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_DIGEST_MISMATCH,
+      {chunkNumber, payloadDigest},
+    );
+  }
+  return decoded;
+}
+
+function assertSealRowMatches(payloadRow, request) {
+  const mismatch =
+    payloadRow.artifact_digest !== request.artifactDigest ||
+    (request.totalSize !== undefined &&
+      Number(payloadRow.total_size) !== request.totalSize) ||
+    (request.chunkCount !== undefined &&
+      Number(payloadRow.chunk_count) !== request.chunkCount) ||
+    (request.mediaType !== undefined &&
+      payloadRow.media_type !== request.mediaType);
+  if (mismatch) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {payloadDigest: request.payloadDigest},
+    );
+  }
+}
+
+function assertChunkRowFitsPayload(payloadRow, chunk, chunkSizeBytes) {
+  if (payloadRow.artifact_digest !== chunk.artifactDigest) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {artifactDigest: chunk.artifactDigest, payloadDigest: chunk.payloadDigest},
+    );
+  }
+  const totalSize = Number(payloadRow.total_size);
+  const chunkCount = Number(payloadRow.chunk_count);
+  if (chunkCount !== Math.ceil(totalSize / chunkSizeBytes)) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
+      ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_CONFLICT,
+      {payloadDigest: chunk.payloadDigest},
+    );
+  }
+  if (chunk.chunkNumber >= chunkCount) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_NUMBER_INVALID,
+      {chunkCount, chunkNumber: chunk.chunkNumber, payloadDigest: chunk.payloadDigest},
+    );
+  }
+  const expectedSize = expectedChunkSize(
+    totalSize, chunkCount, chunkSizeBytes, chunk.chunkNumber,
+  );
+  if (chunk.chunkSize !== expectedSize) {
+    failTyped(
+      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_SIZE_MISMATCH,
+      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_SIZE_MISMATCH,
+      {
+        chunkNumber: chunk.chunkNumber,
+        chunkSize: chunk.chunkSize,
+        expectedSize,
+        payloadDigest: chunk.payloadDigest,
+      },
+    );
+  }
+}
+
+function createStoreConfig(options) {
+  const {executeInternal, nowProvider = Date.now} = options;
+  if (typeof executeInternal !== TYPE_FUNCTION) {
+    throw new TypeError(ARTIFACT_PAYLOAD_MESSAGE.CONSTRUCTOR_REQUIRES);
+  }
+  return {
+    chunkSizeBytes: positiveIntOrDefault(
+      options.chunkSizeBytes, ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
+    ),
+    executeInternal,
+    logger: options.logger || null,
+    maxPayloadBytes: positiveIntOrDefault(
+      options.maxPayloadBytes, ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES,
+    ),
+    maxPendingUploadBytes: positiveIntOrDefault(
+      options.maxPendingUploadBytes,
+      ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOAD_BYTES,
+    ),
+    maxPendingUploads: positiveIntOrDefault(
+      options.maxPendingUploads, ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOADS,
+    ),
+    nowProvider,
+  };
 }
 
 /**
  * Create the artifact payload store owner.
  *
  * @param {object} options {executeInternal (required), nowProvider,
- *   chunkSizeBytes, maxPayloadBytes, logger}
- * @return {object} frozen {putPayload, getSealedPayload,
- *   findSealedPayloadByArtifactDigest}
+ *   chunkSizeBytes, maxPayloadBytes, maxPendingUploads,
+ *   maxPendingUploadBytes, logger}
+ * @return {object} frozen store surface
  */
 function createArtifactPayloadStore(options = {}) {
-  const executeInternal = options.executeInternal;
-  if (typeof executeInternal !== 'function') {
-    throw new TypeError(ARTIFACT_PAYLOAD_MESSAGE.CONSTRUCTOR_REQUIRES);
-  }
-  const nowProvider = typeof options.nowProvider === 'function' ?
-    options.nowProvider :
-    Date.now;
-  const chunkSizeBytes =
-    Number.isInteger(options.chunkSizeBytes) && options.chunkSizeBytes > 0 ?
-      options.chunkSizeBytes :
-      ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES;
-  const maxPayloadBytes =
-    Number.isInteger(options.maxPayloadBytes) && options.maxPayloadBytes > 0 ?
-      options.maxPayloadBytes :
-      ARTIFACT_PAYLOAD_DEFAULT_MAX_BYTES;
-  const logger = options.logger || null;
-
-  // The engine's internal path executes inline-literal SQL on the
-  // default dialect, exactly like the sibling call-cell owners: the
-  // $n-parameterized postgresql path resolves multi-row-per-key reads
-  // through a keyed local lookup that collapses the chunk set to one
-  // row per payload_digest (observed live), while the inline path's
-  // multi-row reads are production-proven by the reduce coordinator.
-  // The $n templates above stay as templates; parameters are rendered
-  // into them as escaped literals here, at the single dispatch seam.
-  function renderParamsInline(sql, params) {
-    let rendered = sql;
-    for (let index = params.length; index >= 1; index -= 1) {
-      rendered = rendered
-        .split(`$${index}`)
-        .join(sqlLiteral(params[index - 1]));
-    }
-    return rendered;
-  }
+  const config = createStoreConfig(options);
+  const {
+    chunkSizeBytes,
+    executeInternal,
+    logger,
+    maxPayloadBytes,
+    maxPendingUploadBytes,
+    maxPendingUploads,
+    nowProvider,
+  } = config;
 
   async function runQuery(sql, params) {
     const result = await executeInternal(
@@ -284,6 +277,13 @@ function createArtifactPayloadStore(options = {}) {
   async function readPayloadRow(payloadDigest) {
     const result = await runQuery(SELECT_PAYLOAD_SQL, [payloadDigest]);
     return resultRows(result)[0] || null;
+  }
+
+  async function readUploadingPayloadRows() {
+    const result = await runQuery(
+      SELECT_UPLOADING_PAYLOADS_SQL, [ARTIFACT_PAYLOAD_STATE.UPLOADING],
+    );
+    return resultRows(result);
   }
 
   async function readChunkRow(payloadDigest, chunkNumber) {
@@ -304,15 +304,36 @@ function createArtifactPayloadStore(options = {}) {
     return row;
   }
 
-  // Insert-or-adopt the UPLOADING payload row. A caught INSERT error is
-  // never trusted: the row is re-read, and only a present row with the
-  // identical identity (a benign concurrent winner or an earlier
-  // interrupted attempt) is adopted — anything else fails closed.
-  async function adoptOrInsertPayloadRow(identity) {
-    const existing = await readPayloadRow(identity.payloadDigest);
-    if (existing) {
-      return requireIdentityMatch(existing, identity);
+  async function enforcePendingUploadBounds(identity) {
+    const uploadingRows = await readUploadingPayloadRows();
+    const concurrent = uploadingRows.find(
+      (row) => row.payload_digest === identity.payloadDigest,
+    );
+    if (concurrent) {
+      return requireIdentityMatch(concurrent, identity);
     }
+    const pendingCount = uploadingRows.length;
+    const pendingBytes = uploadingRows.reduce(
+      (sum, row) => sum + Number(row.total_size), 0,
+    );
+    if (pendingCount + 1 > maxPendingUploads ||
+        pendingBytes + identity.totalSize > maxPendingUploadBytes) {
+      failTyped(
+        ARTIFACT_PAYLOAD_ERROR_CODE.PENDING_UPLOAD_LIMIT_EXCEEDED,
+        ARTIFACT_PAYLOAD_MESSAGE.PENDING_UPLOAD_LIMIT_EXCEEDED,
+        {
+          maxPendingUploadBytes,
+          maxPendingUploads,
+          pendingBytes,
+          pendingCount,
+          requestedBytes: identity.totalSize,
+        },
+      );
+    }
+    return null;
+  }
+
+  async function insertOrAdoptUploadingRow(identity) {
     try {
       await runQuery(INSERT_PAYLOAD_SQL, [
         identity.payloadDigest,
@@ -342,77 +363,33 @@ function createArtifactPayloadStore(options = {}) {
     return requireIdentityMatch(written, identity);
   }
 
-  // Idempotent chunk write: INSERT, and on any failure re-read the chunk
-  // row — identical chunk_digest + chunk_size is a benign duplicate
-  // (interrupted-retry or concurrent writer), anything else is a
-  // conflicting chunk layout and fails closed.
-  async function writeChunkIdempotently(payloadDigest, chunk) {
+  async function writeChunkIdempotently(chunk) {
     try {
       await runQuery(INSERT_CHUNK_SQL, [
-        payloadDigest,
+        chunk.payloadDigest,
         chunk.chunkNumber,
         chunk.chunkDigest,
         chunk.chunkSize,
-        chunk.chunkBytes.toString(ARTIFACT_PAYLOAD_BASE64_ENCODING),
+        chunk.chunkBase64,
       ]);
       return;
     } catch (insertError) {
-      const existing = await readChunkRow(payloadDigest, chunk.chunkNumber);
+      const existing = await readChunkRow(
+        chunk.payloadDigest, chunk.chunkNumber,
+      );
       if (!existing) {
         throw insertError;
       }
-      if (existing.chunk_digest !== chunk.chunkDigest ||
-          Number(existing.chunk_size) !== chunk.chunkSize) {
-        failTyped(
-          ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
-          ARTIFACT_PAYLOAD_MESSAGE.CHUNK_CONFLICT,
-          {chunkNumber: chunk.chunkNumber, payloadDigest},
-        );
-      }
+      verifyStoredChunkMatches(existing, chunk);
     }
   }
 
-  function requireVerifiedChunkBytes(chunkRow, chunkNumber, payloadDigest) {
-    if (!chunkRow || Number(chunkRow.chunk_number) !== chunkNumber) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_MISSING,
-        ARTIFACT_PAYLOAD_MESSAGE.CHUNK_MISSING,
-        {chunkNumber, payloadDigest},
-      );
-    }
-    const decoded = Buffer.from(
-      String(chunkRow.chunk_bytes_base64),
-      ARTIFACT_PAYLOAD_BASE64_ENCODING,
-    );
-    if (decoded.length !== Number(chunkRow.chunk_size)) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_SIZE_MISMATCH,
-        ARTIFACT_PAYLOAD_MESSAGE.CHUNK_SIZE_MISMATCH,
-        {chunkNumber, payloadDigest},
-      );
-    }
-    if (sha256DigestOf(decoded) !== chunkRow.chunk_digest) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_DIGEST_MISMATCH,
-        ARTIFACT_PAYLOAD_MESSAGE.CHUNK_DIGEST_MISMATCH,
-        {chunkNumber, payloadDigest},
-      );
-    }
-    return decoded;
-  }
-
-  // Re-read every chunk row in chunk-number order and verify the count,
-  // each chunk digest over its DECODED bytes, each chunk size, the total
-  // size, and the reassembled full-payload digest. Any mismatch is a
-  // typed corruption error naming the failing chunk.
   async function readVerifiedPayloadBytes(payloadRow) {
     const payloadDigest = payloadRow.payload_digest;
     const expectedChunkCount = Number(payloadRow.chunk_count);
     const result = await runQuery(SELECT_CHUNKS_SQL, [payloadDigest]);
-    // The distributed read layer's ORDER BY compares as strings (a
-    // recorded engine limitation: 10 sorts before 2), so the verified
-    // ordering the chunk contract depends on is re-established here
-    // numerically rather than trusted from the wire.
+    // Re-establish numeric chunk ordering in JS because distributed ORDER BY
+    // compares as strings (10 sorts before 2).
     const chunkRows = resultRows(result).slice().sort(
       (left, right) => Number(left.chunk_number) - Number(right.chunk_number));
     if (chunkRows.length > expectedChunkCount) {
@@ -450,10 +427,7 @@ function createArtifactPayloadStore(options = {}) {
     return assembled;
   }
 
-  // Atomic seal: a guarded single-row UPDATE biting only on UPLOADING,
-  // verified by re-read. A concurrent sealer winning the race leaves the
-  // row SEALED, which the re-read accepts as benign success.
-  async function sealPayload(payloadDigest) {
+  async function sealPayloadRow(payloadDigest) {
     await runQuery(SEAL_PAYLOAD_SQL, [
       ARTIFACT_PAYLOAD_STATE.SEALED,
       Number(nowProvider()),
@@ -471,107 +445,179 @@ function createArtifactPayloadStore(options = {}) {
     return sealed;
   }
 
-  function requireValidPutRequest(request) {
-    if (!isDigestString(request.payloadDigest) ||
-        !isDigestString(request.artifactDigest)) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.DIGEST_FORMAT_INVALID,
-        ARTIFACT_PAYLOAD_MESSAGE.DIGEST_FORMAT_INVALID,
-      );
+  async function beginStagedPayload(request = {}) {
+    const identity = validateBeginRequest(
+      request, chunkSizeBytes, maxPayloadBytes,
+    );
+    const existing = await readPayloadRow(identity.payloadDigest);
+    if (existing) {
+      const matched = requireIdentityMatch(existing, identity);
+      return Object.freeze({
+        alreadySealed: matched.state === ARTIFACT_PAYLOAD_STATE.SEALED,
+        payload: projectPayloadRow(matched),
+      });
     }
-    if (typeof request.mediaType !== 'string' ||
-        request.mediaType.length === 0) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
-        ARTIFACT_PAYLOAD_MESSAGE.MEDIA_TYPE_REQUIRED,
-      );
-    }
-    const buffer = toPayloadBuffer(request.bytes);
-    if (!buffer) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.INVALID_ARGUMENT,
-        ARTIFACT_PAYLOAD_MESSAGE.BYTES_REQUIRED,
-      );
-    }
-    const computedDigest = sha256DigestOf(buffer);
-    if (computedDigest !== request.payloadDigest) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_DIGEST_MISMATCH,
-        ARTIFACT_PAYLOAD_MESSAGE.INPUT_DIGEST_MISMATCH,
-        {computedDigest, payloadDigest: request.payloadDigest},
-      );
-    }
-    if (buffer.length > maxPayloadBytes) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_OVERSIZED,
-        ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_OVERSIZED,
-        {maxPayloadBytes, totalSize: buffer.length},
-      );
-    }
-    return buffer;
+    const concurrent = await enforcePendingUploadBounds(identity);
+    const row = concurrent || await insertOrAdoptUploadingRow(identity);
+    return Object.freeze({
+      alreadySealed: row.state === ARTIFACT_PAYLOAD_STATE.SEALED,
+      payload: projectPayloadRow(row),
+    });
   }
 
-  /**
-   * Durably store one immutable payload: verify the input digest, write
-   * the UPLOADING row and every chunk idempotently, re-verify the whole
-   * stored payload, then atomically seal. Byte-identical retries at any
-   * interruption point converge to SEALED; conflicting retries fail
-   * closed typed.
-   *
-   * @param {object} request {payloadDigest, artifactDigest, mediaType,
-   *   bytes}
-   * @return {Promise<object>} frozen {alreadySealed, chunkCount,
-   *   payloadDigest, sealedAt, totalSize}
-   */
+  async function putStagedChunk(request = {}) {
+    const chunk = validateStagedChunkRequest(request);
+    const payloadRow = await readPayloadRow(chunk.payloadDigest);
+    if (!payloadRow) {
+      failTyped(
+        ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_MISSING,
+        ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_MISSING,
+        {payloadDigest: chunk.payloadDigest},
+      );
+    }
+    assertChunkRowFitsPayload(payloadRow, chunk, chunkSizeBytes);
+    const alreadySealed = payloadRow.state === ARTIFACT_PAYLOAD_STATE.SEALED;
+    if (alreadySealed) {
+      const existing = await readChunkRow(
+        chunk.payloadDigest, chunk.chunkNumber,
+      );
+      verifyStoredChunkMatches(existing, chunk);
+    } else {
+      await writeChunkIdempotently(chunk);
+    }
+    const payload = projectPayloadRow(payloadRow);
+    return Object.freeze({
+      alreadySealed,
+      chunkCount: payload.chunkCount,
+      chunkDigest: chunk.chunkDigest,
+      chunkNumber: chunk.chunkNumber,
+      chunkSize: chunk.chunkSize,
+      payload,
+      payloadDigest: chunk.payloadDigest,
+      state: payload.state,
+      totalSize: payload.totalSize,
+    });
+  }
+
+  async function sealStagedPayload(request = {}) {
+    const validated = validateSealRequest(request);
+    const payloadRow = await readPayloadRow(validated.payloadDigest);
+    if (!payloadRow) {
+      failTyped(
+        ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_MISSING,
+        ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_MISSING,
+        {payloadDigest: validated.payloadDigest},
+      );
+    }
+    assertSealRowMatches(payloadRow, validated);
+    if (payloadRow.state === ARTIFACT_PAYLOAD_STATE.SEALED) {
+      return Object.freeze({
+        alreadySealed: true,
+        payload: projectPayloadRow(payloadRow),
+      });
+    }
+    await readVerifiedPayloadBytes(payloadRow);
+    const sealedRow = await sealPayloadRow(validated.payloadDigest);
+    const payload = projectPayloadRow(sealedRow);
+    logger?.info?.(ARTIFACT_PAYLOAD_MESSAGE.SEALED_LOG, {
+      chunkCount: payload.chunkCount,
+      payloadDigest: payload.payloadDigest,
+      totalSize: payload.totalSize,
+    });
+    return Object.freeze({
+      alreadySealed: false,
+      payload,
+    });
+  }
+
+  async function selectReclaimCandidates(validated, cutoff) {
+    if (validated.payloadDigest !== undefined) {
+      const row = await readPayloadRow(validated.payloadDigest);
+      const eligible = row &&
+        row.state === ARTIFACT_PAYLOAD_STATE.UPLOADING &&
+        Number(row.created_at) <= cutoff;
+      return eligible ? [row] : [];
+    }
+    const uploading = await readUploadingPayloadRows();
+    return uploading
+      .filter((row) =>
+        row.state === ARTIFACT_PAYLOAD_STATE.UPLOADING &&
+        Number(row.created_at) <= cutoff)
+      .sort(oldestUploadingFirst)
+      .slice(0, validated.maxReclaimCount);
+  }
+
+  async function reclaimAbandonedUploads(request = {}) {
+    const validated = validateReclaimRequest(request);
+    const cutoff = Number(nowProvider()) - validated.minAgeMs;
+    const candidates = await selectReclaimCandidates(validated, cutoff);
+    const reclaimedDigests = [];
+    let reclaimedBytes = 0;
+    for (const row of candidates) {
+      await runQuery(DELETE_UPLOADING_PAYLOAD_SQL, [
+        row.payload_digest,
+        ARTIFACT_PAYLOAD_STATE.UPLOADING,
+      ]);
+      // Race-safe barrier: re-read before touching chunks so a concurrent
+      // seal winner's chunks are never deleted.
+      const remaining = await readPayloadRow(row.payload_digest);
+      if (remaining) continue;
+      await runQuery(DELETE_PAYLOAD_CHUNKS_SQL, [row.payload_digest]);
+      reclaimedDigests.push(row.payload_digest);
+      reclaimedBytes += Number(row.total_size);
+    }
+    return Object.freeze({
+      reclaimedBytes,
+      reclaimedCount: reclaimedDigests.length,
+      reclaimedDigests: Object.freeze(reclaimedDigests),
+    });
+  }
+
   async function putPayload(request = {}) {
-    const buffer = requireValidPutRequest(request);
+    const buffer = validatePutRequest(request, maxPayloadBytes);
     const chunks = buildChunkLayout(buffer, chunkSizeBytes);
-    const identity = {
+    const begun = await beginStagedPayload({
       artifactDigest: request.artifactDigest,
       chunkCount: chunks.length,
       mediaType: request.mediaType,
       payloadDigest: request.payloadDigest,
       totalSize: buffer.length,
-    };
-    const payloadRow = await adoptOrInsertPayloadRow(identity);
-    if (payloadRow.state === ARTIFACT_PAYLOAD_STATE.SEALED) {
+    });
+    if (begun.alreadySealed) {
       return Object.freeze({
         alreadySealed: true,
-        chunkCount: identity.chunkCount,
-        payloadDigest: identity.payloadDigest,
-        sealedAt: Number(payloadRow.sealed_at),
-        totalSize: identity.totalSize,
+        chunkCount: begun.payload.chunkCount,
+        payloadDigest: begun.payload.payloadDigest,
+        sealedAt: begun.payload.sealedAt,
+        totalSize: begun.payload.totalSize,
       });
     }
     for (const chunk of chunks) {
-      await writeChunkIdempotently(identity.payloadDigest, chunk);
+      await putStagedChunk({
+        artifactDigest: request.artifactDigest,
+        chunkBytes: chunk.chunkBytes.toString(ARTIFACT_PAYLOAD_BASE64_ENCODING),
+        chunkDigest: chunk.chunkDigest,
+        chunkNumber: chunk.chunkNumber,
+        chunkSize: chunk.chunkSize,
+        payloadDigest: request.payloadDigest,
+      });
     }
-    await readVerifiedPayloadBytes(payloadRow);
-    const sealedRow = await sealPayload(identity.payloadDigest);
-    logger?.info?.(ARTIFACT_PAYLOAD_MESSAGE.SEALED_LOG, {
-      chunkCount: identity.chunkCount,
-      payloadDigest: identity.payloadDigest,
-      totalSize: identity.totalSize,
+    const sealed = await sealStagedPayload({
+      artifactDigest: request.artifactDigest,
+      chunkCount: chunks.length,
+      mediaType: request.mediaType,
+      payloadDigest: request.payloadDigest,
+      totalSize: buffer.length,
     });
     return Object.freeze({
-      alreadySealed: false,
-      chunkCount: identity.chunkCount,
-      payloadDigest: identity.payloadDigest,
-      sealedAt: Number(sealedRow.sealed_at),
-      totalSize: identity.totalSize,
+      alreadySealed: sealed.alreadySealed,
+      chunkCount: sealed.payload.chunkCount,
+      payloadDigest: sealed.payload.payloadDigest,
+      sealedAt: sealed.payload.sealedAt,
+      totalSize: sealed.payload.totalSize,
     });
   }
 
-  /**
-   * Read one SEALED payload with full verification: every chunk digest
-   * over decoded bytes, chunk count, total size, and the reassembled
-   * payload digest. Absent or unsealed payloads and any corruption
-   * refuse typed.
-   *
-   * @param {string} payloadDigest sha256:<hex> payload identity
-   * @return {Promise<object>} frozen {artifactDigest, bytes, mediaType,
-   *   totalSize}
-   */
   async function getSealedPayload(payloadDigest) {
     if (!isDigestString(payloadDigest)) {
       failTyped(
@@ -603,15 +649,6 @@ function createArtifactPayloadStore(options = {}) {
     });
   }
 
-  /**
-   * Metadata-only lookup (no chunk reads): the newest SEALED payload row
-   * for an artifact digest, as an explicit variant — never a null.
-   *
-   * @param {string} artifactDigest sha256:<hex> artifact identity
-   * @return {Promise<object>} frozen {found: false} or {found: true,
-   *   payload: {payloadDigest, artifactDigest, mediaType, totalSize,
-   *   chunkCount, createdAt, sealedAt}}
-   */
   async function findSealedPayloadByArtifactDigest(artifactDigest) {
     if (!isDigestString(artifactDigest)) {
       failTyped(
@@ -644,9 +681,15 @@ function createArtifactPayloadStore(options = {}) {
   }
 
   return Object.freeze({
+    beginStagedPayload,
+    chunkSizeBytes,
     findSealedPayloadByArtifactDigest,
     getSealedPayload,
+    maxPayloadBytes,
     putPayload,
+    putStagedChunk,
+    reclaimAbandonedUploads,
+    sealStagedPayload,
   });
 }
 

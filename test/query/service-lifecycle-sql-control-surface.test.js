@@ -1,10 +1,24 @@
+import {createHash} from 'node:crypto';
 import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
 
+import Database from 'better-sqlite3';
+
+import {
+  ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
+  ARTIFACT_PAYLOADS_SCHEMA,
+} from '../../src/bootstrap/system-table-artifact-schema-definitions.js';
+import {generateCreateIndexSQL, generateCreateTableSQL} from
+  '../../src/bootstrap/system-table-schema-sql.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {TABLES} from '../../src/constants/index.js';
 import {createSystemMetadataOwners} from
   '../../src/control-plane/owners/index.js';
+import {
+  canonicalJson,
+  deriveTenantPackageId,
+  sha256Json,
+} from '../../src/control-plane/owners/service-install-catalog-contract.js';
 import {
   SERVICE_INSTALL_CATALOG_ERROR_CODE,
   ServiceInstallCatalogError,
@@ -12,6 +26,8 @@ import {
 import {PostgresWireAdapter} from
   '../../src/query/pg/postgres-wire-adapter.js';
 import {
+  MAX_LIFECYCLE_PAYLOAD_BYTES,
+  PUBLISH_ARTIFACT_ACTION,
   SERVICE_LIFECYCLE_SQL_CLASSIFICATION,
   SERVICE_LIFECYCLE_SQL_COMMAND,
   SERVICE_LIFECYCLE_SQL_ERROR_CODE,
@@ -26,6 +42,14 @@ import {
   PGWIRE_AUTH_HANDLER_MODE,
 } from '../../src/runtime/pgwire-auth-constants.js';
 import {PgWireAuthHandler} from '../../src/runtime/pgwire-auth-handler.js';
+import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
+import {
+  createArtifactPayloadStore,
+} from '../../src/service/artifact-payload-store.js';
+import {normalizeExternalServiceManifest} from
+  '../../src/service/external-service-manifest.js';
 import {
   SERVICE_LIFECYCLE_COMMAND_ERROR_CODE,
   SERVICE_LIFECYCLE_DEFAULT_SIGNATURE_POLICY,
@@ -220,48 +244,48 @@ function installPayload(overrides = {}) {
   });
 }
 
-function createFixturePayloadStore() {
-  const sealedPayloads = new Map();
-  function seed(digest) {
-    sealedPayloads.set(digest, Object.freeze({
-      artifactDigest: digest,
-      chunkCount: 1,
-      createdAt: 1000,
-      mediaType: CONTAINER_MEDIA_TYPE,
-      payloadDigest: digest,
-      sealedAt: 1000,
-      totalSize: 1024,
-    }));
+function createFixturePayloadStore(options = {}) {
+  const db = new Database(':memory:');
+  for (const schema of [
+    ARTIFACT_PAYLOADS_SCHEMA,
+    ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
+  ]) {
+    db.exec(generateCreateTableSQL(schema));
+    for (const indexSql of generateCreateIndexSQL(schema)) {
+      db.exec(indexSql);
+    }
   }
-  seed(DIGEST_A);
-  seed(DIGEST_B);
-  return {
-    async putPayload(request) {
-      const alreadySealed = sealedPayloads.has(request.artifactDigest);
-      if (!alreadySealed) {
-        sealedPayloads.set(request.artifactDigest, Object.freeze({
-          artifactDigest: request.artifactDigest,
-          chunkCount: request.chunkCount || 1,
-          createdAt: 1000,
-          mediaType: request.mediaType,
-          payloadDigest: request.payloadDigest,
-          sealedAt: 1000,
-          totalSize: request.bytes ? request.bytes.length : (request.totalSize || 0),
-        }));
-      }
-      return Object.freeze({
-        alreadySealed,
-        chunkCount: request.chunkCount || 1,
-        payloadDigest: request.payloadDigest,
-        sealedAt: 1000,
-        totalSize: request.bytes ? request.bytes.length : (request.totalSize || 0),
-      });
-    },
-    async findSealedPayloadByArtifactDigest(artifactDigest) {
-      const payload = sealedPayloads.get(artifactDigest);
-      return payload ? {found: true, payload} : {found: false};
-    },
+  const executeInternal = async (sql) => {
+    try {
+      const stmt = db.prepare(sql);
+      return stmt.reader ?
+        {rows: stmt.all(), success: true} :
+        {affectedRows: stmt.run().changes, success: true};
+    } catch (error) {
+      return {error: error.message, success: false};
+    }
   };
+  let now = 1_000;
+  const store = createArtifactPayloadStore({
+    chunkSizeBytes: options.chunkSizeBytes,
+    executeInternal,
+    nowProvider: () => now,
+  });
+  const seedPayloadRow = db.prepare(
+    'INSERT INTO artifact_payloads (payload_digest, artifact_digest, ' +
+    'media_type, total_size, chunk_count, state, created_at, sealed_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const digest of [DIGEST_A, DIGEST_B]) {
+    seedPayloadRow.run(
+      digest, digest, CONTAINER_MEDIA_TYPE, 1024, 1, 'SEALED', 1000, 1000,
+    );
+  }
+  return Object.assign(Object.create(store), {
+    advanceNow(deltaMs) {
+      now += deltaMs;
+    },
+  });
 }
 
 function createSystemCache() {
@@ -1102,53 +1126,161 @@ describe('service lifecycle SQL durable owner route', () => {
     );
   });
 
-  it('publishes and seals artifact over PUBLISH SERVICE ARTIFACT $1', async () => {
-    const fixture = createEngineFixture();
-    const payloadBytes = Buffer.from('wasm-bytes-to-publish');
-    const digest = `sha256:${'d'.repeat(64)}`;
-    const publishPayload = JSON.stringify({
-      artifact_digest: digest,
-      bytes: payloadBytes.toString('base64'),
-      media_type: 'application/wasm',
+  it('publishes and seals bounded chunks over PUBLISH SERVICE ARTIFACT $1 ' +
+    'with canonical tenant identity, check, reclaim, and negative controls',
+  async () => {
+    const store = createFixturePayloadStore({chunkSizeBytes: 8});
+    const fixture = createEngineFixture({artifactPayloadStore: store});
+    const adapter = await createAuthenticatedAdapter(fixture.engine, {
+      sessionId: 'pg-tenant-session',
+      tenantId: 'postgres',
     });
-    const execution = await fixture.engine.tryExecuteServiceLifecycleSql(
-      'PUBLISH SERVICE ARTIFACT $1',
-      [publishPayload],
-      {
-        securityContext: {
-          tenantId: 'system',
-          principal: 'service-operator',
-          roles: ['service-operator'],
-        },
-        sessionId: 'session-1',
+    const payloadBytes = Buffer.from('bounded-chunked-wasm-payload-0123456789');
+    const artifactDigest = `sha256:${'d'.repeat(64)}`;
+    const wasmManifest = {
+      ...manifest('1.0.0', artifactDigest),
+      artifact: {
+        digest: artifactDigest,
+        media_type: 'application/wasm',
+        ref: `registry.example.test/analytics-worker@${artifactDigest}`,
+        size_bytes: 412,
+        type: 'oci',
       },
-    );
-    assert.equal(execution.disposition, 'handled');
-    const result = execution.result;
-    assert.equal(result.success, true);
-    assert.equal(result.rows[0].artifact_digest, digest);
-    assert.equal(result.rows[0].already_sealed, false);
+      runtime: {kind: 'wasm_component'},
+    };
+    const normalized = normalizeExternalServiceManifest(wasmManifest).manifest;
+    const expectedPackageId = deriveTenantPackageId(normalized, 'postgres');
+    const expectedManifestDigest = sha256Json(canonicalJson(normalized));
 
-    // Verify it is now sealed in store
-    const lookup = await fixture.commandOwner.artifactPayloadStore
-      .findSealedPayloadByArtifactDigest(digest);
-    assert.equal(lookup.found, true);
+    const sentActions = [];
+    const execute = async (statement, parameters) => {
+      sentActions.push(JSON.parse(parameters[0]).action);
+      const res = await adapter.execute('pg-tenant-session', statement, parameters);
+      assert.equal(res.success, true, JSON.stringify(res));
+      return res;
+    };
 
-    // Replay publish returns already_sealed: true
-    const replayExecution = await fixture.engine.tryExecuteServiceLifecycleSql(
+    const published = await publishArtifactThroughLifecycleSql({
+      artifactDigest,
+      bytes: payloadBytes,
+      chunkSizeBytes: 8,
+      execute,
+      manifest: wasmManifest,
+      mediaType: 'application/wasm',
+    });
+    assert.equal(published.alreadySealed, false);
+    assert.equal(published.state, 'SEALED');
+    assert.equal(published.chunkCount, 5);
+    assert.equal(published.tenantId, 'postgres');
+    assert.equal(published.packageId, expectedPackageId);
+    assert.equal(published.manifestDigest, expectedManifestDigest);
+    assert.deepEqual(sentActions, [
+      PUBLISH_ARTIFACT_ACTION.BEGIN,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.CHUNK,
+      PUBLISH_ARTIFACT_ACTION.SEAL,
+    ]);
+
+    // Replay short-circuits on begin with already_sealed: true (0 chunk RPCs).
+    sentActions.length = 0;
+    const replayed = await publishArtifactThroughLifecycleSql({
+      artifactDigest,
+      bytes: payloadBytes,
+      chunkSizeBytes: 8,
+      execute,
+      manifest: wasmManifest,
+      mediaType: 'application/wasm',
+    });
+    assert.equal(replayed.alreadySealed, true);
+    assert.equal(replayed.packageId, expectedPackageId);
+    assert.equal(replayed.tenantId, 'postgres');
+    assert.deepEqual(sentActions, [PUBLISH_ARTIFACT_ACTION.BEGIN]);
+
+    // Check action returns canonical sealed metadata + tenant/package identity.
+    const checked = await adapter.execute(
+      'pg-tenant-session',
       'PUBLISH SERVICE ARTIFACT $1',
-      [publishPayload],
-      {
-        securityContext: {
-          tenantId: 'system',
-          principal: 'service-operator',
-          roles: ['service-operator'],
-        },
-        sessionId: 'session-1',
-      },
+      [JSON.stringify({
+        action: PUBLISH_ARTIFACT_ACTION.CHECK,
+        artifact_digest: artifactDigest,
+        manifest: wasmManifest,
+      })],
     );
-    assert.equal(replayExecution.disposition, 'handled');
-    assert.equal(replayExecution.result.success, true);
-    assert.equal(replayExecution.result.rows[0].already_sealed, true);
+    assert.equal(checked.success, true);
+    assert.equal(checked.rows[0].already_sealed, true);
+    assert.equal(checked.rows[0].package_id, expectedPackageId);
+    assert.equal(checked.rows[0].tenant_id, 'postgres');
+
+    // Reclaim action removes abandoned UPLOADING uploads while sparing SEALED.
+    const abandonedBytes = Buffer.from('abandoned-upload-bytes');
+    const abandonedPayloadDigest =
+      `sha256:${createHash('sha256').update(abandonedBytes).digest('hex')}`;
+    const abandonedArtifactDigest = `sha256:${'e'.repeat(64)}`;
+    const begunAbandoned = await adapter.execute(
+      'pg-tenant-session',
+      'PUBLISH SERVICE ARTIFACT $1',
+      [JSON.stringify({
+        action: PUBLISH_ARTIFACT_ACTION.BEGIN,
+        artifact_digest: abandonedArtifactDigest,
+        chunk_count: Math.ceil(abandonedBytes.length / 8),
+        media_type: 'application/wasm',
+        payload_digest: abandonedPayloadDigest,
+        total_size: abandonedBytes.length,
+      })],
+    );
+    assert.equal(begunAbandoned.success, true);
+    store.advanceNow(20_000);
+    const reclaimed = await adapter.execute(
+      'pg-tenant-session',
+      'PUBLISH SERVICE ARTIFACT $1',
+      [JSON.stringify({
+        action: PUBLISH_ARTIFACT_ACTION.RECLAIM,
+        min_age_ms: 5_000,
+      })],
+    );
+    assert.equal(reclaimed.success, true);
+    assert.equal(reclaimed.rows[0].action, PUBLISH_ARTIFACT_ACTION.RECLAIM);
+    assert.equal(reclaimed.rows[0].chunk_count, 1);
+    assert.equal(reclaimed.rows[0].total_size, abandonedBytes.length);
+
+    // Negative controls: rejected single-blob bytes, inline chunks, missing action, >2 MiB payload.
+    for (const badPayload of [
+      {artifact_digest: artifactDigest, bytes: payloadBytes.toString('base64')},
+      {artifact_digest: artifactDigest, chunks: []},
+      {artifact_digest: artifactDigest},
+    ]) {
+      const rejected = await adapter.execute(
+        'pg-tenant-session',
+        'PUBLISH SERVICE ARTIFACT $1',
+        [JSON.stringify(badPayload)],
+      );
+      assert.equal(rejected.success, false);
+      assert.equal(
+        rejected.errorCode,
+        SERVICE_LIFECYCLE_SQL_ERROR_CODE.INVALID_PAYLOAD,
+      );
+    }
+
+    const oversized = await adapter.execute(
+      'pg-tenant-session',
+      'PUBLISH SERVICE ARTIFACT $1',
+      [JSON.stringify({
+        action: PUBLISH_ARTIFACT_ACTION.CHUNK,
+        artifact_digest: artifactDigest,
+        chunk_bytes: 'A'.repeat(MAX_LIFECYCLE_PAYLOAD_BYTES + 16),
+        chunk_digest: artifactDigest,
+        chunk_number: 0,
+        chunk_size: 1,
+        payload_digest: artifactDigest,
+      })],
+    );
+    assert.equal(oversized.success, false);
+    assert.equal(
+      oversized.errorCode,
+      SERVICE_LIFECYCLE_SQL_ERROR_CODE.PAYLOAD_TOO_LARGE,
+    );
   });
 });

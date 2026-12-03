@@ -24,17 +24,16 @@
  * external-service-manifest validator before writing it back.
  */
 
-import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
+import {ARTIFACT_PAYLOAD_STATE} from
+  '../bootstrap/system-table-artifact-schema-definitions.js';
 import {RUNTIME_KIND} from '../constants/runtime.js';
 import {
-  canonicalJson,
-  deriveTenantPackageId,
-  sha256Json,
-} from '../control-plane/owners/service-install-catalog-contract.js';
+  publishArtifactThroughLifecycleSql,
+} from '../service/artifact-payload-publish-client.js';
 import {
   validateExternalServiceManifest,
 } from '../service/external-service-manifest.js';
@@ -81,6 +80,7 @@ const SERVICE_PIPELINE_COMMAND_ERROR_CODE = Object.freeze({
   MISSING_GENERATED_ARTIFACTS: 'BUILD_FAILED',
   MISSING_SOURCE: 'MISSING_SOURCE',
   MISSING_COMPONENTIZE: 'MISSING_COMPONENTIZE',
+  PACKAGE_ID_MISMATCH: 'PACKAGE_ID_MISMATCH',
 });
 
 const SERVICE_PIPELINE_COMMAND_ERROR_NAME = 'ServicePipelineCommandError';
@@ -123,6 +123,7 @@ const EMPTY_POLICY_CALLS = Object.freeze([]);
 const ACCESS_POLICY_SCHEMA_VERSION = 2;
 const DEFAULT_PLATFORM = 'linux/amd64';
 const DEFAULT_SOURCE_DATE_EPOCH = 1_700_000_000;
+const DEFAULT_ARTIFACT_MEDIA_TYPE = 'application/wasm';
 const PACKAGE_ID_TYPE = 'string';
 const ACCEPTED_STATUS = 'accepted';
 const REQUEST_SOURCE_KIND = 'request';
@@ -142,6 +143,8 @@ const SERVICE_PIPELINE_MESSAGE = Object.freeze({
   NO_PACKAGE_ID: 'INSTALL SERVICE returned no package_id row',
   PUBLISH_BUILD_REQUIRED:
     'publish requires a built service artifact (run `lagrange service build` first)',
+  PUBLISH_METADATA_INCOMPLETE:
+    'PUBLISH SERVICE ARTIFACT did not return complete sealed tenant/package metadata',
 });
 
 class ServicePipelineError extends Error {
@@ -149,7 +152,12 @@ class ServicePipelineError extends Error {
     super(message, options);
     this.name = SERVICE_PIPELINE_ERROR_NAME;
     this.stage = stage;
+    if (options.code) this.code = options.code;
   }
+}
+
+function isNonEmptyString(value) {
+  return typeof value === PACKAGE_ID_TYPE && value.length > 0;
 }
 
 function pipelineFailure(stage, message, cause) {
@@ -416,7 +424,6 @@ function withPackageId(binding, packageId) {
   };
 }
 
-const PUBLISH_SQL = 'PUBLISH SERVICE ARTIFACT $1';
 const RECEIPT_FILE = 'publish-receipt.json';
 
 async function executeDeployStatement(execute, statement, payload, stage) {
@@ -429,88 +436,74 @@ async function executeDeployStatement(execute, statement, payload, stage) {
   }
 }
 
-async function runPublish({
-  createSqlClient,
-  projectDirectory,
-  writeOutput,
-}) {
-  const stage = SERVICE_PIPELINE_STAGE.BUILD;
-  const manifestPath = deploymentFile(projectDirectory, MANIFEST_FILE);
-  const manifest = await readJsonFile(manifestPath, stage);
-  if (manifest.artifact?.digest === PLACEHOLDER_DIGEST) {
-    throw pipelineFailure(
-      stage,
-      SERVICE_PIPELINE_MESSAGE.PUBLISH_BUILD_REQUIRED,
-    );
+function requireCompletePublishMetadata(published, stage) {
+  if (published.state !== ARTIFACT_PAYLOAD_STATE.SEALED ||
+      !isNonEmptyString(published.packageId) ||
+      !isNonEmptyString(published.tenantId) ||
+      !isNonEmptyString(published.manifestDigest) ||
+      !isNonEmptyString(published.payloadDigest)) {
+    throw pipelineFailure(stage, SERVICE_PIPELINE_MESSAGE.PUBLISH_METADATA_INCOMPLETE);
   }
-  const componentPath = path.join(
-    projectDirectory, LAGRANGE_DIRECTORY, COMPONENT_FILE);
-  let componentBytes;
+}
+
+async function readPublishComponentBytes(projectDirectory, stage) {
+  const componentPath = path.join(projectDirectory, LAGRANGE_DIRECTORY, COMPONENT_FILE);
   try {
-    componentBytes = await readFile(componentPath);
+    return await readFile(componentPath);
   } catch (error) {
-    throw pipelineFailure(
-      stage,
-      `cannot read built component ${componentPath}: ${error.message}`,
-      error,
-    );
+    throw pipelineFailure(stage, `cannot read built component ${componentPath}: ${error.message}`, error);
   }
-  const bindings = await readJsonFile(
-    deploymentFile(projectDirectory, BINDINGS_FILE), stage);
+}
+
+async function runPublish({createSqlClient, projectDirectory, writeOutput}) {
+  const stage = SERVICE_PIPELINE_STAGE.BUILD;
+  const manifest = await readJsonFile(deploymentFile(projectDirectory, MANIFEST_FILE), stage);
+  if (manifest.artifact?.digest === PLACEHOLDER_DIGEST) {
+    throw pipelineFailure(stage, SERVICE_PIPELINE_MESSAGE.PUBLISH_BUILD_REQUIRED);
+  }
+  const componentBytes = await readPublishComponentBytes(projectDirectory, stage);
+  const bindings = await readJsonFile(deploymentFile(projectDirectory, BINDINGS_FILE), stage);
   const accessPolicies = await readJsonFile(
     deploymentFile(projectDirectory, ACCESS_POLICY_FILE), stage);
-
-  const payloadDigest = `sha256:${createHash('sha256').update(componentBytes).digest('hex')}`;
-  const artifactDigest = manifest.artifact.digest;
-  const manifestDigest = sha256Json(canonicalJson(manifest));
-
   const sqlClient = createSqlClient();
-  const execute = (statement, parameters) =>
-    sqlClient.execute(statement, parameters);
-
-  const publishPayload = {
-    artifact_digest: artifactDigest,
-    bytes: componentBytes.toString('base64'),
-    manifest,
-    media_type: manifest.artifact.media_type || 'application/wasm',
-    payload_digest: payloadDigest,
-    total_size: componentBytes.length,
-  };
-
-  await executeDeployStatement(
-    execute,
-    PUBLISH_SQL,
-    publishPayload,
-    stage,
-  );
-
-  const packageId = deriveTenantPackageId(manifest, 'default');
+  let published;
+  try {
+    published = await publishArtifactThroughLifecycleSql({
+      artifactDigest: manifest.artifact.digest,
+      bytes: componentBytes,
+      execute: (statement, parameters) => sqlClient.execute(statement, parameters),
+      manifest,
+      mediaType: manifest.artifact.media_type || DEFAULT_ARTIFACT_MEDIA_TYPE,
+    });
+  } catch (error) {
+    throw pipelineFailure(stage, `PUBLISH SERVICE ARTIFACT rejected: ${error.message}`, error);
+  }
+  requireCompletePublishMetadata(published, stage);
   const receipt = {
     accessPolicies,
-    artifactDigest,
+    artifactDigest: published.artifactDigest,
     bindings,
     config: {},
     manifest,
-    manifestDigest,
-    packageId,
+    manifestDigest: published.manifestDigest,
+    packageId: published.packageId,
+    payloadDigest: published.payloadDigest,
     service: manifest.name,
+    tenantId: published.tenantId,
   };
-
-  const receiptPath = path.join(
-    projectDirectory, LAGRANGE_DIRECTORY, RECEIPT_FILE);
-  await writeFile(
-    receiptPath,
-    `${JSON.stringify(receipt, null, JSON_INDENT)}\n`,
-    TEXT_ENCODING,
-  );
-
+  const receiptPath = path.join(projectDirectory, LAGRANGE_DIRECTORY, RECEIPT_FILE);
+  await writeFile(receiptPath, `${JSON.stringify(receipt, null, JSON_INDENT)}\n`, TEXT_ENCODING);
   if (typeof writeOutput === 'function') {
     await writeOutput(JSON.stringify({
-      artifactDigest,
-      manifestDigest,
-      packageId,
+      alreadySealed: published.alreadySealed,
+      artifactDigest: published.artifactDigest,
+      chunkCount: published.chunkCount,
+      manifestDigest: published.manifestDigest,
+      packageId: published.packageId,
+      payloadDigest: published.payloadDigest,
       receipt: receiptPath,
       service: manifest.name,
+      tenantId: published.tenantId,
     }));
   }
   return receipt;
@@ -579,19 +572,25 @@ function resolveEffectiveRegistration(deployRegistration, options) {
   };
 }
 
-function resolveDeployPackageId(installed, deployRegistration, optionsPackageId) {
+function resolveDeployPackageId(installed, deployRegistration) {
   const rowPackageId = installed.rows?.[0]?.package_id;
-  const packageId = rowPackageId ||
-    deployRegistration?.packageId ||
-    optionsPackageId ||
-    null;
-  if (typeof packageId !== PACKAGE_ID_TYPE) {
+  if (!isNonEmptyString(rowPackageId)) {
     throw pipelineFailure(
       SERVICE_PIPELINE_STAGE.DEPLOY,
       SERVICE_PIPELINE_MESSAGE.NO_PACKAGE_ID,
     );
   }
-  return packageId;
+  if (isNonEmptyString(deployRegistration?.packageId) &&
+      deployRegistration.packageId !== rowPackageId) {
+    throw new ServicePipelineError(
+      SERVICE_PIPELINE_STAGE.DEPLOY,
+      `${SERVICE_PIPELINE_COMMAND_ERROR_CODE.PACKAGE_ID_MISMATCH}: ` +
+        `publish receipt packageId '${deployRegistration.packageId}' ` +
+        `does not match INSTALL SERVICE package_id '${rowPackageId}'`,
+      {code: SERVICE_PIPELINE_COMMAND_ERROR_CODE.PACKAGE_ID_MISMATCH},
+    );
+  }
+  return rowPackageId;
 }
 
 async function runDeploy(options = {}) {
@@ -625,8 +624,7 @@ async function runDeploy(options = {}) {
       idempotency_key: idempotencyKey,
       manifest: effective.manifest,
     }, stage);
-  const packageId = resolveDeployPackageId(
-    installed, deployRegistration, options.packageId);
+  const packageId = resolveDeployPackageId(installed, deployRegistration);
 
   const created = await createBindings(
     execute, effective.bindings, packageId, stage);

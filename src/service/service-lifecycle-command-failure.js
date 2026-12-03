@@ -13,7 +13,10 @@ import {
 import {DeploymentBindingError} from
   '../control-plane/owners/deployment-binding-contract.js';
 import {deepFreeze} from '../utils/deep-freeze.js';
-import {ArtifactPayloadStoreError} from './artifact-payload-store.js';
+import {
+  ARTIFACT_PAYLOAD_ERROR_CODE,
+  ArtifactPayloadStoreError,
+} from './artifact-payload-store.js';
 import {
   CALL_OUTCOME_CLASS,
   CallCellRoutingError,
@@ -43,6 +46,8 @@ const SERVICE_LIFECYCLE_COMMAND_ERROR_CODE = Object.freeze({
   LEGACY_ARTIFACT_ABI_UNSUPPORTED: 'LEGACY_ARTIFACT_ABI_UNSUPPORTED',
   MANIFEST_REJECTED: 'service_lifecycle_manifest_rejected',
   PAYLOAD_MISSING: 'service_lifecycle_payload_missing',
+  PENDING_UPLOAD_LIMIT_EXCEEDED:
+    'service_lifecycle_pending_upload_limit_exceeded',
   SERVICE_NOT_FOUND: 'service_lifecycle_service_not_found',
   SIGNATURE_POLICY_INVALID: 'service_lifecycle_signature_policy_invalid',
   SOURCE_UNSUPPORTED: 'service_lifecycle_source_unsupported',
@@ -148,6 +153,13 @@ function classifyDelegatedFailure(error, command) {
     if (error.code === LOCAL_STR_ARTIFACT_PAYLOAD_MISSING) {
       return {
         code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PAYLOAD_MISSING,
+        known: true,
+        stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
+      };
+    }
+    if (error.code === ARTIFACT_PAYLOAD_ERROR_CODE.PENDING_UPLOAD_LIMIT_EXCEEDED) {
+      return {
+        code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PENDING_UPLOAD_LIMIT_EXCEEDED,
         known: true,
         stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
       };

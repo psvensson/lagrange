@@ -372,9 +372,33 @@ function handleSqliteCallBinding(db, params) {
   };
 }
 
+export function handleSqlitePublishArtifact(params, command = 'PUBLISH') {
+  const payload = JSON.parse(String(params?.[0] ?? '{}'));
+  const isSeal = payload.action === 'seal';
+  return {
+    command,
+    rowCount: 1,
+    rows: [{
+      action: payload.action,
+      already_sealed: false,
+      artifact_digest: payload.artifact_digest,
+      chunk_count: payload.chunk_count ?? 1,
+      chunk_number: payload.chunk_number ?? null,
+      manifest_digest: null,
+      media_type: payload.media_type || 'application/wasm',
+      package_id: null,
+      payload_digest: payload.payload_digest,
+      sealed_at: isSeal ? '1000' : null,
+      state: isSeal ? 'SEALED' : 'UPLOADING',
+      tenant_id: CREDENTIALS.database,
+      total_size: payload.total_size ?? 1,
+    }],
+  };
+}
+
 const SQLITE_SPECIAL_HANDLERS = [
   [/^PUBLISH\s+SERVICE\b/iu,
-    (_db, upper) => ({rows: [{published: true}], rowCount: 1, command: upper})],
+    (_db, upper, params) => handleSqlitePublishArtifact(params, upper)],
   [/^INSTALL\s+SERVICE\b/iu,
     (db, _upper, params) => handleSqliteInstallService(db, params)],
   [/^CREATE\s+BINDING\b/iu,

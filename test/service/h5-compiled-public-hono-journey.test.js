@@ -33,6 +33,12 @@ import {
   normalizeDeploymentBinding,
   projectBinding,
 } from '../../src/control-plane/owners/deployment-binding-contract.js';
+import {deriveTenantPackageId} from
+  '../../src/control-plane/owners/service-install-catalog-contract.js';
+import {normalizeExternalServiceManifest} from
+  '../../src/service/external-service-manifest.js';
+import {executePublishArtifactCommand} from
+  '../../src/service/service-lifecycle-publish-handler.js';
 import {
   buildActivatedRequestBindingServiceDefinition,
   buildRequestBindingServiceDefinition,
@@ -218,24 +224,23 @@ function createFakeOciBuilder(projectDir) {
 }
 
 function createSqlClientForStore(artifactStore, recordedQueries = []) {
-  let pkgSeq = 0;
+  const publishOwner = {
+    artifactPayloadStore: artifactStore,
+    normalizeManifest: (p) => normalizeExternalServiceManifest(p.manifest).manifest,
+    resolveArtifact: async () => ({status: 'resolved'}),
+  };
   return () => ({
     async execute(statement, parameters = []) {
       recordedQueries.push({parameters, statement});
+      const payload = parameters[0] ? JSON.parse(parameters[0]) : {};
       if (statement.startsWith('PUBLISH SERVICE ARTIFACT')) {
-        const payload = JSON.parse(parameters[0]);
-        await artifactStore.putPayload({
-          artifactDigest: payload.artifact_digest,
-          bytes: Buffer.from(payload.bytes, 'base64'),
-          mediaType: payload.media_type,
-          payloadDigest: payload.payload_digest,
-        });
-        return {rows: [{ok: true}]};
+        return executePublishArtifactCommand(
+          publishOwner, 'publish_service_artifact', payload, ADMIN_SECURITY_CONTEXT,
+        );
       }
       if (statement.startsWith('INSTALL SERVICE')) {
-        pkgSeq += 1;
-        const hexId = String(pkgSeq).repeat(64).slice(0, 64);
-        return {rows: [{package_id: `service-package-${hexId}`}]};
+        const norm = normalizeExternalServiceManifest(payload.manifest).manifest;
+        return {rows: [{package_id: deriveTenantPackageId(norm, TENANT_ALPHA)}]};
       }
       return {rows: [{ok: true}]};
     },

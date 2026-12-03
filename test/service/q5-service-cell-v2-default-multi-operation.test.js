@@ -35,6 +35,7 @@ import {
   runServicePipelineCommand,
 } from '../../src/cli/service-pipeline-router.js';
 import {
+  PUBLISH_ARTIFACT_ACTION,
   parseServiceLifecycleSql,
 } from '../../src/query/service-lifecycle-sql-contract.js';
 import {
@@ -253,6 +254,26 @@ function createFakeDeploySqlClient() {
       async execute(statement, parameters) {
         const payload = JSON.parse(parameters[0]);
         executed.push({payload, statement});
+        if (statement.startsWith('PUBLISH SERVICE ARTIFACT')) {
+          const isSeal = payload.action === PUBLISH_ARTIFACT_ACTION.SEAL;
+          return {
+            rows: [{
+              action: payload.action,
+              already_sealed: false,
+              artifact_digest: payload.artifact_digest,
+              chunk_count: payload.chunk_count ?? 1,
+              chunk_number: payload.chunk_number ?? null,
+              manifest_digest: payload.manifest ? CANNED_DIGEST : null,
+              media_type: payload.media_type || 'application/wasm',
+              package_id: payload.manifest ? CANNED_PACKAGE_ID : null,
+              payload_digest: payload.payload_digest,
+              sealed_at: isSeal ? String(INITIAL_NOW_MS) : null,
+              state: isSeal ? 'SEALED' : 'UPLOADING',
+              tenant_id: TENANT_A,
+              total_size: payload.total_size ?? 1,
+            }],
+          };
+        }
         if (statement.startsWith('INSTALL SERVICE')) {
           return {rows: [{package_id: CANNED_PACKAGE_ID}]};
         }

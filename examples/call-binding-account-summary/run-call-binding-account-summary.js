@@ -30,6 +30,9 @@ import {PgWireAuthHandler} from
 import {
   buildPgwireCredentialVerifier,
 } from '../../src/runtime/pgwire-credential-verifier.js';
+import {
+  publishArtifactThroughLifecycleSql,
+} from '../../src/service/artifact-payload-publish-client.js';
 import {CallBindingRouteResolver} from
   '../../src/service/call-binding-route-resolver.js';
 import {
@@ -255,15 +258,13 @@ function withPackageId(binding, packageId) {
 // any deployment contract - it replays the compiler's records.
 async function deploy(node, receipt, records, paths) {
   const componentBytes = await readFile(paths.componentPath);
-  await executeSql(
-    node,
-    'PUBLISH SERVICE ARTIFACT $1',
-    [JSON.stringify({
-      artifact_digest: records.manifest.artifact.digest,
-      bytes: componentBytes.toString('base64'),
-      media_type: records.manifest.artifact.media_type || 'application/wasm',
-    })],
-  );
+  await publishArtifactThroughLifecycleSql({
+    artifactDigest: records.manifest.artifact.digest,
+    bytes: componentBytes,
+    execute: (statement, parameters) => executeSql(node, statement, parameters),
+    manifest: records.manifest,
+    mediaType: records.manifest.artifact.media_type || 'application/wasm',
+  });
   const installed = await executeSql(
     node,
     'INSTALL SERVICE $1',
