@@ -87,6 +87,7 @@ const CONFIG_ERROR_MSG = Object.freeze({
   VALIDATION_FAILED_PREFIX: 'Configuration validation failed: ',
   INVALID_NUMBER_PREFIX: 'Invalid number value for ',
   SEEDING_INCOMPLETE_PREFIX: 'Configuration seeding incomplete: ',
+  READ_UNAVAILABLE: 'Configuration table read unavailable',
 });
 
 // Validation and mutation observation outcomes owned by configuration.
@@ -96,6 +97,7 @@ const CONFIG_ERROR_CODE = Object.freeze({
   OBSERVATION_CHANGED: 'CONFIG_MUTATION_OBSERVATION_CHANGED',
   OUTCOME_UNCONFIRMED: 'CONFIG_MUTATION_OUTCOME_UNCONFIRMED',
   SEEDING_INCOMPLETE: 'CONFIG_SEEDING_INCOMPLETE',
+  READ_UNAVAILABLE: 'CONFIG_READ_UNAVAILABLE',
 });
 
 const CONFIG_STATS_DEFAULT = Object.freeze({

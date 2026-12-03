@@ -117,6 +117,7 @@ test('DynamicConfigService uses SQL engine for getConfigFromTable',
     const engine = createTrackingEngine((sql, params) => {
       if (sql.includes('FROM config WHERE')) {
         return {
+          success: true,
           rows: [{
             config_key: params[0],
             config_value: '42',
@@ -124,7 +125,7 @@ test('DynamicConfigService uses SQL engine for getConfigFromTable',
           }],
         };
       }
-      return {rows: []};
+      return {success: true, rows: []};
     });
 
     const service = new DynamicConfigService({
@@ -146,6 +147,7 @@ test('DynamicConfigService uses SQL engine for getAll',
     const engine = createTrackingEngine((sql) => {
       if (sql === 'SELECT * FROM config') {
         return {
+          success: true,
           rows: [{
             config_key: 'k1',
             config_value: 'v1',
@@ -153,7 +155,7 @@ test('DynamicConfigService uses SQL engine for getAll',
           }],
         };
       }
-      return {rows: []};
+      return {success: true, rows: []};
     });
 
     const service = new DynamicConfigService({

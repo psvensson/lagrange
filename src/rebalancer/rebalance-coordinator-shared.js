@@ -138,9 +138,6 @@ const SQL = Object.freeze({
   UPDATE_OPERATION_OWNER_LEASE: `UPDATE replica_operations SET
     lease_expires_at = ?
     WHERE operation_id = ? AND completed_at IS NULL`,
-  SELECT_REPLICA_STATUS: 'SELECT status FROM services WHERE service_id = ?',
-  SELECT_REPLICA_BY_PARTITION_NODE: `SELECT status FROM services 
-    WHERE partition_id = ? AND node_id = ?`,
   INSERT_RESERVATION: `INSERT OR IGNORE INTO storage_reservations (
     reservation_id, operation_id, entity_type, entity_id,
     partition_id, target_node_id, estimated_bytes,

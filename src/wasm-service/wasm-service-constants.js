@@ -54,6 +54,8 @@ const DEFAULT_RESOURCE_BUDGET = Object.freeze({
 
 const WASM_SERVICE_ERROR_MSG = Object.freeze({
   HANDLER_FUNCTION_NOT_FOUND: 'Handler function not found in code table',
+  HANDLER_LOOKUP_UNAVAILABLE:
+    'Handler function lookup unavailable from code table',
   ODD_REPLICA_COUNT_REQUIRED:
     'Replica count must be an odd number >= 3',
   INVALID_CONSISTENCY_MODE: 'Invalid consistency mode',

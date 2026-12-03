@@ -164,6 +164,11 @@ function buildAuthoritativeReadKey(tableName, sql, params, options, queryTimeout
       workloadProfile.workClass ||
       PRESSURE_WORK_CLASS.INTERACTIVE,
     readAuthority,
+    expectedUniqueKeyCount:
+      Number.isInteger(queryOptions.expectedUniqueKeyCount) &&
+        queryOptions.expectedUniqueKeyCount > 0 ?
+        queryOptions.expectedUniqueKeyCount :
+        null,
     timeoutMs: queryTimeoutMs,
   });
 }

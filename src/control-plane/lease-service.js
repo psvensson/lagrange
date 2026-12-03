@@ -28,6 +28,7 @@ import {
   createControlPlaneRuntimeBundle,
 } from './control-plane-runtime-bundle.js';
 import {
+  isUsableControlPlaneRowReadResult,
   readAuthoritativeControlPlaneRows,
 } from './control-plane-system-table-gateway.js';
 import {
@@ -52,6 +53,10 @@ const LOCAL_STR_UNHEALTHY = 'unhealthy';
 const LEASE_SKIP_FIRST_OBSERVATION_MS = 0;
 
 const createDefaultMessageGroupServices = () => new Set();
+
+function isAuthoritativeNodesReadAvailable(result) {
+  return isUsableControlPlaneRowReadResult(result);
+}
 
 /**
  * How far past expiry the skipped node's lease is, and for how long this
@@ -311,7 +316,16 @@ class LeaseService extends EventEmitter {
       LEASE_SQL.SELECT_ALL_NODES,
       LEASE_EMPTY_QUERY_PARAMS,
     );
-    const nodes = result.rows || [];
+    if (!isAuthoritativeNodesReadAvailable(result)) {
+      this.logger.warn(LEASE_LOG_MSG.SWEEP_NODES_READ_UNAVAILABLE, {
+        nodeId: this.nodeId,
+        error: result?.error ?? null,
+        errorCode: result?.errorCode ?? null,
+        rowSetComplete: result?.rowSetComplete ?? null,
+      });
+      return [];
+    }
+    const nodes = result.rows;
 
     const expired = nodes.filter((node) => {
       return this.readyLeaseAuthority.isExpired(node, now);
@@ -319,7 +333,9 @@ class LeaseService extends EventEmitter {
 
     const expiredIds = [];
     const skippedNodeIds = new Set();
+    let scanCompleted = false;
     try {
+      scanCompleted = true;
       await this.disconnectExpiredLeaseHolders(
         expired,
         now,
@@ -327,10 +343,13 @@ class LeaseService extends EventEmitter {
         skippedNodeIds,
       );
     } finally {
-      // Whether this sweep completed or a guarded write rejected it, every
-      // node it did not skip stops being consecutively skipped. A sweep whose
-      // nodes read threw never got here, and observed nothing to reconcile.
-      pruneLeaseSkipObservations(this.leaseSkipObservations, skippedNodeIds);
+      // Only reconcile skip runs when the authoritative nodes read succeeded
+      // (a failed/unavailable read observed nothing and preserves skip runs).
+      // Once the read succeeded, whether this sweep completes or a guarded
+      // write rejects, every node it did not skip stops being skipped.
+      if (scanCompleted) {
+        pruneLeaseSkipObservations(this.leaseSkipObservations, skippedNodeIds);
+      }
     }
 
     if (expiredIds.length > 0) {

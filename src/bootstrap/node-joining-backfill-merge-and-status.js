@@ -11,6 +11,7 @@ import {
 } from '../logging/wait-bound-spent.js';
 import {decodeTypedRowSet, encodeTypedParams} from '../query/sql-value-codec.js';
 import {materializeAndPresentRowObjects} from '../query/sql-value-presentation.js';
+import {resolveSystemCacheRowMergeKey} from '../cache/system-cache-key-descriptor.js';
 
 const JOIN_HTTP_POST_WAIT = Object.freeze({
   wait: 'httpTimeoutMs',
@@ -40,7 +41,6 @@ const {
   canonicalizeSystemTableRow,
   compareJoinSchemaVersions,
   extractJoinSchemaVersionFromRecord,
-  getSystemCachePrimaryKeyField,
   isDeliveredTransportDeliveryOutcome,
   resolveCanonicalLeaderIdentitySnapshot,
 } = NODE_JOINING_SERVICE_SHARED;
@@ -287,14 +287,13 @@ class NodeJoiningBackfillMergeAndStatus extends NodeJoiningPublicationActivation
    * @private
    */
   mergeBackfillRowSets(tableName, rowSets) {
-    const keyField = getSystemCachePrimaryKeyField(tableName);
     const mergedRows = new Map();
     for (const rowSet of rowSets) {
       const rows = Array.isArray(rowSet) ? rowSet : [];
       for (const row of rows) {
         const canonicalRow = canonicalizeSystemTableRow(tableName, row);
-        const key = canonicalRow?.[keyField];
-        if (typeof key === 'undefined' || key === null) {
+        const key = resolveSystemCacheRowMergeKey(tableName, canonicalRow);
+        if (typeof key === 'undefined') {
           continue;
         }
         const existing = mergedRows.get(key);

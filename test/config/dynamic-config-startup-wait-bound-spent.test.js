@@ -21,7 +21,7 @@ function createSqlQueryEngine(neverResolve) {
       if (neverResolve && sql.includes('WHERE config_key = ?')) {
         return new Promise(() => {});
       }
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
 }
@@ -132,10 +132,13 @@ test('a spent bound starts on the defaults, a CDC apply reaches the replicas, an
     }]]),
     sqlQueryEngine: {
       async executeQuery(sql, params = []) {
-        if (!sql.includes('WHERE config_key = ?')) return {rows: []};
+        if (!sql.includes('WHERE config_key = ?')) return {success: true, rows: []};
         await new Promise((resolve) => held.push(resolve));
-        return {rows: params[0] === key ? [{config_key: key, config_value: '130',
-          value_type: 'number'}] : []};
+        return {
+          success: true,
+          rows: params[0] === key ? [{config_key: key, config_value: '130',
+            value_type: 'number'}] : [],
+        };
       },
     },
   });

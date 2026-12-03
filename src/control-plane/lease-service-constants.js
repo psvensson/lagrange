@@ -30,6 +30,8 @@ const LEASE_LOG_MSG = Object.freeze({
   STARTED: 'LeaseService started',
   STOPPED: 'LeaseService stopped',
   SWEEP_FAILED: 'Lease sweep failed',
+  SWEEP_NODES_READ_UNAVAILABLE:
+    'Lease sweep skipped: authoritative nodes read unavailable',
   SWEEP_EXPIRED: 'Swept expired leases',
   SWEEP_SKIPPED_TRANSPORT_CONNECTED:
     'Skipped lease disconnect for transport-connected node',

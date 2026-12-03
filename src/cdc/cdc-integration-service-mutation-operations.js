@@ -11,6 +11,7 @@ import {hydrateCdcPropagatedTablesFromAuthority} from
 // Import delete and upsert mutation helpers
 import {
   deleteSystemTableRow,
+  requireSinglePrimaryKeyField,
   upsertSystemTableRow,
   upsertSystemTableRows,
 } from './cdc-integration-service-mutations.js';
@@ -58,7 +59,6 @@ const {
   CDC_LOG_MSG,
   CDC_OPERATION,
   CDC_OPERATION_LABEL,
-  CDC_PRIMARY_KEY,
   CDC_STATS_DEFAULT,
   METRICS_LOG_TAG,
   SQL,
@@ -226,8 +226,8 @@ class CDCIntegrationServiceMutationOperations {
   async insertSystemTableRow(tableName, data, options = {}) {
     this.validateTableName(tableName);
     this.validateData(data, CDC_OPERATION.INSERT);
+    const idField = requireSinglePrimaryKeyField(this, tableName);
     const rowData = this.prepareInsertData(tableName, data);
-    const idField = this.getPrimaryKeyField(tableName);
     const trackingId = rowData[idField];
     const singleFlightKey = this.buildMutationSingleFlightKey(
       CDC_OPERATION.INSERT,
@@ -360,8 +360,8 @@ class CDCIntegrationServiceMutationOperations {
     this.validateTableName(tableName);
     this.validateData(whereClause, CDC_OPERATION_LABEL.UPDATE_WHERE);
     this.validateData(data, CDC_OPERATION_LABEL.UPDATE_DATA);
-    const idField = this.getPrimaryKeyField(tableName);
-    const id = whereClause[idField] || whereClause[CDC_PRIMARY_KEY.FALLBACK];
+    const idField = requireSinglePrimaryKeyField(this, tableName);
+    const id = whereClause[idField];
     if (!id) {
       throw new Error(
         `${CDC_ERROR_MSG.UPDATE_PRIMARY_KEY_PREFIX}${idField}` +
@@ -372,9 +372,6 @@ class CDCIntegrationServiceMutationOperations {
       ...data,
     });
     const whereEntries = Object.entries(whereClause);
-    if (!Object.hasOwn(whereClause, idField)) {
-      whereEntries.push([idField, id]);
-    }
     const strippedEntries = stripSameValuePrimaryKeysFromUpdateEntries(
       getSchemaByTableName(tableName),
       whereEntries,

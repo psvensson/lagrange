@@ -60,6 +60,10 @@ const MIGRATION_LOG_MSG = Object.freeze({
   MIGRATION_CANCELLED: 'Schema migration cancelled',
 });
 
+const MIGRATION_ERROR_CODE = Object.freeze({
+  STORAGE_UNAVAILABLE: 'MIGRATION_STORAGE_UNAVAILABLE',
+});
+
 const MIGRATION_ERROR_MSG = Object.freeze({
   SQL_CORE_REQUIRED: 'MigrationCoordinator requires sqlCore',
   SYSTEM_TABLE_CACHE_REQUIRED: 'MigrationCoordinator requires systemTableCache',
@@ -69,6 +73,7 @@ const MIGRATION_ERROR_MSG = Object.freeze({
   INVALID_STAGE_TRANSITION_PREFIX: 'Invalid migration stage transition: ',
   NOT_CANCELLABLE_PREFIX: 'Migration cannot be cancelled in stage: ',
   RETRY_EXHAUSTED: 'Migration retry budget exhausted',
+  READ_UNAVAILABLE: 'Migration metadata read unavailable',
 });
 
 const MIGRATION_COLUMN = Object.freeze({
@@ -101,6 +106,7 @@ export {
   MIGRATION_TERMINAL_STATUSES,
   MIGRATION_DEFAULT,
   MIGRATION_LOG_MSG,
+  MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
   MIGRATION_COLUMN,
   MIGRATION_PARTITION_OPERATION,

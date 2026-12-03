@@ -22,6 +22,51 @@ import {
 
 const LOCAL_STR_LOGRETENTIONSERVICE = 'LogRetentionService';
 const LOCAL_STR_WRITE = 'write';
+const LOCAL_STR_NUMBER = 'number';
+const LOCAL_STR_STRING = 'string';
+const LOG_RETENTION_ERROR_CODE = Object.freeze({
+  SELECT_FAILED: 'LOG_RETENTION_SELECT_FAILED',
+  DELETE_FAILED: 'LOG_RETENTION_DELETE_FAILED',
+});
+const LOG_RETENTION_FAILURE_DETAIL = Object.freeze({
+  SELECT_UNAVAILABLE: 'Failed to read expired log entries',
+  DELETE_FAILED: 'Failed to delete expired log entries',
+});
+
+function createLogRetentionQueryError(code, defaultDetail, queryResult = null) {
+  const detail =
+    typeof queryResult?.error === LOCAL_STR_STRING && queryResult.error.length > 0 ?
+      queryResult.error :
+      defaultDetail;
+  const error = new Error(detail);
+  error.code = code;
+  if (typeof queryResult?.errorCode === LOCAL_STR_STRING) {
+    error.sourceErrorCode = queryResult.errorCode;
+  }
+  error.retryable = true;
+  return error;
+}
+
+function extractSelectedLogRows(selectResult) {
+  if (selectResult?.success !== true) {
+    throw createLogRetentionQueryError(
+      LOG_RETENTION_ERROR_CODE.SELECT_FAILED,
+      LOG_RETENTION_FAILURE_DETAIL.SELECT_UNAVAILABLE,
+      selectResult,
+    );
+  }
+  if (Array.isArray(selectResult.results)) {
+    return selectResult.results;
+  }
+  if (Array.isArray(selectResult.rows)) {
+    return selectResult.rows;
+  }
+  throw createLogRetentionQueryError(
+    LOG_RETENTION_ERROR_CODE.SELECT_FAILED,
+    LOG_RETENTION_FAILURE_DETAIL.SELECT_UNAVAILABLE,
+    selectResult,
+  );
+}
 
 const INITIAL_CLEANUP_DELAY_MS = 5000;
 const CLEANUP_EVENT_NAME = 'cleanup';
@@ -273,12 +318,8 @@ class LogRetentionService extends EventEmitter {
         workClass: PRESSURE_WORK_CLASS.BACKGROUND,
       },
     );
-    const selectedRows = Array.isArray(selectResult.results) ?
-      selectResult.results :
-      (Array.isArray(selectResult.rows) ? selectResult.rows : []);
-
-    if (!selectResult.success ||
-        selectedRows.length === 0) {
+    const selectedRows = extractSelectedLogRows(selectResult);
+    if (selectedRows.length === 0) {
       return 0;
     }
 
@@ -297,8 +338,16 @@ class LogRetentionService extends EventEmitter {
         workClass: PRESSURE_WORK_CLASS.BACKGROUND,
       },
     );
+    if (deleteResult?.success !== true) {
+      throw createLogRetentionQueryError(
+        LOG_RETENTION_ERROR_CODE.DELETE_FAILED,
+        LOG_RETENTION_FAILURE_DETAIL.DELETE_FAILED,
+        deleteResult,
+      );
+    }
 
-    return deleteResult.affectedRows ||
+    return typeof deleteResult.affectedRows === LOCAL_STR_NUMBER ?
+      deleteResult.affectedRows :
       selectedRows.length;
   }
 

@@ -539,7 +539,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         await this.executeSql(LOCAL_STR_COMMIT, [], {sessionId});
       } catch (error) {
         try {
-          await this.executeSql(LOCAL_STR_ROLLBACK, [], {sessionId}, true);
+          await this.executeSql(LOCAL_STR_ROLLBACK, [], {sessionId});
         } catch (_rollbackError) {
           // Rollback errors are secondary to the original cutover failure.
         }

@@ -21,8 +21,12 @@ import {
 } from './sql-locking-read-execution.js';
 import {
   executeFromlessSelectInSession,
+  hasSuppressiveLimitClause,
+  isAggregateOrGroupedSystemTableSelect,
   reportConditionWaitSpent,
+  resolveConfirmEmptyExpectedUniqueKeyCount,
   selectRequestOptions,
+  shouldConfirmEmptySystemTableLookup,
 } from './sql-select-execution-helpers.js';
 import {
   METADATA_AUTHORITY_ERROR_CODE,
@@ -44,12 +48,6 @@ import {
 
 const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_WAIT_FOR_CONDITION = 'wait_for_condition';
-const LOCAL_STR_OBJECT = 'object';
-const LOCAL_STR_BINARY = 'binary';
-const LOCAL_STR_EQUALS = '=';
-const LOCAL_STR_IN = 'in';
-const LOCAL_STR_LITERAL = 'literal';
-const LOCAL_STR_PARAMETER = 'parameter';
 const LOCAL_STR_COLUMN_REF = 'column_ref';
 const LOCAL_STR_STAR = 'star';
 
@@ -522,15 +520,15 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
     // lookups use the authoritative local-read lane where single-replica reads
     // preserve projected rows directly and multi-replica merges fail closed to
     // owner RPC if any primary-key column is absent.
+    const expectedUniqueKeyCount =
+      this.resolveConfirmEmptyExpectedKeyCount(tableName, ast, params);
+    const confirmEmptyLocalReadWithOwnerRpc = expectedUniqueKeyCount !== null;
     if (
       !this.systemTableSelectProjectsPrimaryKey(tableName, ast) &&
-      !this.shouldConfirmEmptyAuthoritativeSystemTableRead(tableName, ast)
+      !confirmEmptyLocalReadWithOwnerRpc
     ) {
       return null;
     }
-
-    const confirmEmptyLocalReadWithOwnerRpc =
-      this.shouldConfirmEmptyAuthoritativeSystemTableRead(tableName, ast);
     const suppliedReadAuthority =
       resolveSuppliedSystemTableReadAuthority(queryOptions);
     const readAuthority = suppliedReadAuthority ||
@@ -553,6 +551,9 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
       {
         readAuthority,
         queryTimeoutMs: queryOptions?.timeoutMs,
+        ...(confirmEmptyLocalReadWithOwnerRpc ? {
+          queryOptions: {expectedUniqueKeyCount},
+        } : {}),
       },
     );
     if (!localResult?.success) {
@@ -591,6 +592,12 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
    * @private
    */
   systemTableSelectProjectsPrimaryKey(tableName, ast) {
+    if (
+      isAggregateOrGroupedSystemTableSelect(ast) ||
+      hasSuppressiveLimitClause(ast, 1)
+    ) {
+      return false;
+    }
     const columns = Array.isArray(ast?.columns) ? ast.columns : [];
     if (columns.some((column) => column?.type === LOCAL_STR_STAR)) {
       return true;
@@ -616,42 +623,20 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
    * @private
    */
   shouldConfirmEmptyAuthoritativeSystemTableRead(tableName, ast) {
-    const primaryKeyColumns = this.getSystemTablePrimaryKeyColumns(tableName);
-    if (primaryKeyColumns.length !== 1) {
-      return false;
-    }
-    const primaryKeyColumn = primaryKeyColumns[0];
-    const tableAlias = ast?.from?.alias || null;
-    const whereClause = ast?.where || null;
-    if (!whereClause || typeof whereClause !== LOCAL_STR_OBJECT) {
-      return false;
-    }
-    if (whereClause.type === LOCAL_STR_BINARY && whereClause.operator === LOCAL_STR_EQUALS) {
-      return (
-        this.isSystemTablePrimaryKeyColumnReference(
-          whereClause.left,
-          tableName,
-          tableAlias,
-          primaryKeyColumn,
-        ) && this.isBoundSystemTableLookupValue(whereClause.right)
-      );
-    }
-    if (whereClause.type === LOCAL_STR_IN && whereClause.negated !== true) {
-      return (
-        this.isSystemTablePrimaryKeyColumnReference(
-          whereClause.expression,
-          tableName,
-          tableAlias,
-          primaryKeyColumn,
-        ) &&
-        Array.isArray(whereClause.values) &&
-        whereClause.values.length > 0 &&
-        whereClause.values.every((value) =>
-          this.isBoundSystemTableLookupValue(value),
-        )
-      );
-    }
-    return false;
+    return shouldConfirmEmptySystemTableLookup(
+      tableName,
+      ast,
+      this.getSystemTablePrimaryKeyColumns(tableName),
+    );
+  }
+
+  resolveConfirmEmptyExpectedKeyCount(tableName, ast, params) {
+    return resolveConfirmEmptyExpectedUniqueKeyCount(
+      tableName,
+      ast,
+      this.getSystemTablePrimaryKeyColumns(tableName),
+      params,
+    );
   }
 
   /**
@@ -686,46 +671,6 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
           typeof columnName === LOCAL_STR_STRING &&
           columnName.length > 0,
       );
-  }
-
-  /**
-   * Check whether one lookup expression is a literal or a bound parameter.
-   * @param {Object|null} expression
-   * @return {boolean}
-   * @private
-   */
-  isBoundSystemTableLookupValue(expression) {
-    return expression?.type === LOCAL_STR_LITERAL || expression?.type === LOCAL_STR_PARAMETER;
-  }
-
-  /**
-   * Check whether one expression references the expected system-table primary
-   * key column.
-   * @param {Object|null} expression
-   * @param {string} tableName
-   * @param {string|null} tableAlias
-   * @param {string} primaryKeyColumn
-   * @return {boolean}
-   * @private
-   */
-  isSystemTablePrimaryKeyColumnReference(
-    expression,
-    tableName,
-    tableAlias,
-    primaryKeyColumn,
-  ) {
-    if (!expression || expression.type !== LOCAL_STR_COLUMN_REF) {
-      return false;
-    }
-    if (expression.column !== primaryKeyColumn) {
-      return false;
-    }
-    return (
-      expression.table === null ||
-      expression.table === undefined ||
-      expression.table === tableName ||
-      expression.table === tableAlias
-    );
   }
 
   /**

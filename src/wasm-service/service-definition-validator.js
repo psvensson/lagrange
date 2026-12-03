@@ -3,6 +3,8 @@ import {RUNTIME_KIND} from '../constants/runtime.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {createControlPlaneRuntimeBundle} from
   '../control-plane/control-plane-runtime-bundle.js';
+import {isUsableControlPlaneRowReadResult} from
+  '../control-plane/control-plane-system-table-gateway.js';
 import {
   READ_CONSISTENCY_MODE,
   WRITE_CONSISTENCY_MODE,
@@ -12,6 +14,10 @@ import {RB_FIELD} from './wasm-service-models.js';
 import {validateRuntimeDescriptor} from './runtime-descriptor-validator.js';
 
 const LOCAL_STR_NON_NEGATIVE_NUMBER = 'non-negative number';
+const LOCAL_STR_STRING = 'string';
+const VALIDATOR_ERROR_CODE = Object.freeze({
+  HANDLER_LOOKUP_UNAVAILABLE: 'WASM_SERVICE_HANDLER_LOOKUP_UNAVAILABLE',
+});
 
 /**
  * SQL query to check if a handler function exists in the code table.
@@ -148,7 +154,20 @@ class ServiceDefinitionValidator {
       SQL_CHECK_HANDLER,
       [handlerFunctionId],
     );
-    if (!result.rows || result.rows.length === 0) {
+    if (!isUsableControlPlaneRowReadResult(result)) {
+      const detail =
+        typeof result?.error === LOCAL_STR_STRING && result.error.length > 0 ?
+          result.error :
+          WASM_SERVICE_ERROR_MSG.HANDLER_LOOKUP_UNAVAILABLE;
+      const error = new Error(detail);
+      error.code = VALIDATOR_ERROR_CODE.HANDLER_LOOKUP_UNAVAILABLE;
+      if (typeof result?.errorCode === LOCAL_STR_STRING) {
+        error.sourceErrorCode = result.errorCode;
+      }
+      error.retryable = true;
+      throw error;
+    }
+    if (result.rows.length === 0) {
       errors.push(
         WASM_SERVICE_ERROR_MSG.HANDLER_FUNCTION_NOT_FOUND,
       );

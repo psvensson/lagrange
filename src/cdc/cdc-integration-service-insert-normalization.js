@@ -10,6 +10,8 @@ const {
   SYSTEM_TABLE_NAME,
   canonicalizeSystemTableRow,
   getSchemaByTableName,
+  getSystemCachePrimaryKeyFields,
+  hasSystemCacheKeyDescriptor,
   materializeNormalizedDefaultValue,
   uuidv4,
 } = CDC_INTEGRATION_SERVICE_SHARED;
@@ -163,6 +165,33 @@ export function applyTableInsertDefaults(tableName, _schema, rowData, nowMs) {
  * @param {Object} options - Options.
  * @return {Object} Normalized row data.
  */
+const COMPOSITE_PK_FIELD_SEPARATOR = ', ';
+
+function ensurePrimaryKeyOnInsertRow(context, tableName, rowData, generatePrimaryKey) {
+  const pkFields = hasSystemCacheKeyDescriptor(tableName) ?
+    getSystemCachePrimaryKeyFields(tableName) :
+    null;
+  if (pkFields && pkFields.length > 1) {
+    const missingPkField = pkFields.find(
+      (field) =>
+        rowData[field] === undefined ||
+        rowData[field] === null ||
+        rowData[field] === '',
+    );
+    if (missingPkField) {
+      throw new Error(
+        `${CDC_ERROR_MSG.COMPOSITE_PRIMARY_KEY_UNSUPPORTED_PREFIX}` +
+        `${tableName} (${pkFields.join(COMPOSITE_PK_FIELD_SEPARATOR)})`,
+      );
+    }
+    return;
+  }
+  const idField = context.getPrimaryKeyField(tableName);
+  if (!rowData[idField] && generatePrimaryKey) {
+    rowData[idField] = uuidv4();
+  }
+}
+
 export function prepareInsertData(context, tableName, data, options = {}) {
   const schema = getSchemaByTableName(tableName);
   if (!schema || !schema.columns) {
@@ -178,10 +207,7 @@ export function prepareInsertData(context, tableName, data, options = {}) {
     );
   }
   const {generatePrimaryKey = true} = options;
-  const idField = context.getPrimaryKeyField(tableName);
-  if (!rowData[idField] && generatePrimaryKey) {
-    rowData[idField] = uuidv4();
-  }
+  ensurePrimaryKeyOnInsertRow(context, tableName, rowData, generatePrimaryKey);
   applySchemaDefaults(schema, rowData);
   // Row stamps are the WRITING NODE's, so they come from that node's clock.
   const nowMs = context.timeSource ? context.timeSource.now() : undefined;

@@ -84,6 +84,22 @@ function getSystemCachePrimaryKeyField(tableName) {
 }
 
 /**
+ * Get the full canonical primary-key column tuple for a system table.
+ * Fails fast when descriptor is missing.
+ *
+ * @param {string} tableName - System table name.
+ * @return {readonly string[]} Canonical primary-key column names.
+ */
+function getSystemCachePrimaryKeyFields(tableName) {
+  if (!hasSystemCacheKeyDescriptor(tableName)) {
+    throw new Error(
+      SYSTEM_CACHE_KEY_DESCRIPTOR_ERROR_MSG.missingDescriptor(tableName),
+    );
+  }
+  return SYSTEM_CACHE_PRIMARY_KEY_FIELDS[tableName];
+}
+
+/**
  * Resolve the canonical primary-key value for a known system-table row.
  * Requires the table's declared primary-key field; never falls back to generic `id`.
  *
@@ -110,25 +126,61 @@ function resolveSystemCacheRowKey(tableName, row) {
  * @return {*|undefined} Merge key, or undefined when any PK column is absent.
  */
 function resolveSystemCacheRowMergeKey(tableName, row) {
-  if (!hasSystemCacheKeyDescriptor(tableName)) {
-    throw new Error(
-      SYSTEM_CACHE_KEY_DESCRIPTOR_ERROR_MSG.missingDescriptor(tableName),
-    );
-  }
-  const keyFields = SYSTEM_CACHE_PRIMARY_KEY_FIELDS[tableName];
+  const keyFields = getSystemCachePrimaryKeyFields(tableName);
   if (keyFields.length === SINGLE_PRIMARY_KEY_FIELD_COUNT) {
     const value = row?.[keyFields[0]];
-    return value === undefined || value === null ? undefined : value;
+    return value === undefined || value === null || value === '' ? undefined : value;
   }
   const values = [];
   for (const field of keyFields) {
     const value = row?.[field];
-    if (value === undefined || value === null) {
+    if (value === undefined || value === null || value === '') {
       return undefined;
     }
     values.push(value);
   }
   return JSON.stringify(values);
+}
+
+function resolveSystemTablePkEntries(tableName, row) {
+  const pkFields = getSystemCachePrimaryKeyFields(tableName);
+  const entries = [];
+  for (const field of pkFields) {
+    const value = row[field];
+    if (value === null || value === undefined) {
+      return pkFields.length > SINGLE_PRIMARY_KEY_FIELD_COUNT ? [] : null;
+    }
+    entries.push([field, value]);
+  }
+  return entries;
+}
+
+/**
+ * Resolve full primary-key lookup predicates `[column, value][]` for a row.
+ * For composite-PK system tables, requires EVERY declared PK column to be
+ * present and non-null/non-undefined (never truncating to `pkFields[0]`).
+ *
+ * @param {string} tableName - Target table name.
+ * @param {Array<string>} columns - Candidate column list for non-system tables.
+ * @param {Object} row - Candidate row data.
+ * @return {Array<[string, *]>} Ordered `[column, value]` lookup entries.
+ */
+function resolvePrimaryKeyLookupEntries(tableName, columns, row) {
+  if (!row || typeof row !== 'object') {
+    return [];
+  }
+  if (hasSystemCacheKeyDescriptor(tableName)) {
+    const systemEntries = resolveSystemTablePkEntries(tableName, row);
+    if (systemEntries !== null) {
+      return systemEntries;
+    }
+  }
+  const firstColumn = Array.isArray(columns) ? columns[0] : null;
+  if (!firstColumn) {
+    return [];
+  }
+  const value = row[firstColumn];
+  return value !== null && value !== undefined ? [[firstColumn, value]] : [];
 }
 
 function isUsableSystemCacheKey(value) {
@@ -137,9 +189,12 @@ function isUsableSystemCacheKey(value) {
 
 export {
   SYSTEM_CACHE_KEY_DESCRIPTOR,
+  SYSTEM_CACHE_PRIMARY_KEY_FIELDS,
   getSystemCachePrimaryKeyField,
+  getSystemCachePrimaryKeyFields,
   hasSystemCacheKeyDescriptor,
   isUsableSystemCacheKey,
+  resolvePrimaryKeyLookupEntries,
   resolveSystemCacheRowKey,
   resolveSystemCacheRowMergeKey,
 };

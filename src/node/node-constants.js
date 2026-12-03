@@ -143,6 +143,11 @@ const FAILURE_DETECTOR_ACTION = Object.freeze({
   ADAPTIVE_THRESHOLD_INCREASE: 'Increasing failure threshold adaptively',
 });
 
+const FAILURE_DETECTOR_ERROR_CODE = Object.freeze({
+  AUTHORITATIVE_READ_UNAVAILABLE:
+    'FAILURE_DETECTOR_AUTHORITATIVE_READ_UNAVAILABLE',
+});
+
 const FAILURE_DETECTOR_ERROR_MSG = Object.freeze({
   MISSING_NODE_ID: 'FailureDetector requires nodeId',
   MISSING_SYSTEM_TABLE_CACHE: 'FailureDetector requires systemTableCache',
@@ -150,6 +155,9 @@ const FAILURE_DETECTOR_ERROR_MSG = Object.freeze({
   MISSING_CDC_SERVICE:
     'FailureDetector requires cdcIntegrationService or controlPlaneSystemTableGateway',
   NOT_INITIALIZED: 'FailureDetector not initialized',
+  AUTHORITATIVE_READ_FAILED_PREFIX: 'FailureDetector authoritative read failed for ',
+  AUTHORITATIVE_READ_UNAVAILABLE: 'authoritative read unavailable',
+  INCOMPLETE_AUTHORITATIVE_READ: 'authoritative row set incomplete',
 });
 
 const FAILURE_DETECTOR_SQL = Object.freeze({
@@ -275,6 +283,7 @@ export {
   FAILURE_DETECTOR_REPLICA_TYPE,
   FAILURE_DETECTOR_LOG_MSG,
   FAILURE_DETECTOR_ACTION,
+  FAILURE_DETECTOR_ERROR_CODE,
   FAILURE_DETECTOR_ERROR_MSG,
   FAILURE_DETECTOR_SQL,
   FAILURE_DETECTOR_DEFAULT,

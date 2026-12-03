@@ -11,8 +11,10 @@ import {
 } from '../../src/cache/system-table-cache.js';
 import {
   getSystemCachePrimaryKeyField,
+  getSystemCachePrimaryKeyFields,
   hasSystemCacheKeyDescriptor,
   resolveSystemCacheRowKey,
+  resolveSystemCacheRowMergeKey,
 } from '../../src/cache/system-cache-key-descriptor.js';
 import {TABLES} from '../../src/constants/index.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
@@ -720,11 +722,15 @@ test('SystemTableCache - works with all system tables', async (t) => {
   const cache = new SystemTableCache();
 
   for (const tableName of SYSTEM_TABLES) {
-    const keyField = getSystemCachePrimaryKeyField(tableName);
-    const data = {[keyField]: `${tableName}-1`, name: `Test ${tableName}`};
+    const keyFields = getSystemCachePrimaryKeyFields(tableName);
+    const data = {name: `Test ${tableName}`};
+    for (const [idx, keyField] of keyFields.entries()) {
+      data[keyField] = `${tableName}-${idx + 1}`;
+    }
     cache.applySystemTableChange(tableName, CDC_OPERATIONS.INSERT, data);
 
-    const result = cache.get(tableName, `${tableName}-1`);
+    const expectedKey = resolveSystemCacheRowMergeKey(tableName, data);
+    const result = cache.get(tableName, expectedKey);
     t.same(result, data, `Should work with ${tableName}`);
   }
 });

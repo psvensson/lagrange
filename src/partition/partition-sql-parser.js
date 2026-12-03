@@ -10,7 +10,8 @@ import {
 import {asciiLower, lexPartitionStatement} from './partition-statement-admission-lexer.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {
-  getSystemCachePrimaryKeyField, hasSystemCacheKeyDescriptor,
+  getSystemCachePrimaryKeyFields, hasSystemCacheKeyDescriptor,
+  resolvePrimaryKeyLookupEntries,
 } from '../cache/system-cache-key-descriptor.js';
 import {admitCdcRowFetchLog} from './partition-cdc-log-throttle.js';
 
@@ -42,7 +43,6 @@ const SQL_MULTI_TUPLE_CONTINUATION_PATTERN = /^\s*,\s*\(/;
 const SQL_SET_CLAUSE_PATTERN = /\bSET\s+/i;
 const SQL_WHERE_CLAUSE_PATTERN = /\bWHERE\s+/i;
 const SQL_AND_CONJUNCT_PATTERN = /\bAND\b/gi;
-const SQL_ASSIGNMENT_LHS_PATTERN = /^(\w+)\s*=/;
 const SQL_SIMPLE_IDENT_PATTERN = /^(\w+)$/;
 const SQL_ESCAPED_SINGLE_QUOTE_PATTERN = /''/g;
 const SQL_ESCAPED_DOUBLE_QUOTE_PATTERN = /""/g;
@@ -297,7 +297,7 @@ export function extractConjunctiveWhereColumns(whereContent) {
   return splitSqlByPattern(trimmed, masked, SQL_AND_CONJUNCT_PATTERN)
     .map(({raw, masked: partMasked}) => {
       const clean = stripOuterParensOutsideLiterals(raw, partMasked);
-      return clean.masked.match(SQL_ASSIGNMENT_LHS_PATTERN)?.[1] ?? null;
+      return parseAssignmentParts(clean.raw, clean.masked)?.column ?? null;
     })
     .filter(Boolean);
 }
@@ -362,18 +362,14 @@ export function parseValuesFromSQL(valuesStr) {
     .map((token) => parseValue(token));
 }
 
-function resolvePrimaryKeyLookupColumn(tableName, columns, row) {
-  if (hasSystemCacheKeyDescriptor(tableName)) {
-    const pkField = getSystemCachePrimaryKeyField(tableName);
-    if (Object.prototype.hasOwnProperty.call(row, pkField)) return pkField;
-  }
-  return columns[0];
-}
+const SQL_AND_SEPARATOR = ' AND ';
 
-function hydrateInsertedRowFromDb(tableName, pkColumn, pkValue, rowData, db, logger) {
-  if (!db || !pkColumn || pkValue === null || pkValue === undefined) return rowData;
+function hydrateInsertedRowFromDb(tableName, lookupEntries, rowData, db, logger) {
+  if (!db || !Array.isArray(lookupEntries) || lookupEntries.length === 0) return rowData;
+  const whereSql = lookupEntries.map(([col]) => `${col} = ?`).join(SQL_AND_SEPARATOR);
+  const whereValues = lookupEntries.map(([, val]) => val);
   try {
-    const row = db.prepare(`SELECT * FROM ${tableName} WHERE ${pkColumn} = ?`).get(pkValue);
+    const row = db.prepare(`SELECT * FROM ${tableName} WHERE ${whereSql}`).get(...whereValues);
     if (row) {
       const suppressed = admitCdcFetch(PARTITION_SERVICE_LOG_MSG.FETCHED_INSERT_ROW, tableName);
       if (suppressed !== null) {
@@ -474,8 +470,8 @@ export function extractInsertRowsFromSQL(sql, params, tableName, db, logger) {
   }
   const rows = parseInsertTuples(parts, normalizedParams, hasPlaceholders, logger, db);
   return rows.map((row) => {
-    const pkColumn = resolvePrimaryKeyLookupColumn(tableName, parts.columns, row);
-    return hydrateInsertedRowFromDb(tableName, pkColumn, row[pkColumn], row, db, logger);
+    const lookupEntries = resolvePrimaryKeyLookupEntries(tableName, parts.columns, row);
+    return hydrateInsertedRowFromDb(tableName, lookupEntries, row, db, logger);
   });
 }
 
@@ -491,53 +487,61 @@ export function extractInsertDataFromSQL(sql, tableName, db, logger) {
   return extractInsertRowsFromSQL(sql, [], tableName, db, logger)[0] ?? {};
 }
 
-function extractFirstLiteralWhereEquality(sql, db = null) {
+function extractLiteralWhereEqualities(sql, db = null) {
   const whereClause = extractWhereClauseFromSql(sql);
-  if (!whereClause) return null;
+  if (!whereClause) return [];
   const conjuncts = splitSqlByPattern(
     whereClause.whereRaw, whereClause.whereMasked, SQL_AND_CONJUNCT_PATTERN,
   );
+  const equalities = [];
   for (const {raw, masked} of conjuncts) {
     const clean = stripOuterParensOutsideLiterals(raw, masked);
     const assignment = parseAssignmentParts(clean.raw, clean.masked);
     if (!assignment) continue;
     const slot = resolveBoundOrLiteralSlot(assignment.rhsRaw, assignment.rhsMasked, [], 0, db);
-    if (slot.hasValue) return {keyColumn: assignment.column, keyValue: slot.value};
+    if (slot.hasValue) equalities.push({keyColumn: assignment.column, keyValue: slot.value});
   }
-  return null;
+  return equalities;
 }
 
-export function extractUpdateDataFromSQL(sql, tableName, db, logger) {
-  if (typeof sql !== 'string' || hasSqlParameterPlaceholders(sql)) return {};
-  const equality = extractFirstLiteralWhereEquality(sql, db);
-  if (!equality) {
-    logger?.warn?.(PARTITION_SERVICE_ERROR_MSG.CDC_EXTRACT_UPDATE_WHERE_FAILED, {
-      sql: sql.substring(0, PARTITION_SERVICE_VALUE.CDC_PARSE_LIMIT),
-    });
-    return {};
+function applyLiteralSetOverrides(sql, whereByCol, db) {
+  const clauses = extractUpdateClauses(sql);
+  if (!clauses?.setRaw) return;
+  for (const {raw, masked} of splitTopLevelSqlList(clauses.setRaw, clauses.setMasked)) {
+    const assignment = parseAssignmentParts(raw, masked);
+    if (!assignment || !whereByCol.has(assignment.column)) continue;
+    const slot = resolveBoundOrLiteralSlot(assignment.rhsRaw, assignment.rhsMasked, [], 0, db);
+    if (slot.hasValue) whereByCol.set(assignment.column, slot.value);
   }
-  const {keyColumn, keyValue} = equality;
-  const fetchMsg = PARTITION_SERVICE_LOG_MSG.FETCHING_UPDATE_ROW;
-  const fetchingSuppressed = admitCdcFetch(fetchMsg, tableName);
-  if (fetchingSuppressed !== null) {
-    logger?.info?.(fetchMsg, {
-      tableName, keyColumn, keyValue, suppressedSinceLastEmit: fetchingSuppressed,
-    });
+}
+
+function selectUpdateLookupEntries(tableName, whereByCol) {
+  if (hasSystemCacheKeyDescriptor(tableName)) {
+    const pkFields = getSystemCachePrimaryKeyFields(tableName);
+    const pkEntries = resolvePrimaryKeyLookupEntries(
+      tableName, pkFields, Object.fromEntries(whereByCol),
+    );
+    if (pkEntries.length > 0 || pkFields.length > 1) return pkEntries;
   }
-  if (!db) return {[keyColumn]: keyValue};
+  return [...whereByCol.entries()].filter(([, value]) => value !== null && value !== undefined);
+}
+
+function queryLiteralUpdatedRowFromDb(tableName, lookupEntries, firstEquality, db, logger) {
+  const whereSql = lookupEntries.map(([col]) => `${col} = ?`).join(SQL_AND_SEPARATOR);
+  const whereValues = lookupEntries.map(([, val]) => val);
   try {
-    const row = db.prepare(`SELECT * FROM ${tableName} WHERE ${keyColumn} = ?`).get(keyValue);
+    const row = db.prepare(`SELECT * FROM ${tableName} WHERE ${whereSql}`).get(...whereValues);
     if (row) {
       const fetchedMsg = PARTITION_SERVICE_LOG_MSG.FETCHED_UPDATE_ROW;
-      const fetchedSuppressed = admitCdcFetch(fetchedMsg, tableName);
-      if (fetchedSuppressed !== null) {
+      const suppressed = admitCdcFetch(fetchedMsg, tableName);
+      if (suppressed !== null) {
         logger?.info?.(fetchedMsg, {
-          tableName, rowKeys: Object.keys(row), suppressedSinceLastEmit: fetchedSuppressed,
+          tableName, rowKeys: Object.keys(row), suppressedSinceLastEmit: suppressed,
         });
       }
       return row;
     }
-    logger?.warn?.(PARTITION_SERVICE_ERROR_MSG.CDC_NO_ROW_UPDATE, {tableName, keyColumn, keyValue});
+    logger?.warn?.(PARTITION_SERVICE_ERROR_MSG.CDC_NO_ROW_UPDATE, {tableName, ...firstEquality});
   } catch (err) {
     logger?.warn?.(
       PARTITION_SERVICE_ERROR_MSG.CDC_FETCH_UPDATE_FAILED, {tableName, error: err.message},
@@ -547,10 +551,35 @@ export function extractUpdateDataFromSQL(sql, tableName, db, logger) {
   return {};
 }
 
+export function extractUpdateDataFromSQL(sql, tableName, db, logger) {
+  if (typeof sql !== 'string' || hasSqlParameterPlaceholders(sql)) return {};
+  const equalities = extractLiteralWhereEqualities(sql, db);
+  if (equalities.length === 0) {
+    logger?.warn?.(PARTITION_SERVICE_ERROR_MSG.CDC_EXTRACT_UPDATE_WHERE_FAILED, {
+      sql: sql.substring(0, PARTITION_SERVICE_VALUE.CDC_PARSE_LIMIT),
+    });
+    return {};
+  }
+  const firstEquality = equalities[0];
+  const fetchMsg = PARTITION_SERVICE_LOG_MSG.FETCHING_UPDATE_ROW;
+  const suppressed = admitCdcFetch(fetchMsg, tableName);
+  if (suppressed !== null) {
+    logger?.info?.(fetchMsg, {tableName, ...firstEquality, suppressedSinceLastEmit: suppressed});
+  }
+  if (!db) return Object.fromEntries(equalities.map((eq) => [eq.keyColumn, eq.keyValue]));
+  const whereByCol = new Map(equalities.map(({keyColumn, keyValue}) => [keyColumn, keyValue]));
+  applyLiteralSetOverrides(sql, whereByCol, db);
+  const lookupEntries = selectUpdateLookupEntries(tableName, whereByCol);
+  if (lookupEntries.length === 0) return {};
+  return queryLiteralUpdatedRowFromDb(tableName, lookupEntries, firstEquality, db, logger);
+}
+
 export function extractDeleteDataFromSQL(sql, logger, db = null) {
   if (typeof sql !== 'string' || hasSqlParameterPlaceholders(sql)) return {};
-  const equality = extractFirstLiteralWhereEquality(sql, db);
-  if (equality) return {[equality.keyColumn]: equality.keyValue};
+  const equalities = extractLiteralWhereEqualities(sql, db);
+  if (equalities.length > 0) {
+    return Object.fromEntries(equalities.map((eq) => [eq.keyColumn, eq.keyValue]));
+  }
   logger?.warn?.(PARTITION_SERVICE_ERROR_MSG.CDC_EXTRACT_DELETE_WHERE_FAILED, {
     sql: sql.substring(0, PARTITION_SERVICE_VALUE.CDC_PARSE_LIMIT),
   });

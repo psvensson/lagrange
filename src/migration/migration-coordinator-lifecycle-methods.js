@@ -88,7 +88,7 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
           [];
       let partitionIds = resolvePartitionIdList(partitionRowsFromCache);
       if (partitionIds.length === LOCAL_NUM_ZERO) {
-        const partitionQueryResult = await this.executeSql(
+        const partitionQueryResult = await this.executeReadSql(
           MIGRATION_SQL.SELECT_PARTITIONS_BY_TABLE,
           [tableMetadata.table_id],
         );
@@ -295,17 +295,15 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
     }
 
     async recoverMigrations() {
-      const result = await this.executeSql(
+      const result = await this.executeReadSql(
         MIGRATION_SQL.SELECT_NON_TERMINAL_MIGRATIONS,
         [
           MIGRATION_STATUS.COMPLETED,
           MIGRATION_STATUS.CANCELLED,
           MIGRATION_STATUS.FAILED,
         ],
-        {},
-        true,
       );
-      const rows = Array.isArray(result.rows) ? result.rows : [];
+      const rows = result.rows;
       const recoveredMigrationIds = [];
 
       for (const row of rows) {

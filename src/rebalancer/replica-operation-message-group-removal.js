@@ -28,6 +28,7 @@ import {
   sourceRemovalActionMatches,
 } from './replica-operation-message-group-membership-permit.js';
 import {
+  MEMBERSHIP_AUTHORIZATION_READ_OPTIONS,
   observeMembershipOperation,
   membershipRowIdentityMatches,
   membershipClaimIsLocalAndLive,
@@ -73,6 +74,13 @@ const SOURCE_RETIREMENT_OUTCOME = Object.freeze({
   GENERATION_MISMATCH: 'generation_mismatch',
   NOT_REMOVED: 'source_not_removed_by_quorum',
   BACKSTOP_ALARM: 'backstop_alarm',
+  UNAVAILABLE: 'service_row_unavailable',
+});
+const SOURCE_SERVICE_ROW_UNAVAILABLE_REASON = Object.freeze({
+  OWNER_MISSING: 'service_row_owner_missing',
+  WRITER_MISSING: 'service_row_writer_missing',
+  READ_FAILED: 'service_row_read_failed',
+  INCOMPLETE_ROW_SET: 'service_row_incomplete_row_set',
 });
 const SQLITE_ARTIFACT_SUFFIXES = Object.freeze(['', '-wal', '-shm']);
 const SERVICES_TABLE = 'services';
@@ -597,15 +605,62 @@ function sourceGenerationMatchesRow(liveRow, claim) {
     liveRow.create_attempt_token === claim.createAttemptToken;
 }
 
-async function readLiveSourceServiceRow(serviceRowOwner, replicaId) {
-  const writer = serviceRowOwner?.systemTableWriter;
-  if (!writer) return null;
-  if (typeof writer.readAuthoritativeRows === 'function') {
-    const result = await writer.readAuthoritativeRows(
-      SERVICES_TABLE, SELECT_SERVICE_ROW_SQL, [replicaId]);
-    return result?.rows?.[0] ?? null;
+function unavailableSourceServiceRow(reason, error = null) {
+  return Object.freeze({available: false, row: null, reason, error});
+}
+
+function classifySourceServiceRowReadResult(readResult) {
+  if (readResult?.success !== true || !Array.isArray(readResult.rows)) {
+    return unavailableSourceServiceRow(
+      SOURCE_SERVICE_ROW_UNAVAILABLE_REASON.READ_FAILED,
+      readResult?.error ?? null,
+    );
   }
-  return null;
+  if (readResult.rowSetComplete === false) {
+    return unavailableSourceServiceRow(
+      SOURCE_SERVICE_ROW_UNAVAILABLE_REASON.INCOMPLETE_ROW_SET,
+      readResult?.error ?? null,
+    );
+  }
+  return Object.freeze({
+    available: true,
+    row: readResult.rows[0] ?? null,
+    reason: null,
+    error: null,
+  });
+}
+
+async function readLiveSourceServiceRow(serviceRowOwner, replicaId) {
+  if (!serviceRowOwner) {
+    return unavailableSourceServiceRow(
+      SOURCE_SERVICE_ROW_UNAVAILABLE_REASON.OWNER_MISSING,
+    );
+  }
+  const writer = serviceRowOwner.systemTableWriter;
+  if (!writer || !writer.readAuthoritativeRows) {
+    return unavailableSourceServiceRow(
+      SOURCE_SERVICE_ROW_UNAVAILABLE_REASON.WRITER_MISSING,
+    );
+  }
+  let readResult;
+  try {
+    readResult = await writer.readAuthoritativeRows(
+      SERVICES_TABLE,
+      SELECT_SERVICE_ROW_SQL,
+      [replicaId],
+      MEMBERSHIP_AUTHORIZATION_READ_OPTIONS,
+    );
+  } catch (error) {
+    return unavailableSourceServiceRow(
+      SOURCE_SERVICE_ROW_UNAVAILABLE_REASON.READ_FAILED,
+      error?.message ?? String(error),
+    );
+  }
+  return classifySourceServiceRowReadResult(readResult);
+}
+
+function retirementRefusal(outcome, extra = {}) {
+  return Object.freeze({outcome, stopped: false, deleted: false, ...extra});
 }
 
 async function executeSourceRetirementCleanup({
@@ -628,18 +683,10 @@ async function executeSourceRetirementCleanup({
         registrationEvidence: liveRow,
       });
     } catch {
-      return Object.freeze({
-        outcome: SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH,
-        stopped: false,
-        deleted: false,
-      });
+      return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH);
     }
     if (!sourceGenerationMatchesRow(stoppedRow, claim)) {
-      return Object.freeze({
-        outcome: SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH,
-        stopped: false,
-        deleted: false,
-      });
+      return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH);
     }
   }
   if (typeof shutdownSource === 'function') {
@@ -692,22 +739,18 @@ async function retireRemovedMessageGroupSourceReplica({
   pollMs = DEFAULT_EXIT_POLL_MS,
 } = {}) {
   const basis = await observedRemovedSourceBasis(repository, operationId);
-  if (!basis) {
-    return Object.freeze({
-      outcome: SOURCE_RETIREMENT_OUTCOME.NOT_REMOVED,
-      stopped: false,
-      deleted: false,
+  if (!basis) return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.NOT_REMOVED);
+  const {identity, claim} = basis;
+  const initialObservation = await readLiveSourceServiceRow(
+    serviceRowOwner, identity.sourceReplicaId);
+  if (!initialObservation.available) {
+    return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.UNAVAILABLE, {
+      reason: initialObservation.reason,
+      error: initialObservation.error,
     });
   }
-  const {identity, claim} = basis;
-  const liveRow = await readLiveSourceServiceRow(
-    serviceRowOwner, identity.sourceReplicaId);
-  if (!sourceGenerationMatchesRow(liveRow, claim)) {
-    return Object.freeze({
-      outcome: SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH,
-      stopped: false,
-      deleted: false,
-    });
+  if (!sourceGenerationMatchesRow(initialObservation.row, claim)) {
+    return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH);
   }
   const exitResult = await awaitMessageGroupSourceConsensusExit(sourceService, {
     replicaId: identity.sourceReplicaId,
@@ -715,21 +758,20 @@ async function retireRemovedMessageGroupSourceReplica({
     pollMs,
   });
   if (exitResult.exit !== REPLICA_CONSENSUS_EXIT_REASON.REMOVAL_APPLIED) {
-    return Object.freeze({
-      outcome: SOURCE_RETIREMENT_OUTCOME.BACKSTOP_ALARM,
+    return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.BACKSTOP_ALARM, {
       exit: exitResult.exit,
-      stopped: false,
-      deleted: false,
     });
   }
-  const latestRow = await readLiveSourceServiceRow(
+  const latestObservation = await readLiveSourceServiceRow(
     serviceRowOwner, identity.sourceReplicaId);
-  if (!sourceGenerationMatchesRow(latestRow, claim)) {
-    return Object.freeze({
-      outcome: SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH,
-      stopped: false,
-      deleted: false,
+  if (!latestObservation.available) {
+    return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.UNAVAILABLE, {
+      reason: latestObservation.reason,
+      error: latestObservation.error,
     });
+  }
+  if (!sourceGenerationMatchesRow(latestObservation.row, claim)) {
+    return retirementRefusal(SOURCE_RETIREMENT_OUTCOME.GENERATION_MISMATCH);
   }
   return executeSourceRetirementCleanup({
     serviceRowOwner,
@@ -737,7 +779,7 @@ async function retireRemovedMessageGroupSourceReplica({
     shutdownSource,
     identity,
     claim,
-    liveRow: latestRow,
+    liveRow: latestObservation.row,
     dbPath,
   });
 }

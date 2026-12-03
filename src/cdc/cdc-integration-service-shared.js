@@ -87,7 +87,11 @@ import {
   getSchemaByTableName,
 } from '../bootstrap/system-table-schemas-constants.js';
 import {resolveSystemTableMutationDeliveryPriority} from '../bootstrap/system-partition-classification.js';
-import {getSystemCachePrimaryKeyField} from '../cache/system-cache-key-descriptor.js';
+import {
+  getSystemCachePrimaryKeyField,
+  getSystemCachePrimaryKeyFields,
+  hasSystemCacheKeyDescriptor,
+} from '../cache/system-cache-key-descriptor.js';
 import {isTableInternalCachePropagationEnabled} from '../cache/cdc-table-policy.js';
 import {isReroutableWriteFailureCode} from
   '../partition/partition-write-kernel.js';
@@ -100,7 +104,6 @@ import {
   CDC_ERROR_MSG,
   CDC_LOG_MSG,
   CDC_OPERATION_LABEL,
-  CDC_PRIMARY_KEY,
   CDC_RETRY,
   CDC_SESSION,
   CDC_SKIP_REASON,
@@ -684,7 +687,6 @@ export const CDC_INTEGRATION_SERVICE_SHARED = {
   CDC_OWNER_HANDOFF_CLOSED_FRAGMENT,
   CDC_OWNER_HANDOFF_CONNECTION_TO_NODE_FRAGMENT,
   CDC_OWNER_HANDOFF_ROUTING_ERROR_FRAGMENTS,
-  CDC_PRIMARY_KEY,
   CDC_RETRY,
   CDC_SESSION,
   CDC_SKIP_REASON,
@@ -753,6 +755,8 @@ export const CDC_INTEGRATION_SERVICE_SHARED = {
   getRemainingBudgetMs,
   getSchemaByTableName,
   getSystemCachePrimaryKeyField,
+  getSystemCachePrimaryKeyFields,
+  hasSystemCacheKeyDescriptor,
   hasControlPlaneMutationRoutingGapFailureSignature,
   hasSystemTableOwnerHandoffFailureSignature,
   isCacheVisibilityTimeoutError,

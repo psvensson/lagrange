@@ -7,10 +7,11 @@ import {
   CONTROL_PLANE_SYSTEM_TABLE_GATEWAY_LITERAL,
   buildControlPlaneCacheReconcileContract,
   canonicalizeSystemTableRow,
-  getSystemCachePrimaryKeyField,
 } from './control-plane-system-table-gateway-shared.js';
-import {isUsableSystemCacheKey} from
-  '../cache/system-cache-key-descriptor.js';
+import {
+  isUsableSystemCacheKey,
+  resolveSystemCacheRowMergeKey,
+} from '../cache/system-cache-key-descriptor.js';
 import {
   isStaleForExistingRecord,
 } from '../cache/system-table-cache-row-merge.js';
@@ -285,11 +286,11 @@ function validateObservationRequest(options) {
   return null;
 }
 
-function buildCachedRowIndex(rows, primaryKeyField) {
+function buildCachedRowIndex(tableName, rows) {
   const rowsByKey = new Map();
   let invalidKeyCount = 0;
   for (const row of rows) {
-    const key = row?.[primaryKeyField] ?? row?.id;
+    const key = resolveSystemCacheRowMergeKey(tableName, row);
     if (!isUsableSystemCacheKey(key)) {
       invalidKeyCount += 1;
       continue;
@@ -299,14 +300,14 @@ function buildCachedRowIndex(rows, primaryKeyField) {
   return {rowsByKey, invalidKeyCount};
 }
 
-function buildAuthoritativeRowIndex(tableName, rows, primaryKeyField) {
+function buildAuthoritativeRowIndex(tableName, rows) {
   const rowsByKey = new Map();
   const keys = new Set();
   let invalidKeyCount = 0;
   let duplicateKeyCount = 0;
   for (const row of rows) {
     const canonicalRow = canonicalizeSystemTableRow(tableName, row);
-    const key = canonicalRow?.[primaryKeyField] ?? canonicalRow?.id;
+    const key = resolveSystemCacheRowMergeKey(tableName, canonicalRow);
     if (!isUsableSystemCacheKey(key)) {
       invalidKeyCount += 1;
       continue;
@@ -385,7 +386,7 @@ function applyMissingRowDeletes(options) {
   }
   let mutationCount = 0;
   for (const cachedRow of options.cachedEntries) {
-    const key = cachedRow?.[options.primaryKeyField] ?? cachedRow?.id;
+    const key = resolveSystemCacheRowMergeKey(options.tableName, cachedRow);
     if (
       !isUsableSystemCacheKey(key) ||
       options.authoritativeKeys.has(String(key))
@@ -411,8 +412,8 @@ function cacheExactlyMatchesAuthoritativeRows(options) {
   const reconciledEntries = options.readableCache.getAll(options.tableName) ||
     [];
   const reconciledIndex = buildCachedRowIndex(
+    options.tableName,
     reconciledEntries,
-    options.primaryKeyField,
   );
   if (
     reconciledIndex.invalidKeyCount > 0 ||
@@ -439,8 +440,8 @@ function buildPostApplyCacheDivergenceReason(context, indexes) {
   const reconciledEntries =
     context.readableCache.getAll(context.tableName) || [];
   const reconciledIndex = buildCachedRowIndex(
+    context.tableName,
     reconciledEntries,
-    context.primaryKeyField,
   );
   const divergentRows = [];
   for (const [key, authoritativeRow] of
@@ -550,8 +551,6 @@ function publishAuthoritativeObservation(options) {
 }
 
 function buildReconciliationContext(options) {
-  const primaryKeyField = options.reconcileOptions?.primaryKeyField ||
-    getSystemCachePrimaryKeyField(options.tableName);
   const authoritativeEntries = Array.isArray(options.authoritativeRows) ?
     options.authoritativeRows :
     [];
@@ -578,7 +577,6 @@ function buildReconciliationContext(options) {
       undefined;
   return {
     ...options,
-    primaryKeyField,
     authoritativeEntries,
     cachedEntries,
     rowComparator,
@@ -589,13 +587,12 @@ function buildReconciliationContext(options) {
 
 function buildReconciliationIndexes(context) {
   const cachedIndex = buildCachedRowIndex(
+    context.tableName,
     context.cachedEntries,
-    context.primaryKeyField,
   );
   const authoritativeIndex = buildAuthoritativeRowIndex(
     context.tableName,
     context.authoritativeEntries,
-    context.primaryKeyField,
   );
   const unreconciledCachedKeyCount = countUnreconciledCachedKeys(
     cachedIndex.rowsByKey,
@@ -628,7 +625,6 @@ function applyCacheReconciliation(context, indexes) {
     context.causeOptions;
   const mutationOptions = {
     tableName: context.tableName,
-    primaryKeyField: context.primaryKeyField,
     authoritativeRowsByKey: indexes.authoritativeIndex.rowsByKey,
     authoritativeKeys: indexes.authoritativeIndex.keys,
     cachedRowsByKey: indexes.cachedIndex.rowsByKey,
@@ -652,7 +648,6 @@ function observationCacheIsVerified(context, indexes) {
   }
   return cacheExactlyMatchesAuthoritativeRows({
     tableName: context.tableName,
-    primaryKeyField: context.primaryKeyField,
     authoritativeRowsByKey: indexes.authoritativeIndex.rowsByKey,
     readableCache: context.readableCache,
     rowComparator: context.rowComparator,

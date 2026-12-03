@@ -37,9 +37,9 @@ function createMockSqlEngine(knownIds) {
     async executeQuery(_sql, params) {
       const functionId = params[0];
       if (knownIds.has(functionId)) {
-        return {rows: [{function_id: functionId}]};
+        return {success: true, rows: [{function_id: functionId}]};
       }
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
 }
