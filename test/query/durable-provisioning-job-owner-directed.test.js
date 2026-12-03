@@ -35,6 +35,9 @@ import {
   createMockMessageRouter,
   createProvisioningReadyService,
 } from './sql-query-engine-test-support.js';
+import {
+  withAuthoritativeReadDefaults,
+} from '../rebalancer/test-helpers.js';
 
 const TABLE_NAME = 'w9_directed_provisioning_probe';
 // ReplicaDispatchService's dispatch cause (REPLICA_DISPATCH_SERVICE_LITERAL).
@@ -184,7 +187,7 @@ function createDurableGateway(t, serviceRows) {
     return candidates;
   }
 
-  async function readRows(tableName, sql = '', params = []) {
+  function readRawRows(tableName, sql = '', params = []) {
     if (tableName === TABLES.SERVICES) {
       const matched = sql.includes('service_id = ?') ?
         serviceRows.filter((row) => row.service_id === params[0]) :
@@ -226,6 +229,14 @@ function createDurableGateway(t, serviceRows) {
       };
     }
     return {success: true, rowSetComplete: true, rows: candidates};
+  }
+
+  async function readRows(tableName, sql = '', params = [], queryOptions = {}) {
+    return withAuthoritativeReadDefaults(
+      tableName,
+      readRawRows(tableName, sql, params),
+      queryOptions,
+    );
   }
 
   const gateway = {

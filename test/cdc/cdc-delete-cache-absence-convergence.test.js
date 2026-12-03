@@ -21,8 +21,16 @@ import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
   createLocalSystemTablePartitionServices,
 } from './cdc-integration-service-test-support.js';
-import {cacheRecordChangedDuringAuthoritativeAbsenceRead} from
-  '../../src/cdc/cdc-integration-service-cache-visibility-authority.js';
+import {
+  cacheRecordChangedDuringAuthoritativeAbsenceRead,
+  captureCacheRecordBeforeAbsenceRepair,
+} from '../../src/cdc/cdc-integration-service-cache-visibility-authority.js';
+import {
+  repairDeletedRowVisibility,
+} from '../../src/cdc/cdc-cache-deletion-visibility.js';
+import {
+  resolveSystemCacheRowMergeKey,
+} from '../../src/cache/system-cache-key-descriptor.js';
 
 const SOURCE_NODE_ID = 'node-source';
 const LEADER_NODE_ID = 'node-leader';
@@ -637,5 +645,175 @@ test('CDCIntegrationService - a zero-row conditional delete starts no ' +
   await service.deleteSystemTableRow(SYSTEM_TABLE_NAME.SERVICES,
     {service_id: serviceId});
   t.equal(repairs.length, 1, 'a primary-key-only zero-row delete repairs');
+  service.markShuttingDown();
+});
+
+test('repairDeletedRowVisibility preserves live composite-PK successor ' +
+  '(chunk_number = 0) and rejects wrong-key or still-matching rows',
+async (t) => {
+  const chunkTable = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS;
+  const cache = new SystemTableCache();
+  const staleChunk0 = {
+    payload_digest: 'sha256-a',
+    chunk_number: 0,
+    chunk_digest: 'old-digest',
+    chunk_size: 2,
+    chunk_bytes_base64: 'aa',
+    updated_at: 100,
+  };
+  const siblingChunk1 = {
+    payload_digest: 'sha256-a',
+    chunk_number: 1,
+    chunk_digest: 'sib-digest',
+    chunk_size: 2,
+    chunk_bytes_base64: 'bb',
+    updated_at: 100,
+  };
+  const liveSuccessor0 = {
+    payload_digest: 'sha256-a',
+    chunk_number: 0,
+    chunk_digest: 'new-digest',
+    chunk_size: 4,
+    chunk_bytes_base64: 'cccc',
+    updated_at: 200,
+  };
+  const key0 = resolveSystemCacheRowMergeKey(chunkTable, staleChunk0);
+  const key1 = resolveSystemCacheRowMergeKey(chunkTable, siblingChunk1);
+  cache.applySystemTableChange(chunkTable, CACHE_CDC_OPERATIONS.INSERT, staleChunk0);
+  cache.applySystemTableChange(chunkTable, CACHE_CDC_OPERATIONS.INSERT, siblingChunk1);
+
+  const service = new CDCIntegrationService({
+    nodeId: SOURCE_NODE_ID,
+    systemTableCache: cache,
+    cacheMutationTarget: cache,
+  });
+  service.initialize();
+
+  const before = captureCacheRecordBeforeAbsenceRepair(service, chunkTable, key0, false);
+  const after = captureCacheRecordBeforeAbsenceRepair(service, chunkTable, key0, false);
+
+  // Wrong-key authoritative row (chunk 1 instead of chunk 0) must fail closed.
+  const wrongKeyResult = repairDeletedRowVisibility(service, {
+    tableName: chunkTable,
+    key: key0,
+    expectedFields: {payload_digest: 'sha256-a', chunk_number: 0, chunk_digest: 'old-digest'},
+    rows: [siblingChunk1],
+    phase: 'steady_state',
+    authoritativeObservedAtMs: 300,
+    projectionBeforeRead: before,
+    projectionAfterRead: after,
+  });
+  t.equal(wrongKeyResult.visibilityState, null,
+    'mismatched composite-PK sibling row must fail closed');
+
+  // Still-matching live authoritative row must not be evicted.
+  const stillMatchingResult = repairDeletedRowVisibility(service, {
+    tableName: chunkTable,
+    key: key0,
+    expectedFields: {payload_digest: 'sha256-a', chunk_number: 0},
+    rows: [liveSuccessor0],
+    phase: 'steady_state',
+    authoritativeObservedAtMs: 300,
+    projectionBeforeRead: before,
+    projectionAfterRead: after,
+  });
+  t.equal(stillMatchingResult.visibilityState, null,
+    'live matching composite-PK row must not be evicted');
+
+  // Live successor at same composite PK (chunk_number = 0) is installed, never evicted.
+  const successorResult = repairDeletedRowVisibility(service, {
+    tableName: chunkTable,
+    key: key0,
+    expectedFields: {payload_digest: 'sha256-a', chunk_number: 0, chunk_digest: 'old-digest'},
+    rows: [liveSuccessor0],
+    phase: 'steady_state',
+    authoritativeObservedAtMs: 300,
+    projectionBeforeRead: before,
+    projectionAfterRead: after,
+  });
+  t.equal(successorResult.visible, true, 'live successor confirms conditional delete');
+  t.equal(successorResult.cacheRepaired, true, 'cache repaired with live successor');
+  t.equal(cache.get(chunkTable, key0)?.chunk_digest, 'new-digest',
+    'live composite-PK successor is preserved in SystemTableCache');
+  t.equal(cache.get(chunkTable, key1)?.chunk_digest, 'sib-digest',
+    'sibling composite-PK row remains untouched');
+  service.markShuttingDown();
+});
+
+test('repairDeletedRowVisibility applies empty-cache composite-PK absence ' +
+  'fence (chunk_number = 0) to real SystemTableCache without throwing',
+async (t) => {
+  const chunkTable = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS;
+  const cache = new SystemTableCache();
+  const key0 = JSON.stringify(['sha256-a', 0]);
+  const service = new CDCIntegrationService({
+    nodeId: SOURCE_NODE_ID,
+    systemTableCache: cache,
+    cacheMutationTarget: cache,
+  });
+  service.initialize();
+
+  const before = captureCacheRecordBeforeAbsenceRepair(service, chunkTable, key0, false);
+  const after = captureCacheRecordBeforeAbsenceRepair(service, chunkTable, key0, false);
+
+  // Malformed raw single-column key for a composite-PK table must fail closed.
+  const malformedResult = repairDeletedRowVisibility(service, {
+    tableName: chunkTable,
+    key: 'sha256-a',
+    expectedFields: {payload_digest: 'sha256-a', chunk_number: 0},
+    rows: [],
+    phase: 'steady_state',
+    authoritativeObservedAtMs: 5000,
+    projectionBeforeRead: before,
+    projectionAfterRead: after,
+  });
+  t.equal(malformedResult.visibilityState, null,
+    'malformed composite key fails closed');
+
+  // Empty-cache authoritative absence applies synthetic composite-PK DELETE cleanly.
+  const absenceResult = repairDeletedRowVisibility(service, {
+    tableName: chunkTable,
+    key: key0,
+    expectedFields: {payload_digest: 'sha256-a', chunk_number: 0},
+    rows: [],
+    phase: 'steady_state',
+    authoritativeObservedAtMs: 5000,
+    projectionBeforeRead: before,
+    projectionAfterRead: after,
+  });
+  t.equal(absenceResult.visible, true, 'empty-cache composite-PK absence confirmed');
+  t.equal(absenceResult.authoritativeVisibilityConfirmed, true);
+  t.equal(absenceResult.cacheRepaired, true, 'absence fence applied without throwing');
+  t.equal(cache.has(chunkTable, key0), false, 'row remains absent in cache');
+
+  // Late older INSERT for chunk 0 is fenced by the tombstone; sibling chunk 1 is admitted.
+  const fenced = cache.applySystemTableChange(
+    chunkTable,
+    CACHE_CDC_OPERATIONS.INSERT,
+    {
+      payload_digest: 'sha256-a',
+      chunk_number: 0,
+      chunk_digest: 'late-0',
+      chunk_size: 2,
+      chunk_bytes_base64: 'aa',
+      updated_at: 4000,
+    },
+  );
+  t.equal(fenced, false, 'stale resurrection of chunk_number = 0 is fenced');
+  t.equal(cache.has(chunkTable, key0), false);
+
+  const siblingApplied = cache.applySystemTableChange(
+    chunkTable,
+    CACHE_CDC_OPERATIONS.INSERT,
+    {
+      payload_digest: 'sha256-a',
+      chunk_number: 1,
+      chunk_digest: 'sib-1',
+      chunk_size: 2,
+      chunk_bytes_base64: 'bb',
+      updated_at: 4000,
+    },
+  );
+  t.equal(siblingApplied, true, 'sibling composite key chunk_number = 1 is not fenced');
   service.markShuttingDown();
 });

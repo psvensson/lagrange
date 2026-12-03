@@ -148,7 +148,7 @@ export function doesCacheRecordMeetMinimumFields(record, minimumFields) {
 
 /**
  * Build convergent fields array for cache visibility tracking.
- * @param {string} primaryKeyField
+ * @param {string|readonly string[]} primaryKeyField
  * @param {Object|null} expectedFields
  * @param {Object|null} minimumFields
  * @return {Array<string>} Fields list.
@@ -158,9 +158,12 @@ export function buildCacheVisibilityDivergentFields(
   expectedFields,
   minimumFields,
 ) {
+  const pkFields = Array.isArray(primaryKeyField) ?
+    primaryKeyField :
+    [primaryKeyField];
   return Array.from(
     new Set([
-      primaryKeyField,
+      ...pkFields,
       ...Object.keys(expectedFields || {}),
       ...Object.keys(minimumFields || {}),
     ]),

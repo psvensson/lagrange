@@ -1,8 +1,11 @@
 // The existing CDC visibility owner's absence repair. A conditional deletion
 // observes disappearance of its matched row, never disappearance of a successor.
 import {CDC_INTEGRATION_SERVICE_SHARED} from './cdc-integration-service-shared.js';
-import {cacheRecordChangedDuringAuthoritativeAbsenceRead} from
-  './cdc-integration-service-cache-visibility-authority.js';
+import {
+  cacheRecordChangedDuringAuthoritativeAbsenceRead,
+  resolveAuthoritativeRowKey,
+  resolveSystemTablePointPrimaryKeyLookup,
+} from './cdc-integration-service-cache-visibility-authority.js';
 
 const {CDC_OPERATION, READ_MODEL_DIVERGENCE_TYPE, SYSTEM_TABLE_VISIBILITY_STATE,
   buildSystemTableVisibilityResult, resolveAuthoritativeFallbackOutcome} =
@@ -17,14 +20,25 @@ function isDeletedRowObservationSatisfied(service, row, expectedFields) {
 }
 
 function repairDeletedRowVisibility(service, observation) {
-  const {tableName, key, primaryKeyField, expectedFields, rows,
+  const {tableName, key, expectedFields, rows,
     projectionBeforeRead, projectionAfterRead} = observation;
+  const lookup = resolveSystemTablePointPrimaryKeyLookup(
+    service,
+    tableName,
+    key,
+    expectedFields,
+  );
+  if (!lookup) {
+    return buildSystemTableVisibilityResult({visibilityState: null});
+  }
   if (rows.some((row) => !isDeletedRowObservationSatisfied(service, row, expectedFields))) {
     return buildSystemTableVisibilityResult({visibilityState: null});
   }
   // Any row returned must be the requested key. An invalid read cannot be
   // interpreted as absence or as permission to install another row.
-  if (rows.length > 1 || (rows.length === 1 && rows[0]?.[primaryKeyField] !== key)) {
+  if (rows.length > 1 ||
+      (rows.length === 1 &&
+        resolveAuthoritativeRowKey(service, tableName, rows[0]) !== key)) {
     return buildSystemTableVisibilityResult({visibilityState: null});
   }
   const satisfied = () => service.isCacheExpectationSatisfied(
@@ -38,20 +52,23 @@ function repairDeletedRowVisibility(service, observation) {
     projectionBeforeRead, projectionAfterRead)) {
     return buildSystemTableVisibilityResult({visibilityState: null});
   }
-  return applyDeletionVisibilityRepair(service, observation);
+  return applyDeletionVisibilityRepair(service, {
+    ...observation,
+    primaryKeyObject: lookup.primaryKeyObject,
+  });
 }
 
 function deletionVisibilityRepair(observation) {
-  const {tableName, key, primaryKeyField, rows,
+  const {tableName, key, primaryKeyObject, rows,
     projectionBeforeRead, projectionAfterRead} = observation;
   const row = rows[0] || projectionAfterRead?.record ||
-    projectionBeforeRead?.record || {[primaryKeyField]: key};
+    projectionBeforeRead?.record || {...primaryKeyObject};
   return {tableName, key, row,
     operation: rows.length > 0 ? CDC_OPERATION.UPSERT : CDC_OPERATION.DELETE};
 }
 
 function applyDeletionVisibilityRepair(service, observation) {
-  const {tableName, key, primaryKeyField, expectedFields, rows, authoritativeObservedAtMs, phase,
+  const {tableName, key, primaryKeyObject, expectedFields, rows, authoritativeObservedAtMs, phase,
     projectionAfterRead} = observation;
   const cachedRecord = projectionAfterRead?.record;
   const successor = rows[0] || null;
@@ -59,7 +76,7 @@ function applyDeletionVisibilityRepair(service, observation) {
     service.emitCacheVisibilityDivergence(tableName, key,
       successor ? READ_MODEL_DIVERGENCE_TYPE.CACHE_MISSING :
         READ_MODEL_DIVERGENCE_TYPE.AUTHORITATIVE_MISSING,
-      cachedRecord, successor, Object.keys(expectedFields || {[primaryKeyField]: key}), phase);
+      cachedRecord, successor, Object.keys(expectedFields || primaryKeyObject), phase);
   }
   const repair = deletionVisibilityRepair(observation);
   const cacheRepaired = service.applyAuthoritativeCacheRepair(tableName,

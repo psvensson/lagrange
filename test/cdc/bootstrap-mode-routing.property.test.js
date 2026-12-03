@@ -18,12 +18,13 @@ import {
 import {
   SYSTEM_TABLE_NAME,
   SYSTEM_TABLE_SCHEMAS,
+  getSchemaByTableName,
 } from '../../src/bootstrap/system-table-schemas-constants.js';
 import {
   COLUMN_TYPE,
 } from '../../src/bootstrap/system-table-schema-shared-constants.js';
 import {
-  getSystemCachePrimaryKeyField,
+  getSystemCachePrimaryKeyFields,
 } from '../../src/cache/system-cache-key-descriptor.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
@@ -164,6 +165,39 @@ function getValidUpdateData(tableName) {
   };
 }
 
+const ZERO_INDEX = 0;
+
+function buildPrimaryKeyValue(column, fieldName, primaryKey, index) {
+  if (
+    column?.type === COLUMN_TYPE.INTEGER ||
+    column?.type === COLUMN_TYPE.REAL
+  ) {
+    return ZERO_INDEX;
+  }
+  if (index === ZERO_INDEX) {
+    return primaryKey;
+  }
+  return `${fieldName}-${primaryKey.slice(0, 8)}`;
+}
+
+function buildPrimaryKeyClause(tableName, primaryKey) {
+  const schema = getSchemaByTableName(tableName);
+  const columnsByName = new Map(
+    (schema?.columns || []).map((column) => [column.name, column]),
+  );
+  const pkFields = getSystemCachePrimaryKeyFields(tableName);
+  const whereClause = {};
+  pkFields.forEach((fieldName, index) => {
+    whereClause[fieldName] = buildPrimaryKeyValue(
+      columnsByName.get(fieldName),
+      fieldName,
+      primaryKey,
+      index,
+    );
+  });
+  return whereClause;
+}
+
 /**
  * Execute a write operation on the CDCIntegrationService.
  * @param {CDCIntegrationService} cdc - The service instance.
@@ -173,8 +207,8 @@ function getValidUpdateData(tableName) {
  * @return {Promise<Object>} Write result.
  */
 async function executeWrite(cdc, operation, tableName, primaryKey) {
-  const pkField = getSystemCachePrimaryKeyField(tableName);
-  const data = {[pkField]: primaryKey};
+  const whereClause = buildPrimaryKeyClause(tableName, primaryKey);
+  const data = {...whereClause};
 
   if (tableName === SYSTEM_TABLE_NAME.NODES) {
     data.node_address = 'ws://localhost:8080';
@@ -255,12 +289,12 @@ async function executeWrite(cdc, operation, tableName, primaryKey) {
   case 'update':
     return cdc.updateSystemTableRow(
       tableName,
-      {[pkField]: primaryKey},
+      whereClause,
       getValidUpdateData(tableName),
     );
   case 'delete':
     return cdc.deleteSystemTableRow(
-      tableName, {[pkField]: primaryKey},
+      tableName, whereClause,
     );
   case 'upsert':
     return cdc.upsertSystemTableRow(tableName, data);

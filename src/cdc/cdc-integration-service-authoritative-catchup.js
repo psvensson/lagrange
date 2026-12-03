@@ -42,8 +42,9 @@ import {isValidLeaderReadAuthorityWitness} from
 import {SYSTEM_TABLE_CACHE_MUTATION_MODE} from
   '../cache/cache-constants.js';
 import {
+  hasSystemCacheKeyDescriptor,
   isUsableSystemCacheKey,
-  resolveSystemCacheRowKey,
+  resolveSystemCacheRowMergeKey,
 } from '../cache/system-cache-key-descriptor.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 
@@ -124,6 +125,19 @@ function completeObservationAdvances(service, tableName, readResult) {
     incomingObservedAtMs > currentObservedAtMs;
 }
 
+const EMPTY_PRIMARY_KEY_VALUE = '';
+
+function resolveCatchupRowKey(service, tableName, row) {
+  if (hasSystemCacheKeyDescriptor(tableName)) {
+    return resolveSystemCacheRowMergeKey(tableName, row);
+  }
+  const primaryKeyField = service.getPrimaryKeyField(tableName);
+  const key = row?.[primaryKeyField];
+  return key === undefined || key === null || key === EMPTY_PRIMARY_KEY_VALUE ?
+    undefined :
+    key;
+}
+
 function completeAuthoritativeRowsAreValid(tableName, rows) {
   if (!Array.isArray(rows)) {
     return false;
@@ -133,7 +147,7 @@ function completeAuthoritativeRowsAreValid(tableName, rows) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) {
       return false;
     }
-    const key = resolveSystemCacheRowKey(tableName, row);
+    const key = resolveSystemCacheRowMergeKey(tableName, row);
     const keyUsable = isUsableSystemCacheKey(key);
     const normalizedKey = String(key);
     if (!keyUsable || keys.has(normalizedKey)) {
@@ -288,10 +302,9 @@ async function hydrateCdcPropagatedTablesFromAuthority(service, options = {}) {
             authoritativeReadStartedAtMs: readStartedAtMs,
           } :
           undefined;
-        const primaryKeyField = service.getPrimaryKeyField(tableName);
         for (const row of rows) {
-          const key = row?.[primaryKeyField];
-          if (key === undefined || key === null) {
+          const key = resolveCatchupRowKey(service, tableName, row);
+          if (key === undefined) {
             continue;
           }
           const applied = service.applyAuthoritativeCacheRepair(

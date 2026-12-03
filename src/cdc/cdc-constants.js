@@ -140,6 +140,8 @@ const CDC_ERROR_MSG = Object.freeze({
   DATA_REQUIRED_SUFFIX: ' requires data object',
   SCHEMA_MISSING_PREFIX: 'Schema not found for system table: ',
   INSERT_VALID_COLUMNS_PREFIX: 'INSERT requires data with valid columns for ',
+  INSERT_PRIMARY_KEY_PREFIX: 'INSERT requires primary key (',
+  INSERT_PRIMARY_KEY_SUFFIX: ') in data',
   UPDATE_VALID_COLUMNS_PREFIX: 'UPDATE requires data with valid columns for ',
   UPDATE_PRIMARY_KEY_PREFIX: 'UPDATE requires primary key (',
   UPDATE_PRIMARY_KEY_SUFFIX: ') in whereClause',
@@ -152,8 +154,6 @@ const CDC_ERROR_MSG = Object.freeze({
   UPSERT_PRIMARY_KEY_PREFIX: 'UPSERT requires primary key (',
   UPSERT_PRIMARY_KEY_SUFFIX: ') in data',
   UPSERT_VALID_COLUMNS_PREFIX: 'UPSERT requires data with valid columns for ',
-  COMPOSITE_PRIMARY_KEY_UNSUPPORTED_PREFIX:
-    'Single-primary-key CDC mutation helper does not support composite-primary-key table ',
   CDC_ENGINE_MISSING_PREFIX: 'CDCIntegrationService not properly initialized: ',
   CDC_ENGINE_MISSING_DETAIL: 'sqlQueryEngine not provided',
   CDC_SHUT_DOWN:

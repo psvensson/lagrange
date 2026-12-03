@@ -165,29 +165,37 @@ export function applyTableInsertDefaults(tableName, _schema, rowData, nowMs) {
  * @param {Object} options - Options.
  * @return {Object} Normalized row data.
  */
-const COMPOSITE_PK_FIELD_SEPARATOR = ', ';
+const EMPTY_PRIMARY_KEY_VALUE = '';
+const SINGLE_PRIMARY_KEY_FIELD_COUNT = 1;
 
-function ensurePrimaryKeyOnInsertRow(context, tableName, rowData, generatePrimaryKey) {
+function isPresentPrimaryKeyValue(value) {
+  return value !== undefined &&
+    value !== null &&
+    value !== EMPTY_PRIMARY_KEY_VALUE;
+}
+
+function ensurePrimaryKeyOnInsertRow(context, tableName, rowData, options) {
+  const {
+    generatePrimaryKey = true,
+    primaryKeyErrorPrefix = CDC_ERROR_MSG.INSERT_PRIMARY_KEY_PREFIX,
+    primaryKeyErrorSuffix = CDC_ERROR_MSG.INSERT_PRIMARY_KEY_SUFFIX,
+  } = options;
   const pkFields = hasSystemCacheKeyDescriptor(tableName) ?
     getSystemCachePrimaryKeyFields(tableName) :
     null;
-  if (pkFields && pkFields.length > 1) {
+  if (pkFields && pkFields.length > SINGLE_PRIMARY_KEY_FIELD_COUNT) {
     const missingPkField = pkFields.find(
-      (field) =>
-        rowData[field] === undefined ||
-        rowData[field] === null ||
-        rowData[field] === '',
+      (field) => !isPresentPrimaryKeyValue(rowData[field]),
     );
     if (missingPkField) {
       throw new Error(
-        `${CDC_ERROR_MSG.COMPOSITE_PRIMARY_KEY_UNSUPPORTED_PREFIX}` +
-        `${tableName} (${pkFields.join(COMPOSITE_PK_FIELD_SEPARATOR)})`,
+        `${primaryKeyErrorPrefix}${missingPkField}${primaryKeyErrorSuffix}`,
       );
     }
     return;
   }
   const idField = context.getPrimaryKeyField(tableName);
-  if (!rowData[idField] && generatePrimaryKey) {
+  if (!isPresentPrimaryKeyValue(rowData[idField]) && generatePrimaryKey) {
     rowData[idField] = uuidv4();
   }
 }
@@ -206,8 +214,7 @@ export function prepareInsertData(context, tableName, data, options = {}) {
       `${CDC_ERROR_MSG.INSERT_VALID_COLUMNS_PREFIX}${tableName}`,
     );
   }
-  const {generatePrimaryKey = true} = options;
-  ensurePrimaryKeyOnInsertRow(context, tableName, rowData, generatePrimaryKey);
+  ensurePrimaryKeyOnInsertRow(context, tableName, rowData, options);
   applySchemaDefaults(schema, rowData);
   // Row stamps are the WRITING NODE's, so they come from that node's clock.
   const nowMs = context.timeSource ? context.timeSource.now() : undefined;

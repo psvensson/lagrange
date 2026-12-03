@@ -7,8 +7,13 @@ import {
 import {
   SYSTEM_TABLE_CACHE_MUTATION_MODE,
 } from '../cache/cache-constants.js';
+import {
+  getSystemCachePrimaryKeyFields,
+  hasSystemCacheKeyDescriptor,
+  resolveSystemCacheRowMergeKey,
+} from '../cache/system-cache-key-descriptor.js';
 import {CDC_OPERATION, COLUMN} from '../constants/index.js';
-import {CDC_TERMINAL_STAGE} from './cdc-constants.js';
+import {CDC_SQL, CDC_TERMINAL_STAGE} from './cdc-constants.js';
 import {applyAuthoritativeCacheMutation} from './cdc-terminal-gate.js';
 import {canonicalizeSystemTableRow} from
   '../control-plane/system-row-normalizers.js';
@@ -85,6 +90,158 @@ function captureAuthoritativeCacheSweepSnapshot(service, tableName) {
     null;
 }
 
+const SINGLE_PRIMARY_KEY_FIELD_COUNT = 1;
+const FIRST_PK_FIELD_INDEX = 0;
+const SELECT_ALL_FROM_PREFIX = 'SELECT * FROM ';
+const WHERE_CLAUSE_KEYWORD = ' WHERE ';
+const POINT_READ_STATEMENT_STATE = Object.freeze({
+  VALID: 'valid',
+  INVALID_PRIMARY_KEY: 'invalid_primary_key',
+});
+const INVALID_POINT_READ_STATEMENT = Object.freeze({
+  state: POINT_READ_STATEMENT_STATE.INVALID_PRIMARY_KEY,
+  valid: false,
+});
+
+function isPresentPrimaryKeyValue(value) {
+  if (typeof value === 'string') {
+    return value.length > 0;
+  }
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function decodeCompositePrimaryKeyValues(key, expectedLength) {
+  if (typeof key !== 'string' || key.length === 0) {
+    return INVALID_POINT_READ_STATEMENT;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(key);
+  } catch (parseError) {
+    return Object.freeze({
+      ...INVALID_POINT_READ_STATEMENT,
+      error: parseError?.message ?? String(parseError),
+    });
+  }
+  if (!Array.isArray(parsed) || parsed.length !== expectedLength) {
+    return INVALID_POINT_READ_STATEMENT;
+  }
+  const hasInvalidElement = parsed.some(
+    (value) => !isPresentPrimaryKeyValue(value),
+  );
+  if (hasInvalidElement || JSON.stringify(parsed) !== key) {
+    return INVALID_POINT_READ_STATEMENT;
+  }
+  return Object.freeze({
+    state: POINT_READ_STATEMENT_STATE.VALID,
+    valid: true,
+    values: parsed,
+  });
+}
+
+function resolvePointPrimaryKeyValues(pkFields, key) {
+  if (pkFields.length === SINGLE_PRIMARY_KEY_FIELD_COUNT) {
+    return isPresentPrimaryKeyValue(key) ? [key] : null;
+  }
+  const decoded = decodeCompositePrimaryKeyValues(key, pkFields.length);
+  return decoded.valid ? decoded.values : null;
+}
+
+function expectedFieldsMatchPrimaryKeyValues(
+  pkFields,
+  values,
+  expectedFields,
+) {
+  if (!expectedFields || typeof expectedFields !== 'object') {
+    return true;
+  }
+  for (let index = FIRST_PK_FIELD_INDEX; index < pkFields.length; index += 1) {
+    const field = pkFields[index];
+    if (
+      Object.hasOwn(expectedFields, field) &&
+      expectedFields[field] !== values[index]
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function resolveSystemTablePointPrimaryKeyLookup(
+  service,
+  tableName,
+  key,
+  expectedFields = null,
+) {
+  const hasDescriptor = hasSystemCacheKeyDescriptor(tableName);
+  const pkFields = hasDescriptor ?
+    getSystemCachePrimaryKeyFields(tableName) :
+    [service.getPrimaryKeyField(tableName)];
+  const values = resolvePointPrimaryKeyValues(pkFields, key);
+  if (
+    !values ||
+    !expectedFieldsMatchPrimaryKeyValues(pkFields, values, expectedFields)
+  ) {
+    return null;
+  }
+  const entries = pkFields.map((field, index) => [field, values[index]]);
+  const primaryKeyObject = Object.fromEntries(entries);
+  if (
+    hasDescriptor &&
+    resolveSystemCacheRowMergeKey(tableName, primaryKeyObject) !== key
+  ) {
+    return null;
+  }
+  return Object.freeze({
+    pkFields,
+    primaryKeyField: pkFields[FIRST_PK_FIELD_INDEX],
+    entries,
+    primaryKeyObject,
+    params: values,
+    canonicalKey: key,
+  });
+}
+
+function buildAuthoritativePointReadStatement(
+  service,
+  tableName,
+  key,
+  expectedFields = null,
+) {
+  const lookup = resolveSystemTablePointPrimaryKeyLookup(
+    service,
+    tableName,
+    key,
+    expectedFields,
+  );
+  if (!lookup) {
+    return INVALID_POINT_READ_STATEMENT;
+  }
+  const whereClauseSql = lookup.pkFields
+    .map((field) => `${field}${CDC_SQL.ASSIGNMENT_PLACEHOLDER}`)
+    .join(CDC_SQL.WHERE_AND);
+  return Object.freeze({
+    state: POINT_READ_STATEMENT_STATE.VALID,
+    valid: true,
+    ...lookup,
+    whereClauseSql,
+    sql: `${SELECT_ALL_FROM_PREFIX}${tableName}` +
+      `${WHERE_CLAUSE_KEYWORD}${whereClauseSql}`,
+  });
+}
+
+function resolveAuthoritativeRowKey(service, tableName, row) {
+  if (!row || typeof row !== 'object') {
+    return undefined;
+  }
+  if (hasSystemCacheKeyDescriptor(tableName)) {
+    return resolveSystemCacheRowMergeKey(tableName, row);
+  }
+  const primaryKeyField = service.getPrimaryKeyField(tableName);
+  const value = row[primaryKeyField];
+  return isPresentPrimaryKeyValue(value) ? value : undefined;
+}
+
 function authoritativeCacheSweepInputsValid(
   service,
   tableName,
@@ -95,7 +252,8 @@ function authoritativeCacheSweepInputsValid(
     service.cacheMutationTarget &&
     typeof service.cacheMutationTarget.reconcileAgainstAuthoritativeTruth ===
       'function' &&
-    typeof service.getPrimaryKeyField === 'function' &&
+    (hasSystemCacheKeyDescriptor(tableName) ||
+      typeof service.getPrimaryKeyField === 'function') &&
     Array.isArray(authoritativeRows) &&
     options?.mutationSnapshot?.tableName === tableName &&
     Array.isArray(options.mutationSnapshot.entries) &&
@@ -108,15 +266,15 @@ function canonicalizeCompleteAuthoritativeRows(
   tableName,
   authoritativeRows,
 ) {
-  const primaryKeyField = service.getPrimaryKeyField(tableName);
   const canonicalRows = [];
   for (const row of authoritativeRows) {
     if (!row || typeof row !== 'object') {
       return null;
     }
     const canonicalRow = canonicalizeSystemTableRow(tableName, row);
-    if (canonicalRow[primaryKeyField] === undefined ||
-        canonicalRow[primaryKeyField] === null) {
+    if (
+      resolveAuthoritativeRowKey(service, tableName, canonicalRow) === undefined
+    ) {
       return null;
     }
     canonicalRows.push(canonicalRow);
@@ -481,9 +639,12 @@ export {
   applyAuthoritativeCacheRepair,
   applyAuthoritativeCacheSweep,
   authoritativeReadRowsAreValid,
+  buildAuthoritativePointReadStatement,
   buildAuthoritativePointRepairOptions,
   cacheRecordChangedDuringAuthoritativeAbsenceRead,
   captureAuthoritativeCacheSweepSnapshot,
   captureCacheRecordBeforeAbsenceRepair,
+  resolveAuthoritativeRowKey,
   resolveCacheVisibilityRepairReadAuthority,
+  resolveSystemTablePointPrimaryKeyLookup,
 };

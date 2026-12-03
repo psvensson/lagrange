@@ -16,10 +16,19 @@ import {
   CDC_OPERATIONS,
 } from '../../src/cache/system-table-cache.js';
 import {
-  getSystemCachePrimaryKeyField,
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
+import {
+  COLUMN_TYPE,
+} from '../../src/bootstrap/system-table-schema-shared-constants.js';
+import {
+  getSystemCachePrimaryKeyFields,
+  resolveSystemCacheRowMergeKey,
 } from '../../src/cache/system-cache-key-descriptor.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
+
+const ZERO_INDEX = 0;
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();
@@ -48,10 +57,32 @@ function mapPublicationStatus(status) {
   return 'OPEN';
 }
 
-function buildCdcRow(tableName, key, name, status, timestamp) {
-  const primaryKeyField = getSystemCachePrimaryKeyField(tableName);
+function buildPrimaryKeyFields(tableName, key, chunkNumber) {
+  const schema = getSchemaByTableName(tableName);
+  const columnsByName = new Map(
+    (schema?.columns || []).map((column) => [column.name, column]),
+  );
+  const pkFields = getSystemCachePrimaryKeyFields(tableName);
+  const fields = {};
+  pkFields.forEach((fieldName, index) => {
+    const column = columnsByName.get(fieldName);
+    if (
+      column?.type === COLUMN_TYPE.INTEGER ||
+      column?.type === COLUMN_TYPE.REAL
+    ) {
+      fields[fieldName] = chunkNumber;
+    } else if (index === ZERO_INDEX) {
+      fields[fieldName] = key;
+    } else {
+      fields[fieldName] = `${fieldName}-${key}`;
+    }
+  });
+  return fields;
+}
+
+function buildCdcRow(tableName, key, name, status, timestamp, chunkNumber) {
+  const primaryKeyFields = buildPrimaryKeyFields(tableName, key, chunkNumber);
   const row = {
-    [primaryKeyField]: key,
     created_at: timestamp,
     updated_at: timestamp,
   };
@@ -68,6 +99,7 @@ function buildCdcRow(tableName, key, name, status, timestamp) {
       reason_code: '',
       transition_history: [],
       status: mapPublicationStatus(status),
+      ...primaryKeyFields,
     };
   }
 
@@ -76,16 +108,16 @@ function buildCdcRow(tableName, key, name, status, timestamp) {
     name,
     status,
     timestamp,
+    ...primaryKeyFields,
   };
 }
 
 function getCacheRecordKey(tableName, record) {
-  const primaryKeyField = getSystemCachePrimaryKeyField(tableName);
-  return String(
-    record?.[primaryKeyField] ??
-      record?.id ??
-      '',
-  );
+  const key = resolveSystemCacheRowMergeKey(tableName, record);
+  if (key === undefined) {
+    throw new Error(`Missing canonical cache key for table ${tableName}`);
+  }
+  return key;
 }
 
 const cdcEventArbitrary = fc.record({
@@ -99,10 +131,11 @@ const cdcEventArbitrary = fc.record({
   name: fc.string({minLength: 1, maxLength: 50}),
   status: fc.constantFrom('active', 'inactive', 'pending'),
   timestamp: fc.integer({min: 1, max: Date.now()}),
-}).map(({tableName, operation, key, name, status, timestamp}) => ({
+  chunkNumber: fc.integer({min: 0, max: 16}),
+}).map(({tableName, operation, key, name, status, timestamp, chunkNumber}) => ({
   tableName,
   operation,
-  data: buildCdcRow(tableName, key, name, status, timestamp),
+  data: buildCdcRow(tableName, key, name, status, timestamp, chunkNumber),
 }));
 
 /**
@@ -128,14 +161,14 @@ function cachesAreEqual(cache1, cache2) {
       return false;
     }
 
-    // Sort by id for comparison
+    // Sort by canonical key for comparison
     records1.sort((a, b) =>
-      getCacheRecordKey(tableName, a).localeCompare(
-        getCacheRecordKey(tableName, b),
+      String(getCacheRecordKey(tableName, a)).localeCompare(
+        String(getCacheRecordKey(tableName, b)),
       ));
     records2.sort((a, b) =>
-      getCacheRecordKey(tableName, a).localeCompare(
-        getCacheRecordKey(tableName, b),
+      String(getCacheRecordKey(tableName, a)).localeCompare(
+        String(getCacheRecordKey(tableName, b)),
       ));
 
     for (let i = 0; i < records1.length; i++) {

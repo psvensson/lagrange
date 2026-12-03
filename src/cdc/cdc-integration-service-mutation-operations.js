@@ -11,7 +11,7 @@ import {hydrateCdcPropagatedTablesFromAuthority} from
 // Import delete and upsert mutation helpers
 import {
   deleteSystemTableRow,
-  requireSinglePrimaryKeyField,
+  resolveSystemTableMutationPrimaryKey,
   upsertSystemTableRow,
   upsertSystemTableRows,
 } from './cdc-integration-service-mutations.js';
@@ -226,9 +226,15 @@ class CDCIntegrationServiceMutationOperations {
   async insertSystemTableRow(tableName, data, options = {}) {
     this.validateTableName(tableName);
     this.validateData(data, CDC_OPERATION.INSERT);
-    const idField = requireSinglePrimaryKeyField(this, tableName);
     const rowData = this.prepareInsertData(tableName, data);
-    const trackingId = rowData[idField];
+    const {key: trackingId, primaryKeyObject} =
+      resolveSystemTableMutationPrimaryKey(
+        this,
+        tableName,
+        rowData,
+        CDC_ERROR_MSG.INSERT_PRIMARY_KEY_PREFIX,
+        CDC_ERROR_MSG.INSERT_PRIMARY_KEY_SUFFIX,
+      );
     const singleFlightKey = this.buildMutationSingleFlightKey(
       CDC_OPERATION.INSERT,
       tableName,
@@ -274,8 +280,6 @@ class CDCIntegrationServiceMutationOperations {
             CDC_ERROR_MSG.INSERT_FAILED,
           );
         }
-        const pkField = this.getPrimaryKeyField(tableName);
-        const pkValue = rowData[pkField];
         if (shouldEmitTableWriteMetric(tableName)) {
           try {
             this.logger.info(METRICS_LOG_TAG.CDC_WRITE, {
@@ -302,7 +306,7 @@ class CDCIntegrationServiceMutationOperations {
         return {
           success: true,
           committed: true,
-          position: committedWritePosition(tableName, pkValue, result),
+          position: committedWritePosition(tableName, trackingId, result),
           operation: CDCOperationType.INSERT,
           tableName,
           data: rowData,
@@ -326,11 +330,7 @@ class CDCIntegrationServiceMutationOperations {
                   options.causeId :
                   null,
               operation: CDC_OPERATION.INSERT,
-              primaryKey: trackingId ?
-                {
-                  [idField]: trackingId,
-                } :
-                null,
+              primaryKey: primaryKeyObject,
             },
             error,
           );
@@ -360,14 +360,13 @@ class CDCIntegrationServiceMutationOperations {
     this.validateTableName(tableName);
     this.validateData(whereClause, CDC_OPERATION_LABEL.UPDATE_WHERE);
     this.validateData(data, CDC_OPERATION_LABEL.UPDATE_DATA);
-    const idField = requireSinglePrimaryKeyField(this, tableName);
-    const id = whereClause[idField];
-    if (!id) {
-      throw new Error(
-        `${CDC_ERROR_MSG.UPDATE_PRIMARY_KEY_PREFIX}${idField}` +
-          `${CDC_ERROR_MSG.UPDATE_PRIMARY_KEY_SUFFIX}`,
-      );
-    }
+    const {key: id, primaryKeyObject} = resolveSystemTableMutationPrimaryKey(
+      this,
+      tableName,
+      whereClause,
+      CDC_ERROR_MSG.UPDATE_PRIMARY_KEY_PREFIX,
+      CDC_ERROR_MSG.UPDATE_PRIMARY_KEY_SUFFIX,
+    );
     const rawUpdateData = this.filterDataForTable(tableName, {
       ...data,
     });
@@ -488,9 +487,7 @@ class CDCIntegrationServiceMutationOperations {
                   options.causeId :
                   null,
               operation: CDC_OPERATION.UPDATE,
-              primaryKey: {
-                [idField]: id,
-              },
+              primaryKey: primaryKeyObject,
             },
             error,
           );

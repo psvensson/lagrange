@@ -14,6 +14,7 @@ import {
   applyAuthoritativeCacheRepair,
   applyAuthoritativeCacheSweep,
   authoritativeReadRowsAreValid,
+  buildAuthoritativePointReadStatement,
   buildAuthoritativePointRepairOptions,
   captureAuthoritativeCacheSweepSnapshot,
   captureCacheRecordBeforeAbsenceRepair,
@@ -45,6 +46,55 @@ function resolveAuthoritativeRefreshMutationMode(tableName) {
     SYSTEM_TABLE_CACHE_MUTATION_MODE
       .AUTHORITATIVE_SERVICE_LIFECYCLE_RECONCILIATION :
     SYSTEM_TABLE_CACHE_MUTATION_MODE.AUTHORITATIVE_RECONCILIATION;
+}
+
+function resolveRefreshPointRead(service, tableName, key, options) {
+  if (!isTableInternalCachePropagationEnabled(tableName)) {
+    return null;
+  }
+  const pointRead = buildAuthoritativePointReadStatement(
+    service,
+    tableName,
+    key,
+    options?.expectedFields ?? null,
+  );
+  return pointRead.valid ? pointRead : null;
+}
+
+function buildRefreshRepairOptions(
+  service,
+  tableName,
+  key,
+  beforeReadSnapshot,
+  queryResult,
+) {
+  const witness = queryResult.readAuthorityWitness || null;
+  return buildAuthoritativePointRepairOptions(service, tableName, key, {
+    mutationMode: resolveAuthoritativeRefreshMutationMode(tableName),
+    beforeReadSnapshot,
+    readAuthorityWitness: witness,
+    authoritativeObservedAtMs: witness?.observedAtMs,
+  });
+}
+
+function buildInvalidVisibilityReadResult(queryResult) {
+  const retryAfterMs = getControlPlaneRetryAfterMs(queryResult);
+  if (
+    retryAfterMs > 0 ||
+    queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.DEFER ||
+    queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.REJECT ||
+    isRetryableControlPlaneError(queryResult)
+  ) {
+    return buildSystemTableVisibilityResult({
+      visibilityState: SYSTEM_TABLE_VISIBILITY_STATE.DEFERRED_BY_PRESSURE,
+      retryAfterMs,
+      pressureAction: queryResult?.pressureAction,
+      pressureReason: queryResult?.pressureReason,
+    });
+  }
+  return buildSystemTableVisibilityResult({
+    visibilityState: null,
+  });
 }
 
 function extractFirstCanonicalQueryRow(tableName, queryResult) {
@@ -153,10 +203,10 @@ class CDCIntegrationServiceCacheVisibilityWait {
    *   authoritative row and still satisfies the caller's postcondition.
    */
   async refreshAuthoritativeCacheRow(tableName, key, options = {}) {
-    if (!isTableInternalCachePropagationEnabled(tableName)) {
+    const pointRead = resolveRefreshPointRead(this, tableName, key, options);
+    if (!pointRead) {
       return false;
     }
-    const primaryKeyField = this.getPrimaryKeyField(tableName);
     const beforeReadSnapshot = captureCacheRecordBeforeAbsenceRepair(
       this,
       tableName,
@@ -165,8 +215,8 @@ class CDCIntegrationServiceCacheVisibilityWait {
     );
     const queryResult = await this.executeAuthoritativeSystemTableRead(
       tableName,
-      `SELECT * FROM ${tableName} WHERE ${primaryKeyField} = ?`,
-      [key],
+      pointRead.sql,
+      pointRead.params,
       {readAuthority: CACHE_REPAIR_READ_AUTHORITY},
     );
     const authoritativeRow = extractFirstCanonicalQueryRow(
@@ -179,17 +229,12 @@ class CDCIntegrationServiceCacheVisibilityWait {
     )) {
       return false;
     }
-    const repairOptions = buildAuthoritativePointRepairOptions(
+    const repairOptions = buildRefreshRepairOptions(
       this,
       tableName,
       key,
-      {
-        mutationMode: resolveAuthoritativeRefreshMutationMode(tableName),
-        beforeReadSnapshot,
-        readAuthorityWitness: queryResult.readAuthorityWitness || null,
-        authoritativeObservedAtMs:
-          queryResult.readAuthorityWitness?.observedAtMs,
-      },
+      beforeReadSnapshot,
+      queryResult,
     );
     if (
       this.applyAuthoritativeCacheRepair(
@@ -237,7 +282,17 @@ class CDCIntegrationServiceCacheVisibilityWait {
     if (!isTableInternalCachePropagationEnabled(tableName)) {
       return buildSystemTableVisibilityResult();
     }
-    const primaryKeyField = this.getPrimaryKeyField(tableName);
+    const pointRead = buildAuthoritativePointReadStatement(
+      this,
+      tableName,
+      key,
+      expectedFields,
+    );
+    if (!pointRead.valid) {
+      return buildSystemTableVisibilityResult({
+        visibilityState: null,
+      });
+    }
     const readAuthority = resolveCacheVisibilityRepairReadAuthority(
       expectPresent,
     );
@@ -250,28 +305,12 @@ class CDCIntegrationServiceCacheVisibilityWait {
       );
     const queryResult = await this.executeAuthoritativeSystemTableRead(
       tableName,
-      `SELECT * FROM ${tableName} WHERE ${primaryKeyField} = ?`,
-      [key],
+      pointRead.sql,
+      pointRead.params,
       {readAuthority},
     );
     if (!authoritativeReadRowsAreValid(queryResult)) {
-      const retryAfterMs = getControlPlaneRetryAfterMs(queryResult);
-      if (
-        retryAfterMs > 0 ||
-        queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.DEFER ||
-        queryResult?.pressureAction === PRESSURE_GOVERNOR_ACTION.REJECT ||
-        isRetryableControlPlaneError(queryResult)
-      ) {
-        return buildSystemTableVisibilityResult({
-          visibilityState: SYSTEM_TABLE_VISIBILITY_STATE.DEFERRED_BY_PRESSURE,
-          retryAfterMs,
-          pressureAction: queryResult?.pressureAction,
-          pressureReason: queryResult?.pressureReason,
-        });
-      }
-      return buildSystemTableVisibilityResult({
-        visibilityState: null,
-      });
+      return buildInvalidVisibilityReadResult(queryResult);
     }
     const rows = queryResult.rows;
     const cachedRecordAfterAuthoritativeRead =
@@ -317,7 +356,7 @@ class CDCIntegrationServiceCacheVisibilityWait {
           cachedRecord || null,
           matchingRow,
           this.buildCacheVisibilityDivergentFields(
-            primaryKeyField,
+            pointRead.pkFields,
             expectedFields,
             minimumFields,
           ),
@@ -357,7 +396,12 @@ class CDCIntegrationServiceCacheVisibilityWait {
       });
     }
     return repairDeletedRowVisibility(this, {
-      tableName, key, primaryKeyField, expectedFields, rows, phase,
+      tableName,
+      key,
+      primaryKeyField: pointRead.primaryKeyField,
+      expectedFields,
+      rows,
+      phase,
       authoritativeObservedAtMs: queryResult.readAuthorityWitness?.observedAtMs,
       projectionBeforeRead: cachedRecordBeforeAuthoritativeRead,
       projectionAfterRead: cachedRecordAfterAuthoritativeRead,
