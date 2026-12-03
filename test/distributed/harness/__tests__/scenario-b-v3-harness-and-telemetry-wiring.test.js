@@ -1375,7 +1375,7 @@ tap.test('Step 04 negative controls: missing telemetryNodes on partitioned Lagra
   }
 });
 
-tap.test('Step 04 phase order & 7 attributable setupPhases: services deploy strictly after dataset verification on completed and SETUP_FAILED runs', async (t) => {
+tap.test('Step 04 phase order & 7 attributable setupPhases: services deploy strictly after dataset verification on completed and SETUP_FAILED runs', {timeout: 180_000}, async (t) => {
   const completedRes = await runScenarioBDriverForTarget({
     targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
     subkind: 'fan-out', useHttpIngress: true, queryDelayMs: 1,

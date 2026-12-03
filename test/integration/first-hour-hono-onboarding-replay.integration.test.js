@@ -53,7 +53,7 @@ const REPO_ROOT = path.resolve(
 const CLI_ENTRYPOINT = path.join(REPO_ROOT, 'src', 'sea-entry.js');
 const REPO_NODE_MODULES = path.join(REPO_ROOT, 'node_modules');
 
-const TEST_TIMEOUT_MS = scaleByMachineFactor(360_000);
+const TEST_TIMEOUT_MS = 360_000;
 const WAIT_TIMEOUT_MS = scaleByMachineFactor(120_000);
 const POLL_INTERVAL_MS = 500;
 const CLI_TIMEOUT_MS = scaleByMachineFactor(120_000);
