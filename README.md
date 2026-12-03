@@ -1,10 +1,12 @@
 # Lagrange
 
-Lagrange is a distributed runtime for data-intensive services. It combines SQL
-storage with application execution. You write an HTTP endpoint, a function that
-works on the rows in each selected partition, and a reducer that combines the
-answers. Callers see one service. Lagrange finds the partitions and runs the
-work on their leaders.
+**Build one service. Run it across the data.**
+
+Lagrange is an open-source distributed runtime for data-intensive services.
+It combines SQL storage with application execution. Write an HTTP endpoint,
+local partition functions and a reducer as one service. Lagrange finds the
+partitions and runs the work on their leaders, so you can focus on application
+policy instead of implementing distributed query orchestration yourself.
 
 Consider an endpoint that scores a customer's activity across several partitions.
 A SQL query can often compute the whole answer. When the rule belongs in
@@ -34,45 +36,39 @@ Each partition reads independently. A failed shard fails the operation.
 
 ## Try an account-summary service
 
-With Node.js 22.12 or newer and npm, start in an empty directory on Linux. Use
-the published 0.4.2 CLI to turn one JavaScript module into an HTTP endpoint
-and a callable operation over account activity. This step runs on your machine
-without opening a listener.
+This guide follows the current `main` branch, not the last published npm
+package. With Git, Node.js 22.12 or newer and npm on Linux, start in an empty
+directory. Use the CLI from your checkout to generate a Hono service and run
+its application tests:
 
 ```sh
-npm init -y
-npm install --save-exact lagrange-server@0.4.2
-npx lagrange service init amounts --framework hono
+git clone --branch main https://github.com/psvensson/lagrange.git lagrange
+(cd lagrange && npm ci && git rev-parse HEAD)
+node lagrange/src/sea-entry.js service init amounts --framework hono
 cd amounts
 npm install
-npm run generate
+npm test
 ```
 
-Look for `"handlers":["fetch"]` and `"operations":["summarizeAmounts"]`.
-Open `lagrange.service.js` and follow `POST /amounts/summary` to the operation.
-For a given account, it counts transactions and sums cents on each partition.
-Try the generated reducer with two sample contributions, for account 101:
+Open `lagrange.service.js` and follow `POST /amounts/summary` to the partition
+operation. The generated tests send Fetch requests to the actual route and
+supply small payment batches at the host-call boundary. Account 101 should
+return 4,000 cents across three transactions; account 202 should return
+4,200 cents across one transaction. Invalid input must be refused.
+This exercises the application code without a cluster.
+
+Build the WebAssembly component using the same checkout:
 
 ```sh
-node --input-type=module <<'JS'
-import {operations} from './lagrange.service.js';
-const partials = [
-  ['101', {count: 1, totalCents: 1500}],
-  ['101', {count: 1, totalCents: 2500}],
-];
-console.log(JSON.stringify(operations.summarizeAmounts.reduce(partials, {accountId: 101})));
-JS
+node ../lagrange/src/sea-entry.js service generate .
+node ../lagrange/src/sea-entry.js service build .
 ```
 
-You should see `{"accountId":101,"contributingShards":2,"totalCents":4000,"transactions":2}`.
-This runs your application's reducer locally. The two inputs stand for the
-contributions that a distributed invocation would collect.
-
 [Continue the account-summary tutorial](docs/tutorials/first-hour.md) to
-exercise the policy, edit it and build a WASI component. The installed 0.4.2
-server currently stops during fresh-node startup on Linux. The tutorial gives
-the observed diagnostic and identifies how far deployment has been exercised.
-[0.4.2 release and tagged source](https://github.com/psvensson/lagrange/releases/tag/v0.4.2)
+change the policy and try deployment on a source node. The current main
+publication boundary and original proof scope are described there.
+For packaged distributions, see the [release notes and tagged sources](https://github.com/psvensson/lagrange/releases);
+a released package may lag behind this documentation.
 
 ## When it fits
 

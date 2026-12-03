@@ -7,12 +7,13 @@ SQL query is a good starting comparison.
 
 ## Build your first service
 
-Follow the [account-summary tutorial](tutorials/first-hour.md) with Node.js
-22.12 or newer and npm. The 0.4.2 CLI generates a Hono endpoint and a
-partition operation from a single JavaScript service. Trace a request for one
-account, change the policy and build the component. The guide identifies the
-first failure observed when starting the published server and the boundary of
-the installed exercise. You can complete the authoring steps without a cluster.
+Follow the [account-summary tutorial](tutorials/first-hour.md) with Git,
+Node.js 22.12 or newer and npm. Use one checkout of current main for the CLI,
+compiler and source server. Generate a Hono endpoint and partition operation,
+run the generated route tests, change the policy and build the component.
+You can complete the authoring steps without a cluster. The guide identifies
+the source deployment boundary and the scope of original proof.
+For a published package or image, see its [release notes and tagged source](https://github.com/psvensson/lagrange/releases).
 
 ## Choose a second step
 

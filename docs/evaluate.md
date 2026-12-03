@@ -90,11 +90,15 @@ PostgreSQL compatibility boundary.
 
 ### Account summary
 
-The [account-summary exercise](tutorials/first-hour.md) shows where the service
-reads, computes and combines account activity. For the source example's
-topology, execution path and checks, see the [example guide](../examples/call-binding-account-summary/README.md).
-Two partitions of one node can demonstrate reduction without measuring
-multi-host traffic, throughput or fault tolerance.
+The [account-summary exercise](tutorials/first-hour.md) follows the main
+source CLI, exercises the generated Hono route with local fixture batches and
+builds a component. The independently packed main candidate passed the
+updated authoring exercise. Publication and the full source-node invocation
+remain unqualified at the documented message-size boundary. Earlier
+one-node invocation and the two-partition repository fixture are separately
+scoped evidence, not proof of multi-host traffic, throughput or fault tolerance.
+See the [example guide](../examples/call-binding-account-summary/README.md)
+and the tutorial's evidence section.
 
 ### Multi-node call-path tests
 

@@ -42,7 +42,7 @@ Pass the operation descriptor declared on this service. The environment
 carries the authenticated principal, tenant, deadline and cancellation signal.
 The host checks the allowed operation. Await each individual call before issuing another on the same request.
 The [execution semantics](../execution-semantics.md) also explain the grouped
-child-call interface present in source after 0.4.2. The client is scoped to the invocation and must never be
+child-call interface in current main. The client is scoped to the invocation and must never be
 retained for a later request. The component collects a bounded response.
 A HEAD response or a body-forbidden status has no response body.
 

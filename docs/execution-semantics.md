@@ -353,7 +353,8 @@ The public surface does not yet provide:
 - general SQL mutation idempotency keys or public outcome reconciliation;
 - unbounded streaming shard input;
 - concurrent invocations on one component instance;
-- concurrent child calls or grandchildren;
+- arbitrary concurrent individual child calls or grandchildren (the explicit
+  bounded child group described above is a distinct interface);
 - arbitrary per-call selector SQL;
 - a global snapshot for one distributed call; or
 - a JavaScript client SDK for direct external calls.

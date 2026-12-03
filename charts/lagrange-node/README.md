@@ -3,18 +3,13 @@
 Deploys a Lagrange cluster: **1 seed node + N joiners** (default N=2 -> a
 3-node cluster). Experimental alpha software under active development.
 
-Use the chart from the [release tag](https://github.com/psvensson/lagrange/releases)
-you are evaluating. The chart selects its matching image using `appVersion`.
-
-```sh
-helm install lagrange charts/lagrange-node
-```
-
-The default `image.repository` (`docker.io/psvensson/lagrange`) is the
-published release image on
-[Docker Hub](https://hub.docker.com/r/psvensson/lagrange).
-For local or custom builds, build and push your own image and pass
-`--set image.repository=<your-registry>/lagrange --set image.tag=<tag>`.
+For current main, use a runtime image built from the same exact checkout as
+this chart. Follow the [operator guide](../../docs/kubernetes-and-cloud-benchmarks.md#install-the-chart)
+for explicit image selection. The chart defaults to the published release
+image on [Docker Hub](https://hub.docker.com/r/psvensson/lagrange) using its
+`appVersion`; that default does not establish that the image contains main's
+changes. If evaluating a published release instead, use the matching
+[release tag](https://github.com/psvensson/lagrange/releases).
 
 For the complete guide on Kubernetes deployment and cloud benchmark automation, see
 [Kubernetes Deployment and Cloud Benchmarks Guide](../../docs/kubernetes-and-cloud-benchmarks.md).

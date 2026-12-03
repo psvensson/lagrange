@@ -7,7 +7,7 @@ small summaries and returns one account-level answer.
 
 To build and change an account policy yourself, start with the
 [account-summary tutorial](../../docs/tutorials/first-hour.md). It uses the
-released CLI to generate the Hono service. The files in this directory belong
+CLI from current main to generate the Hono service. The files in this directory belong
 to a repository fixture with an earlier HTTP interface.
 
 ## Follow one request through the application
