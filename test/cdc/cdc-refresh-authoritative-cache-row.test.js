@@ -13,6 +13,12 @@ import {CDC_OPERATION, TABLES} from '../../src/constants/index.js';
 import {
   applyCDCIntegrationServiceCacheVisibilityWait,
 } from '../../src/cdc/cdc-integration-service-cache-visibility-wait.js';
+import {
+  buildAuthoritativePointReadStatement,
+} from '../../src/cdc/cdc-integration-service-cache-visibility-authority.js';
+import {
+  SYSTEM_TABLE_NAME,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 
 class VisibilityWaitHost {}
 applyCDCIntegrationServiceCacheVisibilityWait(VisibilityWaitHost);
@@ -191,3 +197,101 @@ test('refreshAuthoritativeCacheRow leaves the cache alone when the authority has
     t.equal(host.applied.length, 0,
       'absence must not evict cache rows here (owner-sweep is the delete path)');
   });
+
+test('buildAuthoritativePointReadStatement builds multi-column composite-PK ' +
+  'WHERE clauses (preserving 0) and fails closed on malformed or mismatched keys',
+async (t) => {
+  const host = createHost({readResult: {success: true, rows: []}});
+  const chunkTable = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS;
+  const chunkZeroKey = JSON.stringify(['sha256-a', 0]);
+
+  const withExpected = buildAuthoritativePointReadStatement(
+    host,
+    chunkTable,
+    chunkZeroKey,
+    {payload_digest: 'sha256-a', chunk_number: 0},
+  );
+  t.equal(
+    withExpected?.sql,
+    'SELECT * FROM artifact_payload_chunks WHERE payload_digest = ? AND chunk_number = ?',
+    'composite-PK repair read binds every PK column',
+  );
+  t.same(withExpected?.params, ['sha256-a', 0],
+    'composite-PK params preserve integer 0');
+  t.same(withExpected?.primaryKeyObject, {payload_digest: 'sha256-a', chunk_number: 0});
+
+  const withoutExpected = buildAuthoritativePointReadStatement(
+    host,
+    chunkTable,
+    chunkZeroKey,
+    null,
+  );
+  t.equal(
+    withoutExpected?.sql,
+    'SELECT * FROM artifact_payload_chunks WHERE payload_digest = ? AND chunk_number = ?',
+    'composite-PK refresh read without expectedFields decodes canonical tuple key',
+  );
+  t.same(withoutExpected?.params, ['sha256-a', 0]);
+
+  const manifestStmt = buildAuthoritativePointReadStatement(
+    host,
+    SYSTEM_TABLE_NAME.MODULE_MANIFESTS,
+    JSON.stringify(['acme', 'pkg', '1.0.0']),
+    null,
+  );
+  t.equal(
+    manifestStmt?.sql,
+    'SELECT * FROM module_manifests WHERE namespace = ? AND name = ? AND version = ?',
+    '3-column composite PK binds all three columns in schema order',
+  );
+  t.same(manifestStmt?.params, ['acme', 'pkg', '1.0.0']);
+
+  // Malformed, truncated, null, empty, non-canonical, or mismatched composite keys fail closed.
+  t.equal(buildAuthoritativePointReadStatement(host, chunkTable, 'sha256-a', null).valid, false);
+  t.equal(
+    buildAuthoritativePointReadStatement(host, chunkTable, '["sha256-a"]', null).valid,
+    false,
+  );
+  t.equal(
+    buildAuthoritativePointReadStatement(host, chunkTable, '["sha256-a",null]', null).valid,
+    false,
+  );
+  t.equal(
+    buildAuthoritativePointReadStatement(host, chunkTable, '["sha256-a",""]', null).valid,
+    false,
+  );
+  t.equal(
+    buildAuthoritativePointReadStatement(host, chunkTable, '[ "sha256-a", 0 ]', null).valid,
+    false,
+  );
+  t.equal(
+    buildAuthoritativePointReadStatement(
+      host, chunkTable, chunkZeroKey, {payload_digest: 'sha256-a', chunk_number: 1},
+    ).valid,
+    false,
+    'expectedFields contradicting composite key must fail closed',
+  );
+  t.equal(
+    buildAuthoritativePointReadStatement(
+      host, chunkTable, chunkZeroKey, {payload_digest: 'sha256-a', chunk_number: null},
+    ).valid,
+    false,
+    'null PK column in expectedFields must fail closed',
+  );
+
+  // refreshAuthoritativeCacheRow and repairCacheVisibilityHole refuse mismatched keys before SQL.
+  const mismatchedRefresh = await host.refreshAuthoritativeCacheRow(
+    TABLES.PARTITIONS,
+    'p1',
+    {expectedFields: {partition_id: 'p2'}},
+  );
+  t.equal(mismatchedRefresh, false, 'mismatched refresh key fails closed');
+  const mismatchedRepair = await host.repairCacheVisibilityHole(
+    TABLES.PARTITIONS,
+    'p1',
+    false,
+    {partition_id: 'p2'},
+  );
+  t.equal(mismatchedRepair.visibilityState, null, 'mismatched repair key fails closed');
+  t.equal(host.reads.length, 0, 'fail-closed point reads must not issue SQL');
+});

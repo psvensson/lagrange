@@ -19,6 +19,9 @@ import {
   applyCDCIntegrationServiceCacheVisibilityWait,
 } from '../../src/cdc/cdc-integration-service-cache-visibility-wait.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {
+  getSystemCachePrimaryKeyField,
+} from '../../src/cache/system-cache-key-descriptor.js';
 import {CDC_OPERATION, TABLES} from '../../src/constants/index.js';
 import {INITIAL_PARTITION_IDS} from
   '../../src/bootstrap/system-table-schemas-constants.js';
@@ -43,8 +46,8 @@ function createServiceStub({readResults}) {
     delayUntilShutdown: async (delayMs) => {
       sleeps.push(delayMs);
     },
-    logger: {info: () => {}, warn: () => {}, debug: () => {}, error: () => {}},
-    getPrimaryKeyField: () => 'id',
+    logger: {info() {}, warn() {}, debug() {}, error() {}},
+    getPrimaryKeyField: getSystemCachePrimaryKeyField,
     executeAuthoritativeSystemTableRead: async (tableName) => {
       reads.push(tableName);
       const queue = readResults[tableName];
@@ -234,9 +237,15 @@ test('CL-014: authoritative catch-up hydration', async (t) => {
     const service = createServiceStub({
       readResults: {
         control_plane_publications: [
-          {success: true, rows: [{id: 'pub-5', epoch: 5}, {id: 'pub-4', epoch: 4}]},
+          {
+            success: true,
+            rows: [
+              {publication_id: 'pub-5', epoch: 5},
+              {publication_id: 'pub-4', epoch: 4},
+            ],
+          },
         ],
-        nodes: [{success: true, rows: [{id: 'node-1'}]}],
+        nodes: [{success: true, rows: [{node_id: 'node-1'}]}],
       },
     });
 
@@ -266,7 +275,7 @@ test('CL-014: authoritative catch-up hydration', async (t) => {
             {success: false, error: 'pressure', retryAfterMs: 25, deferRetry: true},
             {success: false, error: 'pressure', retryAfterMs: 25, deferRetry: true},
           ],
-          services: [{success: true, rows: [{id: 'svc-1'}]}],
+          services: [{success: true, rows: [{service_id: 'svc-1'}]}],
         },
       });
 
@@ -306,7 +315,7 @@ test('CL-014: authoritative catch-up hydration', async (t) => {
   await t.test('rows without a primary key are skipped safely', async (t) => {
     const service = createServiceStub({
       readResults: {
-        services: [{success: true, rows: [{id: 'ok'}, {other: 'no-key'}]}],
+        services: [{success: true, rows: [{service_id: 'ok'}, {other: 'no-key'}]}],
       },
     });
     const summary = await hydrateCdcPropagatedTablesFromAuthority(service, {
@@ -950,4 +959,111 @@ test('a table whose catch-up retries are spent again with the same failure ' +
   t.equal(spent.length, 1, 'the repeat for the same table folds');
   t.equal(spent[0].context.scope.partitionId, INITIAL_PARTITION_IDS.nodes,
     'the report names the partition the table lives on');
+});
+
+test('hydrateCdcPropagatedTablesFromAuthority and applyAuthoritativeCacheSweep ' +
+  'key composite-PK rows cleanly (including chunk_number = 0) and fail closed on partial keys',
+async (t) => {
+  const chunkTable = TABLES.ARTIFACT_PAYLOAD_CHUNKS;
+  const cache = new SystemTableCache();
+  const chunk0 = {
+    payload_digest: 'sha256-a',
+    chunk_number: 0,
+    chunk_digest: 'cd-0',
+    chunk_size: 2,
+    chunk_bytes_base64: 'aa',
+    updated_at: 100,
+  };
+  const chunk1 = {
+    payload_digest: 'sha256-a',
+    chunk_number: 1,
+    chunk_digest: 'cd-1',
+    chunk_size: 2,
+    chunk_bytes_base64: 'bb',
+    updated_at: 100,
+  };
+  const staleChunk2 = {
+    payload_digest: 'sha256-a',
+    chunk_number: 2,
+    chunk_digest: 'cd-2',
+    chunk_size: 2,
+    chunk_bytes_base64: 'cc',
+    updated_at: 50,
+  };
+  cache.applySystemTableChange(chunkTable, CDC_OPERATION.INSERT, staleChunk2);
+
+  const service = new AuthoritativeCatchupCacheRepairHost();
+  service.cacheMutationTarget = cache;
+  service.systemTableCache = cache;
+  service.getPrimaryKeyField = () => 'payload_digest';
+  service.logger = {info() {}, warn() {}, debug() {}, error() {}};
+  service.executeAuthoritativeSystemTableRead = async () => ({
+    success: true,
+    rows: [chunk0, chunk1],
+    source: 'owner_rpc_lane',
+    readAuthorityWitness: {
+      state: 'observed',
+      partitionId: INITIAL_PARTITION_IDS[chunkTable],
+      role: RAFT_ROLE.LEADER,
+      servingNodeId: 'N1',
+      servingReplicaId: `${INITIAL_PARTITION_IDS[chunkTable]}-r1`,
+      observedAtMs: 500,
+    },
+  });
+
+  const summary = await hydrateCdcPropagatedTablesFromAuthority(service, {
+    tables: [chunkTable],
+    maxAttemptsPerTable: 1,
+    now: () => 400,
+  });
+
+  const key0 = JSON.stringify(['sha256-a', 0]);
+  const key1 = JSON.stringify(['sha256-a', 1]);
+  const key2 = JSON.stringify(['sha256-a', 2]);
+  t.equal(summary.tablesHydrated, 1, 'composite-PK table hydrated');
+  t.equal(summary.rowsApplied, 2, 'both chunk_number = 0 and 1 applied');
+  t.equal(summary.rowsSwept, 1, 'stale cache-only chunk_number = 2 swept');
+  t.equal(cache.get(chunkTable, key0)?.chunk_number, 0,
+    'chunk_number = 0 indexed under canonical composite merge key');
+  t.equal(cache.get(chunkTable, key1)?.chunk_number, 1,
+    'chunk_number = 1 indexed under canonical composite merge key');
+  t.equal(cache.has(chunkTable, key2), false,
+    'stale composite-PK sibling swept by canonicalizeCompleteAuthoritativeRows');
+
+  // applyAuthoritativeCacheSweep fails closed when any composite-PK row omits chunk_number.
+  const partialSweepSnapshot = service.captureAuthoritativeCacheSweepSnapshot(chunkTable);
+  const partialSwept = service.applyAuthoritativeCacheSweep(
+    chunkTable,
+    [{payload_digest: 'sha256-a', chunk_bytes_base64: 'partial'}],
+    {
+      readStartedAtMs: 600,
+      mutationSnapshot: partialSweepSnapshot,
+      authoritativeObservedAtMs: 700,
+    },
+  );
+  t.equal(partialSwept, 0, 'incomplete composite-PK sweep row fails closed');
+  t.equal(cache.count(chunkTable), 2, 'live composite-PK rows preserved on invalid sweep');
+
+  // Witnessed leader catch-up rejects an incomplete composite-PK row set.
+  service.executeAuthoritativeSystemTableRead = async () => ({
+    success: true,
+    rows: [{payload_digest: 'sha256-a', chunk_bytes_base64: 'missing-chunk-number'}],
+    source: 'owner_rpc_lane',
+    readAuthorityWitness: {
+      state: 'observed',
+      partitionId: INITIAL_PARTITION_IDS[chunkTable],
+      role: RAFT_ROLE.LEADER,
+      servingNodeId: 'N1',
+      servingReplicaId: `${INITIAL_PARTITION_IDS[chunkTable]}-r1`,
+      observedAtMs: 800,
+    },
+  });
+  const badSummary = await hydrateCdcPropagatedTablesFromAuthority(service, {
+    tables: [chunkTable],
+    maxAttemptsPerTable: 1,
+    now: () => 750,
+  });
+  t.equal(badSummary.tablesHydrated, 0, 'incomplete composite-PK leader read is rejected');
+  t.same(badSummary.tablesFailed, [chunkTable]);
+  t.equal(badSummary.rowsApplied, 0);
 });
