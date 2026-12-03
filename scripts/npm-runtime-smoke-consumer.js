@@ -27,7 +27,6 @@ const CONNECTION_REFUSED_CODE = 'ECONNREFUSED';
 const HTTP_STATUS_OK = 200;
 const HTTP_STATUS_SERVICE_UNAVAILABLE = 503;
 const READINESS_POLL_MS = 250;
-const SQL_TIMEOUT_MS = 30000;
 const HEALTH_IDENTITY_MISMATCH = 'foreground health did not identify the installed seed';
 const SOCKET_NODE_MISMATCH = 'SQL socket must belong to the fresh foreground seed';
 const SIGINT_NOT_DELIVERED = 'foreground CLI did not receive SIGINT';
@@ -65,7 +64,17 @@ const CLOSE_EVENT = 'close';
 const SIGNAL_INTERRUPT = 'SIGINT';
 const SIGNAL_KILL = 'SIGKILL';
 const DEFAULT_RECEIPT_PREFIX = 'LAGRANGE_NPM_JOURNEY_RECEIPT=';
+
+function resolveSqlTimeoutMs(rawConfig) {
+  const timeoutMs = rawConfig?.sqlTimeoutMs;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new Error(`sqlTimeoutMs must be a positive safe integer, got: ${timeoutMs}`);
+  }
+  return timeoutMs;
+}
+
 const config = JSON.parse(process.argv[CONFIG_ARGUMENT]);
+const SQL_TIMEOUT_MS = resolveSqlTimeoutMs(config);
 let runtime;
 let failure;
 
@@ -219,7 +228,12 @@ function createAdminClient(adminPort, expectedNodeId) {
             reject(error);
           },
         });
-        socket.send(JSON.stringify({type: ADMIN_MESSAGE.QUERY, queryId, sql}));
+        socket.send(JSON.stringify({
+          type: ADMIN_MESSAGE.QUERY,
+          queryId,
+          sql,
+          timeoutMs: SQL_TIMEOUT_MS,
+        }));
       });
     },
     close() {

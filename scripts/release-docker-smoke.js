@@ -19,7 +19,7 @@ const EXPECTED_USER = '10001:10001';
 const EXPECTED_DATA_DIR_ENV = 'DATA_DIR=/data';
 const LIMITS = Object.freeze({
   OUTPUT_MAX_BYTES: 16 * 1024 * 1024, COMMAND_TIMEOUT_MS: 120000, READINESS_TIMEOUT_MS: 90000,
-  REFUSAL_TIMEOUT_MS: 30000, READINESS_POLL_MS: 500, SQL_TIMEOUT_MS: 30000,
+  REFUSAL_TIMEOUT_MS: 30000, READINESS_POLL_MS: 500, SQL_TIMEOUT_MS: 60000,
   STOP_GRACE_SECONDS: '15', LOG_TAIL_LINES: '60', ARGV_OFFSET: 2, JSON_INDENT: 2,
   SUFFIX_LENGTH: 12, HTTP_OK: 200, HTTP_UNAVAILABLE: 503,
 });
@@ -460,17 +460,18 @@ function rejectActiveSocketOperation(state, err) {
   }
 }
 
-function runQueryOnSocket(socket, state, sql, sessionQueryId) {
+function runQueryOnSocket(socket, state, sql, queryId) {
   return new Promise((resolveQuery, rejectQuery) => {
     const timer = setTimeout(() => {
-      state.pending.delete(sessionQueryId);
+      state.pending.delete(queryId);
       rejectQuery(new DockerSmokeError(OUTCOME.SQL_FAILED, `SQL query timed out: ${sql}`));
     }, LIMITS.SQL_TIMEOUT_MS);
     const settle = (fn) => (val) => {
       clearTimeout(timer); fn(val);
     };
-    state.pending.set(sessionQueryId, {resolve: settle(resolveQuery), reject: settle(rejectQuery)});
-    socket.send(JSON.stringify({type: ADMIN_MSG.QUERY, queryId: sessionQueryId, sql}));
+    state.pending.set(queryId, {resolve: settle(resolveQuery), reject: settle(rejectQuery)});
+    const payload = {type: ADMIN_MSG.QUERY, queryId, sql, timeoutMs: LIMITS.SQL_TIMEOUT_MS};
+    socket.send(JSON.stringify(payload));
   });
 }
 

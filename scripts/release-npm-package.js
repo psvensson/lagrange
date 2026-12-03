@@ -13,9 +13,7 @@ import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {scaleByMachineFactor} from './test-machine-factor.js';
 import {createHash} from 'node:crypto';
-import {
-  mkdir, mkdtemp, readFile, realpath, rm, writeFile,
-} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -27,6 +25,8 @@ const PRODUCT_NAME = 'lagrange';
 const REGISTRY_URL = 'https://registry.npmjs.org/';
 const BASE_COMMAND_TIMEOUT_MS = 120000;
 const COMMAND_TIMEOUT_MS = scaleByMachineFactor(BASE_COMMAND_TIMEOUT_MS);
+const BASE_NPM_INSTALL_TIMEOUT_MS = 180000;
+const NPM_INSTALL_TIMEOUT_MS = scaleByMachineFactor(BASE_NPM_INSTALL_TIMEOUT_MS);
 const COMMAND_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 // npm processes a provenance-signed publish asynchronously and says so:
 // "Your package is being processed and may take a few minutes to become
@@ -405,7 +405,9 @@ async function verifyInstalledPackage(packed) {
       COMMAND_ARGUMENT.NPM_INSTALL, COMMAND_ARGUMENT.NPM_NO_AUDIT,
       COMMAND_ARGUMENT.NPM_NO_FUND, COMMAND_ARGUMENT.NPM_NO_PACKAGE_LOCK,
       COMMAND_ARGUMENT.NPM_CACHE, cacheDirectory, packed.tarballPath,
-    ], {cwd: installDirectory, env: isolatedEnv}, RELEASE_OUTCOME.INSTALL_FAILED);
+    ], {
+      cwd: installDirectory, env: isolatedEnv, timeout: NPM_INSTALL_TIMEOUT_MS,
+    }, RELEASE_OUTCOME.INSTALL_FAILED);
     const installedPackageRoot = await realpath(
       join(installDirectory, 'node_modules', PACKAGE_NAME),
     );
@@ -697,7 +699,6 @@ async function publishNpmPackage(
   const outcome = await observePublishedCandidate(candidate, publishResult);
   return {outcome, candidate};
 }
-
 
 /**
  * Which channel a version publishes to, and the npm dist-tag that carries it.
