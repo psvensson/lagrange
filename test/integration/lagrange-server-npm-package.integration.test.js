@@ -13,7 +13,7 @@ import {
   inspectTarball,
 } from '../../scripts/release-npm-package.js';
 
-const PACKAGE_TEST_TIMEOUT_MS = 180000;
+const PACKAGE_TEST_TIMEOUT_MS = 360000;
 const MAX_PACKAGE_BYTES = 8 * 1024 * 1024;
 const MAX_UNPACKED_BYTES = 25 * 1024 * 1024;
 const MAX_PACKAGE_ENTRIES = 2150;

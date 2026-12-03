@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
+import {WebSocketServer} from 'ws';
 
 import {
   DockerSmokeError,
@@ -21,6 +22,8 @@ const LAYER_DIGEST = `sha256:${'3'.repeat(64)}`;
 const LOCAL_IMAGE = `docker.io/psvensson/lagrange:${VERSION}`;
 const REGISTRY_IMAGE = `docker.io/psvensson/lagrange@${MANIFEST_DIGEST}`;
 const PERSISTED_NODE_ID = '550e8400-e29b-41d4-a716-446655440099';
+const EXPECTED_SQL_TIMEOUT_MS = 60000;
+const EXPECTED_MIN_QUERY_FRAMES = 9;
 
 function makeInspectedImage(overrides = {}) {
   return {
@@ -127,6 +130,9 @@ function dispatchMockDocker(args, state, config) {
     volume: () => handleDockerResource(state.volumes, args, config.leakVolume),
     inspect: () => handleDockerInspect(args, state, config),
     port: () => {
+      if (args[2] === '8081/tcp' && config.adminWsPort) {
+        return {exitCode: 0, stdout: `127.0.0.1:${config.adminWsPort}\n`, stderr: ''};
+      }
       const base = args[2] === '8080/tcp' ? 18080 : 18090;
       return {exitCode: 0, stdout: `127.0.0.1:${base + state.containerRuns}\n`, stderr: ''};
     },
@@ -391,6 +397,33 @@ describe('release-docker-smoke qualification journey and negative controls', () 
         assert.equal(harness.state.networks.size, 0, `${entry.label}: networks cleaned`);
         assert.equal(harness.state.volumes.size, 0, `${entry.label}: volumes cleaned`);
       }
+    }
+  });
+
+  it('sends timeoutMs matching SQL_TIMEOUT_MS on default admin WS query frames', async (t) => {
+    const receivedFrames = [];
+    const wss = new WebSocketServer({host: '127.0.0.1', port: 0});
+    t.after(() => new Promise((resolve) => wss.close(resolve)));
+    await new Promise((resolve) => wss.once('listening', resolve));
+    const harness = createFakeDockerHarness({adminWsPort: wss.address().port});
+    wss.on('connection', (ws) => {
+      ws.send(JSON.stringify({type: 'cache_dump', nodeId: PERSISTED_NODE_ID}));
+      ws.on('message', (raw) => {
+        const frame = JSON.parse(String(raw));
+        receivedFrames.push(frame);
+        const reply = handleMockSqlQuery(frame.sql, frame.queryId, harness.state, {});
+        ws.send(JSON.stringify({...reply, queryId: frame.queryId}));
+      });
+    });
+    const receipt = await qualifyDockerImage(
+      parseDockerSmokeArgs(['--image', LOCAL_IMAGE, '--version', VERSION]),
+      {runDocker: harness.runDocker, fetchFn: harness.fetchFn, sleepFn: harness.sleepFn},
+    );
+    assert.equal(receipt.outcome, OUTCOME.QUALIFIED);
+    assert.ok(receivedFrames.length >= EXPECTED_MIN_QUERY_FRAMES);
+    for (const frame of receivedFrames) {
+      assert.equal(frame.type, 'query');
+      assert.equal(frame.timeoutMs, EXPECTED_SQL_TIMEOUT_MS);
     }
   });
 

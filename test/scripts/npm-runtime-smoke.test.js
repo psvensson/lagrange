@@ -1,15 +1,32 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import {test} from 'node:test';
+import {pathToFileURL} from 'node:url';
 import {verifyInstalledRuntime} from '../../scripts/npm-runtime-smoke.js';
 import {buildNpmPackage, verifyInstalledPackage} from '../../scripts/release-npm-package.js';
+import {scaleByMachineFactor} from '../../scripts/test-machine-factor.js';
 
 const CHILD_PID = 987654;
 const EXCESS_OUTPUT_BYTES = 32 * 1024 * 1024;
+const BASE_SQL_TIMEOUT_MS = 60000;
+const TEST_MACHINE_FACTOR = '1.7';
+const SCALED_SQL_TIMEOUT_MS = Math.round(BASE_SQL_TIMEOUT_MS * Number(TEST_MACHINE_FACTOR));
+const CUSTOM_SQL_TIMEOUT_MS = 77777;
+const EXPECTED_MIN_QUERY_FRAMES = 9;
+const CONSUMER_SOURCE_PATH = path.resolve(
+  import.meta.dirname, '../../scripts/npm-runtime-smoke-consumer.js',
+);
+const SMOKE_MODULE_URL = pathToFileURL(
+  path.resolve(import.meta.dirname, '../../scripts/npm-runtime-smoke.js'),
+).href;
+const WS_MODULE_URL = pathToFileURL(
+  path.resolve(import.meta.dirname, '../../node_modules/ws/index.js'),
+).href;
 
 async function controlledChild(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-runtime-owner-'));
@@ -175,6 +192,182 @@ test('installed runtime process owner parses journey receipt and rejects malform
     const rejected = assert.rejects(bad.operation, /malformed journey receipt/u);
     bad.child.emit('close', 0, null);
     await rejected;
+  });
+
+function createFakeLagrangeBinSource(wsModuleUrl) {
+  return [
+    '#!/usr/bin/env node',
+    'import fs from \'node:fs\';',
+    'import http from \'node:http\';',
+    'import path from \'node:path\';',
+    `import wsPkg from ${JSON.stringify(wsModuleUrl)};`,
+    'const {WebSocketServer} = wsPkg;',
+    'const dataDir = process.argv[process.argv.indexOf(\'--data-dir\') + 1];',
+    'const idPath = path.join(dataDir, \'node-id.txt\');',
+    'const rowsPath = path.join(dataDir, \'rows.json\');',
+    'const nodeId = process.env.NODE_ID || fs.readFileSync(idPath, \'utf8\').trim();',
+    'fs.writeFileSync(idPath, nodeId, \'utf8\');',
+    'if (!fs.existsSync(rowsPath)) fs.writeFileSync(rowsPath, \'[]\', \'utf8\');',
+    'const txBuffers = new Map();',
+    'const httpServer = http.createServer((req, res) => {',
+    '  res.setHeader(\'content-type\', \'application/json\');',
+    '  if (req.url === \'/readyz\') { res.end(JSON.stringify({ready: true})); return; }',
+    '  if (req.url === \'/health\') { res.end(JSON.stringify({ready: true, nodeId})); return; }',
+    '  res.statusCode = 404; res.end(\'{}\');',
+    '});',
+    'const wss = new WebSocketServer({host: \'127.0.0.1\', port: Number(process.env.ADMIN_WS_PORT)});',
+    'wss.on(\'connection\', (ws) => {',
+    '  ws.send(JSON.stringify({type: \'cache_dump\', nodeId}));',
+    '  ws.on(\'message\', (raw) => {',
+    '    const frame = JSON.parse(String(raw));',
+    '    fs.appendFileSync(process.env.FRAMES_LOG, JSON.stringify(frame) + \'\\n\');',
+    '    const {sql, queryId} = frame;',
+    '    if (sql.includes(\'nonexistent_npm_smoke_table\')) {',
+    '      ws.send(JSON.stringify({type: \'error\', queryId, errorCode: \'TABLE_NOT_FOUND\'}));',
+    '      return;',
+    '    }',
+    '    if (sql === \'BEGIN\') { txBuffers.set(queryId, []); }',
+    '    else if (sql.startsWith(\'INSERT INTO npm_smoke\')) {',
+    '      const m = /VALUES \\((\\d+), \'([^\']+)\'\\)/u.exec(sql);',
+    '      txBuffers.get(queryId).push({id: Number(m[1]), value: m[2]});',
+    '      ws.send(JSON.stringify({type: \'query_result\', queryId, affectedRows: 1}));',
+    '      return;',
+    '    } else if (sql === \'COMMIT\') {',
+    '      const rows = JSON.parse(fs.readFileSync(rowsPath, \'utf8\'));',
+    '      rows.push(...(txBuffers.get(queryId) || []));',
+    '      fs.writeFileSync(rowsPath, JSON.stringify(rows), \'utf8\');',
+    '      txBuffers.delete(queryId);',
+    '    } else if (sql === \'ROLLBACK\') { txBuffers.delete(queryId); }',
+    '    else if (sql.startsWith(\'SELECT id, value FROM npm_smoke\')) {',
+    '      const results = JSON.parse(fs.readFileSync(rowsPath, \'utf8\'));',
+    '      ws.send(JSON.stringify({type: \'query_result\', queryId, results}));',
+    '      return;',
+    '    }',
+    '    ws.send(JSON.stringify({type: \'query_result\', queryId, success: true}));',
+    '  });',
+    '});',
+    'httpServer.listen(Number(process.env.REST_API_PORT), \'127.0.0.1\');',
+    'process.on(\'SIGINT\', () => {',
+    '  wss.close(() => httpServer.close(() => process.exit(0)));',
+    '});',
+  ].join('\n');
+}
+
+function setupStubConsumerDir(t, embeddedBody) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-consumer-unit-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const pkgDir = path.join(dir, 'node_modules', 'lagrange-server');
+  fs.mkdirSync(pkgDir, {recursive: true});
+  fs.writeFileSync(
+    path.join(pkgDir, 'package.json'),
+    JSON.stringify({name: 'lagrange-server', type: 'module', main: 'index.js'}),
+  );
+  fs.writeFileSync(path.join(pkgDir, 'index.js'), embeddedBody);
+  const consumerPath = path.join(dir, '.lagrange-runtime-smoke.mjs');
+  fs.copyFileSync(CONSUMER_SOURCE_PATH, consumerPath);
+  return {dir, consumerPath};
+}
+
+test('verifyInstalledRuntime passes machine-factor-scaled sqlTimeoutMs in consumer config',
+  async (t) => {
+    const fixture = await controlledChild(t);
+    assert.equal(Number.isSafeInteger(fixture.config.sqlTimeoutMs), true);
+    assert.equal(fixture.config.sqlTimeoutMs, scaleByMachineFactor(BASE_SQL_TIMEOUT_MS));
+    writeWitnesses(fixture);
+    fixture.child.emit('close', 0, null);
+    await fixture.operation;
+
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-factor-check-'));
+    t.after(() => fs.rmSync(tempRoot, {recursive: true, force: true}));
+    const probeScript = [
+      'import {EventEmitter} from \'node:events\';',
+      'import {PassThrough} from \'node:stream\';',
+      `import {buildIsolatedConsumerEnv, verifyInstalledRuntime} from ${JSON.stringify(SMOKE_MODULE_URL)};`,
+      `const root = ${JSON.stringify(tempRoot)};`,
+      'const isolatedEnv = buildIsolatedConsumerEnv(root);',
+      'let captured = null;',
+      'const child = Object.assign(new EventEmitter(), {pid: 1, stdout: new PassThrough(), stderr: new PassThrough()});',
+      'const op = verifyInstalledRuntime(root, root + \'/data\', root + \'/run.log\', (_cmd, args, opts) => {',
+      '  const cfg = JSON.parse(args[1]);',
+      '  captured = {sqlTimeoutMs: cfg.sqlTimeoutMs, hasFactorInEnv: \'LAGRANGE_TEST_MACHINE_FACTOR\' in opts.env};',
+      '  queueMicrotask(() => {',
+      '    child.stdout.write(cfg.startedMarker + \'\\n\' + cfg.stoppedMarker + \'\\n\');',
+      '    child.emit(\'close\', 0, null);',
+      '  });',
+      '  return child;',
+      '}, isolatedEnv);',
+      'await op;',
+      'process.stdout.write(JSON.stringify(captured));',
+    ].join('\n');
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', probeScript], {
+      encoding: 'utf8',
+      env: {...process.env, LAGRANGE_TEST_MACHINE_FACTOR: TEST_MACHINE_FACTOR},
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const parsed = JSON.parse(result.stdout);
+    assert.equal(parsed.sqlTimeoutMs, SCALED_SQL_TIMEOUT_MS);
+    assert.equal(parsed.hasFactorInEnv, false);
+  });
+
+test('npm-runtime-smoke-consumer rejects missing or invalid sqlTimeoutMs without fallback', (t) => {
+  const {dir, consumerPath} = setupStubConsumerDir(
+    t,
+    'export function createEmbeddedLagrange() { throw new Error(\'must not start embedded runtime\'); }\n',
+  );
+  const dataDir = path.join(dir, 'data');
+  const invalidConfigs = [
+    {dataDir},
+    {dataDir, sqlTimeoutMs: 0},
+    {dataDir, sqlTimeoutMs: -1},
+    {dataDir, sqlTimeoutMs: 1.5},
+    {dataDir, sqlTimeoutMs: '60000'},
+    {dataDir, sqlTimeoutMs: null},
+  ];
+  for (const cfg of invalidConfigs) {
+    const result = spawnSync(process.execPath, [consumerPath, JSON.stringify(cfg)], {
+      cwd: dir, encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0, `expected failure for ${JSON.stringify(cfg)}`);
+    assert.match(result.stderr, /sqlTimeoutMs must be a positive safe integer/u);
+    assert.doesNotMatch(result.stderr, /must not start embedded runtime/u);
+  }
+});
+
+test('npm-runtime-smoke-consumer sends sqlTimeoutMs as timeoutMs on every admin WS query frame',
+  (t) => {
+    const {dir, consumerPath} = setupStubConsumerDir(
+      t,
+      'export function createEmbeddedLagrange() { return {async start() {}, async stop() {}}; }\n',
+    );
+    const binDir = path.join(dir, 'node_modules', '.bin');
+    fs.mkdirSync(binDir, {recursive: true});
+    const fakeBinPath = path.join(binDir, 'lagrange');
+    fs.writeFileSync(fakeBinPath, createFakeLagrangeBinSource(WS_MODULE_URL), {mode: 0o755});
+    const framesLog = path.join(dir, 'frames.ndjson');
+    const cfg = {
+      dataDir: path.join(dir, 'embedded-data'),
+      startedMarker: 'LAGRANGE_NPM_RUNTIME_STARTED',
+      stoppedMarker: 'LAGRANGE_NPM_RUNTIME_STOPPED',
+      journeyReceiptPrefix: 'LAGRANGE_NPM_JOURNEY_RECEIPT=',
+      sqlTimeoutMs: CUSTOM_SQL_TIMEOUT_MS,
+    };
+    const result = spawnSync(process.execPath, [consumerPath, JSON.stringify(cfg)], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {...process.env, FRAMES_LOG: framesLog},
+    });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /LAGRANGE_NPM_RUNTIME_STARTED/u);
+    assert.match(result.stdout, /LAGRANGE_NPM_RUNTIME_STOPPED/u);
+    const frames = fs.readFileSync(framesLog, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    assert.ok(frames.length >= EXPECTED_MIN_QUERY_FRAMES, `got ${frames.length} frames`);
+    for (const frame of frames) {
+      assert.equal(frame.type, 'query');
+      assert.equal(frame.timeoutMs, CUSTOM_SQL_TIMEOUT_MS);
+    }
   });
 
 test('npm package and installed runtime harnesses refuse before acting under passive probes',

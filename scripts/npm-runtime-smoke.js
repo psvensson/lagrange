@@ -4,10 +4,12 @@ import {access, mkdir, readFile, realpath, rm, stat, writeFile} from 'node:fs/pr
 import {join, sep} from 'node:path';
 import {NPM_RUNTIME_MARKER, runInstalledRuntimeProcess,
   runtimeOutputLog, runtimeOutputText} from './npm-runtime-process.js';
+import {scaleByMachineFactor} from './test-machine-factor.js';
 import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 
 const CONSUMER_FILE = '.lagrange-runtime-smoke.mjs';
 const CONSUMER_SOURCE = new URL('./npm-runtime-smoke-consumer.js', import.meta.url);
+const BASE_SQL_TIMEOUT_MS = 60000;
 const ERROR_EXCERPT_CHARS = 8000;
 const PROBE_ACTION = 'an installed embedded runtime';
 const SETTLED_REJECTED = 'rejected';
@@ -313,6 +315,7 @@ async function verifyInstalledRuntime(directory, dataDir, logFile, launch, env =
       startedMarker: NPM_RUNTIME_MARKER.STARTED,
       stoppedMarker: NPM_RUNTIME_MARKER.STOPPED,
       journeyReceiptPrefix: NPM_RUNTIME_MARKER.JOURNEY_RECEIPT_PREFIX,
+      sqlTimeoutMs: scaleByMachineFactor(BASE_SQL_TIMEOUT_MS),
     }, output, launch, env);
   } catch (error) {
     failure = new Error(`${error.message}\n${runtimeOutputText(output).slice(-ERROR_EXCERPT_CHARS)}`,
