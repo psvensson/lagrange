@@ -10,6 +10,15 @@ the current implementation was reached. Historical execution evidence remains
 available through Git and the Solver evidence store without appearing as current
 guidance.
 
+Public current guides on main describe the checked-in implementation and use
+main as their default executable source. Keep author tools, runtime and chart
+or image aligned to the same exact source revision. An npm version or Docker
+tag is not evidence that it contains main's unpublished changes. Keep
+release-specific instructions and limitations in their release context or link
+to the corresponding tagged sources and original observations; do not make an
+older release or an unmerged branch the default for main's tutorials. A source
+inspection or prior release run does not qualify a new main walkthrough.
+
 ## Document Classes
 
 The repository derives a document class from its location. Frontmatter may state

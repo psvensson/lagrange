@@ -1,8 +1,9 @@
 # Examples
 
 Start with the [account-summary tutorial](../docs/tutorials/first-hour.md).
-The published CLI generates an account endpoint and its partition function.
-You can inspect, edit and build your own service from an empty directory.
+The CLI from a main checkout generates an account endpoint and its partition
+function. You can inspect, test, edit and build your own service from an empty
+directory.
 
 ## Choose an example
 
