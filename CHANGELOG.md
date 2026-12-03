@@ -10,13 +10,36 @@ releases without a compatibility guarantee.
 
 ## [Unreleased]
 
+## [0.4.3] — 2026-12-03
+
+Formation health at cut time: `formation health: 0/20 passed (0%), 0 with a starved seed`.
+
 ### Storage compatibility
 
-Partition stores created with the 0.4.2 committed-statement outcome table cannot be opened in place by this candidate. The new table records which committed mutations require retained effects for split and merge replay. Opening a store with the earlier table definition returns `partition_statement_outcome_format_unsupported`. Use a separate, fresh data directory to evaluate this build and preserve the original directory for use with 0.4.2.
+Partition stores created with the 0.4.2 committed-statement outcome table cannot be opened in place by this release. The new table records which committed mutations require retained effects for split and merge replay. Opening a store with the earlier table definition returns `partition_statement_outcome_format_unsupported`. Use a separate, fresh data directory to evaluate this build and preserve the original directory for use with 0.4.2.
+
+### Added
+- **Scenario B native descendant-origin parallel execution, streaming v3 profiles, and Call Cell telemetry (`src/service/`, `src/runtime/`, `examples/scenario-b-risk-decision/`, `test/distributed/harness/`):**
+  implements genuine descendant-origin parallel `callFanOut` with disjoint sibling budget carving, cross-branch deduplication, multi-shard partial reduction, runtime-owned multi-hop causal traces, composite-key organic partition splits, `b0-lab-partitioned-v3` (16 partitions) and `b1-primary-v3` (48 partitions) streaming datasets/oracles, zero-I/O `CallCellTelemetryStore` (`GET /api/admin/diagnostics/call-cells`), and fail-closed GCP spend custody with manifest-derived budgets and POSIX-locked reservation ledgers.
+- **Chunked `PUBLISH SERVICE ARTIFACT` and developer onboarding workflow (`src/service/`, `src/cli/`, `src/query/`):**
+  supports bounded chunked WASI artifact publication with canonical tenant/package identity and relative-path generated Hono service builds.
+- **Reader-first comparative benchmark views (`docs/benchmarks/`, `test/distributed/harness/`):**
+  renders deterministic Markdown, HTML, and SVG views from admitted raw observations only (`npm run audit:comparative-recompute`).
 
 ### Changed
-
 - The nightly formation-health trend record moved from `data/formation-health/trend.ndjson` on main to the branch `data/formation-health`; `npm run health:formation` records with `--trend <file>` and reads the branch with `--summary`/`--metric` (`--fetch` fetches it first). The data-only pre-push path, `--verify-trend-push`, `--bot-commits` and the publisher's inert-data rebase are removed.
+- **Pre-mutation candidate artifact qualification (`.github/workflows/release.yml`, `Dockerfile`, `scripts/release-docker-smoke.js`, `scripts/npm-runtime-smoke.js`):**
+  sets `ENV DATA_DIR=/data` in the non-root UID 10001 `Dockerfile` and verifies isolated npm tarball SQL/tx/restart journeys, SEA binaries, Helm chart, `SHA256SUMS`, and non-root `linux/amd64` Docker SQL/tx/restart journeys before the first registry mutation, binding verified candidate SHA-512 / OCI image identities through publication.
+
+### Fixed
+- **Authoritative reads, composite-PK CDC convergence, and split/merge transition integrity (`src/cdc/`, `src/partition/`, `src/rebalancer/`, `src/query/`, `src/runtime/`):**
+  completes composite-PK visibility repair, deletion convergence, sweep, and catch-up hydration; removes fail-open authoritative system-table reads via `readOwnerFact`; reduces `call-cell-reduce-coordinator` SQL round-trips; enforces Layer 3 runtime-service placement capacity; and hardens split-settling convergence, founding cohort release, and quorum routing hydration.
+- **Scenario A OLTP throughput, transaction accounting, and durability (`src/query/`, `src/partition/`, `src/raft/`):**
+  reduces coordinator `ACTIVE`-row and `COMMIT` persistence overhead, fixes shifted transaction-ID telemetry capture, and preserves write `timeoutBudget` identity across explicit transaction routing.
+
+### Known limitations
+- **Rolling-restart convergence is statistical, not bounded-time guaranteed.** Safety invariants remain a hard floor, while bounded-time convergence under rolling restarts is tracked statistically (`docs/convergence-donewhen-metric.md`); eventual stabilization is proven for the residual head (`dt-priority-recovery-followup-stabilization-phi.test.js`).
+- **Alpha surface and comparative evidence scope:** SQL dialect, wire protocols, storage formats, and admin CLI behaviour may change between `0.x` releases without in-place migration guarantees; comparative capacity tables publish only admitted multi-host observations.
 
 ## [0.4.2] — 2026-11-24
 
@@ -780,7 +803,8 @@ extensively tested, but not production-hardened; see _Known limitations_ below.
 - Alpha surface: SQL coverage, wire protocols, and admin/CLI behaviour may
   change between `0.x` releases without migration guarantees.
 
-[Unreleased]: https://github.com/psvensson/lagrange/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/psvensson/lagrange/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/psvensson/lagrange/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/psvensson/lagrange/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/psvensson/lagrange/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/psvensson/lagrange/compare/v0.3.3...v0.4.0
