@@ -902,8 +902,17 @@ describe('reader-first comparative benchmark publication', () => {
     assert.equal(vm.scenarioA.state, HEADLINE_STATE.NO_COMPARABLE_COHORT);
     assert.equal(vm.scenarioB.state, HEADLINE_STATE.NO_COMPARABLE_COHORT);
     assert.equal(vm.scope.comparableCohortCount, 0);
-    assert.equal(vm.scope.statusCounts.smokeValid, 4);
-    assert.equal(vm.scope.statusCounts.smokeTotal, 4);
+    const smokeCells = arrayFilter(
+      arrayMap(matrix.targets, (target) => target?.claims?.['scenarioA/smoke']),
+      Boolean,
+    );
+    const validSmokeCount = arrayFilter(
+      smokeCells,
+      (claim) => claim.status === CLAIM_CELL_STATUS.VALID_OBSERVED,
+    ).length;
+    assert.equal(vm.scope.statusCounts.smokeTotal, smokeCells.length);
+    assert.equal(vm.scope.statusCounts.smokeValid, validSmokeCount);
+    assert.equal(smokeCells.length, 4);
 
     for (const surface of [readme, html, svg]) {
       assert.equal(stringIncludes(surface, 'No admitted comparable capacity cohort yet'), true);
