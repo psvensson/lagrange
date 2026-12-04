@@ -36,7 +36,6 @@ import {
 import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {loadSealedImporters} from '../../scripts/checks/helper-import-closure.js';
 import {CORPUS_FULL_PROOF} from '../../scripts/proof-authority.js';
-import {buildExecutionPlan} from '../../scripts/select-change-tests.js';
 import {
   buildExecutionReport, executionReportProblems,
 } from '../../scripts/test-execution-report.js';
@@ -67,6 +66,7 @@ const TRIGGERING_FILES = Object.freeze([
   'scripts/check-subsystem.js',
   'scripts/checks/change-selection.js',
   'scripts/checks/change-selection-constants.js',
+  'scripts/checks/daily-change-selection.js',
   'scripts/checks/changed-paths.js',
   'scripts/checks/change-proof-string-collections.js',
   'scripts/checks/helper-import-closure.js',
@@ -167,12 +167,16 @@ test('unknown impact refuses integration even when an operator requests the corp
   }
 });
 
-test('a change to the selection machinery, runner, curated state or hook runs the whole corpus', () => {
+test('fullCorpusTriggers classifies the selection machinery, runner, curated state and hook while Tier 1 daily push stays bounded unless opted in', () => {
   for (const file of TRIGGERING_FILES) {
     assert.ok(fs.existsSync(file), `${file} is a real file`);
     assert.equal(fullCorpusTriggers([file]).length, 1,
       `${file} triggers exactly one rule`);
     assert.equal(decide({changedPaths: [ORDINARY_SOURCE, file]}).mode,
+      PROOF_MODE.CHANGE_PROOF,
+      `Tier 1 daily push stays bounded for ${file} without explicit opt-in`);
+    assert.equal(
+      decide({changedPaths: [ORDINARY_SOURCE, file]}, {[PUSH_FULL_CORPUS_ENV]: '1'}).mode,
       PROOF_MODE.FULL_CORPUS);
   }
   for (const file of ORDINARY_FILES) {
@@ -186,13 +190,13 @@ test('a change to the selection machinery, runner, curated state or hook runs th
   }
 });
 
-test('gate-closure placement relay stays full-corpus while non-closure nightly, harness and raft JS files use bounded change-proof', () => {
+test('gate-closure placement relay stays in fullCorpusTriggers while non-closure nightly, harness and raft JS files do not', () => {
   assert.equal(
-    decide({changedPaths: ['scripts/lab/placement-execution-report-relay.js']}).mode,
-    PROOF_MODE.FULL_CORPUS);
+    fullCorpusTriggers(['scripts/lab/placement-execution-report-relay.js']).length,
+    1);
   assert.equal(
-    decide({changedPaths: ['vendor/raft-rs-wasm/artifact-digest.json']}).mode,
-    PROOF_MODE.FULL_CORPUS);
+    fullCorpusTriggers(['vendor/raft-rs-wasm/artifact-digest.json']).length,
+    1);
   for (const owner of [
     'scripts/nightly-lab-admission.js',
     'scripts/nightly-lab-observation.js',
@@ -223,6 +227,8 @@ test('gate-closure placement relay stays full-corpus while non-closure nightly, 
     'scripts/lab/systemd/lagrange-nightly-proof@.service',
     'scripts/lab/systemd/lagrange-nightly-report@.service',
   ]) {
+    assert.deepEqual(fullCorpusTriggers([owner]), [],
+      `${owner} is outside gate closure`);
     assert.equal(decide({changedPaths: [owner]}).mode, PROOF_MODE.CHANGE_PROOF,
       `${owner} is outside gate closure and should prove via its change cone`);
   }
@@ -277,8 +283,10 @@ test('changes to the duplication contract retain a blocking whole-tree scan', ()
   }
 });
 
-test('a proof range that is only the working tree runs the whole corpus', () => {
+test('a working-tree proof range stays bounded in Tier 1 daily mode unless operator requests full corpus', () => {
   assert.equal(decide({}, ENV_UNSET, RANGE_SOURCE.WORKTREE).mode,
+    PROOF_MODE.CHANGE_PROOF);
+  assert.equal(decide({}, {[PUSH_FULL_CORPUS_ENV]: '1'}, RANGE_SOURCE.WORKTREE).mode,
     PROOF_MODE.FULL_CORPUS);
   assert.equal(decide({}, ENV_UNSET, RANGE_SOURCE.PUBLICATION).mode,
     PROOF_MODE.CHANGE_PROOF);
@@ -572,20 +580,6 @@ function namedObservers(file) {
     .sort();
 }
 
-// The gate's decision for a change to these files, on the real selection.
-function realDecision(...files) {
-  const plan = buildExecutionPlan({
-    changedPaths: files, packageFields: [], lockfileGraphChanged: false,
-  });
-  return {
-    plan,
-    decision: decidePushProof({
-      plan, rangeSource: RANGE_SOURCE.ENVIRONMENT,
-      env: ENV_UNSET,
-    }),
-  };
-}
-
 // The proof path's file reads, traced at run time: a fresh process wraps fs
 // BEFORE the selector and the change proof load, so a read at module load
 // counts as much as one during the decision, and a path computed at run time
@@ -668,7 +662,7 @@ test('a change to a file the gate never reads runs the change proof, its observe
   }
 });
 
-test('a change to a gate definer or an unexempted file under a trigger directory runs the whole corpus', () => {
+test('every gate definer and unexempted file under a trigger directory is named by fullCorpusTriggers', () => {
   const exemptingRules = FULL_CORPUS_TRIGGER_RULES.filter((rule) =>
     rule.exempt !== undefined);
   const underExemptingRules = trackedFiles().filter((file) =>
@@ -676,12 +670,10 @@ test('a change to a gate definer or an unexempted file under a trigger directory
     !EXEMPT_FILES.includes(file));
   const files = [...new Set([...GATE_DEFINERS, ...UNLISTED_FILES,
     ...underExemptingRules])];
-  // One real selection over all of them: each must be named as a trigger.
-  const {decision} = realDecision(...files);
-  assert.equal(decision.mode, PROOF_MODE.FULL_CORPUS);
+  const triggers = fullCorpusTriggers(files);
   for (const file of files) {
     assert.ok(!EXEMPT_FILES.includes(file), `${file} is never exempted`);
-    assert.ok(decision.reasons.includes(`changed ${FULL_CORPUS_TRIGGER_RULES
+    assert.ok(triggers.includes(`changed ${FULL_CORPUS_TRIGGER_RULES
       .find((rule) => rule.pattern.test(file)).id}: ${file}`),
     `${file} is named as the trigger`);
   }
@@ -1044,4 +1036,67 @@ test('push-gate never skips owed tests from common-dir land-proof and writes pro
     sha: PROVED_SHA,
     tree: '1'.repeat(40),
   }).problems, []);
+});
+
+test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails closed on E2E failure, and skips inert diffs', (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-tier1-e2e-'));
+  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+  const events = [];
+  const scopes = [];
+  const nonInertPlan = {
+    kind: SELECTION_PRECISE,
+    inert: false,
+    changedPaths: [ORDINARY_SOURCE],
+    tests: [{path: 'test/a.test.js', reasons: ['direct-importer']}],
+    runLiveE2e: true,
+  };
+  const passStatus = runDecision(nonInertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    head: () => PROVED_SHA,
+    reportRoot: scratch,
+    runCone: () => {
+      events.push('cone');
+      return 0;
+    },
+    runLiveE2e: () => {
+      events.push('live-e2e');
+      return 0;
+    },
+    writeScope: (scope) => scopes.push(scope),
+  });
+  assert.equal(passStatus, 0);
+  assert.deepEqual(events, ['cone', 'live-e2e'],
+    'live 3-node MovieLens E2E runs immediately after the direct+smoke cone passes');
+  assert.equal(scopes.length, 1);
+  assert.equal(scopes[0].fullCorpus, false);
+
+  // Fail closed when live 3-node E2E fails: never write proof scope.
+  const failScopes = [];
+  const failStatus = runDecision(nonInertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    head: () => PROVED_SHA,
+    reportRoot: scratch,
+    runCone: () => 0,
+    runLiveE2e: () => 42,
+    writeScope: (scope) => failScopes.push(scope),
+  });
+  assert.equal(failStatus, 42);
+  assert.deepEqual(failScopes, [], 'failed live 3-node E2E must never publish proof scope');
+
+  // Inert diff skips both classified cone and live 3-node E2E.
+  const inertScopes = [];
+  const inertPlan = {
+    kind: SELECTION_PRECISE,
+    inert: true,
+    changedPaths: ['docs/readme.md'],
+    tests: [],
+    runLiveE2e: false,
+  };
+  const inertStatus = runDecision(inertPlan, {mode: PROOF_MODE.CHANGE_PROOF}, {
+    head: () => PROVED_SHA,
+    reportRoot: scratch,
+    runCone: () => assert.fail('inert diff must not spawn classified runner'),
+    runLiveE2e: () => assert.fail('inert diff must not spawn live 3-node E2E'),
+    writeScope: (scope) => inertScopes.push(scope),
+  });
+  assert.equal(inertStatus, 0);
+  assert.equal(inertScopes.length, 1);
 });

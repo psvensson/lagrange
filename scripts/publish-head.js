@@ -622,8 +622,6 @@ const LOCAL_CORPUS_OWED = Object.freeze({
 const LOCAL_CORPUS_ERROR_EVENT = 'error';
 const LOCAL_CORPUS_TEXT = Object.freeze({
   PREFIX: 'publish: local corpus ',
-  STARTED: 'started for ',
-  NOT_STARTED: 'not started: ',
   NO_SCOPE: 'the gate left no proof scope for this commit',
   OTHER_COMMIT: 'the proof scope names another commit',
   NO_CONE: 'the proof scope lists no cone',
@@ -637,16 +635,7 @@ const LOCAL_CORPUS_TEXT = Object.freeze({
   PROOF_NOT_RECORDED: 'proof-receipt-not-recorded',
   UNRECORDED: 'receipt not recorded: ',
   BOOKKEEPING: 'bookkeeping failed: ',
-  ALREADY: 'already ',
-  FOR_THIS_COMMIT: ' for this commit',
 });
-// A run of the very head being published that still counts: one that is
-// alive, or one that already proved it and recorded its receipt.
-function isCoveringLocalCorpusRecord(record) {
-  if (!record || typeof record !== 'object') return false;
-  if (record.state === LOCAL_CORPUS_STATE.RUNNING) return true;
-  return record.state === LOCAL_CORPUS_STATE.GREEN && record.receipt === CORPUS_PROOF_ID;
-}
 
 // Where the local corpus keeps its records (the git common dir, shared by
 // every worktree) and where it runs from (the main checkout that holds it).
@@ -959,35 +948,6 @@ export function reportLocalCorpus(stateDir, write) {
   });
 }
 
-// After the verified push: supersede what the new head replaces, then start
-// the rest of the corpus when the gate proved a cone.
-function localCorpusAfterPush(worktree, head, localCorpus) {
-  const {stateDir, mainRoot, write, spawnProcess, wholeCorpus} = localCorpus;
-  supersedeLocalCorpus(stateDir, head, write);
-  // The same head published again - a publish that died after its push, run
-  // once more - owes nothing a live or green run of it covers: a second run
-  // would share the first's record and log, and leave the first running
-  // untracked (verifier, round 2). A lost, red or superseded one is run again.
-  const covering = readLocalCorpusRecords(stateDir).find((record) =>
-    record.sha === head && isCoveringLocalCorpusRecord(record));
-  if (covering) {
-    write(`${LOCAL_CORPUS_TEXT.PREFIX}${LOCAL_CORPUS_TEXT.NOT_STARTED}` +
-      `${LOCAL_CORPUS_TEXT.ALREADY}${covering.state}${LOCAL_CORPUS_TEXT.FOR_THIS_COMMIT}`);
-    return;
-  }
-  const {owed, files} = localCorpusPlan(worktree, head, {wholeCorpus});
-  if (owed !== LOCAL_CORPUS_OWED.REST) {
-    if (owed !== LOCAL_CORPUS_OWED.NOTHING) {
-      write(`${LOCAL_CORPUS_TEXT.PREFIX}${LOCAL_CORPUS_TEXT.NOT_STARTED}${owed}`);
-    }
-    return;
-  }
-  startLocalCorpus({root: mainRoot, stateDir, head, files, spawnProcess,
-    coneReport: path.join(worktree, EXECUTION_REPORT_PATH)});
-  write(`${LOCAL_CORPUS_TEXT.PREFIX}${LOCAL_CORPUS_TEXT.STARTED}${head}: ${files.length}` +
-    `${LOCAL_CORPUS_TEXT.FILES}${path.join(stateDir, head)}${LOCAL_CORPUS_SUFFIX.LOG}`);
-}
-
 // Bookkeeping never fails a publish: the push is verified, or not yet begun.
 function localCorpusBookkeeping(write, action) {
   try {
@@ -1200,14 +1160,12 @@ export function publishExactHead(root, args = {}, options = {}) {
   assertWorkspaceDependencySources(root, args,
     options.log || ((line) => process.stdout.write(line)));
   const writeLine = options.write || ((line) => process.stdout.write(`${line}${NEWLINE}`));
-  const localCorpus = {write: writeLine, spawnProcess: options.spawnProcess || spawn,
-    wholeCorpus: options.wholeCorpus || wholeCorpusFiles, stateDir: null, mainRoot: root};
+  const localCorpus = {dir: ''};
   localCorpusBookkeeping(writeLine, () => {
     const places = localCorpusPlaces(root);
-    localCorpus.stateDir = options.localCorpusDir || places.stateDir;
-    localCorpus.mainRoot = places.mainRoot;
-    reconcileLocalCorpus(localCorpus.stateDir);
-    reportLocalCorpus(localCorpus.stateDir, writeLine);
+    localCorpus.dir = options.localCorpusDir || places.stateDir;
+    reconcileLocalCorpus(localCorpus.dir);
+    reportLocalCorpus(localCorpus.dir, writeLine);
   });
   publishStage(PUBLISH_STAGE_LABEL.CREATE_WORKTREE);
 
@@ -1228,8 +1186,12 @@ export function publishExactHead(root, args = {}, options = {}) {
     publishStage(PUBLISH_STAGE_LABEL.PUSH);
     const {ciUrl, remoteAfter} = pushGatedHead(
       run, root, worktree, head, gateEnv, options.queryCi);
-    if (localCorpus.stateDir) {
-      localCorpusBookkeeping(writeLine, () => localCorpusAfterPush(worktree, head, localCorpus));
+    // Daytime publishes supersede any stale prior full-corpus run for an older
+    // head, without auto-spawning a detached full-corpus run (owner 3-tier
+    // policy 2026-12-04: Tier 2 nightly / explicit --post-merge owns full runs).
+    if (localCorpus.dir) {
+      localCorpusBookkeeping(writeLine, () =>
+        supersedeLocalCorpus(localCorpus.dir, head, writeLine));
     }
     publishStage(PUBLISH_STAGE_LABEL.RECEIPT +
       remoteAfter.slice(0, PUBLISH_SHORT_SHA_LENGTH));

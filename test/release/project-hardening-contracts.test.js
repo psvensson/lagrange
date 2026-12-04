@@ -317,9 +317,12 @@ describe('project hardening contracts', () => {
       'PRs and main pushes run independently on GitHub-hosted machines');
     const qualification = ci.jobs.gate.steps.find(
       (step) => step.name === 'Check foundational integration qualification');
-    assert.equal(qualification.if, undefined, 'both PRs and main pushes check qualification');
-    assert.equal(qualification.run,
-      'node scripts/checks/push-gate-change-proof.js --check-hosted-qualification');
+    assert.equal(qualification, undefined,
+      'Tier 1 daily CI does not block PRs or pushes on pre-existing corpus-full-v1 receipts');
+    const ordinaryProof = ci.jobs.gate.steps.find(
+      (step) => step.name === 'Ordinary proof');
+    assert.ok(ordinaryProof, 'CI defines the Tier 1 daily proof step');
+    assert.equal(ordinaryProof.run, 'npm run check:daily');
     // The gate's job limit is GitHub's maximum for every event. PR #184's
     // proof (1892 files) was killed at the former 120-minute limit on
     // 2026-11-02 (run 41431327759) with its serial exclusive lane at 73 of

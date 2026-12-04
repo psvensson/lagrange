@@ -252,14 +252,12 @@ export const FULL_CORPUS_TRIGGER_RULES = Object.freeze([
         'named only by the epic budget, scripts/checks/apparatus-release-consolidation-budget.js',
       'test/manifests/proof-authority-falsifiers.receipt.json':
         'named only by the epic budget, scripts/checks/apparatus-release-consolidation-budget.js, and scripts/quest-evidence/proof-authority-integrity.js',
-      'test/manifests/developer-smoke-proof-manifest.json':
-        'named only by the test:smoke package script',
     })},
   // The runner's thermal gate decides whether and when each batch starts.
   // The execution report's schema owner is written by the runner and read by
   // the gate (proof-receipt-bound-to-validated-execution).
   {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-machine-factor|plan-test-lane|select-change-tests|check-subsystem|test-execution-report|checks\/(wait-for-thermal-headroom|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
-  {id: 'selection-machinery', pattern: /^scripts\/checks\/(change-selection[a-z-]*|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|push-gate-change-proof|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*)\.js$/u},
+  {id: 'selection-machinery', pattern: /^scripts\/checks\/(change-selection[a-z-]*|daily-change-selection|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|push-gate-change-proof|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*)\.js$/u},
   // Owner policy (2026-12-04 14:55 CET): restrict synchronous full-corpus triggers
   // to the push-gate's own import closure, gate manifests/workflows/hooks, and
   // compiled Rust Raft WASM binaries. Non-closure files (src/raft/** JS, nightly

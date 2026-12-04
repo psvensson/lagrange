@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2914,
+    "ordinary": 2916,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2941,
-  "digest": "fnv1a32-fc9ddf44",
+  "censusSize": 2943,
+  "digest": "fnv1a32-8ce258e9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1130,6 +1130,7 @@
     "test/examples/js-request-binding-example.test.js": "ordinary",
     "test/examples/lab-cluster-smoke.test.js": "ordinary",
     "test/examples/minimal-deployment-request-binding-example.test.js": "ordinary",
+    "test/examples/movielens-3node-e2e.test.js": "ordinary",
     "test/examples/movielens-capacity-runtime-adapters.test.js": "ordinary",
     "test/examples/movielens-public-request-evidence-artifacts.test.js": "ordinary",
     "test/examples/service-compiler-account-summary-parity.test.js": "external-toolchain",
@@ -2548,6 +2549,7 @@
     "test/scripts/code-navigability-detectors.test.js": "ordinary",
     "test/scripts/complexity-ratchet-closure.test.js": "ordinary",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "ordinary",
+    "test/scripts/daily-change-selection.test.js": "ordinary",
     "test/scripts/dependency-policy-authority.test.js": "ordinary",
     "test/scripts/dependency-policy-classification.test.js": "ordinary",
     "test/scripts/dependency-policy-producer-binding.test.js": "ordinary",

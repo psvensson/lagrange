@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2558,
+    "unit": 2560,
     "integration": 139,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2941,
-  "digest": "fnv1a32-65a95586",
+  "censusSize": 2943,
+  "digest": "fnv1a32-e3744885",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1131,6 +1131,7 @@
     "test/examples/js-request-binding-example.test.js": "unit",
     "test/examples/lab-cluster-smoke.test.js": "unit",
     "test/examples/minimal-deployment-request-binding-example.test.js": "unit",
+    "test/examples/movielens-3node-e2e.test.js": "unit",
     "test/examples/movielens-capacity-runtime-adapters.test.js": "unit",
     "test/examples/movielens-public-request-evidence-artifacts.test.js": "unit",
     "test/examples/service-compiler-account-summary-parity.test.js": "unit",
@@ -2549,6 +2550,7 @@
     "test/scripts/code-navigability-detectors.test.js": "unit",
     "test/scripts/complexity-ratchet-closure.test.js": "unit",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "unit",
+    "test/scripts/daily-change-selection.test.js": "unit",
     "test/scripts/dependency-policy-authority.test.js": "unit",
     "test/scripts/dependency-policy-classification.test.js": "unit",
     "test/scripts/dependency-policy-producer-binding.test.js": "unit",

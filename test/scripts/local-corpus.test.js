@@ -799,7 +799,9 @@ test('a publish says what the local corpus found, and supersedes only once on ma
     'a run whose process is gone is said lost, first, not running');
   assert.deepEqual(failing.spawned, [], 'and nothing new starts');
 
-  // A publish that reaches main supersedes it, says so, and starts the rest.
+  // A publish that reaches main supersedes it and says so, without auto-spawning
+  // a detached full-corpus run (owner 3-tier policy 2026-12-04: nightly / explicit
+  // --post-merge owns full-corpus runs).
   const passing = publishFixture(t);
   const replaced = fakeRunning(t, 'd'.repeat(40));
   writeState(passing.stateDir, {sha: 'd'.repeat(40), state: 'running', worker: WORKER,
@@ -813,62 +815,37 @@ test('a publish says what the local corpus found, and supersedes only once on ma
     'a red local corpus is the first thing a publish says');
   assert.ok(passing.lines.includes(`publish: local corpus ${'d'.repeat(40)}: superseded ` +
     `(superseded by ${passing.head}), a newer head on main`));
-  assert.deepEqual(passing.spawned.map((args) => args.slice(1)),
-    [['--local-corpus', passing.head]], 'the rest of the corpus starts for the pushed commit');
-  assert.equal(fs.readFileSync(path.join(passing.stateDir, `${passing.head}.files`), 'utf8'),
-    'b.test.js\n', 'without the file the cone proved');
+  assert.deepEqual(passing.spawned, [],
+    'daytime publish never auto-spawns a background full-corpus run');
 });
 
-test('publishing the same head again starts no second run beside the first', async (t) => {
-  // A publish that died after its push, run once more: the head is already on
-  // main, the push does nothing, and the run the first publish started goes on.
-  let active;
-  const again = publishFixture(t, {startChild: (sha) => {
-    active = fakeRunning(t, sha);
-    return active.child;
-  }});
+test('repeated daytime publishes never auto-spawn detached full-corpus runs', (t) => {
+  const again = publishFixture(t);
   again.publish();
-  assert.equal(again.spawned.length, 1);
   again.publish();
-  assert.equal(again.spawned.length, 1, 'one run for one commit');
-  assert.ok(again.lines.includes(
-    'publish: local corpus not started: already running for this commit'), again.lines.join('\n'));
-  assert.equal(stateOf(again.stateDir, again.head).state, 'running');
-
-  // A green one covers it as well; an unrecorded or lost one is owed again.
-  writeState(again.stateDir, {...stateOf(again.stateDir, again.head), state: 'green',
-    receipt: 'corpus-full-v1'});
-  again.publish();
-  assert.equal(again.spawned.length, 1, 'a proved commit is not proved twice');
-  writeState(again.stateDir, {...stateOf(again.stateDir, again.head), state: 'red',
-    reason: 'proof-receipt-not-recorded', receipt: 'refused'});
-  again.publish();
-  assert.equal(again.spawned.length, 1, 'a terminal record cannot release a still-running group');
-  active.child.ref();
-  flushCoverageBeforeKill(active.child.pid, 'SIGTERM');
-  process.kill(-active.child.pid, 'SIGTERM');
-  await active.exited;
-  again.publish();
-  assert.equal(again.spawned.length, 2, 'an unrecorded run does not cover the commit');
-  active.child.ref();
-  flushCoverageBeforeKill(active.child.pid, 'SIGTERM');
-  process.kill(-active.child.pid, 'SIGTERM');
-  await active.exited;
-  writeState(again.stateDir, {...stateOf(again.stateDir, again.head), state: 'lost'});
-  again.publish();
-  assert.equal(again.spawned.length, 3, 'a lost run is started again');
+  assert.deepEqual(again.spawned, [],
+    'daytime publishes supersede stale runs without auto-spawning a local corpus');
 });
 
-test('the local corpus runs from the main checkout, not the worktree that published', (t) => {
+test('startLocalCorpus runs from the main checkout, not a linked quest worktree', (t) => {
   // Quests publish from linked worktrees that are removed after landing; the
   // detached run must not live in one.
   const fixture = publishFixture(t);
   const quest = path.join(path.dirname(fixture.root), 'quest');
   fixture.git(fixture.root, ['worktree', 'add', '-q', '-b', 'quest', quest, 'HEAD']);
-  fs.symlinkSync(path.join(fixture.root, 'data'), path.join(quest, 'data'));
-  fixture.publish(quest);
-  assert.equal(fixture.spawned.length, 1, fixture.lines.join('\n'));
-  assert.equal(fs.realpathSync(fixture.cwds[0]), fs.realpathSync(fixture.root));
+  const spawnedCwds = [];
+  startLocalCorpus({
+    root: fixture.root,
+    stateDir: fixture.stateDir,
+    head: fixture.head,
+    files: ['b.test.js'],
+    spawnProcess: (_exec, _args, options) => {
+      spawnedCwds.push(options.cwd);
+      return {pid: 777, unref: () => {}};
+    },
+  });
+  assert.equal(spawnedCwds.length, 1);
+  assert.equal(fs.realpathSync(spawnedCwds[0]), fs.realpathSync(fixture.root));
 });
 
 test('a process whose command line cannot be read is never taken for a local corpus', async (t) => {

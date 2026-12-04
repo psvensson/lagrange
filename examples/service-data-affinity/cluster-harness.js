@@ -1,83 +1,260 @@
 import {spawn} from 'node:child_process';
-import {createWriteStream} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {createWriteStream, mkdtempSync} from 'node:fs';
 import {mkdir, readFile, rm} from 'node:fs/promises';
-import {hostname} from 'node:os';
-import {resolve} from 'node:path';
+import {hostname, tmpdir} from 'node:os';
+import {dirname, join, resolve} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {AdminWsClient} from '../../scripts/examples/admin-ws-client.js';
-import {DEFAULT_TARGET} from './lagrange-loader.js';
+import {resolveListenerPorts} from '../../src/config/listener-port-model.js';
+import {createPortAllocator} from '../../src/test-helpers/port-allocator.js';
 import {refuseUnderProbe} from '../../src/test-helpers/probe-guard.js';
+import {DEFAULT_TARGET} from './lagrange-loader.js';
 
 const DEFAULT_NODE_COUNT = 5;
 const BASE_REST_PORT = 8080;
-const BASE_ADMIN_PORT = 8081;
-// Local mode: each node opens REST, admin WS, and node-to-node WS transport
-// (REST + 2), so co-located nodes need a stride of 4 to avoid collisions.
+// Local fixed-port mode: each node opens REST, admin WS, and node-to-node WS
+// transport (REST + 2), so co-located nodes need a stride of 4.
 const PORT_STRIDE = 4;
 const DOCKER_ADMIN_PORT = 8081;
+const DEFAULT_LOCAL_HOST = 'localhost';
+const LOOPBACK_HOST = '127.0.0.1';
+const HTTP_PROTOCOL = 'http://';
+const WS_PROTOCOL = 'ws://';
+const ADMIN_STREAM_PATH = '/api/admin/stream';
 const CLUSTER_DATA_ROOT = 'data/examples/movielens-lagrange-cluster';
-const CLUSTER_FORM_TIMEOUT_MS = 180000;
-const CLUSTER_POLL_INTERVAL_MS = 2000;
+const TEMP_DATA_ROOT_PREFIX = 'lagrange-local-cluster-';
+const ADMIN_QUERY_TIMEOUT_MS = 10_000;
+const ADMIN_WAIT_TIMEOUT_MS = 60_000;
+const ADMIN_POLL_INTERVAL_MS = 1_000;
+const CLUSTER_FORM_TIMEOUT_MS = 180_000;
+const CLUSTER_POLL_INTERVAL_MS = 2_000;
+const STOP_GRACE_MS = 15_000;
+const STOP_POLL_INTERVAL_MS = 250;
+const FORCE_KILL_REAP_MS = 5_000;
+const PORTS_PER_NODE = 3;
+const DEFAULT_LOG_LEVEL = 'info';
 const NODE_STATUS_ACTIVE = 'active';
+const SIGNAL_TERM = 'SIGTERM';
+const SIGNAL_KILL = 'SIGKILL';
+const NODE_ENTRYPOINT = 'src/index.js';
+const CLI_DATA_DIR_FLAG = '--data-dir';
+const CLI_SEED_FLAG = '--seed';
+const SEED_ONLY_FORMATION_ENV = 'FORMATION_DECLARED_HOST_COUNT';
+const SQL_HEALTH_CHECK = 'SELECT 1';
+const SQL_SELECT_NODES = 'SELECT node_id, status FROM nodes';
+const HARNESS_MODE_LOCAL = 'local-processes';
+const HARNESS_MODE_DOCKER = 'docker';
+const HARNESS_MODE_EXTERNAL = 'external';
+const UTF8_ENCODING = 'utf8';
+const NODE_PREFIX = 'node-';
+const LOG_EXTENSION = '.log';
+const DOCKER_SCENARIO_NAME = 'movielens-service-data-affinity-demo';
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const EPHEMERAL_ALLOCATOR_SCOPE = fileURLToPath(import.meta.url);
 const LOCAL_CLUSTER_ROLLBACK_FAILURE_NOTICE =
   'Local cluster rollback also failed; preserving the startup failure.\n';
 
 function nodePorts(index) {
-  return {
-    restPort: BASE_REST_PORT + index * PORT_STRIDE,
-    adminPort: BASE_ADMIN_PORT + index * PORT_STRIDE,
-  };
+  const ports = resolveListenerPorts({
+    restApiPort: BASE_REST_PORT + index * PORT_STRIDE,
+  });
+  return Object.freeze({
+    restPort: ports.restApiPort,
+    adminPort: ports.adminWebSocketPort,
+    transportPort: ports.transportWebSocketPort,
+  });
 }
 
-async function startLocalNode(index, dataRoot) {
-  refuseUnderProbe('a cluster node');
-  const {restPort, adminPort} = nodePorts(index);
-  const dataDir = resolve(dataRoot, `node-${index}`);
-  await mkdir(dataDir, {recursive: true});
-  const logStream = createWriteStream(resolve(dataRoot, `node-${index}.log`));
-
-  const env = {
-    ...process.env,
-    NODE_ADDRESS: `localhost:${restPort}`,
-    // Every local node runs on this machine (required host identity).
-    NODE_HOST_ID: hostname(),
-    REST_API_PORT: String(restPort),
-    ADMIN_WS_PORT: String(adminPort),
-    DATA_DIR: dataDir,
-    LOG_LEVEL: 'info',
-  };
-  const args = ['src/index.js', '--data-dir', dataDir];
-  if (index > 0) {
-    env.SEED_NODE_ADDRESS = `localhost:${BASE_REST_PORT}`;
-    args.push('--seed', `localhost:${BASE_REST_PORT}`);
+function allocateEphemeralNodePorts(
+  nodeCount,
+  scopeId = EPHEMERAL_ALLOCATOR_SCOPE,
+) {
+  if (!Number.isInteger(nodeCount) || nodeCount <= 0) {
+    throw new RangeError(
+      `nodeCount must be a positive integer; received ${String(nodeCount)}`,
+    );
   }
+  const allocator = createPortAllocator(scopeId);
+  const assigned = [];
+  const seen = new Set();
+  for (let index = 0; index < nodeCount; index += 1) {
+    const ports = allocator.getListenerPorts();
+    const triplet = Object.freeze({
+      restPort: ports.restApiPort,
+      adminPort: ports.adminWebSocketPort,
+      transportPort: ports.transportWebSocketPort,
+    });
+    seen.add(triplet.restPort);
+    seen.add(triplet.adminPort);
+    seen.add(triplet.transportPort);
+    assigned.push(triplet);
+  }
+  if (seen.size !== nodeCount * PORTS_PER_NODE) {
+    throw new Error('Allocated ephemeral node ports collided unexpectedly');
+  }
+  return Object.freeze(assigned);
+}
 
-  const child = spawn('node', args, {env, stdio: ['ignore', 'pipe', 'pipe']});
+function buildNodeUrls(host, ports) {
+  return Object.freeze({
+    restUrl: `${HTTP_PROTOCOL}${host}:${ports.restPort}`,
+    adminUrl: `${WS_PROTOCOL}${host}:${ports.adminPort}${ADMIN_STREAM_PATH}`,
+  });
+}
+
+function resolveNodeHostId(index, nodeHostIds, extraEnv) {
+  if (Array.isArray(nodeHostIds) &&
+      typeof nodeHostIds[index] === 'string' &&
+      nodeHostIds[index].length > 0) {
+    return nodeHostIds[index];
+  }
+  if (typeof extraEnv?.NODE_HOST_ID === 'string' &&
+      extraEnv.NODE_HOST_ID.length > 0) {
+    return extraEnv.NODE_HOST_ID;
+  }
+  return hostname();
+}
+
+function resolveLogLevel(extraEnv) {
+  if (typeof extraEnv.LOG_LEVEL === 'string' && extraEnv.LOG_LEVEL.length > 0) {
+    return extraEnv.LOG_LEVEL;
+  }
+  return DEFAULT_LOG_LEVEL;
+}
+
+function applyJoinerSeedWiring(args, env, index, host, seedRestPort) {
+  if (index <= 0) {
+    return;
+  }
+  delete env[SEED_ONLY_FORMATION_ENV];
+  const seedAddress = `${host}:${seedRestPort}`;
+  env.SEED_NODE_ADDRESS = seedAddress;
+  args.push(CLI_SEED_FLAG, seedAddress);
+}
+
+function buildLocalNodeConfig({
+  index,
+  nodeId = randomUUID(),
+  host = DEFAULT_LOCAL_HOST,
+  ports = nodePorts(index),
+  seedRestPort = BASE_REST_PORT,
+  dataRoot,
+  extraEnv = {},
+  seedEnv = {},
+  nodeHostIds = null,
+  baseEnv = process.env,
+}) {
+  const dataDir = resolve(dataRoot, `${NODE_PREFIX}${index}`);
+  const logPath = resolve(dataRoot, `${NODE_PREFIX}${index}${LOG_EXTENSION}`);
+  const urls = buildNodeUrls(host, ports);
+  const roleEnv = index === 0 ? seedEnv : {};
+  const env = {
+    ...baseEnv,
+    ...extraEnv,
+    ...roleEnv,
+    NODE_ID: nodeId,
+    NODE_ADDRESS: `${host}:${ports.restPort}`,
+    // Every local node declares its host identity (owner decision D3).
+    NODE_HOST_ID: resolveNodeHostId(index, nodeHostIds, extraEnv),
+    REST_API_PORT: String(ports.restPort),
+    ADMIN_WS_PORT: String(ports.adminPort),
+    TRANSPORT_WS_PORT: String(ports.transportPort),
+    TRANSPORT_WS_HOST: host,
+    ADMIN_WS_HOST: host,
+    DATA_DIR: dataDir,
+    LOG_LEVEL: resolveLogLevel(extraEnv),
+  };
+  delete env.SEED_NODE_ADDRESS;
+
+  const args = [NODE_ENTRYPOINT, CLI_DATA_DIR_FLAG, dataDir];
+  applyJoinerSeedWiring(args, env, index, host, seedRestPort);
+
+  return Object.freeze({
+    index,
+    nodeId,
+    host,
+    restPort: ports.restPort,
+    adminPort: ports.adminPort,
+    transportPort: ports.transportPort,
+    restUrl: urls.restUrl,
+    adminUrl: urls.adminUrl,
+    dataDir,
+    logPath,
+    args: Object.freeze(args),
+    env: Object.freeze(env),
+  });
+}
+
+async function startLocalNode(index, dataRoot, nodeOptions = {}) {
+  refuseUnderProbe('a cluster node');
+  const config = buildLocalNodeConfig({
+    index,
+    nodeId: nodeOptions.nodeId,
+    host: nodeOptions.host,
+    ports: nodeOptions.ports,
+    seedRestPort: nodeOptions.seedRestPort,
+    dataRoot,
+    extraEnv: nodeOptions.env,
+    seedEnv: nodeOptions.seedEnv,
+    nodeHostIds: nodeOptions.nodeHostIds,
+  });
+  await mkdir(config.dataDir, {recursive: true});
+  const logStream = createWriteStream(config.logPath);
+
+  const child = spawn(process.execPath, [...config.args], {
+    cwd: REPO_ROOT,
+    env: {...config.env},
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
   child.stdout.pipe(logStream);
   child.stderr.pipe(logStream);
-  return {index, restPort, adminPort, dataDir, process: child};
+  return {
+    index: config.index,
+    nodeId: config.nodeId,
+    restPort: config.restPort,
+    adminPort: config.adminPort,
+    transportPort: config.transportPort,
+    restUrl: config.restUrl,
+    adminUrl: config.adminUrl,
+    dataDir: config.dataDir,
+    logPath: config.logPath,
+    logStream,
+    process: child,
+  };
 }
 
-async function queryRows(target, sql) {
-  const client = new AdminWsClient({target, timeoutMs: 10000});
+function extractQueryRows(result) {
+  if (Array.isArray(result?.results)) {
+    return result.results;
+  }
+  if (Array.isArray(result?.rows)) {
+    return result.rows;
+  }
+  return [];
+}
+
+async function queryRows(target, sql, timeoutMs = ADMIN_QUERY_TIMEOUT_MS) {
+  const client = new AdminWsClient({target, timeoutMs});
   try {
     const result = await client.query(sql);
-    return result?.results || result?.rows || [];
+    return extractQueryRows(result);
   } finally {
     await client.close();
   }
 }
 
-async function waitForAdmin(target, timeoutMs = 60000) {
+async function waitForAdmin(target, timeoutMs = ADMIN_WAIT_TIMEOUT_MS) {
   const start = Date.now();
   let lastError = null;
   while (Date.now() - start < timeoutMs) {
     try {
-      await queryRows(target, 'SELECT 1');
+      await queryRows(target, SQL_HEALTH_CHECK);
       return;
     } catch (error) {
       lastError = error;
-      await sleep(1000);
+      await sleep(ADMIN_POLL_INTERVAL_MS);
     }
   }
   throw new Error(
@@ -86,19 +263,49 @@ async function waitForAdmin(target, timeoutMs = 60000) {
   );
 }
 
-async function waitForClusterSize(target, expectedCount) {
+function findExitedLocalNode(nodes) {
+  for (const node of nodes) {
+    const proc = node?.process;
+    if (proc && (proc.exitCode !== null || proc.signalCode !== null)) {
+      return node;
+    }
+  }
+  return null;
+}
+
+async function waitForClusterSize(
+  target,
+  expectedCount,
+  timeoutMs = CLUSTER_FORM_TIMEOUT_MS,
+  nodes = null,
+) {
   const start = Date.now();
   let lastSeen = 0;
-  while (Date.now() - start < CLUSTER_FORM_TIMEOUT_MS) {
+  let lastError = null;
+  while (Date.now() - start < timeoutMs) {
+    if (Array.isArray(nodes)) {
+      const exited = findExitedLocalNode(nodes);
+      if (exited) {
+        throw new Error(
+          `${NODE_PREFIX}${exited.index} exited before cluster formation ` +
+          `(exitCode=${exited.process.exitCode}, ` +
+          `signal=${exited.process.signalCode})`,
+        );
+      }
+    }
     let rows = [];
     try {
-      rows = await queryRows(target, 'SELECT node_id, status FROM nodes');
-    } catch {
+      rows = await queryRows(target, SQL_SELECT_NODES);
+      lastError = null;
+    } catch (error) {
+      lastError = error;
       rows = [];
     }
     const active = rows.filter((row) => row.status === NODE_STATUS_ACTIVE);
     if (active.length !== lastSeen) {
-      console.log(`Cluster membership: ${active.length}/${expectedCount} active nodes`);
+      console.log(
+        `Cluster membership: ${active.length}/${expectedCount} active nodes`,
+      );
       lastSeen = active.length;
     }
     if (active.length >= expectedCount) {
@@ -106,81 +313,283 @@ async function waitForClusterSize(target, expectedCount) {
     }
     await sleep(CLUSTER_POLL_INTERVAL_MS);
   }
+  const errorDetail = lastError ? `; last error: ${lastError.message}` : '';
   throw new Error(
     `Cluster did not reach ${expectedCount} active nodes within ` +
-    `${CLUSTER_FORM_TIMEOUT_MS}ms (saw ${lastSeen})`,
+    `${timeoutMs}ms (saw ${lastSeen}${errorDetail})`,
   );
 }
 
-async function stopLocalNodes(nodes) {
+function isNodeProcessRunning(node) {
+  return Boolean(
+    node?.process &&
+    node.process.exitCode === null &&
+    node.process.signalCode === null,
+  );
+}
+
+async function waitForNodeExit(node, deadlineMs) {
+  while (isNodeProcessRunning(node) && Date.now() < deadlineMs) {
+    await sleep(STOP_POLL_INTERVAL_MS);
+  }
+}
+
+function closeNodeLogStream(node) {
+  if (!node?.logStream) {
+    return;
+  }
+  node.logStream.end();
+}
+
+async function stopLocalNodes(nodes, options = {}) {
+  const graceMs =
+    Number.isInteger(options.graceMs) && options.graceMs >= 0 ?
+      options.graceMs :
+      STOP_GRACE_MS;
   for (const node of nodes) {
-    if (node?.process && node.process.exitCode === null) {
-      node.process.kill('SIGTERM');
+    if (isNodeProcessRunning(node)) {
+      node.process.kill(SIGNAL_TERM);
     }
   }
-  const deadline = Date.now() + 15000;
+  const graceDeadline = Date.now() + graceMs;
   for (const node of nodes) {
-    while (
-      node?.process &&
-      node.process.exitCode === null &&
-      Date.now() < deadline
-    ) {
-      await sleep(250);
+    await waitForNodeExit(node, graceDeadline);
+    if (isNodeProcessRunning(node)) {
+      node.process.kill(SIGNAL_KILL);
     }
-    if (node?.process && node.process.exitCode === null) {
-      node.process.kill('SIGKILL');
+  }
+  const reapDeadline = Date.now() + FORCE_KILL_REAP_MS;
+  for (const node of nodes) {
+    await waitForNodeExit(node, reapDeadline);
+    closeNodeLogStream(node);
+  }
+  if (options.removeDataRoot === true && options.dataRoot) {
+    await rm(options.dataRoot, {recursive: true, force: true});
+  }
+}
+
+function resolveOptionalPositiveInt(value, defaultValue) {
+  return Number.isInteger(value) && value > 0 ? value : defaultValue;
+}
+
+function resolveDataRoot(suppliedDataRoot) {
+  if (typeof suppliedDataRoot === 'string' && suppliedDataRoot.length > 0) {
+    return {dataRoot: suppliedDataRoot, ownsDataRoot: false};
+  }
+  return {
+    dataRoot: mkdtempSync(join(tmpdir(), TEMP_DATA_ROOT_PREFIX)),
+    ownsDataRoot: true,
+  };
+}
+
+function normalizeObjectLocalClusterRequest(opts) {
+  const nodeCount = resolveOptionalPositiveInt(
+    opts.nodeCount,
+    DEFAULT_NODE_COUNT,
+  );
+  const ephemeralPorts = opts.ephemeralPorts === true;
+  const defaultHost = ephemeralPorts ? LOOPBACK_HOST : DEFAULT_LOCAL_HOST;
+  const host = opts.host || defaultHost;
+  const {dataRoot, ownsDataRoot} = resolveDataRoot(opts.dataRoot);
+  const portAssignments = ephemeralPorts ?
+    allocateEphemeralNodePorts(nodeCount, opts.allocatorScopeId) :
+    Array.from({length: nodeCount}, (_unused, idx) => nodePorts(idx));
+  return {
+    nodeCount,
+    dataRoot,
+    ownsDataRoot,
+    target: opts.target || buildNodeUrls(host, portAssignments[0]).adminUrl,
+    host,
+    portAssignments,
+    env: opts.env || {},
+    seedEnv: opts.seedEnv || {},
+    nodeHostIds: opts.nodeHostIds || null,
+    onStartupFailure: opts.onStartupFailure || null,
+    adminTimeoutMs: resolveOptionalPositiveInt(
+      opts.adminTimeoutMs,
+      ADMIN_WAIT_TIMEOUT_MS,
+    ),
+    clusterFormTimeoutMs: resolveOptionalPositiveInt(
+      opts.clusterFormTimeoutMs,
+      CLUSTER_FORM_TIMEOUT_MS,
+    ),
+    stopGraceMs: resolveOptionalPositiveInt(opts.stopGraceMs, STOP_GRACE_MS),
+    dependencies: opts.dependencies || {},
+  };
+}
+
+function normalizePositionalLocalClusterRequest(
+  nodeCountArg,
+  dataRootArg,
+  targetArg,
+  dependenciesArg,
+) {
+  const nodeCount = resolveOptionalPositiveInt(
+    nodeCountArg,
+    DEFAULT_NODE_COUNT,
+  );
+  const {dataRoot, ownsDataRoot} = resolveDataRoot(dataRootArg);
+  const portAssignments = Array.from(
+    {length: nodeCount},
+    (_unused, idx) => nodePorts(idx),
+  );
+  return {
+    nodeCount,
+    dataRoot,
+    ownsDataRoot,
+    target: targetArg || DEFAULT_TARGET,
+    host: DEFAULT_LOCAL_HOST,
+    portAssignments,
+    env: {},
+    seedEnv: {},
+    nodeHostIds: null,
+    onStartupFailure: null,
+    adminTimeoutMs: ADMIN_WAIT_TIMEOUT_MS,
+    clusterFormTimeoutMs: CLUSTER_FORM_TIMEOUT_MS,
+    stopGraceMs: STOP_GRACE_MS,
+    dependencies: dependenciesArg || {},
+  };
+}
+
+function normalizeLocalClusterRequest(
+  nodeCountOrOptions,
+  dataRoot,
+  target,
+  dependencies,
+) {
+  if (nodeCountOrOptions !== null && typeof nodeCountOrOptions === 'object') {
+    return normalizeObjectLocalClusterRequest(nodeCountOrOptions);
+  }
+  return normalizePositionalLocalClusterRequest(
+    nodeCountOrOptions,
+    dataRoot,
+    target,
+    dependencies,
+  );
+}
+
+function toPublicNodeDescriptor(node) {
+  return Object.freeze({
+    index: node.index,
+    nodeId: node.nodeId,
+    restPort: node.restPort,
+    adminPort: node.adminPort,
+    transportPort: node.transportPort,
+    restUrl: node.restUrl,
+    adminUrl: node.adminUrl,
+    dataDir: node.dataDir,
+    logPath: node.logPath,
+  });
+}
+
+function buildNodeLaunchOptions(request, index) {
+  return {
+    host: request.host,
+    ports: request.portAssignments[index],
+    seedRestPort: request.portAssignments[0].restPort,
+    env: request.env,
+    seedEnv: request.seedEnv,
+    nodeHostIds: request.nodeHostIds,
+  };
+}
+
+async function rollbackLocalCluster(stopNodes, nodes, request) {
+  try {
+    await stopNodes(nodes);
+    if (request.onStartupFailure) {
+      const logs = await readLocalNodeLogs(nodes, request.dataRoot);
+      request.onStartupFailure(logs);
     }
+    if (request.ownsDataRoot) {
+      await rm(request.dataRoot, {recursive: true, force: true});
+    }
+  } catch {
+    // Never decorate the primary failure here. It may be frozen, sealed, a
+    // hostile proxy, or even a primitive; attempting to mutate it can replace
+    // the acquisition cause with a TypeError. Cleanup remains best-effort and
+    // the ownership boundary always rethrows the original value unchanged.
+    process.stderr.write(LOCAL_CLUSTER_ROLLBACK_FAILURE_NOTICE);
   }
 }
 
 async function startLocalCluster(
-  nodeCount,
+  nodeCountOrOptions,
   dataRoot,
   target,
   dependencies = {},
 ) {
-  const startNode = dependencies.startNode || startLocalNode;
-  const awaitAdmin = dependencies.waitForAdmin || waitForAdmin;
-  const awaitClusterSize =
-    dependencies.waitForClusterSize || waitForClusterSize;
-  const stopNodes = dependencies.stopNodes || stopLocalNodes;
-  console.log(`Starting ${nodeCount}-node local Lagrange cluster...`);
-  await rm(dataRoot, {recursive: true, force: true});
-  await mkdir(dataRoot, {recursive: true});
+  const request = normalizeLocalClusterRequest(
+    nodeCountOrOptions,
+    dataRoot,
+    target,
+    dependencies,
+  );
+  const deps = request.dependencies;
+  const startNode = deps.startNode || startLocalNode;
+  const awaitAdmin = deps.waitForAdmin || waitForAdmin;
+  const awaitClusterSize = deps.waitForClusterSize || waitForClusterSize;
+  const stopNodes = deps.stopNodes || ((items) => stopLocalNodes(items, {
+    graceMs: request.stopGraceMs,
+    dataRoot: request.dataRoot,
+    removeDataRoot: false,
+  }));
+
+  console.log(`Starting ${request.nodeCount}-node local Lagrange cluster...`);
+  if (!request.ownsDataRoot) {
+    await rm(request.dataRoot, {recursive: true, force: true});
+    await mkdir(request.dataRoot, {recursive: true});
+  }
 
   const nodes = [];
   try {
-    nodes.push(await startNode(0, dataRoot));
+    nodes.push(await startNode(
+      0,
+      request.dataRoot,
+      buildNodeLaunchOptions(request, 0),
+    ));
     console.log('Waiting for seed admin endpoint...');
-    await awaitAdmin(target);
+    await awaitAdmin(request.target, request.adminTimeoutMs);
 
-    for (let i = 1; i < nodeCount; i += 1) {
-      nodes.push(await startNode(i, dataRoot));
+    for (let index = 1; index < request.nodeCount; index += 1) {
+      nodes.push(await startNode(
+        index,
+        request.dataRoot,
+        buildNodeLaunchOptions(request, index),
+      ));
     }
     console.log('Waiting for cluster formation...');
-    const clusterFormationMs = await awaitClusterSize(target, nodeCount);
+    const clusterFormationMs = await awaitClusterSize(
+      request.target,
+      request.nodeCount,
+      request.clusterFormTimeoutMs,
+      nodes,
+    );
     console.log(`Cluster formed in ${clusterFormationMs}ms.`);
 
+    let stopped = false;
+    const stop = async () => {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      await stopNodes(nodes);
+      if (request.ownsDataRoot) {
+        await rm(request.dataRoot, {recursive: true, force: true});
+      }
+    };
+
     return {
-      mode: 'local-processes',
-      target,
+      mode: HARNESS_MODE_LOCAL,
+      target: request.target,
+      dataRoot: request.dataRoot,
+      ownsDataRoot: request.ownsDataRoot,
+      nodes: Object.freeze(nodes.map(toPublicNodeDescriptor)),
       clusterFormationMs,
-      getNodeLogs: () => readLocalNodeLogs(nodes, dataRoot),
-      stop: () => stopNodes(nodes),
+      getNodeLogs: () => readLocalNodeLogs(nodes, request.dataRoot),
+      stop,
     };
   } catch (error) {
-    // This function owns every child until it returns the cluster handle.
-    // Formation failure cannot transfer that ownership to a caller, so the
-    // acquisition owner must roll back every child before surfacing the cause.
-    try {
-      await stopNodes(nodes);
-    } catch {
-      // Never decorate the primary failure here. It may be frozen, sealed, a
-      // hostile proxy, or even a primitive; attempting to mutate it can replace
-      // the acquisition cause with a TypeError. Cleanup remains best-effort and
-      // the ownership boundary always rethrows the original value unchanged.
-      process.stderr.write(LOCAL_CLUSTER_ROLLBACK_FAILURE_NOTICE);
-    }
+    await rollbackLocalCluster(stopNodes, nodes, request);
     throw error;
   }
 }
@@ -196,14 +605,20 @@ async function startLocalCluster(
  */
 async function readLocalNodeLogs(nodes, dataRoot) {
   return Promise.all(nodes.map(async (node) => {
-    const nodeId = `node-${node.index}`;
+    const label = `${NODE_PREFIX}${node.index}`;
+    const logPath =
+      node.logPath || resolve(dataRoot, `${label}${LOG_EXTENSION}`);
     try {
       return {
-        nodeId,
-        text: await readFile(resolve(dataRoot, `${nodeId}.log`), 'utf8'),
+        nodeId: label,
+        text: await readFile(logPath, UTF8_ENCODING),
       };
     } catch (error) {
-      return {nodeId, text: '', readError: error?.message || String(error)};
+      return {
+        nodeId: label,
+        text: '',
+        readError: error?.message || String(error),
+      };
     }
   }));
 }
@@ -228,7 +643,7 @@ async function startDockerCluster(nodeCount) {
 
   const cluster = createCluster(config);
   if (typeof cluster.setScenarioName === 'function') {
-    cluster.setScenarioName('movielens-service-data-affinity-demo');
+    cluster.setScenarioName(DOCKER_SCENARIO_NAME);
   }
   const formationStart = Date.now();
   await cluster.start();
@@ -237,8 +652,8 @@ async function startDockerCluster(nodeCount) {
 
   const seed = cluster.getNodes()[0];
   return {
-    mode: 'docker',
-    target: `ws://${seed.ip}:${DOCKER_ADMIN_PORT}/api/admin/stream`,
+    mode: HARNESS_MODE_DOCKER,
+    target: `${WS_PROTOCOL}${seed.ip}:${DOCKER_ADMIN_PORT}${ADMIN_STREAM_PATH}`,
     clusterFormationMs,
     getNodeLogs: () => Promise.all(cluster.getNodes().map(async (node) => {
       try {
@@ -255,6 +670,15 @@ async function startDockerCluster(nodeCount) {
   };
 }
 
+function hasLocalClusterOptions(options) {
+  return Boolean(
+    options.ephemeralPorts === true ||
+    options.host ||
+    options.env ||
+    options.nodeHostIds,
+  );
+}
+
 /**
  * Start (or attach to) a demo cluster using the demo's mode selection:
  * noStart attaches to a running cluster, local starts local node
@@ -262,11 +686,15 @@ async function startDockerCluster(nodeCount) {
  * @param {Object} options
  * @param {boolean} [options.noStart]
  * @param {boolean} [options.local]
+ * @param {boolean} [options.ephemeralPorts]
+ * @param {string} [options.host]
+ * @param {Object} [options.env]
+ * @param {string[]} [options.nodeHostIds]
  * @param {number} [options.nodeCount]
  * @param {string} [options.dataDir]
  * @param {string} [options.target]
  * @return {Promise<Object>} handle {mode, target, clusterFormationMs,
- *   getNodeLogs?, stop?}
+ *   nodes?, dataRoot?, ownsDataRoot?, getNodeLogs?, stop?}
  */
 async function startCluster(options = {}) {
   const nodeCount = options.nodeCount || DEFAULT_NODE_COUNT;
@@ -274,9 +702,25 @@ async function startCluster(options = {}) {
     console.log('Using already-running cluster (--no-start).');
     const target = options.target || DEFAULT_TARGET;
     await waitForAdmin(target);
-    return {mode: 'external', target, clusterFormationMs: null};
+    return {mode: HARNESS_MODE_EXTERNAL, target, clusterFormationMs: null};
   }
   if (options.local === true) {
+    if (hasLocalClusterOptions(options)) {
+      return startLocalCluster({
+        nodeCount,
+        dataRoot: options.dataDir,
+        target: options.target,
+        ephemeralPorts: options.ephemeralPorts === true,
+        host: options.host,
+        env: options.env,
+        nodeHostIds: options.nodeHostIds,
+        adminTimeoutMs: options.adminTimeoutMs,
+        clusterFormTimeoutMs: options.clusterFormTimeoutMs,
+        stopGraceMs: options.stopGraceMs,
+        allocatorScopeId: options.allocatorScopeId,
+        dependencies: options.dependencies,
+      });
+    }
     return startLocalCluster(
       nodeCount,
       options.dataDir || CLUSTER_DATA_ROOT,
@@ -287,10 +731,13 @@ async function startCluster(options = {}) {
 }
 
 export {
+  allocateEphemeralNodePorts,
+  buildLocalNodeConfig,
   queryRows,
   startCluster,
   startDockerCluster,
   startLocalCluster,
+  stopLocalNodes,
   waitForAdmin,
   waitForClusterSize,
 };

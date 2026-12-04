@@ -1,30 +1,17 @@
 #!/usr/bin/env node
-// The push gate's test stage.
+// The push gate's test stage (Tier 1 daily merge gate, 2026-12-04).
 //
 //   node scripts/checks/push-gate-change-proof.js [--explain]
 //
-// A push is proved by its CHANGE: the safety spine plus what the changed
-// paths oblige, selected by the same orchestrator CI runs (`npm test`) against
-// the same base - the remote sha the pre-push hook receives, exported to this
-// stage as LAGRANGE_CHECK_BASE. Until 2026-09-12 this stage ran the whole
-// corpus on every push: seventeen minutes of test time re-proving bytes that
-// had not changed. Now it runs the change proof, and the WHOLE corpus
-// (test:all) only when the change proof cannot stand for it:
+// Daytime pushes and PRs run a fast, bounded Tier 1 daily proof:
+//   1. Direct changed-file tests + 1-hop same-subsystem importers + exact file
+//      observers + the 17-file developer-smoke manifest (daily-change-selection.js).
+//   2. One live local 3-node MovieLens E2E cluster run exercising distributed
+//      SQL, pgwire, WASI service execution, and partition affinity.
 //
-//   release     a release-specific refusal also requires its exact release proof
-//   machinery   the change touches the selector, the runner, the generated
-//               selection state, the hook or the package manifests - a proof
-//               selected by the thing the change altered proves nothing (a
-//               file under a trigger directory that the gate never reads is
-//               exempted by name in FULL_CORPUS_TRIGGER_RULES)
-//   authority   proof admission, publication or consensus safety changes
-//   no range    no committed base could be resolved (working tree only)
-//   operator    LAGRANGE_PUSH_FULL_CORPUS=1
-//
-// The decision is a pure function of the plan (decidePushProof), so it is
-// tested without running a test. A known change plan runs in full regardless
-// of its size. An unknown impact refuses integration until repaired. Only
-// a validated whole-corpus execution can qualify the SHA.
+// Tier 2 nightly runs and Tier 3 release cuts retain the full 2,941-test corpus.
+// Operators can still request the whole corpus explicitly via
+// LAGRANGE_PUSH_FULL_CORPUS=1. Unknown impact refuses integration until repaired.
 
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -42,7 +29,6 @@ import {
 } from '../select-change-tests.js';
 import {
   appendArrayValue,
-  appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
   FULL_CORPUS_TRIGGER_RULES,
@@ -57,7 +43,9 @@ import {
 } from './change-selection-constants.js';
 import {
   changedRecords, resolvedCheckBaseCommit, resolvedCheckRange, semanticPaths,
+  vanishedPaths,
 } from './changed-paths.js';
+import {selectDailyProofPlan} from './daily-change-selection.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {CORPUS_FULL_PROOF, OUTCOME, resolveProof, validatedExecution} from '../proof-authority.js';
@@ -110,6 +98,8 @@ const MOVIELENS_DIGEST =
   '06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490';
 const MOVIELENS_FETCH_SCRIPT =
   'examples/service-data-affinity/download-movielens.js';
+const MOVIELENS_3NODE_E2E_SCRIPT =
+  'examples/service-data-affinity/run-movielens-3node-e2e.js';
 const SHA_BINARY = 'sha256sum';
 const LABEL_CORPUS_RECEIPT = 'whole-corpus receipt for';
 const LABEL_CORPUS_RECEIPT_SKIPPED = 'whole-corpus receipt not recorded:';
@@ -141,6 +131,9 @@ const LABEL_CORPUS_RECEIPT_UNPUBLISHED =
 const LABEL_RANGE = 'proof range:';
 const LABEL_SELECTION = 'selection:';
 const LABEL_MODE = 'test stage:';
+const LABEL_LIVE_E2E = 'live-e2e:';
+const LIVE_E2E_LABEL = 'movielens-3node';
+const LIVE_E2E_NONE = 'none (inert)';
 const stringTrim = Function.call.bind(String.prototype.trim);
 const DEFAULT_HEAD = 'HEAD';
 const HEAD_REVISION_ARGUMENTS = Object.freeze(['rev-parse', DEFAULT_HEAD]);
@@ -153,7 +146,6 @@ const TESTS_SUFFIX = ' test(s)';
 const TRIGGER = Object.freeze({
   OPERATOR: `operator: ${PUSH_FULL_CORPUS_ENV} is set`,
   REFUSED: 'selection refused',
-  NO_RANGE: 'no committed proof range: only the working tree could be diffed',
 });
 
 // A rule triggers on a path it matches unless it exempts that path by name.
@@ -183,25 +175,22 @@ export function fullCorpusTriggers(changedPaths) {
 }
 
 /**
- * Whether the push runs its change proof or the whole corpus, and why.
- * @param {{plan: object, rangeSource: string,
- *   env?: object}} input
+ * Whether the push runs its Tier 1 daily change proof or the whole corpus.
+ * Under the 3-tier policy (2026-12-04), daytime pushes run bounded direct +
+ * developer-smoke tests plus live 3-node MovieLens E2E; full-corpus execution
+ * is reserved for Tier 2 nightly, Tier 3 release, or explicit operator opt-in.
+ * @param {{plan: object, env?: object}} input
  * @return {{mode: string, reasons: string[]}}
  */
-export function decidePushProof({plan, rangeSource,
-  env = process.env}) {
+export function decidePushProof({plan, env = process.env}) {
   const because = [];
   if (env[PUSH_FULL_CORPUS_ENV]) appendArrayValue(because, TRIGGER.OPERATOR);
-  if (rangeSource === RANGE_SOURCE.WORKTREE) {
-    appendArrayValue(because, TRIGGER.NO_RANGE);
-  }
   if (plan.kind === SELECTION_REFUSED) {
     appendArrayValue(because, `${TRIGGER.REFUSED}: ${plan.refusalCode}`);
     if (plan.refusalCode !== REFUSAL_RELEASE_PROOF_REQUIRED) {
       return {mode: PROOF_MODE.REFUSED, reasons: because};
     }
   }
-  appendArrayValues(because, fullCorpusTriggers(plan.changedPaths));
   return {
     mode: because.length > 0 ? PROOF_MODE.FULL_CORPUS : PROOF_MODE.CHANGE_PROOF,
     reasons: because,
@@ -250,6 +239,10 @@ function renderDecision(range, plan, decision) {
     appendArrayValue(lines, `${LOG_PREFIX}${INDENT}${plan.refusals[index]}`);
   }
   appendArrayValue(lines, `${LOG_PREFIX} ${LABEL_MODE} ${decision.mode}`);
+  if (typeof plan.runLiveE2e === 'boolean' && decision.mode === PROOF_MODE.CHANGE_PROOF) {
+    appendArrayValue(lines,
+      `${LOG_PREFIX} ${LABEL_LIVE_E2E} ${plan.runLiveE2e ? LIVE_E2E_LABEL : LIVE_E2E_NONE}`);
+  }
   for (let index = 0; index < decision.reasons.length; index += 1) {
     appendArrayValue(lines,
       `${LOG_PREFIX}${INDENT}${LABEL_BECAUSE} ${decision.reasons[index]}`);
@@ -270,6 +263,21 @@ function executeClassifiedRunner(testList, options = {}) {
 
 export function runClassifiedCone(tests, options = {}) {
   return executeClassifiedRunner(tests, options);
+}
+
+/**
+ * Run the Tier 1 live local 3-node MovieLens end-to-end cluster check.
+ * @param {{spawn?: Function, env?: Object}} [options]
+ * @return {number} exit status
+ */
+export function runMovielens3NodeE2e(options = {}) {
+  const {spawn = spawnSync} = options;
+  const result = spawn(process.execPath, [MOVIELENS_3NODE_E2E_SCRIPT], {
+    cwd: root,
+    env: options.env,
+    stdio: STDIO_INHERIT,
+  });
+  return result?.status ?? EXIT_FAILURE;
 }
 
 export function provisionDatasetFixtures(options = {}) {
@@ -406,6 +414,41 @@ function runRequiredDuplicationCheck(fullCorpus, changedPaths, run) {
   return EXIT_SUCCESS;
 }
 
+function resolveDecisionRunners(runners) {
+  const reportRoot = runners.reportRoot || root;
+  const writeScope = runners.writeScope ||
+    ((scope) => writeProofScope({...scope, scopeRoot: reportRoot}));
+  const clearScope = runners.clearScope ||
+    (runners.writeScope ? () => {} : () => clearProofScope({scopeRoot: reportRoot}));
+  return {
+    checkoutRoot: root,
+    runFull: runFullCorpus,
+    runDuplication: checkDuplication,
+    runCone: runClassifiedCone,
+    runLiveE2e: runMovielens3NodeE2e,
+    record: recordCorpusProof,
+    head: headRevision,
+    ...runners,
+    reportRoot,
+    writeScope,
+    clearScope,
+  };
+}
+
+function runDecisionLiveE2e(fullCorpus, plan, runLiveE2e) {
+  if (fullCorpus || plan.runLiveE2e !== true) return EXIT_SUCCESS;
+  return runLiveE2e({env: process.env});
+}
+
+function executeDecisionTests({checkoutRoot, reportRoot, fullCorpus, plan, sha,
+  runFull, runCone}) {
+  if (!fullCorpus && plan.inert === true && planTestPaths(plan).length === 0) {
+    return EXIT_SUCCESS;
+  }
+  return reportedGateRun({checkoutRoot, reportRoot, fullCorpus, plan, sha}, (env) =>
+    (fullCorpus ? runFull({env}) : runCone(planTestPaths(plan), {env})));
+}
+
 /**
  * Run what the decision chose, and record a whole-corpus receipt only when
  * the whole corpus actually ran and passed. Every effect is injectable so the
@@ -420,36 +463,27 @@ function runRequiredDuplicationCheck(fullCorpus, changedPaths, run) {
  * @return {number} the exit status
  */
 export function runDecision(plan, decision, runners = {}) {
-  const {
-    reportRoot = root,
-    checkoutRoot = root,
-    runFull = runFullCorpus,
-    runDuplication = checkDuplication,
-    runCone = runClassifiedCone,
-    record = recordCorpusProof,
-    head = headRevision,
-    writeScope = (scope) => writeProofScope({...scope, scopeRoot: reportRoot}),
-    clearScope = runners.writeScope ? () => {} : () => clearProofScope({scopeRoot: reportRoot}),
-  } = runners;
-  const sha = head();
+  const ops = resolveDecisionRunners(runners);
+  const sha = ops.head();
   const fullCorpus = decision.mode === PROOF_MODE.FULL_CORPUS;
-  clearScope();
+  ops.clearScope();
   if (decision.mode === PROOF_MODE.REFUSED) return EXIT_FAILURE;
   if (plan.refusalCode === REFUSAL_RELEASE_PROOF_REQUIRED &&
       !releaseProofSatisfiesRefusal(plan, {sha})) {
     process.stderr.write(RELEASE_RECEIPT_REQUIRED + NEWLINE);
     return EXIT_FAILURE;
   }
-  const duplicationStatus = runRequiredDuplicationCheck(fullCorpus, plan.changedPaths,
-    runDuplication);
+  const duplicationStatus = runRequiredDuplicationCheck(
+    fullCorpus, plan.changedPaths, ops.runDuplication);
   if (duplicationStatus !== EXIT_SUCCESS) return duplicationStatus;
-  const status = reportedGateRun({checkoutRoot, reportRoot, fullCorpus, plan, sha}, (env) =>
-    (fullCorpus ? runFull({env}) : runCone(planTestPaths(plan), {env})));
+  const status = executeDecisionTests({...ops, fullCorpus, plan, sha});
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
   if (status !== EXIT_SUCCESS) return status;
-  writeScope({head: sha, fullCorpus, plan});
-  if (fullCorpus) record(sha, {reportRoot});
+  const liveE2eStatus = runDecisionLiveE2e(fullCorpus, plan, ops.runLiveE2e);
+  if (liveE2eStatus !== EXIT_SUCCESS) return liveE2eStatus;
+  ops.writeScope({head: sha, fullCorpus, plan});
+  if (fullCorpus) ops.record(sha, {reportRoot: ops.reportRoot});
   return EXIT_SUCCESS;
 }
 
@@ -492,6 +526,18 @@ function headRevision() {
   return resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
 }
 
+function buildPushProofPlan(range, env = process.env) {
+  if (env[PUSH_FULL_CORPUS_ENV]) {
+    return planChangeProof({base: range.base});
+  }
+  const records = changedRecords({root, base: range.base});
+  return selectDailyProofPlan({
+    root,
+    changedPaths: semanticPaths(records),
+    vanishedPaths: vanishedPaths(records),
+  });
+}
+
 async function main() {
   const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
@@ -499,10 +545,8 @@ async function main() {
     process.exitCode = await checkHostedQualification(process.env.GITHUB_EVENT_NAME, range);
     return;
   }
-  const plan = planChangeProof({base: range.base});
-  const decision = decidePushProof({
-    plan, rangeSource: range.source,
-  });
+  const plan = buildPushProofPlan(range, process.env);
+  const decision = decidePushProof({plan, env: process.env});
   process.stdout.write(renderDecision(range, plan, decision));
   // Explanation inspects the decision without running its obligations.
   if (explain) return;
@@ -516,10 +560,12 @@ async function main() {
     process.exitCode = EXIT_FAILURE;
     return;
   }
-  const datasetStatus = provisionDatasetFixtures();
-  if (datasetStatus !== EXIT_SUCCESS) {
-    process.exitCode = datasetStatus;
-    return;
+  if (plan.inert !== true) {
+    const datasetStatus = provisionDatasetFixtures();
+    if (datasetStatus !== EXIT_SUCCESS) {
+      process.exitCode = datasetStatus;
+      return;
+    }
   }
   process.exitCode = runDecision(plan, decision);
 }

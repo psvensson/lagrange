@@ -112,6 +112,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ## check
 
+- `check:daily` — `node scripts/check-fast-static.js && node scripts/checks/push-gate-change-proof.js`
 - `check:formation` — Local seed-starvation gate: run the formation-only demo with five local node processes and fail unless the formation verdict is PASS and the seed stayed inside its hardware-relative event-loop budget.
 - `check:memory-index` — `node scripts/check-memory-index.js`
 - `check:release` — `node scripts/run-release-proof.js`
@@ -260,6 +261,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `test:duplication` — `node scripts/check-duplication.js`
 - `test:duplication:from-report` — `node scripts/check-duplication.js --from-report`
 - `test:duplication:strict` — `node scripts/check-duplication.js --strict`
+- `test:e2e:movielens-3node` — `node examples/service-data-affinity/run-movielens-3node-e2e.js`
 - `test:fast` — `node scripts/run-classified-test-files.js --primary unit,packaging,integration --exclude-prefix test/integration/,test/bootstrap/`
 - `test:file` — `node scripts/run-classified-test-files.js`
 - `test:gate` — `node scripts/run-project-hardening-acceptance.js`
@@ -307,4 +309,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-208 scripts indexed; 38 have a curated description, 170 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+210 scripts indexed; 38 have a curated description, 172 fall back to their raw command. Improve coverage in the two sources named in the header comment.

@@ -141,6 +141,8 @@
     "model:contracts": "npm run model:contract-records && npm run model:invariants && npm run model:decision-tables && npm run model:statecharts && npm run model:owner-traces && npm run model:alloy && npm run model:check",
     "test": "node scripts/select-change-tests.js",
     "check": "node scripts/check-fast-static.js && npm test",
+    "check:daily": "node scripts/check-fast-static.js && node scripts/checks/push-gate-change-proof.js",
+    "test:e2e:movielens-3node": "node examples/service-data-affinity/run-movielens-3node-e2e.js",
     "check:subsystem": "node scripts/check-subsystem.js",
     "check:release": "node scripts/run-release-proof.js",
     "test:smoke": "node scripts/run-project-hardening-acceptance.js --manifest test/manifests/developer-smoke-proof-manifest.json --receipt-dir test-output/acceptance/developer-smoke",

@@ -10,7 +10,7 @@
     "control-plane": 247,
     "convergence-topology": 88,
     "distributed-harness": 242,
-    "examples-e2e": 8,
+    "examples-e2e": 9,
     "pgwire-compat": 28,
     "placement-rebalance": 315,
     "query-sql": 251,
@@ -20,15 +20,15 @@
     "solver-tooling": 7,
     "storage-partition": 282,
     "storage-raft": 171,
-    "test-infrastructure": 184,
+    "test-infrastructure": 185,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2941,
-  "digest": "fnv1a32-6f1ba76b",
+  "censusSize": 2943,
+  "digest": "fnv1a32-3c8e183c",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-31837cd6",
+  "observationDigest": "fnv1a32-cc72417f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1150,6 +1150,7 @@
     "test/examples/js-request-binding-example.test.js": "examples-e2e",
     "test/examples/lab-cluster-smoke.test.js": "examples-e2e",
     "test/examples/minimal-deployment-request-binding-example.test.js": "examples-e2e",
+    "test/examples/movielens-3node-e2e.test.js": "examples-e2e",
     "test/examples/movielens-capacity-runtime-adapters.test.js": "examples-e2e",
     "test/examples/movielens-public-request-evidence-artifacts.test.js": "examples-e2e",
     "test/examples/service-compiler-account-summary-parity.test.js": "examples-e2e",
@@ -2568,6 +2569,7 @@
     "test/scripts/code-navigability-detectors.test.js": "test-infrastructure",
     "test/scripts/complexity-ratchet-closure.test.js": "test-infrastructure",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "test-infrastructure",
+    "test/scripts/daily-change-selection.test.js": "test-infrastructure",
     "test/scripts/dependency-policy-authority.test.js": "test-infrastructure",
     "test/scripts/dependency-policy-classification.test.js": "test-infrastructure",
     "test/scripts/dependency-policy-producer-binding.test.js": "test-infrastructure",
@@ -30527,6 +30529,23 @@
         "LAGRANGE_PROBE"
       ]
     },
+    "test/scripts/daily-change-selection.test.js": {
+      "files": [
+        "docs/development/solver-runbook.md",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-test-files.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
+        "test/release/project-hardening-contracts.test.js",
+        "test/shards/primary-classes.json"
+      ],
+      "directories": [
+        "data",
+        "scripts/checks",
+        "solve/quests",
+        "src/test-helpers"
+      ]
+    },
     "test/scripts/dependency-policy-authority.test.js": {
       "files": [
         "dependency-cruiser.config.cjs",
@@ -31089,6 +31108,7 @@
         "CHANGELOG.md",
         "Dockerfile",
         "examples/service-data-affinity/download-movielens.js",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -31105,6 +31125,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",
         "test/shards/convergence-probes.txt",
         "test/shards/impact-contracts.json",
@@ -31344,6 +31365,7 @@
         "CHANGELOG.md",
         "data/tidb-comparison/raw-observations.ndjson",
         "examples/service-data-affinity/download-movielens.js",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
         "scripts/check-file-size-thresholds.js",
@@ -31366,6 +31388,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -32009,6 +32032,7 @@
         "CHANGELOG.md",
         "README.md",
         "examples/service-data-affinity/download-movielens.js",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
         "scripts/checks/local-corpus-observation.js",
@@ -32029,6 +32053,7 @@
         "scripts/test-machine-factor.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -32057,6 +32082,7 @@
         "CHANGELOG.md",
         "docs/development/solver-runbook.md",
         "examples/service-data-affinity/download-movielens.js",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
         "scripts/action-authority.js",
@@ -32067,6 +32093,7 @@
         "scripts/checks/change-selection-constants.js",
         "scripts/checks/change-selection.js",
         "scripts/checks/changed-paths.js",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/helper-import-closure.js",
         "scripts/checks/impact-proof-cone-constants.js",
         "scripts/checks/local-corpus-observation.js",
@@ -32129,6 +32156,7 @@
         "test/distributed/harness/scenario-certification.js",
         "test/distributed/run-runtime-helpers.js",
         "test/distributed/scenarios/public-path-baseline-helpers.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/pre-push-stages.json",
         "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/manifests/project-hardening-proof-release-tail-manifest.json",

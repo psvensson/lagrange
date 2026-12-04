@@ -201,18 +201,12 @@ jobs:
           npm run test:unused:ratchet
           npm run audit:file-size
 
-      # A foundational PR must use local exact-head publication. On main,
-      # require the corpus receipt for this SHA before the independent proof.
-      - name: Check foundational integration qualification
-        timeout-minutes: 2
-        run: node scripts/checks/push-gate-change-proof.js --check-hosted-qualification
-
-      # The ordinary proof: fast static over the changed paths, then the
-      # safety spine plus whatever this change's subsystems oblige. It fails
-      # closed - an unclassifiable change refuses with MODULAR PROOF NOT SAFE
-      # and a reason code rather than proving a convenient subset.
+      # Tier 1 daily merge gate (owner policy 2026-12-04 15:20 CET):
+      # fast static checks, direct changed-file tests, developer-smoke contracts,
+      # and one live local 3-node MovieLens E2E cluster run. Full 2,941-test
+      # corpus runs in Tier 2 nightly and Tier 3 release cuts.
       - name: Ordinary proof
-        run: npm run check
+        run: npm run check:daily
 
       # The proof writes test-output/proof-scope.json itself, saying which sha
       # it proved and whether it ran the whole corpus; the canary reads it

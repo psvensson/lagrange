@@ -17,7 +17,7 @@ import {
 } from '../../scripts/publish-head.js';
 import {checkHostedQualification, decidePushProof, recordCorpusProof, runDecision}
   from '../../scripts/checks/push-gate-change-proof.js';
-import {RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
+import {PUSH_FULL_CORPUS_ENV, RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
 import {recordProof} from '../../scripts/proof-authority.js';
 import {execGit, spawnGit} from '../../scripts/checks/git-invocation.js';
 import {
@@ -201,7 +201,9 @@ function foundationalFixture(t) {
   const sha = git(root, ['rev-parse', 'HEAD']);
   const tree = git(root, ['rev-parse', 'HEAD^{tree}']);
   const plan = {kind: 'WIDENED', changedPaths: git(root, ['diff', '--name-only', before, sha]).split('\n')};
-  const decision = decidePushProof({plan, rangeSource: RANGE_SOURCE.PUBLICATION, env: {}});
+  const decision = decidePushProof({
+    plan, rangeSource: RANGE_SOURCE.PUBLICATION, env: {[PUSH_FULL_CORPUS_ENV]: '1'},
+  });
   const run = (control) => (command, args, options) => {
     if (args[0] === 'scripts/proof-authority.js') {
       return spawnSync(command, [PROOF_AUTHORITY, ...args.slice(1)], options);
