@@ -291,7 +291,8 @@ test('provision writes the setup, or copies it to a registered worker and names 
       runCommand: async (...args) => calls.push(args)});
     assert.deepEqual(calls, [['scp', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
       '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
-      '/tmp/s.sh', `peer@worker:${WORKER_SETUP_FILE}`]]], 'bounded scp, nothing else');
+      '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ControlPersist=no',
+      '/tmp/s.sh', `peer@worker:${WORKER_SETUP_FILE}`]]], 'bounded scp with ControlMaster isolation');
     assert.equal(command, `ssh -t peer@worker bash ${WORKER_SETUP_FILE}`,
       'the owner runs it there, by hand');
     await assert.rejects(copyWorkerSetup({sshTarget: '-oProxyCommand=x', file: '/tmp/s.sh',

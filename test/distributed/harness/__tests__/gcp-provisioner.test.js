@@ -29,10 +29,14 @@ import {gcpVmLifetimeInstanceArgs} from '../gcp-vm-lifetime.js';
 import {
   arrayFilter,
   arrayFindIndex,
+  arrayIncludes,
   arrayMap,
   stringEndsWith,
+  stringSlice,
   stringSplit,
 } from '../real-product-captured-intrinsics.js';
+
+const stringIndexOf = Function.call.bind(String.prototype.indexOf);
 
 // Every config names its VMs' provider-enforced lifetime bound.
 const BOUND = 7200;
@@ -217,6 +221,79 @@ test('stack update failure destroys partially-created resources', async (t) => {
   t.end();
 });
 
+test('destroy preserves _stack on failure so a retry can close the stack', async (t) => {
+  const p = new GCPProvisioner({project: 'proj', maxRunDurationSeconds: BOUND});
+  let destroyAttempts = 0;
+  const stack = {
+    async destroy() {
+      destroyAttempts += 1;
+      if (destroyAttempts === 1) throw new Error('simulated transient GCP destroy failure');
+    },
+  };
+  p._stack = stack;
+  await assert.rejects(
+    () => p.destroy(),
+    (err) => err.closureIncomplete === true && err.mayStillBeBilled === true &&
+      /simulated transient GCP destroy failure/u.test(err.message),
+  );
+  assert.equal(p._stack, stack, 'failed destroy must retain _stack for retry');
+  await p.destroy();
+  assert.equal(destroyAttempts, 2);
+  assert.equal(p._stack, null, 'successful retry destroy clears _stack');
+  t.end();
+});
+
+test('provision does not double-invoke _cleanupAfterProvisionFailure when _updateStack fails', async (t) => {
+  const p = new GCPProvisioner({project: 'proj', maxRunDurationSeconds: BOUND});
+  const cleanupCalls = [];
+  let destroyCount = 0;
+  p._admitAndReserveSpend = () => ({admitted: true});
+  p._generateCa = () => {};
+  p._runnerSourceRanges = () => ['10.128.0.0/9'];
+  p._configureLocalBackend = () => 'file:///tmp/fake';
+  const origCleanup = p._cleanupAfterProvisionFailure.bind(p);
+  p._cleanupAfterProvisionFailure = async (err) => {
+    cleanupCalls.push(err.message);
+    return origCleanup(err);
+  };
+  const fakeStack = {
+    async setConfig() {},
+    async up() {
+      throw new Error('zonal stockout during up');
+    },
+    async destroy() {
+      destroyCount += 1;
+    },
+  };
+  const fakePulumi = {
+    automation: {
+      LocalWorkspace: {
+        async createOrSelectStack() {
+          return fakeStack;
+        },
+      },
+    },
+  };
+  // Bypass dynamic import of @pulumi/* by running the exact try/catch path through _updateStack
+  // and verifying _updateStack is outside the outer stack-creation catch.
+  p._pulumiDeps = {pulumi: fakePulumi, gcp: {}};
+  const stack = await fakePulumi.automation.LocalWorkspace.createOrSelectStack({});
+  await assert.rejects(() => p._updateStack(stack, 'proj', 'us-central1-a'),
+    /zonal stockout during up/u);
+  assert.equal(cleanupCalls.length, 1);
+  assert.equal(destroyCount, 1);
+  // Source invariant: provision() invokes _updateStack outside the outer createOrSelectStack try/catch.
+  const src = fs.readFileSync(new URL('../gcp-provisioner.js', import.meta.url), 'utf8');
+  const provisionStart = stringIndexOf(src, 'async provision(');
+  const provisionEnd = stringIndexOf(src, '_wipeCertDir()', provisionStart);
+  const provisionBody = stringSlice(src, provisionStart, provisionEnd);
+  const firstCatch = stringIndexOf(provisionBody, '} catch (err) {');
+  const updateStackCall = stringIndexOf(provisionBody, 'this._updateStack(stack');
+  assert.ok(firstCatch > 0 && updateStackCall > firstCatch,
+    '_updateStack must run after the stack-creation try/catch so failure cleanup runs once');
+  t.end();
+});
+
 // --- Cost estimation ---
 
 test('estimateCost returns null before provision()', (t) => {
@@ -367,7 +444,7 @@ test('certificate distribution fans out across image-backed VMs', async () => {
 
 // gcloud's ssh forwards the operator's LANG/LC_* like ssh does: the remote
 // command carries the harness's fixed locale itself.
-test('gcloud compute ssh sends each remote command in the fixed locale', async () => {
+test('gcloud compute ssh and scp send fixed locale and ControlMaster isolation flags', async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gcp-provision-gcloud-'));
   // A gcloud stand-in that answers its own argv, one word per line.
   fs.writeFileSync(path.join(binDir, 'gcloud'), '#!/bin/sh\nprintf \'%s\\n\' "$@"\n',
@@ -379,8 +456,17 @@ test('gcloud compute ssh sends each remote command in the fixed locale', async (
       maxRunDurationSeconds: BOUND});
     const argv = stringSplit(await provisioner._gcloudSshAsync('vm-a', 'echo ready'), '\n');
     assert.deepEqual(argv.slice(0, 2), ['compute', 'ssh']);
+    assert.ok(arrayIncludes(argv, '--ssh-flag=-o ControlMaster=no'));
+    assert.ok(arrayIncludes(argv, '--ssh-flag=-o ControlPath=none'));
+    assert.ok(arrayIncludes(argv, '--ssh-flag=-o ControlPersist=no'));
     const commandIndex = arrayFindIndex(argv, (word) => word === '--command');
     assert.equal(argv[commandIndex + 1], fixedLocaleCommand('echo ready'));
+
+    const scpArgv = stringSplit(await provisioner._gcloudScpAsync('vm-a', '/tmp/a', '/tmp/b'), '\n');
+    assert.deepEqual(scpArgv.slice(0, 2), ['compute', 'scp']);
+    assert.ok(arrayIncludes(scpArgv, '--scp-flag=ControlMaster=no'));
+    assert.ok(arrayIncludes(scpArgv, '--scp-flag=ControlPath=none'));
+    assert.ok(arrayIncludes(scpArgv, '--scp-flag=ControlPersist=no'));
   } finally {
     process.env.PATH = operatorPath;
     fs.rmSync(binDir, {recursive: true, force: true});

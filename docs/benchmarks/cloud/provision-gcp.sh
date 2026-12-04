@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Provision (or tear down) a 6-VM (5 cluster nodes + 1 dedicated client driver)
-# Ubuntu + Docker benchmark cluster on Google Cloud (GCP).
+# Provision (or tear down) a GCP Ubuntu + Docker benchmark cluster (default:
+# 6 VMs = 5 cluster nodes + 1 dedicated client driver; configurable 2..16 via
+# CLUSTER_VM_COUNT).
 #
 # Usage:
-#   ./docs/benchmarks/cloud/provision-gcp.sh              # creates the 6 VMs and prints HOSTS / SSH_HOSTS
-#   ./docs/benchmarks/cloud/provision-gcp.sh --teardown   # deletes the 6 VMs and the firewall rule
+#   ./docs/benchmarks/cloud/provision-gcp.sh              # creates the VMs and prints HOSTS / SSH_HOSTS
+#   ./docs/benchmarks/cloud/provision-gcp.sh --teardown   # deletes all cluster VMs, lingering disks, and the firewall rule
 #   ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path> [campaign options]
 #       # places what the campaign checks for and never obtains itself: every image each role
 #       # runs, the harness commit (this checkout's HEAD) in the load generator's checkout with
@@ -42,16 +43,17 @@
 # with the distributed harness's GCPProvisioner; the create step renders its gcloud arguments
 # with Node (docs/benchmarks/cloud/gcp-vm-lifetime-args.mjs), so Node must be on PATH here.
 # Documented defaults (environment overrides):
-#   ZONE            GCP zone (default: us-central1-a)
-#   MACHINE_TYPE    Compute Engine machine type (default: e2-standard-4)
-#   CLUSTER_PREFIX  Instance name prefix (default: lagrange-bench)
-#   NETWORK         VPC network for the VMs and the firewall rule (default: default)
-#   BOOT_DISK_SIZE  boot disk size of every VM (default: 50GB)
-#   BOOT_DISK_TYPE  boot disk type of every VM (default: pd-ssd; it bears on results)
-#   FIREWALL_ALLOW  protocols and ports the intra-cluster rule allows between the VMs
-#                   (default: tcp:1-65535,udp:1-65535,icmp)
-# Fixed by design: 6 VMs named ${CLUSTER_PREFIX}-1..6 (5 cluster VMs + 1 dedicated client),
-# tagged ${CLUSTER_PREFIX}-node; the firewall rule is ${CLUSTER_PREFIX}-internal.
+#   ZONE              GCP zone (default: us-central1-a)
+#   MACHINE_TYPE      Compute Engine machine type (default: e2-standard-4)
+#   CLUSTER_PREFIX    Instance name prefix (default: lagrange-bench)
+#   CLUSTER_VM_COUNT  Total VMs from 2 to 16 (default: 6 = 5 data + 1 client)
+#   NETWORK           VPC network for the VMs and the firewall rule (default: default)
+#   BOOT_DISK_SIZE    boot disk size of every VM (default: 50GB)
+#   BOOT_DISK_TYPE    boot disk type of every VM (default: pd-ssd; it bears on results)
+#   FIREWALL_ALLOW    protocols and ports the intra-cluster rule allows between the VMs
+#                     (default: tcp:1-65535,udp:1-65535,icmp)
+# Named resources: VMs ${CLUSTER_PREFIX}-1..${CLUSTER_VM_COUNT}, tagged ${CLUSTER_PREFIX}-node;
+# the firewall rule is ${CLUSTER_PREFIX}-internal.
 #   IMAGE_FAMILY    VM image family, named together with IMAGE_PROJECT (default, when
 #   IMAGE_PROJECT   neither is set: ubuntu-2404-lts-amd64 in ubuntu-os-cloud). The VMs are
 #                   created from exactly the named image; the script never looks for
@@ -123,29 +125,50 @@ fi
 CLUSTER_DATA_NODE_COUNT="$((CLUSTER_VM_COUNT - 1))"
 
 NODES=()
-NODE_INDEX_ALTERNATION=""
 for ((i = 1; i <= CLUSTER_VM_COUNT; i++)); do
   NODES+=("${CLUSTER_PREFIX}-${i}")
-  if [ -z "${NODE_INDEX_ALTERNATION}" ]; then
-    NODE_INDEX_ALTERNATION="${i}"
-  else
-    NODE_INDEX_ALTERNATION="${NODE_INDEX_ALTERNATION}|${i}"
-  fi
 done
-if [ "${CLUSTER_VM_COUNT}" -eq 6 ]; then
-  INSTANCE_NAME_FILTER="name~^${CLUSTER_PREFIX}-[1-6]\$"
-else
-  INSTANCE_NAME_FILTER="name~^${CLUSTER_PREFIX}-(${NODE_INDEX_ALTERNATION})\$"
-fi
+
+# One properly quoted prefix-wide provider filter for every cluster size (2..16+).
+# Quoting regex/exact values prevents gcloud from misparsing filter operators, and
+# prefix-wide discovery catches every cluster VM/disk even if CLUSTER_VM_COUNT is not
+# exported during --teardown.
+INSTANCE_PREFIX_FILTER="name~\"^${CLUSTER_PREFIX}-[0-9]+\$\""
+DISK_PREFIX_FILTER="name~\"^${CLUSTER_PREFIX}-[0-9]+(-.+)?\$\""
+FIREWALL_NAME_FILTER="name=\"${FIREWALL_RULE}\""
 
 campaign_instances() {
   gcloud compute instances list --project="${PROJECT_ID}" --zones="${ZONE}" \
-    --filter="${INSTANCE_NAME_FILTER}" --format='value(name)'
+    --filter="${INSTANCE_PREFIX_FILTER}" --format='value(name)'
+}
+
+campaign_disks() {
+  gcloud compute disks list --project="${PROJECT_ID}" --zones="${ZONE}" \
+    --filter="${DISK_PREFIX_FILTER}" --format='value(name)'
 }
 
 firewall_rule_names() {
   gcloud compute firewall-rules list --project="${PROJECT_ID}" \
-    --filter="name=${FIREWALL_RULE}" --format='value(name)'
+    --filter="${FIREWALL_NAME_FILTER}" --format='value(name)'
+}
+
+unique_nonempty() {
+  if [ "$#" -eq 0 ]; then
+    return 0
+  fi
+  printf '%s\n' "$@" | awk 'NF && !seen[$0]++'
+}
+
+FAILED_ITEMS=()
+append_failure() {
+  local message="$1"
+  local existing
+  for existing in "${FAILED_ITEMS[@]+"${FAILED_ITEMS[@]}"}"; do
+    if [ "${existing}" = "${message}" ]; then
+      return 0
+    fi
+  done
+  FAILED_ITEMS+=("${message}")
 }
 
 # The account gcloud acts as (the operator's gcloud configuration), printed with the project.
@@ -156,6 +179,59 @@ print_account() {
   [ -n "${account}" ] || fail "no active gcloud account: run gcloud auth login"
   ACTIVE_ACCOUNT="${account}"
   echo "[gcp] gcloud account ${account}, project ${PROJECT_ID}"
+}
+
+TRACKED_INSTANCES=()
+TRACKED_DISKS=()
+TRACKED_FIREWALL_RULES=()
+
+load_tracked_resources() {
+  TRACKED_INSTANCES=()
+  TRACKED_DISKS=()
+  TRACKED_FIREWALL_RULES=()
+  if [ -z "${GCP_SPEND_LEDGER_FILE:-}" ]; then
+    return 0
+  fi
+  local extra_args=()
+  if [ -n "${SPEND_RESERVATION_ID:-}" ]; then
+    extra_args+=(--reservation-id "${SPEND_RESERVATION_ID}")
+  else
+    extra_args+=(--cluster-prefix "${CLUSTER_PREFIX}")
+  fi
+  local lines=""
+  if ! lines="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+    --list-resources \
+    --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
+    --format lines \
+    "${extra_args[@]}")"; then
+    echo "[gcp] FAILED to read tracked resources from spend custody ledger ${GCP_SPEND_LEDGER_FILE}" >&2
+    return 1
+  fi
+  local kind="" value=""
+  while IFS=' ' read -r kind value; do
+    [ -n "${kind}" ] && [ -n "${value}" ] || continue
+    case "${kind}" in
+      instance) TRACKED_INSTANCES+=("${value}") ;;
+      disk) TRACKED_DISKS+=("${value}") ;;
+      firewall) TRACKED_FIREWALL_RULES+=("${value}") ;;
+    esac
+  done <<< "${lines}"
+}
+
+record_spend_resources() {
+  if [ -z "${GCP_SPEND_LEDGER_FILE:-}" ]; then
+    return 0
+  fi
+  local extra_args=()
+  if [ -n "${SPEND_RESERVATION_ID:-}" ]; then
+    extra_args+=(--reservation-id "${SPEND_RESERVATION_ID}")
+  else
+    extra_args+=(--cluster-prefix "${CLUSTER_PREFIX}")
+  fi
+  node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+    --record-resources \
+    --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
+    "${extra_args[@]}" "$@" >/dev/null
 }
 
 reconcile_spend_ledger() {
@@ -174,104 +250,450 @@ reconcile_spend_ledger() {
   if [ -n "${note}" ]; then
     extra_args+=(--note "${note}")
   fi
-  node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+  local err_out=""
+  if ! err_out="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
     --reconcile \
     --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
     --outcome "${outcome}" \
     --cleanup-verified "${cleanup_verified}" \
-    "${extra_args[@]}" >/dev/null 2>&1 || true
+    "${extra_args[@]}" 2>&1 >/dev/null)"; then
+    echo "[gcp] FAILED to reconcile spend custody ledger (${GCP_SPEND_LEDGER_FILE}): ${err_out}" >&2
+    return 1
+  fi
+}
+
+is_gcp_not_found() {
+  local stderr_text="$1"
+  printf '%s\n' "${stderr_text}" | grep -Eqi '(was not found|not found|HTTPError 404)'
+}
+
+verify_instance_absent() {
+  local node="$1"
+  local err_file
+  err_file="$(mktemp)"
+  local rc=0
+  gcloud compute instances describe "${node}" \
+    --project="${PROJECT_ID}" --zone="${ZONE}" --format='value(name)' \
+    >/dev/null 2>"${err_file}" || rc=$?
+  local err_text=""
+  err_text="$(cat "${err_file}")"
+  rm -f "${err_file}"
+  if [ "${rc}" -eq 0 ]; then
+    append_failure "VM ${node} (still present)"
+    return 1
+  fi
+  if is_gcp_not_found "${err_text}"; then
+    return 0
+  fi
+  if [ -n "${err_text}" ]; then
+    printf '%s\n' "${err_text}" >&2
+  fi
+  append_failure "VM ${node} (could not confirm absent via describe)"
+  return 1
+}
+
+verify_disk_absent() {
+  local disk="$1"
+  local err_file
+  err_file="$(mktemp)"
+  local rc=0
+  gcloud compute disks describe "${disk}" \
+    --project="${PROJECT_ID}" --zone="${ZONE}" --format='value(name)' \
+    >/dev/null 2>"${err_file}" || rc=$?
+  local err_text=""
+  err_text="$(cat "${err_file}")"
+  rm -f "${err_file}"
+  if [ "${rc}" -eq 0 ]; then
+    append_failure "disk ${disk} (still present)"
+    return 1
+  fi
+  if is_gcp_not_found "${err_text}"; then
+    return 0
+  fi
+  if [ -n "${err_text}" ]; then
+    printf '%s\n' "${err_text}" >&2
+  fi
+  append_failure "disk ${disk} (could not confirm absent via describe)"
+  return 1
+}
+
+verify_firewall_rule_absent() {
+  local rule="$1"
+  local err_file
+  err_file="$(mktemp)"
+  local rc=0
+  gcloud compute firewall-rules describe "${rule}" \
+    --project="${PROJECT_ID}" --format='value(name)' \
+    >/dev/null 2>"${err_file}" || rc=$?
+  local err_text=""
+  err_text="$(cat "${err_file}")"
+  rm -f "${err_file}"
+  if [ "${rc}" -eq 0 ]; then
+    append_failure "firewall rule ${rule} (still present)"
+    return 1
+  fi
+  if is_gcp_not_found "${err_text}"; then
+    return 0
+  fi
+  if [ -n "${err_text}" ]; then
+    printf '%s\n' "${err_text}" >&2
+  fi
+  append_failure "firewall rule ${rule} (could not confirm absent via describe)"
+  return 1
+}
+
+verify_cluster_resources_absent() {
+  local item=""
+  for item in "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}"; do
+    verify_instance_absent "${item}" || true
+  done
+  for item in "${TARGET_DISKS[@]+"${TARGET_DISKS[@]}"}"; do
+    verify_disk_absent "${item}" || true
+  done
+  for item in "${TARGET_FIREWALL_RULES[@]+"${TARGET_FIREWALL_RULES[@]}"}"; do
+    verify_firewall_rule_absent "${item}" || true
+  done
+
+  local remaining_vms=""
+  if remaining_vms="$(campaign_instances)"; then
+    while IFS= read -r item; do
+      if [ -n "${item}" ]; then
+        append_failure "VM ${item} (still present)"
+      fi
+    done <<< "${remaining_vms}"
+  else
+    append_failure "VMs ${TARGET_VMS[*]} (could not confirm they are gone)"
+  fi
+
+  local remaining_disks=""
+  if remaining_disks="$(campaign_disks)"; then
+    while IFS= read -r item; do
+      if [ -n "${item}" ]; then
+        append_failure "disk ${item} (still present)"
+      fi
+    done <<< "${remaining_disks}"
+  else
+    append_failure "disks of ${CLUSTER_PREFIX} (could not confirm they are gone)"
+  fi
+
+  local remaining_rules=""
+  if remaining_rules="$(firewall_rule_names)"; then
+    while IFS= read -r item; do
+      if [ -n "${item}" ]; then
+        append_failure "firewall rule ${item} (still present)"
+      fi
+    done <<< "${remaining_rules}"
+  else
+    append_failure "firewall rule ${FIREWALL_RULE} (could not confirm it is gone)"
+  fi
 }
 
 cleanup_created_prefix() {
-  local cleanup_ok=1
+  FAILED_ITEMS=()
+  if ! load_tracked_resources; then
+    append_failure "spend custody ledger ${GCP_SPEND_LEDGER_FILE} (could not read tracked resources)"
+  fi
+
   local present=""
-  local rules=""
-  local remaining=""
-  if present="$(campaign_instances 2>/dev/null)"; then
-    for node in "${NODES[@]}"; do
+  local list_vms_ok=1
+  if ! present="$(campaign_instances)"; then
+    list_vms_ok=0
+    append_failure "VMs of ${CLUSTER_PREFIX} (could not list instances during partial-create cleanup)"
+  fi
+
+  local discovered_instances=()
+  local item=""
+  if [ "${list_vms_ok}" -eq 1 ]; then
+    while IFS= read -r item; do
+      if [ -n "${item}" ]; then
+        discovered_instances+=("${item}")
+      fi
+    done <<< "${present}"
+  fi
+
+  TARGET_VMS=()
+  while IFS= read -r item; do
+    if [ -n "${item}" ]; then
+      TARGET_VMS+=("${item}")
+    fi
+  done < <(unique_nonempty \
+    "${NODES[@]}" \
+    "${TRACKED_INSTANCES[@]+"${TRACKED_INSTANCES[@]}"}" \
+    "${discovered_instances[@]+"${discovered_instances[@]}"}")
+
+  local node=""
+  for node in "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}"; do
+    if [ "${list_vms_ok}" -eq 1 ]; then
       if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
         if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
           echo "[gcp] partial-create cleanup: deleted VM ${node}" >&2
         else
           echo "[gcp] partial-create cleanup: FAILED to delete VM ${node}" >&2
-          cleanup_ok=0
+          append_failure "VM ${node}"
+        fi
+      fi
+    else
+      # List failed during partial-create cleanup: probe each expected/tracked VM via describe
+      # before attempting deletion so we never leave created VMs running behind a list outage.
+      local desc_err_file=""
+      desc_err_file="$(mktemp)"
+      local desc_rc=0
+      gcloud compute instances describe "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" \
+        --format='value(name)' >/dev/null 2>"${desc_err_file}" || desc_rc=$?
+      local desc_err=""
+      desc_err="$(cat "${desc_err_file}")"
+      rm -f "${desc_err_file}"
+      if [ "${desc_rc}" -eq 0 ]; then
+        if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
+          echo "[gcp] partial-create cleanup: deleted VM ${node}" >&2
+        else
+          echo "[gcp] partial-create cleanup: FAILED to delete VM ${node}" >&2
+          append_failure "VM ${node}"
+        fi
+      elif ! is_gcp_not_found "${desc_err}"; then
+        if [ -n "${desc_err}" ]; then
+          printf '%s\n' "${desc_err}" >&2
+        fi
+      fi
+    fi
+  done
+
+  local present_disks=""
+  local discovered_disks=()
+  if present_disks="$(campaign_disks)"; then
+    while IFS= read -r item; do
+      if [ -n "${item}" ]; then
+        discovered_disks+=("${item}")
+      fi
+    done <<< "${present_disks}"
+  else
+    append_failure "disks of ${CLUSTER_PREFIX} (could not list disks during partial-create cleanup)"
+  fi
+
+  TARGET_DISKS=()
+  while IFS= read -r item; do
+    if [ -n "${item}" ]; then
+      TARGET_DISKS+=("${item}")
+    fi
+  done < <(unique_nonempty \
+    "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}" \
+    "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}" \
+    "${discovered_disks[@]+"${discovered_disks[@]}"}")
+
+  local disk=""
+  for disk in "${discovered_disks[@]+"${discovered_disks[@]}"}"; do
+    if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
+      echo "[gcp] partial-create cleanup: deleted disk ${disk}" >&2
+    else
+      echo "[gcp] partial-create cleanup: FAILED to delete disk ${disk}" >&2
+      append_failure "disk ${disk}"
+    fi
+  done
+
+  for disk in "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}"; do
+    if printf '%s\n' "${discovered_disks[@]+"${discovered_disks[@]}"}" | grep -Fqx "${disk}"; then
+      continue
+    fi
+    local tracked_disk_err_file=""
+    tracked_disk_err_file="$(mktemp)"
+    local tracked_disk_rc=0
+    gcloud compute disks describe "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" \
+      --format='value(name)' >/dev/null 2>"${tracked_disk_err_file}" || tracked_disk_rc=$?
+    local tracked_disk_err=""
+    tracked_disk_err="$(cat "${tracked_disk_err_file}")"
+    rm -f "${tracked_disk_err_file}"
+    if [ "${tracked_disk_rc}" -eq 0 ]; then
+      if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
+        echo "[gcp] partial-create cleanup: deleted disk ${disk}" >&2
+      else
+        echo "[gcp] partial-create cleanup: FAILED to delete disk ${disk}" >&2
+        append_failure "disk ${disk}"
+      fi
+    elif ! is_gcp_not_found "${tracked_disk_err}"; then
+      if [ -n "${tracked_disk_err}" ]; then
+        printf '%s\n' "${tracked_disk_err}" >&2
+      fi
+    fi
+  done
+
+  TARGET_FIREWALL_RULES=()
+  while IFS= read -r item; do
+    if [ -n "${item}" ]; then
+      TARGET_FIREWALL_RULES+=("${item}")
+    fi
+  done < <(unique_nonempty \
+    "${FIREWALL_RULE}" \
+    "${TRACKED_FIREWALL_RULES[@]+"${TRACKED_FIREWALL_RULES[@]}"}")
+
+  local rules=""
+  local rule=""
+  if rules="$(firewall_rule_names)"; then
+    for rule in "${TARGET_FIREWALL_RULES[@]+"${TARGET_FIREWALL_RULES[@]}"}"; do
+      if printf '%s\n' "${rules}" | grep -Fqx "${rule}"; then
+        if gcloud compute firewall-rules delete "${rule}" --project="${PROJECT_ID}" --quiet; then
+          echo "[gcp] partial-create cleanup: deleted firewall rule ${rule}" >&2
+        else
+          echo "[gcp] partial-create cleanup: FAILED to delete firewall rule ${rule}" >&2
+          append_failure "firewall rule ${rule}"
         fi
       fi
     done
   else
-    cleanup_ok=0
+    append_failure "firewall rule ${FIREWALL_RULE} (could not list firewall rules during partial-create cleanup)"
   fi
-  if rules="$(firewall_rule_names 2>/dev/null)"; then
-    if [ -n "${rules}" ]; then
-      if gcloud compute firewall-rules delete "${FIREWALL_RULE}" --project="${PROJECT_ID}" --quiet; then
-        echo "[gcp] partial-create cleanup: deleted firewall rule ${FIREWALL_RULE}" >&2
-      else
-        echo "[gcp] partial-create cleanup: FAILED to delete firewall rule ${FIREWALL_RULE}" >&2
-        cleanup_ok=0
-      fi
+
+  verify_cluster_resources_absent
+
+  if [ "${#FAILED_ITEMS[@]}" -eq 0 ]; then
+    if ! reconcile_spend_ledger "partial-create-cleaned" "true" "scoped partial-create cleanup verified complete"; then
+      echo "[gcp] partial-create cleanup verified resources absent, but spend ledger reconciliation failed" >&2
     fi
   else
-    cleanup_ok=0
-  fi
-  if remaining="$(campaign_instances 2>/dev/null)"; then
-    if [ -n "${remaining}" ]; then
-      cleanup_ok=0
-    fi
-  else
-    cleanup_ok=0
-  fi
-  if [ "${cleanup_ok}" -eq 1 ]; then
-    reconcile_spend_ledger "partial-create-cleaned" "true" "scoped partial-create cleanup succeeded"
-  else
-    reconcile_spend_ledger "cleanup-incomplete" "false" "scoped partial-create cleanup incomplete; may still be billed"
+    reconcile_spend_ledger "cleanup-incomplete" "false" "scoped partial-create cleanup incomplete; may still be billed" || true
+    local listed=""
+    printf -v listed '%s; ' "${FAILED_ITEMS[@]}"
+    echo "[gcp] partial-create cleanup incomplete; may still be billed: ${listed%; }" >&2
   fi
 }
 
 if [ "${1:-}" = "--teardown" ]; then
   print_account
-  echo "[gcp] Teardown: VMs ${NODES[*]} and firewall rule ${FIREWALL_RULE} in ${PROJECT_ID}/${ZONE}"
-  present="$(campaign_instances)" ||
+  FAILED_ITEMS=()
+  if ! load_tracked_resources; then
+    append_failure "spend custody ledger ${GCP_SPEND_LEDGER_FILE} (could not read tracked resources)"
+  fi
+
+  present=""
+  if ! present="$(campaign_instances)"; then
+    reconcile_spend_ledger "cleanup-incomplete" "false" "teardown failed: could not list instances" || true
     fail "could not ask which VMs of ${CLUSTER_PREFIX} exist in ${PROJECT_ID}/${ZONE}; nothing was deleted; ${NODES[*]} may still be billed"
-  failed=()
-  for node in "${NODES[@]}"; do
+  fi
+
+  DISCOVERED_INSTANCES=()
+  while IFS= read -r item; do
+    if [ -n "${item}" ]; then
+      DISCOVERED_INSTANCES+=("${item}")
+    fi
+  done <<< "${present}"
+
+  TARGET_VMS=()
+  while IFS= read -r item; do
+    if [ -n "${item}" ]; then
+      TARGET_VMS+=("${item}")
+    fi
+  done < <(unique_nonempty \
+    "${NODES[@]}" \
+    "${TRACKED_INSTANCES[@]+"${TRACKED_INSTANCES[@]}"}" \
+    "${DISCOVERED_INSTANCES[@]+"${DISCOVERED_INSTANCES[@]}"}")
+
+  echo "[gcp] Teardown: VMs ${TARGET_VMS[*]} and firewall rule ${FIREWALL_RULE} in ${PROJECT_ID}/${ZONE}"
+
+  for node in "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}"; do
     if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
       if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
         echo "[gcp] deleted VM ${node}"
       else
         echo "[gcp] FAILED to delete VM ${node}" >&2
-        failed+=("VM ${node}")
+        append_failure "VM ${node}"
       fi
     else
       echo "[gcp] VM ${node} already absent"
     fi
   done
-  if rules="$(firewall_rule_names)"; then
-    if [ -n "${rules}" ]; then
-      if gcloud compute firewall-rules delete "${FIREWALL_RULE}" --project="${PROJECT_ID}" --quiet; then
-        echo "[gcp] deleted firewall rule ${FIREWALL_RULE}"
-      else
-        echo "[gcp] FAILED to delete firewall rule ${FIREWALL_RULE}" >&2
-        failed+=("firewall rule ${FIREWALL_RULE}")
+
+  DISCOVERED_DISKS=()
+  if present_disks="$(campaign_disks)"; then
+    while IFS= read -r item; do
+      if [ -n "${item}" ]; then
+        DISCOVERED_DISKS+=("${item}")
       fi
-    else
-      echo "[gcp] firewall rule ${FIREWALL_RULE} already absent"
+    done <<< "${present_disks}"
+  else
+    append_failure "disks of ${CLUSTER_PREFIX} (could not ask which disks exist)"
+  fi
+
+  TARGET_DISKS=()
+  while IFS= read -r item; do
+    if [ -n "${item}" ]; then
+      TARGET_DISKS+=("${item}")
     fi
+  done < <(unique_nonempty \
+    "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}" \
+    "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}" \
+    "${DISCOVERED_DISKS[@]+"${DISCOVERED_DISKS[@]}"}")
+
+  for disk in "${DISCOVERED_DISKS[@]+"${DISCOVERED_DISKS[@]}"}"; do
+    if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
+      echo "[gcp] deleted disk ${disk}"
+    else
+      echo "[gcp] FAILED to delete disk ${disk}" >&2
+      append_failure "disk ${disk}"
+    fi
+  done
+
+  # Also delete any ledger-tracked disk that was not matched by the prefix-wide disk filter.
+  for disk in "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}"; do
+    if printf '%s\n' "${DISCOVERED_DISKS[@]+"${DISCOVERED_DISKS[@]}"}" | grep -Fqx "${disk}"; then
+      continue
+    fi
+    tracked_disk_err_file="$(mktemp)"
+    tracked_disk_rc=0
+    gcloud compute disks describe "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" \
+      --format='value(name)' >/dev/null 2>"${tracked_disk_err_file}" || tracked_disk_rc=$?
+    tracked_disk_err="$(cat "${tracked_disk_err_file}")"
+    rm -f "${tracked_disk_err_file}"
+    if [ "${tracked_disk_rc}" -eq 0 ]; then
+      if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
+        echo "[gcp] deleted disk ${disk}"
+      else
+        echo "[gcp] FAILED to delete disk ${disk}" >&2
+        append_failure "disk ${disk}"
+      fi
+    elif ! is_gcp_not_found "${tracked_disk_err}"; then
+      if [ -n "${tracked_disk_err}" ]; then
+        printf '%s\n' "${tracked_disk_err}" >&2
+      fi
+    fi
+  done
+
+  TARGET_FIREWALL_RULES=()
+  while IFS= read -r item; do
+    if [ -n "${item}" ]; then
+      TARGET_FIREWALL_RULES+=("${item}")
+    fi
+  done < <(unique_nonempty \
+    "${FIREWALL_RULE}" \
+    "${TRACKED_FIREWALL_RULES[@]+"${TRACKED_FIREWALL_RULES[@]}"}")
+
+  if rules="$(firewall_rule_names)"; then
+    for rule in "${TARGET_FIREWALL_RULES[@]+"${TARGET_FIREWALL_RULES[@]}"}"; do
+      if printf '%s\n' "${rules}" | grep -Fqx "${rule}"; then
+        if gcloud compute firewall-rules delete "${rule}" --project="${PROJECT_ID}" --quiet; then
+          echo "[gcp] deleted firewall rule ${rule}"
+        else
+          echo "[gcp] FAILED to delete firewall rule ${rule}" >&2
+          append_failure "firewall rule ${rule}"
+        fi
+      else
+        echo "[gcp] firewall rule ${rule} already absent"
+      fi
+    done
   else
-    failed+=("firewall rule ${FIREWALL_RULE} (could not ask whether it exists)")
+    append_failure "firewall rule ${FIREWALL_RULE} (could not ask whether it exists)"
   fi
-  if remaining="$(campaign_instances)"; then
-    while IFS= read -r node; do
-      [ -n "${node}" ] && failed+=("VM ${node} (still present)")
-    done <<< "${remaining}"
-  else
-    failed+=("VMs ${NODES[*]} (could not confirm they are gone)")
-  fi
-  if [ "${#failed[@]}" -gt 0 ]; then
-    reconcile_spend_ledger "cleanup-incomplete" "false" "teardown incomplete"
-    printf -v listed '%s; ' "${failed[@]}"
+
+  verify_cluster_resources_absent
+
+  if [ "${#FAILED_ITEMS[@]}" -gt 0 ]; then
+    reconcile_spend_ledger "cleanup-incomplete" "false" "teardown incomplete" || \
+      append_failure "spend custody ledger ${GCP_SPEND_LEDGER_FILE} (reconciliation failed)"
+    printf -v listed '%s; ' "${FAILED_ITEMS[@]}"
     fail "teardown incomplete; may still be billed: ${listed%; }"
   fi
-  reconcile_spend_ledger "torn-down" "true" "teardown verified complete"
+
+  if ! reconcile_spend_ledger "torn-down" "true" "teardown verified complete"; then
+    fail "teardown verified zero remaining resources, but failed to reconcile spend custody ledger ${GCP_SPEND_LEDGER_FILE}"
+  fi
   echo "[gcp] Teardown complete: no VM of ${CLUSTER_PREFIX} remains in ${PROJECT_ID}/${ZONE}."
   exit 0
 fi
@@ -329,11 +751,11 @@ echo "[gcp] VM lifetime: every VM is created with ${LIFETIME_ARGS[*]}"
 # The run creates its firewall rule; a rule of that name that already exists was not created
 # by this run and is never reused.
 if ! rules="$(firewall_rule_names)"; then
-  reconcile_spend_ledger "pre-create-aborted" "true" "could not list firewall rules"
+  reconcile_spend_ledger "pre-create-aborted" "true" "could not list firewall rules" || true
   fail "could not ask whether firewall rule ${FIREWALL_RULE} exists in ${PROJECT_ID}"
 fi
 if [ -n "${rules}" ]; then
-  reconcile_spend_ledger "pre-create-aborted" "true" "firewall rule already exists"
+  reconcile_spend_ledger "pre-create-aborted" "true" "firewall rule already exists" || true
   fail "firewall rule ${FIREWALL_RULE} already exists in ${PROJECT_ID}; it is not reused: run ./docs/benchmarks/cloud/provision-gcp.sh --teardown (it deletes it), then create again"
 fi
 
@@ -363,6 +785,8 @@ gcloud compute firewall-rules create "${FIREWALL_RULE}" \
   --source-tags="${NETWORK_TAG}" \
   --target-tags="${NETWORK_TAG}" \
   --description="Intra-cluster traffic for Lagrange ${CLUSTER_DATA_NODE_COUNT}-node + 1-client comparative benchmarks"
+
+record_spend_resources --firewall-rule "${FIREWALL_RULE}"
 
 IMAGE_ARGS=(--image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}")
 
@@ -405,6 +829,8 @@ for node in "${NODES[@]}"; do
     --format=json)" || fail "could not read back created VM ${node} for lifetime verification"
   printf '%s' "${readback_json}" | node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
     --verify-readback \
+    --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
+    --reservation-id "${SPEND_RESERVATION_ID}" \
     --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
     --expected-instance "${node}" >/dev/null ||
     fail "VM ${node} failed provider lifetime / bootDisk.autoDelete readback verification"

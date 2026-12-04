@@ -188,6 +188,9 @@ test('--provision places, through the real CLI, exactly what the campaign checks
   assert.equal(state.receivePacks[0].command, `git-receive-pack '${CHECKOUT}'`);
   assert.equal(state.receivePacks[0].options.i, SSH_KEY);
   assert.ok(arrayIncludes(state.receivePacks[0].options.o, 'BatchMode=yes'));
+  assert.ok(arrayIncludes(state.receivePacks[0].options.o, 'ControlMaster=no'));
+  assert.ok(arrayIncludes(state.receivePacks[0].options.o, 'ControlPath=none'));
+  assert.ok(arrayIncludes(state.receivePacks[0].options.o, 'ControlPersist=no'));
   const checkout = commandsOn(state, CLIENT, /git checkout --detach --quiet /u);
   assert.equal(checkout.length, 1);
   assert.ok(stringIncludes(checkout[0].command, HEAD));

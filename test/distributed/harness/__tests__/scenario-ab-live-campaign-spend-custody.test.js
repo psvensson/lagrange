@@ -81,7 +81,13 @@ import {
   DEFAULT_US_CENTRAL1_PRICE_TABLE,
   SEVEN_NODE_BUDGET_REFUSAL,
   canonicalJson,
+  listTrackedCampaignResources,
+  recordCampaignSpendResources,
 } from '../scenario-b-seven-node-budget-preflight.js';
+import {
+  buildStrictGcloudMockScript,
+  seedGcloudState,
+} from './gcp-gcloud-mock-fixture.js';
 import {createHash} from 'node:crypto';
 
 const arrayFilter = Function.call.bind(Array.prototype.filter);
@@ -444,6 +450,103 @@ test('3. file-locked spend ledger blocks repeated, concurrent, restarted invocat
   assert.equal(stolen.admitted, false);
   assert.equal(stolen.refusalCode, SEVEN_NODE_BUDGET_REFUSAL.CLUSTER_PREFIX_IN_USE);
 
+  // Reconcile with cleanupVerified: false MUST keep activeReservationIds in plans, allocations,
+  // approvals, and prefixes so no second attempt can pile onto leaked/unverified VMs.
+  const incompleteDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-ledger-incomplete-'));
+  t.after(() => fs.rmSync(incompleteDir, {recursive: true, force: true}));
+  const incompleteLedger = path.join(incompleteDir, 'spend-ledger.json');
+  const multiAttemptBundle = buildApprovalBundle({
+    manifest,
+    clusterPrefix: 'lagrange-inc-01',
+    campaignAllocationId: 'alloc-inc-01',
+    maxAttempts: 2,
+  });
+  const incFirst = reserveCampaignSpendAllocation({
+    ledgerPath: incompleteLedger, ...multiAttemptBundle, quota: VALID_QUOTA, nowMs: BASE_NOW_MS,
+  });
+  assert.equal(incFirst.admitted, true);
+  assert.deepEqual(incFirst.reservation.resources.instances, [
+    'lagrange-inc-01-1', 'lagrange-inc-01-2', 'lagrange-inc-01-3', 'lagrange-inc-01-4',
+    'lagrange-inc-01-5', 'lagrange-inc-01-6', 'lagrange-inc-01-7', 'lagrange-inc-01-8',
+  ]);
+  assert.equal(incFirst.reservation.resources.firewallRule, 'lagrange-inc-01-internal');
+
+  const recRes = recordCampaignSpendResources({
+    ledgerPath: incompleteLedger,
+    reservationId: incFirst.reservation.reservationId,
+    firewallRule: 'lagrange-inc-01-internal',
+    instances: ['lagrange-inc-01-1'],
+    disks: ['lagrange-inc-01-1', 'lagrange-inc-01-1-data'],
+    nowMs: BASE_NOW_MS + 5000,
+  });
+  assert.equal(recRes.recorded, true);
+  const tracked = listTrackedCampaignResources({
+    ledgerPath: incompleteLedger,
+    clusterPrefix: 'lagrange-inc-01',
+  });
+  assert.equal(tracked.found, true);
+  assert.ok(arrayIncludes(tracked.disks, 'lagrange-inc-01-1-data'));
+
+  const incReconciled = reconcileCampaignSpendAllocation({
+    ledgerPath: incompleteLedger,
+    reservationId: incFirst.reservation.reservationId,
+    outcome: 'cleanup-incomplete',
+    cleanupVerified: false,
+    actualElapsedSeconds: 42,
+    note: 'sticky VM remaining',
+    nowMs: BASE_NOW_MS + 42_000,
+  });
+  assert.equal(incReconciled.reconciled, true);
+  assert.equal(incReconciled.reservation.actualElapsedSeconds, 42);
+  const afterInc = readCampaignSpendLedger(incompleteLedger);
+  assert.deepEqual(
+    afterInc.plans[multiAttemptBundle.plan.planDigest].activeReservationIds,
+    [incFirst.reservation.reservationId],
+  );
+  assert.deepEqual(
+    afterInc.allocations[multiAttemptBundle.plan.campaignAllocationId].activeReservationIds,
+    [incFirst.reservation.reservationId],
+  );
+  assert.deepEqual(
+    afterInc.approvals[multiAttemptBundle.approval.approvalId].activeReservationIds,
+    [incFirst.reservation.reservationId],
+  );
+  assert.equal(afterInc.prefixes['lagrange-inc-01'].active, true);
+
+  // Even a new clusterPrefix sharing the same approvalId is blocked while cleanup is unverified.
+  const pileOnBundle = buildApprovalBundle({
+    manifest,
+    clusterPrefix: 'lagrange-inc-02',
+    campaignAllocationId: 'alloc-inc-02',
+    maxAttempts: 2,
+  });
+  const pileOn = reserveCampaignSpendAllocation({
+    ledgerPath: incompleteLedger,
+    ...pileOnBundle,
+    approval: {...pileOnBundle.approval, approvalId: multiAttemptBundle.approval.approvalId},
+    quota: VALID_QUOTA,
+    nowMs: BASE_NOW_MS + 50_000,
+  });
+  assert.equal(pileOn.admitted, false);
+  assert.equal(pileOn.refusalCode, SEVEN_NODE_BUDGET_REFUSAL.CONCURRENT_OR_DUPLICATE_RESERVATION);
+
+  // Once retry teardown verifies cleanup (and omits explicit elapsed seconds), elapsed is derived
+  // and all holds are released.
+  const retryCleared = reconcileCampaignSpendAllocation({
+    ledgerPath: incompleteLedger,
+    reservationId: incFirst.reservation.reservationId,
+    outcome: 'torn-down',
+    cleanupVerified: true,
+    nowMs: BASE_NOW_MS + 90_000,
+  });
+  assert.equal(retryCleared.reservation.actualElapsedSeconds, 90);
+  const afterCleared = readCampaignSpendLedger(incompleteLedger);
+  assert.deepEqual(afterCleared.plans[multiAttemptBundle.plan.planDigest].activeReservationIds, []);
+  assert.deepEqual(
+    afterCleared.approvals[multiAttemptBundle.approval.approvalId].activeReservationIds, [],
+  );
+  assert.equal(afterCleared.prefixes['lagrange-inc-01'].active, false);
+
   // Reconcile even AFTER approval has expired (unconditional cleanup!)
   const reconciled = reconcileCampaignSpendAllocation({
     ledgerPath,
@@ -554,69 +657,7 @@ test('3. file-locked spend ledger blocks repeated, concurrent, restarted invocat
   assert.equal(finalLedger.allocations[raceBundle.plan.campaignAllocationId].attemptsUsed, 1);
 });
 
-const PARTIAL_CREATE_GCLOUD = `#!/bin/sh
-S="$GCLOUD_STATE"
-echo "gcloud $*" >> "$S/log"
-case "$1 $2 $3" in
-  "config get-value account")
-    echo "${ACTIVE_ACCOUNT}"
-    exit 0 ;;
-  "compute firewall-rules list")
-    ls "$S/firewall" | grep -Fx "\${5#--filter=name=}" 2>/dev/null || ls "$S/firewall" | grep -Fx "lagrange-part-internal" || true
-    exit 0 ;;
-  "compute firewall-rules create")
-    printf 'rule' > "$S/firewall/$4"
-    exit 0 ;;
-  "compute firewall-rules delete")
-    rm -f "$S/firewall/$4"
-    exit 0 ;;
-  "compute instances create")
-    shift 3
-    count=0
-    for a in "$@"; do
-      case "$a" in
-        --*) ;;
-        *)
-          count=$((count + 1))
-          if [ -e "$S/fail-create-after-2" ] && [ "$count" -gt 2 ]; then
-            echo "ERROR: zonal stockout on $a" >&2
-            exit 1
-          fi
-          printf 'created' > "$S/instances/$a" ;;
-      esac
-    done
-    exit 0 ;;
-  "compute instances list")
-    filter_re=""
-    for a in "$@"; do
-      case "$a" in
-        --filter=name~*) filter_re="\${a#--filter=name~}" ;;
-      esac
-    done
-    if [ -n "$filter_re" ]; then
-      ls "$S/instances" | grep -E "$filter_re" || true
-    else
-      ls "$S/instances"
-    fi
-    exit 0 ;;
-  "compute instances delete")
-    rm -f "$S/instances/$4"
-    exit 0 ;;
-  "compute instances describe")
-    case "$*" in
-      *--format=json*)
-        if [ -e "$S/bad-readback" ]; then
-          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"3600"},"instanceTerminationAction":"STOP"},"disks":[{"boot":true,"autoDelete":false}]}\n' "$4"
-        else
-          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"3600"},"instanceTerminationAction":"DELETE"},"disks":[{"boot":true,"autoDelete":true}]}\n' "$4"
-        fi ;;
-      *natIP*) echo "34.0.0.\${4##*-}" ;;
-      *) echo "10.128.0.\${4##*-}" ;;
-    esac
-    exit 0 ;;
-esac
-exit 3
-`;
+const PARTIAL_CREATE_GCLOUD = buildStrictGcloudMockScript({account: ACTIVE_ACCOUNT});
 
 test('4. provision-gcp.sh partial-create & readback-failure trigger scoped cleanup preserving unrelated resources; expired approval never blocks --teardown', (t) => {
   const manifest = buildComparativeCampaignManifest({
@@ -632,13 +673,9 @@ test('4. provision-gcp.sh partial-create & readback-failure trigger scoped clean
     t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
     const bin = path.join(dir, 'bin');
     const state = path.join(dir, 'state');
-    for (const sub of [bin, state, path.join(state, 'instances'), path.join(state, 'firewall')]) {
-      fs.mkdirSync(sub, {recursive: true});
-    }
+    fs.mkdirSync(bin, {recursive: true});
+    seedGcloudState(state, {instances: seedInstances, firewall: seedFw, flags});
     fs.writeFileSync(path.join(bin, 'gcloud'), PARTIAL_CREATE_GCLOUD, {mode: 0o755});
-    for (const flag of flags) fs.writeFileSync(path.join(state, flag), '');
-    for (const vm of seedInstances) fs.writeFileSync(path.join(state, 'instances', vm), 'keep');
-    for (const [k, v] of Object.entries(seedFw)) fs.writeFileSync(path.join(state, 'firewall', k), v);
     const key = path.join(dir, 'bench.pub');
     fs.writeFileSync(key, 'ssh-ed25519 AAAAC3Nza bench@controller\n');
     const bundle = buildApprovalBundle({

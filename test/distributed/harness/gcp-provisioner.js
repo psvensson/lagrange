@@ -77,6 +77,19 @@ const VM_CERT_DIR = '/etc/docker/tls';
 const VM_DOCKER_OVERRIDE_DIR = '/etc/systemd/system/docker.service.d';
 const RUNNER_IP_LOOKUP_URL = 'https://checkip.amazonaws.com';
 const GCLOUD_TIMEOUT_MS = 180000;
+const GCLOUD_SSH_CONTROL_FLAGS = Object.freeze([
+  '--ssh-flag=-o ControlMaster=no',
+  '--ssh-flag=-o ControlPath=none',
+  '--ssh-flag=-o ControlPersist=no',
+]);
+const GCLOUD_SCP_CONTROL_FLAGS = Object.freeze([
+  '--scp-flag=-o',
+  '--scp-flag=ControlMaster=no',
+  '--scp-flag=-o',
+  '--scp-flag=ControlPath=none',
+  '--scp-flag=-o',
+  '--scp-flag=ControlPersist=no',
+]);
 
 // --- Cost estimation (curated, offline) ---
 // On-demand Linux $/hr per machine type, us-central1, as of 2026. Curated
@@ -536,7 +549,7 @@ class GCPProvisioner {
     resolveMachineTypeOnDemandUsdPerHour(this._machineType, this._onDemandUsdPerHour);
     this._admitAndReserveSpend(options.spendCustody ?? this._spendCustody);
 
-    let result;
+    let stack;
     try {
       this._pulumiDeps = await loadPulumiDeps();
       const {pulumi} = this._pulumiDeps;
@@ -561,17 +574,19 @@ class GCPProvisioner {
         clusterPrefix: this._clusterPrefix,
       });
 
-      const stack = await pulumi.automation.LocalWorkspace.createOrSelectStack({
+      stack = await pulumi.automation.LocalWorkspace.createOrSelectStack({
         stackName: this._stackName,
         projectName: STACK_PROJECT_NAME,
         program,
       });
-
-      result = await this._updateStack(stack, project, zone);
     } catch (err) {
       await this._cleanupAfterProvisionFailure(err);
       throw err;
     }
+
+    // _updateStack owns its own failure cleanup so stack.up() errors clean up
+    // exactly once rather than double-destroying or double-reconciling.
+    const result = await this._updateStack(stack, this._project, this._zone);
 
     const ips = result.outputs.externalIps.value;
     const internalIps = result.outputs.internalIps.value;
@@ -658,6 +673,7 @@ class GCPProvisioner {
       '--zone', this._zone,
       '--tunnel-through-iap',
       '--quiet',
+      ...GCLOUD_SCP_CONTROL_FLAGS,
       local, `${vmName}:${remote}`,
     ]);
   }
@@ -671,6 +687,7 @@ class GCPProvisioner {
       '--zone', this._zone,
       '--tunnel-through-iap',
       '--quiet',
+      ...GCLOUD_SSH_CONTROL_FLAGS,
       vmName, '--command', fixedLocaleCommand(remoteCmd),
     ]);
   }
@@ -819,10 +836,10 @@ class GCPProvisioner {
     try {
       await this._stack.destroy({refresh: STACK_REFRESH, onOutput: () => {}});
       this._destroyedAtMs = Date.now();
+      this._stack = null;
     } catch (err) {
       stackError = err;
     }
-    this._stack = null;
     this._reconcileSpendReservation(
       stackError ? 'cleanup-incomplete' : 'torn-down',
       stackError === null,

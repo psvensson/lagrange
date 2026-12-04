@@ -9,6 +9,11 @@ const DEFAULT_SIZE_GB = 100;
 const DEFAULT_TYPE = 'pd-balanced';
 const DEFAULT_MOUNT_PATH = '/mnt/lagrange-benchmark-data';
 const DEFAULT_DEVICE_NAME = 'lagrange-benchmark-data';
+const GCLOUD_SSH_CONTROL_FLAGS = Object.freeze([
+  '--ssh-flag=-o ControlMaster=no',
+  '--ssh-flag=-o ControlPath=none',
+  '--ssh-flag=-o ControlPersist=no',
+]);
 const RESOURCE_NAME_PATTERN = /^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$/u;
 const SAFE_TOKEN_PATTERN = /^[A-Za-z0-9._/-]+$/u;
 const SAFE_DISK_TYPE_PATTERN = /^[a-z0-9-]+$/u;
@@ -173,7 +178,7 @@ class GcpDataDiskOwner {
       'compute', 'instances', 'list',
       '--project', this._project,
       '--zones', this._zone,
-      `--filter=networkInterfaces.networkIP=${internalIp}`,
+      `--filter=networkInterfaces.networkIP="${internalIp}"`,
       '--format=value(name)',
     ]);
     const names = arrayFilter(
@@ -197,6 +202,7 @@ class GcpDataDiskOwner {
       '--zone', this._zone,
       '--tunnel-through-iap',
       '--quiet',
+      ...GCLOUD_SSH_CONTROL_FLAGS,
       '--command', fixedLocaleCommand(command),
     ]);
   }
@@ -268,38 +274,58 @@ class GcpDataDiskOwner {
     }
   }
 
-  async destroy() {
-    const failures = [];
-    for (let index = this._attached.length - ONE; index >= ZERO; index -= ONE) {
-      const record = this._attached[index];
-      try {
-        this._ssh(record.vmName, unmountCommand(record.mountPath));
-      } catch (error) {
-        if (!isNotFound(error)) failures.push(error);
-      }
-      try {
-        this._gcloud([
-          'compute', 'instances', 'detach-disk', record.vmName,
-          '--project', this._project,
-          '--zone', this._zone,
-          '--disk', record.diskName,
-          '--quiet',
-        ]);
-      } catch (error) {
-        if (!isNotFound(error)) failures.push(error);
-      }
-      try {
-        this._gcloud([
-          'compute', 'disks', 'delete', record.diskName,
-          '--project', this._project,
-          '--zone', this._zone,
-          '--quiet',
-        ]);
-      } catch (error) {
-        if (!isNotFound(error)) failures.push(error);
+  _destroyRecord(record, failures) {
+    let recordFailed = false;
+    try {
+      this._ssh(record.vmName, unmountCommand(record.mountPath));
+    } catch (error) {
+      if (!isNotFound(error)) {
+        failures.push(error);
+        recordFailed = true;
       }
     }
-    this._attached = [];
+    try {
+      this._gcloud([
+        'compute', 'instances', 'detach-disk', record.vmName,
+        '--project', this._project,
+        '--zone', this._zone,
+        '--disk', record.diskName,
+        '--quiet',
+      ]);
+    } catch (error) {
+      if (!isNotFound(error)) {
+        failures.push(error);
+        recordFailed = true;
+      }
+    }
+    try {
+      this._gcloud([
+        'compute', 'disks', 'delete', record.diskName,
+        '--project', this._project,
+        '--zone', this._zone,
+        '--quiet',
+      ]);
+    } catch (error) {
+      if (!isNotFound(error)) {
+        failures.push(error);
+        recordFailed = true;
+      }
+    }
+    return !recordFailed;
+  }
+
+  async destroy() {
+    const failures = [];
+    const remaining = [];
+    for (let index = this._attached.length - ONE; index >= ZERO; index -= ONE) {
+      const record = this._attached[index];
+      if (!this._destroyRecord(record, failures)) {
+        remaining.unshift(record);
+      }
+    }
+    // Retain any disk whose unmount, detach, or delete failed so subsequent
+    // destroy() calls retry the unclosed disks instead of silently dropping them.
+    this._attached = remaining;
     if (failures.length !== ZERO) {
       throw new AggregateError(failures, 'GCP data disk cleanup failed');
     }

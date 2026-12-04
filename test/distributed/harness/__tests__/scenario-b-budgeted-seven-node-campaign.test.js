@@ -43,6 +43,10 @@ import {
 } from '../real-product-captured-intrinsics.js';
 import * as clusterDeployers from '../real-product-cluster-deployers.js';
 import * as configRegistry from '../scenario-b-configuration-registry.js';
+import {
+  buildStrictGcloudMockScript,
+  seedGcloudState,
+} from './gcp-gcloud-mock-fixture.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const PROVISION_SCRIPT = path.join(ROOT, 'docs/benchmarks/cloud/provision-gcp.sh');
@@ -62,91 +66,7 @@ const THREE_HOST_IPS = '10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.9';
 const SEVEN_HOST_IPS =
   '10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5,10.0.0.6,10.0.0.7,10.0.0.9';
 
-const GCLOUD_STAND_IN = `#!/bin/sh
-S="$GCLOUD_STATE"
-echo "gcloud $*" >> "$S/log"
-case "$1 $2 $3" in
-  "config get-value account")
-    echo "bench-operator@example.iam.gserviceaccount.com"
-    exit 0 ;;
-  "compute instances create")
-    shift 3
-    printf '%s\\0' "$@" > "$S/create-argv"
-    lifetime=""
-    for a in "$@"; do
-      case "$a" in
-        --max-run-duration=*|--termination-time=*|--instance-termination-action=*|--*boot-disk-auto-delete)
-          lifetime="$lifetime $a" ;;
-      esac
-    done
-    for a in "$@"; do
-      case "$a" in
-        --metadata-from-file=startup-script=*) cp "\${a#--metadata-from-file=startup-script=}" "$S/startup-script" ;;
-        --*) ;;
-        *) printf '%s' "$lifetime" > "$S/instances/$a" ;;
-      esac
-    done
-    exit 0 ;;
-  "compute instances list")
-    [ -e "$S/fail-list" ] && { echo "ERROR: (gcloud.compute.instances.list) unavailable" >&2; exit 1; }
-    filter_re=""
-    for a in "$@"; do
-      case "$a" in
-        --filter=name~*) filter_re="\${a#--filter=name~}" ;;
-      esac
-    done
-    if [ -n "$filter_re" ]; then
-      ls "$S/instances" | grep -E "$filter_re" || true
-    else
-      ls "$S/instances"
-    fi
-    exit 0 ;;
-  "compute instances delete")
-    [ -e "$S/fail-delete-$4" ] && { echo "ERROR: could not delete $4" >&2; exit 1; }
-    [ -e "$S/sticky-$4" ] || rm -f "$S/instances/$4"
-    exit 0 ;;
-  "compute instances describe")
-    case "$*" in
-      *--format=json*)
-        name="$4"
-        lifetime="$(cat "$S/instances/$name" 2>/dev/null || true)"
-        secs="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--max-run-duration=\\([0-9]*\\)s$/\\1/p')"
-        action="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--instance-termination-action=\\(.*\\)$/\\1/p')"
-        auto_del="false"
-        case "$lifetime" in
-          *--boot-disk-auto-delete*) auto_del="true" ;;
-        esac
-        printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s}]}\n' \
-          "$name" "$secs" "$action" "$auto_del" ;;
-      *natIP*) echo "34.0.0.\${4##*-}" ;;
-      *) echo "10.128.0.\${4##*-}" ;;
-    esac
-    exit 0 ;;
-  "compute firewall-rules list")
-    filter_name=""
-    for a in "$@"; do
-      case "$a" in
-        --filter=name=*) filter_name="\${a#--filter=name=}" ;;
-      esac
-    done
-    if [ -n "$filter_name" ]; then
-      ls "$S/firewall" | grep -Fx "$filter_name" || true
-    else
-      ls "$S/firewall"
-    fi
-    exit 0 ;;
-  "compute firewall-rules create")
-    name="$4"; shift 4
-    printf 'rule' > "$S/firewall/$name"
-    exit 0 ;;
-  "compute firewall-rules delete")
-    [ -e "$S/fail-firewall-delete" ] && { echo "ERROR: could not delete firewall rule" >&2; exit 1; }
-    rm -f "$S/firewall/$4"
-    exit 0 ;;
-esac
-echo "gcloud stand-in: unscripted: $*" >&2
-exit 3
-`;
+const GCLOUD_STAND_IN = buildStrictGcloudMockScript();
 
 const TEST_CANDIDATE = Object.freeze({
   productCommitSha: 'a'.repeat(40),
@@ -229,15 +149,9 @@ function runProvisionGcp({args = [], env = {}, instances = [], firewall = {}, fl
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-q4-'));
   const bin = path.join(dir, 'bin');
   const state = path.join(dir, 'state');
-  for (const sub of [bin, state, path.join(state, 'instances'), path.join(state, 'firewall')]) {
-    fs.mkdirSync(sub, {recursive: true});
-  }
+  fs.mkdirSync(bin, {recursive: true});
+  seedGcloudState(state, {instances, firewall, flags});
   fs.writeFileSync(path.join(bin, 'gcloud'), GCLOUD_STAND_IN, {mode: 0o755});
-  for (const name of instances) fs.writeFileSync(path.join(state, 'instances', name), '');
-  for (const [name, rule] of Object.entries(firewall)) {
-    fs.writeFileSync(path.join(state, 'firewall', name), rule);
-  }
-  for (const flag of flags) fs.writeFileSync(path.join(state, flag), '');
   const key = path.join(dir, 'bench.pub');
   fs.writeFileSync(key, 'ssh-ed25519 AAAAC3Nza bench@controller\n');
   const spendEnv = args[0] === '--teardown' ? {} : buildSpendCustodyEnv(dir, env);
@@ -771,6 +685,19 @@ test('R5 teardown and project-scoped cleanup controls close all eight VMs or par
   for (const node of EIGHT_NODES) {
     assert.ok(arraySome(eightTorn.lines, (l) => l === `[gcp] deleted VM ${node}`), node);
   }
+
+  // Teardown WITHOUT CLUSTER_VM_COUNT exported still discovers and deletes all 8 VMs!
+  const eightTornDefaultCount = runProvisionGcp({
+    args: ['--teardown'],
+    instances: [...EIGHT_NODES, ...unrelatedVms],
+    firewall: {
+      'lagrange-bench-internal': 'rule',
+      'unrelated-project-firewall': 'keep',
+    },
+  });
+  assert.equal(eightTornDefaultCount.status, 0, eightTornDefaultCount.stderr);
+  assert.deepEqual(eightTornDefaultCount.instances, unrelatedVms);
+  assert.deepEqual(eightTornDefaultCount.firewall, ['unrelated-project-firewall']);
 
   // Partial creation cleanup: only VMs 1, 2, 4, 8 were created before failure
   const partialTorn = runProvisionGcp({

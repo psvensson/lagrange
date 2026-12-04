@@ -51,6 +51,9 @@ const PLACEMENT_IONICE_LAUNCH_PREFIX =
 const PLACEMENT_NICE_LAUNCH_PREFIX = `  setsid ${PLACEMENT_NICE_PREFIX} `;
 const PLACEMENT_SHELL_ELSE = 'else';
 const PLACEMENT_SHELL_FI = 'fi';
+const SSH_CONTROL_ISOLATION_ARGS = Object.freeze([
+  '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ControlPersist=no',
+]);
 
 export function run(command, args, options = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -224,6 +227,10 @@ export function placementLaneCapScriptLines(laneJobsCapEnv) {
     ...PLACEMENT_LANE_CAP_BODY,
     `if [ -n "$cap" ]; then export ${laneJobsCapEnv}="$cap"; fi`,
   ];
+}
+
+export function sshControlIsolationArgs() {
+  return SSH_CONTROL_ISOLATION_ARGS;
 }
 
 export function placementRunnerLaunchLines(runnerCommand) {

@@ -10,10 +10,7 @@
  * `gcp-vm-lifetime.js`, `docs/benchmarks/cloud/provision-gcp.sh`) without
  * creating a competing provisioner, scheduler, or cleanup daemon.
  */
-import {createHash, randomBytes} from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import process from 'node:process';
+import {createHash} from 'node:crypto';
 
 import {
   BENCHMARK_OPERATION_FAMILY,
@@ -22,13 +19,18 @@ import {
 } from './benchmark-workload-dispatch.js';
 import {COMPARISON_VIEW} from './comparative-system-budget.js';
 import {
+  commitCampaignSpendReservation,
+  listTrackedCampaignResources,
+  readCampaignSpendLedger,
+  reconcileCampaignSpendAllocation,
+  recordCampaignSpendResources,
+  verifyProjectScopedClusterCleanup,
+} from './gcp-spend-ledger-custody.js';
+import {
   gcpVmLifetimeGcloudArgs,
   gcpVmLifetimeInstanceArgs,
 } from './gcp-vm-lifetime.js';
 import {
-  arrayEvery,
-  arrayFilter,
-  arrayIncludes,
   arrayIsArray,
   arrayMap,
   dateParse,
@@ -45,7 +47,6 @@ import {
   getScenarioBConfiguration,
 } from './scenario-b-configuration-registry.js';
 
-const arrayReduce = Function.call.bind(Array.prototype.reduce);
 const mathCeil = Math.ceil;
 const mathMax = Math.max;
 const mathRound = Math.round;
@@ -54,7 +55,6 @@ const SEVEN_NODE_BUDGET_PREFLIGHT_SCHEMA =
   'lagrange-scenario-b-seven-node-budget-preflight/v1';
 const CAMPAIGN_SPEND_PREFLIGHT_SCHEMA =
   'lagrange-campaign-spend-preflight/v1';
-const SPEND_LEDGER_SCHEMA = 'lagrange-gcp-spend-ledger/v1';
 
 const VM_PROVISIONING_MODE = objectFreeze({
   SHARED_CAMPAIGN_CLUSTER: 'shared-campaign-cluster',
@@ -137,9 +137,6 @@ const SECONDS_PER_HOUR = 3600;
 const CENTS_MULTIPLIER = 100;
 const VM_HOUR_PRECISION = 10000;
 const CONTINGENCY_MULTIPLIER = 1.15;
-const LOCK_WAIT_STEP_MS = 10;
-const LOCK_WAIT_MAX_MS = 5000;
-const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
 
 const MACHINE_TYPE_SPECS = objectFreeze({
   'e2-standard-2': objectFreeze({vcpus: 2, memoryGib: 8}),
@@ -1163,170 +1160,6 @@ function evaluateCampaignSpendAdmission({
   });
 }
 
-function sleepSyncMs(ms) {
-  Atomics.wait(LOCK_SLEEP_ARRAY, 0, 0, ms);
-}
-
-function isProcessAlive(pid) {
-  if (!numberIsSafeInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code !== 'ESRCH';
-  }
-}
-
-function tryBreakStaleLock(lockPath) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-    if (numberIsSafeInteger(parsed?.pid) && !isProcessAlive(parsed.pid)) {
-      fs.unlinkSync(lockPath);
-      return true;
-    }
-  } catch {
-    // Lock file disappeared or is mid-write; retry normally.
-  }
-  return false;
-}
-
-function acquireExclusiveLock(lockPath) {
-  const deadline = Date.now() + LOCK_WAIT_MAX_MS;
-  while (true) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx');
-      fs.writeFileSync(fd, JSON.stringify({pid: process.pid, startedAt: new Date().toISOString()}));
-      fs.closeSync(fd);
-      return;
-    } catch (error) {
-      if (error?.code !== 'EEXIST' || Date.now() >= deadline) {
-        throw new Error(`could not acquire spend ledger lock ${lockPath}: ${error.message}`);
-      }
-      if (!tryBreakStaleLock(lockPath)) sleepSyncMs(LOCK_WAIT_STEP_MS);
-    }
-  }
-}
-
-function emptySpendLedger() {
-  return {schema: SPEND_LEDGER_SCHEMA, plans: {}, allocations: {}, approvals: {}, prefixes: {},
-    reservations: {}};
-}
-
-function readCampaignSpendLedger(ledgerPath) {
-  if (!nonEmptyString(ledgerPath) || !fs.existsSync(ledgerPath)) return emptySpendLedger();
-  const parsed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
-  if (!parsed || parsed.schema !== SPEND_LEDGER_SCHEMA) {
-    throw new Error(`corrupt or unknown spend ledger schema in ${ledgerPath}`);
-  }
-  parsed.plans = parsed.plans ?? {};
-  parsed.allocations = parsed.allocations ?? {};
-  parsed.approvals = parsed.approvals ?? {};
-  parsed.prefixes = parsed.prefixes ?? {};
-  parsed.reservations = parsed.reservations ?? {};
-  return parsed;
-}
-
-function writeSpendLedgerAtomic(ledgerPath, ledger) {
-  const tmpPath = path.join(path.dirname(ledgerPath),
-    `.spend-ledger.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
-  fs.writeFileSync(tmpPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmpPath, ledgerPath);
-}
-
-function withSpendLedgerLock(ledgerPath, fn) {
-  fs.mkdirSync(path.dirname(ledgerPath), {recursive: true});
-  const lockPath = `${ledgerPath}.lock`;
-  acquireExclusiveLock(lockPath);
-  try {
-    const ledger = readCampaignSpendLedger(ledgerPath);
-    const result = fn(ledger);
-    if (result?.persist) writeSpendLedgerAtomic(ledgerPath, ledger);
-    return result?.value;
-  } finally {
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      // Lock file already removed.
-    }
-  }
-}
-
-function checkLedgerBucket(scopeLabel, entry, approval, recomputedPlan) {
-  const {planDigest, manifestDigest} = recomputedPlan;
-  if (!entry) return null;
-  if (entry.activeReservationIds.length > 0) {
-    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.CONCURRENT_OR_DUPLICATE_RESERVATION,
-      `${scopeLabel} already has active un-reconciled reservation ` +
-        `(${entry.activeReservationIds.join(', ')})`, planDigest, manifestDigest);
-  }
-  if (entry.attemptsUsed + 1 > approval.approvedMaxAttempts) {
-    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_ATTEMPTS_EXHAUSTED,
-      `${scopeLabel} attempts exhausted (${entry.attemptsUsed}/${approval.approvedMaxAttempts})`,
-      planDigest, manifestDigest);
-  }
-  const nextVmHours = roundVmHours(
-    entry.reservedVmHours + recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours,
-  );
-  if (nextVmHours > approval.approvedMaxVmHours) {
-    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_VM_HOURS_EXHAUSTED,
-      `${scopeLabel} aggregate VM-hours (${nextVmHours}) exceed cap ${approval.approvedMaxVmHours}`,
-      planDigest, manifestDigest);
-  }
-  const attemptUsd = recomputedPlan.costEstimate.singleAttemptConservativeUpperBoundUsd;
-  const nextUsd = roundUsd(entry.reservedConservativeUsd + attemptUsd);
-  if (nextUsd > approval.approvedMaxUsd) {
-    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.APPROVAL_USD_EXHAUSTED,
-      `${scopeLabel} aggregate USD (${nextUsd}) exceed cap ${approval.approvedMaxUsd}`,
-      planDigest, manifestDigest);
-  }
-  return null;
-}
-
-function checkLedgerCapacityAndPrefix(ledger, {approvalKey, approval, recomputedPlan}) {
-  const {planDigest, manifestDigest, campaignAllocationId: allocationId} = recomputedPlan;
-  const clusterPrefix = recomputedPlan.topology.clusterPrefix;
-  const prefixEntry = ledger.prefixes[clusterPrefix];
-  if (prefixEntry && (prefixEntry.active === true ||
-      prefixEntry.campaignAllocationId !== allocationId)) {
-    return refuseSpend(SEVEN_NODE_BUDGET_REFUSAL.CLUSTER_PREFIX_IN_USE,
-      `Cluster prefix ${clusterPrefix} is active or owned by ${prefixEntry.campaignAllocationId}`,
-      planDigest, manifestDigest);
-  }
-  const scopes = [
-    [`Plan ${planDigest}`, ledger.plans[planDigest]],
-    [`Allocation ${allocationId}`, ledger.allocations[allocationId]],
-    [`Approval ${approvalKey}`, ledger.approvals[approvalKey]],
-  ];
-  for (const [label, bucket] of scopes) {
-    const refusal = checkLedgerBucket(label, bucket, approval, recomputedPlan);
-    if (refusal) return refusal;
-  }
-  return null;
-}
-
-function debitLedgerBucket(map, key, {recomputedPlan, approval, reservationId, vmHours, usd}) {
-  const entry = map[key] ?? {
-    key, planDigest: recomputedPlan.planDigest, manifestDigest: recomputedPlan.manifestDigest,
-    approvedMaxAttempts: approval.approvedMaxAttempts,
-    approvedMaxVmHours: approval.approvedMaxVmHours, approvedMaxUsd: approval.approvedMaxUsd,
-    attemptsUsed: 0, activeReservationIds: [], reservedVmHours: 0, reservedConservativeUsd: 0,
-  };
-  entry.attemptsUsed += 1;
-  entry.reservedVmHours = roundVmHours(entry.reservedVmHours + vmHours);
-  entry.reservedConservativeUsd = roundUsd(entry.reservedConservativeUsd + usd);
-  entry.activeReservationIds.push(reservationId);
-  map[key] = entry;
-  return entry;
-}
-
-function releaseLedgerBucket(map, key, reservationId) {
-  const entry = map?.[key];
-  if (!entry) return;
-  entry.activeReservationIds = arrayFilter(
-    entry.activeReservationIds, (id) => id !== reservationId,
-  );
-}
-
 function reserveCampaignSpendAllocation({
   ledgerPath, manifest, plan, approval, quota,
   runtimeContext = {}, invocationId = null, nowMs = Date.now(),
@@ -1340,124 +1173,14 @@ function reserveCampaignSpendAllocation({
     manifest, plan, approval, quota, runtimeContext, nowMs,
   });
   if (!decision.admitted) return decision;
-  const recomputedPlan = decision.recomputedPlan;
-  const approvalKey = nonEmptyString(approval.approvalId) ?
-    stringTrim(approval.approvalId) : recomputedPlan.planDigest;
-  return withSpendLedgerLock(ledgerPath, (ledger) => {
-    const refusal = checkLedgerCapacityAndPrefix(ledger, {approvalKey, approval, recomputedPlan});
-    if (refusal) return {persist: false, value: refusal};
-    const priorAttempts = mathMax(
-      ledger.plans[recomputedPlan.planDigest]?.attemptsUsed ?? 0,
-      ledger.allocations[recomputedPlan.campaignAllocationId]?.attemptsUsed ?? 0,
-      ledger.approvals[approvalKey]?.attemptsUsed ?? 0,
-    );
-    const attemptNumber = priorAttempts + 1;
-    const reservationId = invocationId ??
-      `${recomputedPlan.campaignAllocationId}#a${attemptNumber}-${randomBytes(4).toString('hex')}`;
-    const vmHours = recomputedPlan.vmHourAccounting.singleAttemptClusterVmHours;
-    const usd = recomputedPlan.costEstimate.singleAttemptConservativeUpperBoundUsd;
-    const debit = {recomputedPlan, approval, reservationId, vmHours, usd};
-    const planEntry = debitLedgerBucket(ledger.plans, recomputedPlan.planDigest, debit);
-    debitLedgerBucket(ledger.allocations, recomputedPlan.campaignAllocationId, debit);
-    debitLedgerBucket(ledger.approvals, approvalKey, debit);
-    const clusterPrefix = recomputedPlan.topology.clusterPrefix;
-    const nowIso = new Date(nowMs).toISOString();
-    ledger.prefixes[clusterPrefix] = {
-      clusterPrefix, campaignAllocationId: recomputedPlan.campaignAllocationId, approvalKey,
-      planDigest: recomputedPlan.planDigest, active: true,
-      lastReservationId: reservationId, updatedAt: nowIso,
-    };
-    const reservation = {
-      reservationId, approvalKey, attemptNumber, campaignId: recomputedPlan.campaignId,
-      campaignAllocationId: recomputedPlan.campaignAllocationId, clusterPrefix,
-      project: runtimeContext.project ?? recomputedPlan.project, account: runtimeContext.account,
-      zone: runtimeContext.zone ?? recomputedPlan.zone, planDigest: recomputedPlan.planDigest,
-      manifestDigest: recomputedPlan.manifestDigest, reservedVmHours: vmHours,
-      reservedConservativeUsd: usd, state: 'reserved', reservedAt: nowIso,
-      reconciledAt: null, cleanupVerified: false, note: null,
-    };
-    ledger.reservations[reservationId] = reservation;
-    return {
-      persist: true,
-      value: deepFreeze({
-        ...decision, reservation,
-        ledgerTotals: {
-          attemptsUsed: planEntry.attemptsUsed,
-          approvedMaxAttempts: approval.approvedMaxAttempts,
-          reservedVmHours: planEntry.reservedVmHours,
-          approvedMaxVmHours: approval.approvedMaxVmHours,
-          reservedConservativeUsd: planEntry.reservedConservativeUsd,
-          approvedMaxUsd: approval.approvedMaxUsd,
-        },
-      }),
-    };
-  });
-}
-
-function reconcileCampaignSpendAllocation({
-  ledgerPath, reservationId = null, clusterPrefix = null, outcome = 'torn-down',
-  actualElapsedSeconds = null, cleanupVerified = true, note = null, nowMs = Date.now(),
-}) {
-  if (!nonEmptyString(ledgerPath)) {
-    throw new Error('reconcileCampaignSpendAllocation requires ledgerPath');
-  }
-  return withSpendLedgerLock(ledgerPath, (ledger) => {
-    const resolvedId = reservationId ??
-      (nonEmptyString(clusterPrefix) ? ledger.prefixes[clusterPrefix]?.lastReservationId : null);
-    if (!resolvedId || !ledger.reservations[resolvedId]) {
-      return {
-        persist: false,
-        value: objectFreeze({reconciled: false, reservationId: resolvedId ?? null}),
-      };
-    }
-    const rec = ledger.reservations[resolvedId];
-    rec.state = outcome;
-    rec.reconciledAt = new Date(nowMs).toISOString();
-    rec.cleanupVerified = cleanupVerified === true;
-    rec.actualElapsedSeconds = numberIsFinite(actualElapsedSeconds) ? actualElapsedSeconds : null;
-    rec.note = note;
-    releaseLedgerBucket(ledger.plans, rec.planDigest, resolvedId);
-    releaseLedgerBucket(ledger.allocations, rec.campaignAllocationId, resolvedId);
-    releaseLedgerBucket(ledger.approvals, rec.approvalKey, resolvedId);
-    const prefixEntry = ledger.prefixes[rec.clusterPrefix];
-    if (prefixEntry && rec.cleanupVerified) {
-      prefixEntry.active = false;
-      prefixEntry.updatedAt = rec.reconciledAt;
-    }
-    return {persist: true, value: deepFreeze({reconciled: true, reservation: rec})};
-  });
-}
-
-function verifyProjectScopedClusterCleanup({
-  clusterPrefix = DEFAULT_CLUSTER_PREFIX,
-  vmCount = SEVEN_NODE_DATA_VM_COUNT + DEDICATED_LOAD_GENERATOR_VM_COUNT,
-  instancesBefore = [], instancesAfter = [], disksAfter = [],
-  firewallRulesBefore = [], firewallRulesAfter = [],
-}) {
-  const campaignVmSet = new Set(
-    arrayMap(Array.from({length: vmCount}, (_unused, idx) => idx + 1), (n) => `${clusterPrefix}-${n}`),
-  );
-  const campaignFirewallRule = `${clusterPrefix}-internal`;
-  const isCampaignDisk = (diskName) => arrayReduce([...campaignVmSet],
-    (acc, vmName) => acc || diskName === vmName || stringStartsWith(diskName, `${vmName}-`), false);
-  const remainingVms = arrayFilter(instancesAfter, (name) => campaignVmSet.has(name));
-  const remainingDisks = arrayFilter(disksAfter, isCampaignDisk);
-  const remainingFirewallRules = arrayFilter(firewallRulesAfter, (n) => n === campaignFirewallRule);
-  const unrelatedVmsBefore = arrayFilter(instancesBefore, (name) => !campaignVmSet.has(name));
-  const unrelatedFwBefore = arrayFilter(firewallRulesBefore, (n) => n !== campaignFirewallRule);
-  const unrelatedResourcesPreserved =
-    arrayEvery(unrelatedVmsBefore, (name) => arrayIncludes(instancesAfter, name)) &&
-    arrayEvery(unrelatedFwBefore, (name) => arrayIncludes(firewallRulesAfter, name));
-  const remainingCampaignResources = [
-    ...arrayMap(remainingVms, (name) => `vm:${name}`),
-    ...arrayMap(remainingDisks, (name) => `disk:${name}`),
-    ...arrayMap(remainingFirewallRules, (name) => `firewall:${name}`),
-  ];
-  return objectFreeze({
-    complete: remainingCampaignResources.length === 0 && unrelatedResourcesPreserved,
-    mayStillBeBilled: remainingCampaignResources.length > 0,
-    unrelatedResourcesPreserved,
-    remainingCampaignResources: objectFreeze(remainingCampaignResources),
+  return commitCampaignSpendReservation({
+    ledgerPath,
+    decision,
+    approval,
+    runtimeContext,
+    invocationId,
+    nowMs,
+    refusalCodes: SEVEN_NODE_BUDGET_REFUSAL,
   });
 }
 
@@ -1471,8 +1194,10 @@ export {
   canonicalJson,
   evaluateCampaignSpendAdmission,
   evaluateCampaignSpendAdmission as evaluateSevenNodeCampaignSpendAdmission,
+  listTrackedCampaignResources,
   readCampaignSpendLedger,
   reconcileCampaignSpendAllocation,
+  recordCampaignSpendResources,
   reserveCampaignSpendAllocation,
   verifyProjectScopedClusterCleanup,
 };

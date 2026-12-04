@@ -22,7 +22,8 @@ import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE
   relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
   from './placement-execution-report-relay.js';
 import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
-  placementNicePrefix, placementRunnerLaunchLines, remoteLaneJobsCap, run} from './process.js';
+  placementNicePrefix, placementRunnerLaunchLines, remoteLaneJobsCap, run,
+  sshControlIsolationArgs} from './process.js';
 import {loadState, saveState} from './state.js';
 
 const OS = Object.freeze({LINUX: 'linux', MACOS: 'macos', WINDOWS: 'windows', UNKNOWN: 'unknown'});
@@ -75,15 +76,16 @@ function normalizeArch(value) {
 }
 
 async function probePosix(sshTarget) {
-  const os = await capture(SSH, [SSH_OPTION, SSH_BATCH_MODE, sshTarget, UNAME, UNAME_OS]);
-  const arch = await capture(SSH, [SSH_OPTION, SSH_BATCH_MODE, sshTarget, UNAME, UNAME_ARCH]);
+  const baseArgs = [SSH_OPTION, SSH_BATCH_MODE, ...sshControlIsolationArgs(), sshTarget];
+  const os = await capture(SSH, [...baseArgs, UNAME, UNAME_OS]);
+  const arch = await capture(SSH, [...baseArgs, UNAME, UNAME_ARCH]);
   return {os: normalizeOs(os), arch: normalizeArch(arch)};
 }
 
 async function probeWindows(sshTarget) {
   const script = POWERSHELL.SCRIPT.join(POWERSHELL.STATEMENT_SEPARATOR);
   const output = await capture(SSH, [
-    SSH_OPTION, SSH_BATCH_MODE, sshTarget,
+    SSH_OPTION, SSH_BATCH_MODE, ...sshControlIsolationArgs(), sshTarget,
     POWERSHELL.COMMAND, POWERSHELL.NO_PROFILE, POWERSHELL.NON_INTERACTIVE, POWERSHELL.RUN, script,
   ]);
   const lines = output.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
@@ -325,11 +327,9 @@ export {LAB_HOLD};
 
 // Bounded: an address that answers nothing must not hold discovery for two
 // minutes (verifier round 1 measured 130 s against a blackholed address).
-const SSH_BOUNDED_OPTIONS = Object.freeze([
-  SSH_OPTION, 'ConnectTimeout=5',
-  SSH_OPTION, 'ServerAliveInterval=5',
-  SSH_OPTION, 'ServerAliveCountMax=2',
-]);
+const SSH_BOUNDED_OPTIONS = Object.freeze([SSH_OPTION, 'ConnectTimeout=5',
+  SSH_OPTION, 'ServerAliveInterval=5', SSH_OPTION, 'ServerAliveCountMax=2',
+  ...sshControlIsolationArgs()]);
 const SSH_OPTION_PREFIX = '-';
 const ERROR_TEXT_CAPABILITY = Object.freeze({
   BAD_TARGET: 'refusing an ssh target that begins with "-": ',
@@ -1253,7 +1253,7 @@ let childListCount = 0;
 // Keepalive for a long run: a dead connection is noticed within a minute.
 const SSH_RUN_OPTIONS = Object.freeze([
   SSH_OPTION, 'ConnectTimeout=5', SSH_OPTION, 'ServerAliveInterval=15',
-  SSH_OPTION, 'ServerAliveCountMax=4',
+  SSH_OPTION, 'ServerAliveCountMax=4', ...sshControlIsolationArgs(),
 ]);
 const TEXT_UTF8 = 'utf8';
 const PLACEMENT_SHELL_COMMAND = '-c';

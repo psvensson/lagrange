@@ -34,7 +34,12 @@ import {
 } from '../comparative-benchmark-campaign-manifest.js';
 import {
   DEFAULT_US_CENTRAL1_PRICE_TABLE,
+  readCampaignSpendLedger,
 } from '../scenario-b-seven-node-budget-preflight.js';
+import {
+  buildStrictGcloudMockScript,
+  seedGcloudState,
+} from './gcp-gcloud-mock-fixture.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const SCRIPT = path.join(ROOT, 'docs/benchmarks/cloud/provision-gcp.sh');
@@ -55,91 +60,11 @@ const LIFETIME_NOT_SET = 'Error: VM_MAX_RUN_DURATION_SECONDS is not set';
 const LIFETIME_MALFORMED = 'Error: VM_MAX_RUN_DURATION_SECONDS must be a positive whole ' +
   'number of seconds';
 
-const GCLOUD = `#!/bin/sh
-S="$GCLOUD_STATE"
-echo "gcloud $*" >> "$S/log"
-case "$1 $2 $3" in
-  "config get-value account")
-    [ -e "$S/no-account" ] || echo "bench-operator@example.iam.gserviceaccount.com"
-    exit 0 ;;
-  "config get-value project")
-    echo "probed-project"; exit 0 ;;
-  "compute images describe-from-family")
-    echo "lagrange-distributed-harness-v1"; exit 0 ;;
-  "compute instances create")
-    shift 3
-    printf '%s\\0' "$@" > "$S/create-argv"
-    lifetime=""
-    for a in "$@"; do
-      case "$a" in
-        --max-run-duration=*|--termination-time=*|--instance-termination-action=*|--*boot-disk-auto-delete)
-          lifetime="$lifetime $a" ;;
-      esac
-    done
-    for a in "$@"; do
-      case "$a" in
-        --metadata-from-file=startup-script=*) cp "\${a#--metadata-from-file=startup-script=}" "$S/startup-script" ;;
-        --*) ;;
-        *) printf '%s' "$lifetime" > "$S/instances/$a" ;;
-      esac
-    done
-    exit 0 ;;
-  "compute instances list")
-    [ -e "$S/fail-list" ] && { echo "ERROR: (gcloud.compute.instances.list) unavailable" >&2; exit 1; }
-    ls "$S/instances"; exit 0 ;;
-  "compute instances delete")
-    [ -e "$S/fail-delete-$4" ] && { echo "ERROR: could not delete $4" >&2; exit 1; }
-    [ -e "$S/sticky-$4" ] || rm -f "$S/instances/$4"
-    exit 0 ;;
-  "compute instances describe")
-    case "$*" in
-      *--format=json*)
-        name="$4"
-        lifetime="$(cat "$S/instances/$name" 2>/dev/null || true)"
-        secs="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--max-run-duration=\\([0-9]*\\)s$/\\1/p')"
-        action="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--instance-termination-action=\\(.*\\)$/\\1/p')"
-        auto_del="false"
-        case "$lifetime" in
-          *--boot-disk-auto-delete*) auto_del="true" ;;
-        esac
-        printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s}]}\n' \
-          "$name" "$secs" "$action" "$auto_del" ;;
-      *natIP*) [ -e "$S/no-external-$4" ] || echo "34.0.0.\${4##*-}" ;;
-      *) echo "10.128.0.\${4##*-}" ;;
-    esac
-    exit 0 ;;
-  "compute firewall-rules list")
-    [ -e "$S/fail-firewall-list" ] && { echo "ERROR: firewall list unavailable" >&2; exit 1; }
-    ls "$S/firewall"; exit 0 ;;
-  "compute firewall-rules create")
-    name="$4"; shift 4; net=""; src=""; dst=""; allow=""
-    for a in "$@"; do
-      case "$a" in
-        --network=*) net="\${a#--network=}" ;;
-        --source-tags=*) src="\${a#--source-tags=}" ;;
-        --target-tags=*) dst="\${a#--target-tags=}" ;;
-        --allow=*) allow="\${a#--allow=}" ;;
-      esac
-    done
-    printf '%s;%s;%s;%s' "$net" "$src" "$dst" "$allow" > "$S/firewall/$name"; exit 0 ;;
-  "compute firewall-rules delete")
-    [ -e "$S/fail-firewall-delete" ] && { echo "ERROR: could not delete firewall rule" >&2; exit 1; }
-    rm -f "$S/firewall/$4"; exit 0 ;;
-esac
-echo "gcloud stand-in: unscripted: $*" >&2
-exit 3
-`;
+const GCLOUD = buildStrictGcloudMockScript();
 
-function seedStandInState(dir, state, {instances, firewall, flags}) {
-  for (const sub of [state, path.join(state, 'instances'), path.join(state, 'firewall'),
-    path.join(dir, '.ssh')]) {
-    fs.mkdirSync(sub, {recursive: true});
-  }
-  for (const name of instances) fs.writeFileSync(path.join(state, 'instances', name), '');
-  for (const [name, rule] of Object.entries(firewall)) {
-    fs.writeFileSync(path.join(state, 'firewall', name), rule);
-  }
-  for (const flag of flags) fs.writeFileSync(path.join(state, flag), '');
+function seedStandInState(dir, state, {instances, disks = [], firewall, flags}) {
+  seedGcloudState(state, {instances, disks, firewall, flags});
+  fs.mkdirSync(path.join(dir, '.ssh'), {recursive: true});
   // Something for a key search to find (CP-12): the script must never use these.
   for (const name of ['id_ecdsa.pub', 'id_rsa.pub', 'google_compute_engine.pub']) {
     fs.writeFileSync(path.join(dir, '.ssh', name), `ssh-rsa PLANTED-${name} found@home\n`);
@@ -161,18 +86,31 @@ function parseFixtureLifetimeSeconds(raw) {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 25200;
 }
 
+function targetForVmCount(vmCount) {
+  if (vmCount < 4) return 'pg-single-primary';
+  if (vmCount < 6) return 'lagrange';
+  return vmCount >= 8 ? 'lagrange-7node-rf3' : 'lagrange-5node-rf3';
+}
+
+const DEFAULT_SPEND_FIXTURE_ENV = Object.freeze({
+  PROJECT_ID: 'bench-project',
+  ZONE: 'us-central1-a',
+  MACHINE_TYPE: 'e2-standard-4',
+  BOOT_DISK_SIZE: '50GB',
+  BOOT_DISK_TYPE: 'pd-ssd',
+  CLUSTER_PREFIX: 'lagrange-bench',
+  CLUSTER_VM_COUNT: '6',
+  VM_MAX_RUN_DURATION_SECONDS: LIFETIME_SECONDS,
+});
+
 function writeSpendCustodyFixtures(dir, envOverrides = {}) {
-  const project = envOverrides.PROJECT_ID ?? 'bench-project';
-  const zone = envOverrides.ZONE ?? 'us-central1-a';
-  const region = stringReplace(zone, /-[^-]+$/u, '');
-  const machineType = envOverrides.MACHINE_TYPE ?? 'e2-standard-4';
-  const bootDiskSize = envOverrides.BOOT_DISK_SIZE ?? '50GB';
-  const bootDiskType = envOverrides.BOOT_DISK_TYPE ?? 'pd-ssd';
-  const clusterPrefix = envOverrides.CLUSTER_PREFIX ?? 'lagrange-bench';
-  const vmCount = Number(envOverrides.CLUSTER_VM_COUNT ?? 6);
-  const lifetimeSeconds = parseFixtureLifetimeSeconds(
-    envOverrides.VM_MAX_RUN_DURATION_SECONDS ?? LIFETIME_SECONDS,
-  );
+  const cfg = {...DEFAULT_SPEND_FIXTURE_ENV};
+  for (const [key, value] of Object.entries(envOverrides)) {
+    if (value !== undefined) cfg[key] = value;
+  }
+  const region = stringReplace(cfg.ZONE, /-[^-]+$/u, '');
+  const vmCount = Number(cfg.CLUSTER_VM_COUNT);
+  const lifetimeSeconds = parseFixtureLifetimeSeconds(cfg.VM_MAX_RUN_DURATION_SECONDS);
   const candidate = {
     productCommitSha: 'a'.repeat(40),
     harnessCommitSha: 'b'.repeat(40),
@@ -181,37 +119,42 @@ function writeSpendCustodyFixtures(dir, envOverrides = {}) {
   const manifest = buildComparativeCampaignManifest({
     campaignId: 'provision-gcp-script-test',
     profile: COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
-    targets: ['lagrange-5node-rf3'],
+    targets: [targetForVmCount(vmCount)],
   });
   const plan = buildCampaignSpendPreflight({
     manifest,
-    project,
-    zone,
-    machineType,
-    bootDiskSize,
-    bootDiskType,
-    clusterPrefix,
-    campaignAllocationId: `${manifest.campaignId}:${clusterPrefix}`,
+    project: cfg.PROJECT_ID,
+    zone: cfg.ZONE,
+    machineType: cfg.MACHINE_TYPE,
+    bootDiskSize: cfg.BOOT_DISK_SIZE,
+    bootDiskType: cfg.BOOT_DISK_TYPE,
+    clusterPrefix: cfg.CLUSTER_PREFIX,
+    campaignAllocationId: `${manifest.campaignId}:${cfg.CLUSTER_PREFIX}`,
     candidate,
-    priceTable: {...DEFAULT_US_CENTRAL1_PRICE_TABLE, region, zone, machineType},
-    dataNodeVmCount: Math.max(5, vmCount - 1),
+    priceTable: {
+      ...DEFAULT_US_CENTRAL1_PRICE_TABLE,
+      region,
+      zone: cfg.ZONE,
+      machineType: cfg.MACHINE_TYPE,
+    },
+    dataNodeVmCount: vmCount - 1,
     dedicatedLoadGeneratorVmCount: 1,
     vmMaxRunDurationSeconds: lifetimeSeconds,
   });
   const approval = {
-    approvalId: `appr-${clusterPrefix}`,
+    approvalId: `appr-${cfg.CLUSTER_PREFIX}`,
     approved: true,
     approvedBy: 'operator:test',
     approvedAt: '2026-11-30T00:00:00Z',
     expiresAt: '2030-01-01T00:00:00Z',
     approvedPlanDigest: plan.planDigest,
     manifestDigest: manifest.manifestDigest,
-    project,
+    project: cfg.PROJECT_ID,
     account: 'bench-operator@example.iam.gserviceaccount.com',
-    zone,
+    zone: cfg.ZONE,
     stageId: plan.stageId,
     campaignAllocationId: plan.campaignAllocationId,
-    clusterPrefix,
+    clusterPrefix: cfg.CLUSTER_PREFIX,
     candidate,
     approvedMaxUsd: plan.costEstimate.conservativeUpperBoundTotalUsd + 5,
     approvedMaxVmHours: plan.vmHourAccounting.totalClusterVmHours + 10,
@@ -220,22 +163,80 @@ function writeSpendCustodyFixtures(dir, envOverrides = {}) {
     allowAutomaticBillableRetries: false,
   };
   const quota = {availableCpus: 128, availableInstances: 32, availableSsdGb: 4096};
-  const approvalFile = path.join(dir, 'approval.json');
-  const planFile = path.join(dir, 'plan.json');
-  const manifestFile = path.join(dir, 'manifest.json');
-  const quotaFile = path.join(dir, 'quota.json');
-  const ledgerFile = path.join(dir, 'spend-ledger.json');
-  fs.writeFileSync(approvalFile, JSON.stringify(approval));
-  fs.writeFileSync(planFile, JSON.stringify(plan));
-  fs.writeFileSync(manifestFile, JSON.stringify(manifest));
-  fs.writeFileSync(quotaFile, JSON.stringify(quota));
-  return {
-    GCP_SPEND_APPROVAL_FILE: approvalFile,
-    GCP_SPEND_PLAN_FILE: planFile,
-    GCP_SPEND_MANIFEST_FILE: manifestFile,
-    GCP_SPEND_QUOTA_FILE: quotaFile,
-    GCP_SPEND_LEDGER_FILE: ledgerFile,
+  const files = {
+    GCP_SPEND_APPROVAL_FILE: path.join(dir, 'approval.json'),
+    GCP_SPEND_PLAN_FILE: path.join(dir, 'plan.json'),
+    GCP_SPEND_MANIFEST_FILE: path.join(dir, 'manifest.json'),
+    GCP_SPEND_QUOTA_FILE: path.join(dir, 'quota.json'),
+    GCP_SPEND_LEDGER_FILE: path.join(dir, 'spend-ledger.json'),
   };
+  fs.writeFileSync(files.GCP_SPEND_APPROVAL_FILE, JSON.stringify(approval));
+  fs.writeFileSync(files.GCP_SPEND_PLAN_FILE, JSON.stringify(plan));
+  fs.writeFileSync(files.GCP_SPEND_MANIFEST_FILE, JSON.stringify(manifest));
+  fs.writeFileSync(files.GCP_SPEND_QUOTA_FILE, JSON.stringify(quota));
+  return files;
+}
+
+function readOptionalFile(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+}
+
+function prepareScriptWorkdir({dir, sharedDir, instances, disks, firewall, flags}) {
+  const bin = path.join(dir, 'bin');
+  const state = path.join(dir, 'state');
+  fs.mkdirSync(bin, {recursive: true});
+  fs.writeFileSync(path.join(bin, 'gcloud'), GCLOUD, {mode: 0o755});
+  const nodeArgv = path.join(dir, 'node-argv.json');
+  fs.writeFileSync(path.join(bin, 'node'), nodeStandIn(nodeArgv), {mode: 0o755});
+  if (!sharedDir) {
+    seedStandInState(dir, state, {instances, disks, firewall, flags});
+  } else {
+    for (const flag of flags) fs.writeFileSync(path.join(state, flag), '');
+  }
+  const key = path.join(dir, 'bench.pub');
+  if (!fs.existsSync(key)) fs.writeFileSync(key, 'ssh-ed25519 AAAAC3Nza bench@controller\n');
+  return {bin, state, nodeArgv, key};
+}
+
+function collectScriptResult({status, dir, state, logFile, out, ledgerFile, nodeArgv, key}) {
+  const present = fs.readdirSync(path.join(state, 'instances')).sort();
+  const presentDisks = fs.readdirSync(path.join(state, 'disks')).sort();
+  const lines = arrayFilter(stringSplit(readOptionalFile(logFile), '\n'), Boolean);
+  return {
+    status,
+    lines,
+    stderr: readOptionalFile(out),
+    dir,
+    state,
+    ledgerFile,
+    calls: arrayFilter(lines, (line) => /^gcloud /u.test(line)),
+    createArgv: arrayFilter(stringSplit(readOptionalFile(path.join(state, 'create-argv')), '\0'), Boolean),
+    instances: present,
+    disks: presentDisks,
+    lifetimes: arrayMap(present, (name) =>
+      arrayFilter(stringSplit(readOptionalFile(path.join(state, 'instances', name)), ' '), Boolean)),
+    firewall: fs.readdirSync(path.join(state, 'firewall')).sort(),
+    unquotedFilters: arrayFilter(stringSplit(readOptionalFile(path.join(state, 'unquoted-filters')), '\n'),
+      Boolean),
+    startup: readOptionalFile(path.join(state, 'startup-script')),
+    nodeArgv: fs.existsSync(nodeArgv) ? JSON.parse(readOptionalFile(nodeArgv)) : null,
+    key,
+  };
+}
+
+const DEFAULT_RUN_OPTIONS = Object.freeze({
+  args: Object.freeze([]),
+  env: Object.freeze({}),
+  instances: Object.freeze([]),
+  disks: Object.freeze([]),
+  firewall: Object.freeze({}),
+  flags: Object.freeze([]),
+  sharedDir: null,
+});
+
+function resolveSpendEnv(args, dir, env) {
+  if (args[0] === '--teardown' || args[0] === '--place') return {};
+  return writeSpendCustodyFixtures(dir, env);
 }
 
 /**
@@ -243,37 +244,29 @@ function writeSpendCustodyFixtures(dir, envOverrides = {}) {
  * instances present, firewall rules (name -> rule text) and flag files. Each
  * instance file holds the lifetime arguments its creation call carried.
  */
-function runScript({args = [], env = {}, instances = [], firewall = {}, flags = []} = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-'));
-  const bin = path.join(dir, 'bin');
-  const state = path.join(dir, 'state');
-  fs.mkdirSync(bin, {recursive: true});
-  fs.writeFileSync(path.join(bin, 'gcloud'), GCLOUD, {mode: 0o755});
-  const nodeArgv = path.join(dir, 'node-argv.json');
-  fs.writeFileSync(path.join(bin, 'node'), nodeStandIn(nodeArgv), {mode: 0o755});
-  seedStandInState(dir, state, {instances, firewall, flags});
-  const key = path.join(dir, 'bench.pub');
-  fs.writeFileSync(key, 'ssh-ed25519 AAAAC3Nza bench@controller\n');
-  const spendEnv = args[0] === '--teardown' || args[0] === '--place' ?
-    {} : writeSpendCustodyFixtures(dir, env);
+function runScript(options = {}) {
+  const {args, env, instances, disks, firewall, flags, sharedDir} = {
+    ...DEFAULT_RUN_OPTIONS,
+    ...options,
+  };
+  const dir = sharedDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-'));
+  const {bin, state, nodeArgv, key} = prepareScriptWorkdir({
+    dir, sharedDir, instances, disks, firewall, flags,
+  });
+  const spendEnv = resolveSpendEnv(args, dir, env);
+  const logFile = path.join(state, 'log');
   const out = path.join(dir, 'out');
-  const result = spawnSync(BASH, ['-c', `"$0" "$@" >> ${JSON.stringify(path.join(state, 'log'))} ` +
+  fs.writeFileSync(logFile, '');
+  fs.writeFileSync(out, '');
+  const result = spawnSync(BASH, ['-c', `"$0" "$@" >> ${JSON.stringify(logFile)} ` +
     `2>> ${JSON.stringify(out)}`, SCRIPT, ...args], {encoding: 'utf8',
     env: {PATH: `${bin}:${process.env.PATH}`, HOME: dir, GCLOUD_STATE: state, USER: 'probed-user',
       PROJECT_ID: 'bench-project', SSH_USER: 'bench', SSH_PUBLIC_KEY_FILE: key,
       VM_MAX_RUN_DURATION_SECONDS: LIFETIME_SECONDS, ...spendEnv, ...env}});
-  const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
-  const present = fs.readdirSync(path.join(state, 'instances')).sort();
-  const lines = arrayFilter(stringSplit(read(path.join(state, 'log')), '\n'), Boolean);
-  return {status: result.status, lines, stderr: read(out),
-    calls: arrayFilter(lines, (line) => /^gcloud /u.test(line)),
-    createArgv: arrayFilter(stringSplit(read(path.join(state, 'create-argv')), '\0'), Boolean),
-    instances: present,
-    lifetimes: arrayMap(present, (name) =>
-      arrayFilter(stringSplit(read(path.join(state, 'instances', name)), ' '), Boolean)),
-    firewall: fs.readdirSync(path.join(state, 'firewall')),
-    startup: read(path.join(state, 'startup-script')),
-    nodeArgv: fs.existsSync(nodeArgv) ? JSON.parse(read(nodeArgv)) : null, key};
+  const ledgerFile = env.GCP_SPEND_LEDGER_FILE ?? spendEnv.GCP_SPEND_LEDGER_FILE ?? null;
+  return collectScriptResult({
+    status: result.status, dir, state, logFile, out, ledgerFile, nodeArgv, key,
+  });
 }
 
 function called(run, pattern) {
@@ -525,4 +518,217 @@ test('--place: every value the create step printed is required (usage, exit 2, n
     '--vm-boot-disk-type', 'pd-ssd', '--vm-firewall-allow', 'tcp:1-65535,udp:1-65535,icmp',
     '--client-checkout', '/srv/c']);
   assert.deepEqual(run.calls, []);
+});
+
+test('strict gcloud mock reproduces unquoted filter bug and rejects unquoted alternation', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gcloud-strict-filter-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const bin = path.join(dir, 'bin');
+  const state = path.join(dir, 'state');
+  fs.mkdirSync(bin, {recursive: true});
+  const gcloudBin = path.join(bin, 'gcloud');
+  fs.writeFileSync(gcloudBin, GCLOUD, {mode: 0o755});
+  seedGcloudState(state, {
+    instances: ['lagrange-bench-1', 'lagrange-bench-4', 'other-prefix-1'],
+  });
+  const unquoted = spawnSync(gcloudBin, [
+    'compute', 'instances', 'list',
+    '--filter=name~^lagrange-bench-(1|2|3|4)$',
+    '--format=value(name)',
+  ], {encoding: 'utf8', env: {...process.env, GCLOUD_STATE: state}});
+  assert.equal(unquoted.status, 0);
+  assert.equal(stringTrim(unquoted.stdout), '', 'unquoted alternation must return empty like real gcloud');
+  assert.ok(fs.existsSync(path.join(state, 'unquoted-filters')));
+
+  const quoted = spawnSync(gcloudBin, [
+    'compute', 'instances', 'list',
+    '--filter=name~"^lagrange-bench-[0-9]+$"',
+    '--format=value(name)',
+  ], {encoding: 'utf8', env: {...process.env, GCLOUD_STATE: state}});
+  assert.equal(quoted.status, 0);
+  assert.deepEqual(
+    arrayFilter(stringSplit(quoted.stdout, '\n'), Boolean).sort(),
+    ['lagrange-bench-1', 'lagrange-bench-4'],
+  );
+});
+
+test('custody & teardown across all supported VM counts (2, 4, 6, 8, 16) with ledger tracking and repeated idempotent teardown', () => {
+  const unrelatedVms = ['lagrange-bench-other-1', 'lagrange-ci-runner', 'other-prefix-1'];
+  const unrelatedDisks = ['lagrange-bench-other-1', 'lagrange-ci-runner', 'other-prefix-1'];
+  const unrelatedFw = {
+    'lagrange-ci-runner-internal': 'keep',
+    'other-prefix-internal': 'keep',
+  };
+  for (const vmCount of [2, 4, 6, 8, 16]) {
+    const expectedVms = arrayMap(
+      Array.from({length: vmCount}, (_u, i) => i + 1),
+      (n) => `lagrange-bench-${n}`,
+    ).sort();
+    const createdRun = runScript({
+      env: {CLUSTER_VM_COUNT: String(vmCount)},
+      instances: unrelatedVms,
+      disks: unrelatedDisks,
+      firewall: unrelatedFw,
+    });
+    assert.equal(createdRun.status, 0, `create vmCount=${vmCount}: ${createdRun.stderr}`);
+    assert.deepEqual(createdRun.unquotedFilters, [], `unquoted filters on create vmCount=${vmCount}`);
+    assert.deepEqual(createdRun.instances, [...expectedVms, ...unrelatedVms].sort());
+    assert.deepEqual(createdRun.disks, [...expectedVms, ...unrelatedDisks].sort());
+
+    const ledgerAfterCreate = readCampaignSpendLedger(createdRun.ledgerFile);
+    const resId = ledgerAfterCreate.prefixes['lagrange-bench'].lastReservationId;
+    const res = ledgerAfterCreate.reservations[resId];
+    assert.deepEqual(res.resources.instances, expectedVms);
+    assert.deepEqual(res.resources.observedInstances, expectedVms);
+    assert.deepEqual(res.resources.disks, expectedVms);
+    assert.deepEqual(res.resources.observedDisks, expectedVms);
+    assert.equal(res.resources.observedFirewallRule, 'lagrange-bench-internal');
+
+    // Teardown WITHOUT CLUSTER_VM_COUNT exported must still discover and clean ALL VMs!
+    const torn = runScript({
+      args: ['--teardown'],
+      sharedDir: createdRun.dir,
+      env: {GCP_SPEND_LEDGER_FILE: createdRun.ledgerFile},
+    });
+    assert.equal(torn.status, 0, `teardown vmCount=${vmCount}: ${torn.stderr}`);
+    assert.deepEqual(torn.unquotedFilters, [], `unquoted filters on teardown vmCount=${vmCount}`);
+    assert.deepEqual(torn.instances, unrelatedVms);
+    assert.deepEqual(torn.disks, unrelatedDisks);
+    assert.deepEqual(torn.firewall, Object.keys(unrelatedFw).sort());
+    assert.ok(called(torn, /^gcloud compute instances describe /u).length >= vmCount);
+    assert.ok(called(torn, /^gcloud compute disks describe /u).length >= vmCount);
+    assert.ok(called(torn, /^gcloud compute firewall-rules describe /u).length >= 1);
+
+    const ledgerAfterTeardown = readCampaignSpendLedger(createdRun.ledgerFile);
+    assert.equal(ledgerAfterTeardown.reservations[resId].state, 'torn-down');
+    assert.equal(ledgerAfterTeardown.reservations[resId].cleanupVerified, true);
+    assert.equal(typeof ledgerAfterTeardown.reservations[resId].actualElapsedSeconds, 'number');
+    assert.equal(ledgerAfterTeardown.prefixes['lagrange-bench'].active, false);
+    assert.deepEqual(ledgerAfterTeardown.plans[res.planDigest].activeReservationIds, []);
+    assert.deepEqual(
+      ledgerAfterTeardown.allocations[res.campaignAllocationId].activeReservationIds, [],
+    );
+    assert.deepEqual(ledgerAfterTeardown.approvals[res.approvalKey].activeReservationIds, []);
+
+    // Repeated idempotent teardown makes zero delete calls and still verifies absence via describe.
+    const repeat = runScript({
+      args: ['--teardown'],
+      sharedDir: createdRun.dir,
+      env: {GCP_SPEND_LEDGER_FILE: createdRun.ledgerFile},
+    });
+    assert.equal(repeat.status, 0, `repeat teardown vmCount=${vmCount}: ${repeat.stderr}`);
+    assert.deepEqual(called(repeat, / delete /u), []);
+    assert.deepEqual(repeat.instances, unrelatedVms);
+    assert.deepEqual(repeat.disks, unrelatedDisks);
+  }
+});
+
+test('teardown cleans orphaned persistent disks and fails closed on sticky disk, sticky firewall, or describe/list API errors keeping ledger active', () => {
+  const unrelated = ['lagrange-ci-runner', 'other-prefix-1', 'lagrange-bench-other-1'];
+
+  // 1. Orphaned disk (not auto-deleted with VM) is discovered and deleted cleanly.
+  const orphanCreate = runScript({
+    env: {CLUSTER_VM_COUNT: '4'},
+    instances: unrelated,
+    disks: unrelated,
+  });
+  assert.equal(orphanCreate.status, 0, orphanCreate.stderr);
+  const orphanTorn = runScript({
+    args: ['--teardown'],
+    sharedDir: orphanCreate.dir,
+    env: {GCP_SPEND_LEDGER_FILE: orphanCreate.ledgerFile},
+    flags: ['orphan-disk-lagrange-bench-3'],
+  });
+  assert.equal(orphanTorn.status, 0, orphanTorn.stderr);
+  assert.ok(arraySome(orphanTorn.lines, (l) => l === '[gcp] deleted disk lagrange-bench-3'));
+  assert.deepEqual(orphanTorn.instances, unrelated.sort());
+  assert.deepEqual(orphanTorn.disks, unrelated.sort());
+
+  // 2. Sticky disk, sticky firewall, and describe/list API errors MUST fail closed and keep ledger active.
+  const failCases = [
+    {
+      label: 'sticky-disk',
+      flags: ['orphan-disk-lagrange-bench-2', 'sticky-disk-lagrange-bench-2'],
+      expectedStderr: /disk lagrange-bench-2 \(still present\)/u,
+    },
+    {
+      label: 'sticky-firewall',
+      flags: ['sticky-firewall'],
+      expectedStderr: /firewall rule lagrange-bench-internal \(still present\)/u,
+    },
+    {
+      label: 'describe-instance-api-error',
+      flags: ['fail-describe-instance-lagrange-bench-2'],
+      expectedStderr: /VM lagrange-bench-2 \(could not confirm absent via describe\)/u,
+    },
+    {
+      label: 'describe-disk-api-error',
+      flags: ['fail-describe-disk-lagrange-bench-2'],
+      expectedStderr: /disk lagrange-bench-2 \(could not confirm absent via describe\)/u,
+    },
+    {
+      label: 'describe-firewall-api-error',
+      flags: ['fail-describe-firewall'],
+      expectedStderr: /firewall rule lagrange-bench-internal \(could not confirm absent via describe\)/u,
+    },
+    {
+      label: 'post-delete-list-api-error',
+      flags: ['fail-list-after-delete'],
+      expectedStderr: /could not confirm they are gone/u,
+    },
+    {
+      label: 'disk-list-api-error',
+      flags: ['fail-disk-list'],
+      expectedStderr: /disks of lagrange-bench \(could not confirm they are gone\)/u,
+    },
+  ];
+  for (const tc of failCases) {
+    const cRun = runScript({env: {CLUSTER_VM_COUNT: '4'}});
+    assert.equal(cRun.status, 0, `${tc.label} create: ${cRun.stderr}`);
+    const tRun = runScript({
+      args: ['--teardown'],
+      sharedDir: cRun.dir,
+      env: {GCP_SPEND_LEDGER_FILE: cRun.ledgerFile},
+      flags: tc.flags,
+    });
+    assert.equal(tRun.status, 1, `${tc.label}: must fail closed`);
+    assert.match(tRun.stderr, /may still be billed/u, tc.label);
+    assert.match(tRun.stderr, tc.expectedStderr, `${tc.label}: ${tRun.stderr}`);
+
+    const ledger = readCampaignSpendLedger(cRun.ledgerFile);
+    const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+    const res = ledger.reservations[resId];
+    assert.equal(res.state, 'cleanup-incomplete', tc.label);
+    assert.equal(res.cleanupVerified, false, tc.label);
+    assert.equal(ledger.prefixes['lagrange-bench'].active, true, `${tc.label}: prefix must stay active`);
+    assert.deepEqual(ledger.plans[res.planDigest].activeReservationIds, [resId],
+      `${tc.label}: plan hold must stay active`);
+    assert.deepEqual(ledger.allocations[res.campaignAllocationId].activeReservationIds, [resId],
+      `${tc.label}: allocation hold must stay active`);
+    assert.deepEqual(ledger.approvals[res.approvalKey].activeReservationIds, [resId],
+      `${tc.label}: approval hold must stay active`);
+  }
+});
+
+test('partial-create failure with sticky VM leaves ledger active and preserves unrelated resources', () => {
+  const unrelated = ['lagrange-ci-runner', 'other-prefix-1'];
+  const run = runScript({
+    env: {CLUSTER_VM_COUNT: '4'},
+    instances: unrelated,
+    disks: unrelated,
+    firewall: {'other-prefix-internal': 'keep'},
+    flags: ['fail-create-after-2', 'sticky-lagrange-bench-1'],
+  });
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /partial-create cleanup incomplete; may still be billed: VM lagrange-bench-1/u);
+  assert.deepEqual(run.instances, ['lagrange-bench-1', ...unrelated].sort());
+  assert.deepEqual(run.firewall, ['other-prefix-internal']);
+  const ledger = readCampaignSpendLedger(run.ledgerFile);
+  const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+  const res = ledger.reservations[resId];
+  assert.equal(res.state, 'cleanup-incomplete');
+  assert.equal(res.cleanupVerified, false);
+  assert.equal(ledger.prefixes['lagrange-bench'].active, true);
+  assert.deepEqual(ledger.plans[res.planDigest].activeReservationIds, [resId]);
+  assert.deepEqual(ledger.approvals[res.approvalKey].activeReservationIds, [resId]);
 });

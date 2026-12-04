@@ -1,24 +1,31 @@
 #!/usr/bin/env node
 /**
  * Fail-closed CLI gate for GCP spend custody, atomic reservation/reconciliation,
- * and post-create provider lifetime readback verification.
+ * tracked resource identity custody, and post-create provider lifetime readback
+ * verification.
  *
  * Invoked by `docs/benchmarks/cloud/provision-gcp.sh` before any `gcloud`
- * firewall or VM creation, after VM creation to verify provider-enforced
- * expiry/auto-delete readback, and on teardown/partial-create cleanup to
- * reconcile the spend ledger unconditionally.
+ * firewall or VM creation, after creation to record observed provider identities
+ * and verify provider-enforced expiry/auto-delete readback, and on teardown /
+ * partial-create cleanup to list tracked resources and reconcile the spend ledger.
  */
 import fs from 'node:fs';
 import process from 'node:process';
 
 import {
+  listTrackedCampaignResources,
   reconcileCampaignSpendAllocation,
+  recordCampaignSpendResources,
   reserveCampaignSpendAllocation,
 } from '../../../test/distributed/harness/scenario-b-seven-node-budget-preflight.js';
 import {
+  arrayFilter,
   arrayFind,
   arrayIsArray,
+  arrayMap,
+  numberIsFinite,
   numberIsSafeInteger,
+  stringSplit,
   stringTrim,
 } from '../../../test/distributed/harness/real-product-captured-intrinsics.js';
 
@@ -43,16 +50,23 @@ const FLAG_MAP = Object.freeze({
   '--reservation-id': 'reservationId',
   '--outcome': 'outcome',
   '--cleanup-verified': 'cleanupVerified',
+  '--actual-elapsed-seconds': 'actualElapsedSeconds',
   '--note': 'note',
   '--expected-max-run-duration-seconds': 'expectedMaxRunDurationSeconds',
   '--expected-instance': 'expectedInstance',
   '--readback-json': 'readbackJson',
+  '--firewall-rule': 'firewallRule',
+  '--instances': 'instances',
+  '--disks': 'disks',
+  '--format': 'format',
 });
 
 const MODE_FLAGS = Object.freeze({
   '--admit': 'admit',
   '--reconcile': 'reconcile',
   '--verify-readback': 'verify-readback',
+  '--record-resources': 'record-resources',
+  '--list-resources': 'list-resources',
 });
 
 function parseArgs(argv) {
@@ -94,6 +108,47 @@ function parseSecondsField(raw) {
     return parseSecondsField(raw.seconds);
   }
   return null;
+}
+
+function parseOptionalNonNegativeNumber(raw, label) {
+  if (raw === undefined || raw === null || stringTrim(String(raw)) === '') return null;
+  const parsed = Number(raw);
+  if (!numberIsFinite(parsed) || parsed < 0) {
+    throw Object.assign(new Error(`${label} must be a non-negative number, got ${raw}`), {
+      usage: true,
+    });
+  }
+  return parsed;
+}
+
+function parseCsvList(raw) {
+  if (typeof raw !== 'string' || stringTrim(raw) === '') return [];
+  return arrayFilter(arrayMap(stringSplit(raw, ','), (item) => stringTrim(item)), Boolean);
+}
+
+function extractDiskNameFromReadback(disk, instanceName) {
+  if (typeof disk?.name === 'string' && stringTrim(disk.name) !== '') {
+    return stringTrim(disk.name);
+  }
+  if (typeof disk?.source === 'string' && stringTrim(disk.source) !== '') {
+    const parts = stringSplit(stringTrim(disk.source), '/');
+    const leaf = parts[parts.length - 1];
+    if (leaf) return leaf;
+  }
+  if (disk?.boot === true && typeof instanceName === 'string' && stringTrim(instanceName) !== '') {
+    return stringTrim(instanceName);
+  }
+  return null;
+}
+
+function extractObservedDiskNames(instance, instanceName) {
+  const disks = arrayIsArray(instance?.disks) ? instance.disks : [];
+  const names = [];
+  for (const disk of disks) {
+    const diskName = extractDiskNameFromReadback(disk, instanceName);
+    if (diskName) names.push(diskName);
+  }
+  return names;
 }
 
 function loadAdmitBundle(opts) {
@@ -154,6 +209,7 @@ function runAdmit(opts) {
     reservationId: decision.reservation.reservationId,
     planDigest: decision.planDigest,
     manifestDigest: decision.manifestDigest,
+    resources: decision.reservation.resources,
     ledgerTotals: decision.ledgerTotals,
   })}\n`);
 }
@@ -164,15 +220,72 @@ function runReconcile(opts) {
     process.stdout.write(`${JSON.stringify({reconciled: false, reason: 'no_ledger_configured'})}\n`);
     return;
   }
+  const actualElapsedSeconds = parseOptionalNonNegativeNumber(
+    opts.actualElapsedSeconds,
+    '--actual-elapsed-seconds',
+  );
   const result = reconcileCampaignSpendAllocation({
     ledgerPath,
     reservationId: opts.reservationId ?? null,
     clusterPrefix: opts.clusterPrefix ?? null,
     outcome: opts.outcome ?? 'torn-down',
+    actualElapsedSeconds,
     cleanupVerified: opts.cleanupVerified !== 'false',
     note: opts.note ?? null,
   });
   process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+function runRecordResources(opts) {
+  const ledgerPath = opts.ledgerFile ?? process.env.GCP_SPEND_LEDGER_FILE;
+  if (typeof ledgerPath !== 'string' || stringTrim(ledgerPath) === '') {
+    throw Object.assign(new Error('GCP_SPEND_LEDGER_FILE is not set'), {usage: true});
+  }
+  const result = recordCampaignSpendResources({
+    ledgerPath,
+    reservationId: opts.reservationId ?? null,
+    clusterPrefix: opts.clusterPrefix ?? null,
+    firewallRule: opts.firewallRule ?? null,
+    instances: parseCsvList(opts.instances),
+    disks: parseCsvList(opts.disks),
+  });
+  if (!result.recorded) {
+    process.stderr.write(
+      `Error: could not record resources; reservation not found (${result.reservationId})\n`,
+    );
+    process.exitCode = FAILURE_EXIT_CODE;
+    return;
+  }
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+function writeTrackedResourceLines(tracked) {
+  if (!tracked.found) return;
+  const lines = [];
+  if (tracked.reservationId) lines.push(`reservation ${tracked.reservationId}`);
+  if (tracked.project) lines.push(`project ${tracked.project}`);
+  if (tracked.zone) lines.push(`zone ${tracked.zone}`);
+  for (const rule of tracked.firewallRules) lines.push(`firewall ${rule}`);
+  for (const instance of tracked.instances) lines.push(`instance ${instance}`);
+  for (const disk of tracked.disks) lines.push(`disk ${disk}`);
+  if (lines.length > 0) process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+function runListResources(opts) {
+  const ledgerPath = opts.ledgerFile ?? process.env.GCP_SPEND_LEDGER_FILE;
+  if (typeof ledgerPath !== 'string' || stringTrim(ledgerPath) === '') {
+    throw Object.assign(new Error('GCP_SPEND_LEDGER_FILE is not set'), {usage: true});
+  }
+  const tracked = listTrackedCampaignResources({
+    ledgerPath,
+    reservationId: opts.reservationId ?? null,
+    clusterPrefix: opts.clusterPrefix ?? null,
+  });
+  if (opts.format === 'lines') {
+    writeTrackedResourceLines(tracked);
+    return;
+  }
+  process.stdout.write(`${JSON.stringify(tracked)}\n`);
 }
 
 function findReadbackViolation(instance, name, expectedSeconds) {
@@ -193,11 +306,33 @@ function findReadbackViolation(instance, name, expectedSeconds) {
   return null;
 }
 
+function recordObservedReadbackIfConfigured(opts, name, observedDisks) {
+  const ledgerPath = opts.ledgerFile;
+  if (typeof ledgerPath !== 'string' || stringTrim(ledgerPath) === '') return true;
+  const recorded = recordCampaignSpendResources({
+    ledgerPath,
+    reservationId: opts.reservationId ?? null,
+    clusterPrefix: opts.clusterPrefix ?? null,
+    instances: [name],
+    disks: observedDisks,
+  });
+  if (!recorded.recorded) {
+    process.stderr.write(
+      `Error: could not record observed readback resources for VM ${name} in ${ledgerPath}\n`,
+    );
+    process.exitCode = FAILURE_EXIT_CODE;
+    return false;
+  }
+  return true;
+}
+
 function runVerifyReadback(opts) {
   const expectedSeconds = Number(opts.expectedMaxRunDurationSeconds);
   if (!numberIsSafeInteger(expectedSeconds) || expectedSeconds < 1) {
     throw Object.assign(
-      new Error(`expected maxRunDuration seconds must be a positive integer, got ${opts.expectedMaxRunDurationSeconds}`),
+      new Error(
+        `expected maxRunDuration seconds must be a positive integer, got ${opts.expectedMaxRunDurationSeconds}`,
+      ),
       {usage: true},
     );
   }
@@ -211,24 +346,29 @@ function runVerifyReadback(opts) {
     process.exitCode = FAILURE_EXIT_CODE;
     return;
   }
+  const observedDisks = extractObservedDiskNames(instance, name);
+  if (!recordObservedReadbackIfConfigured(opts, name, observedDisks)) return;
   process.stdout.write(`${JSON.stringify({
     verified: true,
     instance: name,
+    observedDisks,
     maxRunDurationSeconds: expectedSeconds,
     instanceTerminationAction: REQUIRED_TERMINATION_ACTION,
     bootDiskAutoDelete: true,
   })}\n`);
 }
 
+const MODE_HANDLERS = Object.freeze({
+  'admit': runAdmit,
+  'reconcile': runReconcile,
+  'verify-readback': runVerifyReadback,
+  'record-resources': runRecordResources,
+  'list-resources': runListResources,
+});
+
 try {
   const opts = parseArgs(process.argv.slice(2));
-  if (opts.mode === 'admit') {
-    runAdmit(opts);
-  } else if (opts.mode === 'reconcile') {
-    runReconcile(opts);
-  } else {
-    runVerifyReadback(opts);
-  }
+  MODE_HANDLERS[opts.mode](opts);
 } catch (error) {
   process.stderr.write(`Error: ${error.message}\n`);
   process.exitCode = error?.usage ? USAGE_EXIT_CODE : FAILURE_EXIT_CODE;

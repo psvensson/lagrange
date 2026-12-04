@@ -181,17 +181,31 @@ describe('real Node child_process.execFile timeout & createSshCommandRunner', ()
     );
   });
 
-  it('supports host-mapped createSshCommandRunner({hosts, opts}) and sshOptions', async () => {
+  it('supports host-mapped createSshCommandRunner({hosts, opts}) and sshOptions with ControlMaster isolation', async () => {
     assert.deepEqual(sshOptions({sshKey: '/tmp/key'}), [
-      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-i', '/tmp/key',
+      '-o', 'BatchMode=yes',
+      '-o', 'ConnectTimeout=15',
+      '-o', 'ServerAliveInterval=15',
+      '-o', 'ServerAliveCountMax=3',
+      '-o', 'ControlMaster=no',
+      '-o', 'ControlPath=none',
+      '-o', 'ControlPersist=no',
+      '-i', '/tmp/key',
     ]);
+    const capturedExecArgs = [];
     const sshRun = createSshCommandRunner({
       hosts: [{ip: '10.0.0.1', sshTarget: 'bench@10.0.0.1'}],
       opts: {},
-      execFileImpl: nodeScriptExecFile,
+      execFileImpl: (file, args, options, callback) => {
+        capturedExecArgs.push([...args]);
+        return nodeScriptExecFile(file, args, options, callback);
+      },
     });
     const out = await sshRun('10.0.0.1', {}, 'process.stdout.write("hello\\n");', 2000);
     assert.equal(out, 'hello');
+    assert.ok(arrayIncludes(capturedExecArgs[0], 'ControlMaster=no'));
+    assert.ok(arrayIncludes(capturedExecArgs[0], 'ControlPath=none'));
+    assert.ok(arrayIncludes(capturedExecArgs[0], 'ControlPersist=no'));
     await assert.rejects(
       sshRun('10.0.0.99', {}, 'process.stdout.write("no");', 2000),
       /host 10\.0\.0\.99 is not part of this campaign/u,

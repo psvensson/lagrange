@@ -26,7 +26,6 @@ const PASS_LINE = 'gcp-data-disk-owner-guard: PASS\n';
 const NEWLINE = '\n';
 const EMPTY_STRING = '';
 const DOT_DELIMITER = '.';
-const EQUALS_DELIMITER = '=';
 const VM_NAME_PREFIX = 'ddb-test-vm-';
 const FILTER_PREFIX = '--filter=';
 
@@ -41,6 +40,12 @@ const CMD_SSH = 'ssh';
 const CMD_DETACH_DISK = 'detach-disk';
 const CMD_DELETE = 'delete';
 const FLAG_TUNNEL_THROUGH_IAP = '--tunnel-through-iap';
+const EXPECTED_SSH_CONTROL_FLAGS = objectFreeze([
+  '--ssh-flag=-o ControlMaster=no',
+  '--ssh-flag=-o ControlPath=none',
+  '--ssh-flag=-o ControlPersist=no',
+]);
+const QUOTED_IP_FILTER_PATTERN = /^--filter=networkInterfaces\.networkIP="([^"]+)"$/u;
 
 const DEFAULT_NAME_PREFIX = 'tidb-data-ab12cd34';
 const DUPLICATE_HOST_PREFIX = 'duplicate-host';
@@ -56,10 +61,17 @@ const TEST_DISK_TYPE = 'pd-balanced';
 
 const EXPECTED_OPERATION_COUNT = 3;
 const EXPECTED_TOTAL_SSH_COUNT = 6;
+const DISK_NAME_ARG_INDEX = 3;
 
 const VALID_HOST_INDEXES = objectFreeze([1, 2, 3]);
+const RETRY_HOST_INDEXES = objectFreeze([1, 2]);
 const DUPLICATE_HOST_INDEXES = objectFreeze([1, 1, 3]);
 const OUT_OF_BOUNDS_HOST_INDEXES = objectFreeze([1, 2, 5]);
+const RETRY_DISK_1 = `${DEFAULT_NAME_PREFIX}-1`;
+const RETRY_DISK_2 = `${DEFAULT_NAME_PREFIX}-2`;
+const RETRY_DELETE_ERROR = 'simulated transient GCP disk delete failure';
+const RETRY_TRACKING_ASSERTION_MESSAGE =
+  'failed disk must remain tracked for retry instead of clearing _attached';
 
 const EXPECTED_VM_NAMES = objectFreeze([
   'ddb-test-vm-11',
@@ -100,8 +112,9 @@ function createCommandDouble() {
         args[1] === CMD_INSTANCES &&
         args[2] === CMD_LIST) {
       const filter = arrayFind(args, (arg) => stringStartsWith(arg, FILTER_PREFIX));
-      const ip = stringSplit(filter, EQUALS_DELIMITER).at(-1);
-      return `${vmNameForIp(ip)}${NEWLINE}`;
+      const match = QUOTED_IP_FILTER_PATTERN.exec(String(filter || EMPTY_STRING));
+      assert.ok(match, `expected quoted --filter=networkInterfaces.networkIP="<ip>", got ${filter}`);
+      return `${vmNameForIp(match[1])}${NEWLINE}`;
     }
     return EMPTY_STRING;
   };
@@ -200,6 +213,9 @@ async function assertLifecycle() {
   assert.equal(sshCreates.length, EXPECTED_OPERATION_COUNT);
   for (const args of sshCreates) {
     assert.ok(arrayIncludes(args, FLAG_TUNNEL_THROUGH_IAP));
+    for (const flag of EXPECTED_SSH_CONTROL_FLAGS) {
+      assert.ok(arrayIncludes(args, flag), `missing ${flag}`);
+    }
     assert.match(args.at(-1), /lagrange-benchmark-data/u);
     assert.equal(args.at(-1), fixedLocaleCommand(
       buildGcpDataDiskMountCommand(TEST_DEVICE_NAME, TEST_MOUNT_PATH)));
@@ -217,15 +233,54 @@ async function assertLifecycle() {
   const sshCalls = commands(commandDouble.calls, CMD_COMPUTE_SSH_ARRAY);
   assert.equal(sshCalls.length, EXPECTED_TOTAL_SSH_COUNT);
   // gcloud's ssh forwards the operator's locale: every remote command,
-  // unmount included, runs in the harness's fixed locale.
+  // unmount included, runs in the harness's fixed locale, and disables ControlMaster.
   for (const args of sshCalls) {
     assert.ok(stringStartsWith(args.at(-1), fixedLocaleCommand(EMPTY_STRING)));
+    for (const flag of EXPECTED_SSH_CONTROL_FLAGS) {
+      assert.ok(arrayIncludes(args, flag), `missing ${flag}`);
+    }
   }
+}
+
+async function assertDestroyRetainsFailedDisksForRetry() {
+  let failDeleteOnce = true;
+  const deleteAttempts = [];
+  const baseDouble = createCommandDouble();
+  const owner = new GcpDataDiskOwner({
+    project: TEST_PROJECT,
+    zone: TEST_ZONE,
+    runCommand: (args) => {
+      if (args[0] === CMD_COMPUTE && args[1] === CMD_DISKS && args[2] === CMD_DELETE) {
+        const diskName = args[DISK_NAME_ARG_INDEX];
+        deleteAttempts.push(diskName);
+        if (failDeleteOnce && diskName === RETRY_DISK_2) {
+          failDeleteOnce = false;
+          throw new Error(RETRY_DELETE_ERROR);
+        }
+      }
+      return baseDouble.runCommand(args);
+    },
+  });
+  await owner.attachDataDisks({
+    hostInfo: HOST_INFO,
+    hostIndexes: RETRY_HOST_INDEXES,
+    namePrefix: DEFAULT_NAME_PREFIX,
+  });
+  await assert.rejects(() => owner.destroy(), /GCP data disk cleanup failed/u);
+  assert.deepEqual(
+    arrayMap(owner._attached, (r) => r.diskName),
+    [RETRY_DISK_2],
+    RETRY_TRACKING_ASSERTION_MESSAGE,
+  );
+  await owner.destroy();
+  assert.deepEqual(owner._attached, []);
+  assert.deepEqual(deleteAttempts, [RETRY_DISK_2, RETRY_DISK_1, RETRY_DISK_2]);
 }
 
 async function main() {
   assertPolicy();
   await assertLifecycle();
+  await assertDestroyRetainsFailedDisksForRetry();
   process.stdout.write(PASS_LINE);
 }
 

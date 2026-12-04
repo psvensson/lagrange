@@ -4,7 +4,13 @@ import {dirname, resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {LAB_HOLD, holdLabMachine, labHolderText} from './probe.js';
-import {capture, reserveLocalPort, run, waitForDockerPing} from './process.js';
+import {
+  capture,
+  reserveLocalPort,
+  run,
+  sshControlIsolationArgs,
+  waitForDockerPing,
+} from './process.js';
 import {
   CLI,
   DISTRIBUTED_EXECUTION_ENV,
@@ -143,6 +149,7 @@ function startTunnel(node, port) {
     SSH_OPTION, SSH_OPTIONS.EXIT_ON_FORWARD_FAILURE,
     SSH_OPTION, SSH_OPTIONS.SERVER_ALIVE_INTERVAL,
     SSH_OPTION, SSH_OPTIONS.SERVER_ALIVE_COUNT_MAX,
+    ...sshControlIsolationArgs(),
     SSH_NO_COMMAND,
     SSH_LOCAL_FORWARD, `${LOOPBACK_HOST}:${port}:${socket}`,
     node.ssh,
@@ -257,7 +264,7 @@ function printCertificationDryRun(write, nodes, prepared, topology, args) {
 }
 
 function observeBootId(node) {
-  return capture(SSH, [SSH_OPTION, SSH_OPTIONS.BATCH_MODE, node.ssh,
+  return capture(SSH, [SSH_OPTION, SSH_OPTIONS.BATCH_MODE, ...sshControlIsolationArgs(), node.ssh,
     MACHINE_ID_COMMAND], {timeoutMs: MACHINE_ID_DEADLINE_MS});
 }
 
@@ -362,7 +369,9 @@ export async function doctorHarnessNodes(nodes) {
   let failures = 0;
   for (const node of nodes) {
     try {
-      const args = [SSH_OPTION, SSH_OPTIONS.BATCH_MODE, node.ssh, ...DOCKER_INFO];
+      const args = [
+        SSH_OPTION, SSH_OPTIONS.BATCH_MODE, ...sshControlIsolationArgs(), node.ssh, ...DOCKER_INFO,
+      ];
       await run(SSH, args, {stdio: STDIO_IGNORE});
       process.stdout.write(`ok  ${node.name} (${node.ip}) docker reachable\n`);
     } catch (error) {

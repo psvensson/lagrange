@@ -16,7 +16,7 @@
 
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {capture} from './process.js';
+import {capture, sshControlIsolationArgs} from './process.js';
 import {
   baseImageContentDigests,
   commitIdentityProblem,
@@ -138,8 +138,9 @@ export function parseHostAnswer(text) {
 
 async function observeHostOverSsh(node, baseImages) {
   const startedMs = Date.now();
-  const text = await capture(SSH, [SSH_OPTION, SSH_BATCH_MODE, node.ssh,
-    hostScript(baseImages)], {timeoutMs: HOST_DEADLINE_MS});
+  const text = await capture(SSH, [
+    SSH_OPTION, SSH_BATCH_MODE, ...sshControlIsolationArgs(), node.ssh, hostScript(baseImages),
+  ], {timeoutMs: HOST_DEADLINE_MS});
   return {...parseHostAnswer(text), sentMs: startedMs, receivedMs: Date.now()};
 }
 

@@ -1,0 +1,261 @@
+/**
+ * Shared strict `gcloud` stand-in fixture for offline tests of
+ * `docs/benchmarks/cloud/provision-gcp.sh`.
+ *
+ * Faithfully reproduces real `gcloud --filter` parsing by rejecting unquoted
+ * alternation/grouping (`(`, `)`, `|`), and models Compute Engine instances,
+ * persistent disks (including boot-disk auto-delete and orphaned disks),
+ * firewall rules, `describe` 404-not-found vs API errors, sticky resources,
+ * and partial creation failures. Zero live cloud calls.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const DEFAULT_ACCOUNT = 'bench-operator@example.iam.gserviceaccount.com';
+
+function buildStrictGcloudMockScript({account = DEFAULT_ACCOUNT} = {}) {
+  return `#!/bin/sh
+S="$GCLOUD_STATE"
+echo "gcloud $*" >> "$S/log"
+
+apply_strict_filter() {
+  dir="$1"
+  filter_expr="$2"
+  if [ -z "$filter_expr" ]; then
+    ls "$dir"
+    return 0
+  fi
+  case "$filter_expr" in
+    name~*)
+      raw="\${filter_expr#name~}"
+      case "$raw" in
+        \\"*\\")
+          pattern="\${raw#\\"}"
+          pattern="\${pattern%\\"}"
+          ls "$dir" | grep -E "$pattern" || true
+          return 0 ;;
+        *)
+          # Reproduce real gcloud filter parsing: unquoted (, ), | are logical
+          # filter operators, NOT regex syntax, causing silent empty results.
+          case "$raw" in
+            *'('*|*')'*|*'|'*)
+              echo "unquoted-filter:$filter_expr" >> "$S/unquoted-filters"
+              return 0 ;;
+          esac
+          ls "$dir" | grep -E "$raw" || true
+          return 0 ;;
+      esac ;;
+    name=*)
+      raw="\${filter_expr#name=}"
+      case "$raw" in
+        \\"*\\")
+          exact="\${raw#\\"}"
+          exact="\${exact%\\"}"
+          ls "$dir" | grep -Fx "$exact" || true
+          return 0 ;;
+        *)
+          case "$raw" in
+            *'('*|*')'*|*'|'*)
+              echo "unquoted-filter:$filter_expr" >> "$S/unquoted-filters"
+              return 0 ;;
+          esac
+          ls "$dir" | grep -Fx "$raw" || true
+          return 0 ;;
+      esac ;;
+    *)
+      ls "$dir"
+      return 0 ;;
+  esac
+}
+
+extract_filter() {
+  for a in "$@"; do
+    case "$a" in
+      --filter=*)
+        printf '%s' "\${a#--filter=}"
+        return 0 ;;
+    esac
+  done
+}
+
+case "$1 $2 $3" in
+  "config get-value account")
+    [ -e "$S/no-account" ] || echo "${account}"
+    exit 0 ;;
+  "config get-value project")
+    echo "probed-project"
+    exit 0 ;;
+  "compute images describe-from-family")
+    echo "lagrange-distributed-harness-v1"
+    exit 0 ;;
+  "compute instances create")
+    shift 3
+    printf '%s\\0' "$@" > "$S/create-argv"
+    lifetime=""
+    for a in "$@"; do
+      case "$a" in
+        --max-run-duration=*|--termination-time=*|--instance-termination-action=*|--*boot-disk-auto-delete)
+          lifetime="$lifetime $a" ;;
+      esac
+    done
+    count=0
+    for a in "$@"; do
+      case "$a" in
+        --metadata-from-file=startup-script=*)
+          cp "\${a#--metadata-from-file=startup-script=}" "$S/startup-script" ;;
+        --*) ;;
+        *)
+          count=$((count + 1))
+          if [ -e "$S/fail-create-after-2" ] && [ "$count" -gt 2 ]; then
+            echo "ERROR: zonal stockout on $a" >&2
+            exit 1
+          fi
+          printf '%s' "$lifetime" > "$S/instances/$a"
+          printf 'boot-disk' > "$S/disks/$a" ;;
+      esac
+    done
+    exit 0 ;;
+  "compute instances list")
+    [ -e "$S/fail-list" ] && { echo "ERROR: (gcloud.compute.instances.list) unavailable" >&2; exit 1; }
+    if [ -e "$S/fail-list-after-delete" ] && [ -e "$S/had-delete" ]; then
+      echo "ERROR: (gcloud.compute.instances.list) post-delete verification unavailable" >&2
+      exit 1
+    fi
+    filter_expr="$(extract_filter "$@")"
+    apply_strict_filter "$S/instances" "$filter_expr"
+    exit 0 ;;
+  "compute instances delete")
+    name="$4"
+    : > "$S/had-delete"
+    [ -e "$S/fail-delete-$name" ] && { echo "ERROR: could not delete $name" >&2; exit 1; }
+    if [ ! -e "$S/sticky-$name" ]; then
+      rm -f "$S/instances/$name"
+      if [ ! -e "$S/orphan-disk-$name" ]; then
+        rm -f "$S/disks/$name"
+      fi
+    fi
+    exit 0 ;;
+  "compute instances describe")
+    name="$4"
+    if [ -e "$S/fail-describe" ] || [ -e "$S/fail-describe-instance-$name" ]; then
+      echo "ERROR: (gcloud.compute.instances.describe) API 503 service unavailable" >&2
+      exit 1
+    fi
+    if [ ! -e "$S/instances/$name" ]; then
+      echo "ERROR: (gcloud.compute.instances.describe) Could not fetch resource:" >&2
+      echo " - The resource 'projects/bench-project/zones/us-central1-a/instances/$name' was not found" >&2
+      exit 1
+    fi
+    case "$*" in
+      *--format=json*)
+        if [ -e "$S/bad-readback" ]; then
+          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"3600"},"instanceTerminationAction":"STOP"},"disks":[{"boot":true,"autoDelete":false,"source":"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/%s"}]}\\n' "$name" "$name"
+        else
+          lifetime="$(cat "$S/instances/$name" 2>/dev/null || true)"
+          secs="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--max-run-duration=\\([0-9]*\\)s$/\\1/p')"
+          action="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--instance-termination-action=\\(.*\\)$/\\1/p')"
+          auto_del="false"
+          case "$lifetime" in
+            *--boot-disk-auto-delete*) auto_del="true" ;;
+          esac
+          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s,"source":"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/%s"}]}\\n' \
+            "$name" "$secs" "$action" "$auto_del" "$name"
+        fi ;;
+      *natIP*) [ -e "$S/no-external-$name" ] || echo "34.0.0.\${name##*-}" ;;
+      *networkIP*) echo "10.128.0.\${name##*-}" ;;
+      *) echo "$name" ;;
+    esac
+    exit 0 ;;
+  "compute disks list")
+    [ -e "$S/fail-disk-list" ] && { echo "ERROR: (gcloud.compute.disks.list) unavailable" >&2; exit 1; }
+    filter_expr="$(extract_filter "$@")"
+    apply_strict_filter "$S/disks" "$filter_expr"
+    exit 0 ;;
+  "compute disks delete")
+    name="$4"
+    : > "$S/had-delete"
+    [ -e "$S/fail-delete-disk-$name" ] && { echo "ERROR: could not delete disk $name" >&2; exit 1; }
+    [ -e "$S/sticky-disk-$name" ] || rm -f "$S/disks/$name"
+    exit 0 ;;
+  "compute disks describe")
+    name="$4"
+    if [ -e "$S/fail-describe" ] || [ -e "$S/fail-describe-disk-$name" ]; then
+      echo "ERROR: (gcloud.compute.disks.describe) API 503 service unavailable" >&2
+      exit 1
+    fi
+    if [ ! -e "$S/disks/$name" ]; then
+      echo "ERROR: (gcloud.compute.disks.describe) Could not fetch resource:" >&2
+      echo " - The resource 'projects/bench-project/zones/us-central1-a/disks/$name' was not found" >&2
+      exit 1
+    fi
+    echo "$name"
+    exit 0 ;;
+  "compute firewall-rules list")
+    [ -e "$S/fail-firewall-list" ] && { echo "ERROR: firewall list unavailable" >&2; exit 1; }
+    filter_expr="$(extract_filter "$@")"
+    apply_strict_filter "$S/firewall" "$filter_expr"
+    exit 0 ;;
+  "compute firewall-rules create")
+    name="$4"; shift 4; net=""; src=""; dst=""; allow=""
+    for a in "$@"; do
+      case "$a" in
+        --network=*) net="\${a#--network=}" ;;
+        --source-tags=*) src="\${a#--source-tags=}" ;;
+        --target-tags=*) dst="\${a#--target-tags=}" ;;
+        --allow=*) allow="\${a#--allow=}" ;;
+      esac
+    done
+    printf '%s;%s;%s;%s' "$net" "$src" "$dst" "$allow" > "$S/firewall/$name"
+    exit 0 ;;
+  "compute firewall-rules delete")
+    name="$4"
+    : > "$S/had-delete"
+    [ -e "$S/fail-firewall-delete" ] && { echo "ERROR: could not delete firewall rule" >&2; exit 1; }
+    [ -e "$S/sticky-firewall" ] || [ -e "$S/sticky-firewall-$name" ] || rm -f "$S/firewall/$name"
+    exit 0 ;;
+  "compute firewall-rules describe")
+    name="$4"
+    if [ -e "$S/fail-describe" ] || [ -e "$S/fail-describe-firewall" ] || [ -e "$S/fail-describe-firewall-$name" ]; then
+      echo "ERROR: (gcloud.compute.firewall-rules.describe) API 503 service unavailable" >&2
+      exit 1
+    fi
+    if [ ! -e "$S/firewall/$name" ]; then
+      echo "ERROR: (gcloud.compute.firewall-rules.describe) Could not fetch resource:" >&2
+      echo " - The resource 'projects/bench-project/global/firewalls/$name' was not found" >&2
+      exit 1
+    fi
+    echo "$name"
+    exit 0 ;;
+esac
+echo "gcloud stand-in: unscripted: $*" >&2
+exit 3
+`;
+}
+
+function seedGcloudState(stateDir, {instances = [], disks = [], firewall = {}, flags = []} = {}) {
+  for (const sub of [
+    stateDir,
+    path.join(stateDir, 'instances'),
+    path.join(stateDir, 'disks'),
+    path.join(stateDir, 'firewall'),
+  ]) {
+    fs.mkdirSync(sub, {recursive: true});
+  }
+  for (const name of instances) {
+    fs.writeFileSync(path.join(stateDir, 'instances', name), '');
+  }
+  for (const name of disks) {
+    fs.writeFileSync(path.join(stateDir, 'disks', name), 'seeded-disk');
+  }
+  for (const [name, rule] of Object.entries(firewall)) {
+    fs.writeFileSync(path.join(stateDir, 'firewall', name), rule);
+  }
+  for (const flag of flags) {
+    fs.writeFileSync(path.join(stateDir, flag), '');
+  }
+}
+
+export {
+  buildStrictGcloudMockScript,
+  seedGcloudState,
+};

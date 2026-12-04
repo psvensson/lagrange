@@ -644,9 +644,21 @@ async function settleConcurrentBatch(items, runItem, settleInFlight = null) {
   return values;
 }
 
+const SSH_ISOLATION_OPTIONS = Object.freeze([
+  '-o', 'ControlMaster=no',
+  '-o', 'ControlPath=none',
+  '-o', 'ControlPersist=no',
+]);
+
 function sshOptions(opts = {}) {
-  return ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
-    ...(opts?.sshKey ? ['-i', opts.sshKey] : [])];
+  return [
+    '-o', 'BatchMode=yes',
+    '-o', 'ConnectTimeout=15',
+    '-o', 'ServerAliveInterval=15',
+    '-o', 'ServerAliveCountMax=3',
+    ...SSH_ISOLATION_OPTIONS,
+    ...(opts?.sshKey ? ['-i', opts.sshKey] : []),
+  ];
 }
 
 function didSshChildTimeOut({signal, timedOutByWrapper, child, error}) {
