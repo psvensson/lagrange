@@ -19,7 +19,7 @@ import {checkHostedQualification, decidePushProof, recordCorpusProof, runDecisio
   from '../../scripts/checks/push-gate-change-proof.js';
 import {RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
 import {recordProof} from '../../scripts/proof-authority.js';
-import {execGit} from '../../scripts/checks/git-invocation.js';
+import {execGit, spawnGit} from '../../scripts/checks/git-invocation.js';
 import {
   SECTION_KIND, appendExecutionSection, fileResultRecord,
 } from '../../scripts/test-execution-report.js';
@@ -211,7 +211,7 @@ function foundationalFixture(t) {
     return {status: runDecision(plan, decision, {head: () => sha, checkoutRoot: checkout,
       reportRoot: checkout, runDuplication: () => 0,
       record: (head) => recordCorpusProof(head, {git: (argv) =>
-        spawnSync('git', argv, {cwd: checkout, encoding: 'utf8'})}),
+        spawnGit(argv, {cwd: checkout, encoding: 'utf8'})}),
       runFull: ({env}) => {
         const [section] = validExecutionReport({sha, tree}).runs;
         const sections = env.LAGRANGE_EXECUTION_REPORT;

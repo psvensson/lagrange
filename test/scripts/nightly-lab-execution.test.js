@@ -6,7 +6,7 @@ import test from 'node:test';
 import {execFileSync, spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
-import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import {execGit, spawnGit} from '../../scripts/checks/git-invocation.js';
 import {runTestFileSync} from '../../scripts/run-test-files.js';
 import {stageNightlySource} from '../../scripts/lab/nightly-source.js';
 import {watchNightlyCommand} from '../../scripts/lab/nightly-thermal.js';
@@ -74,7 +74,7 @@ test('corpus proof-store refusal stays distinct from a missing receipt through p
   const scratch = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'nightly-corpus-proof-'));
   t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
   const bareRemote = path.join(scratch, 'proof.git');
-  execFileSync('git', ['init', '--bare', bareRemote], {stdio: 'ignore'});
+  execGit(['init', '--bare', bareRemote], {stdio: 'ignore'});
   const proof = {proofId: CORPUS_FULL_PROOF, sha: SHA};
   const absent = resolveNightlyCorpusProof({...proof, remote: bareRemote},
     {cwd: scratch});

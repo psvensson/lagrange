@@ -211,6 +211,7 @@ function createIncrementalFixture() {
   writeFile(source, '.gitignore', 'test-output\n');
   writeVersionAuthorities(source, VERSION_BASE);
   writeFile(source, 'src/raft/sample.js', 'export const raftValue = 1;\n');
+  writeFile(source, 'src/partition/sample.js', 'export const partitionValue = 1;\n');
   writeFile(source, 'src/query/sample.js', 'export const queryValue = 1;\n');
   writeFile(source, 'Dockerfile', 'FROM node:22\n');
   writeFile(source, 'scripts/test-execution-report.js', '// fixture placeholder\n');
@@ -235,9 +236,9 @@ function createIncrementalFixture() {
   return {root, source, remote, baseSha, baseCorpus};
 }
 
-function commitBoundedRaftChange(source) {
-  writeFile(source, 'src/raft/sample.js', 'export const raftValue = 2;\n');
-  const subjectSha = commitAll(source, 'bounded raft fix');
+function commitBoundedPartitionChange(source) {
+  writeFile(source, 'src/partition/sample.js', 'export const partitionValue = 2;\n');
+  const subjectSha = commitAll(source, 'bounded partition fix');
   git(source, 'push', '--quiet', 'origin', 'HEAD:main');
   return subjectSha;
 }
@@ -312,12 +313,12 @@ function buildManualIncrementalReceipt({
 
 test('incremental release proof records, verifies with import graph, verifies in bare CI without import graph, and supports identity reuse', () => {
   const {root, source, remote, baseSha, baseCorpus} = createIncrementalFixture();
-  const subjectSha = commitBoundedRaftChange(source);
+  const subjectSha = commitBoundedPartitionChange(source);
   const plan = planIncrementalReleaseProof({baseSha, subjectSha, cwd: source});
   assert.equal(plan.admitted, true, JSON.stringify(plan));
   assert.equal(plan.mode, PROOF_MODE.CHANGE_PROOF);
-  assert.deepEqual(plan.files, [RAFT_TEST, SPINE_TEST],
-    'bounded raft change selects only storage-raft + safety spine, not unaffected query/partition tests');
+  assert.deepEqual(plan.files, [PARTITION_TEST, SPINE_TEST],
+    'bounded partition change selects only storage-partition + safety spine, not unaffected query/raft tests');
 
   const cited = {
     proofId: PROOF.CORPUS_FULL,
@@ -360,7 +361,7 @@ test('incremental release proof records, verifies with import graph, verifies in
   assert.equal(checkedBareCi.outcome, OUTCOME.PROVEN, checkedBareCi.because);
 
   // Verify exact-SHA check also succeeds from a dirty working tree (reads committed objects only).
-  writeFile(bareCi, 'src/raft/sample.js', 'export const raftValue = 999;\n');
+  writeFile(bareCi, 'src/partition/sample.js', 'export const partitionValue = 999;\n');
   const checkedDirty = resolveProof({
     proofId: PROOF.RELEASE_FULL, sha: subjectSha, cwd: bareCi,
   });
@@ -391,7 +392,7 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
   });
   git(source, 'checkout', '--quiet', 'main');
 
-  const subjectSha = commitBoundedRaftChange(source);
+  const subjectSha = commitBoundedPartitionChange(source);
   const plan = planIncrementalReleaseProof({baseSha, subjectSha, cwd: source});
   const validCited = {
     proofId: PROOF.CORPUS_FULL,
@@ -471,7 +472,7 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
         results: [
           passingResult(SPINE_TEST),
           {
-            file: RAFT_TEST,
+            file: PARTITION_TEST,
             ok: true,
             assertions: 2,
             attempts: [
@@ -498,7 +499,7 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
         checkout: {head: subjectSha, tree, clean: true},
         argv: [...plan.files],
         planned: [...plan.files],
-        results: [passingResult(SPINE_TEST), passingResult(RAFT_TEST, 0)],
+        results: [passingResult(SPINE_TEST), passingResult(PARTITION_TEST, 0)],
         exitStatus: 0,
       }],
     }),
@@ -584,7 +585,7 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
     ['zero runs', {runs: 0}],
   ]) {
     const {source, baseSha, baseCorpus} = createIncrementalFixture();
-    const subjectSha = commitBoundedRaftChange(source);
+    const subjectSha = commitBoundedPartitionChange(source);
     const receipt = buildManualIncrementalReceipt({
       sha: subjectSha,
       identity: identityOf(source),
@@ -601,7 +602,7 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
   // 2. Tampered affectedCount (1 != actual planned 2) caught when import-graph is present.
   {
     const {source, baseSha, baseCorpus} = createIncrementalFixture();
-    const subjectSha = commitBoundedRaftChange(source);
+    const subjectSha = commitBoundedPartitionChange(source);
     const receipt = buildManualIncrementalReceipt({
       sha: subjectSha,
       identity: identityOf(source),
@@ -623,8 +624,11 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
   //    (c) dirty working tree on subjectSha.
   const forgedCases = [
     ['understated affectedCount: 1', (source) => {
-      writeFile(source, 'src/raft/sample.js', 'export const raftValue = 2;\n');
+      writeFile(source, 'src/partition/sample.js', 'export const partitionValue = 2;\n');
     }, 1, /affectedCount 1 != planned 2/u],
+    ['consensus-safety trigger (src/raft/sample.js)', (source) => {
+      writeFile(source, 'src/raft/sample.js', 'export const raftValue = 2;\n');
+    }, 2, /requires full-corpus/u],
     ['cone above 50% FULL_CORPUS_SHARE', (source) => {
       writeFile(source, 'src/query/sample.js', 'export const queryValue = 2;\n');
     }, 1, /requires full-corpus/u],
@@ -677,7 +681,7 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
     assert.match(bareResult.because, expectedPattern, `${label} bare CI reason`);
 
     // (b) Dirty working tree on subjectSha: must refuse!
-    writeFile(bareCi, 'src/raft/sample.js', 'export const raftValue = 999;\n');
+    writeFile(bareCi, 'src/partition/sample.js', 'export const partitionValue = 999;\n');
     const dirtyResult = resolveProof({proofId: PROOF.RELEASE_FULL, sha: subjectSha, cwd: bareCi});
     assert.equal(dirtyResult.outcome, OUTCOME.UNAVAILABLE, `${label} must fail on dirty tree`);
     assert.match(dirtyResult.because, expectedPattern, `${label} dirty tree reason`);
@@ -698,7 +702,7 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
   // 4. Whitespace-padded baseSha in a planted tag fails closed as invalid baseSha.
   {
     const {source, baseSha, baseCorpus} = createIncrementalFixture();
-    const subjectSha = commitBoundedRaftChange(source);
+    const subjectSha = commitBoundedPartitionChange(source);
     const receipt = buildManualIncrementalReceipt({
       sha: subjectSha,
       identity: identityOf(source),
@@ -718,7 +722,7 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
   // 5. Planted corpus-full-v1 tag citing baseSha fails closed at check time.
   {
     const {source, baseSha, baseCorpus} = createIncrementalFixture();
-    const subjectSha = commitBoundedRaftChange(source);
+    const subjectSha = commitBoundedPartitionChange(source);
     const receipt = buildManualIncrementalReceipt({
       proofId: PROOF.CORPUS_FULL,
       sha: subjectSha,
@@ -783,7 +787,7 @@ test('findNearestProvenCorpusAncestor walks up to 25 first-parent ancestors and 
 
 test('run-release-proof selects incremental mode, disables retries, and falls through to full corpus when refused', () => {
   const {source, baseSha, baseCorpus} = createIncrementalFixture();
-  const subjectSha = commitBoundedRaftChange(source);
+  const subjectSha = commitBoundedPartitionChange(source);
 
   const incrementalPlan = resolveReleaseProofPlan({
     headSha: subjectSha,
@@ -794,7 +798,7 @@ test('run-release-proof selects incremental mode, disables retries, and falls th
   });
   assert.equal(incrementalPlan.mode, RELEASE_PROOF_MODE.INCREMENTAL_CORPUS);
   assert.equal(incrementalPlan.baseSha, baseSha);
-  assert.deepEqual(incrementalPlan.planned, [RAFT_TEST, SPINE_TEST]);
+  assert.deepEqual(incrementalPlan.planned, [PARTITION_TEST, SPINE_TEST]);
   assert.deepEqual(incrementalPlan.reusedProofs, [{
     proofId: PROOF.CORPUS_FULL,
     objectSha: baseCorpus.objectSha,
@@ -815,7 +819,7 @@ test('run-release-proof selects incremental mode, disables retries, and falls th
   assert.deepEqual(incrementalStep.args, [
     'scripts/run-classified-test-files.js', '--stdin',
   ]);
-  assert.equal(incrementalStep.input, `${RAFT_TEST}\n${SPINE_TEST}\n`);
+  assert.equal(incrementalStep.input, `${PARTITION_TEST}\n${SPINE_TEST}\n`);
 
   // buildStepEnv enforces zero retries even if caller env sets LAGRANGE_RETRY_FAILED_ONCE=1.
   const stepEnv = buildStepEnv({[RETRY_ENV]: '1'}, '/tmp/sections.ndjson');
@@ -852,7 +856,7 @@ test('run-release-proof selects incremental mode, disables retries, and falls th
 
 test('planIncrementalReleaseProof matches planChangeProof + decidePushProof on clean committed range', () => {
   const {source, baseSha} = createIncrementalFixture();
-  const subjectSha = commitBoundedRaftChange(source);
+  const subjectSha = commitBoundedPartitionChange(source);
   const inc = planIncrementalReleaseProof({baseSha, subjectSha, cwd: source});
   const pushPlan = planChangeProof({base: baseSha, head: subjectSha, planRoot: source});
   const pushDecision = decidePushProof({

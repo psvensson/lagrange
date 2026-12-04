@@ -181,6 +181,31 @@ test('a declared range is this repository\'s, never a fixture\'s', (t) => {
   'the fixture\'s own history is walked, edge by edge');
 });
 
+test('a superseded quest holds only its record and log without requiring unexecuted doneWhen proof', (t) => {
+  const root = repo(t);
+  const receipt = 'solve/quests/superseded-quest/evidence/receipt.json';
+  write(root, 'solve/quests/superseded-quest/quest.json', {
+    schema: 'solve-quest/2',
+    id: 'superseded-quest',
+    statement: 'Superseded before sealing.',
+    epic: 'demo-epic',
+    doneWhen: {probe: 'test-receipt', args: {file: receipt, requiredReceipts: ['r1']}},
+  });
+  write(root, 'solve/quests/superseded-quest/log.ndjson',
+    `${JSON.stringify({ts: '2026-12-03T00:00:00.000Z', type: 'terminal',
+      status: 'superseded', supersededBy: 'other-quest', text: 'replaced'})}\n`);
+  commit(root, 'supersede quest without generating unexecuted receipt');
+  assert.deepEqual(closedQuestShapeOffences({root}), [],
+    'superseded quest does not require an unexecuted doneWhen receipt');
+  write(root, receipt, {schema: 'test-receipt/1', status: 'pass', receipts: []});
+  assert.deepEqual(closedQuestShapeOffences({root}), [{
+    quest: 'superseded-quest',
+    path: receipt,
+    reason: OFFENCE.UNREQUIRED,
+    at: WORKING_TREE,
+  }], 'superseded quest still rejects stray files in its directory');
+});
+
 test('the repository itself is clean under the general rule', () => {
   // The two landed quests that motivated the amendment keep an oracle and a
   // receipt. No identifier appears in the implementation: they are legitimate

@@ -35,6 +35,11 @@ test('default duplication measurements do not overlap and preserve thrown failur
   fs.rmSync(path.join(root, 'node_modules'), {recursive: true, force: true});
   const jscpd = path.join(root, 'node_modules/jscpd');
   fs.mkdirSync(jscpd, {recursive: true});
+  fs.writeFileSync(path.join(jscpd, 'package.json'), JSON.stringify({
+    name: 'jscpd',
+    version: '0.0.0-fixture',
+    main: 'index.js',
+  }));
   fs.writeFileSync(path.join(jscpd, 'index.js'),
     'const fs = require("node:fs");\n' +
     'module.exports.detectClones = async ({path}) => {\n' +

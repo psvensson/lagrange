@@ -37,7 +37,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 import {
-  LOG_FILE, QUESTS_DIR, QUEST_FILE,
+  LOG_FILE, QUESTS_DIR, QUEST_FILE, QUEST_STATUS,
 } from '../solve/schema.js';
 import {
   listQuestIds, questState, readLog, readQuest,
@@ -91,12 +91,18 @@ function walk(root, relative) {
 // The paths a quest is allowed to hold once closed: its record, its log, and
 // whatever the probe owner derives from the sealed claim that lives inside
 // the quest's own directory.
-function allowedPaths(root, id) {
+function hasSealedClaim(state) {
+  return state.status === QUEST_STATUS.SOLVED || state.seal !== null;
+}
+
+function allowedPaths(root, id, claimSealed) {
   const quest = readQuest(root, id);
   const directory = `${QUESTS_DIR}${PATH_SEPARATOR}${id}`;
   const prefix = `${directory}${PATH_SEPARATOR}`;
-  const required = arrayFilter(requiredProofArtifacts(quest.doneWhen),
-    (file) => stringStartsWith(file, prefix));
+  const required = claimSealed ?
+    arrayFilter(requiredProofArtifacts(quest.doneWhen),
+      (file) => stringStartsWith(file, prefix)) :
+    [];
   return {
     directory,
     required,
@@ -106,8 +112,16 @@ function allowedPaths(root, id) {
   };
 }
 
-function isClosed(root, id) {
-  return questState(readLog(root, id)).terminal;
+const OPEN_QUEST_CLAIM = Object.freeze({closed: false, sealed: false});
+
+function closedClaimFromState(state) {
+  return state.terminal ?
+    {closed: true, sealed: hasSealedClaim(state)} :
+    OPEN_QUEST_CLAIM;
+}
+
+function closedClaim(root, id) {
+  return closedClaimFromState(questState(readLog(root, id)));
 }
 
 // Whether a quest had already closed at a revision, read from the log as it
@@ -115,18 +129,18 @@ function isClosed(root, id) {
 // quest closing today would otherwise make every earlier edit to its evidence
 // look like a post-closure rewrite, including the edits that produced the
 // evidence it closed on.
-function closedFromLog(log) {
-  if (!log) return null;
+function closedClaimFromLog(log) {
+  if (!log) return OPEN_QUEST_CLAIM;
   const entries = [];
   for (const line of stringSplit(String(log), LINE_SEPARATOR)) {
     if (stringTrim(line) === EMPTY_TEXT) continue;
     try {
       entries.push(JSON.parse(line));
     } catch {
-      return null;
+      return OPEN_QUEST_CLAIM;
     }
   }
-  return questState(entries).terminal;
+  return closedClaimFromState(questState(entries));
 }
 
 function questRecordFromBlob(record) {
@@ -140,8 +154,10 @@ function questRecordFromBlob(record) {
 
 // Composition: every file the closed quest holds must be one the sealed
 // claim justifies, and every artifact it justifies must still be there.
-function compositionOffences(root, id) {
-  const {directory, required, allowed} = allowedPaths(root, id);
+// An unsealed superseded/exhausted quest has no sealed claim, so it holds
+// only its record and log.
+function compositionOffences(root, id, claimSealed) {
+  const {directory, required, allowed} = allowedPaths(root, id, claimSealed);
   const present = walk(root, directory);
   const offences = arrayMap(arrayFilter(present, (file) => !allowed.has(file)),
     (file) => ({quest: id, path: file, reason: OFFENCE.UNREQUIRED, at: WORKING_TREE}));
@@ -202,11 +218,13 @@ function closedRequirementsAt(root, rev) {
   }
   const logs = readBlobs(root, arrayMap(quests,
     (quest) => ({key: quest.logFile, rev: `${rev}:${quest.logFile}`})));
-  const closed = arrayFilter(quests,
-    (quest) => closedFromLog(logs.get(quest.logFile)));
-  const records = readBlobs(root, arrayMap(closed,
+  const sealed = arrayFilter(quests, (quest) => {
+    const claim = closedClaimFromLog(logs.get(quest.logFile));
+    return claim.closed && claim.sealed;
+  });
+  const records = readBlobs(root, arrayMap(sealed,
     (quest) => ({key: quest.file, rev: `${rev}:${quest.file}`})));
-  for (const quest of closed) {
+  for (const quest of sealed) {
     const record = questRecordFromBlob(records.get(quest.file));
     if (!record) continue;
     for (const artifact of requiredProofArtifacts(record.doneWhen)) {
@@ -224,9 +242,12 @@ function closedRequirementsAt(root, rev) {
 function closedQuestShapeOffences(options = {}) {
   const root = options.root || REPO_ROOT;
   const base = options.base || repositoryCheckBase(root);
-  const composition = arrayFlatMap(
-    arrayFilter(listQuestIds(root), (id) => isClosed(root, id)),
-    (id) => compositionOffences(root, id));
+  const closedQuests = arrayFilter(
+    arrayMap(listQuestIds(root), (id) => ({id, claim: closedClaim(root, id)})),
+    (entry) => entry.claim.closed,
+  );
+  const composition = arrayFlatMap(closedQuests,
+    (entry) => compositionOffences(root, entry.id, entry.claim.sealed));
   // The requirement set is asked for at each edge's parent, not at HEAD. A
   // quest that closes today would otherwise make every earlier edit to the
   // evidence it closed on look like a post-closure rewrite - including the

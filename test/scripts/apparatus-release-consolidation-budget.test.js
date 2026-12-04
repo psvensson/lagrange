@@ -453,56 +453,66 @@ test('pre-commit refreshes generated test metadata as one owned unit', () => {
       '--refresh-import-graph-only',
     'one command owns all generated test metadata refreshes',
   );
+  assert.equal(
+    packageJson.scripts['generate:integration-metadata'],
+    'node scripts/generate-integration-metadata.js',
+    'one command owns staged integration metadata regeneration',
+  );
 
   const hook = fs.readFileSync(
     path.join(REPO_ROOT, '.githooks/pre-commit'), UTF8);
   assert.match(
     hook,
-    /STAGED_METADATA.*--diff-filter=ACMRD/u,
+    /STAGED_METADATA.*--diff-filter=ACMRTD/u,
     'metadata trigger includes deletions as well as additions/modifications/renames',
   );
   assert.match(
     hook,
-    /src\/\*\|scripts\/\*\|test\/\*\) REGEN_INVENTORIES=1/u,
-    'derived inventories also refresh for staged deletions',
+    /REGEN_INTEGRATION_METADATA="\$\(node scripts\/generate-integration-metadata\.js --needs-staged-refresh\)"/u,
+    'pre-commit delegates refresh necessity to the integration metadata owner',
   );
   assert.match(
     hook,
-    /test\/\*\|scripts\/\*\) REGEN_TEST_METADATA=1/u,
-    'test and helper-script changes trigger metadata regeneration',
+    /INPUTS=\(src scripts test/u,
+    'metadata regeneration tracks source, script, and test inputs',
   );
   assert.match(
     hook,
-    /git diff --name-only -- src scripts test/u,
+    /git diff --name-only -- "\$\{INPUTS\[@\]\}"/u,
     'metadata regeneration refuses unstaged source/helper/test bytes',
   );
   assert.match(
     hook,
-    /git ls-files --others --exclude-standard -- src scripts test/u,
+    /git ls-files --others --exclude-standard -- "\$\{INPUTS\[@\]\}"/u,
     'metadata regeneration refuses untracked source/helper/test bytes',
   );
   assert.match(
     hook,
-    /npm run -s test:metadata:refresh/u,
-    'pre-commit invokes the canonical metadata refresh owner',
+    /npm run -s generate:integration-metadata/u,
+    'pre-commit invokes the canonical integration metadata refresh owner',
   );
-  for (const artifact of [
-    'test/shards/primary-classes.json',
-    'test/shards/resource-classes.json',
-    'test/shards/subsystem-classes.json',
-    'test/shards/impact-graph-seal.json',
+
+  const generator = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts/generate-integration-metadata.js'), UTF8);
+  for (const artifactConst of [
+    'PRIMARY_CLASS_MANIFEST_PATH',
+    'RESOURCE_CLASS_MANIFEST_PATH',
+    'SUBSYSTEM_MANIFEST_PATH',
+    'IMPORT_GRAPH_SEAL_PATH',
   ]) {
     assert.ok(
-      hook.includes(artifact),
-      `pre-commit stages regenerated artifact ${artifact}`,
+      generator.includes(artifactConst),
+      `integration metadata owner stages regenerated artifact ${artifactConst}`,
     );
   }
-  const indexRefresh = hook.indexOf(
-    'node scripts/generate-source-owner-index.js --write');
-  assert.ok(indexRefresh > hook.indexOf('npm run -s test:metadata:refresh'),
-    'pre-commit regenerates the src directory indexes after the graph refresh');
-  assert.ok(hook.indexOf('git add -A -- \':(glob)src/**/INDEX.md\'', indexRefresh) > 0,
-    'pre-commit stages every src directory index, deletions included');
+  const metadataStep = generator.indexOf('\'test:metadata:refresh\'');
+  const indexStep = generator.indexOf('\'generate:source-owner-index\'');
+  assert.ok(metadataStep > 0 && indexStep > metadataStep,
+    'integration metadata owner regenerates src directory indexes after the graph refresh');
+  assert.ok(generator.includes('\':(glob)src/**/INDEX.md\''),
+    'integration metadata owner stages every src directory index, deletions included');
+  assert.ok(generator.includes('[\'add\', \'-A\', \'--\', ...GENERATED]'),
+    'integration metadata owner stages all generated artifacts including deletions');
 });
 
 test('the trend row says why an unreadable trend is unmet, in the table and the JSON', () => {

@@ -28,7 +28,7 @@
   "censusSize": 2941,
   "digest": "fnv1a32-6f1ba76b",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-1b212346",
+  "observationDigest": "fnv1a32-31837cd6",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -29548,6 +29548,7 @@
         "scripts/checks/run-static-audits.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-integration-metadata.js",
         "scripts/run-test-files.js",
         "test/distributed/config/convergence-sealed-bars.json",
         "test/manifests/ci-resource-plan.json",
@@ -29555,9 +29556,7 @@
         "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/manifests/proof-authority-falsifiers.receipt.json",
         "test/manifests/proof-obligations.json",
-        "test/shards/impact-graph-seal.json",
         "test/shards/primary-classes.json",
-        "test/shards/resource-classes.json",
         "test/shards/safety-spine.json",
         "test/shards/subsystem-classes.json"
       ],

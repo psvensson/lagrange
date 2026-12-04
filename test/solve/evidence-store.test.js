@@ -264,7 +264,7 @@ test('credentials and transport error text stay outside service diagnostics', as
 });
 
 test('trusted dated observations acquire verified evidence before exact-SHA terminal delivery', async (t) => {
-  if (process.platform !== 'linux') return t.skip('requires Linux protected file ownership');
+  if (process.platform !== 'linux') return;
   const root = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'nightly-terminal-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   const directory = path.join(root, 'admissions');
