@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2560,
+    "unit": 2561,
     "integration": 139,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2943,
-  "digest": "fnv1a32-e3744885",
+  "censusSize": 2944,
+  "digest": "fnv1a32-73aa1a56",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1046,6 +1046,7 @@
     "test/distributed/harness/__tests__/real-product-cluster-deployer-topology.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-lagrange-operation-deadlines.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js": "unit",
+    "test/distributed/harness/__tests__/real-product-readiness-wall-clock-contract.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-remote-shell-and-attribution.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-tidb-postgres-operation-deadlines.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-workload-driver-dispatch.test.js": "unit",

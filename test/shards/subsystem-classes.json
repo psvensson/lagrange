@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 242,
+    "distributed-harness": 243,
     "examples-e2e": 9,
     "pgwire-compat": 28,
     "placement-rebalance": 315,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2943,
-  "digest": "fnv1a32-3c8e183c",
+  "censusSize": 2944,
+  "digest": "fnv1a32-a2c744fb",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-aa0e6fca",
+  "observationDigest": "fnv1a32-d7e13978",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1065,6 +1065,7 @@
     "test/distributed/harness/__tests__/real-product-cluster-deployer-topology.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-lagrange-operation-deadlines.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/real-product-readiness-wall-clock-contract.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-remote-shell-and-attribution.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-tidb-postgres-operation-deadlines.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-workload-driver-dispatch.test.js": "distributed-harness",
@@ -8359,6 +8360,7 @@
     "test/distributed/harness/__tests__/benchmark-history-selection.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
@@ -8483,6 +8485,7 @@
     "test/distributed/harness/__tests__/capture-completeness-handoff.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
@@ -9350,6 +9353,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
@@ -9425,6 +9429,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "examples/scenario-b-risk-decision/lagrange.service.js",
@@ -9495,6 +9500,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "examples/scenario-b-risk-decision/lagrange.service.js",
@@ -9601,6 +9607,7 @@
     "test/distributed/harness/__tests__/comparative-benchmark-revision-source.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "package.json",
         "src/admin/admin-owner-operations.js",
@@ -9622,6 +9629,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
@@ -9748,6 +9756,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
@@ -9819,6 +9828,7 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-manifest.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -9838,6 +9848,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
@@ -9935,6 +9946,7 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-workload-call-site.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-owner-operations.js",
         "src/admin/static/playback-viewer.html",
@@ -10203,9 +10215,11 @@
     "test/distributed/harness/__tests__/gcp-provisioner.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
+        "test/distributed/harness/gcp-provisioner.js",
         "test/distributed/harness/gcp-vm-lifetime.js"
       ],
       "directories": [
@@ -10301,6 +10315,7 @@
     "test/distributed/harness/__tests__/memory-soak-enforcement-oracle.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
@@ -10401,6 +10416,7 @@
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
         "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "docs/benchmarks/tidb-comparison-progress.html",
@@ -10669,6 +10685,7 @@
     "test/distributed/harness/__tests__/provision-gcp-script.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "src/admin/admin-owner-operations.js",
@@ -10952,6 +10969,7 @@
         "data/tidb-comparison/admitted-lab-measurements.json",
         "data/tidb-comparison/invalidations.ndjson",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
@@ -11275,6 +11293,7 @@
       "files": [
         ".dockerignore",
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
@@ -11314,6 +11333,7 @@
     "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "src/admin/admin-authoritative-repair-policy.js",
         "src/admin/admin-owner-operations.js",
@@ -11466,6 +11486,7 @@
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
         "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/tidb-comparison-progress.html",
         "docs/benchmarks/tidb-comparison-progress.md",
@@ -11526,6 +11547,7 @@
     "test/distributed/harness/__tests__/scenario-b-budgeted-seven-node-campaign.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "src/admin/admin-owner-operations.js",
@@ -11753,6 +11775,7 @@
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
         "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/tidb-comparison-progress.html",
         "docs/benchmarks/tidb-comparison-progress.md",
@@ -11825,6 +11848,7 @@
     "test/distributed/harness/__tests__/scenario-certification.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "package-lock.json",
         "package.json",
@@ -12339,6 +12363,7 @@
         "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
         "docs/benchmarks/README.md",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
         "docs/benchmarks/tidb-comparison-progress.html",
@@ -28916,6 +28941,7 @@
     "test/runtime/movielens-affinity-demo-wiring.test.js": {
       "files": [
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "examples/service-data-affinity/lagrange-loader.js",
         "examples/service-data-affinity/lagrange.service.js",
@@ -29341,6 +29367,7 @@
       "files": [
         ".githooks/pre-push",
         "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "package-lock.json",
         "package.json",
@@ -32280,6 +32307,7 @@
     "test/scripts/release-publication-receipt.test.js": {
       "files": [
         "CHANGELOG.md",
+        "data/releases/v0.4.3.json",
         "docs/dockerhub-overview.md",
         "package.json"
       ],
