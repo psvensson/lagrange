@@ -245,7 +245,7 @@ documentClass: generated
 - [recovery-protocol-snapshot.js](recovery-protocol-snapshot.js) - No leading comment; first export: PUBLICATION_PROJECTION_BOUNDARY_ACK_STATE. (importers: many)
 - [rejoin-reconciliation-contract.js](rejoin-reconciliation-contract.js) - No leading comment; first export: POST_REJOIN_RECONCILIATION_BOUNDARY. (importers: few)
 - [replica-dispatch-direct-wakeup.js](replica-dispatch-direct-wakeup.js) - Direct owner wake-up methods attached to the dispatch service prototype. (importers: one)
-- [replica-dispatch-operation-execution.js](replica-dispatch-operation-execution.js) - Resolve the canonical system-table gateway for dispatch writes. (importers: one)
+- [replica-dispatch-operation-execution.js](replica-dispatch-operation-execution.js) - Resolve the canonical system-table gateway for dispatch writes. (importers: few)
 - [replica-dispatch-operation-queue-context.js](replica-dispatch-operation-queue-context.js) - Resolve context already retained for one operation owner key. (importers: few)
 - [replica-dispatch-priority-recovery-bootstrap.js](replica-dispatch-priority-recovery-bootstrap.js) - No leading comment; first export: shouldAllowPriorityRecoveryDispatchBootstrap. (importers: few)
 - [replica-dispatch-priority-recovery-retry-evidence.js](replica-dispatch-priority-recovery-retry-evidence.js) - No leading comment; first export: mergeDispatchRetryRowsByOperationId. (importers: one)

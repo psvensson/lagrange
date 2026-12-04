@@ -4,6 +4,9 @@ import {
 } from '../rebalancer/replica-operation-progress.js';
 import {invalidOperationPersistenceOutcome} from
   '../rebalancer/replica-operation-update-outcome.js';
+import {
+  DISPATCH_PENDING_WORKFLOW_STEPS,
+} from '../rebalancer/replica-operation-step-policy.js';
 import {REPLICA_DISPATCH_SERVICE_SHARED} from './replica-dispatch-service-shared.js';
 import {
   buildDispatchReadinessGateError,
@@ -35,6 +38,7 @@ const {
   RECONCILE_REASON,
   REPLICA_DISPATCH_SERVICE_LITERAL,
   ReplicaOperationField,
+  WORKFLOW_STEP,
   assertCritical,
   classifySystemPartition,
   getControlPlaneErrorMessage,
@@ -558,6 +562,13 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
       return false;
     }
     if (!this.isReplicaOperationLocallyOwned(authoritativeRow)) {
+      return true;
+    }
+    if (
+      DISPATCH_PENDING_WORKFLOW_STEPS.has(row?.workflow_step) &&
+      authoritativeRow.workflow_step === WORKFLOW_STEP.CREATING &&
+      this.hasAuthoritativeReplicaOperationRowChanged(row, authoritativeRow)
+    ) {
       return true;
     }
     if (this.isDispatchReplayableOperationRow(authoritativeRow)) {

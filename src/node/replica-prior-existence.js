@@ -171,7 +171,7 @@ function trackedLifecycleState(handler, replicaId) {
  * @return {Promise<void>}
  */
 async function recordReplicaIdentity(handler, replicaId, partitionId,
-  record, isCreateCurrent) {
+  record, isCreateCurrent, onPersisted = null) {
   if (record === null &&
       trackedLifecycleState(handler, replicaId) === ReplicaStatus.SYNCING) {
     // A create resumed on its own durable SYNCING row: the fact is written.
@@ -196,6 +196,7 @@ async function recordReplicaIdentity(handler, replicaId, partitionId,
     }
     throw error;
   }
+  onPersisted?.();
   record?.release();
 }
 

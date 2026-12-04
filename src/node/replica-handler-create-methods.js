@@ -130,6 +130,23 @@ async function settleCreateAdmissionProgressFailure(
   return true;
 }
 
+async function recordInitialReplicaIdentity(
+  handler, replicaId, partitionId, identityRecord, isCreateCurrent,
+  partitionService,
+) {
+  const persistedRole =
+    handler.replicaStateMachine?.resolveLiveReplicaRole?.(replicaId) ?? null;
+  await priorExistence.recordReplicaIdentity(
+    handler, replicaId, partitionId, identityRecord, isCreateCurrent, () => {
+      if (persistedRole && partitionService &&
+          typeof partitionService === REPLICA_HANDLER_TYPEOF.OBJECT &&
+          partitionService.role === persistedRole) {
+        partitionService.persistedRole = persistedRole;
+      }
+    },
+  );
+}
+
 function assignReplicaHandlerCreateMethods(ReplicaHandler) {
   assignReplicaHandlerCreateAdmissionMethods(ReplicaHandler);
   class ReplicaHandlerCreateMethods {
@@ -614,8 +631,10 @@ function assignReplicaHandlerCreateMethods(ReplicaHandler) {
           stage: ReplicaStatus.SYNCING,
         });
         if (!skipLifecycleStatusPersistence) {
-          await priorExistence.recordReplicaIdentity(
-            this, replicaId, partitionId, identityRecord, isCreateCurrent);
+          await recordInitialReplicaIdentity(
+            this, replicaId, partitionId, identityRecord, isCreateCurrent,
+            partitionService,
+          );
         } else {
           this.setLocalReplica(replicaId, {
             replicaId,

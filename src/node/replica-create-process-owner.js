@@ -191,13 +191,13 @@ async function validatePhysicalWorkerClaimInMemory(owner, claim,
 async function revalidateReplicaCreatePhysicalWorker(owner, claim,
   expectedEvidence = null) {
   const evidence = replicaCreatePhysicalWorkerEvidence(claim);
-  if (!await validatePhysicalWorkerClaimInMemory(
-    owner, claim, expectedEvidence)) return false;
-  const row = await owner.readOperation(evidence.operationId);
-  if (!rowMatchesActivePhysicalWorker(row, evidence) ||
-      owner.activePhysicalWorkerOperationIds.get(evidence.operationId) !==
-        claim ||
-      replicaCreatePhysicalWorkerEvidence(claim) !== evidence) {
+  if (!ownsReplicaCreatePhysicalWorker(owner, claim, expectedEvidence)) return false;
+  const [, row] = await Promise.all([
+    owner.requireCurrentBootIncarnation(),
+    owner.readOperation(evidence.operationId),
+  ]);
+  if (!ownsReplicaCreatePhysicalWorker(owner, claim, evidence) ||
+      !rowMatchesActivePhysicalWorker(row, evidence)) {
     if (row?.create_admission_state === CLOSED_ADMISSION_STATE) {
       releaseReplicaCreatePhysicalWorker(owner, claim);
     }

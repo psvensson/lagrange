@@ -59,6 +59,10 @@ function copyPeerList(replicaIds, ownReplicaId) {
   return Array.isArray(replicaIds) ? [...replicaIds] : [ownReplicaId];
 }
 
+function initialPendingRoleUpdate(identityRecorded, role) {
+  return identityRecorded === null ? role : null;
+}
+
 class PartitionServiceCoreBase extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -275,7 +279,10 @@ class PartitionServiceCoreBase extends EventEmitter {
     // pending fact.
     this.identityRecorded = options.identityRecorded ?? null;
     this.roleMutationHelper = this.createRoleMutationHelper();
-    this.pendingRoleUpdate = this.role;
+    this.pendingRoleUpdate = initialPendingRoleUpdate(
+      this.identityRecorded,
+      this.role,
+    );
     this.persistedRole = null;
     this.leaderNodeMutationHelper = this.createLeaderNodeMutationHelper();
     this.pendingLeaderNodeUpdate = null;

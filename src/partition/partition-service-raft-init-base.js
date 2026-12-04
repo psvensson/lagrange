@@ -87,6 +87,22 @@ const {
 
 const SERVICE_SHUTDOWN = 'partition_service_shutdown';
 
+function queueInitialPartitionRoleUpdate(service) {
+  if (service.identityRecorded === null) {
+    service.queueRoleUpdate(service.role);
+    return;
+  }
+  // Wait for recordReplicaIdentity (which writes status=SYNCING + raft_role)
+  // before publishing the initial role so we never race it with a services
+  // CAS miss. If recordReplicaIdentity already persisted this exact role,
+  // skip the redundant write; otherwise publish the live role once settled.
+  service.identityRecorded.then(() => {
+    if (!service.isShutdown && service.persistedRole !== service.role) {
+      service.queueRoleUpdate(service.role);
+    }
+  }, () => undefined);
+}
+
 class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
   /**
    * Resolve the current raft term when a live raft instance exists; the
@@ -478,7 +494,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         partitionId: this.partitionId,
       });
     } else {
-      this.queueRoleUpdate(this.role);
+      queueInitialPartitionRoleUpdate(this);
     }
     this.startPeriodicSizeUpdates();
     this.startPreparedStateHoldTimeoutSweep();
