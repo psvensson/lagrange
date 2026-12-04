@@ -5,8 +5,9 @@ audience: development
 # Prepare the nightly offline tools bundle
 
 Build as an unprivileged user in a disposable, secret-free Linux amd64 VM on
-the target OS and ABI, with trusted Node 22.15 or later in the 22.x line,
-matching local Node headers, npm, Git, curl, a C/C++ toolchain and Python.
+the target OS with the controller’s pinned Node 22.23.2 Linux amd64 executable
+(ABI 127), matching local Node headers, npm, Git, curl, a C/C++ toolchain
+and Python.
 Keep the VM off the lab network and leave SSH agents, credential stores and
 host directories unmounted. This procedure downloads public inputs. Verify
 the resulting bundle independently before bringing it onto the lab network.
@@ -27,8 +28,8 @@ fail() { printf 'Bundle preparation stopped. %s\n' "$*" >&2; exit 1; }
 node_binary=$(node -p 'process.execPath')
 node_binary=$(realpath -e -- "$node_binary")
 node_version=$("$node_binary" -p 'process.versions.node')
-[[ "$node_version" =~ ^22\.([0-9]+)\.[0-9]+$ ]] && (( BASH_REMATCH[1] >= 15 )) ||
-  fail 'Use trusted Node 22.15 or later in the 22.x line.'
+[[ "$node_version" == 22.23.2 && "$("$node_binary" -p 'process.versions.modules')" == 127 ]] ||
+  fail 'Build with the controller’s pinned Node 22.23.2 runtime and ABI 127.'
 headers=${NODE_HEADERS:-$(dirname -- "$(dirname -- "$node_binary")")}
 [[ "$headers" == /* ]] || fail 'Set NODE_HEADERS to an absolute path.'
 headers=$(realpath -e -- "$headers") || fail 'The Node headers directory does not exist.'
@@ -189,5 +190,4 @@ printf 'Verified bundle %s\n' "$TRANSFERRED_BUNDLE"
 ```
 
 Keep the verified staging directory under operator control until installation.
-Use the printed path at the bundle prompt in the
-[home lab installation runbook](home-lab.md#install-and-commission-the-nightly-controller).
+Supply the verified directory as the site’s `bundle/`, or package it for digest-pinned delivery by the [controller installer](nightly-controller-install.md).
