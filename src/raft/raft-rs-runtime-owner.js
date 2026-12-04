@@ -1716,8 +1716,6 @@ function gatedCommandRefusal(group, command, expectedGeneration) {
 // tick, proposal, campaign, transfer or probe enters the core.
 const COMMANDS_BEFORE_IDENTITY_RECORD = new Set([RUNTIME_COMMAND.DRAIN_INBOUND]);
 
-const TICK_DRAIN_CONTEXT = Object.freeze({readyChanged: false, steppedLeaderProgress: false});
-
 function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) {
   if (command.type === PROPOSE_COMMAND) {
     const extra = Array.isArray(command.extraBatch) ? command.extraBatch : null;
@@ -1729,7 +1727,8 @@ function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) 
   if (invoked.ok) {
     const isTick = command.type === TICK_COMMAND;
     if (isTick) noteLeaderTickSinceStatus(group);
-    return drainReady(group, expectedGeneration, 0, true, isTick ? TICK_DRAIN_CONTEXT : null);
+    const drainState = isTick ? {readyChanged: false, steppedLeaderProgress: false} : null;
+    return drainReady(group, expectedGeneration, 0, true, drainState);
   }
   return settledTurn(PROPOSAL_COMMANDS.has(command.type) ?
     answerRefusedProposal(group, expectedGeneration, invoked.result) :

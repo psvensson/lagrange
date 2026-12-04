@@ -395,3 +395,44 @@ test('quiet leader batches HEARTBEAT_RESPONSE with 1 drain and 0 status/conf_sta
     scenario.dispose();
   }
 });
+
+test('tick-triggered storage-bearing Ready mutates a fresh per-tick drainState and elects cleanly',
+  async () => {
+    const scenario = new FastPathScenario();
+    try {
+      await scenario.electAndWarm();
+      const termBefore = scenario.port(FOLLOWER_A).readStatus().term;
+      // Isolate LEADER and advance both followers' clocks so checkQuorum/preVote
+      // allows a real tick-triggered election to produce a storage-bearing Ready.
+      let elected = false;
+      for (let step = 0; step < 30; step += 1) {
+        const tickA = await turnChainValue(scenario.port(FOLLOWER_A).tick());
+        const tickB = await turnChainValue(scenario.port(FOLLOWER_B).tick());
+        assert.equal(
+          tickA.outcome,
+          RAFT_OPERATION_OUTCOME.CORE_OK,
+          `follower A tick #${step + 1} must not throw on readyChanged`,
+        );
+        assert.equal(
+          tickB.outcome,
+          RAFT_OPERATION_OUTCOME.CORE_OK,
+          `follower B tick #${step + 1} must not throw on readyChanged`,
+        );
+        scenario.clock.advance(0);
+        scenario.deliver((item) => item.from !== LEADER && item.to !== LEADER);
+        const statusA = scenario.port(FOLLOWER_A).readStatus();
+        const statusB = scenario.port(FOLLOWER_B).readStatus();
+        assert.equal(statusA.groupHealth, USABLE, 'follower A stays usable after tick-driven Ready');
+        assert.equal(statusB.groupHealth, USABLE, 'follower B stays usable after tick-driven Ready');
+        if (statusA.role === RAFT_ROLE.LEADER || statusB.role === RAFT_ROLE.LEADER) {
+          elected = true;
+          assert.ok(Math.max(statusA.term, statusB.term) > termBefore);
+          break;
+        }
+      }
+      assert.equal(elected, true, 'tick-driven election cleanly elects a follower as leader');
+    } finally {
+      scenario.dispose();
+    }
+  },
+);
