@@ -12,10 +12,10 @@ Wall-clock seconds taken by each system to complete the entire Scenario A journe
 
 | System / Configuration | Total Scenario (s) | 1. Cluster Startup & Readiness (s) | 2. Dataset & 9-Part Semantic Gate (s) | 3. Warmup (10 txns) (s) | 4. Measured Workload (100 txns) (s) | 5. Final Verify & Teardown (s) | Max Single-Txn Execution (excl. queue, incl. retries) (s) | Max End-to-End Request Latency (incl. open-loop queue & retries) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.2 (3 nodes) | 692.26 s | 212.06 s | 245.28 s | 15.48 s | 183.76 s | 35.67 s | 13.291 s | 164.114 s |
-| TiDB + TiKV v8.5.8 | 101.55 s | 24.40 s | 43.58 s | 1.82 s | 19.81 s | 11.93 s | 0.109 s | 0.110 s |
-| PostgreSQL 17 (single primary) | 56.75 s | 9.10 s | 20.47 s | 1.81 s | 19.81 s | 5.58 s | 0.044 s | 0.045 s |
-| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | 81.77 s | 18.34 s | 30.36 s | 1.81 s | 19.81 s | 11.46 s | 0.051 s | 0.052 s |
+| Lagrange 0.4.3 (3 nodes) | - | - | - | - | - | - | - | - |
+| TiDB + TiKV v8.5.8 | 213.12 s | 25.63 s | 152.03 s | 3.51 s | 24.08 s | 7.87 s | 1.311 s | 5.346 s |
+| PostgreSQL 17 (single primary) | 52.49 s | 6.44 s | 18.06 s | 1.89 s | 19.92 s | 6.19 s | 0.441 s | 0.441 s |
+| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | 89.43 s | 26.93 s | 31.04 s | 1.90 s | 20.19 s | 9.37 s | 0.799 s | 1.100 s |
 
 ## Latest comparative systems measurements (Scenario A) - Per-Part Scenario A Time Breakdown (seconds)
 
@@ -23,10 +23,10 @@ Observed seconds taken by each system on each individual part of Scenario A (Par
 
 | System / Configuration | Part 1: Initial Load + Case 1 (New-Order) + Case 2 (Visibility) Reset (s) | Part 2: Case 2 (Visibility) + Case 3 (Payment) Reset (s) | Part 3: Case 3 (Payment) + Case 4 (Order-Status) Reset (s) | Part 4: Case 4 (Order-Status) + Case 5 (Delivery) Reset (s) | Part 5: Case 5 (Delivery) + Case 6 (Stock-Level) Reset (s) | Part 6: Case 6 (Stock-Level) + Case 7 (Failure-Atomicity) Reset (s) | Part 7: Case 7 (Failure-Atomicity) + Case 8 (Retryable-Conflict) Reset (s) | Part 8: Case 8 (Retryable-Conflict) + Case 9 (Durability) Reset (s) | Part 9: Case 9 (Durability, Restart, Recovery & Workload Reload) (s) | Part 10: Warmup (10 txns) (s) | Part 11: Measured Workload (100 txns) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.2 (3 nodes) | 75.97 s | 6.63 s | 8.05 s | 17.99 s | 19.37 s | 11.07 s | 7.88 s | 7.45 s | 90.87 s | 15.48 s | 183.76 s |
-| TiDB + TiKV v8.5.8 | 5.35 s | 2.50 s | 2.59 s | 2.65 s | 2.58 s | 2.46 s | 2.42 s | 2.24 s | 20.80 s | 1.82 s | 19.81 s |
-| PostgreSQL 17 (single primary) | 4.22 s | 1.34 s | 1.40 s | 1.43 s | 1.36 s | 1.37 s | 1.37 s | 1.35 s | 6.63 s | 1.81 s | 19.81 s |
-| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | 4.74 s | 1.38 s | 1.42 s | 1.42 s | 1.45 s | 1.41 s | 1.38 s | 1.46 s | 15.70 s | 1.81 s | 19.81 s |
+| Lagrange 0.4.3 (3 nodes) | - | - | - | - | - | - | - | - | - | - | - |
+| TiDB + TiKV v8.5.8 | 35.02 s | 8.24 s | 12.17 s | 25.06 s | 13.26 s | 8.56 s | 7.47 s | 6.24 s | 36.01 s | 3.51 s | 24.08 s |
+| PostgreSQL 17 (single primary) | 2.87 s | 0.88 s | 1.25 s | 1.66 s | 1.73 s | 1.78 s | 1.39 s | 1.21 s | 5.28 s | 1.89 s | 19.92 s |
+| PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | 6.71 s | 1.58 s | 2.54 s | 1.72 s | 1.59 s | 1.52 s | 1.42 s | 1.65 s | 12.31 s | 1.90 s | 20.19 s |
 
 ## GCP research - End-to-End & Phase Execution Speed (seconds)
 
@@ -65,7 +65,7 @@ PostgreSQL variants as the deployer starts them, with Lagrange and TiDB.
 
 | Configuration | Scenario A smoke |
 | --- | --- |
-| Lagrange 0.4.2 (3 nodes) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 98, conflict-exhausted 2, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
+| Lagrange 0.4.2 (3 nodes) | product-failure (watchdog-stopped): smoke profile: offered 100, issued 88, committed 83, conflict-exhausted 2, product_error 2, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 1, unissued 12 |
 | TiDB + TiKV v8.5.8 | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
 | PostgreSQL 17 (single primary) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
 | PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
@@ -129,6 +129,6 @@ Every comparative result published before 2026-11-01 was withdrawn; the records 
 
 ## Sources
 
-- `data/tidb-comparison/raw-observations.ndjson` sha256:27f99c3b692a92d8a9a2ecb32df7083f861b87ff05b05a096d4f620cc857dd9f
+- `data/tidb-comparison/raw-observations.ndjson` sha256:a1fe88e69685975faaa1d931d4a08431be9cfbac0b2f10d045768bedf520f9a6
 - `data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson` sha256:79698d1b6cd709d227c9712e75c3471243ee99f473212c495ad15c6c1e96f32e
 - `data/tidb-comparison/invalidations.ndjson` sha256:7d77a1afee6b81cf6eebac7feb52584f3bb6cff0a06f91482bd839eb65d4de9e

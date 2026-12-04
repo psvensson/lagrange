@@ -13,7 +13,7 @@
   "sources": [
     {
       "path": "data/tidb-comparison/raw-observations.ndjson",
-      "sha256": "sha256:27f99c3b692a92d8a9a2ecb32df7083f861b87ff05b05a096d4f620cc857dd9f"
+      "sha256": "sha256:a1fe88e69685975faaa1d931d4a08431be9cfbac0b2f10d045768bedf520f9a6"
     },
     {
       "path": "data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson",
@@ -33,10 +33,12 @@
     "admissionRule": "forensic-record-not-admissible"
   },
   "headlineContext": {
-    "latestObservedAt": "2026-11-27T22:55:13.392Z",
+    "latestObservedAt": "2026-12-03T22:13:44.386Z",
     "observedHarnessCommits": [
       "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2",
-      "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+      "44eeb290a3cfd70ce211d8029d8214f9142ede4f",
+      "9221791bdd4528d0b35ab82277110c1e95a6dd3f",
+      "b46b64b908091b75e95aac4f0c2832e286fc4a6a"
     ],
     "cohortsByScenario": {
       "scenarioA": [],
@@ -362,9 +364,9 @@
         "scenarioA/smoke": {
           "claimKey": "lagrange/scenarioA/smoke",
           "claimKind": "throughput",
-          "status": "valid-observed",
+          "status": "product-failure",
           "reasons": [
-            "smoke-profile-no-capacity-claim"
+            "watchdog-stopped"
           ],
           "defectIds": [
             "D33",
@@ -378,35 +380,35 @@
           ],
           "evidence": {
             "runIds": [
-              "bench-oltp-1b0-three-2354-r001"
+              "bench-20261203T191928Z-c71a5e-r001"
             ],
             "rawObservationsDigests": [
-              "sha256:a3368d2ab16c1340fc2c60ccc5f87db4cb3c2f0be3e7ac72746c7a6c5c1ecde3"
+              "sha256:76180dc53920fae6a773e33906eacc3154928a902495c1c27e1df11d016ab3dd"
             ],
             "invalidatedRunIds": [
-              "bench-live-20261101-b-r6-r001",
-              "bench-live-20261101-b-r7-r001",
-              "bench-live-20261101-b-r8-r001",
-              "bench-live-20261101-b-r9-r001",
+              "bench-gcp-3sys-smoke-44eeb290a-20261124-r001",
+              "bench-gcp-3sys-smoke-887007107-20261124-r001",
+              "bench-gcp-lagrange-smoke-09e4e64ea-v2-20261123-r001",
+              "bench-gcp-lagrange-smoke-234f478e0-20261123-r001",
+              "bench-gcp-lagrange-smoke-357783544-20261123-r001",
+              "bench-gcp-lagrange-smoke-3908f1e59-20261123-r001",
+              "bench-gcp-lagrange-smoke-480cf0f29-20261123-r001",
+              "bench-gcp-lagrange-smoke-480cf0f29-r2-20261123-r001",
+              "bench-gcp-lagrange-smoke-55c78e6dc-20261124-r001",
+              "bench-gcp-lagrange-smoke-77fe9bc52-20261124-r001",
+              "bench-gcp-lagrange-smoke-887007107-r2-20261124-r001",
+              "bench-gcp-lagrange-smoke-a23d0dfc0-20261124-r001",
+              "bench-gcp-lagrange-smoke-b1e097b09-20261124-r001",
+              "bench-gcp-lagrange-smoke-dcbf6e266-20261124-r001",
               "bench-lab-20261116T0206Z-r001",
               "bench-lab-20261116T0431Z-r001",
               "bench-lab-20261116T0744Z-r001",
-              "bench-gcp-lagrange-smoke-234f478e0-20261123-r001",
-              "bench-gcp-lagrange-smoke-357783544-20261123-r001",
-              "bench-gcp-lagrange-smoke-09e4e64ea-v2-20261123-r001",
               "bench-lab-lagrange-smoke-9265a47d2-20261123-r001",
               "bench-lab-lagrange-smoke-wifi-9265a47d2-20261123-r001",
-              "bench-gcp-lagrange-smoke-480cf0f29-20261123-r001",
-              "bench-gcp-lagrange-smoke-480cf0f29-r2-20261123-r001",
-              "bench-gcp-lagrange-smoke-3908f1e59-20261123-r001",
-              "bench-gcp-lagrange-smoke-b1e097b09-20261124-r001",
-              "bench-gcp-3sys-smoke-887007107-20261124-r001",
-              "bench-gcp-lagrange-smoke-887007107-r2-20261124-r001",
-              "bench-gcp-3sys-smoke-44eeb290a-20261124-r001",
-              "bench-gcp-lagrange-smoke-77fe9bc52-20261124-r001",
-              "bench-gcp-lagrange-smoke-dcbf6e266-20261124-r001",
-              "bench-gcp-lagrange-smoke-55c78e6dc-20261124-r001",
-              "bench-gcp-lagrange-smoke-a23d0dfc0-20261124-r001"
+              "bench-live-20261101-b-r6-r001",
+              "bench-live-20261101-b-r7-r001",
+              "bench-live-20261101-b-r8-r001",
+              "bench-live-20261101-b-r9-r001"
             ],
             "forensic": [],
             "semanticProofIds": [
@@ -449,79 +451,490 @@
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
-              "reportedVersion": "0.4.2",
-              "productRevision": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2",
-              "harnessGitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+              "reportedVersion": "0.4.3",
+              "productRevision": "9221791bdd4528d0b35ab82277110c1e95a6dd3f",
+              "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
             },
             "accounting": {
               "offered": 100,
-              "issued": 100,
-              "unissued": 0,
-              "attempts": 140,
-              "committed": 98,
-              "conflicts": 42,
+              "issued": 88,
+              "unissued": 12,
+              "attempts": 124,
+              "committed": 83,
+              "conflicts": 38,
               "conflictExhausted": 2,
               "terminalFailures": {
-                "product_error": 0,
+                "product_error": 2,
                 "correctness_failure": 0,
                 "transport_failure": 0,
                 "harness_fault": 0
               },
-              "unresolved": 0,
+              "unresolved": 1,
               "ambiguousCommits": 0
             },
             "runs": [
               {
-                "runId": "bench-oltp-1b0-three-2354-r001",
-                "runStatus": "completed",
+                "runId": "bench-20261203T191928Z-c71a5e-r001",
+                "runStatus": "watchdog-stopped",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
-                "terminalCompleted": 100,
+                "terminalCompleted": 87,
                 "accounting": {
                   "offered": 100,
-                  "issued": 100,
-                  "unissued": 0,
-                  "attempts": 140,
-                  "committed": 98,
-                  "conflicts": 42,
+                  "issued": 88,
+                  "unissued": 12,
+                  "attempts": 124,
+                  "committed": 83,
+                  "conflicts": 38,
                   "conflictExhausted": 2,
                   "terminalFailures": {
-                    "product_error": 0,
+                    "product_error": 2,
                     "correctness_failure": 0,
                     "transport_failure": 0,
                     "harness_fault": 0
                   },
-                  "unresolved": 0,
+                  "unresolved": 1,
                   "ambiguousCommits": 0
                 },
-                "drainOverrunMs": 163760.737,
-                "maxLatencyMs": 164113.954,
-                "timingsSec": {
-                  "totalScenarioSec": 692.26,
-                  "clusterReadySec": 212.06,
-                  "semanticGateTotalSec": 245.28,
-                  "warmupSec": 15.48,
-                  "workloadDrainSec": 183.76,
-                  "postVerifySec": 35.67,
-                  "maxSingleTxnExecutionSec": 13.291,
-                  "maxSingleRequestSec": 164.114,
-                  "partsSec": {
-                    "case1NewOrderAndVisibilityResetSec": 75.97,
-                    "case2VisibilityAndPaymentResetSec": 6.63,
-                    "case3PaymentAndOrderStatusResetSec": 8.05,
-                    "case4OrderStatusAndDeliveryResetSec": 17.99,
-                    "case5DeliveryAndStockLevelResetSec": 19.37,
-                    "case6StockLevelAndFailureAtomicityResetSec": 11.07,
-                    "case7FailureAtomicityAndRetryableConflictResetSec": 7.88,
-                    "case8RetryableConflictAndDurabilityResetSec": 7.45,
-                    "case9DurabilityAndWorkloadReloadSec": 90.87
-                  }
-                }
+                "drainOverrunMs": 248034.725,
+                "maxLatencyMs": 252353.059
               }
             ],
             "setupFailures": [],
             "capacity": null
-          }
+          },
+          "cohorts": [
+            {
+              "cohortKey": "bench-oltp-1b0-three-2354::comparative-smoke-v2",
+              "campaignId": "bench-oltp-1b0-three-2354",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-11-27T22:55:13.392Z",
+              "crossArmComparability": {
+                "campaignId": "bench-oltp-1b0-three-2354",
+                "comparable": false,
+                "reasons": [
+                  "insufficient_arms_for_comparison",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "lagrange"
+                ],
+                "expectedTargets": [
+                  "lagrange"
+                ]
+              },
+              "cell": {
+                "claimKey": "lagrange/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "valid-observed",
+                "reasons": [
+                  "smoke-profile-no-capacity-claim"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-oltp-1b0-three-2354-r001"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:a3368d2ab16c1340fc2c60ccc5f87db4cb3c2f0be3e7ac72746c7a6c5c1ecde3"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "0.4.2",
+                    "productRevision": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2",
+                    "harnessGitCommit": "1b021c2203825b8bdd5f829bea9c7b2885e2c5a2"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 140,
+                    "committed": 98,
+                    "conflicts": 42,
+                    "conflictExhausted": 2,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-oltp-1b0-three-2354-r001",
+                      "runStatus": "completed",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 100,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 100,
+                        "unissued": 0,
+                        "attempts": 140,
+                        "committed": 98,
+                        "conflicts": 42,
+                        "conflictExhausted": 2,
+                        "terminalFailures": {
+                          "product_error": 0,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 0,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 163760.737,
+                      "maxLatencyMs": 164113.954,
+                      "timingsSec": {
+                        "totalScenarioSec": 692.26,
+                        "clusterReadySec": 212.06,
+                        "semanticGateTotalSec": 245.28,
+                        "warmupSec": 15.48,
+                        "workloadDrainSec": 183.76,
+                        "postVerifySec": 35.67,
+                        "maxSingleTxnExecutionSec": 13.291,
+                        "maxSingleRequestSec": 164.114,
+                        "partsSec": {
+                          "case1NewOrderAndVisibilityResetSec": 75.97,
+                          "case2VisibilityAndPaymentResetSec": 6.63,
+                          "case3PaymentAndOrderStatusResetSec": 8.05,
+                          "case4OrderStatusAndDeliveryResetSec": 17.99,
+                          "case5DeliveryAndStockLevelResetSec": 19.37,
+                          "case6StockLevelAndFailureAtomicityResetSec": 11.07,
+                          "case7FailureAtomicityAndRetryableConflictResetSec": 7.88,
+                          "case8RetryableConflictAndDurabilityResetSec": 7.45,
+                          "case9DurabilityAndWorkloadReloadSec": 90.87
+                        }
+                      }
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            },
+            {
+              "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-12-03T19:20:16.925Z",
+              "crossArmComparability": {
+                "campaignId": "bench-20261203T191928Z-c71a5e",
+                "comparable": false,
+                "reasons": [
+                  "arm_run_not_completed",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ],
+                "expectedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ]
+              },
+              "cell": {
+                "claimKey": "lagrange/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "product-failure",
+                "reasons": [
+                  "watchdog-stopped"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-20261203T191928Z-c71a5e-r001"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:76180dc53920fae6a773e33906eacc3154928a902495c1c27e1df11d016ab3dd"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "0.4.3",
+                    "productRevision": "9221791bdd4528d0b35ab82277110c1e95a6dd3f",
+                    "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 88,
+                    "unissued": 12,
+                    "attempts": 124,
+                    "committed": 83,
+                    "conflicts": 38,
+                    "conflictExhausted": 2,
+                    "terminalFailures": {
+                      "product_error": 2,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 1,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-20261203T191928Z-c71a5e-r001",
+                      "runStatus": "watchdog-stopped",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 87,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 88,
+                        "unissued": 12,
+                        "attempts": 124,
+                        "committed": 83,
+                        "conflicts": 38,
+                        "conflictExhausted": 2,
+                        "terminalFailures": {
+                          "product_error": 2,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 1,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 248034.725,
+                      "maxLatencyMs": 252353.059
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            }
+          ],
+          "newestAttemptedCohort": {
+            "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+            "campaignId": "bench-20261203T191928Z-c71a5e",
+            "profileId": "comparative-smoke-v2",
+            "profileClass": "smoke",
+            "startedAt": "2026-12-03T19:20:16.925Z",
+            "crossArmComparability": {
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "comparable": false,
+              "reasons": [
+                "arm_run_not_completed",
+                "non_comparable_profile_class"
+              ],
+              "observedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ],
+              "expectedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ]
+            },
+            "cell": {
+              "claimKey": "lagrange/scenarioA/smoke",
+              "claimKind": "throughput",
+              "status": "product-failure",
+              "reasons": [
+                "watchdog-stopped"
+              ],
+              "defectIds": [],
+              "evidence": {
+                "runIds": [
+                  "bench-20261203T191928Z-c71a5e-r001"
+                ],
+                "rawObservationsDigests": [
+                  "sha256:76180dc53920fae6a773e33906eacc3154928a902495c1c27e1df11d016ab3dd"
+                ],
+                "invalidatedRunIds": [],
+                "forensic": [],
+                "semanticProofIds": [
+                  "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                  "forbidden:dirty_read",
+                  "forbidden:duplicate_success_effect",
+                  "forbidden:lost_successful_write",
+                  "forbidden:partial_commit",
+                  "forbidden:read_only_transaction_mutation",
+                  "isolation:atomicCommitRequired",
+                  "isolation:dirtyReadsForbidden",
+                  "isolation:lostSuccessfulWriteForbidden",
+                  "isolation:readYourOwnWritesRequired",
+                  "isolation:successfulCommitDurable",
+                  "isolation:successfulEffectsExactlyOnce",
+                  "outcome:retryableConflictSqlState:40001",
+                  "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                  "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                  "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                  "transaction:delivery:selected_order_carrier_is_set_once",
+                  "transaction:delivery:selected_order_lines_are_marked_delivered",
+                  "transaction:new_order:district_next_order_id_advances_once",
+                  "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:one_order_line_created_per_input_line",
+                  "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:stock_effects_applied_once_per_input_line",
+                  "transaction:order_status:database_state_is_unchanged",
+                  "transaction:order_status:latest_customer_order_is_returned_when_present",
+                  "transaction:order_status:returned_lines_belong_to_returned_order",
+                  "transaction:payment:customer_balance_decreases_by_payment_amount",
+                  "transaction:payment:customer_payment_counters_advance_once",
+                  "transaction:payment:district_ytd_increases_by_payment_amount",
+                  "transaction:payment:one_history_row_created_for_logical_payment",
+                  "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                  "transaction:stock_level:database_state_is_unchanged",
+                  "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                ]
+              },
+              "metrics": {
+                "profileClass": "smoke",
+                "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                "observedIdentity": {
+                  "reportedVersion": "0.4.3",
+                  "productRevision": "9221791bdd4528d0b35ab82277110c1e95a6dd3f",
+                  "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                },
+                "accounting": {
+                  "offered": 100,
+                  "issued": 88,
+                  "unissued": 12,
+                  "attempts": 124,
+                  "committed": 83,
+                  "conflicts": 38,
+                  "conflictExhausted": 2,
+                  "terminalFailures": {
+                    "product_error": 2,
+                    "correctness_failure": 0,
+                    "transport_failure": 0,
+                    "harness_fault": 0
+                  },
+                  "unresolved": 1,
+                  "ambiguousCommits": 0
+                },
+                "runs": [
+                  {
+                    "runId": "bench-20261203T191928Z-c71a5e-r001",
+                    "runStatus": "watchdog-stopped",
+                    "offeredRatePerSec": 5,
+                    "repetition": 1,
+                    "terminalCompleted": 87,
+                    "accounting": {
+                      "offered": 100,
+                      "issued": 88,
+                      "unissued": 12,
+                      "attempts": 124,
+                      "committed": 83,
+                      "conflicts": 38,
+                      "conflictExhausted": 2,
+                      "terminalFailures": {
+                        "product_error": 2,
+                        "correctness_failure": 0,
+                        "transport_failure": 0,
+                        "harness_fault": 0
+                      },
+                      "unresolved": 1,
+                      "ambiguousCommits": 0
+                    },
+                    "drainOverrunMs": 248034.725,
+                    "maxLatencyMs": 252353.059
+                  }
+                ],
+                "setupFailures": [],
+                "capacity": null
+              }
+            },
+            "completeComparable": false
+          },
+          "lastCompleteComparableCohort": null
         },
         "scenarioB/local-only": {
           "claimKey": "lagrange/scenarioB/local-only",
@@ -1540,18 +1953,18 @@
           ],
           "evidence": {
             "runIds": [
-              "bench-gcp-3sys-smoke-44eeb290a-20261124-r002"
+              "bench-20261203T191928Z-c71a5e-r002"
             ],
             "rawObservationsDigests": [
-              "sha256:2f3bb6673976a9fac75cd221e16968e6541cd4ed99ff2d0035850819768adbdf"
+              "sha256:227eaa918e7aa9db5d90042e37ce3675a17130accdba3197ba7294072d6de4f8"
             ],
             "invalidatedRunIds": [
+              "bench-gcp-3sys-smoke-887007107-20261124-r002",
+              "bench-gcp-comparators-b1e097b09-20261124-r001",
               "bench-live-20261101-b-r6-r002",
               "bench-live-20261101-b-r7-r002",
               "bench-live-20261101-b-r8-r002",
-              "bench-live-20261101-b-r9-r002",
-              "bench-gcp-comparators-b1e097b09-20261124-r001",
-              "bench-gcp-3sys-smoke-887007107-20261124-r002"
+              "bench-live-20261101-b-r9-r002"
             ],
             "forensic": [],
             "semanticProofIds": [
@@ -1596,7 +2009,7 @@
             "observedIdentity": {
               "reportedVersion": "8.5.8",
               "productRevision": null,
-              "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+              "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
             },
             "accounting": {
               "offered": 100,
@@ -1617,7 +2030,7 @@
             },
             "runs": [
               {
-                "runId": "bench-gcp-3sys-smoke-44eeb290a-20261124-r002",
+                "runId": "bench-20261203T191928Z-c71a5e-r002",
                 "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
@@ -1639,34 +2052,511 @@
                   "unresolved": 0,
                   "ambiguousCommits": 0
                 },
-                "drainOverrunMs": 0,
-                "maxLatencyMs": 109.835,
+                "drainOverrunMs": 4080.114,
+                "maxLatencyMs": 5345.679,
                 "timingsSec": {
-                  "totalScenarioSec": 101.55,
-                  "clusterReadySec": 24.4,
-                  "semanticGateTotalSec": 43.58,
-                  "warmupSec": 1.82,
-                  "workloadDrainSec": 19.81,
-                  "postVerifySec": 11.93,
-                  "maxSingleTxnExecutionSec": 0.109,
-                  "maxSingleRequestSec": 0.11,
+                  "totalScenarioSec": 213.12,
+                  "clusterReadySec": 25.63,
+                  "semanticGateTotalSec": 152.03,
+                  "warmupSec": 3.51,
+                  "workloadDrainSec": 24.08,
+                  "postVerifySec": 7.87,
+                  "maxSingleTxnExecutionSec": 1.311,
+                  "maxSingleRequestSec": 5.346,
                   "partsSec": {
-                    "case1NewOrderAndVisibilityResetSec": 5.35,
-                    "case2VisibilityAndPaymentResetSec": 2.5,
-                    "case3PaymentAndOrderStatusResetSec": 2.59,
-                    "case4OrderStatusAndDeliveryResetSec": 2.65,
-                    "case5DeliveryAndStockLevelResetSec": 2.58,
-                    "case6StockLevelAndFailureAtomicityResetSec": 2.46,
-                    "case7FailureAtomicityAndRetryableConflictResetSec": 2.42,
-                    "case8RetryableConflictAndDurabilityResetSec": 2.24,
-                    "case9DurabilityAndWorkloadReloadSec": 20.8
+                    "case1NewOrderAndVisibilityResetSec": 35.02,
+                    "case2VisibilityAndPaymentResetSec": 8.24,
+                    "case3PaymentAndOrderStatusResetSec": 12.17,
+                    "case4OrderStatusAndDeliveryResetSec": 25.06,
+                    "case5DeliveryAndStockLevelResetSec": 13.26,
+                    "case6StockLevelAndFailureAtomicityResetSec": 8.56,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 7.47,
+                    "case8RetryableConflictAndDurabilityResetSec": 6.24,
+                    "case9DurabilityAndWorkloadReloadSec": 36.01
                   }
                 }
               }
             ],
             "setupFailures": [],
             "capacity": null
-          }
+          },
+          "cohorts": [
+            {
+              "cohortKey": "bench-gcp-3sys-smoke-44eeb290a-20261124::comparative-smoke-v2",
+              "campaignId": "bench-gcp-3sys-smoke-44eeb290a-20261124",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-11-24T10:19:08.405Z",
+              "crossArmComparability": {
+                "campaignId": "bench-gcp-3sys-smoke-44eeb290a-20261124",
+                "comparable": false,
+                "reasons": [
+                  "arm_membership_mismatch",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ],
+                "expectedTargets": [
+                  "lagrange",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ]
+              },
+              "cell": {
+                "claimKey": "tidb-tikv/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "valid-observed",
+                "reasons": [
+                  "smoke-profile-no-capacity-claim"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-gcp-3sys-smoke-44eeb290a-20261124-r002"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:2f3bb6673976a9fac75cd221e16968e6541cd4ed99ff2d0035850819768adbdf"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "8.5.8",
+                    "productRevision": null,
+                    "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 100,
+                    "committed": 100,
+                    "conflicts": 0,
+                    "conflictExhausted": 0,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-gcp-3sys-smoke-44eeb290a-20261124-r002",
+                      "runStatus": "completed",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 100,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 100,
+                        "unissued": 0,
+                        "attempts": 100,
+                        "committed": 100,
+                        "conflicts": 0,
+                        "conflictExhausted": 0,
+                        "terminalFailures": {
+                          "product_error": 0,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 0,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 0,
+                      "maxLatencyMs": 109.835,
+                      "timingsSec": {
+                        "totalScenarioSec": 101.55,
+                        "clusterReadySec": 24.4,
+                        "semanticGateTotalSec": 43.58,
+                        "warmupSec": 1.82,
+                        "workloadDrainSec": 19.81,
+                        "postVerifySec": 11.93,
+                        "maxSingleTxnExecutionSec": 0.109,
+                        "maxSingleRequestSec": 0.11,
+                        "partsSec": {
+                          "case1NewOrderAndVisibilityResetSec": 5.35,
+                          "case2VisibilityAndPaymentResetSec": 2.5,
+                          "case3PaymentAndOrderStatusResetSec": 2.59,
+                          "case4OrderStatusAndDeliveryResetSec": 2.65,
+                          "case5DeliveryAndStockLevelResetSec": 2.58,
+                          "case6StockLevelAndFailureAtomicityResetSec": 2.46,
+                          "case7FailureAtomicityAndRetryableConflictResetSec": 2.42,
+                          "case8RetryableConflictAndDurabilityResetSec": 2.24,
+                          "case9DurabilityAndWorkloadReloadSec": 20.8
+                        }
+                      }
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            },
+            {
+              "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-12-03T19:20:16.925Z",
+              "crossArmComparability": {
+                "campaignId": "bench-20261203T191928Z-c71a5e",
+                "comparable": false,
+                "reasons": [
+                  "arm_run_not_completed",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ],
+                "expectedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ]
+              },
+              "cell": {
+                "claimKey": "tidb-tikv/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "valid-observed",
+                "reasons": [
+                  "smoke-profile-no-capacity-claim"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-20261203T191928Z-c71a5e-r002"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:227eaa918e7aa9db5d90042e37ce3675a17130accdba3197ba7294072d6de4f8"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "8.5.8",
+                    "productRevision": null,
+                    "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 100,
+                    "committed": 100,
+                    "conflicts": 0,
+                    "conflictExhausted": 0,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-20261203T191928Z-c71a5e-r002",
+                      "runStatus": "completed",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 100,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 100,
+                        "unissued": 0,
+                        "attempts": 100,
+                        "committed": 100,
+                        "conflicts": 0,
+                        "conflictExhausted": 0,
+                        "terminalFailures": {
+                          "product_error": 0,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 0,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 4080.114,
+                      "maxLatencyMs": 5345.679,
+                      "timingsSec": {
+                        "totalScenarioSec": 213.12,
+                        "clusterReadySec": 25.63,
+                        "semanticGateTotalSec": 152.03,
+                        "warmupSec": 3.51,
+                        "workloadDrainSec": 24.08,
+                        "postVerifySec": 7.87,
+                        "maxSingleTxnExecutionSec": 1.311,
+                        "maxSingleRequestSec": 5.346,
+                        "partsSec": {
+                          "case1NewOrderAndVisibilityResetSec": 35.02,
+                          "case2VisibilityAndPaymentResetSec": 8.24,
+                          "case3PaymentAndOrderStatusResetSec": 12.17,
+                          "case4OrderStatusAndDeliveryResetSec": 25.06,
+                          "case5DeliveryAndStockLevelResetSec": 13.26,
+                          "case6StockLevelAndFailureAtomicityResetSec": 8.56,
+                          "case7FailureAtomicityAndRetryableConflictResetSec": 7.47,
+                          "case8RetryableConflictAndDurabilityResetSec": 6.24,
+                          "case9DurabilityAndWorkloadReloadSec": 36.01
+                        }
+                      }
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            }
+          ],
+          "newestAttemptedCohort": {
+            "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+            "campaignId": "bench-20261203T191928Z-c71a5e",
+            "profileId": "comparative-smoke-v2",
+            "profileClass": "smoke",
+            "startedAt": "2026-12-03T19:20:16.925Z",
+            "crossArmComparability": {
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "comparable": false,
+              "reasons": [
+                "arm_run_not_completed",
+                "non_comparable_profile_class"
+              ],
+              "observedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ],
+              "expectedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ]
+            },
+            "cell": {
+              "claimKey": "tidb-tikv/scenarioA/smoke",
+              "claimKind": "throughput",
+              "status": "valid-observed",
+              "reasons": [
+                "smoke-profile-no-capacity-claim"
+              ],
+              "defectIds": [],
+              "evidence": {
+                "runIds": [
+                  "bench-20261203T191928Z-c71a5e-r002"
+                ],
+                "rawObservationsDigests": [
+                  "sha256:227eaa918e7aa9db5d90042e37ce3675a17130accdba3197ba7294072d6de4f8"
+                ],
+                "invalidatedRunIds": [],
+                "forensic": [],
+                "semanticProofIds": [
+                  "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                  "forbidden:dirty_read",
+                  "forbidden:duplicate_success_effect",
+                  "forbidden:lost_successful_write",
+                  "forbidden:partial_commit",
+                  "forbidden:read_only_transaction_mutation",
+                  "isolation:atomicCommitRequired",
+                  "isolation:dirtyReadsForbidden",
+                  "isolation:lostSuccessfulWriteForbidden",
+                  "isolation:readYourOwnWritesRequired",
+                  "isolation:successfulCommitDurable",
+                  "isolation:successfulEffectsExactlyOnce",
+                  "outcome:retryableConflictSqlState:40001",
+                  "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                  "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                  "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                  "transaction:delivery:selected_order_carrier_is_set_once",
+                  "transaction:delivery:selected_order_lines_are_marked_delivered",
+                  "transaction:new_order:district_next_order_id_advances_once",
+                  "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:one_order_line_created_per_input_line",
+                  "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:stock_effects_applied_once_per_input_line",
+                  "transaction:order_status:database_state_is_unchanged",
+                  "transaction:order_status:latest_customer_order_is_returned_when_present",
+                  "transaction:order_status:returned_lines_belong_to_returned_order",
+                  "transaction:payment:customer_balance_decreases_by_payment_amount",
+                  "transaction:payment:customer_payment_counters_advance_once",
+                  "transaction:payment:district_ytd_increases_by_payment_amount",
+                  "transaction:payment:one_history_row_created_for_logical_payment",
+                  "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                  "transaction:stock_level:database_state_is_unchanged",
+                  "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                ]
+              },
+              "metrics": {
+                "profileClass": "smoke",
+                "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                "observedIdentity": {
+                  "reportedVersion": "8.5.8",
+                  "productRevision": null,
+                  "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                },
+                "accounting": {
+                  "offered": 100,
+                  "issued": 100,
+                  "unissued": 0,
+                  "attempts": 100,
+                  "committed": 100,
+                  "conflicts": 0,
+                  "conflictExhausted": 0,
+                  "terminalFailures": {
+                    "product_error": 0,
+                    "correctness_failure": 0,
+                    "transport_failure": 0,
+                    "harness_fault": 0
+                  },
+                  "unresolved": 0,
+                  "ambiguousCommits": 0
+                },
+                "runs": [
+                  {
+                    "runId": "bench-20261203T191928Z-c71a5e-r002",
+                    "runStatus": "completed",
+                    "offeredRatePerSec": 5,
+                    "repetition": 1,
+                    "terminalCompleted": 100,
+                    "accounting": {
+                      "offered": 100,
+                      "issued": 100,
+                      "unissued": 0,
+                      "attempts": 100,
+                      "committed": 100,
+                      "conflicts": 0,
+                      "conflictExhausted": 0,
+                      "terminalFailures": {
+                        "product_error": 0,
+                        "correctness_failure": 0,
+                        "transport_failure": 0,
+                        "harness_fault": 0
+                      },
+                      "unresolved": 0,
+                      "ambiguousCommits": 0
+                    },
+                    "drainOverrunMs": 4080.114,
+                    "maxLatencyMs": 5345.679,
+                    "timingsSec": {
+                      "totalScenarioSec": 213.12,
+                      "clusterReadySec": 25.63,
+                      "semanticGateTotalSec": 152.03,
+                      "warmupSec": 3.51,
+                      "workloadDrainSec": 24.08,
+                      "postVerifySec": 7.87,
+                      "maxSingleTxnExecutionSec": 1.311,
+                      "maxSingleRequestSec": 5.346,
+                      "partsSec": {
+                        "case1NewOrderAndVisibilityResetSec": 35.02,
+                        "case2VisibilityAndPaymentResetSec": 8.24,
+                        "case3PaymentAndOrderStatusResetSec": 12.17,
+                        "case4OrderStatusAndDeliveryResetSec": 25.06,
+                        "case5DeliveryAndStockLevelResetSec": 13.26,
+                        "case6StockLevelAndFailureAtomicityResetSec": 8.56,
+                        "case7FailureAtomicityAndRetryableConflictResetSec": 7.47,
+                        "case8RetryableConflictAndDurabilityResetSec": 6.24,
+                        "case9DurabilityAndWorkloadReloadSec": 36.01
+                      }
+                    }
+                  }
+                ],
+                "setupFailures": [],
+                "capacity": null
+              }
+            },
+            "completeComparable": false
+          },
+          "lastCompleteComparableCohort": null
         },
         "scenarioB/local-only": {
           "claimKey": "tidb-tikv/scenarioB/local-only",
@@ -2186,18 +3076,18 @@
           ],
           "evidence": {
             "runIds": [
-              "bench-gcp-3sys-smoke-44eeb290a-20261124-r003"
+              "bench-20261203T191928Z-c71a5e-r004"
             ],
             "rawObservationsDigests": [
-              "sha256:7d99fc19a22aee063e6758a2746a4891112ae7b89b5e0d6d3acff10c95e8370d"
+              "sha256:642c81037533fd79af909fa67f8a2d8895a412ed2b845d8e6dcee37feb1f25b7"
             ],
             "invalidatedRunIds": [
+              "bench-gcp-3sys-smoke-887007107-20261124-r003",
+              "bench-gcp-comparators-b1e097b09-20261124-r002",
               "bench-live-20261101-b-r6-r003",
               "bench-live-20261101-b-r7-r003",
               "bench-live-20261101-b-r8-r003",
-              "bench-live-20261101-b-r9-r003",
-              "bench-gcp-comparators-b1e097b09-20261124-r002",
-              "bench-gcp-3sys-smoke-887007107-20261124-r003"
+              "bench-live-20261101-b-r9-r003"
             ],
             "forensic": [],
             "semanticProofIds": [
@@ -2240,9 +3130,9 @@
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
-              "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+              "reportedVersion": "PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
               "productRevision": null,
-              "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+              "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
             },
             "accounting": {
               "offered": 100,
@@ -2263,7 +3153,7 @@
             },
             "runs": [
               {
-                "runId": "bench-gcp-3sys-smoke-44eeb290a-20261124-r003",
+                "runId": "bench-20261203T191928Z-c71a5e-r004",
                 "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
@@ -2286,33 +3176,510 @@
                   "ambiguousCommits": 0
                 },
                 "drainOverrunMs": 0,
-                "maxLatencyMs": 45.193,
+                "maxLatencyMs": 441.168,
                 "timingsSec": {
-                  "totalScenarioSec": 56.75,
-                  "clusterReadySec": 9.1,
-                  "semanticGateTotalSec": 20.47,
-                  "warmupSec": 1.81,
-                  "workloadDrainSec": 19.81,
-                  "postVerifySec": 5.58,
-                  "maxSingleTxnExecutionSec": 0.044,
-                  "maxSingleRequestSec": 0.045,
+                  "totalScenarioSec": 52.49,
+                  "clusterReadySec": 6.44,
+                  "semanticGateTotalSec": 18.06,
+                  "warmupSec": 1.89,
+                  "workloadDrainSec": 19.92,
+                  "postVerifySec": 6.19,
+                  "maxSingleTxnExecutionSec": 0.441,
+                  "maxSingleRequestSec": 0.441,
                   "partsSec": {
-                    "case1NewOrderAndVisibilityResetSec": 4.22,
-                    "case2VisibilityAndPaymentResetSec": 1.34,
-                    "case3PaymentAndOrderStatusResetSec": 1.4,
-                    "case4OrderStatusAndDeliveryResetSec": 1.43,
-                    "case5DeliveryAndStockLevelResetSec": 1.36,
-                    "case6StockLevelAndFailureAtomicityResetSec": 1.37,
-                    "case7FailureAtomicityAndRetryableConflictResetSec": 1.37,
-                    "case8RetryableConflictAndDurabilityResetSec": 1.35,
-                    "case9DurabilityAndWorkloadReloadSec": 6.63
+                    "case1NewOrderAndVisibilityResetSec": 2.87,
+                    "case2VisibilityAndPaymentResetSec": 0.88,
+                    "case3PaymentAndOrderStatusResetSec": 1.25,
+                    "case4OrderStatusAndDeliveryResetSec": 1.66,
+                    "case5DeliveryAndStockLevelResetSec": 1.73,
+                    "case6StockLevelAndFailureAtomicityResetSec": 1.78,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 1.39,
+                    "case8RetryableConflictAndDurabilityResetSec": 1.21,
+                    "case9DurabilityAndWorkloadReloadSec": 5.28
                   }
                 }
               }
             ],
             "setupFailures": [],
             "capacity": null
-          }
+          },
+          "cohorts": [
+            {
+              "cohortKey": "bench-gcp-3sys-smoke-44eeb290a-20261124::comparative-smoke-v2",
+              "campaignId": "bench-gcp-3sys-smoke-44eeb290a-20261124",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-11-24T10:19:08.405Z",
+              "crossArmComparability": {
+                "campaignId": "bench-gcp-3sys-smoke-44eeb290a-20261124",
+                "comparable": false,
+                "reasons": [
+                  "arm_membership_mismatch",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ],
+                "expectedTargets": [
+                  "lagrange",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ]
+              },
+              "cell": {
+                "claimKey": "pg-single-primary/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "valid-observed",
+                "reasons": [
+                  "smoke-profile-no-capacity-claim"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-gcp-3sys-smoke-44eeb290a-20261124-r003"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:7d99fc19a22aee063e6758a2746a4891112ae7b89b5e0d6d3acff10c95e8370d"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+                    "productRevision": null,
+                    "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 100,
+                    "committed": 100,
+                    "conflicts": 0,
+                    "conflictExhausted": 0,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-gcp-3sys-smoke-44eeb290a-20261124-r003",
+                      "runStatus": "completed",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 100,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 100,
+                        "unissued": 0,
+                        "attempts": 100,
+                        "committed": 100,
+                        "conflicts": 0,
+                        "conflictExhausted": 0,
+                        "terminalFailures": {
+                          "product_error": 0,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 0,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 0,
+                      "maxLatencyMs": 45.193,
+                      "timingsSec": {
+                        "totalScenarioSec": 56.75,
+                        "clusterReadySec": 9.1,
+                        "semanticGateTotalSec": 20.47,
+                        "warmupSec": 1.81,
+                        "workloadDrainSec": 19.81,
+                        "postVerifySec": 5.58,
+                        "maxSingleTxnExecutionSec": 0.044,
+                        "maxSingleRequestSec": 0.045,
+                        "partsSec": {
+                          "case1NewOrderAndVisibilityResetSec": 4.22,
+                          "case2VisibilityAndPaymentResetSec": 1.34,
+                          "case3PaymentAndOrderStatusResetSec": 1.4,
+                          "case4OrderStatusAndDeliveryResetSec": 1.43,
+                          "case5DeliveryAndStockLevelResetSec": 1.36,
+                          "case6StockLevelAndFailureAtomicityResetSec": 1.37,
+                          "case7FailureAtomicityAndRetryableConflictResetSec": 1.37,
+                          "case8RetryableConflictAndDurabilityResetSec": 1.35,
+                          "case9DurabilityAndWorkloadReloadSec": 6.63
+                        }
+                      }
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            },
+            {
+              "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-12-03T19:20:16.925Z",
+              "crossArmComparability": {
+                "campaignId": "bench-20261203T191928Z-c71a5e",
+                "comparable": false,
+                "reasons": [
+                  "arm_run_not_completed",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ],
+                "expectedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ]
+              },
+              "cell": {
+                "claimKey": "pg-single-primary/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "valid-observed",
+                "reasons": [
+                  "smoke-profile-no-capacity-claim"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-20261203T191928Z-c71a5e-r004"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:642c81037533fd79af909fa67f8a2d8895a412ed2b845d8e6dcee37feb1f25b7"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+                    "productRevision": null,
+                    "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 100,
+                    "committed": 100,
+                    "conflicts": 0,
+                    "conflictExhausted": 0,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-20261203T191928Z-c71a5e-r004",
+                      "runStatus": "completed",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 100,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 100,
+                        "unissued": 0,
+                        "attempts": 100,
+                        "committed": 100,
+                        "conflicts": 0,
+                        "conflictExhausted": 0,
+                        "terminalFailures": {
+                          "product_error": 0,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 0,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 0,
+                      "maxLatencyMs": 441.168,
+                      "timingsSec": {
+                        "totalScenarioSec": 52.49,
+                        "clusterReadySec": 6.44,
+                        "semanticGateTotalSec": 18.06,
+                        "warmupSec": 1.89,
+                        "workloadDrainSec": 19.92,
+                        "postVerifySec": 6.19,
+                        "maxSingleTxnExecutionSec": 0.441,
+                        "maxSingleRequestSec": 0.441,
+                        "partsSec": {
+                          "case1NewOrderAndVisibilityResetSec": 2.87,
+                          "case2VisibilityAndPaymentResetSec": 0.88,
+                          "case3PaymentAndOrderStatusResetSec": 1.25,
+                          "case4OrderStatusAndDeliveryResetSec": 1.66,
+                          "case5DeliveryAndStockLevelResetSec": 1.73,
+                          "case6StockLevelAndFailureAtomicityResetSec": 1.78,
+                          "case7FailureAtomicityAndRetryableConflictResetSec": 1.39,
+                          "case8RetryableConflictAndDurabilityResetSec": 1.21,
+                          "case9DurabilityAndWorkloadReloadSec": 5.28
+                        }
+                      }
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            }
+          ],
+          "newestAttemptedCohort": {
+            "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+            "campaignId": "bench-20261203T191928Z-c71a5e",
+            "profileId": "comparative-smoke-v2",
+            "profileClass": "smoke",
+            "startedAt": "2026-12-03T19:20:16.925Z",
+            "crossArmComparability": {
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "comparable": false,
+              "reasons": [
+                "arm_run_not_completed",
+                "non_comparable_profile_class"
+              ],
+              "observedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ],
+              "expectedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ]
+            },
+            "cell": {
+              "claimKey": "pg-single-primary/scenarioA/smoke",
+              "claimKind": "throughput",
+              "status": "valid-observed",
+              "reasons": [
+                "smoke-profile-no-capacity-claim"
+              ],
+              "defectIds": [],
+              "evidence": {
+                "runIds": [
+                  "bench-20261203T191928Z-c71a5e-r004"
+                ],
+                "rawObservationsDigests": [
+                  "sha256:642c81037533fd79af909fa67f8a2d8895a412ed2b845d8e6dcee37feb1f25b7"
+                ],
+                "invalidatedRunIds": [],
+                "forensic": [],
+                "semanticProofIds": [
+                  "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                  "forbidden:dirty_read",
+                  "forbidden:duplicate_success_effect",
+                  "forbidden:lost_successful_write",
+                  "forbidden:partial_commit",
+                  "forbidden:read_only_transaction_mutation",
+                  "isolation:atomicCommitRequired",
+                  "isolation:dirtyReadsForbidden",
+                  "isolation:lostSuccessfulWriteForbidden",
+                  "isolation:readYourOwnWritesRequired",
+                  "isolation:successfulCommitDurable",
+                  "isolation:successfulEffectsExactlyOnce",
+                  "outcome:retryableConflictSqlState:40001",
+                  "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                  "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                  "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                  "transaction:delivery:selected_order_carrier_is_set_once",
+                  "transaction:delivery:selected_order_lines_are_marked_delivered",
+                  "transaction:new_order:district_next_order_id_advances_once",
+                  "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:one_order_line_created_per_input_line",
+                  "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:stock_effects_applied_once_per_input_line",
+                  "transaction:order_status:database_state_is_unchanged",
+                  "transaction:order_status:latest_customer_order_is_returned_when_present",
+                  "transaction:order_status:returned_lines_belong_to_returned_order",
+                  "transaction:payment:customer_balance_decreases_by_payment_amount",
+                  "transaction:payment:customer_payment_counters_advance_once",
+                  "transaction:payment:district_ytd_increases_by_payment_amount",
+                  "transaction:payment:one_history_row_created_for_logical_payment",
+                  "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                  "transaction:stock_level:database_state_is_unchanged",
+                  "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                ]
+              },
+              "metrics": {
+                "profileClass": "smoke",
+                "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                "observedIdentity": {
+                  "reportedVersion": "PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+                  "productRevision": null,
+                  "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                },
+                "accounting": {
+                  "offered": 100,
+                  "issued": 100,
+                  "unissued": 0,
+                  "attempts": 100,
+                  "committed": 100,
+                  "conflicts": 0,
+                  "conflictExhausted": 0,
+                  "terminalFailures": {
+                    "product_error": 0,
+                    "correctness_failure": 0,
+                    "transport_failure": 0,
+                    "harness_fault": 0
+                  },
+                  "unresolved": 0,
+                  "ambiguousCommits": 0
+                },
+                "runs": [
+                  {
+                    "runId": "bench-20261203T191928Z-c71a5e-r004",
+                    "runStatus": "completed",
+                    "offeredRatePerSec": 5,
+                    "repetition": 1,
+                    "terminalCompleted": 100,
+                    "accounting": {
+                      "offered": 100,
+                      "issued": 100,
+                      "unissued": 0,
+                      "attempts": 100,
+                      "committed": 100,
+                      "conflicts": 0,
+                      "conflictExhausted": 0,
+                      "terminalFailures": {
+                        "product_error": 0,
+                        "correctness_failure": 0,
+                        "transport_failure": 0,
+                        "harness_fault": 0
+                      },
+                      "unresolved": 0,
+                      "ambiguousCommits": 0
+                    },
+                    "drainOverrunMs": 0,
+                    "maxLatencyMs": 441.168,
+                    "timingsSec": {
+                      "totalScenarioSec": 52.49,
+                      "clusterReadySec": 6.44,
+                      "semanticGateTotalSec": 18.06,
+                      "warmupSec": 1.89,
+                      "workloadDrainSec": 19.92,
+                      "postVerifySec": 6.19,
+                      "maxSingleTxnExecutionSec": 0.441,
+                      "maxSingleRequestSec": 0.441,
+                      "partsSec": {
+                        "case1NewOrderAndVisibilityResetSec": 2.87,
+                        "case2VisibilityAndPaymentResetSec": 0.88,
+                        "case3PaymentAndOrderStatusResetSec": 1.25,
+                        "case4OrderStatusAndDeliveryResetSec": 1.66,
+                        "case5DeliveryAndStockLevelResetSec": 1.73,
+                        "case6StockLevelAndFailureAtomicityResetSec": 1.78,
+                        "case7FailureAtomicityAndRetryableConflictResetSec": 1.39,
+                        "case8RetryableConflictAndDurabilityResetSec": 1.21,
+                        "case9DurabilityAndWorkloadReloadSec": 5.28
+                      }
+                    }
+                  }
+                ],
+                "setupFailures": [],
+                "capacity": null
+              }
+            },
+            "completeComparable": false
+          },
+          "lastCompleteComparableCohort": null
         },
         "scenarioB/local-only": {
           "claimKey": "pg-single-primary/scenarioB/local-only",
@@ -2859,10 +4226,10 @@
           "defectIds": [],
           "evidence": {
             "runIds": [
-              "bench-gcp-pg-ha-smoke-44eeb290a-20261124-r001"
+              "bench-20261203T191928Z-c71a5e-r003"
             ],
             "rawObservationsDigests": [
-              "sha256:da85b4267743f2d4f7751b6a4fcf5768b1e6b15f7a40ff49ff6fd70c84cdc6c8"
+              "sha256:584e80fd804a3121c4569b88e2f32f3a20d8f2ca5722c66d8dff5adc55fdd46c"
             ],
             "invalidatedRunIds": [
               "bench-gcp-pg-ha-smoke-887007107-20261124-r001"
@@ -2908,9 +4275,9 @@
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
-              "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+              "reportedVersion": "PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
               "productRevision": null,
-              "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+              "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
             },
             "accounting": {
               "offered": 100,
@@ -2931,7 +4298,7 @@
             },
             "runs": [
               {
-                "runId": "bench-gcp-pg-ha-smoke-44eeb290a-20261124-r001",
+                "runId": "bench-20261203T191928Z-c71a5e-r003",
                 "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
@@ -2953,34 +4320,508 @@
                   "unresolved": 0,
                   "ambiguousCommits": 0
                 },
-                "drainOverrunMs": 0,
-                "maxLatencyMs": 51.961,
+                "drainOverrunMs": 187.89,
+                "maxLatencyMs": 1099.997,
                 "timingsSec": {
-                  "totalScenarioSec": 81.77,
-                  "clusterReadySec": 18.34,
-                  "semanticGateTotalSec": 30.36,
-                  "warmupSec": 1.81,
-                  "workloadDrainSec": 19.81,
-                  "postVerifySec": 11.46,
-                  "maxSingleTxnExecutionSec": 0.051,
-                  "maxSingleRequestSec": 0.052,
+                  "totalScenarioSec": 89.43,
+                  "clusterReadySec": 26.93,
+                  "semanticGateTotalSec": 31.04,
+                  "warmupSec": 1.9,
+                  "workloadDrainSec": 20.19,
+                  "postVerifySec": 9.37,
+                  "maxSingleTxnExecutionSec": 0.799,
+                  "maxSingleRequestSec": 1.1,
                   "partsSec": {
-                    "case1NewOrderAndVisibilityResetSec": 4.74,
-                    "case2VisibilityAndPaymentResetSec": 1.38,
-                    "case3PaymentAndOrderStatusResetSec": 1.42,
-                    "case4OrderStatusAndDeliveryResetSec": 1.42,
-                    "case5DeliveryAndStockLevelResetSec": 1.45,
-                    "case6StockLevelAndFailureAtomicityResetSec": 1.41,
-                    "case7FailureAtomicityAndRetryableConflictResetSec": 1.38,
-                    "case8RetryableConflictAndDurabilityResetSec": 1.46,
-                    "case9DurabilityAndWorkloadReloadSec": 15.7
+                    "case1NewOrderAndVisibilityResetSec": 6.71,
+                    "case2VisibilityAndPaymentResetSec": 1.58,
+                    "case3PaymentAndOrderStatusResetSec": 2.54,
+                    "case4OrderStatusAndDeliveryResetSec": 1.72,
+                    "case5DeliveryAndStockLevelResetSec": 1.59,
+                    "case6StockLevelAndFailureAtomicityResetSec": 1.52,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 1.42,
+                    "case8RetryableConflictAndDurabilityResetSec": 1.65,
+                    "case9DurabilityAndWorkloadReloadSec": 12.31
                   }
                 }
               }
             ],
             "setupFailures": [],
             "capacity": null
-          }
+          },
+          "cohorts": [
+            {
+              "cohortKey": "bench-gcp-pg-ha-smoke-44eeb290a-20261124::comparative-smoke-v2",
+              "campaignId": "bench-gcp-pg-ha-smoke-44eeb290a-20261124",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-11-24T10:27:01.877Z",
+              "crossArmComparability": {
+                "campaignId": "bench-gcp-pg-ha-smoke-44eeb290a-20261124",
+                "comparable": false,
+                "reasons": [
+                  "insufficient_arms_for_comparison",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "pg-patroni-sync-ha-rf3"
+                ],
+                "expectedTargets": [
+                  "pg-patroni-sync-ha-rf3"
+                ]
+              },
+              "cell": {
+                "claimKey": "pg-patroni-sync-ha-rf3/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "valid-observed",
+                "reasons": [
+                  "smoke-profile-no-capacity-claim"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-gcp-pg-ha-smoke-44eeb290a-20261124-r001"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:da85b4267743f2d4f7751b6a4fcf5768b1e6b15f7a40ff49ff6fd70c84cdc6c8"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "PostgreSQL 17.12 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+                    "productRevision": null,
+                    "harnessGitCommit": "44eeb290a3cfd70ce211d8029d8214f9142ede4f"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 100,
+                    "committed": 100,
+                    "conflicts": 0,
+                    "conflictExhausted": 0,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-gcp-pg-ha-smoke-44eeb290a-20261124-r001",
+                      "runStatus": "completed",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 100,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 100,
+                        "unissued": 0,
+                        "attempts": 100,
+                        "committed": 100,
+                        "conflicts": 0,
+                        "conflictExhausted": 0,
+                        "terminalFailures": {
+                          "product_error": 0,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 0,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 0,
+                      "maxLatencyMs": 51.961,
+                      "timingsSec": {
+                        "totalScenarioSec": 81.77,
+                        "clusterReadySec": 18.34,
+                        "semanticGateTotalSec": 30.36,
+                        "warmupSec": 1.81,
+                        "workloadDrainSec": 19.81,
+                        "postVerifySec": 11.46,
+                        "maxSingleTxnExecutionSec": 0.051,
+                        "maxSingleRequestSec": 0.052,
+                        "partsSec": {
+                          "case1NewOrderAndVisibilityResetSec": 4.74,
+                          "case2VisibilityAndPaymentResetSec": 1.38,
+                          "case3PaymentAndOrderStatusResetSec": 1.42,
+                          "case4OrderStatusAndDeliveryResetSec": 1.42,
+                          "case5DeliveryAndStockLevelResetSec": 1.45,
+                          "case6StockLevelAndFailureAtomicityResetSec": 1.41,
+                          "case7FailureAtomicityAndRetryableConflictResetSec": 1.38,
+                          "case8RetryableConflictAndDurabilityResetSec": 1.46,
+                          "case9DurabilityAndWorkloadReloadSec": 15.7
+                        }
+                      }
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            },
+            {
+              "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "profileId": "comparative-smoke-v2",
+              "profileClass": "smoke",
+              "startedAt": "2026-12-03T19:20:16.925Z",
+              "crossArmComparability": {
+                "campaignId": "bench-20261203T191928Z-c71a5e",
+                "comparable": false,
+                "reasons": [
+                  "arm_run_not_completed",
+                  "non_comparable_profile_class"
+                ],
+                "observedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ],
+                "expectedTargets": [
+                  "lagrange",
+                  "pg-patroni-sync-ha-rf3",
+                  "pg-single-primary",
+                  "tidb-tikv"
+                ]
+              },
+              "cell": {
+                "claimKey": "pg-patroni-sync-ha-rf3/scenarioA/smoke",
+                "claimKind": "throughput",
+                "status": "valid-observed",
+                "reasons": [
+                  "smoke-profile-no-capacity-claim"
+                ],
+                "defectIds": [],
+                "evidence": {
+                  "runIds": [
+                    "bench-20261203T191928Z-c71a5e-r003"
+                  ],
+                  "rawObservationsDigests": [
+                    "sha256:584e80fd804a3121c4569b88e2f32f3a20d8f2ca5722c66d8dff5adc55fdd46c"
+                  ],
+                  "invalidatedRunIds": [],
+                  "forensic": [],
+                  "semanticProofIds": [
+                    "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                    "forbidden:dirty_read",
+                    "forbidden:duplicate_success_effect",
+                    "forbidden:lost_successful_write",
+                    "forbidden:partial_commit",
+                    "forbidden:read_only_transaction_mutation",
+                    "isolation:atomicCommitRequired",
+                    "isolation:dirtyReadsForbidden",
+                    "isolation:lostSuccessfulWriteForbidden",
+                    "isolation:readYourOwnWritesRequired",
+                    "isolation:successfulCommitDurable",
+                    "isolation:successfulEffectsExactlyOnce",
+                    "outcome:retryableConflictSqlState:40001",
+                    "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                    "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                    "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                    "transaction:delivery:selected_order_carrier_is_set_once",
+                    "transaction:delivery:selected_order_lines_are_marked_delivered",
+                    "transaction:new_order:district_next_order_id_advances_once",
+                    "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:one_order_line_created_per_input_line",
+                    "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                    "transaction:new_order:stock_effects_applied_once_per_input_line",
+                    "transaction:order_status:database_state_is_unchanged",
+                    "transaction:order_status:latest_customer_order_is_returned_when_present",
+                    "transaction:order_status:returned_lines_belong_to_returned_order",
+                    "transaction:payment:customer_balance_decreases_by_payment_amount",
+                    "transaction:payment:customer_payment_counters_advance_once",
+                    "transaction:payment:district_ytd_increases_by_payment_amount",
+                    "transaction:payment:one_history_row_created_for_logical_payment",
+                    "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                    "transaction:stock_level:database_state_is_unchanged",
+                    "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                  ]
+                },
+                "metrics": {
+                  "profileClass": "smoke",
+                  "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                  "observedIdentity": {
+                    "reportedVersion": "PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+                    "productRevision": null,
+                    "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                  },
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 100,
+                    "committed": 100,
+                    "conflicts": 0,
+                    "conflictExhausted": 0,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "runs": [
+                    {
+                      "runId": "bench-20261203T191928Z-c71a5e-r003",
+                      "runStatus": "completed",
+                      "offeredRatePerSec": 5,
+                      "repetition": 1,
+                      "terminalCompleted": 100,
+                      "accounting": {
+                        "offered": 100,
+                        "issued": 100,
+                        "unissued": 0,
+                        "attempts": 100,
+                        "committed": 100,
+                        "conflicts": 0,
+                        "conflictExhausted": 0,
+                        "terminalFailures": {
+                          "product_error": 0,
+                          "correctness_failure": 0,
+                          "transport_failure": 0,
+                          "harness_fault": 0
+                        },
+                        "unresolved": 0,
+                        "ambiguousCommits": 0
+                      },
+                      "drainOverrunMs": 187.89,
+                      "maxLatencyMs": 1099.997,
+                      "timingsSec": {
+                        "totalScenarioSec": 89.43,
+                        "clusterReadySec": 26.93,
+                        "semanticGateTotalSec": 31.04,
+                        "warmupSec": 1.9,
+                        "workloadDrainSec": 20.19,
+                        "postVerifySec": 9.37,
+                        "maxSingleTxnExecutionSec": 0.799,
+                        "maxSingleRequestSec": 1.1,
+                        "partsSec": {
+                          "case1NewOrderAndVisibilityResetSec": 6.71,
+                          "case2VisibilityAndPaymentResetSec": 1.58,
+                          "case3PaymentAndOrderStatusResetSec": 2.54,
+                          "case4OrderStatusAndDeliveryResetSec": 1.72,
+                          "case5DeliveryAndStockLevelResetSec": 1.59,
+                          "case6StockLevelAndFailureAtomicityResetSec": 1.52,
+                          "case7FailureAtomicityAndRetryableConflictResetSec": 1.42,
+                          "case8RetryableConflictAndDurabilityResetSec": 1.65,
+                          "case9DurabilityAndWorkloadReloadSec": 12.31
+                        }
+                      }
+                    }
+                  ],
+                  "setupFailures": [],
+                  "capacity": null
+                }
+              },
+              "completeComparable": false
+            }
+          ],
+          "newestAttemptedCohort": {
+            "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
+            "campaignId": "bench-20261203T191928Z-c71a5e",
+            "profileId": "comparative-smoke-v2",
+            "profileClass": "smoke",
+            "startedAt": "2026-12-03T19:20:16.925Z",
+            "crossArmComparability": {
+              "campaignId": "bench-20261203T191928Z-c71a5e",
+              "comparable": false,
+              "reasons": [
+                "arm_run_not_completed",
+                "non_comparable_profile_class"
+              ],
+              "observedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ],
+              "expectedTargets": [
+                "lagrange",
+                "pg-patroni-sync-ha-rf3",
+                "pg-single-primary",
+                "tidb-tikv"
+              ]
+            },
+            "cell": {
+              "claimKey": "pg-patroni-sync-ha-rf3/scenarioA/smoke",
+              "claimKind": "throughput",
+              "status": "valid-observed",
+              "reasons": [
+                "smoke-profile-no-capacity-claim"
+              ],
+              "defectIds": [],
+              "evidence": {
+                "runIds": [
+                  "bench-20261203T191928Z-c71a5e-r003"
+                ],
+                "rawObservationsDigests": [
+                  "sha256:584e80fd804a3121c4569b88e2f32f3a20d8f2ca5722c66d8dff5adc55fdd46c"
+                ],
+                "invalidatedRunIds": [],
+                "forensic": [],
+                "semanticProofIds": [
+                  "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                  "forbidden:dirty_read",
+                  "forbidden:duplicate_success_effect",
+                  "forbidden:lost_successful_write",
+                  "forbidden:partial_commit",
+                  "forbidden:read_only_transaction_mutation",
+                  "isolation:atomicCommitRequired",
+                  "isolation:dirtyReadsForbidden",
+                  "isolation:lostSuccessfulWriteForbidden",
+                  "isolation:readYourOwnWritesRequired",
+                  "isolation:successfulCommitDurable",
+                  "isolation:successfulEffectsExactlyOnce",
+                  "outcome:retryableConflictSqlState:40001",
+                  "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                  "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                  "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                  "transaction:delivery:selected_order_carrier_is_set_once",
+                  "transaction:delivery:selected_order_lines_are_marked_delivered",
+                  "transaction:new_order:district_next_order_id_advances_once",
+                  "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:one_order_line_created_per_input_line",
+                  "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                  "transaction:new_order:stock_effects_applied_once_per_input_line",
+                  "transaction:order_status:database_state_is_unchanged",
+                  "transaction:order_status:latest_customer_order_is_returned_when_present",
+                  "transaction:order_status:returned_lines_belong_to_returned_order",
+                  "transaction:payment:customer_balance_decreases_by_payment_amount",
+                  "transaction:payment:customer_payment_counters_advance_once",
+                  "transaction:payment:district_ytd_increases_by_payment_amount",
+                  "transaction:payment:one_history_row_created_for_logical_payment",
+                  "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                  "transaction:stock_level:database_state_is_unchanged",
+                  "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+                ]
+              },
+              "metrics": {
+                "profileClass": "smoke",
+                "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+                "observedIdentity": {
+                  "reportedVersion": "PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit",
+                  "productRevision": null,
+                  "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+                },
+                "accounting": {
+                  "offered": 100,
+                  "issued": 100,
+                  "unissued": 0,
+                  "attempts": 100,
+                  "committed": 100,
+                  "conflicts": 0,
+                  "conflictExhausted": 0,
+                  "terminalFailures": {
+                    "product_error": 0,
+                    "correctness_failure": 0,
+                    "transport_failure": 0,
+                    "harness_fault": 0
+                  },
+                  "unresolved": 0,
+                  "ambiguousCommits": 0
+                },
+                "runs": [
+                  {
+                    "runId": "bench-20261203T191928Z-c71a5e-r003",
+                    "runStatus": "completed",
+                    "offeredRatePerSec": 5,
+                    "repetition": 1,
+                    "terminalCompleted": 100,
+                    "accounting": {
+                      "offered": 100,
+                      "issued": 100,
+                      "unissued": 0,
+                      "attempts": 100,
+                      "committed": 100,
+                      "conflicts": 0,
+                      "conflictExhausted": 0,
+                      "terminalFailures": {
+                        "product_error": 0,
+                        "correctness_failure": 0,
+                        "transport_failure": 0,
+                        "harness_fault": 0
+                      },
+                      "unresolved": 0,
+                      "ambiguousCommits": 0
+                    },
+                    "drainOverrunMs": 187.89,
+                    "maxLatencyMs": 1099.997,
+                    "timingsSec": {
+                      "totalScenarioSec": 89.43,
+                      "clusterReadySec": 26.93,
+                      "semanticGateTotalSec": 31.04,
+                      "warmupSec": 1.9,
+                      "workloadDrainSec": 20.19,
+                      "postVerifySec": 9.37,
+                      "maxSingleTxnExecutionSec": 0.799,
+                      "maxSingleRequestSec": 1.1,
+                      "partsSec": {
+                        "case1NewOrderAndVisibilityResetSec": 6.71,
+                        "case2VisibilityAndPaymentResetSec": 1.58,
+                        "case3PaymentAndOrderStatusResetSec": 2.54,
+                        "case4OrderStatusAndDeliveryResetSec": 1.72,
+                        "case5DeliveryAndStockLevelResetSec": 1.59,
+                        "case6StockLevelAndFailureAtomicityResetSec": 1.52,
+                        "case7FailureAtomicityAndRetryableConflictResetSec": 1.42,
+                        "case8RetryableConflictAndDurabilityResetSec": 1.65,
+                        "case9DurabilityAndWorkloadReloadSec": 12.31
+                      }
+                    }
+                  }
+                ],
+                "setupFailures": [],
+                "capacity": null
+              }
+            },
+            "completeComparable": false
+          },
+          "lastCompleteComparableCohort": null
         },
         "scenarioB/local-only": {
           "claimKey": "pg-patroni-sync-ha-rf3/scenarioB/local-only",

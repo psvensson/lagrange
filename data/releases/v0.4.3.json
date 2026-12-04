@@ -1,0 +1,53 @@
+{
+  "schema": "release-publication-receipt/1",
+  "tag": "v0.4.3",
+  "sha": "b46b64b908091b75e95aac4f0c2832e286fc4a6a",
+  "version": "0.4.3",
+  "prerelease": false,
+  "intended": {
+    "distTag": "latest"
+  },
+  "verifiedCandidate": {
+    "npmTarballSha512": "sha512-+gZy3ojlweLmoniH4Et67PesZr/lLruSCVLhot1jzkjhQQY953A3R3kceCGXwqtjZmkZ+oIcuSjssQPI7XZPKw==",
+    "dockerImageId": "sha256:4b98ea31e99e5b5cd2053b93db6c8a67160a8dc3a43c83956f97271076c46ca8",
+    "dockerRootFsDigest": "sha256:ba6ab539d343351bd0687b869c06346e6d3365e5200ad764200d67ae94ca91e6",
+    "sha256sumsDigest": "sha256:2d693ed32cd89f72be2b8264250b877a178c4cf78cb721d112dbf691f65038cb"
+  },
+  "observedAt": "2026-12-03T22:01:09.180Z",
+  "published": {
+    "npm": {
+      "published": true,
+      "distTags": [
+        "latest"
+      ],
+      "latest": "0.4.3",
+      "next": "0.2.5",
+      "nextLagging": true,
+      "url": "https://www.npmjs.com/package/lagrange-server/v/0.4.3"
+    },
+    "docker": {
+      "published": true,
+      "digest": "sha256:1710789c59ef07c46c7dd2a51c7df7d582abdff30d4d1ee21d9dcdc2b43717a0",
+      "latestDigest": "sha256:1710789c59ef07c46c7dd2a51c7df7d582abdff30d4d1ee21d9dcdc2b43717a0",
+      "latestIsThisRelease": true,
+      "url": "https://hub.docker.com/r/psvensson/lagrange/tags?name=0.4.3"
+    },
+    "helm": {
+      "published": true,
+      "url": "https://github.com/psvensson/lagrange/releases/download/v0.4.3/lagrange-node-0.4.3.tgz"
+    },
+    "github": {
+      "published": true,
+      "prerelease": false,
+      "latest": true,
+      "assets": [
+        "lagrange",
+        "lagrange-cli",
+        "lagrange-node-0.4.3.tgz",
+        "lagrange-server-0.4.3.tgz",
+        "SHA256SUMS"
+      ],
+      "url": "https://github.com/psvensson/lagrange/releases/tag/v0.4.3"
+    }
+  }
+}

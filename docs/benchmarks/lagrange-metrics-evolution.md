@@ -12,7 +12,7 @@ Wall-clock seconds taken by each system to complete the entire Scenario A journe
 
 | System / Configuration | Total Scenario (s) | 1. Cluster Startup & Readiness (s) | 2. Dataset & 9-Part Semantic Gate (s) | 3. Warmup (10 txns) (s) | 4. Measured Workload (100 txns) (s) | 5. Final Verify & Teardown (s) | Max Single-Txn Execution (excl. queue, incl. retries) (s) | Max End-to-End Request Latency (incl. open-loop queue & retries) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.2 (3 nodes) | 692.26 s | 212.06 s | 245.28 s | 15.48 s | 183.76 s | 35.67 s | 13.291 s | 164.114 s |
+| Lagrange 0.4.3 (3 nodes) | - | - | - | - | - | - | - | - |
 
 ## Latest Lagrange measurement (Scenario A) - Per-Part Scenario A Time Breakdown (seconds)
 
@@ -20,7 +20,7 @@ Observed seconds taken by each system on each individual part of Scenario A (Par
 
 | System / Configuration | Part 1: Initial Load + Case 1 (New-Order) + Case 2 (Visibility) Reset (s) | Part 2: Case 2 (Visibility) + Case 3 (Payment) Reset (s) | Part 3: Case 3 (Payment) + Case 4 (Order-Status) Reset (s) | Part 4: Case 4 (Order-Status) + Case 5 (Delivery) Reset (s) | Part 5: Case 5 (Delivery) + Case 6 (Stock-Level) Reset (s) | Part 6: Case 6 (Stock-Level) + Case 7 (Failure-Atomicity) Reset (s) | Part 7: Case 7 (Failure-Atomicity) + Case 8 (Retryable-Conflict) Reset (s) | Part 8: Case 8 (Retryable-Conflict) + Case 9 (Durability) Reset (s) | Part 9: Case 9 (Durability, Restart, Recovery & Workload Reload) (s) | Part 10: Warmup (10 txns) (s) | Part 11: Measured Workload (100 txns) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.2 (3 nodes) | 75.97 s | 6.63 s | 8.05 s | 17.99 s | 19.37 s | 11.07 s | 7.88 s | 7.45 s | 90.87 s | 15.48 s | 183.76 s |
+| Lagrange 0.4.3 (3 nodes) | - | - | - | - | - | - | - | - | - | - | - |
 
 ## GCP research - End-to-End & Phase Execution Speed (seconds)
 
@@ -59,7 +59,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 | Configuration | Scenario A smoke |
 | --- | --- |
-| Lagrange 0.4.2 (3 nodes) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 98, conflict-exhausted 2, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
+| Lagrange 0.4.2 (3 nodes) | product-failure (watchdog-stopped): smoke profile: offered 100, issued 88, committed 83, conflict-exhausted 2, product_error 2, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 1, unissued 12 |
 
 ## Lagrange milestones
 
@@ -102,6 +102,6 @@ Every comparative result published before 2026-11-01 was withdrawn; the records 
 
 ## Sources
 
-- `data/tidb-comparison/raw-observations.ndjson` sha256:27f99c3b692a92d8a9a2ecb32df7083f861b87ff05b05a096d4f620cc857dd9f
+- `data/tidb-comparison/raw-observations.ndjson` sha256:a1fe88e69685975faaa1d931d4a08431be9cfbac0b2f10d045768bedf520f9a6
 - `data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson` sha256:79698d1b6cd709d227c9712e75c3471243ee99f473212c495ad15c6c1e96f32e
 - `data/tidb-comparison/invalidations.ndjson` sha256:7d77a1afee6b81cf6eebac7feb52584f3bb6cff0a06f91482bd839eb65d4de9e
