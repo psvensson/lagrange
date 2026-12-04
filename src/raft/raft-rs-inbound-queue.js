@@ -176,8 +176,6 @@ export {
   dequeueInboundEnvelope,
   hasHigherTermInboundQueued,
   inboundQueueLength,
-  isBatchableInboundEnvelope,
-  peekInboundEnvelope,
   pendingSnapshotAckMessage,
   queueInboundEnvelope,
   stepBatchableInboundResponses,

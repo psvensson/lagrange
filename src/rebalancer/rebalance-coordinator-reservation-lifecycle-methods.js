@@ -691,12 +691,19 @@ class RebalanceCoordinatorReservationLifecycleMethods {
     return expired;
   }
 
+  async observeActiveReservationVisibilities(rows) {
+    if (rows.length === 0) return [];
+    if (rows.length === 1) {
+      return [await this.getReservationOperationVisibilityObservation(rows[0].operation_id)];
+    }
+    return Promise.all(rows.map((row) =>
+      this.getReservationOperationVisibilityObservation(row.operation_id)));
+  }
+
   async runReservationReconcileSweep() {
     this.logger.debug(REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RECONCILE_START);
-
     const now = this.nowFn();
     let orphansReleased = 0;
-
     const staleResult = await readAuthoritativeControlPlaneRows(
       this.controlPlaneSystemTableGateway,
       SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
@@ -705,7 +712,6 @@ class RebalanceCoordinatorReservationLifecycleMethods {
       STORAGE_RESERVATION_READ_QUERY_OPTIONS,
     );
     const expired = await this.expireStaleActiveReservations(staleResult, now);
-
     const activeResult = await readAuthoritativeControlPlaneRows(
       this.controlPlaneSystemTableGateway,
       SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
@@ -713,52 +719,33 @@ class RebalanceCoordinatorReservationLifecycleMethods {
       [RESERVATION_STATUS.ACTIVE],
       STORAGE_RESERVATION_READ_QUERY_OPTIONS,
     );
-
     if (activeResult.success && activeResult.rows) {
-      const observations = activeResult.rows.length > 1 ?
-        await Promise.all(activeResult.rows.map((row) =>
-          this.getReservationOperationVisibilityObservation(row.operation_id))) :
-        null;
+      const observations = await this.observeActiveReservationVisibilities(activeResult.rows);
       for (let i = 0; i < activeResult.rows.length; i++) {
         const row = activeResult.rows[i];
-        const visibilityObservation = observations ? observations[i] :
-          await this.getReservationOperationVisibilityObservation(row.operation_id);
         const reconcileSnapshot =
-          this.buildReservationOrphanReconcileSnapshot(visibilityObservation, row.operation_id);
-        if (
-          reconcileSnapshot.action !==
-          RESERVATION_ORPHAN_RECONCILE_ACTION.RELEASE_ACTIVE
-        ) {
+          this.buildReservationOrphanReconcileSnapshot(observations[i], row.operation_id);
+        if (reconcileSnapshot.action !== RESERVATION_ORPHAN_RECONCILE_ACTION.RELEASE_ACTIVE) {
           continue;
         }
         if (reconcileSnapshot.operation) {
           requireReservationReleaseRows({success: true, rows: [row]}, reconcileSnapshot.operation);
         }
         const transition = await this.transitionActiveReservationById(
-          row.reservation_id,
-          RESERVATION_STATUS.RELEASED,
-          now,
-        );
+          row.reservation_id, RESERVATION_STATUS.RELEASED, now);
         if (!transition.success) {
-          this.logger.warn(
-            REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
-            {
-              operationId: row.operation_id,
-              reservationId: row.reservation_id,
-              error: transition.error,
-            },
-          );
+          this.logger.warn(REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED, {
+            operationId: row.operation_id,
+            reservationId: row.reservation_id,
+            error: transition.error,
+          });
           continue;
         }
         if (transition.changed) {
           orphansReleased++;
-          this.logger.info(
-            REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RECONCILE_ORPHAN,
-            {
-              reservationId: row.reservation_id,
-              operationId: row.operation_id,
-            },
-          );
+          this.logger.info(REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RECONCILE_ORPHAN, {
+            reservationId: row.reservation_id, operationId: row.operation_id,
+          });
         }
       }
     }
