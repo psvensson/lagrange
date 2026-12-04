@@ -1,0 +1,287 @@
+---
+audience: development
+---
+
+# Proposal: Wall-Clock Supersession of Comparative Readiness Bounds (2026-12-04)
+
+Status: **PROPOSAL ONLY** (awaiting independent verification and explicit owner
+approval under `docs/steering/rules.md` R09). No sealed comparative readiness
+contract file (`test/distributed/harness/real-product-deployment-contract.js`,
+`test/distributed/harness/real-product-readiness.js`,
+`test/distributed/harness/real-product-lagrange-observations.js`, or any
+comparative deployer) has been modified.
+
+## 1. Governance Scope and Non-Goals
+
+Owner decision 2026-11-17 (recorded in
+`test/distributed/harness/real-product-deployment-contract.js:81-98`) established
+one shared readiness bound for every comparative arm (`DEFAULT_READINESS`):
+`attempts: 120`, `stablePolls: 3`, `intervalMs: 1000`, and
+`formationDeadlineMs: 240_000`. Under `docs/steering/rules.md` R09, sealed
+acceptance criteria are never silently weakened, widened, or reread to fit an
+outcome; any defect in the bound itself must be superseded explicitly with
+recorded evidence and rationale.
+
+Non-goals and custody invariants:
+
+- **Historical evidence remains immutable (R09, R21).** The overnight `v0.4.3`
+  GCP Scenario B run (`bench-gcp-043-scenario-b-20261203-r001`, commit
+  `b46b64b90`) is preserved verbatim in
+  `data/tidb-comparison/raw-observations.ndjson` with its original
+  `setup-failed` / `readiness_exhausted` outcome. This proposal does not
+  reclassify, edit, or delete that run.
+- **No inflation of the 240-second formation wall-clock ceiling.** Every product
+  remains bound to the exact same `formationDeadlineMs: 240_000` (4-minute)
+  shared wall-clock formation limit.
+- **Separate from product-side formation performance work.** Accelerating
+  Lagrange system-table RF=3 replication during formation is tracked separately
+  as product engineering work (not absorbed into harness tolerance).
+
+## 2. Overnight Evidence and Substrate-Speed Inversion
+
+In the overnight `v0.4.3` GCP Scenario B campaign
+(`bench-gcp-043-scenario-b-20261203-r001`, commit `b46b64b90`,
+`startedAt: 2026-12-03T22:13:44.386Z`,
+`observedAt: 2026-12-03T22:17:31.987Z`), the Lagrange arm terminated with
+`readiness_exhausted` in stage `lagrange-system-tables` **before** the shared
+`240,000 ms` formation deadline expired:
+
+- **Shared wall-clock deadline:** `240,000 ms`
+  (`deadlineAtMs: 1796336264389` / `2026-12-03T22:17:44.389Z`).
+- **Cumulative formation elapsed time at failure:** `227,601 ms` (`227.601 s`),
+  leaving **`12,402 ms` (`12.402 s`) unused** on the formation clock
+  (`deadlineExpired: false`, `aborted: false`).
+- **Earlier completed stages (all passed):**
+  - `lagrange-node@10.166.0.55`: 54 attempts, `67,061 ms`
+  - `lagrange-node@10.166.0.54`: 1 attempt, `190 ms`
+  - `lagrange-node@10.166.0.56`: 1 attempt, `190 ms`
+  - `lagrange-membership`: 1 attempt, `270 ms`
+  - `lagrange-public-pg-wire`: 3 attempts, `4,395 ms`
+  - `lagrange-partition-leaders`: 1 attempt, `603 ms`
+- **Exhausted stage (`lagrange-system-tables`):**
+  - Terminated at `120 / 120` attempts after `151,652 ms` (`151.652 s`)
+    stage-local (`completedAttempts: 41`, `deniedAttempts: 41`,
+    `readyAttempts: 0`, `productProbeFailureAttempts: 0`,
+    `observerInfraAttempts: 0`, `stablePolls: 3`).
+  - Sampling breakdown: `factsStride: 4`, **`factsDeferred: 79`** (79 of 120
+    attempts = 65.8% were deferred non-observing ticks), `factsChecks: 40`
+    (`12,692 ms`), `sqlBatches: 9` (`8,793 ms`).
+  - Replication state at exhaustion:
+    `spreadSummary: {rf3Partitions: 40, rf2Partitions: 0, rf1Partitions: 6}`
+    (40 of 46 system partitions already at RF=3; 6 remaining:
+    `service_instances-p1`, `service_timers-p1`, `service_packages-p1`,
+    `service_revisions-p1`, `wasm_operations-p1`,
+    `service_partition_access-p1`).
+
+### Substrate-Speed Inversion Across Observed Runs
+
+Comparing the overnight GCP run against the two committed home-lab runs exposes
+a structural inversion: the per-stage `attempts: 120` counter gives **faster**
+cloud substrates substantially **less** wall-clock formation time than slower
+home-lab machines.
+
+| Run / Artifact | Substrate | `lagrange-system-tables` Wall Time | Attempts Used | Mean Time / Attempt | Deferred Ticks (`factsDeferred`) | Facts / SQL Batches | Outcome |
+| --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| `bench-gcp-043-scenario-b-20261203-r001` (`b46b64b90`) | GCP (`us-central1-a`) | `151,652 ms` (`151.65 s`) | `120 / 120` | `1.26 s` | `79` (65.8%) | `40` / `9` | **EXHAUSTED** (`12.40 s` deadline unused) |
+| `bench-20261203T193934Z-62b323-r001` (`9221791bd`) | Home lab (3 hosts) | `141,421 ms` (`141.42 s`) | `82 / 120` | `1.72 s` | `52` (63.4%) | `27` / `9` | **PASSED** |
+| `data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json` (2026-12-01) | Home lab (3 hosts) | `224,523 ms` (`224.52 s`) | `78 / 120` | `2.88 s` | `48` (61.5%) | `25` / `11` | **PASSED** (`+72.87 s` more wall time than GCP) |
+
+Why this happens mechanically:
+
+1. Each `pollReadiness` iteration takes `intervalMs (1000 ms) + probe_latency`.
+   On the home-lab Wi-Fi/LAN substrate, each iteration averaged `1.72-2.88 s`,
+   giving 120 attempts an effective stage wall-clock span of `206-345 s` (so
+   the shared `240 s` formation deadline was the real bound). On GCP's fast
+   intra-zone network, each iteration averaged `1.26 s`, cutting 120 attempts
+   off at `151.65 s` while `12.40 s` of the `240 s` wall-clock budget remained.
+2. In `test/distributed/harness/real-product-lagrange-observations.js:402-427`
+   and `847-881`, `clusterReady()` implements `UNDER_REPLICATION_FACTS_STRIDE = 4`
+   by returning `{ready: false, deferredObservation: true, diagnostic: null}` on
+   3 out of every 4 ticks while under-replicated. However:
+   - `readinessOf()` calls `assertWatchedRolesRunning()` **before** invoking
+     the stage probe on every tick. For 3 Lagrange nodes, the 79 deferred ticks
+     still issued **237 SSH `docker inspect` calls** (360 total in the stage)
+     even though `clusterReady()` performed zero cluster observation on those
+     ticks.
+   - `pollReadiness()` (`test/distributed/harness/real-product-readiness.js:310-321`)
+     still increments `attempt` from `1` to `120` on `deferredObservation: true`,
+     so 65.8% of the attempt budget is consumed by intentional wait ticks.
+
+## 3. Cross-Product Asymmetry in Current Sealed Deployers
+
+Although owner decision 2026-11-17 intended every arm to share one readiness
+bound, inspecting the three production deployers shows that the attempt cap,
+quiet window, and deferred-tick overhead are NOT applied symmetrically today:
+
+| Concern | Lagrange (`real-product-deployer-lagrange.js`, `real-product-lagrange-observations.js`) | TiDB + TiKV (`real-product-deployer-tidb.js`, `tidb-reference-lifecycle.js`) | PostgreSQL (`real-product-deployer-postgres.js`) |
+| --- | --- | --- | --- |
+| Primary readiness loop | `pollReadiness` across 6 sequential stages (`nodeReady` x3, `membership`, `publicPgWire`, `partitionLeaders`, `clusterReady`) | `pdReady` uses `pollReadiness`; primary SQL readiness (`waitForSqlReady`, `tidb-reference-lifecycle.js:596-630`) uses wall-clock `while (cfg.clock() < cfg.effectiveEndMs)` | `pollReadiness` across `serverReady`, `streamingReady`, `synchronousReady` |
+| Effective wall-clock bound | `min(240,000 ms, sum of 120-attempt stage cutoffs)` | `formationDeadlineMs: 240,000 ms` (`waitForSqlReady` has **no** attempt cap) | `min(240,000 ms, 120-attempt stage cutoffs)` |
+| Independent `attempts: 120` cutoff on main readiness | **Yes** (capped at `120` on `clusterReady`, even with `deadlineAtMs` remaining) | **No** on `waitForSqlReady` (wall-clock only; `attempts: 120` only on fast `pdReady`) | **Yes** (`120` per stage; single-primary typically finishes in < 5 attempts) |
+| Quiet window (`stablePolls`) | **`3`** consecutive ready polls on `clusterReady` (`lagrange-system-tables`, `lagrange-canonical-tables-routable`) | **`1`** (`waitForSqlReady` returns on first `readyNow`; `pdReady` uses default `1`) | **`1`** (default `1` on `serverReady`, `streamingReady`, `synchronousReady`) |
+| Deferred ticks consuming attempt cap | **Yes** (`UNDER_REPLICATION_FACTS_STRIDE = 4`, 65.8% of ticks deferred while running 3 SSH `docker inspect` calls per tick) | **No** | **No** |
+| Post-load routability window | `DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS: 900_000` plus redundant `ROUTABLE_ATTEMPTS = 900` (`real-product-deployer-lagrange.js:140,895,905`) | N/A | N/A |
+
+Key takeaway: TiDB's primary SQL readiness loop is ALREADY pure wall-clock
+bounded with no `attempts: 120` cutoff and `stablePolls: 1`, while Lagrange's
+primary cluster readiness stage is doubly constrained by an SSH-latency-dependent
+`120`-attempt counter (two-thirds burned on deferred wait ticks) and
+`stablePolls: 3`.
+
+## 4. Concrete Supersession Proposal
+
+Supersede the readiness-bound portion of owner decision 2026-11-17 with a
+single, substrate-invariant wall-clock readiness contract applied symmetrically
+across all comparative arms:
+
+1. **One authoritative shared wall-clock deadline (`formationDeadlineMs: 240_000`).**
+   - Keep `formationDeadlineMs: 240_000` (4 minutes) unchanged across Lagrange,
+     TiDB + TiKV, and PostgreSQL.
+   - Make `deadlineAtMs` (derived from `formationDeadlineMs` at formation start
+     or restart start) the single authoritative time bound for every sequential
+     readiness stage of a formation.
+2. **Remove the independent terminating `attempts: 120` cutoff for time-bounded
+   formation.**
+   - Update `pollReadiness` (`test/distributed/harness/real-product-readiness.js`)
+     so that when a finite `deadlineAtMs` (or `deadlineMs`) is provided, polling
+     continues until either the readiness predicate achieves `stablePolls`, the
+     caller `signal` aborts, a terminal failure occurs, or `clock() >= deadlineAtMs`.
+   - Fail closed if `pollReadiness` is called with NEITHER a finite wall-clock
+     deadline NOR a positive integer `attempts` bound (preventing unbounded
+     loops in unit tests or future callers).
+   - Keep optional `attempts` ONLY for deterministic unit tests that omit
+     `deadlineAtMs` / `deadlineMs`.
+   - Apply the same rule to post-load canonical-table routability
+     (`DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS = 900_000`), removing the
+     redundant `ROUTABLE_ATTEMPTS = 900` cap when `deadlineAtMs` is finite.
+3. **Preserve all readiness predicates, safety cutoffs, and quiet-window rigor
+   (with explicit `stablePolls` symmetry decision).**
+   - Preserve every product's readiness predicate, bounded per-probe timeouts
+     (always clamped to remaining `deadlineAtMs`), abort handling, watched-role
+     crash detection, and write/readback probes unchanged.
+   - **Recommended symmetry (`stablePolls: 3`):** Keep `stablePolls: 3` on
+     Lagrange `clusterReady` and apply `stablePolls: 3` to the final cluster
+     readiness stage of TiDB (`waitForSqlReady` / cluster SQL readiness) and
+     PostgreSQL (`serverReady` on single-primary; `synchronousReady` on
+     synchronous HA) so every arm passes the same 3-consecutive-poll stability
+     requirement under the same `240_000 ms` deadline. (See Approval Question 2
+     below for the minimal-diff alternative.)
+4. **Replace attempt-burning `deferredObservation` ticks with bounded wall-clock
+   cadence.**
+   - In `clusterReady()` (`test/distributed/harness/real-product-lagrange-observations.js`),
+     remove synthetic `deferredObservation: true` return ticks.
+   - When `/api/admin/cluster/facts` reports `underReplicatedPartitionCount > 0`
+     (and not yet due for a full system-table refresh), sleep once for the
+     explicit bounded cadence interval (e.g. `4000 ms`, clamped to
+     `deadlineAtMs - clock()` and abortable via `signal`) rather than waking
+     every `1000 ms` to run 3 redundant SSH `docker inspect` calls and return a
+     no-op tick.
+   - Retain `assertWatchedRolesRunning()` on every real observation poll so
+     crashed containers still fail fast with full container-exit diagnostics.
+5. **Uniform stage and cumulative formation diagnostics across all arms.**
+   - Record the following fields consistently on both ready outcomes and
+     `readiness_exhausted` diagnostics across Lagrange, TiDB, and PostgreSQL:
+     - `stageElapsedMs`
+     - `formationElapsedMs`
+     - `formationDeadlineMs`
+     - `formationRemainingMs`
+     - `completedAttempts`, `deniedAttempts`, `readyAttempts`,
+       `productProbeFailureAttempts`, `observerInfraAttempts`
+     - `deadlineExpired`, `aborted`, `observerInfrastructure`
+6. **Clean provenance separation (R09, R21).**
+   - Leave `bench-gcp-043-scenario-b-20261203` untouched in
+     `data/tidb-comparison/raw-observations.ndjson`.
+   - Record the supersession date (`2026-12-04` or approval date) in the
+     comment header of `DEFAULT_READINESS` in
+     `test/distributed/harness/real-product-deployment-contract.js` once
+     approved.
+
+### Alternatives Considered and Rejected
+
+- **Alternative B: Raise `attempts` from `120` to `240` or `300`.** Rejected
+  because an attempt counter still couples effective formation time to SSH/probe
+  RTT, still leaves TiDB on wall-clock while Lagrange/PostgreSQL stay on
+  attempt counts, and still wastes 237+ SSH `docker inspect` calls on deferred
+  ticks.
+- **Alternative C: Raise `formationDeadlineMs` above `240_000 ms`.** Rejected
+  because widening the total wall-clock allowance would weaken the 2026-11-17
+  formation ceiling before product-side formation acceleration is measured.
+  Keeping `formationDeadlineMs: 240_000` preserves the exact 4-minute ceiling
+  while removing substrate-speed distortion.
+
+## 5. Exact Files to Update Upon Owner Approval
+
+Production / contract owners (NOT modified in this proposal):
+
+1. `test/distributed/harness/real-product-deployment-contract.js`
+   - Update `DEFAULT_READINESS` comment/contract to record the explicit
+     supersession of 2026-11-17 and document wall-clock bounding.
+2. `test/distributed/harness/real-product-readiness.js`
+   - Allow `pollReadiness` to run purely wall-clock bounded when `deadlineAtMs`
+     or `deadlineMs` is finite; require at least one of finite deadline or
+     positive `attempts` (fail closed); emit `stageElapsedMs`,
+     `formationElapsedMs`, `formationDeadlineMs`, `formationRemainingMs`;
+     remove `deferredObservation` attempt-burning semantics once unused.
+3. `test/distributed/harness/real-product-lagrange-observations.js`
+   - Replace `deferredObservation` stride ticks in `clusterReady()` with
+     bounded, abortable wall-clock cadence (`nextPollDelayMs` or direct
+     clamped sleep) so wait intervals do not trigger redundant
+     `assertWatchedRolesRunning()` SSH bursts.
+4. `test/distributed/harness/real-product-deployer-lagrange.js`
+   - Pass `formationStartedAtMs` / `formationDeadlineMs` through `ctx` and
+     remove `ROUTABLE_ATTEMPTS = 900` in favor of wall-clock
+     `DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS`.
+5. `test/distributed/harness/real-product-deployer-tidb.js` and
+   `test/distributed/harness/tidb-reference-lifecycle.js`
+   - Emit matching `stageElapsedMs` / `formationElapsedMs` /
+     `formationRemainingMs` diagnostics, and (if approved under Question 2)
+     enforce `stablePolls: 3` on final SQL readiness.
+6. `test/distributed/harness/real-product-deployer-postgres.js`
+   - Pass `formationStartedAtMs` / `formationDeadlineMs` cleanly into
+     `pollReadiness`, and (if approved under Question 2) enforce
+     `stablePolls: 3` on the final readiness stage.
+
+Verification and regression test files to update/add upon approval:
+
+1. `test/distributed/harness/__tests__/real-product-remote-shell-and-attribution.test.js`
+   - Update `pollReadiness` attribution tests for deadline-only mode, fail-closed
+     rejection when neither deadline nor attempts is provided, and uniform
+     timing diagnostics.
+2. `test/distributed/harness/__tests__/real-product-cluster-deployer-readiness.test.js`
+   - Add substrate-speed invariance regression test: verify that a fast
+     50 ms probe substrate and a slow 2,000 ms probe substrate both receive the
+     full `240,000 ms` formation wall-clock window without premature
+     attempt-counter exhaustion, and both fail closed promptly at
+     `deadlineAtMs`.
+3. `test/distributed/harness/__tests__/real-product-lagrange-operation-deadlines.test.js`
+   - Verify under-replication wait cadence no longer executes redundant SSH
+     `docker inspect` bursts during wait intervals while still failing fast on
+     container exit and respecting `deadlineAtMs` and `signal`.
+4. `test/distributed/harness/__tests__/real-product-tidb-postgres-operation-deadlines.test.js`
+   and `test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js`
+   - Verify uniform wall-clock diagnostics and (if approved) `stablePolls: 3`
+     symmetry across TiDB and PostgreSQL.
+5. `test/distributed/harness/__tests__/real-product-cluster-deployer-recovery.test.js`
+   - Verify restart readiness also respects wall-clock bounding and uniform
+     diagnostics.
+
+## 6. Owner Approval Questions
+
+Before any sealed contract file is edited, explicit approval is requested on
+three points:
+
+1. **Supersede per-stage `attempts: 120` with shared wall-clock
+   `formationDeadlineMs: 240_000`?** Approve removing the independent
+   `attempts: 120` cutoff for time-bounded readiness stages while keeping
+   `formationDeadlineMs: 240_000` (and `DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS:
+   900_000`) unchanged.
+2. **`stablePolls: 3` symmetry across arms?** Choose between:
+   - *(Recommended)* Apply `stablePolls: 3` uniformly to the final cluster
+     readiness stage on Lagrange, TiDB + TiKV, and PostgreSQL so every arm
+     satisfies the same 3-poll stability window.
+   - *(Minimal diff)* Keep `stablePolls: 3` on Lagrange `clusterReady` and
+     leave TiDB / PostgreSQL at `stablePolls: 1`.
+3. **Replace `deferredObservation` stride ticks with bounded wall-clock
+   cadence?** Approve eliminating no-op `deferredObservation` ticks (and their
+   redundant 3x/sec SSH `docker inspect` calls) in `clusterReady()` in favor of
+   clamped, abortable wait intervals.
