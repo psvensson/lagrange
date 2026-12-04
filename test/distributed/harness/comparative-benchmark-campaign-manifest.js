@@ -450,10 +450,7 @@ function researchReadinessBudget(seconds) {
   const formationDeadlineMs = seconds * MS_PER_SECOND;
   return {
     formationDeadlineMs,
-    attempts: Math.max(
-      DEFAULT_READINESS.attempts,
-      Math.ceil(formationDeadlineMs / DEFAULT_READINESS.intervalMs),
-    ),
+    timeoutMs: formationDeadlineMs,
   };
 }
 

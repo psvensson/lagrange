@@ -227,7 +227,8 @@ function formationWaitProblems(profile) {
   }
   const declared = budget(DECLARED_WAIT_SECONDS);
   if (declared.formationDeadlineMs !== DECLARED_WAIT_SECONDS * 1000 ||
-      declared.attempts < DECLARED_WAIT_SECONDS) {
+      declared.timeoutMs !== DECLARED_WAIT_SECONDS * 1000 ||
+      (declared.attempts !== undefined && declared.attempts !== null)) {
     arrayPush(problems, `the readiness budget of the wait is ${show(declared)}`);
   }
   for (const seconds of WAIT_OUT_OF_BOUNDS) {

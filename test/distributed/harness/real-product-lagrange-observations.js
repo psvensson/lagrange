@@ -415,13 +415,15 @@ async function readinessOf(ctx, component, probe, stablePolls = 1) {
           if (ctx.settleInFlight) await ctx.settleInFlight();
         }
       },
-      attempts: ctx.budget.attempts,
+      attempts: ctx.budget.attempts ?? null,
       intervalMs: ctx.budget.intervalMs,
       sleep: ctx.sleep,
       now: ctx.now,
       stablePolls,
       deadlineAtMs: ctx.deadlineAtMs ?? null,
       deadlineMs: ctx.deadlineMs ?? null,
+      formationStartedAtMs: ctx.formationStartedAtMs ?? null,
+      formationDeadlineMs: ctx.formationDeadlineMs ?? null,
       signal: ctx.signal ?? null,
     });
     return recordCompletedReadinessStage(ctx, component, ready);
@@ -798,6 +800,11 @@ function shouldPrecheckTopologyFacts(requiredTables, lastTablesObservedAt, lastV
   return requiredTables === null && lastTablesObservedAt !== null && !lastVerdictReady;
 }
 
+function isSystemTableRefreshDue({clock, lastTablesObservedAt, refreshIntervalMs, factsSinceSql}) {
+  if (refreshIntervalMs > 0 && (clock() - lastTablesObservedAt) >= refreshIntervalMs) return true;
+  return factsSinceSql >= UNDER_REPLICATION_FACTS_STRIDE;
+}
+
 function shouldInspectServeLaneAtAttempt(lastVerdictReady, attempt) {
   return lastVerdictReady || attempt <= 1;
 }
@@ -807,14 +814,18 @@ function shouldQueryTableRoutingDenials(verdict, lane) {
 }
 
 function buildUnderReplicationDenial(
-  underReplicatedPartitionCount, lastTablesObservedAt, sampling,
+  underReplicatedPartitionCount, lastTablesObservedAt, sampling, nextPollDelayMs,
 ) {
-  return {ready: false, diagnostic: {
-    denials: ['under_replicated_partitions'],
-    underReplicatedPartitionCount,
-    lastTablesObservedAt,
-    sampling: {...sampling},
-  }};
+  return {
+    ready: false,
+    nextPollDelayMs,
+    diagnostic: {
+      denials: ['under_replicated_partitions'],
+      underReplicatedPartitionCount,
+      lastTablesObservedAt,
+      sampling: {...sampling},
+    },
+  };
 }
 
 function buildClusterReadyPollResult(
@@ -852,18 +863,17 @@ async function clusterReady(ctx, component, query, nodeRoles, requiredTables = n
   const seedHost = nodeRoles[0]?.address ?? null;
   let lastTablesObservedAt = null;
   let lastVerdictReady = false;
-  let nextFactsAttempt = 0;
-  const sampling = {factsStride: UNDER_REPLICATION_FACTS_STRIDE, factsDeferred: 0,
+  let factsSinceSql = 0;
+  const factsCadenceMs = ctx.budget.intervalMs * UNDER_REPLICATION_FACTS_STRIDE;
+  const refreshIntervalMs = ctx.budget.intervalMs * SYSTEM_TABLE_FACTS_PRECHECK_REFRESH_INTERVAL;
+  const sampling = {factsStride: UNDER_REPLICATION_FACTS_STRIDE, factsCadenceMs,
     factsChecks: 0, factsElapsedMs: 0, sqlBatches: 0, sqlElapsedMs: 0};
   const readiness = await readinessOf(ctx, component, async (pollContext) => {
     const attempt = pollContext?.attempt ?? 1;
     if (shouldPrecheckTopologyFacts(requiredTables, lastTablesObservedAt, lastVerdictReady)) {
-      const refreshDue = attempt % SYSTEM_TABLE_FACTS_PRECHECK_REFRESH_INTERVAL === 0;
-      if (!refreshDue && attempt < nextFactsAttempt) {
-        sampling.factsDeferred++;
-        return {ready: false, deferredObservation: true, diagnostic: null};
-      }
-      nextFactsAttempt = 0;
+      const refreshDue = isSystemTableRefreshDue({
+        clock, lastTablesObservedAt, refreshIntervalMs, factsSinceSql,
+      });
       const factsStartedAt = clock();
       sampling.factsChecks++;
       const answer = await getFacts(ctx, seedHost, pollContext);
@@ -874,9 +884,9 @@ async function clusterReady(ctx, component, query, nodeRoles, requiredTables = n
       }
       const {underReplicatedPartitionCount} = answer.json.facts.topology;
       if (underReplicatedPartitionCount > 0 && !refreshDue) {
-        nextFactsAttempt = attempt + UNDER_REPLICATION_FACTS_STRIDE;
+        factsSinceSql += 1;
         return buildUnderReplicationDenial(
-          underReplicatedPartitionCount, lastTablesObservedAt, sampling);
+          underReplicatedPartitionCount, lastTablesObservedAt, sampling, factsCadenceMs);
       }
     }
     const sqlStartedAt = clock();
@@ -887,6 +897,7 @@ async function clusterReady(ctx, component, query, nodeRoles, requiredTables = n
     } finally {
       sampling.sqlElapsedMs += clock() - sqlStartedAt;
     }
+    factsSinceSql = 0;
     lastTablesObservedAt = clock();
     const evaluationNow = lastTablesObservedAt;
     recordTableRoutability(tableReadyAt, tables, {

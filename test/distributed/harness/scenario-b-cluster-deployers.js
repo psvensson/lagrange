@@ -164,9 +164,29 @@ function buildFormationContext({
     now: clock,
     signal: window.signal,
     deadlineAtMs: window.deadlineAtMs,
+    deadlineMs: window.deadlineMs,
+    formationStartedAtMs: window.startedAtMs,
+    formationDeadlineMs: window.deadlineMs,
     campaignId,
     budget,
   };
+}
+
+function pollClusterStage(ctx, component, probe, stablePolls = ctx.budget.stablePolls) {
+  return pollReadiness({
+    component,
+    attempts: ctx.budget.attempts ?? null,
+    stablePolls,
+    intervalMs: ctx.budget.intervalMs,
+    sleep: ctx.sleep,
+    now: ctx.now,
+    signal: ctx.signal,
+    deadlineAtMs: ctx.deadlineAtMs,
+    deadlineMs: ctx.deadlineMs ?? null,
+    formationStartedAtMs: ctx.formationStartedAtMs ?? null,
+    formationDeadlineMs: ctx.formationDeadlineMs ?? null,
+    probe,
+  });
 }
 
 async function queryDeployedProductVersion(ctx, product) {
@@ -357,23 +377,14 @@ async function deployCitusCluster(targetId, input) {
     }
 
     for (const role of roles) {
-      await pollReadiness({
-        component: `${role.role}@${role.host}`,
-        attempts: ctx.budget.attempts,
-        intervalMs: ctx.budget.intervalMs,
-        sleep: ctx.sleep,
-        now: ctx.now,
-        signal: ctx.signal,
-        deadlineAtMs: ctx.deadlineAtMs,
-        probe: async () => ({
-          ready: true,
-          diagnostic: await ctx.sshRun(
-            role.host,
-            ctx.opts,
-            `docker exec ${shellWord(role.containerId)} pg_isready -h 127.0.0.1 -p ${PG_PORT}`,
-          ),
-        }),
-      });
+      await pollClusterStage(ctx, `${role.role}@${role.host}`, async () => ({
+        ready: true,
+        diagnostic: await ctx.sshRun(
+          role.host,
+          ctx.opts,
+          `docker exec ${shellWord(role.containerId)} pg_isready -h 127.0.0.1 -p ${PG_PORT}`,
+        ),
+      }));
     }
 
     await ctx.sshRun(
@@ -453,27 +464,18 @@ async function deployYugabyteDbCluster(targetId, input) {
       roles.push({role: 'yugabyted-node', host, containerId: node.containerId});
     }
 
-    const readiness = await pollReadiness({
-      component: 'yugabytedb-ysql-rf3',
-      attempts: ctx.budget.attempts,
-      intervalMs: ctx.budget.intervalMs,
-      sleep: ctx.sleep,
-      now: ctx.now,
-      signal: ctx.signal,
-      deadlineAtMs: ctx.deadlineAtMs,
-      probe: async () => {
-        const out = stringTrim(String(await ctx.sshRun(
-          seedHost,
-          ctx.opts,
-          `docker exec ${shellWord(roles[0].containerId)} ysqlsh -h ${seedHost} -p ${YSQL_PORT} ` +
-            `-U yugabyte -At -c ${shellQuote('SELECT host FROM yb_servers() ORDER BY host;')}`,
-        )));
-        const liveServers = arrayFilter(stringSplit(out, '\n'), Boolean);
-        return {
-          ready: liveServers.length === 3,
-          diagnostic: {liveServers},
-        };
-      },
+    const readiness = await pollClusterStage(ctx, 'yugabytedb-ysql-rf3', async () => {
+      const out = stringTrim(String(await ctx.sshRun(
+        seedHost,
+        ctx.opts,
+        `docker exec ${shellWord(roles[0].containerId)} ysqlsh -h ${seedHost} -p ${YSQL_PORT} ` +
+          `-U yugabyte -At -c ${shellQuote('SELECT host FROM yb_servers() ORDER BY host;')}`,
+      )));
+      const liveServers = arrayFilter(stringSplit(out, '\n'), Boolean);
+      return {
+        ready: liveServers.length === 3,
+        diagnostic: {liveServers},
+      };
     });
 
     return await finalizeClusterDeployment({
@@ -521,25 +523,16 @@ async function deployIgnite3Cluster(input) {
       roles.push({role: 'ignite3-node', host, containerId: node.containerId});
     }
 
-    const readiness = await pollReadiness({
-      component: 'ignite3-cluster-rf3',
-      attempts: ctx.budget.attempts,
-      intervalMs: ctx.budget.intervalMs,
-      sleep: ctx.sleep,
-      now: ctx.now,
-      signal: ctx.signal,
-      deadlineAtMs: ctx.deadlineAtMs,
-      probe: async () => {
-        const out = stringTrim(String(await ctx.sshRun(
-          hosts[0],
-          ctx.opts,
-          `docker exec ${shellWord(roles[0].containerId)} ignite3 cluster topology physical`,
-        )));
-        return {
-          ready: out.length > 0 && arrayEvery(hosts.slice(0, 3), (h) => stringIncludes(out, h)),
-          diagnostic: {topologyOutput: out},
-        };
-      },
+    const readiness = await pollClusterStage(ctx, 'ignite3-cluster-rf3', async () => {
+      const out = stringTrim(String(await ctx.sshRun(
+        hosts[0],
+        ctx.opts,
+        `docker exec ${shellWord(roles[0].containerId)} ignite3 cluster topology physical`,
+      )));
+      return {
+        ready: out.length > 0 && arrayEvery(hosts.slice(0, 3), (h) => stringIncludes(out, h)),
+        diagnostic: {topologyOutput: out},
+      };
     });
 
     return await finalizeClusterDeployment({
@@ -611,39 +604,21 @@ async function deployPostgresValkeyCluster(targetId, input) {
       {role: 'valkey-cache', host: valkeyHost, containerId: valkey.containerId},
     ];
 
-    const pgReady = await pollReadiness({
-      component: `postgres-primary@${pgHost}`,
-      attempts: ctx.budget.attempts,
-      intervalMs: ctx.budget.intervalMs,
-      sleep: ctx.sleep,
-      now: ctx.now,
-      signal: ctx.signal,
-      deadlineAtMs: ctx.deadlineAtMs,
-      probe: async () => ({
-        ready: true,
-        diagnostic: await ctx.sshRun(
-          pgHost,
-          ctx.opts,
-          `docker exec ${shellWord(pg.containerId)} pg_isready -h 127.0.0.1 -p ${PG_PORT}`,
-        ),
-      }),
-    });
-    const valkeyReady = await pollReadiness({
-      component: `valkey-cache@${valkeyHost}`,
-      attempts: ctx.budget.attempts,
-      intervalMs: ctx.budget.intervalMs,
-      sleep: ctx.sleep,
-      now: ctx.now,
-      signal: ctx.signal,
-      deadlineAtMs: ctx.deadlineAtMs,
-      probe: async () => {
-        const pong = stringTrim(String(await ctx.sshRun(
-          valkeyHost,
-          ctx.opts,
-          `docker exec ${shellWord(valkey.containerId)} valkey-cli -p ${VALKEY_PORT} PING`,
-        )));
-        return {ready: pong === 'PONG', diagnostic: {pong}};
-      },
+    const pgReady = await pollClusterStage(ctx, `postgres-primary@${pgHost}`, async () => ({
+      ready: true,
+      diagnostic: await ctx.sshRun(
+        pgHost,
+        ctx.opts,
+        `docker exec ${shellWord(pg.containerId)} pg_isready -h 127.0.0.1 -p ${PG_PORT}`,
+      ),
+    }));
+    const valkeyReady = await pollClusterStage(ctx, `valkey-cache@${valkeyHost}`, async () => {
+      const pong = stringTrim(String(await ctx.sshRun(
+        valkeyHost,
+        ctx.opts,
+        `docker exec ${shellWord(valkey.containerId)} valkey-cli -p ${VALKEY_PORT} PING`,
+      )));
+      return {ready: pong === 'PONG', diagnostic: {pong}};
     });
 
     const preloadMode = targetId === SCENARIO_B_TARGET_ID.PG_VALKEY_SYNC_WRITE_THROUGH ?

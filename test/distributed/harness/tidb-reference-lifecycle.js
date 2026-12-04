@@ -518,20 +518,71 @@ function isObserverInfraResult(result) {
   return classified.observerInfrastructure;
 }
 
+function resolveSqlClock(options) {
+  if (typeof options.now === 'function') return options.now;
+  if (typeof options.nowFn === 'function') return options.nowFn;
+  return dateNow;
+}
+
+function resolveSqlStablePolls(value) {
+  if (value === undefined) return ONE;
+  if (!numberIsSafeInteger(value) || value < ONE) {
+    throw new Error('TiDB SQL readiness requires stablePolls to be a positive integer');
+  }
+  return value;
+}
+
+function resolveSqlFormationTiming(options, started, deadlineAtMs) {
+  const formationStartedAtMs = numberIsFinite(options.formationStartedAtMs) ?
+    options.formationStartedAtMs : started;
+  const defaultFormationDeadlineMs = deadlineAtMs !== null ?
+    Math.max(ZERO, deadlineAtMs - formationStartedAtMs) : options.timeoutMs;
+  const formationDeadlineMs = numberIsFinite(options.formationDeadlineMs) ?
+    options.formationDeadlineMs : defaultFormationDeadlineMs;
+  return {formationStartedAtMs, formationDeadlineMs};
+}
+
 function resolveSqlReadyConfig(options) {
-  const clock = typeof options.now === 'function' ? options.now :
-    (typeof options.nowFn === 'function' ? options.nowFn : dateNow);
+  const clock = resolveSqlClock(options);
   const started = clock();
   const deadlineAtMs = numberIsFinite(options.deadlineAtMs) ? options.deadlineAtMs : null;
   const effectiveEndMs = deadlineAtMs !== null ?
     Math.min(started + options.timeoutMs, deadlineAtMs) : started + options.timeoutMs;
-  const readinessSql = options.readinessSql || READINESS_SQL;
+  const {formationStartedAtMs, formationDeadlineMs} =
+    resolveSqlFormationTiming(options, started, deadlineAtMs);
   return {
-    clock, started, deadlineAtMs, effectiveEndMs, readinessSql,
+    clock,
+    started,
+    deadlineAtMs,
+    effectiveEndMs,
+    readinessSql: options.readinessSql || READINESS_SQL,
+    stablePolls: resolveSqlStablePolls(options.stablePolls),
+    formationStartedAtMs,
+    formationDeadlineMs,
+    sleepFn: typeof options.sleep === 'function' ? options.sleep : null,
     hasExplicitSignal: objectHasOwn(options, 'signal'),
     signal: options.signal ?? null,
     watchedContainers: options.watchedContainers || [],
   };
+}
+
+function buildSqlTimingSnapshot(cfg, nowMs) {
+  const stageElapsedMs = Math.max(ZERO, nowMs - cfg.started);
+  const formationElapsedMs = Math.max(ZERO, nowMs - cfg.formationStartedAtMs);
+  const formationRemainingMs = cfg.deadlineAtMs !== null ?
+    Math.max(ZERO, cfg.deadlineAtMs - nowMs) : null;
+  return {
+    stageElapsedMs,
+    formationElapsedMs,
+    formationDeadlineMs: cfg.formationDeadlineMs,
+    formationRemainingMs,
+  };
+}
+
+async function sleepSqlPoll(cfg, waitMs) {
+  if (!cfg.sleepFn) return sleep(waitMs, cfg.signal);
+  if (cfg.signal?.aborted) return undefined;
+  return cfg.sleepFn(waitMs, cfg.signal);
 }
 
 function buildSqlAttemptCallOptions(cfg) {
@@ -544,6 +595,7 @@ function buildSqlAttemptCallOptions(cfg) {
 
 function applySqlAttemptError(state, error, signal) {
   state.lastError = error;
+  state.consecutiveReady = ZERO;
   const classified = classifyObserverError(error);
   if (signal?.aborted || classified.aborted) {
     state.abortedByError = true;
@@ -562,19 +614,32 @@ function applySqlAttemptResult(state, result, cfg) {
   state.lastResult = result;
   const readyNow = isSqlReadinessSuccessful(result);
   if (!readyNow) {
-    if (isObserverInfraResult(result)) state.observerInfraCount += ONE;
-    else state.hadProductDenial = true;
+    state.consecutiveReady = ZERO;
+    if (isObserverInfraResult(result)) {
+      state.observerInfraCount += ONE;
+    } else {
+      state.completedAttempts += ONE;
+      state.deniedAttempts += ONE;
+      state.hadProductDenial = true;
+    }
+  } else {
+    state.completedAttempts += ONE;
+    state.readyAttempts += ONE;
+    state.consecutiveReady += ONE;
   }
   if (cfg.signal?.aborted || cfg.clock() >= cfg.effectiveEndMs) return {stop: true, ready: false};
-  return {stop: readyNow, ready: readyNow};
+  const stabilized = readyNow && state.consecutiveReady >= cfg.stablePolls;
+  return {stop: stabilized, ready: stabilized};
 }
 
 async function throwSqlReadinessFailure(provider, options, cfg, state) {
+  const nowMs = cfg.clock();
+  const timing = buildSqlTimingSnapshot(cfg, nowMs);
   const aborted = Boolean(cfg.signal?.aborted || state.abortedByError);
-  const pastDeadline = cfg.deadlineAtMs !== null && cfg.clock() >= cfg.deadlineAtMs;
+  const pastDeadline = cfg.deadlineAtMs !== null && nowMs >= cfg.deadlineAtMs;
   const deadlineExpired = Boolean(!aborted && (state.deadlineExpiredByError || pastDeadline));
   const timedOut = Boolean(!aborted && !deadlineExpired &&
-    cfg.clock() - cfg.started >= options.timeoutMs);
+    nowMs - cfg.started >= options.timeoutMs);
   const observerInfrastructure = Boolean(
     !aborted && !state.hadProductDenial && state.observerInfraCount > ZERO,
   );
@@ -587,6 +652,18 @@ async function throwSqlReadinessFailure(provider, options, cfg, state) {
     {
       aborted, deadlineExpired, timedOut, observerInfrastructure,
       hadProductDenial: state.hadProductDenial,
+      attempts: state.attempts,
+      completedAttempts: state.completedAttempts,
+      readyAttempts: state.readyAttempts,
+      deniedAttempts: state.deniedAttempts,
+      stablePolls: cfg.stablePolls,
+      elapsedMs: timing.stageElapsedMs,
+      stageElapsedMs: timing.stageElapsedMs,
+      formationElapsedMs: timing.formationElapsedMs,
+      formationDeadlineMs: timing.formationDeadlineMs,
+      formationRemainingMs: timing.formationRemainingMs,
+      deadlineMs: cfg.formationDeadlineMs,
+      deadlineAtMs: cfg.deadlineAtMs,
       lastResult: state.lastResult,
       lastError: state.lastError ? errorMessageOf(state.lastError) : null,
     },
@@ -597,7 +674,8 @@ async function waitForSqlReady(provider, clientContainerId, endpoint, options) {
   const cfg = resolveSqlReadyConfig(options);
   const command = buildSqlReadinessCommand(endpoint, cfg.readinessSql);
   const state = {
-    attempts: ZERO, lastError: null, lastResult: null, hadProductDenial: false,
+    attempts: ZERO, completedAttempts: ZERO, readyAttempts: ZERO, deniedAttempts: ZERO,
+    consecutiveReady: ZERO, lastError: null, lastResult: null, hadProductDenial: false,
     observerInfraCount: ZERO, abortedByError: false, deadlineExpiredByError: false,
   };
   while (cfg.clock() < cfg.effectiveEndMs) {
@@ -621,13 +699,26 @@ async function waitForSqlReady(provider, clientContainerId, endpoint, options) {
     } else {
       const verdict = applySqlAttemptResult(state, outcome.result, cfg);
       if (verdict.ready) {
-        return {attempts: state.attempts, sql: cfg.readinessSql, clientContainerId};
+        const timing = buildSqlTimingSnapshot(cfg, cfg.clock());
+        return {
+          attempts: state.attempts,
+          completedAttempts: state.completedAttempts,
+          readyAttempts: state.readyAttempts,
+          deniedAttempts: state.deniedAttempts,
+          stablePolls: cfg.stablePolls,
+          timeToReadyMs: timing.stageElapsedMs,
+          ...timing,
+          sql: cfg.readinessSql,
+          clientContainerId,
+        };
       }
       if (verdict.stop) break;
     }
     if (cfg.signal?.aborted || cfg.clock() >= cfg.effectiveEndMs) break;
-    await sleep(Math.min(options.pollIntervalMs, Math.max(ZERO, cfg.effectiveEndMs - cfg.clock())),
-      cfg.signal);
+    await sleepSqlPoll(cfg, Math.min(
+      options.pollIntervalMs,
+      Math.max(ZERO, cfg.effectiveEndMs - cfg.clock()),
+    ));
   }
   await throwSqlReadinessFailure(provider, options, cfg, state);
 }

@@ -113,12 +113,15 @@ async function start(ctx, role, host, ordinal, image, dockerArgs, commandArgs) {
 function pdReady(ctx, pdHost) {
   return pollReadiness({
     component: 'tidb-pd',
-    attempts: ctx.budget.attempts,
+    attempts: ctx.budget.attempts ?? null,
     intervalMs: ctx.budget.intervalMs,
     sleep: ctx.sleep,
     now: ctx.now,
     signal: ctx.signal ?? null,
     deadlineAtMs: ctx.deadlineAtMs ?? null,
+    deadlineMs: ctx.deadlineMs ?? null,
+    formationStartedAtMs: ctx.formationStartedAtMs ?? null,
+    formationDeadlineMs: ctx.formationDeadlineMs ?? null,
     probe: async (pollContext) => {
       const hasPollSignal = Boolean(pollContext && objectHasOwn(pollContext, 'signal'));
       const signal = hasPollSignal ? pollContext.signal : ctx.signal;
@@ -321,6 +324,9 @@ function buildTiDbFormationCtx({sshRun, opts, clientIp, sleep, clock, campaignId
     now: clock,
     signal: window.signal,
     deadlineAtMs: window.deadlineAtMs,
+    deadlineMs: window.deadlineMs,
+    formationStartedAtMs: window.startedAtMs,
+    formationDeadlineMs: window.deadlineMs,
     campaignId,
     budget,
     hostByContainer,
@@ -436,8 +442,12 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
       waitForTiDbReferenceSqlReady(readyCtx.provider, readyCtx.sqlClient.containerId, endpoint, {
         timeoutMs: readyTimeoutMs,
         pollIntervalMs: budget.pollIntervalMs,
+        stablePolls: budget.stablePolls,
+        sleep: readyCtx.sleep,
         signal: readyCtx.signal ?? null,
         deadlineAtMs: readyCtx.deadlineAtMs ?? null,
+        formationStartedAtMs: readyCtx.formationStartedAtMs ?? null,
+        formationDeadlineMs: readyCtx.formationDeadlineMs ?? null,
         now: readyCtx.now,
         readinessSql: buildTiDbReferenceReadinessSql(STORE_COUNT),
         watchedContainers: arrayMap(roles, (role) => ({role: role.role,
@@ -537,6 +547,9 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
           ...postBaseCtx,
           signal: window.signal ?? null,
           deadlineAtMs: window.deadlineAtMs,
+          deadlineMs: window.deadlineMs,
+          formationStartedAtMs: window.startedAtMs,
+          formationDeadlineMs: window.deadlineMs,
         };
         const readyTimeoutMs = resolveOpTimeoutMs(
           opts,

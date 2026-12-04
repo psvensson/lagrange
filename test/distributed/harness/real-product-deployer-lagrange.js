@@ -132,12 +132,6 @@ const NODE_ID_WIDTH = 12;
 const SEMVER_TAG = /:(\d+\.\d+\.\d+)$/u;
 const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/u;
 const REVISION_LABEL = 'org.opencontainers.image.revision';
-// The canonical tables' routability after CREATE TABLE: on the 2026-11-01 lab
-// a 5-node cluster needed 2 min 41 s for its first table and 3-/4-node
-// clusters none within 13-21 min (live-diagnosis-2026-11-01.md). The bound is
-// 15 polls a minute for 15 minutes (5.6x the one routable observation); it is
-// recorded with the outcome, and exhaustion is the arm's product failure.
-const ROUTABLE_ATTEMPTS = 900;
 
 function nodeIdOf(index) {
   return `${NODE_ID_PREFIX}${stringPadStart(stringOf(index + 1), NODE_ID_WIDTH, '0')}`;
@@ -483,6 +477,8 @@ async function deployLagrangeCluster({hosts, clientIp, sshRun, opts = {}, campai
     signal: formationWindow.signal,
     deadlineAtMs: formationWindow.deadlineAtMs,
     deadlineMs: formationWindow.deadlineMs,
+    formationStartedAtMs: formationWindow.startedAtMs,
+    formationDeadlineMs: formationWindow.deadlineMs,
     budget,
     connection,
     expectedVersion,
@@ -902,7 +898,9 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
           signal: win.signal,
           deadlineAtMs: win.deadlineAtMs,
           deadlineMs: win.deadlineMs,
-          budget: {...ctx.budget, attempts: ROUTABLE_ATTEMPTS},
+          formationStartedAtMs: win.startedAtMs,
+          formationDeadlineMs: win.deadlineMs,
+          budget: {...ctx.budget},
         };
         const effectiveRequiredTables = Array.isArray(requiredTables) && requiredTables.length > 0 ?
           requiredTables :
@@ -940,6 +938,8 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
           signal: win.signal,
           deadlineAtMs: win.deadlineAtMs,
           deadlineMs: win.deadlineMs,
+          formationStartedAtMs: win.startedAtMs,
+          formationDeadlineMs: win.deadlineMs,
           watchedRoles: nodeRoles,
         };
         const addresses = await observeNodeAddresses(basePostFormationCtx.sshRun);

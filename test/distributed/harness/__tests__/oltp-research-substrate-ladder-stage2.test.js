@@ -490,8 +490,12 @@ describe('stage 3c: the declared formation wait, the round trip at deployment, t
     const manifest = buildComparativeCampaignManifest({campaignId: 'bench-w',
       profile: researchProfileWithFormationWait(900), targets: ['lagrange']});
     assert.equal(manifest.plan.formationWaitSeconds, 900);
-    assert.deepEqual(researchReadinessBudget(900), {formationDeadlineMs: 900000, attempts: 900});
-    assert.equal(researchReadinessBudget(60).attempts, 120);
+    assert.deepEqual(researchReadinessBudget(900), {
+      formationDeadlineMs: 900000, timeoutMs: 900000,
+    });
+    assert.deepEqual(researchReadinessBudget(60), {
+      formationDeadlineMs: 60000, timeoutMs: 60000,
+    });
     assert.throws(() => researchProfileWithFormationWait(1801));
     const smoke = buildComparativeCampaignManifest({campaignId: 'bench-w',
       profile: COMPARATIVE_SMOKE_PROFILE, targets: ['lagrange']});

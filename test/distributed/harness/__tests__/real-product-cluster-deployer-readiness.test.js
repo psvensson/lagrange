@@ -445,15 +445,16 @@ test('Lagrange runs at its shipped defaults: every node environment variable is 
   }
 });
 
-// One readiness bound for every arm, from one definition: the same per-stage
-// attempt budget and the same shared formation deadline. With the clock held
-// still the deadline cannot pass, so a never-ready first stage stops on the
-// attempt budget, and both bounds are recorded on the typed exhaustion.
-test('every arm forms under the one readiness bound: the same attempt budget and the same ' +
-  'formation deadline', {timeout: 300000}, async () => {
+// One wall-clock readiness bound for every arm, from one definition (owner
+// decision 2026-12-04, superseding 2026-11-17): one shared 240,000 ms formation
+// deadline and symmetric stablePolls: 3, with no independent 120-attempt cap.
+test('every arm forms under the one 240,000 ms wall-clock readiness bound with no 120-attempt ' +
+  'cutoff', {timeout: 300000}, async () => {
   const bound = deployers.DEFAULT_READINESS;
-  assert.equal(bound.attempts, 120);
+  assert.equal(bound.attempts, null);
+  assert.equal(bound.stablePolls, 3);
   assert.equal(bound.formationDeadlineMs, 240_000);
+  assert.equal(bound.timeoutMs, 240_000);
   const neverReady = {
     'lagrange': [...dataHostNameRules(),
       [/curl/u, http(503, {ready: false, phase: 'init', reasons: ['seed-contact']})]],
@@ -462,16 +463,22 @@ test('every arm forms under the one readiness bound: the same attempt budget and
   };
   for (const [targetId, rules] of Object.entries(neverReady)) {
     const ledger = createContainerLedger();
+    let clockMs = 1_000_000;
     const {sshRun} = createScriptedSsh([...dockerRules(ledger), ...rules]);
     await assert.rejects(deployers.deployComparativeTarget(targetId, {...baseInput(sshRun),
-      nowFn: () => 1_000_000,
-      opts: {lagrangeImage: LAGRANGE_IMAGE, readiness: {stablePolls: 1, intervalMs: 0}}}),
+      nowFn: () => clockMs,
+      sleep: async (ms) => {
+        clockMs += ms;
+      },
+      opts: {lagrangeImage: LAGRANGE_IMAGE, readiness: {stablePolls: 1, intervalMs: 1000}}}),
     (error) => {
       assert.equal(error.code, 'readiness_exhausted', targetId);
-      assert.equal(error.diagnostic.maxAttempts, bound.attempts, targetId);
-      assert.equal(error.diagnostic.attempt, bound.attempts, targetId);
+      assert.equal(error.diagnostic.maxAttempts, null, targetId);
+      assert.equal(error.diagnostic.attempt, 240, `${targetId}: must run full 240s, not stop at 120`);
       assert.equal(error.diagnostic.deadlineMs, bound.formationDeadlineMs, targetId);
-      assert.equal(error.diagnostic.deadlineExpired, false, targetId);
+      assert.equal(error.diagnostic.formationDeadlineMs, bound.formationDeadlineMs, targetId);
+      assert.equal(error.diagnostic.formationRemainingMs, 0, targetId);
+      assert.equal(error.diagnostic.deadlineExpired, true, targetId);
       return true;
     });
   }
@@ -550,10 +557,9 @@ test('shared formation wall-clock deadline: slow probes across sequential readin
       assert.equal(error.diagnostic.component, 'lagrange-node@10.0.0.2');
       assert.equal(error.diagnostic.deadlineExpired, true);
       assert.equal(error.diagnostic.deadlineMs, 240_000);
-      assert.equal(error.diagnostic.maxAttempts, 120);
+      assert.equal(error.diagnostic.maxAttempts, null);
       assert.equal(error.diagnostic.attempt, 2,
-        'must fail closed on attempt 2 when the shared 240s wall-clock deadline expires, ' +
-        'not run the whole attempt budget');
+        'must fail closed on attempt 2 when the shared 240s wall-clock deadline expires');
       assert.equal(joiner2Polls, 2);
       assert.deepEqual(sleeps, [1000]);
       assert.match(JSON.stringify(error.diagnostic.lastObservation),

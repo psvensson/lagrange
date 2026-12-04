@@ -598,9 +598,12 @@ describe('pollReadiness & typedReadiness attribution matrix', () => {
 describe('deployment contract window & option helpers', () => {
   it('exports canonical deadlines and resolves operation windows & tri-state signal options',
     () => {
-      // One formation bound and one attempt budget for every arm.
+      // One wall-clock formation bound and symmetric quiet window for every arm
+      // (2026-12-04 supersession: no independent 120-attempt cap).
       assert.equal(DEFAULT_READINESS.formationDeadlineMs, 240_000);
-      assert.equal(DEFAULT_READINESS.attempts, 120);
+      assert.equal(DEFAULT_READINESS.timeoutMs, 240_000);
+      assert.equal(DEFAULT_READINESS.attempts, null);
+      assert.equal(DEFAULT_READINESS.stablePolls, 3);
       assert.equal(DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS, 900_000);
       assert.equal(DEFAULT_LAGRANGE_OBSERVE_ROLES_DEADLINE_MS, 15_000);
       assert.equal(DEFAULT_TIDB_PLACEMENT_DEADLINE_MS, 120_000);

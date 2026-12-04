@@ -181,15 +181,19 @@ function rethrowClassifiedPostgresError(error) {
   throw attachRemoteCommandAttribution(err, classified);
 }
 
-function serverReady(ctx, role) {
+function serverReady(ctx, role, stablePolls = 1) {
   return pollReadiness({
     component: `${role.role}@${role.host}`,
-    attempts: ctx.budget.attempts,
+    attempts: ctx.budget.attempts ?? null,
+    stablePolls,
     intervalMs: ctx.budget.intervalMs,
     sleep: ctx.sleep,
     now: ctx.now,
     signal: ctx.signal ?? null,
     deadlineAtMs: ctx.deadlineAtMs ?? null,
+    deadlineMs: ctx.deadlineMs ?? null,
+    formationStartedAtMs: ctx.formationStartedAtMs ?? null,
+    formationDeadlineMs: ctx.formationDeadlineMs ?? null,
     probe: async (pollContext) => {
       const callOpts = callOptsFor(ctx, pollContext);
       const pgReadyTimeoutSeconds = Math.max(
@@ -271,15 +275,19 @@ async function configureAccess(ctx, primary, {clientIps, standbyHosts, passwords
     'auth_method FROM pg_hba_file_rules WHERE error IS NULL ORDER BY line_number'), '\n');
 }
 
-function streamingReady(ctx, primary, expected) {
+function streamingReady(ctx, primary, expected, stablePolls = 1) {
   return pollReadiness({
     component: 'postgres-streaming-standbys',
-    attempts: ctx.budget.attempts,
+    attempts: ctx.budget.attempts ?? null,
+    stablePolls,
     intervalMs: ctx.budget.intervalMs,
     sleep: ctx.sleep,
     now: ctx.now,
     signal: ctx.signal ?? null,
     deadlineAtMs: ctx.deadlineAtMs ?? null,
+    deadlineMs: ctx.deadlineMs ?? null,
+    formationStartedAtMs: ctx.formationStartedAtMs ?? null,
+    formationDeadlineMs: ctx.formationDeadlineMs ?? null,
     probe: async (pollContext) => {
       const rows = replicationRows(await query(ctx, primary,
         'SELECT application_name, state, sync_state FROM pg_stat_replication ' +
@@ -290,15 +298,19 @@ function streamingReady(ctx, primary, expected) {
   });
 }
 
-function synchronousReady(ctx, primary, setting) {
+function synchronousReady(ctx, primary, setting, stablePolls = ctx.budget.stablePolls) {
   return pollReadiness({
     component: 'postgres-synchronous-standby',
-    attempts: ctx.budget.attempts,
+    attempts: ctx.budget.attempts ?? null,
+    stablePolls,
     intervalMs: ctx.budget.intervalMs,
     sleep: ctx.sleep,
     now: ctx.now,
     signal: ctx.signal ?? null,
     deadlineAtMs: ctx.deadlineAtMs ?? null,
+    deadlineMs: ctx.deadlineMs ?? null,
+    formationStartedAtMs: ctx.formationStartedAtMs ?? null,
+    formationDeadlineMs: ctx.formationDeadlineMs ?? null,
     probe: async (pollContext) => {
       const readBack = await query(ctx, primary, 'SHOW synchronous_standby_names', pollContext);
       const rows = replicationRows(await query(ctx, primary,
@@ -352,8 +364,11 @@ function buildPostgresFormationCtx({sshRun, opts, sleep, clock, signal, deadline
   const window = resolveFormationWindow({clock, budget, opts, signal, deadlineAtMs,
     deadlineMs});
   const {trackedSshRun, settleInFlight} = createTrackedSshRun(sshRun, window.signal);
-  return {sshRun: trackedSshRun, settleInFlight, opts, sleep, now: clock,
-    signal: window.signal, deadlineAtMs: window.deadlineAtMs, budget};
+  return {
+    sshRun: trackedSshRun, settleInFlight, opts, sleep, now: clock,
+    signal: window.signal, deadlineAtMs: window.deadlineAtMs, deadlineMs: window.deadlineMs,
+    formationStartedAtMs: window.startedAtMs, formationDeadlineMs: window.deadlineMs, budget,
+  };
 }
 
 function describePostgresFailure({targetId, sshRun, clock, ctx, postFailureOpts, formed,
@@ -444,7 +459,8 @@ async function formPostgresCluster({ctx, rawSshRun, targetId, hosts, clientIp, c
   roles.push(primary);
   formed.endpoint = {protocol: 'postgresql', host: primary.host, port: PORT,
     containerId: primary.containerId, binding: null};
-  const readiness = {servers: [await serverReady(ctx, primary)]};
+  const primaryStablePolls = targetId === TARGET.SINGLE ? ctx.budget.stablePolls : 1;
+  const readiness = {servers: [await serverReady(ctx, primary, primaryStablePolls)]};
   // The load generator, plus the controller when it runs the semantic proof
   // journey in process (opts.proofClientIps): each one /32, scram, read back.
   const clientIps = [...new Set([clientIp, ...(opts.proofClientIps || [])])];
@@ -549,12 +565,20 @@ async function formPostgresCluster({ctx, rawSshRun, targetId, hosts, clientIp, c
           ...basePostFormationCtx,
           signal: window.signal ?? null,
           deadlineAtMs: window.deadlineAtMs,
+          deadlineMs: window.deadlineMs,
+          formationStartedAtMs: window.startedAtMs,
+          formationDeadlineMs: window.deadlineMs,
         };
         try {
           const again = {servers: []};
-          for (const role of roles) again.servers.push(await serverReady(readyCtx, role));
+          const serverStablePolls = roles.length === 1 ? readyCtx.budget.stablePolls : 1;
+          for (const role of roles) {
+            again.servers.push(await serverReady(readyCtx, role, serverStablePolls));
+          }
           if (roles.length > 1) {
-            again.streaming = await streamingReady(readyCtx, primary, roles.length - 1);
+            again.streaming = await streamingReady(
+              readyCtx, primary, roles.length - 1, readyCtx.budget.stablePolls,
+            );
           }
           return again;
         } finally {

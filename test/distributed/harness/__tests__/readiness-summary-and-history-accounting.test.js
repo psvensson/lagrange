@@ -324,11 +324,11 @@ describe('readiness summary and canonical history outcome accounting', () => {
     assert.equal(stringIncludes(cellText, 'last readiness answer'), false);
   });
 
-  it('requires fresh SQL and consecutive healthy serve lanes after facts suppress a refresh',
+  it('requires fresh SQL and consecutive healthy serve lanes after facts cadence wait',
     async () => {
       let attempt = 1;
-      const {ctx, now, sshRun} = createStageObservationContext({
-        inFlightCount: () => attempt === 8 ? 1 : 0,
+      const {ctx, now, advance, sshRun} = createStageObservationContext({
+        inFlightCount: () => attempt === 5 ? 1 : 0,
       });
       const roles = arrayMap([1, 2, 3], (n) => ({
         host: `10.166.0.1${n}`,
@@ -337,8 +337,11 @@ describe('readiness summary and canonical history outcome accounting', () => {
       const sqlAttempts = [];
       const factsAttempts = [];
       const laneAttempts = [];
+      const sleeps = [];
       ctx.budget.attempts = 10;
-      ctx.sleep = async () => {
+      ctx.sleep = async (ms) => {
+        sleeps.push(ms);
+        advance(ms);
         attempt++;
       };
       ctx.sshRun = async (host, opts, command, timeoutMs) => {
@@ -362,22 +365,28 @@ describe('readiness summary and canonical history outcome accounting', () => {
         if (attempt === 1 && stringIncludes(sql, 'FROM services')) return [];
         return healthyQuery(sql);
       }, roles);
-      assert.equal(ready.attempts, 10);
-      assert.deepEqual(factsAttempts, [2, 3, 4, 8]);
-      assert.deepEqual(sqlAttempts, arrayFlatMap([1, 8, 9, 10], (n) => Array(4).fill(n)));
-      assert.deepEqual(laneAttempts, arrayFlatMap([1, 8, 9, 10], (n) => Array(3).fill(n)));
+      assert.equal(ready.attempts, 7);
+      assert.deepEqual(factsAttempts, [2, 3, 4, 5]);
+      assert.deepEqual(sleeps, [100, 100, 100, 400, 100, 100]);
+      assert.deepEqual(sqlAttempts, arrayFlatMap([1, 5, 6, 7], (n) => Array(4).fill(n)));
+      assert.deepEqual(laneAttempts, arrayFlatMap([1, 5, 6, 7], (n) => Array(3).fill(n)));
       assert.equal(ready.evidence.sampling.sqlBatches, 4);
       assert.equal(ready.evidence.sampling.factsChecks, 4);
+      assert.equal(ready.evidence.sampling.factsCadenceMs, 400);
     });
 
-  it('defers repeat positive facts but forces refresh at attempt 15 and fresh quiet polls', async () => {
-    const {ctx, now, sshRun} = createStageObservationContext();
+  it('uses bounded wall-clock cadence on repeat positive facts, forces periodic SQL refresh, ' +
+    'and requires fresh quiet polls', async () => {
+    const {ctx, now, advance, sshRun} = createStageObservationContext();
     let attempt = 1;
     const facts = [];
     const batches = [];
     const lanes = [];
-    Object.assign(ctx.budget, {attempts: 17, stablePolls: 3});
-    ctx.sleep = async () => {
+    const sleeps = [];
+    Object.assign(ctx.budget, {attempts: 10, stablePolls: 3});
+    ctx.sleep = async (ms) => {
+      sleeps.push(ms);
+      advance(ms);
       attempt++;
     };
     ctx.sshRun = async (host, opts, command, timeout) => {
@@ -399,17 +408,21 @@ describe('readiness summary and canonical history outcome accounting', () => {
       }
       return query(sql);
     }, roles);
-    assert.deepEqual(facts, [2, 6, 10, 14, 15]);
-    assert.deepEqual(batches, [1, 15, 16, 17]);
-    assert.deepEqual(lanes, arrayFlatMap([1, 15, 16, 17], (n) => Array(3).fill(n)));
-    assert.equal(ready.evidence.sampling.factsDeferred, 9);
+    assert.deepEqual(facts, [2, 3, 4]);
+    assert.deepEqual(batches, [1, 4, 5, 6]);
+    assert.deepEqual(lanes, arrayFlatMap([1, 4, 5, 6], (n) => Array(3).fill(n)));
+    assert.deepEqual(sleeps, [100, 400, 400, 100, 100]);
+    assert.equal(ready.evidence.sampling.factsCadenceMs, 400);
   });
 
   it('retains the observed under-replication and probe costs on facts exhaustion', async () => {
-    const {ctx, now, sshRun} = createStageObservationContext();
+    const {ctx, now, advance, sshRun} = createStageObservationContext();
     let attempt = 1;
-    ctx.budget.attempts = 6;
-    ctx.sleep = async () => {
+    const sleeps = [];
+    ctx.budget.attempts = 3;
+    ctx.sleep = async (ms) => {
+      sleeps.push(ms);
+      advance(ms);
       attempt++;
     };
     ctx.sshRun = async (host, opts, command, timeoutMs) => {
@@ -434,7 +447,7 @@ describe('readiness summary and canonical history outcome accounting', () => {
       assert.equal(lastProbeError.sampling.factsChecks, 2);
       assert.equal(lastProbeError.sampling.sqlBatches, 1);
       assert.equal(error.diagnostic.completedAttempts, 2);
-      assert.equal(error.diagnostic.sampling.factsDeferred, 3);
+      assert.deepEqual(sleeps, [100, 400]);
       return true;
     });
   });

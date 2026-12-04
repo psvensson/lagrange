@@ -78,22 +78,27 @@ const POSTGRES_IMAGE_DEFAULT = 'postgres:17-alpine';
 // listener-ownership probe needs: the image the PostgreSQL arm already pulls.
 const SQL_CLIENT_IMAGE = POSTGRES_IMAGE_DEFAULT;
 
-// The one readiness bound of every arm (owner decision 2026-11-17: each
-// product runs as shipped). Every arm forms under the same per-stage attempt
-// budget and the same shared wall-clock formation deadline; no product gets an
-// allowance of its own. A product that cannot form within it at its shipped
-// defaults records readiness_exhausted, a product finding the run carries,
-// never something the harness absorbs. Each arm's readiness PREDICATE is its
-// own documented contract; only the bound is shared.
+// The one readiness bound of every arm (owner decision 2026-12-04, superseding
+// the per-stage 120-attempt cap of 2026-11-17 under R09): every arm forms under
+// one shared 240,000 ms wall-clock formation deadline and the same cluster-level
+// quiet window (stablePolls: 3), with unchanged product readiness predicates.
+// No product gets a wall-clock allowance of its own, and no independent
+// per-stage attempt cap cuts formation short while wall-clock time remains
+// (`attempts: null`; an explicit positive `attempts` bound remains available
+// only for deterministic unit tests without a wall-clock deadline). A product
+// that cannot form within 240,000 ms at its shipped defaults records
+// readiness_exhausted, a product finding the run carries, never something the
+// harness absorbs.
 const DEFAULT_READINESS = Object.freeze({
-  attempts: 120,
-  // Consecutive ready verdicts the cluster predicate must hold (quiet window).
+  attempts: null,
+  // Consecutive ready verdicts each arm's cluster readiness predicate must hold
+  // (quiet window). Applied symmetrically across Lagrange, TiDB, and PostgreSQL.
   stablePolls: 3,
   intervalMs: 1000,
   // Wall-clock deadline shared by all sequential readiness stages of a
   // formation, and by the arm's readiness again after a product restart.
   formationDeadlineMs: 240_000,
-  timeoutMs: TIDB_REFERENCE_DEFAULTS.readinessTimeoutMs,
+  timeoutMs: 240_000,
   pollIntervalMs: TIDB_REFERENCE_DEFAULTS.readinessPollIntervalMs,
 });
 
