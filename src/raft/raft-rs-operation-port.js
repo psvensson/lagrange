@@ -500,7 +500,7 @@ function createRaftRsOperationPort(request) {
   let clockController = null;
   let heldForReseedBeforeClockInit = false;
   const emit = (eventName, ...args) => {
-    clockController?.reconcile();
+    clockController?.reconcileFast();
     for (const listener of listeners.get(eventName) || []) {
       listener(...args.map((value) => deepFreeze(value)));
     }
@@ -602,11 +602,11 @@ function createRaftRsOperationPort(request) {
     return runRaftProtocolActivity(() => {
       const turn = dispatch(work);
       if (turn.settled) {
-        clockController?.reconcile();
+        clockController?.reconcileFast();
         return turn;
       }
       return pendingTurn(turn.pending.finally(() => {
-        clockController?.reconcile();
+        clockController?.reconcileFast();
       }));
     });
   }

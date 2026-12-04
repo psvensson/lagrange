@@ -23,7 +23,8 @@ import {RAFT_RS_INGRESS_REFUSAL, RAFT_RS_MESSAGE_TYPE} from './raft-rs-ingress-c
 import {recordInboundStepRefusal, sendMessages} from './raft-rs-peer-delivery.js';
 import {
   INBOUND_QUEUE_FULL, clearInboundQueue, dequeueInboundEnvelope,
-  inboundQueueLength, queueInboundEnvelope,
+  inboundQueueLength, pendingSnapshotAckMessage, queueInboundEnvelope,
+  stepBatchableInboundResponses,
 } from './raft-rs-inbound-queue.js';
 import {openedLastIndex, persistedLastIndexAfter} from './raft-rs-local-log-guard.js';
 import {
@@ -50,9 +51,10 @@ import {
 } from './raft-rs-runtime-owner-constants.js';
 import {groupCoreTiming, recoveryRetryWindowMsOf, tuningOf} from './raft-rs-runtime-tuning.js';
 import {
-  UNSHAPED_STATUS, cachedShapedGroupStatus, lightReadyChangesStatus,
-  messageMayChangeLeaderProgress, readyChangesStatus, reseedHoldStatus,
-  shouldAnnounceOnDrain, validateObservationIdentities,
+  UNSHAPED_STATUS, cachedShapedGroupStatus, isStorageBearingReady,
+  lightReadyChangesStatus, messageMayChangeLeaderProgress, readyChangesStatus,
+  readyOutboundMessages, reseedHoldStatus, shouldAnnounceOnDrain,
+  validateObservationIdentities,
 } from './raft-rs-status-observation.js';
 import {countedTick, observeCurrentAuthority} from './raft-rs-current-authority.js';
 import {PROPOSE_COMMAND, proposeUnderSubmittedTerm, withSubmittedTerm} from './raft-rs-proposal-term.js';
@@ -1172,8 +1174,13 @@ function applyCommittedSlice(group, expectedGeneration, slice) {
   return {ok: true};
 }
 
+const ENTRIES_APPLIED_OK = outcome(CORE_OK, {reason: RUNTIME_REASON.ENTRIES_APPLIED});
+const READY_ADVANCED_OK = outcome(CORE_OK, {reason: 'ready-advanced'});
+const DRAINED_OK = outcome(CORE_OK, {reason: RUNTIME_REASON.DRAINED});
+
 // Contiguous NORMAL slices apply inside one SQLite tx; conf changes stay 1-by-1.
 function applyEntries(group, expectedGeneration, entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return ENTRIES_APPLIED_OK;
   for (let offset = 0; offset < entries.length;) {
     const slice = nextCommittedEntrySlice(
       entries, offset, MAX_NORMAL_APPLY_SLICE);
@@ -1181,7 +1188,7 @@ function applyEntries(group, expectedGeneration, entries) {
     const applied = applyCommittedSlice(group, expectedGeneration, slice);
     if (!applied.ok) return applied.result;
   }
-  return outcome(CORE_OK, {reason: RUNTIME_REASON.ENTRIES_APPLIED});
+  return ENTRIES_APPLIED_OK;
 }
 
 function persistMemCommitIndex(group, expectedGeneration, ready, lightValue) {
@@ -1197,15 +1204,14 @@ function persistMemCommitIndex(group, expectedGeneration, ready, lightValue) {
 }
 
 function finishReady(group, expectedGeneration, ready, drainState) {
-  const persisted = invokeCoreAt(group, expectedGeneration, 'persist_ready');
-  if (!persisted.ok) return settledTurn(persisted.result);
+  if (isStorageBearingReady(ready)) {
+    const persisted = invokeCoreAt(group, expectedGeneration, 'persist_ready');
+    if (!persisted.ok) return settledTurn(persisted.result);
+  }
   // Sends never fail the Ready: each peer's delivery is its own outcome.
-  const sent = sendMessages(group, [
-    ...(ready.messages || []),
-    ...(ready.persistedMessages || []),
-  ]);
+  const sent = sendMessages(group, readyOutboundMessages(ready));
   const continuation = continueTurn(sent, () => whenPersistenceAdmitted(group, () => {
-    const applied = applyEntries(group, expectedGeneration, ready.committedEntries || []);
+    const applied = applyEntries(group, expectedGeneration, ready.committedEntries);
     if (applied.outcome !== CORE_OK) return settledTurn(applied);
     const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
     if (!light.ok) return settledTurn(light.result);
@@ -1219,14 +1225,12 @@ function finishReady(group, expectedGeneration, ready, drainState) {
     }
     const memCommitted = persistMemCommitIndex(group, expectedGeneration, ready, light.value);
     if (!memCommitted.ok) return settledTurn(memCommitted.result);
-    const lightSent = sendMessages(group, light.value.messages || []);
+    const lightSent = sendMessages(group, light.value.messages);
     return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => {
-      const lightApplied = applyEntries(
-        group, expectedGeneration, light.value.committedEntries || []);
+      const lightApplied = applyEntries(group, expectedGeneration, light.value.committedEntries);
       if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
       const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
-      return settledTurn(advanced.ok ?
-        outcome(CORE_OK, {reason: 'ready-advanced'}) : advanced.result);
+      return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);
     }, admissionWaitOutcomes(group)));
   }, admissionWaitOutcomes(group)));
   if (!continuation.settled) {
@@ -1312,7 +1316,7 @@ function drainReady(group, expectedGeneration, startCycles = 0,
         const failed = finishAnnounceOnDrain(group, expectedGeneration, state);
         if (failed !== null) return settledTurn(failed);
       }
-      return settledTurn(outcome(CORE_OK, {reason: RUNTIME_REASON.DRAINED}));
+      return settledTurn(DRAINED_OK);
     }
     const cycle = processReadyCycle(group, expectedGeneration, state);
     if (cycle.done) return settledTurn(cycle.result);
@@ -1808,49 +1812,44 @@ function finishBatchedPropose(group, expectedGeneration, firstInvoked, extraBatc
 }
 
 function acknowledgePendingSnapshot(group, expectedGeneration, message) {
-  const from = String(message?.from);
-  const pending = group.pendingSnapshotPeers.get(from);
-  if (pending === undefined ||
-      message?.msgType !== RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE ||
-      BigInt(message.commit || RAFT_RS_INITIAL_APPLIED) < BigInt(pending)) {
-    return null;
-  }
-  group.pendingSnapshotPeers.delete(from);
-  const ack = invokeCoreAt(group, expectedGeneration, 'step', {
-    msgType: RAFT_RS_MESSAGE_TYPE.APPEND_RESPONSE,
-    from: message.from, to: group.peerId, term: message.term,
-    index: message.commit, reject: false,
-  });
+  const ackMessage = pendingSnapshotAckMessage(group, message);
+  if (ackMessage === null) return null;
+  const ack = invokeCoreAt(group, expectedGeneration, 'step', ackMessage);
   return !ack.ok && ack.result.outcome !== CORE_REFUSED ? ack.result : null;
 }
 
-function stepOneInbound(group, expectedGeneration, envelope) {
-  // The local-log guard decides before the core is entered: a refused
-  // envelope is recorded against its sender and never stepped; one that
-  // proves this replica's history lost holds the group and ends the turn.
-  const guarded = refuseInboundStep(group, envelope, expectedGeneration);
-  if (guarded !== null) {
-    if (group.reseedHold !== null) {
-      return {done: true, result: group.reseedHold};
-    }
-    group.shapedStatus = UNSHAPED_STATUS;
-    return {done: false};
+const INBOUND_SKIPPED = Object.freeze({done: false, stepped: false});
+const INBOUND_STEPPED = Object.freeze({done: false, stepped: true});
+function stepSingleInboundEnvelope(group, expectedGeneration, envelope) {
+  if (refuseInboundStep(group, envelope, expectedGeneration) !== null) {
+    if (group.reseedHold !== null) return {done: true, stepped: false, result: group.reseedHold};
+    return (group.shapedStatus = UNSHAPED_STATUS), INBOUND_SKIPPED;
   }
-  const snapFailure = acknowledgePendingSnapshot(
-    group, expectedGeneration, envelope.message);
-  if (snapFailure !== null) {
-    return {done: true, result: snapFailure};
-  }
+  const snapFailure = acknowledgePendingSnapshot(group, expectedGeneration, envelope.message);
+  if (snapFailure !== null) return {done: true, stepped: false, result: snapFailure};
   recordRaftInboundEnvelopeStepped();
-  const stepped = invokeCoreAt(group, expectedGeneration, 'step', envelope.message);
-  if (!stepped.ok) {
-    if (stepped.result.outcome !== CORE_REFUSED) return {done: true, result: stepped.result};
-    recordInboundStepRefusal(group, envelope, stepped.result);
+  const {ok, result} = invokeCoreAt(group, expectedGeneration, 'step', envelope.message);
+  if (!ok) {
+    if (result.outcome !== CORE_REFUSED) return {done: true, stepped: false, result};
+    recordInboundStepRefusal(group, envelope, result);
   }
-  return {done: false, ready: drainReady(group, expectedGeneration, 0, true, {
-    readyChanged: false,
-    steppedLeaderProgress: messageMayChangeLeaderProgress(envelope.message),
-    inbound: true,
+  return INBOUND_STEPPED;
+}
+
+function stepInboundBatch(group, expectedGeneration, firstEnvelope, budget) {
+  let steppedLeaderProgress = messageMayChangeLeaderProgress(firstEnvelope.message, group);
+  const first = stepSingleInboundEnvelope(group, expectedGeneration, firstEnvelope);
+  if (first.done || !first.stepped) return first;
+  const batchFailure = stepBatchableInboundResponses(
+    group, firstEnvelope, budget,
+    () => group.identityRecorded && refusedExecution(group, expectedGeneration) === null,
+    (env) => stepSingleInboundEnvelope(group, expectedGeneration, env),
+    (env) => {
+      if (messageMayChangeLeaderProgress(env.message, group)) steppedLeaderProgress = true;
+    },
+  );
+  return batchFailure ?? {done: false, ready: drainReady(group, expectedGeneration, 0, true, {
+    readyChanged: false, steppedLeaderProgress, inbound: true,
   })};
 }
 
@@ -1869,7 +1868,7 @@ function drainInbound(group, expectedGeneration, budget, continuation) {
       }
       budget.consume();
       const envelope = dequeueInboundEnvelope(group);
-      const stepResult = stepOneInbound(group, expectedGeneration, envelope);
+      const stepResult = stepInboundBatch(group, expectedGeneration, envelope, budget);
       if (stepResult.done) {
         group.draining = false;
         return settledTurn(stepResult.result);

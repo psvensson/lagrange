@@ -1,11 +1,20 @@
 import {deepFreeze} from './raft-operation-port.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
+import {RAFT_RS_INITIAL_APPLIED} from './raft-rs-group-constants.js';
+import {RAFT_RS_MESSAGE_TYPE} from './raft-rs-ingress-constants.js';
 import {
   DEFAULT_MAX_INBOUND_QUEUE_BYTES,
   DEFAULT_MAX_INBOUND_QUEUE_LENGTH,
   RUNTIME_PHASE,
   RUNTIME_REASON,
 } from './raft-rs-runtime-owner-constants.js';
+
+// Only HEARTBEAT_RESPONSE may batch before drainReady: APPEND_RESPONSE can
+// commit a ConfChange whose membership removal must apply before the next
+// queued envelope steps (verified by CA1 / transfer-leadership-drain-oracle).
+const BATCHABLE_INBOUND_RESPONSE_TYPES = Object.freeze(new Set([
+  RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+]));
 
 // A delivery the full queue dropped: answered as a drop, not as a refusal of
 // its sender (as a delivery dropped before the identity is durable), and
@@ -114,11 +123,62 @@ function dequeueInboundEnvelope(group) {
   return envelope;
 }
 
+function peekInboundEnvelope(group) {
+  return group.inboundHead < group.inbound.length ?
+    group.inbound[group.inboundHead] :
+    undefined;
+}
+
+function isBatchableInboundEnvelope(group, envelope) {
+  return Boolean(
+    envelope &&
+    BATCHABLE_INBOUND_RESPONSE_TYPES.has(envelope.message?.msgType) &&
+    group.pendingSnapshotPeers.size === 0,
+  );
+}
+
+function pendingSnapshotAckMessage(group, message) {
+  const from = String(message?.from);
+  const pending = group.pendingSnapshotPeers.get(from);
+  if (pending === undefined ||
+      message?.msgType !== RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE ||
+      BigInt(message.commit || RAFT_RS_INITIAL_APPLIED) < BigInt(pending)) {
+    return null;
+  }
+  group.pendingSnapshotPeers.delete(from);
+  return {
+    msgType: RAFT_RS_MESSAGE_TYPE.APPEND_RESPONSE,
+    from: message.from, to: group.peerId, term: message.term,
+    index: message.commit, reject: false,
+  };
+}
+
+function stepBatchableInboundResponses(
+  group, firstEnvelope, budget, canContinueBatch, stepEnvelope, onStepped,
+) {
+  if (!isBatchableInboundEnvelope(group, firstEnvelope)) {
+    return null;
+  }
+  while (budget.canContinue() && canContinueBatch() &&
+      isBatchableInboundEnvelope(group, peekInboundEnvelope(group))) {
+    budget.consume();
+    const nextEnvelope = dequeueInboundEnvelope(group);
+    const next = stepEnvelope(nextEnvelope);
+    if (next.done) return next;
+    if (next.stepped) onStepped(nextEnvelope);
+  }
+  return null;
+}
+
 export {
   INBOUND_QUEUE_FULL,
   clearInboundQueue,
   dequeueInboundEnvelope,
   hasHigherTermInboundQueued,
   inboundQueueLength,
+  isBatchableInboundEnvelope,
+  peekInboundEnvelope,
+  pendingSnapshotAckMessage,
   queueInboundEnvelope,
+  stepBatchableInboundResponses,
 };

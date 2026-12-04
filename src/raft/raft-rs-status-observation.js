@@ -30,6 +30,24 @@ const LEADER_PROGRESS_MESSAGE_TYPES = Object.freeze(new Set([
   RAFT_RS_MESSAGE_TYPE.READ_INDEX_RESPONSE,
 ]));
 
+const SNAPSHOT_PROGRESS_STATE = 'Snapshot';
+
+function isStorageBearingReady(ready) {
+  return ready.snapshot !== undefined ||
+    (Array.isArray(ready.entries) && ready.entries.length > 0) ||
+    ready.hardState !== undefined ||
+    (Array.isArray(ready.committedEntries) && ready.committedEntries.length > 0);
+}
+
+function readyOutboundMessages(ready) {
+  const regular = ready.messages;
+  const persisted = ready.persistedMessages;
+  const hasRegular = Array.isArray(regular) && regular.length > 0;
+  const hasPersisted = Array.isArray(persisted) && persisted.length > 0;
+  if (!hasRegular) return hasPersisted ? persisted : null;
+  return hasPersisted ? [...regular, ...persisted] : regular;
+}
+
 function readyChangesStatus(ready) {
   return ready.softState !== undefined ||
     ready.hardState !== undefined ||
@@ -43,8 +61,36 @@ function lightReadyChangesStatus(lightReady) {
     (lightReady.committedEntries?.length ?? 0) > 0;
 }
 
-function messageMayChangeLeaderProgress(message) {
-  return LEADER_PROGRESS_MESSAGE_TYPES.has(message?.msgType);
+// A leader's handle_heartbeat_response only mutates matched/nextIdx/state when
+// the peer lags persistedLastIndex, holds a snapshot, or carries ReadIndex
+// context. When the peer is already active, unpaused, non-Snapshot and caught
+// up to persistedLastIndex, stepping an empty-context HEARTBEAT_RESPONSE cannot
+// change any field of JsStatusOut or ConfState.
+function isQuietLeaderHeartbeatResponse(group, message) {
+  if (message?.msgType !== RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE ||
+      Boolean(message.context) ||
+      group.pendingSnapshotPeers.size > 0) {
+    return false;
+  }
+  const progress = group.lastStatus?.progress;
+  if (!Array.isArray(progress)) return false;
+  const sender = String(message.from);
+  const peer = progress.find((item) => String(item?.id) === sender);
+  return Boolean(
+    peer &&
+    peer.recentActive === true &&
+    peer.paused === false &&
+    peer.state !== SNAPSHOT_PROGRESS_STATE &&
+    BigInt(peer.matched) >= group.persistedLastIndex,
+  );
+}
+
+function messageMayChangeLeaderProgress(message, group = null) {
+  if (!LEADER_PROGRESS_MESSAGE_TYPES.has(message?.msgType)) return false;
+  if (group !== null && isQuietLeaderHeartbeatResponse(group, message)) {
+    return false;
+  }
+  return true;
 }
 
 function participationChanged(participation, observed) {
@@ -305,9 +351,11 @@ export {
   UNSHAPED_STATUS,
   cachedShapedGroupStatus,
   currentTermApplied,
+  isStorageBearingReady,
   lightReadyChangesStatus,
   messageMayChangeLeaderProgress,
   readyChangesStatus,
+  readyOutboundMessages,
   reseedHoldStatus,
   setNativeStatusObserver,
   shapeGroupObservation,

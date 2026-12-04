@@ -29,6 +29,10 @@ import {
 } from './raft-rs-inbound-queue.js';
 import {participationObservation} from './raft-rs-participation-gate.js';
 import {
+  registerSharedTickCallback,
+  unregisterSharedTickCallback,
+} from './raft-rs-tick-wheel.js';
+import {
   HEALTHY,
   NO_LEADER,
   RECOVERY_REQUIRED,
@@ -299,7 +303,7 @@ function createPortClockObligationController({
 
   function clearTickTimer() {
     if (timer !== null) {
-      timers.clearInterval(timer);
+      unregisterSharedTickCallback(timer);
       timer = null;
     }
   }
@@ -409,13 +413,13 @@ function createPortClockObligationController({
     let createdTimer = null;
     let armError = null;
     try {
-      createdTimer = timers.setInterval(() => {
+      createdTimer = registerSharedTickCallback(timers, getTickIntervalMs(), () => {
         if (!isActiveAndOpen()) {
           clearTickTimer();
           return;
         }
         runScheduledTick();
-      }, getTickIntervalMs());
+      });
     } catch (error) {
       armError = normalizeArmErrorMessage(error);
     }
@@ -439,15 +443,38 @@ function createPortClockObligationController({
       return false;
     }
     if (!isActiveAndOpen() || !schedulingRequested) {
-      timers.clearInterval(createdTimer);
+      unregisterSharedTickCallback(createdTimer);
       timer = null;
       return false;
     }
     lastArmError = null;
     timer = createdTimer;
-    timer.unref?.();
     notifyClockArmed(facts);
     return true;
+  }
+
+  function isFastArmedUsable() {
+    if (boundGroup !== null) {
+      return !boundGroup.closed && boundGroup.reseedHold === null &&
+        boundGroup.health === USABLE &&
+        boundGroup.statusObservation?.runtimeHealth === HEALTHY;
+    }
+    const status = readSettledStatus();
+    return status?.outcome === RAFT_OPERATION_OUTCOME.CORE_OK &&
+      status.groupHealth === USABLE && status.runtimeHealth === HEALTHY;
+  }
+
+  function reconcileFast() {
+    if (!isActiveAndOpen()) {
+      clearTickTimer();
+      return;
+    }
+    if (timer !== null && founderDeferralLatchedOut && schedulingRequested &&
+        lastArmError === null && stoppedWhileLeadingTerm === null &&
+        isFastArmedUsable()) {
+      return;
+    }
+    reconcile();
   }
 
   function reconcile() {
@@ -566,6 +593,7 @@ function createPortClockObligationController({
 
   const controller = Object.freeze({
     reconcile,
+    reconcileFast,
     requestStartScheduling,
     requestStopScheduling,
     updateTickIntervalMs,

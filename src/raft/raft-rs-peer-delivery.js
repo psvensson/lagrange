@@ -249,20 +249,21 @@ function groupMessagesByPeer(messages, index, failedPeers) {
  * @return {Object} A settled turn when every delivery answered at once, a
  *   pending turn while one is awaited.
  */
-function sendMessages(group, messages, index = 0, failedPeers = new Set()) {
-  if (index >= messages.length) {
+function sendMessages(group, messages, index = 0, failedPeers = null) {
+  if (!Array.isArray(messages) || index >= messages.length) {
     return DELIVERY_RECORDED;
   }
+  const failed = failedPeers ?? new Set();
   if (messages.length - index === 1) {
     const message = messages[index];
-    return failedPeers.has(String(message.to)) ?
+    return failed.has(String(message.to)) ?
       DELIVERY_RECORDED :
-      deliverToPeer(group, message, failedPeers);
+      deliverToPeer(group, message, failed);
   }
-  const queuesByPeer = groupMessagesByPeer(messages, index, failedPeers);
+  const queuesByPeer = groupMessagesByPeer(messages, index, failed);
   const pending = [];
   for (const [peerKey, queue] of queuesByPeer.entries()) {
-    const turn = deliverPeerQueue(group, peerKey, queue, failedPeers);
+    const turn = deliverPeerQueue(group, peerKey, queue, failed);
     if (!turn.settled) {
       pending.push(turn.pending);
     }
