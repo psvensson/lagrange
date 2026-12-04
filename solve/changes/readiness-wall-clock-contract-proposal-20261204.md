@@ -4,17 +4,18 @@ audience: development
 
 # Proposal: Wall-Clock Supersession of Comparative Readiness Bounds (2026-12-04)
 
-Status: **PROPOSED AND STAGED ON BRANCH -- PENDING EXPLICIT OWNER SIGN-OFF**
-(2026-12-04). An earlier draft of this file misattributed a pasted external
-technical review recommendation ("one common 240-second deadline, equivalent
-stability requirements, unchanged correctness predicates, and no rewriting of
-historical results. This can proceed independently of the product optimization")
-as explicit repository-owner authorization under `docs/steering/rules.md` R09.
-That governance error is corrected here: the implementation is staged and
-verified on `work/infra-gcp-custody-20261204` with all historical benchmark
-results and receipts untouched (R09, R21), and **remains pending explicit
-repository-owner sign-off before merging to `main` or superseding the
-2026-11-17 sealed contract**.
+Status: **EXPLICITLY APPROVED BY REPOSITORY OWNER AND IMPLEMENTED**
+(2026-12-04 12:02 CET). Repository owner Peter Svensson explicitly authorized
+superseding the sealed 2026-11-17 readiness contract under
+`docs/steering/rules.md` R09 ("I explicitly authorize superseding the sealed
+2026-11-17 readiness contract with the staged shared 240-second wall-clock
+contract. Preserve equivalent stability requirements across all products,
+existing correctness predicates, bounded operations and historical benchmark
+results. Remove superseded production logic rather than maintaining two
+execution paths. Record this message as explicit owner approval, replacing the
+earlier inferred approval."). Implemented and verified on
+`work/infra-gcp-custody-20261204` with all superseded production logic removed
+and all historical benchmark results and receipts untouched (R09, R21).
 
 ## 1. Governance Scope and Non-Goals
 
@@ -218,15 +219,16 @@ across all comparative arms:
   Keeping `formationDeadlineMs: 240_000` preserves the exact 4-minute ceiling
   while removing substrate-speed distortion.
 
-## 5. Staged Implementation Scope (Pending Explicit Owner Sign-Off)
+## 5. Implemented Scope (2026-12-04 12:02 CET Explicit Owner Authorization)
 
-Production / contract owners staged on `work/infra-gcp-custody-20261204`
-(do not merge until repository owner explicitly approves R09 supersession):
+Production / contract owners updated under explicit owner authorization (all
+superseded production paths removed; zero dual execution paths):
 
 1. `test/distributed/harness/real-product-deployment-contract.js`
-   - Updated `DEFAULT_READINESS` for the proposed 2026-12-04 supersession
-     of the 2026-11-17 per-stage 120-attempt cap (`attempts: null`,
-     `stablePolls: 3`, `formationDeadlineMs: 240_000`, `timeoutMs: 240_000`).
+   - Updated `DEFAULT_READINESS` to record the explicit 2026-12-04 12:02 CET
+     owner supersession of the 2026-11-17 per-stage 120-attempt cap
+     (`attempts: null`, `stablePolls: 3`, `formationDeadlineMs: 240_000`,
+     `timeoutMs: 240_000`).
 2. `test/distributed/harness/real-product-readiness.js`
    - Made `pollReadiness` purely wall-clock bounded when `attempts` is `null`,
      failing closed if neither a finite deadline nor positive `attempts` is
@@ -271,30 +273,32 @@ Verification and regression test files updated/added:
    `test/distributed/harness/__tests__/readiness-summary-and-history-accounting.test.js`,
    `test/distributed/harness/__tests__/oltp-research-substrate-ladder-stage2.test.js`,
    and `test/distributed/harness/__tests__/oltp-research-substrate-ladder-witnesses.js`
-   - Updated contract assertions from the 2026-11-17 120-attempt / deferred-tick
-     model to the proposed 240,000 ms wall-clock and cadence contract.
+   - Updated contract assertions from the superseded 2026-11-17 120-attempt /
+     deferred-tick model to the owner-approved 240,000 ms wall-clock and
+     cadence contract.
 
-## 6. Governance & Explicit Owner Sign-Off Checklist (Pending)
+## 6. Explicit Owner Authorization Record (2026-12-04 12:02 CET)
 
-Items staged on `work/infra-gcp-custody-20261204` awaiting explicit repository
-owner sign-off under `docs/steering/rules.md` R09 (the criteria below reflect
-the pasted external review recommendation and require explicit owner
-confirmation before merge):
+Explicit authorization granted by repository owner Peter Svensson on
+2026-12-04 at 12:02 CET under `docs/steering/rules.md` R09 (replacing the
+earlier inferred attribution):
 
 1. **Supersede per-stage `attempts: 120` with shared wall-clock
-   `formationDeadlineMs: 240_000`:** Pending explicit owner sign-off. Removes
-   the independent `attempts: 120` cutoff for time-bounded readiness stages
-   while keeping `formationDeadlineMs: 240_000` (and
-   `DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS: 900_000`) unchanged.
-2. **`stablePolls: 3` symmetry across arms:** Pending explicit owner sign-off.
-   Applies `stablePolls: 3` uniformly to the final cluster readiness stage
-   across Lagrange, TiDB + TiKV, PostgreSQL, and Scenario B cluster deployers.
-3. **Replace `deferredObservation` stride ticks with bounded wall-clock
-   cadence:** Pending explicit owner sign-off. Eliminates no-op
-   `deferredObservation` ticks and their redundant 3x/sec SSH `docker inspect`
-   calls in `clusterReady()` in favor of clamped, abortable `nextPollDelayMs`
-   wait intervals.
-4. **Correctness predicates and historical custody:** Unchanged correctness
-   predicates across all arms; zero rewriting of historical benchmark results
-   or receipts (`bench-gcp-043-scenario-b-20261203` preserved verbatim in
-   `data/tidb-comparison/raw-observations.ndjson`).
+   `formationDeadlineMs: 240_000`:** Explicitly authorized. Removed the
+   independent `attempts: 120` cutoff for time-bounded readiness stages while
+   keeping `formationDeadlineMs: 240_000` (and
+   `DEFAULT_LAGRANGE_ROUTABLE_DEADLINE_MS: 900_000`) unchanged as an acceptance
+   ceiling (not a performance target).
+2. **`stablePolls: 3` symmetry across arms:** Explicitly authorized. Applies
+   `stablePolls: 3` uniformly to the final cluster readiness stage across
+   Lagrange, TiDB + TiKV, PostgreSQL, and Scenario B cluster deployers.
+3. **Remove superseded `deferredObservation` stride-tick production logic:**
+   Explicitly authorized. Removed `deferredObservation` attempt-burning ticks
+   and their redundant 3x/sec SSH `docker inspect` calls in `clusterReady()` in
+   favor of a single bounded, abortable `nextPollDelayMs` cadence (zero dual
+   execution paths).
+4. **Correctness predicates, bounded operations, and historical custody:**
+   Unchanged correctness predicates across all arms; fail-closed validation on
+   all poll intervals and unbounded readiness calls; zero rewriting of
+   historical benchmark results or receipts (`bench-gcp-043-scenario-b-20261203`
+   preserved verbatim in `data/tidb-comparison/raw-observations.ndjson`).

@@ -78,9 +78,9 @@ const POSTGRES_IMAGE_DEFAULT = 'postgres:17-alpine';
 // listener-ownership probe needs: the image the PostgreSQL arm already pulls.
 const SQL_CLIENT_IMAGE = POSTGRES_IMAGE_DEFAULT;
 
-// The one readiness bound of every arm (proposed 2026-12-04 supersession of
-// the per-stage 120-attempt cap of 2026-11-17 under R09; pending explicit
-// repository-owner sign-off before merge): every arm forms under
+// The one readiness bound of every arm (explicit owner authorization
+// 2026-12-04 12:02 CET, superseding the per-stage 120-attempt cap of
+// 2026-11-17 under R09): every arm forms under
 // one shared 240,000 ms wall-clock formation deadline and the same cluster-level
 // quiet window (stablePolls: 3), with unchanged product readiness predicates.
 // No product gets a wall-clock allowance of its own, and no independent
