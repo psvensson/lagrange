@@ -137,7 +137,8 @@ async function createHarness(t, {
   members = {},
 } = {}) {
   const deliveries = [];
-  const clock = {offsetMs: 0};
+  const clock = {baseMs: null, offsetMs: 0};
+  const now = () => (clock.baseMs ?? Date.now()) + clock.offsetMs;
   // Timers are held, never fired: every progress below is an entry point
   // the case drives or a wake the case emits.
   const heldTimers = [];
@@ -174,21 +175,25 @@ async function createHarness(t, {
       heldTimers.push(handle);
       return handle;
     },
-    clearTimeoutFn() {},
+    clearTimeoutFn(handle) {
+      const index = heldTimers.indexOf(handle);
+      if (index !== -1) heldTimers.splice(index, 1);
+    },
     readinessFixture: {
-      now: () => Date.now() + clock.offsetMs,
+      now,
       readNodeRows: () => [SOURCE_NODE_ID, TARGET_NODE_ID, PEER_NODE_ID].map(
         (nodeId) => ({
           node_id: nodeId,
           status: 'active',
           connection_state: 'ready',
-          ready_lease_expires_at: Date.now() + clock.offsetMs + 60_000,
+          ready_lease_expires_at: now() + 60_000,
         }),
       ),
     },
   });
+  clock.baseMs = Date.now();
   const owner = coordinator.workflowOwner;
-  owner.timeSource = {now: () => Date.now() + clock.offsetMs};
+  owner.timeSource = {now};
   const commitServiceRow = installCommittedServices(t, coordinator,
     [sourceRow(sourceStatus), targetRow(ReplicaStatus.ACTIVE)]);
   const operation = await coordinator.createOperation({
@@ -203,7 +208,7 @@ async function createHarness(t, {
   operation.replicaId = TARGET_REPLICA_ID;
   operation.sourceReplicaId = SOURCE_REPLICA_ID;
   await coordinator.repository.persistOperationUpdate(operation);
-  return {coordinator, owner, operation, witness, deliveries, clock,
+  return {coordinator, owner, operation, witness, deliveries, clock, now,
     heldTimers, commitServiceRow};
 }
 
@@ -305,7 +310,7 @@ test('W4 (R-1f): a retired source still in the configuration is re-driven ' +
     harness.operation.workflowStep = WORKFLOW_STEP.STOPPING;
     harness.operation.status = ReplicaStatus.REMOVING;
     harness.operation.stepsHistory = [...harness.operation.stepsHistory,
-      {step: WORKFLOW_STEP.STOPPING, timestamp: Date.now()}];
+      {step: WORKFLOW_STEP.STOPPING, timestamp: harness.now()}];
     await harness.coordinator.repository.persistOperationUpdate(
       harness.operation);
     await harness.coordinator.reconcileOperationLifecycle(harness.operation);
@@ -379,7 +384,7 @@ test('W5b (D2): the exempt REPLACE budget check reports no ' +
       'the REPLACE waits at STOPPING (a time-exempt owner phase)');
 
     await owner.reconcileTimeoutOperation(operation,
-      Date.now() + LONG_AFTER_MS);
+      harness.now() + LONG_AFTER_MS);
 
     t.equal(lines.filter((line) =>
       line.context?.event === 'wait_bound_spent').length, 0,
@@ -595,7 +600,7 @@ test('W9 (R11/A11.1): the terminal-transition repair is not a second route ' +
         ...persisted,
         workflowStep: WORKFLOW_STEP.REMOVED,
         status: ReplicaStatus.REMOVED,
-        completedAt: Date.now(),
+        completedAt: harness.now(),
       }, TERMINAL_TRANSITION_REPAIR_CAUSE.PERSIST_NOT_COMMITTED);
       await fireHeldTimers(harness);
       t.equal((await persistedOperation(harness)).workflowStep,

@@ -880,15 +880,13 @@ function attachReplicaPlacementOwner(options = {}) {
     invalidCollaborator(COLLABORATOR.LEDGER);
   }
   ledgerPartitionService.setRebalancerLeadershipSink(owner);
-  return Object.freeze({
-    owner, ledgerPartitionService,
-    detach() {
-      if (ledgerPartitionService.rebalancerLeadershipSink === owner) {
-        ledgerPartitionService.setRebalancerLeadershipSink(null);
-      }
-      owner.setLeader(false);
-    },
-  });
+  return Object.freeze({owner, ledgerPartitionService, detach() {
+    if (ledgerPartitionService.rebalancerLeadershipSink === owner) {
+      ledgerPartitionService.setRebalancerLeadershipSink(null);
+    }
+    owner.setLeader(false);
+    return owner.awaitCurrentWorkIdle();
+  }});
 }
 
 export {REPLICA_PLACEMENT_OWNER_COLLABORATOR_INVALID, attachReplicaPlacementOwner,

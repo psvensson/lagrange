@@ -113,8 +113,9 @@ class PartitionServiceLifecycleMethods {
    */
   async quiesceRebalancing() {
     if (this.replicaPlacementOwnerAttachment) {
-      this.replicaPlacementOwnerAttachment.detach();
+      const attachment = this.replicaPlacementOwnerAttachment;
       this.replicaPlacementOwnerAttachment = null;
+      await attachment.detach();
     }
     if (this.rebalanceCoordinator) {
       const unregisterFn =

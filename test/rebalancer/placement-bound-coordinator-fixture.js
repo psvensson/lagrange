@@ -150,7 +150,7 @@ function bindPlacementAdmission(coordinator, ledger, ownsLedger = true) {
       storageAccountingService: coordinator.storageAccountingService,
     }));
   coordinator.registerLedgerPartitionService(ledger.leader);
-  attachLedgerPlacementOwner(ledger.leader, coordinator);
+  const placementOwner = attachLedgerPlacementOwner(ledger.leader, coordinator);
   const gateway = coordinator.controlPlaneSystemTableGateway;
   if (typeof gateway?.readAuthoritativeRows === 'function') {
     const baseReadAuthoritativeRows = gateway.readAuthoritativeRows.bind(gateway);
@@ -171,6 +171,8 @@ function bindPlacementAdmission(coordinator, ledger, ownsLedger = true) {
     try {
       return await shutdown(...args);
     } finally {
+      placementOwner.setLeader(false);
+      await placementOwner.awaitCurrentWorkIdle();
       await ledger.stop();
     }
   };
