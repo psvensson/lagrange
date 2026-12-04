@@ -3,7 +3,6 @@ import {test} from 'node:test';
 
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
-  STAGGERED_SLOT_COUNT,
   countSharedTickMembers,
   countSharedTickWheels,
   readSharedTickWheelMetrics,
@@ -155,7 +154,7 @@ class FastPathScenario {
   }
 }
 
-test('shared tick wheel collapses intervals, staggers slots, isolates throws, and cleans up unref errors', async () => {
+test('shared tick wheel collapses intervals, preserves coalesced batching, and cleans up unref errors', async () => {
   const timersA = createCountingTimers();
   const timersB = createCountingTimers();
   const hits = [];
@@ -168,22 +167,14 @@ test('shared tick wheel collapses intervals, staggers slots, isolates throws, an
   assert.equal(countSharedTickWheels(timersA), 1);
   assert.equal(countSharedTickMembers(timersA, TICK_INTERVAL_MS), 2);
 
-  // One full 20ms cycle runs STAGGERED_SLOT_COUNT sub-ticks; a1 and a2 fire in distinct slots.
-  const subTickCounts = [];
-  for (let step = 0; step < STAGGERED_SLOT_COUNT; step += 1) {
-    const before = hits.length;
-    timersA.fireAll();
-    subTickCounts.push(hits.length - before);
-  }
-  assert.deepEqual([...hits].sort(), ['a1', 'a2']);
-  assert.ok(
-    subTickCounts.every((count) => count <= 1),
-    'two members on a 20ms wheel are staggered across distinct phase slots',
-  );
+  // One full 20ms turn fires all members together so MessageRouter's
+  // setImmediate CONSENSUS_ENVELOPE batcher coalesces heartbeats into 1 frame.
+  timersA.fireAll();
+  assert.deepEqual(hits, ['a1', 'a2']);
   const metrics = readSharedTickWheelMetrics(timersA);
   assert.equal(metrics.length, 1);
-  assert.equal(metrics[0].slotCount, STAGGERED_SLOT_COUNT);
-  assert.equal(metrics[0].dispatchCount, 2);
+  assert.equal(metrics[0].memberCount, 2);
+  assert.equal(metrics[0].dispatchCount, 1);
 
   unregisterSharedTickCallback(reg1);
   assert.equal(timersA.clearIntervalCalls, 0, 'wheel stays armed while member remains');
@@ -208,9 +199,7 @@ test('shared tick wheel collapses intervals, staggers slots, isolates throws, an
     frozenTimers, TICK_INTERVAL_MS, () => hits.push('frozen'),
   );
   assert.ok(frozenReg !== null, 'frozen timers adapters share wheels cleanly');
-  for (let step = 0; step < STAGGERED_SLOT_COUNT; step += 1) {
-    frozenBacking.fireAll();
-  }
+  frozenBacking.fireAll();
   assert.equal(hits[hits.length - 1], 'frozen');
   unregisterSharedTickCallback(frozenReg);
   assert.equal(frozenBacking.activeCount(), 0);
@@ -289,9 +278,7 @@ test('clock controller reconcileFast skips status reads when armed & usable', ()
   controller.reconcileFast();
   assert.equal(statusReads, readsBeforeFast, 'reconcileFast makes zero settled status reads');
 
-  for (let step = 0; step < STAGGERED_SLOT_COUNT; step += 1) {
-    timers.fireAll();
-  }
+  timers.fireAll();
   assert.equal(ticks, 1);
 
   group.health = RECOVERY_REQUIRED;

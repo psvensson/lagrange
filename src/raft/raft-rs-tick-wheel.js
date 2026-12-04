@@ -1,47 +1,21 @@
 // Shared periodic tick wheel for Raft operation ports sharing one timer
 // substrate and interval. Follows the same active-clock-list ownership pattern
 // as raft-rs-inbound-timer-custody.js: works with frozen clock adapters, keeps
-// per-clock isolation by timers identity, staggers members across phase slots
-// on one shared interval to avoid lockstep bursts, isolates callback throws,
-// propagates arm failures synchronously, and removes each wheel as soon as its
-// last member unregisters.
+// per-clock isolation by timers identity, fires all members in one shared turn
+// so MessageRouter's setImmediate CONSENSUS_ENVELOPE batcher coalesces peer
+// heartbeats into one frame per tick instead of fragmenting packet rate,
+// isolates callback throws, propagates arm failures synchronously, records
+// rolling dispatch/delay metrics, and removes each wheel on last unregister.
 
 import {performance} from 'node:perf_hooks';
 
 const ACTIVE_TICK_WHEELS = [];
 const ZERO_COUNT = 0;
-const SINGLE_SLOT_COUNT = 1;
-const STAGGERED_SLOT_COUNT = 4;
-const MIN_STAGGERED_SUB_INTERVAL_MS = 2;
-const STAGGERED_SLOT_PREFERENCE_ORDER = Object.freeze([
-  STAGGERED_SLOT_COUNT - 1,
-  SINGLE_SLOT_COUNT,
-  MIN_STAGGERED_SUB_INTERVAL_MS,
-  ZERO_COUNT,
-]);
-const SINGLE_SLOT_PREFERENCE_ORDER = Object.freeze([ZERO_COUNT]);
 
 function rethrowAsync(error) {
   queueMicrotask(() => {
     throw error;
   });
-}
-
-function resolveWheelSlotCount(intervalMs) {
-  if (
-    Number.isSafeInteger(intervalMs) &&
-    intervalMs >= STAGGERED_SLOT_COUNT * MIN_STAGGERED_SUB_INTERVAL_MS &&
-    intervalMs % STAGGERED_SLOT_COUNT === ZERO_COUNT
-  ) {
-    return STAGGERED_SLOT_COUNT;
-  }
-  return SINGLE_SLOT_COUNT;
-}
-
-function buildSlotPreferenceOrder(slotCount) {
-  return slotCount === STAGGERED_SLOT_COUNT ?
-    STAGGERED_SLOT_PREFERENCE_ORDER :
-    SINGLE_SLOT_PREFERENCE_ORDER;
 }
 
 function findActiveWheel(timers, intervalMs) {
@@ -52,21 +26,6 @@ function findActiveWheel(timers, intervalMs) {
     }
   }
   return null;
-}
-
-function selectLeastLoadedSlotIndex(wheel) {
-  const order = wheel.slotPreferenceOrder;
-  let bestSlotIndex = order[ZERO_COUNT];
-  let bestSize = wheel.slots[bestSlotIndex].size;
-  for (let index = 1; index < order.length; index += 1) {
-    const candidateIndex = order[index];
-    const candidateSize = wheel.slots[candidateIndex].size;
-    if (candidateSize < bestSize) {
-      bestSlotIndex = candidateIndex;
-      bestSize = candidateSize;
-    }
-  }
-  return bestSlotIndex;
 }
 
 function recordEntryTickDelay(wheel, entry, nowMs) {
@@ -95,14 +54,11 @@ function invokeWheelEntry(wheel, entry, nowMs) {
 }
 
 function dispatchWheel(wheel) {
-  const slotIndex = wheel.subTicks % wheel.slotCount;
-  wheel.subTicks += 1;
-  const slot = wheel.slots[slotIndex];
-  if (slot.size === ZERO_COUNT) {
+  if (wheel.members.size === ZERO_COUNT) {
     return;
   }
   const startedAtMs = performance.now();
-  const snapshot = [...slot];
+  const snapshot = [...wheel.members];
   for (let index = 0; index < snapshot.length; index += 1) {
     invokeWheelEntry(wheel, snapshot[index], startedAtMs);
   }
@@ -115,22 +71,11 @@ function dispatchWheel(wheel) {
 }
 
 function createWheel(timers, intervalMs) {
-  const slotCount = resolveWheelSlotCount(intervalMs);
-  const subIntervalMs = intervalMs / slotCount;
-  const slots = [];
-  for (let index = 0; index < slotCount; index += 1) {
-    slots.push(new Set());
-  }
   const wheel = {
     timers,
     intervalMs,
-    subIntervalMs,
-    slotCount,
-    slotPreferenceOrder: buildSlotPreferenceOrder(slotCount),
-    subTicks: ZERO_COUNT,
-    memberCount: ZERO_COUNT,
     handle: null,
-    slots,
+    members: new Set(),
     metrics: {
       dispatchCount: ZERO_COUNT,
       lastDispatchDurationMs: ZERO_COUNT,
@@ -138,7 +83,7 @@ function createWheel(timers, intervalMs) {
       maxGroupTickDelayMs: ZERO_COUNT,
     },
   };
-  const handle = timers.setInterval(() => dispatchWheel(wheel), subIntervalMs);
+  const handle = timers.setInterval(() => dispatchWheel(wheel), intervalMs);
   if (handle === null || handle === undefined) {
     return null;
   }
@@ -161,10 +106,8 @@ function registerSharedTickCallback(timers, intervalMs, callback) {
     }
     ACTIVE_TICK_WHEELS.push(wheel);
   }
-  const slotIndex = selectLeastLoadedSlotIndex(wheel);
-  const entry = {callback, active: true, slotIndex, lastTickAtMs: null};
-  wheel.slots[slotIndex].add(entry);
-  wheel.memberCount += 1;
+  const entry = {callback, active: true, lastTickAtMs: null};
+  wheel.members.add(entry);
   return {wheel, entry};
 }
 
@@ -174,10 +117,8 @@ function unregisterSharedTickCallback(registration) {
   }
   const {wheel, entry} = registration;
   entry.active = false;
-  if (wheel.slots[entry.slotIndex].delete(entry)) {
-    wheel.memberCount = Math.max(ZERO_COUNT, wheel.memberCount - 1);
-  }
-  if (wheel.memberCount > ZERO_COUNT) {
+  wheel.members.delete(entry);
+  if (wheel.members.size > ZERO_COUNT) {
     return;
   }
   const index = ACTIVE_TICK_WHEELS.indexOf(wheel);
@@ -198,7 +139,7 @@ function countSharedTickWheels(timers) {
 }
 
 function countSharedTickMembers(timers, intervalMs) {
-  return findActiveWheel(timers, intervalMs)?.memberCount ?? ZERO_COUNT;
+  return findActiveWheel(timers, intervalMs)?.members.size ?? ZERO_COUNT;
 }
 
 function readSharedTickWheelMetrics(timers = null) {
@@ -210,10 +151,7 @@ function readSharedTickWheelMetrics(timers = null) {
     }
     snapshots.push(Object.freeze({
       intervalMs: wheel.intervalMs,
-      subIntervalMs: wheel.subIntervalMs,
-      slotCount: wheel.slotCount,
-      memberCount: wheel.memberCount,
-      slotSizes: Object.freeze(wheel.slots.map((slot) => slot.size)),
+      memberCount: wheel.members.size,
       dispatchCount: wheel.metrics.dispatchCount,
       lastDispatchDurationMs: wheel.metrics.lastDispatchDurationMs,
       maxDispatchDurationMs: wheel.metrics.maxDispatchDurationMs,
@@ -224,7 +162,6 @@ function readSharedTickWheelMetrics(timers = null) {
 }
 
 export {
-  STAGGERED_SLOT_COUNT,
   countSharedTickMembers,
   countSharedTickWheels,
   readSharedTickWheelMetrics,
