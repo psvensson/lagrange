@@ -38,6 +38,8 @@ quests:
   - landing-static-check-deduplication
   - publication-proof-exact-candidate-continuation
   - proof-obligation-input-precision
+  - integration-proof-scope-and-hosted-ci
+  - nightly-lab-verification
   - release-installed-artifact-journey
 authorizes:
   - scripts
@@ -66,7 +68,54 @@ authorizes:
 
 # Apparatus and release consolidation
 
-## Current work — proof execution economy (2026-12-01)
+## Current work — integration and nightly qualification (2026-12-03)
+
+Agent B owns the branch `work/nightly-lab-and-fast-integration`, based on
+`8e39d517f00542ba314ea9f60f24eb6d1f0bc475`. The open Quests cover
+[integration scope](../quests/integration-proof-scope-and-hosted-ci/quest.json)
+and [nightly verification](../quests/nightly-lab-verification/quest.json).
+Agent A owns product publication, physical lab priority and comparative work.
+Integration waits for that publication, a reconciled candidate, independent
+review and qualification under the predecessor gate.
+
+T1 through T3 remain on main. T4 development is suspended. Its separate branch
+`work/wip-t4-continuation-20261203` preserves the seal and evidence at
+`c7f57ddc6f72524c5e4bdff2895165a77a12922a`. T5's terminal supersession
+links to the integration Quest. Its unresolved static-input observation remains
+in its original log. The [retained timing sample](../specs/apparatus-release-consolidation/testing-tax-baseline.md)
+establishes the pre-cutover cost. Measurement of the first twenty ordinary
+integration attempts starts after cutover.
+
+The branch includes disabled Stockholm source admission and a restricted
+pending-status reporter at `fb1be4db059e6c9c1f633e7459cc73a192ff4f65`.
+The integration policy and corpus coordinator checkpoint is
+`bcf7edd733e5436c5077d1ddb313df60dd9d4515`. The original four-file publication took 1,405 seconds before an upstream
+advance rejected the push. Correctly scoped integration keeps the complete
+selected plan at any size. The exact-source corpus and release requirements
+remain intact. The scoped decision tests and controls are in the integration
+Quest. No ordinary post-cutover publication has occurred.
+
+Agent A published `f41b171892627e345a911dddee3a3facb489f842`. The two-parent
+Agent B checkpoint `5ff53f7b57285aa644a3a7e295eaf6cd6b20db2a` preserves it as
+first parent and regenerates the four shard metadata files. Hosted CI first
+refused the Dockerfile change for lack of release qualification and passed on
+attempt 2. GitHub subsequently advertised both exact corpus and release proof
+refs for that commit. Main advanced to release 0.4.3 at
+`9221791bdd4528d0b35ab82277110c1e95a6dd3f`, the base for the next Agent B
+checkpoint. The predecessor transition gate and operator commissioning remain
+open. [Hosted CI attempts](https://github.com/psvensson/lagrange/actions/runs/47176648961)
+
+The hosted-CI receipt and foundational relay checkpoint is
+`f79cda1a3a500d8c4a942a27e84479f4f13b557f`. The current controller
+dispatches verification when an admitted source, commissioned workers and
+their isolation boundaries are present. Keep the timer disabled. Commission
+source custody, constrained credentials, host leases, guest termination and
+exact-SHA terminal reporting in one observed overnight run before retiring the
+daytime coordinator or recurring cloud schedule. The [lab installation procedure](../../docs/development/home-lab.md#local-nightly-candidate-admission)
+covers all installed roles. The [evidence guide](../../docs/development/quest-artifacts.md#nightly-lab-source-admissions)
+describes which results the release asset and proof authority retain.
+
+## Proof execution economy (2026-12-01)
 
 The operator requests less repeated testing through author/review/land/publish/CI,
 with adversarial safeguards. The bounded plan and local start instructions are
@@ -89,8 +138,8 @@ or workflows, `test-file-content-receipts` remains superseded):
   local pre-push and `test:static:from-reports` in CI: 3.21s vs ~230s live
   recomputation, `duplicate_metric_productions = 0/0`).
 
-Remaining proposals (`publication-proof-exact-candidate-continuation` T4 and
-`proof-obligation-input-precision` T5) stay honestly open and unsealed, gated by
+At the December 1 baseline, the remaining proposals (`publication-proof-exact-candidate-continuation` T4 and
+`proof-obligation-input-precision` T5) were open and unsealed, gated by
 measured benefit rather than treated as prerequisites to Scenario B / 0.4.3 work.
 Existing `workflow-budget` and other obligations retain their scope; this batch
 does not close the epic. Scope note (R16, 2026-12-01): `authorizes` explicitly

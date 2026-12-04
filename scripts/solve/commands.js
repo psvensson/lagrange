@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
+import {requiresInventoryRefresh} from '../generate-integration-metadata.js';
+
 import {
   CHECK_BASE_ENV, PROOF_SCOPE_PATH, REFUSAL_RELEASE_PROOF_REQUIRED,
 } from '../checks/change-selection-constants.js';
@@ -53,8 +55,7 @@ const SKIP_PRECOMMIT_ENV = 'LAGRANGE_SKIP_PRECOMMIT';
 const NPM = 'npm';
 const NPM_TEST_ARGUMENTS = Object.freeze(['test']);
 const NPM_TEST_FALLBACK_ARGUMENTS = Object.freeze(['run', 'test:safety-pregate']);
-const TEST_METADATA_REFRESH_ARGUMENTS =
-  Object.freeze(['run', '-s', 'test:metadata:refresh']);
+const INTEGRATION_METADATA_ARGUMENTS = Object.freeze(['run', '-s', 'generate:integration-metadata']);
 // The change proof's base. Landing proves the tree that will be committed,
 // and that tree differs from HEAD by exactly the staged quest scope, so HEAD
 // is the base that names the quest delta. The publication merge-base is the
@@ -66,14 +67,6 @@ const LAND_PROOF_BASE_ANNOUNCEMENT =
   'land: change proof base HEAD (the quest delta the index holds); ' +
   'the branch range is the push gate\'s proof; failed files rerun once ' +
   'standalone, reported and capped, as CI does\n';
-const INVENTORY_PRODUCER = 'scripts/generate-global-owner-debt-inventory.js';
-const INVENTORY_REFRESH_ARGUMENT = '--refresh';
-const PRIORITY_INVENTORY_PRODUCER = 'scripts/generate-priority-recovery-owner-inventory.js';
-// The src directory indexes read the sealed import graph the inventory
-// refresh writes, so they regenerate after it; the pathspec stages every
-// index, a removed directory's deletion included.
-const SOURCE_OWNER_INDEX_PRODUCER = 'scripts/generate-source-owner-index.js';
-const SOURCE_OWNER_INDEX_WRITE_ARGUMENT = '--write';
 const SOURCE_OWNER_INDEX_ROOT = 'src/INDEX.md';
 const SOURCE_OWNER_INDEX_PATHSPEC = ':(glob)src/**/INDEX.md';
 const LAND_LOCK_FILENAME = 'lagrange-solve-land.lock';
@@ -82,7 +75,6 @@ const LAND_LOCK_POLL_MS = 200;
 const LAND_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
 const LAND_LOCK_TIMEOUT_REFUSAL =
   'land: could not acquire landing lock in git common dir; another landing is in progress';
-const INVENTORY_REFRESH_PREFIXES = Object.freeze(['src/', 'test/', 'scripts/', 'package']);
 const INT32_BYTES = 4;
 const LOCK_OPEN_MODE = 'wx';
 const LOCK_ERROR_EXIST = 'EEXIST';
@@ -94,43 +86,7 @@ const PROC_NS_PID_PATH = 'ns/pid';
 const STAT_COMM_CLOSE = ')';
 const STAT_STARTTIME_OFFSET = 19;
 const STAT_FIELD_DELIMITER = /\s+/u;
-const RUNNER_INPUT_TYPE_FLAG = '--input-type=module';
-const RUNNER_EVAL_FLAG = '-e';
-const UNKNOWN_ERROR = 'unknown error';
-const PARALLEL_INVENTORY_RUNNER = `
-import {spawn} from 'node:child_process';
-
-function runChild(command, args) {
-  return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.stderr.on('data', (d) => { stderr += d; });
-    child.on('close', (status, signal) => { resolve({status, signal, stdout, stderr}); });
-  });
-}
-
-async function runGlobal() {
-  const fast = await runChild(process.execPath, [process.argv[1]]);
-  if (fast.status === 0) return {ok: true};
-  const refresh = await runChild(process.execPath, [process.argv[1], process.argv[2]]);
-  if (refresh.status === 0) return {ok: true};
-  return {ok: false, error: refresh.stderr || refresh.stdout};
-}
-
-async function runPriority() {
-  const priority = await runChild(process.execPath, [process.argv[3]]);
-  if (priority.status === 0) return {ok: true};
-  return {ok: false, error: priority.stderr || priority.stdout};
-}
-
-const [globalResult, priorityResult] = await Promise.all([runGlobal(), runPriority()]);
-process.stdout.write(JSON.stringify({globalResult, priorityResult}));
-`;
 const GENERATED_INVENTORY_PATHS = Object.freeze([
-  'solve/changes/global-owner-debt-inventory/inventory.json',
-  'solve/changes/priority-recovery-owner-inventory/inventory.json',
   'test/shards/primary-classes.json',
   'test/shards/resource-classes.json',
   'test/shards/subsystem-classes.json',
@@ -156,7 +112,11 @@ const SUMMARY_SEPARATOR = ' ';
 const GIT_ADD = Object.freeze(['add', '--all', '--']);
 const GIT_ADD_ONE = Object.freeze(['add', '--']);
 const GIT_COMMIT = Object.freeze(['commit', '--quiet', '-m']);
-const GIT_UNSTAGE = Object.freeze(['reset', '--quiet', '--']);
+const GIT_TREE = Object.freeze(['write-tree']);
+const GIT_UNSTAGE = Object.freeze(['reset', '--quiet']);
+const STAGED_PATH_DELTA = Object.freeze(['diff', '--cached', '--no-renames', '--name-only', '-z']);
+const END_OPTIONS = '--';
+const NUL = '\0';
 const GIT_LITERAL_PATHS = '--literal-pathspecs';
 const MESSAGE = Object.freeze({
   ID_REQUIRED: '--id <quest> is required',
@@ -360,49 +320,11 @@ function altitudeProblems(state) {
   ] : [];
 }
 
-function requiresInventoryRefresh(paths) {
-  if (!paths || paths.length === 0) return true;
-  return paths.some((filePath) =>
-    INVENTORY_REFRESH_PREFIXES.some((prefix) => filePath.startsWith(prefix)));
-}
-
-function verifyRunnerOutcome(outcome) {
-  if (!outcome.globalResult?.ok) {
-    refuse(`inventory refresh failed: ${outcome.globalResult?.error || UNKNOWN_ERROR}`);
-  }
-  if (!outcome.priorityResult?.ok) {
-    refuse(`priority inventory failed: ${outcome.priorityResult?.error || UNKNOWN_ERROR}`);
-  }
-}
-
-function refreshInventories(root) {
-  const runnerResult = spawnSync(process.execPath, [
-    RUNNER_INPUT_TYPE_FLAG, RUNNER_EVAL_FLAG, PARALLEL_INVENTORY_RUNNER,
-    path.join(root, INVENTORY_PRODUCER),
-    INVENTORY_REFRESH_ARGUMENT,
-    path.join(root, PRIORITY_INVENTORY_PRODUCER),
-  ], {cwd: root, encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER});
-
-  if (runnerResult.status !== 0) {
-    refuse(`inventory refresh failed: ${runnerResult.stderr || runnerResult.stdout}`);
-  }
-  let outcome;
-  try {
-    outcome = JSON.parse(runnerResult.stdout);
-  } catch (error) {
-    refuse(`inventory runner output unreadable: ${error.message}`);
-  }
-  verifyRunnerOutcome(outcome);
-  const testMetadata = spawnSync(NPM, TEST_METADATA_REFRESH_ARGUMENTS,
+function refreshIntegrationMetadata(root) {
+  const refreshed = spawnSync(NPM, INTEGRATION_METADATA_ARGUMENTS,
     {cwd: root, encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER});
-  if (testMetadata.status !== 0) {
-    refuse(`test metadata refresh failed: ${testMetadata.stderr}`);
-  }
-  const ownerIndexes = spawnSync(process.execPath,
-    [path.join(root, SOURCE_OWNER_INDEX_PRODUCER), SOURCE_OWNER_INDEX_WRITE_ARGUMENT],
-    {cwd: root, encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER});
-  if (ownerIndexes.status !== 0) {
-    refuse(`source owner index refresh failed: ${ownerIndexes.stderr}`);
+  if (refreshed.status !== 0) {
+    refuse(`integration metadata refresh failed: ${refreshed.error || refreshed.stderr || refreshed.stdout}`);
   }
 }
 
@@ -475,10 +397,13 @@ function stageGeneratedArtifacts(root) {
   }
 }
 
-// Remove the attempted landing's staged paths after proof or commit refusal.
-function unstageLanding(root, quest, paths) {
-  git(root, [GIT_LITERAL_PATHS, ...GIT_UNSTAGE,
-    ...paths, questDir(root, quest.id)], {allowFailure: true});
+// Restore only paths staged for this candidate, including newly generated
+// files. A refused attempt must preserve the index the operator brought in.
+function unstageLanding(root, quest, paths, before) {
+  const generated = git(root, [...STAGED_PATH_DELTA, before, END_OPTIONS,
+    ...GENERATED_INVENTORY_PATHS, SOURCE_OWNER_INDEX_PATHSPEC]).split(NUL).filter(Boolean);
+  git(root, [GIT_LITERAL_PATHS, ...GIT_UNSTAGE, before, END_OPTIONS,
+    ...paths, questDir(root, quest.id), ...generated]);
 }
 
 function usesStagedPreCommitOwner(root, options) {
@@ -487,11 +412,10 @@ function usesStagedPreCommitOwner(root, options) {
 function preLandingStaticProblems(root, paths, options) {
   return usesStagedPreCommitOwner(root, options) ? [] : staticQualityProblems(root, paths);
 }
-function runStagedPreCommitCheck(root, quest, paths, options) {
+function runStagedPreCommitCheck(root, options) {
   if (!usesStagedPreCommitOwner(root, options)) return false;
   const hookProblem = preCommitProblem(root);
   if (hookProblem) {
-    unstageLanding(root, quest, paths);
     refuse(hookProblem);
   }
   return true;
@@ -506,23 +430,25 @@ function runStagedPreCommitCheck(root, quest, paths, options) {
 function proveLanding(root, quest, paths, options, candidate) {
   const injected = options.runProof || null;
   const shouldRefresh = requiresInventoryRefresh(paths);
-  if (!injected && !options.skipProof && shouldRefresh) {
-    refreshInventories(root);
-    const graphProblem = canonicalImportGraphProblem(root);
-    if (graphProblem) refuse(graphProblem);
-  }
   recheckLandingCandidate(root, quest.id, candidate);
-  stageLanding(root, quest, paths);
+  const before = git(root, GIT_TREE).trim();
   try {
-    const hookRan = runStagedPreCommitCheck(root, quest, paths, options);
+    stageLanding(root, quest, paths);
+    if (!injected && !options.skipProof && shouldRefresh) {
+      refreshIntegrationMetadata(root);
+      const graphProblem = canonicalImportGraphProblem(root);
+      if (graphProblem) refuse(graphProblem);
+      recheckLandingCandidate(root, quest.id, candidate, true);
+    }
+    const hookRan = runStagedPreCommitCheck(root, options);
     recheckLandingCandidate(root, quest.id, candidate, true);
-    const tree = git(root, ['write-tree']).trim();
+    const tree = git(root, GIT_TREE).trim();
     const proof = injected || (options.skipProof ? null : runChangeProof);
     if (proof) proof(root, options.log || (() => {}));
     const current = recheckLandingCandidate(root, quest.id, candidate, true, tree);
-    return {hookRan, quest: current.quest};
+    return {hookRan, quest: current.quest, before};
   } catch (error) {
-    unstageLanding(root, quest, paths);
+    unstageLanding(root, quest, paths, before);
     throw error;
   }
 }
@@ -841,7 +767,7 @@ function land(root, options) {
       commit = commitLanding(root, proven.quest, commitOptions);
     } catch (error) {
       fs.writeFileSync(logPath, logBefore);
-      unstageLanding(root, quest, paths);
+      unstageLanding(root, quest, paths, proven.before);
       refuse(`land: the commit was refused, the quest stays open: ${error.message}`);
     }
     return {id: quest.id, commit, paths, probe: measured, terminal};

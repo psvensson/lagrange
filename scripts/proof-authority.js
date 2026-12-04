@@ -642,7 +642,13 @@ function executionCorpusPlan({sha, contract, report, remote, cwd, git}) {
   return {files: corpus.files, corpusProblems, reused: null};
 }
 
-function validatedExecution({proofId, sha, contract, report, remote, cwd, git}) {
+function validatedExecution({proofId, sha, report, remote = DEFAULT_REMOTE,
+  cwd = process.cwd(), git = runGit}) {
+  const contract = contractFor(proofId);
+  if (!contract || contract.reuse !== REUSE.IMMUTABLE_SHA) {
+    throw new Error(`proof contract is not permanently recordable: ${proofId}`);
+  }
+  if (!validSha(sha)) throw new Error(SUBJECT_NOT_FULL_SHA);
   const identity = contract.identityReuse === true ? checkedOutIdentity({sha, cwd, git}) : null;
   const unverifiable = contract.identityReuse === true && identity === null ?
     [{code: EXECUTION_PROBLEM.IDENTITY_MISMATCH, detail: IDENTITY_UNVERIFIABLE}] : [];
@@ -709,13 +715,7 @@ function recordProof({
   completedAt = new Date().toISOString(), now = Date.now(), git = runGit,
   env = process.env, report,
 }) {
-  const contract = contractFor(proofId);
-  if (!contract || contract.reuse !== REUSE.IMMUTABLE_SHA) {
-    throw new Error(`proof contract is not permanently recordable: ${proofId}`);
-  }
-  if (!validSha(sha)) throw new Error(SUBJECT_NOT_FULL_SHA);
-  // The pass is the report's to prove, never the caller's control flow.
-  const execution = validatedExecution({proofId, sha, contract, report, remote, cwd, git});
+  const execution = validatedExecution({proofId, sha, report, remote, cwd, git});
 
   const authorization = authorizeAction({action: ACTION.RECORD_PROOF, signal: null});
   if (!isAuthorized(authorization)) {
@@ -734,7 +734,7 @@ function recordProof({
     throw new Error(SUBJECT_NOT_COMMIT);
   }
 
-  const identity = contract.identityReuse === true ?
+  const identity = contractFor(proofId).identityReuse === true ?
     checkedOutIdentity({sha, cwd, git}) : null;
   const receipt = buildReceipt({proofId, sha, completedAt, producer, identity, execution, env});
   const tagBody = buildTagBody({proofId, sha, receipt, now});
@@ -916,5 +916,5 @@ export {
   buildReceipt, buildTagBody, defaultProducer, describeCandidate,
   evaluateReceipt, identityRef, indexProof, proofRef, recordProof,
   registeredProofs, resolveCorpusProof, resolveProof, runCli,
-  subjectCorpusFiles,
+  subjectCorpusFiles, validatedExecution,
 };

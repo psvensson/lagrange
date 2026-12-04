@@ -49,8 +49,6 @@ const GENERATED_ATTRIBUTES = [
   ['test/shards/primary-classes.json', ['test/shards/primary-classes.json']],
   ['test/shards/resource-classes.json', ['test/shards/resource-classes.json']],
   ['test/shards/subsystem-classes.json', ['test/shards/subsystem-classes.json']],
-  ['solve/changes/global-owner-debt-inventory/inventory.json',
-    ['solve/changes/global-owner-debt-inventory/inventory.json']],
   ['src/**/INDEX.md', ['src/INDEX.md', 'src/raft/INDEX.md']],
 ];
 const GENERATED_PATTERNS = GENERATED_ATTRIBUTES.map(([pattern]) => pattern);
@@ -109,9 +107,7 @@ test('a merge of two regenerated branches keeps ours instead of conflicting', as
     t.equal(fs.readFileSync(path.join(dir, file), 'utf8'), 'main\n', `${file} is ours`);
     t.ok(merged.stderr.includes(file), `the driver names ${file}`);
   }
-  t.match(merged.stderr, /npm run -s test:metadata:refresh/u,
+  t.match(merged.stderr, /npm run -s generate:integration-metadata/u,
     'and the regeneration the merged tree owes');
-  t.match(merged.stderr, /npm run generate:source-owner-index/u,
-    'including the src directory indexes');
   t.ok(fs.existsSync(path.join(dir, 'test', 'side.test.js')), 'the rest of side merged');
 });

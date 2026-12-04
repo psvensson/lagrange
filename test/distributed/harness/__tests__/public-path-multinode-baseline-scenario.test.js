@@ -7,6 +7,7 @@ import {
   assertPartitionSpread,
   expectedAccountSummary,
   generateDatasetRows,
+  observedPublicPathFailure,
 } from '../../scenarios/public-path-baseline-helpers.js';
 import {
   createInvocationIdentity,
@@ -416,6 +417,14 @@ function gateRecords(state) {
     event.type === 'scenario.gate' && event.entityId === SPLIT_SPREAD_GATE);
 }
 
+function observedFailure(message) {
+  return (error) => {
+    assert.match(error.message, message);
+    return observedPublicPathFailure({classification: error.classification,
+      details: {diagnostics: error.diagnostics}});
+  };
+}
+
 describe('public-path-multinode-baseline scenario', () => {
   it('composes the schemaVersion-2 detail on a green run, every spread ' +
     'count with its unit', async () => {
@@ -527,7 +536,7 @@ describe('public-path-multinode-baseline scenario', () => {
 
     await assert.rejects(
       run(buildStubCluster(state)),
-      /native_js/u,
+      observedFailure(/native_js/u),
     );
   });
 
@@ -548,7 +557,7 @@ describe('public-path-multinode-baseline scenario', () => {
 
     await assert.rejects(
       run(buildStubCluster(state)),
-      /parity violated/u,
+      observedFailure(/parity violated/u),
     );
   });
 

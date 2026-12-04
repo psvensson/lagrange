@@ -1,0 +1,13 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "nightly-lab-verification",
+  "status": "fail",
+  "receipts": [
+    {
+      "id": "locally-frozen-reviewed-main",
+      "passed": false,
+      "source": "8e39d517f00542ba314ea9f60f24eb6d1f0bc475",
+      "observation": "Systemd unit and timer inventories contain no nightly admission or execution. Current post-merge path takes a supplied main first-parent SHA and can supersede an older run. Canonical main is unprotected; branch membership alone cannot establish review."
+    }
+  ]
+}

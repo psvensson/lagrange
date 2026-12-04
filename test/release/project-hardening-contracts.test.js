@@ -311,22 +311,15 @@ describe('project hardening contracts', () => {
 
     assert.deepEqual(ci.on.push.branches, ['main']);
     assert.deepEqual(ci.on.pull_request.branches, ['main']);
-    // Runner routing survives; the PATH CLASSIFIER does not. Deciding what a
-    // change means belonged to two authorities - a YAML case statement here
-    // and the source taxonomy in the repository - and two authorities on one
-    // question eventually disagree. Routing is not that question: it is
-    // identity and environment, which is the workflow's job.
     assert.equal(ci.jobs.changes, undefined,
-      'CI must not carry a second authority on what a change means');
-    const runsOn = ci.jobs.gate['runs-on'];
-    assert.match(runsOn, /ubuntu-24\.04/u,
-      'GitHub-hosted is the default runner');
-    assert.match(runsOn, /\[ci:self-hosted\]/u,
-      'a head-commit marker still routes a push to the local box');
-    assert.doesNotMatch(runsOn, /\[ci:github\]/u,
-      'there is no opt-in marker: hosted is the default, not a choice');
-    assert.match(runsOn, /github\.event_name == 'push'/u,
-      'pull requests can carry fork code and must never reach self-hosted');
+      'CI consumes the repository classifier');
+    assert.equal(ci.jobs.gate['runs-on'], 'ubuntu-24.04',
+      'PRs and main pushes run independently on GitHub-hosted machines');
+    const qualification = ci.jobs.gate.steps.find(
+      (step) => step.name === 'Check foundational integration qualification');
+    assert.equal(qualification.if, undefined, 'both PRs and main pushes check qualification');
+    assert.equal(qualification.run,
+      'node scripts/checks/push-gate-change-proof.js --check-hosted-qualification');
     // The gate's job limit is GitHub's maximum for every event. PR #184's
     // proof (1892 files) was killed at the former 120-minute limit on
     // 2026-11-02 (run 41431327759) with its serial exclusive lane at 73 of

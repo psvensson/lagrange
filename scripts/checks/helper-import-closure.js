@@ -15,7 +15,7 @@
 // that REMOVES one only over-selects. So the sealed graph is complete for
 // every UNCHANGED test, which is exactly the set this closure exists to find.
 // A missing graph, or one that is not the sealed graph, is a refusal - never a
-// guess - and the push gate answers a refusal with the whole corpus.
+// guess. An unknown impact refuses publication until its scope is repaired.
 //
 // v1 scope: import edges only. A fixture a test reads through fs (JSON, SQL,
 // golden files) is not test support code here and still widens only to

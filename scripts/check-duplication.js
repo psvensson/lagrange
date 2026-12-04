@@ -407,15 +407,14 @@ const activeTargets = RATCHET_TARGETS.filter((target) => {
   return true;
 });
 
-const parallelMeasurements = (targetName === null && !strict) ?
-  await Promise.all(activeTargets.map((target) => measureTargetDuplication(target))) :
-  null;
+const serialMeasurements = [];
+for (const target of activeTargets) {
+  serialMeasurements.push(await measureTargetDuplication(target));
+}
 
 for (let index = 0; index < activeTargets.length; index += 1) {
   const target = activeTargets[index];
-  const {totals, sourceStats, reportRelativePath} = parallelMeasurements ?
-    parallelMeasurements[index] :
-    await measureTargetDuplication(target);
+  const {totals, sourceStats, reportRelativePath} = serialMeasurements[index];
 
   if (strict) {
     if (totals.clones > LOCAL_NUM_ZERO) {

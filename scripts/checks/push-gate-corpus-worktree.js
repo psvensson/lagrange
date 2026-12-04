@@ -23,6 +23,9 @@
 //     (gate THIS tree where it stands: for a caller that already runs
 //     inside an exact-HEAD worktree, such as `npm run publish`, a second
 //     materialization would only copy the same bytes again)
+//   node scripts/checks/push-gate-corpus-worktree.js --integration-prerequisites
+//     (run the file-size report producer and benchmark guards in this exact
+//     checkout; the integration decision owns synchronous duplication)
 //   node scripts/checks/push-gate-corpus-worktree.js --gate <sha>
 //       [--ref-lines <file>] [--run <command> [args...]]
 //     (proof-authority-integrity: materialize the pushed sha ONCE into an
@@ -51,6 +54,7 @@ import {
 } from '../session-worktree.js';
 import {
   GATE_WORKSPACE_DIRECTORIES,
+  firstPublicationGateEnvironment,
   assertWorkspaceDependencyLinks,
   linkWorkspaceDependencies,
   retainGateDiagnostics,
@@ -60,11 +64,13 @@ import {
 } from './change-selection-constants.js';
 import {execGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
+import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
 import {prepareProofCheckout} from './proof-checkout-preparation.js';
 
 const TEXT_ENCODING = 'utf8';
 const REF_FLAG = '--ref';
 const IN_PLACE_FLAG = '--in-place';
+const INTEGRATION_PREREQUISITES_FLAG = '--integration-prerequisites';
 const GATE_FLAG = '--gate';
 const REF_LINES_FLAG = '--ref-lines';
 const RUN_FLAG = '--run';
@@ -100,7 +106,7 @@ const LOCAL_TEXT = Object.freeze({
   ARGUMENT_SEPARATOR: ' ',
   CORPUS_PASSED:
     '[push-gate-corpus] corpus gates passed on the pushed tree\n',
-  USAGE: 'usage: push-gate-corpus-worktree.js [--ref <sha> | --in-place | ' +
+  USAGE: 'usage: push-gate-corpus-worktree.js [--ref <sha> | --in-place | --integration-prerequisites | ' +
     '--gate <sha> [--ref-lines <file>] [--run <command> [args...]]]\n',
   GATE_MATERIALIZED: '[push-gate] proving ',
   GATE_IN: ' in ',
@@ -112,8 +118,6 @@ const LOCAL_TEXT = Object.freeze({
   MISSING_RAW_OBSERVATIONS_IN: ' in ',
 });
 const stringTrim = Function.call.bind(String.prototype.trim);
-const arrayMap = Function.call.bind(Array.prototype.map);
-
 const EVENT_DATA = 'data';
 const EVENT_ERROR = 'error';
 const EVENT_CLOSE = 'close';
@@ -125,7 +129,8 @@ const OUTPUT_HEADER_SUFFIX = ')\n';
 const ERROR_PREFIX = '[push-gate-corpus] could not run ';
 const ERROR_COLON = ': ';
 const FAILED_PREFIX = '[push-gate-corpus] ';
-const FAILED_MID = ' failed (exit ';
+const FAILED_MID = ' failed (';
+const EXIT_STATUS_LABEL = 'exit ';
 const FAILED_SUFFIX = ') on the pushed tree\n';
 const NEWLINE = '\n';
 
@@ -133,17 +138,16 @@ const NEWLINE = '\n';
 // one commit: both compare whole-corpus counts against baselines anchored on
 // clean measurements, so running them on a dirty tree either vacuously passes
 // (foreign files dilute the corpus) or false-fails (in-flight work counted).
-const CORPUS_GATE_COMMANDS = Object.freeze([
-  // process.execPath so both corpus gates run under the same node that is
-  // running this script, not whatever `node` first resolves on the pusher's
-  // PATH (verifier observation: bare `node` is not hermetic).
-  [process.execPath, ['scripts/check-duplication.js']],
-  [process.execPath, ['scripts/check-file-size-thresholds.js']],
-]);
+const FILE_SIZE_COMMAND = Object.freeze([process.execPath, ['scripts/check-file-size-thresholds.js']]);
 const BENCHMARK_RAW_OBSERVATIONS_PATH = 'data/tidb-comparison/raw-observations.ndjson';
 const BENCHMARK_GATE_COMMANDS = Object.freeze([
   [process.execPath, ['scripts/checks/check-benchmark-history-append-only.js']],
   [process.execPath, ['scripts/checks/comparative-benchmark-recompute.js']],
+]);
+
+const INTEGRATION_PREREQUISITES = Object.freeze([FILE_SIZE_COMMAND, ...BENCHMARK_GATE_COMMANDS]);
+const WHOLE_TREE_COMMANDS = Object.freeze([
+  [process.execPath, [DUPLICATION_CHECKER]], ...INTEGRATION_PREREQUISITES,
 ]);
 
 function usage() {
@@ -215,12 +219,14 @@ function executeCorpusCommand(command, args, worktreePath) {
         stderr: Buffer.concat(stderrChunks),
       });
     });
-    child.on(EVENT_CLOSE, (status) => {
+    child.on(EVENT_CLOSE, (status, signal) => {
       resolve({
         command,
         args,
         error: null,
-        status: status ?? 0,
+        signal,
+        status: signal ? SIGNAL_EXIT_BASE + (os.constants.signals[signal] || 0) :
+          status ?? EXIT_GATE_FAILURE,
         stdout: Buffer.concat(stdoutChunks),
         stderr: Buffer.concat(stderrChunks),
       });
@@ -251,17 +257,17 @@ function reportCorpusGateResult(result, worktreePath) {
     process.stderr.write(
       `${FAILED_PREFIX}${result.command} ` +
       `${result.args.join(LOCAL_TEXT.ARGUMENT_SEPARATOR)}` +
-      `${FAILED_MID}${result.status}${FAILED_SUFFIX}`,
+      `${FAILED_MID}${result.signal || EXIT_STATUS_LABEL + result.status}${FAILED_SUFFIX}`,
     );
     return result.status ?? EXIT_GATE_FAILURE;
   }
   return 0;
 }
 
-// Run corpus gates concurrently inside the snapshot, buffering output
+// Run corpus gates one at a time inside the snapshot, buffering output
 // per command and flushing in deterministic order, returning the first failing
 // exit code (0 when all pass).
-async function runCorpusGates(worktreePath) {
+async function runCorpusGates(worktreePath, commands = WHOLE_TREE_COMMANDS) {
   const rawObservationsPath = path.join(worktreePath, BENCHMARK_RAW_OBSERVATIONS_PATH);
   if (!fs.existsSync(rawObservationsPath)) {
     process.stderr.write(
@@ -270,11 +276,10 @@ async function runCorpusGates(worktreePath) {
     );
     return EXIT_GATE_FAILURE;
   }
-  const commands = [...CORPUS_GATE_COMMANDS, ...BENCHMARK_GATE_COMMANDS];
-  const executions = arrayMap(commands, ([command, args]) =>
-    executeCorpusCommand(command, args, worktreePath),
-  );
-  const results = await Promise.all(executions);
+  const results = [];
+  for (const [command, args] of commands) {
+    results.push(await executeCorpusCommand(command, args, worktreePath));
+  }
   let firstFailure = 0;
 
   for (let index = 0; index < results.length; index += 1) {
@@ -344,7 +349,7 @@ function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
     // hook; inherited, it would make the gate's own git reads - HEAD, status,
     // the lint range - answer for the pusher's checkout, not this one.
     const env = {
-      ...gitProcessEnvironment(),
+      ...firstPublicationGateEnvironment(),
       [WORKSPACE_INJECTION_ENV]:
         GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR),
       [GATE_PUSHED_SHA_ENV]: sha,
@@ -447,7 +452,11 @@ function validateGateArguments({ref, inPlace, gateSha, refLinesFile, command}) {
 }
 
 async function main(argv) {
-  const parsed = parseGateArguments(argv.slice(2));
+  const args = argv.slice(2);
+  if (args.length === 1 && args[0] === INTEGRATION_PREREQUISITES_FLAG) {
+    return runCorpusGates(repoRoot(), INTEGRATION_PREREQUISITES);
+  }
+  const parsed = parseGateArguments(args);
   validateGateArguments(parsed);
   const {ref, inPlace, gateSha, refLinesFile, command} = parsed;
 

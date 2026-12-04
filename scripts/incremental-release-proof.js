@@ -17,7 +17,7 @@ import {
   orderedStringSetHas,
 } from './checks/change-proof-string-collections.js';
 import {
-  FULL_CORPUS_SHARE, PROOF_MODE, REFUSAL_UNKNOWN_SCOPE, SELECTION_REFUSED,
+  PROOF_MODE, REFUSAL_UNKNOWN_SCOPE, SELECTION_REFUSED,
 } from './checks/change-selection-constants.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
@@ -37,6 +37,7 @@ const WHITESPACE_SPLIT = /\s+/u;
 const FULL_SHA = /^[0-9a-f]{40}$/u;
 const PERCENT = 100;
 const INCREMENTAL_ANCESTOR_LIMIT = 25;
+const FULL_CORPUS_SHARE = 0.5;
 const FIELD_BASE_SHA = 'baseSha';
 const FIELD_AFFECTED_COUNT = 'affectedCount';
 const STDIO_IGNORE = 'ignore';

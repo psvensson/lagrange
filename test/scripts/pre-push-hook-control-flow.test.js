@@ -233,7 +233,7 @@ test('the corpus ratchet receives the pushed base before any test stage', () => 
       LAGRANGE_CHECK_BASE: 'HEAD'}, shas.second);
   assert.equal(run.status, 0, run.output);
   const corpus = materializerCalls(run.recorded)
-    .find((call) => call.argv.includes('--in-place'));
+    .find((call) => call.argv.includes('--integration-prerequisites'));
   assert.ok(corpus, 'the exact checkout reaches the corpus ratchets');
   assert.equal(corpus.env.checkBase, shas.base,
     'ambient HEAD must not hide growth committed after the remote base');
@@ -339,10 +339,13 @@ test('inside a checkout of the pushed commit the content stages run in place, in
       LAGRANGE_PUSH_SKIP_TESTS: '1'});
   assert.equal(run.status, 0, run.output);
   assert.deepEqual(materializerCalls(run.recorded).map((entry) => entry.argv),
-    [['--in-place']], 'the ratchets run in place, nothing is re-materialized');
+    [['--integration-prerequisites']], 'the ratchets run in place, nothing is re-materialized');
   const names = run.recorded.map((entry) => entry.name);
   assert.deepEqual(names.filter((name) => name === 'gh'), [],
     'the red-main guard is not queried twice');
+  assert.ok(run.recorded.some((entry) => entry.name === 'npm' &&
+    entry.argv.includes('test:gate:postpush')),
+  'a stale skip flag cannot suppress the initial behavioral proof');
   assert.ok(names.indexOf('npm') < names.indexOf('materializer'),
     'unused-files precedes the ratchets');
   assert.match(run.output, /proving .* \(ref refs\/heads\/main\)/u,

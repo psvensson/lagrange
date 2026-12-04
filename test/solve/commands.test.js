@@ -589,20 +589,29 @@ test('land stages the regenerated src directory indexes by pathspec', (t) => {
     'every index, a deletion included, and nothing else');
 });
 
-test('a failing change proof leaves nothing staged and the quest open', (t) => {
-  const root = repo(t, {legacy: true});
-  start(root, {id: QUEST_ID});
-  goGreen(root);
-  write(root, DOC_FILE, TEXT);
-  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
-  approve(root);
-  refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-    throw new SolveError('npm test failed (exit 1)');
-  }}), /npm test failed/u);
-  assert.equal(git(root, ['diff', '--cached', '--name-only']).trim(), '',
-    'a refused proof gives the index back');
-  assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
-});
+for (const partial of [false, true]) {
+  test(`failing proof restores ${partial ? 'partially staged' : 'empty'} index and open quest`, (t) => {
+    const root = repo(t, {legacy: true});
+    start(root, {id: QUEST_ID});
+    goGreen(root);
+    if (partial) {
+      write(root, DOC_FILE, 'staged bytes\n');
+      git(root, ['add', '--', DOC_FILE]);
+    }
+    const before = git(root, ['write-tree']);
+    write(root, DOC_FILE, TEXT);
+    note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+    approve(root);
+    refuses(() => land(root, {id: QUEST_ID, runProof: () => {
+      write(root, 'src/new/INDEX.md', 'generated\n');
+      git(root, ['add', '--', 'src/new/INDEX.md']);
+      throw new SolveError('npm test failed (exit 1)');
+    }}), /npm test failed/u);
+    assert.equal(git(root, ['write-tree']), before);
+    assert.equal(fs.readFileSync(path.join(root, DOC_FILE), 'utf8'), TEXT);
+    assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
+  });
+}
 
 test('the commit-time checks run before the proof and a miss costs no test run', (t) => {
   const root = repo(t, {legacy: true});
@@ -765,6 +774,12 @@ test('requiresInventoryRefresh skips docs and architecture while including code'
   assert.equal(requiresInventoryRefresh(['scripts/solve.js']), true);
   assert.equal(requiresInventoryRefresh(['package.json']), true);
   assert.equal(requiresInventoryRefresh(['package-lock.json']), true);
+  assert.equal(requiresInventoryRefresh(['examples/demo.mjs']), true);
+  assert.equal(requiresInventoryRefresh(['docs/example.mjs']), true);
+  assert.equal(requiresInventoryRefresh(['docs/imported-layout.json']), true);
+  assert.equal(requiresInventoryRefresh(['new-owner/config.toml']), true);
+  assert.equal(requiresInventoryRefresh(['dependency-policy.json']), true);
+  assert.equal(requiresInventoryRefresh(['dependency-cruiser.config.cjs']), true);
   assert.equal(requiresInventoryRefresh(['docs/readme.md', 'src/app.js']), true);
 });
 
@@ -1371,8 +1386,12 @@ test('real pre-commit hook skips benchmark producer discovery under LAGRANGE_SOL
   write(root, '.githooks/pre-commit', realHook);
   write(root, 'package.json', JSON.stringify({
     name: 'hook-fixture',
-    scripts: {'audit:guideline:hot-path-diagnostics': 'exit 0'},
+    scripts: {'audit:guideline:hot-path-diagnostics': 'exit 0', 'generate:integration-metadata': 'exit 0'},
   }));
+  const generator = path.resolve('scripts/generate-integration-metadata.js');
+  write(root, 'scripts/generate-integration-metadata.js', `
+    require('node:child_process').execFileSync(process.execPath,
+      [${JSON.stringify(generator)}, ...process.argv.slice(2)], {stdio: 'inherit'});`);
   installSixCheckerStubs(root, logPath);
   for (const stub of [
     'scripts/checks/check-solve-binary-guard.js',

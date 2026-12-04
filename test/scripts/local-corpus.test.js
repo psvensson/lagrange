@@ -29,6 +29,7 @@ import {
 } from '../../scripts/test-execution-report.js';
 
 const HEAD = 'a'.repeat(40);
+const WORKER = {executable: process.execPath, script: path.resolve('scripts/publish-head.js')};
 
 function scratch(t, prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -47,9 +48,11 @@ function writeState(stateDir, state) {
 
 // A process that looks like a running local corpus: its own group, named as
 // one in its command line.
-function fakeRunning(t) {
-  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)', '--',
-    '--local-corpus'], {detached: true, stdio: 'ignore'});
+function fakeRunning(t, sha, worker = WORKER) {
+  const hold = encodeURIComponent('await new Promise(r=>setTimeout(r,60000))');
+  const child = spawn(worker.executable, [worker.script, '--local-corpus', sha],
+    {detached: true, stdio: 'ignore', env: {...process.env,
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --import=data:text/javascript,${hold}`}});
   t.after(() => {
     if (child.exitCode === null && child.signalCode === null) {
       flushCoverageBeforeKill(child.pid, 'SIGKILL');
@@ -76,7 +79,8 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
   // The scope the real gate writes, from a real decision over a real plan:
   // what the cone proved is not run again, and together they are the corpus.
   const dir = scratch(t, 'local-corpus-plan-');
-  const plan = {kind: 'SELECTED', tests: corpus.slice(0, 3).map((file) => ({path: file}))};
+  const plan = {kind: 'SELECTED', changedPaths: ['docs/change.md'],
+    tests: corpus.slice(0, 3).map((file) => ({path: file}))};
   let ranCone = null;
   const status = runDecision(plan, {mode: PROOF_MODE.CHANGE_PROOF, reasons: []}, {
     head: () => HEAD,
@@ -116,7 +120,7 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
   assert.equal(options.env.LAGRANGE_RETRY_FAILED_ONCE, '1');
   assert.equal(fs.readFileSync(path.join(stateDir, `${HEAD}.files`), 'utf8'),
     `${files.join('\n')}\n`);
-  assert.deepEqual(stateOf(stateDir, HEAD), {sha: HEAD, state: 'running', pid: 4242,
+  assert.deepEqual(stateOf(stateDir, HEAD), {sha: HEAD, state: 'running', pid: 4242, worker: WORKER,
     files: files.length, startedAt: 1234, log: path.join(stateDir, `${HEAD}.log`)});
 
   // A child that cannot start is recorded lost, never thrown after a publish.
@@ -125,9 +129,154 @@ test('a cone publish starts exactly the rest of the corpus for the pushed commit
     spawnProcess: () => ({pid: undefined, unref: () => {}, on: (event, handler) => {
       if (event === 'error') onError = handler;
     }})});
+  assert.equal(stateOf(stateDir, 'c'.repeat(40)).reason, 'local-corpus-worker-not-started');
   onError(new Error('spawn EAGAIN'));
   assert.deepEqual({state: stateOf(stateDir, 'c'.repeat(40)).state,
     reason: stateOf(stateDir, 'c'.repeat(40)).reason}, {state: 'lost', reason: 'spawn EAGAIN'});
+});
+
+test('a damaged record for another SHA prevents launch and retains the original evidence', (t) => {
+  const stateDir = scratch(t, 'local-corpus-damaged-');
+  const other = 'b'.repeat(40);
+  const name = other + '.json';
+  const file = path.join(stateDir, name);
+  let starts = 0;
+  const start = () => startLocalCorpus({root: process.cwd(), stateDir, head: HEAD, files: [],
+    spawnProcess: () => {
+      starts++;
+      return {pid: 4242};
+    }});
+  const census = () => reportLocalCorpus(stateDir, () => assert.fail('damaged census reported'));
+  for (const bytes of ['{', 'null', JSON.stringify({sha: HEAD, state: 'red'}),
+    JSON.stringify({sha: other, state: 'unknown'}), JSON.stringify({sha: other, state: 'running'}),
+    JSON.stringify({sha: other, state: 'lost', pid: -1, cleanupPending: true})]) {
+    fs.writeFileSync(file, bytes);
+    for (const observe of [census, () => reconcileLocalCorpus(stateDir), start]) {
+      assert.throws(observe, (error) =>
+        error.message.includes('invalid local corpus state record') &&
+        error.message.includes(file));
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+    assert.deepEqual(fs.readdirSync(stateDir), [name]);
+  }
+  fs.unlinkSync(file);
+  fs.symlinkSync('missing-record', file);
+  assert.throws(start, /invalid local corpus state record/u);
+  assert.equal(fs.readlinkSync(file), 'missing-record');
+  fs.unlinkSync(file);
+  fs.mkdirSync(file);
+  assert.throws(start, /invalid local corpus state record/u);
+  assert.equal(starts, 0);
+  assert.deepEqual(fs.readdirSync(stateDir), [name]);
+
+  const invalidDirectory = path.join(stateDir, 'state-is-a-file');
+  fs.writeFileSync(invalidDirectory, 'incomplete');
+  assert.throws(() => reportLocalCorpus(invalidDirectory, () => {}),
+    /invalid local corpus state directory/u);
+  assert.equal(fs.readFileSync(invalidDirectory, 'utf8'), 'incomplete');
+  const target = scratch(t, 'local-corpus-outside-');
+  const unrelated = path.join(target, 'mutation.lock');
+  fs.writeFileSync(unrelated, 'unrelated owner');
+  const link = path.join(stateDir, 'linked-directory');
+  fs.symlinkSync(target, link, 'dir');
+  assert.throws(() => startLocalCorpus({
+    root: process.cwd(), stateDir: link, head: HEAD, files: [],
+  }), /invalid local corpus state directory/u);
+  assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated owner');
+});
+
+test('a second coordinator cannot replace the first attempt during launch', (t) => {
+  const stateDir = scratch(t, 'local-corpus-reservation-');
+  const file = 'original.test.js';
+  const module = new URL('../../scripts/publish-head.js', import.meta.url).href;
+  const launched = startLocalCorpus({root: process.cwd(), stateDir, head: HEAD, files: [file],
+    spawnProcess: () => {
+      const intruder = spawnSync(process.execPath, ['--input-type=module', '-e', [
+        `import {startLocalCorpus} from ${JSON.stringify(module)};`,
+        `startLocalCorpus({root: process.cwd(), stateDir: ${JSON.stringify(stateDir)},`,
+        `head: ${JSON.stringify(HEAD)}, files: ['competing.test.js'],`,
+        'spawnProcess: () => ({pid: 333})});',
+      ].join('\n')], {encoding: 'utf8'});
+      assert.notEqual(intruder.status, 0);
+      assert.match(intruder.stderr, /local-corpus-mutation-reserved/u);
+      return {pid: 4242};
+    }});
+  assert.equal(launched, 4242);
+  assert.equal(fs.readFileSync(path.join(stateDir, HEAD + '.files'), 'utf8'), file + '\n');
+  assert.equal(stateOf(stateDir, HEAD).pid, 4242);
+});
+
+test('a foreign leader and an orphaned group retain custody', async (t) => {
+  const stateDir = scratch(t, 'local-corpus-group-');
+  const checkout = path.join(stateDir, 'another-worktree', 'scripts');
+  fs.mkdirSync(checkout, {recursive: true});
+  const another = {executable: path.join(stateDir, 'other-node'),
+    script: path.join(checkout, 'publish-head.js')};
+  fs.symlinkSync(process.execPath, another.executable);
+  fs.writeFileSync(another.script, '// another worktree launcher');
+  const owned = fakeRunning(t, HEAD, another);
+  writeState(stateDir, {sha: HEAD, state: 'running', worker: another, pid: owned.child.pid});
+  reconcileLocalCorpus(stateDir);
+  assert.equal(stateOf(stateDir, HEAD).state, 'running');
+  supersedeLocalCorpus(stateDir, 'c'.repeat(40), () => {});
+  await owned.exited;
+  assert.equal(stateOf(stateDir, HEAD).state, 'superseded');
+
+  const foreign = fakeRunning(t, 'f'.repeat(40));
+  writeState(stateDir, {sha: HEAD, state: 'running', worker: WORKER, pid: foreign.child.pid});
+  const retry = () => startLocalCorpus({root: process.cwd(), stateDir, head: HEAD, files: [],
+    spawnProcess: () => ({pid: 4242})});
+  supersedeLocalCorpus(stateDir, 'c'.repeat(40), () => {});
+  assert.doesNotThrow(() => process.kill(foreign.child.pid, 0), 'the foreign group still lives');
+  assert.equal(stateOf(stateDir, HEAD).cleanupPending, true);
+  assert.throws(retry, /local-corpus-process-group-still-active/u);
+  flushCoverageBeforeKill(foreign.child.pid, 'SIGTERM');
+  process.kill(-foreign.child.pid, 'SIGTERM');
+  await foreign.exited;
+
+  const launcher = spawn(process.execPath, ['-e', [
+    'require("node:child_process").spawn(process.execPath, ["-e",',
+    '"setTimeout(() => {}, 60000)"], {stdio:"ignore"}).unref();',
+  ].join('')], {detached: true, stdio: 'ignore'});
+  await new Promise((resolve) => launcher.once('exit', resolve));
+  try {
+    writeState(stateDir, {sha: HEAD, state: 'running', pid: launcher.pid});
+    reconcileLocalCorpus(stateDir);
+    assert.deepEqual([stateOf(stateDir, HEAD).state, stateOf(stateDir, HEAD).cleanupPending],
+      ['lost', true]);
+    assert.throws(retry, /local-corpus-process-group-still-active/u);
+  } finally {
+    process.kill(-launcher.pid, 'SIGTERM');
+  }
+  for (let attempt = 0; attempt < 100 && stateOf(stateDir, HEAD).cleanupPending; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    reconcileLocalCorpus(stateDir);
+  }
+  assert.equal(stateOf(stateDir, HEAD).cleanupPending, false);
+  writeState(stateDir, {sha: HEAD, state: 'red', pid: launcher.pid, cleanupPending: true,
+    reason: 'test-file-failed'});
+  reconcileLocalCorpus(stateDir);
+  assert.deepEqual([stateOf(stateDir, HEAD).state, stateOf(stateDir, HEAD).cleanupPending],
+    ['red', false], 'process cleanup preserves the observed test verdict');
+  assert.equal(retry(), 4242);
+});
+
+test('direct detached entry refuses before opening another worker’s sections', (t) => {
+  const repo = scratch(t, 'local-corpus-unregistered-');
+  assert.equal(spawnGit(['init', '--quiet'], {cwd: repo, env: gitProcessEnvironment()}).status, 0);
+  const stateDir = path.join(repo, '.git', 'lagrange-local-corpus');
+  writeState(stateDir, {sha: HEAD, state: 'running', pid: process.pid});
+  const sections = path.join(stateDir, HEAD + '.sections.ndjson');
+  fs.writeFileSync(sections, 'existing evidence');
+  const result = spawnSync(process.execPath, [path.resolve('scripts/publish-head.js'),
+    '--local-corpus', HEAD], {cwd: repo, encoding: 'utf8', env: gitProcessEnvironment()});
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /local-corpus-worker-not-registered/u);
+  const malformed = spawnSync(process.execPath, [path.resolve('scripts/publish-head.js'),
+    '--local-corpus', '../other-run'], {cwd: repo, encoding: 'utf8', env: gitProcessEnvironment()});
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /40-character sha/u);
+  assert.equal(fs.readFileSync(sections, 'utf8'), 'existing evidence');
 });
 
 test('a publish that proved the whole corpus, or whose scope is unknown, starts nothing', (t) => {
@@ -157,9 +306,9 @@ test('a publish that proved the whole corpus, or whose scope is unknown, starts 
 
 test('a newer publish supersedes a running local corpus', async (t) => {
   const stateDir = path.join(scratch(t, 'local-corpus-supersede-'), 'state');
-  const running = fakeRunning(t);
+  const running = fakeRunning(t, '1'.repeat(40));
   writeState(stateDir, {sha: '1'.repeat(40), state: 'running', pid: running.child.pid,
-    startedAt: 3});
+    worker: WORKER, startedAt: 3});
   // One whose process is gone, and one whose pid now belongs to a process that
   // is not a local corpus: neither is signalled, both are lost.
   writeState(stateDir, {sha: '2'.repeat(40), state: 'running', pid: deadPid(), startedAt: 2});
@@ -167,8 +316,15 @@ test('a newer publish supersedes a running local corpus', async (t) => {
   writeState(stateDir, {sha: '4'.repeat(40), state: 'green', pid: 1, startedAt: 0,
     receipt: 'corpus-full-v1'});
 
-  // At the start of a publish nothing is signalled: it may never reach main.
-  reconcileLocalCorpus(stateDir);
+  // ps must return the complete command even under a narrow invoking terminal.
+  const previousWidth = process.env.COLUMNS;
+  process.env.COLUMNS = '40';
+  try {
+    reconcileLocalCorpus(stateDir);
+  } finally {
+    if (previousWidth === undefined) delete process.env.COLUMNS;
+    else process.env.COLUMNS = previousWidth;
+  }
   assert.equal(stateOf(stateDir, '1'.repeat(40)).state, 'running');
   assert.doesNotThrow(() => process.kill(running.child.pid, 0), 'and nothing is stopped');
   assert.equal(stateOf(stateDir, '2'.repeat(40)).state, 'lost');
@@ -177,8 +333,9 @@ test('a newer publish supersedes a running local corpus', async (t) => {
 
   // The proof of the very commit being published again is not its own
   // successor: it keeps running.
-  const same = fakeRunning(t);
-  writeState(stateDir, {sha: HEAD, state: 'running', pid: same.child.pid, startedAt: 4});
+  const same = fakeRunning(t, HEAD);
+  writeState(stateDir, {sha: HEAD, state: 'running', pid: same.child.pid,
+    worker: WORKER, startedAt: 4});
 
   // After the new head's push is verified, the running one is stopped and said.
   const lines = [];
@@ -258,10 +415,57 @@ const CORPUS_GATE = 'scripts/checks/push-gate-corpus-worktree.js';
 // The runner's exit for its thermal-headroom-exhausted refusal.
 const THERMAL_REFUSAL_STATUS = 75;
 
+test('corpus prerequisites preserve command results without overlapping', (t) => {
+  const root = scratch(t, 'corpus-gate-sequence-');
+  const state = path.join(root, 'state');
+  const commands = [
+    ['scripts/check-file-size-thresholds.js', 'file-size', 3],
+    ['scripts/checks/check-benchmark-history-append-only.js', 'history', 0],
+    ['scripts/checks/comparative-benchmark-recompute.js', 'recompute', 0],
+  ];
+  fs.writeFileSync(path.join(root, 'package.json'), '{"type":"module"}\n');
+  fs.mkdirSync(path.join(root, 'data/tidb-comparison'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'data/tidb-comparison/raw-observations.ndjson'), '[]\n');
+  fs.mkdirSync(state);
+  for (const [script, label, status] of commands) {
+    fs.mkdirSync(path.dirname(path.join(root, script)), {recursive: true});
+    fs.writeFileSync(path.join(root, script),
+      'import fs from "node:fs";\n' +
+      'import path from "node:path";\n' +
+      'const state = process.env.CORPUS_GATE_SEQUENCE_STATE;\n' +
+      'const lock = path.join(state, "active");\n' +
+      'let ownsLock = true;\n' +
+      'try { fs.writeFileSync(lock, ' + JSON.stringify(label) +
+        ', {flag: "wx"}); }\n' +
+      'catch { ownsLock = false; fs.writeFileSync(path.join(state, "overlap"), ' +
+        JSON.stringify(label) + '); }\n' +
+      'fs.appendFileSync(path.join(state, "started"), ' +
+        JSON.stringify(label + '\n') + ');\n' +
+      'await new Promise((resolve) => setTimeout(resolve, 500));\n' +
+      'if (ownsLock) fs.unlinkSync(lock);\n' +
+      'console.log(' + JSON.stringify(label) + ');\n' +
+      'process.exitCode = ' + status + ';\n');
+  }
+  spawnGit(['init', '--quiet'], {cwd: root, env: gitProcessEnvironment()});
+  const env = {...gitProcessEnvironment(), CORPUS_GATE_SEQUENCE_STATE: state};
+  const result = spawnSync(process.execPath,
+    [path.resolve(CORPUS_GATE), '--integration-prerequisites'],
+    {cwd: root, encoding: 'utf8', env});
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(fs.existsSync(path.join(state, 'overlap')), false,
+    'a gate command never starts before the previous command exits');
+  assert.deepEqual(fs.readFileSync(path.join(state, 'started'), 'utf8').trim().split('\n'),
+    ['file-size', 'history', 'recompute']);
+  assert.ok(result.stdout.indexOf('file-size') < result.stdout.indexOf('history'));
+  assert.ok(result.stdout.indexOf('history') < result.stdout.indexOf('recompute'));
+  assert.match(result.stderr, /failed \(exit 3\)/u);
+});
+
 test('the local corpus records the whole-corpus receipt only when green', (t) => {
   const stateDir = path.join(scratch(t, 'local-corpus-run-'), 'state');
   const run = ({gate = 0, record = 0, change = null} = {}) => {
-    writeState(stateDir, {sha: HEAD, state: 'running', pid: 1, files: 5, startedAt: 1});
+    writeState(stateDir, {sha: HEAD, state: 'running', worker: WORKER, pid: process.pid,
+      files: 5, startedAt: 1});
     const calls = [];
     const status = runLocalCorpus('/main', HEAD, {stateDir, now: () => 99,
       run: (command, args, options) => {
@@ -299,10 +503,12 @@ test('the local corpus records the whole-corpus receipt only when green', (t) =>
   assert.deepEqual({state: green.state.state, receipt: green.state.receipt},
     {state: 'green', receipt: 'corpus-full-v1'});
 
-  const red = run({gate: 1});
-  assert.equal(red.status, 1);
-  assert.equal(red.calls.length, 1, 'a red run records nothing');
-  assert.equal(red.state.state, 'red');
+  const incomplete = run({gate: 1});
+  assert.equal(incomplete.status, 1);
+  assert.equal(incomplete.calls.length, 1);
+  assert.equal(incomplete.state.state, 'lost');
+  assert.equal(incomplete.state.reason, 'execution-failed-without-test-verdict');
+  assert.equal(JSON.parse(fs.readFileSync(incomplete.state.report)).commands.at(-1).exitStatus, 1);
 
   const hot = run({gate: THERMAL_REFUSAL_STATUS});
   assert.equal(hot.calls.length, 1, 'a machine that stays hot records nothing');
@@ -317,14 +523,120 @@ test('the local corpus records the whole-corpus receipt only when green', (t) =>
     reason: unrecorded.state.reason,
     receipt: unrecorded.state.receipt,
   }, {
-    state: 'red',
+    state: 'unrecorded',
     reason: 'proof-receipt-not-recorded',
     receipt: 'refused',
-  }, 'a refused receipt is red, never green, and names the failed recording');
+  }, 'proof recording failed after the execution finished');
 
   const superseded = run({change: {state: 'superseded', supersededBy: 'b'.repeat(40)}});
   assert.equal(superseded.calls.length, 1, 'a superseded run records nothing');
   assert.equal(superseded.state.state, 'superseded', 'and keeps the newer head\'s word');
+});
+
+test('a failed file and an interrupted retry retain their own execution evidence', (t) => {
+  const dir = scratch(t, 'local-corpus-observations-');
+  const repo = path.join(dir, 'repo');
+  const stateDir = path.join(dir, 'state');
+  const file = 'failing.test.mjs';
+  fs.mkdirSync(repo);
+  const git = (...args) => {
+    const result = spawnGit(args, {cwd: repo, encoding: 'utf8', env: gitProcessEnvironment()});
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '--quiet');
+  fs.writeFileSync(path.join(repo, file), [
+    'import assert from "node:assert/strict";',
+    'import test from "node:test";',
+    'test("negative control", () => assert.equal(2, 1));',
+  ].join('\n'));
+  const malformed = 'malformed.test.mjs';
+  fs.writeFileSync(path.join(repo, malformed),
+    'process.stdout.write("TAP version 13\\nok 1 - first\\n1..2\\n");');
+  git('add', file, malformed);
+  git('-c', 'user.name=Corpus Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--quiet', '-m', 'negative witness');
+  const head = git('rev-parse', 'HEAD');
+  const base = path.join(stateDir, head);
+  const start = (subject = file) => startLocalCorpus({root: repo, stateDir, head, files: [subject],
+    spawnProcess: () => ({pid: process.pid})});
+  const runFile = (subject) => {
+    const run = (command, args, options) => {
+      assert.equal(args[0], CORPUS_GATE, 'no failed run reaches the proof recorder');
+      return spawnSync(process.execPath, [path.resolve('scripts/run-test-files.js'), subject],
+        {cwd: repo, env: {...options.env, LAGRANGE_RETRY_FAILED_ONCE: '1'}, encoding: 'utf8'});
+    };
+    return runLocalCorpus(repo, head, {stateDir, run});
+  };
+  start();
+  assert.equal(runFile(file), 1);
+  const state = stateOf(stateDir, head);
+  assert.deepEqual([state.state, state.reason, state.failedFile],
+    ['red', 'test-file-failed', file]);
+  const firstReport = fs.readFileSync(state.report, 'utf8');
+  const [failed] = JSON.parse(firstReport).runs.at(-1).results;
+  assert.equal(failed.file, file);
+  const witnessed = 'TAP assertions failed (observed test point)';
+  assert.deepEqual(failed.attempts.map(({ok, reasons}) => [ok, reasons.includes(witnessed)]),
+    [[false, true], [false, true]]);
+  start();
+  assert.equal(fs.existsSync(base + '.report.json'), false);
+  assert.equal(fs.existsSync(base + '.sections.ndjson'), false);
+  const archived = path.join(stateDir, 'retained-attempts');
+  const [previous] = fs.readdirSync(archived);
+  const retained = stateOf(path.join(archived, previous), head);
+  assert.equal(retained.failedFile, file);
+  assert.equal(path.dirname(retained.report), path.join(archived, previous));
+  assert.equal(fs.readFileSync(retained.report, 'utf8'), firstReport);
+  assert.notEqual(retained.log, state.log);
+  assert.equal(fs.existsSync(retained.log), true);
+
+  const statusAfterSignal = runLocalCorpus(repo, head, {stateDir, run: (command, args) => {
+    assert.equal(args[0], CORPUS_GATE);
+    return spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")']);
+  }});
+  assert.equal(statusAfterSignal, 1);
+  const interrupted = stateOf(stateDir, head);
+  assert.deepEqual([interrupted.state, interrupted.reason, interrupted.signal],
+    ['lost', 'execution-interrupted', 'SIGTERM']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(interrupted.report)).runs, []);
+  assert.equal(fs.readFileSync(retained.report, 'utf8'), firstReport);
+
+  const unavailable = 'unavailable.test.mjs';
+  start(unavailable);
+  assert.equal(runFile(unavailable), 1);
+  const lost = stateOf(stateDir, head);
+  assert.deepEqual([lost.state, lost.reason], ['lost', 'execution-failed-without-test-verdict']);
+  const [unstarted] = JSON.parse(fs.readFileSync(lost.report)).runs.at(-1).results;
+  assert.equal(unstarted.file, unavailable);
+  assert.deepEqual(unstarted.attempts.map(({ok, assertions}) => [ok, assertions]),
+    [[false, 0], [false, 0]]);
+
+  start(malformed);
+  assert.equal(runFile(malformed), 1);
+  const invalid = stateOf(stateDir, head);
+  assert.deepEqual([invalid.state, invalid.reason],
+    ['lost', 'execution-failed-without-test-verdict']);
+  const [badStream] = JSON.parse(fs.readFileSync(invalid.report)).runs.at(-1).results;
+  assert.ok(badStream.assertions > 0, 'a successful test point preceded the truncated plan');
+  assert.ok(badStream.attempts.every(({reasons}) =>
+    reasons.includes('TAP parser rejected the stream')));
+
+  // An older runner used this same generic reason for cut-short positive
+  // streams and failed points. It cannot attribute which one was observed.
+  start(file);
+  const old = runLocalCorpus(repo, head, {stateDir, run: (command, args, options) => {
+    assert.equal(args[0], CORPUS_GATE);
+    const sections = options.env.LAGRANGE_EXECUTION_REPORT;
+    appendExecutionSection(sections, {kind: SECTION_KIND.START, runId: 'earlier',
+      checkout: {head, clean: true}, planned: [file]});
+    appendExecutionSection(sections, {kind: SECTION_KIND.END, runId: 'earlier', exitStatus: 1,
+      results: [fileResultRecord({file, ok: false, assertions: 3,
+        reasons: ['TAP assertions failed', 'test process received SIGKILL']})]});
+    return {status: 1};
+  }});
+  assert.equal(old, 1);
+  assert.equal(stateOf(stateDir, head).state, 'lost');
 });
 
 // The rest of a cone is only half the corpus: its report is whole only with
@@ -354,7 +666,7 @@ test('a rest run without the gate\'s cone report is no whole-corpus evidence', (
   const runRest = (stateDir) => {
     startLocalCorpus({root: repo, stateDir, head, files: rest, env: {},
       coneReport: coneReportFile,
-      spawnProcess: () => ({pid: 4242, unref: () => {}})});
+      spawnProcess: () => ({pid: process.pid, unref: () => {}})});
     runLocalCorpus(repo, head, {stateDir, now: () => 99,
       run: (command, args, options) => {
         if (args[0] !== CORPUS_GATE) return {status: 0};
@@ -391,7 +703,8 @@ test('a rest run without the gate\'s cone report is no whole-corpus evidence', (
 // its own.
 test('the local corpus script is gated by its runner', (t) => {
   const stateDir = path.join(scratch(t, 'local-corpus-gated-'), 'state');
-  writeState(stateDir, {sha: HEAD, state: 'running', pid: 1, files: 1, startedAt: 1});
+  writeState(stateDir, {sha: HEAD, state: 'running', worker: WORKER, pid: process.pid,
+    files: 1, startedAt: 1});
   const calls = [];
   runLocalCorpus('/main', HEAD, {stateDir, now: () => 99,
     run: (command, args) => {
@@ -464,7 +777,7 @@ function publishFixture(t, {gateFails = false, startChild = null} = {}) {
     spawnProcess: (command, args, options) => {
       spawned.push(args);
       cwds.push(options.cwd);
-      return startChild ? startChild() : {pid: 777, unref: () => {}};
+      return startChild ? startChild(args.at(-1)) : {pid: 777, unref: () => {}};
     }});
   return {root, head: git(root, ['rev-parse', 'HEAD']), remote, stateDir, lines, spawned,
     cwds, publish, git};
@@ -473,9 +786,9 @@ function publishFixture(t, {gateFails = false, startChild = null} = {}) {
 test('a publish says what the local corpus found, and supersedes only once on main', async (t) => {
   // A publish that fails leaves the proof of what is on main running.
   const failing = publishFixture(t, {gateFails: true});
-  const onMain = fakeRunning(t);
-  writeState(failing.stateDir, {sha: 'd'.repeat(40), state: 'running', pid: onMain.child.pid,
-    files: 9, startedAt: 2, log: '/l'});
+  const onMain = fakeRunning(t, 'd'.repeat(40));
+  writeState(failing.stateDir, {sha: 'd'.repeat(40), state: 'running', worker: WORKER,
+    pid: onMain.child.pid, files: 9, startedAt: 2, log: '/l'});
   writeState(failing.stateDir, {sha: 'e'.repeat(40), state: 'running', pid: deadPid(),
     files: 3, startedAt: 1, log: '/l'});
   assert.throws(() => failing.publish());
@@ -488,9 +801,9 @@ test('a publish says what the local corpus found, and supersedes only once on ma
 
   // A publish that reaches main supersedes it, says so, and starts the rest.
   const passing = publishFixture(t);
-  const replaced = fakeRunning(t);
-  writeState(passing.stateDir, {sha: 'd'.repeat(40), state: 'running', pid: replaced.child.pid,
-    files: 9, startedAt: 2, log: '/l'});
+  const replaced = fakeRunning(t, 'd'.repeat(40));
+  writeState(passing.stateDir, {sha: 'd'.repeat(40), state: 'running', worker: WORKER,
+    pid: replaced.child.pid, files: 9, startedAt: 2, log: '/l'});
   writeState(passing.stateDir, {sha: 'e'.repeat(40), state: 'red', files: 3, startedAt: 1,
     log: '/l/e.log'});
   flushCoverageBeforeKill(replaced.child.pid, 'SIGTERM');
@@ -506,10 +819,14 @@ test('a publish says what the local corpus found, and supersedes only once on ma
     'b.test.js\n', 'without the file the cone proved');
 });
 
-test('publishing the same head again starts no second run beside the first', (t) => {
+test('publishing the same head again starts no second run beside the first', async (t) => {
   // A publish that died after its push, run once more: the head is already on
   // main, the push does nothing, and the run the first publish started goes on.
-  const again = publishFixture(t, {startChild: () => fakeRunning(t).child});
+  let active;
+  const again = publishFixture(t, {startChild: (sha) => {
+    active = fakeRunning(t, sha);
+    return active.child;
+  }});
   again.publish();
   assert.equal(again.spawned.length, 1);
   again.publish();
@@ -526,7 +843,17 @@ test('publishing the same head again starts no second run beside the first', (t)
   writeState(again.stateDir, {...stateOf(again.stateDir, again.head), state: 'red',
     reason: 'proof-receipt-not-recorded', receipt: 'refused'});
   again.publish();
+  assert.equal(again.spawned.length, 1, 'a terminal record cannot release a still-running group');
+  active.child.ref();
+  flushCoverageBeforeKill(active.child.pid, 'SIGTERM');
+  process.kill(-active.child.pid, 'SIGTERM');
+  await active.exited;
+  again.publish();
   assert.equal(again.spawned.length, 2, 'an unrecorded run does not cover the commit');
+  active.child.ref();
+  flushCoverageBeforeKill(active.child.pid, 'SIGTERM');
+  process.kill(-active.child.pid, 'SIGTERM');
+  await active.exited;
   writeState(again.stateDir, {...stateOf(again.stateDir, again.head), state: 'lost'});
   again.publish();
   assert.equal(again.spawned.length, 3, 'a lost run is started again');

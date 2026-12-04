@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2911,
+    "ordinary": 2914,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2938,
-  "digest": "fnv1a32-6c4889a1",
+  "censusSize": 2941,
+  "digest": "fnv1a32-fc9ddf44",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2595,6 +2595,9 @@
     "test/scripts/model-invariants.test.js": "ordinary",
     "test/scripts/model-tlc-mode-selection.test.js": "ordinary",
     "test/scripts/model-tlc-output-tail.test.js": "ordinary",
+    "test/scripts/nightly-lab-admission.test.js": "ordinary",
+    "test/scripts/nightly-lab-execution.test.js": "ordinary",
+    "test/scripts/nightly-static-models.test.js": "ordinary",
     "test/scripts/no-external-llm-guards.test.js": "ordinary",
     "test/scripts/no-legacy-consensus-reference-audit.test.js": "ordinary",
     "test/scripts/no-legacy-consensus-reference-ratchet.test.js": "ordinary",

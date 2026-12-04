@@ -11,8 +11,8 @@ validation paths.
 
 Use it for two different kinds of evidence:
 
-1. Native OS and hardware diversity through GitHub self-hosted runners on Linux,
-   macOS, and Windows.
+1. Native OS and hardware diversity through locally initiated execution on
+   authorized Linux, macOS and Windows hosts.
 2. Real multi-machine distributed-system behavior through Linux Docker hosts and
    an optional K3s cluster.
 
@@ -118,6 +118,16 @@ resource obligations settle; an upload failure alone does not justify holding
 a healthy host. Dispose of temporary workspaces once their evidence custody
 also settles; do not retain every checkout indefinitely. These are acceptance
 requirements, not a claim that every installed runner already enforces them automatically.
+
+When nightly execution is commissioned, give a new safety or durability
+failure highest priority and hold affected integration and release until its
+scope is known. Route a product regression to its owner. A fixture repair
+keeps a negative witness for the defect it corrects. Link repeated failures
+to the existing owner and use the exact-head, bounded attributed-red process
+where applicable. Restore capacity for infrastructure failures. Retain the
+original results and retry delivery after a reporting outage. Two consecutive
+nights without comprehensive verification require an investigation and an
+owner for restoring coverage.
 
 ## Recommended topology
 
@@ -324,105 +334,400 @@ in another project - never a raw ssh runner invocation such as
 which no other agent can see. A hardening contract refuses one anywhere in
 `scripts/` or `.github/`.
 
-## Native GitHub runners
+## Local nightly candidate admission
 
-Use native runners for portability and hardware-specific work. Labels are
-calculated from inventory metadata:
+The controller freezes the independently reviewed canonical main SHA at midnight
+in Europe/Stockholm. All retries use its dated admission. At 06:00 workers stop
+admitting work. A missed timer stays missed. Only the installed controller can
+dispatch a run. Main integration, a successful corpus receipt and release
+qualification have separate requirements.
+
+### Install and commission the nightly controller
+
+Use these instructions on a new installation. Leave the timer disabled through
+commissioning. Coordinate machine reservations with the product publication
+owner. Use a Linux controller with systemd 249 or newer, Git, OpenSSH, GitHub CLI and a trusted Node runtime
+supporting synchronous module verification hooks (Node 22.15 or later in the 22.x line). Use an isolated worker VM or a commissioned
+Linux lab host supporting subordinate UID/GID mappings, util-linux and
+Bubblewrap. Keep public GitHub runners off the fleet.
+
+**1. Install the independently reviewed program.** On the controller and each
+worker, set `CONTROLLER_SHA` to the reviewed apparatus commit. Supply
+`SEALED_TOOLS` as a read-only, independently verified offline tool bundle for
+that commit and machine architecture. It supplies the lockfile-matched
+`node_modules`, `tools/tla2tools.jar` and `tools/alloy-6.2.0` trees. Build and
+verify the dependency tree without secrets in the existing isolated lab
+environment. `NODE_BINARY` and `GH_BINARY` name verified OS executables. Use
+a fresh installation prefix and an operator account separate from any test
+process. Preserve the existing spool on subsequent upgrades.
 
 ```bash
-node scripts/lab.js runner labels macbook
+set -euo pipefail
+prefix=/usr/local/lib/lagrange-nightly
+conf=/etc/lagrange-nightly
+test ! -e "$prefix"
+"$NODE_BINARY" --input-type=module -e 'import {registerHooks} from "node:module"; registerHooks({})'
+stage=$(mktemp -d)
+# The private Git directory starts empty, including configuration and hooks.
+clean_git() {
+  env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c core.hooksPath=/dev/null "$@"
+}
+clean_git init --template= "$stage/runtime"
+clean_git -C "$stage/runtime" fetch --no-tags --depth=1 https://github.com/psvensson/lagrange.git "$CONTROLLER_SHA"
+test "$(clean_git -C "$stage/runtime" rev-parse 'FETCH_HEAD^{commit}')" = "$CONTROLLER_SHA"
+clean_git -C "$stage/runtime" checkout --detach "$CONTROLLER_SHA"
+test "$(sha256sum < "$stage/runtime/package-lock.json")" = "$(sha256sum < "$SEALED_TOOLS/package-lock.json")"
+for asset in node_modules tools/tla2tools.jar tools/alloy-6.2.0; do
+  test ! -e "$stage/runtime/$asset"
+  mkdir -p "$(dirname "$stage/runtime/$asset")"
+  cp -a -- "$SEALED_TOOLS/$asset" "$stage/runtime/$asset"
+done
+# Every installed symlink must resolve inside this sealed tree.
+while IFS= read -r -d '' link; do
+  target=$(realpath -e -- "$link")
+  [[ "$target" == "$stage/runtime/"* ]]
+done < <(find "$stage/runtime" -type l -print0)
+sudo install -d -m 0755 "$prefix" "$conf" /var/lib/lagrange-nightly/source.git/objects
+sudo cp -a -- "$stage/runtime" "$prefix/runtime"
+sudo chown -hR root:root "$prefix/runtime"
+sudo chmod -R a+rX,go-w "$prefix/runtime"
+sudo install -o root -g root -m 0755 "$NODE_BINARY" "$prefix/node"
+sudo install -o root -g root -m 0755 "$GH_BINARY" "$prefix/gh"
 ```
 
-Runner registration requires a repository explicitly. Prefer a private control
-repository such as a dedicated `lagrange-lab` repository. Do not attach trusted
-home machines to pull-request workflows in the public Lagrange repository.
+On each corpus worker, install the pinned MovieLens ratings file from the
+verified offline bundle. Run these commands in the same shell after step 1.
+The worker checks the digest under its machine lock during inspection and
+execution, and copies just this file into the read-only candidate checkout.
 
 ```bash
-node scripts/lab.js runner configure macbook \
-  --repo psvensson/lagrange-lab
+fixture=$(cd "$prefix/runtime" && "$prefix/node" --input-type=module -e \
+  'import {MOVIELENS_FILE} from "./scripts/lab/probe.js"; process.stdout.write(MOVIELENS_FILE)')
+[[ "$(realpath -e -- "$SEALED_TOOLS/$fixture")" == "$(realpath -e -- "$SEALED_TOOLS")/$fixture" ]]
+sudo install -D -o root -g root -m 0444 -- "$SEALED_TOOLS/$fixture" "$prefix/$fixture"
+(cd "$prefix/runtime" && "$prefix/node" --input-type=module -e \
+  'import {prepareNightlyCorpusFixture} from "./scripts/lab/nightly-worker.js";
+   prepareNightlyCorpusFixture(process.argv[1], 0)' "$prefix")
 ```
 
-The command uses the local `gh` login to request a short-lived registration
-token. The token is streamed over SSH and is not written to the inventory.
-
-On Linux and macOS, add `--service` to install/start the generated GitHub runner
-service as part of configuration:
+**2. Create the controller roles and install the units.** Run this block on the
+controller. The dispatcher has a fixed local systemd operation. The observer
+has lab transport access. Evidence, proof and status publication each use a
+separate service identity. Use the host secret provisioner to supply three
+root-only files. The status identity needs only commit-status write on
+`psvensson/lagrange`. The evidence identity uploads to the existing
+`solve-evidence` release. The proof identity writes the existing proof refs.
+Restrict the latter two identities with the repository's rules for protected
+branches, tags and proof refs. Keep these credentials off the workers.
 
 ```bash
-node scripts/lab.js runner configure main-linux \
-  --repo psvensson/lagrange-lab \
-  --service
+sudo groupadd --system lagrange-nightly-readers
+for role in lagrange-admission lagrange-observer lagrange-evidence lagrange-proof lagrange-nightly-publisher; do
+  sudo useradd --system --user-group --no-create-home --home-dir /nonexistent \
+    --shell /usr/sbin/nologin --groups lagrange-nightly-readers "$role"
+done
+roles=(lagrange-admission lagrange-observer lagrange-evidence lagrange-proof lagrange-nightly-publisher)
+for role in "${roles[@]}"; do
+  test "$(id -u "$role")" -gt 0
+  for group in $(id -nG "$role"); do
+    [[ "$group" == "$role" || "$group" == lagrange-nightly-readers ]]
+  done
+done
+test "$(for role in "${roles[@]}"; do id -u "$role"; done | sort -u | wc -l)" -eq "${#roles[@]}"
+sudo install -d -m 0755 /var/lib/lagrange-local-corpus
+for name in github-status-token github-evidence-token github-proof-token; do
+  sudo install -o root -g root -m 0400 "$PROVISIONED_SECRETS/$name" "$conf/$name"
+done
+sudo install -o root -g lagrange-observer -m 0440 "$PROVISIONED_SECRETS/worker-identity" "$conf/worker-identity"
+sudo install -m 0644 "$COMMISSION/known_hosts" "$conf/known_hosts"
+sudo install -m 0644 "$COMMISSION/workers.json" "$conf/workers.json"
+sudo install -m 0644 "$COMMISSION/gitconfig" "$conf/gitconfig"
+sudo install -m 0644 "$prefix"/runtime/scripts/lab/systemd/lagrange-nightly-*.service /etc/systemd/system/
+sudo install -m 0644 "$prefix"/runtime/scripts/lab/systemd/lagrange-nightly-admission.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+systemd-analyze verify /etc/systemd/system/lagrange-nightly-*.{service,timer}
+systemd-analyze calendar '*-*-* 00:00:00 Europe/Stockholm'
+test "$(systemctl is-enabled lagrange-nightly-admission.timer)" = disabled
 ```
 
-Linux service setup is non-interactive and therefore requires suitable
-passwordless sudo for the runner service commands. Without `--service`, start
-the runner manually from `~/.lagrange-actions-runner/run.sh`.
+The root-owned `workers.json` contains an array under `workers`. Each entry
+has `name`, private IPv4 `address` and `roles` selected from `corpus`, `static`,
+`models` and `physical`. A physical worker also requires its own distinct
+`guestAddress`. Verify SSH host key fingerprints out of band. Include only
+authorized hosts and capabilities. The Git config may authorize explicit
+root-owned runtime paths as safe directories. Keep hooks, credential helpers,
+filters, aliases, URL rewrites and wildcard safe directories out of this file.
 
-Windows runner service setup is part of runner configuration. `--service`
-passes the Windows service option, but the remote shell must have the
-administrator privileges required by GitHub's runner installer. Otherwise
-configure without `--service` and run `run.cmd` interactively until the machine
-is prepared for service installation.
+**3. Commission each worker and any formation guest.** Create the worker's
+dedicated observer SSH account. Supply an unused subordinate-ID range of at
+least 65536 identities for each map. Provide a sealed minimal root filesystem
+with the needed system binaries, Node dependency toolchain and Java. Include
+the sealed OS configuration required by Java and its alternatives links.
+Keep host SSH keys, tokens, homes, sockets and devices outside the image.
+During commissioning, run the installed worker's isolated JVM version check
+and a real model before authorizing its model role. Verify that UID 65532 can
+read the installed public runtime, dependencies and the two public Git object
+stores inside its namespace. Run workers
+on a bounded service slice or dedicated VM. Restrict its network to the
+controller, approved lab endpoints and required dependency services. Candidate
+processes run in a separate network and PID namespace as UID 65532.
 
-The private control workflow should check out an explicit Lagrange commit SHA
-and invoke the repo's existing commands. Suggested label examples are:
-
-- `home,lagrange,linux,x64,role-runner`
-- `home,lagrange,macos,arm64,role-runner`
-- `home,lagrange,windows,x64,role-runner`
-- hardware labels such as `gpu-rtx3080` or `storage-nvme`
-
-A minimal private-control-repository workflow can stay intentionally dumb: it
-chooses a machine and delegates the proof definition back to this repository.
-For example (the available remote workflow must be checked separately):
-
-```yaml
-name: lagrange-home-lab
-on:
-  workflow_dispatch:
-    inputs:
-      lagrange_sha:
-        description: Exact 40-character Lagrange commit SHA
-        required: true
-        type: string
-      runner_os:
-        required: true
-        type: choice
-        options: [linux, macos, windows]
-      profile:
-        required: true
-        type: choice
-        options: [smoke, all, gate]
-
-permissions:
-  contents: read
-
-jobs:
-  test:
-    runs-on:
-      - self-hosted
-      - home
-      - lagrange
-      - ${{ inputs.runner_os }}
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          repository: psvensson/lagrange
-          ref: ${{ inputs.lagrange_sha }}
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci
-      - run: node scripts/lab.js test ${{ inputs.profile }}
+```bash
+sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /bin/sh lagrange-observer
+sudo usermod --add-subuids "$SUBUID_RANGE" --add-subgids "$SUBGID_RANGE" lagrange-observer
+sudo install -d -o lagrange-observer -g lagrange-observer -m 0700 /var/lib/lagrange-local-corpus/nightly-worker
+sudo install -d -m 0755 /var/lib/lagrange-nightly/worker-root /var/lock/lagrange-lab
+sudo mount --bind "$SEALED_WORKER_ROOT" /var/lib/lagrange-nightly/worker-root
+sudo mount -o remount,bind,ro /var/lib/lagrange-nightly/worker-root
+sudo mount --bind "$EXISTING_LAB_LOCK_DIRECTORY" /var/lock/lagrange-lab
+test "$(stat -Lc '%d:%i' "$EXISTING_LAB_LOCK_DIRECTORY/machine.lock")" = \
+  "$(stat -Lc '%d:%i' /var/lock/lagrange-lab/machine.lock)"
+sudo setfacl -m u:lagrange-observer:rwx /var/lock/lagrange-lab
+sudo setfacl -m u:lagrange-observer:rw /var/lock/lagrange-lab/machine.lock
+sudo install -m 0644 "$COMMISSION/worker.json" "$conf/worker.json"
+sudo install -m 0644 "$COMMISSION/gitconfig" "$conf/gitconfig"
 ```
 
-Keep this workflow in the private control repository, not under this public
-repository's workflows. That keeps untrusted public pull-request code away from
-trusted home machines while still making every test command come from the
-checked-out Lagrange commit.
+Use a dedicated **lock directory** containing only the canonical machine lock
+and holder metadata. Check that the ordinary publication and benchmark owners
+use that same inode. If the machine currently mixes other files with its locks,
+commission a shared lock directory for all owners during maintenance before
+adding it. Never bind a personal home or a directory of worker credentials.
+Persist both mounts through the host's mount configuration and verify them
+after reboot. Set `worker.json` to the worker's authorized `name`, `roles` and
+the decimal strings `lockDev` and `lockIno` from `stat -Lc '%d %i'`. Confirm
+native CPU and SSD sensors are visible to the observer.
+
+Install the controller's dedicated worker **public** key using the host's
+root-owned sshd authorized-key directory for `lagrange-observer`. Its complete
+entry is constructed below. Use an existing system authorized-key directory
+named by the host's effective sshd configuration. Keep a single public key
+on one line in `$COMMISSION/worker-controller.pub`.
+
+```bash
+test "$(wc -l < "$COMMISSION/worker-controller.pub")" -eq 1
+{ printf '%s ' 'restrict,command="/usr/local/lib/lagrange-nightly/node /usr/local/lib/lagrange-nightly/runtime/scripts/lab/nightly-worker.js"'
+  cat "$COMMISSION/worker-controller.pub"
+} | sudo install -o root -g root -m 0644 /dev/stdin "$SSH_AUTHORIZED_DIRECTORY/lagrange-observer"
+sudo sshd -T -C "user=lagrange-observer,host=localhost,addr=$CONTROLLER_IP"
+```
+
+Restrict sshd authentication for this account to that authorized key, including
+SSH certificates, additional authorized-key providers and interactive logins.
+For physical verification, the current scenario requires five independent
+machines with dedicated guest Docker engines. On the controller, set
+`FORMATION_GUEST_IPS` to the space-separated approved guest addresses in
+`workers.json` and provide their verified keys.
+
+```bash
+sudo install -o root -g lagrange-observer -m 0440 "$PROVISIONED_SECRETS/formation-identity" "$conf/formation-identity"
+sudo install -o root -g root -m 0644 "$COMMISSION/guest-known_hosts" "$conf/guest-known_hosts"
+{
+  printf 'Match host %s user lagrange-formation\n' "${FORMATION_GUEST_IPS// /,}"
+  cat <<'GUEST'
+  IdentityFile /etc/lagrange-nightly/formation-identity
+  IdentitiesOnly yes
+  StrictHostKeyChecking yes
+  UserKnownHostsFile /etc/lagrange-nightly/guest-known_hosts
+  GlobalKnownHostsFile /dev/null
+  ForwardAgent no
+  PermitLocalCommand no
+  ProxyCommand none
+Match all
+GUEST
+} | sudo install -o root -g root -m 0644 /dev/stdin /etc/ssh/ssh_config.d/01-lagrange-nightly.conf
+for ip in $FORMATION_GUEST_IPS; do
+  sudo -u lagrange-observer ssh -G "lagrange-formation@$ip"
+done
+```
+
+Confirm the effective user, key file, forwarding and host-key rules for every
+guest. Allow the canonical harness's local socket forwarding only to its
+dedicated guest engines. Guest Docker access grants control of the guest.
+Keep physical hosts, personal mounts, management endpoints and credentials
+outside that boundary.
+
+On each **physical** worker install the fixed, no-argument foreground launcher
+below. The host needs KVM, QEMU, a dedicated private bridge, a unique MAC/IP
+and a guest image with the commissioned SSH host key, Docker engine and offline
+base images. Verify that only the trusted controller's formation public key
+authorizes guest access and that Docker will not restore previous workloads on
+boot. The lab's other VMs and Docker engines must use different disks, network
+identities and credentials. Select the RAM and vCPU limits to fit the machine.
+
+```bash
+base_disk=/var/lib/lagrange-nightly/physical-base.qcow2
+test ! -e "$base_disk"
+qemu-img info --output=json --backing-chain "$COMMISSION/physical-base.qcow2" |
+  jq -e 'length == 1 and .[0].format == "qcow2" and (.[0]["format-specific"].data["data-file"] == null)'
+sudo install -o root -g lagrange-observer -m 0440 "$COMMISSION/physical-base.qcow2" "$base_disk"
+sudo usermod -aG kvm lagrange-observer
+sudo ip tuntap add dev lagrange-nl0 mode tap user lagrange-observer
+sudo ip link set dev lagrange-nl0 master "$NIGHTLY_PRIVATE_BRIDGE"
+sudo ip link set dev lagrange-nl0 up
+[[ "$GUEST_MAC" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]]
+{
+  printf '#!/bin/sh\nset -eu\numask 077\n'
+  printf '%s\n' 'test "$#" -eq 0 && test ! -e guest.qcow2 || exit 1'
+  printf '%s\n' "/usr/bin/qemu-img create -f qcow2 -F qcow2 -b $base_disk guest.qcow2"
+  printf '%s\n' "exec /usr/bin/qemu-system-x86_64 -accel kvm -cpu host -smp 2 -m 4096 -display none -monitor none -serial none -drive file=guest.qcow2,if=virtio,format=qcow2,cache=directsync -netdev tap,id=lab,ifname=lagrange-nl0,script=no,downscript=no -device virtio-net-pci,netdev=lab,mac=$GUEST_MAC -add-fd fd=9,set=1,opaque=nightly-machine-lock"
+} | sudo install -o root -g root -m 0755 /dev/stdin "$conf/physical-guest"
+```
+
+Apply the commissioned private bridge's packet filter before bringing up any
+guest. Permit established replies to the controller and formation traffic among
+the exact guest addresses. Deny new connections to other lab systems, host
+management services, cloud metadata and the internet. Install a firewall
+file scoped solely to this dedicated TAP/bridge through the existing network
+owner, with the host's confirmed interface names and addresses.
+
+```bash
+sudo nft --check --file "$COMMISSION/nightly-guest.nft"
+sudo nft --file "$COMMISSION/nightly-guest.nft"
+```
+
+Persist the TAP and its network restrictions using the host's network owner.
+A newly authenticated worker session picks up KVM group membership. The VM
+inherits the physical lock. Before the controller receives a lease, the worker
+must observe QEMU holding the lock and the new overlay open for writing. Commission abrupt
+controller disconnection and guest exit on the actual host, then verify the
+lock can be reacquired and the recorded VM process is gone. Each lease starts
+the fixed launcher in a new private directory under the worker's state root.
+The immutable base supplies the initial guest bytes. Guest writes go to that
+lease's `guest.qcow2` with direct synchronous caching. The supervisor removes
+the directory after it confirms guest exit. If the supervisor dies first,
+the next lease gets a fresh directory. Inspect abandoned `guest-disk-*`
+directories under the same machine lock, retain any required diagnostics and
+remove only the inspected directory after confirming its guest has exited.
+Commission two successive leases by writing a marker in the first guest and
+checking its absence in the second. A process rolling restart qualifies only
+its observed scenario.
+[QEMU invocation and disk cache semantics](https://www.qemu.org/docs/master/system/invocation.html)
+
+**4. Commission the public source-object mirror once.** The observer fetches
+the frozen SHA anonymously from canonical GitHub into one local bare repository.
+Its decoder uses only Git objects. The frozen source workspaces have their own
+index and configuration. A missing object or failed fetch leaves the source
+obligation open. Source changes require one local review decision on the
+controller. Workers pull the exact objects through the same read-only export
+each night. Candidate dependencies are supplied by the independently installed
+worker runtime after checking the frozen lockfile.
+
+On the controller, prepare a bare repository owned by the observer and a
+read-only object view. The mirror contains public source objects. Only the
+object directory is exposed to authorized workers. Reserve the private bare
+repo's configuration and refs for the observer.
+
+```bash
+mirror=/var/lib/lagrange-nightly-mirror/repo.git
+view=/var/lib/lagrange-nightly/source.git/objects
+sudo install -d -o lagrange-observer -g lagrange-nightly-readers -m 0750 /var/lib/lagrange-nightly-mirror
+sudo -u lagrange-observer -g lagrange-nightly-readers env -i PATH=/usr/bin:/bin HOME=/nonexistent \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  sh -c 'umask 0027 && exec git init --template= --bare "$1"' sh "$mirror"
+sudo chmod 0750 "$mirror"
+sudo mount --bind "$mirror/objects" "$view"
+sudo mount -o remount,bind,ro "$view"
+```
+
+Set `COMMISSIONED_WORKER_IPS` to the approved private addresses. Using the
+controller's authorized NFS service, export only the object directory to each
+named host. Pin the export to the verified controller on the private lab
+network. If using an existing managed file server, use its equivalent
+read-only, host-restricted mount of the same directory. Check availability
+before installing the timer.
+
+```bash
+export_options="ro,sync,all_squash,anonuid=$(id -u lagrange-observer),anongid=$(getent group lagrange-nightly-readers | cut -d: -f3),no_subtree_check"
+for ip in $COMMISSIONED_WORKER_IPS; do
+  sudo exportfs -i -o "$export_options" "$ip:$mirror/objects"
+done
+# On each commissioned worker. OBJECT_EXPORT is the verified NFS export of objects.
+sudo mount -t nfs -o ro,nosuid,nodev,noexec "$OBJECT_EXPORT" /var/lib/lagrange-nightly/source.git/objects
+findmnt --target /var/lib/lagrange-nightly/source.git/objects --output TARGET,SOURCE,OPTIONS
+```
+
+Persist the verified object export and mounts in the host's mount
+configuration before overnight commissioning. Keep the facade directory
+root-owned and inaccessible to candidate jails except for the read-only public
+objects explicitly mounted for Git. Seed a new mirror once with the approved
+source history in the authorized commissioning window. Use `WINDOW_SECONDS`
+for the remaining admitted time before 06:00. Git can resume a later fetch from
+objects already present. Subsequent admissions fetch incrementally.
+
+```bash
+sudo -u lagrange-observer -g lagrange-nightly-readers env -i PATH=/usr/bin:/bin HOME=/nonexistent \
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+  timeout "$WINDOW_SECONDS" git -C "$mirror" -c core.hooksPath=/dev/null \
+  -c http.followRedirects=false -c credential.helper= -c fetch.fsckObjects=true fetch \
+  --no-tags --no-auto-maintenance --refmap= -- https://github.com/psvensson/lagrange.git \
+  "+$REVIEWED_SHA:refs/lagrange-nightly/frozen"
+```
+
+After reviewing that exact canonical main SHA, atomically install its local
+approval on the controller. An unavailable or uncommissioned capability stays
+outstanding. Journal and dated evidence preserve refused or interrupted work.
+
+```bash
+approval_tmp=$(sudo mktemp "$conf/.reviewed-main-sha.XXXXXXXX")
+printf '%s\n' "$REVIEWED_SHA" | sudo tee "$approval_tmp" >/dev/null
+sudo chmod 0644 "$approval_tmp"
+sudo mv -T "$approval_tmp" "$conf/reviewed-main-sha"
+```
+
+**5. Commission once in the overnight window.** With the product owner's lab
+work complete and the current timer disabled, start the admission service during
+00:00–06:00 Stockholm. Inspect each dated service. Verify the exact SHA on
+GitHub, download the linked asset and confirm its hash, read the canonical
+corpus receipt, and check worker locks, holder records, private evidence and
+guest residual resources. Demonstrate a busy host, interrupted child,
+malformed report, lost delivery acknowledgement and advancing main alongside
+a successful run. Retain each first failure and its cause. Replaying a
+delivery uses the frozen date and never dispatches more tests. Delivery services
+retry a failed attempt after 45 seconds, up to three starts in an hour. On a
+controller crash, inspect the frozen date and its partials after restart. Once
+that date's admission window has closed, starting its dated observer settles the
+interrupted record and triggers delivery without admitting new work.
+
+```bash
+night=$(TZ=Europe/Stockholm date +%F)
+sudo systemctl start lagrange-nightly-admission.service
+journalctl -u lagrange-nightly-admission.service -u lagrange-nightly-dispatch.service \
+  -u "lagrange-nightly-observe@$night.service" -u "lagrange-nightly-proof@$night.service" \
+  -u "lagrange-nightly-evidence@$night.service" -u "lagrange-nightly-report@terminal-$night.service"
+# After correcting the recorded delivery error, retry failed services for that date.
+for unit in "lagrange-nightly-proof@$night.service" "lagrange-nightly-evidence@$night.service" \
+  "lagrange-nightly-report@terminal-$night.service"; do
+  if systemctl is-failed --quiet "$unit"; then
+    sudo systemctl reset-failed "$unit"
+    sudo systemctl start "$unit"
+  fi
+done
+```
+
+The linked evidence lists phase durations, static and model obligations, the
+twenty slowest observed corpus files, and every observed failed file, including
+failed attempts on a retry. The private observer spool retains raw reports and
+per-host observations. Public file identifiers are SHA-256 hashes of repository
+paths at the frozen SHA. To find the test for an identifier, run this in the
+reviewed repository with `REVIEWED_SHA` set to the SHA shown in the status.
+
+```bash
+git ls-tree -rz --name-only "$REVIEWED_SHA" -- test | node --input-type=module -e '
+  import {createHash} from "node:crypto";
+  import {readFileSync} from "node:fs";
+  for (const file of readFileSync(0, "utf8").split("\0").filter(Boolean)) {
+    console.log(createHash("sha256").update(file).digest("hex"), JSON.stringify(file));
+  }'
+```
+
+Only after the independent commissioning review, Agent A's publication and
+cutover approval, use `sudo systemctl enable --now lagrange-nightly-admission.timer`.
+Coordinate removal of the daytime remainder dispatch and the recurring GCP
+schedule at that point. On-demand cloud qualification retains its explicit
+spending authority. Measure the first twenty ordinary publication attempts
+after activation, including refusals and retries.
 
 ## Existing test entry points
 
@@ -803,7 +1108,7 @@ placement rules when a scenario needs a controlled fast/slow storage mix.
 Keep the boundaries explicit:
 
 1. Inventory and SSH connectivity are owned by the home-lab adapter.
-2. Native OS execution is owned by the self-hosted runner on that machine.
+2. Native OS execution is owned by the admitted local runner on that machine.
 3. Distributed scenario and matrix semantics remain owned by
    `test/distributed/run.js` and the canonical scenario registry.
 4. Local Docker, lab Docker, and GCP are execution substrates for that same

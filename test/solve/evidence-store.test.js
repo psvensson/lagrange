@@ -7,6 +7,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -16,6 +17,14 @@ import {
   deleteSharedEvidenceAsset, sha256Of, uploadAndVerify,
 } from '../../scripts/solve/evidence-store.js';
 
+import {nightlyCheckRoster} from '../../scripts/checks/nightly-static-models.js';
+import {closeNightlyObservation} from '../../scripts/nightly-lab-observation.js';
+import {freezeNightlyAdmission} from '../../scripts/nightly-lab-admission.js';
+import {nightlyAssetUrl, nightlyPublicEvidence, publishNightlyEvidence} from '../../scripts/solve/nightly-evidence.js';
+import {
+  deliverPendingAdmission, reportNightlyAdmission,
+} from '../../scripts/solve/nightly-admission-status.js';
+
 function scratchFile(name, content) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evidence-store-'));
   const file = path.join(dir, name);
@@ -23,11 +32,12 @@ function scratchFile(name, content) {
   return file;
 }
 
-function fakeGh({corrupt = false, listed = true} = {}) {
+function fakeGh({corrupt = false, listed = true, baseUrl = 'https://example.test/'} = {}) {
   const calls = [];
   const uploaded = new Map();
   return {
     calls,
+    asset: (name) => JSON.parse(uploaded.get(name)),
     run: (args) => {
       calls.push(args.join(' '));
       const [verb, action] = args;
@@ -47,7 +57,7 @@ function fakeGh({corrupt = false, listed = true} = {}) {
       if (verb === 'release' && action === 'view') {
         return JSON.stringify({assets: listed ?
           [...uploaded.keys()].map((name) =>
-            ({name, url: `https://example.test/${name}`})) : []});
+            ({name, url: baseUrl + name})) : []});
       }
       if (verb === 'release' && action === 'delete-asset') {
         uploaded.delete(args[3]);
@@ -144,4 +154,272 @@ test('a deletion removes only the asset the operator named', () => {
   assert.deepEqual(allowed.calls, [
     `release delete-asset ${EVIDENCE_RELEASE_TAG} quest-a--one.tar.gz --yes`,
   ]);
+});
+
+// These transport witnesses begin at the validated-admission boundary. The
+// installed reader and its filesystem security checks belong to the controller.
+function admittedSource() {
+  const sha = 'a'.repeat(40);
+  return {sha, date: '2026-12-04', credential: () => 'isolated-test-token'};
+}
+
+test('lost commit-status response reconciles the exact protected admission on retry', async (t) => {
+  const admission = admittedSource();
+  let published = [];
+  let posts = 0;
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET') {
+      res.end(JSON.stringify({sha: admission.sha, statuses: published,
+        total_count: published.length}));
+      return;
+    }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    posts++;
+    published = [{...JSON.parse(body), target_url: null}];
+    res.destroy(); // GitHub accepted the POST before the connection broke.
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections(); server.close();
+  });
+  const request = (url, options) => {
+    const expected = options.method === 'GET' ?
+      `commits/${admission.sha}/status?per_page=100&page=1` : `statuses/${admission.sha}`;
+    assert.equal(url, `https://api.github.com/repos/psvensson/lagrange/${expected}`);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.authorization, 'Bearer isolated-test-token');
+    return fetch(`http://127.0.0.1:${server.address().port}/`, options);
+  };
+  await assert.rejects(deliverPendingAdmission({...admission, request}), /POST transport unavailable/u);
+  assert.equal(await deliverPendingAdmission({...admission, request}), 'already delivered');
+  assert.equal(posts, 1);
+  assert.deepEqual(published, [{context: 'nightly/lab', state: 'pending',
+    description: '2026-12-04 Source admitted', target_url: null}]);
+  published[0].state = 'error';
+  await assert.rejects(deliverPendingAdmission({...admission, request}), /different observation/u);
+  assert.equal(posts, 1, 'a retried admission must preserve an existing terminal result');
+});
+
+test('nightly status rejects malformed source and incomplete or wrong-SHA status history',
+  async () => {
+    const admission = admittedSource();
+    let posts = 0;
+    const cases = [
+      {sha: admission.sha, statuses: [], total_count: 7},
+      {sha: admission.sha, statuses: [{context: 'nightly/lab'}], total_count: 0},
+      {sha: 'b'.repeat(40), statuses: [], total_count: 0},
+    ];
+    for (const result of cases) {
+      const request = async (_url, options) => {
+        if (options.method === 'POST') posts++;
+        return {status: 200, json: async () => result};
+      };
+      await assert.rejects(deliverPendingAdmission({...admission, request}),
+        /GitHub combined status response/u);
+    }
+    assert.equal(posts, 0);
+    // The installed loader must reject an untrusted source identifier before
+    // any credential read, including on a host without POSIX account APIs.
+    await assert.rejects(reportNightlyAdmission({date: '../forged-verdict', credential: () => {
+      assert.fail('read credential for invalid admission');
+    }}), /nightly-admission-invalid-date/u);
+  });
+
+test('new admission delivery requires GitHub to confirm the same exact status', async () => {
+  const admission = admittedSource();
+  let confirmed = true;
+  const request = async (url, options) => {
+    if (options.method === 'GET') {
+      return {status: 200, json: async () => ({
+        sha: admission.sha, statuses: [], total_count: 0,
+      })};
+    }
+    return {status: 201, json: async () => ({...JSON.parse(options.body), target_url: null,
+      url: confirmed ? url : 'https://example.invalid/another-commit'})};
+  };
+  assert.equal(await deliverPendingAdmission({...admission, request}), 'delivered');
+  confirmed = false;
+  await assert.rejects(deliverPendingAdmission({...admission, request}), /did not confirm/u);
+});
+
+
+test('credentials and transport error text stay outside service diagnostics', async () => {
+  const admission = admittedSource();
+  const marker = 'fixture-private-value';
+  for (const suffix of ['\u0000', '\u007f', '\u00ff', '\nX-Test: value']) {
+    await assert.rejects(deliverPendingAdmission({...admission,
+      credential: () => marker + suffix, request: () => assert.fail('sent malformed token')}),
+    {message: 'invalid status credential'});
+  }
+  await assert.rejects(deliverPendingAdmission({...admission, request: async () => {
+    throw new TypeError(marker);
+  }}), {message: 'nightly status GET transport unavailable'});
+  await assert.rejects(deliverPendingAdmission({...admission, request: async () => ({status: 200,
+    json: async () => {
+      throw new SyntaxError(marker);
+    },
+  })}), {message: 'nightly status GET response unreadable'});
+});
+
+test('trusted dated observations acquire verified evidence before exact-SHA terminal delivery', async (t) => {
+  if (process.platform !== 'linux') return t.skip('requires Linux protected file ownership');
+  const root = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'nightly-terminal-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const directory = path.join(root, 'admissions');
+  const observations = path.join(root, 'observations');
+  const custody = path.join(root, 'evidence');
+  for (const dir of [directory, observations, custody]) fs.mkdirSync(dir, {mode: 0o700});
+  const uid = process.getuid();
+  const sha = 'a'.repeat(40);
+  const approval = path.join(root, 'approved');
+  fs.writeFileSync(approval, sha, {mode: 0o600});
+  const common = {directory, observations, custody, ownerUid: uid, admissionUid: uid,
+    observerUid: uid, evidenceUid: uid};
+  const baseUrl = 'https://github.com/psvensson/lagrange/releases/download/solve-evidence/';
+  const gh = fakeGh({baseUrl});
+  const history = [];
+  let dropPost = true;
+  const resource = `https://api.github.com/repos/psvensson/lagrange/statuses/${sha}`;
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.method === 'GET') {
+      const statuses = history.slice(-1);
+      res.end(JSON.stringify({sha, statuses, total_count: statuses.length}));
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const status = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    history.push(status);
+    if (dropPost && status.state !== 'pending') {
+      dropPost = false;
+      res.destroy();
+      return;
+    }
+    res.writeHead(201);
+    res.end(JSON.stringify({...status, url: resource}));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const request = (url, options) => {
+    const expected = options.method === 'GET' ?
+      `https://api.github.com/repos/psvensson/lagrange/commits/${sha}/status?per_page=100&page=1` : resource;
+    assert.equal(url, expected);
+    return fetch(`http://127.0.0.1:${server.address().port}/`, options);
+  };
+  const publish = (date, mode = 'terminal') => reportNightlyAdmission({
+    ...common, date, mode, request, credential: () => 'fixture',
+  });
+  for (const [day, expected] of [['03', 'failure'], ['04', 'error'], ['05', 'success']]) {
+    const date = '2026-12-' + day;
+    const instant = date + 'T00:00:00.000Z';
+    const admission = freezeNightlyAdmission({directory, ownerUid: uid, approval, approvalUid: uid,
+      mainSha: () => sha, now: () => new Date(instant)});
+    await publish(date, 'pending');
+    assert.equal(history.at(-1).state, 'pending');
+    const phases = {};
+    for (const [phase, reason] of Object.entries({corpus: 'validated-corpus-proof',
+      static: 'validated-static-evidence', models: 'validated-model-evidence',
+      physical: 'validated-physical-evidence', cleanup: 'resources-released'})) {
+      phases[phase] = {outcome: 'complete', reason};
+    }
+    if (expected === 'failure') phases.corpus = {outcome: 'failure', reason: 'observed-test-failure'};
+    if (expected === 'error') phases.physical = {outcome: 'error', reason: 'worker-busy'};
+    const observed = closeNightlyObservation({directory: observations, admission, ownerUid: uid,
+      observedAt: instant, phases});
+    const privateDir = path.join(observations, 'runs', date);
+    fs.mkdirSync(privateDir, {recursive: true, mode: 0o700});
+    for (const phase of ['corpus', 'static', 'models', 'physical']) {
+      const row = {sha, verdict: phases[phase], cleanup: phases.cleanup, elapsedMs: 21};
+      if (['static', 'models'].includes(phase)) {
+        const scope = {phase, sha};
+        const roster = nightlyCheckRoster(scope);
+        row.progress = {...scope, planned: roster.length, outstanding: 0,
+          checks: roster.map((id) => ({id, ...phases[phase]}))};
+      }
+      fs.writeFileSync(path.join(privateDir, phase + '-phase.json'), JSON.stringify(row), {mode: 0o600});
+    }
+    if (expected === 'failure') {
+      const files = Array.from({length: 23}, (_, i) => `test/case-${i}.test.js`);
+      const runs = files.map((file, i) => ({checkout: {head: sha, root: '/private/host'},
+        planned: [file], results: [{file, ok: i !== 0, attempts: [{ok: i !== 0, reasons: ['private detail']}]}],
+        elapsedMs: i + 1}));
+      fs.writeFileSync(path.join(privateDir, 'corpus-report.json'),
+        JSON.stringify({candidate: {sha}, planned: files, runs}), {mode: 0o600});
+    }
+    await assert.rejects(publish(date), {code: 'ENOENT'}, 'no verified evidence receipt');
+    let interruptUpload = true;
+    const run = (args) => {
+      const result = gh.run(args);
+      if (interruptUpload && args[1] === 'upload') {
+        interruptUpload = false;
+        throw new Error('injected evidence delivery interruption');
+      }
+      return result;
+    };
+    assert.throws(() => publishNightlyEvidence({...common, date, run}), /interruption/u);
+    assert.equal(fs.existsSync(path.join(custody, date + '.json')), false);
+    assert.equal(publishNightlyEvidence({...common, date, run}), nightlyAssetUrl(observed));
+    if (expected === 'failure') {
+      const asset = gh.asset(new URL(nightlyAssetUrl(observed)).pathname.split('/').at(-1));
+      assert.equal(asset.phaseDetails.static.elapsedMs, 21);
+      assert.equal(asset.phaseDetails.models.progress.checks.length, nightlyCheckRoster({phase: 'models', sha}).length);
+      assert.equal(asset.corpus.observedFiles, 23);
+      assert.equal(asset.corpus.slowest.length, 20);
+      assert.equal(asset.corpus.slowest[0].elapsedMs, 23);
+      assert.equal(asset.corpus.failures[0].fileSha256,
+        crypto.createHash('sha256').update('test/case-0.test.js').digest('hex'));
+      assert.doesNotMatch(JSON.stringify(asset), /private detail|private\/host|case-0\.test/u);
+    }
+    assert.equal(gh.calls.filter((call) => call.startsWith('release upload ') && call.includes(date)).length, 1);
+    if (dropPost) await assert.rejects(publish(date), /transport unavailable/u);
+    await publish(date);
+    assert.deepEqual(history.at(-1), {state: expected, context: 'nightly/lab',
+      description: history.at(-1).description, target_url: nightlyAssetUrl(observed)});
+    assert.equal(await publish(date, 'pending'), 'terminal status already delivered');
+    assert.equal(history.filter((entry) => entry.description.startsWith(date)).length, 2);
+  }
+  const date = '2026-12-06';
+  const instant = date + 'T00:00:00.000Z';
+  const admission = freezeNightlyAdmission({directory, ownerUid: uid, approval, approvalUid: uid,
+    mainSha: () => sha, now: () => new Date(instant)});
+  const prior = JSON.parse(fs.readFileSync(path.join(observations, '2026-12-05.json')));
+  const phases = {...prior.phases, corpus: {outcome: 'complete', reason: 'validated-corpus-execution'}};
+  closeNightlyObservation({directory: observations, admission, ownerUid: uid,
+    observedAt: instant, phases});
+  assert.equal(nightlyPublicEvidence(admission, observations, uid).corpus.problem, 'missing-corpus-report');
+  const raw = path.join(observations, 'runs', date);
+  fs.mkdirSync(raw, {mode: 0o700});
+  const staticPhase = path.join(raw, 'static-phase.json');
+  const stale = JSON.parse(fs.readFileSync(path.join(observations, 'runs', '2026-12-05', 'static-phase.json')));
+  stale.progress.checks[0].id = '/private/host';
+  fs.writeFileSync(staticPhase, JSON.stringify(stale), {mode: 0o600});
+  const malformed = nightlyPublicEvidence(admission, observations, uid);
+  assert.equal(malformed.phaseDetails.static.problem, 'invalid-phase-report');
+  assert.equal(malformed.phaseDetails.models.problem, 'missing-phase-report');
+  assert.doesNotMatch(JSON.stringify(malformed), /private\/host/u);
+  const file = 'test/claimed.test.js';
+  const report = {candidate: {sha}, planned: [file], runs: []};
+  const pathname = path.join(raw, 'corpus-report.json');
+  fs.writeFileSync(pathname, JSON.stringify(report), {mode: 0o600});
+  assert.equal(nightlyPublicEvidence(admission, observations, uid).corpus.problem, 'invalid-corpus-report');
+  report.runs.push({checkout: {head: sha}, planned: [file], elapsedMs: 1,
+    results: [{file, ok: true, attempts: []}]});
+  fs.writeFileSync(pathname, JSON.stringify(report));
+  publishNightlyEvidence({...common, date, run: gh.run});
+  await publish(date);
+  assert.equal(history.at(-1).state, 'error');
+  await assert.rejects(publish('2026-12-03'), /different observation/u);
+  const receipt = path.join(custody, '2026-12-05.json');
+  fs.chmodSync(receipt, 0o600);
+  const forged = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  forged.url = 'https://example.invalid/leak';
+  fs.writeFileSync(receipt, JSON.stringify(forged));
+  await assert.rejects(publish('2026-12-05'), /does not match/u);
+  assert.equal(history.length, 7);
 });

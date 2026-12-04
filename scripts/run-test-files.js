@@ -19,12 +19,10 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Parser} from 'tap-parser';
 
+import {extractTimeoutDeclarations} from './checks/test-timeout-declarations.js';
 import {
-  extractTimeoutDeclarations,
-} from './checks/test-timeout-declarations.js';
-import {
-  EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection, describeCheckout,
-  fileResultRecord,
+  EXECUTION_SECTIONS_ENV, SECTION_KIND, TAP_ASSERTIONS_FAILED, appendExecutionSection,
+  describeCheckout, fileResultRecord,
 } from './test-execution-report.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 
@@ -32,14 +30,9 @@ const DEFAULT_JOBS = 4;
 const DEFAULT_TIMEOUT_MS = 600000;
 const FAILURE_EXIT_CODE = 1;
 const SUCCESS_EXIT_CODE = 0;
-// Lane-scoped retry-failed-once policy (owner decision 2026-08-23, recorded
-// with the release-certificate policy): a CI lane may export
-// LAGRANGE_RETRY_FAILED_ONCE=1 so each failed file is rerun standalone
-// exactly once - a standalone pass classifies the failure as an intrinsic
-// intermittent (census-quest scope) and is REPORTED, never hidden; a
-// standalone failure is a regression and stays red. The cap keeps the
-// policy honest: a run with many failed files is breakage, not a flake
-// profile, and is never retried.
+// Release-certificate policy (2026-08-23): a lane enabling retry runs each
+// failed file once more standalone. A later pass remains an intermittent
+// finding. A second failure stays red. Broad failures exceed the retry cap.
 const RETRY_FAILED_ONCE_ENV = 'LAGRANGE_RETRY_FAILED_ONCE';
 const RETRY_FAILED_ONCE_ENABLED = '1';
 const RETRY_FAILED_ONCE_MAX_FILES = 5;
@@ -142,13 +135,13 @@ const PROCESS_EVENT = Object.freeze({
 });
 
 const FAILURE_REASON = Object.freeze({
-  ASSERTIONS_FAILED: 'TAP assertions failed',
   NO_ASSERTIONS: 'no assertions executed',
   NO_FILTER_MATCHES: 'no test files matched --filter',
   NO_STATUS: 'without a status',
   NO_TEST_FILES: 'no test files provided',
   OUTPUT_UNANALYSED: 'output line past the analysis bound: ',
   STREAM_INCOMPLETE: 'TAP stream did not complete',
+  INVALID_STREAM: 'TAP parser rejected the stream',
   TIMED_OUT: 'test process timed out',
 });
 
@@ -246,6 +239,7 @@ function parseOptions(argv) {
 // 600 MB file feeds it chunk by chunk instead of one string it cannot hold.
 function createTapAnalysis() {
   let assertions = 0;
+  let failedAssertion = false;
   let skips = 0;
   let todos = 0;
   let finalResults = null;
@@ -253,8 +247,11 @@ function createTapAnalysis() {
   const observeParser = (parser) => {
     parser.on(PARSER_EVENT.ASSERT, (result) => {
       assertions += 1;
-      if (result.skip || result.diag?.failedSkip) skips += 1;
-      if (result.todo || result.diag?.failedTodo) todos += 1;
+      const skipped = result.skip || result.diag?.failedSkip;
+      const todo = result.todo || result.diag?.failedTodo;
+      if (skipped) skips += 1;
+      if (todo) todos += 1;
+      if (result.ok === false && !skipped && !todo && !result.tapError) failedAssertion = true;
     });
     parser.on(PARSER_EVENT.CHILD, observeParser);
   };
@@ -268,17 +265,17 @@ function createTapAnalysis() {
   return {
     end: () => {
       parser.end();
-      return summarizeAnalysis({assertions, finalResults, skips, todos});
+      return summarizeAnalysis({assertions, failedAssertion, finalResults, skips, todos});
     },
     write: (chunk) => parser.write(chunk),
   };
 }
 
-function summarizeAnalysis({assertions, finalResults, skips, todos}) {
+function summarizeAnalysis({assertions, failedAssertion, finalResults, skips, todos}) {
   const reasonSet = new Set();
   if (!finalResults) reasonSet.add(FAILURE_REASON.STREAM_INCOMPLETE);
   if (finalResults && !finalResults.ok) {
-    reasonSet.add(FAILURE_REASON.ASSERTIONS_FAILED);
+    reasonSet.add(failedAssertion ? TAP_ASSERTIONS_FAILED : FAILURE_REASON.INVALID_STREAM);
   }
   if (assertions === 0) reasonSet.add(FAILURE_REASON.NO_ASSERTIONS);
   if (skips > 0) reasonSet.add(`${skips} skipped assertion(s)`);
@@ -313,16 +310,10 @@ function normalizeTestFile(cwd, file) {
 
 function prepareTestRun(file, options) {
   const cwd = options.cwd ?? process.cwd();
-  const resultsDirectory = path.resolve(
-    cwd,
-    options.resultsDirectory ?? TAP_RESULTS_DIRECTORY,
-  );
+  const resultsDirectory = path.resolve(cwd, options.resultsDirectory ?? TAP_RESULTS_DIRECTORY);
   const {absoluteFile, relativeFile} = normalizeTestFile(cwd, file);
   const outputFile = path.join(resultsDirectory, `${relativeFile}${TAP_RESULT_SUFFIX}`);
   const stderrFile = `${outputFile}${STDERR_RESULT_SUFFIX}`;
-  mkdirSync(path.dirname(outputFile), {recursive: true});
-  const stdoutFd = openSync(outputFile, 'w');
-  const stderrFd = openSync(stderrFile, 'w');
   // No test process inherits a git repository pointer: a push from a linked
   // worktree runs the gate with git's GIT_DIR exported, and a fixture that
   // commits, configures or resets would reach the pusher's repository
@@ -369,18 +360,16 @@ function prepareTestRun(file, options) {
       env.TAP_TIMEOUT = String(resolvedTimeoutSeconds);
     }
   }
-  return {
-    absoluteFile,
-    budgetMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    cwd,
-    env,
-    file,
-    outputFile,
-    relativeFile,
-    stderrFd,
-    stderrFile,
-    stdoutFd,
-  };
+  mkdirSync(path.dirname(outputFile), {recursive: true});
+  const stdoutFd = openSync(outputFile, 'w');
+  try {
+    const stderrFd = openSync(stderrFile, 'w');
+    return {absoluteFile, budgetMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      cwd, env, file, outputFile, relativeFile, stderrFd, stderrFile, stdoutFd};
+  } catch (error) {
+    closeSync(stdoutFd);
+    throw error;
+  }
 }
 
 const MILLISECONDS_PER_SECOND = 1000;
@@ -568,9 +557,23 @@ function displayPath(file) {
     relative : file;
 }
 
-function finalizeTestRun(run, processResult, elapsedMs) {
+function closeCapture(run) {
   closeSync(run.stdoutFd);
   closeSync(run.stderrFd);
+}
+
+function launchFile(run, launch, limits) {
+  try {
+    return launch(process.execPath, [...testNodeArgs(), run.absoluteFile], {
+      cwd: run.cwd, env: run.env, stdio: ['ignore', run.stdoutFd, run.stderrFd], ...limits});
+  } catch (error) {
+    closeCapture(run);
+    throw error;
+  }
+}
+
+function finalizeTestRun(run, processResult, elapsedMs) {
+  closeCapture(run);
   const parse = createTapAnalysis();
   let sawTopLevelTime = false;
   let firstFailedAssertion = null;
@@ -716,7 +719,7 @@ function printTestResult(result) {
   if (result.stderr) process.stderr.write(result.stderr);
 }
 
-function runTestFileSync(file, options = {}) {
+function runTestFileSync(file, {runProcess = spawnSync, ...options} = {}) {
   let run;
   try {
     run = prepareTestRun(file, options);
@@ -724,17 +727,8 @@ function runTestFileSync(file, options = {}) {
     return settleResult(preparationFailure(file, error), options);
   }
   const startedAt = Date.now();
-  const processResult = spawnSync(
-    process.execPath,
-    [...testNodeArgs(), run.absoluteFile],
-    {
-      cwd: run.cwd,
-      env: run.env,
-      stdio: ['ignore', run.stdoutFd, run.stderrFd],
-      timeout: run.budgetMs,
-      killSignal: PROCESS_KILL_SIGNAL,
-    },
-  );
+  const processResult = launchFile(run, runProcess, {
+    timeout: run.budgetMs, killSignal: PROCESS_KILL_SIGNAL});
   const result = finalizeTestRun(run, {
     error: processResult.error,
     signal: processResult.signal,
@@ -753,11 +747,7 @@ function runTestFile(file, options = {}) {
   }
   const startedAt = Date.now();
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [...testNodeArgs(), run.absoluteFile], {
-      cwd: run.cwd,
-      env: run.env,
-      stdio: ['ignore', run.stdoutFd, run.stderrFd],
-    });
+    const child = launchFile(run, spawn);
     let timedOut = false;
     let spawnError = null;
     const timeout = setTimeout(() => {
