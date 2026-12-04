@@ -484,9 +484,8 @@ function assignReplicaHandlerCreateMethods(ReplicaHandler) {
         work.progress = progress;
         await this.settlePendingReplicaRuntimeCleanup(replicaId, partitionId);
         requireReplicaCreateWork(this, work);
-        const {existed, record: identityRecord, observation: preObservedLifecycle} =
-          await priorExistence.observeReplicaIdentity(
-            this, replicaId, skipLifecycleStatusPersistence);
+        const {existed, record: identityRecord} = await priorExistence
+          .observeReplicaIdentity(this, replicaId, skipLifecycleStatusPersistence);
         requireReplicaCreateWork(this, work);
         // A refused or unreadable identity observation must not consume the
         // prior incarnation's retirement proof. Drop it only once this birth
@@ -501,7 +500,6 @@ function assignReplicaHandlerCreateMethods(ReplicaHandler) {
             createAdmissionEvidence,
             createAttemptToken,
             createPhysicalWorkerClaim: request.createPhysicalWorkerClaim,
-            preObservedLifecycle,
             isCreateCurrent,
             beginRuntimeRetirement: () => {
               work.retiring = true;

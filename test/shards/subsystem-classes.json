@@ -28,7 +28,7 @@
   "censusSize": 2948,
   "digest": "fnv1a32-a17a43c8",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-15629162",
+  "observationDigest": "fnv1a32-94715023",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -15002,10 +15002,7 @@
     },
     "test/node/formation-coordination-fast-path.test.js": {
       "files": [
-        "src/bootstrap/system-table-schemas-constants.js",
-        "src/control-plane/replica-dispatch-operation-execution.js",
-        "src/node/replica-handler-create-status-methods.js",
-        "src/rebalancer/rebalance-coordinator-reservation-adoption.js"
+        "src/control-plane/replica-dispatch-operation-execution.js"
       ]
     },
     "test/node/fresh-create-authority-unavailability-native.integration.test.js": {

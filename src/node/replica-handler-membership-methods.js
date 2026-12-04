@@ -55,7 +55,7 @@ import {turnChainValue} from '../raft/raft-rs-turn-answer.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const LOCAL_STR_ALREADY_VOTER = 'already_voter';
-const GROWTH_PROMOTE_COMMIT_SETTLE_WAIT_MS = 600;
+const GROWTH_PROMOTE_COMMIT_SETTLE_WAIT_MS = 100;
 const GROWTH_PROMOTE_MAX_CONF_CHANGE_STEPS = 2;
 const REPLICA_MEMBERSHIP_ERROR = Object.freeze({
   REQUIRED_FIELDS:

@@ -1,12 +1,7 @@
 import {mintServiceRowCreatedAt} from './service-row-incarnation.js';
-import {OperationType} from '../rebalancer/replica-status.js';
-import {CREATE_ADMISSION_STATE} from './replica-create-admission-state.js';
 
 const createAdmissionEvidence = new WeakSet();
 const INVALID_REPLICA_CREATE_ADMISSION_EVIDENCE = null;
-const ATTEMPT_TOKEN_COLUMN = 'create_admission_attempt_token';
-const ATTEMPT_SEQ_COLUMN = 'create_admission_attempt_seq';
-const PREVIOUS_ATTEMPT_TOKEN_COLUMN = 'create_admission_previous_attempt_token';
 const REPLICA_CREATE_INSTALL_AUTHORITY_FIELDS = Object.freeze([
   'operationId', 'operationType', 'entityType', 'entityId', 'partitionId',
   'replicaId', 'targetNodeId', 'admissionToken', 'attemptToken', 'attemptSeq',
@@ -71,114 +66,10 @@ function replicaCreateInstallAuthoritiesEqual(left, right) {
       left[field] === right[field]);
 }
 
-function nullableSafeInteger(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const normalized = Number(value);
-  return Number.isSafeInteger(normalized) ? normalized : null;
-}
-
-function normalizedString(value) {
-  return String(value ?? '').trim();
-}
-
-function normalizeCreateAdmissionRequest(request, nodeId) {
-  const src = request ?? {};
-  return {
-    operationId: normalizedString(src.operationId),
-    operationType: src.operationType ?? null,
-    entityType: src.entityType ?? null,
-    entityId: normalizedString(src.entityId),
-    partitionId: normalizedString(src.partitionId),
-    replicaId: normalizedString(src.replicaId),
-    targetNodeId: nodeId,
-    admissionToken: normalizedString(src.admissionToken),
-    attemptToken: normalizedString(src.attemptToken),
-    attemptSeq: nullableSafeInteger(src.attemptSeq),
-    workflowUpdatedAt: nullableSafeInteger(src.workflowUpdatedAt),
-  };
-}
-
-function isValidCreateAdmissionRequest(request) {
-  const isCreateOp = request.operationType === OperationType.ADD ||
-    request.operationType === OperationType.REPLACE;
-  const requiredFields = [
-    request.operationId, request.entityType, request.entityId,
-    request.partitionId, request.replicaId, request.targetNodeId,
-    request.admissionToken, request.attemptToken,
-  ];
-  return isCreateOp && requiredFields.every(Boolean) &&
-    Number.isSafeInteger(request.attemptSeq) && request.attemptSeq > 0 &&
-    Number.isSafeInteger(request.workflowUpdatedAt);
-}
-
-function prioritizeExpectedStates(currentState, states) {
-  if (!currentState || !states.includes(currentState) || states[0] === currentState) {
-    return states;
-  }
-  return [currentState, ...states.filter((state) => state !== currentState)];
-}
-
-function buildAppliedClaimEvidence(request, reserved, ownerIncarnation) {
-  return adoptReplicaCreateAdmissionGeneration({
-    operationId: request.operationId,
-    operationType: request.operationType,
-    entityType: request.entityType,
-    entityId: request.entityId,
-    partitionId: request.partitionId,
-    replicaId: request.replicaId,
-    targetNodeId: request.targetNodeId,
-    admissionState: CREATE_ADMISSION_STATE.ADMITTED,
-    admissionToken: request.admissionToken,
-    attemptToken: request.attemptToken,
-    previousAttemptToken: null,
-    attemptSeq: request.attemptSeq,
-    workflowUpdatedAt: request.workflowUpdatedAt,
-    ownerIncarnation,
-    replicaCreatedAt: reserved.replicaCreatedAt,
-    operationTerminal: false,
-  });
-}
-
-function buildAppliedAdvanceEvidence(evidence, nextState, data, ownerIncarnation) {
-  const attemptToken = Object.hasOwn(data, ATTEMPT_TOKEN_COLUMN) ?
-    data.create_admission_attempt_token :
-    evidence.attemptToken;
-  const previousAttemptToken = Object.hasOwn(data, PREVIOUS_ATTEMPT_TOKEN_COLUMN) ?
-    (data.create_admission_previous_attempt_token || null) :
-    (evidence.previousAttemptToken || null);
-  const attemptSeq = Object.hasOwn(data, ATTEMPT_SEQ_COLUMN) ?
-    data.create_admission_attempt_seq :
-    evidence.attemptSeq;
-  return adoptReplicaCreateAdmissionGeneration({
-    operationId: evidence.operationId,
-    operationType: evidence.operationType,
-    entityType: evidence.entityType,
-    entityId: evidence.entityId,
-    partitionId: evidence.partitionId,
-    replicaId: evidence.replicaId,
-    targetNodeId: evidence.targetNodeId,
-    admissionState: nextState,
-    admissionToken: evidence.admissionToken,
-    attemptToken,
-    previousAttemptToken,
-    attemptSeq,
-    workflowUpdatedAt: evidence.workflowUpdatedAt,
-    ownerIncarnation,
-    replicaCreatedAt: evidence.replicaCreatedAt,
-    operationTerminal: evidence.operationTerminal === true,
-  });
-}
-
 export {
   adoptReplicaCreateAdmissionGeneration,
-  buildAppliedAdvanceEvidence,
-  buildAppliedClaimEvidence,
   isReplicaCreateAdmissionEvidence,
   isReplicaCreateInstallAuthority,
-  isValidCreateAdmissionRequest,
-  normalizeCreateAdmissionRequest,
-  nullableSafeInteger,
-  prioritizeExpectedStates,
   replicaCreateInstallAuthority,
   replicaCreateInstallAuthoritiesEqual,
   reserveReplicaCreateAdmissionGeneration,

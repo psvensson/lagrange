@@ -104,7 +104,7 @@ function openedIdentityRestartRefusal(replicaId, row) {
 async function observeReplicaIdentityExisted(handler, replicaId) {
   if (typeof handler.replicaStateMachine
     ?.getControlPlaneSystemTableGateway !== REPLICA_HANDLER_TYPEOF.FUNCTION) {
-    return {existed: false, observation: null};
+    return false;
   }
   const observation = await observeAuthoritativeReplicaLifecycle(
     handler.replicaStateMachine, replicaId);
@@ -117,13 +117,13 @@ async function observeReplicaIdentityExisted(handler, replicaId) {
   }
   const row = observation.row;
   if (row?.node_id !== handler.nodeId) {
-    return {existed: false, observation};
+    return false;
   }
   if (row.status === ReplicaStatus.FAILED &&
       !NEVER_OPENED_FAILED_SOURCES.has(row.previous_state)) {
     throw openedIdentityRestartRefusal(replicaId, row);
   }
-  return {existed: OPENED_REPLICA_STATUSES.has(row.status), observation};
+  return OPENED_REPLICA_STATUSES.has(row.status);
 }
 
 /**
@@ -210,13 +210,9 @@ async function recordReplicaIdentity(handler, replicaId, partitionId,
  */
 async function observeReplicaIdentity(handler, replicaId,
   skipLifecycleStatusPersistence) {
-  const {existed, observation} = await observeReplicaIdentityExisted(
-    handler, replicaId);
-  return {
-    existed,
-    record: pendingReplicaIdentityRecord({existed, skipLifecycleStatusPersistence}),
-    observation,
-  };
+  const existed = await observeReplicaIdentityExisted(handler, replicaId);
+  return {existed, record: pendingReplicaIdentityRecord({existed,
+    skipLifecycleStatusPersistence})};
 }
 
 export {

@@ -66,9 +66,9 @@ function heldMaterializationAuthority(cache, row, holdAt, hasWorker,
         args[0] === SYSTEM_TABLE_NAME.SERVICES &&
         args[2]?.[0] === row.replica_id) {
       readsAfterRelease += 1;
-      // The collapsed authoritative status read returns PENDING; the next read
-      // on the catch path is the classification read.
-      if (readsAfterRelease === 1) {
+      // The captured CREATING probe returns PENDING; the next read is its
+      // SYNCING sibling. Only the following classification read is unavailable.
+      if (readsAfterRelease === 2) {
         classificationFailures += 1;
         classificationFailureStack = new Error('controlled lifecycle read outage').stack;
         if (rejectClassificationRead) throw new Error('finite lifecycle classification rejection');
@@ -78,10 +78,10 @@ function heldMaterializationAuthority(cache, row, holdAt, hasWorker,
     if (armed && !held && holdAt === 'status-read' && hasWorker() &&
         args[0] === SYSTEM_TABLE_NAME.SERVICES) {
       statusReads += 1;
-      if (statusReads === 1) {
+      if (statusReads === 3) {
         const captured = await read(...args);
         assert.equal(captured.rows[0].status, ReplicaStatus.PENDING);
-        heldReadStack = new Error('controlled status read hold').stack;
+        heldReadStack = new Error('controlled CREATING probe hold').stack;
         held = true;
         entered.resolve();
         await gate.promise;
@@ -141,8 +141,8 @@ async function timeoutFixture(t, holdAt = 'materialization',
   const first = handler.handleCreateReplica(request);
   await authority.entered;
   if (holdAt === 'status-read') {
-    assert.match(authority.heldReadStack(), /observeReplicaIdentity/u,
-      'fault binds to the single authoritative pre-CREATING status observation');
+    assert.match(authority.heldReadStack(), /resumeCreatingReplicaCreateStatus/u,
+      'fault binds to the CREATING probe after the FAILED probe already completed');
   }
   assert.equal(classifySystemPartition({partitionId: row.partition_id}).priorityControlPlane,
     priority);

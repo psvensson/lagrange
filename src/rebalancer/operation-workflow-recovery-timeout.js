@@ -345,7 +345,7 @@ class OperationWorkflowRecoveryTimeout extends OperationWorkflowRecoveryStatusRe
       return;
     }
     this.lastReservationReconcileAtMs = nowMs;
-    await this.reconcileReservations({periodic: true}).catch((error) => {
+    await this.reconcileReservations().catch((error) => {
       this.logger.warn(
         REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
         {error: error.message},

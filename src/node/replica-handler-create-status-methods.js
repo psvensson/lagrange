@@ -112,21 +112,9 @@ function isExactCreateRow(handler, row, {
 }
 
 async function resumePersistedCreateStatus(handler, options) {
-  const preObserved = options.preObservedLifecycle;
-  const observed = preObserved?.available === true ? preObserved :
-    await handler.replicaStateMachine?.observeAuthoritativeReplicaLifecycle?.(
-      options.replicaId);
-  const status = observed?.available === true ? observed.row?.status : null;
-  if (status === ReplicaStatus.FAILED) {
-    return handler.restartFailedReplicaCreateStatus(options, observed);
-  }
-  if (status === ReplicaStatus.CREATING) {
-    return handler.resumeCreatingReplicaCreateStatus(options, observed);
-  }
-  if (status === ReplicaStatus.SYNCING) {
-    return handler.resumeSyncingReplicaCreateStatus(options, observed);
-  }
-  return false;
+  if (await handler.restartFailedReplicaCreateStatus(options)) return true;
+  if (await handler.resumeCreatingReplicaCreateStatus(options)) return true;
+  return handler.resumeSyncingReplicaCreateStatus(options);
 }
 
 function shouldRethrowCreateStatusError(error) {
@@ -162,10 +150,9 @@ function buildRotatingReplayContext(partitionId, service, rotatingEvidence) {
 }
 
 async function observeCreateReplay(handler, replicaId, partitionId, status,
-  createAdmissionEvidence = null, preObservedLifecycle = null) {
-  const observation = preObservedLifecycle?.available === true ?
-    preObservedLifecycle :
-    await handler.replicaStateMachine.observeAuthoritativeReplicaLifecycle(replicaId);
+  createAdmissionEvidence = null) {
+  const observation = await handler.replicaStateMachine
+    .observeAuthoritativeReplicaLifecycle(replicaId);
   if (observation?.available !== true) return {available: false, row: null};
   const row = isExactCreateRow(handler, observation.row,
     {replicaId, partitionId, status, createAdmissionEvidence}) ? observation.row : null;
@@ -175,12 +162,15 @@ async function observeCreateReplay(handler, replicaId, partitionId, status,
 // The exact authoritative row of this create on this node in `status`,
 // installed as the tracked state; null when no matching row is observed.
 async function resolveCreateReplay(handler, replicaId, partitionId, status,
-  createAdmissionEvidence = null, preObservedLifecycle = null) {
+  createAdmissionEvidence = null) {
   const observation = await observeCreateReplay(
-    handler, replicaId, partitionId, status, createAdmissionEvidence, preObservedLifecycle);
+    handler, replicaId, partitionId, status, createAdmissionEvidence);
   if (!observation.row) return null;
   registerAuthoritativeCreateSnapshot(handler, replicaId, observation.row);
-  const trackedState = observeTrackedReplicaState(handler, replicaId).trackedState;
+  const trackedState = observeTrackedReplicaState(
+    handler,
+    replicaId,
+  ).trackedState;
   return trackedState?.state === status ? {service: observation.row} : null;
 }
 
@@ -323,16 +313,23 @@ function assignReplicaHandlerCreateStatusMethods(ReplicaHandler) {
       }
     }
 
-    async resumeCreatingReplicaCreateStatus(options = {}, preObservedLifecycle = null) {
+    async resumeCreatingReplicaCreateStatus(options = {}) {
       const {partitionId, replicaId} = options;
       if (!options.createAdmissionEvidence ||
           this.getTrackedService(replicaId)) return false;
-      const replay = await resolveCreateReplay(this, replicaId, partitionId,
-        ReplicaStatus.CREATING, options.createAdmissionEvidence || null,
-        preObservedLifecycle);
+      const replay = await resolveCreateReplay(
+        this,
+        replicaId,
+        partitionId,
+        ReplicaStatus.CREATING,
+        options.createAdmissionEvidence || null,
+      );
       if (!replay || options.isCreateCurrent?.() === false) return false;
       this.setLocalReplica(replicaId, {
-        replicaId, partitionId, status: ReplicaStatus.CREATING, service: null,
+        replicaId,
+        partitionId,
+        status: ReplicaStatus.CREATING,
+        service: null,
       });
       return true;
     }
@@ -340,14 +337,31 @@ function assignReplicaHandlerCreateStatusMethods(ReplicaHandler) {
     /**
      * A durable CREATE owner may re-dispatch after a typed retryable failure.
      * Admit that command through one narrow state-machine replay seam only
-     * after the failed runtime has disappeared from routing.
+     * after the failed runtime has disappeared from routing. This keeps the
+     * ordinary FAILED transition table terminal and leaves resource deletion
+     * with canonical REMOVE/startup cleanup.
+     * @param {Object} options
+     * @param {string} options.partitionId
+     * @param {string} options.replicaId
+     * @return {Promise<boolean>} Whether a FAILED create was restarted.
      * @private
      */
-    async restartFailedReplicaCreateStatus(options = {}, preObservedLifecycle) {
-      const {partitionId, replicaId, createAdmissionEvidence = null} = options;
-      const replay = await resolveCreateReplay(this, replicaId, partitionId,
-        ReplicaStatus.FAILED, createAdmissionEvidence, preObservedLifecycle);
-      if (!replay || options.isCreateCurrent?.() === false) return false;
+    async restartFailedReplicaCreateStatus(options = {}) {
+      const {
+        partitionId,
+        replicaId,
+        createAdmissionEvidence = null,
+      } = options;
+      const replay = await resolveCreateReplay(
+        this,
+        replicaId,
+        partitionId,
+        ReplicaStatus.FAILED,
+        createAdmissionEvidence,
+      );
+      if (!replay || options.isCreateCurrent?.() === false) {
+        return false;
+      }
       if (replay.service.cleanup_token != null) return false;
       const staleRuntime = this.getTrackedService(replicaId);
       options.beginRuntimeRetirement?.();
@@ -416,13 +430,21 @@ function assignReplicaHandlerCreateStatusMethods(ReplicaHandler) {
      * @return {Promise<boolean>} Whether the create resumes at SYNCING.
      * @private
      */
-    async resumeSyncingReplicaCreateStatus(options = {}, preObservedLifecycle = null) {
+    async resumeSyncingReplicaCreateStatus(options = {}) {
       const {partitionId, replicaId} = options;
-      if (this.getTrackedService(replicaId)) return false;
-      const replay = await resolveCreateReplay(this, replicaId, partitionId,
-        ReplicaStatus.SYNCING, options.createAdmissionEvidence || null,
-        preObservedLifecycle);
-      if (!replay || options.isCreateCurrent?.() === false) return false;
+      if (this.getTrackedService(replicaId)) {
+        return false;
+      }
+      const replay = await resolveCreateReplay(
+        this,
+        replicaId,
+        partitionId,
+        ReplicaStatus.SYNCING,
+        options.createAdmissionEvidence || null,
+      );
+      if (!replay || options.isCreateCurrent?.() === false) {
+        return false;
+      }
       this.setLocalReplica(replicaId, {
         replicaId,
         partitionId,

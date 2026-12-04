@@ -164,7 +164,7 @@ documentClass: generated
 - [rebalance-coordinator-recovery-budget-bindings.js](rebalance-coordinator-recovery-budget-bindings.js) - No leading comment; first export: applyRebalanceCoordinatorRecoveryBudgetBindingMethods. (importers: one)
 - [rebalance-coordinator-recovery-helper.js](rebalance-coordinator-recovery-helper.js) - No leading comment; first export: MAX_COORDINATOR_CURE_HANDOFFS_PER_PASS. (importers: few)
 - [rebalance-coordinator-replica-identity-methods.js](rebalance-coordinator-replica-identity-methods.js) - No leading comment; first export: applyRebalanceCoordinatorReplicaIdentityMethods. (importers: one)
-- [rebalance-coordinator-reservation-adoption.js](rebalance-coordinator-reservation-adoption.js) - No leading comment; first export: adoptAuthoritativeReservationForOperation. (importers: few)
+- [rebalance-coordinator-reservation-adoption.js](rebalance-coordinator-reservation-adoption.js) - No leading comment; first export: adoptAuthoritativeReservationForOperation. (importers: one)
 - [rebalance-coordinator-reservation-lifecycle-methods.js](rebalance-coordinator-reservation-lifecycle-methods.js) - Check whether an operation type increases storage on the target node. (importers: few)
 - [rebalance-coordinator-runtime-placement-slot-reservation.js](rebalance-coordinator-runtime-placement-slot-reservation.js) - Whether an in-flight operation consumes the runtime-service placement lane. (importers: one)
 - [rebalance-coordinator-shared.js](rebalance-coordinator-shared.js) - RebalanceCoordinator - Owns the complete rebalancing workflow. (importers: hub)
