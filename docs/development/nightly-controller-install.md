@@ -145,8 +145,7 @@ needs time to commission test workers or review evidence.
 lagrange_nightly() (
   set -euo pipefail
   umask 077
-  read -r -p 'Published, independently reviewed Lagrange runtime commit: ' release </dev/tty
-  [[ "$release" =~ ^[0-9a-f]{40}$ ]] || { printf 'A full commit SHA is required.\n' >&2; exit 1; }
+  release=eb7408b50749d70c01591417417aba5b275bc10e
   stage=$(mktemp -d)
   trap 'rm -rf -- "$stage"' EXIT
   clean_git=(/usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null
@@ -166,8 +165,8 @@ lagrange_nightly controller
 
 The checkout used by the command is temporary. Run the same block for each
 operation. The installation command uses Git, Bash, sudo and the configured OS
-trust store. Enter the Lagrange release reviewed for the native installation,
-which is separate from the canonical main SHA approved for a specific run.
+trust store. The pinned revision supplies the reviewed installer. During
+commissioning, enter the canonical main SHA approved for that night.
 
 ## Restart and verify the supervised transport
 
