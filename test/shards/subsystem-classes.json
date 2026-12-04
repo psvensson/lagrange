@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 364,
+    "bootstrap-membership": 365,
     "cdc-metadata": 81,
     "cli-tooling": 99,
     "control-plane": 247,
@@ -12,23 +12,23 @@
     "distributed-harness": 243,
     "examples-e2e": 9,
     "pgwire-compat": 28,
-    "placement-rebalance": 315,
+    "placement-rebalance": 316,
     "query-sql": 251,
     "release-packaging": 15,
-    "runtime-primitives": 24,
+    "runtime-primitives": 25,
     "services-runtime": 169,
     "solver-tooling": 7,
     "storage-partition": 282,
-    "storage-raft": 171,
+    "storage-raft": 172,
     "test-infrastructure": 185,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2944,
-  "digest": "fnv1a32-a2c744fb",
+  "censusSize": 2948,
+  "digest": "fnv1a32-a17a43c8",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d7e13978",
+  "observationDigest": "fnv1a32-15629162",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1358,6 +1358,7 @@
     "test/node/failure-detector.test.js": "bootstrap-membership",
     "test/node/failure-repair-intent-contract.test.js": "bootstrap-membership",
     "test/node/fault-recovery-behavior.property.test.js": "bootstrap-membership",
+    "test/node/formation-coordination-fast-path.test.js": "bootstrap-membership",
     "test/node/fresh-create-admission-authority-deferral.test.js": "bootstrap-membership",
     "test/node/fresh-create-authority-unavailability-native.integration.test.js": "bootstrap-membership",
     "test/node/fresh-create-claimed-cleanup-never-admitted.test.js": "bootstrap-membership",
@@ -2056,6 +2057,7 @@
     "test/raft/raft-rs-original-opening.test.js": "storage-raft",
     "test/raft/raft-rs-peer-delivery-transport-outcome.test.js": "storage-raft",
     "test/raft/raft-rs-quiet-ready-cost.test.js": "storage-raft",
+    "test/raft/raft-rs-tick-wheel-and-empty-ready-fast-path.test.js": "storage-raft",
     "test/raft/raft-rs-turn-answer.test.js": "storage-raft",
     "test/raft/replica-voter-readiness.test.js": "storage-raft",
     "test/raft/snapshot-application-content-payload-errors.test.js": "storage-raft",
@@ -2144,6 +2146,7 @@
     "test/rebalancer/in-flight-aware-drain-phase-replace-credit.test.js": "placement-rebalance",
     "test/rebalancer/interlock-skip-label-fidelity.test.js": "placement-rebalance",
     "test/rebalancer/late-dispatch-honored-stops-redrive.test.js": "placement-rebalance",
+    "test/rebalancer/leader-placement-cure-stability.test.js": "placement-rebalance",
     "test/rebalancer/ledger-quorum-spread-hold-cure-drain-admission.test.js": "placement-rebalance",
     "test/rebalancer/message-group-fresh-identity-two-replace.test.js": "placement-rebalance",
     "test/rebalancer/message-group-membership-branch-authorization.test.js": "placement-rebalance",
@@ -2880,6 +2883,7 @@
     "test/utils/correlation-id-presence.property.test.js": "runtime-primitives",
     "test/utils/correlation.test.js": "runtime-primitives",
     "test/utils/fast-json-clone.test.js": "runtime-primitives",
+    "test/utils/formation-hot-path-fast-paths.test.js": "runtime-primitives",
     "test/utils/phase-base.test.js": "runtime-primitives",
     "test/utils/phase-lifecycle-events.property.test.js": "runtime-primitives",
     "test/utils/phase-state-machine-transitions.property.test.js": "runtime-primitives",
@@ -14996,6 +15000,14 @@
         "test/test-helpers/lifecycle-state-store.js"
       ]
     },
+    "test/node/formation-coordination-fast-path.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/replica-dispatch-operation-execution.js",
+        "src/node/replica-handler-create-status-methods.js",
+        "src/rebalancer/rebalance-coordinator-reservation-adoption.js"
+      ]
+    },
     "test/node/fresh-create-authority-unavailability-native.integration.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -23910,6 +23922,17 @@
         "test/raft/raft-rs-backend/partition-node-cluster.js"
       ]
     },
+    "test/raft/raft-rs-tick-wheel-and-empty-ready-fast-path.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/raft/raft-rs-backend/partition-node-cluster.js"
+      ]
+    },
     "test/raft/snapshot-compaction-catchup-integration.test.js": {
       "files": [
         "src/partition/partition-mirror-effect-retention.js"
@@ -24888,6 +24911,16 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/rebalancer/failed-create-cleanup-token.js"
+      ]
+    },
+    "test/rebalancer/leader-placement-cure-stability.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/rebalancer/ledger-quorum-spread-hold-cure-drain-admission.test.js": {
@@ -34178,6 +34211,11 @@
     "test/transport/transport-semantic-outcome.test.js": {
       "files": [
         "src/rebalancer/replica-operation-constants.js"
+      ]
+    },
+    "test/utils/formation-hot-path-fast-paths.test.js": {
+      "files": [
+        "src/control-plane/control-plane-diagnostics-ledger.js"
       ]
     },
     "test/wasm-service/bound-creation-handler-embedding.integration.test.js": {
