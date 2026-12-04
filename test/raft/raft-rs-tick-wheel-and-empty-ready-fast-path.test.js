@@ -3,8 +3,10 @@ import {test} from 'node:test';
 
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
+  STAGGERED_SLOT_COUNT,
   countSharedTickMembers,
   countSharedTickWheels,
+  readSharedTickWheelMetrics,
   registerSharedTickCallback,
   unregisterSharedTickCallback,
 } from '../../src/raft/raft-rs-tick-wheel.js';
@@ -153,7 +155,7 @@ class FastPathScenario {
   }
 }
 
-test('shared tick wheel collapses intervals per timers substrate and tears down', () => {
+test('shared tick wheel collapses intervals, staggers slots, isolates throws, and cleans up unref errors', async () => {
   const timersA = createCountingTimers();
   const timersB = createCountingTimers();
   const hits = [];
@@ -166,8 +168,22 @@ test('shared tick wheel collapses intervals per timers substrate and tears down'
   assert.equal(countSharedTickWheels(timersA), 1);
   assert.equal(countSharedTickMembers(timersA, TICK_INTERVAL_MS), 2);
 
-  timersA.fireAll();
-  assert.deepEqual(hits, ['a1', 'a2']);
+  // One full 20ms cycle runs STAGGERED_SLOT_COUNT sub-ticks; a1 and a2 fire in distinct slots.
+  const subTickCounts = [];
+  for (let step = 0; step < STAGGERED_SLOT_COUNT; step += 1) {
+    const before = hits.length;
+    timersA.fireAll();
+    subTickCounts.push(hits.length - before);
+  }
+  assert.deepEqual([...hits].sort(), ['a1', 'a2']);
+  assert.ok(
+    subTickCounts.every((count) => count <= 1),
+    'two members on a 20ms wheel are staggered across distinct phase slots',
+  );
+  const metrics = readSharedTickWheelMetrics(timersA);
+  assert.equal(metrics.length, 1);
+  assert.equal(metrics[0].slotCount, STAGGERED_SLOT_COUNT);
+  assert.equal(metrics[0].dispatchCount, 2);
 
   unregisterSharedTickCallback(reg1);
   assert.equal(timersA.clearIntervalCalls, 0, 'wheel stays armed while member remains');
@@ -182,6 +198,7 @@ test('shared tick wheel collapses intervals per timers substrate and tears down'
   assert.equal(timersB.clearIntervalCalls, 1);
   assert.equal(countSharedTickWheels(timersB), 0);
 
+  // Frozen timers adapters remain fully supported.
   const frozenBacking = createCountingTimers();
   const frozenTimers = Object.freeze({
     setInterval: (fn, ms) => frozenBacking.setInterval(fn, ms),
@@ -191,10 +208,31 @@ test('shared tick wheel collapses intervals per timers substrate and tears down'
     frozenTimers, TICK_INTERVAL_MS, () => hits.push('frozen'),
   );
   assert.ok(frozenReg !== null, 'frozen timers adapters share wheels cleanly');
-  frozenBacking.fireAll();
+  for (let step = 0; step < STAGGERED_SLOT_COUNT; step += 1) {
+    frozenBacking.fireAll();
+  }
   assert.equal(hits[hits.length - 1], 'frozen');
   unregisterSharedTickCallback(frozenReg);
   assert.equal(frozenBacking.activeCount(), 0);
+
+  // If handle.unref() throws, the created interval handle is cleared before rethrowing.
+  let unrefCleared = 0;
+  const throwingUnrefTimers = {
+    setInterval: () => ({
+      unref() {
+        throw new Error('unref-boom');
+      },
+    }),
+    clearInterval: () => {
+      unrefCleared += 1;
+    },
+  };
+  assert.throws(
+    () => registerSharedTickCallback(throwingUnrefTimers, TICK_INTERVAL_MS, () => {}),
+    /unref-boom/,
+  );
+  assert.equal(unrefCleared, 1, 'clearInterval called when handle.unref() throws');
+  assert.equal(countSharedTickWheels(throwingUnrefTimers), 0);
 });
 
 test('clock controller reconcileFast skips status reads when armed & usable', () => {
@@ -251,7 +289,9 @@ test('clock controller reconcileFast skips status reads when armed & usable', ()
   controller.reconcileFast();
   assert.equal(statusReads, readsBeforeFast, 'reconcileFast makes zero settled status reads');
 
-  timers.fireAll();
+  for (let step = 0; step < STAGGERED_SLOT_COUNT; step += 1) {
+    timers.fireAll();
+  }
   assert.equal(ticks, 1);
 
   group.health = RECOVERY_REQUIRED;
@@ -332,6 +372,24 @@ test('quiet leader batches HEARTBEAT_RESPONSE with 1 drain and 0 status/conf_sta
       leaderEntries.get(CORE_OPERATION.CONF_STATE) ?? 0,
       0,
       'quiet leader HEARTBEAT_RESPONSE skips redundant conf_state read',
+    );
+
+    // After electionTick leader ticks (MsgCheckQuorum boundary), quiet
+    // HEARTBEAT_RESPONSE must force one fresh status observation so peer
+    // recentActive=false transitions are never masked.
+    for (let tick = 0; tick < 12; tick += 1) {
+      scenario.port(LEADER).tick();
+      scenario.clock.advance(0);
+      scenario.queue.length = 0;
+    }
+    scenario.leaderTicksOneHeartbeat();
+    scenario.deliver((item) => item.to === FOLLOWER_A);
+    const refreshedEntries = await scenario.measure(() => {
+      scenario.deliver((item) => item.to === LEADER);
+    });
+    assert.ok(
+      (refreshedEntries.get(CORE_OPERATION.STATUS) ?? 0) >= 1,
+      'status refreshes on HEARTBEAT_RESPONSE once electionTick leader ticks elapse',
     );
   } finally {
     scenario.dispose();

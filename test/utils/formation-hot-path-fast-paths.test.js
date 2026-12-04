@@ -124,6 +124,20 @@ test('ControlPlaneDiagnosticsLedger preserves distinct aggregation keys and cach
     ['k2', 'k3', 'k4'],
   );
   assert.equal(ledger.getLossAccounting().overwrittenEntries, 2);
+
+  // Explicit empty/null aggregationKey in caller input must stay aligned with resolved key counts.
+  const falsyKeyLedger = new ControlPlaneDiagnosticsLedger({
+    maxEntries: 2,
+    now: () => nowMs,
+  });
+  const f1 = falsyKeyLedger.append({boundary: 'read', cause: 'c', identity: 'x', aggregationKey: ''});
+  const f2 = falsyKeyLedger.append({boundary: 'read', cause: 'c', identity: 'x', aggregationKey: null});
+  assert.ok(f1.aggregationKey.length > 0 && f1.aggregationKey === f2.aggregationKey);
+  falsyKeyLedger.append({boundary: 'read', cause: 'c', identity: 'y'});
+  assert.deepEqual(
+    falsyKeyLedger.entries.map((item) => item.identity),
+    ['x', 'y'],
+  );
 });
 
 test('sqliteConnectionState.retainedRowMemo stays scoped to open connection lifetime and clears on close', () => {
@@ -171,4 +185,10 @@ test('cdc-delivery-outcome precomputed digest and bindings match full computatio
   const provisional = buildProvisionalCdcOutcome(events, 50, 'mg-1', precomputed);
   assert.equal(isProvisionalCdcOutcome(provisional, events, 'mg-1', precomputed), true);
   assert.equal(isProvisionalCdcOutcome(provisional, events, 'mg-1'), true);
+  assert.notEqual(
+    provisional.cdcProvisional,
+    precomputed.bindings,
+    'provisional outcome clones bindings instead of aliasing caller array',
+  );
+  assert.notEqual(provisional.cdcProvisional[0], precomputed.bindings[0]);
 });

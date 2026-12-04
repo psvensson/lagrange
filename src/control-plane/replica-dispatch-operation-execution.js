@@ -567,6 +567,7 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
     if (
       DISPATCH_PENDING_WORKFLOW_STEPS.has(row?.workflow_step) &&
       authoritativeRow.workflow_step === WORKFLOW_STEP.CREATING &&
+      authoritativeRow.target_node_id === row?.target_node_id &&
       this.hasAuthoritativeReplicaOperationRowChanged(row, authoritativeRow)
     ) {
       return true;

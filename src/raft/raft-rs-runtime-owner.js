@@ -52,9 +52,9 @@ import {
 import {groupCoreTiming, recoveryRetryWindowMsOf, tuningOf} from './raft-rs-runtime-tuning.js';
 import {
   UNSHAPED_STATUS, cachedShapedGroupStatus, isStorageBearingReady,
-  lightReadyChangesStatus, messageMayChangeLeaderProgress, readyChangesStatus,
-  readyOutboundMessages, reseedHoldStatus, shouldAnnounceOnDrain,
-  validateObservationIdentities,
+  lightReadyChangesStatus, messageMayChangeLeaderProgress,
+  noteLeaderTickSinceStatus, readyChangesStatus, readyOutboundMessages,
+  reseedHoldStatus, shouldAnnounceOnDrain, validateObservationIdentities,
 } from './raft-rs-status-observation.js';
 import {countedTick, observeCurrentAuthority} from './raft-rs-current-authority.js';
 import {PROPOSE_COMMAND, proposeUnderSubmittedTerm, withSubmittedTerm} from './raft-rs-proposal-term.js';
@@ -1478,13 +1478,12 @@ function readGroupStatus(group, expectedGeneration) {
 function settleStatusObservation(group, expectedGeneration, rawStatus = null) {
   const observed = readGroupObservation(group, expectedGeneration, rawStatus);
   if (!observed.ok) return observed;
-  const nextObservation = observed.value;
+  const nextObservation = (group.leaderTicksSinceStatusRead = 0, observed.value);
   if (group.statusObservation !== NO_STATUS_OBSERVATION &&
       isDeepStrictEqual(group.statusObservation, nextObservation)) {
     return {ok: true, value: group.statusObservation, changed: false};
   }
-  group.statusObservation = nextObservation;
-  return {ok: true, value: nextObservation, changed: true};
+  return {ok: true, value: (group.statusObservation = nextObservation), changed: true};
 }
 
 // readStatus answers from the owner's last settled immutable observation with
@@ -1710,14 +1709,14 @@ function gatedCommandRefusal(group, command, expectedGeneration) {
   if (!status.ok) {
     return status.result;
   }
-  return status.value.promotable === false ? null :
-    participationGateClosed();
+  return status.value.promotable === false ? null : participationGateClosed();
 }
 
 // While the opening's prior-existence fact is not durable (verifier N3) no
 // tick, proposal, campaign, transfer or probe enters the core.
-const COMMANDS_BEFORE_IDENTITY_RECORD = new Set([
-  RUNTIME_COMMAND.DRAIN_INBOUND]);
+const COMMANDS_BEFORE_IDENTITY_RECORD = new Set([RUNTIME_COMMAND.DRAIN_INBOUND]);
+
+const TICK_DRAIN_CONTEXT = Object.freeze({readyChanged: false, steppedLeaderProgress: false});
 
 function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) {
   if (command.type === PROPOSE_COMMAND) {
@@ -1728,8 +1727,9 @@ function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) 
     }
   }
   if (invoked.ok) {
-    return drainReady(group, expectedGeneration, 0, true, command.type === TICK_COMMAND ?
-      {readyChanged: false, steppedLeaderProgress: false} : null);
+    const isTick = command.type === TICK_COMMAND;
+    if (isTick) noteLeaderTickSinceStatus(group);
+    return drainReady(group, expectedGeneration, 0, true, isTick ? TICK_DRAIN_CONTEXT : null);
   }
   return settledTurn(PROPOSAL_COMMANDS.has(command.type) ?
     answerRefusedProposal(group, expectedGeneration, invoked.result) :

@@ -20,6 +20,7 @@
  */
 import {CONTROL_PLANE_MUTATION_OUTCOME} from
   '../control-plane/control-plane-system-table-gateway.js';
+import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {
   durableTransitionNotAppliedError,
   reportServiceRowPersisted,
@@ -33,6 +34,8 @@ import {clearLeaderOrRecordDebt} from
   './replica-state-machine-leader-clear.js';
 import {REPLICA_STATE_MACHINE_STATE as ReplicaState} from
   './replica-state-machine-constants.js';
+
+const RAFT_ROLE_COLUMN = 'raft_role';
 
 /**
  * Whether this write is the idempotent CREATING -> SYNCING edge.
@@ -95,9 +98,11 @@ async function resolveCreateSyncingEdge(stateMachine, replicaState,
     return null;
   }
   const version = durableRowVersion(row);
+  const durableRole = readStateField(row, RAFT_ROLE_COLUMN);
   replicaState.durableVersionColumn = version.column;
   replicaState.durableVersion = version.value;
   replicaState.stateEnteredAt = version.value;
+  replicaState.durableRaftRole = durableRole === STATE_ABSENT ? null : durableRole;
   stateMachine.clearServiceRowLocalOnly?.(serviceId);
   await clearLeaderOrRecordDebt(stateMachine, replicaState, previousState);
   reportServiceRowPersisted(stateMachine, replicaState);

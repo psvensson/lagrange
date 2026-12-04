@@ -61,28 +61,49 @@ function lightReadyChangesStatus(lightReady) {
     (lightReady.committedEntries?.length ?? 0) > 0;
 }
 
+function noteLeaderTickSinceStatus(group) {
+  if (ROLE[group.lastStatus?.raftState] === ROLE_LEADER) {
+    group.leaderTicksSinceStatusRead =
+      (group.leaderTicksSinceStatusRead ?? 0) + 1;
+  }
+}
+
+function hasFreshLeaderQuorumStatus(group) {
+  const electionTick = group.createdCoreTuning?.electionTick;
+  return Number.isSafeInteger(electionTick) &&
+    electionTick > 0 &&
+    (group.leaderTicksSinceStatusRead ?? 0) < electionTick;
+}
+
+function isCaughtUpActivePeer(peer, persistedLastIndex) {
+  return Boolean(
+    peer &&
+    peer.recentActive === true &&
+    peer.paused === false &&
+    peer.state !== SNAPSHOT_PROGRESS_STATE &&
+    BigInt(peer.matched) >= persistedLastIndex,
+  );
+}
+
 // A leader's handle_heartbeat_response only mutates matched/nextIdx/state when
 // the peer lags persistedLastIndex, holds a snapshot, or carries ReadIndex
 // context. When the peer is already active, unpaused, non-Snapshot and caught
 // up to persistedLastIndex, stepping an empty-context HEARTBEAT_RESPONSE cannot
-// change any field of JsStatusOut or ConfState.
+// change any field of JsStatusOut or ConfState — except after a MsgCheckQuorum
+// election-window tick resets followers' recent_active flags inside raft-rs,
+// so force one fresh status observation per electionTick window.
 function isQuietLeaderHeartbeatResponse(group, message) {
   if (message?.msgType !== RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE ||
       Boolean(message.context) ||
-      group.pendingSnapshotPeers.size > 0) {
+      group.pendingSnapshotPeers.size > 0 ||
+      !hasFreshLeaderQuorumStatus(group)) {
     return false;
   }
   const progress = group.lastStatus?.progress;
   if (!Array.isArray(progress)) return false;
   const sender = String(message.from);
   const peer = progress.find((item) => String(item?.id) === sender);
-  return Boolean(
-    peer &&
-    peer.recentActive === true &&
-    peer.paused === false &&
-    peer.state !== SNAPSHOT_PROGRESS_STATE &&
-    BigInt(peer.matched) >= group.persistedLastIndex,
-  );
+  return isCaughtUpActivePeer(peer, group.persistedLastIndex);
 }
 
 function messageMayChangeLeaderProgress(message, group = null) {
@@ -354,6 +375,7 @@ export {
   isStorageBearingReady,
   lightReadyChangesStatus,
   messageMayChangeLeaderProgress,
+  noteLeaderTickSinceStatus,
   readyChangesStatus,
   readyOutboundMessages,
   reseedHoldStatus,

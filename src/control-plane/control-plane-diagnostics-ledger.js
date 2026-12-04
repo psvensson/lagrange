@@ -263,12 +263,12 @@ function buildNormalizedDiagnosticEntry({
     sequence,
     recordedAtMs,
     recordedAt,
-    aggregationKey: key,
     count,
     firstOccurrenceAtMs,
     firstOccurrenceAt,
     lastMeaningfulProgress,
     ...entry,
+    aggregationKey: key,
   });
 }
 

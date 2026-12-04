@@ -256,7 +256,10 @@ function buildProvisionalCdcOutcome(
     deferRetry: true,
     ...(numberIsFinite(retryAfterMs) && retryAfterMs > 0 ? {retryAfterMs} : {}),
     ...(groupId === null ? {} : {groupId}),
-    cdcProvisional: resolveExpectedCdcBindings(events, precomputed),
+    cdcProvisional: copyArrayByIndex(
+      resolveExpectedCdcBindings(events, precomputed),
+      (binding) => ({...binding}),
+    ),
   };
 }
 

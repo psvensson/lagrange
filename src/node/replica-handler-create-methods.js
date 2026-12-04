@@ -130,6 +130,8 @@ async function settleCreateAdmissionProgressFailure(
   return true;
 }
 
+const DURABLE_RAFT_ROLE_FIELD = 'durableRaftRole';
+
 async function recordInitialReplicaIdentity(
   handler, replicaId, partitionId, identityRecord, isCreateCurrent,
   partitionService,
@@ -138,7 +140,14 @@ async function recordInitialReplicaIdentity(
     handler.replicaStateMachine?.resolveLiveReplicaRole?.(replicaId) ?? null;
   await priorExistence.recordReplicaIdentity(
     handler, replicaId, partitionId, identityRecord, isCreateCurrent, () => {
-      if (persistedRole && partitionService &&
+      const tracked = handler.replicaStateMachine?.getState?.(replicaId);
+      const confirmedRole = tracked &&
+          typeof tracked === REPLICA_HANDLER_TYPEOF.OBJECT &&
+          Object.hasOwn(tracked, DURABLE_RAFT_ROLE_FIELD) ?
+        tracked.durableRaftRole :
+        persistedRole;
+      if (persistedRole && confirmedRole === persistedRole &&
+          partitionService &&
           typeof partitionService === REPLICA_HANDLER_TYPEOF.OBJECT &&
           partitionService.role === persistedRole) {
         partitionService.persistedRole = persistedRole;
