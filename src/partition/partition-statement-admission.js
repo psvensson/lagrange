@@ -9,6 +9,7 @@
 // apply on writes, with R3 also checked post-statement inside a savepoint.
 import {extractLexedSqlMutationType, lexedMutationOperationType} from './partition-mirror-custody-codec.js';
 import {preparePartitionReadStatement} from './partition-read-statement-owner.js';
+import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {asciiLower, lexPartitionStatement} from './partition-statement-admission-lexer.js';
 import {
   hasDoUpdateClause,
@@ -75,6 +76,43 @@ const PROTECTED_FORMATION_SELECT_SQL =
 const RETURNING_ALL_SUFFIX = '\nRETURNING *';
 const WRITE_EXECUTION_META_SQL =
   'SELECT changes() AS changes, last_insert_rowid() AS lastInsertRowid';
+const LEXED_STATEMENT_MEMO_FACT = 'partition-statement-admission-lex';
+const LEXED_STATEMENT_MEMO_MAX_ENTRIES = 256;
+const LEXED_STATEMENT_MEMO_MAX_TEXT_LENGTH = 8192;
+
+function freezeLexedStatement(lexed) {
+  if (Array.isArray(lexed?.tokens)) {
+    for (let index = 0; index < lexed.tokens.length; index += 1) {
+      Object.freeze(lexed.tokens[index]);
+    }
+    Object.freeze(lexed.tokens);
+  }
+  return Object.freeze(lexed);
+}
+
+function lexResolvedPartitionStatement(statementText, database = null) {
+  const memo = database?.open === true &&
+      typeof statementText === 'string' &&
+      statementText.length <= LEXED_STATEMENT_MEMO_MAX_TEXT_LENGTH ?
+    sqliteConnectionState(database).retainedRowMemo(LEXED_STATEMENT_MEMO_FACT) :
+    null;
+  if (memo === null) {
+    return resolveNamePositions(lexPartitionStatement(statementText));
+  }
+  const existing = memo.get(statementText);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const lexed = freezeLexedStatement(
+    resolveNamePositions(lexPartitionStatement(statementText)),
+  );
+  if (memo.size >= LEXED_STATEMENT_MEMO_MAX_ENTRIES) {
+    const oldest = memo.keys().next().value;
+    if (oldest !== undefined) memo.delete(oldest);
+  }
+  memo.set(statementText, lexed);
+  return lexed;
+}
 
 function mentionsProtectedFormationKey(lexed, params) {
   const tokenMatches = Array.isArray(lexed?.tokens) &&
@@ -135,7 +173,7 @@ function extractMainSchemaTargetName(tokens, at) {
 
 function extractLexedDmlTargetTableName(sql) {
   if (typeof sql !== 'string' || sql.length === 0) return null;
-  const lexed = resolveNamePositions(lexPartitionStatement(sql));
+  const lexed = lexResolvedPartitionStatement(sql);
   const verb = dmlVerbIndex(lexed);
   return verb < 0 ?
     null :
@@ -187,7 +225,7 @@ function withStatementKind(lexed) {
  *   Kind or refusal.
  */
 function classifyPartitionStatementHead(sql) {
-  const lexed = lexPartitionStatement(sql);
+  const lexed = lexResolvedPartitionStatement(sql);
   const kind = headKind(lexed, PATH.SESSIONLESS);
   if (kind === null) {
     return Object.freeze({
@@ -517,7 +555,7 @@ function prepareByKind(db, sql, kind) {
 function admitPartitionStatement(
   service, sql, params = [], path = PATH.SESSIONLESS, options = {},
 ) {
-  const lexed = resolveNamePositions(lexPartitionStatement(sql));
+  const lexed = lexResolvedPartitionStatement(sql, service?.db);
   const kind = headKind(lexed, path);
   if (kind === null) {
     return refusal(LAYER.STATEMENT_KIND);

@@ -41,6 +41,9 @@ class SqliteConnectionState {
   #schemaFacts = new Map();
   // fact -> {appChanges, dv, sv, value}
   #appStampedFacts = new Map();
+  // fact -> Map<rowKey, {raw, derived}>: pure per-row derivation memo verified
+  // against live SQLite column values on every read; cleared on close.
+  #rowMemos = new Map();
   #nonApplicationChanges = 0;
 
   /**
@@ -253,6 +256,24 @@ class SqliteConnectionState {
     return value;
   }
 
+  /**
+   * Per-connection map for pure row-to-value derivation memos verified against
+   * live SQLite row columns on each read; released when the connection closes.
+   * @param {string} fact - Memo namespace owned by caller.
+   * @return {Map|null} The memo map while open, or null when closed.
+   */
+  retainedRowMemo(fact) {
+    if (!this.#observeConnection()) {
+      return null;
+    }
+    let memo = this.#rowMemos.get(fact);
+    if (memo === undefined) {
+      memo = new Map();
+      this.#rowMemos.set(fact, memo);
+    }
+    return memo;
+  }
+
   // Whether the connection is open. A closed connection releases everything
   // it held; a connection outside any transaction ends the forgetting of the
   // transactions it has left (committed or rolled back, the next derivation
@@ -266,6 +287,7 @@ class SqliteConnectionState {
       this.#forgottenInTransaction.clear();
       this.#schemaFacts.clear();
       this.#appStampedFacts.clear();
+      this.#rowMemos.clear();
       this.#nonApplicationChanges = 0;
       return false;
     }

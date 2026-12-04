@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T12:55:28.987Z",
-  "rawViolationCount": 349,
+  "generatedAt": "2026-12-04T07:36:49.376Z",
+  "rawViolationCount": 348,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-diagnostic-loss-accounting.js",
@@ -895,15 +895,6 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
-      "filePath": "src/control-plane/publication-recovery-evidence-builders.js",
-      "line": 55,
-      "column": 4,
-      "functionName": "readOwnDataDescriptors",
-      "kind": "catch_returns_default",
-      "reason": "catch that returns a default; surface a typed refusal instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
       "filePath": "src/control-plane/readiness-planning-formation-source.js",
       "line": 26,
       "column": 4,
@@ -1202,7 +1193,7 @@
     },
     {
       "filePath": "src/message-group/message-group-cdc-committed-acceptance.js",
-      "line": 57,
+      "line": 58,
       "column": 4,
       "functionName": "parentWaitIsLive",
       "kind": "catch_returns_default",
@@ -1607,7 +1598,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 105,
+      "line": 121,
       "column": 6,
       "functionName": "resolveCurrentTermSafe",
       "kind": "catch_returns_default",
@@ -1940,7 +1931,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 216,
+      "line": 218,
       "column": 4,
       "functionName": "readOpeningRecord",
       "kind": "catch_returns_default",
@@ -1949,7 +1940,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 461,
+      "line": 463,
       "column": 4,
       "functionName": "persistInitialBootstrapState",
       "kind": "catch_returns_default",
@@ -1958,7 +1949,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1111,
+      "line": 1113,
       "column": 4,
       "functionName": "resolveEntryConfStateOrFailure",
       "kind": "catch_returns_default",
@@ -1967,7 +1958,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1280,
+      "line": 1284,
       "column": 4,
       "functionName": "processReadyCycle",
       "kind": "catch_returns_default",
@@ -1976,7 +1967,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 1349,
+      "line": 1353,
       "column": 4,
       "functionName": "semanticLeaderIdentity",
       "kind": "catch_returns_default",
@@ -2003,7 +1994,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-status-observation.js",
-      "line": 116,
+      "line": 162,
       "column": 4,
       "functionName": "resolvePeerObservation",
       "kind": "catch_returns_default",
@@ -3011,7 +3002,7 @@
     },
     {
       "filePath": "src/utils/strict-own-data.js",
-      "line": 75,
+      "line": 74,
       "column": 4,
       "functionName": "copyStrictOwnDataRecord",
       "kind": "catch_returns_default",

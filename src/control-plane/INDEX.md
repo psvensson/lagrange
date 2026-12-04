@@ -21,7 +21,7 @@ documentClass: generated
 - [control-plane-authoritative-read-witness.js](control-plane-authoritative-read-witness.js) - No leading comment; first export: isValidLeaderReadAuthorityWitness. (importers: many)
 - [control-plane-cache-reconcile-constants.js](control-plane-cache-reconcile-constants.js) - No leading comment; first export: CONTROL_PLANE_AUTHORITATIVE_OBSERVATION_ERROR. (importers: few)
 - [control-plane-constants.js](control-plane-constants.js) - Control plane message types and defaults. (importers: hub)
-- [control-plane-diagnostics-ledger.js](control-plane-diagnostics-ledger.js) - No leading comment; first export: ControlPlaneDiagnosticsLedger. (importers: few)
+- [control-plane-diagnostics-ledger.js](control-plane-diagnostics-ledger.js) - No leading comment; first export: ControlPlaneDiagnosticsLedger. (importers: many)
 - [control-plane-error-classification.js](control-plane-error-classification.js) - Build the typed terminal refusal a receiver raises when a writer stamps a boot incarnation LOWER than the receiver's... (importers: hub)
 - [control-plane-gateway-registry.js](control-plane-gateway-registry.js) - No leading comment; first export: clearRegisteredControlPlaneSystemTableGateway. (importers: many)
 - [control-plane-kernel-ingress.js](control-plane-kernel-ingress.js) - No leading comment; first export: ControlPlaneKernelIngress. (importers: many)

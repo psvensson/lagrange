@@ -113,7 +113,7 @@ function isOptionalImmutableEvidenceInput(value) {
     isRecursivelyImmutableOwnData(value);
 }
 
-function canMemoizePureSnapshotEvidenceOptions(options) {
+function hasOnlyPureSnapshotEvidenceOptionKeys(options) {
   if (!isRecord(options) || !isRecord(options.publicationConvergence)) {
     return false;
   }
@@ -123,7 +123,12 @@ function canMemoizePureSnapshotEvidenceOptions(options) {
       return false;
     }
   }
-  return isRecursivelyImmutableOwnData(options.publicationConvergence) &&
+  return true;
+}
+
+function canMemoizePureSnapshotEvidenceOptions(options) {
+  return hasOnlyPureSnapshotEvidenceOptionKeys(options) &&
+    isRecursivelyImmutableOwnData(options.publicationConvergence) &&
     isOptionalImmutableEvidenceInput(options.publicationConvergenceGate) &&
     isOptionalImmutableEvidenceInput(options.priorityRecoveryObservation) &&
     isOptionalImmutableEvidenceInput(options.priorityRecoveryDecisionSnapshots) &&
@@ -172,13 +177,19 @@ function storeMemoizedPureSnapshotEvidence(
 }
 
 function preparePureSnapshotEvidenceMemo(options, evidenceMemo) {
-  if (evidenceMemo === null || !canMemoizePureSnapshotEvidenceOptions(options)) {
+  if (evidenceMemo === null || !hasOnlyPureSnapshotEvidenceOptionKeys(options)) {
     return null;
   }
   const convergence = options.publicationConvergence;
   const entries = evidenceMemo.get(convergence) || null;
   const hit = entries ? findMemoizedPureSnapshotEvidence(entries, options) : null;
-  return {convergence, entries, hit};
+  if (hit !== null) {
+    return {convergence, entries, hit};
+  }
+  if (!canMemoizePureSnapshotEvidenceOptions(options)) {
+    return null;
+  }
+  return {convergence, entries, hit: null};
 }
 
 function resolvePublicationRecoveryLeaseExpired(options) {

@@ -8,22 +8,13 @@ const canonicalObjectPrototype = Object.prototype;
 const isProxy = types.isProxy.bind(types);
 const numberIsSafeInteger = Number.isSafeInteger;
 const objectCreate = Object.create;
-const objectDefineProperty = Object.defineProperty;
 const objectGetPrototypeOf = Object.getPrototypeOf;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectHasOwn = Object.hasOwn;
+const objectValues = Object.values;
 const reflectOwnKeys = Reflect.ownKeys;
 
-function appendOwnArrayValue(array, value) {
-  objectDefineProperty(array, array.length, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
-}
-
-function copyDenseOwnDataArray(value) {
+function readDenseArrayLength(value) {
   if (isProxy(value) ||
       !arrayIsArray(value) ||
       objectGetPrototypeOf(value) !== canonicalArrayPrototype) {
@@ -37,19 +28,27 @@ function copyDenseOwnDataArray(value) {
     objectHasOwn(lengthDescriptor, DESCRIPTOR_VALUE_FIELD) ?
     lengthDescriptor.value :
     null;
-  if (!numberIsSafeInteger(length) || length < 0) {
+  return numberIsSafeInteger(length) && length >= 0 ? length : null;
+}
+
+function copyDenseOwnDataArray(value) {
+  const length = readDenseArrayLength(value);
+  if (length === null) {
     return null;
   }
-  const copy = [];
+  if (length === 0) {
+    return [];
+  }
+  const copy = objectCreate(null);
   for (let index = 0; index < length; index += 1) {
     const descriptor = objectGetOwnPropertyDescriptor(value, index);
     if (!descriptor ||
         !objectHasOwn(descriptor, DESCRIPTOR_VALUE_FIELD)) {
       return null;
     }
-    appendOwnArrayValue(copy, descriptor.value);
+    copy[index] = descriptor.value;
   }
-  return copy;
+  return objectValues(copy);
 }
 
 function isSupportedOwnDataDescriptor(key, descriptor) {
@@ -88,19 +87,27 @@ function copyStrictOwnDataRecord(value) {
 }
 
 function copyDenseOwnDataRecordArray(value) {
-  const rows = copyDenseOwnDataArray(value);
-  if (rows === null) {
+  const length = readDenseArrayLength(value);
+  if (length === null) {
     return null;
   }
-  const copies = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    const copy = copyStrictOwnDataRecord(rows[index]);
+  if (length === 0) {
+    return [];
+  }
+  const copies = objectCreate(null);
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = objectGetOwnPropertyDescriptor(value, index);
+    if (!descriptor ||
+        !objectHasOwn(descriptor, DESCRIPTOR_VALUE_FIELD)) {
+      return null;
+    }
+    const copy = copyStrictOwnDataRecord(descriptor.value);
     if (copy === null) {
       return null;
     }
-    appendOwnArrayValue(copies, copy);
+    copies[index] = copy;
   }
-  return copies;
+  return objectValues(copies);
 }
 
 export {

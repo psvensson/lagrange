@@ -501,8 +501,13 @@ function createRaftRsOperationPort(request) {
   let heldForReseedBeforeClockInit = false;
   const emit = (eventName, ...args) => {
     clockController?.reconcileFast();
-    for (const listener of listeners.get(eventName) || []) {
-      listener(...args.map((value) => deepFreeze(value)));
+    const eventListeners = listeners.get(eventName);
+    if (!eventListeners || eventListeners.size === 0) return;
+    for (let index = 0; index < args.length; index += 1) {
+      deepFreeze(args[index]);
+    }
+    for (const listener of eventListeners) {
+      listener(...args);
     }
   };
   const identityRecorded =

@@ -117,20 +117,22 @@ function freezeArrayValue(value, depth, lossCounters) {
 }
 
 function freezeObjectValue(value, depth, lossCounters) {
-  const entries = Object.entries(value);
+  const keys = Object.keys(value);
   const exceedsDepth = depth >= MAX_OBJECT_DEPTH;
   const isTruncated = exceedsDepth ?
-    entries.length > 0 :
-    entries.length > MAX_OBJECT_KEYS;
+    keys.length > 0 :
+    keys.length > MAX_OBJECT_KEYS;
   if (lossCounters && isTruncated) {
     lossCounters.truncatedObjects += 1;
   }
   if (exceedsDepth) {
     return Object.freeze({});
   }
+  const limit = keys.length > MAX_OBJECT_KEYS ? MAX_OBJECT_KEYS : keys.length;
   const frozen = {};
-  for (const [key, entry] of entries.slice(0, MAX_OBJECT_KEYS)) {
-    frozen[key] = freezeValue(entry, depth + 1, lossCounters);
+  for (let index = 0; index < limit; index += 1) {
+    const key = keys[index];
+    frozen[key] = freezeValue(value[key], depth + 1, lossCounters);
   }
   return Object.freeze(frozen);
 }
@@ -239,11 +241,11 @@ function buildAggregatedSummary(entry, existing, normalized) {
 function buildNormalizedDiagnosticEntry({
   sequence,
   recordedAtMs,
+  recordedAt,
   key,
   existing,
   entry,
 }) {
-  const recordedAt = new Date(recordedAtMs).toISOString();
   const count = existing ? existing.count + 1 : 1;
   const firstOccurrenceAtMs = existing ?
     existing.firstOccurrenceAtMs :
@@ -270,27 +272,29 @@ function buildNormalizedDiagnosticEntry({
   });
 }
 
-function countEntriesByAggregationKey(entries) {
-  const countsByKey = new Map();
-  for (const item of entries) {
-    countsByKey.set(
-      item.aggregationKey,
-      (countsByKey.get(item.aggregationKey) || 0) + 1,
-    );
+function decrementEntryCount(countsByKey, key) {
+  const nextCount = (countsByKey.get(key) || 0) - 1;
+  if (nextCount > 0) {
+    countsByKey.set(key, nextCount);
+  } else {
+    countsByKey.delete(key);
   }
-  return countsByKey;
 }
 
-function trimEntriesPreservingDistinctKeys(entries, maxEntries, lossCounters) {
+function trimEntriesPreservingDistinctKeys(entries, maxEntries, lossCounters, countsByKey) {
   while (entries.length > maxEntries) {
-    const countsByKey = countEntriesByAggregationKey(entries);
-    const duplicateIndex = entries.findIndex(
-      (item) => (countsByKey.get(item.aggregationKey) || 0) > 1,
-    );
-    if (duplicateIndex >= 0) {
-      entries.splice(duplicateIndex, 1);
-    } else {
+    let duplicateIndex = -1;
+    for (let index = 0; index < entries.length; index += 1) {
+      if ((countsByKey.get(entries[index].aggregationKey) || 0) > 1) {
+        duplicateIndex = index;
+        break;
+      }
+    }
+    const removed = duplicateIndex >= 0 ?
+      entries.splice(duplicateIndex, 1)[0] :
       entries.shift();
+    if (removed) {
+      decrementEntryCount(countsByKey, removed.aggregationKey);
     }
     if (lossCounters) {
       lossCounters.overwrittenEntries += 1;
@@ -352,6 +356,16 @@ class ControlPlaneDiagnosticsLedger {
     this.reset();
   }
 
+  formatRecordedAt(recordedAtMs) {
+    if (this.lastIsoMs === recordedAtMs) {
+      return this.lastIsoString;
+    }
+    const formatted = new Date(recordedAtMs).toISOString();
+    this.lastIsoMs = recordedAtMs;
+    this.lastIsoString = formatted;
+    return formatted;
+  }
+
   /**
    * @param {Object} entry
    * @return {Object}
@@ -360,11 +374,13 @@ class ControlPlaneDiagnosticsLedger {
     const rawEntry = entry && typeof entry === 'object' ? entry : {};
     const sanitizedEntry = freezeValue(rawEntry, 0, this.lossCounters);
     const recordedAtMs = this.now();
+    const recordedAt = this.formatRecordedAt(recordedAtMs);
     const key = resolveAggregationKey(sanitizedEntry);
     const existing = this.aggregatedByKey.get(key) || null;
     const normalized = buildNormalizedDiagnosticEntry({
       sequence: this.nextSequence,
       recordedAtMs,
+      recordedAt,
       key,
       existing,
       entry: sanitizedEntry,
@@ -374,11 +390,13 @@ class ControlPlaneDiagnosticsLedger {
     }
     this.nextSequence += 1;
     this.entries.push(normalized);
+    this.entryCountsByKey.set(key, (this.entryCountsByKey.get(key) || 0) + 1);
     if (this.entries.length > this.maxEntries) {
       trimEntriesPreservingDistinctKeys(
         this.entries,
         this.maxEntries,
         this.lossCounters,
+        this.entryCountsByKey,
       );
     }
     recordAggregatedSummary({
@@ -407,7 +425,10 @@ class ControlPlaneDiagnosticsLedger {
   reset() {
     this.nextSequence = 1;
     this.entries = [];
+    this.entryCountsByKey = new Map();
     this.aggregatedByKey = new Map();
+    this.lastIsoMs = null;
+    this.lastIsoString = '';
     this.lossCounters = createLossCounters();
     this.lossAccountingSnapshot = null;
     return this.getLossAccounting();

@@ -57,6 +57,33 @@ const RELEASE_SQL = `UPDATE ${TABLE} SET steps_history = ?, updated_at = ? ` +
   'WHERE operation_id = ?';
 const COPY_TYPES = Object.freeze(new Set([OperationType.ADD, OperationType.REPLACE]));
 const PLACEMENT_CENSUS_FACT = 'placement-admission-census';
+const PLACEMENT_CENSUS_ROW_MEMO = 'placement-admission-census-rows';
+const CENSUS_ROW_COMPARE_COLUMNS = Object.freeze([
+  'type', 'partition_id', 'entity_type', 'entity_id',
+  'replica_id', 'source_replica_id', 'target_node_id',
+  'copy_source_node_id', 'workflow_step', 'status',
+  'completed_at', 'steps_history',
+]);
+
+function sameRawCensusRow(cached, row) {
+  for (let index = 0; index < CENSUS_ROW_COMPARE_COLUMNS.length; index += 1) {
+    const column = CENSUS_ROW_COMPARE_COLUMNS[index];
+    if (cached[column] !== row[column]) return false;
+  }
+  return true;
+}
+
+function memoizedCensusRowOf(rowMemo, row) {
+  if (rowMemo === null) return censusRowOf(row);
+  const key = row.operation_id;
+  const cached = rowMemo.get(key);
+  if (cached !== undefined && sameRawCensusRow(cached.raw, row)) {
+    return cached.derived;
+  }
+  const derived = censusRowOf(row);
+  rowMemo.set(key, {raw: row, derived});
+  return derived;
+}
 
 function parsedHistory(row) {
   return typeof row.steps_history === 'string' && row.steps_history.length > 0 ?
@@ -96,10 +123,23 @@ function retainedRepairCensusRead(operationId) {
 }
 
 function queryPlacementCensusRows(statements) {
-  return Object.freeze(
-    statements.statement(CENSUS_SQL).all(...INCOMPLETE_OPERATION_CANDIDATE_WORKFLOW_STEPS)
-      .map(censusRowOf),
-  );
+  const rowMemo = statements.retainedRowMemo(PLACEMENT_CENSUS_ROW_MEMO);
+  const rawRows = statements.statement(CENSUS_SQL)
+    .all(...INCOMPLETE_OPERATION_CANDIDATE_WORKFLOW_STEPS);
+  const derived = new Array(rawRows.length);
+  for (let index = 0; index < rawRows.length; index += 1) {
+    derived[index] = memoizedCensusRowOf(rowMemo, rawRows[index]);
+  }
+  if (rowMemo !== null && rowMemo.size > rawRows.length) {
+    const activeIds = new Set();
+    for (let index = 0; index < rawRows.length; index += 1) {
+      activeIds.add(rawRows[index].operation_id);
+    }
+    for (const key of rowMemo.keys()) {
+      if (!activeIds.has(key)) rowMemo.delete(key);
+    }
+  }
+  return Object.freeze(derived);
 }
 
 function readPlacementCensus(db) {

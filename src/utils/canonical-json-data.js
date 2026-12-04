@@ -14,14 +14,17 @@ import {createHash} from 'node:crypto';
 import {types} from 'node:util';
 
 const arrayIsArray = Array.isArray;
+const CanonicalInt32Array = Int32Array;
 const isProxy = types.isProxy.bind(types);
 const jsonStringify = JSON.stringify;
 const numberIsFinite = Number.isFinite;
+const objectCreate = Object.create;
 const objectDefineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectGetPrototypeOf = Object.getPrototypeOf;
 const objectHasOwn = Object.hasOwn;
+const objectValues = Object.values;
 const reflectOwnKeys = Reflect.ownKeys;
 const canonicalArrayPrototype = Array.prototype;
 const canonicalObjectPrototype = Object.prototype;
@@ -75,6 +78,13 @@ const SERIALIZATION_TEXT = Object.freeze({
   OBJECT_OPEN_PRETTY: '{\n',
 });
 const DEFAULT_SERIALIZATION_OPTIONS = objectFreeze({spacing: 0, sortKeys: false});
+const DIGEST_SERIALIZATION_OPTIONS = objectFreeze({spacing: 0, sortKeys: true});
+const COMPACT_RECORD_LAYOUT = objectFreeze({
+  open: SERIALIZATION_TEXT.OBJECT_OPEN,
+  separator: SERIALIZATION_TEXT.COMMA,
+  indentation: '',
+  colon: SERIALIZATION_TEXT.COLON,
+});
 
 class CanonicalJsonDataError extends TypeError {
   constructor() {
@@ -205,19 +215,27 @@ function appendOwnArrayValue(value, item) {
 }
 
 function copyArrayByIndex(value, mapper = (item) => item) {
-  const copy = [];
-  for (let index = 0; index < value.length; index += 1) {
-    appendOwnArrayValue(copy, mapper(value[index], index));
+  const length = value.length;
+  if (length === 0) return [];
+  const copy = objectCreate(null);
+  for (let index = 0; index < length; index += 1) {
+    copy[index] = mapper(value[index], index);
   }
-  return copy;
+  return objectValues(copy);
 }
 
 function concatenateArraysByIndex(first, second) {
-  const combined = copyArrayByIndex(first);
-  for (let index = 0; index < second.length; index += 1) {
-    appendOwnArrayValue(combined, second[index]);
+  const firstLength = first.length;
+  const secondLength = second.length;
+  if (firstLength === 0 && secondLength === 0) return [];
+  const combined = objectCreate(null);
+  for (let index = 0; index < firstLength; index += 1) {
+    combined[index] = first[index];
   }
-  return combined;
+  for (let index = 0; index < secondLength; index += 1) {
+    combined[firstLength + index] = second[index];
+  }
+  return objectValues(combined);
 }
 
 function joinArrayByIndex(value, separator) {
@@ -262,23 +280,24 @@ function readOwnRecordPropertyValue(value, key) {
 }
 
 function readOwnRecordValues(value, keys) {
-  const values = [];
+  const values = objectCreate(null);
   for (let index = 0; index < keys.length; index += 1) {
-    appendOwnArrayValue(values, readOwnRecordPropertyValue(value, keys[index]));
+    values[index] = readOwnRecordPropertyValue(value, keys[index]);
   }
   return values;
 }
 
 function sortEntryIndices(keys) {
-  const order = [];
-  for (let index = 0; index < keys.length; index += 1) {
+  const length = keys.length;
+  const order = new CanonicalInt32Array(length);
+  for (let index = 0; index < length; index += 1) {
     let pos = index;
     const key = keys[index];
     while (pos > 0 && keys[order[pos - 1]] > key) {
-      setOwnArrayValue(order, pos, order[pos - 1]);
+      order[pos] = order[pos - 1];
       pos -= 1;
     }
-    setOwnArrayValue(order, pos, index);
+    order[pos] = index;
   }
   return order;
 }
@@ -291,7 +310,7 @@ function readDenseArrayValues(value) {
   const length = value.length;
   const keys = reflectOwnKeys(value);
   if (keys.length !== length + 1) throw new CanonicalJsonDataError();
-  const items = new Array(length);
+  const items = objectCreate(null);
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index];
     if (key === DATA_PROPERTY.LENGTH) continue;
@@ -303,14 +322,14 @@ function readDenseArrayValues(value) {
         !objectHasOwn(descriptor, DATA_PROPERTY.VALUE)) {
       throw new CanonicalJsonDataError();
     }
-    setOwnArrayValue(items, +key, descriptor.value);
+    items[+key] = descriptor.value;
   }
-  return items;
+  return {items, length};
 }
 
 function serializeArrayData(value, options, depth, ancestors) {
-  const items = readDenseArrayValues(value);
-  if (items.length === 0) return SERIALIZATION_TEXT.ARRAY_EMPTY;
+  const {items, length} = readDenseArrayValues(value);
+  if (length === 0) return SERIALIZATION_TEXT.ARRAY_EMPTY;
   const pretty = options.spacing > 0;
   const separator = pretty ?
     SERIALIZATION_TEXT.COMMA_PRETTY :
@@ -321,7 +340,7 @@ function serializeArrayData(value, options, depth, ancestors) {
   let serialized = pretty ?
     SERIALIZATION_TEXT.ARRAY_OPEN_PRETTY :
     SERIALIZATION_TEXT.ARRAY_OPEN;
-  for (let index = 0; index < items.length; index += 1) {
+  for (let index = 0; index < length; index += 1) {
     if (index > 0) serialized += separator;
     serialized += indentation +
       serializeDataValue(items[index], options, depth + 1, ancestors);
@@ -380,18 +399,12 @@ function serializeRecordData(value, options, depth, ancestors) {
   const keys = reflectOwnKeys(value);
   if (keys.length === 0) return SERIALIZATION_TEXT.OBJECT_EMPTY;
   const pretty = options.spacing > 0;
-  const layout = {
-    open: pretty ?
-      SERIALIZATION_TEXT.OBJECT_OPEN_PRETTY :
-      SERIALIZATION_TEXT.OBJECT_OPEN,
-    separator: pretty ?
-      SERIALIZATION_TEXT.COMMA_PRETTY :
-      SERIALIZATION_TEXT.COMMA,
-    indentation: pretty ? buildIndentation(options.spacing, depth + 1) : '',
-    colon: pretty ?
-      SERIALIZATION_TEXT.COLON_PRETTY :
-      SERIALIZATION_TEXT.COLON,
-  };
+  const layout = pretty ? {
+    open: SERIALIZATION_TEXT.OBJECT_OPEN_PRETTY,
+    separator: SERIALIZATION_TEXT.COMMA_PRETTY,
+    indentation: buildIndentation(options.spacing, depth + 1),
+    colon: SERIALIZATION_TEXT.COLON_PRETTY,
+  } : COMPACT_RECORD_LAYOUT;
   const serialized = options.sortKeys ?
     serializeSortedRecordEntries(value, keys, options, depth, ancestors, layout) :
     serializeUnsortedRecordEntries(value, keys, options, depth, ancestors, layout);
@@ -445,7 +458,12 @@ function serializeJsonData(value, options = DEFAULT_SERIALIZATION_OPTIONS) {
 }
 
 function digest(value) {
-  const bytes = serializeJsonData(value, {sortKeys: true});
+  const bytes = serializeDataValue(
+    value,
+    DIGEST_SERIALIZATION_OPTIONS,
+    0,
+    new CanonicalWeakSet(),
+  );
   return SHA256.PREFIX + createHash(SHA256.ALGORITHM)
     .update(bytes)
     .digest(SHA256.OUTPUT_ENCODING);

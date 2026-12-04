@@ -47,26 +47,17 @@ function isOwnDataContainer(value) {
     (arrayIsArray(value) && prototype === canonicalArrayPrototype);
 }
 
-function readOwnDataDescriptors(value) {
-  try {
-    return reflectOwnKeys(value).map(
-      (key) => objectGetOwnPropertyDescriptor(value, key),
-    );
-  } catch {
-    return null;
-  }
-}
-
-function hasRecursivelyImmutableDescriptors(descriptors, seen) {
-  for (let index = 0; index < descriptors.length; index += 1) {
-    const descriptor = descriptors[index];
+function hasRecursivelyImmutableOwnKeys(value, seen) {
+  const keys = reflectOwnKeys(value);
+  for (let index = 0; index < keys.length; index += 1) {
+    const descriptor = objectGetOwnPropertyDescriptor(value, keys[index]);
     if (!descriptor || !objectHasOwn(descriptor, DESCRIPTOR_VALUE_FIELD) ||
         !isRecursivelyImmutableOwnData(descriptor.value, seen)) return false;
   }
   return true;
 }
 
-function isRecursivelyImmutableOwnData(value, seen = new SetConstructor()) {
+function isRecursivelyImmutableOwnData(value, seen = null) {
   if (value === null || typeof value !== 'object') {
     return typeof value !== 'function';
   }
@@ -74,10 +65,10 @@ function isRecursivelyImmutableOwnData(value, seen = new SetConstructor()) {
   if (isProxy(value) || !objectIsFrozen(value) || !isOwnDataContainer(value)) {
     return false;
   }
-  if (setHas(seen, value)) return true;
-  setAdd(seen, value);
-  const descriptors = readOwnDataDescriptors(value);
-  if (!descriptors || !hasRecursivelyImmutableDescriptors(descriptors, seen)) {
+  const visited = seen === null ? new SetConstructor() : seen;
+  if (setHas(visited, value)) return true;
+  setAdd(visited, value);
+  if (!hasRecursivelyImmutableOwnKeys(value, visited)) {
     return false;
   }
   recursivelyImmutableByIdentity.set(value, true);

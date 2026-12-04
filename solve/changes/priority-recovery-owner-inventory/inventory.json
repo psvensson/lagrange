@@ -2,7 +2,7 @@
   "schemaVersion": "priority-recovery-owner-inventory-v1",
   "generatedFrom": {
     "root": "src",
-    "sourceSha256": "d2ddaa55e58ad6aad518a9c46c1a334a8d7847113c511b5e850931f83ebf0358"
+    "sourceSha256": "f5e61446a8e6b66b1ccb8d0f71a491b6360f0287c7d0cee6428efc77f5be34b3"
   },
   "layerDirection": [
     "raw_observation",

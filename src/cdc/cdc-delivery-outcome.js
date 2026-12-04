@@ -225,25 +225,38 @@ function cdcCommitWaitIdentity(events) {
   return digest(copyArrayByIndex(events, cdcSemanticEvent));
 }
 
-function buildCommittedCdcOutcome(events, groupId, {index, term}) {
+function resolveExpectedCdcVectorDigest(events, precomputed) {
+  return typeof precomputed?.vectorDigest === 'string' ?
+    precomputed.vectorDigest :
+    cdcCommitWaitIdentity(events);
+}
+
+function resolveExpectedCdcBindings(events, precomputed) {
+  return precomputed?.bindings ?? durableCdcBindings(events);
+}
+
+function buildCommittedCdcOutcome(events, groupId, {index, term}, precomputed = null) {
   return {
     success: true,
-    cdcVectorDigest: cdcCommitWaitIdentity(events),
-    cdcCommitted: copyArrayByIndex(durableCdcBindings(events), (binding) => ({
-      ...binding, groupId, logIndex: index, term,
-    })),
+    cdcVectorDigest: resolveExpectedCdcVectorDigest(events, precomputed),
+    cdcCommitted: copyArrayByIndex(
+      resolveExpectedCdcBindings(events, precomputed),
+      (binding) => ({...binding, groupId, logIndex: index, term}),
+    ),
   };
 }
 
-function buildProvisionalCdcOutcome(events, retryAfterMs, groupId = null) {
+function buildProvisionalCdcOutcome(
+  events, retryAfterMs, groupId = null, precomputed = null,
+) {
   return {
     success: false,
-    cdcVectorDigest: cdcCommitWaitIdentity(events),
+    cdcVectorDigest: resolveExpectedCdcVectorDigest(events, precomputed),
     error: CDC_COMPLETION.PROVISIONAL,
     deferRetry: true,
     ...(numberIsFinite(retryAfterMs) && retryAfterMs > 0 ? {retryAfterMs} : {}),
     ...(groupId === null ? {} : {groupId}),
-    cdcProvisional: durableCdcBindings(events),
+    cdcProvisional: resolveExpectedCdcBindings(events, precomputed),
   };
 }
 
@@ -290,15 +303,16 @@ function hasCdcVectorDigest(value) {
     isSha256Digest(value.cdcVectorDigest);
 }
 
-function matchesCdcVector(answer, events) {
-  return hasCdcVectorDigest(answer) && answer.cdcVectorDigest === cdcCommitWaitIdentity(events);
+function matchesCdcVector(answer, events, precomputed = null) {
+  return hasCdcVectorDigest(answer) &&
+    answer.cdcVectorDigest === resolveExpectedCdcVectorDigest(events, precomputed);
 }
 
-function isCommittedCdcOutcome(answer, events, groupId = null) {
+function isCommittedCdcOutcome(answer, events, groupId = null, precomputed = null) {
   if (!outcomeFieldsMatch(answer, COMMITTED_OUTCOME_FIELDS, COMMITTED_REQUIRED_FIELDS) ||
       answer.success !== true || !isDenseDataArray(answer.cdcCommitted) ||
-      !matchesCdcVector(answer, events)) return false;
-  const bindings = durableCdcBindings(events);
+      !matchesCdcVector(answer, events, precomputed)) return false;
+  const bindings = resolveExpectedCdcBindings(events, precomputed);
   return exactBindings(answer.cdcCommitted, bindings, (actual) =>
     exactReceiptFields(actual, CDC_COMMITTED_RECEIPT_FIELDS) &&
     typeof actual.groupId === 'string' && actual.groupId.length > 0 &&
@@ -307,13 +321,13 @@ function isCommittedCdcOutcome(answer, events, groupId = null) {
     numberIsSafeInteger(actual.term) && actual.term > 0);
 }
 
-function isProvisionalCdcOutcome(answer, events, groupId = null) {
+function isProvisionalCdcOutcome(answer, events, groupId = null, precomputed = null) {
   if (!outcomeFieldsMatch(answer, PROVISIONAL_OUTCOME_FIELDS, PROVISIONAL_REQUIRED_FIELDS) ||
       answer.success !== false || answer.error !== CDC_COMPLETION.PROVISIONAL ||
       (groupId !== null && (!objectHasOwn(answer, CDC_OUTCOME_FIELD.GROUP_ID) ||
         answer.groupId !== groupId)) ||
-      !matchesCdcVector(answer, events)) return false;
-  const bindings = durableCdcBindings(events);
+      !matchesCdcVector(answer, events, precomputed)) return false;
+  const bindings = resolveExpectedCdcBindings(events, precomputed);
   return exactBindings(answer.cdcProvisional, bindings,
     (actual) => exactReceiptFields(actual, CDC_BINDING_FIELDS));
 }
@@ -384,15 +398,17 @@ function cdcCoverageState(coverages, ...expectedVectorDigests) {
 
 function completeCdcPropagation(events, source, targets, groupId, retryAfterMs) {
   if (!isDenseDataArray(targets)) return unknownCdcAcceptance();
+  const vectorDigest = cdcCommitWaitIdentity(events);
   const state = cdcCoverageState(concatenateArraysByIndex([source], targets),
-    cdcCommitWaitIdentity(events));
+    vectorDigest);
   if (state === CDC_COVERAGE_STATE.UNCOVERED) return unknownCdcAcceptance();
   if (state === CDC_COVERAGE_STATE.PROVISIONAL) {
-    return buildProvisionalCdcOutcome(events, retryAfterMs, groupId);
+    return buildProvisionalCdcOutcome(events, retryAfterMs, groupId, {vectorDigest});
   }
   const answer = {success: true, cdcVectorDigest: source.cdcVectorDigest,
     cdcCommitted: source.receipts};
-  return isCommittedCdcOutcome(answer, events, groupId) ? answer : unknownCdcAcceptance();
+  return isCommittedCdcOutcome(answer, events, groupId, {vectorDigest}) ?
+    answer : unknownCdcAcceptance();
 }
 
 export {
@@ -403,6 +419,7 @@ export {
   cdcCommitWaitIdentity,
   cdcCoverageState,
   completeCdcPropagation,
+  durableCdcBindings,
   emptyCdcCoverage,
   hasDurableCdcEvents,
   isCommittedCdcOutcome,

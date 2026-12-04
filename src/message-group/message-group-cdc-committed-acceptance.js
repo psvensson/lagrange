@@ -4,7 +4,8 @@
 import {CDC_EVENT_METADATA_FIELD, captureCdcEvents, copyCdcEvent} from
   '../cdc/cdc-event-envelope.js';
 import {CDC_COMPLETION, buildCommittedCdcOutcome, buildProvisionalCdcOutcome, cdcCommitWaitIdentity,
-  hasDurableCdcEvents, isCommittedCdcOutcome, isProvisionalCdcOutcome, unknownCdcAcceptance} from
+  durableCdcBindings, hasDurableCdcEvents, isCommittedCdcOutcome, isProvisionalCdcOutcome,
+  unknownCdcAcceptance} from
   '../cdc/cdc-delivery-outcome.js';
 import {assertCdcDeliveryInvocation} from '../cdc/cdc-delivery-invocation.js';
 import {appendOwnArrayValue, copyArrayByIndex, isDenseDataArray, isRecord} from
@@ -101,10 +102,17 @@ function normalizeOrdinaryCdcEvent(service, event, options) {
 function captureCdcCommandVector(service, events, options) {
   const input = captureCdcEvents(events);
   const inputVectorDigest = cdcCommitWaitIdentity(input);
-  const normalized = copyArrayByIndex(input, (event) =>
-    objectHasOwn(event, CDC_EVENT_METADATA_FIELD.EVENT_KEY) ? event :
-      normalizeOrdinaryCdcEvent(service, event, options));
-  return {events: captureCdcEvents(normalized), inputVectorDigest};
+  let changed = false;
+  const normalized = copyArrayByIndex(input, (event) => {
+    if (objectHasOwn(event, CDC_EVENT_METADATA_FIELD.EVENT_KEY)) return event;
+    changed = true;
+    return normalizeOrdinaryCdcEvent(service, event, options);
+  });
+  return {
+    events: changed ? captureCdcEvents(normalized) : input,
+    inputVectorDigest,
+    unchanged: !changed,
+  };
 }
 
 function reserveCdcWait(service, command, timeoutMs, parent, options) {
@@ -120,12 +128,17 @@ function reserveCdcWait(service, command, timeoutMs, parent, options) {
     const clock = queue.timeSource;
     const now = () => clock.now();
     const budget = createTimeoutBudget({configuredBudgetMs: timeoutMs, now});
-    const {events, inputVectorDigest} = captureCdcCommandVector(service,
-      commandEvents(command), options);
-    const key = cdcCommitWaitIdentity(events);
+    const {events, inputVectorDigest, unchanged} = captureCdcCommandVector(
+      service, commandEvents(command), options);
+    const key = unchanged ? inputVectorDigest : cdcCommitWaitIdentity(events);
     if (queue.has(key)) return {answer: backpressuredCdcAcceptance()};
     const completion = promiseWithResolvers();
-    const entry = {events, inputVectorDigest, budget, originalBudget: budget,
+    const entry = {events, inputVectorDigest,
+      precomputedOutcome: objectFreeze({
+        vectorDigest: key,
+        bindings: durableCdcBindings(events),
+      }),
+      budget, originalBudget: budget,
       clock, now, parent, port: service.raft,
       lifetime: service.cdcCommitLifetime, groupId: service.groupId,
       resolve: completion.resolve,
@@ -285,8 +298,11 @@ function captureCdcParentGrant(service, options) {
 
 function inputCdcOutcome(service, wait, answer, context) {
   assertCdcRequestCurrent(service, wait, context);
-  if (!isCommittedCdcOutcome(answer, wait.entry.events, wait.entry.groupId) &&
-      !isProvisionalCdcOutcome(answer, wait.entry.events, wait.entry.groupId)) return answer;
+  const precomputed = wait.entry.precomputedOutcome;
+  if (!isCommittedCdcOutcome(answer, wait.entry.events, wait.entry.groupId, precomputed) &&
+      !isProvisionalCdcOutcome(answer, wait.entry.events, wait.entry.groupId, precomputed)) {
+    return answer;
+  }
   // Only this live admission owns I -> N. Native/remote/provisional acceptance
   // must first bind the actual normalized command; no receipt field is changed.
   return {...answer, cdcVectorDigest: wait.entry.inputVectorDigest};
@@ -301,7 +317,9 @@ async function retiredCdcOutcome(service, wait, context) {
     service.cdcCommitWaiters.resolve(wait.key, unknownCdcAcceptance());
   }
   const settled = await wait.completion;
-  if (!isCommittedCdcOutcome(settled, wait.entry.events, wait.entry.groupId)) return settled;
+  if (!isCommittedCdcOutcome(
+    settled, wait.entry.events, wait.entry.groupId, wait.entry.precomputedOutcome,
+  )) return settled;
   return liveWait(service, wait.entry) ? inputCdcOutcome(service, wait, settled, context) :
     {...unknownCdcAcceptance(), cause: settled};
 }
@@ -343,8 +361,11 @@ function registerCdcCommittedAcceptance(service, committed, lifetime) {
   appendOwnArrayValue(committed.effects.afterRollback, () => settle(unknownCdcAcceptance()));
   appendOwnArrayValue(committed.effects.afterCommit, () => {
     if (!currentWait(service, key, entry)) return;
-    const answer = buildCommittedCdcOutcome(events, service.groupId, committed);
-    settle(liveWait(service, entry) && isCommittedCdcOutcome(answer, entry.events, entry.groupId) ?
+    const answer = buildCommittedCdcOutcome(
+      events, service.groupId, committed, {vectorDigest: key},
+    );
+    settle(liveWait(service, entry) &&
+      isCommittedCdcOutcome(answer, entry.events, entry.groupId, entry.precomputedOutcome) ?
       answer : unknownCdcAcceptance());
   });
 }
