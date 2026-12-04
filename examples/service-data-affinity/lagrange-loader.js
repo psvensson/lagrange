@@ -26,6 +26,10 @@ const RATINGS_SCHEMA_CREATE_TRANSITION = Object.freeze({
     [OWNER_CONTRACT_NEXT_ACTION.PROCEED]:
       RATINGS_SCHEMA_CREATE_DECISION.READY,
   }),
+  [OWNER_CONTRACT_STATE.UNDER_REPLICATED]: Object.freeze({
+    [OWNER_CONTRACT_NEXT_ACTION.PROCEED]:
+      RATINGS_SCHEMA_CREATE_DECISION.READY,
+  }),
   [OWNER_CONTRACT_STATE.PENDING]: Object.freeze({
     [OWNER_CONTRACT_NEXT_ACTION.RETRY]:
       RATINGS_SCHEMA_CREATE_DECISION.RETRY,
@@ -94,7 +98,12 @@ function resolveRatingsSchemaCreateOutcome(result) {
       retryAfterMs: resolveRatingsSchemaRetryAfterMs(result),
     };
   default:
-    throw new Error(result?.error || RATINGS_SCHEMA_CONFIRMATION_ERROR);
+    throw new Error(
+      result?.error ||
+      `${RATINGS_SCHEMA_CONFIRMATION_ERROR} ` +
+      `(contractState=${String(result?.contractState)}, ` +
+      `nextAction=${String(result?.nextAction)})`,
+    );
   }
 }
 

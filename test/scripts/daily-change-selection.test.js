@@ -248,3 +248,22 @@ test('selectDailyProofPlan fails closed on observation drift in an unchanged tes
   assert.equal(plan.refusalCode, REFUSAL_UNKNOWN_SCOPE);
   assert.equal(plan.runLiveE2e, false);
 });
+
+test('selectDailyProofPlan fails closed on unowned non-inert source paths while admitting release-surface paths', (t) => {
+  const dir = createSyntheticRepo(t, {
+    classes: {'test/smoke/core.test.js': 'test-infrastructure'},
+  });
+  for (const unownedPath of ['mystery/unowned.js', 'src/brand-new-subsystem/foo.js']) {
+    const refused = selectDailyProofPlan({root: dir, changedPaths: [unownedPath]});
+    assert.equal(refused.kind, SELECTION_REFUSED, `${unownedPath} must refuse`);
+    assert.equal(refused.refusalCode, REFUSAL_UNKNOWN_SCOPE);
+    assert.equal(refused.runLiveE2e, false);
+    assert.ok(refused.refusals.some((line) => line.includes(unownedPath)));
+  }
+  const releaseSurface = selectDailyProofPlan({
+    root: dir,
+    changedPaths: ['vendor/raft-rs-wasm/artifact-digest.json', 'package.json'],
+  });
+  assert.equal(releaseSurface.kind, SELECTION_PRECISE);
+  assert.equal(releaseSurface.runLiveE2e, true);
+});

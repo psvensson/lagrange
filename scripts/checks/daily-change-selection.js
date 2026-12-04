@@ -26,7 +26,7 @@ import {
 import {isTestCensusPath, derivePrimaryClasses} from './test-primary-classification.js';
 import {PRIMARY_CLASS_CONVERGENCE_PROBE} from './test-primary-classification-constants.js';
 import {loadSealedImporters} from './helper-import-closure.js';
-import {isInertPath, subsystemForSourcePath} from './change-selection.js';
+import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
 import {
   appendArrayValue,
   createOrderedStringMap,
@@ -40,6 +40,7 @@ import {
   sortStrings,
 } from './change-proof-string-collections.js';
 import {
+  CATEGORY_OWNED,
   HELPER_IMPORT_GRAPH_HINT,
   OBSERVATION_DRIFT_HINT,
   OBSERVATION_DRIFT_LIMIT,
@@ -168,8 +169,14 @@ function admitNonInertPath(state, changedPath) {
     orderedStringSetAdd(subsystems, classes[changedPath]);
     return;
   }
-  const owner = subsystemForSourcePath(changedPath);
-  const ownerSubsystem = owner.subsystem || null;
+  const verdict = categoryForPath(changedPath, classes);
+  if (!verdict.category) {
+    appendArrayValue(refusals, `${verdict.problem}: ${changedPath}`);
+    return;
+  }
+  const ownerSubsystem = verdict.category === CATEGORY_OWNED ?
+    verdict.subsystem :
+    (subsystemForSourcePath(changedPath).subsystem || null);
   if (ownerSubsystem) orderedStringSetAdd(subsystems, ownerSubsystem);
   const directHits = addDirectTestImporters(
     planMap, importers, changedPath, classes, ownerSubsystem, changedPath);
@@ -239,43 +246,8 @@ function collectDailyPaths(state, changedPaths) {
   return hasNonInert;
 }
 
-/**
- * Select the bounded Tier 1 daily merge-gate proof plan.
- * @param {{root: string, changedPaths: string[], vanishedPaths?: Object}} input
- * @return {Object}
- */
-export function selectDailyProofPlan({
-  root,
-  changedPaths,
-  vanishedPaths = createOrderedStringSet(),
-}) {
-  const manifest = readJsonFile(root, SUBSYSTEM_MANIFEST_PATH);
-  const classes = manifest?.classes || {};
-  const observations = manifest?.observations || {};
-  const driftMessage = checkObservationDrift(root, manifest, changedPaths);
-  if (driftMessage) return dailyRefusal(changedPaths, [driftMessage]);
-
-  const sealed = loadSealedImporters(root);
-  if (!sealed.ok) {
-    return dailyRefusal(changedPaths, [
-      `${REFUSED_IMPORT_GRAPH_PROBLEM} (${sealed.problem}); ${HELPER_IMPORT_GRAPH_HINT}`,
-    ]);
-  }
-
-  const state = {
-    planMap: createOrderedStringMap(),
-    subsystems: createOrderedStringSet(),
-    refusals: [],
-    classes,
-    observations,
-    vanished: vanishedPaths,
-    importers: sealed.importers || {},
-  };
-  const hasNonInert = collectDailyPaths(state, changedPaths);
-  if (state.refusals.length > 0) return dailyRefusal(changedPaths, state.refusals);
-
-  const directKeys = orderedStringMapKeys(state.planMap);
-  const directCount = directKeys.length;
+function finalizeDailyPlan(root, state, changedPaths, hasNonInert) {
+  const directCount = orderedStringMapKeys(state.planMap).length;
   if (!hasNonInert && directCount === 0) {
     return {
       kind: SELECTION_PRECISE,
@@ -293,7 +265,6 @@ export function selectDailyProofPlan({
       observedElsewhere: [],
     };
   }
-
   const smokeTests = loadDeveloperSmokeTests(root);
   for (let index = 0; index < smokeTests.length; index += 1) {
     addReason(state.planMap, smokeTests[index], REASON_DEVELOPER_SMOKE);
@@ -314,4 +285,37 @@ export function selectDailyProofPlan({
     runLiveE2e: hasNonInert,
     observedElsewhere,
   };
+}
+
+/**
+ * Select the bounded Tier 1 daily merge-gate proof plan.
+ * @param {{root: string, changedPaths: string[], vanishedPaths?: Object}} input
+ * @return {Object}
+ */
+export function selectDailyProofPlan({
+  root,
+  changedPaths,
+  vanishedPaths = createOrderedStringSet(),
+}) {
+  const manifest = readJsonFile(root, SUBSYSTEM_MANIFEST_PATH);
+  const driftMessage = checkObservationDrift(root, manifest, changedPaths);
+  if (driftMessage) return dailyRefusal(changedPaths, [driftMessage]);
+  const sealed = loadSealedImporters(root);
+  if (!sealed.ok) {
+    return dailyRefusal(changedPaths, [
+      `${REFUSED_IMPORT_GRAPH_PROBLEM} (${sealed.problem}); ${HELPER_IMPORT_GRAPH_HINT}`,
+    ]);
+  }
+  const state = {
+    planMap: createOrderedStringMap(),
+    subsystems: createOrderedStringSet(),
+    refusals: [],
+    classes: manifest?.classes || {},
+    observations: manifest?.observations || {},
+    vanished: vanishedPaths,
+    importers: sealed.importers || {},
+  };
+  const hasNonInert = collectDailyPaths(state, changedPaths);
+  if (state.refusals.length > 0) return dailyRefusal(changedPaths, state.refusals);
+  return finalizeDailyPlan(root, state, changedPaths, hasNonInert);
 }

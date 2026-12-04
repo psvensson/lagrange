@@ -28,7 +28,7 @@
   "censusSize": 2943,
   "digest": "fnv1a32-3c8e183c",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-cc72417f",
+  "observationDigest": "fnv1a32-aa0e6fca",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -30532,6 +30532,7 @@
     "test/scripts/daily-change-selection.test.js": {
       "files": [
         "docs/development/solver-runbook.md",
+        "package.json",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/run-test-files.js",

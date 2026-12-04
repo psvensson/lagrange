@@ -614,6 +614,49 @@ test('MovieLens durable CREATE confirmation fails closed without metadata',
     t.end();
   });
 
+test('MovieLens durable CREATE accepts terminal UNDER_REPLICATED + PROCEED ' +
+  'and rejects UNDER_REPLICATED + STOP', async (t) => {
+  let nowMs = 0;
+  const underReplicatedProceed = Object.freeze({
+    contractState: OWNER_CONTRACT_STATE.UNDER_REPLICATED,
+    nextAction: OWNER_CONTRACT_NEXT_ACTION.PROCEED,
+  });
+  const result = await createRatingsTableWithRetry({
+    target: 'ws://demo',
+    clientFactory: () => ({
+      query: async () => underReplicatedProceed,
+      close: async () => {},
+    }),
+    now: () => nowMs,
+    sleep: async (delayMs) => {
+      nowMs += delayMs;
+    },
+    onRetry: () => {},
+  });
+  t.same(result, {
+    attempts: 2,
+    confirmations: 2,
+    policy: RATINGS_TABLE_SPLIT_POLICY,
+  });
+
+  await t.rejects(
+    createRatingsTableWithRetry({
+      target: 'ws://demo',
+      clientFactory: () => ({
+        query: async () => ({
+          contractState: OWNER_CONTRACT_STATE.UNDER_REPLICATED,
+          nextAction: OWNER_CONTRACT_NEXT_ACTION.STOP,
+        }),
+        close: async () => {},
+      }),
+      onRetry: () => {},
+    }),
+    /contractState=under_replicated, nextAction=stop/i,
+    'non-proceed UNDER_REPLICATED remains fail-closed with observed fields',
+  );
+  t.end();
+});
+
 test('obsolete callback demo and orchestration are absent', (t) => {
   t.equal(existsSync(
     'examples/distributed-sql/07-movielens-access-affinity'), false);
