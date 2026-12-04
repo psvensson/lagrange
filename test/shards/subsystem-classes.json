@@ -20,15 +20,15 @@
     "solver-tooling": 7,
     "storage-partition": 282,
     "storage-raft": 171,
-    "test-infrastructure": 184,
+    "test-infrastructure": 185,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2941,
-  "digest": "fnv1a32-6f1ba76b",
+  "censusSize": 2942,
+  "digest": "fnv1a32-1e5c7f04",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-1b212346",
+  "observationDigest": "fnv1a32-5511cfaf",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2615,6 +2615,7 @@
     "test/scripts/model-invariants.test.js": "test-infrastructure",
     "test/scripts/model-tlc-mode-selection.test.js": "test-infrastructure",
     "test/scripts/model-tlc-output-tail.test.js": "test-infrastructure",
+    "test/scripts/nightly-controller-install.test.js": "test-infrastructure",
     "test/scripts/nightly-lab-admission.test.js": "test-infrastructure",
     "test/scripts/nightly-lab-execution.test.js": "test-infrastructure",
     "test/scripts/nightly-static-models.test.js": "test-infrastructure",
@@ -31595,6 +31596,12 @@
       "env": [
         "PATH",
         "TLA_TOOLS_JAR"
+      ]
+    },
+    "test/scripts/nightly-controller-install.test.js": {
+      "files": [
+        "scripts/lab/install-nightly-controller.sh",
+        "scripts/lab/nightly-install-checks.js"
       ]
     },
     "test/scripts/nightly-lab-admission.test.js": {
