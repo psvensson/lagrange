@@ -711,7 +711,6 @@ function verifyProjectScopedClusterCleanup({
 
 export {
   SPEND_LEDGER_SCHEMA,
-  buildPlannedClusterResources,
   commitCampaignSpendReservation,
   listTrackedCampaignResources,
   readCampaignSpendLedger,
