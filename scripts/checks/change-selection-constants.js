@@ -260,10 +260,15 @@ export const FULL_CORPUS_TRIGGER_RULES = Object.freeze([
   // the gate (proof-receipt-bound-to-validated-execution).
   {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-machine-factor|plan-test-lane|select-change-tests|check-subsystem|test-execution-report|checks\/(wait-for-thermal-headroom|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
   {id: 'selection-machinery', pattern: /^scripts\/checks\/(change-selection[a-z-]*|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|push-gate-change-proof|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*)\.js$/u},
-  {id: 'qualification-authority', pattern: /^(?:src\/(?:diagnostics\/source-fingerprint|utils\/certification-evidence-record)\.js|test\/distributed\/(?:run-runtime-helpers|harness\/scenario-certification|scenarios\/public-path-baseline-helpers)\.js|scripts\/(?:proof-authority|release-proof-identity|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/(?:push-gate-corpus-worktree|local-corpus-observation)|solve\/evidence-store)\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
-  {id: 'duplication-policy', pattern: /^scripts\/(?:check-duplication|metric-check-helpers|metric-report-(?:inputs|constants|provenance)|metric-cycle-input-facts|checks\/run-static-audits)\.js$/u},
-  {id: 'nightly-controller', pattern: /^scripts\/(?:nightly-lab-[^/]+\.js|(?:solve|checks|lab)\/nightly-[^/]+\.js|lab\/systemd\/)/u},
-  {id: 'consensus-safety', pattern: /^(?:src\/raft\/(?!.*\.md$)|vendor\/raft-rs-wasm\/)/u},
+  // Owner policy (2026-12-04 14:55 CET): restrict synchronous full-corpus triggers
+  // to the push-gate's own import closure, gate manifests/workflows/hooks, and
+  // compiled Rust Raft WASM binaries. Non-closure files (src/raft/** JS, nightly
+  // scripts, distributed harness helpers, duplication tools) prove synchronously
+  // via their exact subsystem change cone + safety spine; nightly and release
+  // runs continue to execute the full corpus.
+  {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release-proof-identity|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/push-gate-corpus-worktree)\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
+  {id: 'duplication-policy', pattern: /^scripts\/metric-report-constants\.js$/u},
+  {id: 'consensus-safety', pattern: /^vendor\/raft-rs-wasm\//u},
   {id: 'classification-generator', pattern: /^scripts\/generate-(?:integration-metadata|test-(?:primary|resource|subsystem)-classes)\.js$/u},
   // Placement hands the runner's files to lab machines, so the modules that
   // choose, send and run them execute the proof (test-placement). The load

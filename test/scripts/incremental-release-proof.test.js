@@ -666,8 +666,8 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
     ['understated affectedCount: 1', (source) => {
       writeFile(source, 'src/partition/sample.js', 'export const partitionValue = 2;\n');
     }, 1, /affectedCount 1 != planned 2/u],
-    ['consensus-safety trigger (src/raft/sample.js)', (source) => {
-      writeFile(source, 'src/raft/sample.js', 'export const raftValue = 2;\n');
+    ['consensus-safety trigger (vendor/raft-rs-wasm/sample.wasm)', (source) => {
+      writeFile(source, 'vendor/raft-rs-wasm/sample.wasm', 'wasm-bytes-v2\n');
     }, 2, /requires full-corpus/u],
     ['cone above 50% FULL_CORPUS_SHARE', (source) => {
       writeFile(source, 'src/query/sample.js', 'export const queryValue = 2;\n');

@@ -87,15 +87,9 @@ const TRIGGERING_FILES = Object.freeze([
   'scripts/committed-change-selection.js',
   'scripts/action-authority.js',
   'scripts/checks/push-gate-corpus-worktree.js',
-  'scripts/checks/local-corpus-observation.js',
-  'scripts/solve/evidence-store.js',
-  'scripts/nightly-lab-admission.js',
-  'scripts/solve/nightly-admission-status.js',
-  'scripts/lab/systemd/lagrange-nightly-admission.timer',
-  'scripts/check-duplication.js',
   'scripts/metric-report-constants.js',
   '.github/workflows/ci.yml',
-  'src/raft/raft-rs-binding-owner.js',
+  'vendor/raft-rs-wasm/artifact-digest.json',
   '.taprc',
 ]);
 // Generated state travels with ordinary changes: the seal with every JS edit,
@@ -110,7 +104,12 @@ const ORDINARY_FILES = Object.freeze([
   // The selector owns package semantics; the gate carries no second authority.
   'package.json',
   'package-lock.json',
+  'src/raft/raft-rs-binding-owner.js',
   'test/raft/log.test.js',
+  'test/distributed/run-runtime-helpers.js',
+  'scripts/nightly-lab-admission.js',
+  'scripts/check-duplication.js',
+  'scripts/solve/evidence-store.js',
   'scripts/checks/release-preflight.js',
   'scripts/solve.js',
   'docs/development/solver-runbook.md',
@@ -187,9 +186,14 @@ test('a change to the selection machinery, runner, curated state or hook runs th
   }
 });
 
-test('new nightly proof and placement owners require the full corpus', () => {
+test('gate-closure placement relay stays full-corpus while non-closure nightly, harness and raft JS files use bounded change-proof', () => {
+  assert.equal(
+    decide({changedPaths: ['scripts/lab/placement-execution-report-relay.js']}).mode,
+    PROOF_MODE.FULL_CORPUS);
+  assert.equal(
+    decide({changedPaths: ['vendor/raft-rs-wasm/artifact-digest.json']}).mode,
+    PROOF_MODE.FULL_CORPUS);
   for (const owner of [
-    'scripts/lab/placement-execution-report-relay.js',
     'scripts/nightly-lab-admission.js',
     'scripts/nightly-lab-observation.js',
     'scripts/lab/nightly-worker-config.js',
@@ -201,13 +205,17 @@ test('new nightly proof and placement owners require the full corpus', () => {
     'scripts/checks/nightly-static-models.js',
     'scripts/checks/nightly-verifier-modules.js',
     'scripts/checks/nightly-physical.js',
+    'scripts/checks/local-corpus-observation.js',
+    'scripts/check-duplication.js',
     'src/utils/certification-evidence-record.js',
+    'src/raft/raft-rs-binding-owner.js',
     'test/distributed/scenarios/public-path-baseline-helpers.js',
     'test/distributed/harness/scenario-certification.js',
     'test/distributed/run-runtime-helpers.js',
     'scripts/solve/nightly-admission-status.js',
     'scripts/solve/nightly-evidence.js',
     'scripts/solve/nightly-corpus-proof.js',
+    'scripts/solve/evidence-store.js',
     'scripts/lab/systemd/lagrange-nightly-observe@.service',
     'scripts/lab/systemd/lagrange-nightly-dispatch.service',
     'scripts/lab/systemd/lagrange-nightly-admission.timer',
@@ -215,7 +223,8 @@ test('new nightly proof and placement owners require the full corpus', () => {
     'scripts/lab/systemd/lagrange-nightly-proof@.service',
     'scripts/lab/systemd/lagrange-nightly-report@.service',
   ]) {
-    assert.equal(decide({changedPaths: [owner]}).mode, PROOF_MODE.FULL_CORPUS);
+    assert.equal(decide({changedPaths: [owner]}).mode, PROOF_MODE.CHANGE_PROOF,
+      `${owner} is outside gate closure and should prove via its change cone`);
   }
 });
 

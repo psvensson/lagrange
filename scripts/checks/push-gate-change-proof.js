@@ -384,11 +384,25 @@ function treeIsCommit(sha, options = {}) {
     stringTrim(String(status.stdout || EMPTY_TEXT)) === EMPTY_TEXT;
 }
 
-// Full proof retains the whole-tree ratchet. Package and lockfile edits can
-// change its installed analyzer even on a scoped test plan.
+const DUPLICATION_CONTRACT_PATTERN =
+  /^scripts\/(?:check-duplication|metric-check-helpers|metric-report-(?:inputs|constants|provenance)|metric-cycle-input-facts|checks\/run-static-audits)\.js$/u;
+
+function hasDuplicationContractChange(changedPaths) {
+  for (let index = 0; index < changedPaths.length; index += 1) {
+    if (DUPLICATION_CONTRACT_PATTERN.test(changedPaths[index])) return true;
+  }
+  return false;
+}
+
+// Full proof retains the whole-tree ratchet. Package, lockfile and duplication
+// contract edits can change the analyzer or its report provenance even on a
+// scoped test plan.
 function runRequiredDuplicationCheck(fullCorpus, changedPaths, run) {
   if (fullCorpus || arrayIncludes(changedPaths, PACKAGE_MANIFEST_PATH) ||
-      arrayIncludes(changedPaths, PACKAGE_LOCKFILE_PATH)) return run();
+      arrayIncludes(changedPaths, PACKAGE_LOCKFILE_PATH) ||
+      hasDuplicationContractChange(changedPaths)) {
+    return run();
+  }
   return EXIT_SUCCESS;
 }
 
