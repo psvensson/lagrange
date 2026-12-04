@@ -36,6 +36,15 @@ function isIncompleteProbeOutcome(outcome) {
   );
 }
 
+function assertValidNextPollDelayMs(component, value) {
+  if (value === undefined || value === null) return;
+  if (!numberIsFinite(value) || value < 0) {
+    throw new Error(
+      `readiness probe of ${component} returned invalid nextPollDelayMs (${String(value)})`,
+    );
+  }
+}
+
 // One readiness attempt: the probe's verdict {ready, diagnostic}, or, when the
 // probe throws, a not-ready attempt whose diagnostic preserves classification.
 // An answer outside that contract is a harness defect and is raised.
@@ -67,6 +76,7 @@ async function probeOnce(component, probe, probeContext) {
   if (!outcome || typeof outcome.ready !== 'boolean' || !('diagnostic' in outcome)) {
     throw new Error(`readiness probe of ${component} answered outside {ready, diagnostic}`);
   }
+  assertValidNextPollDelayMs(component, outcome.nextPollDelayMs);
   return outcome;
 }
 
@@ -96,7 +106,7 @@ function sleepUntilOrAbort(sleep, sleepMs, signal) {
       resolve();
     };
     signal.addEventListener('abort', onAbort, {once: true});
-    Promise.resolve(sleep(sleepMs)).then(
+    Promise.resolve(sleep(sleepMs, signal)).then(
       (value) => {
         if (settled) return;
         settled = true;
@@ -116,16 +126,37 @@ function sleepUntilOrAbort(sleep, sleepMs, signal) {
 function computeWallClockObserverReachability({
   everHadNegativeProduct,
   hasReadySinceNegativeProduct,
+  startedAt,
   firstReadyAtMs,
   deadlineAtMs,
   stablePolls,
   intervalMs,
 }) {
-  if (!everHadNegativeProduct) return true;
+  if (!numberIsFinite(deadlineAtMs)) {
+    return !everHadNegativeProduct || hasReadySinceNegativeProduct;
+  }
+  const requiredQuietMs = Math.max(0, stablePolls - 1) * Math.max(0, intervalMs);
+  if (!everHadNegativeProduct) {
+    return (deadlineAtMs - startedAt) > requiredQuietMs;
+  }
   if (!hasReadySinceNegativeProduct || !numberIsFinite(firstReadyAtMs)) return false;
-  if (!numberIsFinite(deadlineAtMs)) return true;
-  const requiredQuietMs = Math.max(0, stablePolls - 1) * Math.max(0, intervalMs ?? 0);
   return (deadlineAtMs - firstReadyAtMs) > requiredQuietMs;
+}
+
+function computeAttemptObserverReachability({
+  everHadNegativeProduct,
+  hasReadySinceNegativeProduct,
+  firstReadyAttemptSinceNegativeProduct,
+  maxAttempts,
+  stablePolls,
+}) {
+  if (maxAttempts === null) return true;
+  if (!everHadNegativeProduct) return maxAttempts >= stablePolls;
+  return Boolean(
+    hasReadySinceNegativeProduct &&
+    firstReadyAttemptSinceNegativeProduct !== null &&
+    (maxAttempts - firstReadyAttemptSinceNegativeProduct + 1) >= stablePolls,
+  );
 }
 
 function computeObserverInfrastructureAttribution({
@@ -133,6 +164,7 @@ function computeObserverInfrastructureAttribution({
   maxAttempts,
   stablePolls,
   intervalMs,
+  startedAt,
   deadlineAtMs,
   everHadNegativeProduct,
   hasReadySinceNegativeProduct,
@@ -143,22 +175,23 @@ function computeObserverInfrastructureAttribution({
   if (aborted || observerInfraSinceNegativeProduct <= 0) {
     return false;
   }
-  if (maxAttempts === null) {
-    return computeWallClockObserverReachability({
-      everHadNegativeProduct,
-      hasReadySinceNegativeProduct,
-      firstReadyAtMs: firstReadyAtMsSinceNegativeProduct,
-      deadlineAtMs,
-      stablePolls,
-      intervalMs,
-    });
-  }
-  const windowReachableWithoutObserverFailure = !everHadNegativeProduct ?
-    maxAttempts >= stablePolls :
-    (hasReadySinceNegativeProduct &&
-      firstReadyAttemptSinceNegativeProduct !== null &&
-      (maxAttempts - firstReadyAttemptSinceNegativeProduct + 1) >= stablePolls);
-  return Boolean(windowReachableWithoutObserverFailure);
+  const attemptReachable = computeAttemptObserverReachability({
+    everHadNegativeProduct,
+    hasReadySinceNegativeProduct,
+    firstReadyAttemptSinceNegativeProduct,
+    maxAttempts,
+    stablePolls,
+  });
+  if (!attemptReachable) return false;
+  return computeWallClockObserverReachability({
+    everHadNegativeProduct,
+    hasReadySinceNegativeProduct,
+    startedAt,
+    firstReadyAtMs: firstReadyAtMsSinceNegativeProduct,
+    deadlineAtMs,
+    stablePolls,
+    intervalMs,
+  });
 }
 
 function buildReadinessExhaustedFailure({
@@ -172,6 +205,7 @@ function buildReadinessExhaustedFailure({
   maxAttempts,
   stablePolls,
   intervalMs,
+  startedAt,
   elapsedMs,
   formationElapsedMs,
   formationDeadlineMs,
@@ -200,6 +234,7 @@ function buildReadinessExhaustedFailure({
     maxAttempts,
     stablePolls,
     intervalMs,
+    startedAt,
     deadlineAtMs,
     everHadNegativeProduct,
     hasReadySinceNegativeProduct,
@@ -410,9 +445,17 @@ function resolveTimingSnapshot({
   };
 }
 
-function resolveNextSleepDelayMs(outcome, intervalMs) {
-  if (numberIsFinite(outcome?.nextPollDelayMs) && outcome.nextPollDelayMs >= 0) {
+function resolveNextSleepDelayMs(component, outcome, intervalMs) {
+  assertValidNextPollDelayMs(component, outcome?.nextPollDelayMs);
+  if (outcome?.nextPollDelayMs !== undefined && outcome?.nextPollDelayMs !== null) {
     return outcome.nextPollDelayMs;
+  }
+  return intervalMs;
+}
+
+function resolveIntervalMs(component, intervalMs) {
+  if (!numberIsFinite(intervalMs) || intervalMs < 0) {
+    throw new Error(`readiness for ${component} needs a finite non-negative intervalMs`);
   }
   return intervalMs;
 }
@@ -438,6 +481,7 @@ function resolvePollReadinessConfig(input) {
     input.attempts ?? null,
     finiteDeadlineAtMs,
   );
+  const intervalMs = resolveIntervalMs(input.component, input.intervalMs);
   const stablePolls = resolveStablePolls(input.component, input.stablePolls);
   const effectiveDeadlineMs = resolveEffectiveDeadlineMs(
     input.deadlineMs ?? null,
@@ -447,7 +491,7 @@ function resolvePollReadinessConfig(input) {
   return {
     component: input.component,
     probe: input.probe,
-    intervalMs: input.intervalMs,
+    intervalMs,
     sleep: input.sleep,
     stablePolls,
     signal: input.signal ?? null,
@@ -517,6 +561,7 @@ async function pollReadiness(input) {
       maxAttempts: cfg.maxAttempts,
       stablePolls: cfg.stablePolls,
       intervalMs: cfg.intervalMs,
+      startedAt: cfg.startedAt,
       elapsedMs: timing.stageElapsedMs,
       formationElapsedMs: timing.formationElapsedMs,
       formationDeadlineMs: timing.formationDeadlineMs,
@@ -545,7 +590,7 @@ async function pollReadiness(input) {
       return buildReadyPollOutcome(cfg, state, attempt, cfg.clock());
     }
     if (cfg.maxAttempts === null || attempt < cfg.maxAttempts) {
-      const delayMs = resolveNextSleepDelayMs(outcome, cfg.intervalMs);
+      const delayMs = resolveNextSleepDelayMs(cfg.component, outcome, cfg.intervalMs);
       const remainingMs = postProbeRemainingMs ?? delayMs;
       await sleepUntilOrAbort(cfg.sleep, Math.max(0, Math.min(delayMs, remainingMs)), cfg.signal);
       checkPollCutoff({
@@ -558,10 +603,11 @@ async function pollReadiness(input) {
 }
 
 function resolveTypedObserverInfrastructure(error, classified, aborted, deadlineExpired) {
-  if (aborted || error?.hadProductDenial === true) return false;
+  if (aborted) return false;
   if (typeof error?.observerInfrastructure === 'boolean') {
     return error.observerInfrastructure;
   }
+  if (error?.hadProductDenial === true) return false;
   return Boolean(!deadlineExpired && classified.observerInfrastructure);
 }
 

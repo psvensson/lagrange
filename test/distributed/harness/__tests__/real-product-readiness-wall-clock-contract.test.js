@@ -21,7 +21,7 @@ import {
   resolveFormationWindow,
   resolveReadinessBudget,
 } from '../real-product-deployment-contract.js';
-import {pollReadiness} from '../real-product-readiness.js';
+import {pollReadiness, typedReadiness} from '../real-product-readiness.js';
 import {clusterReady} from '../real-product-lagrange-observations.js';
 import {waitForTiDbReferenceSqlReady} from '../tidb-reference-lifecycle.js';
 import {deployPostgresCluster} from '../real-product-deployer-postgres.js';
@@ -35,6 +35,7 @@ import {
 import {
   arrayIncludes,
   arrayMap,
+  dateNow,
   objectHasOwn,
   stringIncludes,
   stringSlice,
@@ -554,4 +555,353 @@ describe('2026-12-04 wall-clock readiness contract supersession', () => {
       assert.equal(pgHa.readiness.evidence.synchronous.attempts, 6);
       assert.equal(pgHa.readiness.evidence.synchronous.formationDeadlineMs, 240_000);
     });
+
+  it('W1: aborts promptly mid-sleep with non-signal-aware sleeper in TiDB and forwards signal in ' +
+    'pollReadiness', async () => {
+    const activeTimers = [];
+    const plainSleep = (ms) => new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+      activeTimers.push(timer);
+    });
+    const tidbAbort = new AbortController();
+    const tidbStart = dateNow();
+    let tidbCalls = 0;
+    const abortTimer = setTimeout(() => tidbAbort.abort(new Error('watchdog')), 40);
+    try {
+      await assert.rejects(
+        waitForTiDbReferenceSqlReady(
+          {
+            inspectContainer: async () => ({State: {Running: true, Status: 'running'}}),
+            execInContainer: async () => {
+              tidbCalls += 1;
+              return {exitCode: 0, stdout: '0\n', stderr: ''};
+            },
+          },
+          'cid-1',
+          {host: '10.0.0.1', port: 4000},
+          {
+            timeoutMs: 10_000,
+            pollIntervalMs: 2500,
+            stablePolls: 3,
+            sleep: plainSleep,
+            signal: tidbAbort.signal,
+          },
+        ),
+        (error) => {
+          assert.equal(error.aborted, true);
+          assert.equal(error.observerInfrastructure, false);
+          return true;
+        },
+      );
+    } finally {
+      clearTimeout(abortTimer);
+    }
+    const tidbElapsedMs = dateNow() - tidbStart;
+    assert.equal(tidbCalls, 1);
+    assert.ok(tidbElapsedMs < 500,
+      `TiDB mid-sleep abort must wake promptly (took ${tidbElapsedMs}ms, not 2500ms)`);
+
+    // pollReadiness forwards signal to abort-aware sleepers during 4000ms cadence sleep.
+    const pollAbort = new AbortController();
+    const receivedSignals = [];
+    const receivedDelays = [];
+    const pollAbortTimer = setTimeout(() => pollAbort.abort(new Error('watchdog')), 35);
+    const pollStart = dateNow();
+    try {
+      await assert.rejects(
+        pollReadiness({
+          component: 'lagrange-system-tables',
+          attempts: null,
+          stablePolls: 3,
+          intervalMs: 1000,
+          deadlineMs: 240_000,
+          signal: pollAbort.signal,
+          sleep: (ms, sig) => {
+            receivedDelays.push(ms);
+            receivedSignals.push(sig);
+            return plainSleep(ms);
+          },
+          probe: async () => ({
+            ready: false,
+            diagnostic: {underReplicated: 6},
+            nextPollDelayMs: 4000,
+          }),
+        }),
+        (error) => {
+          assert.equal(error.aborted, true);
+          return true;
+        },
+      );
+    } finally {
+      clearTimeout(pollAbortTimer);
+      for (const timer of activeTimers) clearTimeout(timer);
+    }
+    assert.deepEqual(receivedDelays, [4000]);
+    assert.equal(receivedSignals[0], pollAbort.signal);
+    assert.ok((dateNow() - pollStart) < 500, 'pollReadiness mid-sleep abort must wake promptly');
+  });
+
+  it('W2: intersects entry/hybrid wall-clock reachability and aligns TiDB post-recovery ' +
+    'observerInfrastructure attribution', async () => {
+    // 1. Entry-window exhaustion without negative product -> observerInfrastructure: false.
+    let entryClock = 238_500;
+    await assert.rejects(
+      pollReadiness({
+        component: 'lagrange-system-tables',
+        attempts: null,
+        stablePolls: 3,
+        intervalMs: 1000,
+        deadlineAtMs: 240_000,
+        now: () => entryClock,
+        sleep: async (ms) => {
+          entryClock += ms;
+        },
+        probe: async () => {
+          entryClock = 240_500;
+          throw new Error('ssh: connect to host 10.0.0.1 port 22: Connection timed out');
+        },
+      }),
+      (error) => {
+        assert.equal(error.deadlineExpired, true);
+        assert.equal(error.observerInfrastructure, false);
+        return true;
+      },
+    );
+
+    // 1b. Positive control: ample entry window (3000ms > 2000ms) -> observerInfrastructure: true.
+    let ampleClock = 237_000;
+    await assert.rejects(
+      pollReadiness({
+        component: 'lagrange-system-tables',
+        attempts: null,
+        stablePolls: 3,
+        intervalMs: 1000,
+        deadlineAtMs: 240_000,
+        now: () => ampleClock,
+        sleep: async (ms) => {
+          ampleClock += ms;
+        },
+        probe: async () => {
+          ampleClock = 240_500;
+          throw new Error('ssh: connect to host 10.0.0.1 port 22: Connection timed out');
+        },
+      }),
+      (error) => {
+        assert.equal(error.deadlineExpired, true);
+        assert.equal(error.observerInfrastructure, true);
+        return true;
+      },
+    );
+
+    // 2. Hybrid attempts + deadlineAtMs: enough attempts (9 >= 3) but insufficient remaining clock
+    // (1500ms <= 2000ms) -> observerInfrastructure: false.
+    let hybridClock = 237_000;
+    let hybridCalls = 0;
+    await assert.rejects(
+      pollReadiness({
+        component: 'hybrid-stage',
+        attempts: 10,
+        stablePolls: 3,
+        intervalMs: 1000,
+        deadlineAtMs: 240_000,
+        now: () => hybridClock,
+        sleep: async (ms) => {
+          hybridClock += ms;
+        },
+        probe: async () => {
+          hybridCalls += 1;
+          if (hybridCalls === 1) return {ready: false, diagnostic: {denials: ['warming']}};
+          if (hybridCalls === 2) {
+            hybridClock = 238_500;
+            return {ready: true, diagnostic: {denials: []}};
+          }
+          hybridClock = 240_500;
+          throw new Error('ssh: connect to host 10.0.0.1 port 22: Connection timed out');
+        },
+      }),
+      (error) => {
+        assert.equal(error.deadlineExpired, true);
+        assert.equal(error.observerInfrastructure, false);
+        return true;
+      },
+    );
+
+    // 2b. Hybrid reverse: ample clock (230s remaining) but insufficient attempts (4 - 3 + 1 < 3)
+    // -> observerInfrastructure: false.
+    let hybridRevClock = 10_000;
+    let hybridRevCalls = 0;
+    await assert.rejects(
+      pollReadiness({
+        component: 'hybrid-reverse',
+        attempts: 4,
+        stablePolls: 3,
+        intervalMs: 1000,
+        deadlineAtMs: 240_000,
+        now: () => hybridRevClock,
+        sleep: async (ms) => {
+          hybridRevClock += ms;
+        },
+        probe: async () => {
+          hybridRevCalls += 1;
+          if (hybridRevCalls <= 2) return {ready: false, diagnostic: {denials: ['warming']}};
+          if (hybridRevCalls === 3) return {ready: true, diagnostic: {denials: []}};
+          throw new Error('ssh: connect to host 10.0.0.1 port 22: Connection timed out');
+        },
+      }),
+      (error) => {
+        assert.equal(error.observerInfrastructure, false);
+        return true;
+      },
+    );
+
+    // 3. TiDB post-denial recovery with ample remaining window + SSH outage -> true (including
+    // through typedReadiness!).
+    let tidbRecClock = 0;
+    let tidbRecCalls = 0;
+    const tidbRecProvider = {
+      inspectContainer: async () => ({State: {Running: true, Status: 'running'}}),
+      execInContainer: async () => {
+        tidbRecCalls += 1;
+        if (tidbRecCalls === 1) {
+          tidbRecClock = 1000;
+          return {exitCode: 0, stdout: '0\n', stderr: ''};
+        }
+        if (tidbRecCalls === 2) {
+          tidbRecClock = 2000;
+          return {exitCode: 0, stdout: '1\n', stderr: ''};
+        }
+        tidbRecClock = 240_500;
+        const err = new Error('ssh: connect to host 10.0.0.1 port 22: Connection timed out');
+        err.exitCode = 255;
+        throw err;
+      },
+    };
+    await assert.rejects(
+      typedReadiness('tidb-sql-3-up-stores', () =>
+        waitForTiDbReferenceSqlReady(tidbRecProvider, 'cid-1', {host: '10.0.0.1', port: 4000}, {
+          timeoutMs: 240_000,
+          pollIntervalMs: 1000,
+          stablePolls: 3,
+          deadlineAtMs: 240_000,
+          now: () => tidbRecClock,
+          sleep: async (ms) => {
+            tidbRecClock += ms;
+          },
+        })),
+      (error) => {
+        assert.equal(error.code, DEPLOYMENT_FAILURE.READINESS_EXHAUSTED);
+        assert.equal(error.deadlineExpired, true);
+        assert.equal(error.observerInfrastructure, true);
+        return true;
+      },
+    );
+
+    // 3b. TiDB post-denial recovery too close to deadline (1500ms <= 2000ms) -> false.
+    let tidbLateClock = 237_000;
+    let tidbLateCalls = 0;
+    const tidbLateProvider = {
+      inspectContainer: async () => ({State: {Running: true, Status: 'running'}}),
+      execInContainer: async () => {
+        tidbLateCalls += 1;
+        if (tidbLateCalls === 1) return {exitCode: 0, stdout: '0\n', stderr: ''};
+        if (tidbLateCalls === 2) {
+          tidbLateClock = 238_500;
+          return {exitCode: 0, stdout: '1\n', stderr: ''};
+        }
+        tidbLateClock = 240_500;
+        const err = new Error('ssh: connect to host 10.0.0.1 port 22: Connection timed out');
+        err.exitCode = 255;
+        throw err;
+      },
+    };
+    await assert.rejects(
+      typedReadiness('tidb-sql-3-up-stores', () =>
+        waitForTiDbReferenceSqlReady(tidbLateProvider, 'cid-1', {host: '10.0.0.1', port: 4000}, {
+          timeoutMs: 240_000,
+          pollIntervalMs: 1000,
+          stablePolls: 3,
+          deadlineAtMs: 240_000,
+          now: () => tidbLateClock,
+          sleep: async (ms) => {
+            tidbLateClock += ms;
+          },
+        })),
+      (error) => {
+        assert.equal(error.deadlineExpired, true);
+        assert.equal(error.observerInfrastructure, false);
+        return true;
+      },
+    );
+
+    // 3c. TiDB entry-window exhaustion (entered with 1500ms <= 2000ms) -> false.
+    let tidbEntryClock = 238_500;
+    const tidbEntryProvider = {
+      inspectContainer: async () => ({State: {Running: true, Status: 'running'}}),
+      execInContainer: async () => {
+        tidbEntryClock = 240_500;
+        const err = new Error('ssh: connect to host 10.0.0.1 port 22: Connection timed out');
+        err.exitCode = 255;
+        throw err;
+      },
+    };
+    await assert.rejects(
+      typedReadiness('tidb-sql-3-up-stores', () =>
+        waitForTiDbReferenceSqlReady(tidbEntryProvider, 'cid-1', {host: '10.0.0.1', port: 4000}, {
+          timeoutMs: 240_000,
+          pollIntervalMs: 1000,
+          stablePolls: 3,
+          deadlineAtMs: 240_000,
+          now: () => tidbEntryClock,
+          sleep: async (ms) => {
+            tidbEntryClock += ms;
+          },
+        })),
+      (error) => {
+        assert.equal(error.deadlineExpired, true);
+        assert.equal(error.observerInfrastructure, false);
+        return true;
+      },
+    );
+  });
+
+  it('W3: fails closed on invalid intervalMs, pollIntervalMs, and nextPollDelayMs without ' +
+    'silent fallback', async () => {
+    for (const badInterval of [-1, Number.NaN, Number.POSITIVE_INFINITY, '1000', undefined, null]) {
+      await assert.rejects(
+        pollReadiness({
+          component: 'bad-interval',
+          deadlineMs: 5000,
+          intervalMs: badInterval,
+          sleep: async () => {},
+          probe: async () => ({ready: true, diagnostic: {}}),
+        }),
+        /needs a finite non-negative intervalMs/u,
+      );
+      await assert.rejects(
+        waitForTiDbReferenceSqlReady(
+          {execInContainer: async () => ({exitCode: 0, stdout: '1', stderr: ''})},
+          'cid-1',
+          {host: '10.0.0.1', port: 4000},
+          {timeoutMs: 5000, pollIntervalMs: badInterval},
+        ),
+        /requires pollIntervalMs to be a finite non-negative number/u,
+      );
+    }
+
+    for (const badDelay of [-1, Number.NaN, Number.POSITIVE_INFINITY, '4000', {}]) {
+      for (const readyFlag of [false, true]) {
+        await assert.rejects(
+          pollReadiness({
+            component: 'bad-next-delay',
+            deadlineMs: 5000,
+            intervalMs: 1000,
+            sleep: async () => {},
+            probe: async () => ({ready: readyFlag, diagnostic: {}, nextPollDelayMs: badDelay}),
+          }),
+          /returned invalid nextPollDelayMs/u,
+        );
+      }
+    }
+  });
 });
