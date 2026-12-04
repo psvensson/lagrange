@@ -592,6 +592,25 @@ function listTrackedCampaignResources({
   return aggregateMatchedResources(matched);
 }
 
+function hasOtherUnverifiedReservationForPrefix(ledger, clusterPrefix, excludeId) {
+  for (const [id, entry] of Object.entries(ledger.reservations || {})) {
+    if (id !== excludeId &&
+        entry?.clusterPrefix === clusterPrefix &&
+        entry.cleanupVerified !== true) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function releaseVerifiedPrefixHold(ledger, rec, resolvedId) {
+  const prefixEntry = ledger.prefixes[rec.clusterPrefix];
+  if (!prefixEntry || prefixEntry.lastReservationId !== resolvedId) return;
+  if (hasOtherUnverifiedReservationForPrefix(ledger, rec.clusterPrefix, resolvedId)) return;
+  prefixEntry.active = false;
+  prefixEntry.updatedAt = rec.reconciledAt;
+}
+
 function reconcileCampaignSpendAllocation({
   ledgerPath,
   reservationId = null,
@@ -614,9 +633,22 @@ function reconcileCampaignSpendAllocation({
       };
     }
     const rec = ledger.reservations[resolvedId];
+    const requestedVerified = cleanupVerified === true;
+    const alreadyVerified = rec.cleanupVerified === true;
+    if (alreadyVerified && !requestedVerified) {
+      return {
+        persist: false,
+        value: deepFreeze({
+          reconciled: false,
+          reason: 'already_verified_immutable',
+          reservationId: resolvedId,
+          reservation: rec,
+        }),
+      };
+    }
     rec.state = outcome;
     rec.reconciledAt = new Date(nowMs).toISOString();
-    rec.cleanupVerified = cleanupVerified === true;
+    rec.cleanupVerified = alreadyVerified || requestedVerified;
     rec.actualElapsedSeconds = computeElapsedSeconds(rec.reservedAt, nowMs, actualElapsedSeconds);
     rec.note = note;
     // Only release active reservation holds once cleanup is independently verified.
@@ -626,11 +658,7 @@ function reconcileCampaignSpendAllocation({
       releaseLedgerBucket(ledger.plans, rec.planDigest, resolvedId);
       releaseLedgerBucket(ledger.allocations, rec.campaignAllocationId, resolvedId);
       releaseLedgerBucket(ledger.approvals, rec.approvalKey, resolvedId);
-      const prefixEntry = ledger.prefixes[rec.clusterPrefix];
-      if (prefixEntry) {
-        prefixEntry.active = false;
-        prefixEntry.updatedAt = rec.reconciledAt;
-      }
+      releaseVerifiedPrefixHold(ledger, rec, resolvedId);
     }
     return {persist: true, value: deepFreeze({reconciled: true, reservation: rec})};
   });

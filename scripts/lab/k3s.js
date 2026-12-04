@@ -1,4 +1,4 @@
-import {capture, run} from './process.js';
+import {capture, run, sshControlIsolationArgs} from './process.js';
 
 const INSTALL_URL = 'https://get.k3s.io';
 const SHELL_QUOTE = String.fromCharCode(39);
@@ -62,14 +62,16 @@ export async function initK3sServer(node, {version = EMPTY} = {}) {
     `--advertise-address ${shellQuote(node.ip)}`,
     `--tls-san ${shellQuote(node.ip)}`,
   ].filter(Boolean).join(SPACE);
-  await run(SSH, [SSH_FORCE_TTY, node.ssh, command]);
+  await run(SSH, [SSH_FORCE_TTY, ...sshControlIsolationArgs(), node.ssh, command]);
 }
 
 export async function joinK3sNode(node, server) {
   requireLinuxNode(node, PURPOSE.AGENT);
   requireLinuxNode(server, PURPOSE.SERVER);
-  const token = await capture(SSH, [server.ssh, REMOTE.READ_TOKEN]);
-  const versionOutput = await capture(SSH, [server.ssh, REMOTE.VERSION]);
+  const token = await capture(SSH, [...sshControlIsolationArgs(), server.ssh, REMOTE.READ_TOKEN]);
+  const versionOutput = await capture(SSH, [
+    ...sshControlIsolationArgs(), server.ssh, REMOTE.VERSION,
+  ]);
   const version = versionOutput.split(/\s+/u)
     .find((part) => part.startsWith(REMOTE.VERSION_PREFIX)) || EMPTY;
   const versionEnv = version ? ` INSTALL_K3S_VERSION=${shellQuote(version)}` : EMPTY;
@@ -82,12 +84,14 @@ export async function joinK3sNode(node, server) {
     `K3S_TOKEN="$K3S_TOKEN"${versionEnv}`,
     `sh -s - agent --node-ip ${shellQuote(node.ip)}`,
   ].join(SPACE);
-  await run(SSH, [node.ssh, command], {stdin: `${token}\n`});
+  await run(SSH, [...sshControlIsolationArgs(), node.ssh, command], {stdin: `${token}\n`});
 }
 
 export async function k3sKubectl(server, args) {
   requireLinuxNode(server, PURPOSE.SERVER);
-  await run(SSH, [server.ssh, SUDO, SUDO_NON_INTERACTIVE, K3S, KUBECTL, ...args]);
+  await run(SSH, [
+    ...sshControlIsolationArgs(), server.ssh, SUDO, SUDO_NON_INTERACTIVE, K3S, KUBECTL, ...args,
+  ]);
 }
 
 function kubernetesLabelPart(value) {

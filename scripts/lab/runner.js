@@ -1,4 +1,4 @@
-import {capture, run} from './process.js';
+import {capture, run, sshControlIsolationArgs} from './process.js';
 
 const RUNNER_DIR = '.lagrange-actions-runner';
 const SINGLE_QUOTE = String.fromCharCode(39);
@@ -200,5 +200,7 @@ export async function configureRunner(node, repo, {service = false} = {}) {
     [POWERSHELL.COMMAND, POWERSHELL.NO_PROFILE, POWERSHELL.NON_INTERACTIVE, POWERSHELL.RUN,
       POWERSHELL.STDIN] :
     [...POSIX_REMOTE];
-  await run(SSH, [node.ssh, ...remote], {stdin: `${script}${NEWLINE}`});
+  await run(SSH, [...sshControlIsolationArgs(), node.ssh, ...remote], {
+    stdin: `${script}${NEWLINE}`,
+  });
 }

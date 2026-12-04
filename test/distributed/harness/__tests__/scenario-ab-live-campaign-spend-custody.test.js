@@ -657,6 +657,109 @@ test('3. file-locked spend ledger blocks repeated, concurrent, restarted invocat
   assert.equal(finalLedger.allocations[raceBundle.plan.campaignAllocationId].attemptsUsed, 1);
 });
 
+test('3b. gcp-spend-admission.mjs --reconcile enforces strict --cleanup-verified, fails closed ' +
+  'on missing --reservation-id, and stale replay preserves newer prefix hold and never downgrades ' +
+  'verified custody', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spend-reconcile-strict-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const ledgerPath = path.join(dir, 'spend-ledger.json');
+  const manifest = buildComparativeCampaignManifest({
+    campaignId: 'camp-reconcile-strict',
+    profile: COMPARATIVE_SMOKE_PROFILE,
+    targets: ['lagrange'],
+  });
+  const sharedPrefix = 'lagrange-shared-reconcile';
+  const bundle1 = buildApprovalBundle({
+    manifest,
+    clusterPrefix: sharedPrefix,
+    campaignAllocationId: 'alloc-reconcile-1',
+    maxAttempts: 2,
+    expiresAt: FUTURE_EXPIRES_AT,
+  });
+  bundle1.approval = {
+    ...bundle1.approval,
+    approvedMaxUsd: bundle1.approval.approvedMaxUsd * 3,
+    approvedMaxVmHours: bundle1.approval.approvedMaxVmHours * 3,
+  };
+  const r1 = reserveCampaignSpendAllocation({
+    ledgerPath, ...bundle1, quota: VALID_QUOTA, nowMs: BASE_NOW_MS,
+  });
+  assert.equal(r1.admitted, true);
+  const r1Id = r1.reservation.reservationId;
+
+  // F1: strict --cleanup-verified validation (only exact "true" or "false" accepted).
+  for (const badArgs of [
+    ['--cleanup-verified', 'bogus'],
+    ['--cleanup-verified', 'FALSE'],
+    [],
+  ]) {
+    const res = spawnSync(process.execPath, [
+      ADMISSION_CLI, '--reconcile',
+      '--ledger-file', ledgerPath,
+      '--reservation-id', r1Id,
+      ...badArgs,
+    ], {encoding: 'utf8'});
+    assert.equal(res.status, 2,
+      `expected usage exit 2 for ${JSON.stringify(badArgs)}: ${res.stderr}`);
+    assert.match(res.stderr, /--cleanup-verified must be explicitly "true" or "false"/u);
+  }
+
+  // F1: explicit --reservation-id that does not exist must exit non-zero (1).
+  const missingRes = spawnSync(process.execPath, [
+    ADMISSION_CLI, '--reconcile',
+    '--ledger-file', ledgerPath,
+    '--reservation-id', 'does-not-exist',
+    '--cleanup-verified', 'true',
+  ], {encoding: 'utf8'});
+  assert.equal(missingRes.status, 1, missingRes.stderr);
+  assert.match(missingRes.stderr, /could not reconcile spend reservation does-not-exist/u);
+
+  // Cleanly verify R1, then verify stale cleanupVerified=false replay cannot downgrade R1.
+  const r1Done = reconcileCampaignSpendAllocation({
+    ledgerPath, reservationId: r1Id, outcome: 'torn-down', cleanupVerified: true,
+    nowMs: BASE_NOW_MS + 1000,
+  });
+  assert.equal(r1Done.reconciled, true);
+  assert.equal(readCampaignSpendLedger(ledgerPath).prefixes[sharedPrefix].active, false);
+
+  const downgradeAttempt = reconcileCampaignSpendAllocation({
+    ledgerPath, reservationId: r1Id, outcome: 'cleanup-incomplete', cleanupVerified: false,
+    nowMs: BASE_NOW_MS + 1500,
+  });
+  assert.equal(downgradeAttempt.reconciled, false);
+  assert.equal(downgradeAttempt.reason, 'already_verified_immutable');
+  assert.equal(readCampaignSpendLedger(ledgerPath).reservations[r1Id].cleanupVerified, true);
+
+  const downgradeCli = spawnSync(process.execPath, [
+    ADMISSION_CLI, '--reconcile',
+    '--ledger-file', ledgerPath,
+    '--reservation-id', r1Id,
+    '--outcome', 'cleanup-incomplete',
+    '--cleanup-verified', 'false',
+  ], {encoding: 'utf8'});
+  assert.equal(downgradeCli.status, 1, downgradeCli.stderr);
+  assert.match(downgradeCli.stderr, /already_verified_immutable/u);
+
+  // F2: R2 takes over sharedPrefix; stale verified replay for R1 MUST NOT clear R2's hold.
+  const r2 = reserveCampaignSpendAllocation({
+    ledgerPath, ...bundle1, quota: VALID_QUOTA, nowMs: BASE_NOW_MS + 2000,
+  });
+  assert.equal(r2.admitted, true, r2.reason);
+  const r2Id = r2.reservation.reservationId;
+  assert.equal(readCampaignSpendLedger(ledgerPath).prefixes[sharedPrefix].active, true);
+  assert.equal(readCampaignSpendLedger(ledgerPath).prefixes[sharedPrefix].lastReservationId, r2Id);
+
+  const staleReplay = reconcileCampaignSpendAllocation({
+    ledgerPath, reservationId: r1Id, outcome: 'torn-down', cleanupVerified: true,
+    nowMs: BASE_NOW_MS + 3000,
+  });
+  assert.equal(staleReplay.reconciled, true);
+  const afterReplay = readCampaignSpendLedger(ledgerPath);
+  assert.equal(afterReplay.prefixes[sharedPrefix].active, true,
+    'stale R1 replay must not clobber R2 active prefix hold');
+  assert.equal(afterReplay.prefixes[sharedPrefix].lastReservationId, r2Id);
+});
+
 const PARTIAL_CREATE_GCLOUD = buildStrictGcloudMockScript({account: ACTIVE_ACCOUNT});
 
 test('4. provision-gcp.sh partial-create & readback-failure trigger scoped cleanup preserving unrelated resources; expired approval never blocks --teardown', (t) => {

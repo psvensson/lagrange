@@ -732,3 +732,39 @@ test('partial-create failure with sticky VM leaves ledger active and preserves u
   assert.deepEqual(ledger.plans[res.planDigest].activeReservationIds, [resId]);
   assert.deepEqual(ledger.approvals[res.approvalKey].activeReservationIds, [resId]);
 });
+
+test('teardown disk & instance filters exclude unrelated numeric-suffix campaigns while deleting ' +
+  'campaign boot and alpha-suffixed data disks', () => {
+  const unrelatedCampaignDisks = [
+    'lagrange-bench-20261204-1',
+    'lagrange-bench-043-1',
+    'lagrange-bench-043',
+    'lagrange-bench-17',
+    'lagrange-bench-1-1',
+  ];
+  const campaignVms = [
+    'lagrange-bench-1', 'lagrange-bench-2', 'lagrange-bench-3', 'lagrange-bench-4',
+  ];
+  const campaignDisks = [...campaignVms, 'lagrange-bench-2-data'];
+  const torn = runScript({
+    args: ['--teardown'],
+    env: {CLUSTER_VM_COUNT: '4'},
+    instances: [...campaignVms, 'lagrange-bench-20261204-1', 'lagrange-bench-043-1'],
+    disks: [...campaignDisks, ...unrelatedCampaignDisks],
+    firewall: {'lagrange-bench-internal': 'rule', 'lagrange-bench-043-internal': 'keep'},
+  });
+  assert.equal(torn.status, 0, torn.stderr);
+  assert.deepEqual(torn.unquotedFilters, [], 'quoted ordinal filters satisfy strict gcloud mock');
+  assert.deepEqual(torn.instances, ['lagrange-bench-043-1', 'lagrange-bench-20261204-1']);
+  assert.deepEqual(torn.disks, [...unrelatedCampaignDisks].sort());
+  assert.deepEqual(torn.firewall, ['lagrange-bench-043-internal']);
+  assert.ok(arraySome(torn.lines, (l) => l === '[gcp] deleted disk lagrange-bench-2-data'));
+  assert.deepEqual(
+    called(
+      torn,
+      /lagrange-bench-20261204-1|lagrange-bench-043|lagrange-bench-17|lagrange-bench-1-1/u,
+    ),
+    [],
+    'unrelated numeric-suffix resources must never be deleted or described',
+  );
+});

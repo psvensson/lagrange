@@ -41,16 +41,20 @@ Non-goals and custody invariants:
 
 In the overnight `v0.4.3` GCP Scenario B campaign
 (`bench-gcp-043-scenario-b-20261203-r001`, commit `b46b64b90`,
-`startedAt: 2026-12-03T22:13:44.386Z`,
-`observedAt: 2026-12-03T22:17:31.987Z`), the Lagrange arm terminated with
-`readiness_exhausted` in stage `lagrange-system-tables` **before** the shared
-`240,000 ms` formation deadline expired:
+`campaign-header.startedAt: 2026-12-03T22:13:44.386Z`,
+`r001.execution.startedAt: 2026-12-03T22:13:44.387Z`,
+`deployment.readiness.observedAt: 2026-12-03T22:17:31.987Z`), the Lagrange arm
+terminated with `readiness_exhausted` in stage `lagrange-system-tables`
+**before** the shared `240,000 ms` formation deadline expired:
 
 - **Shared wall-clock deadline:** `240,000 ms`
-  (`deadlineAtMs: 1796336264389` / `2026-12-03T22:17:44.389Z`).
-- **Cumulative formation elapsed time at failure:** `227,601 ms` (`227.601 s`),
-  leaving **`12,402 ms` (`12.402 s`) unused** on the formation clock
-  (`deadlineExpired: false`, `aborted: false`).
+  (`deadlineAtMs: 1796336264389` / `2026-12-03T22:17:44.389Z`; formation clock
+  start `deadlineAtMs - 240,000 ms = 2026-12-03T22:13:44.389Z`).
+- **Cumulative elapsed time at failure:** `227,598 ms` (`227.598 s`) on the
+  formation clock (`227,600 ms` from `r001.execution.startedAt` to
+  `deployment.readiness.observedAt`), leaving **`12,402 ms` (`12.402 s`)
+  unused** on the `240,000 ms` formation clock (`227,598 + 12,402 = 240,000 ms`
+  exact; `deadlineExpired: false`, `aborted: false`).
 - **Earlier completed stages (all passed):**
   - `lagrange-node@10.166.0.55`: 54 attempts, `67,061 ms`
   - `lagrange-node@10.166.0.54`: 1 attempt, `190 ms`
@@ -82,7 +86,7 @@ home-lab machines.
 
 | Run / Artifact | Substrate | `lagrange-system-tables` Wall Time | Attempts Used | Mean Time / Attempt | Deferred Ticks (`factsDeferred`) | Facts / SQL Batches | Outcome |
 | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| `bench-gcp-043-scenario-b-20261203-r001` (`b46b64b90`) | GCP (`us-central1-a`) | `151,652 ms` (`151.65 s`) | `120 / 120` | `1.26 s` | `79` (65.8%) | `40` / `9` | **EXHAUSTED** (`12.40 s` deadline unused) |
+| `bench-gcp-043-scenario-b-20261203-r001` (`b46b64b90`) | GCP (`europe-north1-a`) | `151,652 ms` (`151.65 s`) | `120 / 120` | `1.26 s` | `79` (65.8%) | `40` / `9` | **EXHAUSTED** (`12.40 s` deadline unused) |
 | `bench-20261203T193934Z-62b323-r001` (`9221791bd`) | Home lab (3 hosts) | `141,421 ms` (`141.42 s`) | `82 / 120` | `1.72 s` | `52` (63.4%) | `27` / `9` | **PASSED** |
 | `data/tidb-comparison/scenario-b-q3-lab-3node-qualification.json` (2026-12-01) | Home lab (3 hosts) | `224,523 ms` (`224.52 s`) | `78 / 120` | `2.88 s` | `48` (61.5%) | `25` / `11` | **PASSED** (`+72.87 s` more wall time than GCP) |
 
@@ -115,7 +119,7 @@ quiet window, and deferred-tick overhead are NOT applied symmetrically today:
 
 | Concern | Lagrange (`real-product-deployer-lagrange.js`, `real-product-lagrange-observations.js`) | TiDB + TiKV (`real-product-deployer-tidb.js`, `tidb-reference-lifecycle.js`) | PostgreSQL (`real-product-deployer-postgres.js`) |
 | --- | --- | --- | --- |
-| Primary readiness loop | `pollReadiness` across 6 sequential stages (`nodeReady` x3, `membership`, `publicPgWire`, `partitionLeaders`, `clusterReady`) | `pdReady` uses `pollReadiness`; primary SQL readiness (`waitForSqlReady`, `tidb-reference-lifecycle.js:596-630`) uses wall-clock `while (cfg.clock() < cfg.effectiveEndMs)` | `pollReadiness` across `serverReady`, `streamingReady`, `synchronousReady` |
+| Primary readiness loop | 7 sequential `pollReadiness` stages (`nodeReady` x3, `membership`, `publicPgWire`, `partitionLeaders`, `clusterReady`) | `pdReady` uses `pollReadiness`; primary SQL readiness (`waitForSqlReady`, `tidb-reference-lifecycle.js:596-630`) uses wall-clock `while (cfg.clock() < cfg.effectiveEndMs)` | `pollReadiness` across `serverReady`, `streamingReady`, `synchronousReady` |
 | Effective wall-clock bound | `min(240,000 ms, sum of 120-attempt stage cutoffs)` | `formationDeadlineMs: 240,000 ms` (`waitForSqlReady` has **no** attempt cap) | `min(240,000 ms, 120-attempt stage cutoffs)` |
 | Independent `attempts: 120` cutoff on main readiness | **Yes** (capped at `120` on `clusterReady`, even with `deadlineAtMs` remaining) | **No** on `waitForSqlReady` (wall-clock only; `attempts: 120` only on fast `pdReady`) | **Yes** (`120` per stage; single-primary typically finishes in < 5 attempts) |
 | Quiet window (`stablePolls`) | **`3`** consecutive ready polls on `clusterReady` (`lagrange-system-tables`, `lagrange-canonical-tables-routable`) | **`1`** (`waitForSqlReady` returns on first `readyNow`; `pdReady` uses default `1`) | **`1`** (default `1` on `serverReady`, `streamingReady`, `synchronousReady`) |

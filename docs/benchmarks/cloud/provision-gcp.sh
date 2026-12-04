@@ -129,12 +129,13 @@ for ((i = 1; i <= CLUSTER_VM_COUNT; i++)); do
   NODES+=("${CLUSTER_PREFIX}-${i}")
 done
 
-# One properly quoted prefix-wide provider filter for every cluster size (2..16+).
-# Quoting regex/exact values prevents gcloud from misparsing filter operators, and
-# prefix-wide discovery catches every cluster VM/disk even if CLUSTER_VM_COUNT is not
-# exported during --teardown.
-INSTANCE_PREFIX_FILTER="name~\"^${CLUSTER_PREFIX}-[0-9]+\$\""
-DISK_PREFIX_FILTER="name~\"^${CLUSTER_PREFIX}-[0-9]+(-.+)?\$\""
+# One properly quoted prefix-wide provider filter for every supported cluster size
+# (CLUSTER_VM_COUNT 2..16). Quoting regex/exact values prevents gcloud from misparsing
+# filter operators, bounding ordinals to 1..16 with an alphabetic optional disk suffix
+# excludes unrelated numeric-suffix campaigns (such as <prefix>-20261204-1 or
+# <prefix>-043-1), and non-standard ledger-tracked disks remain covered via TRACKED_DISKS.
+INSTANCE_PREFIX_FILTER="name~\"^${CLUSTER_PREFIX}-([1-9]|1[0-6])\$\""
+DISK_PREFIX_FILTER="name~\"^${CLUSTER_PREFIX}-([1-9]|1[0-6])(-[a-z][-a-z0-9]*)?\$\""
 FIREWALL_NAME_FILTER="name=\"${FIREWALL_RULE}\""
 
 campaign_instances() {

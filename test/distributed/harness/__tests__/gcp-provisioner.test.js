@@ -27,6 +27,10 @@ import {
 import {fixedLocaleCommand} from '../real-product-remote-shell.js';
 import {gcpVmLifetimeInstanceArgs} from '../gcp-vm-lifetime.js';
 import {
+  SPEND_LEDGER_SCHEMA,
+  readCampaignSpendLedger,
+} from '../gcp-spend-ledger-custody.js';
+import {
   arrayFilter,
   arrayFindIndex,
   arrayIncludes,
@@ -221,27 +225,70 @@ test('stack update failure destroys partially-created resources', async (t) => {
   t.end();
 });
 
-test('destroy preserves _stack on failure so a retry can close the stack', async (t) => {
-  const p = new GCPProvisioner({project: 'proj', maxRunDurationSeconds: BOUND});
-  let destroyAttempts = 0;
-  const stack = {
-    async destroy() {
-      destroyAttempts += 1;
-      if (destroyAttempts === 1) throw new Error('simulated transient GCP destroy failure');
-    },
-  };
-  p._stack = stack;
-  await assert.rejects(
-    () => p.destroy(),
-    (err) => err.closureIncomplete === true && err.mayStillBeBilled === true &&
-      /simulated transient GCP destroy failure/u.test(err.message),
-  );
-  assert.equal(p._stack, stack, 'failed destroy must retain _stack for retry');
-  await p.destroy();
-  assert.equal(destroyAttempts, 2);
-  assert.equal(p._stack, null, 'successful retry destroy clears _stack');
-  t.end();
-});
+test('destroy preserves _stack and _spendReservation on failure so a retry can close both',
+  async (t) => {
+    const ledgerDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gcp-destroy-retry-'));
+    t.teardown(() => fs.rmSync(ledgerDir, {recursive: true, force: true}));
+    const ledgerPath = path.join(ledgerDir, 'spend-ledger.json');
+    const reservationId = 'res-destroy-retry-1';
+    const clusterPrefix = 'lagrange-destroy-retry';
+    fs.writeFileSync(ledgerPath, JSON.stringify({
+      schema: SPEND_LEDGER_SCHEMA,
+      plans: {'plan-1': {attemptsUsed: 1, activeReservationIds: [reservationId]}},
+      allocations: {'alloc-1': {attemptsUsed: 1, activeReservationIds: [reservationId]}},
+      approvals: {'appr-1': {attemptsUsed: 1, activeReservationIds: [reservationId]}},
+      prefixes: {[clusterPrefix]: {active: true, lastReservationId: reservationId}},
+      reservations: {
+        [reservationId]: {
+          reservationId,
+          approvalKey: 'appr-1',
+          campaignAllocationId: 'alloc-1',
+          clusterPrefix,
+          planDigest: 'plan-1',
+          state: 'reserved',
+          reservedAt: '2026-12-04T00:00:00.000Z',
+          reconciledAt: null,
+          cleanupVerified: false,
+        },
+      },
+    }));
+    const p = new GCPProvisioner({
+      project: 'proj', maxRunDurationSeconds: BOUND, clusterPrefix,
+    });
+    let destroyAttempts = 0;
+    const stack = {
+      async destroy() {
+        destroyAttempts += 1;
+        if (destroyAttempts === 1) throw new Error('simulated transient GCP destroy failure');
+      },
+    };
+    p._stack = stack;
+    p._spendReservation = {ledgerPath, reservationId, clusterPrefix};
+    await assert.rejects(
+      () => p.destroy(),
+      (err) => err.closureIncomplete === true && err.mayStillBeBilled === true &&
+        /simulated transient GCP destroy failure/u.test(err.message),
+    );
+    assert.equal(p._stack, stack, 'failed destroy must retain _stack for retry');
+    assert.deepEqual(p._spendReservation, {ledgerPath, reservationId, clusterPrefix},
+      'failed destroy must retain _spendReservation for retry');
+    const afterFail = readCampaignSpendLedger(ledgerPath);
+    assert.equal(afterFail.reservations[reservationId].state, 'cleanup-incomplete');
+    assert.equal(afterFail.reservations[reservationId].cleanupVerified, false);
+    assert.equal(afterFail.prefixes[clusterPrefix].active, true);
+    assert.deepEqual(afterFail.plans['plan-1'].activeReservationIds, [reservationId]);
+
+    await p.destroy();
+    assert.equal(destroyAttempts, 2);
+    assert.equal(p._stack, null, 'successful retry destroy clears _stack');
+    assert.equal(p._spendReservation, null, 'successful retry destroy clears _spendReservation');
+    const afterRetry = readCampaignSpendLedger(ledgerPath);
+    assert.equal(afterRetry.reservations[reservationId].state, 'torn-down');
+    assert.equal(afterRetry.reservations[reservationId].cleanupVerified, true);
+    assert.equal(afterRetry.prefixes[clusterPrefix].active, false);
+    assert.deepEqual(afterRetry.plans['plan-1'].activeReservationIds, []);
+    t.end();
+  });
 
 test('provision does not double-invoke _cleanupAfterProvisionFailure when _updateStack fails', async (t) => {
   const p = new GCPProvisioner({project: 'proj', maxRunDurationSeconds: BOUND});

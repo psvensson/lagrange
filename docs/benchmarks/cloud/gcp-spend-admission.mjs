@@ -121,6 +121,15 @@ function parseOptionalNonNegativeNumber(raw, label) {
   return parsed;
 }
 
+function parseStrictBooleanFlag(raw, label) {
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  throw Object.assign(
+    new Error(`${label} must be explicitly "true" or "false", got ${JSON.stringify(raw ?? '')}`),
+    {usage: true},
+  );
+}
+
 function parseCsvList(raw) {
   if (typeof raw !== 'string' || stringTrim(raw) === '') return [];
   return arrayFilter(arrayMap(stringSplit(raw, ','), (item) => stringTrim(item)), Boolean);
@@ -215,24 +224,37 @@ function runAdmit(opts) {
 }
 
 function runReconcile(opts) {
+  const cleanupVerified = parseStrictBooleanFlag(opts.cleanupVerified, '--cleanup-verified');
+  const actualElapsedSeconds = parseOptionalNonNegativeNumber(
+    opts.actualElapsedSeconds,
+    '--actual-elapsed-seconds',
+  );
   const ledgerPath = opts.ledgerFile ?? process.env.GCP_SPEND_LEDGER_FILE;
   if (typeof ledgerPath !== 'string' || stringTrim(ledgerPath) === '') {
     process.stdout.write(`${JSON.stringify({reconciled: false, reason: 'no_ledger_configured'})}\n`);
     return;
   }
-  const actualElapsedSeconds = parseOptionalNonNegativeNumber(
-    opts.actualElapsedSeconds,
-    '--actual-elapsed-seconds',
-  );
+  const hasExplicitReservationId =
+    typeof opts.reservationId === 'string' && stringTrim(opts.reservationId) !== '';
   const result = reconcileCampaignSpendAllocation({
     ledgerPath,
-    reservationId: opts.reservationId ?? null,
+    reservationId: hasExplicitReservationId ? opts.reservationId : null,
     clusterPrefix: opts.clusterPrefix ?? null,
     outcome: opts.outcome ?? 'torn-down',
     actualElapsedSeconds,
-    cleanupVerified: opts.cleanupVerified !== 'false',
+    cleanupVerified,
     note: opts.note ?? null,
   });
+  if (!result.reconciled &&
+      (hasExplicitReservationId || result.reason === 'already_verified_immutable')) {
+    const failedId = opts.reservationId ?? result.reservationId ?? 'unknown';
+    process.stderr.write(
+      `Error: could not reconcile spend reservation ${failedId}` +
+      ` (${result.reason ?? 'not_found'})\n`,
+    );
+    process.exitCode = FAILURE_EXIT_CODE;
+    return;
+  }
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
