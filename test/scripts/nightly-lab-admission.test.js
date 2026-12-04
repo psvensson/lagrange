@@ -130,3 +130,63 @@ test('Git reads only canonical HTTPS main and refuses missing or ambiguous obser
     assert.throws(() => canonicalMainSha(() => result), /canonical-main-unavailable/u);
   }
 });
+
+test('the management receiver binds the frozen source and retains uncertain enqueues', async (t) => {
+  const {deliverNightlyDispatch} = await import('../../scripts/lab/nightly-dispatch.js');
+  const admission = {date: DATE, sha: FIRST};
+  const {directory} = fixture(t);
+  const started = [];
+  const options = {directory, uid: process.getuid(), current: () => admission,
+    start(date) {
+      started.push(date); throw new Error('systemd unavailable');
+    }};
+  assert.throws(() => deliverNightlyDispatch(DATE, SECOND, options), /admission-mismatch/u);
+  assert.throws(() => deliverNightlyDispatch('2026-12-03', FIRST, options), /admission-mismatch/u);
+  assert.throws(() => deliverNightlyDispatch(DATE, FIRST, options), /systemd unavailable/u);
+  assert.throws(() => deliverNightlyDispatch(DATE, FIRST, options), /already-claimed/u);
+  assert.deepEqual(started, [DATE]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, DATE + '.json'))), admission);
+});
+
+test('a clock rollover after claiming the dispatch prevents the enqueue', async (t) => {
+  const {deliverNightlyDispatch} = await import('../../scripts/lab/nightly-dispatch.js');
+  const {directory} = fixture(t);
+  let observations = 0;
+  const options = {directory, uid: process.getuid(), current() {
+    if (++observations === 3) throw new Error('window closed');
+    return {date: DATE, sha: FIRST};
+  }, start() {
+    assert.fail('closed window started work');
+  }};
+  assert.throws(() => deliverNightlyDispatch(DATE, FIRST, options), /window closed/u);
+  assert.equal(fs.existsSync(path.join(directory, DATE + '.json')), true);
+});
+
+test('dispatch requires a complete affirmative reply on the local socket', async (t) => {
+  const {createServer} = await import('node:net');
+  const {once} = await import('node:events');
+  const {requestNightlyDispatch} = await import('../../scripts/lab/nightly-dispatch.js');
+  const {directory} = fixture(t);
+  const socketPath = path.join(directory, 'dispatch.sock');
+  let reply = '{"accepted":true}\n';
+  const received = [];
+  const server = createServer({allowHalfOpen: true}, (socket) => {
+    let line = '';
+    socket.on('data', (bytes) => {
+      line += bytes.toString();
+    });
+    socket.on('end', () => {
+      received.push(line); socket.end(reply);
+    });
+  });
+  server.listen(socketPath);
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const record = {date: DATE, sha: FIRST, schema: 'private'};
+  await requestNightlyDispatch(record, socketPath);
+  for (const bad of ['', '{"accepted":false}\n', '{"accepted":true}\nextra', 'x'.repeat(65)]) {
+    reply = bad;
+    await assert.rejects(requestNightlyDispatch(record, socketPath), /handoff-unconfirmed/u);
+  }
+  assert.deepEqual([...new Set(received)], [JSON.stringify({date: DATE, sha: FIRST}) + '\n']);
+});

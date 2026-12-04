@@ -48,13 +48,7 @@ const REFUSAL = Object.freeze({
   LINUX: 'nightly-admission-linux-controller-required', UNAPPROVED: 'nightly-admission-main-not-approved',
   CHANGED: 'nightly-admission-input-changed', ARGUMENTS: 'nightly-admission-unexpected-arguments',
 });
-const DISPATCH_FLAG = '--dispatch';
-const SYSTEMCTL = '/usr/bin/systemctl';
 const ACCOUNT_ID = '/usr/bin/id';
-const QUEUE_UNITS = ['start', '--no-block'];
-const QUEUE_STDIO = 'inherit';
-const QUEUE_REFUSED = 'nightly-dispatch-unavailable';
-const DISPATCH_ARGC = 3;
 const ADMISSION_UID = Object.freeze(['-u', 'lagrange-admission']);
 const MIRROR = '/var/lib/lagrange-nightly-mirror/repo.git';
 const LOCAL_FETCH_REF = 'refs/lagrange-nightly/frozen';
@@ -181,6 +175,7 @@ function syncDirectory(directory) {
 export function persistNightlyRecord(directory, record, stillAdmitted) {
   const staging = path.join(directory, PENDING_PREFIX + randomUUID());
   const fd = fs.openSync(staging, EXCLUSIVE_CREATE, READ_ONLY_OWNER_AND_GROUP);
+  let published = false;
   try {
     fs.writeFileSync(fd, JSON.stringify(record) + NEWLINE);
     fs.fsyncSync(fd);
@@ -191,6 +186,7 @@ export function persistNightlyRecord(directory, record, stillAdmitted) {
     // restart keeps the same original SHA. A partial write is never visible.
     try {
       fs.linkSync(staging, path.join(directory, record.date + RECORD_SUFFIX));
+      published = true;
     } catch (error) {
       if (error.code !== ALREADY_EXISTS) throw error;
     }
@@ -199,6 +195,7 @@ export function persistNightlyRecord(directory, record, stillAdmitted) {
     fs.unlinkSync(staging);
   }
   syncDirectory(directory);
+  return published;
 }
 
 export function freezeNightlyAdmission(options = {}) {
@@ -233,19 +230,13 @@ export function fetchNightlySource(sha, {mirror = MIRROR, uid = process.getuid()
   if (fetched.status !== 0) throw new Error(MIRROR_ERROR);
 }
 
-// This fixed system service only enqueues dated units. The admission account
-// cannot control systemd, and no candidate-supplied arguments reach the bus.
-function dispatchNight() {
+export function readCurrentNightlyAdmission() {
   const identity = spawnSync(ACCOUNT_ID, ADMISSION_UID, {encoding: UTF8});
   const uid = Number(identity.stdout?.trim());
   if (identity.status !== 0 || !Number.isSafeInteger(uid) || uid <= 0) {
     throw new Error(REFUSAL.FILE);
   }
-  const {date} = readNightlyAdmission(DIRECTORY, admissionDay(new Date()), uid);
-  const queued = spawnSync(SYSTEMCTL, [...QUEUE_UNITS,
-    `lagrange-nightly-report@pending-${date}.service`,
-    `lagrange-nightly-observe@${date}.service`], {stdio: QUEUE_STDIO});
-  if (queued.status !== 0) throw new Error(QUEUE_REFUSED);
+  return readNightlyAdmission(DIRECTORY, admissionDay(new Date()), uid);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -253,8 +244,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (process.argv.length === 2) {
       const record = freezeNightlyAdmission();
       process.stdout.write(`Frozen nightly candidate ${record.sha} for ${record.date}${NEWLINE}`);
-    } else if (process.argv.length === DISPATCH_ARGC && process.argv[2] === DISPATCH_FLAG) {
-      dispatchNight();
     } else {
       throw new Error(REFUSAL.ARGUMENTS);
     }

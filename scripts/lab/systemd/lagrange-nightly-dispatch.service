@@ -1,12 +1,14 @@
 [Unit]
 Description=Dispatch the admitted local Lagrange night
+Requires=harnessd-nightly-dispatch.socket
+After=harnessd-nightly-dispatch.socket
 
 [Service]
 Type=oneshot
 User=root
 SupplementaryGroups=lagrange-nightly-readers
-ExecStart=/usr/local/lib/lagrange-nightly/node /usr/local/lib/lagrange-nightly/runtime/scripts/nightly-lab-admission.js --dispatch
-TimeoutStartSec=15
+ExecStart=/usr/local/lib/lagrange-nightly/node /usr/local/lib/lagrange-nightly/runtime/scripts/lab/nightly-dispatch.js
+TimeoutStartSec=95
 ProtectSystem=strict
 ProtectHome=yes
 PrivateDevices=yes

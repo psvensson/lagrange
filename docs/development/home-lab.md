@@ -350,12 +350,14 @@ with the product publication owner and keep public GitHub runners off the fleet.
 1. Prepare and independently verify the [offline tool bundle](nightly-offline-tools.md)
    for each host architecture and the approved controller revision.
 2. Follow the [nightly controller installation runbook](nightly-controller-install.md).
-   Use `controller` on the controller to install the runtime, service identities,
-   units, transport configuration and public source-object mirror. Use
+   Use `controller` on the controller for the attended installation and
+   commissioning, or `stage` to stop after installing the runtime, service
+   identities, units, transport configuration and public source-object mirror. Use
    `worker-runtime` on each authorized worker to install the runtime and the pinned corpus fixture.
 3. Configure each worker's isolation, SSH, source mount and any physical guest
-   below. The controller terminal continues through commissioning and activation.
-   Use the runbook’s resume modes if that terminal was interrupted.
+   below. Coordinate the supervised restart and commission with the timer
+   disabled. The runbook's default operation continues through these steps.
+   Use `commission` and `activate` to resume separately when needed.
 
 #### Configure worker isolation and SSH
 
@@ -621,9 +623,10 @@ sudo mv -T "$approval_tmp" "$conf/reviewed-main-sha"
 
 With the product owner's lab work complete and the timer disabled, run
 `commission` from the [installation runbook](nightly-controller-install.md)
-during 00:00–06:00 Stockholm. Use the same mode to resume commissioning. Inspect
-each dated service, worker locks and holder records, private evidence and guest
-residual resources. Alongside the successful run, demonstrate a busy host,
+during 00:00–06:00 Stockholm. Use the same mode to observe the current date
+after an interrupted terminal. Follow the installation runbook to inspect the
+original native request and root delivery claim. Inspect each dated service,
+worker locks and holder records, private evidence and guest residual resources. Alongside the successful run, demonstrate a busy host,
 an interrupted child, a malformed report, a lost delivery acknowledgement and
 advancing main. Retain the first failure and its cause for each control.
 

@@ -460,14 +460,15 @@ function createDistributedRunRuntimeBundle(deps = {}) {
     // Every certification-requesting entry is archived as durable evidence
     // (certification-evidence-archive.js); an unarchived one never certifies.
     const archiveCertification = async (scenarioName, runStartedAt,
-      extra = {}) => {
+      cluster, placement) => {
       if (certification === null) {
         return;
       }
       const archived = await archiveReportedCertification({config, report,
         root: options.certificationEvidenceRoot, runStartedAt, scenarioName,
         runDir: options.certificationRunDir ?? undefined,
-        write: options.certificationEvidenceWrite, ...extra});
+        write: options.certificationEvidenceWrite, cluster,
+        nodes: placement?.nodes});
       hasUncertified = hasUncertified || archived.error !== null;
     };
     const dockerOperationSink = typeof options?.dockerOperationSink === 'function' ?
@@ -853,8 +854,7 @@ function createDistributedRunRuntimeBundle(deps = {}) {
         hasUncertified = hasUncertified || (certification !== null &&
           scenarioResult.certification.certified !== true);
         report.addResult(scenario.name, scenarioResult);
-        await archiveCertification(scenario.name, startedAt,
-          {cluster, nodes: placement?.nodes});
+        await archiveCertification(scenario.name, startedAt, cluster, placement);
       }
     }
 

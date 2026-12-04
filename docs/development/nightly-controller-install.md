@@ -2,16 +2,119 @@
 audience: development
 ---
 
-# Install and enable the local nightly timer
+# Install the native nightly controller
 
-Run the Bash block below in the trusted operator's terminal. It obtains the provisioned site inputs, installs missing host tools and the reviewed runtime at `6364358117ca5b9e4577fefbbd781208d0569770`, and uses the existing Lagrange services to commission the lab. Keep this terminal open for the commissioning run. A daytime installation waits until midnight in Europe/Stockholm. An interruption leaves recurring admission disabled until activation. If installation stops midway, inspect the reported host state before repeating any privileged step.
+Run the Bash block below in the trusted operator's terminal. The native
+installation requires independently reviewed, published Lagrange and Harnessd
+revisions that include the transport and receiver. Use the existing supervised
+Harnessd service on the chosen integration controller. If that service already
+runs on the workstation, retain its existing personal authority and isolate
+the dedicated Lab v3 accounts and state. Reserve heavy test roles for the
+approved physical workers.
 
 | Operation | Where and when |
 | --- | --- |
-| `controller` | Fresh Linux controller. Installs the runtime, dedicated identities, units, read-only object mount and private NFS export. Continues through commissioning, evidence verification and activation in this terminal. |
-| `worker-runtime` | Each approved worker. Installs the same runtime and verified MovieLens fixture. Finish the host-specific isolation steps in the lab guide. |
-| `commission` | Controller with installation complete. Runs first admission in an authorized window and proceeds to activation. Inspect any admission already frozen for that date. |
-| `activate` | Installed controller with an independently reviewed, completed run. Verifies its dated evidence and enables the midnight timer. |
+| `controller` | Default on the integration controller. Installs and stages with the timer disabled, coordinates the supervised restart, commissions an authorized night and verifies reviewed evidence before enabling the timer. |
+| `stage` | Prepare the integration controller and pause with the nightly timer disabled, for example while workers need the new object export. Run `controller` to continue. |
+| `worker-runtime` | On each approved test worker. Installs the same runtime and verified MovieLens fixture. Finish the host-specific isolation steps in the lab guide. |
+| `commission` | On the installed controller, after the supervised restart and worker isolation checks. Starts one manual admission within its authorized Stockholm window. |
+| `activate` | On the installed controller, after independent review of a completed native run and its controls. Verifies its dated evidence and enables the midnight timer. |
+
+## Prepare the supervised service and management worker
+
+1. On the integration host, use the existing Harnessd supervised operator
+   installation. Prepare a clean, detached worktree at the reviewed exact
+   Harnessd release `c3be2326f40089c018f5a813ef58a03e72b72906`, then follow
+   that release's `docs/controlled-upgrades.md`. Agree on a maintenance
+   window, let active turns settle, and run from a local terminal or an
+   independent SSH session.
+
+   ```bash
+   bash scripts/upgrade-supervised-operator.sh --check &&
+     bash scripts/upgrade-supervised-operator.sh --apply --wait &&
+     npm run operator:check
+   ```
+
+   Confirm the upgrade journal reports `COMPLETE` or `ALREADY_RUNNING` for
+   that exact SHA. A running service and a queued upgrade alone do not establish
+   that receipt. The existing upgrade retains the live database, policy and
+   credentials. Provision the dedicated nightly identities on this host and
+   leave the existing personal authority in place.
+2. Commission the isolated Lab v3 controller and its single
+   `nightly-management` worker under the Lab owner's procedure. Provision the
+   controller service account as `harnessd-nightly`, with its own primary
+   group, and the worker's dedicated login as `lagrange-nightly-management`
+   with its own primary group. The management worker must deliver on the same
+   OS instance as the protected Lagrange admission and dated units. Keep the
+   execution account, private state and pinned SSH transport separate from the
+   integration operator and the ordinary test-worker accounts.
+3. Review the Lab installation and observe its actual `hosts` result as
+   `harnessd-nightly`. It must report the sole `nightly-management` worker
+   ready. The installer checks this again before adding the Harnessd sockets.
+   Worker activation, health and transport reachability precede installation.
+   The first real dated dispatch proves the fixed delivery capability.
+
+### Commission the dedicated Lab v3 pair
+
+The Lab owner stages the reviewed release under `/opt/harnessd-nightly/lab`.
+Install `manifest.json`, `controller.py`, `lab3.py`, `cluster_contract.py`,
+`cluster_resource.py`, `cluster_worker.py` and `physical_fence.py` as root
+with mode 0644 inside a root-owned, non-writable runtime tree. The reviewed Lab
+manifest identity is
+`bb6c1c1f31d74d1c9f765f8059b9feca1826277f7e4bc817aa4d4de3c1390c44`.
+Use the same verified runtime for the controller and worker. Their data
+directories and SSH identities are separate.
+
+- `/etc/harnessd-nightly/controller.json` is mode 0600, owned by
+  `harnessd-nightly`. It uses schema `lab3-controller/v1`, private state at
+  `/var/lib/harnessd-nightly/controller`, and exactly one
+  `workers.nightly-management` record. Its `ssh` is the uniquely pinned
+  `lagrange-nightly-management@127.0.0.1` login on the integration controller,
+  `entry` is `/opt/harnessd-nightly/lab/lab3.py` and `config` names the
+  reviewed `/etc/harnessd-nightly/worker.json`. Set the controller UID's home to
+  `/var/lib/harnessd-nightly` and make it mode 0700.
+- The worker config is mode 0600, owned by `lagrange-nightly-management`.
+  Set this UID's home to `/var/lib/lagrange-nightly-management`. It uses schema `lab3/v1`, a separate absolute private state path and the
+  worker's observed CPU and SSD thermal bindings. Keep the worker away from
+  personal configuration, the fleet's test credentials, shared Docker
+  authority and the existing Harnessd state directory. Commission its own
+  systemd user manager and native sensor bindings. The Lab worker launches
+  execution scopes through `systemd-run --user` and needs its manager to
+  survive SSH disconnects. The site owner can enable it with
+  `sudo loginctl enable-linger lagrange-nightly-management` and verify
+  `Linger=yes` with `loginctl show-user -p Linger lagrange-nightly-management`.
+- Provision a dedicated Ed25519 SSH key and verify the host key out of band.
+  The controller's `/var/lib/harnessd-nightly/.ssh/config` uses that home's
+  absolute `.ssh/id_ed25519` and `.ssh/known_hosts` paths, `IdentitiesOnly yes`
+  and `GlobalKnownHostsFile /dev/null` for the management host. Use strict
+  host-key checking and disable the agent, forwarding, and proxies. For the
+  management UID, use the reviewed SSH server Match policy with
+  `AuthorizedKeysFile /etc/harnessd-nightly/management_authorized_keys` (root:root, mode 0644, inside a root-controlled directory traversable by the management account),
+  `AuthenticationMethods publickey`, `DisableForwarding yes`, `PermitTTY no`
+  and `PermitUserRC no`. Keep alternative key sources, CAs, and authentication
+  methods disabled. Install only the dedicated public key in the root-owned
+  authorized keys file, with the options `restrict,from="127.0.0.1"`. Use the
+  management Match policy for this user on every source address. The installer seals the effective client and
+  server settings for that loopback connection. A stock SSH `restrict` key can still run
+  commands with the worker UID, so verify that UID's isolation and effective
+  permissions. The only approved sudo capability is the fixed delivery
+  entry and the installer installs that rule after commissioning.
+
+Run these once for the dedicated private state after providing the reviewed
+configs. On a retry observe the existing state with `hosts` and `host-status`.
+
+```bash
+sudo -u lagrange-nightly-management -H /usr/bin/python3 -E -s -B \
+  /opt/harnessd-nightly/lab/lab3.py init --config /etc/harnessd-nightly/worker.json \
+  --generation "$(cat /proc/sys/kernel/random/uuid)" &&
+sudo -u harnessd-nightly -H /usr/bin/python3 -E -s -B \
+  /opt/harnessd-nightly/lab/controller.py init --config /etc/harnessd-nightly/controller.json &&
+sudo -u harnessd-nightly -H /usr/bin/python3 -E -s -B \
+  /opt/harnessd-nightly/lab/controller.py activate --config /etc/harnessd-nightly/controller.json \
+  --host nightly-management &&
+sudo -u harnessd-nightly -H /usr/bin/python3 -E -s -B \
+  /opt/harnessd-nightly/lab/controller.py hosts --config /etc/harnessd-nightly/controller.json
+```
 
 ## Prepare the site inputs
 
@@ -29,646 +132,173 @@ For automatic delivery from an approved HTTPS store, supply two files in the sit
 
 The package setup uses the configured signed Debian, Ubuntu or Linux Mint repositories and their existing trust keys. It shows the simulated transaction before installing missing runtime tools. Run on a trusted Linux amd64 base OS with Bash, sudo, CA certificates and systemd 249 or newer on the controller. Configure private-network filtering before approving NFS. The controller checks existing exports before installing or starting the NFS server. Worker-runtime mode installs the runtime tools. The worker administrator provisions NFS client support, SSH restrictions and the guest isolation packages during worker commissioning.
 
-Paste the whole block, including the final command. With no arguments, it installs a fresh controller or resumes commissioning on a complete installation. To select a mode explicitly, add `worker-runtime`, `commission` or `activate` to the final command.
+Paste the whole block, including the final command. Enter the reviewed
+40-character Lagrange release SHA when prompted. The installer checks the
+pinned Harnessd and Lab v3 releases on the controller. To select a mode
+explicitly, replace the final command with `lagrange_nightly stage`,
+`lagrange_nightly worker-runtime`, `lagrange_nightly commission` or
+`lagrange_nightly activate`. Keep the attended terminal open through
+commissioning and independent review. Pause at a prompt if the site owner
+needs time to commission test workers or review evidence.
 
 ```bash
 lagrange_nightly() (
-set -euo pipefail
-umask 077
-prefix=/usr/local/lib/lagrange-nightly
-conf=/etc/lagrange-nightly
-timer=lagrange-nightly-admission.timer
-CONTROLLER_SHA=6364358117ca5b9e4577fefbbd781208d0569770
-export TZ=Europe/Stockholm
-die() { printf 'Stopped: %s\n' "$*" >&2; exit 1; }
-ask() { read -r -p "$2: " "$1" </dev/tty || die 'A local operator terminal is required.'; }
-confirm() { local answer; ask answer "$1 (type YES)"; [[ "$answer" == YES ]] || die 'Confirmation declined.'; }
-(( $# <= 1 )) || die 'Supply at most one operation.'
-role=${1-controller}
-case "$role" in controller|worker-runtime|commission|activate) ;; *) die 'Unknown operation.' ;; esac
-scratch=$(mktemp -d)
-trap 'find "$scratch" -type d -exec chmod u+rwx -- {} +; rm -rf -- "$scratch"' EXIT
-export PATH="$PATH:/usr/sbin:/sbin"
-install_os_packages() (
-  local ID=
-  (( $# > 0 )) || exit 0
-  . /etc/os-release
-  case "$ID" in
-    debian|ubuntu|linuxmint) ;;
-    *) die 'Automatic package installation requires Debian, Ubuntu or Linux Mint.' ;;
-  esac
-  local -a apt=(sudo -n /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
-    DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-    /usr/bin/apt-get
-    -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false
-    -o APT::Get::AllowUnauthenticated=false
-    -o Acquire::https::Verify-Peer=true -o Acquire::https::Verify-Host=true)
-  local -a install_options=(--no-install-recommends --no-remove --no-upgrade)
-  sudo -v
-  "${apt[@]}" -o APT::Update::Error-Mode=any update
-  "${apt[@]}" -s "${install_options[@]}" install "$@"
-  sudo -v
-  "${apt[@]}" -y "${install_options[@]}" -o Dpkg::Options::=--force-confold install "$@"
+  set -euo pipefail
+  umask 077
+  release=4fbcbc9676dd7ed9e1c76d10db6402dcfaa5b90b
+  stage=$(mktemp -d)
+  trap 'rm -rf -- "$stage"' EXIT
+  clean_git=(/usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null
+    GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+    /usr/bin/git -c fetch.fsckObjects=true -c http.followRedirects=false -c core.hooksPath=/dev/null)
+  "${clean_git[@]}" init --quiet --template= "$stage"
+  "${clean_git[@]}" -C "$stage" fetch --no-tags --depth=1 -- https://github.com/psvensson/lagrange.git "$release"
+  [[ "$("${clean_git[@]}" -C "$stage" rev-parse 'FETCH_HEAD^{commit}')" == "$release" ]]
+  "${clean_git[@]}" -C "$stage" checkout --quiet --detach "$release"
+  installer="$stage/scripts/lab/install-nightly-controller.sh"
+  [[ -f "$installer" && ! -L "$installer" ]] ||
+    { printf 'The reviewed commit lacks the native nightly installer.\n' >&2; exit 1; }
+  /bin/bash "$installer" "$@"
 )
-bootstrap_os_tools() {
-  local -a packages=()
-  [[ -x /usr/bin/git ]] || packages+=(git)
-  [[ -x /usr/bin/curl ]] || packages+=(curl)
-  [[ -x /usr/bin/tar ]] || packages+=(tar)
-  [[ -x /usr/bin/xz ]] || packages+=(xz-utils)
-  [[ -x /usr/bin/sha256sum ]] || packages+=(coreutils)
-  [[ -d "$SEALED_TOOLS" || -x /usr/bin/bsdtar ]] || packages+=(libarchive-tools)
-  if ! type -P gh >/dev/null; then
-    packages+=(gh)
-  fi
-  if [[ "$role" == controller ]]; then
-    [[ -x /usr/bin/jq ]] || packages+=(jq)
-    [[ -x /usr/bin/ssh && -x /usr/bin/ssh-keygen ]] || packages+=(openssh-client)
-  fi
-  install_os_packages "${packages[@]}"
-}
-prepare_private_nfs() {
-  local exportfs=/usr/sbin/exportfs
-  if systemctl is-active --quiet nfs-server.service; then
-    [[ -x "$exportfs" ]] || die 'Inspect the existing NFS server and its exportfs executable.'
-    return
-  fi
-  sudo -v
-  sudo -n /bin/sh -eu -c '
-    for file in /etc/exports /etc/exports.d/*.exports /var/lib/nfs/etab; do
-      [ -e "$file" ] || [ -L "$file" ] || continue
-      [ -f "$file" ] || exit 1
-      result=$(awk \
-        '\''/^[[:space:]]*#/ { next } /[^[:space:]]/ { print "configured"; exit }'\'' "$file")
-      [ -z "$result" ] || exit 1
-    done
-  ' || die 'Existing NFS exports or unreadable export state require the lab owner to commission NFS first.'
-  confirm 'Is the private network filtered to the approved workers, and do you authorize starting NFS and its required RPC services on this controller?'
-  if [[ ! -x "$exportfs" ]]; then
-    install_os_packages nfs-kernel-server
-  fi
-  [[ -x "$exportfs" ]] || die 'The Ubuntu/Debian NFS server package did not provide exportfs.'
-  sudo -v
-  sudo -n systemctl enable --now nfs-server.service
-  systemctl is-active --quiet nfs-server.service || die 'The approved private NFS service did not start.'
-}
-prepare_node() {
-  local archive="$scratch/node.tar.xz" binary="$scratch/node" current
-  local archive_hash=d60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307
-  local binary_hash=3517c2df0b2f8cd7f422b4b8450ef81c6889f08eb03e281d6de9079b15e6a327
-  current=$(type -P node || true)
-  if [[ -f "$current" ]] && [[ "$(sha256sum < "$current")" == "$binary_hash  -" ]]; then
-    cp -- "$current" "$binary"
-  else
-    curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 \
-      -o "$archive" https://nodejs.org/dist/v22.23.2/node-v22.23.2-linux-x64.tar.xz
-    printf '%s  %s\n' "$archive_hash" "$archive" | sha256sum --check --status ||
-      die 'Node distribution digest mismatch.'
-    tar -xJOf "$archive" node-v22.23.2-linux-x64/bin/node > "$binary"
-  fi
-  printf '%s  %s\n' "$binary_hash" "$binary" | sha256sum --check --status ||
-    die 'Node executable digest mismatch.'
-  chmod 0500 -- "$binary"
-  NODE_BINARY=$binary
-}
-get_site_inputs() {
-  (( EUID != 0 )) || die 'Run the installer as the operator. It uses sudo only for host setup.'
-  site=${LAGRANGE_NIGHTLY_SITE:-/etc/lagrange-nightly-provisioning}
-  SEALED_TOOLS=${SEALED_TOOLS:-"$site/bundle"}
-  COMMISSION=${COMMISSION:-"$site/controller"}
-  PROVISIONED_SECRETS=${PROVISIONED_SECRETS:-"$site/credentials"}
-  [[ "$site" == /* && "$SEALED_TOOLS" == /* ]] || die 'Supply absolute provisioning paths.'
-  if [[ "$role" == controller ]]; then
-    local file
-    for file in workers.json known_hosts guest-known_hosts gitconfig; do
-      [[ -f "$COMMISSION/$file" && -r "$COMMISSION/$file" && ! -L "$COMMISSION/$file" ]] ||
-        die "Provision the reviewed worker configuration at $COMMISSION/$file. No nightly workloads have been enabled."
-    done
-  fi
-  if [[ ! -d "$SEALED_TOOLS" ]]; then
-    [[ -r "$site/bundle.url" && -r "$site/bundle.sha256" ]] ||
-      die "Provision the verified bundle at $SEALED_TOOLS or its approved HTTPS URL and digest in $site/bundle.url and $site/bundle.sha256."
-  fi
-}
-obtain_bundle() {
-  [[ ! -d "$SEALED_TOOLS" ]] || return 0
-  local url digest archive="$scratch/offline.tar.gz"
-  url=$(cat -- "$site/bundle.url")
-  digest=$(cat -- "$site/bundle.sha256")
-  [[ "$url" == https://* && "$url" != *[$'\r\n\t ']* && "$digest" =~ ^[0-9a-f]{64}$ ]] ||
-    die 'Expected an approved HTTPS bundle URL and its independently reviewed SHA-256.'
-  curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 900 -o "$archive" -- "$url"
-  printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status || die 'Offline bundle digest mismatch.'
-  SEALED_TOOLS="$scratch/bundle"
-  mkdir -m 0700 -- "$SEALED_TOOLS"
-  /usr/bin/bsdtar -xkf "$archive" --no-same-owner --no-acls --no-fflags --no-xattrs -C "$SEALED_TOOLS"
-  find "$SEALED_TOOLS" -type l -print0 > "$scratch/bundle-links"
-  local link target
-  while IFS= read -r -d '' link; do
-    target=$(realpath -e -- "$link")
-    [[ "$(readlink -- "$link")" != /* && "$target" == "$SEALED_TOOLS/"* ]] ||
-      die "Approved bundle contains an unconfined link: $link"
-  done < "$scratch/bundle-links"
-}
-fresh_install() {
-  local asset link target
-  [[ ! -e "$prefix" && ! -L "$prefix" ]] || die "Inspect existing installation at $prefix before retrying."
-  [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]] || die 'The reviewed executable and bundle require Linux amd64.'
-  get_site_inputs
-  bootstrap_os_tools
-  obtain_bundle
-  [[ -f "$SEALED_TOOLS/package-lock.json" && -r "$SEALED_TOOLS/package-lock.json" &&
-     -d "$SEALED_TOOLS/node_modules" && -s "$SEALED_TOOLS/tools/tla2tools.jar" &&
-     -f "$SEALED_TOOLS/tools/tla2tools.jar" && -r "$SEALED_TOOLS/tools/tla2tools.jar" &&
-     -f "$SEALED_TOOLS/tools/alloy-6.2.0/bin/alloy" && -x "$SEALED_TOOLS/tools/alloy-6.2.0/bin/alloy" ]] ||
-    die 'Bundle needs the lockfile, installed dependencies, TLC JAR and Alloy executable.'
-  prepare_node
-  GH_BINARY=$(realpath -e -- "$(type -P gh)") || die 'Install the trusted GitHub CLI first.'
-  "$NODE_BINARY" --input-type=module -e 'import {registerHooks} from "node:module"; registerHooks({})'
-  [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]] || die 'The documented tool bundle requires Linux amd64.'
-  [[ "$("$NODE_BINARY" -p 'process.versions.node.split(".")[0]')" == 22 ]] || die 'Use the reviewed Node 22.x toolchain.'
-  "$GH_BINARY" --version >/dev/null
-  printf 'Node %s (version %s, ABI %s)\nGitHub CLI %s\n' "$NODE_BINARY" \
-    "$("$NODE_BINARY" -p 'process.versions.node')" "$("$NODE_BINARY" -p 'process.versions.modules')" "$GH_BINARY"
-
-  stage=$scratch
-  # The private Git directory starts empty, including configuration and hooks.
-  clean_git() {
-    env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null \
-      GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 git -c fetch.fsckObjects=true -c http.followRedirects=false -c core.hooksPath=/dev/null "$@"
-  }
-  clean_git init --template= "$stage/runtime"
-  clean_git -C "$stage/runtime" fetch --no-tags --depth=1 https://github.com/psvensson/lagrange.git "$CONTROLLER_SHA"
-  test "$(clean_git -C "$stage/runtime" rev-parse 'FETCH_HEAD^{commit}')" = "$CONTROLLER_SHA"
-  clean_git -C "$stage/runtime" checkout --detach "$CONTROLLER_SHA"
-  cmp -s -- "$stage/runtime/package-lock.json" "$SEALED_TOOLS/package-lock.json" ||
-    die 'The bundle lockfile must match the reviewed checkout byte for byte.'
-  for asset in node_modules tools/tla2tools.jar tools/alloy-6.2.0; do
-    test ! -e "$stage/runtime/$asset"
-    mkdir -p "$(dirname "$stage/runtime/$asset")"
-    cp -a -- "$SEALED_TOOLS/$asset" "$stage/runtime/$asset"
-  done
-  find "$stage/runtime" ! -type f ! -type d ! -type l -print -quit > "$stage/special"
-  [[ ! -s "$stage/special" ]] || die 'Unsupported filesystem object in runtime.'
-  find "$stage/runtime" -type l -print0 > "$stage/links"
-  while IFS= read -r -d '' link; do
-    [[ "$(readlink -- "$link")" != /* ]] || die "Absolute runtime symlink: $link"
-    target=$(realpath -e -- "$link") || die "Broken runtime symlink: $link"
-    [[ "$target" == "$stage/runtime/"* ]] || die "Runtime link escapes the installation: $link"
-  done < "$stage/links"
-  if [[ "$role" == controller ]]; then
-    controller_inputs
-    prepare_private_nfs
-  else
-    confirm 'Is this the independently verified worker bundle for Node 22.23.2 ABI 127 on this host?'
-  fi
-  sudo install -d -m 0755 "$conf" /var/lib/lagrange-nightly/source.git/objects
-  sudo mkdir -m 0755 -- "$prefix"
-  sudo cp -a --no-preserve=ownership -- "$stage/runtime" "$prefix/runtime"
-  sudo chown -hR root:root "$prefix/runtime"
-  sudo chmod -R a-s,a+rX,go-w "$prefix/runtime"
-  sudo install -o root -g root -m 0755 -- "$NODE_BINARY" "$prefix/node"
-  sudo install -o root -g root -m 0755 -- "$GH_BINARY" "$prefix/gh"
-}
-controller_inputs() {
-  local file idname ip dst version
-  [[ "$COMMISSION" == /* && "$PROVISIONED_SECRETS" == /* ]] || die 'Use absolute provisioning paths.'
-  local inventory
-  inventory=$(cd "$stage/runtime" && "$NODE_BINARY" --input-type=module - "$COMMISSION/workers.json" <<'NODE'
-import fs from 'node:fs';
-import {parseNightlyWorkers} from './scripts/lab/nightly-worker-config.js';
-const workers = parseNightlyWorkers(fs.readFileSync(process.argv[2], 'utf8'));
-const physical = workers.filter(w => w.roles.includes('physical'));
-if (physical.length < 5 || ['corpus','static','models'].some(r => !workers.some(w => w.roles.includes(r)))) {
-  throw new Error('Full commissioning requires all roles and five independent physical workers');
-}
-console.log(workers.map(w => w.address).join(' '));
-console.log(physical.map(w => w.guestAddress).join(' '));
-NODE
-  )
-  COMMISSIONED_WORKER_IPS=$(head -1 <<< "$inventory")
-  FORMATION_GUEST_IPS=$(tail -1 <<< "$inventory")
-  for file in github-status-token github-proof-token github-evidence-token worker-identity formation-identity; do
-    sudo test -f "$PROVISIONED_SECRETS/$file" && sudo test ! -L "$PROVISIONED_SECRETS/$file" &&
-      [[ "$(sudo stat -c '%u:%a' -- "$PROVISIONED_SECRETS/$file")" =~ ^0:(400|600)$ ]] &&
-      sudo test -s "$PROVISIONED_SECRETS/$file" || die "Expected nonempty root-only credential file: $file"
-  done
-  for command in systemctl systemd-escape systemd-analyze mountpoint findmnt; do
-    type -P "$command" >/dev/null || die "Missing controller prerequisite: $command"
-  done
-  version=$(systemctl --version | awk 'NR == 1 { print $2 }')
-  [[ "$version" =~ ^[0-9]+$ && "$version" -ge 249 ]] || die 'Linux systemd 249 or newer is required.'
-  for ip in $COMMISSIONED_WORKER_IPS; do
-    ssh-keygen -F "$ip" -f "$COMMISSION/known_hosts" >/dev/null || die "Missing verified host key for $ip"
-  done
-  for ip in $FORMATION_GUEST_IPS; do
-    ssh-keygen -F "$ip" -f "$COMMISSION/guest-known_hosts" >/dev/null || die "Missing verified guest key for $ip"
-  done
-  for dst in "$conf" /var/lib/lagrange-nightly-mirror /etc/exports.d/lagrange-nightly.exports \
-      /etc/ssh/ssh_config.d/01-lagrange-nightly.conf /etc/systemd/system/lagrange-nightly-*.{timer,service}; do
-    [[ ! -e "$dst" && ! -L "$dst" ]] || die "Inspect existing installation at $dst"
-  done
-  mount_unit=$(systemd-escape -p --suffix=mount /var/lib/lagrange-nightly/source.git/objects)
-  [[ "$(systemctl show -p LoadState --value "$mount_unit")" == not-found ]] ||
-    die "Existing mount configuration: $mount_unit"
-  for idname in lagrange-nightly-readers lagrange-admission lagrange-observer lagrange-evidence lagrange-proof lagrange-nightly-publisher; do
-    if getent group "$idname" >/dev/null || getent passwd "$idname" >/dev/null; then
-      die "Existing installation identity: $idname"
-    fi
-  done
-  confirm 'Are the supplied bundle for Node 22.23.2 ABI 127, restricted credentials, private network, and verified fleet identities independently approved?'
-}
-install_controller() {
-  local role ip idname
-sudo groupadd --system lagrange-nightly-readers
-for role in lagrange-admission lagrange-observer lagrange-evidence lagrange-proof lagrange-nightly-publisher; do
-  sudo useradd --system --user-group --no-create-home --home-dir /nonexistent \
-    --shell /usr/sbin/nologin --groups lagrange-nightly-readers "$role"
-done
-roles=(lagrange-admission lagrange-observer lagrange-evidence lagrange-proof lagrange-nightly-publisher)
-for role in "${roles[@]}"; do
-  test "$(id -u "$role")" -gt 0
-  for group in $(id -nG "$role"); do
-    [[ "$group" == "$role" || "$group" == lagrange-nightly-readers ]]
-  done
-done
-test "$(for role in "${roles[@]}"; do id -u "$role"; done | sort -u | wc -l)" -eq "${#roles[@]}"
-sudo install -d -m 0755 /var/lib/lagrange-local-corpus
-for name in github-status-token github-evidence-token github-proof-token; do
-  sudo install -o root -g root -m 0400 "$PROVISIONED_SECRETS/$name" "$conf/$name"
-done
-sudo install -o root -g lagrange-observer -m 0440 "$PROVISIONED_SECRETS/worker-identity" "$conf/worker-identity"
-sudo install -m 0644 "$COMMISSION/known_hosts" "$conf/known_hosts"
-sudo install -m 0644 "$COMMISSION/workers.json" "$conf/workers.json"
-sudo install -m 0644 "$COMMISSION/gitconfig" "$conf/gitconfig"
-sudo install -m 0644 "$prefix"/runtime/scripts/lab/systemd/lagrange-nightly-*.service /etc/systemd/system/
-sudo install -m 0644 "$prefix"/runtime/scripts/lab/systemd/lagrange-nightly-admission.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/lagrange-nightly-*.{service,timer}
-systemd-analyze calendar '*-*-* 00:00:00 Europe/Stockholm'
-test "$(systemctl is-enabled lagrange-nightly-admission.timer)" = disabled
-sudo install -o root -g lagrange-observer -m 0440 "$PROVISIONED_SECRETS/formation-identity" "$conf/formation-identity"
-sudo install -o root -g root -m 0644 "$COMMISSION/guest-known_hosts" "$conf/guest-known_hosts"
-{
-  printf 'Match host %s user lagrange-formation\n' "${FORMATION_GUEST_IPS// /,}"
-  cat <<'GUEST'
-  IdentityFile /etc/lagrange-nightly/formation-identity
-  IdentitiesOnly yes
-  StrictHostKeyChecking yes
-  UserKnownHostsFile /etc/lagrange-nightly/guest-known_hosts
-  GlobalKnownHostsFile /dev/null
-  ForwardAgent no
-  PermitLocalCommand no
-  ProxyCommand none
-Match all
-GUEST
-} | sudo install -o root -g root -m 0644 /dev/stdin /etc/ssh/ssh_config.d/01-lagrange-nightly.conf
-for ip in $FORMATION_GUEST_IPS; do
-  sudo -u lagrange-observer ssh -G "lagrange-formation@$ip" > "$scratch/guest-ssh"
-  grep -Fxq 'identitiesonly yes' "$scratch/guest-ssh" && grep -Fxq 'identityfile /etc/lagrange-nightly/formation-identity' "$scratch/guest-ssh" ||
-    die "Unexpected effective SSH identity for guest $ip"
-done
-mirror=/var/lib/lagrange-nightly-mirror/repo.git
-view=/var/lib/lagrange-nightly/source.git/objects
-sudo install -d -o lagrange-observer -g lagrange-nightly-readers -m 0750 /var/lib/lagrange-nightly-mirror
-sudo -u lagrange-observer -g lagrange-nightly-readers env -i PATH=/usr/bin:/bin HOME=/nonexistent \
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-  sh -c 'umask 0027 && exec git init --template= --bare "$1"' sh "$mirror"
-sudo chmod 0750 "$mirror"
-sudo install -d -m 0755 /etc/exports.d
-sudo install -m 0644 /dev/stdin "/etc/systemd/system/$mount_unit" <<UNIT
-[Unit]
-Description=Read-only public Lagrange nightly Git objects
-[Mount]
-What=$mirror/objects
-Where=$view
-Type=none
-Options=bind,ro
-[Install]
-WantedBy=local-fs.target
-UNIT
-sudo systemctl daemon-reload
-sudo systemctl enable --now "$mount_unit"
-mountpoint -q "$view" && findmnt -rn -M "$view" -O ro >/dev/null ||
-  die 'Public object view must be mounted read-only.'
-opts="ro,sync,all_squash,anonuid=$(id -u lagrange-observer),anongid=$(getent group lagrange-nightly-readers | cut -d: -f3),no_subtree_check"
-for ip in $COMMISSIONED_WORKER_IPS; do
-  sudo /usr/sbin/exportfs -i -o "$opts" "$ip/32:$mirror/objects"
-done
-verify_private_nfs
-{
-  printf '%s' "$mirror/objects"
-  for ip in $COMMISSIONED_WORKER_IPS; do printf ' %s/32(%s)' "$ip" "$opts"; done
-  printf '\n'
-} | sudo install -m 0644 /dev/stdin /etc/exports.d/lagrange-nightly.exports
-printf 'Controller installed. The object export for the approved workers is %s\n' "$mirror/objects"
-}
-verify_private_nfs() {
-  local exports uid gid
-  systemctl is-active --quiet nfs-server.service || die 'The private NFS service is inactive.'
-  exports=$(sudo /usr/sbin/exportfs -s) || die 'Cannot read the active NFS export table.'
-  uid=$(id -u lagrange-observer)
-  gid=$(getent group lagrange-nightly-readers | cut -d: -f3)
-  [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[1-9][0-9]*$ ]] ||
-    die 'Cannot resolve the dedicated NFS export identities.'
-  (cd "$prefix/runtime" && env -i PATH=/usr/bin:/bin HOME=/nonexistent \
-    "$prefix/node" --input-type=module - "$conf/workers.json" "$mirror/objects" "$view" "$uid" "$gid" \
-    3<<<"$exports" <<'NODE'
-import fs from 'node:fs';
-import path from 'node:path';
-import {parseNightlyWorkers} from './scripts/lab/nightly-worker-config.js';
-
-const [inventory, mirror, view, uid, gid] = process.argv.slice(2);
-const expected = new Set(parseNightlyWorkers(fs.readFileSync(inventory, 'utf8')).map(w => w.address));
-if (!expected.size) throw new Error('The installed nightly worker inventory is empty');
-const required = ['ro', 'all_squash', 'no_subtree_check'];
-const defaults = ['sync', 'wdelay', 'hide', 'secure', 'root_squash', 'sec=sys'];
-for (const [key, id] of [['anonuid', uid], ['anongid', gid]]) {
-  (id === '65534' ? defaults : required).push(`${key}=${id}`);
-}
-const allowed = new Set([...required, ...defaults]);
-const overlaps = (a, b) => a === '/' || a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
-for (const line of fs.readFileSync(3, 'utf8').trim().split('\n')) {
-  const [encodedPath, ...clients] = line.trim().split(/\s+/u);
-  if (!encodedPath) continue;
-  const directory = path.resolve(encodedPath.replace(/\\([0-7]{3})/gu,
-    (_, octal) => String.fromCharCode(Number.parseInt(octal, 8))));
-  if (directory !== mirror) {
-    if (overlaps(directory, mirror) || overlaps(directory, view)) {
-      throw new Error('Another NFS export overlaps the nightly object mirror or its public view');
-    }
-    continue;
-  }
-  for (const client of clients) {
-    const match = /^(\d+\.\d+\.\d+\.\d+)(?:\/32)?\(([^()]*)\)$/u.exec(client);
-    if (!match || !expected.delete(match[1])) throw new Error('Unexpected nightly NFS export client');
-    const options = match[2].split(',');
-    if (options.some(option => !allowed.has(option)) || required.some(option => !options.includes(option))) {
-      throw new Error('Unexpected nightly NFS export options');
-    }
-  }
-}
-if (expected.size) throw new Error('The active nightly NFS export is missing approved workers');
-NODE
-  ) || die 'Inspect the active nightly NFS export before continuing.'
-}
-controller_state() {
-  local unit query file load dropins installed=0 expected=0
-  mirror=/var/lib/lagrange-nightly-mirror/repo.git
-  view=/var/lib/lagrange-nightly/source.git/objects
-  mount_unit=$(systemd-escape -p --suffix=mount "$view")
-  for unit in "$timer" lagrange-nightly-{admission,dispatch,evidence@,observe@,proof@,report@}.service "$mount_unit"; do
-    file="/etc/systemd/system/$unit"
-    query=${unit/@.service/@2000-01-01.service}
-    load=$(systemctl show -p LoadState --value "$query") || die "Cannot determine systemd state for $unit."
-    (( expected += 1 ))
-    if [[ "$load" == not-found && ! -e "$file" && ! -L "$file" ]]; then
-      continue
-    fi
-    dropins=$(systemctl show -p DropInPaths --value "$query") || die "Cannot inspect overrides for $unit."
-    [[ "$load" == loaded && -f "$file" && ! -L "$file" &&
-       "$(systemctl show -p FragmentPath --value "$query")" == "$file" &&
-       -z "$dropins" &&
-       "$(systemctl show -p NeedDaemonReload --value "$query")" == no ]] ||
-      die "Inspect the installed unit and overrides for $unit."
-    if [[ "$unit" != "$mount_unit" ]]; then
-      cmp -s -- "$file" "$prefix/runtime/scripts/lab/systemd/$unit" ||
-        die "Installed unit differs from the runtime: $unit."
-    fi
-    (( installed += 1 ))
-  done
-  if (( installed == 0 )); then
-    for file in "$prefix" "$conf" "${mirror%/*}" /etc/exports.d/lagrange-nightly.exports \
-        /etc/ssh/ssh_config.d/01-lagrange-nightly.conf; do
-      [[ ! -e "$file" && ! -L "$file" ]] || die "Inspect the partial installation at $file."
-    done
-    installation=fresh
-    return
-  fi
-  (( installed == expected )) || die 'Inspect the partial systemd installation.'
-  [[ -x "$prefix/node" && -x "$prefix/gh" &&
-     "$(env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
-       git -c safe.directory="$prefix/runtime" -C "$prefix/runtime" rev-parse HEAD)" == "$CONTROLLER_SHA" ]] ||
-    die 'Installed runtime does not match the reviewed controller revision.'
-  for file in workers.json known_hosts guest-known_hosts gitconfig worker-identity formation-identity \
-      github-status-token github-proof-token github-evidence-token; do
-    sudo test -f "$conf/$file" && sudo test ! -L "$conf/$file" && sudo test -s "$conf/$file" ||
-      die "Inspect the installed controller input $file."
-  done
-  [[ -s /etc/exports.d/lagrange-nightly.exports && -s /etc/ssh/ssh_config.d/01-lagrange-nightly.conf ]] ||
-    die 'Inspect the installed NFS and SSH configuration.'
-  mountpoint -q "$view" && findmnt -rn -M "$view" -O ro >/dev/null ||
-    die 'The public object view must be mounted read-only.'
-  local public_inode mirror_inode
-  public_inode=$(sudo /usr/bin/stat -Lc '%d:%i' -- "$view") || die 'Cannot inspect the public object view.'
-  mirror_inode=$(sudo /usr/bin/stat -Lc '%d:%i' -- "$mirror/objects") || die 'Cannot inspect the private mirror.'
-  [[ "$public_inode" == "$mirror_inode" ]] || die 'The public view must expose the installed mirror objects.'
-  verify_private_nfs
-  case "$(systemctl is-enabled "$timer" 2>/dev/null || true):$(systemctl show -p ActiveState --value "$timer")" in
-    enabled:active) installation=active ;;
-    disabled:inactive) installation=installed ;;
-    *) die 'Inspect the timer enablement and activity before resuming.' ;;
-  esac
-}
-latest_admission() {
-  local frozen
-  frozen=$(cd "$prefix/runtime" && sudo -u lagrange-evidence -g lagrange-nightly-readers \
-    /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent "$prefix/node" --input-type=module - <<'NODE'
-import fs from 'node:fs';
-import {assertNightlyDirectory, NIGHTLY_ADMISSIONS_DIRECTORY, readNightlyAdmission}
-  from './scripts/nightly-lab-admission.js';
-import {nightlyOwner, NIGHTLY_ACCOUNTS} from './scripts/solve/nightly-evidence.js';
-
-const directory = NIGHTLY_ADMISSIONS_DIRECTORY;
-if (fs.lstatSync(directory, {throwIfNoEntry: false})) {
-  const uid = nightlyOwner(NIGHTLY_ACCOUNTS.admission);
-  assertNightlyDirectory(directory, uid);
-  const latest = fs.readdirSync(directory).filter(name => /^\d{4}-\d{2}-\d{2}\.json$/u.test(name)).sort().at(-1);
-  if (latest) {
-    const {date, sha} = readNightlyAdmission(directory, latest.slice(0, -5), uid);
-    console.log(date, sha);
-  }
-}
-NODE
-  ) || die 'The latest frozen admission could not be verified.'
-  night=
-  sha=
-  if [[ -n "$frozen" ]]; then
-    read -r night sha <<<"$frozen"
-  fi
-}
-resume_admission() {
-  latest_admission
-  [[ -n "$night" ]] || return 1
-  if [[ "$role" == commission && "$night" < "$(date +%F)" ]]; then
-    return 1
-  fi
-  printf 'Resuming evidence verification for the frozen admission %s (%s).\n' "$night" "$sha"
-}
-commission() {
-  if resume_admission; then
-    return
-  fi
-  hour=$(date +%H)
-  if (( 10#$hour >= 6 )); then
-    printf 'Waiting until next Stockholm midnight with the timer disabled. Ctrl-C leaves the controller installed.\n'
-    midnight=$(date -d 'tomorrow 00:00' +%s)
-    sleep "$((midnight - $(date +%s)))"
-  fi
-  if resume_admission; then
-    return
-  fi
-  night=$(date +%F)
-  closes=$(date -d "$night 06:00" +%s)
-  ask REVIEWED_SHA 'Full independently reviewed canonical main SHA for the commissioning run'
-  [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || die 'A full reviewed commit is required.'
-  confirm 'Have all worker and guest boundaries been commissioned, including persistent read-only object mounts, lock identity, thermals, isolation and cleanup, and has Agent A released lab capacity for this window?'
-  repo_main=$(cd "$prefix/runtime" && env -i PATH=/usr/bin:/bin HOME=/nonexistent "$prefix/node" --input-type=module -e '
-    import {canonicalMainSha} from "./scripts/nightly-lab-admission.js"; console.log(canonicalMainSha());')
-  [[ "$repo_main" == "$REVIEWED_SHA" ]] || die 'Approval does not match canonical main.'
-  WINDOW_SECONDS=$((closes - $(date +%s)))
-  (( WINDOW_SECONDS > 0 )) || die 'The Stockholm admission window has closed.'
-  sudo -u lagrange-observer -g lagrange-nightly-readers env -i PATH=/usr/bin:/bin HOME=/nonexistent \
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
-    timeout "$WINDOW_SECONDS" git -C "$mirror" -c core.hooksPath=/dev/null \
-    -c http.followRedirects=false -c credential.helper= -c fetch.fsckObjects=true fetch \
-    --no-tags --no-auto-maintenance --refmap= -- https://github.com/psvensson/lagrange.git \
-    "+$REVIEWED_SHA:refs/lagrange-nightly/frozen"
-  (( $(date +%s) < closes )) || die 'Window closed during mirror seed; no work admitted.'
-  run_date=$night
-  if resume_admission; then
-    return
-  fi
-  night=$run_date
-  approval_tmp=$(sudo mktemp "$conf/.reviewed-main-sha.XXXXXXXX")
-  printf '%s\n' "$REVIEWED_SHA" | sudo tee "$approval_tmp" >/dev/null
-  sudo chmod 0644 "$approval_tmp"
-  sudo mv -T "$approval_tmp" "$conf/reviewed-main-sha"
-  sudo systemctl start lagrange-nightly-admission.service
-  latest_admission
-  [[ "$night" == "$run_date" && "$sha" == "$REVIEWED_SHA" ]] ||
-    die 'The admission service did not freeze the approved date and commit.'
-  printf 'Commissioning %s for %s. Follow progress with journalctl -fu lagrange-nightly-observe@%s.service\n' "$night" "$REVIEWED_SHA" "$night"
-  while ! sudo test -f "/var/lib/lagrange-local-corpus/nightly-evidence/$night.json"; do
-    (( $(date +%s) < closes + 600 )) || die 'Evidence delivery incomplete; inspect the dated units before retrying.'
-    sleep 30
-  done
-  printf 'Evidence retained. Review the dated units, delivery and negative controls before approving cutover.\n'
-}
-activate() {
-latest_admission
-[[ -n "$night" ]] || die 'Commissioning has not frozen an admission.'
-review_date=$night
-review_sha=$sha
-cd "$prefix/runtime"
-custody=$(sudo -u lagrange-evidence -g lagrange-nightly-readers /usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent \
-  "$prefix/node" --input-type=module - "$night" "$sha" <<'NODE'
-import {NIGHTLY_ADMISSIONS_DIRECTORY, readNightlyAdmission, readNightlyFile}
-  from './scripts/nightly-lab-admission.js';
-import {NIGHTLY_OBSERVATIONS_DIRECTORY} from './scripts/nightly-lab-observation.js';
-import {evidenceUrl, nightlyOwner, NIGHTLY_ACCOUNTS, nightlyPublicEvidence}
-  from './scripts/solve/nightly-evidence.js';
-
-const [date, sha] = process.argv.slice(2);
-const admission = readNightlyAdmission(
-  NIGHTLY_ADMISSIONS_DIRECTORY, date, nightlyOwner(NIGHTLY_ACCOUNTS.admission));
-if (admission.sha !== sha) throw new Error('Frozen admission SHA differs from reviewed SHA');
-const observed = nightlyPublicEvidence(
-  admission, NIGHTLY_OBSERVATIONS_DIRECTORY, nightlyOwner(NIGHTLY_ACCOUNTS.observer));
-if (Object.values(observed.phases).some(({outcome}) => outcome !== 'complete') ||
-    observed.corpus?.problem || Object.values(observed.phaseDetails).some((detail) => detail?.problem)) {
-  throw new Error('Protected observation has incomplete obligations');
-}
-const dir = '/var/lib/lagrange-local-corpus/nightly-evidence';
-const uid = nightlyOwner(NIGHTLY_ACCOUNTS.evidence);
-const url = evidenceUrl(observed, uid, dir);
-const receipt = JSON.parse(readNightlyFile(dir, date + '.json', uid, 1024));
-process.stdout.write(JSON.stringify({url, sha256: receipt.sha256, bytes: receipt.bytes}));
-NODE
-)
-asset=$(jq -er '.url' <<<"$custody")
-work=$scratch
-curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 120 \
-  "$asset" --output "$work/asset.json"
-[[ "$(sha256sum < "$work/asset.json" | cut -d' ' -f1)" == "$(jq -er '.sha256' <<<"$custody")" &&
-   "$(wc -c < "$work/asset.json")" == "$(jq -er '.bytes' <<<"$custody")" ]] ||
-  die 'Downloaded asset differs from the protected custody record.'
-clean_git_env=(/usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent
-  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https)
-"${clean_git_env[@]}" git init --quiet --template= "$work/proof"
-delivery_deadline=$(( $(date +%s) + 900 ))
-while :; do
-  page=1
-  state=
-  while :; do
-    curl -q -fsS --proto '=https' --max-time 30 --output "$work/status.json" \
-      "https://api.github.com/repos/psvensson/lagrange/commits/$sha/status?per_page=100&page=$page"
-    jq -e --arg sha "$sha" '.sha == $sha and (.statuses | type == "array")' "$work/status.json" >/dev/null
-    state=$(jq -r '.statuses[] | select(.context == "nightly/lab") | .state' "$work/status.json")
-    [[ -z "$state" && "$(jq '.statuses | length' "$work/status.json")" == 100 ]] || break
-    page=$((page+1))
-  done
-  case "$state" in
-    failure|error) die "GitHub recorded $state for $sha. Inspect its evidence." ;;
-    success)
-      jq -e --arg asset "$asset" --arg night "$night" 'any(.statuses[];
-        .context == "nightly/lab" and .target_url == $asset and
-        .description == ($night + " Verified all lab obligations"))' "$work/status.json" >/dev/null ||
-        die 'GitHub success belongs to a different dated observation.'
-      if (cd "$work/proof" && "${clean_git_env[@]}" timeout 90 "$prefix/node" \
-          "$prefix/runtime/scripts/proof-authority.js" check corpus-full-v1 "$sha" \
-          --remote https://github.com/psvensson/lagrange.git); then break; fi
-      ;;
-    pending|'') ;;
-    *) die 'Unexpected GitHub status.' ;;
-  esac
-  (( $(date +%s) < delivery_deadline )) || die 'Delivery incomplete. Inspect the dated units, then use activate.'
-  sleep 30
-done
-printf 'Verified commissioning evidence for %s on %s.\n' "$sha" "$night"
-confirm "Has an independent reviewer accepted the run $night ($sha) and its busy-host, disconnect, newer-main, malformed-report, credential isolation, cleanup and failed-delivery controls, and has Agent A published and approved cutover?"
-latest_admission
-[[ "$night" == "$review_date" && "$sha" == "$review_sha" ]] || die 'Frozen admission changed during review.'
-controller_state
-[[ "$installation" == installed ]] || die 'Timer state changed during review.'
-sudo systemctl enable --now "$timer"
-systemctl is-enabled --quiet "$timer" && systemctl is-active --quiet "$timer" || die 'Check systemd activation state.'
-systemctl list-timers "$timer"
-}
-case "$role" in
-  worker-runtime)
-    fresh_install
-    fixture=$(cd "$prefix/runtime" && "$prefix/node" --input-type=module -e \
-      'import {MOVIELENS_FILE} from "./scripts/lab/probe.js"; process.stdout.write(MOVIELENS_FILE)')
-    [[ "$(realpath -e -- "$SEALED_TOOLS/$fixture")" == "$(realpath -e -- "$SEALED_TOOLS")/$fixture" ]]
-    sudo install -D -o root -g root -m 0444 -- "$SEALED_TOOLS/$fixture" "$prefix/$fixture"
-    (cd "$prefix/runtime" && "$prefix/node" --input-type=module -e \
-      'import {prepareNightlyCorpusFixture} from "./scripts/lab/nightly-worker.js";
-       prepareNightlyCorpusFixture(process.argv[1], 0)' "$prefix")
-    printf 'Worker runtime installed. Continue with worker commissioning in home-lab.md.\n'
-    ;;
-  controller|commission|activate)
-    controller_state
-    case "$installation" in
-      active)
-        printf 'The nightly timer is enabled and active.\n'
-        systemctl list-timers "$timer"
-        exit 0
-        ;;
-      fresh)
-        [[ "$role" == controller ]] || die 'Install the controller first.'
-        fresh_install
-        install_controller
-        controller_state
-        [[ "$installation" == installed ]] || die 'Controller did not reach a complete disabled installation.'
-        ;;
-    esac
-    if [[ "$role" != activate ]]; then
-      commission
-    fi
-    activate
-    ;;
-esac
-)
-lagrange_nightly "$@"
+lagrange_nightly controller
 ```
+
+The checkout used by the command is temporary. Run the same block for each
+operation. The installation command uses Git, Bash, sudo and the configured OS
+trust store. The pinned revision supplies the reviewed installer. During
+commissioning, enter the canonical main SHA approved for that night.
+
+## Restart and verify the supervised transport
+
+The default `controller` operation asks for approval to use the existing
+`scripts/restart-supervised-operator.sh` owner when the sockets are inactive.
+Run from a local terminal or an independent SSH session. Coordinate and drain
+active turns before approving the restart. If a staged installation needs a
+restart outside this command, use the same detached Harnessd release approved
+above, run its restart script with `--check` then `--restart`, and verify with
+`npm run operator:check`.
+
+The daemon configuration pulls in both sockets. The dispatcher socket is
+root-owned mode 0600. The backend socket is mode 0600 and owned by
+`harnessd-operator`. Inspect the loaded units, socket ownership, authenticated
+running SHA and effective worker permissions before the first admission.
+The midnight timer stays disabled through the restart and commissioning.
+
+```bash
+sudo systemctl status harnessd-recovery.service harnessd-nightly-dispatch.socket harnessd-nightly-native.socket
+sudo stat -c '%U:%G %a %n' /run/harnessd-nightly/{dispatch,native}.sock
+sudo -u harnessd-operator env HARNESSD_STATE_DIR=/var/lib/harnessd \
+  /opt/harnessd/runtime/bin/node /opt/harnessd/current/src/entry.js service admission status
+sudo -l -U lagrange-nightly-management
+systemctl is-enabled lagrange-nightly-admission.timer
+```
+
+Require the exact reviewed Harnessd revision and open reconciled admission.
+The worker's sudo listing must grant only the narrow fixed delivery invocation
+with one date and one SHA. Confirm the dedicated Lab state and effective SSH
+key and host pin are accessible to the native unit. Lab `READY` is a
+commissioning prerequisite. The attended run proves that the sandboxed
+controller can reach the worker, its lingering user manager can start and
+close the execution scope, and the fixed sudo entry can deliver to PID 1.
+
+## Commission and review
+
+Commission the test workers and formation guests using the
+[lab guide](home-lab.md#install-and-commission-the-nightly-controller) before
+confirming admission. The default `controller` operation can wait in the
+attended terminal until the next midnight with the timer disabled. To
+commission separately, run `lagrange_nightly commission` within the authorized
+00:00–06:00 Stockholm window. Record the frozen date and SHA, the native request and generation, the
+root-owned delivery claim, the original successful result with closed
+execution scope, the dated Lagrange services and published evidence. Verify
+refusals for unrelated local UIDs, the worker's forbidden sudo commands,
+admission mismatch and replay. Retain the permission, interruption and
+delivery controls required by the lab guide. The installer stores a root-only
+digest of the reviewed revisions, commissioned generations, effective
+management SSH settings, dedicated keys, site configuration and credential
+files for the frozen date. Activation compares the site against that digest.
+
+After the admission window or a lost acknowledgement, inspect the original
+intent and dated journals. The commands below read the durable original
+before using Lab `status`. For `QUEUED` or `COOLING` with no cancellation
+request, retain the local original record only. On the reviewed Lab release,
+asking the worker for status after an affirmative non-start can quarantine
+that generation. For an original that may have started, Lab `status` can
+reconcile its observed state and cleanup.
+
+```bash
+(
+  set -euo pipefail
+  read -r -p 'Frozen Stockholm date (YYYY-MM-DD): ' night </dev/tty
+  [[ "$night" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$(date -d "$night" +%F)" == "$night" ]]
+  sudo journalctl -u harnessd-recovery.service -u 'harnessd-nightly-native@*.service' \
+    -u lagrange-nightly-admission.service -u lagrange-nightly-dispatch.service \
+    -u "lagrange-nightly-observe@$night.service" -u "lagrange-nightly-report@terminal-$night.service"
+  intent="/var/lib/harnessd-nightly/$night.intent.json"
+  if sudo test -f "$intent"; then
+    request=$(sudo jq -er --arg date "$night" 'select(.date == $date) | .intent.requestId |
+      select(test("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"))' "$intent")
+    original="/var/lib/harnessd-nightly/controller/requests/${request//-/}/request.json"
+    if ! sudo test -f "$original"; then
+      printf 'The intent has no retained native original. Preserve the uncertainty.\n'
+      exit 0
+    fi
+    disposition=$(sudo jq -er --arg request "$request" '
+      select(.request.requestId == $request and .host == "nightly-management") |
+      if .cancelRequested == true then "CANCELLATION_LATCHED"
+      elif (.cancelRequested == null or .cancelRequested == false) then .dispatch
+      else error("Invalid cancellation latch") end' "$original")
+    case "$disposition" in
+      QUEUED|COOLING)
+        printf 'Original %s is %s. Retain the local native record.\n' "$request" "$disposition"
+        ;;
+      PENDING|CANCELLATION_LATCHED|CANCELLED)
+        sudo -u harnessd-nightly -H /usr/bin/python3 -E -s -B \
+          /opt/harnessd-nightly/lab/controller.py status --config /etc/harnessd-nightly/controller.json --id "$request"
+        ;;
+      *) printf 'Inspect the unexpected native original state.\n' >&2; exit 1 ;;
+    esac
+  fi
+)
+```
+
+Retain uncertainty for the original request. Keep its intent, worker state
+and dated custody. Follow the [dated recovery procedure](home-lab.md#commission-inspect-and-recover-a-dated-run)
+for evidence delivery retries and closed-window settlement. A failed
+commission stays ineligible for activation. Use a later authorized Stockholm
+date for a new commissioning run.
+
+The default command waits for independent review and cutover approval.
+Use `lagrange_nightly activate` to resume at this step after an interruption. It requires the complete native observation and matching receiver
+claim for the frozen date as well as accepted published evidence and exact
+corpus proof. Keep recurring admission disabled until that point.
+
+## Recover a partial or retired installation
+
+The installer stops on a partial installation or a mismatched runtime.
+Identify the failing step and inspect the current timer, loaded unit
+fragments, active jobs, mounts, export and custody before moving files.
+
+```bash
+systemctl list-timers --all 'lagrange-nightly*'
+systemctl list-units --all 'lagrange-nightly*'
+systemctl list-jobs
+findmnt --mountpoint /var/lib/lagrange-nightly/source.git/objects
+sudo /usr/sbin/exportfs -s
+sudo ls -ld /usr/local/lib/lagrange-nightly /etc/lagrange-nightly \
+  /var/lib/lagrange-nightly-mirror /var/lib/lagrange-nightly-dispatches
+```
+
+If the failed attempt created only the runtime prefix, establish that the
+timer, dated units, mount, export, dedicated controller accounts, and dated
+custody were never installed. Then, with the site owner's explicit approval,
+rename `/usr/local/lib/lagrange-nightly` to an unused sibling on the same
+filesystem. One reviewed destination is
+`/usr/local/lib/lagrange-nightly.retained-YYYY-MM-DD`. Use `sudo mv -T` after
+checking that the destination is absent, then rerun `controller`. Preserve the protected credentials
+and evidence in any more advanced partial installation. Review the exact host
+state with the responsible owner and have them prepare a clean controller or
+approve a coordinated recovery. An active retired installation continues under
+its owner until a replacement is commissioned and cutover is approved. The
+cutover owner must stop the retired timer before enabling the commissioned one
+on any host.
