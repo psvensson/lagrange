@@ -456,7 +456,7 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
     code: 'execution-report-planned-file-not-executed',
   });
 
-  // 6. Affected file passing only on retry fails closed.
+  // 6. Affected file failing on retry fails closed, while a file passing on retry mints a qualified receipt.
   const tree = git(source, 'rev-parse', `${subjectSha}^{tree}`);
   assertRecordRefused({
     source, sha: subjectSha,
@@ -464,7 +464,36 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
       identity: id,
       reusedProofs: [validCited],
       runsOverride: [{
-        runId: 'run-retry',
+        runId: 'run-retry-fail',
+        complete: true,
+        checkout: {head: subjectSha, tree, clean: true},
+        argv: [...plan.files],
+        planned: [...plan.files],
+        results: [
+          passingResult(SPINE_TEST),
+          {
+            file: PARTITION_TEST,
+            ok: false,
+            assertions: 0,
+            attempts: [
+              {attempt: 1, ok: false, assertions: 0, reasons: ['failed']},
+              {attempt: 2, ok: false, assertions: 0, reasons: ['failed again']},
+            ],
+          },
+        ],
+        exitStatus: 0,
+      }],
+    }),
+    code: 'execution-report-planned-file-failed',
+  });
+  const qualifiedRelease = recordProof({
+    proofId: PROOF.RELEASE_FULL,
+    sha: subjectSha,
+    report: reportForFiles(source, subjectSha, plan.files, {
+      identity: id,
+      reusedProofs: [validCited],
+      runsOverride: [{
+        runId: 'run-retry-pass',
         complete: true,
         checkout: {head: subjectSha, tree, clean: true},
         argv: [...plan.files],
@@ -484,8 +513,19 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
         exitStatus: 0,
       }],
     }),
-    code: 'execution-report-passed-on-retry',
+    cwd: source,
+    completedAt: RECORDED_AT,
+    now: NOW,
   });
+  assert.equal(qualifiedRelease.outcome, OUTCOME.PROVEN, qualifiedRelease.because);
+  assert.equal(qualifiedRelease.receipt.outcome, 'passed-qualified');
+  assert.equal(qualifiedRelease.receipt.execution.summary.passedOnRetry, 1);
+  assert.equal(qualifiedRelease.receipt.execution.qualification.length, 1);
+  // Remove the qualified release refs so subsequent falsifiers test fresh recording.
+  git(source, 'push', '--quiet', 'origin',
+    `:refs/lagrange-proofs/${PROOF.RELEASE_FULL}/${subjectSha}`);
+  git(source, 'push', '--quiet', 'origin',
+    `:refs/lagrange-proofs/${PROOF.RELEASE_FULL}/identity/${id.digest}`);
 
   // 7. Zero-assertion affected file fails closed.
   assertRecordRefused({
@@ -821,9 +861,9 @@ test('run-release-proof selects incremental mode, disables retries, and falls th
   ]);
   assert.equal(incrementalStep.input, `${PARTITION_TEST}\n${SPINE_TEST}\n`);
 
-  // buildStepEnv enforces zero retries even if caller env sets LAGRANGE_RETRY_FAILED_ONCE=1.
-  const stepEnv = buildStepEnv({[RETRY_ENV]: '1'}, '/tmp/sections.ndjson');
-  assert.equal(stepEnv[RETRY_ENV], '0');
+  // buildStepEnv enables bounded single-retry (LAGRANGE_RETRY_FAILED_ONCE=1) under ADMIT_QUALIFIED.
+  const stepEnv = buildStepEnv({[RETRY_ENV]: '0'}, '/tmp/sections.ndjson');
+  assert.equal(stepEnv[RETRY_ENV], '1');
   assert.equal(stepEnv[EXECUTION_SECTIONS_ENV], '/tmp/sections.ndjson');
 
   // Operator force flag overrides incremental mode to full corpus.

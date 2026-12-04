@@ -139,10 +139,10 @@ const CONTRACTS = Object.freeze({
     // only in the version authorities and the records the identity masks is
     // proven by its sibling's receipt.
     identityReuse: true,
-    // Sealed: a file green only on its retry is not a release proof.
-    retryPolicy: RETRY_POLICY.REFUSE,
+    // Owner policy (2026-12-04): bounded standalone retry-pass admitted as passed-qualified.
+    retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
     // Sealed: may cite this commit's exact-SHA corpus-full-v1 receipt, or a
-    // proven ancestor's exact-SHA corpus-full-v1 + zero-retry affected cone.
+    // proven ancestor's exact-SHA corpus-full-v1 + affected cone.
     citableProofs: Object.freeze([PROOF.CORPUS_FULL]),
     description: 'complete release proof for one immutable repository commit',
   }),
@@ -159,8 +159,8 @@ const CONTRACTS = Object.freeze({
   [PROOF.CORPUS_FULL]: Object.freeze({
     reuse: REUSE.IMMUTABLE_SHA,
     identityReuse: false,
-    // Sealed: the corpus proves green files, not files green on a retry.
-    retryPolicy: RETRY_POLICY.REFUSE,
+    // Owner policy (2026-12-04): bounded standalone retry-pass admitted as passed-qualified.
+    retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
     // Sealed: the whole corpus is run, never cited.
     citableProofs: Object.freeze([]),
     description: 'whole behavioural corpus green for one immutable commit',

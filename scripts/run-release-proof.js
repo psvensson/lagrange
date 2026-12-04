@@ -33,7 +33,7 @@ const CLASSIFIED_RUNNER_SCRIPT = 'scripts/run-classified-test-files.js';
 const STDIN_FLAG = '--stdin';
 const INCREMENTAL_STEP_LABEL = 'incremental-affected-tests';
 const RETRY_FAILED_ONCE_ENV = 'LAGRANGE_RETRY_FAILED_ONCE';
-const RETRY_DISABLED = '0';
+const RETRY_ENABLED = '1';
 const NEWLINE = '\n';
 const REASON_SEPARATOR = '; ';
 const GIT_HEAD_ARGS = Object.freeze(['rev-parse', 'HEAD']);
@@ -111,7 +111,7 @@ function buildStepEnv(env, sectionsFile) {
   return {
     ...env,
     [EXECUTION_SECTIONS_ENV]: sectionsFile,
-    [RETRY_FAILED_ONCE_ENV]: RETRY_DISABLED,
+    [RETRY_FAILED_ONCE_ENV]: RETRY_ENABLED,
   };
 }
 

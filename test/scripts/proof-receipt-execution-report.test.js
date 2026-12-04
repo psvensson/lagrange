@@ -267,13 +267,24 @@ test('truncated: a run that started and never ended mints no receipt', () => {
   }), 'execution-report-run-truncated');
 });
 
-test('passed-on-retry: a file green only on its retry mints no clean receipt', () => {
+test('passed-on-retry: a file green on its retry mints a qualified receipt, never a clean pass', () => {
   const context = fixture();
-  assertRefused(context, mutated(context, (report) => {
+  const recorded = record(context, mutated(context, (report) => {
     report.runs[0].results[0] = {file: REPORT_FILE_A, ok: true, assertions: 3, attempts: [
       {attempt: 1, ok: false, assertions: 3, reasons: ['TAP assertions failed']},
       {attempt: 2, ok: true, assertions: 3, reasons: []}]};
-  }), 'execution-report-passed-on-retry');
+  }));
+  assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
+  assert.equal(recorded.receipt.outcome, 'passed-qualified',
+    'a retried pass is carried as passed-qualified, never disguised as clean passed');
+  assert.equal(recorded.receipt.execution.summary.passedOnRetry, 1);
+  assert.equal(recorded.receipt.execution.qualification.length, 1);
+  assert.equal(recorded.receipt.execution.qualification[0].attempts[0].ok, false,
+    'the qualification retains attempt 1 failure evidence');
+  const resolved = resolveProof({proofId: PROOF.CORPUS_FULL, sha: context.sha,
+    cwd: context.source});
+  assert.equal(resolved.outcome, OUTCOME.PROVEN,
+    'a qualified corpus receipt resolves as proven under ADMIT_QUALIFIED');
 });
 
 test('reused-proof: a cited proof the store does not hold mints no receipt', () => {
@@ -285,7 +296,7 @@ test('reused-proof: a cited proof the store does not hold mints no receipt', () 
   }), 'execution-report-reused-proof-unproven', PROOF.RELEASE_FULL);
 });
 
-test('qualified: an admitted retry is carried as a qualification, never a clean pass', async () => {
+test('qualified: strict REFUSE policy still rejects passed-on-retry and tampered qualified receipts fail closed', async () => {
   const {RETRY_POLICY, executionReportProblems} =
     await import('../../scripts/test-execution-report.js');
   const context = fixture();
@@ -294,6 +305,10 @@ test('qualified: an admitted retry is carried as a qualification, never a clean 
       {attempt: 1, ok: false, assertions: 3, reasons: ['TAP assertions failed']},
       {attempt: 2, ok: true, assertions: 3, reasons: []}]};
   });
+  const refused = executionReportProblems(report, {sha: context.sha, tree: context.tree,
+    retryPolicy: RETRY_POLICY.REFUSE});
+  assert.ok(refused.problems.some((entry) => entry.code === 'execution-report-passed-on-retry'),
+    'explicit RETRY_POLICY.REFUSE callers still reject retried passes');
   const admitted = executionReportProblems(report, {sha: context.sha, tree: context.tree,
     retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED});
   assert.deepEqual(admitted.problems, []);
@@ -305,11 +320,13 @@ test('qualified: an admitted retry is carried as a qualification, never a clean 
       qualification: admitted.qualification}});
   assert.notEqual(receipt.outcome, 'passed', 'a qualified receipt is never a clean pass');
   assert.equal(receipt.execution.qualification.length, 1);
-  // Planted on the store, a qualified receipt does not resolve as proven
-  // under a contract whose sealed policy refuses qualified results.
+  // A tampered receipt claiming outcome='passed' despite passedOnRetry > 0 fails closed.
+  const disguised = {...receipt, outcome: 'passed'};
+  const tagBody = buildTagBody({
+    proofId: PROOF.CORPUS_FULL, sha: context.sha, receipt: disguised, now: NOW,
+  });
   const objectSha = execGit(['mktag'], {cwd: context.source, encoding: 'utf8',
-    input: buildTagBody({proofId: PROOF.CORPUS_FULL, sha: context.sha, receipt, now: NOW})})
-    .trim();
+    input: tagBody}).trim();
   git(context.source, 'update-ref', 'refs/tmp/qualified', objectSha);
   git(context.source, 'push', '--quiet', 'origin',
     `refs/tmp/qualified:${proofRef(PROOF.CORPUS_FULL, context.sha)}`);
@@ -529,7 +546,6 @@ function twoRuns(context, first, second) {
 }
 
 for (const [label, odd, code] of [
-  ['a retry pass', RETRIED_PASS, 'execution-report-passed-on-retry'],
   ['a failure', FAILED, 'execution-report-planned-file-failed'],
   ['a zero-assertion pass', passingResult(REPORT_FILE_A, 0),
     'execution-report-zero-assertion-pass'],
@@ -540,6 +556,20 @@ for (const [label, odd, code] of [
     assertRefused(context, twoRuns(context, passingResult(REPORT_FILE_A), odd), code);
   });
 }
+
+test('two-runs: a retry pass in either run stays qualified and is never erased by a clean one', () => {
+  for (const [first, second] of [
+    [RETRIED_PASS, passingResult(REPORT_FILE_A)],
+    [passingResult(REPORT_FILE_A), RETRIED_PASS],
+  ]) {
+    const context = fixture();
+    const recorded = record(context, twoRuns(context, first, second));
+    assert.equal(recorded.outcome, OUTCOME.PROVEN, recorded.because);
+    assert.equal(recorded.receipt.outcome, 'passed-qualified');
+    assert.equal(recorded.receipt.execution.summary.passedOnRetry, 1);
+    assert.equal(recorded.receipt.execution.qualification.length, 1);
+  }
+});
 
 test('two-runs: a file clean in both runs still mints its receipt', () => {
   const context = fixture();
@@ -626,7 +656,7 @@ test('runner: a test file never inherits the sections file its run reports to', 
     'only the proof run itself reports; the run its test spawned does not');
 });
 
-test('trusted-producer-and-retry-qualification: refuses zero-assertion, truncated, missing-producer and retry-qualified runs while admitting clean execution', () => {
+test('trusted-producer-and-retry-qualification: refuses zero-assertion, truncated, missing-producer and failed-retry runs while admitting qualified-retry and clean execution', () => {
   const context = fixture();
   assertRefused(context, mutated(context, (report) => {
     delete report.producer;
@@ -638,11 +668,24 @@ test('trusted-producer-and-retry-qualification: refuses zero-assertion, truncate
     report.runs[0].complete = false;
   }), 'execution-report-run-truncated');
   assertRefused(context, mutated(context, (report) => {
+    report.runs[0].results[0] = {
+      file: REPORT_FILE_A, ok: false, assertions: 0,
+      attempts: [
+        {attempt: 1, ok: false, assertions: 0, reasons: ['failed']},
+        {attempt: 2, ok: false, assertions: 0, reasons: ['failed again']},
+      ],
+    };
+  }), 'execution-report-planned-file-failed');
+  const retryContext = fixture();
+  const qualified = record(retryContext, mutated(retryContext, (report) => {
     report.runs[0].results[0].attempts = [
       {attempt: 1, ok: false, assertions: 0, reasons: ['failed']},
       {attempt: 2, ok: true, assertions: 2, reasons: []},
     ];
-  }), 'execution-report-passed-on-retry');
+  }));
+  assert.equal(qualified.outcome, OUTCOME.PROVEN, qualified.because);
+  assert.equal(qualified.receipt.outcome, 'passed-qualified');
+  assert.equal(qualified.receipt.execution.qualification.length, 1);
   const admitted = record(context, validExecutionReport(context));
   assert.equal(admitted.outcome, OUTCOME.PROVEN, admitted.because);
   assert.equal(admitted.receipt.outcome, 'passed');

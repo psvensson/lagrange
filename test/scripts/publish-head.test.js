@@ -218,7 +218,11 @@ function foundationalFixture(t) {
         appendExecutionSection(sections, {kind: SECTION_KIND.START, runId: section.runId,
           planned: section.planned, argv: section.argv, checkout: section.checkout});
         if (control !== 'truncated') {
-          if (control === 'retry') {
+          if (control === 'failed-retry') {
+            section.results[0] = fileResultRecord(
+              {file: REPORT_FILE_A, ok: false, assertions: 1, reasons: ['failed assertion']},
+              {file: REPORT_FILE_A, ok: false, assertions: 1, reasons: ['failed again']});
+          } else if (control === 'retry-pass') {
             section.results[0] = fileResultRecord(
               {file: REPORT_FILE_A, ok: false, assertions: 1, reasons: ['failed assertion']},
               {file: REPORT_FILE_A, ok: true, assertions: 2});
@@ -235,15 +239,16 @@ function foundationalFixture(t) {
 
 tap.test('a foundational push validates its report before the remote main ref changes', (t) => {
   const {root, remote, sha, before, run} = foundationalFixture(t);
-  for (const control of ['truncated', 'retry']) {
+  for (const control of ['truncated', 'failed-retry']) {
     t.throws(() => publishExactHead(root, {}, {run: run(control), queryCi: false}),
       /pre-push failed/u, control);
     t.equal(git(remote, ['rev-parse', 'refs/heads/main']), before, 'main retains its predecessor');
     t.equal(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), '', 'no receipt was minted');
   }
-  publishExactHead(root, {}, {run: run('complete'), queryCi: false});
+  publishExactHead(root, {}, {run: run('retry-pass'), queryCi: false});
   t.equal(git(remote, ['rev-parse', 'refs/heads/main']), sha);
-  t.match(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), sha, 'exact receipt delivered after push');
+  t.match(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), sha,
+    'exact qualified receipt delivered after push');
   t.end();
 });
 
