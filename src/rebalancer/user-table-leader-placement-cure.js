@@ -1,24 +1,25 @@
 import {
-  classifySystemPartition,
-  getPartitionRowFromCache,
-  resolvePartitionTableId,
+  classifySystemPartition, getPartitionRowFromCache, resolvePartitionTableId,
 } from '../bootstrap/system-partition-classification.js';
 import {resolveDesiredReplicationFactor} from '../bootstrap/replication-target-authority.js';
-import {
-  normalizeNodeRow,
-  normalizeServiceRow,
-} from '../control-plane/system-row-normalizers.js';
+import {normalizeNodeRow, normalizeServiceRow} from '../control-plane/system-row-normalizers.js';
 import {isVoterRaftRole} from '../raft/replica-voter-readiness.js';
 import {SERVICE_STATUS} from '../constants/service-status.js';
 import {UNIFIED_REBALANCER_SHARED} from './unified-rebalancer-shared.js';
-import {
-  requestPlacementSourceLeaderHandoff,
-} from '../node/replica-handler-leader-handoff-methods.js';
+import {requestPlacementSourceLeaderHandoff} from '../node/replica-handler-leader-handoff-methods.js';
 import {RAFT_ROLE} from '../raft/constants.js';
+import {RAFT_OPERATION_OUTCOME} from '../raft/raft-operation-port-constants.js';
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
 import {REBALANCE_PLANNING_GATE} from './rebalancer-planning-gate-constants.js';
 import {isTargetEligibleForHandoff} from './user-table-leader-placement-revalidation.js';
 import {PARTITION_TRANSITION_STATE} from '../partition/partition-constants.js';
+import {
+  SYSTEM_HANDOFF_DISPOSITION, computeSystemTargetMaxPerHost, countSystemLeadersByHost,
+  createLeaderPlacementCureHistory, isNodePressureCongested, isNodeTransportDegraded,
+  isTargetInBounceCooldown, observeLeaderTenureBounce, readLastDispatchAtMs,
+  recordLeaderHandoffDispatch, recordObservedSystemPartitionLeaders,
+  selectSystemTableHandoffCandidate,
+} from './leader-placement-cure-stability.js';
 
 const {
   COLUMN,
@@ -237,31 +238,48 @@ function isSystemPartitionTargetIneligible(evidence, cohort) {
     evidence.hasInFlightReplicaOperation === true;
 }
 
+function resolveSystemSelectionState(selection, cohort) {
+  if (selection.disposition === SYSTEM_HANDOFF_DISPOSITION.RETAINED) {
+    return cohort.distinctLeaderHosts.size >= cohort.requiredLeaderHosts ?
+      USER_TABLE_LEADER_PLACEMENT_CURE_STATE.SPREAD_SATISFIED :
+      USER_TABLE_LEADER_PLACEMENT_CURE_STATE.ANCHOR_RETAINED;
+  }
+  if (selection.disposition === SYSTEM_HANDOFF_DISPOSITION.COOLDOWN_SUPPRESSED) {
+    return USER_TABLE_LEADER_PLACEMENT_CURE_STATE.RETRY_SUPPRESSED;
+  }
+  if (selection.disposition === SYSTEM_HANDOFF_DISPOSITION.NO_TARGET || !selection.target) {
+    return USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET;
+  }
+  return USER_TABLE_LEADER_PLACEMENT_CURE_STATE.DISPATCH_HANDOFF;
+}
+
 function evaluateSystemTableLeaderPlacementCure(evidence) {
   const cohort = buildSystemCohortCensus(evidence);
-  const decide = (state, extra = {}) =>
-    Object.freeze({census: cohort.census, state, ...extra});
-
+  const decide = (state, extra = {}) => Object.freeze({census: cohort.census, state, ...extra});
   if (evidence.partitionId === META_ANCHOR_PARTITION_ID) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.ANCHOR_RETAINED);
   }
   if (cohort.sortedSystemPartitionIds.length < MIN_SETTLED_PARTITION_COUNT) {
-    return decide(
-      USER_TABLE_LEADER_PLACEMENT_CURE_STATE.BELOW_MIN_PARTITION_COUNT);
+    return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.BELOW_MIN_PARTITION_COUNT);
   }
   if (isSystemPartitionTargetIneligible(evidence, cohort)) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET);
   }
-  const cohortIndex =
-    cohort.sortedSystemPartitionIds.indexOf(evidence.partitionId);
-  const assignedHost =
-    cohort.ownActiveVoterHosts[cohortIndex % cohort.ownActiveVoterHosts.length];
-  if (assignedHost === evidence.nodeId) {
-    return decide(
-      cohort.distinctLeaderHosts.size >= cohort.requiredLeaderHosts ?
-        USER_TABLE_LEADER_PLACEMENT_CURE_STATE.SPREAD_SATISFIED :
-        USER_TABLE_LEADER_PLACEMENT_CURE_STATE.ANCHOR_RETAINED,
-    );
+  const leaderCountsByHost = countSystemLeadersByHost(
+    evidence.settledPartitions, evidence.partitionId, evidence.nodeId, META_ANCHOR_PARTITION_ID,
+  );
+  const targetMaxPerHost = computeSystemTargetMaxPerHost(
+    cohort.sortedSystemPartitionIds.length, cohort.eligibleVoterHostCount,
+  );
+  const eligibleHandoffFollowers = Array.isArray(evidence.eligibleHandoffFollowers) ?
+    evidence.eligibleHandoffFollowers : cohort.ownVoterFollowers;
+  const selection = selectSystemTableHandoffCandidate({
+    cohort, eligibleHandoffFollowers, evidence,
+    history: evidence.handoffHistory || null, leaderCountsByHost, targetMaxPerHost,
+  });
+  const selectionState = resolveSystemSelectionState(selection, cohort);
+  if (selectionState !== USER_TABLE_LEADER_PLACEMENT_CURE_STATE.DISPATCH_HANDOFF) {
+    return decide(selectionState);
   }
   if (cohort.fingerprint !== evidence.previousCensusFingerprint) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.CENSUS_UNSTABLE);
@@ -269,15 +287,7 @@ function evaluateSystemTableLeaderPlacementCure(evidence) {
   if (isSystemPartitionRetrySuppressed(evidence)) {
     return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.RETRY_SUPPRESSED);
   }
-  const target = cohort.ownVoterFollowers.find(
-    (replica) => replica.nodeId === assignedHost,
-  );
-  if (!target) {
-    return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET);
-  }
-  return decide(USER_TABLE_LEADER_PLACEMENT_CURE_STATE.DISPATCH_HANDOFF, {
-    target: Object.freeze({nodeId: target.nodeId, replicaId: target.replicaId}),
-  });
+  return decide(selectionState, {target: selection.target});
 }
 
 function readPartitionIdFromRow(row) {
@@ -413,10 +423,7 @@ function collectSettledTablePartitions(rebalancer, tableId) {
   ).values()];
 }
 
-function collectEligibleVoterHostsForPartitionIds(
-  systemTableCache,
-  partitionIds,
-) {
+function collectEligibleVoterHostsForPartitionIds(systemTableCache, partitionIds) {
   const hosts = new Set();
   for (const partitionId of partitionIds) {
     for (const row of readPartitionServiceRows(systemTableCache, partitionId)) {
@@ -428,10 +435,7 @@ function collectEligibleVoterHostsForPartitionIds(
 
 function collectEligibleVoterHosts(rebalancer, settledPartitions) {
   const partitionIds = new Set(settledPartitions.map((entry) => entry.partitionId));
-  return collectEligibleVoterHostsForPartitionIds(
-    rebalancer.systemTableCache,
-    partitionIds,
-  );
+  return collectEligibleVoterHostsForPartitionIds(rebalancer.systemTableCache, partitionIds);
 }
 
 function indexPartitionRowForPassCensus(row, indexState) {
@@ -441,16 +445,10 @@ function indexPartitionRowForPassCensus(row, indexState) {
   const classification = classifySystemPartition({partitionId, partitionRow: row});
   if (classification.systemTable !== true) return;
   indexState.systemPartitionIds.add(partitionId);
-  if (
-    classification.priorityControlPlane ||
-    classification.formationLivenessDependency
-  ) {
-    return;
-  }
+  if (classification.priorityControlPlane || classification.formationLivenessDependency) return;
   if (isSettledPartitionState(row?.state)) {
     indexState.settledSystemPartitionsById.set(partitionId, {
-      leaderNodeId: readText(row?.leader_node_id) || readText(row?.leaderNodeId),
-      partitionId,
+      leaderNodeId: readText(row?.leader_node_id) || readText(row?.leaderNodeId), partitionId,
     });
   }
 }
@@ -460,10 +458,7 @@ const HANDOFF_NOT_CANCELLED = () => false;
 function buildSharedLeaderPlacementPassCensus(owner, nowMs = Date.now()) {
   const systemTableCache = owner?.systemTableCache;
   if (!systemTableCache) return null;
-  const partitionRows = systemTableCache.filter(
-    SYSTEM_TABLE_NAME.PARTITIONS,
-    () => true,
-  );
+  const partitionRows = systemTableCache.filter(SYSTEM_TABLE_NAME.PARTITIONS, () => true);
   const indexState = {
     partitionRowsById: new Map(),
     settledSystemPartitionsById: new Map(),
@@ -475,8 +470,7 @@ function buildSharedLeaderPlacementPassCensus(owner, nowMs = Date.now()) {
   const inFlightReplicaOperationPartitionIds =
     collectInFlightReplicaOperationPartitionIds(systemTableCache, nowMs);
   const systemEligibleVoterHosts = collectEligibleVoterHostsForPartitionIds(
-    systemTableCache,
-    indexState.systemPartitionIds,
+    systemTableCache, indexState.systemPartitionIds,
   );
   return {
     inFlightReplicaOperationPartitionIds,
@@ -502,57 +496,47 @@ function resolveSettledSystemPartitionsFromCensus(rebalancer, passCensus) {
   return settled;
 }
 
-function readCachedNodeRowForHandoff(systemTableCache, nodeId) {
-  if (!systemTableCache || !nodeId) return null;
-  return systemTableCache.get(SYSTEM_TABLE_NAME.NODES, nodeId) || null;
-}
-
 function isCachedNodeLeaseExpired(nodeRow, nowMs) {
   if (!Object.hasOwn(nodeRow, COLUMN.READY_LEASE_EXPIRES_AT)) return false;
   const leaseExpiresAt = nodeRow[COLUMN.READY_LEASE_EXPIRES_AT];
   return leaseExpiresAt === null ||
-    (Number.isFinite(leaseExpiresAt) &&
-      Number.isFinite(nowMs) &&
-      leaseExpiresAt <= nowMs);
+    (Number.isFinite(leaseExpiresAt) && Number.isFinite(nowMs) && leaseExpiresAt <= nowMs);
 }
 
 function isCachedNodeRowIneligible(nodeRow, nowMs) {
   if (!nodeRow) return false;
   const normalized = normalizeNodeRow(nodeRow);
-  if (normalized.status && normalized.status !== SERVICE_STATUS.ACTIVE) {
-    return true;
-  }
-  if (
-    normalized.connectionState &&
-    normalized.connectionState !== STATE.READY
-  ) {
-    return true;
-  }
+  if (normalized.status && normalized.status !== SERVICE_STATUS.ACTIVE) return true;
+  if (normalized.connectionState && normalized.connectionState !== STATE.READY) return true;
   return isCachedNodeLeaseExpired(nodeRow, nowMs);
 }
 
-function isCachedNodeIneligibleForHandoff(rebalancer, nodeId, nowMs) {
-  if (!nodeId) return true;
-  const liveness =
-    rebalancer?.controlPlaneReadinessService?.projectNodeLiveness?.(nodeId);
-  if (liveness?.readyNow === false) return true;
-  return isCachedNodeRowIneligible(
-    readCachedNodeRowForHandoff(rebalancer?.systemTableCache, nodeId),
-    nowMs,
-  );
+function isNodeReadinessIneligible(rebalancer, nodeId) {
+  const readiness = rebalancer?.controlPlaneReadinessService;
+  return readiness?.projectNodeLiveness?.(nodeId)?.readyNow === false;
 }
 
-function collectOwnVoterFollowers(rebalancer, nowMs = Date.now()) {
+function isCachedNodeIneligibleForHandoff(rebalancer, nodeId, nowMs) {
+  if (!nodeId || isNodeReadinessIneligible(rebalancer, nodeId)) return true;
+  if (isNodeTransportDegraded(rebalancer?.messageRouter, nodeId, nowMs)) return true;
+  const nodeRow = rebalancer?.systemTableCache?.get?.(SYSTEM_TABLE_NAME.NODES, nodeId) || null;
+  return isCachedNodeRowIneligible(nodeRow, nowMs) || isNodePressureCongested(nodeRow, nowMs);
+}
+
+function resolveCureHistory(rebalancer) {
+  if (rebalancer?.leaderPlacementCureHistory) return rebalancer.leaderPlacementCureHistory;
+  if (!rebalancer.userTableLeaderPlacementCureHistory) {
+    rebalancer.userTableLeaderPlacementCureHistory = createLeaderPlacementCureHistory();
+  }
+  return rebalancer.userTableLeaderPlacementCureHistory;
+}
+
+function collectOwnActiveVoterFollowers(rebalancer) {
   const followers = [];
   for (const row of rebalancer.getCurrentReplicas()) {
     const service = normalizeServiceRow(row);
-    if (
-      service.nodeId &&
-      service.nodeId !== rebalancer.nodeId &&
-      service.status === SERVICE_STATUS.ACTIVE &&
-      isVoterRaftRole(service.raftRole) &&
-      !isCachedNodeIneligibleForHandoff(rebalancer, service.nodeId, nowMs)
-    ) {
+    if (service.nodeId && service.nodeId !== rebalancer.nodeId &&
+        service.status === SERVICE_STATUS.ACTIVE && isVoterRaftRole(service.raftRole)) {
       const replicaId = service.serviceId || service.replicaId;
       if (replicaId) followers.push({nodeId: service.nodeId, replicaId});
     }
@@ -560,12 +544,26 @@ function collectOwnVoterFollowers(rebalancer, nowMs = Date.now()) {
   return followers;
 }
 
+function collectEligibleHandoffFollowers(rebalancer, nowMs = Date.now()) {
+  const history = resolveCureHistory(rebalancer);
+  return collectOwnActiveVoterFollowers(rebalancer).filter(
+    (follower) =>
+      !isCachedNodeIneligibleForHandoff(rebalancer, follower.nodeId, nowMs) &&
+      !isTargetInBounceCooldown(history, rebalancer.entityId, follower.nodeId, nowMs),
+  );
+}
+
+function readLocalSourceTerm(rebalancer) {
+  const services = rebalancer?.cdcIntegrationService?.partitionServicesProvider?.();
+  const service = services?.get?.(rebalancer.replicaId);
+  const status = service?.raft?.readStatus?.();
+  return Number.isFinite(status?.term) ? status.term : null;
+}
+
 function resolveCureState(rebalancer) {
   if (!rebalancer.userTableLeaderPlacementCureState) {
     rebalancer.userTableLeaderPlacementCureState = {
-      censusFingerprint: null,
-      lastDispatchAtMs: null,
-      lastLoggedState: null,
+      censusFingerprint: null, lastDispatchAtMs: null, lastLoggedState: null,
     };
   }
   return rebalancer.userTableLeaderPlacementCureState;
@@ -575,16 +573,23 @@ const HANDOFF_REVALIDATION_DEPS = Object.freeze({
   buildSharedLeaderPlacementPassCensus,
   buildSystemCohortCensus,
   censusFingerprint,
+  collectEligibleHandoffFollowers,
   collectEligibleVoterHosts,
-  collectOwnVoterFollowers,
+  collectOwnActiveVoterFollowers,
   collectSettledTablePartitions,
   isOrdinaryUserTablePartition,
   isSettledPartitionState,
   isSystemPartitionTargetIneligible,
   isSystemTableCohortCurePartition,
   resolveCachedPartitionRow,
+  resolveCureHistory,
   resolveSettledSystemPartitionsFromCensus,
 });
+
+function isValidHandoffSourceStatus(status, entityId, replicaId, targetReplicaId) {
+  return Boolean(status) && status.role === RAFT_ROLE.LEADER && status.groupId === entityId &&
+    status.replicaIdentity === replicaId && Boolean(replicaId) && targetReplicaId !== replicaId;
+}
 
 async function dispatchLeaderHandoff(rebalancer, decision, nowMs, options = {}) {
   const {
@@ -592,8 +597,12 @@ async function dispatchLeaderHandoff(rebalancer, decision, nowMs, options = {}) 
     nowFn = Number.isFinite(options.nowMs) ? () => options.nowMs : Date.now,
   } = options;
   if (rebalancer.isShuttingDown || isCancelled()) return;
+  const history = resolveCureHistory(rebalancer);
   resolveCureState(rebalancer).lastDispatchAtMs = nowMs;
   const {entityId, replicaId} = rebalancer;
+  recordLeaderHandoffDispatch(history, {
+    nowMs, partitionId: entityId, targetNodeId: null, term: null,
+  });
   const {nodeId: targetNodeId, replicaId: targetReplicaId} = decision.target;
   const detail = {entityId, replicaId, targetNodeId, targetReplicaId};
   try {
@@ -605,11 +614,9 @@ async function dispatchLeaderHandoff(rebalancer, decision, nowMs, options = {}) 
     const source = currentSource();
     const port = source?.raft;
     const status = port?.readStatus();
-    if (!status || status.role !== RAFT_ROLE.LEADER || status.groupId !== entityId ||
-        status.replicaIdentity !== replicaId || !replicaId || targetReplicaId === replicaId) {
+    if (!isValidHandoffSourceStatus(status, entityId, replicaId, targetReplicaId)) {
       rebalancer.logger.warn(CURE_LOG_MSG.DISPATCH_FAILED, {
-        ...detail,
-        reason: CURE_LITERAL.SOURCE_AUTHORITY_UNAVAILABLE,
+        ...detail, reason: CURE_LITERAL.SOURCE_AUTHORITY_UNAVAILABLE,
       });
       return;
     }
@@ -617,11 +624,13 @@ async function dispatchLeaderHandoff(rebalancer, decision, nowMs, options = {}) 
       currentSource() === source && source.raft === port && !source.isShutdown &&
       isTargetEligibleForHandoff(rebalancer, decision, nowFn(), HANDOFF_REVALIDATION_DEPS);
     const result = await requestPlacementSourceLeaderHandoff(
-      source,
-      status,
-      targetReplicaId,
-      admitExecution,
+      source, status, targetReplicaId, admitExecution,
     );
+    if (result?.outcome === RAFT_OPERATION_OUTCOME.CORE_OK) {
+      recordLeaderHandoffDispatch(history, {
+        nowMs, partitionId: entityId, targetNodeId, term: status.term,
+      });
+    }
     rebalancer.logger.info(CURE_LOG_MSG.DISPATCHED, {...detail, term: status.term,
       outcome: result.outcome, reason: result.reason});
   } catch (error) {
@@ -632,56 +641,63 @@ async function dispatchLeaderHandoff(rebalancer, decision, nowMs, options = {}) 
 function isOrdinaryUserTablePartition(rebalancer, partitionRow) {
   return rebalancer.entityType === EntityType.PARTITION &&
     rebalancer.entityId !== META_ANCHOR_PARTITION_ID &&
-    classifySystemPartition({
-      partitionId: rebalancer.entityId,
-      partitionRow,
-    }).systemTable === false;
+    classifySystemPartition({partitionId: rebalancer.entityId, partitionRow}).systemTable === false;
 }
 
 function isSystemTableCohortCurePartition(rebalancer, partitionRow) {
   return rebalancer.entityType === EntityType.PARTITION && (
     rebalancer.entityId === META_ANCHOR_PARTITION_ID ||
-    isNonPrioritySystemTablePartition({
-      partitionId: rebalancer.entityId,
-      partitionRow,
-    })
+    isNonPrioritySystemTablePartition({partitionId: rebalancer.entityId, partitionRow})
   );
 }
 
 function evaluateSystemCohortCureForRebalancer(
-  rebalancer,
-  partitionRow,
-  cureState,
-  nowMs,
-  sharedPassCensus = null,
+  rebalancer, partitionRow, cureState, nowMs, sharedPassCensus = null,
 ) {
-  const passCensus =
-    sharedPassCensus || buildSharedLeaderPlacementPassCensus(rebalancer, nowMs);
+  const passCensus = sharedPassCensus || buildSharedLeaderPlacementPassCensus(rebalancer, nowMs);
   const {replicationFactor} = resolveDesiredReplicationFactor(partitionRow);
+  const history = resolveCureHistory(rebalancer);
+  const settledPartitions = resolveSettledSystemPartitionsFromCensus(rebalancer, passCensus);
+  if (!sharedPassCensus) {
+    const targetMaxPerHost = computeSystemTargetMaxPerHost(
+      settledPartitions.length, passCensus.systemEligibleVoterHosts.size,
+    );
+    recordObservedSystemPartitionLeaders(history, {
+      nowMs, selfNodeId: rebalancer.nodeId, settledPartitions, targetMaxPerHost,
+    });
+  }
+  const lastDispatchAtMs = readLastDispatchAtMs(
+    history, rebalancer.entityId, cureState.lastDispatchAtMs,
+  );
   return evaluateSystemTableLeaderPlacementCure({
+    eligibleHandoffFollowers: collectEligibleHandoffFollowers(rebalancer, nowMs),
     eligibleVoterHosts: passCensus.systemEligibleVoterHosts,
+    handoffHistory: history,
     hasInFlightReplicaOperation:
       passCensus.inFlightReplicaOperationPartitionIds.has(rebalancer.entityId),
-    lastDispatchAtMs: cureState.lastDispatchAtMs,
+    lastDispatchAtMs,
     nodeId: rebalancer.nodeId,
     nowMs,
-    ownVoterFollowers: collectOwnVoterFollowers(rebalancer, nowMs),
+    ownVoterFollowers: collectOwnActiveVoterFollowers(rebalancer),
     partitionId: rebalancer.entityId,
     previousCensusFingerprint: cureState.censusFingerprint,
-    settledPartitions:
-      resolveSettledSystemPartitionsFromCensus(rebalancer, passCensus),
+    settledPartitions,
     targetReplicaCount: replicationFactor,
   });
 }
 
 function evaluateUserTableCureForRebalancer(rebalancer, tableId, cureState, nowMs) {
   const settledPartitions = collectSettledTablePartitions(rebalancer, tableId);
+  const history = resolveCureHistory(rebalancer);
+  const lastDispatchAtMs = readLastDispatchAtMs(
+    history, rebalancer.entityId, cureState.lastDispatchAtMs,
+  );
   return evaluateUserTableLeaderPlacementCure({
     eligibleVoterHosts: collectEligibleVoterHosts(rebalancer, settledPartitions),
-    lastDispatchAtMs: cureState.lastDispatchAtMs,
+    lastDispatchAtMs,
     nodeId: rebalancer.nodeId,
     nowMs,
-    ownVoterFollowers: collectOwnVoterFollowers(rebalancer, nowMs),
+    ownVoterFollowers: collectEligibleHandoffFollowers(rebalancer, nowMs),
     partitionId: rebalancer.entityId,
     previousCensusFingerprint: cureState.censusFingerprint,
     settledPartitions,
@@ -696,16 +712,12 @@ function isRebalancerEligibleForCure(rebalancer) {
 
 function recordAndLogCureEvaluation(rebalancer, cureState, decision) {
   cureState.censusFingerprint =
-    decision.state ===
-      USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET ?
-      null :
-      decision.census.fingerprint;
+    decision.state === USER_TABLE_LEADER_PLACEMENT_CURE_STATE.NO_ELIGIBLE_TARGET ?
+      null : decision.census.fingerprint;
   if (decision.state !== cureState.lastLoggedState) {
     cureState.lastLoggedState = decision.state;
     rebalancer.logger.info(CURE_LOG_MSG.DECISION, {
-      census: decision.census,
-      entityId: rebalancer.entityId,
-      state: decision.state,
+      census: decision.census, entityId: rebalancer.entityId, state: decision.state,
     });
   }
 }
@@ -722,16 +734,15 @@ function evaluateRebalancerLeaderPlacementCurePass(rebalancer, options = {}) {
   const partitionRow = resolveCachedPartitionRow(rebalancer, sharedPassCensus);
   const systemCohort = isSystemTableCohortCurePartition(rebalancer, partitionRow);
   const tableId = systemCohort ?
-    null :
-    resolvePartitionTableId({partitionId: rebalancer.entityId, partitionRow});
-  if (
-    !systemCohort &&
-    (!isOrdinaryUserTablePartition(rebalancer, partitionRow) || !tableId)
-  ) {
+    null : resolvePartitionTableId({partitionId: rebalancer.entityId, partitionRow});
+  if (!systemCohort && (!isOrdinaryUserTablePartition(rebalancer, partitionRow) || !tableId)) {
     return null;
   }
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const cureState = resolveCureState(rebalancer);
+  observeLeaderTenureBounce(resolveCureHistory(rebalancer), {
+    currentTerm: readLocalSourceTerm(rebalancer), nowMs, partitionId: rebalancer.entityId,
+  });
   const decision = systemCohort ?
     evaluateSystemCohortCureForRebalancer(
       rebalancer, partitionRow, cureState, nowMs, sharedPassCensus,

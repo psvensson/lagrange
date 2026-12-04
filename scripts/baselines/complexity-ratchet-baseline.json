@@ -932,7 +932,7 @@
   "src/rebalancer/unified-rebalancer-priority-recovery-follow-up-decisions.js::Method 'normalizePriorityRecoverySurrogateFollowUpDecisionSnapshot'#1": 13,
   "src/rebalancer/unified-rebalancer-replica-state.js::Async method 'getNodeReadinessSkipReason'#1": 18,
   "src/rebalancer/unified-rebalancer-replica-state.js::Method 'projectPriorityTerminalCreateTargets'#1": 17,
-  "src/rebalancer/user-table-leader-placement-cure.js::Async function 'dispatchLeaderHandoff'#1": 16,
+  "src/rebalancer/user-table-leader-placement-cure.js::Async function 'dispatchLeaderHandoff'#1": 13,
   "src/runtime/endpoint-sync-config.js::Function 'buildEndpointSyncConfig'#1": 22,
   "src/runtime/endpoint-sync-controller.js::Constructor#1": 20,
   "src/runtime/endpoint-sync-k8s-client.js::Async method 'upsertService'#1": 15,

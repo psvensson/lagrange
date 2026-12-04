@@ -1,10 +1,17 @@
 import {resolvePartitionTableId} from '../bootstrap/system-partition-classification.js';
 import {resolveDesiredReplicationFactor} from '../bootstrap/replication-target-authority.js';
+import {
+  SYSTEM_HANDOFF_DISPOSITION,
+  computeSystemTargetMaxPerHost,
+  countSystemLeadersByHost,
+  selectSystemTableHandoffCandidate,
+} from './leader-placement-cure-stability.js';
 
 const MIN_SETTLED_PARTITION_COUNT = 2;
+const META_ANCHOR_PARTITION_ID = '_meta-p1';
 
 function hasMatchingActiveVoterFollower(
-  collectOwnVoterFollowers,
+  collectEligibleHandoffFollowers,
   rebalancer,
   target,
   nowMs,
@@ -12,7 +19,7 @@ function hasMatchingActiveVoterFollower(
   if (!target?.nodeId || !target?.replicaId) {
     return false;
   }
-  return collectOwnVoterFollowers(rebalancer, nowMs).some(
+  return collectEligibleHandoffFollowers(rebalancer, nowMs).some(
     (follower) =>
       follower.nodeId === target.nodeId &&
       follower.replicaId === target.replicaId,
@@ -28,15 +35,21 @@ function isSystemCohortStillEligibleForHandoff(
   deps,
 ) {
   const {replicationFactor} = resolveDesiredReplicationFactor(partitionRow);
-  const cohort = deps.buildSystemCohortCensus({
+  const settledPartitions =
+    deps.resolveSettledSystemPartitionsFromCensus(rebalancer, freshCensus);
+  const ownVoterFollowers = deps.collectOwnActiveVoterFollowers(rebalancer);
+  const eligibleHandoffFollowers =
+    deps.collectEligibleHandoffFollowers(rebalancer, nowMs);
+  const evidence = {
     eligibleVoterHosts: freshCensus.systemEligibleVoterHosts,
     nodeId: rebalancer.nodeId,
-    ownVoterFollowers: deps.collectOwnVoterFollowers(rebalancer, nowMs),
+    nowMs,
+    ownVoterFollowers,
     partitionId: rebalancer.entityId,
-    settledPartitions:
-      deps.resolveSettledSystemPartitionsFromCensus(rebalancer, freshCensus),
+    settledPartitions,
     targetReplicaCount: replicationFactor,
-  });
+  };
+  const cohort = deps.buildSystemCohortCensus(evidence);
   if (
     cohort.sortedSystemPartitionIds.length < MIN_SETTLED_PARTITION_COUNT ||
     deps.isSystemPartitionTargetIneligible(
@@ -52,11 +65,26 @@ function isSystemCohortStillEligibleForHandoff(
   ) {
     return false;
   }
-  const cohortIndex =
-    cohort.sortedSystemPartitionIds.indexOf(rebalancer.entityId);
-  const assignedHost =
-    cohort.ownActiveVoterHosts[cohortIndex % cohort.ownActiveVoterHosts.length];
-  return assignedHost === decision.target.nodeId;
+  const leaderCountsByHost = countSystemLeadersByHost(
+    settledPartitions,
+    rebalancer.entityId,
+    rebalancer.nodeId,
+    META_ANCHOR_PARTITION_ID,
+  );
+  const targetMaxPerHost = computeSystemTargetMaxPerHost(
+    cohort.sortedSystemPartitionIds.length,
+    cohort.eligibleVoterHostCount,
+  );
+  const selection = selectSystemTableHandoffCandidate({
+    cohort,
+    eligibleHandoffFollowers,
+    evidence,
+    history: deps.resolveCureHistory(rebalancer),
+    leaderCountsByHost,
+    targetMaxPerHost,
+  });
+  return selection.disposition === SYSTEM_HANDOFF_DISPOSITION.DISPATCH &&
+    selection.target?.nodeId === decision.target.nodeId;
 }
 
 function isUserTableCohortStillEligibleForHandoff(
@@ -110,7 +138,7 @@ function isTargetEligibleForHandoff(rebalancer, decision, nowMs, deps) {
   }
   if (
     !hasMatchingActiveVoterFollower(
-      deps.collectOwnVoterFollowers,
+      deps.collectEligibleHandoffFollowers,
       rebalancer,
       decision?.target,
       nowMs,

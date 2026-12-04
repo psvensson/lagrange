@@ -7,6 +7,11 @@ import {
   evaluateRebalancerLeaderPlacementCurePass,
   readPartitionServiceRows,
 } from './user-table-leader-placement-cure.js';
+import {
+  computeSystemTargetMaxPerHost,
+  createLeaderPlacementCureHistory,
+  recordObservedSystemPartitionLeaders,
+} from './leader-placement-cure-stability.js';
 
 const {
   REBALANCE_COORDINATOR_EVENT,
@@ -82,8 +87,9 @@ function isPartitionServiceLeader(service) {
   return service.isLeader === true || service.role === RAFT_ROLE.LEADER;
 }
 
-function resolvePartitionServiceCureContext(coordinator, service) {
+function resolvePartitionServiceCureContext(coordinator, service, custody = null) {
   if (!service.userTableLeaderPlacementCureContext) {
+    const resolvedCustody = custody || resolveCoordinatorLeaderPlacementCureCustody(coordinator);
     service.userTableLeaderPlacementCureContext = {
       entityId: service.partitionId,
       entityType: SERVICE_TYPE.PARTITION,
@@ -99,8 +105,17 @@ function resolvePartitionServiceCureContext(coordinator, service) {
         return Boolean(service.isShutdown);
       },
       isStabilized: () => true,
+      get controlPlaneReadinessService() {
+        return coordinator.controlPlaneReadinessService;
+      },
+      get leaderPlacementCureHistory() {
+        return resolvedCustody.handoffHistory;
+      },
       get logger() {
         return coordinator.logger;
+      },
+      get messageRouter() {
+        return coordinator.messageRouter;
       },
       get cdcIntegrationService() {
         return coordinator.cdcIntegrationService;
@@ -147,6 +162,7 @@ function resolveCoordinatorLeaderPlacementCureCustody(coordinator) {
   if (!coordinator.leaderPlacementCureState) {
     coordinator.leaderPlacementCureState = {
       cancelInFlightPass: NOOP_CANCEL_PASS,
+      handoffHistory: createLeaderPlacementCureHistory(),
       inFlight: false,
       lastPassResult: IDLE_CURE_PASS_RESULT,
       lastPromise: IDLE_CURE_PASS_PROMISE,
@@ -158,6 +174,10 @@ function resolveCoordinatorLeaderPlacementCureCustody(coordinator) {
   } else {
     coordinator.leaderPlacementCureState.maxDispatchesPerPass =
       maxDispatchesPerPass;
+    if (!coordinator.leaderPlacementCureState.handoffHistory) {
+      coordinator.leaderPlacementCureState.handoffHistory =
+        createLeaderPlacementCureHistory();
+    }
   }
   return coordinator.leaderPlacementCureState;
 }
@@ -216,8 +236,43 @@ function createHandoffCancellationPredicate(
   };
 }
 
+function observeCoordinatorSystemLeadersForPass(
+  coordinator,
+  custody,
+  services,
+  sharedPassCensus,
+  nowMs,
+) {
+  if (!sharedPassCensus?.settledSystemPartitionsById) {
+    return;
+  }
+  const localLeaderPartitionIds = new Set();
+  for (const service of services) {
+    if (isReadyLeaderPartitionService(service) && service.partitionId) {
+      localLeaderPartitionIds.add(service.partitionId);
+    }
+  }
+  const settledPartitions = [];
+  for (const entry of sharedPassCensus.settledSystemPartitionsById.values()) {
+    settledPartitions.push(localLeaderPartitionIds.has(entry.partitionId) ?
+      {leaderNodeId: coordinator.nodeId, partitionId: entry.partitionId} :
+      entry);
+  }
+  const targetMaxPerHost = computeSystemTargetMaxPerHost(
+    settledPartitions.length,
+    sharedPassCensus.systemEligibleVoterHosts?.size || CURE_COUNT_ONE,
+  );
+  recordObservedSystemPartitionLeaders(custody.handoffHistory, {
+    nowMs,
+    selfNodeId: coordinator.nodeId,
+    settledPartitions,
+    targetMaxPerHost,
+  });
+}
+
 function evaluateSinglePartitionCureStep(
   coordinator,
+  custody,
   service,
   nowMs,
   sharedPassCensus,
@@ -229,7 +284,7 @@ function evaluateSinglePartitionCureStep(
     delete service.userTableLeaderPlacementCureContext;
     return null;
   }
-  const context = resolvePartitionServiceCureContext(coordinator, service);
+  const context = resolvePartitionServiceCureContext(coordinator, service, custody);
   const decision = evaluateRebalancerLeaderPlacementCurePass(context, {
     nowMs,
     sharedPassCensus,
@@ -283,6 +338,13 @@ async function continueCoordinatorCurePassWithHandoffs(passState) {
       if (!sharedPassCensus) {
         break;
       }
+      observeCoordinatorSystemLeadersForPass(
+        coordinator,
+        custody,
+        services,
+        sharedPassCensus,
+        stepNowMs,
+      );
       needsFreshCensus = false;
     }
     const serviceIndex = (startIndex + offset) % services.length;
@@ -290,6 +352,7 @@ async function continueCoordinatorCurePassWithHandoffs(passState) {
     advanceCurePassCursor(custody, services, serviceIndex);
     const step = evaluateSinglePartitionCureStep(
       coordinator,
+      custody,
       service,
       stepNowMs,
       sharedPassCensus,
@@ -349,6 +412,13 @@ function startCoordinatorPartitionLeaderPlacementCurePass(
     nowMs,
   );
   const services = [...partitionServices.values()];
+  observeCoordinatorSystemLeadersForPass(
+    coordinator,
+    custody,
+    services,
+    sharedPassCensus,
+    nowMs,
+  );
   const startIndex = resolvePassStartIndex(services, custody);
   let evaluatedCount = CURE_COUNT_ZERO;
   for (
@@ -364,6 +434,7 @@ function startCoordinatorPartitionLeaderPlacementCurePass(
     advanceCurePassCursor(custody, services, serviceIndex);
     const step = evaluateSinglePartitionCureStep(
       coordinator,
+      custody,
       service,
       nowMs,
       sharedPassCensus,

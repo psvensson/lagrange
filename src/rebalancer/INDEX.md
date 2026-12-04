@@ -21,6 +21,7 @@ documentClass: generated
 - [global-topology-blocking-operation-view.js](global-topology-blocking-operation-view.js) - No leading comment; first export: readGlobalTopologyBlockingInFlightOperations. (importers: one)
 - [growth-promotion-subject.js](growth-promotion-subject.js) - No leading comment; first export: GROWTH_PROMOTION_COHORT_UNRESOLVED. (importers: many)
 - [index.js](index.js) - Rebalancer module exports. (importers: few)
+- [leader-placement-cure-stability.js](leader-placement-cure-stability.js) - Public entry: LEADER_PLACEMENT_STABILITY_CONFIG, SYSTEM_HANDOFF_DISPOSITION, createLeaderPlacementCureHistory,... (importers: few)
 - [move-planner-move-calculation-methods.js](move-planner-move-calculation-methods.js) - Calculate moves needed to reach target state. (importers: one)
 - [move-planner-placement-tail-methods.js](move-planner-placement-tail-methods.js) - Move Planner - Calculates replica placement and moves for rebalancing. (importers: one)
 - [move-planner-priority-spread-cure.js](move-planner-priority-spread-cure.js) - Select the ADD moves the over-creation cap retains as the spread cure: one per distinct node NOT already hosting the... (importers: few)
