@@ -5,12 +5,28 @@ import {classifySystemPartition} from '../../src/bootstrap/system-partition-clas
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
   RAFT_LEADERSHIP_TRANSFER_REASON,
+  RAFT_LEADERSHIP_TRANSFER_SUCCESSOR,
   RAFT_OPERATION_OUTCOME,
 } from '../../src/raft/raft-operation-port-constants.js';
 import {settledTurn} from '../../src/raft/raft-rs-turn-answer.js';
 import {
   LEADER_PLACEMENT_STABILITY_CONFIG,
+  SYSTEM_HANDOFF_DISPOSITION,
+  countSystemLeadersByHost,
+  createLeaderPlacementCureHistory,
+  isNodePressureCongested,
+  observeLeaderTenureBounce,
+  pruneExpiredLeaderPlacementHistory,
+  recordLeaderHandoffDispatch,
+  recordObservedSystemPartitionLeaders,
+  selectSystemTableHandoffCandidate,
 } from '../../src/rebalancer/leader-placement-cure-stability.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
+import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
+import {
+  DELIVERED_TO_PEER,
+  PartitionNodeCluster,
+} from '../raft/raft-rs-backend/partition-node-cluster.js';
 import {
   USER_TABLE_LEADER_PLACEMENT_CURE_STATE,
   applyUserTableLeaderPlacementCure,
@@ -476,5 +492,379 @@ test('strict imbalance gap prevents 1-leader ping-pong when only an equal/near-e
   const pass2 = await applyUserTableLeaderPlacementCure(stub, {nowMs: NOW_MS + 1});
   t.equal(pass1.state, S.NO_ELIGIBLE_TARGET, 'does not ping-pong 14 -> 13 while node-3 is degraded');
   t.equal(pass2.state, S.NO_ELIGIBLE_TARGET);
+  t.end();
+});
+
+test('cross-node hysteresis custody: node-2 losing partitions to both node-1 and node-3 ' +
+  'triggers host-wide cooldown on BOTH survivors even for partitions won by the other node',
+async (t) => {
+  const nonPriorityIds = sortedNonPrioritySystemPartitionIds();
+  const leaderMap = new Map(nonPriorityIds.map((id, idx) => [id, NODES[idx % 3]]));
+  const state = buildClusterState(leaderMap);
+  const termsByPartition = new Map();
+  const servicesByNode = new Map();
+  const coordNode1 = buildCoordinatorForNode(state, NODE_1, {
+    onTransferAccepted: ({partitionId, to}) =>
+      setPartitionLeader(state, termsByPartition, servicesByNode, partitionId, to),
+    termsByPartition,
+  });
+  const coordNode3 = buildCoordinatorForNode(state, NODE_3, {
+    onTransferAccepted: ({partitionId, to}) =>
+      setPartitionLeader(state, termsByPartition, servicesByNode, partitionId, to),
+    termsByPartition,
+  });
+  servicesByNode.set(NODE_1, coordNode1.servicesMap);
+  servicesByNode.set(NODE_3, coordNode3.servicesMap);
+
+  // Baseline observation at 13/13/13 on both survivors.
+  await reconcileCoordinatorPartitionLeaderPlacementCure(coordNode1);
+  await reconcileCoordinatorPartitionLeaderPlacementCure(coordNode3);
+
+  // Node-2 loses 3 partitions below target: 2 won by node-1, 1 won by node-3 (15 / 10 / 14).
+  const node2Parts = nonPriorityIds.filter((id) => leaderMap.get(id) === NODE_2).slice(0, 3);
+  setPartitionLeader(state, termsByPartition, servicesByNode, node2Parts[0], NODE_1);
+  setPartitionLeader(state, termsByPartition, servicesByNode, node2Parts[1], NODE_3);
+  setPartitionLeader(state, termsByPartition, servicesByNode, node2Parts[2], NODE_1);
+
+  // Even though node-3 only personally won ONE partition from node-2, it observed all 3
+  // departures from node-2 below targetMaxPerHost (13), so BOTH node-1 and node-3 enter
+  // 30s host cooldown for node-2 and suppress bounce-backs!
+  coordNode1.advanceNowBy(1_000);
+  coordNode3.advanceNowBy(1_000);
+  const p1 = await reconcileCoordinatorPartitionLeaderPlacementCure(coordNode1);
+  const p3 = await reconcileCoordinatorPartitionLeaderPlacementCure(coordNode3);
+  t.equal(p1.dispatchedCount, 0, 'node-1 suppresses bounce-back during host cooldown');
+  t.equal(p3.dispatchedCount, 0, 'node-3 suppresses bounce-back via cross-node census custody');
+
+  // After 30s host cooldown expires, both converge cleanly back to 13/13/13.
+  const hostCooldownExpiryDelta =
+    LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_BASE_COOLDOWN_MS + 1_000;
+  coordNode1.advanceNowBy(hostCooldownExpiryDelta);
+  coordNode3.advanceNowBy(hostCooldownExpiryDelta);
+  for (let i = 0; i < 6; i += 1) {
+    coordNode1.advanceNowBy(1_000);
+    coordNode3.advanceNowBy(1_000);
+    await reconcileCoordinatorPartitionLeaderPlacementCure(coordNode1);
+    await reconcileCoordinatorPartitionLeaderPlacementCure(coordNode3);
+  }
+  t.same(countNonPriorityLeaders(state), {[NODE_1]: 13, [NODE_2]: 13, [NODE_3]: 13});
+  t.end();
+});
+
+test('bounded history lifetime (R13) prunes dropped partitions and expired cooldown/dispatch entries',
+  (t) => {
+    const history = createLeaderPlacementCureHistory();
+    recordLeaderHandoffDispatch(history, {
+      nowMs: NOW_MS, partitionId: 'drop-p1', targetNodeId: NODE_2, term: 2,
+    });
+    observeLeaderTenureBounce(history, {
+      currentTerm: 3, nowMs: NOW_MS + 2_000, partitionId: 'drop-p1',
+    });
+    recordObservedSystemPartitionLeaders(history, {
+      nowMs: NOW_MS + 3_000,
+      selfNodeId: NODE_1,
+      settledPartitions: [
+        {leaderNodeId: NODE_1, partitionId: 'keep-p1'},
+        {leaderNodeId: NODE_2, partitionId: 'drop-p1'},
+      ],
+      targetMaxPerHost: 2,
+    });
+    t.equal(history.dispatchesByPartition.size, 1);
+    t.equal(history.partitionTargetCooldowns.size, 1);
+    t.equal(history.hostInstabilityByNode.size, 1);
+    t.equal(history.lastObservedLeaderByPartition.size, 2);
+
+    // Advance past all max windows and drop 'drop-p1' from active settled partitions.
+    const farFuture = NOW_MS + 300_000;
+    pruneExpiredLeaderPlacementHistory(history, farFuture, new Set(['keep-p1']));
+    t.equal(history.dispatchesByPartition.size, 0, 'expired dispatches pruned');
+    t.equal(history.partitionTargetCooldowns.size, 0, 'expired pair cooldowns pruned');
+    t.equal(history.hostInstabilityByNode.size, 0, 'expired host instability entries pruned');
+    t.same([...history.lastObservedLeaderByPartition.keys()], ['keep-p1'], 'dropped partition pruned');
+    t.end();
+  });
+
+test('concurrent balancing: same-host pending reservation prevents target overshoot and ' +
+  'simultaneous multi-host shedding converges without oscillation', async (t) => {
+  // (1) Same-host pending outbound handoff reservation prevents overshooting node-3 past target.
+  const history = createLeaderPlacementCureHistory();
+  const settled = [
+    {leaderNodeId: NODE_1, partitionId: 'p1'},
+    {leaderNodeId: NODE_1, partitionId: 'p2'},
+    {leaderNodeId: NODE_1, partitionId: 'p3'},
+    {leaderNodeId: NODE_1, partitionId: 'p4'},
+    {leaderNodeId: NODE_2, partitionId: 'p5'},
+    {leaderNodeId: NODE_2, partitionId: 'p6'},
+    {leaderNodeId: NODE_3, partitionId: 'p7'},
+  ]; // targetMaxPerHost = ceil(7/3) = 3; node-1=4, node-2=2, node-3=1.
+  recordLeaderHandoffDispatch(history, {
+    nowMs: NOW_MS, partitionId: 'p4', targetNodeId: NODE_3, term: 2,
+  });
+  // Before settledPartitions updates, evaluating p3 sees p4 provisionally on node-3 (node-1=3, node-3=2).
+  const counts = countSystemLeadersByHost(settled, 'p3', NODE_1, '_meta-p1', {
+    history, nowMs: NOW_MS + 2_000,
+  });
+  t.equal(counts.get(NODE_1), 3, 'pending outbound p4 decrements self count to target');
+  t.equal(counts.get(NODE_3), 2, 'pending outbound p4 reserves capacity on target node-3');
+
+  // (2) Two overloaded hosts (node-1=19, node-2=18) shedding concurrently toward node-3=2.
+  const nonPriorityIds = sortedNonPrioritySystemPartitionIds();
+  const leaderMap = new Map();
+  nonPriorityIds.forEach((id, idx) => {
+    leaderMap.set(id, idx < 19 ? NODE_1 : (idx < 37 ? NODE_2 : NODE_3));
+  });
+  const state = buildClusterState(leaderMap);
+  const termsByPartition = new Map();
+  const servicesByNode = new Map();
+  const makeCoord = (nodeId) => buildCoordinatorForNode(state, nodeId, {
+    onTransferAccepted: ({partitionId, to}) =>
+      setPartitionLeader(state, termsByPartition, servicesByNode, partitionId, to),
+    termsByPartition,
+  });
+  const c1 = makeCoord(NODE_1);
+  const c2 = makeCoord(NODE_2);
+  const c3 = makeCoord(NODE_3);
+  servicesByNode.set(NODE_1, c1.servicesMap);
+  servicesByNode.set(NODE_2, c2.servicesMap);
+  servicesByNode.set(NODE_3, c3.servicesMap);
+
+  for (let round = 0; round < 12; round += 1) {
+    c1.advanceNowBy(1_000);
+    c2.advanceNowBy(1_000);
+    c3.advanceNowBy(1_000);
+    await Promise.all([
+      reconcileCoordinatorPartitionLeaderPlacementCure(c1),
+      reconcileCoordinatorPartitionLeaderPlacementCure(c2),
+      reconcileCoordinatorPartitionLeaderPlacementCure(c3),
+    ]);
+  }
+  t.same(countNonPriorityLeaders(state), {[NODE_1]: 13, [NODE_2]: 13, [NODE_3]: 13});
+  t.equal(c3.transfers.length, 0, 'target node-3 never oscillated leadership back out');
+  t.end();
+});
+
+test('N > RF (5-node RF=3) cluster-uniform anchoring sheds surplus despite differing voter subsets',
+  (t) => {
+    const allHosts = new Set(['node-1', 'node-2', 'node-3', 'node-4', 'node-5']);
+    const sortedIds = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9', 'p10'];
+    // targetMaxPerHost = ceil(10/5) = 2; node-1 leads 3 partitions (p1, p2, p6) with different
+    // 3-node voter subsets.
+    const settled = [
+      {leaderNodeId: 'node-1', partitionId: 'p1'},
+      {leaderNodeId: 'node-1', partitionId: 'p2'},
+      {leaderNodeId: 'node-1', partitionId: 'p6'},
+      {leaderNodeId: 'node-2', partitionId: 'p3'},
+      {leaderNodeId: 'node-2', partitionId: 'p4'},
+      {leaderNodeId: 'node-3', partitionId: 'p5'},
+      {leaderNodeId: 'node-3', partitionId: 'p7'},
+      {leaderNodeId: 'node-4', partitionId: 'p8'},
+      {leaderNodeId: 'node-4', partitionId: 'p9'},
+      {leaderNodeId: 'node-5', partitionId: 'p10'},
+    ];
+    const voterSubsets = {
+      p1: ['node-1', 'node-2', 'node-5'],
+      p2: ['node-1', 'node-3', 'node-5'],
+      p6: ['node-1', 'node-4', 'node-5'],
+    };
+    const leaderCountsByHost = countSystemLeadersByHost(settled, 'p1', 'node-1', '_meta-p1');
+    const dispositions = {};
+    for (const partitionId of ['p1', 'p2', 'p6']) {
+      const ownActiveVoterHosts = voterSubsets[partitionId];
+      const followers = ownActiveVoterHosts
+        .filter((h) => h !== 'node-1')
+        .map((nodeId) => ({nodeId, replicaId: `${partitionId}-${nodeId}`}));
+      const selection = selectSystemTableHandoffCandidate({
+        cohort: {
+          ownActiveVoterHosts,
+          ownVoterFollowers: followers,
+          sortedSystemPartitionIds: sortedIds,
+        },
+        eligibleHandoffFollowers: followers,
+        evidence: {
+          eligibleVoterHosts: allHosts,
+          nodeId: 'node-1',
+          nowMs: NOW_MS,
+          partitionId,
+          settledPartitions: settled,
+        },
+        history: null,
+        leaderCountsByHost,
+        targetMaxPerHost: 2,
+      });
+      dispositions[partitionId] = selection.disposition;
+    }
+    const dispatched = Object.values(dispositions)
+      .filter((d) => d === SYSTEM_HANDOFF_DISPOSITION.DISPATCH);
+    const retained = Object.values(dispositions)
+      .filter((d) => d === SYSTEM_HANDOFF_DISPOSITION.RETAINED);
+    t.equal(retained.length, 2, 'exactly targetMaxPerHost=2 partitions stay anchored on node-1');
+    t.equal(dispatched.length, 1, 'exactly 1 surplus partition sheds cleanly on 5-node RF=3');
+    t.end();
+  });
+
+test('hasFreshPressureSample rejects null, undefined, empty, and zero timestamps on small clocks',
+  (t) => {
+    const highLoad = {
+      event_loop_delay_ms: 120,
+      event_loop_utilization_percent: 98,
+      main_thread_cpu_percent: 99,
+    };
+    t.equal(isNodePressureCongested({...highLoad, telemetry_sampled_at: null}, 1_000), false);
+    t.equal(isNodePressureCongested({...highLoad, telemetry_sampled_at: undefined}, 1_000), false);
+    t.equal(isNodePressureCongested({...highLoad, telemetry_sampled_at: ''}, 1_000), false);
+    t.equal(isNodePressureCongested({...highLoad, telemetry_sampled_at: 0}, 1_000), false);
+    t.equal(isNodePressureCongested({...highLoad, telemetry_sampled_at: 900}, 1_000), true);
+    t.end();
+  });
+
+test('controlled transient-disturbance witness: real native Raft check_quorum stepdown on node-3 ' +
+  'triggers cross-node cooldown suppression then clean post-recovery convergence', async (t) => {
+  const clock = new VirtualTimeSource({startMs: NOW_MS});
+  const nonPriorityIds = sortedNonPrioritySystemPartitionIds();
+  const leaderMap = new Map(nonPriorityIds.map((id, idx) => [id, NODES[idx % 3]]));
+  const node3NativeParts = nonPriorityIds.filter((id) => leaderMap.get(id) === NODE_3).slice(0, 3);
+  const blockedNodes = new Set();
+  const queue = [];
+
+  const clusters = new Map();
+  for (const partitionId of node3NativeParts) {
+    const replicaIds = NODES.map((_, idx) => `${partitionId}-r${idx + 1}`);
+    const cluster = new PartitionNodeCluster({
+      partitionId,
+      replicaIds,
+      substrateFor: () => ({timeSource: clock}),
+      sendFor: (from, address, envelope) => {
+        const to = cluster.replicaIdOf(address);
+        const fromNode = NODES[replicaIds.indexOf(from)];
+        const toNode = NODES[replicaIds.indexOf(to)];
+        if (blockedNodes.has(fromNode) || blockedNodes.has(toNode)) {
+          return DELIVERED_TO_PEER;
+        }
+        queue.push({cluster, to, envelope});
+        return DELIVERED_TO_PEER;
+      },
+    });
+    clusters.set(partitionId, {cluster, replicaIds});
+  }
+
+  const drainQueue = () => {
+    for (let rounds = 0; rounds < 200 && queue.length > 0; rounds += 1) {
+      const batch = queue.splice(0, queue.length);
+      for (const item of batch) {
+        turnChainValue(item.cluster.node(item.to).step(item.envelope));
+      }
+    }
+  };
+  const advanceAndDrain = (ms, stepMs = 20) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += stepMs) {
+      clock.advance(stepMs);
+      drainQueue();
+    }
+  };
+
+  try {
+    // 1. Start shared tick wheel scheduling on all native ports and elect node-3 as leader.
+    for (const {cluster, replicaIds} of clusters.values()) {
+      for (const replicaId of replicaIds) {
+        cluster.node(replicaId).startScheduling();
+      }
+      await turnChainValue(cluster.node(replicaIds[2]).campaign());
+      drainQueue();
+    }
+    advanceAndDrain(200);
+    for (const [partitionId, {cluster, replicaIds}] of clusters.entries()) {
+      t.equal(cluster.node(replicaIds[2]).readStatus().role, RAFT_ROLE.LEADER,
+        `${partitionId} starts with node-3 as native Raft leader`);
+    }
+
+    // 2. Wire real native Raft ports into coordinator state & baseline-observe 13/13/13.
+    const state = buildClusterState(leaderMap);
+    const termsByPartition = new Map();
+    const servicesByNode = new Map();
+    const syncNativeLeadersToState = () => {
+      for (const [partitionId, {cluster, replicaIds}] of clusters.entries()) {
+        for (let idx = 0; idx < NODES.length; idx += 1) {
+          const status = cluster.node(replicaIds[idx]).readStatus();
+          if (status.role === RAFT_ROLE.LEADER) {
+            const row = state.partitionRows.find((r) => r.partition_id === partitionId);
+            if (row && row.leader_node_id !== NODES[idx]) {
+              setPartitionLeader(state, termsByPartition, servicesByNode, partitionId, NODES[idx]);
+            }
+            termsByPartition.set(partitionId, status.term);
+          }
+        }
+      }
+    };
+    const makeCoord = (nodeId) => buildCoordinatorForNode(state, nodeId, {
+      onTransferAccepted: ({partitionId, to}) => {
+        const native = clusters.get(partitionId);
+        if (native) {
+          const fromIdx = NODES.indexOf(nodeId);
+          const toIdx = NODES.indexOf(to);
+          turnChainValue(
+            native.cluster.node(native.replicaIds[fromIdx]).transferLeadership({
+              replicaIdentity: native.replicaIds[toIdx],
+              successor: RAFT_LEADERSHIP_TRANSFER_SUCCESSOR.NAMED,
+            }),
+          );
+          advanceAndDrain(200);
+          syncNativeLeadersToState();
+          return;
+        }
+        setPartitionLeader(state, termsByPartition, servicesByNode, partitionId, to);
+      },
+      startNowMs: clock.now(),
+      termsByPartition,
+    });
+    const c1 = makeCoord(NODE_1);
+    const c2 = makeCoord(NODE_2);
+    servicesByNode.set(NODE_1, c1.servicesMap);
+    servicesByNode.set(NODE_2, c2.servicesMap);
+    await reconcileCoordinatorPartitionLeaderPlacementCure(c1);
+    await reconcileCoordinatorPartitionLeaderPlacementCure(c2);
+
+    // 3. Inject controlled transient blackout on node-3 -> native check_quorum steps node-3 down
+    // and survivors elect new leaders.
+    blockedNodes.add(NODE_3);
+    advanceAndDrain(2_500);
+    syncNativeLeadersToState();
+    for (const [partitionId, {cluster, replicaIds}] of clusters.entries()) {
+      t.not(cluster.node(replicaIds[2]).readStatus().role, RAFT_ROLE.LEADER,
+        `${partitionId} native check_quorum stepped isolated node-3 down`);
+    }
+    const duringOutage = countNonPriorityLeaders(state);
+    t.equal(duringOutage[NODE_3], 10, 'node-3 dropped from 13 to 10 leaders under blackout');
+
+    // 4. Restore link; during 30s host cooldown, coordinators suppress bounce-backs to node-3.
+    blockedNodes.clear();
+    advanceAndDrain(300);
+    for (let elapsed = 0; elapsed < 25_000; elapsed += 5_000) {
+      c1.advanceNowBy(5_000);
+      c2.advanceNowBy(5_000);
+      const r1 = await reconcileCoordinatorPartitionLeaderPlacementCure(c1);
+      const r2 = await reconcileCoordinatorPartitionLeaderPlacementCure(c2);
+      t.equal(r1.dispatchedCount + r2.dispatchedCount, 0,
+        `zero premature bounce-backs during host cooldown at +${elapsed + 5_000}ms`);
+    }
+    t.equal(c1.transfers.length + c2.transfers.length, 0);
+
+    // 5. After cooldown expires, coordinators transfer cleanly back to 13/13/13 via native Raft!
+    c1.advanceNowBy(10_000);
+    c2.advanceNowBy(10_000);
+    for (let pass = 0; pass < 8; pass += 1) {
+      c1.advanceNowBy(1_000);
+      c2.advanceNowBy(1_000);
+      await reconcileCoordinatorPartitionLeaderPlacementCure(c1);
+      await reconcileCoordinatorPartitionLeaderPlacementCure(c2);
+    }
+    t.same(countNonPriorityLeaders(state), {[NODE_1]: 13, [NODE_2]: 13, [NODE_3]: 13},
+      'converged cleanly back to 13/13/13 after recovery and cooldown expiry');
+    t.equal(c1.transfers.length + c2.transfers.length, 3,
+      'exactly 3 transfers needed to restore balance with zero oscillation');
+  } finally {
+    for (const {cluster} of clusters.values()) {
+      cluster.dispose();
+    }
+  }
   t.end();
 });

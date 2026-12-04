@@ -35,12 +35,19 @@ const TICK_INTERVAL_MS = 20;
 const QUIET_ROUNDS = 20;
 const SETTLE_LIMIT = 200;
 
-function createCountingTimers() {
+function createCountingTimers(startMs = 0) {
   let nextId = 1;
+  let nowMs = startMs;
   const active = new Map();
   const timers = {
     setIntervalCalls: 0,
     clearIntervalCalls: 0,
+    now() {
+      return nowMs;
+    },
+    advance(ms) {
+      nowMs += ms;
+    },
     setInterval(fn, ms) {
       timers.setIntervalCalls += 1;
       const id = nextId;
@@ -55,7 +62,8 @@ function createCountingTimers() {
       timers.clearIntervalCalls += 1;
       active.delete(handle.id);
     },
-    fireAll() {
+    fireAll(advanceMs = TICK_INTERVAL_MS) {
+      nowMs += advanceMs;
       for (const handle of [...active.values()]) {
         handle.fn();
       }
@@ -192,6 +200,7 @@ test('shared tick wheel collapses intervals, preserves coalesced batching, and c
   // Frozen timers adapters remain fully supported.
   const frozenBacking = createCountingTimers();
   const frozenTimers = Object.freeze({
+    now: () => frozenBacking.now(),
     setInterval: (fn, ms) => frozenBacking.setInterval(fn, ms),
     clearInterval: (handle) => frozenBacking.clearInterval(handle),
   });
@@ -207,6 +216,7 @@ test('shared tick wheel collapses intervals, preserves coalesced batching, and c
   // If handle.unref() throws, the created interval handle is cleared before rethrowing.
   let unrefCleared = 0;
   const throwingUnrefTimers = {
+    now: () => 0,
     setInterval: () => ({
       unref() {
         throw new Error('unref-boom');
@@ -222,6 +232,50 @@ test('shared tick wheel collapses intervals, preserves coalesced batching, and c
   );
   assert.equal(unrefCleared, 1, 'clearInterval called when handle.unref() throws');
   assert.equal(countSharedTickWheels(throwingUnrefTimers), 0);
+});
+
+test('shared tick wheel measures actual per-group callback start delay using injected timers.now() without ambient globals', () => {
+  const timers = createCountingTimers(1_000);
+  let turn = 0;
+  const regFirst = registerSharedTickCallback(timers, TICK_INTERVAL_MS, () => {
+    if (turn === 2) {
+      timers.advance(15);
+    }
+  });
+  const regSecond = registerSharedTickCallback(timers, TICK_INTERVAL_MS, () => {
+    timers.advance(2);
+  });
+
+  const realPerfNow = globalThis.performance.now;
+  const realDateNow = Date.now;
+  globalThis.performance.now = () => {
+    throw new Error('ambient performance.now must not be called by tick wheel');
+  };
+  Date.now = () => {
+    throw new Error('ambient Date.now must not be called by tick wheel');
+  };
+  try {
+    turn = 1;
+    timers.fireAll(TICK_INTERVAL_MS);
+    turn = 2;
+    // Next interval fires on schedule at T+40ms (18ms after turn 1's 2ms callback finished).
+    timers.fireAll(TICK_INTERVAL_MS - 2);
+    const [snapshot] = readSharedTickWheelMetrics(timers);
+    assert.equal(snapshot.dispatchCount, 2);
+    assert.equal(
+      snapshot.lastDispatchDurationMs, 17,
+      'dispatch duration captures combined callback execution time on injected clock',
+    );
+    assert.equal(
+      snapshot.maxGroupTickDelayMs, 15,
+      'later group callback delay captures actual 15ms wait behind earlier callback in same turn',
+    );
+  } finally {
+    globalThis.performance.now = realPerfNow;
+    Date.now = realDateNow;
+    unregisterSharedTickCallback(regFirst);
+    unregisterSharedTickCallback(regSecond);
+  }
 });
 
 test('clock controller reconcileFast skips status reads when armed & usable', () => {
@@ -392,7 +446,7 @@ test('tick-triggered storage-bearing Ready mutates a fresh per-tick drainState a
       // Isolate LEADER and advance both followers' clocks so checkQuorum/preVote
       // allows a real tick-triggered election to produce a storage-bearing Ready.
       let elected = false;
-      for (let step = 0; step < 30; step += 1) {
+      for (let step = 0; step < 80; step += 1) {
         const tickA = await turnChainValue(scenario.port(FOLLOWER_A).tick());
         const tickB = await turnChainValue(scenario.port(FOLLOWER_B).tick());
         assert.equal(

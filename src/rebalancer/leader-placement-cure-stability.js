@@ -2,15 +2,16 @@
 //   createLeaderPlacementCureHistory, countSystemLeadersByHost,
 //   computeSystemTargetMaxPerHost, isNodePressureCongested,
 //   isNodeTransportDegraded, isTargetInBounceCooldown,
-//   observeLeaderTenureBounce, readLastDispatchAtMs,
-//   recordLeaderHandoffDispatch, recordObservedSystemPartitionLeaders,
-//   selectSystemTableHandoffCandidate.
+//   observeLeaderTenureBounce, pruneExpiredLeaderPlacementHistory,
+//   readLastDispatchAtMs, recordLeaderHandoffDispatch,
+//   recordObservedSystemPartitionLeaders, selectSystemTableHandoffCandidate.
 // Required collaborators: decodeResourceSample, STATE, normalizeWindowConfig.
 // Durable authority / commit point: none - pure health-aware selection and
-//   in-memory hysteresis layered over committed partition/service/node rows.
-// Permitted post-commit work: in-memory handoff history and cooldown tracking.
+//   bounded in-memory hysteresis layered over committed partition/service/node rows.
+// Permitted post-commit work: bounded in-memory handoff history and cooldowns.
 // Recovery / wake entry: coordinator custody retains handoffHistory across
-//   individual partition stepdowns so bounce-back backoff survives failover.
+//   individual partition stepdowns; cluster-wide census observations propagate
+//   host instability across nodes without extra RPCs.
 // Representative production tests:
 //   test/rebalancer/leader-placement-cure-stability.test.js,
 //   test/rebalancer/user-table-leader-placement-cure.test.js.
@@ -19,23 +20,19 @@ import {STATE} from '../constants/states.js';
 import {normalizeWindowConfig} from './replica-placement-adaptive-budget.js';
 
 const CANONICAL_WINDOW_CONFIG = normalizeWindowConfig();
-
-const STABILITY_NUM = Object.freeze({
-  ZERO: 0,
-  ONE: 1,
-  TWO: 2,
-});
-
-const STABILITY_STR = Object.freeze({
-  OBJECT: 'object',
-  PAIR_KEY_SEPARATOR: '|',
-  TELEMETRY_SAMPLED_AT_COLUMN: 'telemetry_sampled_at',
-});
+const ZERO = 0;
+const ONE = 1;
+const TWO = 2;
+const PAIR_KEY_SEPARATOR = '|';
+const OBJECT_TYPE = 'object';
+const EMPTY_STRING = '';
+const TELEMETRY_SAMPLED_AT_COLUMN = 'telemetry_sampled_at';
 
 const LEADER_PLACEMENT_STABILITY_CONFIG = Object.freeze({
   MIN_BALANCE_IMBALANCE_GAP: 2,
   TRANSPORT_UNSTABLE_COOLDOWN_MS: 15_000,
   LEADER_DEPARTURE_COOLDOWN_MS: 15_000,
+  PENDING_HANDOFF_RESERVATION_MS: 15_000,
   BOUNCE_DETECTION_WINDOW_MS: 60_000,
   BOUNCE_BASE_COOLDOWN_MS: 15_000,
   BOUNCE_MAX_COOLDOWN_MS: 120_000,
@@ -65,21 +62,74 @@ function createLeaderPlacementCureHistory() {
 }
 
 function makePartitionTargetKey(partitionId, targetNodeId) {
-  return `${partitionId}${STABILITY_STR.PAIR_KEY_SEPARATOR}${targetNodeId}`;
+  return `${partitionId}${PAIR_KEY_SEPARATOR}${targetNodeId}`;
+}
+
+function computeEscalatedCooldownMs(count, baseMs, maxMs) {
+  return Math.min(maxMs, baseMs * (TWO ** Math.max(ZERO, count - ONE)));
+}
+
+function pruneExpiredHostEvents(events, nowMs) {
+  const cutoff = nowMs - LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_WINDOW_MS;
+  for (const [eventPartitionId, eventAtMs] of events.entries()) {
+    if (eventAtMs < cutoff) events.delete(eventPartitionId);
+  }
+}
+
+function pruneExpiredDispatches(dispatchesByPartition, nowMs) {
+  const dispatchExpiry = nowMs - LEADER_PLACEMENT_STABILITY_CONFIG.BOUNCE_DETECTION_WINDOW_MS;
+  for (const [partitionId, record] of dispatchesByPartition.entries()) {
+    if (!Number.isFinite(record.lastDispatchAtMs) || record.lastDispatchAtMs < dispatchExpiry) {
+      dispatchesByPartition.delete(partitionId);
+    }
+  }
+}
+
+function pruneExpiredCooldowns(partitionTargetCooldowns, nowMs) {
+  const bounceMax = LEADER_PLACEMENT_STABILITY_CONFIG.BOUNCE_MAX_COOLDOWN_MS;
+  for (const [key, entry] of partitionTargetCooldowns.entries()) {
+    const bounceExpired = !Number.isFinite(entry.lastBounceAtMs) ||
+      (nowMs - entry.lastBounceAtMs) > bounceMax;
+    if (entry.cooldownUntilMs <= nowMs && bounceExpired) {
+      partitionTargetCooldowns.delete(key);
+    }
+  }
+}
+
+function pruneExpiredHostInstability(hostInstabilityByNode, nowMs) {
+  const hostCutoff = nowMs - LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_MAX_COOLDOWN_MS;
+  for (const [nodeId, entry] of hostInstabilityByNode.entries()) {
+    pruneExpiredHostEvents(entry.events, nowMs);
+    if (entry.events.size === ZERO && entry.cooldownUntilMs <= hostCutoff) {
+      hostInstabilityByNode.delete(nodeId);
+    }
+  }
+}
+
+function pruneExpiredLeaderPlacementHistory(history, nowMs, activePartitionIds = null) {
+  if (!history || !Number.isFinite(nowMs)) return;
+  pruneExpiredDispatches(history.dispatchesByPartition, nowMs);
+  pruneExpiredCooldowns(history.partitionTargetCooldowns, nowMs);
+  pruneExpiredHostInstability(history.hostInstabilityByNode, nowMs);
+  if (!(activePartitionIds instanceof Set)) return;
+  for (const partitionId of history.lastObservedLeaderByPartition.keys()) {
+    if (!activePartitionIds.has(partitionId)) {
+      history.lastObservedLeaderByPartition.delete(partitionId);
+    }
+  }
 }
 
 function readLastDispatchAtMs(history, partitionId, localLastDispatchAtMs) {
   const persisted = history?.dispatchesByPartition?.get(partitionId)?.lastDispatchAtMs;
   const hasLocal = Number.isFinite(localLastDispatchAtMs);
   const hasPersisted = Number.isFinite(persisted);
-  if (hasLocal && hasPersisted) {
-    return Math.max(localLastDispatchAtMs, persisted);
-  }
+  if (hasLocal && hasPersisted) return Math.max(localLastDispatchAtMs, persisted);
   return hasPersisted ? persisted : (hasLocal ? localLastDispatchAtMs : null);
 }
 
 function recordLeaderHandoffDispatch(history, {partitionId, targetNodeId, term, nowMs}) {
   if (!history || !partitionId) return;
+  pruneExpiredLeaderPlacementHistory(history, nowMs);
   history.dispatchesByPartition.set(partitionId, {
     lastDispatchAtMs: Number.isFinite(nowMs) ? nowMs : null,
     lastDispatchTerm: Number.isFinite(term) ? term : null,
@@ -87,43 +137,26 @@ function recordLeaderHandoffDispatch(history, {partitionId, targetNodeId, term, 
   });
 }
 
-function pruneExpiredHostEvents(events, nowMs) {
-  const cutoff = nowMs - LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_WINDOW_MS;
-  for (const [eventPartitionId, eventAtMs] of events.entries()) {
-    if (eventAtMs < cutoff) {
-      events.delete(eventPartitionId);
-    }
-  }
-}
-
 function recordHostInstabilityEvent(history, targetNodeId, partitionId, nowMs) {
   if (!history || !targetNodeId || !partitionId || !Number.isFinite(nowMs)) return;
   let entry = history.hostInstabilityByNode.get(targetNodeId);
   if (!entry) {
-    entry = {
-      cooldownUntilMs: STABILITY_NUM.ZERO,
-      escalationCount: STABILITY_NUM.ZERO,
-      events: new Map(),
-    };
+    entry = {cooldownUntilMs: ZERO, escalationCount: ZERO, events: new Map()};
     history.hostInstabilityByNode.set(targetNodeId, entry);
   }
   pruneExpiredHostEvents(entry.events, nowMs);
   entry.events.set(partitionId, nowMs);
-  if (entry.events.size < LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_THRESHOLD) {
-    return;
-  }
-  const hostCooldownCap = LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_MAX_COOLDOWN_MS;
+  if (entry.events.size < LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_THRESHOLD) return;
+  const hostCap = LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_MAX_COOLDOWN_MS;
   if (entry.cooldownUntilMs <= nowMs) {
-    const previousExpired = entry.cooldownUntilMs <= nowMs - hostCooldownCap;
-    entry.escalationCount = previousExpired ?
-      STABILITY_NUM.ONE :
-      entry.escalationCount + STABILITY_NUM.ONE;
+    entry.escalationCount = entry.cooldownUntilMs <= nowMs - hostCap ?
+      ONE :
+      entry.escalationCount + ONE;
   }
-  const exponent = Math.max(STABILITY_NUM.ZERO, entry.escalationCount - STABILITY_NUM.ONE);
-  const cooldownMs = Math.min(
-    hostCooldownCap,
-    LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_BASE_COOLDOWN_MS *
-      (STABILITY_NUM.TWO ** exponent),
+  const cooldownMs = computeEscalatedCooldownMs(
+    entry.escalationCount,
+    LEADER_PLACEMENT_STABILITY_CONFIG.HOST_INSTABILITY_BASE_COOLDOWN_MS,
+    hostCap,
   );
   entry.cooldownUntilMs = Math.max(entry.cooldownUntilMs, nowMs + cooldownMs);
 }
@@ -132,13 +165,10 @@ function setPartitionTargetCooldown(history, partitionId, targetNodeId, cooldown
   if (!history || !partitionId || !targetNodeId || !Number.isFinite(nowMs)) return null;
   const key = makePartitionTargetKey(partitionId, targetNodeId);
   const existing = history.partitionTargetCooldowns.get(key);
-  const prevUntil = existing ? existing.cooldownUntilMs : STABILITY_NUM.ZERO;
-  const prevBounceCount = existing ? existing.bounceCount : STABILITY_NUM.ZERO;
-  const prevLastBounceAtMs = existing ? existing.lastBounceAtMs : null;
   const nextEntry = {
-    bounceCount: prevBounceCount,
-    cooldownUntilMs: Math.max(prevUntil, nowMs + cooldownMs),
-    lastBounceAtMs: prevLastBounceAtMs,
+    bounceCount: existing ? existing.bounceCount : ZERO,
+    cooldownUntilMs: Math.max(existing ? existing.cooldownUntilMs : ZERO, nowMs + cooldownMs),
+    lastBounceAtMs: existing ? existing.lastBounceAtMs : null,
   };
   history.partitionTargetCooldowns.set(key, nextEntry);
   return nextEntry;
@@ -154,110 +184,75 @@ function isEligibleBounceRecord(record, currentTerm, nowMs) {
   }
   const elapsedMs = nowMs - record.lastDispatchAtMs;
   return currentTerm > record.lastDispatchTerm &&
-    elapsedMs >= STABILITY_NUM.ZERO &&
+    elapsedMs >= ZERO &&
     elapsedMs <= LEADER_PLACEMENT_STABILITY_CONFIG.BOUNCE_DETECTION_WINDOW_MS;
-}
-
-function computeNextBounceEntry(existing, nowMs) {
-  const maxCooldown = LEADER_PLACEMENT_STABILITY_CONFIG.BOUNCE_MAX_COOLDOWN_MS;
-  const resetCount = !existing ||
-    !Number.isFinite(existing.lastBounceAtMs) ||
-    (nowMs - existing.lastBounceAtMs) > maxCooldown;
-  const bounceCount = resetCount ? STABILITY_NUM.ONE : existing.bounceCount + STABILITY_NUM.ONE;
-  const cooldownMs = Math.min(
-    maxCooldown,
-    LEADER_PLACEMENT_STABILITY_CONFIG.BOUNCE_BASE_COOLDOWN_MS *
-      (STABILITY_NUM.TWO ** (bounceCount - STABILITY_NUM.ONE)),
-  );
-  const prevUntil = existing ? existing.cooldownUntilMs : STABILITY_NUM.ZERO;
-  return {
-    bounceCount,
-    cooldownMs,
-    cooldownUntilMs: Math.max(prevUntil, nowMs + cooldownMs),
-    lastBounceAtMs: nowMs,
-  };
 }
 
 function observeLeaderTenureBounce(history, {partitionId, currentTerm, nowMs}) {
   if (!history || !partitionId || !Number.isFinite(currentTerm) || !Number.isFinite(nowMs)) {
     return null;
   }
+  pruneExpiredLeaderPlacementHistory(history, nowMs);
   const record = history.dispatchesByPartition.get(partitionId);
-  if (!isEligibleBounceRecord(record, currentTerm, nowMs)) {
-    return null;
-  }
+  if (!isEligibleBounceRecord(record, currentTerm, nowMs)) return null;
   const bouncedFromNodeId = record.lastTargetNodeId;
   record.lastTargetNodeId = null;
   record.lastDispatchTerm = null;
   const key = makePartitionTargetKey(partitionId, bouncedFromNodeId);
-  const next = computeNextBounceEntry(history.partitionTargetCooldowns.get(key), nowMs);
+  const existing = history.partitionTargetCooldowns.get(key);
+  const maxCooldown = LEADER_PLACEMENT_STABILITY_CONFIG.BOUNCE_MAX_COOLDOWN_MS;
+  const resetCount = !existing || !Number.isFinite(existing.lastBounceAtMs) ||
+    (nowMs - existing.lastBounceAtMs) > maxCooldown;
+  const bounceCount = resetCount ? ONE : existing.bounceCount + ONE;
+  const cooldownMs = computeEscalatedCooldownMs(
+    bounceCount,
+    LEADER_PLACEMENT_STABILITY_CONFIG.BOUNCE_BASE_COOLDOWN_MS,
+    maxCooldown,
+  );
   history.partitionTargetCooldowns.set(key, {
-    bounceCount: next.bounceCount,
-    cooldownUntilMs: next.cooldownUntilMs,
-    lastBounceAtMs: next.lastBounceAtMs,
+    bounceCount,
+    cooldownUntilMs: Math.max(existing ? existing.cooldownUntilMs : ZERO, nowMs + cooldownMs),
+    lastBounceAtMs: nowMs,
   });
   recordHostInstabilityEvent(history, bouncedFromNodeId, partitionId, nowMs);
-  return Object.freeze({
-    bounceCount: next.bounceCount,
-    bouncedFromNodeId,
-    cooldownMs: next.cooldownMs,
-  });
-}
-
-function countObservedLeaders(settledPartitions) {
-  const counts = new Map();
-  for (const entry of settledPartitions) {
-    if (entry?.leaderNodeId) {
-      counts.set(
-        entry.leaderNodeId,
-        (counts.get(entry.leaderNodeId) || STABILITY_NUM.ZERO) + STABILITY_NUM.ONE,
-      );
-    }
-  }
-  return counts;
+  return Object.freeze({bounceCount, bouncedFromNodeId, cooldownMs});
 }
 
 function recordPartitionLeaderObservation(
-  history,
-  entry,
-  {countsAfter, selfNodeId, targetMaxPerHost, nowMs},
+  history, entry, {countsAfter, selfNodeId, targetMaxPerHost, nowMs},
 ) {
   if (!entry?.partitionId || !entry.leaderNodeId) return;
   const previousLeader = history.lastObservedLeaderByPartition.get(entry.partitionId);
   history.lastObservedLeaderByPartition.set(entry.partitionId, entry.leaderNodeId);
-  if (
-    !previousLeader ||
-    previousLeader === entry.leaderNodeId ||
-    entry.leaderNodeId !== selfNodeId
-  ) {
-    return;
+  if (!previousLeader || previousLeader === entry.leaderNodeId) return;
+  if (entry.leaderNodeId === selfNodeId) {
+    setPartitionTargetCooldown(
+      history, entry.partitionId, previousLeader,
+      LEADER_PLACEMENT_STABILITY_CONFIG.LEADER_DEPARTURE_COOLDOWN_MS, nowMs,
+    );
   }
-  setPartitionTargetCooldown(
-    history,
-    entry.partitionId,
-    previousLeader,
-    LEADER_PLACEMENT_STABILITY_CONFIG.LEADER_DEPARTURE_COOLDOWN_MS,
-    nowMs,
-  );
-  const prevCountAfter = countsAfter.get(previousLeader) || STABILITY_NUM.ZERO;
+  const prevCountAfter = countsAfter.get(previousLeader) || ZERO;
   if (Number.isFinite(targetMaxPerHost) && prevCountAfter < targetMaxPerHost) {
     recordHostInstabilityEvent(history, previousLeader, entry.partitionId, nowMs);
   }
 }
 
 function recordObservedSystemPartitionLeaders(
-  history,
-  {settledPartitions, selfNodeId, targetMaxPerHost, nowMs},
+  history, {settledPartitions, selfNodeId, targetMaxPerHost, nowMs},
 ) {
   if (!history || !Array.isArray(settledPartitions) || !selfNodeId || !Number.isFinite(nowMs)) {
     return;
   }
-  const context = {
-    countsAfter: countObservedLeaders(settledPartitions),
-    nowMs,
-    selfNodeId,
-    targetMaxPerHost,
-  };
+  const countsAfter = new Map();
+  const activePartitionIds = new Set();
+  for (const entry of settledPartitions) {
+    if (entry?.partitionId) activePartitionIds.add(entry.partitionId);
+    if (entry?.leaderNodeId) {
+      countsAfter.set(entry.leaderNodeId, (countsAfter.get(entry.leaderNodeId) || ZERO) + ONE);
+    }
+  }
+  pruneExpiredLeaderPlacementHistory(history, nowMs, activePartitionIds);
+  const context = {countsAfter, nowMs, selfNodeId, targetMaxPerHost};
   for (const entry of settledPartitions) {
     recordPartitionLeaderObservation(history, entry, context);
   }
@@ -275,167 +270,162 @@ function isTargetInBounceCooldown(history, partitionId, targetNodeId, nowMs) {
 }
 
 function hasRecentUnrecoveredAckTimeout(connection, nowMs) {
-  if (!Number.isFinite(connection.lastAckTimeoutAt) || !Number.isFinite(nowMs)) {
-    return false;
-  }
+  if (!Number.isFinite(connection.lastAckTimeoutAt) || !Number.isFinite(nowMs)) return false;
   const ageMs = nowMs - connection.lastAckTimeoutAt;
-  if (
-    ageMs < STABILITY_NUM.ZERO ||
-    ageMs >= LEADER_PLACEMENT_STABILITY_CONFIG.TRANSPORT_UNSTABLE_COOLDOWN_MS
-  ) {
+  if (ageMs < ZERO || ageMs >= LEADER_PLACEMENT_STABILITY_CONFIG.TRANSPORT_UNSTABLE_COOLDOWN_MS) {
     return false;
   }
-  return !(
-    Number.isFinite(connection.lastAckAt) &&
-    connection.lastAckAt > connection.lastAckTimeoutAt
-  );
+  return !(Number.isFinite(connection.lastAckAt) &&
+    connection.lastAckAt > connection.lastAckTimeoutAt);
 }
 
 function isNodeTransportDegraded(messageRouter, nodeId, nowMs) {
   const connection = messageRouter?.nodeConnections?.get?.(nodeId);
   if (!connection) return false;
   if (connection.state && connection.state !== STATE.CONNECTED) return true;
-  if (
-    Number.isFinite(connection.ackTimeoutStreak) &&
-    connection.ackTimeoutStreak > STABILITY_NUM.ZERO
-  ) {
+  if (Number.isFinite(connection.ackTimeoutStreak) && connection.ackTimeoutStreak > ZERO) {
     return true;
   }
-  if (Number.isFinite(connection.missedPings) && connection.missedPings > STABILITY_NUM.ZERO) {
-    return true;
-  }
+  if (Number.isFinite(connection.missedPings) && connection.missedPings > ZERO) return true;
   return hasRecentUnrecoveredAckTimeout(connection, nowMs);
 }
 
 function hasFreshPressureSample(nodeRow, nowMs) {
-  if (!nodeRow || typeof nodeRow !== STABILITY_STR.OBJECT || !Number.isFinite(nowMs)) {
+  if (!nodeRow || typeof nodeRow !== OBJECT_TYPE || !Number.isFinite(nowMs)) return false;
+  const rawSampledAt = nodeRow[TELEMETRY_SAMPLED_AT_COLUMN];
+  if (rawSampledAt === null || rawSampledAt === undefined || rawSampledAt === EMPTY_STRING) {
     return false;
   }
-  const sampledAtMs = Number(nodeRow[STABILITY_STR.TELEMETRY_SAMPLED_AT_COLUMN]);
-  return Number.isFinite(sampledAtMs) &&
-    sampledAtMs <= nowMs &&
+  const sampledAtMs = Number(rawSampledAt);
+  return Number.isFinite(sampledAtMs) && sampledAtMs > ZERO && sampledAtMs <= nowMs &&
     (nowMs - sampledAtMs) <= LEADER_PLACEMENT_STABILITY_CONFIG.MAX_PRESSURE_SAMPLE_AGE_MS;
 }
 
 function isNodePressureCongested(nodeRow, nowMs) {
-  if (!hasFreshPressureSample(nodeRow, nowMs)) {
-    return false;
-  }
+  if (!hasFreshPressureSample(nodeRow, nowMs)) return false;
   const sample = decodeResourceSample(nodeRow);
   const eld = sample.eventLoopDelayMs;
-  if (eld !== null && eld >= PRESSURE_THRESHOLDS.congestionEventLoopDelayMs) {
-    return true;
-  }
-  const hasElevatedDelay = eld === null || eld > PRESSURE_THRESHOLDS.healthyEventLoopDelayMs;
-  if (!hasElevatedDelay) {
-    return false;
-  }
+  if (eld !== null && eld >= PRESSURE_THRESHOLDS.congestionEventLoopDelayMs) return true;
+  if (eld !== null && eld <= PRESSURE_THRESHOLDS.healthyEventLoopDelayMs) return false;
   return (sample.eventLoopUtilizationPercent !== null &&
     sample.eventLoopUtilizationPercent >= PRESSURE_THRESHOLDS.congestionEluPercent) ||
     (sample.mainThreadCpuPercent !== null &&
       sample.mainThreadCpuPercent >= PRESSURE_THRESHOLDS.congestionMainThreadCpuPercent);
 }
 
+function resolvePendingOutboundTarget(history, partitionId, selfNodeId, nowMs) {
+  const pending = history?.dispatchesByPartition?.get(partitionId);
+  if (
+    !pending?.lastTargetNodeId ||
+    pending.lastTargetNodeId === selfNodeId ||
+    !Number.isFinite(pending.lastDispatchAtMs) ||
+    !Number.isFinite(nowMs)
+  ) {
+    return null;
+  }
+  const ageMs = nowMs - pending.lastDispatchAtMs;
+  return ageMs >= ZERO && ageMs < LEADER_PLACEMENT_STABILITY_CONFIG.PENDING_HANDOFF_RESERVATION_MS ?
+    pending.lastTargetNodeId :
+    null;
+}
+
+function resolveEffectivePartitionLeader(entry, selfPartitionId, selfNodeId, history, nowMs) {
+  if (entry.partitionId === selfPartitionId) return selfNodeId;
+  if (entry.leaderNodeId === selfNodeId) {
+    const reservedTarget = resolvePendingOutboundTarget(
+      history, entry.partitionId, selfNodeId, nowMs,
+    );
+    if (reservedTarget) return reservedTarget;
+  }
+  return entry.leaderNodeId;
+}
+
 function countSystemLeadersByHost(
-  settledPartitions,
-  selfPartitionId,
-  selfNodeId,
-  metaAnchorPartitionId,
+  settledPartitions, selfPartitionId, selfNodeId, metaAnchorPartitionId,
+  {history = null, nowMs = null} = {},
 ) {
   const counts = new Map();
   let sawSelf = false;
   for (const entry of settledPartitions) {
-    const isOwn = entry.partitionId === selfPartitionId;
-    if (isOwn) sawSelf = true;
-    const leaderNodeId = isOwn ? selfNodeId : entry.leaderNodeId;
-    if (leaderNodeId) {
-      counts.set(
-        leaderNodeId,
-        (counts.get(leaderNodeId) || STABILITY_NUM.ZERO) + STABILITY_NUM.ONE,
-      );
-    }
+    if (entry.partitionId === selfPartitionId) sawSelf = true;
+    const leaderNodeId = resolveEffectivePartitionLeader(
+      entry, selfPartitionId, selfNodeId, history, nowMs,
+    );
+    if (leaderNodeId) counts.set(leaderNodeId, (counts.get(leaderNodeId) || ZERO) + ONE);
   }
   if (!sawSelf && selfPartitionId !== metaAnchorPartitionId && selfNodeId) {
-    counts.set(selfNodeId, (counts.get(selfNodeId) || STABILITY_NUM.ZERO) + STABILITY_NUM.ONE);
+    counts.set(selfNodeId, (counts.get(selfNodeId) || ZERO) + ONE);
   }
   return counts;
 }
 
 function computeSystemTargetMaxPerHost(partitionCount, hostCount) {
-  return Math.ceil(partitionCount / Math.max(STABILITY_NUM.ONE, hostCount));
+  return Math.ceil(partitionCount / Math.max(ONE, hostCount));
 }
 
-function preferredSystemHostForPartition(
-  sortedSystemPartitionIds,
-  ownActiveVoterHosts,
-  partitionId,
-) {
+function preferredSystemHostForPartition(sortedSystemPartitionIds, hostOrder, partitionId) {
   const cohortIndex = sortedSystemPartitionIds.indexOf(partitionId);
-  if (cohortIndex < STABILITY_NUM.ZERO || ownActiveVoterHosts.length === STABILITY_NUM.ZERO) {
-    return null;
-  }
-  return ownActiveVoterHosts[cohortIndex % ownActiveVoterHosts.length];
+  if (cohortIndex < ZERO || hostOrder.length === ZERO) return null;
+  return hostOrder[cohortIndex % hostOrder.length];
 }
 
-function isPartitionAnchoredOnSelf({
-  evidence,
-  cohort,
-  targetMaxPerHost,
-}) {
+function resolveAnchorOrderingHosts(evidence, cohort) {
+  const hosts = new Set(cohort.ownActiveVoterHosts);
+  if (evidence.eligibleVoterHosts instanceof Set) {
+    for (const host of evidence.eligibleVoterHosts) {
+      if (host) hosts.add(host);
+    }
+  }
+  return [...hosts].sort();
+}
+
+function isPartitionAnchoredOnSelf({evidence, cohort, history, targetMaxPerHost}) {
+  const anchorHosts = resolveAnchorOrderingHosts(evidence, cohort);
   const preferredOnSelf = [];
   const otherOnSelf = [];
   const seenSelf = new Set();
+  const classify = (partitionId) => {
+    const preferred = preferredSystemHostForPartition(
+      cohort.sortedSystemPartitionIds, anchorHosts, partitionId,
+    );
+    (preferred === evidence.nodeId ? preferredOnSelf : otherOnSelf).push(partitionId);
+  };
   for (const entry of evidence.settledPartitions) {
-    const isOwn = entry.partitionId === evidence.partitionId;
-    const leaderNodeId = isOwn ? evidence.nodeId : entry.leaderNodeId;
+    const leaderNodeId = resolveEffectivePartitionLeader(
+      entry, evidence.partitionId, evidence.nodeId, history, evidence.nowMs,
+    );
     if (leaderNodeId !== evidence.nodeId || seenSelf.has(entry.partitionId)) continue;
     seenSelf.add(entry.partitionId);
-    const preferred = preferredSystemHostForPartition(
-      cohort.sortedSystemPartitionIds,
-      cohort.ownActiveVoterHosts,
-      entry.partitionId,
-    );
-    (preferred === evidence.nodeId ? preferredOnSelf : otherOnSelf).push(entry.partitionId);
+    classify(entry.partitionId);
   }
-  if (!seenSelf.has(evidence.partitionId)) {
-    const preferred = preferredSystemHostForPartition(
-      cohort.sortedSystemPartitionIds,
-      cohort.ownActiveVoterHosts,
-      evidence.partitionId,
-    );
-    (preferred === evidence.nodeId ? preferredOnSelf : otherOnSelf).push(evidence.partitionId);
-  }
+  if (!seenSelf.has(evidence.partitionId)) classify(evidence.partitionId);
   preferredOnSelf.sort();
   otherOnSelf.sort();
-  const anchored = [...preferredOnSelf, ...otherOnSelf].slice(STABILITY_NUM.ZERO, targetMaxPerHost);
-  return anchored.includes(evidence.partitionId);
+  return [...preferredOnSelf, ...otherOnSelf]
+    .slice(ZERO, targetMaxPerHost)
+    .includes(evidence.partitionId);
 }
 
 function isUnderTargetHost(leaderCountsByHost, ownLeaderCount, targetMaxPerHost, nodeId) {
-  const targetCount = leaderCountsByHost.get(nodeId) || STABILITY_NUM.ZERO;
+  const targetCount = leaderCountsByHost.get(nodeId) || ZERO;
   return targetCount < targetMaxPerHost &&
     (ownLeaderCount - targetCount) >= LEADER_PLACEMENT_STABILITY_CONFIG.MIN_BALANCE_IMBALANCE_GAP;
 }
 
 function selectSystemTableHandoffCandidate({
-  evidence,
-  cohort,
-  eligibleHandoffFollowers,
-  leaderCountsByHost,
-  targetMaxPerHost,
-  history,
+  evidence, cohort, eligibleHandoffFollowers, leaderCountsByHost, targetMaxPerHost, history,
 }) {
-  const ownLeaderCount = leaderCountsByHost.get(evidence.nodeId) || STABILITY_NUM.ZERO;
+  const ownLeaderCount = leaderCountsByHost.get(evidence.nodeId) || ZERO;
   if (
     ownLeaderCount <= targetMaxPerHost ||
-    isPartitionAnchoredOnSelf({cohort, evidence, targetMaxPerHost})
+    isPartitionAnchoredOnSelf({cohort, evidence, history, targetMaxPerHost})
   ) {
     return Object.freeze({disposition: SYSTEM_HANDOFF_DISPOSITION.RETAINED, target: null});
   }
   const underTarget = eligibleHandoffFollowers.filter((follower) =>
     isUnderTargetHost(leaderCountsByHost, ownLeaderCount, targetMaxPerHost, follower.nodeId),
   );
-  if (underTarget.length === STABILITY_NUM.ZERO) {
+  if (underTarget.length === ZERO) {
     const hasCooldownBlockedTarget = cohort.ownVoterFollowers.some((follower) =>
       isUnderTargetHost(leaderCountsByHost, ownLeaderCount, targetMaxPerHost, follower.nodeId) &&
       isTargetInBounceCooldown(history, evidence.partitionId, follower.nodeId, evidence.nowMs),
@@ -448,9 +438,7 @@ function selectSystemTableHandoffCandidate({
     });
   }
   const preferredHost = preferredSystemHostForPartition(
-    cohort.sortedSystemPartitionIds,
-    cohort.ownActiveVoterHosts,
-    evidence.partitionId,
+    cohort.sortedSystemPartitionIds, cohort.ownActiveVoterHosts, evidence.partitionId,
   );
   const preferredTarget = underTarget.find((follower) => follower.nodeId === preferredHost);
   if (preferredTarget) {
@@ -463,16 +451,15 @@ function selectSystemTableHandoffCandidate({
     });
   }
   const ranked = [...underTarget].sort((left, right) => {
-    const leftCount = leaderCountsByHost.get(left.nodeId) || STABILITY_NUM.ZERO;
-    const rightCount = leaderCountsByHost.get(right.nodeId) || STABILITY_NUM.ZERO;
+    const leftCount = leaderCountsByHost.get(left.nodeId) || ZERO;
+    const rightCount = leaderCountsByHost.get(right.nodeId) || ZERO;
     return leftCount !== rightCount ?
       leftCount - rightCount :
       left.nodeId.localeCompare(right.nodeId);
   });
-  const best = ranked[STABILITY_NUM.ZERO];
   return Object.freeze({
     disposition: SYSTEM_HANDOFF_DISPOSITION.DISPATCH,
-    target: Object.freeze({nodeId: best.nodeId, replicaId: best.replicaId}),
+    target: Object.freeze({nodeId: ranked[ZERO].nodeId, replicaId: ranked[ZERO].replicaId}),
   });
 }
 
@@ -486,6 +473,7 @@ export {
   isNodeTransportDegraded,
   isTargetInBounceCooldown,
   observeLeaderTenureBounce,
+  pruneExpiredLeaderPlacementHistory,
   readLastDispatchAtMs,
   recordLeaderHandoffDispatch,
   recordObservedSystemPartitionLeaders,

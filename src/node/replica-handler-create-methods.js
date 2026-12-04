@@ -132,28 +132,25 @@ async function settleCreateAdmissionProgressFailure(
 
 const DURABLE_RAFT_ROLE_FIELD = 'durableRaftRole';
 
-async function recordInitialReplicaIdentity(
-  handler, replicaId, partitionId, identityRecord, isCreateCurrent,
-  partitionService,
+function readLiveReplicaRole(handler, replicaId) {
+  return handler.replicaStateMachine?.resolveLiveReplicaRole?.(replicaId) ?? null;
+}
+
+function confirmInitialReplicaPersistedRole(
+  handler, replicaId, persistedRole, partitionService,
 ) {
-  const persistedRole =
-    handler.replicaStateMachine?.resolveLiveReplicaRole?.(replicaId) ?? null;
-  await priorExistence.recordReplicaIdentity(
-    handler, replicaId, partitionId, identityRecord, isCreateCurrent, () => {
-      const tracked = handler.replicaStateMachine?.getState?.(replicaId);
-      const confirmedRole = tracked &&
-          typeof tracked === REPLICA_HANDLER_TYPEOF.OBJECT &&
-          Object.hasOwn(tracked, DURABLE_RAFT_ROLE_FIELD) ?
-        tracked.durableRaftRole :
-        persistedRole;
-      if (persistedRole && confirmedRole === persistedRole &&
-          partitionService &&
-          typeof partitionService === REPLICA_HANDLER_TYPEOF.OBJECT &&
-          partitionService.role === persistedRole) {
-        partitionService.persistedRole = persistedRole;
-      }
-    },
-  );
+  const tracked = handler.replicaStateMachine?.getState?.(replicaId);
+  const confirmedRole = tracked &&
+      typeof tracked === REPLICA_HANDLER_TYPEOF.OBJECT &&
+      Object.hasOwn(tracked, DURABLE_RAFT_ROLE_FIELD) ?
+    tracked.durableRaftRole :
+    persistedRole;
+  if (persistedRole && confirmedRole === persistedRole &&
+      partitionService &&
+      typeof partitionService === REPLICA_HANDLER_TYPEOF.OBJECT &&
+      partitionService.role === persistedRole) {
+    partitionService.persistedRole = persistedRole;
+  }
 }
 
 function assignReplicaHandlerCreateMethods(ReplicaHandler) {
@@ -640,9 +637,12 @@ function assignReplicaHandlerCreateMethods(ReplicaHandler) {
           stage: ReplicaStatus.SYNCING,
         });
         if (!skipLifecycleStatusPersistence) {
-          await recordInitialReplicaIdentity(
+          const persistedRole = readLiveReplicaRole(this, replicaId);
+          await priorExistence.recordReplicaIdentity(
             this, replicaId, partitionId, identityRecord, isCreateCurrent,
-            partitionService,
+            () => confirmInitialReplicaPersistedRole(
+              this, replicaId, persistedRole, partitionService,
+            ),
           );
         } else {
           this.setLocalReplica(replicaId, {

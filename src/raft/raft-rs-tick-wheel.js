@@ -5,9 +5,9 @@
 // so MessageRouter's setImmediate CONSENSUS_ENVELOPE batcher coalesces peer
 // heartbeats into one frame per tick instead of fragmenting packet rate,
 // isolates callback throws, propagates arm failures synchronously, records
-// rolling dispatch/delay metrics, and removes each wheel on last unregister.
-
-import {performance} from 'node:perf_hooks';
+// rolling dispatch/delay metrics solely from the injected timers.now() clock
+// (measuring actual per-group callback start time with zero ambient globals),
+// and removes each wheel on last unregister.
 
 const ACTIVE_TICK_WHEELS = [];
 const ZERO_COUNT = 0;
@@ -16,6 +16,11 @@ function rethrowAsync(error) {
   queueMicrotask(() => {
     throw error;
   });
+}
+
+function readTimerNowMs(timers) {
+  const nowMs = timers.now();
+  return Number.isFinite(nowMs) ? nowMs : null;
 }
 
 function findActiveWheel(timers, intervalMs) {
@@ -28,24 +33,27 @@ function findActiveWheel(timers, intervalMs) {
   return null;
 }
 
-function recordEntryTickDelay(wheel, entry, nowMs) {
+function recordEntryTickDelay(wheel, entry, callbackStartMs) {
   if (entry.lastTickAtMs !== null) {
     const tickDelayMs = Math.max(
       ZERO_COUNT,
-      nowMs - entry.lastTickAtMs - wheel.intervalMs,
+      callbackStartMs - entry.lastTickAtMs - wheel.intervalMs,
     );
     if (tickDelayMs > wheel.metrics.maxGroupTickDelayMs) {
       wheel.metrics.maxGroupTickDelayMs = tickDelayMs;
     }
   }
-  entry.lastTickAtMs = nowMs;
+  entry.lastTickAtMs = callbackStartMs;
 }
 
-function invokeWheelEntry(wheel, entry, nowMs) {
+function invokeWheelEntry(wheel, entry) {
   if (!entry.active) {
     return;
   }
-  recordEntryTickDelay(wheel, entry, nowMs);
+  const callbackStartMs = readTimerNowMs(wheel.timers);
+  if (callbackStartMs !== null) {
+    recordEntryTickDelay(wheel, entry, callbackStartMs);
+  }
   try {
     entry.callback();
   } catch (error) {
@@ -57,13 +65,20 @@ function dispatchWheel(wheel) {
   if (wheel.members.size === ZERO_COUNT) {
     return;
   }
-  const startedAtMs = performance.now();
+  const startedAtMs = readTimerNowMs(wheel.timers);
   const snapshot = [...wheel.members];
   for (let index = 0; index < snapshot.length; index += 1) {
-    invokeWheelEntry(wheel, snapshot[index], startedAtMs);
+    invokeWheelEntry(wheel, snapshot[index]);
   }
-  const durationMs = Math.max(ZERO_COUNT, performance.now() - startedAtMs);
   wheel.metrics.dispatchCount += 1;
+  if (startedAtMs === null) {
+    return;
+  }
+  const finishedAtMs = readTimerNowMs(wheel.timers);
+  if (finishedAtMs === null) {
+    return;
+  }
+  const durationMs = Math.max(ZERO_COUNT, finishedAtMs - startedAtMs);
   wheel.metrics.lastDispatchDurationMs = durationMs;
   if (durationMs > wheel.metrics.maxDispatchDurationMs) {
     wheel.metrics.maxDispatchDurationMs = durationMs;

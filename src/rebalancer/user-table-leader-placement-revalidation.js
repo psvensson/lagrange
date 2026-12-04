@@ -65,11 +65,13 @@ function isSystemCohortStillEligibleForHandoff(
   ) {
     return false;
   }
+  const history = deps.resolveCureHistory(rebalancer);
   const leaderCountsByHost = countSystemLeadersByHost(
     settledPartitions,
     rebalancer.entityId,
     rebalancer.nodeId,
     META_ANCHOR_PARTITION_ID,
+    {history, nowMs},
   );
   const targetMaxPerHost = computeSystemTargetMaxPerHost(
     cohort.sortedSystemPartitionIds.length,
@@ -79,7 +81,7 @@ function isSystemCohortStillEligibleForHandoff(
     cohort,
     eligibleHandoffFollowers,
     evidence,
-    history: deps.resolveCureHistory(rebalancer),
+    history,
     leaderCountsByHost,
     targetMaxPerHost,
   });

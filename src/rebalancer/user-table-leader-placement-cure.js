@@ -267,6 +267,7 @@ function evaluateSystemTableLeaderPlacementCure(evidence) {
   }
   const leaderCountsByHost = countSystemLeadersByHost(
     evidence.settledPartitions, evidence.partitionId, evidence.nodeId, META_ANCHOR_PARTITION_ID,
+    {history: evidence.handoffHistory || null, nowMs: evidence.nowMs},
   );
   const targetMaxPerHost = computeSystemTargetMaxPerHost(
     cohort.sortedSystemPartitionIds.length, cohort.eligibleVoterHostCount,
@@ -544,7 +545,7 @@ function collectOwnActiveVoterFollowers(rebalancer) {
   return followers;
 }
 
-function collectEligibleHandoffFollowers(rebalancer, nowMs = Date.now()) {
+function collectEligibleHandoffFollowers(rebalancer, nowMs) {
   const history = resolveCureHistory(rebalancer);
   return collectOwnActiveVoterFollowers(rebalancer).filter(
     (follower) =>

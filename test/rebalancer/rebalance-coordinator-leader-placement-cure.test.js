@@ -339,8 +339,17 @@ async (t) => {
       .userTableLeaderPlacementCureContext
       .userTableLeaderPlacementCureState
       .lastLoggedState,
+    'anchor_retained',
+    'candidate 2 fills the vacated anchor slot while candidate 1 is pending outbound',
+  );
+  t.equal(
+    coordinator.servicesMap
+      .get(candidateIds[3] + '-r1')
+      .userTableLeaderPlacementCureContext
+      .userTableLeaderPlacementCureState
+      .lastLoggedState,
     'census_unstable',
-    'candidate 2 recorded census_unstable against the rebuilt pass census',
+    'remaining unanchored surplus candidate records census_unstable against rebuilt pass census',
   );
   t.end();
 });
