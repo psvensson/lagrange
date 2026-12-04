@@ -380,6 +380,7 @@ import {parseNightlyWorkers} from './scripts/lab/nightly-worker-config.js';
 
 const [inventory, mirror, view, uid, gid] = process.argv.slice(2);
 const expected = new Set(parseNightlyWorkers(fs.readFileSync(inventory, 'utf8')).map(w => w.address));
+if (!expected.size) throw new Error('The installed nightly worker inventory is empty');
 const required = ['ro', 'all_squash', 'no_subtree_check'];
 const defaults = ['sync', 'wdelay', 'hide', 'secure', 'root_squash', 'sec=sys'];
 for (const [key, id] of [['anonuid', uid], ['anongid', gid]]) {
