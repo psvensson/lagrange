@@ -768,79 +768,11 @@ function createDistributedRunRuntimeBundle(deps = {}) {
         scenarioResult.trace = trace;
         scenarioResult.captureCompletenessByNodeId = captureCompletenessByNodeId;
 
-        if (scenarioResult?.details?.diagnostics?.rootCauseBundle &&
-            playback && typeof playback === 'object') {
-          const files = playback.files && typeof playback.files === 'object' ?
-            playback.files :
-            {};
-          const manifestPath = typeof files.manifest === 'string' &&
-            files.manifest.length > 0 ?
-            files.manifest :
-            null;
-          const viewerPath = typeof files.viewer === 'string' &&
-            files.viewer.length > 0 ?
-            files.viewer :
-            null;
-          const manifestDir = manifestPath ? dirname(manifestPath) : null;
-          const bundle = scenarioResult.details.diagnostics.rootCauseBundle;
-          const existingPlayback = bundle.playback && typeof bundle.playback === 'object' ?
-            bundle.playback :
-            {};
-          bundle.playback = {
-            ...existingPlayback,
-            ...(manifestDir ? {manifestDir} : {}),
-            ...(manifestPath ? {manifestPath} : {}),
-            ...(viewerPath ? {viewerPath} : {}),
-          };
-        }
-
-        const scenarioMemoryLeakConfig = resolveScenarioMemoryLeakConfig(
-          scenario.name,
-          config,
-        );
-        scenarioResult.memoryLeak = await analyzeMemoryLeakFromPlayback(
-          scenarioResult.playback,
-          scenarioMemoryLeakConfig,
-        );
-
-        const traceAssertion = evaluateTraceAssertions(
-          trace,
-          config.debugTrace,
-        );
-        if (traceAssertion) {
-          scenarioResult.traceAssertion = traceAssertion;
-          if (scenarioResult.passed && !traceAssertion.passed) {
-            scenarioResult.passed = false;
-            scenarioResult.error = `${TRACE_ASSERTION_ERROR_PREFIX}${traceAssertion.error}`;
-            hasFailures = true;
-          }
-        }
-
-        const memoryLeakAssertion = evaluateMemoryLeakAssertions(
-          scenarioResult.memoryLeak,
-          scenarioMemoryLeakConfig,
-        );
-        if (memoryLeakAssertion) {
-          scenarioResult.memoryLeakAssertion = memoryLeakAssertion;
-          if (scenarioResult.passed && !memoryLeakAssertion.passed) {
-            scenarioResult.passed = false;
-            scenarioResult.error = MEMORY_ASSERTION_ERROR_PREFIX +
-              memoryLeakAssertion.error;
-            hasFailures = true;
-          }
-        }
-        const cleanlinessAssertion = evaluateScenarioCleanlinessAssertions(
-          scenario.name,
-          scenarioResult,
-        );
-        if (cleanlinessAssertion) {
-          scenarioResult.cleanlinessAssertion = cleanlinessAssertion;
-          if (scenarioResult.passed && !cleanlinessAssertion.passed) {
-            scenarioResult.passed = false;
-            scenarioResult.error = CLEANLINESS_ASSERTION_ERROR_PREFIX +
-              cleanlinessAssertion.error;
-            hasFailures = true;
-          }
+        attachPlaybackToRootCauseBundle(scenarioResult, playback);
+        if (await evaluatePostRunAssertions(
+          scenario.name, config, scenarioResult, trace,
+        )) {
+          hasFailures = true;
         }
         // Decided last, on the final outcome, after teardown made the full
         // node logs final.
@@ -859,6 +791,77 @@ function createDistributedRunRuntimeBundle(deps = {}) {
     }
 
     return {report, hasFailures, hasRefusals, hasUncertified};
+  }
+
+  function asObjectOrEmpty(value) {
+    return value && typeof value === 'object' ? value : {};
+  }
+
+  function nonEmptyStringOrNull(value) {
+    return typeof value === 'string' && value.length > 0 ? value : null;
+  }
+
+  function attachPlaybackToRootCauseBundle(scenarioResult, playback) {
+    const bundle = scenarioResult?.details?.diagnostics?.rootCauseBundle;
+    if (!bundle || !playback || typeof playback !== 'object') {
+      return;
+    }
+    const files = asObjectOrEmpty(playback.files);
+    const manifestPath = nonEmptyStringOrNull(files.manifest);
+    const viewerPath = nonEmptyStringOrNull(files.viewer);
+    const nextPlayback = {...asObjectOrEmpty(bundle.playback)};
+    if (manifestPath) {
+      nextPlayback.manifestDir = dirname(manifestPath);
+      nextPlayback.manifestPath = manifestPath;
+    }
+    if (viewerPath) {
+      nextPlayback.viewerPath = viewerPath;
+    }
+    bundle.playback = nextPlayback;
+  }
+
+  function applyScenarioAssertionOutcome(
+    scenarioResult, field, assertion, errorPrefix,
+  ) {
+    if (!assertion) {
+      return false;
+    }
+    scenarioResult[field] = assertion;
+    if (scenarioResult.passed && !assertion.passed) {
+      scenarioResult.passed = false;
+      scenarioResult.error = `${errorPrefix}${assertion.error}`;
+      return true;
+    }
+    return false;
+  }
+
+  async function evaluatePostRunAssertions(
+    scenarioName, config, scenarioResult, trace,
+  ) {
+    const scenarioMemoryLeakConfig = resolveScenarioMemoryLeakConfig(
+      scenarioName, config,
+    );
+    scenarioResult.memoryLeak = await analyzeMemoryLeakFromPlayback(
+      scenarioResult.playback, scenarioMemoryLeakConfig,
+    );
+    const traceFailed = applyScenarioAssertionOutcome(
+      scenarioResult, 'traceAssertion',
+      evaluateTraceAssertions(trace, config.debugTrace),
+      TRACE_ASSERTION_ERROR_PREFIX,
+    );
+    const memoryFailed = applyScenarioAssertionOutcome(
+      scenarioResult, 'memoryLeakAssertion',
+      evaluateMemoryLeakAssertions(
+        scenarioResult.memoryLeak, scenarioMemoryLeakConfig,
+      ),
+      MEMORY_ASSERTION_ERROR_PREFIX,
+    );
+    const cleanlinessFailed = applyScenarioAssertionOutcome(
+      scenarioResult, 'cleanlinessAssertion',
+      evaluateScenarioCleanlinessAssertions(scenarioName, scenarioResult),
+      CLEANLINESS_ASSERTION_ERROR_PREFIX,
+    );
+    return traceFailed || memoryFailed || cleanlinessFailed;
   }
 
   // The scenario's ordinary topology refusal; for a certification run also
