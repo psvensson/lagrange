@@ -11,12 +11,17 @@ import {
 } from '../control-plane/control-plane-system-table-gateway.js';
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
-import {OperationType} from '../rebalancer/replica-status.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
 import {buildReplicaCreateAttemptToken} from
   '../rebalancer/replica-create-admission-token.js';
 import {
   adoptReplicaCreateAdmissionGeneration,
+  buildAppliedAdvanceEvidence,
+  buildAppliedClaimEvidence,
+  isValidCreateAdmissionRequest as isValidRequest,
+  normalizeCreateAdmissionRequest as normalizeRequest,
+  nullableSafeInteger,
+  prioritizeExpectedStates,
   reserveReplicaCreateAdmissionGeneration,
   replicaCreateInstallAuthority, replicaCreateInstallAuthoritiesEqual,
 } from './replica-create-admission-evidence.js';
@@ -92,47 +97,6 @@ function readThrewDeferredError(operationId, cause) {
     String(cause?.message ?? cause));
   error.cause = cause;
   return error;
-}
-
-function isCreateOperationType(value) {
-  return value === OperationType.ADD || value === OperationType.REPLACE;
-}
-
-function nullableSafeInteger(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const normalized = Number(value);
-  return Number.isSafeInteger(normalized) ? normalized : null;
-}
-
-function normalizedString(value) {
-  return String(value ?? '').trim();
-}
-
-function normalizeRequest(request, nodeId) {
-  return {
-    operationId: normalizedString(request?.operationId),
-    operationType: request?.operationType ?? null,
-    entityType: request?.entityType ?? null,
-    entityId: normalizedString(request?.entityId),
-    partitionId: normalizedString(request?.partitionId),
-    replicaId: normalizedString(request?.replicaId),
-    targetNodeId: nodeId,
-    admissionToken: normalizedString(request?.admissionToken),
-    attemptToken: normalizedString(request?.attemptToken),
-    attemptSeq: nullableSafeInteger(request?.attemptSeq),
-    workflowUpdatedAt: nullableSafeInteger(request?.workflowUpdatedAt),
-  };
-}
-
-function isValidRequest(request) {
-  return Boolean(
-    request.operationId && isCreateOperationType(request.operationType) &&
-    request.entityType && request.entityId && request.partitionId &&
-    request.replicaId && request.targetNodeId && request.admissionToken &&
-    request.attemptToken && Number.isSafeInteger(request.attemptSeq) &&
-    request.attemptSeq > 0 &&
-    Number.isSafeInteger(request.workflowUpdatedAt),
-  );
 }
 
 function rowMatchesRequest(row, request) {
@@ -589,41 +553,38 @@ class ReplicaCreateAdmissionOwner {
       // below is the only adoption path.
       mutation = null;
     }
+    const effect = classifyControlPlaneMutationResult(mutation);
+    if (effect.applied === true) {
+      await this.requireCurrentBootIncarnation();
+      return buildAppliedClaimEvidence(request, reserved, this.ownerIncarnation);
+    }
+    return this.#resolveObservedClaim(request, admissionBasis, effect);
+  }
+
+  async #resolveObservedClaim(request, admissionBasis, effect) {
     const [row] = await Promise.all([
       this.readOperation(request.operationId),
       this.requireCurrentBootIncarnation(),
     ]);
     if (rowMatchesAdmission(row, request, admissionBasis)) {
       if (isClosedAdmission(row)) {
-        throw admissionError(
-          CREATE_ADMISSION_ERROR_CODE.STALE,
-          request.operationId,
-          `Closed CREATE admission refused ${request.operationId}`,
-        );
+        throw admissionError(CREATE_ADMISSION_ERROR_CODE.STALE,
+          request.operationId, `Closed CREATE admission refused ${request.operationId}`);
       }
       return admissionEvidenceFromRow(row, request);
     }
     if (rowMatchesRotatingPreviousAttempt(row, request)) {
-      throw admissionError(
-        CREATE_ADMISSION_ERROR_CODE.STALE,
-        request.operationId,
-        `Previous CREATE attempt refused during rotation ${request.operationId}`,
-      );
+      throw admissionError(CREATE_ADMISSION_ERROR_CODE.STALE, request.operationId,
+        `Previous CREATE attempt refused during rotation ${request.operationId}`);
     }
     if (row?.completed_at !== null && row?.completed_at !== undefined) {
-      throw admissionError(
-        CREATE_ADMISSION_ERROR_CODE.REFUSED_TERMINAL,
-        request.operationId,
-        `Terminal operation refused late CREATE ${request.operationId}`,
-      );
+      throw admissionError(CREATE_ADMISSION_ERROR_CODE.REFUSED_TERMINAL,
+        request.operationId, `Terminal operation refused late CREATE ${request.operationId}`);
     }
-    const effect = classifyControlPlaneMutationResult(mutation);
     throw admissionError(
       effect.retryable ? CREATE_ADMISSION_ERROR_CODE.DEFERRED :
         CREATE_ADMISSION_ERROR_CODE.STALE,
-      request.operationId,
-      `Stale CREATE admission request for ${request.operationId}`,
-    );
+      request.operationId, `Stale CREATE admission request for ${request.operationId}`);
   }
 
   async #advanceWithObservation(
@@ -635,6 +596,7 @@ class ReplicaCreateAdmissionOwner {
       evidence, this.ownerIncarnation, expected, nextState,
     )) return {progressed: null, row: null};
     await this.requireCurrentBootIncarnation();
+    let applied = false;
     for (const expectedState of expected) {
       let result = null;
       try {
@@ -660,7 +622,18 @@ class ReplicaCreateAdmissionOwner {
       } catch (_error) {
         result = null;
       }
-      if (classifyControlPlaneMutationResult(result).applied === true) break;
+      if (classifyControlPlaneMutationResult(result).applied === true) {
+        applied = true;
+        break;
+      }
+    }
+    if (applied) {
+      await this.requireCurrentBootIncarnation();
+      return {
+        progressed: buildAppliedAdvanceEvidence(
+          evidence, nextState, data, this.ownerIncarnation),
+        row: null,
+      };
     }
     const [row] = await Promise.all([
       this.readOperation(evidence.operationId),
@@ -696,11 +669,11 @@ class ReplicaCreateAdmissionOwner {
         nextState !== CREATE_ADMISSION_STATE.FAILED) return null;
     const {progressed, row} = await this.#advanceWithObservation(
       evidence,
-      [
+      prioritizeExpectedStates(evidence?.admissionState, [
         CREATE_ADMISSION_STATE.ADMITTED,
         CREATE_ADMISSION_STATE.MATERIALIZED,
         CREATE_ADMISSION_STATE.ROTATING,
-      ],
+      ]),
       nextState,
     );
     if (!progressed) {
@@ -768,13 +741,13 @@ class ReplicaCreateAdmissionOwner {
     }
     return this.advance(
       evidence,
-      [
+      prioritizeExpectedStates(evidence?.admissionState, [
         CREATE_ADMISSION_STATE.ADMITTED,
         CREATE_ADMISSION_STATE.MATERIALIZED,
         CREATE_ADMISSION_STATE.ROTATING,
         CREATE_ADMISSION_STATE.ACTIVE,
         CREATE_ADMISSION_STATE.FAILED,
-      ],
+      ]),
       CREATE_ADMISSION_STATE.CLOSED,
     );
   }

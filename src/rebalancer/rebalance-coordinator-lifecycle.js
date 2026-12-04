@@ -408,7 +408,8 @@ class RebalanceCoordinatorLifecycle {
           this.hasStorageReservationSupport(),
         getCurrentPublishedMembershipEpoch: () =>
           this.getCurrentPublishedMembershipEpoch(),
-        reconcileReservations: () => this.reconcileReservations(),
+        reconcileReservations: (reconcileOptions) =>
+          this.reconcileReservations(reconcileOptions),
         allocateCanonicalReplicaId: (params) =>
           this.allocateCanonicalReplicaId(params),
         getActualReplicaStatus: (...args) =>

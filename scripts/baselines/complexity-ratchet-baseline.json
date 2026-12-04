@@ -562,7 +562,6 @@
   "src/node/failure-detector.js::Constructor#1": 16,
   "src/node/failure-detector.js::Method 'initialize'#1": 14,
   "src/node/node-reintegration-reconciliation.js::Function 'resolveStartupAuthorityAdmissionEvidence'#1": 17,
-  "src/node/replica-create-admission-owner.js::Function 'normalizeRequest'#1": 13,
   "src/node/replica-create-admission-retained-recovery.js::Function 'retainedBootstrapPublicationMayClear'#1": 18,
   "src/node/replica-create-process-owner.js::Function 'isReplicaCreateProgressRowSuperseded'#1": 17,
   "src/node/replica-handler-class.js::Constructor#1": 17,

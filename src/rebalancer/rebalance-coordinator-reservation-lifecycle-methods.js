@@ -19,6 +19,7 @@ import {
   adoptAuthoritativeReservationForOperation,
   buildFailedReservationAdoption,
   observeAuthoritativeOperationForReservation,
+  shouldSkipPeriodicReservationReconcile,
 } from './rebalance-coordinator-reservation-adoption.js';
 import {
   STORAGE_RESERVATION_AUTHORITY_ERROR,
@@ -637,7 +638,10 @@ class RebalanceCoordinatorReservationLifecycleMethods {
    *
    * @return {Promise<Object>} Reconciliation result counts.
    */
-  async reconcileReservations() {
+  async reconcileReservations(options = {}) {
+    if (options?.periodic === true && shouldSkipPeriodicReservationReconcile(this)) {
+      return {expired: 0, orphansReleased: 0, skipped: true};
+    }
     // Sync-section attribution (instrumentation-only): this periodic sweep is
     // the dominant continuous churn candidate on the seed; tag it for the gap
     // watchdog. See raft-churn-sync-sections.js.
@@ -711,11 +715,14 @@ class RebalanceCoordinatorReservationLifecycleMethods {
     );
 
     if (activeResult.success && activeResult.rows) {
-      for (const row of activeResult.rows) {
-        const visibilityObservation =
-          await this.getReservationOperationVisibilityObservation(
-            row.operation_id,
-          );
+      const observations = activeResult.rows.length > 1 ?
+        await Promise.all(activeResult.rows.map((row) =>
+          this.getReservationOperationVisibilityObservation(row.operation_id))) :
+        null;
+      for (let i = 0; i < activeResult.rows.length; i++) {
+        const row = activeResult.rows[i];
+        const visibilityObservation = observations ? observations[i] :
+          await this.getReservationOperationVisibilityObservation(row.operation_id);
         const reconcileSnapshot =
           this.buildReservationOrphanReconcileSnapshot(visibilityObservation, row.operation_id);
         if (

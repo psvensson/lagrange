@@ -1,6 +1,8 @@
 import {
   INITIAL_PARTITION_IDS,
 } from '../bootstrap/system-table-schemas-constants.js';
+import {RAFT_ROLE} from '../raft/constants.js';
+import {readStateField} from '../utils/state-field-read.js';
 import {
   OWNER_FACT_STATE,
   ownerFactRows,
@@ -250,8 +252,27 @@ async function adoptAuthoritativeReservationForOperation(
   return buildReservationRowAdoption(owner, operation, rows, options);
 }
 
+function isHostedStorageReservationLeader(service) {
+  const role = readStateField(service.raft?.readStatus?.()?.role, service.role);
+  return role === RAFT_ROLE.LEADER;
+}
+
+function shouldSkipPeriodicReservationReconcile(owner) {
+  const services = owner?.cdcIntegrationService?.partitionServicesProvider?.();
+  if (!(services instanceof Map) || services.size === 0) return false;
+  const partitionId = INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS];
+  let hostedLocally = false;
+  for (const service of services.values()) {
+    if (!service || service.partitionId !== partitionId || service.isShutdown) continue;
+    hostedLocally = true;
+    if (isHostedStorageReservationLeader(service)) return false;
+  }
+  return hostedLocally;
+}
+
 export {
   adoptAuthoritativeReservationForOperation,
   buildFailedReservationAdoption,
   observeAuthoritativeOperationForReservation,
+  shouldSkipPeriodicReservationReconcile,
 };
