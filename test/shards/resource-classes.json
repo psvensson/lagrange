@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2921,
+    "ordinary": 2922,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2948,
-  "digest": "fnv1a32-50607275",
+  "censusSize": 2949,
+  "digest": "fnv1a32-d55fe56b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1338,6 +1338,7 @@
     "test/node/failure-detector.test.js": "ordinary",
     "test/node/failure-repair-intent-contract.test.js": "ordinary",
     "test/node/fault-recovery-behavior.property.test.js": "ordinary",
+    "test/node/formation-460687979-defects-witness.test.js": "ordinary",
     "test/node/formation-coordination-fast-path.test.js": "ordinary",
     "test/node/fresh-create-admission-authority-deferral.test.js": "ordinary",
     "test/node/fresh-create-authority-unavailability-native.integration.test.js": "ordinary",

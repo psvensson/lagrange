@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 365,
+    "bootstrap-membership": 366,
     "cdc-metadata": 81,
     "cli-tooling": 99,
     "control-plane": 247,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2948,
-  "digest": "fnv1a32-a17a43c8",
+  "censusSize": 2949,
+  "digest": "fnv1a32-c46f4f35",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-15629162",
+  "observationDigest": "fnv1a32-bada2943",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1358,6 +1358,7 @@
     "test/node/failure-detector.test.js": "bootstrap-membership",
     "test/node/failure-repair-intent-contract.test.js": "bootstrap-membership",
     "test/node/fault-recovery-behavior.property.test.js": "bootstrap-membership",
+    "test/node/formation-460687979-defects-witness.test.js": "bootstrap-membership",
     "test/node/formation-coordination-fast-path.test.js": "bootstrap-membership",
     "test/node/fresh-create-admission-authority-deferral.test.js": "bootstrap-membership",
     "test/node/fresh-create-authority-unavailability-native.integration.test.js": "bootstrap-membership",
@@ -14998,6 +14999,31 @@
     "test/node/failure-detector.test.js": {
       "files": [
         "test/test-helpers/lifecycle-state-store.js"
+      ]
+    },
+    "test/node/formation-460687979-defects-witness.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/node/replica-create-admission-owner.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-placement-retained-repair.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/failed-create-cleanup-token.js",
+        "src/rebalancer/rebalancer-entity-identity.js",
+        "src/rebalancer/replica-operation-constants.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/rebalancer/replica-operation-update-disposition.js",
+        "src/rebalancer/replica-placement-owner-admission-statement.js",
+        "src/rebalancer/replica-status.js",
+        "test/rebalancer/operation-outcome-fixture.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/node/formation-coordination-fast-path.test.js": {
