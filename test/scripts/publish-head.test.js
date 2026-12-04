@@ -39,6 +39,8 @@ function fixture(hookBody = 'cat >/dev/null\nexit 0') {
   const remote = path.join(parent, 'remote.git');
   fs.mkdirSync(root);
   git(parent, ['init', '--bare', remote]);
+  git(remote, ['config', 'user.email', 'publish@example.com']);
+  git(remote, ['config', 'user.name', 'Publish Test']);
   git(root, ['init', '-b', 'main']);
   git(root, ['config', 'user.email', 'publish@example.com']);
   git(root, ['config', 'user.name', 'Publish Test']);
