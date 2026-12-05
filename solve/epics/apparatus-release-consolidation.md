@@ -41,6 +41,7 @@ quests:
   - integration-proof-scope-and-hosted-ci
   - nightly-lab-verification
   - release-installed-artifact-journey
+  - hosted-gate-user-namespace-capability
 authorizes:
   - scripts
   - test

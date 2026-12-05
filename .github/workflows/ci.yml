@@ -164,6 +164,21 @@ jobs:
           sudo install "${WASM_TOOLS_DIR}/wasm-tools" /usr/local/bin/wasm-tools
           wasm-tools --version
 
+      # The installer evidence tests (test/scripts/nightly-controller-install.test.js)
+      # run the code under test through `unshare -Ur`, a user namespace. The
+      # hosted ubuntu-24.04 image restricts unprivileged user namespaces
+      # through AppArmor (kernel.apparmor_restrict_unprivileged_userns=1);
+      # the local gate and the lab hosts do not. Provide the capability and
+      # prove it here, so a hosted image that withholds it fails the job
+      # under its own name instead of inside two installer tests.
+      - name: Provide and prove unprivileged user namespaces
+        run: |
+          set -euo pipefail
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          /usr/bin/unshare -Ur /usr/bin/true
+
       - name: Install dependencies
         run: npm ci
 

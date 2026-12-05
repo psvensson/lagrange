@@ -263,6 +263,29 @@ describe('project hardening contracts', () => {
       'repository health must not become a behavioural gate under another name');
   }
 
+  const USERNS_STEP = 'Provide and prove unprivileged user namespaces';
+  const TEST_RUNNING_STEP = /npm run (?:-s )?(?:check|test)|node --test/u;
+
+  // The installer evidence tests enter a user namespace, which the hosted
+  // ubuntu-24.04 image restricts. Every hosted job that runs them provides the
+  // capability and proves it before its first test-running step.
+  function assertUserNamespaceStepFirst(job, jobName) {
+    const names = job.steps.map((step) => step.name);
+    const at = names.indexOf(USERNS_STEP);
+    assert.ok(at >= 0, `${jobName} provides unprivileged user namespaces`);
+    const step = job.steps[at];
+    assert.match(step.run, /set -euo pipefail/u);
+    assert.match(step.run, /kernel\.apparmor_restrict_unprivileged_userns=0/u);
+    assert.match(step.run, /\/usr\/bin\/unshare -Ur \/usr\/bin\/true/u,
+      `${jobName} proves the capability with the probe the tests use`);
+    assert.equal(step['continue-on-error'], undefined,
+      `${jobName} fails loudly when the capability is missing`);
+    const firstTest = job.steps.findIndex((candidate) =>
+      typeof candidate.run === 'string' && TEST_RUNNING_STEP.test(candidate.run));
+    assert.ok(firstTest > at,
+      `${jobName} provides the capability before its first test-running step`);
+  }
+
   function assertCanaryRunsOnlyByHand(canary) {
     // The owner's rule (2026-09-18): the corpus never runs on a hosted runner
     // while a local alternative exists, releases included. The publisher
@@ -351,6 +374,7 @@ describe('project hardening contracts', () => {
       'the whole-system proof must not run on a timer');
 
     assertRepositoryHealthLane(ci);
+    assertUserNamespaceStepFirst(ci.jobs.gate, 'ci gate');
 
     // The full-corpus canary: the whole behavioural corpus on main AFTER the
     // push, since the pre-push gate proves the change rather than the corpus
@@ -360,6 +384,7 @@ describe('project hardening contracts', () => {
       '.github/workflows/full-corpus-canary.yml', UTF8);
     const canary = parse(canaryText);
     assertCanaryRunsOnlyByHand(canary);
+    assertUserNamespaceStepFirst(canary.jobs.corpus, 'canary corpus');
     const canaryRuns = canary.jobs.corpus.steps
       .filter((step) => typeof step.run === 'string' &&
         /npm run /u.test(step.run))

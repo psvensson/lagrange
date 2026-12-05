@@ -1,0 +1,32 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "hosted-gate-user-namespace-capability",
+  "status": "fail",
+  "receipts": [
+    {
+      "id": "hosted-red-reproduced-from-run-log",
+      "passed": true,
+      "detail": "gh run view 47514656668 (head 419c03a47198a81afbfdadccb8a25640134ecab9, hosted image ubuntu-24.04): gate / Ordinary proof failed; test/scripts/nightly-controller-install.test.js not ok 5 and 6 with 'unshare: write failed /proc/self/uid_map: Operation not permitted', both in the run and in the standalone retry (17 tests, 2 failed each); test-files total=73 pass=72 fail=1."
+    },
+    {
+      "id": "hosted-gate-provides-user-namespaces-before-the-proof",
+      "passed": true,
+      "detail": "Structural receipt (the hosted proof is first-main-run-green). ci.yml gate step 5 and full-corpus-canary.yml corpus step 4, 'Provide and prove unprivileged user namespaces', byte-identical: sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 when the key exists, then /usr/bin/unshare -Ur /usr/bin/true under set -euo pipefail, no continue-on-error, before the first test-running step of each job. Pinned by assertUserNamespaceStepFirst in test/release/project-hardening-contracts.test.js for both jobs (12 of 12); the verifier's scratch mutants are red: step removed (each job), probe replaced by true, step moved after the first test step (each job), continue-on-error added, sysctl line removed. A bash simulation shows the step exits 1 when sudo -n is refused, when the key is absent and the probe fails, and when the sysctl succeeds but the probe fails. Known contract gaps, recorded as a follow-up: '|| true' on either line and 'if: false' on the step stay green."
+    },
+    {
+      "id": "no-test-skipped-or-weakened",
+      "passed": true,
+      "detail": "git diff against 419c03a47: only .github/workflows/ci.yml (+15), .github/workflows/full-corpus-canary.yml (+15), the added contract assertion (+25, -0) and the epic's quest list line; test/scripts/nightly-controller-install.test.js, the installer and scripts/ are untouched; no assertion removed or changed. No other hosted job runs the file (the verifier re-derived the job table)."
+    },
+    {
+      "id": "first-main-run-green",
+      "passed": false,
+      "detail": "Not yet measured: needs the hosted ci run on the published commit (step 'Provide and prove unprivileged user namespaces' success and ok test/scripts/nightly-controller-install.test.js). Unverified until then: that the sysctl is honoured on the current hosted image. Fallback if the step fails: an AppArmor profile with a userns rule for /usr/bin/unshare, as a new attempt."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verifier (subagent a9b8cce0573c0a046), report c5-hosted-userns-fix-verification-1.md: APPROVE, no blocking findings."
+    }
+  ]
+}

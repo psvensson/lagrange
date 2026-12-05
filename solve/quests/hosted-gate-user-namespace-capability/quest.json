@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "hosted-gate-user-namespace-capability",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The hosted gate job provides unprivileged user namespaces before it runs the proof, so the installer evidence tests that enter a user namespace (test/scripts/nightly-controller-install.test.js) execute and pass on GitHub-hosted runners exactly as they do in the local publication gate, with no test skipped, weakened or made conditional on the host.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/hosted-gate-user-namespace-capability/evidence/receipt.json",
+      "requiredReceipts": [
+        "hosted-red-reproduced-from-run-log",
+        "hosted-gate-provides-user-namespaces-before-the-proof",
+        "no-test-skipped-or-weakened",
+        "first-main-run-green",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "Hosted ci run 47514656668 for main 419c03a47198a81afbfdadccb8a25640134ecab9 (2026-12-05) failed in the gate job, step Ordinary proof: test/scripts/nightly-controller-install.test.js tests 5 and 6 failed with \"unshare: write failed /proc/self/uid_map: Operation not permitted\", twice (the retry too); 72 of 73 selected files passed. The same file passed in the local publication gate for the same commit. The tests run the code under test through /usr/bin/unshare -Ur. The repair is grounded in that run log and in the documented behaviour of the hosted runner image (ubuntu-24.04 restricts unprivileged user namespaces through AppArmor); it cannot be executed locally, so its proof is the first hosted run."
+    },
+    {
+      "id": "no-weakened-requirement",
+      "statement": "No test is skipped, deleted, made conditional on the environment or rewritten to avoid the namespace; no assertion changes; the installer and its checks are untouched. The capability is provided by one named step of the gate job that fails the job loudly if it cannot provide it, placed before the first step that runs tests. Every hosted workflow job that runs this test file gets the same step, through one definition where the workflow structure allows it and by an identical step otherwise; jobs that never run it are not changed."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Only .github/workflows (the gate job and any other hosted job that runs the file), the contract or budget tests that pin the workflow shape, and the doc that lists hosted prerequisites if one exists. The separate advisory-analysis split candidate is not part of this Quest. Main is red until this lands: the publication uses the fixes-red route of the publisher, naming the failing run."
+    }
+  ],
+  "sealedAt": "419c03a47198a81afbfdadccb8a25640134ecab9"
+}
