@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 243,
+    "distributed-harness": 245,
     "examples-e2e": 9,
     "pgwire-compat": 28,
     "placement-rebalance": 316,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2948,
-  "digest": "fnv1a32-a17a43c8",
+  "censusSize": 2950,
+  "digest": "fnv1a32-de013621",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-94715023",
+  "observationDigest": "fnv1a32-5ab7fd13",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -996,6 +996,7 @@
     "test/distributed/harness/__tests__/failure-bundle-playback-load-metrics-fallback.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/failure-bundle-sql-query-engine-availability.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/failure-bundle.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/formation-placement-window-sampler.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/fresh-formation-routability-predicate.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/full-node-log-capture.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/gate-engine.test.js": "distributed-harness",
@@ -1063,6 +1064,7 @@
     "test/distributed/harness/__tests__/real-product-cluster-deployer-recovery.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-security-census.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-topology.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/real-product-deployer-placement-window.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-lagrange-operation-deadlines.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/real-product-readiness-wall-clock-contract.test.js": "distributed-harness",
@@ -10952,6 +10954,14 @@
       ]
     },
     "test/distributed/harness/__tests__/real-product-cluster-deployer-topology.test.js": {
+      "files": [
+        "Dockerfile",
+        "src/admin/static/playback-viewer.html",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json"
+      ]
+    },
+    "test/distributed/harness/__tests__/real-product-deployer-placement-window.test.js": {
       "files": [
         "Dockerfile",
         "src/admin/static/playback-viewer.html",

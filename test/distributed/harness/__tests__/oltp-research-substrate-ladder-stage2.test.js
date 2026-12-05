@@ -817,6 +817,25 @@ describe('stage 3c: the declared formation wait, the round trip at deployment, t
     assert.ok(arrayIndexOf(order, 'logs') >= 0, 'the logs of a run that formed are collected too');
   });
 
+  it('keeps the placement window samples of the formation, and only when the deployer took them', async () => {
+    const window = {schema: 'formation-placement-window/v1', intervalMs: 2000, taken: 1, dropped: 0,
+      samples: [{tMs: 2600, nodeId: 'seed', state: 'DECIDED'}]};
+    for (const [stated, expected] of [[window, window], [undefined, undefined]]) {
+      const {manifest, deps, order} = researchCampaign({failDeployment: false});
+      const {deployRun} = deps;
+      deps.deployRun = async (...args) => ({...await deployRun(...args),
+        formationTimes: {containersStartedAt: '2026-11-28T10:00:00.000Z',
+          readyObservedAt: '2026-11-28T10:00:03.000Z'},
+        ...(stated ? {formationPlacementWindow: stated} : {})});
+      await runComparativeCampaign({manifest, deps, header: {executionTarget: 'lab',
+        physicalHosts: [], harness: {gitCommit: 'f'.repeat(40)}}}).catch(() => null);
+      const {formation} = arrayFind(order, (entry) => entry?.recordType === 'run');
+      assert.deepEqual(formation.placementWindow, expected);
+      assert.equal(Object.hasOwn(formation, 'placementWindow'), expected !== undefined,
+        'another arm gets no block, not a null one');
+    }
+  });
+
   it('runs the matrix beside the formation one probe at a time per source, sources at once', async () => {
     const active = new Map();
     let peak = 0;

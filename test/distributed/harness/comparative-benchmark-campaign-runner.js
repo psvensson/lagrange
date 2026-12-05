@@ -824,7 +824,9 @@ function formationFacts(deployment) {
   const stages = extractFormationStages(deployment?.readiness?.evidence);
   return {containersStartedAt: times.containersStartedAt ?? null,
     firstPollAt: times.firstPollAt ?? null, readyObservedAt: times.readyObservedAt ?? null,
-    pollIntervalMs: times.pollIntervalMs ?? null, stages};
+    pollIntervalMs: times.pollIntervalMs ?? null, stages,
+    ...(deployment?.formationPlacementWindow ?
+      {placementWindow: deployment.formationPlacementWindow} : {})};
 }
 
 // A research run that never reached its window still keeps what the network looked like

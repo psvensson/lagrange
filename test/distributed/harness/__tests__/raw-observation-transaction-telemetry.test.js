@@ -5,6 +5,9 @@ import {
   createTransactionTelemetryAnswerBuilder,
 } from '../../../../src/admin/admin-transaction-telemetry-answer.js';
 import {
+  createPlacementDecisionDiagnostics,
+} from '../../../../src/rebalancer/replica-placement-owner-capacity.js';
+import {
   readRaftDurabilityCensusSnapshot,
   recordRaftApplySlice,
   recordRaftCommitIndexWrite,
@@ -40,6 +43,7 @@ import {
   captureWindowAlignedPostMeasurementDiagnostics,
   captureWindowAlignedPreMeasurementCursor,
   createTransactionTelemetryCollectors,
+  fetchNodeServiceDiagnostics,
   summarizeStrategyTransactionTelemetry,
   summarizeTrialTransactionTelemetry,
 } from '../raw-observation-transaction-telemetry.js';
@@ -909,4 +913,99 @@ test('metadata-purposes-retired-statement-outcome: retired statementOutcome purp
   );
   assert.equal(strategy.metadataSubmissionsPerCommittedTx.mean, 7);
   assert.equal(strategy.metadataPersistMsPerCommittedTx.meanTotalMs, 7);
+});
+
+// The placement window of the services answer, built by the product's own diagnostics builder
+// (src/rebalancer/replica-placement-owner-capacity.js) and carried as the admin route carries it.
+function buildProductPlacementDecision() {
+  const diagnostics = createPlacementDecisionDiagnostics({sequence: 7, tenureTerm: 3}, 123456);
+  const window = (limit, previousLimit, action, reason) => ({limit, previousLimit, action, reason,
+    hardAdmissionAllowed: true, observationState: 'fresh'});
+  const sample = {eventLoopDelayMs: 41.5, eventLoopUtilizationPercent: 93.25, sampleId: 5,
+    mainThreadCpuPercent: 99, bootIncarnation: 'boot-1'};
+  diagnostics.recordWindow('node-1', 'source', sample,
+    {occupancy: 1, waitingDemandCount: 12, nowMs: 123456},
+    window(1, 2, 'DECREASE', 'event_loop_delay'));
+  diagnostics.recordWindow('node-1', 'target', null,
+    {occupancy: 0, waitingDemandCount: 0, nowMs: 123456}, window(3, 3, 'HOLD', 'idle'));
+  diagnostics.recordAdmissionLimits({sourceBudgetOf: () => 1, targetBudgetOf: () => 3});
+  // Non-default values for the four scalar fields, so a read under a wrong name cannot pass.
+  Object.assign(diagnostics.snapshot, {stopReason: 'CAPACITY_WAIT', orderedCount: 18,
+    admissionExamined: 6});
+  for (const partitionId of ['p-1', 'p-2']) {
+    diagnostics.recordActiveCopy({partitionId, operationId: `op-${partitionId}`,
+      copySourceNodeId: 'node-1', targetNodeId: 'node-2', step: 'COPYING'});
+  }
+  return JSON.parse(JSON.stringify({...diagnostics.snapshot,
+    passesByTrigger: {SERVICES_CHANGED: 4, LEADERSHIP_START: 1},
+    serviceWakes: {serviceOnlyPasses: 2, repeatOnlyPasses: 0}}));
+}
+
+function servicesAnswer(diagnostics) {
+  return {status: 200, json: {diagnostics}};
+}
+
+const PLACEMENT_FETCH_OPTIONS = {port: 8081, timeoutMs: 1000};
+
+test('placement-window: a real-shaped services answer keeps the window fields', async () => {
+  const answer = servicesAnswer({
+    ...buildHealthyResourceResponse().json.diagnostics,
+    lastPlacementDecision: buildProductPlacementDecision(),
+  });
+  const result = await fetchNodeServiceDiagnostics(NODE_1_ADDRESS, 'node-1',
+    {...PLACEMENT_FETCH_OPTIONS, fetchHttpJson: async () => answer});
+  const {placementWindow} = result;
+  assert.equal(placementWindow.state, 'DECIDED');
+  assert.equal(placementWindow.passSequence, 7);
+  assert.equal(placementWindow.evaluatedAtMs, 123456);
+  assert.equal(placementWindow.stopReason, 'CAPACITY_WAIT');
+  assert.equal(placementWindow.orderedCount, 18);
+  assert.equal(placementWindow.admissionExamined, 6);
+  assert.equal(placementWindow.activeCopyCount, 2);
+  assert.deepEqual(placementWindow.passesByTrigger, {SERVICES_CHANGED: 4, LEADERSHIP_START: 1});
+  assert.deepEqual(placementWindow.serviceWakes, {serviceOnlyPasses: 2, repeatOnlyPasses: 0});
+  assert.deepEqual(placementWindow.windows['node-1'].source, {
+    limit: 1, previousLimit: 2, admissionLimit: 1, action: 'DECREASE', reason: 'event_loop_delay',
+    observationState: 'fresh', hardAdmissionAllowed: true, occupancy: 1, waitingDemandCount: 12,
+    eventLoopDelayMs: 41.5, eventLoopUtilizationPercent: 93.25,
+  });
+  assert.equal(placementWindow.windowNodeCount, 1);
+  assert.deepEqual(placementWindow.windows['node-1'].target, {limit: 3, previousLimit: 3,
+    admissionLimit: 3, action: 'HOLD', reason: 'idle'});
+  assert.equal(result.resourceDiagnostics.status, 'measured',
+    'the resource classification of the same answer is unchanged');
+});
+
+test('placement-window: an answer without a decision is the typed state, not zeros', async () => {
+  for (const diagnostics of [
+    {...buildHealthyResourceResponse().json.diagnostics, lastPlacementDecision: null},
+    buildHealthyResourceResponse().json.diagnostics,
+  ]) {
+    const {placementWindow} = await fetchNodeServiceDiagnostics(NODE_2_ADDRESS, 'node-2',
+      {...PLACEMENT_FETCH_OPTIONS, fetchHttpJson: async () => servicesAnswer(diagnostics)});
+    assert.deepEqual(placementWindow, {state: 'NO_DECISION'});
+  }
+});
+
+test('placement-window: refused, missing, timed-out, malformed and thrown requests are typed', async () => {
+  const cases = [
+    [{status: 503, json: {reason: 'overloaded'}}, {state: 'HTTP_REFUSED', httpStatus: 503,
+      reason: 'overloaded'}],
+    [{status: 404, json: null}, {state: 'UNAVAILABLE', httpStatus: 404}],
+    [{status: null, timedOut: true}, {state: 'TIMED_OUT'}],
+    [{status: 200, json: null}, {state: 'MALFORMED', httpStatus: 200}],
+    [{status: 200, json: {diagnostics: null}}, {state: 'MALFORMED', httpStatus: 200}],
+  ];
+  for (const [response, expected] of cases) {
+    const {placementWindow} = await fetchNodeServiceDiagnostics(NODE_1_ADDRESS, 'node-1',
+      {...PLACEMENT_FETCH_OPTIONS, fetchHttpJson: async () => response});
+    assert.equal(placementWindow.state, expected.state);
+    for (const [key, value] of Object.entries(expected)) assert.equal(placementWindow[key], value);
+    assert.equal(Object.hasOwn(placementWindow, 'windows'), false, 'a failed sample has no window');
+  }
+  const thrown = await fetchNodeServiceDiagnostics(NODE_1_ADDRESS, 'node-1', {
+    ...PLACEMENT_FETCH_OPTIONS, fetchHttpJson: async () => {
+      throw new Error('ECONNRESET');
+    }});
+  assert.deepEqual(thrown.placementWindow, {state: 'UNREACHABLE', error: 'ECONNRESET'});
 });

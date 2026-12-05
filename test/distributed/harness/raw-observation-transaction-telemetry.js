@@ -12,6 +12,7 @@ import {
   TRANSACTION_METADATA_PERSIST_PURPOSE,
 } from '../../../src/diagnostics/transaction-telemetry-collection.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
+import {buildPlacementWindowObservation} from './raw-observation-placement-window.js';
 import {
   AGGREGATION_METHOD_MEDIAN,
   COMMITTED_SERVER_OUTCOME,
@@ -251,6 +252,17 @@ function emptyPreWindowCursorFields() {
     lastWithoutSampleSequence: 0, answerBuildMs: 0, answer: null};
 }
 
+// The placement window rides in the same answer: a decision, no decision (typed), or the typed
+// failure of the request; a missing decision is never a window of zeros.
+function classifyPlacementWindowResponse(base, res) {
+  const diagnostics = extractResponseBody(res)?.diagnostics;
+  const answered = res?.status === HTTP_OK && diagnostics !== null &&
+    typeof diagnostics === 'object' && !arrayIsArray(diagnostics);
+  return answered ?
+    buildPlacementWindowObservation(diagnostics) :
+    classifyFailedFetchResponse(base, res);
+}
+
 function classifyServiceDiagnosticsResponse(base, res) {
   const latest = extractResponseBody(res)?.diagnostics?.resources?.latest;
   const httpStatusOk = res?.status === HTTP_OK;
@@ -262,7 +274,8 @@ function classifyServiceDiagnosticsResponse(base, res) {
   const raftDurabilitySnapshot = extractNodeRaftDurabilitySnapshot(
     latest, classified, {httpStatusOk},
   );
-  return {resourceDiagnostics, raftDurabilitySnapshot};
+  return {resourceDiagnostics, raftDurabilitySnapshot,
+    placementWindow: classifyPlacementWindowResponse(base, res)};
 }
 
 async function fetchNodeServiceDiagnostics(address, nodeId, {
@@ -281,6 +294,10 @@ async function fetchNodeServiceDiagnostics(address, nodeId, {
         error: String(error?.message || error),
       },
       raftDurabilitySnapshot: buildUnreachableRaftDurabilitySnapshot(error),
+      placementWindow: {
+        state: TRANSACTION_TELEMETRY_NODE_STATE.UNREACHABLE,
+        error: String(error?.message || error),
+      },
     };
   }
 }
@@ -1396,6 +1413,7 @@ export {
   captureWindowAlignedPreMeasurementCursor,
   createTransactionTelemetryCollectors,
   deriveExecutionLatencyByKind,
+  fetchNodeServiceDiagnostics,
   joinClientRequestsToServerTelemetry,
   summarizeClientStatementsAndRetries,
   summarizeStrategyTransactionTelemetry,

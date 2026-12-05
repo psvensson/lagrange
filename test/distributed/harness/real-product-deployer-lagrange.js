@@ -49,6 +49,9 @@ import {
   stringTrim,
   toStringValue as stringOf,
 } from './real-product-captured-intrinsics.js';
+import {
+  createFormationPlacementWindowSampler,
+} from './formation-placement-window-sampler.js';
 import {removeCampaignContainers} from './real-product-campaign-cleanup.js';
 import {
   DECLARED_HOST_IDENTITY,
@@ -105,6 +108,7 @@ import {
   dockerRunDetached,
   dockerRunOnceCommand,
   execWithStatus,
+  httpFromHost,
   settleConcurrentBatch,
 } from './real-product-remote-shell.js';
 import {
@@ -496,6 +500,7 @@ async function deployLagrangeCluster({hosts, clientIp, sshRun, opts = {}, campai
         } catch (error) {
           throw wrapFormationFailure(ctx, 'lagrange-formation', error);
         } finally {
+          formed.placementWindowSampler?.stop();
           await formationTracker.settleInFlight();
         }
       },
@@ -534,10 +539,12 @@ async function deployLagrangeCluster({hosts, clientIp, sshRun, opts = {}, campai
           },
           failure,
         });
-        return {...described, formationTimes: {...formed.times}};
+        return {...described, formationTimes: {...formed.times},
+          ...endFormationPlacementWindow(formed)};
       },
     );
   } catch (error) {
+    attachPlacementWindowOnError(error, formed);
     await attachFormationCleanupAndRolesOnError({
       error,
       formationTracker,
@@ -738,6 +745,37 @@ function resolveExpectedLagrangeSrcFingerprint(opts) {
   return candidate;
 }
 
+// The product's placement window, sampled beside the readiness wait through the raw ssh runner
+// (the formation's in-flight settlement never waits for a sample). Never awaited by the wait.
+function startFormationPlacementWindow({ctx, rawSshRun, roles, formed}) {
+  const fetchHttpJson = ({url, signal, timeoutMs}) => httpFromHost({sshRun: rawSshRun,
+    opts: ctx.opts, from: ctx.clientIp, url, signal, timeoutMs});
+  formed.placementWindowSampler = createFormationPlacementWindowSampler({
+    rolesOf: () => arrayFilter(roles, (role) => role.role === NODE_ROLE),
+    fetchHttpJson, now: ctx.now, pollIntervalMs: ctx.budget.intervalMs,
+    windowStartedAtMs: Date.parse(formed.times.containersStartedAt),
+  });
+  formed.placementWindowSampler.start();
+}
+
+// Stops the sampler (idempotent) and states what it kept; nothing when it never started.
+function endFormationPlacementWindow(formed) {
+  const sampler = formed.placementWindowSampler;
+  if (!sampler) return {};
+  sampler.stop();
+  return {formationPlacementWindow: sampler.record()};
+}
+
+// An error leaves carrying what the sampler kept, also when the exhausted description threw
+// (`deploymentUnobservable`) or the failure was not a readiness exhaustion; a described deployment
+// already states it.
+function attachPlacementWindowOnError(error, formed) {
+  const sampler = formed.placementWindowSampler;
+  if (!sampler || !error || typeof error !== 'object') return;
+  if (error.deployment?.formationPlacementWindow) return;
+  error.formationPlacementWindow = sampler.record();
+}
+
 async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, roles, nodeReadiness,
   formed, campaignId, onNodesStarted}) {
   const {sshRun, opts} = ctx;
@@ -755,6 +793,7 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
   const stampedAt = () => dateToISOString(new DateConstructor(ctx.now()));
   formed.times.containersStartedAt = stampedAt();
   formed.times.pollIntervalMs = ctx.budget.intervalMs;
+  startFormationPlacementWindow({ctx, rawSshRun, roles, formed});
   await onNodesStarted({roles: [...roles]});
   formed.times.firstPollAt = stampedAt();
   const seedAddress = roles[0].address;
@@ -822,6 +861,7 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
   const endpoint = {protocol: 'postgresql', serviceId: PG_WIRE_SERVICE_ID,
     host: listener.host, port: listener.port, containerId: binding.containerId,
     binding};
+  const placementWindowRecord = endFormationPlacementWindow(formed);
   const observedAt = dateToISOString(new DateConstructor(ctx.now()));
   const placement = placementOf(await readPartitions(ctx, seedAddress), roles, observedAt);
   const postTracker = createTrackedSshRun(rawSshRun, null);
@@ -881,6 +921,7 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
     // The clock facts of the formation: from the containers started (the caller's hook ran
     // then and never delays the readiness polls) to the readiness owner's verdict.
     formationTimes: {...formed.times, readyObservedAt: observedAt},
+    ...placementWindowRecord,
     operations: {
       // After the canonical load: every partition of every canonical table
       // routable and replicated, or a typed readiness exhaustion.

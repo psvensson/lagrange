@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2565,
+    "unit": 2567,
     "integration": 139,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2948,
-  "digest": "fnv1a32-66057443",
+  "censusSize": 2950,
+  "digest": "fnv1a32-19160142",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -977,6 +977,7 @@
     "test/distributed/harness/__tests__/failure-bundle-playback-load-metrics-fallback.test.js": "unit",
     "test/distributed/harness/__tests__/failure-bundle-sql-query-engine-availability.test.js": "unit",
     "test/distributed/harness/__tests__/failure-bundle.test.js": "unit",
+    "test/distributed/harness/__tests__/formation-placement-window-sampler.test.js": "unit",
     "test/distributed/harness/__tests__/fresh-formation-routability-predicate.test.js": "unit",
     "test/distributed/harness/__tests__/full-node-log-capture.test.js": "unit",
     "test/distributed/harness/__tests__/gate-engine.test.js": "unit",
@@ -1044,6 +1045,7 @@
     "test/distributed/harness/__tests__/real-product-cluster-deployer-recovery.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-security-census.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-cluster-deployer-topology.test.js": "unit",
+    "test/distributed/harness/__tests__/real-product-deployer-placement-window.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-lagrange-operation-deadlines.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-readiness-wall-clock-contract.test.js": "unit",
