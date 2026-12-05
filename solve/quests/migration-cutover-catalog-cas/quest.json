@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-cutover-catalog-cas",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A migration cutover writes tables.schema_definition only as its change applied to the exact catalog bytes it compares (UPDATE ... WHERE table_id = ? AND schema_definition = <read bytes>, certified count one), treats a catalog that already holds the change as applied, and never writes the admission-time target; so no cutover removes a column it did not read.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-cutover-catalog-cas/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-first-stale-catalog-source",
+        "already-applied-idempotent-cutover-rerun-after-crash",
+        "mutant-unconditional-cutover-red",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/migration/migration-coordinator.js (UPDATE_TABLE_SCHEMA_BY_ID), migration-coordinator-stage-methods.js (cutover), migration-constants.js, the cutover tests (core Property 12 and the test that statements are sent for the transaction BEGIN opened are superseded with the recorded reason). The written bytes derive only from the compared bytes (the managed-workflow-record-store.js contract); a miss re-reads within the existing bounded cutover retry; no unconditional catalog write remains. Blocked on owner question 2: may the cutover drop its BEGIN/COMMIT session for one autocommit read-modify-write CAS followed by idempotent partition-row updates (supersedes two tested properties)? If no, the CAS must be decided on the COMMIT committed results, because a session statement count is provisional, and that needs a measurement on the real participant first (UNVERIFIED). Needs the certification owner that migration-admission-lane-claim introduces; the stage file methods are disjoint from the advance-CAS quest."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md sections 3.2, 5 and 6 (open question 2); a5-stale-p0-witnesses.md. Evidence state at registration: PROPOSED design with MEASURED prototype (stale catalog source red); blocked on owner question 2. Prototype measured in a7 section 4; the quest text lists the stale-catalog red receipt as red at the sealed head and green after."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating",
+    "recovery-replay"
+  ]
+}

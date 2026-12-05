@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "committed-statement-outcome-retention-bound",
+  "epic": "core-architecture-convergence",
+  "statement": "The committed-statement outcome rows are retired by one named owner on a bound tied to the rs-raft log or snapshot, and a migration step outcome is kept at least until its migration is terminal (or the migration stage CAS refuses the stale advancer first), so a late duplicate never re-executes.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/committed-statement-outcome-retention-bound/evidence/receipt.json",
+      "requiredReceipts": [
+        "retention-bound-owner-and-rule-recorded",
+        "migration-step-outcome-kept-until-terminal-witness",
+        "late-duplicate-after-bound-does-not-execute-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Design first; no retirement without a retention rule that names the migration dependency. Owner: partition-committed-statement-outcome-constants.js and the snapshot/log compaction owner (checked: no existing quest names it; raft-snapshot-retention-compaction covers checkpoint generation retention, not outcome rows). Related unbounded-growth items (CDC obligation ledger retirement) are separate records."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md F4; src/partition/partition-committed-statement-outcome-constants.js (the contract comment: compacted with the rs-raft log by the snapshot/log-bound quest). Evidence state at registration: TRACED (a7 F4; no statement deletes from _partition_statement_outcomes). F4: a late duplicate never re-executes at HEAD because no row is deleted; the dependency exists only when a bound is added."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay"
+  ]
+}

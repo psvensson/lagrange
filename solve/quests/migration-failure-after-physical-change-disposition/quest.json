@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-failure-after-physical-change-disposition",
+  "epic": "core-architecture-convergence",
+  "statement": "The owner has decided whether a migration whose step failed after any partition was physically altered stays non-terminal and is resumed by recovery (FAILED kept for a deterministic refusal before any physical change), or every FAILED first runs the existing rollbackMigration compensation, and the decision is recorded with the follow-up quest named.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-failure-after-physical-change-disposition/evidence/receipt.json",
+      "requiredReceipts": [
+        "owner-decision-recorded",
+        "follow-up-quest-named-or-compensation-quest-registered",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Decision quest. Yes: a follow-up quest migration-failure-without-physical-residue (not registered here until the owner decides). No: every FAILED must first run the existing rollbackMigration compensation. Today neither happens. Depends on the exactly-once entry-id steps of the sealed advance-CAS quest (a repeat settles to the first outcome instead of failing)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md section 6 open question 3. Evidence state at registration: MEASURED by the design (a transient unavailability longer than about 700 ms leaves the column physical, missing from the catalog, and the table wedged for that column). a7 section 6; the stage CAS alone, without the entry id, is not sufficient (F5, MEASURED as test 10)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

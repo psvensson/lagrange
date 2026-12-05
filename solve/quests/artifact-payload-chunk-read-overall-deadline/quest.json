@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "artifact-payload-chunk-read-overall-deadline",
+  "epic": "core-architecture-convergence",
+  "statement": "The sequential owner-fact chunk reads of an artifact seal and fetch are bounded by one overall deadline (or the known cost is recorded with its measured figure and the owner has accepted it), so a seal or fetch at the 256 MiB maximum cannot hold for about 160 s of read deadlines.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/artifact-payload-chunk-read-overall-deadline/evidence/receipt.json",
+      "requiredReceipts": [
+        "owner-bound-decision-recorded",
+        "overall-deadline-or-measured-cost-witness",
+        "typed-unavailable-on-deadline-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/service/artifact-payload-store.js (the chunk read loop of the owner-fact reader); reuse the existing bounded-wait convention, no second timer. Owner decision on the acceptable bound (record as a known cost, or bound the whole read). Coupled with owner-fact-read-result-byte-budget (the batch size of 8 may change with the result byte budget)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-verification-1.md finding 7 and condition C5. Evidence state at registration: INFERRED from source (a4 verification 1 finding 7 and C5; not run). Verifier: chunk reads cost ceil(N/8) sequential reads; 32 per seal and per fetch at 256 chunks."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "retry-loops"
+  ]
+}

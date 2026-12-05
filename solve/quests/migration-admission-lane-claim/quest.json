@@ -1,0 +1,40 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-admission-lane-claim",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "At most one non-terminal schema migration exists per table, decided only by the admission committed INSERT OR IGNORE of a UNIQUE nullable schema_migrations.active_lane_key equal to the table id, certified by an applied row count of one; every terminal transition clears the lane in the same statement; a refused ALTER answers the named code MIGRATION_ACTIVE_CONFLICT naming the table; and both read-then-insert pre-checks are deleted.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-admission-lane-claim/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-first-a5-witness-adapted-stale-and-race-variants",
+        "mutants-killed-lane-null-and-lane-equals-migration-id",
+        "controls-green-caught-up-refusal-leader-answers-refusal-single-alter-completes",
+        "client-sees-named-code-migration-active-conflict",
+        "no-pre-read-in-src",
+        "core-harness-double-answers-engine-shape",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/bootstrap/system-table-workflow-schema-definitions.js (one nullable column and one unique index on schema_migrations), src/migration/{migration-coordinator,migration-coordinator-lifecycle-methods,migration-pipeline,migration-constants}.js, the certification owner module (isCertifiedSingleRowUpdate moved to one shared owner, not a migration-local copy), the migration tests and the core harness double test/migration/migration-coordinator-core-harness.js. The lane follows replica_operations.message_group_membership_lane_key (nullable UNIQUE, cleared at settlement). The claim certified count is the only admission decision: no pre-read, no fallback to the read when the count is absent (an absent count is unconfirmed and resolved only by reading the lane holder, which can admit only the own row). No lease, lock table, timer or new system table. Blocked on owner question 1 of the design: whether schema_migrations may gain the column with NO in-place DDL upgrade of existing clusters (migrations drained before an upgrade; no runtime system-table column-upgrade consumer was found at HEAD). If no: the claim must use a deterministic migration id chained to its failed predecessor (no schema change, more code). Lands first among the migration quests that edit UPDATE_MIGRATION_BY_ID; the sealed advance-CAS quest rebases or the owner merges them."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md sections 3.1, 5 and 6 (open question 1); a5-stale-p0-witnesses.md. Evidence state at registration: PROPOSED design with MEASURED prototype runs (a7 section 4); blocked on owner question 1. The design prototype has the lane and the stage CAS in one statement (a7 section 5 files-and-conflicts). The a5 report REFUTES the same-column migration wedge by an executed witness, so the red-first receipt is the stale and race variants."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating",
+    "harness-fidelity"
+  ]
+}

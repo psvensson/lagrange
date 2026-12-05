@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-during-split-or-merge-column-inheritance-investigation",
+  "epic": "core-architecture-convergence",
+  "statement": "It is established by an executed witness what a split child or merged partition created during a non-terminal migration holds (the column, the dual write, the backfill), with the result recorded and a repair quest or a no-defect disposition.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-during-split-or-merge-column-inheritance-investigation/evidence/receipt.json",
+      "requiredReceipts": [
+        "executed-witness-split-child-during-migration",
+        "executed-witness-merge-during-migration",
+        "repair-quest-or-no-defect-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation, no source edit; reuse the split and migration test fixtures; cluster steps on odd node counts (3 or 5) on a lab host. Not part of migration-partition-set-from-committed-partitions (named follow-up there unless the owner rules it in)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md F8 (last bullet) and quest proposal conflicts. Evidence state at registration: UNVERIFIED (a7 F8: migration code has no split or merge interaction). The design names it a named follow-up for the partition-set quest."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

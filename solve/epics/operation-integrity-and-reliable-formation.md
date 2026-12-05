@@ -128,6 +128,8 @@ quests:
   - reservation-owner-fact-real-raft-visible-and-expiry-arms-witness
   - gateway-doubles-without-read-witness-census
   - reservation-release-paths-absence-decision-audit
+  - reservation-release-owner-fact-floor-from-ledger-position
+  - authority-contract-owner-fact-text-corrections
 authorizes:
   - src
   - test

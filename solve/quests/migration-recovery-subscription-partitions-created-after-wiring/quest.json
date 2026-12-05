@@ -1,0 +1,34 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-recovery-subscription-partitions-created-after-wiring",
+  "epic": "core-architecture-convergence",
+  "statement": "It is established by an executed witness whether a partition service created after the recovery trigger wiring is subscribed, and the result is recorded with a repair quest or a no-defect disposition.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-recovery-subscription-partitions-created-after-wiring/evidence/receipt.json",
+      "requiredReceipts": [
+        "executed-witness-late-created-partition-subscription",
+        "repair-quest-or-no-defect-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation first, no source edit: use the a7-advance-trigger shape (production wireMigrationRecoveryOnLeaderElection with partition services created after wiring). If the subscription is not refreshed, a repair quest is registered through the owner, not guessed here. Relates to migration-advances-without-external-event (which removes the dependence on the trigger for the admitting node)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md F7. Evidence state at registration: UNVERIFIED (a7 F7: the map is iterated once; whether it is refreshed is not known). F7: recovery is serialised within one node and not across nodes; triggers are NODE_RESTART once at wiring and LEADER_ELECTED coalesced per node with a 1 s cooldown."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

@@ -30,6 +30,7 @@ quests:
   - setup-failure-display-run-id-token-and-mutant-kills
   - for-update-diagnostic-dry-run-wiring-witness
   - for-update-diagnostic-55p03-value-witness
+  - scenario-b-provisioning-retry-typed-unavailable-outcome
 authorizes:
   - Dockerfile
   - README.md

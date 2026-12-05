@@ -32,6 +32,15 @@ quests:
   - legacy-fallback-closure-check-exit-state
   - publish-retry-wait-bound-spent-reporting
   - examples-publish-drivers-run
+  - migration-admission-lane-claim
+  - migration-cutover-catalog-cas
+  - migration-advances-without-external-event
+  - migration-partition-set-from-committed-partitions
+  - migration-failure-after-physical-change-disposition
+  - migration-recovery-subscription-partitions-created-after-wiring
+  - migration-during-split-or-merge-column-inheritance-investigation
+  - committed-statement-outcome-retention-bound
+  - artifact-payload-chunk-read-overall-deadline
 authorizes:
   - architecture
   - docs

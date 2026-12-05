@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-provisioning-retry-typed-unavailable-outcome",
+  "class": "fix",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "The Scenario B artifact publish retries the typed unavailable outcome through the one default publish retry policy (or its injected retry classifies the typed outcome by the same rule), with a witness that a typed unavailable outcome is retried within the bound.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-provisioning-retry-typed-unavailable-outcome/evidence/receipt.json",
+      "requiredReceipts": [
+        "scenario-b-driver-retries-typed-unavailable-witness",
+        "one-classifier-not-a-second-copy",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/distributed/harness scenario-b-service-deployment.js and the retry it injects; reuse src/service/artifact-payload-publish-retry.js (one policy, not a text-matching copy). Scenario B files are shared with other harness quests."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-verification-1.md finding 6 and C6; a4-absence-read-stage2-implementation.md. Evidence state at registration: MEASURED by reading (a4 verification 1 C6; the classifier does not match the typed message). The verifier names the injected retry as the C6 follow-up (named follow-up or route to the default retry)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "retry-loops",
+    "harness-fidelity"
+  ]
+}

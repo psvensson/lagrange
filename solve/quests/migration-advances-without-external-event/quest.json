@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-advances-without-external-event",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "An ALTER TABLE that a client was told succeeded advances to a terminal status without any restart or leader election: the admitting node starts the existing advancement of its own migration after a certified claim, and recovery remains the path after a crash.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-advances-without-external-event/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-first-pending-without-event",
+        "completes-without-event",
+        "two-advancers-still-equal-one",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/migration/migration-pipeline.js (or the coordinator initiate path); the admitting node calls the same advanceMigration the recovery trigger calls (one version; no second stage loop, no timer, no poller). Must land AFTER migration-advance-cas-and-exactly-once-steps (sealed, in implementation in worktree accel-a8-migration-advance-20261205), because it makes two advancers the common case. The ALTER answer stays PENDING-with-migration-id unless the owner rules it synchronous (owner decision: asynchronous or waiting ALTER answer; design open question 4 asks whether advancement stays only on recovery triggers, which would record the liveness gap and not fix it). Red-first shape: the a7-advance-trigger scratch test (witness composition plus the production wireMigrationRecoveryOnLeaderElection)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md Follow-up measurements F6, F7 and the quest proposal; section 6 open question 4. Evidence state at registration: MEASURED (a7 follow-up F6: production trigger wired, ALTER answered success, still pending after 3 s). The design wiring facts (F7): recovery is serialised within one node (recoveryInFlight) and NOT across nodes; wiring at entrypoint-runtime-admin-composition.js; the admitting node does not trigger it (migration-pipeline.js)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "owner-interaction"
+  ]
+}

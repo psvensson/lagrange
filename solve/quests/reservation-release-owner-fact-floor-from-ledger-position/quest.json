@@ -1,0 +1,38 @@
+{
+  "schema": "solve-quest/2",
+  "id": "reservation-release-owner-fact-floor-from-ledger-position",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The reservation release decision reads the operation owner fact at a floor derived from the ledger position of the operation commit stored on the reservation, so a stale or isolated leader refuses with BELOW_TERM_FLOOR or BELOW_INDEX_FLOOR instead of confirming absence; or the owner has ruled the step-down window an accepted declared exposure.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/reservation-release-owner-fact-floor-from-ledger-position/evidence/receipt.json",
+      "requiredReceipts": [
+        "isolated-leader-empty-ready-red-witness",
+        "floor-from-reservation-ledger-position-refuses-below-floor",
+        "release-of-live-operation-reservation-not-reachable-in-window",
+        "owner-decision-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner decision first: store the operation ledger position (term, index) on the reservation and pass it as the owner-fact floor (the floor exists for this purpose), or accept the declared step-down exposure. The sealed A6 quest forbids changing readOwnerFact and its request, so this is a separate quest; owners: the reservation creation path (the stored position) and the reservation release read. Base had this exposure plus the fresh-leader window, so A6 strictly narrows it; the same declared exposure applies to every owner-fact consumer by contract (a generalisation to record, not repair here). Wrong-resolution check: a P0 if the owner classes a reservation release as retiring an operation."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a6-reservation-owner-fact-verification-1.md finding 5 and route table row g. Evidence state at registration: INFERRED (a6 verification 1 finding 5; the window is about 2 s at the defaults; not run). A6 verification 1: the owner tests cover a deposed replica that knows (receiver-read-point NOT_LEADER plus a redirect; stale-published-leader 17/17; queued-successor 6/6); the fully isolated leader is a declared exposure."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "owner-interaction"
+  ]
+}

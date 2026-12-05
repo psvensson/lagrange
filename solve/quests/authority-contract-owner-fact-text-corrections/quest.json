@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "authority-contract-owner-fact-text-corrections",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The authority and recovery contract text states the queued-successor acceptance test as green, lists every artifact payload store read that uses the owner fact (reclaim and list-by-state included), and states that the typed unavailable outcome reaches pgwire clients as SQLSTATE XX000 with the JSON detail (ownerCode, reason, retryAfterMs).",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/authority-contract-owner-fact-text-corrections/evidence/receipt.json",
+      "requiredReceipts": [
+        "contract-text-matches-the-code-and-the-green-test",
+        "text-checked-against-the-artifact-repair-candidate",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Docs only: architecture/contracts/authority-and-recovery.md (and the artifact seam text if separate). The artifact repair corrective stage may already edit the C7 part: check the candidate first and seal only what remains. The XX000 statement must follow pgwire-store-unavailable-retryable-sqlstate if that quest changes the SQLSTATE."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a6-reservation-owner-fact-verification-1.md route table row g; a4-absence-read-verification-1.md C7. Evidence state at registration: MEASURED (the text is stale by reading and by the green owner test). A6 row g quotes the stale sentence; A4 verification 1 C7 names the artifact text."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

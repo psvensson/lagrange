@@ -1,0 +1,39 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-partition-set-from-committed-partitions",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The partitions a migration alters, backfills and cuts over are exactly the table committed partitions, read through the committed read owner and never from the system-table cache; the advancer creates any missing migration partition rows idempotently (INSERT OR IGNORE on the existing (migration_id, partition_id) key) before any stage gate; and a cutover is refused unless every committed partition of the table has a migration row at the cutover stage.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-partition-set-from-committed-partitions/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-first-cache-missing-partition",
+        "red-first-claim-without-partition-rows",
+        "partial-rows-completed",
+        "mutant-cache-enumeration-red",
+        "empty-or-partial-set-typed-not-ready",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/migration/migration-coordinator-lifecycle-methods.js (initiate), migration-coordinator-stage-methods.js (gates, cutover precondition), migration-coordinator.js (SQL). One enumeration owner used by admission and every stage; the cache filter and its zero-row read fallback are deleted, not kept as a fast path. No marker row and no admission transaction across schema_migrations and schema_migration_partitions: the primary key already makes the row write idempotent. This record merges the two proposals of the design (same initiate and gate code). Split or merge during a migration is a separate record (migration-during-split-or-merge-column-inheritance-investigation)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a7-migration-admission-design.md F8, section 6 out of scope (R17) and the quest proposals migration-partition-set-from-committed-partitions and migration-partition-rows-crash-gap (the designer recommended merging the two). Evidence state at registration: TRACED (a7 F8 and section 6 out-of-scope R17; INFERRED, not run). Migration code has no split or merge interaction (rg split|merge src/migration: none, per the design)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating",
+    "recovery-replay"
+  ]
+}
