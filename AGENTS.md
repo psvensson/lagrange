@@ -38,7 +38,7 @@ Keep [repair, service and release claims separate](test/guidelines/release-gate.
 Publish the intended commits within the task and destination's existing authority.
 Use `npm run publish` for normal publication or the runbook's
 [documentation-only PR route](docs/development/solver-runbook.md#documentation-only-publication)
-when that proof scope applies. The
+when that proof scope applies; it writes no receipt, so it never closes a Quest. The
 [workflow](docs/steering/workflow-guidelines/solver-quests.md#publication-authority)
 owns that boundary; the [runbook](docs/development/solver-runbook.md) describes
 clean-candidate checks, fast-forward-only publication and GitHub post-merge proof.

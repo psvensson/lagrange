@@ -14,9 +14,8 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {execGit} from '../../scripts/checks/git-invocation.js';
-import {
-  LAND_LOCK_STALE_MS, acquireLandingLock, evidenceRelocate, isLockStale,
-} from '../../scripts/solve/commands.js';
+import {acquireLandingLock, evidenceRelocate} from '../../scripts/solve/commands.js';
+import {LAND_LOCK_STALE_MS, isLockStale} from '../../scripts/solve/landing-lock.js';
 import {
   MEMBER_MISMATCH, RELOCATION, RELOCATION_REFUSAL, bundleBasename, parsePathsList,
   relocationRefusals, sha256Of, sourceBlobs, sourceRefusals, verifyRelocationBundle,
@@ -321,7 +320,7 @@ test('landing lock custody never evicts a verified live holder by wall-clock age
       currentClock += 10;
     },
     inspectPid: liveVerified,
-  }), /could not acquire landing lock/u,
+  }), /could not acquire the landing lock in this worktree/u,
   'contender refuses instead of evicting a verified live holder past LAND_LOCK_STALE_MS');
   const savedLock = fs.readFileSync(held.lockPath, 'utf8');
   fs.writeFileSync(held.lockPath, JSON.stringify({

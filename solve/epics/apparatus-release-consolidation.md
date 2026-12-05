@@ -63,6 +63,8 @@ authorizes:
   - RELEASE.md
   - CHANGELOG.md
   - CLAUDE.md
+  - AGENTS.md
+  - architecture/contracts/quest-lifecycle.md
   - package.json
   - package-lock.json
   - src/raft

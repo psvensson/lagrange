@@ -24,8 +24,9 @@ Use the current Solver records and statuses in handoffs. The generated
 | assignment | The current package's paths and existing authority reference, appended with `note --assignment`; an amendment changes the assignment, not the seal. |
 | verification | Independent reviewer identity, reviewed content and evidence, and `approve` or `reject`. |
 | `open` | Work is unfinished and has no outstanding recorded hold. |
+| `prepared` | `land` measured the sealed `doneWhen` green, passed the guards, committed the scope and recorded the local candidate with its content identity. It is open and not integrated; a later attempt voids it. |
 | `blocked` | A recorded hold names the next owner class (`judgment`, `verification`, or `authorization`); its text identifies the concrete owner and missing input. |
-| `solved` | `land` measured the sealed `doneWhen` green, passed the guards and proof, committed the scope, and recorded the terminal entry. |
+| `solved` | `land` found a publication receipt whose gated range introduced the prepared content, still in place on the remote's `main`, and recorded the terminal entry. Closure is not yet activated: after publication the Quest remains `prepared`, with its publication receipt as the evidence of integration; closure follows in a separate reviewed change. |
 | `exhausted` | A terminal note records why no honest remaining move exists in this unit. |
 | `superseded` | A terminal note records why the sealed premise no longer applies and identifies its replacement where known. |
 

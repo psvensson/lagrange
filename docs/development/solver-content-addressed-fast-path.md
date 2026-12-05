@@ -32,8 +32,8 @@ isolation, or an unimplemented post-commit identity check.
 Keep the repair's exact source and proof inputs identifiable, and isolate its
 work from unrelated concurrent edits. Current `land` stages the change, refreshes
 owned generated inventories, checks the canonical import graph and pre-commit
-guards, and runs the change proof against `HEAD` as the repair delta. Publication
-owns the full branch range. Do not describe this as an automatically detached
+guards, and records the candidate as `prepared`; it runs no test. Publication
+proves the composed branch range once. Do not describe this as an automatically detached
 candidate worktree or use unrelated dirty files as proof inputs.
 
 Before carrying earlier evidence forward, check the current candidate against

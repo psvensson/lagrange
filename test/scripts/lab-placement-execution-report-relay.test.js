@@ -92,7 +92,6 @@ function createRelayFixture(t) {
   delete env.LAGRANGE_PLACEMENT;
   delete env.LAGRANGE_PLACEMENT_FILES;
   delete env.LAGRANGE_PLACEMENT_COMMIT;
-  delete env.LAGRANGE_SOLVER_LANDING;
   env.LAB_LOCK_DIR = labLockDir;
 
   const machine = {

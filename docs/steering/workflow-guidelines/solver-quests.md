@@ -1,6 +1,6 @@
 ---
 audience: agent
-last_reviewed: 2026-12-01
+last_reviewed: 2026-12-05
 ---
 
 # Quest workflow
@@ -25,11 +25,20 @@ work. Rules R15 to R23 and R26 own the invariants. The generated
    (focusing review on candidate integrity, actual evidence and adversarial or
    missing cases rather than blindly rerunning every author test); repair
    findings and renew affected review when the candidate changes.
-6. Land the Quest through `land`, or commit an eligible direct change with its
-   applicable guards and review. Landing rechecks the actual collected bytes.
-7. Publish within existing task and destination authority, satisfying the
-   applicable exact-candidate gates. Use the runbook's documentation-only PR
-   route when that proof scope applies. Landing and publication are separate.
+6. Prepare the Quest through `land`, or commit an eligible direct change with
+   its applicable guards and review. `land` rechecks the actual collected bytes,
+   runs the applicable static checks and records the immutable local candidate
+   as `prepared`; it executes no test suite.
+7. Publish within existing task and destination authority. The exact-candidate
+   publication gate is the one integration proof of the composed candidate;
+   after it passes, `land` records `solved` for each prepared Quest whose
+   content the published range introduced. Closure is not yet activated: after
+   publication the Quest remains `prepared`, with its publication receipt as
+   the evidence of integration; closure follows in a separate reviewed change.
+   Use the runbook's documentation-only
+   PR route when that proof scope applies; it writes no receipt, so it never
+   closes a Quest, whose candidate is published with `npm run publish`.
+   Preparation, integration and the completed claim are separate.
 
 The [runbook](../../development/solver-runbook.md#complete-quest-example) shows
 supported commands for the whole sequence; preparation is work, not a new command.
@@ -198,25 +207,56 @@ the [router](../router.md#known-owner-gap).
 
 ## Landing, publication and continuation
 
-`land` measures the sealed probe, applies the implemented scope, interaction and
-static guards (delegating staged JS checks once to `.githooks/pre-commit`),
-proves the staged change, commits and records `solved`. Review the actual
+`land` measures the sealed probe, applies the implemented scope, review,
+interaction and static guards (delegating staged JS checks once to
+`.githooks/pre-commit`), refreshes required generated outputs, commits the
+scoped tree and records `prepared`. It executes no tests: focused correctness
+evidence belongs to the implementation and its independent verification, and the
+composed candidate's outstanding execution obligations belong to the one
+publication integration proof. A prepared Quest is a local candidate, neither
+integrated nor complete, and stays open; a new attempt voids it. Its record
+identifies the committed content (each changed path with its blob, the Quest log
+excluded). `land` records `solved` only from a publication receipt whose gated,
+pushed range introduced that content, for a head the remote's `main` reports,
+while each content path still holds the prepared state or a later change that is
+another Quest's prepared commit or another gated publication and does not
+restore the earlier state; the
+[runbook](../../development/solver-runbook.md#publish-and-git-exceptions) lists
+the conditions and the residual trust in the local receipt. Closure is not yet
+activated: after publication the Quest remains `prepared`, with its publication
+receipt as the evidence of integration; closure follows in a separate reviewed
+change. A merge or a clean
+rebase keeps the candidate closable only while main has changed none of its
+content paths, generated outputs included; otherwise, and for an amended commit,
+withdraw the Quest (new attempt, renewed review, prepare again). Review the actual
 collected candidate and isolate unrelated changes first; the tool does not
 select the assignment from a mixed worktree. The
 [validator owner](../../../docs/development/quest-validators.md) describes scope
 and review enforcement. `land` never pushes, and neither a planned test list nor
-a landing receipt substitutes for validated completed execution. After intended
-commits land, freeze the candidate, repair only demonstrated publication
-blockers, and publish small coherent batches within existing authority through
-the exact-candidate gates (R22, R23). Neither repair acceptance nor an earlier
-receipt grants broader readiness.
+a landing record substitutes for validated completed execution. Freeze prepared
+candidates, repair only demonstrated publication blockers, and publish small
+coherent batches within existing authority through the exact-candidate gates
+(R22, R23). A red integration proof leaves its Quests prepared; localize the
+cause and publish again after a repair or a withdrawal. The one sanctioned
+withdrawal is a new attempt on the Quest, which voids `prepared`, followed by
+removing its unpublished commit or reverting it; a revert without a new attempt
+leaves the Quest prepared and unable to close. Neither repair acceptance nor an
+earlier receipt grants broader readiness.
 
 Main admits reviewed integration candidates. For a known change, run the
-complete selected plan, including the safety spine, changed tests, causal and
-affected interaction witnesses, and applicable static checks. Independent
-hosted CI proves its own range. Repair unknown impact before integration.
-Foundational changes require a validated full-corpus execution before the push. Qualify
-this gate itself under its predecessor before adopting it.
+complete selected plan of the publication proof
+(`scripts/checks/daily-change-selection.js`): the safety spine, changed tests,
+their direct importers and observers, the developer-smoke tests, and the
+interaction witnesses of the changed source paths (the witness tests of every
+impact contract a changed path matches, and the named witness tests of every
+coupled pair it touches), plus applicable static checks. Whole-subsystem
+widening, including the subsystem of a coupled pair's opposite endpoint, is owed
+to nightly and release qualification; the gate output names each coupled pair
+that fired. A registry the impact-contract owner reports problems for, or a
+witness no classified test backs, fails the selection. Independent hosted CI
+proves its own range. Repair unknown impact before integration. Foundational
+changes require a validated full-corpus execution before the push. Qualify this
+gate itself under its predecessor before adopting it.
 
 The five-minute ordinary publication objective measures blocking time. It
 never limits proof. Corpus qualification and release qualification retain

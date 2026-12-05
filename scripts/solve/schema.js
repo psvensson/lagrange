@@ -46,6 +46,7 @@ const VERIFIER_PREFIX = 'subagent:';
 
 const QUEST_STATUS = Object.freeze({
   OPEN: 'open',
+  PREPARED: 'prepared',
   SOLVED: 'solved',
   EXHAUSTED: 'exhausted',
   SUPERSEDED: 'superseded',

@@ -19,17 +19,25 @@ a changed sealed premise requires explicit supersession.
 
 ## Solved
 
-A quest is `solved` only when `land` measures its sealed `doneWhen` green,
-passes every required guard and proof, commits the scoped tree, and writes
-the terminal entry. Record the final attempt and applicable independent
-verification before landing. Probes read or evaluate evidence; invoking a
-probe does not request a harness job.
+A quest is `solved` only when `land` has measured its sealed `doneWhen` green,
+passed every required guard, committed the scoped tree as `prepared` with its
+content identity, and later found a publication receipt whose gated, pushed range
+introduced that content, for a head the remote's `main` reports, with the content
+still in place or changed only by attributable later work (the
+[runbook](solver-runbook.md#publish-and-git-exceptions) states the conditions),
+and written the terminal entry. Closure is not yet activated: after
+publication the Quest remains `prepared`, with its publication receipt as the
+evidence of integration; closure follows in a separate reviewed change. Record the
+final attempt and applicable independent verification before preparation.
+Probes read or evaluate evidence; invoking a probe does not request a harness
+job.
 
 Use existing provenance and proof-selection rules to determine what must run
 again. Retain applicable earlier evidence and run the missing or invalidated
-proof. `land` still performs its own measurement and required gates; final
-publication still proves the exact candidate. Cite the terminal record, commit
-and evidence in the handoff, together with any broader condition still open.
+proof. `land` performs its own measurement and guards and no test execution;
+the exact-candidate publication gate proves the composed candidate once. Cite
+the terminal record, candidate commit, publication head and evidence in the
+handoff, together with any broader condition still open.
 An optional human report is a view of those records, never a prerequisite or
 an alternative source of the verdict.
 

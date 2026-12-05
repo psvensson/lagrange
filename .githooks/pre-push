@@ -5,9 +5,9 @@
 # then - only once everything static is green - the test stage
 # (test:gate:postpush): the focused contracts, the post-push static audits,
 # the model contracts, the import-graph refresh, the golden-capability guard
-# and, last, the CHANGE PROOF - the same `npm test` selection CI runs, fed
-# the same base (the remote sha of the pushed ref, exported below as
-# LAGRANGE_CHECK_BASE), or the WHOLE corpus (test:all) when the change proof
+# and, last, the CHANGE PROOF - the Tier 1 daily proof hosted CI also runs
+# (`npm run check:daily`), fed the base (the remote sha of the pushed ref,
+# exported below as LAGRANGE_CHECK_BASE), or the WHOLE corpus (test:all) when the change proof
 # cannot stand for it: scripts/checks/push-gate-change-proof.js names the
 # triggers and prints its decision. Until 2026-09-12 the last stage was the
 # whole corpus on every push; identical bytes were re-proved for 17 minutes

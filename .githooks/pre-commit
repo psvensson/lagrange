@@ -21,8 +21,8 @@
 set -euo pipefail
 
 # A Solver landing (`node scripts/solve.js land`) sets LAGRANGE_SOLVER_LANDING=1:
-# it has already refreshed the integration metadata and run the change proof, so the
-# regeneration below is skipped for that commit (solve-v2 phase 2).
+# it has already refreshed the integration metadata (it runs no test: the publication
+# gate proves the composed range), so the regeneration below is skipped for that commit.
 SOLVER_AUTHORIZED=0
 if [ "${LAGRANGE_SOLVER_LANDING:-}" = "1" ]; then
   SOLVER_AUTHORIZED=1

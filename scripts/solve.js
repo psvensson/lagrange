@@ -9,7 +9,8 @@
 //   node scripts/solve.js note --id <quest> --blocked "<why>" --next-owner judgment|verification|authorization
 //   node scripts/solve.js note --id <quest> --exhausted "<why>" | --superseded "<why>" [--by <quest>]
 //   node scripts/solve.js probe --id <quest> | --epic <epic>
-//   node scripts/solve.js land --id <quest>
+//   node scripts/solve.js land --id <quest>   (prepares the approved candidate; closure is not
+//                                              yet activated, so land on a prepared quest refuses)
 //   node scripts/solve.js evidence add <file> --id <quest> [--text "<why>"] [--replace]
 //   node scripts/solve.js evidence delete <asset> --authorize-asset <asset>
 //   node scripts/solve.js evidence relocate --id <quest> --paths-file <list> --source-commit <sha> [--record-to <quest>] [--label <name>] [--dry-run]
@@ -128,7 +129,7 @@ function cmdProbe(root, {flags}) {
 }
 
 function cmdLand(root, {flags}) {
-  return land(root, {id: flags.id, log: (text) => process.stderr.write(text)});
+  return land(root, {id: flags.id});
 }
 
 function cmdEvidenceRelocate(root, flags) {

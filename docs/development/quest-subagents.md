@@ -43,7 +43,7 @@ operations; there is no required generic executor file or response protocol.
 The response identifies changed paths and content, evidence produced or reused
 with its applicability, unresolved findings, and next actions. Record durable
 conclusions in the quest log before later attempts rely on them. A worker's
-claim of completion is not terminal proof; only `land` can record `solved`.
+claim of completion is not terminal proof; only `land` can record `prepared` or `solved`.
 
 ## Integration And Residual Work
 
@@ -56,7 +56,7 @@ success alone does not establish contract or proof compatibility.
 
 Record the accepted base, dependency order and remaining work in the active
 integration Quest, epic summary or PR. Terminal Quest logs accept no new entries;
-their existing `solved` claim does not mean main integration or release acceptance.
+their existing `solved` claim means the candidate reached main through the publication gate; it does not mean release acceptance.
 Preserved snapshot references remain evidence and need not be rebased or
 rewritten. A standalone fix needs no new epic merely to report its delivery.
 

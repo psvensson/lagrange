@@ -368,6 +368,31 @@ test('review refuses self-approval, a held verdict, receipt replacement and inte
   assert.throws(() => validateReview(root, quest, {author}, digest), /verification currency/u);
 });
 
+test('review of a prepared candidate is not admitted once the candidate is committed', (t) => {
+  const {root} = fixture(t);
+  localGit(root, ['init', '-q']);
+  localGit(root, ['commit', '-q', '--allow-empty', '-m', 'isolated admission control']);
+  const quest = {id: 'isolated-prepared'};
+  const file = `solve/quests/${quest.id}/log.ndjson`;
+  const author = 'subagent:isolated-author';
+  const digest = sha256('isolated receipt input');
+  const review = {type: 'verification', verdict: 'approve', verifier: 'subagent:isolated-verifier',
+    text: `tooling-receipt-sha256:${digest}`, at: headSha(root),
+    candidateDigest: computeCandidateDigest(root, quest)};
+  const put = (entries) => write(root, file, entries.map((entry) => JSON.stringify(entry)).join('\n'));
+  put([review]);
+  assert.doesNotThrow(() => validateReview(root, quest, {author}, digest));
+  localGit(root, ['add', '.']);
+  localGit(root, ['commit', '-q', '-m', 'the prepared candidate']);
+  // Prepared is open but committed: the reviewed working-tree delta is gone, so
+  // currency cannot be re-established from it, exactly as for solved.
+  for (const closing of [{type: 'finding', text: 'prepared', prepared: {parent: headSha(root)}},
+    {type: 'terminal', status: 'solved', text: 'solved'}]) {
+    put([review, closing]);
+    assert.throws(() => validateReview(root, quest, {author}, digest), /verification currency/u);
+  }
+});
+
 test('profile refuses unpinned inputs and an editing tool before any activation', (t) => {
   const {root, profile} = fixture(t);
   profile.upstreams.serena.revision = 'main';

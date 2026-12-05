@@ -33,7 +33,7 @@
     },
     {
       "id": "solved",
-      "description": "land measured doneWhen green, every guard passed, the quest scope was committed and the terminal entry recorded."
+      "description": "land measured doneWhen green, every guard passed and the quest scope was committed as a prepared candidate; a later land recorded the terminal entry once a gated publication introduced that content."
     },
     {
       "id": "exhausted",
@@ -108,7 +108,7 @@
       "from": "attempted",
       "event": "probe_green_and_guards_pass",
       "to": "solved",
-      "evidence": "node scripts/solve.js land --id steering-diet re-measures doneWhen, proves the staged tree, commits the quest scope and records the terminal entry."
+      "evidence": "node scripts/solve.js land --id steering-diet re-measures doneWhen, proves the staged tree and commits the quest scope as prepared; run again after publication, it records the terminal entry from the publication receipt. Closure is not yet activated: after publication the Quest remains prepared, with its publication receipt as the evidence of integration; closure follows in a separate reviewed change."
     },
     {
       "from": "verified",
@@ -200,7 +200,7 @@
     },
     {
       "id": "closure-is-measured-not-asserted",
-      "statement": "SOLVED is recorded only by land, after it re-measures the sealed probe green and every guard passes on the tree it commits."
+      "statement": "SOLVED is recorded only by land, after it re-measured the sealed probe green with every guard passing on the tree it committed as prepared, and after a gated publication introduced that content."
     },
     {
       "id": "history-is-append-only",

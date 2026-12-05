@@ -1,7 +1,7 @@
 // The four v2 commands over a scratch git repository: start refuses a green
 // probe and records the seal-time value; note needs a seal for attempts;
 // land honors the last verdict, requires verification for src/, enforces the
-// altitude budget and the epic scope, then commits and records solved.
+// altitude budget and the epic scope, then commits and records prepared.
 
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -11,103 +11,30 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {
-  ENTRY_TYPE, FINDING_KIND, NEXT_OWNER, PROBE, QUEST_SCHEMA, QUEST_STATUS, VERDICT,
+  ENTRY_TYPE, FINDING_KIND, NEXT_OWNER, PROBE, QUEST_STATUS, VERDICT,
 } from '../../scripts/solve/schema.js';
 import {readLog, readQuest} from '../../scripts/solve/store.js';
 import {
-  ALTITUDE_BUDGET, LAND_LOCK_FILENAME, LAND_LOCK_TIMEOUT_REFUSAL,
-  LANDING_MARKER_ENV, LANDING_MARKER_VALUE,
-  SolveError, acquireLandingLock, board, computeCandidateDigest, isKernelThreadPid,
-  isLockStale, isPidAlive, land,
-  landChangeProofEnvironment, note, probe, requiresInventoryRefresh,
-  runChangeProof, stageGeneratedArtifacts, start, tryCreateLandingLock,
-  verificationProblems,
+  ALTITUDE_BUDGET, LAND_LOCK_TIMEOUT_REFUSAL,
+  acquireLandingLock, board, computeCandidateDigest, land, note, probe,
+  requiresInventoryRefresh, stageGeneratedArtifacts, start, verificationProblems,
 } from '../../scripts/solve/commands.js';
-import {gitCommonDir} from '../../scripts/solve/guards.js';
+import {
+  LAND_LOCK_FILENAME, isKernelThreadPid, isLockStale, isPidAlive, tryCreateLandingLock,
+} from '../../scripts/solve/landing-lock.js';
+import {gitWorktreeDir} from '../../scripts/solve/guards.js';
 import {
   PLACEMENT_CANDIDATE_REF_PREFIX, PLACEMENT_COMMIT_ENV, bundleFor, commitAt,
 } from '../../scripts/lab/probe.js';
-import {
-  CHECK_BASE_ENV, RANGE_SOURCE,
-} from '../../scripts/checks/change-selection-constants.js';
-import {resolvedCheckRange} from '../../scripts/checks/changed-paths.js';
-import {
-  RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV,
-} from '../../scripts/run-test-files.js';
-import {execGit} from '../../scripts/checks/git-invocation.js';
-import {
-  buildExecutionReport, describeCheckout, executionReportProblems,
-} from '../../scripts/test-execution-report.js';
 import {COMMANDS} from '../../scripts/solve.js';
+import {
+  DOC_FILE, EPIC_ID, ORACLE, QUEST_ID, SRC_FILE, TEXT, VERIFIER, approve, assign, git,
+  goGreen, refuses, repo, write,
+} from './land-fixture.js';
+import {GENERATED_FIXTURE_PATHS, refreshMetadata} from './land-metadata-fixture.js';
 
-const QUEST_ID = 'demo';
-const EPIC_ID = 'demo-epic';
-const ORACLE = `solve/quests/${QUEST_ID}/evidence/oracle.json`;
-const STATEMENT = 'The demo metric reaches zero.';
-const VERIFIER = 'subagent:v1';
-const SRC_FILE = 'src/thing.js';
-const DOC_FILE = 'docs/thing.md';
 const OUTSIDE_FILE = 'other/thing.txt';
-const TEXT = 'note';
 const PATHS_FILE_FLAG = 'paths-file';
-const GIT_USER = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
-
-function git(root, args) {
-  return execGit([...GIT_USER, ...args], {cwd: root, encoding: 'utf8'});
-}
-
-function write(root, relative, content) {
-  const file = path.join(root, relative);
-  fs.mkdirSync(path.dirname(file), {recursive: true});
-  fs.writeFileSync(file, content);
-}
-
-function repo(t, {metric = 1, legacy = false, assigned = true} = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-v2-cmd-'));
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  git(root, ['init', '-q']);
-  // The code under test commits through this repository, and a machine
-  // without a global git identity (any CI runner) would otherwise refuse.
-  git(root, ['config', 'user.name', 'lagrange-test']);
-  git(root, ['config', 'user.email', 'lagrange-test@example.com']);
-  write(root, 'solve/epics/demo-epic.md', ['---', `id: ${EPIC_ID}`, 'status: open',
-    'proof: deterministic', legacy ? 'legacy: true' : 'doneWhen:',
-    ...(legacy ? [] : ['  probe: oracle', '  args:', `    file: ${ORACLE}`]),
-    'quests:', `  - ${QUEST_ID}`, 'authorizes:', '  - src/**', '  - docs/**', '---', '',
-    '# Demo', ''].join('\n'));
-  write(root, `solve/quests/${QUEST_ID}/quest.json`, JSON.stringify({
-    schema: QUEST_SCHEMA, id: QUEST_ID, statement: STATEMENT, epic: EPIC_ID,
-    doneWhen: {probe: PROBE.ORACLE, args: {file: ORACLE}},
-  }));
-  write(root, ORACLE, JSON.stringify({metric, target: 0}));
-  write(root, '.gitkeep', '');
-  git(root, ['add', '-A']);
-  git(root, ['commit', '-q', '-m', 'seed']);
-  if (assigned) {
-    assign(root, ['src/', 'docs/', 'other/', 'scripts/', 'test/',
-      'test-output/', '.githooks/', 'package.json', 'solve/epics/demo-epic.md']);
-  }
-  return root;
-}
-
-function assign(root, paths, authority = 'test task authorization') {
-  return note(root, {id: QUEST_ID, type: ENTRY_TYPE.FINDING,
-    text: 'Assign the bounded test package.', assignment: {paths, authority}});
-}
-
-function approve(root) {
-  return note(root, {id: QUEST_ID, type: ENTRY_TYPE.VERIFICATION, text: TEXT,
-    verifier: VERIFIER, verdict: VERDICT.APPROVE});
-}
-
-function refuses(fn, pattern) {
-  assert.throws(fn, (error) => error instanceof SolveError && pattern.test(error.message),
-    `expected refusal matching ${pattern}`);
-}
-
-function goGreen(root) {
-  write(root, ORACLE, JSON.stringify({metric: 0, target: 0}));
-}
 
 test('a receipt epic seals a red quest and keeps every required receipt in its probe', (t) => {
   const root = repo(t);
@@ -173,35 +100,36 @@ test('note: attempts need a seal; findings, verifications and blocked entries re
 test('land: red probe, standing rejection, src without verification, altitude, scope', (t) => {
   const root = repo(t);
   start(root, {id: QUEST_ID});
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /not green/u);
+  refuses(() => land(root, {id: QUEST_ID}), /not green/u);
   goGreen(root);
   write(root, SRC_FILE, TEXT);
+  refreshMetadata(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}),
+  refuses(() => land(root, {id: QUEST_ID}),
     /changes need a verification/u);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.VERIFICATION, text: TEXT, verifier: VERIFIER,
     verdict: VERDICT.REJECT});
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /rejection/u);
+  refuses(() => land(root, {id: QUEST_ID}), /rejection/u);
   for (let index = 0; index <= ALTITUDE_BUDGET; index += 1) {
     note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   }
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.VERIFICATION, text: TEXT, verifier: VERIFIER,
     verdict: VERDICT.APPROVE});
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /altitude-check/u);
+  refuses(() => land(root, {id: QUEST_ID}), /altitude-check/u);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.FINDING, text: TEXT,
     kind: FINDING_KIND.ALTITUDE_CHECK});
   write(root, OUTSIDE_FILE, TEXT);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /outside epic/u);
+  refuses(() => land(root, {id: QUEST_ID}), /outside epic/u);
   fs.unlinkSync(path.join(root, OUTSIDE_FILE));
-  const landed = land(root, {id: QUEST_ID, skipProof: true});
+  const landed = land(root, {id: QUEST_ID});
   assert.match(landed.commit, /^[0-9a-f]{40}$/u);
-  assert.deepEqual(landed.paths, [SRC_FILE]);
+  assert.ok(landed.paths.includes(SRC_FILE));
   assert.equal(git(root, ['status', '--porcelain']).trim(), '', 'everything committed');
   assert.match(git(root, ['log', '-1', '--format=%B']), new RegExp(`Quest: ${QUEST_ID}`, 'u'));
-  const state = readLog(root, QUEST_ID).at(-1);
-  assert.equal(state.type, ENTRY_TYPE.TERMINAL);
-  assert.equal(state.status, QUEST_STATUS.SOLVED);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /solved/u);
+  const entry = readLog(root, QUEST_ID).at(-1);
+  assert.equal(entry.type, ENTRY_TYPE.FINDING, 'land records a prepared finding, not a terminal entry');
+  assert.equal(entry.prepared.pathCount, landed.paths.length, 'the source and its generated graph and seal');
+  assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.PREPARED);
 });
 
 test('a legacy epic retains package scope; explanatory docs need no verifier', (t) => {
@@ -212,10 +140,11 @@ test('a legacy epic retains package scope; explanatory docs need no verifier', (
   git(root, ['commit', '-q', '-m', 'retain the unchanged proof input']);
   write(root, DOC_FILE, TEXT);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
-  const landed = land(root, {id: QUEST_ID, skipProof: true});
+  const landed = land(root, {id: QUEST_ID});
   assert.ok(landed.paths.includes(DOC_FILE));
   const shown = board(root);
-  assert.equal(shown.quests.length, 0);
+  assert.equal(shown.quests.length, 1, 'a prepared quest is still open work');
+  assert.equal(shown.quests[0].status, QUEST_STATUS.PREPARED);
   assert.equal(shown.counts.quests, 1);
   assert.equal(shown.epics[0].legacy, true);
 });
@@ -225,35 +154,46 @@ test('package assignment refuses missing and unintended scope before staging', (
   start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, DOC_FILE, TEXT);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /package assignment/u);
+  refuses(() => land(root, {id: QUEST_ID}), /package assignment/u);
   assign(root, [DOC_FILE]);
   write(root, OUTSIDE_FILE, TEXT);
   git(root, ['add', OUTSIDE_FILE]);
   const staged = git(root, ['diff', '--cached', '--name-only']);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /outside package assignment.*other\/thing/u);
+  refuses(() => land(root, {id: QUEST_ID}), /outside package assignment.*other\/thing/u);
   assert.equal(git(root, ['diff', '--cached', '--name-only']), staged,
     'refusal leaves the pre-existing index intact');
   git(root, ['reset', '--quiet', '--', OUTSIDE_FILE]);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /outside package assignment/u);
+  refuses(() => land(root, {id: QUEST_ID}), /outside package assignment/u);
   assign(root, [DOC_FILE, OUTSIDE_FILE], 'authorized scope amendment for the same task');
   approve(root);
-  assert.match(land(root, {id: QUEST_ID, skipProof: true}).commit, /^[0-9a-f]{40}$/u);
+  assert.match(land(root, {id: QUEST_ID}).commit, /^[0-9a-f]{40}$/u);
 });
 
-test('scope is rechecked when proof stages a foreign path', (t) => {
+// The generated import graph and seal of the committed sources, staged with a seed
+// commit that adds JavaScript, so a landing's own refresh changes nothing.
+function seedGenerated(root) {
+  refreshMetadata(root);
+  git(root, ['add', ...GENERATED_FIXTURE_PATHS]);
+}
+
+// A commit-time hook that changes the candidate while land waits on it.
+function installHook(root, body) {
+  write(root, '.githooks/pre-commit', `#!/usr/bin/env bash\n${body}\n`);
+  git(root, ['add', '.githooks/pre-commit']);
+  git(root, ['commit', '-q', '-m', 'add a commit-time hook']);
+}
+
+test('scope is rechecked when a commit-time check stages a foreign path', (t) => {
   const root = repo(t, {legacy: true});
+  installHook(root, `mkdir -p other\necho foreign > ${OUTSIDE_FILE}\ngit add ${OUTSIDE_FILE}`);
   start(root, {id: QUEST_ID});
   goGreen(root);
   assign(root, [DOC_FILE]);
   write(root, DOC_FILE, TEXT);
   approve(root);
   const head = git(root, ['rev-parse', 'HEAD']).trim();
-  refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-    write(root, OUTSIDE_FILE, TEXT);
-    git(root, ['add', OUTSIDE_FILE]);
-  }}), /outside package assignment/u);
+  refuses(() => land(root, {id: QUEST_ID}), /outside package assignment/u);
   assert.equal(git(root, ['rev-parse', 'HEAD']).trim(), head);
-  assert.equal(fs.readFileSync(path.join(root, OUTSIDE_FILE), 'utf8'), TEXT);
 });
 
 test('scope refuses whitespace aliases and the unassigned source of a staged rename', (t) => {
@@ -277,81 +217,72 @@ test('scope refuses whitespace aliases and the unassigned source of a staged ren
     approve(root);
     const index = git(root, ['write-tree']);
     const log = readLog(root, QUEST_ID);
-    refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /outside package assignment/u);
+    refuses(() => land(root, {id: QUEST_ID}), /outside package assignment/u);
     assert.equal(git(root, ['write-tree']), index, 'the original index is preserved');
     assert.deepEqual(readLog(root, QUEST_ID), log, 'a refusal adds no terminal record');
   }
 });
 
-test('land rejects reviewed content, acceptance or assignment mutated by proof', (t) => {
+test('land rejects reviewed content, acceptance or assignment mutated by a commit-time check', (t) => {
+  const quest = `solve/quests/${QUEST_ID}/quest.json`;
   const mutations = [
-    (root) => write(root, SRC_FILE, 'changed after review\n'),
-    (root) => {
-      const quest = readQuest(root, QUEST_ID);
-      write(root, `solve/quests/${QUEST_ID}/quest.json`,
-        JSON.stringify({...quest, statement: 'A replacement acceptance claim.'}));
-    },
-    (root) => assign(root, [SRC_FILE], 'amendment during the proof'),
-    (root) => {
-      write(root, SRC_FILE, 'staged after review\n');
-      git(root, ['add', SRC_FILE]);
-      write(root, SRC_FILE, TEXT);
-    },
+    `echo 'changed after review' > ${SRC_FILE}`,
+    `node -e "const f=require('fs');const q=JSON.parse(f.readFileSync('${quest}'));` +
+      `q.statement='A replacement acceptance claim.';f.writeFileSync('${quest}',JSON.stringify(q))"`,
+    'echo \'{"type":"finding","text":"amendment during the check","assignment":' +
+      `{"paths":["${SRC_FILE}"],"authority":"x"}}' >> solve/quests/${QUEST_ID}/log.ndjson`,
+    `echo 'staged after review' > ${SRC_FILE}\ngit add ${SRC_FILE}\necho note > ${SRC_FILE}`,
   ];
-  for (const mutate of mutations) {
+  for (const mutation of mutations) {
     const root = repo(t, {legacy: true});
+    installHook(root, mutation);
     start(root, {id: QUEST_ID});
     goGreen(root);
     write(root, SRC_FILE, TEXT);
+    refreshMetadata(root);
     approve(root);
     const head = git(root, ['rev-parse', 'HEAD']);
-    refuses(() => land(root, {id: QUEST_ID, runProof: () => mutate(root)}),
-      /candidate digest|staged candidate/u);
+    refuses(() => land(root, {id: QUEST_ID}), /candidate digest|staged candidate|append-only/u);
     assert.equal(git(root, ['rev-parse', 'HEAD']), head);
     assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
   }
 });
 
-test('land reloads holds after proof and permits an ordinary observation', (t) => {
+test('land reloads holds after the commit-time checks and permits an ordinary observation', (t) => {
   for (const blocked of [true, false]) {
     const root = repo(t, {legacy: true});
+    const entry = blocked ?
+      {type: ENTRY_TYPE.TERMINAL, status: QUEST_STATUS.BLOCKED, nextOwner: NEXT_OWNER.JUDGMENT} :
+      {type: ENTRY_TYPE.FINDING};
+    installHook(root, `echo '${JSON.stringify({...entry, text: 'A new observation.'})}' >> ` +
+      `solve/quests/${QUEST_ID}/log.ndjson`);
     start(root, {id: QUEST_ID});
     goGreen(root);
+    write(root, DOC_FILE, TEXT);
     approve(root);
-    const finish = () => land(root, {id: QUEST_ID, runProof: () => {
-      note(root, {id: QUEST_ID, text: 'A new observation.',
-        type: blocked ? ENTRY_TYPE.TERMINAL : ENTRY_TYPE.FINDING,
-        ...(blocked ? {status: QUEST_STATUS.BLOCKED, nextOwner: NEXT_OWNER.JUDGMENT} : {})});
-    }});
+    const finish = () => land(root, {id: QUEST_ID});
     if (blocked) refuses(finish, /blocked/u);
     else assert.match(finish().commit, /^[0-9a-f]{40}$/u);
   }
 });
 
-test('land refuses historical log rewrites and symlink substitution during proof', (t) => {
+test('land refuses historical log rewrites and symlink substitution during the commit-time checks', (t) => {
+  const log = `solve/quests/${QUEST_ID}/log.ndjson`;
   for (const linked of [false, true]) {
     const root = repo(t, {legacy: true});
+    installHook(root, linked ?
+      `cp ${log} solve/quests/${QUEST_ID}/retained-log.ndjson\nrm ${log}\n` +
+        `ln -s retained-log.ndjson ${log}` :
+      `sed -i 's/Retain this historical note./Rewrite the historical note./' ${log}`);
     start(root, {id: QUEST_ID});
     goGreen(root);
     note(root, {id: QUEST_ID, type: ENTRY_TYPE.FINDING, text: 'Retain this historical note.'});
+    write(root, DOC_FILE, TEXT);
     approve(root);
     const head = git(root, ['rev-parse', 'HEAD']);
-    refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-      const file = path.join(root, `solve/quests/${QUEST_ID}/log.ndjson`);
-      const before = fs.readFileSync(file, 'utf8');
-      if (linked) {
-        const target = 'retained-log.ndjson';
-        fs.writeFileSync(path.join(path.dirname(file), target), before);
-        fs.unlinkSync(file);
-        fs.symlinkSync(target, file);
-      } else {
-        fs.writeFileSync(file, before.replace(
-          'Retain this historical note.', 'Rewrite the historical note.'));
-      }
-    }}), /quest log.*append-only|quest log.*regular file/u);
+    refuses(() => land(root, {id: QUEST_ID}), /quest log.*append-only|quest log.*regular file/u);
     assert.equal(git(root, ['rev-parse', 'HEAD']), head);
-    assert.equal(readLog(root, QUEST_ID)
-      .some((entry) => entry.status === QUEST_STATUS.SOLVED), false);
+    assert.equal(readLog(root, QUEST_ID).some((entry) => entry.prepared !== undefined), false);
   }
 });
 
@@ -367,11 +298,11 @@ test('standalone fixes retain package scope and directory boundaries', (t) => {
   goGreen(root);
   assign(root, ['docs/']);
   write(root, 'docs-extra/foreign.md', TEXT);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /outside package assignment/u);
+  refuses(() => land(root, {id: QUEST_ID}), /outside package assignment/u);
   fs.unlinkSync(path.join(root, 'docs-extra/foreign.md'));
   write(root, DOC_FILE, TEXT);
   approve(root);
-  assert.match(land(root, {id: QUEST_ID, skipProof: true}).commit, /^[0-9a-f]{40}$/u);
+  assert.match(land(root, {id: QUEST_ID}).commit, /^[0-9a-f]{40}$/u);
 });
 
 test('assignment validates paths and authorization references without clearing holds', (t) => {
@@ -411,16 +342,17 @@ test('a scope amendment invalidates previous review without changing the seal', 
   const sealed = start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, SRC_FILE, TEXT);
+  refreshMetadata(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
-  assign(root, [SRC_FILE]);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /candidate digest/u);
+  assign(root, [SRC_FILE, 'test/', 'test-output/']);
+  refuses(() => land(root, {id: QUEST_ID}), /candidate digest/u);
   assert.equal(readQuest(root, QUEST_ID).sealedAt, sealed.sealedAt);
   approve(root);
-  assign(root, [SRC_FILE]);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /candidate digest/u);
+  assign(root, [SRC_FILE, 'test/', 'test-output/']);
+  refuses(() => land(root, {id: QUEST_ID}), /candidate digest/u);
   approve(root);
-  assert.match(land(root, {id: QUEST_ID, skipProof: true}).commit, /^[0-9a-f]{40}$/u);
+  assert.match(land(root, {id: QUEST_ID}).commit, /^[0-9a-f]{40}$/u);
 });
 
 test('proof-only changes require current content-bound independent approval', (t) => {
@@ -429,19 +361,21 @@ test('proof-only changes require current content-bound independent approval', (t
   goGreen(root);
   write(root, 'test/fixtures/expected.json', '{"expected":true}\n');
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /changes need a verification/u);
+  refuses(() => land(root, {id: QUEST_ID}), /changes need a verification/u);
   approve(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.FINDING, text: 'An unchanged observation.'});
-  assert.match(land(root, {id: QUEST_ID, skipProof: true}).commit, /^[0-9a-f]{40}$/u);
+  assert.match(land(root, {id: QUEST_ID}).commit, /^[0-9a-f]{40}$/u);
 });
 
 test('own acceptance terms and declared proof inputs require review without outside changes', (t) => {
   const proofRoot = repo(t);
   start(proofRoot, {id: QUEST_ID});
   goGreen(proofRoot);
-  refuses(() => land(proofRoot, {id: QUEST_ID, skipProof: true}), /changes need a verification/u);
+  // A proof-only candidate is prepared only for a quest whose package is its record.
+  assign(proofRoot, [`solve/quests/${QUEST_ID}/`]);
+  refuses(() => land(proofRoot, {id: QUEST_ID}), /changes need a verification/u);
   approve(proofRoot);
-  assert.match(land(proofRoot, {id: QUEST_ID, skipProof: true}).commit, /^[0-9a-f]{40}$/u);
+  assert.match(land(proofRoot, {id: QUEST_ID}).commit, /^[0-9a-f]{40}$/u);
 
   const contractRoot = repo(t);
   start(contractRoot, {id: QUEST_ID});
@@ -451,7 +385,7 @@ test('own acceptance terms and declared proof inputs require review without outs
   const quest = readQuest(contractRoot, QUEST_ID);
   write(contractRoot, `solve/quests/${QUEST_ID}/quest.json`, JSON.stringify({...quest,
     constraints: [{id: 'changed', statement: 'An acceptance-bearing constraint changed.'}]}));
-  refuses(() => land(contractRoot, {id: QUEST_ID, skipProof: true}), /changes need a verification/u);
+  refuses(() => land(contractRoot, {id: QUEST_ID}), /changes need a verification/u);
 });
 
 test('missing candidate digest cannot authorize a reviewed input', () => {
@@ -486,12 +420,12 @@ test('review binds the bytes consumed through an internal proof symlink', (t) =>
   git(root, ['commit', '-q', '-m', 'retain the linked proof input']);
   start(root, {id: QUEST_ID});
   goGreen(root);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /changes need a verification/u);
+  refuses(() => land(root, {id: QUEST_ID}), /changes need a verification/u);
   approve(root);
   const digest = computeCandidateDigest(root, readQuest(root, QUEST_ID));
   write(root, target, JSON.stringify({metric: 0, target: 1}));
   assert.notEqual(computeCandidateDigest(root, readQuest(root, QUEST_ID)), digest);
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /candidate digest/u);
+  refuses(() => land(root, {id: QUEST_ID}), /candidate digest/u);
 });
 
 test('approval and land refuse external declared proof inputs', (t) => {
@@ -512,7 +446,7 @@ test('approval and land refuse external declared proof inputs', (t) => {
         doneWhen: {...quest.doneWhen, args: {file: external}}}));
     }
     refuses(() => approve(root), /proof input/u);
-    refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /proof input|immutable after start/u);
+    refuses(() => land(root, {id: QUEST_ID}), /proof input|immutable after start/u);
     note(root, {id: QUEST_ID, type: ENTRY_TYPE.VERIFICATION, text: 'Reject invalid proof.',
       verifier: VERIFIER, verdict: VERDICT.REJECT});
   }
@@ -524,34 +458,39 @@ test('land refuses a blocked quest and a probe changed after the seal', (t) => {
   goGreen(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.TERMINAL, text: TEXT, status: QUEST_STATUS.BLOCKED,
     nextOwner: NEXT_OWNER.AUTHORIZATION});
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /blocked/u);
+  refuses(() => land(root, {id: QUEST_ID}), /blocked/u);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   const drifted = {...readQuest(root, QUEST_ID),
     doneWhen: {probe: PROBE.ORACLE, args: {file: `${ORACLE}.other`}}};
   write(root, `solve/quests/${QUEST_ID}/quest.json`, JSON.stringify(drifted));
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /immutable after start/u);
+  refuses(() => land(root, {id: QUEST_ID}), /immutable after start/u);
 });
 
-test('a refused commit takes the terminal entry back out', (t) => {
+test('a refused commit takes the prepared entry back out', (t) => {
   const root = repo(t, {legacy: true});
   start(root, {id: QUEST_ID});
   goGreen(root);
+  write(root, DOC_FILE, TEXT);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
   const hooks = path.join(root, '.git', 'hooks');
   fs.mkdirSync(hooks, {recursive: true});
   fs.writeFileSync(path.join(hooks, 'pre-commit'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
   const before = readLog(root, QUEST_ID).length;
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}), /commit was refused/u);
-  assert.equal(readLog(root, QUEST_ID).length, before, 'no solved entry survives');
+  refuses(() => land(root, {id: QUEST_ID}), /commit was refused/u);
+  assert.equal(readLog(root, QUEST_ID).length, before, 'no prepared entry survives');
   assert.equal(git(root, ['diff', '--cached', '--name-only']).trim(), '', 'nothing stays staged');
   assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
   fs.unlinkSync(path.join(hooks, 'pre-commit'));
-  assert.match(land(root, {id: QUEST_ID, skipProof: true}).commit, /^[0-9a-f]{40}$/u);
+  assert.match(land(root, {id: QUEST_ID}).commit, /^[0-9a-f]{40}$/u);
 });
 
-test('the change proof runs against the tree that will be committed', (t) => {
+test('the commit-time checks run against the tree that will be committed', (t) => {
   const root = repo(t, {legacy: true});
+  write(root, '.gitignore', 'tracked-during-check.txt\n');
+  installHook(root, `git ls-files ${DOC_FILE} > tracked-during-check.txt`);
+  git(root, ['add', '.gitignore']);
+  git(root, ['commit', '-q', '-m', 'ignore the hook output']);
   start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, DOC_FILE, TEXT);
@@ -559,12 +498,9 @@ test('the change proof runs against the tree that will be committed', (t) => {
   approve(root);
   // A checker that reads the repository through `git ls-files` (the test
   // taxonomy liveness rules, the classification shards) must see the new
-  // file while the proof runs, not after the commit.
-  let trackedDuringProof = null;
-  land(root, {id: QUEST_ID, runProof: () => {
-    trackedDuringProof = git(root, ['ls-files', DOC_FILE]).trim();
-  }});
-  assert.equal(trackedDuringProof, DOC_FILE);
+  // file while the checks run, not after the commit.
+  land(root, {id: QUEST_ID});
+  assert.equal(fs.readFileSync(path.join(root, 'tracked-during-check.txt'), 'utf8').trim(), DOC_FILE);
 });
 
 test('land stages the regenerated src directory indexes by pathspec', (t) => {
@@ -590,8 +526,10 @@ test('land stages the regenerated src directory indexes by pathspec', (t) => {
 });
 
 for (const partial of [false, true]) {
-  test(`failing proof restores ${partial ? 'partially staged' : 'empty'} index and open quest`, (t) => {
+  test(`a failing commit-time check restores ${partial ? 'partially staged' : 'empty'} index and open quest`, (t) => {
     const root = repo(t, {legacy: true});
+    installHook(root, 'mkdir -p src/new\necho generated > src/new/INDEX.md\n' +
+      'git add -- src/new/INDEX.md\necho "the check failed"\nexit 1');
     start(root, {id: QUEST_ID});
     goGreen(root);
     if (partial) {
@@ -602,18 +540,14 @@ for (const partial of [false, true]) {
     write(root, DOC_FILE, TEXT);
     note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
     approve(root);
-    refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-      write(root, 'src/new/INDEX.md', 'generated\n');
-      git(root, ['add', '--', 'src/new/INDEX.md']);
-      throw new SolveError('npm test failed (exit 1)');
-    }}), /npm test failed/u);
+    refuses(() => land(root, {id: QUEST_ID}), /the check failed/u);
     assert.equal(git(root, ['write-tree']), before);
     assert.equal(fs.readFileSync(path.join(root, DOC_FILE), 'utf8'), TEXT);
     assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
   });
 }
 
-test('the commit-time checks run before the proof and a miss costs no test run', (t) => {
+test('a commit-time check that refuses costs the index and nothing else', (t) => {
   const root = repo(t, {legacy: true});
   start(root, {id: QUEST_ID});
   goGreen(root);
@@ -623,11 +557,7 @@ test('the commit-time checks run before the proof and a miss costs no test run',
   write(root, '.githooks/pre-commit',
     'echo "Source oversized-file ratchet: 28/27 over 800 lines."; exit 1\n');
   approve(root);
-  let proofRan = false;
-  refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-    proofRan = true;
-  }}), /commit-time checks refused[\s\S]*oversized-file ratchet/u);
-  assert.equal(proofRan, false, 'the proof never started');
+  refuses(() => land(root, {id: QUEST_ID}), /commit-time checks refused[\s\S]*oversized-file ratchet/u);
   assert.equal(git(root, ['diff', '--cached', '--name-only']).trim(), '',
     'the index is given back');
   assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
@@ -636,11 +566,7 @@ test('the commit-time checks run before the proof and a miss costs no test run',
     '[ "$LAGRANGE_SOLVER_LANDING" = 1 ] && git diff --cached --name-only | grep -q docs/ ' +
     '&& exit 0; exit 1\n');
   approve(root);
-  const landed = land(root, {id: QUEST_ID, runProof: () => {
-    proofRan = true;
-  }});
-  assert.equal(proofRan, true, 'a passing hook lets the proof run');
-  assert.match(landed.commit, /^[0-9a-f]{40}$/u);
+  assert.match(land(root, {id: QUEST_ID}).commit, /^[0-9a-f]{40}$/u);
 });
 
 test('a path already staged as a deletion still lands', (t) => {
@@ -656,7 +582,7 @@ test('a path already staged as a deletion still lands', (t) => {
   git(root, ['rm', '--quiet', doomed]);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
-  const landed = land(root, {id: QUEST_ID, skipProof: true});
+  const landed = land(root, {id: QUEST_ID});
   assert.ok(landed.paths.includes(doomed));
   assert.equal(git(root, ['status', '--porcelain']).trim(), '');
   assert.equal(git(root, ['ls-files', doomed]).trim(), '', 'the deletion is committed');
@@ -681,87 +607,12 @@ test('a large change set is recorded by size and a bounded sample', (t) => {
   assert.equal(attempt.entry.truncated, true);
   goGreen(root);
   approve(root);
-  const landed = land(root, {id: QUEST_ID, skipProof: true});
-  const terminal = readLog(root, QUEST_ID).at(-1);
-  assert.equal(terminal.pathCount, landed.paths.length);
-  assert.equal(terminal.paths.length, 50);
+  const landed = land(root, {id: QUEST_ID});
+  const {prepared} = readLog(root, QUEST_ID).at(-1);
+  assert.equal(prepared.pathCount, landed.paths.length);
+  assert.equal(prepared.paths.length, 50);
   // The log stays small; the commit holds the exact set.
   assert.ok(fs.statSync(path.join(root, `solve/quests/${QUEST_ID}/log.ndjson`)).size < 16384);
-});
-
-test('the change proof is spawned against the quest delta, HEAD, and says so', () => {
-  // The index land proves differs from HEAD by exactly the staged scope, so
-  // HEAD names the quest delta; a branch carrying earlier landed quests would
-  // otherwise prove them all again at every land (1927 tests for a one-file
-  // repair, 2026-09-17). The spawn seam observes the environment the proof
-  // really runs under, not only the helper that builds it.
-  const spawned = [];
-  const lines = [];
-  const spawn = (command, args, options) => {
-    spawned.push({command, args, options});
-    return {status: 0, stdout: '', stderr: ''};
-  };
-  runChangeProof('/repo', (line) => lines.push(line), spawn);
-  assert.equal(spawned.length, 1);
-  assert.deepEqual([spawned[0].command, spawned[0].args], ['npm', ['test']]);
-  assert.equal(spawned[0].options.cwd, '/repo');
-  assert.equal(spawned[0].options.env[CHECK_BASE_ENV], 'HEAD',
-    'the proof process carries the pinned base');
-  assert.equal(spawned[0].options.env.PATH, process.env.PATH,
-    'the rest of the environment is the caller\'s');
-  assert.match(lines[0], /change proof base HEAD/u, 'the base is announced before the proof');
-  // Through the one ladder the static layer and the selector share, that
-  // environment resolves to HEAD as an ENVIRONMENT range, never a silent
-  // publication default; an unqualified proof - the push gate's - keeps
-  // the publication merge-base rung (decision 0538db5c7).
-  assert.deepEqual(resolvedCheckRange(null, landChangeProofEnvironment({}), '/repo'),
-    {base: 'HEAD', source: RANGE_SOURCE.ENVIRONMENT});
-  const caller = {KEEP: 'me'};
-  const landing = landChangeProofEnvironment(caller);
-  assert.equal(landing.KEEP, 'me');
-  assert.equal(caller[CHECK_BASE_ENV], undefined, 'the caller environment is not mutated');
-});
-
-test('the change proof runs under the recorded retry policy, as CI does', () => {
-  // ci.yml, full-gate.yml and the canary export LAGRANGE_RETRY_FAILED_ONCE=1;
-  // land ran without it, so a flake cost a whole re-land where CI would have
-  // rerun the file once standalone, reported and capped (never hidden).
-  // Local is now equal to CI, not weaker.
-  const spawned = [];
-  const lines = [];
-  const spawn = (command, args, options) => {
-    spawned.push(options);
-    return {status: 0, stdout: '', stderr: ''};
-  };
-  runChangeProof('/repo', (line) => lines.push(line), spawn);
-  assert.equal(spawned[0].env[RETRY_FAILED_ONCE_ENV], RETRY_FAILED_ONCE_ENABLED,
-    'the proof process carries the retry-once policy');
-  assert.equal(spawned[0].env[CHECK_BASE_ENV], 'HEAD', 'and still the quest-delta base');
-  assert.match(lines[0], /rerun once/u, 'the policy is announced with the base');
-  const caller = {};
-  const landing = landChangeProofEnvironment(caller);
-  assert.equal(landing[RETRY_FAILED_ONCE_ENV], RETRY_FAILED_ONCE_ENABLED);
-  assert.equal(landing[LANDING_MARKER_ENV], LANDING_MARKER_VALUE);
-  assert.equal(caller[RETRY_FAILED_ONCE_ENV], undefined, 'the caller environment is not mutated');
-});
-
-test('the change proof escalates to test:safety-pregate when modular proof requires release proof', () => {
-  const spawned = [];
-  const spawn = (command, args) => {
-    spawned.push({command, args});
-    if (args[0] === 'test') {
-      return {
-        status: 1,
-        stdout: '',
-        stderr: 'MODULAR PROOF NOT SAFE\n  reason: RELEASE_PROOF_REQUIRED\n',
-      };
-    }
-    return {status: 0, stdout: 'all ok', stderr: ''};
-  };
-  runChangeProof('/repo', () => {}, spawn);
-  assert.equal(spawned.length, 2);
-  assert.deepEqual(spawned[0], {command: 'npm', args: ['test']});
-  assert.deepEqual(spawned[1], {command: 'npm', args: ['run', 'test:safety-pregate']});
 });
 
 test('requiresInventoryRefresh skips docs and architecture while including code', () => {
@@ -783,40 +634,35 @@ test('requiresInventoryRefresh skips docs and architecture while including code'
   assert.equal(requiresInventoryRefresh(['docs/readme.md', 'src/app.js']), true);
 });
 
-test('cross-worktree landing lock is acquired and released on success', (t) => {
+test('the landing lock is held in this worktree\'s git directory across the commit-time checks and released on success', (t) => {
   const root = repo(t, {legacy: true});
+  const lockPath = path.join(gitWorktreeDir(root), LAND_LOCK_FILENAME);
+  write(root, '.gitignore', 'lock-seen.txt\n');
+  installHook(root, `test -f "$(git rev-parse --git-dir)/${LAND_LOCK_FILENAME}" && echo held > lock-seen.txt`);
+  git(root, ['add', '.gitignore']);
+  git(root, ['commit', '-q', '-m', 'ignore the hook output']);
   start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, DOC_FILE, TEXT);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
-  let lockObserved = false;
-  const landed = land(root, {id: QUEST_ID, runProof: () => {
-    const lockPath = path.join(gitCommonDir(root), LAND_LOCK_FILENAME);
-    lockObserved = fs.existsSync(lockPath);
-  }});
-  assert.equal(lockObserved, true, 'lock held during proof');
+  const landed = land(root, {id: QUEST_ID});
+  assert.equal(fs.existsSync(path.join(root, 'lock-seen.txt')), true, 'lock held during the checks');
   assert.match(landed.commit, /^[0-9a-f]{40}$/u);
-  const lockPath = path.join(gitCommonDir(root), LAND_LOCK_FILENAME);
   assert.equal(fs.existsSync(lockPath), false, 'lock released after successful landing');
 });
 
-test('cross-worktree landing lock is released on refusal', (t) => {
+test('the landing lock is released on refusal', (t) => {
   const root = repo(t, {legacy: true});
+  write(root, '.githooks/pre-commit', 'echo refused; exit 1\n');
   start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, DOC_FILE, TEXT);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
-  let lockObserved = false;
-  refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-    const lockPath = path.join(gitCommonDir(root), LAND_LOCK_FILENAME);
-    lockObserved = fs.existsSync(lockPath);
-    throw new SolveError('proof failure');
-  }}), /proof failure/u);
-  assert.equal(lockObserved, true, 'lock was held before refusal');
-  const lockPath = path.join(gitCommonDir(root), LAND_LOCK_FILENAME);
-  assert.equal(fs.existsSync(lockPath), false, 'lock released after refusal');
+  refuses(() => land(root, {id: QUEST_ID}), /refused/u);
+  assert.equal(fs.existsSync(path.join(gitWorktreeDir(root), LAND_LOCK_FILENAME)), false,
+    'lock released after refusal');
 });
 
 test('acquireLandingLock detects held locks and clears stale locks', (t) => {
@@ -826,7 +672,7 @@ test('acquireLandingLock detects held locks and clears stale locks', (t) => {
   assert.equal(isLockStale({pid: process.pid, createdAt: Date.now()}), false);
   const root = repo(t, {legacy: true});
   const lock = acquireLandingLock(root, {id: 'q1'});
-  const common = gitCommonDir(root);
+  const common = gitWorktreeDir(root);
   const lockPath = path.join(common, LAND_LOCK_FILENAME);
   assert.equal(fs.existsSync(lockPath), true);
 
@@ -846,7 +692,7 @@ test('acquireLandingLock detects held locks and clears stale locks', (t) => {
 
 test('tryCreateLandingLock and acquireLandingLock record pidStartTime and pidNamespace', (t) => {
   const root = repo(t, {legacy: true});
-  const common = gitCommonDir(root);
+  const common = gitWorktreeDir(root);
   const lockPath = path.join(common, LAND_LOCK_FILENAME);
 
   const lock = acquireLandingLock(root, {id: 'q-live-inspect'});
@@ -894,7 +740,7 @@ test('tryCreateLandingLock and acquireLandingLock record pidStartTime and pidNam
 
 test('isLockStale and acquireLandingLock clear stale locks with recycled PID or isolated PID namespace mismatch', (t) => {
   const root = repo(t, {legacy: true});
-  const common = gitCommonDir(root);
+  const common = gitWorktreeDir(root);
   const lockPath = path.join(common, LAND_LOCK_FILENAME);
 
   const startTimeMismatchRecord = {
@@ -954,7 +800,7 @@ test('isLockStale and acquireLandingLock clear stale locks with recycled PID or 
 
 test('isLockStale and acquireLandingLock clear lock when PID is a kernel thread (PID 2)', (t) => {
   const root = repo(t, {legacy: true});
-  const common = gitCommonDir(root);
+  const common = gitWorktreeDir(root);
   const lockPath = path.join(common, LAND_LOCK_FILENAME);
 
   const legacyRecord = {pid: 2, createdAt: Date.now()};
@@ -994,7 +840,7 @@ test('isLockStale and acquireLandingLock clear lock when PID is a kernel thread 
 
 test('isLockStale returns false and acquireLandingLock refuses when lock is actively held with matching identity', (t) => {
   const root = repo(t, {legacy: true});
-  const common = gitCommonDir(root);
+  const common = gitWorktreeDir(root);
   const lockPath = path.join(common, LAND_LOCK_FILENAME);
 
   const matchingInspect = () => ({
@@ -1038,13 +884,45 @@ test('isLockStale returns false and acquireLandingLock refuses when lock is acti
   fs.unlinkSync(lockPath);
 });
 
-test('staged landing index synthesizes a candidate commit for lab placement without moving HEAD', (t) => {
+test('a land waits for a held landing lock no longer than the hook may run (ten minutes)', (t) => {
+  const root = repo(t, {legacy: true});
+  const lockPath = path.join(gitWorktreeDir(root), LAND_LOCK_FILENAME);
+  const identity = {pidStartTime: 'held-start', pidNamespace: 'pid:[held]'};
+  fs.writeFileSync(lockPath, JSON.stringify({pid: process.pid, ...identity, createdAt: 0}));
+  let clock = 0;
+  refuses(() => acquireLandingLock(root, {id: 'waiter', lockPollMs: 60 * 1000,
+    now: () => clock, sleep: (ms) => {
+      clock += ms;
+    },
+    inspectPid: () => ({alive: true, isKernelThread: false, ...identity})}),
+  new RegExp(LAND_LOCK_TIMEOUT_REFUSAL, 'u'));
+  assert.equal(clock, 10 * 60 * 1000, 'the wait is bounded by the ten-minute hook bound');
+  fs.unlinkSync(lockPath);
+});
+
+test('a commit-time check that changes only the index refuses landing before the commit', (t) => {
+  const root = repo(t, {legacy: true});
+  installHook(root, [
+    'blob="$(printf \'index only\\n\' | git hash-object -w --stdin)"',
+    `git update-index --cacheinfo "100644,$blob,${DOC_FILE}"`].join('\n'));
+  start(root, {id: QUEST_ID});
+  goGreen(root);
+  write(root, DOC_FILE, TEXT);
+  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
+  approve(root);
+  const head = git(root, ['rev-parse', 'HEAD']).trim();
+  refuses(() => land(root, {id: QUEST_ID}), /staged candidate changed/u);
+  assert.equal(git(root, ['rev-parse', 'HEAD']).trim(), head, 'nothing committed');
+  assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
+});
+
+test('a staged-only index synthesizes a candidate commit for lab placement without moving HEAD', (t) => {
   const root = repo(t, {legacy: true});
   const head = git(root, ['rev-parse', 'HEAD']).trim();
   write(root, DOC_FILE, TEXT);
   assert.equal(commitAt(root, {}), null, 'untracked change returns null');
-  git(root, ['add', DOC_FILE]);
-  const candidateSha = commitAt(root, landChangeProofEnvironment({}));
+  git(root, ['add', '--all']);
+  const candidateSha = commitAt(root, {});
   assert.match(candidateSha, /^[0-9a-f]{40}$/u);
   assert.notEqual(candidateSha, head);
   assert.equal(git(root, ['rev-parse', 'HEAD']).trim(), head, 'HEAD does not move');
@@ -1062,141 +940,19 @@ test('staged landing index synthesizes a candidate commit for lab placement with
   assert.match(commitAt(root, {[PLACEMENT_COMMIT_ENV]: '1'}), /^[0-9a-f]{40}$/u);
 });
 
-test('legacy planned scope is never promoted into a common-dir land proof receipt', (t) => {
-  const root = repo(t, {legacy: true});
-  write(root, '.gitignore', 'test-output/\n');
-  write(root, 'package.json', JSON.stringify({name: 'demo', scripts: {test: 'exit 0'}}));
-  git(root, ['add', '.gitignore', 'package.json']);
-  git(root, ['commit', '-q', '-m', 'add package.json']);
-  start(root, {id: QUEST_ID});
-  goGreen(root);
-  write(root, DOC_FILE, TEXT);
-  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
-  write(root, 'test-output/proof-scope.json', JSON.stringify({
-    tests: 1,
-    testPaths: ['test/demo.test.js'],
-  }));
-  approve(root);
-  land(root, {id: QUEST_ID});
-  const receiptPath = path.join(gitCommonDir(root), 'lagrange-land-proof.json');
-  assert.equal(fs.existsSync(receiptPath), false,
-    'planned proof-scope.json with exit-0 test script must never mint lagrange-land-proof.json');
-  assert.equal(fs.existsSync(path.join(root, 'test-output/proof-scope.json')), false,
-    'stale test-output/proof-scope.json must be cleared before landing change proof executes');
-});
-
-test('staged landing proof is never stamped as committed-SHA proof after terminal log commit', (t) => {
-  const root = repo(t, {legacy: true});
-  const probeScript = [
-    'const fs = require("node:fs");',
-    'const cp = require("node:child_process");',
-    'const head = cp.execSync("git rev-parse HEAD", {encoding: "utf8"}).trim();',
-    'const tree = cp.execSync("git write-tree", {encoding: "utf8"}).trim();',
-    'fs.mkdirSync("test-output", {recursive: true});',
-    'fs.writeFileSync("test-output/staged-probe.json", JSON.stringify({head, tree}));',
-    'fs.writeFileSync("test-output/proof-scope.json", JSON.stringify({',
-    '  sha: head, fullCorpus: false, tests: 1, testPaths: ["test/demo.test.js"],',
-    '}));',
-  ].join(' ');
-  write(root, '.gitignore', 'test-output/\n');
-  write(root, 'package.json', JSON.stringify({
-    name: 'demo',
-    scripts: {test: `node -e ${JSON.stringify(probeScript)}`},
-  }));
-  git(root, ['add', '.gitignore', 'package.json']);
-  git(root, ['commit', '-q', '-m', 'add probe package.json']);
-  start(root, {id: QUEST_ID});
-  goGreen(root);
-  write(root, DOC_FILE, TEXT);
-  note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
-  approve(root);
-  let stagedCheckout = null;
-  const landed = land(root, {id: QUEST_ID});
-  const staged = JSON.parse(fs.readFileSync(path.join(root, 'test-output/staged-probe.json'), 'utf8'));
-  const committedTree = git(root, ['rev-parse', `${landed.commit}^{tree}`]).trim();
-  assert.notEqual(staged.head, landed.commit, 'proveLanding ran against pre-commit HEAD');
-  assert.notEqual(staged.tree, committedTree, 'terminal log commit changes committed tree hash');
-  assert.equal(fs.existsSync(path.join(gitCommonDir(root), 'lagrange-land-proof.json')), false,
-    'staged execution must never be stamped as a committed-SHA reuse receipt');
-  stagedCheckout = {head: staged.head, tree: staged.tree, clean: false};
-  const stagedReport = buildExecutionReport({
-    candidate: {sha: stagedCheckout.head, tree: stagedCheckout.tree,
-      clean: stagedCheckout.clean, identity: null},
-    producer: {kind: 'solve-land', id: 'staged-test'},
-    commands: [{label: 'cone', argv: ['npm', 'test'], exitStatus: 0}],
-    planned: ['test/demo.test.js'],
-    runs: [{
-      runId: 'r1',
-      complete: true,
-      checkout: stagedCheckout,
-      planned: ['test/demo.test.js'],
-      results: [{file: 'test/demo.test.js', ok: true, assertions: 1,
-        attempts: [{attempt: 1, ok: true, assertions: 1, reasons: []}]}],
-      exitStatus: 0,
-    }],
-  });
-  const check = executionReportProblems(stagedReport, {
-    sha: landed.commit,
-    tree: committedTree,
-  });
-  const codes = check.problems.map((entry) => entry.code);
-  assert.ok(codes.includes('execution-report-candidate-sha-mismatch'), String(codes));
-  assert.ok(codes.includes('execution-report-candidate-not-clean'), String(codes));
-  const cleanAfter = describeCheckout(root);
-  assert.equal(cleanAfter.head, landed.commit);
-});
-
-test('runChangeProof clears stale proof-scope before fallback and never promotes safety-pregate as planned cone', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-stale-scope-'));
-  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const scopeFile = path.join(dir, 'test-output/proof-scope.json');
-  write(dir, 'test-output/proof-scope.json', JSON.stringify({
-    sha: 'a'.repeat(40),
-    fullCorpus: true,
-    testPaths: ['test/stale.test.js'],
-  }));
-  let existedAtSpawn = null;
-  const spawn = (_command, args) => {
-    if (args[0] === 'test') {
-      existedAtSpawn = fs.existsSync(scopeFile);
-      return {
-        status: 1,
-        stdout: '',
-        stderr: 'MODULAR PROOF NOT SAFE\n  reason: RELEASE_PROOF_REQUIRED\n',
-      };
-    }
-    return {status: 0, stdout: 'safety-pregate ok', stderr: ''};
-  };
-  runChangeProof(dir, () => {}, spawn);
-  assert.equal(existedAtSpawn, false,
-    'stale proof-scope.json must be removed before spawning npm test');
-  assert.equal(fs.existsSync(scopeFile), false,
-    'safety-pregate fallback must not inherit a stale proof-scope.json');
-
-  write(dir, 'test-output/proof-scope.json', JSON.stringify({
-    sha: 'b'.repeat(40),
-    fullCorpus: false,
-    testPaths: ['test/stale-fail.test.js'],
-  }));
-  refuses(() => runChangeProof(dir, () => {}, () => ({
-    status: 1, stdout: '', stderr: 'test failed',
-  })), /npm test failed/u);
-  assert.equal(fs.existsSync(scopeFile), false,
-    'failing npm test must leave no stale proof-scope.json behind');
-});
-
 test('independent candidate review digest refuses mutated proof input and admits exact approved candidate', (t) => {
   const root = repo(t, {legacy: true});
   start(root, {id: QUEST_ID});
   write(root, SRC_FILE, 'export const ok = true;\n');
   goGreen(root);
+  refreshMetadata(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
   write(root, ORACLE, JSON.stringify({metric: 0, target: 0, mutated: true}));
-  refuses(() => land(root, {id: QUEST_ID, skipProof: true}),
+  refuses(() => land(root, {id: QUEST_ID}),
     /candidate digest does not match/u);
   approve(root);
-  const landed = land(root, {id: QUEST_ID, skipProof: true});
+  const landed = land(root, {id: QUEST_ID});
   assert.match(landed.commit, /^[0-9a-f]{40}$/u);
 });
 
@@ -1269,6 +1025,7 @@ test('landing invokes each of the 6 overlapping JS static checkers exactly once 
   installStagedSixCheckerHook(root);
   git(root, ['add', '.gitignore', 'src/edited.js', 'src/removed.js', 'src/old-name.js',
     '.githooks/pre-commit', ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+  seedGenerated(root);
   git(root, ['commit', '-q', '-m', 'seed checkers and source']);
   start(root, {id: QUEST_ID});
   goGreen(root);
@@ -1276,9 +1033,10 @@ test('landing invokes each of the 6 overlapping JS static checkers exactly once 
   write(root, 'src/edited.js', 'export const v = 2;\n');
   git(root, ['mv', 'src/old-name.js', 'src/renamed.js']);
   git(root, ['rm', '--quiet', 'src/removed.js']);
+  refreshMetadata(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
-  land(root, {id: QUEST_ID, runProof: () => {}});
+  land(root, {id: QUEST_ID});
   const calls = readJsonLines(logPath);
   assert.equal(calls.length, 6,
     `expected 6 single-owner checker invocations, got ${calls.length}`);
@@ -1302,13 +1060,15 @@ test('staged hook is sole static-quality owner on normal land while fixture repo
   installStagedSixCheckerHook(root);
   git(root, ['add', '.gitignore', '.githooks/pre-commit',
     ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+  seedGenerated(root);
   git(root, ['commit', '-q', '-m', 'seed hook and checkers']);
   start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, SRC_FILE, 'export const ok = 1;\n');
+  refreshMetadata(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
-  land(root, {id: QUEST_ID, runProof: () => {}});
+  land(root, {id: QUEST_ID});
   const calls = readJsonLines(logPath);
   assert.equal(calls.length, 6);
   for (const call of calls) {
@@ -1325,13 +1085,14 @@ test('staged hook is sole static-quality owner on normal land while fixture repo
   start(noHookRoot, {id: QUEST_ID});
   goGreen(noHookRoot);
   write(noHookRoot, SRC_FILE, 'export const bad = 1;\n');
+  refreshMetadata(noHookRoot);
   note(noHookRoot, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(noHookRoot);
-  refuses(() => land(noHookRoot, {id: QUEST_ID, runProof: () => {}}),
+  refuses(() => land(noHookRoot, {id: QUEST_ID}),
     /static-quality eslint failed/u);
 });
 
-test('each of the 6 staged JS quality checker failures refuses landing before proof and unstages index', (t) => {
+test('each of the 6 staged JS quality checker failures refuses landing and unstages index', (t) => {
   for (const [failingName] of SIX_STAGED_JS_CHECKERS) {
     const root = repo(t, {legacy: true});
     write(root, '.gitignore', 'checker-log.ndjson\n');
@@ -1340,24 +1101,23 @@ test('each of the 6 staged JS quality checker failures refuses landing before pr
     installStagedSixCheckerHook(root);
     git(root, ['add', '.gitignore', '.githooks/pre-commit',
       ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+    seedGenerated(root);
     git(root, ['commit', '-q', '-m', 'seed failing checker']);
     start(root, {id: QUEST_ID});
     goGreen(root);
     write(root, SRC_FILE, 'export const broken = 1;\n');
+    refreshMetadata(root);
     note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
     approve(root);
-    let proofRan = false;
-    refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-      proofRan = true;
-    }}), new RegExp(`commit-time checks refused[\\s\\S]*${failingName} failed`, 'u'));
-    assert.equal(proofRan, false, `${failingName} failure prevented proof execution`);
+    refuses(() => land(root, {id: QUEST_ID}),
+      new RegExp(`commit-time checks refused[\\s\\S]*${failingName} failed`, 'u'));
     assert.equal(git(root, ['diff', '--cached', '--name-only']).trim(), '',
       `${failingName} failure unstaged index`);
     assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
   }
 });
 
-test('mutation during staged pre-commit check refuses landing before proof or commit', (t) => {
+test('mutation during staged pre-commit check refuses landing before the commit', (t) => {
   const root = repo(t, {legacy: true});
   write(root, '.githooks/pre-commit',
     `#!/usr/bin/env bash\necho "// mutated" >> ${SRC_FILE}\nexit 0\n`);
@@ -1366,13 +1126,11 @@ test('mutation during staged pre-commit check refuses landing before proof or co
   start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, SRC_FILE, 'export const clean = 1;\n');
+  refreshMetadata(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
-  let proofRan = false;
-  refuses(() => land(root, {id: QUEST_ID, runProof: () => {
-    proofRan = true;
-  }}), /candidate digest does not match|staged candidate changed/u);
-  assert.equal(proofRan, false, 'mutated candidate never reached proof');
+  refuses(() => land(root, {id: QUEST_ID}),
+    /candidate digest does not match|staged candidate changed/u);
   assert.equal(probe(root, {id: QUEST_ID}).status, QUEST_STATUS.OPEN);
 });
 
@@ -1407,6 +1165,7 @@ test('real pre-commit hook skips benchmark producer discovery under LAGRANGE_SOL
     'process.stdout.write("scripts/benchmark-producer.js\\n");',
   ].join('\n') + '\n');
   git(root, ['add', '.']);
+  seedGenerated(root);
   git(root, ['commit', '-q', '-m', 'seed real hook fixture']);
   write(root, SRC_FILE, 'export const x = 1;\n');
   git(root, ['add', SRC_FILE]);
@@ -1452,16 +1211,18 @@ test('real pre-commit hook skips benchmark producer discovery under LAGRANGE_SOL
   fs.rmSync(path.join(root, SRC_FILE), {force: true});
   installSixCheckerStubs(root, logPath, 'eslint');
   git(root, ['add', 'node_modules/eslint/bin/eslint.js']);
+  seedGenerated(root);
   git(root, ['commit', '-q', '-m', 'make eslint fail']);
   start(root, {id: QUEST_ID});
   goGreen(root);
   write(root, SRC_FILE, 'export const bad = 1;\n');
+  refreshMetadata(root);
   note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
   approve(root);
   const priorSkip = process.env.LAGRANGE_SKIP_PRECOMMIT;
   process.env.LAGRANGE_SKIP_PRECOMMIT = '1';
   try {
-    refuses(() => land(root, {id: QUEST_ID, runProof: () => {}}),
+    refuses(() => land(root, {id: QUEST_ID}),
       /commit-time checks refused[\s\S]*eslint failed/u);
   } finally {
     if (priorSkip === undefined) delete process.env.LAGRANGE_SKIP_PRECOMMIT;
@@ -1479,13 +1240,17 @@ test('doc-only and proof-only landings execute zero JS quality checkers while st
     installStagedSixCheckerHook(root, hookLogPath);
     git(root, ['add', '.gitignore', '.githooks/pre-commit',
       ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+    seedGenerated(root);
     git(root, ['commit', '-q', '-m', `seed ${mode} fixture`]);
     start(root, {id: QUEST_ID});
     goGreen(root);
     if (mode === 'doc-only') write(root, DOC_FILE, TEXT);
+    // A proof-only candidate is prepared only for a quest whose package is its record.
+    else assign(root, [`solve/quests/${QUEST_ID}/`]);
+    refreshMetadata(root);
     note(root, {id: QUEST_ID, type: ENTRY_TYPE.ATTEMPT, text: TEXT});
     approve(root);
-    const landed = land(root, {id: QUEST_ID, runProof: () => {}});
+    const landed = land(root, {id: QUEST_ID});
     assert.match(landed.commit, /^[0-9a-f]{40}$/u);
     assert.equal(readJsonLines(logPath).length, 0, `${mode} land ran zero JS checkers`);
     assert.equal(fs.readFileSync(hookLogPath, 'utf8').trim(), 'hook',

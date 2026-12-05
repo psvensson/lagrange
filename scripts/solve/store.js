@@ -51,6 +51,7 @@ const LEGACY_TERMINAL_STATUS = Object.freeze({
   [LEGACY_TYPE.SOLVED]: () => null,
 });
 const NO_HOLD = null;
+const NO_PREPARED = null;
 
 function questDir(root, id) {
   return path.join(root, QUESTS_DIR, id);
@@ -155,9 +156,13 @@ function applyTerminal(state, entry) {
   }
 }
 
+// `prepared` is an untyped finding only `land` writes: an open, non-terminal
+// record that the candidate was committed locally. Untyped, so it never clears
+// a hold; a later attempt voids it.
 function applyFinding(state, entry) {
   if (entry.kind === FINDING_KIND.ALTITUDE_CHECK) state.attemptsSinceAltitudeCheck.length = 0;
   if (entry.seal && !state.seal) state.seal = entry;
+  if (isPlainObject(entry.prepared)) state.prepared = entry;
   if (entry.kind !== undefined) state.hold = NO_HOLD;
 }
 
@@ -166,6 +171,7 @@ function applyAttempt(state, entry, index) {
   state.attemptsSinceAltitudeCheck.push(entry);
   state.lastAttemptIndex = index;
   state.hold = NO_HOLD;
+  state.prepared = NO_PREPARED;
 }
 
 function applyVerification(state, entry, index) {
@@ -190,7 +196,7 @@ const ENTRY_EFFECTS = Object.freeze({
  */
 function questState(entries) {
   const state = {
-    status: QUEST_STATUS.OPEN, hold: NO_HOLD, seal: null, attempts: [],
+    status: QUEST_STATUS.OPEN, hold: NO_HOLD, prepared: NO_PREPARED, seal: null, attempts: [],
     attemptsSinceAltitudeCheck: [], lastVerification: null,
     lastVerificationIndex: -1, lastAttemptIndex: -1,
   };
@@ -198,9 +204,12 @@ function questState(entries) {
     const effect = ENTRY_EFFECTS[classifyEntry(entry)];
     if (effect) effect(state, entry, index);
   });
-  const held = state.hold !== NO_HOLD && state.status === QUEST_STATUS.OPEN;
+  const open = state.status === QUEST_STATUS.OPEN;
+  const held = state.hold !== NO_HOLD && open;
+  const prepared = open && state.prepared !== NO_PREPARED ? state.prepared : null;
   return {
-    status: held ? QUEST_STATUS.BLOCKED : state.status,
+    status: held ? QUEST_STATUS.BLOCKED : prepared ? QUEST_STATUS.PREPARED : state.status,
+    prepared,
     terminal: TERMINAL_STATUSES.includes(state.status),
     blocked: held ? state.hold : null,
     seal: state.seal,

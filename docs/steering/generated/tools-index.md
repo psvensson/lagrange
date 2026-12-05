@@ -212,7 +212,7 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 - `solve:board` — `node scripts/solve.js board`
 - `solve:evidence` — `node scripts/solve.js evidence`
-- `solve:land` — Land the quest: guards, npm test, commit; never push.
+- `solve:land` — Prepare the quest without tests (guards, commit); closure is not yet activated, so land on a prepared quest refuses; never push.
 - `solve:note` — Record an attempt, finding, verification or blocked entry.
 - `solve:probe` — Measure the doneWhen probe.
 - `solve:start` — Seal a quest against a red probe.

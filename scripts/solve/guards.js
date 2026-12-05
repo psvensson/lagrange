@@ -59,7 +59,7 @@ const LIST_SEPARATOR = ', ';
 const ARGUMENT_SEPARATOR = ' ';
 const GIT_ARGUMENTS = Object.freeze({
   HEAD: Object.freeze(['rev-parse', '--verify', 'HEAD^{commit}']),
-  COMMON_DIR: Object.freeze(['rev-parse', '--git-common-dir']),
+  WORKTREE_DIR: Object.freeze(['rev-parse', '--git-dir']),
   DIFF_NAMES: Object.freeze(['diff', '--no-renames', '--name-only', '-z', 'HEAD']),
   STAGED_NAMES: Object.freeze(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD']),
   UNTRACKED: Object.freeze(['ls-files', '--others', '--exclude-standard', '-z']),
@@ -102,10 +102,12 @@ function headSha(root) {
   return git(root, [...GIT_ARGUMENTS.HEAD]).trim();
 }
 
-function gitCommonDir(root) {
+// The git directory of THIS worktree (`.git`, or `.git/worktrees/<name>` in a
+// linked one): the landing lock is per worktree, never shared across them.
+function gitWorktreeDir(root) {
   try {
-    const common = git(root, [...GIT_ARGUMENTS.COMMON_DIR], {allowFailure: true}).trim();
-    if (common) return path.resolve(root, common);
+    const worktree = git(root, [...GIT_ARGUMENTS.WORKTREE_DIR], {allowFailure: true}).trim();
+    if (worktree) return path.resolve(root, worktree);
   } catch (_error) {
     return path.join(root, GIT_FALLBACK_DIR);
   }
@@ -403,7 +405,7 @@ function canonicalImportGraphProblem(root, timeout = importGraphVerifyTimeout(),
 
 export {
   SOLVE_PREFIX, canonicalImportGraphProblem, changedPaths, coupledPairProblems,
-  epicScopeProblems, git, gitCommonDir, headSha, isSourcePath, latestAssignment,
+  epicScopeProblems, git, gitWorktreeDir, headSha, isSourcePath, latestAssignment,
   packageScopeProblems, requiresVerification,
   stageablePaths, staticQualityProblems,
 };

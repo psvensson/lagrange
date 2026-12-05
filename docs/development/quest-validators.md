@@ -105,14 +105,22 @@ package scope; a new assignment explicitly amends it without changing the Quest
 seal or clearing a blocked hold. Follow the
 [complete candidate sequence](../steering/workflow-guidelines/solver-quests.md#normal-sequence):
 include required generated outputs in the assignment and refresh them before
-content-bound approval. There is no separate preparation command. `land` checks
+content-bound approval. `land` on an open Quest is the preparation command, and
+nothing else records `prepared`. `land` checks
 all staged, unstaged and untracked nonignored changes before staging,
 preserving exact filenames and both sides of renames. It reloads the Quest and
-checks scope, holds, acceptance, proof inputs and review binding after generation,
-after commit-time checks and after proof. A generated input that changes after
+checks scope, holds, acceptance, proof inputs and review binding after generation
+and after commit-time checks. A generated input that changes after
 review requires renewed affected review; generated outputs have no blanket
 exception. The staged tree must agree with the measured files and remain unchanged
-across proof. The final commit stages only the terminal log entry. The owning log
+across the commit-time checks. `land` executes no test. It refuses a candidate that
+changes nothing but the Quest log, and one that changes nothing outside the Quest
+directory unless the package assignment names only paths inside that directory.
+The landing commit stages only the `prepared` log entry, which records the
+committed content's identity (each changed path with its mode and blob, the Quest
+log excluded, and one digest); the closure commit stages only the terminal entry,
+passes the same staged commit-time checks, and is made only when the quest
+directory holds nothing its sealed claim does not require. The owning log
 must remain a regular file with its exact original bytes as a prefix; appended
 observations are allowed, rewriting history is not. Unintended paths refuse
 landing rather than being silently selected or included. The owning Quest
@@ -138,8 +146,14 @@ not an automatic user stop or a requirement to replace an otherwise valid quest.
 
 ## Terminal Truth
 
-Only `land` writes `solved`, after the probe, guards, staged-tree proof and
-commit succeed. `note` can record the other supported dispositions; see
+Only `land` writes `prepared` and `solved`: `prepared` after the probe, guards,
+staged-tree checks and commit; `solved` after a validated publication receipt
+proves the prepared content (the
+[runbook](solver-runbook.md#publish-and-git-exceptions) states the closure
+conditions). Closure is not yet activated: after publication the Quest remains
+`prepared`, with its publication receipt as the evidence of integration; closure
+follows in a separate reviewed change. `prepared` is an untyped open record: it clears no hold and a later
+attempt voids it; `note` never writes it. `note` can record the other supported dispositions; see
 [Quest Closure](quest-closure.md#blocked-exhausted-and-superseded) for their use
 and [Current Vocabulary](quest-lifecycle.md#current-vocabulary) for the current
 hold-clearing side effect, including evidence uploads. Reports link actual

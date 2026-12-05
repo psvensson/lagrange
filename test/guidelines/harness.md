@@ -169,7 +169,7 @@ reason code rather than proving a convenient subset.
 | `npm run check` | fast static over the changed paths, then `npm test` |
 | `npm run check:subsystem -- <id>` | one whole subsystem, explicitly |
 | `npm run check:release` | everything |
-| `npm run publish` | the pre-push gate: static stages, then `npm test` against the remote base, or `test:all` when the change proof cannot stand for it |
+| `npm run publish` | the pre-push gate: static stages, then the Tier 1 daily proof (`push-gate-change-proof.js`, also hosted CI's `npm run check:daily`) against the remote base, or `test:all` when the change proof cannot stand for it |
 
 Only run the complete suite (`npm run check:release`) at:
 - Checkpoints explicitly required by the active Quest or epic's acceptance
@@ -191,8 +191,8 @@ Apply checks at the stage whose claim they support:
 | Stage | Required proof |
 | --- | --- |
 | Iteration | The discriminating witness and applicable checks over the affected change. |
-| Reviewed completion and landing | Current independent review where required, the actual candidate's applicable static checks, affected-interaction witnesses and change proof. |
-| Publication | The existing exact-candidate publication and whole-repository static gates. |
+| Reviewed completion and preparation | Current independent review where required, focused correctness evidence from the implementation and its verification, and the actual candidate's applicable static checks; `land` executes no test. |
+| Publication | The existing exact-candidate publication gate: the one integration proof of the composed range (the Tier 1 daily selection: changed tests, their one-hop importers and observers, the developer-smoke contracts, the safety spine, the interaction witnesses of the changed source paths (impact-contract witnesses and the named witnesses of touched coupled pairs) and the local MovieLens E2E for a non-inert range) and the whole-repository static gates. |
 | Release or full-system acceptance | The complete proof required by the declared acceptance contract. |
 
 This schedule replaces the manual whole-repository lint/complexity minimum

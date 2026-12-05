@@ -22,7 +22,7 @@ const ADVANCED_COMMAND_GROUPS = Object.freeze([
       }),
       Object.freeze({
         command: 'npm run solve:land -- --id <quest>',
-        description: 'Land: green probe, last verdict, src/ verification, altitude budget, epic scope, coupled-pair guard, static checkers, npm test, then commit; never pushes.',
+        description: 'Land prepares: green probe, last verdict, src/ verification, altitude budget, epic scope, coupled-pair guard, static checkers, then commit; executes no tests; closure is not yet activated, so land on a prepared quest refuses; never pushes.',
       }),
       Object.freeze({
         command: 'npm run solve:board',
@@ -251,7 +251,7 @@ const COMMAND_GROUPS = Object.freeze([
       }),
       Object.freeze({
         command: 'npm run solve:land -- --id <quest>',
-        description: 'Land the quest: guards, npm test, commit; never push.',
+        description: 'Prepare the quest without tests (guards, commit); closure is not yet activated, so land on a prepared quest refuses; never push.',
       }),
     ]),
   }),

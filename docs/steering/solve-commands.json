@@ -13,7 +13,7 @@
     "usage": "node scripts/solve.js probe --id <quest> | --epic <epic> [--json]"
   },
   "land": {
-    "summary": "Land a sealed Quest after its probe, current package assignment and applicable epic scope, independent content-bound review for source/proof/acceptance changes, altitude and interaction guards, static checks and staged change proof pass. Collects all changed paths; isolate unrelated work. Required generated outputs must fit the assignment. Commits and records solved; never pushes.",
+    "summary": "Land a sealed Quest after its probe, current package assignment and applicable epic scope, independent content-bound review for source/proof/acceptance changes, altitude and interaction guards and static checks pass. Collects all changed paths; isolate unrelated work. Required generated outputs must fit the assignment. Commits the candidate and records prepared. Closure is not yet activated, so land on a prepared Quest refuses. Executes no tests; never pushes.",
     "usage": "node scripts/solve.js land --id <quest> [--json]"
   },
   "evidence": {

@@ -1257,7 +1257,6 @@ const SSH_RUN_OPTIONS = Object.freeze([
 ]);
 const TEXT_UTF8 = 'utf8';
 const PLACEMENT_SHELL_COMMAND = '-c';
-const SOLVER_LANDING_ENABLED = '1';
 const GIT_REF_HEAD = 'HEAD';
 const GIT_CMD_UPDATE_REF = 'update-ref';
 const PLACEMENT_GIT_HAS_COMMIT = Object.freeze(['cat-file', '-e']);
@@ -2397,7 +2396,7 @@ function synthesizeStagedCandidate(root) {
 
 // The sha the tree at root exactly is - nothing modified, nothing untracked -
 // or null: a working tree is never sent anywhere.
-// When changes are staged in the index during landing, a candidate commit parented
+// When changes are staged in the index only, a candidate commit parented
 // on HEAD is synthesized without moving HEAD so remote lab machines can prove it.
 function commitAt(root, env = process.env) {
   const status = gitAt(root, PLACEMENT_GIT.STATUS_PORCELAIN);
@@ -2405,8 +2404,7 @@ function commitAt(root, env = process.env) {
     const head = gitAt(root, PLACEMENT_GIT_HEAD);
     return head.status === 0 ? head.stdout.trim() : null;
   }
-  const isCandidateEligible = env?.LAGRANGE_SOLVER_LANDING === SOLVER_LANDING_ENABLED ||
-    Boolean(env?.[PLACEMENT_COMMIT_ENV]) ||
+  const isCandidateEligible = Boolean(env?.[PLACEMENT_COMMIT_ENV]) ||
     isStagedIndexOnly(root);
   if (isCandidateEligible) {
     return synthesizeStagedCandidate(root);

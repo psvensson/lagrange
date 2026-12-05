@@ -1,7 +1,9 @@
 // The four v2 commands: start, note, probe, land (+ evidence add, board).
 // Every command is a function of (root, options) returning a result object;
 // the CLI prints it. Nothing here writes outside solve/quests/<id>/ except
-// `land`, which commits.
+// `land`, which commits. `land` prepares an approved candidate (a local
+// commit, recorded `prepared`, tests never executed); closure from the
+// publication receipt is not activated, so it never records `solved`.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,13 +11,6 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import {requiresInventoryRefresh} from '../generate-integration-metadata.js';
-
-import {
-  CHECK_BASE_ENV, PROOF_SCOPE_PATH, REFUSAL_RELEASE_PROOF_REQUIRED,
-} from '../checks/change-selection-constants.js';
-import {
-  RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV,
-} from '../run-test-files.js';
 
 import {
   CERTIFICATION_ONLY_PROBES, CLASS_FIX, ENTRY_TYPE, EPIC_PROOF, EPIC_STATUS,
@@ -29,7 +24,7 @@ import {
 import {measure, requiredProofArtifacts} from './probes.js';
 import {
   canonicalImportGraphProblem, changedPaths, coupledPairProblems,
-  epicScopeProblems, git, gitCommonDir, headSha, packageScopeProblems, stageablePaths,
+  epicScopeProblems, git, headSha, packageScopeProblems, stageablePaths,
   staticQualityProblems,
 } from './guards.js';
 import {
@@ -44,6 +39,10 @@ import {
   uploadAndVerify,
   verifyRelocationBundle, writeRelocationBundle,
 } from './evidence-store.js';
+import {
+  PUBLICATION_PROBLEM, candidateContentProblems, stagedContentIdentity,
+} from './land-publication.js';
+import {tryAcquireLandingLock} from './landing-lock.js';
 
 const TEXT_ENCODING = 'utf8';
 const LINE_SEPARATOR = '\n';
@@ -53,39 +52,14 @@ const LANDING_MARKER_ENV = 'LAGRANGE_SOLVER_LANDING';
 const LANDING_MARKER_VALUE = '1';
 const SKIP_PRECOMMIT_ENV = 'LAGRANGE_SKIP_PRECOMMIT';
 const NPM = 'npm';
-const NPM_TEST_ARGUMENTS = Object.freeze(['test']);
-const NPM_TEST_FALLBACK_ARGUMENTS = Object.freeze(['run', 'test:safety-pregate']);
 const INTEGRATION_METADATA_ARGUMENTS = Object.freeze(['run', '-s', 'generate:integration-metadata']);
-// The change proof's base. Landing proves the tree that will be committed,
-// and that tree differs from HEAD by exactly the staged quest scope, so HEAD
-// is the base that names the quest delta. The publication merge-base is the
-// PUSH gate's range (a branch with several landed quests proves them all
-// again at every land otherwise - 1927 tests for a one-file repair, measured
-// 2026-09-17); the base is announced so the narrower proof is never silent.
-const LAND_PROOF_BASE = 'HEAD';
-const LAND_PROOF_BASE_ANNOUNCEMENT =
-  'land: change proof base HEAD (the quest delta the index holds); ' +
-  'the branch range is the push gate\'s proof; failed files rerun once ' +
-  'standalone, reported and capped, as CI does\n';
 const SOURCE_OWNER_INDEX_ROOT = 'src/INDEX.md';
 const SOURCE_OWNER_INDEX_PATHSPEC = ':(glob)src/**/INDEX.md';
-const LAND_LOCK_FILENAME = 'lagrange-solve-land.lock';
-const LAND_LOCK_STALE_MS = 2 * 60 * 60 * 1000;
-const LAND_LOCK_POLL_MS = 200;
-const LAND_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
+// The lock guards one worktree's index, hook and commit work (minutes at
+// most), so it waits no longer than the hook itself may run.
 const LAND_LOCK_TIMEOUT_REFUSAL =
-  'land: could not acquire landing lock in git common dir; another landing is in progress';
-const INT32_BYTES = 4;
-const LOCK_OPEN_MODE = 'wx';
-const LOCK_ERROR_EXIST = 'EEXIST';
-const LOCK_ERROR_PERM = 'EPERM';
-const PROC_DIR = '/proc';
-const PROC_STAT_FILENAME = 'stat';
-const PROC_CMDLINE_FILENAME = 'cmdline';
-const PROC_NS_PID_PATH = 'ns/pid';
-const STAT_COMM_CLOSE = ')';
-const STAT_STARTTIME_OFFSET = 19;
-const STAT_FIELD_DELIMITER = /\s+/u;
+  'land: could not acquire the landing lock in this worktree\'s git directory; ' +
+  'another landing in this worktree is in progress';
 const GENERATED_INVENTORY_PATHS = Object.freeze([
   'test/shards/primary-classes.json',
   'test/shards/resource-classes.json',
@@ -93,9 +67,8 @@ const GENERATED_INVENTORY_PATHS = Object.freeze([
   'test/shards/impact-graph-seal.json',
 ]);
 const SPAWN_MAX_BUFFER = 64 * 1024 * 1024;
-const TEST_TIMEOUT_MS = 90 * 60 * 1000;
-// The commit-time checks, run before the proof: `.githooks/pre-commit` over
-// the staged index (file-size ratchets, guideline audits, lint).
+// The commit-time checks: `.githooks/pre-commit` over the staged index
+// (file-size ratchets, guideline audits, lint).
 const PRE_COMMIT_HOOK = '.githooks/pre-commit';
 const SHELL = 'bash';
 const PRE_COMMIT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -122,8 +95,7 @@ const MESSAGE = Object.freeze({
   ID_REQUIRED: '--id <quest> is required',
   SOLVED_BY_LAND: 'solved is recorded by land, never by note',
   LAND_REFUSED: 'land refused:',
-  PRE_COMMIT_REFUSED:
-    'land: the commit-time checks refused the staged tree before any test ran:',
+  PRE_COMMIT_REFUSED: 'land: the commit-time checks refused the staged tree:',
   PROBE_IMMUTABLE: 'the probe is immutable after start (supersede the quest to change it)',
   CANDIDATE_CHANGED: 'candidate digest changed during landing; renew review',
   PROBLEM_BULLET: '- ',
@@ -328,44 +300,6 @@ function refreshIntegrationMetadata(root) {
   }
 }
 
-// The environment the landing proof runs under: the caller's, with the
-// change-proof base pinned to the quest delta and the recorded retry policy
-// CI lanes run under (owner decision 2026-08-23: a failed file reruns once
-// standalone, the rerun is REPORTED and capped, never hidden). Without it a
-// land was weaker than CI in exactly the wrong direction: an intrinsic
-// intermittent cost a whole re-land while CI would have classified it.
-function landChangeProofEnvironment(env = process.env) {
-  return {
-    ...env,
-    [CHECK_BASE_ENV]: LAND_PROOF_BASE,
-    [RETRY_FAILED_ONCE_ENV]: RETRY_FAILED_ONCE_ENABLED,
-    [LANDING_MARKER_ENV]: LANDING_MARKER_VALUE,
-  };
-}
-
-// `spawn` is the process seam: the witness observes the environment the
-// proof is actually spawned with, not only the helper that builds it.
-function runChangeProof(root, log, spawn = spawnSync) {
-  log(LAND_PROOF_BASE_ANNOUNCEMENT);
-  fs.rmSync(path.join(root, PROOF_SCOPE_PATH), {force: true});
-  const env = landChangeProofEnvironment();
-  const result = spawn(NPM, [...NPM_TEST_ARGUMENTS], {cwd: root,
-    encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER, timeout: TEST_TIMEOUT_MS,
-    env, stdio: ['ignore', 'pipe', 'pipe']});
-  const output = `${result.stdout || ''}${result.stderr || ''}`;
-  log(output);
-  if (result.status === 0) return;
-  if (output.includes(REFUSAL_RELEASE_PROOF_REQUIRED)) {
-    const full = spawn(NPM, [...NPM_TEST_FALLBACK_ARGUMENTS], {cwd: root,
-      encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER, timeout: TEST_TIMEOUT_MS,
-      env, stdio: ['ignore', 'pipe', 'pipe']});
-    log(`${full.stdout || ''}${full.stderr || ''}`);
-    if (full.status === 0) return;
-    refuse(`npm run test:safety-pregate failed (exit ${full.status})`);
-  }
-  refuse(`npm test failed (exit ${result.status})`);
-}
-
 function commitSubject(quest) {
   const statement = text(quest.statement).replace(/\s+/gu, ' ');
   const limit = COMMIT_SUBJECT_LIMIT - quest.id.length - 2;
@@ -373,11 +307,11 @@ function commitSubject(quest) {
     `${statement.slice(0, limit - 1)}…` : statement}`;
 }
 
-// The index IS the change set being proven and committed: a checker that
+// The index IS the change set being checked and committed: a checker that
 // reads the repository through `git ls-files` (test taxonomy liveness, the
 // classification shards) must see the post-landing tree, not the pre-landing
-// one. Only the terminal log entry is staged after proof: restaging reviewed
-// files then would replace the tree that was actually proven.
+// one. Only the `prepared` log entry is staged after the checks: restaging
+// reviewed files then would replace the tree that was actually checked.
 function stageLanding(root, quest, paths) {
   const scopeProblems = packageScopeProblems(quest, readLog(root, quest.id), changedPaths(root));
   if (scopeProblems.length > 0) refuse(`${MESSAGE.LAND_REFUSED} ${scopeProblems.join(PROBLEM_SEPARATOR)}`);
@@ -406,14 +340,14 @@ function unstageLanding(root, quest, paths, before) {
     ...paths, questDir(root, quest.id), ...generated]);
 }
 
-function usesStagedPreCommitOwner(root, options) {
-  return !options.skipProof && fs.existsSync(path.join(root, PRE_COMMIT_HOOK));
+function usesStagedPreCommitOwner(root) {
+  return fs.existsSync(path.join(root, PRE_COMMIT_HOOK));
 }
-function preLandingStaticProblems(root, paths, options) {
-  return usesStagedPreCommitOwner(root, options) ? [] : staticQualityProblems(root, paths);
+function preLandingStaticProblems(root, paths) {
+  return usesStagedPreCommitOwner(root) ? [] : staticQualityProblems(root, paths);
 }
-function runStagedPreCommitCheck(root, options) {
-  if (!usesStagedPreCommitOwner(root, options)) return false;
+function runStagedPreCommitCheck(root) {
+  if (!usesStagedPreCommitOwner(root)) return false;
   const hookProblem = preCommitProblem(root);
   if (hookProblem) {
     refuse(hookProblem);
@@ -422,30 +356,25 @@ function runStagedPreCommitCheck(root, options) {
 }
 
 // Refresh the generated inventories, verify the canonical import graph, stage
-// the change set, and prove it. Staging precedes the proof because the index
-// IS the change set: a checker reading the repository through `git ls-files`
-// must see the tree that will be committed. A refused proof gives the index
-// back. `options.runProof` replaces the environment-bound default, which is
-// how the staged-tree guarantee is observed under test.
-function proveLanding(root, quest, paths, options, candidate) {
-  const injected = options.runProof || null;
+// the change set and run the staged commit-time checks. Staging precedes the
+// checks because the index IS the change set: a checker reading the
+// repository through `git ls-files` must see the tree that will be committed.
+// A refused check gives the index back. No test is executed here: the
+// candidate's outstanding execution obligations belong to the publication gate.
+function stageCandidate(root, quest, paths, candidate) {
   const shouldRefresh = requiresInventoryRefresh(paths);
   recheckLandingCandidate(root, quest.id, candidate);
   const before = git(root, GIT_TREE).trim();
   try {
     stageLanding(root, quest, paths);
-    if (!injected && !options.skipProof && shouldRefresh) {
+    if (shouldRefresh) {
       refreshIntegrationMetadata(root);
       const graphProblem = canonicalImportGraphProblem(root);
       if (graphProblem) refuse(graphProblem);
       recheckLandingCandidate(root, quest.id, candidate, true);
     }
-    const hookRan = runStagedPreCommitCheck(root, options);
-    recheckLandingCandidate(root, quest.id, candidate, true);
-    const tree = git(root, GIT_TREE).trim();
-    const proof = injected || (options.skipProof ? null : runChangeProof);
-    if (proof) proof(root, options.log || (() => {}));
-    const current = recheckLandingCandidate(root, quest.id, candidate, true, tree);
+    const hookRan = runStagedPreCommitCheck(root);
+    const current = recheckLandingCandidate(root, quest.id, candidate, true);
     return {hookRan, quest: current.quest, before};
   } catch (error) {
     unstageLanding(root, quest, paths, before);
@@ -466,211 +395,23 @@ function preCommitProblem(root) {
     `${result.stdout || ''}${result.stderr || ''}`;
 }
 
-function isPidAlive(pid) {
-  if (!pid || typeof pid !== 'number') return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === LOCK_ERROR_PERM;
-  }
-}
-
-function readPidStartTime(pid) {
-  if (!pid || typeof pid !== 'number' || pid <= 0) return null;
-  try {
-    const statPath = path.join(PROC_DIR, String(pid), PROC_STAT_FILENAME);
-    const content = fs.readFileSync(statPath, TEXT_ENCODING);
-    const lastParen = content.lastIndexOf(STAT_COMM_CLOSE);
-    if (lastParen < 0) return null;
-    const remainder = content.slice(lastParen + 1).trim();
-    const fields = remainder.split(STAT_FIELD_DELIMITER);
-    const value = fields[STAT_STARTTIME_OFFSET];
-    return (typeof value === 'string' && value.length > 0) ? value : null;
-  } catch (_error) {
-    return null;
-  }
-}
-
-function readPidNamespace(pid) {
-  if (!pid || typeof pid !== 'number' || pid <= 0) return null;
-  try {
-    const nsPath = path.join(PROC_DIR, String(pid), PROC_NS_PID_PATH);
-    return fs.readlinkSync(nsPath);
-  } catch (_error) {
-    return null;
-  }
-}
-
-function isKernelThreadPid(pid) {
-  if (!pid || typeof pid !== 'number' || pid <= 0) return false;
-  try {
-    const cmdlinePath = path.join(PROC_DIR, String(pid), PROC_CMDLINE_FILENAME);
-    const content = fs.readFileSync(cmdlinePath);
-    return content.length === 0;
-  } catch (_error) {
-    return false;
-  }
-}
-
-function inspectPidIdentity(pid) {
-  return {
-    alive: isPidAlive(pid),
-    pidStartTime: readPidStartTime(pid),
-    pidNamespace: readPidNamespace(pid),
-    isKernelThread: isKernelThreadPid(pid),
-  };
-}
-
-function readLockRecord(lockPath) {
-  try {
-    const content = fs.readFileSync(lockPath, TEXT_ENCODING);
-    return JSON.parse(content);
-  } catch (_error) {
-    return null;
-  }
-}
-
-function isPidIdentityStale(record, live) {
-  if (!live || !live.alive) return true;
-  if (live.isKernelThread === true) return true;
-  if (record.pidStartTime && live.pidStartTime && record.pidStartTime !== live.pidStartTime) {
-    return true;
-  }
-  if (record.pidNamespace && live.pidNamespace && record.pidNamespace !== live.pidNamespace) {
-    return true;
-  }
-  return false;
-}
-
-function hasOptionalIdentityField(value) {
-  return value !== undefined && value !== null;
-}
-
-function isPidIdentityVerified(record, live) {
-  if (!record || !live) return false;
-  if (typeof record.pidStartTime !== 'string' || record.pidStartTime.length === 0) return false;
-  if (record.pidStartTime !== live.pidStartTime) return false;
-  if (hasOptionalIdentityField(record.pidNamespace) ||
-      hasOptionalIdentityField(live.pidNamespace)) {
-    if (typeof record.pidNamespace !== 'string' || record.pidNamespace.length === 0) return false;
-    if (record.pidNamespace !== live.pidNamespace) return false;
-  }
-  return true;
-}
-
-function isLockStale(record, now = Date.now(), inspectFn = inspectPidIdentity) {
-  if (!record || typeof record.pid !== 'number') return true;
-  const live = inspectFn(record.pid);
-  if (isPidIdentityStale(record, live)) return true;
-  if (isPidIdentityVerified(record, live)) return false;
-  if (record.createdAt && (now - record.createdAt > LAND_LOCK_STALE_MS)) return true;
-  return false;
-}
-
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(INT32_BYTES)), 0, 0, ms);
-}
-
-function tryCreateLandingLock(lockPath, questId, nowFn, inspectFn = inspectPidIdentity) {
-  try {
-    const fd = fs.openSync(lockPath, LOCK_OPEN_MODE);
-    const identity = inspectFn(process.pid) || {};
-    const payload = JSON.stringify({
-      pid: process.pid,
-      pidStartTime: identity.pidStartTime ?? null,
-      pidNamespace: identity.pidNamespace ?? null,
-      createdAt: nowFn(),
-      questId: questId || null,
-    }) + LINE_SEPARATOR;
-    fs.writeFileSync(fd, payload, {encoding: TEXT_ENCODING});
-    fs.closeSync(fd);
-    return true;
-  } catch (error) {
-    if (error.code !== LOCK_ERROR_EXIST) {
-      throw error;
-    }
-    return false;
-  }
-}
-
-function isOwnedLockRecord(current, selfPid, inspectFn) {
-  if (current.pid !== selfPid) return false;
-  const selfIdentity = inspectFn(selfPid) || {};
-  if (!hasOptionalIdentityField(current.pidStartTime) &&
-      !hasOptionalIdentityField(selfIdentity.pidStartTime) &&
-      !hasOptionalIdentityField(current.pidNamespace) &&
-      !hasOptionalIdentityField(selfIdentity.pidNamespace)) {
-    return true;
-  }
-  return isPidIdentityVerified(current, selfIdentity);
-}
-
-function removeOwnedLock(lockPath, inspectFn = inspectPidIdentity) {
-  try {
-    if (fs.existsSync(lockPath)) {
-      const current = readLockRecord(lockPath);
-      if (!current || isOwnedLockRecord(current, process.pid, inspectFn)) {
-        fs.unlinkSync(lockPath);
-      }
-    }
-  } catch (_error) {
-    return false;
-  }
-  return true;
-}
-
-function clearStaleLock(lockPath, now, inspectFn = inspectPidIdentity) {
-  const record = readLockRecord(lockPath);
-  if (isLockStale(record, now, inspectFn)) {
-    try {
-      fs.unlinkSync(lockPath);
-      return true;
-    } catch (_err) {
-      return false;
-    }
-  }
-  return false;
-}
-
 function acquireLandingLock(root, options = {}) {
-  const common = gitCommonDir(root);
-  if (!fs.existsSync(common)) {
-    fs.mkdirSync(common, {recursive: true});
-  }
-  const lockPath = path.join(common, LAND_LOCK_FILENAME);
-  const timeoutMs = options.lockTimeoutMs ?? LAND_LOCK_TIMEOUT_MS;
-  const pollMs = options.lockPollMs ?? LAND_LOCK_POLL_MS;
-  const nowFn = options.now ?? Date.now;
-  const sleepFn = options.sleep ?? sleepSync;
-  const inspectFn = options.inspectPid ?? inspectPidIdentity;
-  const start = nowFn();
-
-  while (true) {
-    if (tryCreateLandingLock(lockPath, options.id, nowFn, inspectFn)) {
-      return {
-        lockPath,
-        release: () => removeOwnedLock(lockPath, inspectFn),
-      };
-    }
-    if (clearStaleLock(lockPath, nowFn(), inspectFn)) {
-      continue;
-    }
-    if (nowFn() - start >= timeoutMs) {
-      refuse(LAND_LOCK_TIMEOUT_REFUSAL);
-    }
-    sleepFn(pollMs);
-  }
+  const lock = tryAcquireLandingLock(root,
+    {...options, lockTimeoutMs: options.lockTimeoutMs ?? PRE_COMMIT_TIMEOUT_MS});
+  return lock ?? refuse(LAND_LOCK_TIMEOUT_REFUSAL);
 }
 
-function commitLanding(root, quest, options) {
+// `checks` runs after the log is staged and answers whether the staged hook
+// ran on the tree being committed (then the commit does not run it again).
+function commitLanding(root, quest, checks) {
   const env = {...process.env, [LANDING_MARKER_ENV]: LANDING_MARKER_VALUE};
   git(root, [GIT_LITERAL_PATHS, ...GIT_ADD_ONE, logFile(root, quest.id)]);
+  const hookRan = checks();
   const message = [commitSubject(quest), '', `Quest: ${quest.id}`,
-    quest.epic ? `Epic: ${quest.epic}` : null, `Sealed-At: ${quest.sealedAt}`,
-    ...(options.trailers || [])].filter((line) => line !== null).join(LINE_SEPARATOR);
+    quest.epic ? `Epic: ${quest.epic}` : null, `Sealed-At: ${quest.sealedAt}`]
+    .filter((line) => line !== null).join(LINE_SEPARATOR);
   const args = [...GIT_COMMIT, message];
-  if (options.noVerify) args.push(NO_VERIFY_FLAG);
+  if (hookRan) args.push(NO_VERIFY_FLAG);
   git(root, args, {env});
   return headSha(root);
 }
@@ -710,70 +451,97 @@ function recheckLandingCandidate(root, id, expected, checkIndex = false, expecte
   return current;
 }
 
-/**
- * Land: every guard, the change proof, the commit, then the terminal entry.
- * Never pushes. `options.log` receives the proof output; `options.runProof`
- * replaces the default `npm test` (tests observe the staged tree through it).
- * @param {string} root
- * @param {{id: string, log?: Function, skipProof?: boolean,
- *   runProof?: Function}} options
- * @return {Object}
- */
-function land(root, options) {
-  const {quest, state, log} = landingState(root, options.id);
+function notGreenProblem(measured) {
+  return `doneWhen is not green: metric ${measured.metric} target ` +
+    `${measured.target} (${measured.reason})`;
+}
+
+// An untyped finding, so it never clears a hold. The record cannot hold its
+// own commit's sha; it names the base it was prepared on, the reviewed digest
+// and the identity of the committed content, by which closure finds the commit.
+function appendPrepared(root, quest, state, candidate) {
+  const {measured, digest, paths} = candidate;
+  return appendEntry(root, quest.id, {
+    type: ENTRY_TYPE.FINDING,
+    text: `prepared: probe ${quest.doneWhen.probe} metric=${measured.metric} ` +
+      `target=${measured.target}; ${paths.length} paths; awaiting the publication gate`,
+    prepared: {parent: headSha(root), contentDigest: digest,
+      contentIdentity: stagedContentIdentity(root, quest.id),
+      reviewedBy: state.lastVerification?.verifier ?? null, probe: measured,
+      ...changeSetRecord(paths)},
+  });
+}
+
+// One landing's index, hook and commit work holds the lock; the hold time is
+// returned so a long hold is measured, not guessed.
+function withLandingLock(root, options, work) {
+  const landingLock = acquireLandingLock(root, options);
+  const acquiredAt = Date.now();
+  try {
+    return {...work(), lockHeldMs: Date.now() - acquiredAt};
+  } finally {
+    landingLock.release();
+  }
+}
+
+// Commit with the log entry just appended; a refused commit takes the entry
+// back out so the quest keeps its state and land can be retried.
+function commitEntry(root, quest, checks, {logBefore, undo, remains}) {
+  try {
+    return commitLanding(root, quest, checks);
+  } catch (error) {
+    fs.writeFileSync(logFile(root, quest.id), logBefore);
+    undo();
+    return refuse(`land: the commit was refused, the quest stays ${remains}: ${error.message}`);
+  }
+}
+
+function prepareCandidate(root, landing, options) {
+  const {quest, state, log} = landing;
   const initialLog = landingLogSnapshot(root, quest.id);
   if (initialLog.problem) refuse(`${MESSAGE.LAND_REFUSED} ${initialLog.problem}`);
   const epic = loadEpic(root, quest);
   const measured = measure(root, quest.doneWhen);
   const problems = [];
-  if (!measured.done) {
-    problems.push(`doneWhen is not green: metric ${measured.metric} target ` +
-      `${measured.target} (${measured.reason})`);
-  }
+  if (!measured.done) problems.push(notGreenProblem(measured));
   const paths = pathsOutsideQuest(root, quest.id);
-  const currentCandidateDigest = computeCandidateDigest(root, quest);
+  const digest = computeCandidateDigest(root, quest);
   problems.push(...packageScopeProblems(quest, log, changedPaths(root)));
-  problems.push(...verificationProblems(state,
-    candidateReviewPaths(root, quest, paths), currentCandidateDigest));
+  problems.push(...verificationProblems(state, candidateReviewPaths(root, quest, paths), digest));
   problems.push(...altitudeProblems(state));
   problems.push(...epicScopeProblems(quest, epic, paths));
   problems.push(...coupledPairProblems(root, paths));
-  problems.push(...preLandingStaticProblems(root, paths, options));
+  problems.push(...preLandingStaticProblems(root, paths));
+  problems.push(...candidateContentProblems(root, quest, log, paths));
   if (problems.length > 0) {
     refuse(`${MESSAGE.LAND_REFUSED}${LINE_SEPARATOR}${MESSAGE.PROBLEM_BULLET}` +
       problems.join(`${LINE_SEPARATOR}${MESSAGE.PROBLEM_BULLET}`));
   }
-  const landingLock = acquireLandingLock(root, options);
-  let proven;
-  try {
-    proven = proveLanding(root, quest, paths, options,
-      {digest: currentCandidateDigest, log: initialLog});
-    // The terminal entry rides in the landing commit; a refused commit takes
-    // the entry back out so the quest stays open and land can be retried.
-    const logPath = logFile(root, quest.id);
-    const logBefore = fs.readFileSync(logPath);
-    const terminal = appendEntry(root, quest.id, {
-      type: ENTRY_TYPE.TERMINAL,
-      status: QUEST_STATUS.SOLVED,
-      text: `landed: probe ${quest.doneWhen.probe} metric=${measured.metric} ` +
-        `target=${measured.target}; ${paths.length} paths`,
-      probe: measured,
-      ...changeSetRecord(paths),
-    });
-    let commit;
-    try {
-      const commitOptions = {...options,
-        noVerify: options.noVerify || Boolean(proven?.hookRan)};
-      commit = commitLanding(root, proven.quest, commitOptions);
-    } catch (error) {
-      fs.writeFileSync(logPath, logBefore);
-      unstageLanding(root, quest, paths, proven.before);
-      refuse(`land: the commit was refused, the quest stays open: ${error.message}`);
-    }
-    return {id: quest.id, commit, paths, probe: measured, terminal};
-  } finally {
-    landingLock.release();
+  return withLandingLock(root, options, () => {
+    const staged = stageCandidate(root, quest, paths, {digest, log: initialLog});
+    const logBefore = fs.readFileSync(logFile(root, quest.id));
+    const prepared = appendPrepared(root, quest, state, {measured, digest, paths});
+    const commit = commitEntry(root, staged.quest, () => staged.hookRan,
+      {logBefore, remains: QUEST_STATUS.OPEN,
+        undo: () => unstageLanding(root, quest, paths, staged.before)});
+    return {id: quest.id, phase: QUEST_STATUS.PREPARED, commit, paths, probe: measured, prepared};
+  });
+}
+
+/**
+ * Land: on an open quest, every guard, the staged commit-time checks and the
+ * commit, recorded `prepared`; on a prepared quest, a refusal: closure is not
+ * activated. Never executes a test and never pushes.
+ * @param {string} root
+ * @param {{id: string}} options
+ * @return {Object}
+ */
+function land(root, options) {
+  const landing = landingState(root, options.id);
+  if (landing.state.status === QUEST_STATUS.PREPARED) {
+    refuse(`${MESSAGE.LAND_REFUSED} ${PUBLICATION_PROBLEM.NOT_ACTIVATED}`);
   }
+  return prepareCandidate(root, landing, options);
 }
 
 // --- evidence add ----------------------------------------------------------------
@@ -958,11 +726,8 @@ function board(root) {
 }
 
 export {
-  ALTITUDE_BUDGET, LAND_LOCK_FILENAME, LAND_LOCK_STALE_MS, LAND_LOCK_TIMEOUT_REFUSAL,
-  LANDING_MARKER_ENV, LANDING_MARKER_VALUE, NEXT_OWNER,
-  SolveError, acquireLandingLock, board, computeCandidateDigest, evidenceAdd,
-  evidenceDelete, evidenceRelocate, inspectPidIdentity, isKernelThreadPid, isLockStale,
-  isPidAlive, land, landChangeProofEnvironment, note, probe, readPidNamespace,
-  readPidStartTime, requiresInventoryRefresh, runChangeProof, stageGeneratedArtifacts,
-  start, tryCreateLandingLock, verificationProblems,
+  ALTITUDE_BUDGET, LAND_LOCK_TIMEOUT_REFUSAL,
+  NEXT_OWNER, SolveError, acquireLandingLock, board, computeCandidateDigest, evidenceAdd,
+  evidenceDelete, evidenceRelocate, land, note, probe, requiresInventoryRefresh,
+  stageGeneratedArtifacts, start, verificationProblems,
 };

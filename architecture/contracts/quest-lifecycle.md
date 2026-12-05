@@ -60,7 +60,7 @@
     },
     {
       "id": "terminal-comes-from-solver",
-      "statement": "Only land records solved after a green sealed probe, required guards, staged-tree proof and scoped commit; note may record blocked, exhausted or superseded with the required fields."
+      "statement": "Only land records solved: it first prepares the approved candidate without executing tests (required guards, staged-tree proof, scoped commit), then, once closure is activated, records solved from the publication receipt that integrated it on the remote main, after the sealed probe measures green again; note may record blocked, exhausted or superseded with the required fields. Closure is not yet activated: after publication the Quest remains prepared, with its publication receipt as the evidence of integration; closure follows in a separate reviewed change."
     },
     {
       "id": "history-is-append-only",
@@ -139,7 +139,7 @@
       "path": "scripts/solve/commands.js",
       "owner": "workflow_tooling_owner",
       "boundary": "quest_lifecycle",
-      "transition": "start (seal against a red probe), note, probe, land (guards, npm test, commit, terminal solved), evidence add, board"
+      "transition": "start (seal against a red probe), note, probe, land (guards and commit without tests, prepared; then solved from the publication receipt once closure is activated), evidence add, board"
     }
   ],
   "modelBindings": [
@@ -240,9 +240,13 @@ existing authority and evidence.
 ## Invariants
 
 `start` seals one measuring red `doneWhen`. `note --attempt` records the head
-and changed paths. Only `land` writes `solved`, after measuring that unchanged
-predicate green, enforcing scope and verification, proving the staged tree and
-committing it. Other terminal outcomes are recorded explicitly. Logs are
+and changed paths. `land` prepares the approved candidate without running
+tests: it enforces scope and verification, proves the staged tree and commits
+it. Only a later `land` writes `solved`, from the publication receipt that
+integrated the prepared content on the remote main, after measuring that
+unchanged predicate green again. Closure is not yet activated: after
+publication the Quest remains `prepared`, with its publication receipt as the
+evidence of integration; closure follows in a separate reviewed change. Other terminal outcomes are recorded explicitly. Logs are
 append-only; terminal quests are not reopened by rewriting their history.
 
 For source landing, the runtime requires an approving `subagent:<id>` entry

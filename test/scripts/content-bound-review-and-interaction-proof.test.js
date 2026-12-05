@@ -16,6 +16,9 @@ import {
   loadImpactContractRegistry,
 } from '../../scripts/checks/impact-contract-registry.js';
 import {selectProofCone} from '../../scripts/checks/impact-proof-cone.js';
+import {
+  installMetadataFixture, refreshMetadata,
+} from '../solve/land-metadata-fixture.js';
 
 const QUEST_ID = 'bound-review-test-quest';
 const EPIC_ID = 'bound-review-test-epic';
@@ -63,6 +66,7 @@ function setupTestRepo(t, {withCoupledPairs = false} = {}) {
     '  - src/**',
     '  - test/**',
     '  - scripts/**',
+    '  - test-output/**',
     '---',
     '',
     '# Test Epic',
@@ -113,11 +117,12 @@ function setupTestRepo(t, {withCoupledPairs = false} = {}) {
     write(root, 'test/order-payment-interaction.test.js', 'export const testOrderPayment = true;\n');
   }
 
+  installMetadataFixture(root);
   git(root, ['add', '-A']);
   git(root, ['commit', '-q', '-m', 'initial commit']);
 
   solveCommands.note(root, {id: QUEST_ID, type: 'finding', text: 'Assign the test package.',
-    assignment: {paths: ['src/', 'test/', 'scripts/'], authority: 'test task authorization'}});
+    assignment: {paths: ['src/', 'test/', 'scripts/', 'test-output/'], authority: 'test task authorization'}});
 
   return root;
 }
@@ -141,7 +146,7 @@ test('mutating a reviewed src/ file after note --verification --verdict approve 
   write(root, SRC_FILE, 'export const value = 3; // post-review mutation\n');
 
   assert.throws(
-    () => solveCommands.land(root, {id: QUEST_ID, skipProof: true, noVerify: true}),
+    () => solveCommands.land(root, {id: QUEST_ID}),
     (error) => {
       const msg = String(error?.message || '');
       return /candidate digest|content-binding/i.test(msg);
@@ -174,7 +179,7 @@ test('mutating a witness test, fixture, contract registry, or proof script after
   write(root, witnessPath, 'export const witness = 2; // mutated proof input\n');
 
   assert.throws(
-    () => solveCommands.land(root, {id: QUEST_ID, skipProof: true, noVerify: true}),
+    () => solveCommands.land(root, {id: QUEST_ID}),
     (error) => {
       const msg = String(error?.message || '');
       return /candidate digest|content-binding/i.test(msg);
@@ -189,6 +194,7 @@ test('an unmutated candidate whose digest matches the review binding is accepted
   goGreen(root);
 
   write(root, SRC_FILE, 'export const value = 2;\n');
+  refreshMetadata(root);
   solveCommands.note(root, {id: QUEST_ID, type: 'attempt', text: 'attempt 1'});
   solveCommands.note(root, {
     id: QUEST_ID,
@@ -201,7 +207,7 @@ test('an unmutated candidate whose digest matches the review binding is accepted
   const state = questState(readLog(root, QUEST_ID));
   assert.ok(state.lastVerification?.candidateDigest, 'verification entry must record candidateDigest');
 
-  const outcome = solveCommands.land(root, {id: QUEST_ID, skipProof: true, noVerify: true});
+  const outcome = solveCommands.land(root, {id: QUEST_ID});
   assert.equal(outcome.id, QUEST_ID);
   assert.match(outcome.commit, /^[0-9a-f]{40}$/u);
 });

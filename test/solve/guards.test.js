@@ -9,7 +9,7 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {
-  changedPaths, coupledPairProblems, epicScopeProblems, gitCommonDir, headSha,
+  changedPaths, coupledPairProblems, epicScopeProblems, gitWorktreeDir, headSha,
   requiresVerification, staticQualityProblems,
 } from '../../scripts/solve/guards.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
@@ -132,9 +132,14 @@ test('coupled pairs: fewer than two paths or no registry means nothing to guard'
   assert.equal(coupledPairProblems(root, [SRC, DOC]).length, 1, 'an unreadable registry blocks');
 });
 
-test('gitCommonDir returns the common directory or fallback', (t) => {
+test('gitWorktreeDir returns this worktree\'s git directory or the fallback', (t) => {
   const root = repo(t);
-  const common = gitCommonDir(root);
-  assert.equal(common, path.join(root, '.git'));
-  assert.equal(gitCommonDir('/nonexistent/path'), path.join('/nonexistent/path', '.git'));
+  assert.equal(gitWorktreeDir(root), path.join(root, '.git'));
+  assert.equal(gitWorktreeDir('/nonexistent/path'), path.join('/nonexistent/path', '.git'));
+  const linked = `${root}-linked`;
+  t.after(() => fs.rmSync(linked, {recursive: true, force: true}));
+  git(root, ['worktree', 'add', '-q', '--detach', linked]);
+  assert.notEqual(gitWorktreeDir(linked), gitWorktreeDir(root),
+    'a linked worktree has its own git directory, not the common one');
+  assert.equal(path.dirname(gitWorktreeDir(linked)), path.join(root, '.git', 'worktrees'));
 });

@@ -46,8 +46,11 @@ inputs. Only after that review, record its actual verdict. An approval example i
 ```sh
 node scripts/solve.js note --id "$quest_id" --verification '<review and evidence>' \
   --verifier 'subagent:<reviewer-id>' --verdict approve
-node scripts/solve.js land --id "$quest_id"  # rechecks, proves and commits
+node scripts/solve.js land --id "$quest_id"  # rechecks and commits; records prepared
 npm run publish                             # within existing publication authority
+node scripts/solve.js land --id "$quest_id"  # after publication: records solved
+# Closure is not yet activated: after publication the Quest remains prepared, with its
+# publication receipt as the evidence of integration; closure follows in a separate reviewed change.
 ```
 
 A repair after review requires a new attempt and affected re-review before
@@ -86,6 +89,7 @@ than silently widening acceptance or restarting unaffected review.
 | a verification entry is required | source landing lacks the required current independent approval; the note must identify reviewed content and evidence |
 | `the newest verification is a rejection` | repair and record a newer attempt first |
 | altitude-check budget exceeded | more than three attempts since the last altitude check need a recorded reassessment before landing; this is not a human-approval gate |
+| `closure from the publication receipt is not activated; the quest stays prepared until the closure rule is independently approved` | nothing to do: the Quest stays prepared, and its publication receipt is the evidence of integration |
 
 None of these is worked around. Each names the thing to fix.
 
@@ -209,6 +213,14 @@ bypass a required check, authorize a different execution substrate, or create
 or transfer a runtime/corpus receipt. Accompanying executable behavior or
 acceptance-predicate changes retain their own proof and publication requirements.
 
+The PR route writes no publication receipt, so `land` can never close a Quest
+from it: a Quest whose prepared candidate reaches main through a PR stays
+prepared (its later closure finds no receipt, and a merge commit GitHub creates
+is not in any gated range). Publish a Quest's prepared candidate with
+`npm run publish`; for a documentation-only range its gate selects no test and
+runs the static stages. Use the PR route for documentation changes made outside
+a Quest.
+
 ## Publish And Git Exceptions
 
 Normal publication is one command after Solver has landed every intended commit:
@@ -249,7 +261,15 @@ limit including Git transport. On failure, verify delivery for the tested SHA
 and rerun its CI run. A later commit cannot qualify it.
 
 The publisher publishes a fast-forward of origin/main only: when origin/main
-has moved, rebase or merge it into the work and publish again. The nightly
+has moved, rebase or merge it into the work and publish again. A merge, or a
+rebase that leaves each prepared commit's content unchanged, keeps its Quest
+closable only while main has changed none of the candidate's content paths,
+generated outputs included: closure finds the commit by its recorded content
+identity. Otherwise the Quest must be withdrawn; a rebase that changes a
+prepared commit's content (a conflict resolution) or an amended commit is a
+different candidate: record a new attempt, take that unpublished
+commit back out of the stack so its content is a working-tree change again,
+renew the affected review and prepare it again. The nightly
 formation trend is not on main; it lives on the branch `data/formation-health`
 (file `trend.ndjson`), pushed by the workflow, and the probes that read it use
 the local `origin/data/formation-health` ref (`npm run health:formation --
@@ -291,8 +311,9 @@ then the test stage
 same stage rather than recomputing them, while `solve land` delegates staged JS
 checks once to `.githooks/pre-commit` with `LAGRANGE_SKIP_PRECOMMIT` refused
 under `SOLVER_AUTHORIZED=1`):
-the focused contracts and audits, and last the change proof - the same
-`npm test` selection CI runs, fed the remote sha of main as its base - or the
+the focused contracts and audits, and last the change proof - the Tier 1 daily
+proof of `scripts/checks/push-gate-change-proof.js` that hosted CI also runs as
+`npm run check:daily`, fed the remote sha of main as its base - or the
 whole corpus for an unresolved committed range, a
 foundational trigger in `FULL_CORPUS_TRIGGER_RULES`, or an explicit
 `LAGRANGE_PUSH_FULL_CORPUS=1`. Every file in a known plan runs regardless of
@@ -394,11 +415,54 @@ for the corresponding priority-recovery measurement. Updating a tracked
 planning snapshot is an explicit measurement change. Its prior contents remain
 in Git history.
 
-`solve land` measures the Quest delta with the change-proof base pinned to
-`HEAD`: the index it is about to commit differs from HEAD by the staged Quest
-scope, and the log announces that base. The branch-vs-remote range remains the
-push gate's separate composition proof. Retain applicable earlier evidence
-through the existing proof owner without replacing exact-candidate requirements.
+`solve land` executes no tests. It records the approved candidate as `prepared`,
+with the identity of the committed content (each changed path with its mode and
+blob, the Quest log excluded, and one digest), and the push gate proves the
+composed range of all prepared candidates once. Closure is not yet activated:
+after publication the Quest remains `prepared`, with its publication receipt as
+the evidence of integration; closure follows in a separate reviewed change.
+Run `land` again on a prepared
+Quest after `npm run publish` succeeded. It records `solved` only when all of
+these hold, and otherwise refuses naming what is missing:
+
+- a commit in this branch carries the Quest trailer and introduced both the exact
+  `prepared` record line and exactly the recorded content, and at that commit
+  the Quest's log holds the approval that content needs (the same rule admits
+  another Quest's prepared commit below);
+- a publisher receipt's gated, pushed range `(remoteBefore, head]` contains that
+  commit, and the remote, asked now with `git ls-remote`, reports a `main` that
+  has the receipt's head (a local `origin/main` alone never suffices; closure
+  refuses when the remote cannot be asked);
+- the gated range changes every content path, and at the receipt's head and at
+  the remote's `main` each path holds the prepared state, or every later change
+  to it is another Quest's prepared commit or lies in another gated publication
+  on the remote's `main` whose range does not also hold the prepared commit, and
+  none restores the state before the prepared commit;
+- the probe measures green again, the Quest directory holds nothing its sealed
+  claim does not require, and nothing else is staged.
+
+A path created and deleted within one published range (one Quest adds it, a
+later Quest in the same stack renames or deletes it) never closes either Quest:
+publish the creating Quest first.
+
+The closure commit holds only the Quest log and passes the staged commit-time
+checks. A red gate leaves its Quests prepared. The one sanctioned withdrawal of
+a prepared candidate is a new attempt on its Quest, which voids `prepared`; then
+take the commit out of the unpublished stack, or revert it. A revert without a
+new attempt leaves the Quest prepared and unable to close. Residual trust: the
+receipt is an unsigned local file below the Git common directory, written by the
+publisher only after its gate passed and the push was verified; closure trusts
+that file for "the gate ran on this range and passed" and checks everything else
+against Git objects and the remote's answer. Closure also trusts the Quest log
+text: a `prepared` record counts only with the Quest's `quest.json` and an
+approving verification entry whose verifier is the record's `reviewedBy` and
+whose candidate digest is its content digest, but a forger who hand-writes both
+the record, with a self-computed identity, and that verification entry closes
+the Quest. The log is guarded only by review and the append-only check, not by
+any signature. The landing lock is per worktree and
+is held only across the index, hook and commit work. Retain applicable earlier
+evidence through the existing proof owner without replacing exact-candidate
+requirements.
 
 Some current entrypoints still request standalone retries through
 `LAGRANGE_RETRY_FAILED_ONCE=1`. That implementation behavior does not authorize
