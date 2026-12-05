@@ -88,6 +88,7 @@ application, measure that workload before drawing conclusions about cost or spee
 - [Evaluate a workload](docs/evaluate.md) for compatibility, migration and pilot criteria.
 - [Operate a cluster](docs/README.md#operate-a-cluster) for readiness, security, and recovery limits.
 - [Understand the architecture](architecture/INDEX.md) for storage, replication and placement.
+- [Compare with TiDB and PostgreSQL](https://github.com/psvensson/lagrange/blob/main/docs/benchmarks/README.md) for the comparative measurement results on GitHub, generated from retained raw observations.
 - [Read the roadmap](roadmap.md) for planned capabilities.
 
 Lagrange is licensed under [AGPL-3.0-only](LICENSE). Workload ideas, evaluation
