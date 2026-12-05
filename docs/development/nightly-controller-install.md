@@ -145,7 +145,7 @@ needs time to commission test workers or review evidence.
 lagrange_nightly() (
   set -euo pipefail
   umask 077
-  release=4fbcbc9676dd7ed9e1c76d10db6402dcfaa5b90b
+  release=419c03a47198a81afbfdadccb8a25640134ecab9
   stage=$(mktemp -d)
   trap 'rm -rf -- "$stage"' EXIT
   clean_git=(/usr/bin/env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null
