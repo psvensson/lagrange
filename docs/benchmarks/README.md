@@ -103,7 +103,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 | System / Configuration | Total Scenario (s) | 1. Cluster Startup & Readiness (s) | 2. Dataset & 9-Part Semantic Gate (s) | 3. Warmup (10 txns) (s) | 4. Measured Workload (100 txns) (s) | 5. Final Verify & Teardown (s) | Max Single-Txn Execution (excl. queue, incl. retries) (s) | Max End-to-End Request Latency (incl. open-loop queue & retries) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.2 (3 nodes, GCP @ e10914d15) | 823.36 s | 283.98 s | 306.74 s | 5.66 s | 59.76 s | 167.23 s | 4.402 s | 40.158 s |
+| Lagrange 0.4.3 (3 nodes, GCP @ 5dc988f2f, research diagnostic, formation 305.3 s) | 891.95 s | 309.12 s | 327.26 s | 6.68 s | 65.14 s | 183.75 s | 4.593 s | 45.680 s |
 
 ## GCP research - Per-Part Scenario A Time Breakdown (seconds)
 
@@ -111,7 +111,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 | System / Configuration | Part 1: Initial Load + Case 1 (New-Order) + Case 2 (Visibility) Reset (s) | Part 2: Case 2 (Visibility) + Case 3 (Payment) Reset (s) | Part 3: Case 3 (Payment) + Case 4 (Order-Status) Reset (s) | Part 4: Case 4 (Order-Status) + Case 5 (Delivery) Reset (s) | Part 5: Case 5 (Delivery) + Case 6 (Stock-Level) Reset (s) | Part 6: Case 6 (Stock-Level) + Case 7 (Failure-Atomicity) Reset (s) | Part 7: Case 7 (Failure-Atomicity) + Case 8 (Retryable-Conflict) Reset (s) | Part 8: Case 8 (Retryable-Conflict) + Case 9 (Durability) Reset (s) | Part 9: Case 9 (Durability, Restart, Recovery & Workload Reload) (s) | Part 10: Warmup (10 txns) (s) | Part 11: Measured Workload (100 txns) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.2 (3 nodes, GCP @ e10914d15) | 76.05 s | 2.94 s | 3.15 s | 3.81 s | 5.63 s | 5.52 s | 3.63 s | 3.93 s | 202.07 s | 5.66 s | 59.76 s |
+| Lagrange 0.4.3 (3 nodes, GCP @ 5dc988f2f, research diagnostic, formation 305.3 s) | 81.05 s | 3.17 s | 3.09 s | 4.63 s | 5.67 s | 5.64 s | 4.23 s | 4.93 s | 214.85 s | 6.68 s | 65.14 s |
 
 ## GCP research - Warm-Cluster OLTP Progression & Factorial Attribution
 
@@ -127,6 +127,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 | Lagrange 0.4.2 @ 9fe9e47ba (Initial Repaired Control Baseline) | 3 warm trials x 100 ops @ 5.0 tx/s | 0.494 tx/s | 199.43 s | 3911.2 / 10448.5 ms | 2559.6 / 4523.0 ms | 3391.3 ms | 82721.9 ms | 26.10 | 2866.7 ms | 965.5 ms | 396/396 |
 | Lagrange 0.4.2 @ e10914d15 (Low-Queue Service-Time: Combined PO-1 + COMMIT Bookkeeping) | 2 warm trials x 40 ops @ 0.6 tx/s | 0.600 tx/s | 65.90 s | 758.8 / 1346.9 ms | 354.9 / 884.2 ms | 432.8 ms | 2.1 ms | 6.10 | 258.6 ms | 316.7 ms | 80/80 |
 | Lagrange 0.4.2 @ 1196c2fae (Low-Queue Service-Time: Factorial Arm 0 Control) | 2 warm trials x 40 ops @ 0.6 tx/s | 0.600 tx/s | 66.17 s | 1034.0 / 1463.4 ms | 576.1 / 1091.0 ms | 556.9 ms | 2.0 ms | 16.10 | 652.8 ms | 389.6 ms | 80/80 |
+| Lagrange 0.4.3 @ 5dc988f2f (GCP Scenario A research diagnostic, 1 trial; formation took 305.3 s against the 240 s target, 600 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 305.3 s vs 240 s target; research profile comparative-research-v1) | 1.520 tx/s | 65.14 s | 1559.7 / 4145.9 ms | 463.4 / 1883.8 ms | 492.9 ms | 27141.7 ms | 5.00 | 194.7 ms | 313.6 ms | 137/137 |
 
 ## Advertised configurations
 
