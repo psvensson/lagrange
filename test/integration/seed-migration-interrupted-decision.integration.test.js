@@ -1,5 +1,13 @@
 // A bounded test-only child is killed after the real M1 coordinator records
 // COMMIT and before its participant COMMIT callback is allowed to deliver.
+//
+// supersedes-sealed-properties (Quest migration-physical-step-after-supersession;
+// owner rulings 3 and 4 of OWNER-RULINGS-2026-12-05-set3): the held transaction
+// was the migration cutover's BEGIN/COMMIT session, replaced by one autocommit
+// catalog compare-and-set. It is now an explicit two-participant transaction on
+// the same seed engine (seed-migration-cutover-persisted.integration.test.js);
+// its effects are the two user-table rows, absent at the kill. The migration's
+// own process-loss hazard is witnessed in seed-migration-process-loss.
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -58,7 +66,8 @@ test('TX1 M1: a real COMMIT decision and held prepared participants survive seed
       assert.equal(marker.pid, child.pid);
       assert.equal(marker.requests.length, 4);
       assert.equal(marker.pendingOpenHandles, 4);
-      assert.equal(marker.neverDeliveredCommitCalls, 1);
+      assert.equal(marker.neverDeliveredCommitCalls, 2,
+        'both participants\' COMMIT calls were held, none delivered');
       assert.equal(marker.persistedDecision.decision, 'COMMIT');
       assert.equal(marker.effectRowsNotApplied, true);
       flushCoverageBeforeKill(child.pid, 'SIGKILL');

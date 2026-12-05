@@ -678,7 +678,6 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
     wireMigrationWorkflowOwners({
       sqlCore: sqlQueryEngine,
       systemTableCache,
-      transactionCoordinator: sqlQueryEngine.transactionCoordinator,
       logger: this.logger,
       now: () => Date.now(),
     });

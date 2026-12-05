@@ -1,8 +1,8 @@
 import {test} from '../../src/test-helpers/tap.js';
 import {
-  MIGRATION_CANCELLABLE_STAGES,
   MIGRATION_STAGE_ORDER,
   MIGRATION_STATUS,
+  MIGRATION_TERMINAL_STATUSES,
 } from '../../src/migration/migration-constants.js';
 import {
   CDC_NON_PROPAGATED_TABLES,
@@ -30,10 +30,14 @@ test('migration stage order contains all forward stages in order', async (t) => 
   t.same(MIGRATION_STAGE_ORDER, EXPECTED_STAGE_ORDER);
 });
 
-test('cancellable stages exclude cutover_pending and completed', async (t) => {
-  t.equal(MIGRATION_CANCELLABLE_STAGES.has(MIGRATION_STATUS.CUTOVER_PENDING), false);
-  t.equal(MIGRATION_CANCELLABLE_STAGES.has(MIGRATION_STATUS.COMPLETED), false);
-  t.equal(MIGRATION_CANCELLABLE_STAGES.has(MIGRATION_STATUS.BACKFILL), true);
+// supersedes-sealed-properties (owner ruling 4; Quest
+// migration-physical-step-after-supersession, slice S4):
+// the test it replaces pinned the cancellable stages (every stage before
+// CUTOVER_PENDING). Cancellation is deleted: the terminal statuses are
+// COMPLETED and FAILED.
+test('the terminal statuses are completed and failed: there is no cancellation', async (t) => {
+  t.same([...MIGRATION_TERMINAL_STATUSES],
+    [MIGRATION_STATUS.COMPLETED, MIGRATION_STATUS.FAILED]);
 });
 
 test('migration table CDC classification is registered', async (t) => {

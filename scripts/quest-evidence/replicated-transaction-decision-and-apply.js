@@ -13,9 +13,10 @@
 // - the query-lane seam falsifiers;
 // - the real three-replica rs-raft witnesses PR100 A1-A5 in
 //   test/raft/raft-rs-backend/transaction-leg-a-three-replica.test.js;
-// - the persisted schema-migration cutover through the production seed-hydration
-//   composition (owner decision S4c option 1), TX1 M1, in
-//   test/integration/seed-migration-cutover-persisted.integration.test.js;
+// - a real explicit two-participant transaction and the schema migration's
+//   stamped catalog decision through the production seed-hydration composition
+//   (owner decision S4c option 1; supersedes-sealed-properties, owner ruling 3),
+//   TX1 M1, in test/integration/seed-migration-cutover-persisted.integration.test.js;
 // - the coordinator restart, recovery ownership, and CDC obligation,
 //   reclamation, and live/seed handoff witnesses for receipt 8.
 // A receipt drawing on one file is a subtest receipt (the harness's exact-count
@@ -104,8 +105,9 @@ const RECEIPT = Object.freeze([
     [SEAM, ['S1', 'S4b', 'S4c', 'S4d', 'S6', 'S7', 'S8']],
     [MIGRATION, ['M1']]],
   'the decision is inserted once before fanout from retained PREPARE answers, transaction ' +
-    'state is never silently unpersisted (the seed engine holds its CDC service and a real ' +
-    'migration cutover persists), single-participant transactions prepare first, ' +
+    'state is never silently unpersisted (the seed engine holds its CDC service, an explicit ' +
+    'transaction on it persists its decision, and a seed migration\'s stamped catalog ' +
+    'decision precedes its COMPLETED record), single-participant transactions prepare first, ' +
     'concurrent recovery converges on one decision (query lane)'],
   ['no-rollback-after-commit-decision-and-no-prepared-erasure', [
     [PARTICIPANT, ['W9', 'W12d', 'W17']],

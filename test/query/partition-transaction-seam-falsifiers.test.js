@@ -22,7 +22,6 @@ import {
 } from '../../src/query/distributed/distributed-transaction-coordinator.js';
 import {resolveParticipantCommitMiss} from
   '../../src/query/distributed/distributed-transaction-protocol.js';
-import {createMigrationWorkflowOwners} from '../../src/migration/migration-composition.js';
 import {SeedCacheHydrationPhase} from '../../src/bootstrap/phases/seed-cache-hydration-phase.js';
 import {
   EPOCH, REPLICAS, TABLE, applyCommitted, committedQueryOf, identityOf, pick,
@@ -321,11 +320,16 @@ test('TX1 seam S4b: an engine that cannot persist transaction state refuses an e
   'sql-query-engine.js:115-117 skips persistence silently; DIRECT_AUTOCOMMIT stays unaffected');
 });
 
-// Drive the real executeCutoverTransaction through `engine`: its BEGIN, COMMIT and ROLLBACK
-// reach the engine; its two row UPDATEs (tables-p1 and schema_migration_partitions-p1)
-// enlist an authoritative participant on the real coordinator (matching real cutover writes
-// under A2R deferred registration, R09) while participant transport stays stubbed.
-async function cutoverThrough(engine) {
+// supersedes-sealed-properties (Quest migration-physical-step-after-supersession; owner
+// rulings 3 and 4 of OWNER-RULINGS-2026-12-05-set3): this witness drove its explicit
+// transaction through the migration cutover's BEGIN/COMMIT session, which ruling 3 replaced
+// by one autocommit catalog compare-and-set. The property is unchanged and is now driven by
+// an explicit transaction of its own. No production caller opens an explicit or
+// multi-partition transaction on the seed engine before the startup hand-off, so this is a
+// seam witness of the wiring (owner decision S4c option 1), not of a live path.
+// BEGIN and COMMIT reach the engine through executeQuery, as SQL; two partitions enlist as
+// authoritative participants on the real coordinator while participant transport is stubbed.
+async function explicitTransactionThrough(engine) {
   const control = [];
   engine.transactionCoordinator.beginParticipant = async () => {};
   engine.transactionCoordinator.prepareParticipant = async (_sessionId, partitionId) => ({
@@ -335,40 +339,34 @@ async function cutoverThrough(engine) {
   });
   engine.transactionCoordinator.commitParticipant = async () => {};
   engine.transactionCoordinator.rollbackParticipant = async () => {};
-  const sqlCore = {executeQuery: async (sql, params, options) => {
-    if (!/^(BEGIN|COMMIT|ROLLBACK)$/u.test(sql)) {
-      if (options?.sessionId &&
-          engine.transactionCoordinator.hasActiveTransaction(options.sessionId)) {
-        await engine.transactionCoordinator.enlistParticipants(options.sessionId, ['tables-p1']);
-      }
-      return {success: true, rows: []};
-    }
-    const answer = await engine.executeQuery(sql, params, options);
+  const sessionId = 's4c-explicit-transaction';
+  const send = async (sql) => {
+    const answer = await engine.executeQuery(sql, [], {sessionId});
     control.push({sql, success: answer?.success === true,
       errorCode: answer?.errorCode ?? answer?.code ?? null});
     return answer;
-  }};
-  const {migrationCoordinator} = createMigrationWorkflowOwners({sqlCore, systemTableCache: {},
-    transactionCoordinator: engine.transactionCoordinator, logger: QUIET, now: () => 1});
-  await migrationCoordinator.executeCutoverTransaction({migration_id: 'm-s4c', table_id: 't-s4c',
-    target_schema: '{"schema":{}}'}, [{partition_id: 'p-s4c'}]).catch(() => null);
+  };
+  if ((await send('BEGIN'))?.success === true) {
+    await engine.transactionCoordinator.enlistParticipants(sessionId, ['p-s4c-a', 'p-s4c-b']);
+    await send('COMMIT');
+  }
   return (statement) => control.find((entry) => entry.sql === statement) ?? null;
 }
-// The seed construction (seed-cache-hydration-phase.js:220-234), copied: no gateway, no CDC.
+// The seed engine's construction options without its CDC service (the refusal case).
 const SEED_ENGINE_OPTIONS = Object.freeze({migrationAutoWire: false,
   autoStartDistributedTransactionRecovery: false, unrefRetryDelayTimers: true});
 
-test('TX1 seam S4c: the schema-migration cutover on the seed-hydration engine is refused typed ' +
-  'or persisted, never run with its row unpersisted; with persistence it commits and submits ' +
-  'its row; the production phase calls the setter on its engine after both CDC branches, ' +
-  'with no await in between, before it publishes the engine to the partitions',
+test('TX1 seam S4c: an explicit transaction on an engine built as the seed builds it is refused ' +
+  'typed or persisted, never run with its row unpersisted; with persistence it commits and ' +
+  'submits its row; the production phase calls the setter on its engine after both CDC ' +
+  'branches, with no await in between, before it publishes the engine to the partitions',
 async () => {
   const engine = new SQLQueryEngine(SEED_ENGINE_OPTIONS);
-  const seed = await cutoverThrough(engine);
+  const seed = await explicitTransactionThrough(engine);
   const persists = engine.canPersistDistributedTransactionState();
   const gateway = createTransactionPersistenceGateway();
   try {
-    const withGateway = await cutoverThrough(new SQLQueryEngine({
+    const withGateway = await explicitTransactionThrough(new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
       ...SEED_ENGINE_OPTIONS,
       controlPlaneSystemTableGateway: gateway}));
@@ -392,8 +390,8 @@ async () => {
         !/\bawait\b/u.test(phase.slice(bothBranches, setter))},
     {refusedTyped: !persists, silentlyUnpersisted: false,
       withPersistence: {begin: true, commit: true, rowSubmitted: true}, phaseSafe: true},
-    'migration-coordinator-stage-methods.js:507/542 runs BEGIN..COMMIT through executeQuery; ' +
-    'the seed engine has no persistence (sql-query-engine-transaction-recovery-methods.js:168-174)');
+    'an explicit BEGIN..COMMIT runs through executeQuery; an engine that cannot persist ' +
+    '(sql-query-engine-transaction-recovery-methods.js:167-173) must refuse it typed');
   } finally {
     gateway.db.close();
   }

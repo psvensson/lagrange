@@ -14,6 +14,7 @@ quests:
   - reservation-orphan-release-owner-fact-read
   - artifact-payload-absence-owner-fact-read
   - migration-advance-cas-and-exactly-once-steps
+  - migration-physical-step-after-supersession
 authorizes:
   - architecture
   - docs

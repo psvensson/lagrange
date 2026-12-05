@@ -1,0 +1,62 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "migration-physical-step-after-supersession",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-cutover-one-decision",
+      "passed": true,
+      "detail": "test/migration/migration-physical-step-after-supersession.test.js 'W-CUTOVER: the catalog change and the migration's terminal status are ...': green; file 19/19/0 on b96a4ae2b (verifier, reports/a9-migration-corrective-1-verification.md section 1 baseline; implementer reports/a9-migration-corrective-1.md section 2). K8/K9/K10 red (reports/a9-migration-s1-s2-verification-1.md 'Sealed receipts touched by S1/S2', on S2 fecb901ee). Red first on 0e6fb0e1f (sealed source-bound-first-divergence: 16/8/8)."
+    },
+    {
+      "id": "w-alter-no-step-after-terminal",
+      "passed": true,
+      "detail": "test/migration/migration-physical-step-after-supersession.test.js 'W-ALTER: after the migration is durably FAILED no advancer performs an ALTER ...': green, file 19/19/0 on b96a4ae2b (reports/a9-migration-corrective-1-verification.md section 1); red under V4 at the new end-state assertion (reports/a9-migration-corrective-1.md section 2); I6 and V5 (FAILED from DUAL_WRITE) red on S4 2ca21c0c5 (reports/a9-migration-s3-s4-verification-1.md Findings 2). Its no-ALTER-after-FAILED half is vacuous under this schedule (the migration ends COMPLETED; header says so, reports/a9-migration-corrective-1-verification.md section 1 header census). Its premise 'a migration that has entered DUAL_WRITE is never FAILED' is SUPERSEDED at step 4 by Quest migration-refused-step-settlement, constraint supersedes-sealed-properties (owner direction 2026-12-05 set 6, instruction 4): FAILED from DUAL_WRITE on the settlement predicate; the test carries that header and is 19/19 on 521fd0856 (a12-migration-settlement-verification-1.md Findings 8)."
+    },
+    {
+      "id": "w-backfill-no-write-after-stage",
+      "passed": true,
+      "detail": "test/migration/migration-physical-step-after-supersession.test.js 'W-BACKFILL: once the migration has left the backfill stage no advancer ...': green, file 19/19/0 on b96a4ae2b (reports/a9-migration-corrective-1-verification.md section 1; reports/a9-migration-corrective-1.md section 2); on S2 the slice-1 test issues only the ALTER (reports/a9-migration-s1-s2-verification-1.md 'Sealed receipts touched by S1/S2')."
+    },
+    {
+      "id": "w-partition-row-no-regression",
+      "passed": true,
+      "detail": "test/migration/migration-physical-step-after-supersession.test.js 'W-PARTITION-ROW (regression): ...': green, file 19/19/0 on b96a4ae2b (reports/a9-migration-corrective-1-verification.md section 1); mutant I1 (blind UPDATE) turns the file 19/18/1 on b96a4ae2b (reports/a9-migration-corrective-1.md section 2); on S4 I1 is red in the witness, CAS 19, core 2, workflow 6 (reports/a9-migration-s3-s4-verification-1.md Mutants)."
+    },
+    {
+      "id": "w-partition-row-failed-step-not-progress",
+      "passed": true,
+      "detail": "test/migration/migration-physical-step-after-supersession.test.js 'W-PARTITION-ROW (failed step): a migration that completes has applied ...': green, file 19/19/0 on b96a4ae2b (reports/a9-migration-corrective-1-verification.md section 1); red under I2 and V3 measured on S4 2ca21c0c5 (reports/a9-migration-s3-s4-verification-1.md Findings 2 and Q5), not re-run under those mutants on b96a4ae2b (reports/a9-migration-corrective-1.md section 2)."
+    },
+    {
+      "id": "cutover-aba-stale-advancer-refused",
+      "passed": true,
+      "detail": "test/migration/migration-cutover-catalog-compare-and-set.test.js 'ABA: a stale advancer's cutover ...' and 'ABA from a stamped source ...': green, file 42/42/0 on b96a4ae2b (reports/a9-migration-corrective-1-verification.md section 1); both red under K2, the stamped one red by behaviour under K15 (cutover 42/34/8) (reports/a9-migration-corrective-1.md section 2; reports/a9-migration-corrective-1-verification.md section 1 C2). Ceiling (S1+S2 verification C4, text in a9-migration-corrective-1.md section 3): catalog-decision safety holds without the admission lane; physical and catalog consistency of a race-admitted loser needs Quest migration-admission-lane (step 3)."
+    },
+    {
+      "id": "cutover-lost-answer-recovered-from-catalog",
+      "passed": true,
+      "detail": "test/migration/migration-cutover-catalog-compare-and-set.test.js 'a lost answer to the applied compare-and-set is recovered from the ...' and 'a stale catalog read after a lost answer delays the record and never ...': green, file 42/42/0 on b96a4ae2b (reports/a9-migration-corrective-1-verification.md section 1; reports/a9-migration-corrective-1.md section 2). Ceiling (C4, a9-migration-corrective-1.md section 3): holds under exclusive admission; if a race-admitted successor completes before the re-read the decision is not recorded (verifier V3) until Quest migration-admission-lane (step 3)."
+    },
+    {
+      "id": "cutover-source-mismatch-exposed-not-failed",
+      "passed": true,
+      "detail": "test/migration/migration-cutover-catalog-compare-and-set.test.js 'a catalog holding neither the source bytes nor the stamp is the typed ...': green, file 42/42/0 on b96a4ae2b (reports/a9-migration-corrective-1-verification.md section 1); red under K13 (cutover 42/40/2) (reports/a9-migration-corrective-1-verification.md section 1 C1; reports/a9-migration-corrective-1.md section 2); K8/K16/K17/K22 red on S2 (reports/a9-migration-s1-s2-verification-1.md Mutants)."
+    },
+    {
+      "id": "mutant-unstamped-catalog-cas-red",
+      "passed": true,
+      "detail": "Mutant K2 (stamp dropped from the target) turns test/migration/migration-cutover-catalog-compare-and-set.test.js 42/29/13 on b96a4ae2b (implementer, reports/a9-migration-corrective-1.md section 2); killed by the implementer's files on S2 (reports/a9-migration-s1-s2-verification-1.md Mutants)."
+    },
+    {
+      "id": "mutant-blind-partition-row-update-red",
+      "passed": true,
+      "detail": "Mutant I1 (blind partition-row UPDATE) turns test/migration/migration-physical-step-after-supersession.test.js 19/18/1 on b96a4ae2b (implementer, reports/a9-migration-corrective-1.md section 2); on S4: witness 1, forward-only 1, CAS 19, core 2, workflow 6, cutover 4 failing tests (reports/a9-migration-s3-s4-verification-1.md Mutants)."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Three approvals: S1+S2 APPROVE WITH CONDITIONS on fecb901ee (reports/a9-migration-s1-s2-verification-1.md, subagent:a946e62b8744d24cf, conditions C1-C5); S3+S4 APPROVE WITH CONDITIONS on 2ca21c0c5 (reports/a9-migration-s3-s4-verification-1.md, subagent:a98122d65ca8003ec, conditions C1-C5); corrective round 1 APPROVE WITH CONDITIONS on b96a4ae2b against 2ca21c0c5 (reports/a9-migration-corrective-1-verification.md, subagent:a98122d65ca8003ec, Quest log entry 2026-12-05T16:39:55Z, carried verbatim at the move). Its conditions: K1 the sealed scope ceiling names four src/migration files and the round changed seven others (recorded in the Quest log at the move as the lead's scope amendment under the owner's no-legacy rule, reported to the owner; no separate owner ruling); K2 control-plane.md overclaims (met at step 4, a12 verification V7); K3 record the C4/C5 texts, the a8 supersession and the cancellation amendment, open the F1 and DROP TABLE follow-ups (texts recorded in the Quest log at the move; F1 closed by step 4; DROP TABLE recorded as a known open item, no follow-up record under the owner's direction). F1 (substantive, carried from S4) is closed by Quest migration-refused-step-settlement (step 4). The verification bound to the stacked head is recorded in the Quest log at the move."
+    }
+  ]
+}

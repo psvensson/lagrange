@@ -6,7 +6,6 @@ import {MigrationPipeline} from './migration-pipeline.js';
  * @param {Object} options
  * @param {Object} options.sqlCore - SQL query engine instance.
  * @param {Object} options.systemTableCache - System cache.
- * @param {Object|null} [options.transactionCoordinator]
  * @param {Object|null} [options.logger]
  * @param {Function|null} [options.now]
  * @return {Object}
@@ -15,7 +14,6 @@ function createMigrationWorkflowOwners(options = {}) {
   const migrationCoordinator = new MigrationCoordinator({
     sqlCore: options.sqlCore,
     systemTableCache: options.systemTableCache,
-    transactionCoordinator: options.transactionCoordinator || null,
     logger: options.logger || console,
     now: options.now || (() => Date.now()),
   });
@@ -34,7 +32,6 @@ function createMigrationWorkflowOwners(options = {}) {
  * @param {Object} options
  * @param {Object} options.sqlCore - SQL query engine instance.
  * @param {Object} options.systemTableCache - System cache.
- * @param {Object|null} [options.transactionCoordinator]
  * @param {Object|null} [options.logger]
  * @param {Function|null} [options.now]
  * @return {Object}

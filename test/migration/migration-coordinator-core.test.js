@@ -1,10 +1,9 @@
 import fc from 'fast-check';
 import {test} from '../../src/test-helpers/tap.js';
-import {MigrationCoordinator} from
-  '../../src/migration/migration-coordinator.js';
 import {
-  MIGRATION_CANCELLABLE_STAGES,
+  MIGRATION_CATALOG_STAMP_KEY,
   MIGRATION_DEFAULT,
+  MIGRATION_ERROR_CODE,
   MIGRATION_LOG_MSG,
   MIGRATION_STATUS,
   MIGRATION_TYPE,
@@ -19,8 +18,6 @@ import {
   createInitialSchema,
   createSqlitePartitionExecution,
   expectedTransitionAllowed,
-  harnessTableId,
-  harnessTableName,
 } from './migration-coordinator-core-harness.js';
 
 test('Property 1: Migration record creation completeness', async (t) => {
@@ -130,6 +127,11 @@ test('Property 3: Partition migration record enumeration', async (t) => {
   );
   t.pass('partition rows are created for every table partition');
 });
+// supersedes-sealed-properties (owner ruling 4; Quest
+// migration-physical-step-after-supersession, slice S4):
+// this test pinned FAILED as a transition from every non-terminal status
+// (through the harness's expected rule) and the cancel transitions. FAILED is
+// now allowed only from PENDING, and there is no cancellation.
 test('Property 18: Monotonic stage transitions', async (t) => {
   const harness = createCoordinatorHarness();
   await fc.assert(
@@ -139,7 +141,7 @@ test('Property 18: Monotonic stage transitions', async (t) => {
       (fromStage, toStage) => {
         const expected = expectedTransitionAllowed(fromStage, toStage);
         return (
-          harness.coordinator.isMonotonicTransitionAllowed(
+          harness.coordinator.isMonotonicStepAllowed(
             fromStage,
             toStage,
           ) === expected
@@ -348,7 +350,8 @@ test('Property 7: Partition operation retry with backoff and recording', async (
           harness.tableId,
           createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 1),
         );
-        const partitionId = harness.state.partitions[0].partition_id;
+        const decidedFrom = {...harness.state.partitionMigrations[0]};
+        const partitionId = decidedFrom.partition_id;
         let attempt = 0;
         const operation = async () => {
           attempt += 1;
@@ -361,9 +364,7 @@ test('Property 7: Partition operation retry with backoff and recording', async (
         let operationSucceeded = false;
         try {
           await harness.coordinator.runPartitionOperationWithRetry({
-            migrationId,
-            partitionId,
-            statusOnFailure: MIGRATION_STATUS.DUAL_WRITE,
+            partitionRow: decidedFrom,
             timeoutBudget: null,
             operation,
           });
@@ -385,13 +386,15 @@ test('Property 7: Partition operation retry with backoff and recording', async (
           failureCount <= MIGRATION_DEFAULT.MAX_RETRY_COUNT;
         return (
           operationSucceeded === expectedSuccess &&
-          partitionRow.retry_count === expectedFailureAttempts
+          partitionRow.retry_count === expectedFailureAttempts &&
+          partitionRow.status === decidedFrom.status
         );
       },
     ),
     {numRuns: 10},
   );
-  t.pass('retry path records retry_count and respects retry budget');
+  t.pass('retry path records retry_count, keeps the decided-from status and ' +
+    'respects retry budget');
 });
 test('Property 8: Aggregate partition completion triggers parent transition', async (t) => {
   await fc.assert(
@@ -441,414 +444,97 @@ test('Property 8: Aggregate partition completion triggers parent transition', as
     'parent transitions complete once all partition rows reach completion stage',
   );
 });
-test('Property 9: Backfill batch size enforcement', async (t) => {
-  await fc.assert(
-    fc.asyncProperty(fc.integer({min: 0, max: 600}), async (totalRows) => {
-      const observedBatchLimits = [];
-      const observedBatchSizes = [];
-      const harness = createCoordinatorHarness({
-        executeOnPartition: async (_partitionId, sql, params, forRead) => {
-          if (forRead && /SELECT rowid AS row_id/i.test(sql)) {
-            const cursor = Number(params?.[0] || 0);
-            const limit = Number(params?.[1] || 0);
-            const remaining = Math.max(0, totalRows - cursor);
-            const emittedRows = Math.min(remaining, limit);
-            observedBatchLimits.push(limit);
-            observedBatchSizes.push(emittedRows);
-            const rows = [];
-            for (let offset = 1; offset <= emittedRows; offset++) {
-              rows.push({row_id: cursor + offset});
-            }
-            return {success: true, rows};
-          }
-          return {success: true, rows: []};
-        },
-      });
-
-      const migrationId = await harness.coordinator.initiateMigration(
-        harness.tableId,
-        createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 9),
-      );
-      const migrationRow = harness.state.migrations.find(
-        (row) => row.migration_id === migrationId,
-      );
-      migrationRow.status = MIGRATION_STATUS.DUAL_WRITE_COMPLETE;
-      migrationRow.current_stage = MIGRATION_STATUS.DUAL_WRITE_COMPLETE;
-
-      await harness.coordinator.executeBackfillStage(migrationRow, null);
-
-      return (
-        observedBatchLimits.every(
-          (limit) => limit <= MIGRATION_DEFAULT.BACKFILL_BATCH_SIZE,
-        ) &&
-        observedBatchSizes.every(
-          (size) => size <= MIGRATION_DEFAULT.BACKFILL_BATCH_SIZE,
-        )
-      );
-    }),
-    {numRuns: 10},
-  );
-  t.pass('backfill scan requests and batches respect configured batch size');
-});
-test('Property 10: Backfill cursor resumption round trip', async (t) => {
-  await fc.assert(
-    fc.asyncProperty(
-      fc.integer({min: 1, max: 300}),
-      fc.integer({min: 0, max: 6}),
-      async (totalRows, interruptionBatch) => {
-        const buildExecution = (state) => {
-          return async (_partitionId, sql, params, forRead) => {
-            if (forRead && /SELECT rowid AS row_id/i.test(sql)) {
-              if (
-                !state.interrupted &&
-                state.completedBatches === interruptionBatch
-              ) {
-                state.interrupted = true;
-                throw new Error('simulated interruption');
-              }
-              const cursor = Number(params?.[0] || 0);
-              const limit = Number(
-                params?.[1] || MIGRATION_DEFAULT.BACKFILL_BATCH_SIZE,
-              );
-              const remaining = Math.max(0, totalRows - cursor);
-              const emittedRows = Math.min(remaining, limit);
-              const rows = [];
-              for (let offset = 1; offset <= emittedRows; offset++) {
-                rows.push({row_id: cursor + offset});
-              }
-              return {success: true, rows};
-            }
-
-            if (/^\s*UPDATE\b/i.test(sql)) {
-              const cursor = Number(params[params.length - 2] || 0);
-              const lastRowId = Number(params[params.length - 1] || 0);
-              for (let rowId = cursor + 1; rowId <= lastRowId; rowId++) {
-                state.updatedRowIds.add(rowId);
-              }
-              state.completedBatches += 1;
-            }
-            return {success: true, rows: []};
-          };
-        };
-
-        const uninterruptedState = {
-          updatedRowIds: new Set(),
-          completedBatches: 0,
-          interrupted: true,
-        };
-        const uninterruptedHarness = createCoordinatorHarness({
-          executeOnPartition: buildExecution(uninterruptedState),
-        });
-        const interruptedState = {
-          updatedRowIds: new Set(),
-          completedBatches: 0,
-          interrupted: false,
-        };
-        const interruptedHarness = createCoordinatorHarness({
-          executeOnPartition: buildExecution(interruptedState),
-        });
-
-        const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 10);
-        const migrationIdA =
-          await uninterruptedHarness.coordinator.initiateMigration(
-            uninterruptedHarness.tableId,
-            alterSpec,
-          );
-        const migrationRowA = uninterruptedHarness.state.migrations.find(
-          (row) => row.migration_id === migrationIdA,
-        );
-        const partitionRowA =
-          uninterruptedHarness.state.partitionMigrations.find(
-            (row) => row.migration_id === migrationIdA,
-          );
-        await uninterruptedHarness.coordinator.runBackfillPartitionLoop(
-          migrationRowA,
-          partitionRowA,
-          null,
-        );
-
-        const migrationIdB =
-          await interruptedHarness.coordinator.initiateMigration(
-            interruptedHarness.tableId,
-            alterSpec,
-          );
-        const migrationRowB = interruptedHarness.state.migrations.find(
-          (row) => row.migration_id === migrationIdB,
-        );
-        let partitionRowB = interruptedHarness.state.partitionMigrations.find(
-          (row) => row.migration_id === migrationIdB,
-        );
-
-        try {
-          await interruptedHarness.coordinator.runBackfillPartitionLoop(
-            migrationRowB,
-            partitionRowB,
-            null,
-          );
-        } catch (_error) {
-          // Expected interruption path.
-        }
-
-        partitionRowB = interruptedHarness.state.partitionMigrations.find(
-          (row) => row.migration_id === migrationIdB,
-        );
-        await interruptedHarness.coordinator.runBackfillPartitionLoop(
-          migrationRowB,
-          partitionRowB,
-          null,
-        );
-
-        const uninterruptedRows = [...uninterruptedState.updatedRowIds].sort(
-          (a, b) => a - b,
-        );
-        const resumedRows = [...interruptedState.updatedRowIds].sort(
-          (a, b) => a - b,
-        );
-        return (
-          JSON.stringify(uninterruptedRows) === JSON.stringify(resumedRows)
-        );
-      },
-    ),
-    {numRuns: 10},
-  );
-  t.pass('backfill cursor resumption converges to uninterrupted final row set');
-});
-test('Property 12: Atomic cutover via distributed transaction', async (t) => {
-  await fc.assert(
-    fc.asyncProperty(
-      fc.integer({min: 1, max: 10}),
-      fc.boolean(),
-      async (partitionCount, injectPartitionFailure) => {
-        const tableId = `table-cutover-${partitionCount}-${injectPartitionFailure ? 1 : 0}`;
-        const tableName = `users_cutover_${partitionCount}`;
-        const partitions = [];
-        for (let index = 0; index < partitionCount; index++) {
-          partitions.push({
-            partition_id: `${tableId}-p${index + 1}`,
-            table_id: tableId,
-          });
-        }
-        const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 12);
-        const targetSchema = {
-          columns: [
-            {name: 'id', type: 'TEXT', primaryKey: true},
-            {name: 'name', type: 'TEXT'},
-            {name: alterSpec.columnName, type: alterSpec.dataType},
-          ],
-        };
-        const migrationId = `migration-cutover-${partitionCount}`;
-        const harness = createCoordinatorHarness({
-          tableId,
-          tableName,
-          partitions,
-          migrations: [
-            {
-              migration_id: migrationId,
+// supersedes-sealed-properties: this property pinned the BEGIN/COMMIT
+// cutover session (table and partition rows in one transaction, rolled back
+// on a partition row failure). Under owner ruling 3 the cutover is one
+// autocommit compare-and-set of the catalog on the source bytes, writing no
+// partition row; a catalog that moved is exposed, never FAILED.
+test('Property 12: The cutover is one catalog compare-and-set on the source bytes',
+  async (t) => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.integer({min: 1, max: 10}),
+        fc.boolean(),
+        async (partitionCount, catalogMoved) => {
+          const tableId = `table-cutover-${partitionCount}-${catalogMoved ? 1 : 0}`;
+          const partitions = [];
+          for (let index = 0; index < partitionCount; index++) {
+            partitions.push({
+              partition_id: `${tableId}-p${index + 1}`,
               table_id: tableId,
-              table_name: tableName,
-              migration_type: alterSpec.migrationType,
-              source_schema: JSON.stringify(createInitialSchema()),
-              target_schema: JSON.stringify({
-                schema: targetSchema,
-                alterSpec,
-              }),
+            });
+          }
+          const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 12);
+          const migrationId = `migration-cutover-${partitionCount}`;
+          const sourceBytes = JSON.stringify(createInitialSchema());
+          const movedBytes = JSON.stringify({...createInitialSchema(),
+            [MIGRATION_CATALOG_STAMP_KEY]: 'another-migration'});
+          const targetSchema = {
+            ...createInitialSchema(),
+            columns: [
+              ...createInitialSchema().columns,
+              {name: alterSpec.columnName, type: alterSpec.dataType},
+            ],
+            [MIGRATION_CATALOG_STAMP_KEY]: migrationId,
+          };
+          const harness = createCoordinatorHarness({
+            tableId,
+            tableName: `users_cutover_${partitionCount}`,
+            partitions,
+            tables: [{table_id: tableId, table_name: `users_cutover_${partitionCount}`,
+              schema_definition: catalogMoved ? movedBytes : sourceBytes}],
+            migrations: [
+              {
+                migration_id: migrationId,
+                table_id: tableId,
+                table_name: `users_cutover_${partitionCount}`,
+                migration_type: alterSpec.migrationType,
+                source_schema: sourceBytes,
+                target_schema: JSON.stringify({schema: targetSchema, alterSpec}),
+                status: MIGRATION_STATUS.BACKFILL_COMPLETE,
+                current_stage: MIGRATION_STATUS.BACKFILL_COMPLETE,
+                error_message: null,
+                created_at: 1,
+                updated_at: 1,
+                completed_at: null,
+              },
+            ],
+            partitionMigrations: partitions.map((partition) => ({
+              migration_id: migrationId,
+              partition_id: partition.partition_id,
               status: MIGRATION_STATUS.BACKFILL_COMPLETE,
-              current_stage: MIGRATION_STATUS.BACKFILL_COMPLETE,
-              error_message: null,
-              created_at: 1,
-              updated_at: 1,
-              completed_at: null,
-            },
-          ],
-          partitionMigrations: partitions.map((partition) => ({
-            migration_id: migrationId,
-            partition_id: partition.partition_id,
-            status: MIGRATION_STATUS.BACKFILL_COMPLETE,
-            backfill_cursor: '8',
-            retry_count: 0,
-            error_message: null,
-            updated_at: 1,
-          })),
-          cutoverFailOnPartitionIndex: injectPartitionFailure ?
-            Math.floor(partitionCount / 2) :
-            null,
-        });
-
-        const migrationRow = harness.state.migrations[0];
-        const originalTableSchema = harness.state.tables[0].schema_definition;
-
-        try {
-          await harness.coordinator.executeCutoverTransaction(
-            migrationRow,
-            harness.state.partitionMigrations,
-          );
-          if (injectPartitionFailure) {
-            return false;
-          }
-        } catch (_error) {
-          if (!injectPartitionFailure) {
-            return false;
-          }
-          return (
-            harness.state.tables[0].schema_definition === originalTableSchema &&
-            harness.state.partitionMigrations.every(
-              (row) => row.status === MIGRATION_STATUS.BACKFILL_COMPLETE,
-            ) &&
-            harness.state.rollbackCount >= 1
-          );
-        }
-
-        return (
-          harness.state.tables[0].schema_definition ===
-            JSON.stringify(targetSchema) &&
-          harness.state.partitionMigrations.every(
-            (row) => row.status === MIGRATION_STATUS.COMPLETED,
-          ) &&
-          harness.state.commitCount === 1
-        );
-      },
-    ),
-    {numRuns: 10},
-  );
-  t.pass('cutover updates table schema and partition rows atomically');
-});
-test('Property 21: Cancellation transitions and stops new work', async (t) => {
-  const cancellableStages = [...MIGRATION_CANCELLABLE_STAGES];
-  await fc.assert(
-    fc.asyncProperty(fc.constantFrom(...cancellableStages), async (stage) => {
-      const migrationId = `migration-cancel-${stage}`;
-      const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 21);
-      let scanCount = 0;
-      const harness = createCoordinatorHarness({
-        migrations: [
-          {
-            migration_id: migrationId,
-            table_id: 'table-1',
-            table_name: 'users',
-            migration_type: alterSpec.migrationType,
-            source_schema: JSON.stringify(createInitialSchema()),
-            target_schema: JSON.stringify({
-              schema: createInitialSchema(),
-              alterSpec,
-            }),
-            status: stage,
-            current_stage: stage,
-            error_message: null,
-            created_at: 1,
-            updated_at: 1,
-            completed_at: null,
-          },
-        ],
-        partitionMigrations: [
-          {
-            migration_id: migrationId,
-            partition_id: 'table-1-p1',
-            status: MIGRATION_STATUS.BACKFILL,
-            backfill_cursor: null,
-            retry_count: 0,
-            error_message: null,
-            updated_at: 1,
-          },
-        ],
-        executeOnPartition: async (_partitionId, sql, _params, forRead) => {
-          if (forRead && /SELECT rowid AS row_id/i.test(sql)) {
-            scanCount += 1;
-            return {success: true, rows: [{row_id: 1}]};
-          }
-          return {success: true, rows: []};
-        },
-      });
-
-      harness.coordinator.cancellationRequestedByMigrationId.add(migrationId);
-      const backfillResult = await harness.coordinator.runBackfillPartitionLoop(
-        harness.state.migrations[0],
-        harness.state.partitionMigrations[0],
-        null,
-      );
-      harness.coordinator.cancellationRequestedByMigrationId.delete(
-        migrationId,
-      );
-
-      const cancelResult =
-        await harness.coordinator.cancelMigration(migrationId);
-      const migrationRow = harness.state.migrations.find(
-        (row) => row.migration_id === migrationId,
-      );
-      const workflow =
-        harness.coordinator.workflowCoordinator.getWorkflowById(migrationId);
-      const hasCancellingTransition =
-        Array.isArray(workflow?.transitionHistory) &&
-        workflow.transitionHistory.some(
-          (entry) => entry.nextStep === MIGRATION_STATUS.CANCELLING,
-        );
-
-      return (
-        backfillResult?.cancelled === true &&
-        scanCount === 0 &&
-        cancelResult.success === true &&
-        migrationRow?.status === MIGRATION_STATUS.CANCELLED &&
-        hasCancellingTransition
-      );
-    }),
-    {numRuns: 10},
-  );
-  t.pass('cancellation transitions and prevents new backfill batch scans');
-});
-test('Property 23: Cancel rejection for post-cutover migrations', async (t) => {
-  await fc.assert(
-    fc.asyncProperty(
-      fc.constantFrom(
-        MIGRATION_STATUS.CUTOVER_PENDING,
-        MIGRATION_STATUS.COMPLETED,
-      ),
-      async (stage) => {
-        const migrationId = `migration-post-cutover-${stage}`;
-        const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 23);
-        const harness = createCoordinatorHarness({
-          migrations: [
-            {
-              migration_id: migrationId,
-              table_id: 'table-1',
-              table_name: 'users',
-              migration_type: alterSpec.migrationType,
-              source_schema: JSON.stringify(createInitialSchema()),
-              target_schema: JSON.stringify({
-                schema: createInitialSchema(),
-                alterSpec,
-              }),
-              status: stage,
-              current_stage: stage,
-              error_message: null,
-              created_at: 1,
-              updated_at: 1,
-              completed_at: stage === MIGRATION_STATUS.COMPLETED ? 2 : null,
-            },
-          ],
-          partitionMigrations: [
-            {
-              migration_id: migrationId,
-              partition_id: 'table-1-p1',
-              status: stage,
-              backfill_cursor: null,
+              backfill_cursor: '8',
               retry_count: 0,
               error_message: null,
               updated_at: 1,
-            },
-          ],
-        });
+            })),
+          });
+          const partitionRowsBefore = JSON.stringify(harness.state.partitionMigrations);
 
-        try {
-          await harness.coordinator.cancelMigration(migrationId);
-          return false;
-        } catch (error) {
-          return String(error.message || '').includes(stage);
-        }
-      },
-    ),
-    {numRuns: 10},
-  );
-  t.pass('cancel requests reject once migrations reach post-cutover stages');
-});
+          await harness.coordinator.executeCutoverStage(harness.state.migrations[0], null);
+
+          const migrationRow = harness.state.migrations[0];
+          const partitionRowsUntouched =
+            JSON.stringify(harness.state.partitionMigrations) === partitionRowsBefore;
+          if (catalogMoved) {
+            return harness.state.tables[0].schema_definition === movedBytes &&
+              migrationRow.status === MIGRATION_STATUS.CUTOVER_PENDING &&
+              String(migrationRow.error_message).startsWith(
+                MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH) &&
+              harness.state.catalogUpdateCount === 1 &&
+              partitionRowsUntouched;
+          }
+          return harness.state.tables[0].schema_definition ===
+              JSON.stringify(targetSchema) &&
+            migrationRow.status === MIGRATION_STATUS.COMPLETED &&
+            harness.state.catalogUpdateCount === 1 &&
+            partitionRowsUntouched;
+        },
+      ),
+      {numRuns: 10},
+    );
+    t.pass('the cutover decides by one catalog compare-and-set and writes no partition row');
+  });
 test('initiation supports all migration types', async (t) => {
   for (const migrationType of Object.values(MIGRATION_TYPE)) {
     const harness = createCoordinatorHarness({
@@ -883,116 +569,15 @@ test('duplicate active migration on same table is rejected', async (t) => {
   );
 });
 
-test('cancel accepts each cancellable stage', async (t) => {
-  const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 31);
-  for (const stage of MIGRATION_CANCELLABLE_STAGES) {
-    const migrationId = `migration-cancellable-${stage}`;
-    const harness = createCoordinatorHarness({
-      migrations: [
-        {
-          migration_id: migrationId,
-          table_id: harnessTableId(stage),
-          table_name: harnessTableName(stage),
-          migration_type: alterSpec.migrationType,
-          source_schema: JSON.stringify(createInitialSchema()),
-          target_schema: JSON.stringify({
-            schema: createInitialSchema(),
-            alterSpec,
-          }),
-          status: stage,
-          current_stage: stage,
-          error_message: null,
-          created_at: 1,
-          updated_at: 1,
-          completed_at: null,
-        },
-      ],
-      tables: [
-        {
-          table_id: harnessTableId(stage),
-          table_name: harnessTableName(stage),
-          schema_definition: JSON.stringify(createInitialSchema()),
-        },
-      ],
-      partitions: [
-        {
-          partition_id: `${harnessTableId(stage)}-p1`,
-          table_id: harnessTableId(stage),
-        },
-      ],
-      partitionMigrations: [
-        {
-          migration_id: migrationId,
-          partition_id: `${harnessTableId(stage)}-p1`,
-          status: stage,
-          backfill_cursor: null,
-          retry_count: 0,
-          error_message: null,
-          updated_at: 1,
-        },
-      ],
-    });
-    const result = await harness.coordinator.cancelMigration(migrationId);
-    t.equal(result.success, true, `cancel succeeds for stage ${stage}`);
-    const row = harness.state.migrations.find(
-      (entry) => entry.migration_id === migrationId,
-    );
-    t.equal(row.status, MIGRATION_STATUS.CANCELLED);
-  }
-});
-
-test('cancel rejects cutover_pending and completed stages', async (t) => {
-  const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 32);
-  for (const stage of [
-    MIGRATION_STATUS.CUTOVER_PENDING,
-    MIGRATION_STATUS.COMPLETED,
-  ]) {
-    const migrationId = `migration-noncancellable-${stage}`;
-    const harness = createCoordinatorHarness({
-      migrations: [
-        {
-          migration_id: migrationId,
-          table_id: 'table-1',
-          table_name: 'users',
-          migration_type: alterSpec.migrationType,
-          source_schema: JSON.stringify(createInitialSchema()),
-          target_schema: JSON.stringify({
-            schema: createInitialSchema(),
-            alterSpec,
-          }),
-          status: stage,
-          current_stage: stage,
-          error_message: null,
-          created_at: 1,
-          updated_at: 1,
-          completed_at: stage === MIGRATION_STATUS.COMPLETED ? 2 : null,
-        },
-      ],
-      partitionMigrations: [
-        {
-          migration_id: migrationId,
-          partition_id: 'table-1-p1',
-          status: stage,
-          backfill_cursor: null,
-          retry_count: 0,
-          error_message: null,
-          updated_at: 1,
-        },
-      ],
-    });
-
-    await t.rejects(
-      harness.coordinator.cancelMigration(migrationId),
-      `rejects stage ${stage}`,
-    );
-  }
-});
-
-test('cutover failure keeps migration in cutover_pending for retry', async (t) => {
+// supersedes-sealed-properties: this test pinned a failed COMMIT rolled back
+// and committed again (rollbackCount 1, commitCount 2). The cutover is now one
+// catalog compare-and-set: a refused write is retried within the bound.
+test('a refused cutover catalog write keeps the migration in cutover_pending ' +
+  'and is retried to completion', async (t) => {
   const alterSpec = createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 33);
   const migrationId = 'migration-cutover-retry';
   const harness = createCoordinatorHarness({
-    cutoverCommitFailures: 1,
+    catalogRefusals: 1,
     migrations: [
       {
         migration_id: migrationId,
@@ -1007,6 +592,7 @@ test('cutover failure keeps migration in cutover_pending for retry', async (t) =
               {name: 'name', type: 'TEXT'},
               {name: alterSpec.columnName, type: alterSpec.dataType},
             ],
+            [MIGRATION_CATALOG_STAMP_KEY]: migrationId,
           },
           alterSpec,
         }),
@@ -1041,8 +627,9 @@ test('cutover failure keeps migration in cutover_pending for retry', async (t) =
     (entry) => entry.nextStep === MIGRATION_STATUS.FAILED,
   );
   t.equal(finalRow.status, MIGRATION_STATUS.COMPLETED);
-  t.equal(harness.state.rollbackCount, 1);
-  t.equal(harness.state.commitCount, 2);
+  t.equal(harness.state.catalogUpdateCount, 2, 'refused once, then applied');
+  t.equal(JSON.parse(harness.state.tables[0].schema_definition)[MIGRATION_CATALOG_STAMP_KEY],
+    migrationId, 'the catalog carries the migration\'s stamp');
   t.equal(Boolean(failedTransition), false);
 });
 
@@ -1190,7 +777,13 @@ test('recovery resumes from persisted stage without re-running completed stages'
   t.equal(cutoverCalled, 1);
 });
 
-test('retry exhaustion transitions migration to failed with error', async (t) => {
+// supersedes-sealed-properties (owner ruling 4; Quest
+// migration-physical-step-after-supersession, slice S4):
+// this test pinned FAILED with the error after the partition retries were spent
+// at DUAL_WRITE. The migration now keeps DUAL_WRITE with the error as its
+// attempt record.
+test('retry exhaustion after DUAL_WRITE records an attempt with the error and ' +
+  'keeps the migration in dual_write', async (t) => {
   const harness = createCoordinatorHarness({
     executeOnPartition: async () => ({
       success: false,
@@ -1206,29 +799,7 @@ test('retry exhaustion transitions migration to failed with error', async (t) =>
   const row = harness.state.migrations.find(
     (entry) => entry.migration_id === migrationId,
   );
-  t.equal(row.status, MIGRATION_STATUS.FAILED);
+  t.equal(row.status, MIGRATION_STATUS.DUAL_WRITE);
   t.match(row.error_message, /partition apply failed|retry/i);
   t.ok(row.updated_at >= row.created_at);
-});
-
-test('cutover statements are sent for the transaction BEGIN opened', async (t) => {
-  const sent = [];
-  const fake = {
-    now: () => 1,
-    async executeSql(sql, params, options) {
-      sent.push([sql.split(' ')[0], options.expectedTransactionId ?? null]);
-      return sql === 'BEGIN' ?
-        {success: true, transactionId: 'tx-cutover'} :
-        {success: true};
-    },
-  };
-  await MigrationCoordinator.prototype.executeCutoverTransaction.call(fake,
-    {migration_id: 'm-1', table_id: 'tbl', target_schema: '{}'},
-    [{partition_id: 'p1'}]);
-  t.same(sent, [
-    ['BEGIN', null],
-    ['UPDATE', 'tx-cutover'],
-    ['UPDATE', 'tx-cutover'],
-    ['COMMIT', null],
-  ], 'the statements of the cutover carry the BEGIN\'s transaction id');
 });

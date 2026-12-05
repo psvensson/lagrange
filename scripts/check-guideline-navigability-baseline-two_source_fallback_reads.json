@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generatedAt": "2026-12-03T12:55:28.982Z",
-  "rawViolationCount": 1594,
+  "rawViolationCount": 1592,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -6740,24 +6740,6 @@
       "line": 141,
       "column": 24,
       "functionName": "constructor",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/migration/migration-coordinator-stage-methods.js",
-      "line": 282,
-      "column": 24,
-      "functionName": "executeCutoverStage",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/migration/migration-coordinator-stage-methods.js",
-      "line": 349,
-      "column": 30,
-      "functionName": "runPartitionOperationWithRetry",
       "kind": "two_source_fallback_reads",
       "reason": "one fact read from two sources; read the one authority for that fact",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"

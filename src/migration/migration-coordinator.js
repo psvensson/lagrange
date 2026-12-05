@@ -1,4 +1,3 @@
-import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {randomUUID} from 'node:crypto';
 import {TABLES} from '../constants/index.js';
 import {readAffectedRowCount} from '../query/application-database-result.js';
@@ -13,13 +12,14 @@ import {
   createMigrationCoordinatorStageMethods,
 } from './migration-coordinator-stage-methods.js';
 import {
-  MIGRATION_CANCELLABLE_STAGES,
+  MIGRATION_CATALOG_STAMP_KEY,
   MIGRATION_COLUMN,
   MIGRATION_DEFAULT,
   MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
   MIGRATION_LOG_MSG,
   MIGRATION_PARTITION_OPERATION,
+  MIGRATION_PARTITION_STATUSES,
   MIGRATION_STAGE_ORDER,
   MIGRATION_STATUS,
   MIGRATION_TERMINAL_STATUSES,
@@ -29,10 +29,6 @@ import {
 const LOCAL_STR_STRING = 'string';
 const LOCAL_NUM_ZERO = 0;
 const LOCAL_STR_EMPTY = '';
-const LOCAL_STR_DQUOTE = '"';
-const LOCAL_STR_DQUOTE_DQUOTE = '""';
-const LOCAL_STR_NUMBER = 'number';
-const LOCAL_STR_BOOLEAN = 'boolean';
 const LOCAL_NUM_ONE = 1;
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_SCHEMA_MIGRATION = 'schema-migration';
@@ -41,17 +37,7 @@ const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_MIGRATIONCOORDINATOR_REQUIRES_SQLCORE_QU = 'MigrationCoordinator requires sqlCore.queryExecutor';
 const LOCAL_STR_18RRO = 'Migration alter SQL is required for dual-write stage';
 const LOCAL_STR_1S5V1 = 'Partition ALTER TABLE failed';
-const LOCAL_STR_1A9V5 = 'Missing migration_id for rollback';
-const LOCAL_STR_1H4U6 = 'Partition rollback ALTER TABLE failed';
 const LOCAL_STR_1D25J = 'Invalid partition retry operation context';
-const LOCAL_STR_1UZWJ = 'Missing migration backfill context';
-const LOCAL_STR_16VMA = 'Backfill scan failed';
-const LOCAL_STR_9U4IH = 'Backfill update failed';
-const LOCAL_STR_16VZX = 'Missing migration_id for cutover';
-const LOCAL_STR_BEGIN = 'BEGIN';
-const LOCAL_STR_COMMIT = 'COMMIT';
-const LOCAL_STR_ROLLBACK = 'ROLLBACK';
-const LOCAL_STR_15T8X = 'WHERE rowid > ? AND rowid <= ?';
 
 const PARTITION_WRITE_DEFAULT_OPTIONS = Object.freeze({
   FOR_READ: false,
@@ -73,9 +59,10 @@ const MIGRATION_STAGE_REASON = Object.freeze({
   BACKFILL_COMPLETE: 'backfill_complete',
   CUTOVER_PENDING: 'cutover_pending',
   CUTOVER_COMPLETE: 'cutover_complete',
+  // A stage attempt that did not move the migration: the same-status
+  // compare-and-set with its error.
+  ATTEMPT: 'stage_attempt',
   FAILURE: 'migration_failed',
-  CANCELLING: 'migration_cancelling',
-  CANCELLED: 'migration_cancelled',
 });
 
 const MIGRATION_SQL = Object.freeze({
@@ -98,7 +85,7 @@ const MIGRATION_SQL = Object.freeze({
     'WHERE migration_id = ? ORDER BY partition_id',
   SELECT_NON_TERMINAL_MIGRATIONS:
     `SELECT * FROM ${TABLES.SCHEMA_MIGRATIONS} ` +
-    'WHERE status NOT IN (?, ?, ?)',
+    'WHERE status NOT IN (?, ?)',
   INSERT_MIGRATION:
     `INSERT INTO ${TABLES.SCHEMA_MIGRATIONS} ` +
     '(migration_id, table_id, table_name, migration_type, source_schema, target_schema, ' +
@@ -113,13 +100,17 @@ const MIGRATION_SQL = Object.freeze({
     `UPDATE ${TABLES.SCHEMA_MIGRATIONS} ` +
     'SET status = ?, current_stage = ?, error_message = ?, updated_at = ?, completed_at = ? ' +
     'WHERE migration_id = ? AND status = ?',
+  // A partition row's step is a compare-and-set on the status it was decided
+  // from.
   UPDATE_PARTITION_MIGRATION_BY_PK:
     `UPDATE ${TABLES.SCHEMA_MIGRATION_PARTITIONS} ` +
-    'SET status = ?, backfill_cursor = ?, retry_count = ?, error_message = ?, updated_at = ? ' +
-    'WHERE migration_id = ? AND partition_id = ?',
-  UPDATE_TABLE_SCHEMA_BY_ID:
+    'SET status = ?, retry_count = ?, error_message = ?, updated_at = ? ' +
+    'WHERE migration_id = ? AND partition_id = ? AND status = ?',
+  // The cutover's one decision: a compare-and-set of the catalog on the
+  // migration's source bytes.
+  UPDATE_TABLE_SCHEMA_FROM_SOURCE:
     `UPDATE ${TABLES.TABLES} ` +
-    'SET schema_definition = ?, updated_at = ? WHERE table_id = ?',
+    'SET schema_definition = ?, updated_at = ? WHERE table_id = ? AND schema_definition = ?',
 });
 
 function sleep(delayMs) {
@@ -144,29 +135,10 @@ function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-function quoteIdentifier(identifier) {
-  return `"${String(identifier || LOCAL_STR_EMPTY).replaceAll(LOCAL_STR_DQUOTE, LOCAL_STR_DQUOTE_DQUOTE)}"`;
-}
-
 function normalizeInteger(value, fallback = LOCAL_NUM_ZERO) {
   return Number.isFinite(value) ?
     Math.floor(value) :
     fallback;
-}
-
-function formatBackfillCursor(value) {
-  if (!Number.isFinite(value)) {
-    return null;
-  }
-  return String(Math.floor(value));
-}
-
-function parseBackfillCursor(value) {
-  const parsed = Number.parseInt(String(value || ''), 10);
-  if (!Number.isFinite(parsed) || parsed < LOCAL_NUM_ZERO) {
-    return LOCAL_NUM_ZERO;
-  }
-  return parsed;
 }
 
 function resolvePartitionIdList(rows) {
@@ -188,26 +160,26 @@ function mapStageIndex(status) {
   return MIGRATION_STAGE_ORDER.indexOf(status);
 }
 
-function resolveDefaultLiteral(value) {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === LOCAL_STR_NUMBER) {
-    return value;
-  }
-  if (typeof value === LOCAL_STR_BOOLEAN) {
-    return value ? LOCAL_NUM_ONE : LOCAL_NUM_ZERO;
-  }
-  return String(value);
+// The statuses this version writes on a migration row.
+const MIGRATION_ROW_STATUSES = Object.freeze(new Set(Object.values(MIGRATION_STATUS)));
+
+// The typed refusal of a persisted row whose status this version cannot
+// produce: it names the migration, the partition for a partition record, and
+// the status.
+function unsupportedRowStatusError(migrationId, partitionId, status) {
+  const row = partitionId === null ? migrationId : `${migrationId} ${partitionId}`;
+  const error = new Error(`${MIGRATION_ERROR_CODE.ROW_STATUS_UNSUPPORTED}: ${row} ${status}`);
+  error.code = MIGRATION_ERROR_CODE.ROW_STATUS_UNSUPPORTED;
+  return error;
 }
 
 const MIGRATION_COORDINATOR_LIFECYCLE_METHODS =
   createMigrationCoordinatorLifecycleMethods({
     LOCAL_NUM_ZERO,
     LOCAL_STR_EMPTY,
-    MIGRATION_CANCELLABLE_STAGES,
     MIGRATION_ERROR_MSG,
     MIGRATION_LOG_MSG,
+    MIGRATION_ROW_STATUSES,
     MIGRATION_SQL,
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
@@ -215,46 +187,34 @@ const MIGRATION_COORDINATOR_LIFECYCLE_METHODS =
     TABLES,
     isStageTransitionSuperseded,
     resolvePartitionIdList,
+    unsupportedRowStatusError,
   });
 
 const MIGRATION_COORDINATOR_STAGE_METHODS =
   createMigrationCoordinatorStageMethods({
     LOCAL_NUM_ONE,
     LOCAL_NUM_ZERO,
-    LOCAL_STR_15T8X,
-    LOCAL_STR_16VMA,
-    LOCAL_STR_16VZX,
     LOCAL_STR_18RRO,
-    LOCAL_STR_1A9V5,
     LOCAL_STR_1D25J,
-    LOCAL_STR_1H4U6,
     LOCAL_STR_1S5V1,
-    LOCAL_STR_1UZWJ,
-    LOCAL_STR_9U4IH,
-    LOCAL_STR_BEGIN,
-    LOCAL_STR_COMMIT,
-    LOCAL_STR_EMPTY,
-    LOCAL_STR_NUMBER,
-    LOCAL_STR_ROLLBACK,
+    MIGRATION_CATALOG_STAMP_KEY,
     MIGRATION_COLUMN,
     MIGRATION_DEFAULT,
+    MIGRATION_ERROR_CODE,
     MIGRATION_ERROR_MSG,
     MIGRATION_LOG_MSG,
     MIGRATION_PARTITION_OPERATION,
+    MIGRATION_PARTITION_STATUSES,
     MIGRATION_SQL,
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
-    MIGRATION_TERMINAL_STATUSES,
-    MIGRATION_TYPE,
-    formatBackfillCursor,
     isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
-    parseBackfillCursor,
     parseJsonSafe,
-    quoteIdentifier,
-    resolveDefaultLiteral,
+    readAffectedRowCount,
     sleep,
+    unsupportedRowStatusError,
   });
 
 class MigrationCoordinator {
@@ -269,7 +229,6 @@ class MigrationCoordinator {
       throw new Error(MIGRATION_ERROR_MSG.SYSTEM_TABLE_CACHE_REQUIRED);
     }
 
-    this.transactionCoordinator = options.transactionCoordinator || null;
     this.logger = options.logger || console;
     this.now = typeof options.now === LOCAL_STR_FUNCTION ?
       options.now :
@@ -296,7 +255,6 @@ class MigrationCoordinator {
     });
 
     this.inflightByMigrationId = new Map();
-    this.cancellationRequestedByMigrationId = new Set();
   }
 
   async resolveTableMetadata(tableIdOrName) {
@@ -417,7 +375,7 @@ class MigrationCoordinator {
     return randomUUID();
   }
 
-  isMonotonicTransitionAllowed(previousStatus, nextStatus) {
+  isMonotonicStepAllowed(previousStatus, nextStatus) {
     const normalizedPrevious = String(previousStatus || '');
     const normalizedNext = String(nextStatus || '');
 
@@ -425,14 +383,12 @@ class MigrationCoordinator {
       return true;
     }
 
-    if (normalizedNext === MIGRATION_STATUS.FAILED ||
-        normalizedNext === MIGRATION_STATUS.CANCELLING) {
-      return !MIGRATION_TERMINAL_STATUSES.has(normalizedPrevious);
-    }
-
-    if (normalizedPrevious === MIGRATION_STATUS.CANCELLING &&
-        normalizedNext === MIGRATION_STATUS.CANCELLED) {
-      return true;
+    // FAILED only from PENDING: every partition ALTER is issued after its
+    // issuer's PENDING -> DUAL_WRITE applied, so a FAILED decided from PENDING
+    // that applies leaves no partition changed. From DUAL_WRITE on, the only
+    // terminal state is COMPLETED and the migration is recovered forward.
+    if (normalizedNext === MIGRATION_STATUS.FAILED) {
+      return normalizedPrevious === MIGRATION_STATUS.PENDING;
     }
 
     const previousIndex = mapStageIndex(normalizedPrevious);
@@ -443,7 +399,10 @@ class MigrationCoordinator {
     return nextIndex > previousIndex;
   }
 
-  buildTargetSchema(sourceSchemaDefinition, alterSpec) {
+  // The target catalog bytes carry the migration's stamp, replacing the
+  // predecessor's: a catalog that went back to byte-identical columns (ADD x,
+  // then DROP x) still differs from every earlier version.
+  buildTargetSchema(sourceSchemaDefinition, alterSpec, migrationId) {
     const sourceSchema = parseJsonSafe(sourceSchemaDefinition, {});
     const sourceColumns = Array.isArray(sourceSchema?.columns) ?
       sourceSchema.columns.map((column) => ({...column})) :
@@ -451,6 +410,7 @@ class MigrationCoordinator {
     const nextSchema = {
       ...sourceSchema,
       columns: sourceColumns,
+      [MIGRATION_CATALOG_STAMP_KEY]: migrationId,
     };
 
     const operation = alterSpec || {};
@@ -520,7 +480,7 @@ class MigrationCoordinator {
       throw new Error(`${MIGRATION_ERROR_MSG.MIGRATION_NOT_FOUND}: ${migrationId}`);
     }
 
-    if (!this.isMonotonicTransitionAllowed(previousStage, nextStage)) {
+    if (!this.isMonotonicStepAllowed(previousStage, nextStage)) {
       throw new Error(
         `${MIGRATION_ERROR_MSG.INVALID_STAGE_TRANSITION_PREFIX}` +
         `${previousStage} -> ${nextStage}`,
@@ -594,41 +554,49 @@ class MigrationCoordinator {
     throw error;
   }
 
-  async updatePartitionMigration(migrationId, partitionId, updates = {}) {
-    const row = await this.getPartitionMigrationRow(migrationId, partitionId);
-    if (!row) {
-      // No partition migration row: the update by primary key has nothing
-      // to change, and no status is invented for it.
-      return;
+  // A partition row's step is a compare-and-set on the row the advancer
+  // decided it from (`decidedFromRow`, its snapshot, never a fresh read): the
+  // next status (the same status for an attempt record, with its count and
+  // error) applies only while the row still holds the decided-from status. A
+  // write that applied no row is decided by the row: the same status already
+  // there is done; anything else is the typed superseded outcome, which is no
+  // progress and is not retried.
+  async recordPartitionMigrationStep(decidedFromRow, nextStatus, attempt) {
+    const migrationId = String(decidedFromRow.migration_id);
+    const partitionId = String(decidedFromRow.partition_id);
+    // schema_migration_partitions.status is NOT NULL.
+    const decidedFromStatus = String(decidedFromRow.status);
+    if (!this.isMonotonicStepAllowed(decidedFromStatus, nextStatus)) {
+      throw new Error(
+        `${MIGRATION_ERROR_MSG.INVALID_STAGE_TRANSITION_PREFIX}` +
+        `${partitionId} ${decidedFromStatus} -> ${nextStatus}`,
+      );
     }
-    // An update without a status keeps the row's (NOT NULL) status.
-    const requestedStatus = readStateField(updates.status);
-    const status = requestedStatus === STATE_ABSENT ? row.status : requestedStatus;
-    const backfillCursor = Object.prototype.hasOwnProperty.call(
-      updates,
-      'backfill_cursor',
-    ) ? updates.backfill_cursor : (row.backfill_cursor || null);
-    const retryCount = Object.prototype.hasOwnProperty.call(
-      updates,
-      'retry_count',
-    ) ? updates.retry_count : normalizeInteger(row.retry_count, 0);
-    const errorMessage = Object.prototype.hasOwnProperty.call(
-      updates,
-      'error_message',
-    ) ? updates.error_message : (row.error_message || null);
-
-    await this.executeSql(
+    const written = await this.executeSql(
       MIGRATION_SQL.UPDATE_PARTITION_MIGRATION_BY_PK,
       [
-        status,
-        backfillCursor,
-        retryCount,
-        errorMessage,
+        nextStatus,
+        attempt.retryCount,
+        attempt.errorMessage,
         this.now(),
         migrationId,
         partitionId,
+        decidedFromStatus,
       ],
     );
+    if (readAffectedRowCount(written) === LOCAL_NUM_ONE) {
+      return;
+    }
+    const observed = await this.getPartitionMigrationRow(migrationId, partitionId);
+    if (String(observed?.[MIGRATION_COLUMN.STATUS]) === String(nextStatus)) {
+      return;
+    }
+    const error = new Error(
+      `${MIGRATION_ERROR_MSG.STAGE_TRANSITION_SUPERSEDED_PREFIX}` +
+      `${migrationId} ${partitionId} ${decidedFromStatus} -> ${nextStatus}`,
+    );
+    error.code = MIGRATION_ERROR_CODE.STAGE_TRANSITION_SUPERSEDED;
+    throw error;
   }
 
   async getPartitionMigrationRow(migrationId, partitionId) {
@@ -663,10 +631,6 @@ class MigrationCoordinator {
       (2 ** boundedRetryCount);
     return Math.min(delay, MIGRATION_DEFAULT.RETRY_MAX_DELAY_MS);
   }
-
-  shouldStopForCancellation(migrationId) {
-    return this.cancellationRequestedByMigrationId.has(String(migrationId || LOCAL_STR_EMPTY));
-  }
 }
 
 Object.assign(
@@ -679,12 +643,8 @@ export {
   MIGRATION_STAGE_REASON,
   MIGRATION_SQL,
   MigrationCoordinator,
-  formatBackfillCursor,
   normalizeInteger,
-  parseBackfillCursor,
   parseJsonSafe,
-  quoteIdentifier,
-  resolveDefaultLiteral,
   resolvePartitionIdList,
   sleep,
 };

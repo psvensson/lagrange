@@ -1,8 +1,19 @@
 /**
- * TX1 M1: SIGKILL a real seed with twelve open SQLite handles after a
- * committed RF3 schema cutover. A separate process independently reads
- * coordinator, participant and effect rows and reconstructs the production
- * transaction coordinator's immutable terminal state.
+ * TX1 M1: SIGKILL a real seed with its SQLite handles open after a committed
+ * two-participant transaction and after a schema migration's catalog decision
+ * whose COMPLETED record is held. A separate process independently reads
+ * coordinator, participant, effect, catalog and migration rows, reconstructs
+ * the production transaction coordinator's immutable terminal state, and runs
+ * the production cutover decider on the disk catalog.
+ *
+ * supersedes-sealed-properties (Quest migration-physical-step-after-supersession;
+ * owner rulings 3 and 4 of OWNER-RULINGS-2026-12-05-set3): the two-participant
+ * transaction was the migration cutover's BEGIN/COMMIT session, replaced by one
+ * autocommit catalog compare-and-set. The transaction is now an explicit one on
+ * the same seed engine (seed-migration-cutover-persisted.integration.test.js),
+ * and the migration's process-loss hazard is the lost answer: the catalog holds
+ * the migration's stamp, the migration row is still CUTOVER_PENDING, and the
+ * decider must decide the cutover from the catalog alone (ruling 3).
  *
  * This is not a decision-before-fanout crash/replay or power-loss proof.
  */
@@ -15,6 +26,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {flushCoverageBeforeKill} from '../../scripts/checks/census-pre-kill-flush.js';
+import {
+  MIGRATION_CATALOG_STAMP_KEY,
+  MIGRATION_STATUS,
+} from '../../src/migration/migration-constants.js';
 
 const M1 = fileURLToPath(new URL('./seed-migration-cutover-persisted.integration.test.js',
   import.meta.url));
@@ -22,6 +37,10 @@ const DISK_READER = fileURLToPath(new URL('./helpers/tx1-migration-disk-reader.j
   import.meta.url));
 const RECOVERY_READER = fileURLToPath(new URL(
   './helpers/tx1-postkill-coordinator-reader.js', import.meta.url));
+const CUTOVER_DECIDER = fileURLToPath(new URL(
+  './helpers/migration-postkill-cutover-decider.js', import.meta.url));
+// The marker's persisted observations (persistedSelections in the M1 file).
+const OBSERVED = Object.freeze({CATALOG: 0, MIGRATION: 1, COUNT: 6});
 const WAIT_MS = 150000;
 const STEP_MS = 50;
 const CHILD_OUTPUT_LIMIT = 128 * 1024;
@@ -46,7 +65,8 @@ async function markerBeforeExit(markerPath, exited) {
 }
 
 test('TX1 M1: SIGKILL with RF3 SQLite handles open, then read and reconstruct ' +
-  'the exact coordinator decision, participants and both effects from real disk',
+  'the exact coordinator decision, participants and both effects from real disk, and ' +
+  'decide the migration whose COMPLETED record was lost from its stamped disk catalog',
 {timeout: 185000}, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tx1-m1-sigkill-'));
   const markerPath = path.join(root, 'prekill.json');
@@ -76,10 +96,11 @@ test('TX1 M1: SIGKILL with RF3 SQLite handles open, then read and reconstruct ' 
     assert.equal(marker.schemaVersion, 1);
     assert.equal(marker.kind, 'TX1_M1_PRE_KILL');
     assert.equal(marker.pid, child.pid, 'marker identifies the killed process');
-    assert.equal(marker.pendingOpenHandles, 4,
+    assert.equal(marker.pendingOpenHandles, OBSERVED.COUNT,
       'no orderly close preceded the checkpoint');
-    assert.equal(marker.requests.length, 4);
-    assert.equal(new Set(marker.requests.map((request) => request.dbPath)).size, 4);
+    assert.equal(marker.requests.length, OBSERVED.COUNT);
+    assert.equal(new Set(marker.requests.map((request) => request.dbPath)).size,
+      OBSERVED.COUNT);
     assert.equal(marker.persistedDecision.status, 'COMMITTED');
     assert.equal(marker.persistedDecision.frozenParticipantCount, 2);
     assert.equal(marker.coordinatorRestarted, false);
@@ -98,8 +119,28 @@ test('TX1 M1: SIGKILL with RF3 SQLite handles open, then read and reconstruct ' 
     assert.equal(reader.error, undefined, reader.stderr);
     assert.equal(reader.signal, null);
     assert.equal(reader.status, 0, reader.stderr);
-    assert.deepEqual(JSON.parse(reader.stdout), marker.expectedDiskRows,
+    const diskRows = JSON.parse(reader.stdout);
+    assert.deepEqual(diskRows, marker.expectedDiskRows,
       'the new process must read WAL/disk, not memory from the killed seed');
+
+    // The lost answer on disk: the catalog carries the migration's stamp and
+    // the migration row was never recorded COMPLETED (nor FAILED).
+    const [catalogRow] = diskRows[OBSERVED.CATALOG].rows;
+    const [migrationRow] = diskRows[OBSERVED.MIGRATION].rows;
+    assert.deepEqual({
+      stamp: JSON.parse(catalogRow.schema_definition)[MIGRATION_CATALOG_STAMP_KEY],
+      status: migrationRow.status, completedAt: migrationRow.completed_at},
+    {stamp: marker.migrationId, status: MIGRATION_STATUS.CUTOVER_PENDING, completedAt: null},
+    'the killed seed left the catalog decided and its COMPLETED record unwritten');
+    const decider = spawnSync(process.execPath, [CUTOVER_DECIDER], {
+      input: JSON.stringify({catalogRequest: marker.requests[OBSERVED.CATALOG], migrationRow}),
+      encoding: 'utf8', timeout: 15000, maxBuffer: 2 * 1024 * 1024,
+    });
+    assert.equal(decider.error, undefined, decider.stderr);
+    assert.equal(decider.status, 0, decider.stderr);
+    assert.deepEqual(JSON.parse(decider.stdout),
+      {observation: 'decided', refusal: null, refusedWrites: 1, diskReads: 1},
+      'the production decider decides the cutover from the disk catalog alone');
 
     assert.equal(marker.recoveryRequests.length, 3,
       'three coordinator tables with one distinct replica file each');
@@ -134,6 +175,7 @@ test('TX1 M1: SIGKILL with RF3 SQLite handles open, then read and reconstruct ' 
       distinctReplicaFiles: marker.requests.length,
       killedWithOpenHandles: marker.pendingOpenHandles,
       committedDecisionRecovered: true, coordinatorReconstructed: true,
+      migrationId: marker.migrationId, migrationDecidedFromDiskCatalog: true,
       replayAttempted: false, coordinatorRestarted: false,
       limits: 'post-decision SIGKILL, no interrupted-fanout or physical-host proof'}));
   } catch (error) {

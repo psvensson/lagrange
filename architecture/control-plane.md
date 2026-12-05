@@ -279,8 +279,9 @@ Schema migration execution is explicitly single-owner:
 
 1. `MigrationCoordinator` is the sole lifecycle owner for
    `schema_migrations` and `schema_migration_partitions`.
-   It creates rows, advances stages, persists retry/cursor/error state,
-   and performs cancellation/rollback transitions.
+   It creates rows, advances stages, and persists each partition step and
+   attempt record. There is no cancellation or rollback: a migration that has
+   entered `dual_write` is recovered forward to `completed`.
 2. `PartitionService` owns local partition-side ALTER execution only.
    It applies migration ALTER SQL through the partition Raft log and
    does not mutate migration lifecycle rows directly.
@@ -289,11 +290,13 @@ Schema migration execution is explicitly single-owner:
    through normal SELECT query paths.
 4. Stage progression is monotonic through
    `pending -> dual_write -> dual_write_complete -> backfill ->
-   backfill_complete -> cutover_pending -> completed`, with terminal escape
-   states for `failed` and `cancelled` (via `cancelling`).
-5. Cutover is atomic: `MigrationCoordinator` composes
-   `DistributedTransactionCoordinator` to commit `tables.schema_definition`
-   and per-partition completion updates in one transaction.
+   backfill_complete -> cutover_pending -> completed`; `failed` is a terminal
+   escape only from `pending`. A persisted row whose status this version does
+   not produce is refused (`MIGRATION_ROW_STATUS_UNSUPPORTED`), never advanced.
+5. Cutover is one autocommit compare-and-set of `tables.schema_definition` on
+   the migration's source bytes. The target bytes carry the migration's stamp
+   (`schemaMigrationId`), and `completed` records an observed decision: an
+   applied count of one, or the stamp on a re-read of the catalog.
 6. Recovery is startup-owned: `recoverMigrations()` is invoked on startup and
    on leader-election recovery paths to resume non-terminal migrations.
 7. CDC visibility split is strict: `schema_migrations` is cluster-propagated

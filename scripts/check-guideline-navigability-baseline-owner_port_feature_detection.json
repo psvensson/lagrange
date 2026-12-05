@@ -1,7 +1,7 @@
 {
   "version": 1,
   "generatedAt": "2026-12-03T12:55:28.972Z",
-  "rawViolationCount": 1838,
+  "rawViolationCount": 1837,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -8657,15 +8657,6 @@
       "line": 84,
       "column": 8,
       "functionName": "initiateMigration",
-      "kind": "owner_port_feature_detection",
-      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/migration/migration-coordinator-stage-methods.js",
-      "line": 350,
-      "column": 24,
-      "functionName": "runPartitionOperationWithRetry",
       "kind": "owner_port_feature_detection",
       "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"

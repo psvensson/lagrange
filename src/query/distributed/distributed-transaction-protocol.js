@@ -46,7 +46,6 @@ const COMMIT_MISS_RESOLUTION = Object.freeze({
   UNKNOWN: PARTICIPANT_COMMIT_OUTCOME.UNKNOWN,
 });
 const PARTICIPANT_COMMIT_OUTCOME_FIELD = 'participantCommitOutcome';
-const SCHEMA_MIGRATION_CUTOVER_SESSION_PREFIX = 'schema-migration-cutover-';
 const SETTLED_STATUS_REJECTED = 'rejected';
 
 async function settleAllOrThrow(promises) {
@@ -178,9 +177,8 @@ function resolveParticipantStageKeys(tx, options) {
     Array.from(tx.participants?.keys?.() || []);
 }
 
-function shouldUseConcurrentParticipantStage(tx, resolvedKeys) {
-  return resolvedKeys.length > 1 &&
-    !String(tx?.sessionId || '').startsWith(SCHEMA_MIGRATION_CUTOVER_SESSION_PREFIX);
+function shouldUseConcurrentParticipantStage(resolvedKeys) {
+  return resolvedKeys.length > 1;
 }
 
 async function dispatchStageExecution(
@@ -461,7 +459,7 @@ const distributedTransactionProtocolMethods = {
     }
     const typedFailures = new Map();
     const resolvedKeys = resolveParticipantStageKeys(tx, options);
-    const useConcurrentStage = shouldUseConcurrentParticipantStage(tx, resolvedKeys);
+    const useConcurrentStage = shouldUseConcurrentParticipantStage(resolvedKeys);
     const batchParticipantPersistence =
       options.batchParticipantPersistence === true &&
       resolvedKeys.length > 1;

@@ -8,10 +8,16 @@ import {
 } from './migration-constants.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
-const LOCAL_STR_TRANSACTION_ID_TYPE = 'string';
 const MIGRATION_CUTOVER_RETRY_WAIT = Object.freeze({
   wait: 'MIGRATION_DEFAULT.MAX_RETRY_COUNT',
-  awaited: 'migration cutover transaction committed',
+  awaited: 'migration cutover catalog compare-and-set decided',
+});
+// What one cutover attempt observed of the catalog: the migration's decision
+// (its compare-and-set applied, or the catalog carries its stamp), or a
+// catalog holding neither its source bytes nor its stamp.
+const CUTOVER_OBSERVATION = Object.freeze({
+  DECIDED: 'decided',
+  SOURCE_MISMATCH: 'source_mismatch',
 });
 const MIGRATION_PARTITION_RETRY_WAIT = Object.freeze({
   wait: 'MIGRATION_DEFAULT.MAX_RETRY_COUNT',
@@ -34,46 +40,50 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
   const {
     LOCAL_NUM_ONE,
     LOCAL_NUM_ZERO,
-    LOCAL_STR_15T8X,
-    LOCAL_STR_16VMA,
-    LOCAL_STR_16VZX,
     LOCAL_STR_18RRO,
-    LOCAL_STR_1A9V5,
     LOCAL_STR_1D25J,
-    LOCAL_STR_1H4U6,
     LOCAL_STR_1S5V1,
-    LOCAL_STR_1UZWJ,
-    LOCAL_STR_9U4IH,
-    LOCAL_STR_BEGIN,
-    LOCAL_STR_COMMIT,
-    LOCAL_STR_NUMBER,
-    LOCAL_STR_ROLLBACK,
+    MIGRATION_CATALOG_STAMP_KEY,
     MIGRATION_COLUMN,
     MIGRATION_DEFAULT,
+    MIGRATION_ERROR_CODE,
     MIGRATION_ERROR_MSG,
     MIGRATION_LOG_MSG,
     MIGRATION_PARTITION_OPERATION,
+    MIGRATION_PARTITION_STATUSES,
     MIGRATION_SQL,
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
-    MIGRATION_TERMINAL_STATUSES,
-    MIGRATION_TYPE,
-    formatBackfillCursor,
     isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
-    parseBackfillCursor,
     parseJsonSafe,
-    quoteIdentifier,
-    resolveDefaultLiteral,
+    readAffectedRowCount,
     sleep,
+    unsupportedRowStatusError,
   } = deps;
+
+  // The migration a catalog version names as its producer, or null.
+  function readCatalogStamp(schemaDefinition) {
+    return parseJsonSafe(schemaDefinition, null)?.[MIGRATION_CATALOG_STAMP_KEY] ?? null;
+  }
 
   // A superseded transition ends the cutover: the migration is no longer this
   // advancer's to retry.
   function rethrowSuperseded(error) {
     if (isStageTransitionSuperseded(error)) {
       throw error;
+    }
+  }
+
+  // A partition record this version cannot have written is refused before
+  // any partition statement (owner ruling 2).
+  function refuseUnsupportedPartitionRecord(migrationId, partitionRows) {
+    const unsupported = partitionRows.find((row) =>
+      !MIGRATION_PARTITION_STATUSES.has(String(row.status)));
+    if (unsupported) {
+      throw unsupportedRowStatusError(
+        migrationId, String(unsupported.partition_id), String(unsupported.status));
     }
   }
 
@@ -107,6 +117,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
       }
 
       const partitionRows = await this.getPartitionMigrationRows(migrationId);
+      refuseUnsupportedPartitionRecord(migrationId, partitionRows);
       for (const partitionRow of partitionRows) {
         const partitionId = String(partitionRow.partition_id || '');
         if (!partitionId) {
@@ -122,9 +133,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         }
 
         await this.runPartitionOperationWithRetry({
-          migrationId,
-          partitionId,
-          statusOnFailure: MIGRATION_STATUS.DUAL_WRITE,
+          partitionRow,
           timeoutBudget,
           operation: async (_childTimeoutBudget) => {
             const result = await this.executePartitionSql(
@@ -144,10 +153,9 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
             if (result?.success !== true) {
               throw new Error(result?.error || LOCAL_STR_1S5V1);
             }
-            await this.updatePartitionMigration(migrationId, partitionId, {
-              status: MIGRATION_STATUS.DUAL_WRITE,
-              error_message: null,
-              retry_count: normalizeInteger(partitionRow.retry_count, LOCAL_NUM_ZERO),
+            await this.recordPartitionMigrationStep(partitionRow, MIGRATION_STATUS.DUAL_WRITE, {
+              errorMessage: null,
+              retryCount: normalizeInteger(partitionRow.retry_count, LOCAL_NUM_ZERO),
             });
             return result;
           },
@@ -155,13 +163,8 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
       }
 
       const refreshedPartitionRows = await this.getPartitionMigrationRows(migrationId);
-      const allInDualWrite = refreshedPartitionRows.every((row) => {
-        const status = String(row.status);
-        if (MIGRATION_TERMINAL_STATUSES.has(status)) {
-          return true;
-        }
-        return mapStageIndex(status) >= mapStageIndex(MIGRATION_STATUS.DUAL_WRITE);
-      });
+      const allInDualWrite = refreshedPartitionRows.every((row) =>
+        String(row.status) === MIGRATION_STATUS.DUAL_WRITE);
       if (allInDualWrite) {
         await this.transitionMigrationStage(
           migrationId,
@@ -172,7 +175,11 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
       }
     }
 
-    async executeBackfillStage(migrationRow, timeoutBudget) {
+    // The backfill stage writes no row. The partition ALTER is the user's own
+    // statement, DEFAULT included, so it already gives every pre-existing row
+    // the new column's value; a backfill write could only overwrite a value a
+    // user wrote. The stage is its two transitions.
+    async executeBackfillStage(migrationRow, _timeoutBudget) {
       if (!migrationRow) {
         return;
       }
@@ -190,53 +197,12 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         );
       }
 
-      const refreshedMigrationRow = await this.getMigrationById(migrationId);
-      const partitionRows = await this.getPartitionMigrationRows(migrationId);
-      const backfillCompleteStageIndex =
-        mapStageIndex(MIGRATION_STATUS.BACKFILL_COMPLETE);
-
-      for (const partitionRow of partitionRows) {
-        const partitionId = String(partitionRow.partition_id || '');
-        if (!partitionId) {
-          continue;
-        }
-
-        const partitionStageIndex = mapStageIndex(String(partitionRow.status));
-        if (partitionStageIndex >= backfillCompleteStageIndex) {
-          continue;
-        }
-
-        await this.runPartitionOperationWithRetry({
-          migrationId,
-          partitionId,
-          statusOnFailure: MIGRATION_STATUS.BACKFILL,
-          timeoutBudget,
-          operation: async (_childTimeoutBudget) => {
-            return this.runBackfillPartitionLoop(
-              refreshedMigrationRow,
-              partitionRow,
-              timeoutBudget,
-            );
-          },
-        });
-      }
-
-      const finalPartitionRows = await this.getPartitionMigrationRows(migrationId);
-      const allBackfilled = finalPartitionRows.every((row) => {
-        const status = String(row.status);
-        if (MIGRATION_TERMINAL_STATUSES.has(status)) {
-          return true;
-        }
-        return mapStageIndex(status) >= backfillCompleteStageIndex;
-      });
-      if (allBackfilled) {
-        await this.transitionMigrationStage(
-          migrationId,
-          MIGRATION_STATUS.BACKFILL_COMPLETE,
-          MIGRATION_STAGE_REASON.BACKFILL_COMPLETE,
-          {decidedFromStatus: MIGRATION_STATUS.BACKFILL},
-        );
-      }
+      await this.transitionMigrationStage(
+        migrationId,
+        MIGRATION_STATUS.BACKFILL_COMPLETE,
+        MIGRATION_STAGE_REASON.BACKFILL_COMPLETE,
+        {decidedFromStatus: MIGRATION_STATUS.BACKFILL},
+      );
     }
 
     async executeCutoverStage(migrationRow, _timeoutBudget) {
@@ -258,13 +224,19 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         );
       }
 
-      const refreshedMigrationRow = await this.getMigrationById(migrationId);
-      const partitionRows = await this.getPartitionMigrationRows(migrationId);
+      // The cutover reads only the migration's immutable fields (table,
+      // source and target bytes); every failure from here on is retried and
+      // recorded as an attempt, never FAILED.
       let lastError = null;
       const retryStartedAtMs = readWaitClock(this);
       for (let attempt = LOCAL_NUM_ZERO; attempt <= MIGRATION_DEFAULT.MAX_RETRY_COUNT; attempt++) {
         try {
-          await this.executeCutoverTransaction(refreshedMigrationRow, partitionRows);
+          const observation = await this.cutoverCatalog(migrationRow);
+          if (observation === CUTOVER_OBSERVATION.SOURCE_MISMATCH) {
+            await this.exposeCutoverSourceMismatch(migrationRow);
+            return;
+          }
+          // COMPLETED is the record of the decision this advancer observed.
           await this.transitionMigrationStage(
             migrationId,
             MIGRATION_STATUS.COMPLETED,
@@ -293,98 +265,125 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         }
       }
 
+      await this.recordSpentCutoverRetries(migrationId, lastError, retryStartedAtMs);
+    }
+
+    // Every cutover attempt of this advance failed: the spent bound is
+    // reported and the last error is the migration's attempt record.
+    async recordSpentCutoverRetries(migrationId, lastError, retryStartedAtMs) {
+      const lastErrorMessage = lastError?.message || null;
       reportMigrationRetrySpent(this, MIGRATION_CUTOVER_RETRY_WAIT, {
         boundMs: null,
         elapsedMs: this.now() - retryStartedAtMs,
         lastObserved: () => ({
           attempts: MIGRATION_DEFAULT.MAX_RETRY_COUNT + LOCAL_NUM_ONE,
-          lastError: lastError?.message || null,
-          partitionCount: partitionRows.length,
+          lastError: lastErrorMessage,
         }),
         scope: {migrationId},
       });
-      await this.transitionMigrationStage(
+      await this.recordMigrationAttempt(
         migrationId,
-        MIGRATION_STATUS.FAILED,
-        MIGRATION_STAGE_REASON.FAILURE,
-        {
-          decidedFromStatus: MIGRATION_STATUS.CUTOVER_PENDING,
-          errorMessage: lastError?.message || MIGRATION_ERROR_MSG.RETRY_EXHAUSTED,
-        },
+        MIGRATION_STATUS.CUTOVER_PENDING,
+        lastErrorMessage || MIGRATION_ERROR_MSG.RETRY_EXHAUSTED,
       );
     }
 
-    async rollbackMigration(migrationRow) {
-      const migrationId = String(migrationRow?.migration_id || '');
-      if (!migrationId) {
-        throw new Error(LOCAL_STR_1A9V5);
+    // The cutover's one decision: an autocommit compare-and-set of the
+    // catalog from the migration's source bytes (exactly as read at
+    // admission) to its target bytes (which carry its stamp). One applied row
+    // is the decision observed; any other answer is decided by the catalog.
+    async cutoverCatalog(migrationRow) {
+      const targetPayload = parseJsonSafe(migrationRow.target_schema, {});
+      let written = null;
+      let writeError = null;
+      try {
+        written = await this.executeSql(
+          MIGRATION_SQL.UPDATE_TABLE_SCHEMA_FROM_SOURCE,
+          [
+            JSON.stringify(targetPayload.schema),
+            this.now(),
+            migrationRow.table_id,
+            migrationRow.source_schema,
+          ],
+        );
+      } catch (error) {
+        writeError = error;
       }
-
-      const rollbackSql = this.resolveRollbackSql(migrationRow);
-      if (!rollbackSql) {
-        return {
-          success: true,
-          migrationId,
-          skipped: true,
-        };
+      if (readAffectedRowCount(written) === LOCAL_NUM_ONE) {
+        return CUTOVER_OBSERVATION.DECIDED;
       }
-
-      const partitionRows = await this.getPartitionMigrationRows(migrationId);
-      for (const partitionRow of partitionRows) {
-        const partitionId = String(partitionRow.partition_id || '');
-        if (!partitionId) {
-          continue;
-        }
-        await this.runPartitionOperationWithRetry({
-          migrationId,
-          partitionId,
-          statusOnFailure: MIGRATION_STATUS.CANCELLING,
-          timeoutBudget: null,
-          operation: async () => {
-            const result = await this.executePartitionSql(
-              partitionId,
-              rollbackSql,
-              [],
-              {
-                forRead: false,
-                executionOptions: {
-                  migrationOperation: MIGRATION_PARTITION_OPERATION.ALTER_TABLE,
-                  migrationId,
-                  entryId: buildMigrationStepEntryId(
-                    migrationId, partitionId, MIGRATION_STEP_OPERATION.ROLLBACK_ALTER),
-                },
-              },
-            );
-            if (result?.success !== true) {
-              throw new Error(result?.error || LOCAL_STR_1H4U6);
-            }
-            await this.updatePartitionMigration(migrationId, partitionId, {
-              status: MIGRATION_STATUS.CANCELLED,
-              error_message: null,
-            });
-            return result;
-          },
-        });
-      }
-
-      return {
-        success: true,
-        migrationId,
-        rollbackSql,
-        partitionCount: partitionRows.length,
-      };
+      return this.resolveUncertainCutover(migrationRow, writeError);
     }
 
+    // A cutover write that answered no count of one (a lost answer, a refusal
+    // or a guard that missed) is decided by re-reading the catalog. The
+    // catalog moves only by these compare-and-sets, so it carries this
+    // migration's stamp only if this migration's cutover applied: a stale read
+    // can show an older version, which costs a retry or an exposed attempt,
+    // never a COMPLETED without the decision.
+    async resolveUncertainCutover(migrationRow, writeError) {
+      const migrationId = String(migrationRow.migration_id);
+      const read = await this.executeReadSql(
+        MIGRATION_SQL.SELECT_TABLE_BY_ID,
+        [migrationRow.table_id],
+      );
+      const catalogBytes = read.rows[LOCAL_NUM_ZERO]?.schema_definition ?? null;
+      if (readCatalogStamp(catalogBytes) === migrationId) {
+        return CUTOVER_OBSERVATION.DECIDED;
+      }
+      if (catalogBytes === migrationRow.source_schema) {
+        throw writeError ||
+          new Error(`${MIGRATION_ERROR_MSG.CUTOVER_NOT_APPLIED_PREFIX}${migrationId}`);
+      }
+      return CUTOVER_OBSERVATION.SOURCE_MISMATCH;
+    }
+
+    // The catalog holds neither the source bytes nor the stamp: the cutover
+    // cannot be decided here. Exposed with its code, in the log and on the
+    // migration's attempt record; never FAILED; the next advance compares
+    // again.
+    async exposeCutoverSourceMismatch(migrationRow) {
+      const migrationId = String(migrationRow.migration_id);
+      this.logger.error(MIGRATION_LOG_MSG.CUTOVER_SOURCE_MISMATCH, {
+        code: MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH,
+        migration_id: migrationId,
+        table_id: migrationRow.table_id,
+      });
+      await this.recordMigrationAttempt(
+        migrationId,
+        MIGRATION_STATUS.CUTOVER_PENDING,
+        `${MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH}: ` +
+        `${MIGRATION_ERROR_MSG.CUTOVER_SOURCE_MISMATCH_PREFIX}${migrationId}`,
+      );
+    }
+
+    // A stage attempt that did not move the migration (a cutover that did
+    // not decide, a stage that failed after DUAL_WRITE) is recorded on the
+    // migration: the same-status compare-and-set from `status` with its
+    // error, overwriting the previous attempt's. The migration keeps its
+    // identity and is recovered forward.
+    async recordMigrationAttempt(migrationId, status, errorMessage) {
+      await this.transitionMigrationStage(
+        migrationId,
+        status,
+        MIGRATION_STAGE_REASON.ATTEMPT,
+        {decidedFromStatus: status, errorMessage},
+      );
+    }
+
+    // A partition step decided from `options.partitionRow` (the advancer's
+    // snapshot of the row), retried within the bound. A failed attempt is
+    // recorded on the row under the same compare-and-set, keeping its status:
+    // a failure is never the step's progress. A superseded write ends the
+    // step for this advancer and is not retried.
     async runPartitionOperationWithRetry(options = {}) {
-      const migrationId = String(options.migrationId || '');
-      const partitionId = String(options.partitionId || '');
-      const statusOnFailure = options.statusOnFailure || MIGRATION_STATUS.FAILED;
-      const operation = typeof options.operation === 'function' ?
-        options.operation :
-        null;
-      if (!migrationId || !partitionId || !operation) {
+      const {operation, partitionRow} = options;
+      if (!partitionRow || typeof operation !== 'function') {
         throw new Error(LOCAL_STR_1D25J);
       }
+      // schema_migration_partitions' primary key (migration_id, partition_id).
+      const migrationId = String(partitionRow.migration_id);
+      const partitionId = String(partitionRow.partition_id);
 
       let lastError = null;
       const retryStartedAtMs = readWaitClock(this);
@@ -396,12 +395,12 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         try {
           return await operation(childBudget);
         } catch (error) {
+          rethrowSuperseded(error);
           lastError = error;
           const retryCount = attempt + 1;
-          await this.updatePartitionMigration(migrationId, partitionId, {
-            status: statusOnFailure,
-            retry_count: retryCount,
-            error_message: error?.message || null,
+          await this.recordPartitionMigrationStep(partitionRow, String(partitionRow.status), {
+            errorMessage: error?.message || null,
+            retryCount,
           });
           if (attempt >= MIGRATION_DEFAULT.MAX_RETRY_COUNT) {
             break;
@@ -424,241 +423,10 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         lastObserved: {
           attempts: MIGRATION_DEFAULT.MAX_RETRY_COUNT + LOCAL_NUM_ONE,
           lastError: lastError?.message || null,
-          statusOnFailure,
         },
         scope: {migrationId, partitionId},
       });
       throw lastError || new Error(MIGRATION_ERROR_MSG.RETRY_EXHAUSTED);
-    }
-
-    async runBackfillPartitionLoop(migrationRow, partitionRow, timeoutBudget) {
-      const migrationId = String(migrationRow?.migration_id || '');
-      const partitionId = String(partitionRow?.partition_id || '');
-      const tableName = String(migrationRow?.table_name || '');
-      if (!migrationId || !partitionId || !tableName) {
-        throw new Error(LOCAL_STR_1UZWJ);
-      }
-
-      let cursor = parseBackfillCursor(partitionRow?.backfill_cursor);
-      const quotedTableName = quoteIdentifier(tableName);
-      const selectSql = `SELECT rowid AS row_id FROM ${quotedTableName} ` +
-        'WHERE rowid > ? ORDER BY rowid LIMIT ?';
-      const backfillUpdateSqlContext = this.resolveBackfillUpdateSql(migrationRow);
-
-      while (true) {
-        if (this.shouldStopForCancellation(migrationId)) {
-          return {
-            cancelled: true,
-            partitionId,
-            cursor,
-          };
-        }
-
-        const readBudget = this.migrationTimeoutPolicy.allocateOrThrow({
-          timeoutBudget,
-          nestedOperation: `backfill_scan_${partitionId}`,
-        });
-        const scanResult = await this.executePartitionSql(
-          partitionId,
-          selectSql,
-          [cursor, MIGRATION_DEFAULT.BACKFILL_BATCH_SIZE],
-          {
-            forRead: true,
-            executionOptions: {timeoutBudget: readBudget},
-          },
-        );
-        if (scanResult?.success !== true) {
-          throw new Error(scanResult?.error || LOCAL_STR_16VMA);
-        }
-
-        const rows = Array.isArray(scanResult.rows) ? scanResult.rows : [];
-        if (rows.length === LOCAL_NUM_ZERO) {
-          await this.updatePartitionMigration(migrationId, partitionId, {
-            status: MIGRATION_STATUS.BACKFILL_COMPLETE,
-            backfill_cursor: formatBackfillCursor(cursor),
-            error_message: null,
-          });
-          return {
-            completed: true,
-            partitionId,
-            cursor,
-          };
-        }
-
-        const lastRow = rows[rows.length - 1];
-        const lastRowId = normalizeInteger(lastRow?.row_id, cursor);
-
-        if (backfillUpdateSqlContext) {
-          const updateBudget = this.migrationTimeoutPolicy.allocateOrThrow({
-            timeoutBudget,
-            nestedOperation: `backfill_update_${partitionId}`,
-          });
-          const updateParams = [
-            ...backfillUpdateSqlContext.params,
-            cursor,
-            lastRowId,
-          ];
-          const updateResult = await this.executePartitionSql(
-            partitionId,
-            backfillUpdateSqlContext.sql,
-            updateParams,
-            {
-              forRead: false,
-              executionOptions: {timeoutBudget: updateBudget},
-            },
-          );
-          if (updateResult?.success !== true) {
-            throw new Error(updateResult?.error || LOCAL_STR_9U4IH);
-          }
-        }
-
-        cursor = lastRowId;
-        await this.updatePartitionMigration(migrationId, partitionId, {
-          status: MIGRATION_STATUS.BACKFILL,
-          backfill_cursor: formatBackfillCursor(cursor),
-          error_message: null,
-        });
-      }
-    }
-
-    async executeCutoverTransaction(migrationRow, partitionRows) {
-      const migrationId = String(migrationRow?.migration_id || '');
-      if (!migrationId) {
-        throw new Error(LOCAL_STR_16VZX);
-      }
-      const sessionId = `schema-migration-cutover-${migrationId}`;
-      const updatedAt = this.now();
-
-      const targetPayload = parseJsonSafe(migrationRow?.target_schema, {});
-      const targetSchema = targetPayload?.schema || targetPayload || {};
-
-      try {
-        const begun = await this.executeSql(LOCAL_STR_BEGIN, [], {sessionId});
-        // Every cutover statement is sent for the transaction BEGIN opened:
-        // once the engine no longer holds it (budget expiry) a statement is
-        // refused instead of running as autocommit outside it.
-        const inTransaction = {
-          sessionId,
-          ...(typeof begun?.transactionId === LOCAL_STR_TRANSACTION_ID_TYPE ?
-            {expectedTransactionId: begun.transactionId} : {}),
-        };
-        await this.executeSql(
-          MIGRATION_SQL.UPDATE_TABLE_SCHEMA_BY_ID,
-          [
-            JSON.stringify(targetSchema),
-            updatedAt,
-            migrationRow.table_id,
-          ],
-          inTransaction,
-        );
-
-        for (const row of partitionRows || []) {
-          await this.executeSql(
-            MIGRATION_SQL.UPDATE_PARTITION_MIGRATION_BY_PK,
-            [
-              MIGRATION_STATUS.COMPLETED,
-              row?.backfill_cursor || null,
-              normalizeInteger(row?.retry_count, LOCAL_NUM_ZERO),
-              null,
-              updatedAt,
-              migrationId,
-              row?.partition_id,
-            ],
-            inTransaction,
-          );
-        }
-
-        await this.executeSql(LOCAL_STR_COMMIT, [], {sessionId});
-      } catch (error) {
-        try {
-          await this.executeSql(LOCAL_STR_ROLLBACK, [], {sessionId});
-        } catch (_rollbackError) {
-          // Rollback errors are secondary to the original cutover failure.
-        }
-        throw error;
-      }
-    }
-
-    resolveRollbackSql(migrationRow) {
-      const alterSpec = this.resolveAlterSpecFromMigration(migrationRow);
-      const tableName = quoteIdentifier(migrationRow?.table_name || '');
-      const sourceSchema = parseJsonSafe(migrationRow?.source_schema, {});
-
-      if (alterSpec?.migrationType === MIGRATION_TYPE.ADD_COLUMN) {
-        const columnName = quoteIdentifier(alterSpec?.columnName || '');
-        return `ALTER TABLE ${tableName} DROP COLUMN ${columnName}`;
-      }
-
-      if (alterSpec?.migrationType === MIGRATION_TYPE.RENAME_COLUMN) {
-        const fromColumn = quoteIdentifier(alterSpec?.newColumnName || '');
-        const toColumn = quoteIdentifier(alterSpec?.columnName || '');
-        return `ALTER TABLE ${tableName} RENAME COLUMN ${fromColumn} TO ${toColumn}`;
-      }
-
-      if (alterSpec?.migrationType === MIGRATION_TYPE.ALTER_COLUMN_TYPE) {
-        const sourceColumn = Array.isArray(sourceSchema?.columns) ?
-          sourceSchema.columns.find((column) => column.name === alterSpec.columnName) :
-          null;
-        if (!sourceColumn || !sourceColumn.type) {
-          return null;
-        }
-        const columnName = quoteIdentifier(alterSpec?.columnName || '');
-        return `ALTER TABLE ${tableName} ALTER COLUMN ${columnName} TYPE ${sourceColumn.type}`;
-      }
-
-      if (alterSpec?.migrationType === MIGRATION_TYPE.DROP_COLUMN) {
-        const sourceColumn = Array.isArray(sourceSchema?.columns) ?
-          sourceSchema.columns.find((column) => column.name === alterSpec.columnName) :
-          null;
-        if (!sourceColumn || !sourceColumn.type) {
-          return null;
-        }
-        const columnName = quoteIdentifier(sourceColumn.name);
-        const dataType = String(sourceColumn.type);
-        let sql = `ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${dataType}`;
-        if (sourceColumn.default !== undefined && sourceColumn.default !== null) {
-          const defaultLiteral = resolveDefaultLiteral(sourceColumn.default);
-          if (typeof defaultLiteral === LOCAL_STR_NUMBER) {
-            sql += ` DEFAULT ${defaultLiteral}`;
-          } else {
-            const escaped = String(defaultLiteral).replaceAll('\'', '\'\'');
-            sql += ` DEFAULT '${escaped}'`;
-          }
-        }
-        return sql;
-      }
-
-      return null;
-    }
-
-    resolveBackfillUpdateSql(migrationRow) {
-      const alterSpec = this.resolveAlterSpecFromMigration(migrationRow);
-      if (alterSpec?.migrationType !== MIGRATION_TYPE.ADD_COLUMN) {
-        return null;
-      }
-
-      const tableName = quoteIdentifier(migrationRow?.table_name || '');
-      const columnName = quoteIdentifier(alterSpec?.columnName || '');
-      const params = [];
-      const defaultValue = resolveDefaultLiteral(alterSpec?.defaultValue);
-      if (defaultValue !== null && defaultValue !== undefined) {
-        params.push(defaultValue);
-        return {
-          sql:
-            `UPDATE ${tableName} ` +
-            `SET ${columnName} = COALESCE(${columnName}, ?) ` +
-            LOCAL_STR_15T8X,
-          params,
-        };
-      }
-
-      return {
-        sql:
-          `UPDATE ${tableName} ` +
-          `SET ${columnName} = NULL ` +
-          `WHERE ${columnName} IS NULL AND rowid > ? AND rowid <= ?`,
-        params,
-      };
     }
   }
 

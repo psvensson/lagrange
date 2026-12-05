@@ -222,7 +222,6 @@ class SeedCacheHydrationPhase {
     wireMigrationWorkflowOwners({
       sqlCore: cdcQueryEngine,
       systemTableCache,
-      transactionCoordinator: cdcQueryEngine.transactionCoordinator,
       logger,
       now: () => resolveHostedNodeClock(this.delegates)(),
     });

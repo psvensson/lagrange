@@ -91,7 +91,6 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
       this.migrationCoordinator = new MigrationCoordinator({
         sqlCore: this,
         systemTableCache: cache,
-        transactionCoordinator: this.transactionCoordinator,
         logger: this.logger,
         now: this.nowFn,
       });

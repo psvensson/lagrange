@@ -415,7 +415,6 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
     engine.migrationCoordinator = new MigrationCoordinator({
       sqlCore: engine,
       systemTableCache: engine.systemCache,
-      transactionCoordinator: engine.transactionCoordinator,
       logger: engine.logger,
       now: engine.nowFn,
     });

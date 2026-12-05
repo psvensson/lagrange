@@ -28,8 +28,8 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
   const {
     LOCAL_NUM_ZERO,
     LOCAL_STR_EMPTY,
-    MIGRATION_CANCELLABLE_STAGES,
     MIGRATION_LOG_MSG,
+    MIGRATION_ROW_STATUSES,
     MIGRATION_SQL,
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
@@ -37,15 +37,18 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
     TABLES,
     isStageTransitionSuperseded,
     resolvePartitionIdList,
+    unsupportedRowStatusError,
   } = deps;
 
   // The stages of the advance loop: each names itself and lists the statuses
   // this advancer can itself have the migration in while it works there; its
-  // failure may fail the migration only there. The window after a stage
-  // returns and before the next stage's first transition belongs to the stage
-  // being entered: it adds that stage's entry status to the stage just run, and
-  // not the entered stage's working status, which only another advancer can
-  // have set.
+  // failure is recorded on the migration only there (FAILED from PENDING, an
+  // attempt record from any later status). The window after a stage returns
+  // and before the next stage's first transition belongs to the stage being
+  // entered: it adds that stage's entry status to the stage just run, and not
+  // the entered stage's working status, which only another advancer can have
+  // set. CUTOVER_PENDING is in no stage's statuses: the cutover records its own
+  // attempts.
   const STAGE_NAME = MIGRATION_ADVANCE_STAGE_NAME;
   const ADVANCE_STAGE = Object.freeze({
     NONE: Object.freeze({name: STAGE_NAME.NONE, statuses: Object.freeze([])}),
@@ -60,7 +63,7 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
       statuses: Object.freeze([MIGRATION_STATUS.DUAL_WRITE_COMPLETE,
         MIGRATION_STATUS.BACKFILL, MIGRATION_STATUS.BACKFILL_COMPLETE])}),
     CUTOVER: Object.freeze({name: STAGE_NAME.CUTOVER, statuses: Object.freeze([
-      MIGRATION_STATUS.BACKFILL_COMPLETE, MIGRATION_STATUS.CUTOVER_PENDING])}),
+      MIGRATION_STATUS.BACKFILL_COMPLETE])}),
   });
 
   // The failure's own message; a thrown value that is not an Error is its string.
@@ -81,8 +84,20 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
     });
   }
 
+  // A stage failed after DUAL_WRITE: the exposed blocked condition, logged
+  // with its stable code before its attempt record is written.
+  function exposeStageAttemptFailed(logger, details) {
+    logger.error(MIGRATION_LOG_MSG.STAGE_ATTEMPT_FAILED, {
+      code: MIGRATION_LOG_CODE.STAGE_ATTEMPT_FAILED,
+      migration_id: details.migrationId,
+      stage: details.stage,
+      status: details.liveStatus,
+      failure: describeAdvanceFailure(details.error),
+    });
+  }
+
   // The advance's failure could not be recorded because the migration could
-  // not be read or the FAILED write failed: typed, with the failure it could not
+  // not be read or its record (FAILED or the attempt) failed: typed, with the failure it could not
   // record as the cause and the read or write error's text in the message.
   function unrecordedAdvanceFailure(migrationId, failure, recordingError) {
     const error = new Error(
@@ -118,9 +133,10 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
       }
       assertWritableMigrationTable(normalizedTableId, tableMetadata);
 
+      // The exact catalog bytes read: the cutover compares against them.
       const sourceSchema = String(tableMetadata.schema_definition || '{}');
-      const targetPayload = this.buildTargetSchema(sourceSchema, alterSpec);
       const migrationId = this.generateMigrationId();
+      const targetPayload = this.buildTargetSchema(sourceSchema, alterSpec, migrationId);
       const createdAt = this.now();
 
       await this.executeSql(
@@ -212,6 +228,11 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
         if (!migrationRow) {
           throw new Error(`${MIGRATION_ERROR_MSG.MIGRATION_NOT_FOUND}: ${migrationId}`);
         }
+        // schema_migrations.status is NOT NULL.
+        if (!MIGRATION_ROW_STATUSES.has(String(migrationRow.status))) {
+          throw unsupportedRowStatusError(
+            normalizedMigrationId, null, String(migrationRow.status));
+        }
         await this.ensureWorkflowRegistered(migrationRow);
 
         return this.workflowStepRunner.runStep({
@@ -229,14 +250,6 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
 
             // schema_migrations.status is NOT NULL.
             if (MIGRATION_TERMINAL_STATUSES.has(String(activeMigration.status))) {
-              return {
-                result: {
-                  migrationId: normalizedMigrationId,
-                  status: activeMigration.status,
-                },
-              };
-            }
-            if (String(activeMigration.status) === MIGRATION_STATUS.CANCELLING) {
               return {
                 result: {
                   migrationId: normalizedMigrationId,
@@ -291,17 +304,21 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
       return executionPromise;
     }
 
-    // A stage of this advancer's advance failed. The migration is FAILED
-    // while it is in the statuses this advancer can itself have set in that
-    // stage (the live status is the transition's decided-from status, and the
-    // compare-and-set holds it). The one decline is proven supersession:
-    // another advancer has moved the migration out of those statuses, which is
-    // logged once with its code. A superseded transition is no failure of the
-    // migration: this advancer stops, and a FAILED write that misses its
-    // compare-and-set is the same logged decline. A migration that cannot be
-    // read, or whose FAILED write fails, cannot be failed: the advance rejects
-    // with the typed unrecorded outcome and the failure as its cause. (The
-    // advance loop's catch does not rethrow the stage's error after this
+    // A stage of this advancer's advance failed. It is recorded on the
+    // migration while the migration is in the statuses this advancer can
+    // itself have set in that stage (the live status is the record's
+    // decided-from status, and the compare-and-set holds it): FAILED from
+    // PENDING, where no partition can have been changed; from any later
+    // status an attempt record (the same status with the failure as its
+    // error, exposed with its stable code), and the migration keeps its
+    // identity and lane and is recovered forward. The one decline is proven
+    // supersession: another advancer has moved the migration out of those
+    // statuses, which is logged once with its code. A superseded transition is
+    // no failure of the migration: this advancer stops, and a record that
+    // misses its compare-and-set is the same logged decline. A migration that
+    // cannot be read, or whose record fails, cannot be recorded: the advance
+    // rejects with the typed unrecorded outcome and the failure as its cause.
+    // (The advance loop's catch does not rethrow the stage's error after this
     // returns, so no failure is dropped silently.)
     async markAdvanceFailed(migrationId, error, advancingStage) {
       if (isStageTransitionSuperseded(error)) {
@@ -318,90 +335,37 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
         throw unrecordedAdvanceFailure(migrationId, error, readError);
       }
       const liveStatus = latestMigration ? String(latestMigration.status) : null;
+      const details = {error, liveStatus, migrationId, stage: advancingStage.name};
       if (!advancingStage.statuses.includes(liveStatus)) {
-        warnAdvanceFailureNotRecorded(this.logger, {
-          error, liveStatus, migrationId, stage: advancingStage.name});
+        warnAdvanceFailureNotRecorded(this.logger, details);
         return;
       }
       try {
-        await this.transitionMigrationStage(
-          migrationId,
-          MIGRATION_STATUS.FAILED,
-          MIGRATION_STAGE_REASON.FAILURE,
-          {
-            decidedFromStatus: liveStatus,
-            errorMessage: describeAdvanceFailure(error),
-          },
-        );
-      } catch (transitionError) {
-        if (!isStageTransitionSuperseded(transitionError)) {
-          throw unrecordedAdvanceFailure(migrationId, error, transitionError);
+        await this.recordAdvanceFailure(details);
+      } catch (recordError) {
+        if (!isStageTransitionSuperseded(recordError)) {
+          throw unrecordedAdvanceFailure(migrationId, error, recordError);
         }
         // The row moved between the read and the write: the same decline,
-        // logged with the status the write was decided from.
-        warnAdvanceFailureNotRecorded(this.logger, {
-          error, liveStatus, migrationId, stage: advancingStage.name});
+        // logged with the status the record was decided from.
+        warnAdvanceFailureNotRecorded(this.logger, details);
       }
     }
 
-    async cancelMigration(migrationId) {
-      const normalizedMigrationId = String(migrationId || '').trim();
-      if (!normalizedMigrationId) {
-        throw new Error(`${MIGRATION_ERROR_MSG.MIGRATION_NOT_FOUND}: ${migrationId}`);
-      }
-
-      const migrationRow = await this.getMigrationById(normalizedMigrationId);
-      if (!migrationRow) {
-        throw new Error(`${MIGRATION_ERROR_MSG.MIGRATION_NOT_FOUND}: ${normalizedMigrationId}`);
-      }
-      // migrations.current_stage is NOT NULL
-      // (system-table-workflow-schema-definitions.js).
-      const currentStage = migrationRow.current_stage;
-      if (!MIGRATION_CANCELLABLE_STAGES.has(currentStage)) {
-        throw new Error(`${MIGRATION_ERROR_MSG.NOT_CANCELLABLE_PREFIX}${currentStage}`);
-      }
-
-      this.cancellationRequestedByMigrationId.add(normalizedMigrationId);
-      try {
+    // The record of a stage failure decided from `details.liveStatus`.
+    async recordAdvanceFailure(details) {
+      const errorMessage = describeAdvanceFailure(details.error);
+      if (this.isMonotonicStepAllowed(details.liveStatus, MIGRATION_STATUS.FAILED)) {
         await this.transitionMigrationStage(
-          normalizedMigrationId,
-          MIGRATION_STATUS.CANCELLING,
-          MIGRATION_STAGE_REASON.CANCELLING,
-          {decidedFromStatus: String(migrationRow.status)},
+          details.migrationId,
+          MIGRATION_STATUS.FAILED,
+          MIGRATION_STAGE_REASON.FAILURE,
+          {decidedFromStatus: details.liveStatus, errorMessage},
         );
-
-        if (this.inflightByMigrationId.has(normalizedMigrationId)) {
-          await this.inflightByMigrationId.get(normalizedMigrationId);
-        }
-
-        const latestMigrationRow = await this.getMigrationById(normalizedMigrationId);
-        if (!latestMigrationRow) {
-          throw new Error(
-            `${MIGRATION_ERROR_MSG.MIGRATION_NOT_FOUND}: ${normalizedMigrationId}`,
-          );
-        }
-        await this.rollbackMigration(latestMigrationRow);
-        await this.transitionMigrationStage(
-          normalizedMigrationId,
-          MIGRATION_STATUS.CANCELLED,
-          MIGRATION_STAGE_REASON.CANCELLED,
-          {
-            decidedFromStatus: MIGRATION_STATUS.CANCELLING,
-            errorMessage: null,
-            completedAt: this.now(),
-          },
-        );
-        this.logger.info(MIGRATION_LOG_MSG.MIGRATION_CANCELLED, {
-          migration_id: normalizedMigrationId,
-        });
-        return {
-          success: true,
-          migrationId: normalizedMigrationId,
-          status: MIGRATION_STATUS.CANCELLED,
-        };
-      } finally {
-        this.cancellationRequestedByMigrationId.delete(normalizedMigrationId);
+        return;
       }
+      exposeStageAttemptFailed(this.logger, details);
+      await this.recordMigrationAttempt(details.migrationId, details.liveStatus, errorMessage);
     }
 
     async recoverMigrations() {
@@ -409,16 +373,25 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
         MIGRATION_SQL.SELECT_NON_TERMINAL_MIGRATIONS,
         [
           MIGRATION_STATUS.COMPLETED,
-          MIGRATION_STATUS.CANCELLED,
           MIGRATION_STATUS.FAILED,
         ],
       );
       const rows = result.rows;
       const recoveredMigrationIds = [];
+      const refused = [];
 
       for (const row of rows) {
         const migrationId = String(row.migration_id || LOCAL_STR_EMPTY);
         if (!migrationId) {
+          continue;
+        }
+        // A row this version cannot have written is refused, exposed and
+        // named, and never advanced; the other migrations are still recovered.
+        const status = String(row.status);
+        if (!MIGRATION_ROW_STATUSES.has(status)) {
+          this.logger.error(MIGRATION_LOG_MSG.ROW_STATUS_UNSUPPORTED, {
+            code: MIGRATION_ERROR_CODE.ROW_STATUS_UNSUPPORTED, migration_id: migrationId, status});
+          refused.push({migrationId, status});
           continue;
         }
         await this.ensureWorkflowRegistered(row);
@@ -434,6 +407,7 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
         success: true,
         recovered: recoveredMigrationIds.length,
         migrationIds: recoveredMigrationIds,
+        refused,
       };
     }
   }

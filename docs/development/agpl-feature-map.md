@@ -188,7 +188,7 @@ behavior belong to 0.4.1.
 | Dual-write compatibility | ✅ |
 | Backfill stage | ✅ |
 | Cutover stage | ✅ |
-| Cancellation and rollback path | ✅ |
+| Forward-only recovery after dual write (no cancellation or rollback) | ✅ |
 | Restart recovery of non-terminal migrations | ✅ |
 | Migration observability tables (`schema_migrations`, `schema_migration_partitions`) | ✅ |
 

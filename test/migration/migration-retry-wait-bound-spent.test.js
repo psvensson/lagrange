@@ -8,7 +8,6 @@ import {captureLogger} from '../test-helpers/wait-bound-spent-capture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   MIGRATION_DEFAULT,
-  MIGRATION_STATUS,
   MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
 import {WAIT_BOUND_SPENT_EVENT} from '../../src/logging/wait-bound-spent.js';
@@ -27,7 +26,8 @@ async function runWithFailures(failureCount) {
     harness.tableId,
     createAlterSpec(MIGRATION_TYPE.ADD_COLUMN, 1),
   );
-  const partitionId = harness.state.partitions[0].partition_id;
+  const partitionRow = harness.state.partitionMigrations[0];
+  const partitionId = partitionRow.partition_id;
   let attempt = 0;
   const operation = async () => {
     attempt += 1;
@@ -40,9 +40,7 @@ async function runWithFailures(failureCount) {
   let result = null;
   try {
     result = await harness.coordinator.runPartitionOperationWithRetry({
-      migrationId,
-      partitionId,
-      statusOnFailure: MIGRATION_STATUS.DUAL_WRITE,
+      partitionRow: {...partitionRow},
       timeoutBudget: null,
       operation,
     });

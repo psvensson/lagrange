@@ -397,7 +397,6 @@ async function createSqlRuntimeComposition(options) {
     wireMigrationWorkflowOwners({
       sqlCore: sqlQueryEngine,
       systemTableCache: options.systemTableCache,
-      transactionCoordinator: sqlQueryEngine.transactionCoordinator,
       logger: options.logger,
       now: () => Date.now(),
     });

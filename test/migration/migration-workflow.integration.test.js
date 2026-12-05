@@ -5,6 +5,7 @@ import {
   MigrationCoordinator,
 } from '../../src/migration/migration-coordinator.js';
 import {
+  MIGRATION_CATALOG_STAMP_KEY,
   MIGRATION_STATUS,
   MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
@@ -76,42 +77,15 @@ function createIntegrationHarness(options = {}) {
     }],
     migrations: [],
     partitionMigrations: [],
-    beginCount: 0,
-    commitCount: 0,
-    rollbackCount: 0,
-    cutoverCommitFailuresRemaining: Math.max(
-      0,
-      Number.isInteger(options.cutoverCommitFailures) ?
-        options.cutoverCommitFailures :
-        0,
-    ),
+    catalogUpdateCount: 0,
+    catalogRefusalsRemaining: options.catalogRefusals || 0,
   };
-
-  const transactionState = {
-    active: false,
-    sessionId: null,
-    tablesSnapshot: [],
-    partitionMigrationsSnapshot: [],
-  };
-
-  function resetTransactionState() {
-    transactionState.active = false;
-    transactionState.sessionId = null;
-    transactionState.tablesSnapshot = [];
-    transactionState.partitionMigrationsSnapshot = [];
-  }
-
-  function useTransactionSnapshots(queryOptions) {
-    return transactionState.active &&
-      queryOptions?.sessionId &&
-      queryOptions.sessionId === transactionState.sessionId;
-  }
 
   const sqlCore = {
     queryExecutor: {
       executeOnPartition: async (...args) => sqlite.executeOnPartition(...args),
     },
-    async executeQuery(sql, params = [], queryOptions = {}) {
+    async executeQuery(sql, params = []) {
       if (sql === MIGRATION_SQL.SELECT_TABLE_BY_ID) {
         return {success: true, rows: state.tables.filter((row) => row.table_id === params[0])};
       }
@@ -205,60 +179,33 @@ function createIntegrationHarness(options = {}) {
         return {success: true, affectedRows: 1};
       }
       if (sql === MIGRATION_SQL.UPDATE_PARTITION_MIGRATION_BY_PK) {
-        const writableRows = useTransactionSnapshots(queryOptions) ?
-          transactionState.partitionMigrationsSnapshot :
-          state.partitionMigrations;
-        const row = writableRows.find((entry) =>
-          entry.migration_id === params[5] && entry.partition_id === params[6],
-        );
+        // The engine's answer to `... WHERE migration_id = ? AND partition_id
+        // = ? AND status = ?`.
+        const row = state.partitionMigrations.find((entry) =>
+          entry.migration_id === params[4] && entry.partition_id === params[5] &&
+          entry.status === params[6]);
         if (!row) {
-          return {success: false, error: 'partition migration missing'};
+          return {success: true, affectedRows: 0};
         }
         row.status = params[0];
-        row.backfill_cursor = params[1];
-        row.retry_count = params[2];
-        row.error_message = params[3];
-        row.updated_at = params[4];
-        return {success: true, changes: 1};
+        row.retry_count = params[1];
+        row.error_message = params[2];
+        row.updated_at = params[3];
+        return {success: true, affectedRows: 1};
       }
-      if (sql === MIGRATION_SQL.UPDATE_TABLE_SCHEMA_BY_ID) {
-        const writableRows = useTransactionSnapshots(queryOptions) ?
-          transactionState.tablesSnapshot :
-          state.tables;
-        const row = writableRows.find((entry) => entry.table_id === params[2]);
-        if (!row) {
-          return {success: false, error: 'table missing'};
+      if (sql === MIGRATION_SQL.UPDATE_TABLE_SCHEMA_FROM_SOURCE) {
+        // The engine's answer to `... WHERE table_id = ? AND schema_definition = ?`.
+        state.catalogUpdateCount += 1;
+        if (state.catalogRefusalsRemaining > 0) {
+          state.catalogRefusalsRemaining -= 1;
+          return {success: false, error: 'catalog write refused'};
         }
-        row.schema_definition = params[0];
-        return {success: true, changes: 1};
-      }
-      if (sql === 'BEGIN') {
-        state.beginCount += 1;
-        transactionState.active = true;
-        transactionState.sessionId = queryOptions.sessionId || null;
-        transactionState.tablesSnapshot = state.tables.map((row) => ({...row}));
-        transactionState.partitionMigrationsSnapshot =
-          state.partitionMigrations.map((row) => ({...row}));
-        return {success: true};
-      }
-      if (sql === 'COMMIT') {
-        state.commitCount += 1;
-        if (state.cutoverCommitFailuresRemaining > 0) {
-          state.cutoverCommitFailuresRemaining -= 1;
-          return {success: false, error: 'cutover commit failure'};
+        const row = state.tables.find((entry) =>
+          entry.table_id === params[2] && entry.schema_definition === params[3]);
+        if (row) {
+          row.schema_definition = params[0];
         }
-        if (transactionState.active) {
-          state.tables = transactionState.tablesSnapshot.map((row) => ({...row}));
-          state.partitionMigrations =
-            transactionState.partitionMigrationsSnapshot.map((row) => ({...row}));
-        }
-        resetTransactionState();
-        return {success: true};
-      }
-      if (sql === 'ROLLBACK') {
-        state.rollbackCount += 1;
-        resetTransactionState();
-        return {success: true};
+        return {success: true, affectedRows: row ? 1 : 0};
       }
       return {success: false, error: `Unhandled SQL: ${sql}`};
     },
@@ -276,7 +223,6 @@ function createIntegrationHarness(options = {}) {
   const coordinator = new MigrationCoordinator({
     sqlCore,
     systemTableCache,
-    transactionCoordinator: null,
     logger: {
       info() {},
       warn() {},
@@ -306,10 +252,16 @@ test('single-partition migration completes end-to-end', async (t) => {
       (row) => row.migration_id === migrationId,
     );
     t.equal(migrationRow.status, MIGRATION_STATUS.COMPLETED);
+    // supersedes-sealed-properties: the cutover no longer writes COMPLETED
+    // into the partition rows; a partition row records the step that took
+    // effect on its partition (the ALTER), and the catalog is the decision.
     t.equal(
       harness.state.partitionMigrations[0].status,
-      MIGRATION_STATUS.COMPLETED,
+      MIGRATION_STATUS.DUAL_WRITE,
     );
+    const catalog = JSON.parse(harness.state.tables[0].schema_definition);
+    t.same(catalog.columns.map((column) => column.name), ['id', 'name', 'age']);
+    t.equal(catalog[MIGRATION_CATALOG_STAMP_KEY], migrationId);
 
     const rows = harness.sqlite.database.prepare(
       'SELECT age FROM users ORDER BY id',
@@ -339,46 +291,13 @@ test('concurrent migration on same table is rejected with conflict', async (t) =
   }
 });
 
-test('migration cancellation succeeds while backfill is active', async (t) => {
-  const harness = createIntegrationHarness({rowCount: 120});
-  try {
-    const migrationId = await harness.coordinator.initiateMigration(
-      'table-1',
-      createAddColumnSpec(9),
-    );
-    let scanCount = 0;
-    let cancelPromise = null;
-    const baseExecute = harness.sqlite.executeOnPartition;
-    harness.coordinator.sqlCore.queryExecutor.executeOnPartition =
-      async (partitionId, sql, params, forRead) => {
-        if (forRead && /SELECT rowid AS row_id/i.test(sql)) {
-          scanCount += 1;
-          if (scanCount === 1) {
-            cancelPromise = harness.coordinator.cancelMigration(migrationId);
-          }
-        }
-        return baseExecute(partitionId, sql, params, forRead);
-      };
-
-    await harness.coordinator.advanceMigration(migrationId);
-    if (cancelPromise) {
-      await cancelPromise;
-    }
-
-    const migrationRow = harness.state.migrations.find(
-      (row) => row.migration_id === migrationId,
-    );
-    t.equal(migrationRow.status, MIGRATION_STATUS.CANCELLED);
-    t.equal(scanCount > 0, true);
-  } finally {
-    harness.sqlite.close();
-  }
-});
-
-test('cutover transaction failure retries and eventually completes', async (t) => {
+// supersedes-sealed-properties: this test pinned a failed cutover COMMIT
+// rolled back and committed again. The cutover is one catalog
+// compare-and-set: a refused write is retried within the bound.
+test('a refused cutover catalog write retries and eventually completes', async (t) => {
   const harness = createIntegrationHarness({
     rowCount: 3,
-    cutoverCommitFailures: 1,
+    catalogRefusals: 1,
   });
   try {
     const migrationId = await harness.coordinator.initiateMigration(
@@ -391,8 +310,7 @@ test('cutover transaction failure retries and eventually completes', async (t) =
       (row) => row.migration_id === migrationId,
     );
     t.equal(migrationRow.status, MIGRATION_STATUS.COMPLETED);
-    t.equal(harness.state.rollbackCount, 1);
-    t.equal(harness.state.commitCount, 2);
+    t.equal(harness.state.catalogUpdateCount, 2, 'refused once, then applied');
   } finally {
     harness.sqlite.close();
   }

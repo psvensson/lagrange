@@ -7,19 +7,14 @@
  * classifier list tx1-leg-a-3. The self-check fails on any single probe
  * observed at the wrong layer, and on a table without a declared primary key
  * it passes only by observing its ceiling probe refused at implicit_key
- * (satisfied_by_implicit_key_refusal), so the M1 migration cutover's
- * participant stages and commits (design revision 10, 0.0.14). A window
+ * (satisfied_by_implicit_key_refusal; design revision 10, 0.0.14). A window
  * function or definition in a session write is refused at row_order (L9d,
  * lead decision 2026-10-11). Fixture:
  * test/test-helpers/participant-transaction-fixture.js.
  */
 import assert from 'node:assert/strict';
 import {afterEach, beforeEach, test} from 'node:test';
-import {PARTICIPANT_COMMIT_OUTCOME} from '../../src/constants/transactions.js';
-import {PARTITION_SERVICE_OPERATION} from '../../src/partition/partition-service-constants.js';
 import {getSchemaByTableName} from '../../src/bootstrap/system-table-schemas-constants.js';
-import {MIGRATION_SQL} from '../../src/migration/migration-coordinator.js';
-import {MIGRATION_STATUS} from '../../src/migration/migration-constants.js';
 import {
   classifyTransactionStatement,
   runDeterminismSelfCheck,
@@ -34,10 +29,10 @@ import {
 import {PARTICIPANT_TRANSACTION_FAILURE_CODE as CODE} from
   '../../src/partition/partition-participant-transaction-constants.js';
 import {
-  ELSEWHERE, INSERT_SQL, REPLICAS, ROW, TABLE, V3, applyCommitted, awaitProposal, beginMessage,
-  clearFixtureSingletons, decisionCommandOf, identityOf, isPrepareCommand,
-  onFixtureLeader as onLeader, ordinaryWriteOf, outcomeOf, pick, prepareMessage, queryMessage,
-  resetFixtureSingletons, send, settleTicks, shutdownAll, startLeader, startReplica, track,
+  INSERT_SQL, ROW, TABLE, applyCommitted, awaitProposal, beginMessage,
+  clearFixtureSingletons, identityOf, isPrepareCommand,
+  onFixtureLeader as onLeader, ordinaryWriteOf, pick, prepareMessage, queryMessage,
+  resetFixtureSingletons, send, track,
 } from '../test-helpers/participant-transaction-fixture.js';
 
 // The classifier list this witness was written against, and its function
@@ -285,54 +280,12 @@ test('TX1 inc4 W6s on the production schema_migration_partitions table (no decla
   'where no admitted statement can move a rowid, the ceiling probe is satisfied, by name');
 }, ON_CUTOVER_TABLE));
 
-// --- the M1 cutover's participant ---
-
-test('TX1 inc4 M1 cutover: the migration coordinator\'s exact cutover UPDATE ' +
-  '(UPDATE_PARTITION_MIGRATION_BY_PK) stages in a participant transaction on the production ' +
-  'schema_migration_partitions table, and its PREPARE and COMMIT apply identically on two ' +
-  'replicas', async () => {
-  const seed = {type: PARTITION_SERVICE_OPERATION.INSERT, entryId: 'i4-m1-seed',
-    sql: MIGRATION_SQL.INSERT_PARTITION_MIGRATION,
-    params: ['m1', 'p1', MIGRATION_STATUS.BACKFILL_COMPLETE, '42', 1, null, 100],
-    timestamp: '', proposedBy: ELSEWHERE, proposedAt: 0};
-  // executeCutoverTransaction's params for one partition row (status,
-  // backfill_cursor, retry_count, error_message, updated_at, migration_id,
-  // partition_id).
-  const cutover = [MIGRATION_STATUS.COMPLETED, '42', 1, null, 200, 'm1', 'p1'];
-  const tx = identityOf('i4-m1-cutover', {sessionId: 'schema-migration-cutover-m1'});
-  const {leader, proposed} = await startLeader(ON_CUTOVER_TABLE);
-  const follower = await startReplica(REPLICAS[1], ON_CUTOVER_TABLE);
-  const rowsOf = (replica) => replica.db.prepare(`SELECT * FROM ${CUTOVER_TABLE}`).all();
-  try {
-    const facts = {seed: [applyCommitted(leader, seed), applyCommitted(follower, seed)],
-      begin: pick(await send(leader, beginMessage(tx)), ['success', 'failureCode'])};
-    facts.staged = pick(await send(leader, queryMessage(tx,
-      MIGRATION_SQL.UPDATE_PARTITION_MIGRATION_BY_PK, cutover)),
-    ['success', 'failureCode', 'refusalLayer', 'changes']);
-    const prepare = track(send(leader, prepareMessage(tx)));
-    const command = await awaitProposal(proposed, isPrepareCommand);
-    facts.prepareApply = command === null ? 'not proposed' :
-      [applyCommitted(leader, command), applyCommitted(follower, command)];
-    await settleTicks();
-    facts.prepared = prepare.settled ? pick(prepare.value, ['success', 'state']) : 'pending';
-    facts.decisionApply = command === null ? 'not proposed' : [leader, follower].map(
-      (replica) => applyCommitted(replica, decisionCommandOf(tx, V3.DECISION.COMMIT,
-        command.preparedDigest)));
-    facts.outcomes = [await outcomeOf(leader, tx), await outcomeOf(follower, tx)];
-    facts.rows = [rowsOf(leader), rowsOf(follower)];
-    const row = {migration_id: 'm1', partition_id: 'p1', status: MIGRATION_STATUS.COMPLETED,
-      backfill_cursor: '42', retry_count: 1, error_message: null, updated_at: 200};
-    const committed = {outcome: PARTICIPANT_COMMIT_OUTCOME.COMMITTED,
-      state: V3.STATE.COMMITTED};
-    assert.deepEqual(facts, {seed: [null, null], begin: {success: true, failureCode: null},
-      staged: {success: true, failureCode: null, refusalLayer: null, changes: 1},
-      prepareApply: [null, null], prepared: {success: true, state: V3.STATE.PREPARED},
-      decisionApply: [null, null], outcomes: [committed, committed], rows: [[row], [row]]},
-    'the cutover commits the same row on every replica');
-  } finally {
-    await shutdownAll(leader, follower);
-  }
-});
+// supersedes-sealed-properties (Quest migration-physical-step-after-supersession;
+// owner ruling 3 of OWNER-RULINGS-2026-12-05-set3): "TX1 inc4 M1 cutover" staged the
+// migration cutover's partition-row UPDATE in a participant transaction. The cutover is
+// now one autocommit catalog compare-and-set that writes no partition row, and no
+// transaction writes schema_migration_partitions, so the test is deleted. The keyless
+// self-check on that table stays pinned by W6s above.
 
 test('TX1 leg-a-3 opcodes: IdxLT (descending index scan) and IfNoHope/SeekHit (composite IN) ' +
   'are admitted in session reads', () => onLeader(async (leader) => {

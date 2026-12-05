@@ -1,0 +1,57 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-physical-step-after-supersession",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "No physical or catalog step of a schema migration takes effect after the migration is durably superseded, and the durable outcome is always one advancer's: the catalog change is the one decision of a cutover (an autocommit compare-and-set on the source catalog bytes, which carry the stamp of the migration that produced them) and COMPLETED is only its record; a migration that has entered DUAL_WRITE is never FAILED (a failure is a recorded, bounded, exposed attempt and the migration is recovered forward); a partition's migration status is a compare-and-set on the status it was decided from and records only a step that took effect; no backfill write exists.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-physical-step-after-supersession/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-cutover-one-decision",
+        "w-alter-no-step-after-terminal",
+        "w-backfill-no-write-after-stage",
+        "w-partition-row-no-regression",
+        "w-partition-row-failed-step-not-progress",
+        "cutover-aba-stale-advancer-refused",
+        "cutover-lost-answer-recovered-from-catalog",
+        "cutover-source-mismatch-exposed-not-failed",
+        "mutant-unstamped-catalog-cas-red",
+        "mutant-blind-partition-row-update-red",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the five witnesses in test/migration/migration-physical-step-after-supersession.test.js, red on 0e6fb0e1f (the approved migration-advance-cas-and-exactly-once-steps candidate) with 16 tests, 8 pass, 8 fail, every failure a property assertion: W-ALTER (ALTERs after FAILED), W-BACKFILL (backfill writes while COMPLETED, user NULL overwritten), W-PARTITION-ROW regression (completed -> backfill_complete), W-PARTITION-ROW failed step (COMPLETED with p1 unaltered), W-CUTOVER (FAILED with the catalog altered). A red by any other mechanism is non-measuring."
+    },
+    {
+      "id": "no-check-then-act",
+      "statement": "No step is authorized by a read of the migration row or of a partition row made before it; a read only decides which record to write after a compare-and-set missed. No lease, executor election or in-memory cancellation set authorizes a step."
+    },
+    {
+      "id": "existing-owners",
+      "statement": "The catalog and partition rows use the guarded-UPDATE compare-and-set the migration row already uses; partition ALTER idempotence stays the committed-statement outcome owner's entry-key settlement. No new fence mechanism and no change to the outcome owner."
+    },
+    {
+      "id": "supersedes-sealed-properties",
+      "statement": "Explicitly supersedes, under owner rulings 3 and 4 (OWNER-RULINGS-2026-12-05-set3 items 3 and 4): the BEGIN/COMMIT cutover session and its tests; the CUTOVER_PENDING and post-DUAL_WRITE transitions to FAILED, which constraint no-weakened-requirement of Quest migration-advance-cas-and-exactly-once-steps (sealedAt e2fd8f8bf) froze; and migration-stage-transition-cas.test.js 'a cutover whose COMPLETED transition is superseded is not retried'. Each superseded test is deleted or rewritten with this constraint id in its header."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "Deleted in the slice that replaces them: executeCutoverTransaction's session, the unconditional UPDATE_TABLE_SCHEMA_BY_ID, the backfill UPDATE and scan loop, cancellationRequestedByMigrationId and shouldStopForCancellation, statusOnFailure, updatePartitionMigration's read-modify-write, cancelMigration and rollbackMigration (no production caller; rollback is unproven compensation), and the partition-row COMPLETED writes of the cutover."
+    },
+    {
+      "id": "forward-recovery",
+      "statement": "After DUAL_WRITE a failure writes a same-status attempt record with the error and a stable log code; the migration keeps its identity and lane until COMPLETED; a cutover whose source bytes no longer match and whose catalog does not carry its stamp is the typed exposed MIGRATION_CUTOVER_SOURCE_MISMATCH, never FAILED."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "src/migration/{migration-coordinator,migration-coordinator-stage-methods,migration-coordinator-lifecycle-methods,migration-constants}.js and the migration tests and harness doubles. Separate quests: admission lane claim (ruling 2) and its authoritative source read, advancement without an external event (row 10), the committed partition set (row 7, a precondition of the claim that COMPLETED implies every partition), step-close settlement of a migration that changed no partition, DROP COLUMN ordering, split or merge during a migration. A census of schema_definition consumers for the stamp key is recorded before the cutover slice."
+    }
+  ],
+  "sealedAt": "0e6fb0e1fa171409d93d5969f2e962089bbde5d6"
+}

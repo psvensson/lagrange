@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 365,
-    "cdc-metadata": 85,
+    "cdc-metadata": 89,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2966,
-  "digest": "fnv1a32-f5e566cb",
+  "censusSize": 2970,
+  "digest": "fnv1a32-cf9130a7",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-a1f994d5",
+  "observationDigest": "fnv1a32-e0972438",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1338,10 +1338,14 @@
     "test/message-group/retry-exponential-backoff.property.test.js": "transport-messaging",
     "test/message-group/system-cache-query-service.test.js": "transport-messaging",
     "test/message-group/transport-type-validation.property.test.js": "transport-messaging",
+    "test/migration/migration-add-column-default-without-backfill.test.js": "cdc-metadata",
     "test/migration/migration-constants-and-registration.test.js": "cdc-metadata",
     "test/migration/migration-coordinator-core.test.js": "cdc-metadata",
+    "test/migration/migration-cutover-catalog-compare-and-set.test.js": "cdc-metadata",
+    "test/migration/migration-forward-only-after-dual-write.test.js": "cdc-metadata",
     "test/migration/migration-observability.test.js": "cdc-metadata",
     "test/migration/migration-partition-alter-routing.test.js": "cdc-metadata",
+    "test/migration/migration-physical-step-after-supersession.test.js": "cdc-metadata",
     "test/migration/migration-pipeline.test.js": "cdc-metadata",
     "test/migration/migration-recovery-trigger.test.js": "cdc-metadata",
     "test/migration/migration-retry-wait-bound-spent.test.js": "cdc-metadata",
@@ -14300,6 +14304,7 @@
     },
     "test/integration/seed-migration-process-loss.integration.test.js": {
       "files": [
+        "test/integration/helpers/migration-postkill-cutover-decider.js",
         "test/integration/helpers/tx1-migration-disk-reader.js",
         "test/integration/helpers/tx1-postkill-coordinator-reader.js",
         "test/integration/seed-migration-cutover-persisted.integration.test.js"
@@ -15006,9 +15011,35 @@
         "src/raft/raft-rs-committed-peer-address.js"
       ]
     },
-    "test/migration/migration-coordinator-core.test.js": {
+    "test/migration/migration-add-column-default-without-backfill.test.js": {
       "files": [
-        "src/migration/migration-coordinator.js"
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/migration/migration-cutover-catalog-compare-and-set.test.js": {
+      "files": [
+        "src/bootstrap/seed-foundation-rows.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js"
       ]
     },
     "test/migration/migration-observability.test.js": {
@@ -15036,6 +15067,19 @@
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/participant-transaction-fixture.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/migration/migration-physical-step-after-supersession.test.js": {
+      "files": [
+        "src/bootstrap/seed-foundation-rows.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js"
       ]
     },
     "test/migration/migration-pipeline.test.js": {

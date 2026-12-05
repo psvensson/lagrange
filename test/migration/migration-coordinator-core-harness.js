@@ -6,7 +6,6 @@ import {
 import {
   MIGRATION_STAGE_ORDER,
   MIGRATION_STATUS,
-  MIGRATION_TERMINAL_STATUSES,
   MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
 import {TABLES} from '../../src/constants/tables.js';
@@ -114,6 +113,50 @@ function applyMigrationStatusUpdate(state, params, beforeUpdate) {
   return {success: true, affectedRows: 1};
 }
 
+// The engine's answer to a partition row's step, `UPDATE
+// schema_migration_partitions ... WHERE migration_id = ? AND partition_id = ?
+// AND status = ?`: the applied row count as affectedRows, 0 when the row no
+// longer holds the decided-from status.
+function applyPartitionStepUpdate(state, params) {
+  const row = state.partitionMigrations.find((entry) =>
+    entry.migration_id === params[4] && entry.partition_id === params[5] &&
+    entry.status === params[6]);
+  if (!row) {
+    return {success: true, affectedRows: 0};
+  }
+  row.status = params[0];
+  row.retry_count = params[1];
+  row.error_message = params[2];
+  row.updated_at = params[3];
+  return {success: true, affectedRows: 1};
+}
+
+// The engine's answer to the cutover's `UPDATE tables ... WHERE table_id = ?
+// AND schema_definition = ?`: the applied row count as affectedRows, 0 when
+// the catalog no longer holds the source bytes. `catalog.beforeUpdate` is a
+// schedule's seam; `catalog.refusals` answers that many writes refused
+// without applying them; `catalog.lostAnswers` applies that many and loses
+// their answers.
+function applyCatalogUpdate(state, params, catalog) {
+  state.catalogUpdateCount += 1;
+  catalog.beforeUpdate?.(state, params);
+  if (catalog.refusals > 0) {
+    catalog.refusals -= 1;
+    return {success: false, error: 'catalog write refused'};
+  }
+  const row = state.tables.find(
+    (entry) => entry.table_id === params[2] && entry.schema_definition === params[3],
+  );
+  if (row) {
+    row.schema_definition = params[0];
+  }
+  if (catalog.lostAnswers > 0) {
+    catalog.lostAnswers -= 1;
+    return {success: false, error: 'catalog write answer lost'};
+  }
+  return {success: true, affectedRows: row ? 1 : 0};
+}
+
 export function createCoordinatorHarness(options = {}) {
   const initialSchema = options.initialSchema || createInitialSchema();
   const tableId = options.tableId || 'table-1';
@@ -145,86 +188,23 @@ export function createCoordinatorHarness(options = {}) {
       options.partitionMigrations.map((row) => ({...row})) :
       [],
     partitions: partitions.map((row) => ({...row})),
-    beginCount: 0,
-    commitCount: 0,
-    rollbackCount: 0,
-    cutoverCommitFailuresRemaining: Math.max(
-      0,
-      Number.isInteger(options.cutoverCommitFailures) ?
-        options.cutoverCommitFailures :
-        0,
-    ),
+    catalogUpdateCount: 0,
   };
-  const cutoverFailOnPartitionIndex =
-    Number.isInteger(options.cutoverFailOnPartitionIndex) &&
-    options.cutoverFailOnPartitionIndex >= 0 ?
-      options.cutoverFailOnPartitionIndex :
-      null;
-  const transactionState = {
-    active: false,
-    sessionId: null,
-    tablesSnapshot: [],
-    partitionMigrationsSnapshot: [],
-    partitionUpdateCount: 0,
+  const catalog = {
+    beforeUpdate: options.beforeCatalogUpdate || null,
+    lostAnswers: options.lostCatalogAnswers || 0,
+    refusals: options.catalogRefusals || 0,
   };
-
-  function resetTransactionState() {
-    transactionState.active = false;
-    transactionState.sessionId = null;
-    transactionState.tablesSnapshot = [];
-    transactionState.partitionMigrationsSnapshot = [];
-    transactionState.partitionUpdateCount = 0;
-  }
-
-  function isCutoverSession(queryOptions) {
-    const sessionId = String(queryOptions?.sessionId || '');
-    return sessionId.startsWith('schema-migration-cutover-');
-  }
-
-  function getWritableTables(queryOptions) {
-    if (
-      transactionState.active &&
-      isCutoverSession(queryOptions) &&
-      queryOptions?.sessionId === transactionState.sessionId
-    ) {
-      return transactionState.tablesSnapshot;
-    }
-    return state.tables;
-  }
-
-  function getWritablePartitionMigrations(queryOptions) {
-    if (
-      transactionState.active &&
-      isCutoverSession(queryOptions) &&
-      queryOptions?.sessionId === transactionState.sessionId
-    ) {
-      return transactionState.partitionMigrationsSnapshot;
-    }
-    return state.partitionMigrations;
-  }
-
   const partitionExecution =
     typeof options.executeOnPartition === 'function' ?
       options.executeOnPartition :
-      async (_partitionId, sql, params, forRead) => {
-        if (forRead && /SELECT rowid AS row_id/i.test(sql)) {
-          const cursor = Number(params?.[0] || 0);
-          if (cursor >= 3) {
-            return {success: true, rows: []};
-          }
-          return {
-            success: true,
-            rows: [{row_id: cursor + 1}, {row_id: cursor + 2}],
-          };
-        }
-        return {success: true, rows: []};
-      };
+      async () => ({success: true, rows: []});
 
   const sqlCore = {
     queryExecutor: {
       executeOnPartition: (...args) => partitionExecution(...args),
     },
-    async executeQuery(sql, params = [], queryOptions = {}) {
+    async executeQuery(sql, params = []) {
       if (sql === MIGRATION_SQL.SELECT_TABLE_BY_ID) {
         const table =
           state.tables.find((row) => row.table_id === params[0]) || null;
@@ -304,73 +284,10 @@ export function createCoordinatorHarness(options = {}) {
         return applyMigrationStatusUpdate(state, params, options.beforeMigrationUpdate);
       }
       if (sql === MIGRATION_SQL.UPDATE_PARTITION_MIGRATION_BY_PK) {
-        const writableRows = getWritablePartitionMigrations(queryOptions);
-        if (
-          transactionState.active &&
-          isCutoverSession(queryOptions) &&
-          queryOptions.sessionId === transactionState.sessionId &&
-          cutoverFailOnPartitionIndex !== null &&
-          transactionState.partitionUpdateCount === cutoverFailOnPartitionIndex
-        ) {
-          return {success: false, error: 'cutover partition update failure'};
-        }
-        transactionState.partitionUpdateCount += 1;
-        const row = writableRows.find((entry) => {
-          return (
-            entry.migration_id === params[5] && entry.partition_id === params[6]
-          );
-        });
-        if (!row) {
-          return {success: false, error: 'partition migration missing'};
-        }
-        row.status = params[0];
-        row.backfill_cursor = params[1];
-        row.retry_count = params[2];
-        row.error_message = params[3];
-        row.updated_at = params[4];
-        return {success: true, changes: 1};
+        return applyPartitionStepUpdate(state, params);
       }
-      if (sql === MIGRATION_SQL.UPDATE_TABLE_SCHEMA_BY_ID) {
-        const writableRows = getWritableTables(queryOptions);
-        const row = writableRows.find((entry) => entry.table_id === params[2]);
-        if (!row) {
-          return {success: false, error: 'table missing'};
-        }
-        row.schema_definition = params[0];
-        return {success: true, changes: 1};
-      }
-      if (sql === 'BEGIN') {
-        state.beginCount += 1;
-        transactionState.active = true;
-        transactionState.sessionId = queryOptions.sessionId || null;
-        transactionState.tablesSnapshot = state.tables.map((row) => ({...row}));
-        transactionState.partitionMigrationsSnapshot =
-          state.partitionMigrations.map((row) => ({...row}));
-        transactionState.partitionUpdateCount = 0;
-        return {success: true};
-      }
-      if (sql === 'COMMIT') {
-        state.commitCount += 1;
-        if (state.cutoverCommitFailuresRemaining > 0) {
-          state.cutoverCommitFailuresRemaining -= 1;
-          return {success: false, error: 'cutover commit failure'};
-        }
-        if (transactionState.active) {
-          state.tables = transactionState.tablesSnapshot.map((row) => ({
-            ...row,
-          }));
-          state.partitionMigrations =
-            transactionState.partitionMigrationsSnapshot.map((row) => ({
-              ...row,
-            }));
-          resetTransactionState();
-        }
-        return {success: true};
-      }
-      if (sql === 'ROLLBACK') {
-        state.rollbackCount += 1;
-        resetTransactionState();
-        return {success: true};
+      if (sql === MIGRATION_SQL.UPDATE_TABLE_SCHEMA_FROM_SOURCE) {
+        return applyCatalogUpdate(state, params, catalog);
       }
       return {success: false, error: `Unhandled SQL in test harness: ${sql}`};
     },
@@ -395,7 +312,6 @@ export function createCoordinatorHarness(options = {}) {
   const coordinator = new MigrationCoordinator({
     sqlCore,
     systemTableCache,
-    transactionCoordinator: null,
     logger,
     now,
   });
@@ -413,17 +329,10 @@ export function expectedTransitionAllowed(fromStage, toStage) {
   if (fromStage === toStage) {
     return true;
   }
-  if (
-    toStage === MIGRATION_STATUS.FAILED ||
-    toStage === MIGRATION_STATUS.CANCELLING
-  ) {
-    return !MIGRATION_TERMINAL_STATUSES.has(fromStage);
-  }
-  if (
-    fromStage === MIGRATION_STATUS.CANCELLING &&
-    toStage === MIGRATION_STATUS.CANCELLED
-  ) {
-    return true;
+  // FAILED only from PENDING: from DUAL_WRITE on the migration is recovered
+  // forward.
+  if (toStage === MIGRATION_STATUS.FAILED) {
+    return fromStage === MIGRATION_STATUS.PENDING;
   }
   const fromIndex = MIGRATION_STAGE_ORDER.indexOf(fromStage);
   const toIndex = MIGRATION_STAGE_ORDER.indexOf(toStage);
@@ -433,10 +342,3 @@ export function expectedTransitionAllowed(fromStage, toStage) {
   return toIndex > fromIndex;
 }
 
-export function harnessTableId(stage) {
-  return `table-${String(stage).replaceAll('_', '-')}`;
-}
-
-export function harnessTableName(stage) {
-  return `users_${String(stage).replaceAll('_', '-')}`;
-}
