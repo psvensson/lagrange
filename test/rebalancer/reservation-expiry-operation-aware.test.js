@@ -50,6 +50,7 @@ import {
   createMockMessageRouter,
   createMockControlPlaneReadinessService,
   createMockTransactionCoordinator,
+  withAuthoritativeReadDefaults,
 } from './test-helpers.js';
 
 const TEST_NODE_ID = 'expiry-node-1';
@@ -142,8 +143,9 @@ function createCoordinatorWithStore(store) {
     cdcIntegrationService: createMockCdcService(),
     controlPlaneSystemTableGateway: {
       submitMutation: createFixtureSystemMutationPort(store.executeQuery),
-      readAuthoritativeRows: (tableName, sql, params) =>
-        store.executeQuery(sql, params),
+      readAuthoritativeRows: async (tableName, sql, params, options) =>
+        withAuthoritativeReadDefaults(
+          tableName, await store.executeQuery(sql, params), options),
       readRows: (tableName, sql, params) => store.executeQuery(sql, params),
       executeQuery: (sql, params) => store.executeQuery(sql, params),
     },

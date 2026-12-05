@@ -1,5 +1,6 @@
 import {
-  createCoordinatorSqlStore, createTestCoordinator, withExecutorMutationPort,
+  createCoordinatorSqlStore, createTestCoordinator, withAuthoritativeReadDefaults,
+  withExecutorMutationPort,
 } from './test-helpers.js';
 import {RESERVATION_STATUS} from '../../src/rebalancer/storage-capacity-constants.js';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
@@ -156,7 +157,7 @@ export function registerRebalanceCoordinatorTimeoutCacheVisibilityTailTests({
         controlPlaneSystemTableGateway: withExecutorMutationPort({
           async readAuthoritativeRows(tableName, sql, params, options) {
             gatewayCalls.push({tableName, sql, options});
-            return store.execute(sql, params);
+            return withAuthoritativeReadDefaults(tableName, store.execute(sql, params), options);
           },
           async executeQuery(sql, params) {
             return store.execute(sql, params);

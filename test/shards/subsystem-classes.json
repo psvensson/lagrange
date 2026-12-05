@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 365,
-    "cdc-metadata": 81,
+    "cdc-metadata": 82,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2957,
-  "digest": "fnv1a32-49e04411",
+  "censusSize": 2958,
+  "digest": "fnv1a32-f6e68c86",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4275745d",
+  "observationDigest": "fnv1a32-4fda57a7",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -427,6 +427,7 @@
     "test/cdc/node-address-default-bug.test.js": "cdc-metadata",
     "test/cdc/node-endpoints-cdc.test.js": "cdc-metadata",
     "test/cdc/node-state-tracking.property.test.js": "cdc-metadata",
+    "test/cdc/reservation-orphan-release-fresh-leader.test.js": "cdc-metadata",
     "test/cdc/retry-delay-backoff.property.test.js": "cdc-metadata",
     "test/cdc/routed-system-table-write-answers-at-commit.test.js": "cdc-metadata",
     "test/cdc/runtime-cdc-wiring.test.js": "cdc-metadata",
@@ -5290,6 +5291,36 @@
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/storage/data-directory-process-owner.js"
+      ]
+    },
+    "test/cdc/reservation-orphan-release-fresh-leader.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/index.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-placement-repair-preparation-result.js",
+        "src/query/query-executor-partition-request-builders.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/rebalancer/replica-operation-repository.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/cdc/routed-system-table-write-answers-at-commit.test.js": {

@@ -1,0 +1,39 @@
+{
+  "schema": "solve-quest/2",
+  "id": "reservation-orphan-release-owner-fact-read",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The reservation orphan reconcile releases an ACTIVE reservation for an absent operation only when the replica-operations owner fact confirms the absence; a fresh leader that has not applied an entry of its own term, or an unavailable owner, keeps the reservation ACTIVE, and the plain leader-required read that decision used is deleted.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/reservation-orphan-release-owner-fact-read/evidence/receipt.json",
+      "requiredReceipts": [
+        "fresh-leader-behind-commit-keeps-reservation",
+        "unavailable-owner-keeps-reservation",
+        "confirmed-absence-still-releases",
+        "no-second-read-path",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the executed witness test/cdc/reservation-orphan-release-fresh-leader.test.js on e2fd8f8bf (real raft-rs group fixture, unmodified): a leader-required read at a fresh leader of term 2 with appliedIndex 4 and currentTermApplied false answered an empty success although the operation was committed at index 5 by the previous leader, the reconcile classified absent_operation and the durable reservation became RELEASED. A red produced by any other mechanism is non-measuring."
+    },
+    {
+      "id": "one-canonical-read",
+      "statement": "The reservation visibility read uses the repository's existing owner-fact read (the ownerFact option already routed to the replica-operations owner-fact read). No change to readOwnerFact, its receiver, the repository's read dispatch or the query router; no new read option, mode, retry, timer or fallback to the plain read."
+    },
+    {
+      "id": "no-weakened-release",
+      "statement": "A reservation whose operation the owner fact confirms absent is still released, a visible operation still keeps it, expiry handling is unchanged, and an unavailable owner fact keeps the reservation with the existing absence-unconfirmed reason. Reconcile cadence and every other reservation rule are unchanged."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Only the reservation orphan reconcile's visibility read changes. The other operation-ledger repository reads are separate quests. The consequence prevented (capacity over-commit after a leadership change) is inferred from the released reservation; this Quest claims the component witness on the real raft-rs fixture, not a cluster measurement."
+    }
+  ],
+  "sealedAt": "e2fd8f8bfbd27525de3fba07a48cffdfae4e1635"
+}

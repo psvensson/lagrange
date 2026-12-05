@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2573,
+    "unit": 2574,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2957,
-  "digest": "fnv1a32-7874ad8f",
+  "censusSize": 2958,
+  "digest": "fnv1a32-3fc87e60",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -408,6 +408,7 @@
     "test/cdc/node-address-default-bug.test.js": "unit",
     "test/cdc/node-endpoints-cdc.test.js": "unit",
     "test/cdc/node-state-tracking.property.test.js": "unit",
+    "test/cdc/reservation-orphan-release-fresh-leader.test.js": "unit",
     "test/cdc/retry-delay-backoff.property.test.js": "unit",
     "test/cdc/routed-system-table-write-answers-at-commit.test.js": "unit",
     "test/cdc/runtime-cdc-wiring.test.js": "unit",

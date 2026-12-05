@@ -551,7 +551,7 @@ class RebalanceCoordinatorReservationLifecycleMethods {
   async getReservationOperationVisibilityObservation(operationId) {
     return this.repository.getOperationByIdVisibilityObservation(operationId, {
       authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+      ownerFact: true,
       allowPriorityRecoveryDeferredVisibility: false,
       allowOwnerPersistedTransitionDeferredVisibility: false,
       requireAbsenceConfirmation: true,

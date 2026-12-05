@@ -1,0 +1,32 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "reservation-orphan-release-owner-fact-read",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "fresh-leader-behind-commit-keeps-reservation",
+      "passed": true,
+      "detail": "On the real raft-rs group fixture (term 2, appliedIndex 4, commitIndex 4, currentTermApplied false, operation committed at index 5 by the previous leader) the reconcile keeps the ACTIVE reservation with `absence_confirmation_authoritative_read_unavailable`, both for the orphan arm and for a reservation past its TTL (expiry arm). Base src released the orphan-arm reservation (`release_active`, `orphansReleased:1`); with the expiry arm on a plain read (M10, the base behaviour of that arm) the TTL reservation is expired (`expired:1`). Witness 20/20 on the candidate; base source: 12 of the 20 subtests fail (8 before the expiry test existed); 4 failures with M10, all in the expiry test."
+    },
+    {
+      "id": "unavailable-owner-keeps-reservation",
+      "passed": true,
+      "detail": "With the leader unreachable the reconcile keeps the reservation with the existing absence-unconfirmed reason; a fresh-leader refusal does the same. Non-regression: the unreachable case also kept it on base. Red when an unavailable owner fact is mapped to absence (9 TAP failures). The no-leader-published and timeout routes are INFERRED from `readOwnerFact` (every non-success read answer is UNAVAILABLE), not measured."
+    },
+    {
+      "id": "confirmed-absence-still-releases",
+      "passed": true,
+      "detail": "A leader that has applied its own term, with no such operation, confirms absence through one owner-fact read; the orphan arm releases (RELEASED, `orphansReleased:1`) and, for a reservation past its TTL, the expiry arm expires it (EXPIRED, `expired:1`). The visible-operation arm is not exercisable on the two-column fixture (a present row throws `INVALID_OPERATION_PERSISTENCE_OUTCOME`) and is covered by `reservation-reconcile-premature-orphan-release.test.js` (23/23, double-based, not real raft)."
+    },
+    {
+      "id": "no-second-read-path",
+      "passed": true,
+      "detail": "A recording proxy over the real gateway counts the ledger reads: on both arms every `replica_operations` read is an owner fact (it carries `ownerFactFloor`) and none is a plain leader-required read; one read per reservation per arm. The census ratchet fell from 36 to 35 and is OK at 35/35. Base issued one plain read (`ownerFact:false`). M10 (expiry arm back to a plain read) is killed by the behavioural witness (4 failures) as well as the census."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent Opus subagent verifier (did not write the change), acceleration coordination record 2026-12-05, report a6-reservation-owner-fact-verification-1.md: APPROVE with no blocking findings (8 of 11 mutants killed; the survivors are one equivalent, one killed by the owner's receiver test, and M10, then killed only by the census), then delta verification 2 after the expiry-arm test was added: APPROVE (production source byte-identical to the approved version; witness 6 tests, 20 subtests, 0 fail; M10 now killed by behaviour, 4 failures in the expiry test). Not measured: no-leader and timeout routes on real raft, an isolated deposed leader, any cluster run."
+    }
+  ]
+}

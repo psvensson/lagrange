@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2930,
+    "ordinary": 2931,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2957,
-  "digest": "fnv1a32-208ba90d",
+  "censusSize": 2958,
+  "digest": "fnv1a32-fd576458",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -407,6 +407,7 @@
     "test/cdc/node-address-default-bug.test.js": "ordinary",
     "test/cdc/node-endpoints-cdc.test.js": "ordinary",
     "test/cdc/node-state-tracking.property.test.js": "ordinary",
+    "test/cdc/reservation-orphan-release-fresh-leader.test.js": "ordinary",
     "test/cdc/retry-delay-backoff.property.test.js": "ordinary",
     "test/cdc/routed-system-table-write-answers-at-commit.test.js": "ordinary",
     "test/cdc/runtime-cdc-wiring.test.js": "ordinary",
