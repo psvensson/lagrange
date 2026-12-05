@@ -182,24 +182,73 @@ function isOccupyingRuntimeActivation(row) {
     row.entityType === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE;
 }
 
-// Step 4 (FOUND only): a static-catalog partition is founded by the seed;
-// any other partition is founded while some founder row is incomplete or
-// ACTIVE. A set whose founders all FAILED leaves it unfounded.
-function foundingRefusal(statement, census) {
+const FOUNDING_STATE = Object.freeze({
+  UNFOUNDED: 'unfounded', FOUNDED: 'founded', SEED_FOUNDED: 'seed_founded',
+});
+const UNFOUNDED_ANSWER = Object.freeze({state: FOUNDING_STATE.UNFOUNDED, adoptable: false});
+const SEED_FOUNDED_ANSWER = Object.freeze({state: FOUNDING_STATE.SEED_FOUNDED, adoptable: false});
+
+function isLiveCensusRow(row) {
+  return row.incomplete || row.step === WORKFLOW_STEP.ACTIVE;
+}
+
+function isLiveFounderOf(row, statement) {
+  return row.founder && row.entityType === statement.entityType &&
+    row.entityId === statement.entityId && isLiveCensusRow(row);
+}
+
+// The same liveness for one operation record: a founder generation whose operation is not live
+// (reaped, superseded, removed) is not the generation the ledger answers for.
+function isFounderOperationLive(operation) {
+  return operation.workflowStep === WORKFLOW_STEP.ACTIVE ||
+    isIncompleteOperationRowStep(operation.type, operation.workflowStep);
+}
+
+// The founding answer: the one derivation of whether an entity is founded.
+// A static-catalog partition is founded by the seed; any other entity is
+// founded while some founder row is incomplete or ACTIVE, and a set whose
+// founders all reached a terminal step is unfounded. A founded answer is
+// adoptable by the asked intent only when the live founders prove one
+// complete generation of that intent; it then names that generation's entry.
+function readFoundingAnswer(census, statement) {
   if (classifySystemPartition({partitionId: statement.partitionId})
     .partitionClass === SYSTEM_PARTITION_CLASS.BOOTSTRAP_CRITICAL) {
+    return SEED_FOUNDED_ANSWER;
+  }
+  const live = census.filter((row) => isLiveFounderOf(row, statement));
+  if (live.length === 0) return UNFOUNDED_ANSWER;
+  const proof = provePlacementFounders(live, statement);
+  return Object.freeze({state: FOUNDING_STATE.FOUNDED, adoptable: proof !== null,
+    liveOperationIds: idsOf(live),
+    liveFounderNodeIds: Object.freeze([...new Set(live.map((row) => row.targetNodeId)
+      .filter(Boolean))]),
+    foundingEntryId: proof?.entryId ?? null});
+}
+
+// The refusal a FOUND for the asked intent receives under this answer (null: admissible).
+function refusalOfFoundingAnswer(answer, foundingIntentId) {
+  if (answer.state === FOUNDING_STATE.SEED_FOUNDED) {
     return refused(REFUSAL.SYSTEM_PARTITION_SEED_FOUNDED);
   }
-  const live = census.filter((row) => row.founder &&
-    row.entityType === statement.entityType && row.entityId === statement.entityId &&
-    (row.incomplete || row.step === WORKFLOW_STEP.ACTIVE));
-  if (live.length === 0) return null;
-  const proof = provePlacementFounders(live, statement);
+  if (answer.state === FOUNDING_STATE.UNFOUNDED) return null;
   return refused(REFUSAL.ALREADY_FOUNDED, {
-    operationIds: idsOf(live),
-    foundingIntentId: proof ? statement.foundingIntentId : null,
-    foundingEntryId: proof?.entryId ?? null,
+    operationIds: answer.liveOperationIds,
+    foundingIntentId: answer.adoptable ? foundingIntentId : null,
+    foundingEntryId: answer.foundingEntryId,
   });
+}
+
+// Step 4 (FOUND only).
+function foundingRefusal(statement, census) {
+  return refusalOfFoundingAnswer(readFoundingAnswer(census, statement),
+    statement.foundingIntentId);
+}
+
+// The wire form of "adoptable by this intent": the refusal names the asked
+// intent only when the answer was adoptable (see foundingRefusal).
+function isFoundingRefusalAdoptable(result, foundingIntentId) {
+  return result?.outcome === PLACEMENT_OUTCOME.REFUSED &&
+    result.reason === REFUSAL.ALREADY_FOUNDED && result.foundingIntentId === foundingIntentId;
 }
 
 // Step 7 (PLACEMENT copies only): occupancy over every committed copy-phase
@@ -485,6 +534,11 @@ export {
   operationHoldsPlacementCopyCapacity,
   copyCapacityObservationAffects,
   censusRowOf,
+  FOUNDING_STATE,
+  isFoundingRefusalAdoptable,
+  isFounderOperationLive,
+  readFoundingAnswer,
+  refusalOfFoundingAnswer,
   retainedRepairCensusRead,
   placementContentionRefusal,
 };

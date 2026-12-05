@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2571,
+    "unit": 2572,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2955,
-  "digest": "fnv1a32-bc9189b7",
+  "censusSize": 2956,
+  "digest": "fnv1a32-a84fa9ad",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1773,6 +1773,7 @@
     "test/query/primitive-telemetry.test.js": "unit",
     "test/query/provision-target-live-transport-rescue.test.js": "unit",
     "test/query/provisioning-deadline-error-message.test.js": "unit",
+    "test/query/provisioning-founding-answer.test.js": "unit",
     "test/query/provisioning-parent-deadline-dependency-guard.test.js": "unit",
     "test/query/q10-postgres-compatibility-certification-matrix.test.js": "unit",
     "test/query/query-constants-vocabulary.test.js": "unit",

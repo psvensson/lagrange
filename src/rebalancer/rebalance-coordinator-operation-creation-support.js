@@ -14,7 +14,8 @@ import {indexCommittedNodeRows} from '../control-plane/committed-node-rows.js';
 import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-owner.js';
 import {isVoterRaftRole} from '../raft/replica-voter-readiness.js';
 import {COLUMN, TABLES} from '../constants/index.js';
-import {LEDGER_PARTITION_ID} from '../partition/partition-placement-admission-decision.js';
+import {LEDGER_PARTITION_ID, isFounderOperationLive} from
+  '../partition/partition-placement-admission-decision.js';
 import {
   PLACEMENT_REPAIR_PREPARE_TYPE, PLACEMENT_REPAIR_TYPE, PLACEMENT_ADMISSION_ERROR,
   PLACEMENT_RESULT_FIELD, RETAINED_PLACEMENT_ATTEMPT,
@@ -446,7 +447,7 @@ const operationCreationSupportMethods = {
     const operations = await Promise.all(operationIds.map((id) =>
       this.repository.queryAuthoritativeOperationById(id, LEADER_EXACT_OPERATION_READ)));
     if (operations.some((operation) => !operation)) return [];
-    for (const operation of operations) requireCreationReplayOutcome(operation);
+    if (!operations.every(isFounderOperationLive)) return [];
     return operations;
   },
 

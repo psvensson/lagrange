@@ -3,8 +3,9 @@ import {isServeEligibilityAnswerEligible} from '../control-plane/serve-eligibili
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineStatementExecution} from './sql-query-engine-statement-execution.js';
 import {
-  createSQLQueryEngineProvisioningAdmissionMethods,
-  releaseAndDispatchProvisioningOperations,
+  createSQLQueryEngineProvisioningAdmissionMethods, foundingIntentIdOf, foundingWorkflowIdOf,
+  isFoundPathCaller, isNonemptyIdentity, releaseAndDispatchProvisioningOperations,
+  throwFoundingPlacementError,
 } from './sql-query-engine-provisioning-admission-methods.js';
 import {resolveQueryCancellationToken, throwIfCancellationRequested} from './query-cancellation.js';
 import {genesisStamp} from '../raft/raft-committed-membership-stamp.js';
@@ -15,8 +16,8 @@ import {PLACEMENT_RESULT_FIELD, RETAINED_PLACEMENT_ATTEMPT} from
   '../partition/partition-placement-admission-constants.js';
 import {buildFoundingAdmissionStatement} from
   '../rebalancer/replica-placement-owner-admission-statement.js';
-import {PLACEMENT_OUTCOME, PLACEMENT_REFUSAL} from
-  '../rebalancer/replica-placement-owner-constants.js';
+import {PLACEMENT_OUTCOME} from '../rebalancer/replica-placement-owner-constants.js';
+import {isFoundingRefusalAdoptable} from '../partition/partition-placement-admission-decision.js';
 import {classifyPlacementClass} from '../rebalancer/replica-placement-owner-order.js';
 
 const PLACEMENT_FOUND_IDENTITY_REQUIRED = 'PLACEMENT_FOUND_IDENTITY_REQUIRED';
@@ -24,24 +25,16 @@ const PLACEMENT_FOUND_IDENTITY_ERROR =
   'Founding placement requires one durable workflow and its hosting node';
 const FOUND_ENTRY_PREFIX = 'found';
 const LOCAL_STR_STRING = 'string';
-const PLACEMENT_FOUND_REFUSED_CODE = 'PLACEMENT_FOUND_REFUSED';
 
 function requireFoundingIdentity(context, coordinator) {
-  const schemaJobId = context?.schemaJobId;
-  const partitionWorkflowId = context?.partitionWorkflowId;
-  const workflowId = schemaJobId ?? partitionWorkflowId;
+  const workflowId = foundingWorkflowIdOf(context);
   const sourceNodeId = coordinator.nodeId;
-  if ((schemaJobId != null && partitionWorkflowId != null) ||
-      !isNonemptyIdentity(workflowId) || !isNonemptyIdentity(sourceNodeId)) {
+  if (workflowId === null || !isNonemptyIdentity(sourceNodeId)) {
     const error = new Error(PLACEMENT_FOUND_IDENTITY_ERROR);
     error.code = PLACEMENT_FOUND_IDENTITY_REQUIRED;
     throw error;
   }
   return {workflowId, sourceNodeId};
-}
-
-function isNonemptyIdentity(value) {
-  return typeof value === LOCAL_STR_STRING && value.length > 0 && value.trim() === value;
 }
 
 function isFoundingPlacementAccepted(answer, result, foundingIntentId) {
@@ -53,22 +46,7 @@ function isFoundingPlacementAccepted(answer, result, foundingIntentId) {
   if (result.outcome === PLACEMENT_OUTCOME.ADMITTED) {
     return true;
   }
-  return result.outcome === PLACEMENT_OUTCOME.REFUSED &&
-    result.reason === PLACEMENT_REFUSAL.ALREADY_FOUNDED &&
-    result.foundingIntentId === foundingIntentId;
-}
-
-function throwFoundingPlacementError(partitionId, answer, result) {
-  const failureCode = result?.reason || PLACEMENT_FOUND_REFUSED_CODE;
-  const error = new Error(
-    `Founding placement admission refused for ${partitionId}: ${failureCode}`,
-  );
-  error.code = failureCode;
-  error.failureCode = failureCode;
-  error.entryId = answer?.entryId || null;
-  error.placementResult = result || null;
-  error.admissionAnswer = answer || null;
-  throw error;
+  return isFoundingRefusalAdoptable(result, foundingIntentId);
 }
 
 const LOCAL_STR_FUNCTION = 'function';
@@ -98,8 +76,7 @@ function selectFoundingNodeCandidates(routableNodeIdSet, nodeIds, requiredNew, t
 function canAttemptFoundingPlacementAdmission(
   coordinator, routableNodeIdSet, context, admittedTargetNodeIds, requiredNewReplicaCount,
 ) {
-  return coordinator?.placementAdmissionEnabled === true &&
-    (routableNodeIdSet.size === 0 || Boolean(context?.partitionWorkflowId)) &&
+  return isFoundPathCaller(coordinator, routableNodeIdSet, context) &&
     admittedTargetNodeIds.length > 0 && requiredNewReplicaCount > 0;
 }
 
@@ -304,11 +281,11 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
         ),
       );
     }
-    const provenFounding = await this.admitProvenWorkflowFoundedTargets({
+    const remainingCandidates = await this.admitProvenWorkflowFoundedTargets({
       supportsAdmissionPrecheck, admissionConvergence, candidateTargetNodeIds,
       partitionId, context, routableNodeIdSet, precheckedTargetNodeIds, admittedTargetNodeIds,
     });
-    for (const targetNodeId of provenFounding.remainingCandidates) {
+    for (const targetNodeId of remainingCandidates) {
       throwIfCancellationRequested(cancellationToken);
       if (precheckedTargetNodeIds.has(targetNodeId)) {
         continue;
@@ -372,6 +349,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
 
     let foundedProvisioned = false;
     let foundedDeferred = false;
+    let foundedDeferredOperationIds = [];
     if (canAttemptFoundingPlacementAdmission(
       this.rebalanceCoordinator, routableNodeIdSet, context,
       admittedTargetNodeIds, requiredNewReplicaCount,
@@ -397,6 +375,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       });
       foundedProvisioned = Boolean(founded.provisioned);
       foundedDeferred = founded.deferred === true;
+      foundedDeferredOperationIds = founded.deferredOperationIds;
       if (founded.provisioned && founded.operations.length < targetReplicaCount) {
         targetReplicaCount = founded.operations.length;
         minimumRoutableReplicaCount = Math.min(
@@ -538,6 +517,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
         rejectedTargetNodePlans,
         maximumProvisionableReplicaCount,
         retryable,
+        operationIds: foundedDeferredOperationIds,
       });
     }
 
@@ -666,7 +646,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
   }) {
     const coordinator = this.rebalanceCoordinator;
     const {workflowId, sourceNodeId} = requireFoundingIdentity(context, coordinator);
-    const foundingIntentId = `${workflowId}:${partitionId}`;
+    const foundingIntentId = foundingIntentIdOf(workflowId, partitionId);
     const placementClass = classifyPlacementClass(partitionId);
     const buildStatement = (targets) => buildFoundingAdmissionStatement({
       partitionId,
@@ -688,7 +668,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
     });
     const result = answer?.[PLACEMENT_RESULT_FIELD];
     if (!isFoundingPlacementAccepted(answer, result, foundingIntentId)) {
-      throwFoundingPlacementError(partitionId, answer, result);
+      throwFoundingPlacementError(partitionId, answer, result, foundingIntentId);
     }
     const operations = await coordinator.materializePlacementAdmittedOperations({
       operationIds: result.operationIds,
@@ -704,6 +684,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       return {
         provisioned: false,
         deferred: true,
+        deferredOperationIds: result.operationIds,
         operations: null,
         plannedOperations: [],
         createdOperations: [],
@@ -716,11 +697,12 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
     const cohort = provePlacementFounderOperations(operations, {partitionId, foundingIntentId});
     if (!cohort || cohort.entryId !== originEntryId ||
         operations.some(({operationId}, ordinal) => operationId !== result.operationIds[ordinal])) {
-      throwFoundingPlacementError(partitionId, answer, result);
+      throwFoundingPlacementError(partitionId, answer, result, foundingIntentId);
     }
     return {
       provisioned: true,
       deferred: false,
+      deferredOperationIds: [],
       operations,
       plannedOperations: operations,
       createdOperations: admitted ? operations : [],

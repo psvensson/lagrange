@@ -106,13 +106,10 @@ function buildChildProvisioningProbeRequest(
   };
 }
 
-function attachProvenFoundedMetadata(entry, precheck, normalizeNodeIdList) {
-  if (!precheck?.provenFoundedCohortState) return entry;
-  return {
-    ...entry,
-    provenFoundedCohortState: precheck.provenFoundedCohortState,
-    provenFoundedNodeIds: normalizeNodeIdList(precheck.provenFoundedNodeIds),
-  };
+function attachFoundingAnswerMetadata(entry, precheck) {
+  const answer = precheck?.foundingAnswer;
+  if (!answer) return entry;
+  return {...entry, foundingAnswer: answer};
 }
 
 class ManagedSplitWorkflowStateMethods {
@@ -505,7 +502,7 @@ class ManagedSplitWorkflowStateMethods {
         maximumProvisionableReplicaCount >= minimumRoutableReplicaCount;
 
       childProvisioningAdmissionByPartitionId[childPartitionId] =
-        attachProvenFoundedMetadata({
+        attachFoundingAnswerMetadata({
           targetNodeIds,
           existingRoutableNodeIds,
           candidateTargetNodeIds,
@@ -517,7 +514,7 @@ class ManagedSplitWorkflowStateMethods {
           decisionType: allowed ?
             STORAGE_ADMISSION_DECISION_TYPE.ADMITTED :
             this.resolveChildProvisioningDecisionType(rejectedTargetNodePlans),
-        }, precheck, (list) => this.normalizeNodeIdList(list));
+        }, precheck);
     }
 
     return childProvisioningAdmissionByPartitionId;

@@ -1,0 +1,55 @@
+{
+  "schema": "solve-quest/2",
+  "id": "provisioning-founding-answer-consumption",
+  "class": "product",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The provisioning precheck and provisioning attempt of every table, split-child and merge-target partition decide founded, unfounded and the adoptable live founder generation only from the placement ledger owner's founding answer, so a partition whose founders have all reached a terminal step is founded again by its next attempt, a live founder generation is adopted or waited for but never duplicated, and no refusal or materialization of an unsettled founder generation ends the workflow as permanently failed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/provisioning-founding-answer-consumption/evidence/receipt.json",
+      "requiredReceipts": [
+        "dead-founders-refound-with-real-owners",
+        "owner-consumer-founding-parity",
+        "live-generation-adopted-never-duplicated",
+        "stale-founding-view-defers-never-fails",
+        "schema-job-and-merge-founding-parity",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the retained GCP Scenario B observation at 5dc988f2f (three held split-child founders FAILED in PENDING after about 30.8 s, split_child_provisioning_precheck_failed with required 2 and provisionable 0) reproduced through the real placement ledger leader, the real FOUND admission, the real timeout owner on a controlled clock and the real provisioning precheck. The reproducer is red before any production edit and its red reason is the observed one. Why the hold was not released within the PENDING deadline is not established and is not claimed by this Quest."
+    },
+    {
+      "id": "one-founding-derivation",
+      "statement": "The placement ledger owner's decision module holds the only derivation of founded, unfounded, seed-founded and the adoptable live founder generation. The ledger's FOUND refusal and the provisioning consumers both read that one derivation; the consumer's own derivation, its dead-founder status sets and its cohort states are deleted with no fallback, alias or compatibility path. The ledger's refusal wire shape and its apply-time decision are unchanged."
+    },
+    {
+      "id": "no-weakened-requirement",
+      "statement": "The PENDING deadline and every other budget, retry count and clock are unchanged. No minimum routable or bootstrap replica count is lowered. A leaderless or unroutable partition is never treated as ready. No founder row is superseded, failed or retired by this change, and no second placement or recovery authority, timer or polling loop is added. The precheck stays advisory: only the ledger's apply grants a founding."
+    },
+    {
+      "id": "general-not-scenario-specific",
+      "statement": "One mechanism serves managed split children, managed merge targets, CREATE TABLE and global-index schema jobs. No path is specific to Scenario B, to GCP or to a harness."
+    },
+    {
+      "id": "unsettled-generation-defers",
+      "statement": "A founding refusal for a live founder generation this workflow cannot adopt, and a recorded founding answer whose founders are no longer live when materialized, yield a typed retryable deferral that names the live or dead operation ids and whose clearing event is a ledger commit or routability observed by the existing retry. Neither ends the workflow as permanently failed. An adoptable refusal and every other refusal keep their current meaning."
+    },
+    {
+      "id": "bounded-owned-scope-and-claim-ceiling",
+      "statement": "Scope is the founding-answer derivation in src/partition/partition-placement-admission-decision.js, its consumers in src/query provisioning admission and initial partition provisioning, the diagnostic field in the managed split state methods, the not-live materialization outcome in the rebalance coordinator creation support, and their tests. Out of scope and left red or unclaimed: ACTIVE founder rows whose group cannot serve (including an aborted-split teardown that removes founder groups without a ledger write), the deadline that applies to a held founder, cleanup coverage of dispatched dead founders, and any GCP or lab Scenario B qualification. Component witnesses use real owners with named substitutions; they do not claim physical acceptance."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "admission-gating",
+    "recovery-replay",
+    "retry-loops",
+    "harness-fidelity"
+  ],
+  "sealedAt": "5dc988f2f95d68c487cc8325ce731d83683d7849"
+}

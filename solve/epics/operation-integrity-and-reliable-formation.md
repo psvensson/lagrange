@@ -91,6 +91,7 @@ quests:
   - tap-default-machine-factor-portability
   - node-ready-lease-renewal-cadence
   - strict-operation-outcomes
+  - provisioning-founding-answer-consumption
 authorizes:
   - src
   - test

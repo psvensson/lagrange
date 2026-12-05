@@ -14,9 +14,16 @@ import {
   attachAutoCommitLoop, createCoordinatorWithLedger, createRemoteLedgerCoordinator,
   ledgerLeaderTransport,
 } from '../partition/placement-create-with-ledger-fixture.js';
+import {PLACEMENT_OUTCOME, PLACEMENT_REFUSAL} from '../../src/rebalancer/replica-placement-owner-constants.js';
+import {FOUNDING_STATE} from '../../src/partition/partition-placement-admission-decision.js';
 import {
   createGateway, createService, createSchemaWireClient, createServeRefreshFixture,
 } from './schema-provisioning-job-test-support.js';
+import {
+  GCP_TIMEOUT_ELAPSED_MS, REQUIRED_ROUTABLE_REPLICAS, SPLIT_TARGETS, foundFurtherGeneration,
+  heldFounders, liveFounders, probeSplitChild, reapHeldFounders, resubmitFound, resultOfAnswer,
+  retrySplitChildProvisioning, withHeldSplitChild,
+} from './held-split-child-fixture.js';
 
 // The coordinator is not the ledger leader: it routes PLACEMENT_ADMIT to the
 // leader's published endpoint through the canonical delivery port.
@@ -95,14 +102,26 @@ for (const caseName of ['lost', 'refused', 'malformed', 'invalid', 'refused-lost
           t.equal(first.outcome.contractState, OWNER_CONTRACT_STATE.PENDING);
           const second = await query();
           t.equal(second.outcome.jobId, first.outcome.jobId);
-          const expected = caseName === 'refused-lost' ? 'FAILED' : 'SUCCEEDED';
-          t.equal(gateway.rows.get(key)?.status, expected);
-          t.same(messages, [messages[0], messages[0]], 'real router redelivers the same command');
-          if (caseName === 'refused-lost') t.same(dispatched, []);
-          else {
+          if (caseName === 'refused-lost') {
+            // Another job's founders are live: the ledger owner answers founded and this job's
+            // intent cannot adopt them, so the retry defers before sending a FOUND the ledger
+            // would refuse. The job waits (PENDING, retry), it is not failed.
+            t.equal(gateway.rows.get(key)?.status, 'PENDING');
+            t.equal(second.outcome.contractState, OWNER_CONTRACT_STATE.DEFERRED);
+            t.equal(second.outcome.nextAction, 'retry');
+            t.match(JSON.stringify(second.outcome), /ALREADY_FOUNDED/,
+              'the probe\'s deferral reached the job executor');
+            t.same(messages, [messages[0]], 'no FOUND is sent against another job\'s live founders');
+            t.same(dispatched, []);
+          } else {
+            t.equal(gateway.rows.get(key)?.status, 'SUCCEEDED');
+            t.same(messages, [messages[0], messages[0]], 'real router redelivers the same command');
             t.same(dispatched.map(({operationId}) => operationId).sort(),
               firstRows.map(({operation_id: operationId}) => operationId).sort());
           }
+        } else if (caseName === 'refused') {
+          await expectJobDefersAgainstForeignFounders(t,
+            {gateway, key, first, query, messages, dispatched});
         } else {
           t.equal(gateway.rows.get(key)?.status, 'FAILED');
           if (caseName === 'invalid') t.same(ledgerRows(leader), []);
@@ -115,6 +134,23 @@ for (const caseName of ['lost', 'refused', 'malformed', 'invalid', 'refused-lost
         await stop();
       }
     }));
+}
+
+// Another job's founders committed just before this job's FOUND: the ledger refuses (founded, not
+// adoptable by this intent). The job defers and sends no further FOUND; it is not failed.
+async function expectJobDefersAgainstForeignFounders(
+  t, {gateway, key, first, query, messages, dispatched},
+) {
+  t.equal(gateway.rows.get(key)?.status, 'PENDING');
+  const second = await query();
+  t.equal(second.outcome.jobId, first.outcome.jobId);
+  t.equal(gateway.rows.get(key)?.status, 'PENDING');
+  t.equal(second.outcome.contractState, OWNER_CONTRACT_STATE.DEFERRED);
+  t.equal(second.outcome.nextAction, 'retry');
+  t.match(JSON.stringify(second.outcome), /ALREADY_FOUNDED/,
+    'the probe\'s deferral reached the job executor');
+  t.equal(messages.length, 1, 'no FOUND is sent against another job\'s live founders');
+  t.same(dispatched, []);
 }
 
 for (const replay of [false, true]) {
@@ -526,10 +562,14 @@ test('probeInitialTablePartitionProvisioning admits the workflow own proven foun
         partitionId,
         partitionWorkflowId: 'split-other-workflow-v2',
         targetNodeIds: targets,
-      });
-      t.equal(addProbes.length, 3, 'foreign workflow cannot claim another founding cohort');
-      t.same(foreign.admittedTargetNodeIds, []);
-      t.equal(foreign.maximumProvisionableReplicaCount, 0);
+      }).then(() => null, (error) => error);
+      t.same(addProbes, [], 'a live founder generation of another workflow is the ledger\'s ' +
+        'founded answer: the foreign workflow cannot adopt it and no ADD probe can grant a founding');
+      t.equal(foreign?.code, PLACEMENT_REFUSAL.ALREADY_FOUNDED,
+        'foreign workflow cannot claim another founding cohort: the precheck defers');
+      t.equal(foreign?.retryable, true);
+      t.equal(foreign?.placementResult?.foundingIntentId, null, 'the refusal names no adoptable intent');
+      t.equal(foreign?.operationIds?.length, 3, 'it names the three live founders');
 
       addProbes.length = 0;
       const rotatedTargets = ['serve-d', 'serve-e', 'serve-f'];
@@ -539,7 +579,7 @@ test('probeInitialTablePartitionProvisioning admits the workflow own proven foun
         targetNodeIds: rotatedTargets,
       });
       t.same(addProbes, [], 'rotated candidate targets do not probe ADD when already founded');
-      t.same(rotatedProbe.provenFoundedNodeIds, targets);
+      t.same(rotatedProbe.foundingAnswer.liveFounderNodeIds, targets);
       t.equal(rotatedProbe.maximumProvisionableReplicaCount, 3);
 
       const foundingCalls = [];
@@ -573,15 +613,164 @@ test('probeInitialTablePartitionProvisioning admits the workflow own proven foun
           'error_message = ? WHERE operation_id = ?',
           [WORKFLOW_STEP.FAILED, 'failed', 2, 'founder_failed', failedRow.operation_id]), null);
       }
-      const degradedProbe = await engine.probeInitialTablePartitionProvisioning({
+      const degraded = await engine.probeInitialTablePartitionProvisioning({
         partitionId,
         partitionWorkflowId,
         targetNodeIds: targets,
-      });
+      }).then(() => null, (error) => error);
       t.same(addProbes, [], 'already-founded partition with failed founders still skips non-founder ADD probes');
-      t.equal(degradedProbe.maximumProvisionableReplicaCount, 1,
-        'dead FAILED founding operations are excluded from viable founder count');
+      t.equal(degraded?.code, PLACEMENT_REFUSAL.ALREADY_FOUNDED,
+        'one live founder keeps the partition founded, and a partial live set is not adoptable: it defers');
+      t.equal(degraded?.operationIds?.length, 1, 'a founded partition whose live founders are ' +
+        'not a complete generation provisions nothing and names the live founder');
     } finally {
       await stop();
     }
+  }));
+
+test('split child whose held founders all timed out: the reaper fails them and the ledger ' +
+  'owner still considers the child unfounded (control)', (t) =>
+  withHeldSplitChild(t, async (scenario) => {
+    t.equal(heldFounders(scenario.ledger).length, 3);
+    t.ok(heldFounders(scenario.ledger).every((row) =>
+      JSON.parse(row.steps_history)[0].bootstrapTopologyDispatchDeferred === true),
+    'founders are held');
+    await reapHeldFounders(scenario);
+    const rows = heldFounders(scenario.ledger);
+    t.same(rows.map((row) => row.status), ['failed', 'failed', 'failed']);
+    t.ok(rows.every((row) =>
+      row.error_message === `Timeout in PENDING step after ${GCP_TIMEOUT_ELAPSED_MS}ms`),
+    'the GCP failure message, written by the real reaper');
+    t.ok(rows.every((row) => JSON.parse(row.steps_history)[0]
+      .bootstrapTopologyDispatchDeferred === true), 'the hold was never released');
+    const again = resultOfAnswer(await resubmitFound(scenario, 'found-again'));
+    t.equal(again.outcome, PLACEMENT_OUTCOME.ADMITTED,
+      'the canonical ledger admits a fresh FOUND once every founder FAILED');
+    t.equal(heldFounders(scenario.ledger).length, 6);
+  }));
+
+test('split child whose held founders all timed out: the precheck finds enough provisionable ' +
+  'targets among the admissible candidates', (t) =>
+  withHeldSplitChild(t, async (scenario) => {
+    await reapHeldFounders(scenario);
+    const probe = await probeSplitChild(scenario);
+    t.same(scenario.candidateProbes.slice().sort(), SPLIT_TARGETS,
+      'every admissible candidate target is probed');
+    t.same(probe.rejectedTargetNodePlans, []);
+    t.ok(probe.maximumProvisionableReplicaCount >= REQUIRED_ROUTABLE_REPLICAS,
+      `provisionable ${probe.maximumProvisionableReplicaCount} of required ${REQUIRED_ROUTABLE_REPLICAS} ` +
+      `(founding answer ${probe.foundingAnswer?.state}, ${scenario.candidateProbes.length} admission probes)`);
+    t.equal(probe.foundingAnswer.state, FOUNDING_STATE.UNFOUNDED,
+      'the ledger owner answers unfounded once every founder reached a terminal step');
+  }));
+
+test('split child whose held founders all timed out: a provisioning retry of the same workflow ' +
+  'founds the child again', (t) =>
+  withHeldSplitChild(t, async (scenario) => {
+    await reapHeldFounders(scenario);
+    const error = await retrySplitChildProvisioning(scenario);
+    t.equal(error, null, `retry settles instead of refusing: ${error?.message}`);
+    t.equal(liveFounders(scenario.ledger).length, SPLIT_TARGETS.length,
+      'three new live founders on the ledger');
+  }));
+
+const routableCountOf = (probe) => probe.existingRoutableNodeIds.length;
+
+// A founded child whose live founders are not one complete generation of this workflow's intent:
+// the ledger refuses a FOUND, so the precheck probes nothing and provisions only what is routable,
+// and the retry neither founds again nor dispatches.
+async function assertFoundedNotAdoptable(t, scenario, expectedRows) {
+  const refused = resultOfAnswer(await resubmitFound(scenario, `found-${expectedRows.length}`));
+  t.equal(refused.reason, PLACEMENT_REFUSAL.ALREADY_FOUNDED, 'the ledger treats the live set as founded');
+  t.ok(scenario.engine.getRoutablePartitionServiceNodeIds(scenario.target.partitionId).length <
+    REQUIRED_ROUTABLE_REPLICAS, 'the case is routable-short: a partition that already serves ' +
+    'its minimum is not deferred (provisioning-founding-answer U1 to U4)');
+  const probed = await probeSplitChild(scenario).then(() => null, (error) => error);
+  t.equal(probed?.code, PLACEMENT_REFUSAL.ALREADY_FOUNDED,
+    'the precheck defers: the live founders are not a complete generation');
+  t.same(probed?.operationIds, refused.operationIds, 'it names the ledger\'s live operations');
+  t.same(scenario.candidateProbes, [], 'a founded child probes no candidate');
+  const error = await retrySplitChildProvisioning(scenario);
+  t.equal(error?.code, PLACEMENT_REFUSAL.ALREADY_FOUNDED,
+    'the retry waits: it is refused, not provisioned');
+  t.same(error?.operationIds, refused.operationIds);
+  t.equal(scenario.foundPayloads.length, 1, 'only the original FOUND was ever submitted');
+  t.same(scenario.dispatched, [], 'nothing dispatched');
+  t.equal(heldFounders(scenario.ledger).length, expectedRows.length, 'no second founding set');
+}
+
+test('split child with one ACTIVE founder and two timed-out founders is founded: the precheck ' +
+  'answers founded but not adoptable, probes no candidate and nothing founds again', (t) =>
+  withHeldSplitChild(t, async (scenario) => {
+    const [active] = heldFounders(scenario.ledger);
+    t.equal(stepLedgerRow(scenario.ledger.leader, active.operation_id, WORKFLOW_STEP.ACTIVE), null);
+    await reapHeldFounders(scenario);
+    t.same(heldFounders(scenario.ledger).map((row) => row.status).sort(),
+      ['active', 'failed', 'failed']);
+    await assertFoundedNotAdoptable(t, scenario, heldFounders(scenario.ledger));
+  }));
+
+test('split child with one SYNCING (incomplete) founder and two timed-out founders is founded: ' +
+  'the precheck answers founded but not adoptable, probes no candidate and nothing founds again', (t) =>
+  withHeldSplitChild(t, async (scenario) => {
+    const [syncing] = heldFounders(scenario.ledger);
+    // A founder that progressed after the others stalled: SYNCING, stamped at the reap instant.
+    t.equal(commitLedgerStatement(scenario.ledger.leader, `sync:${syncing.operation_id}`,
+      'UPDATE replica_operations SET workflow_step = ?, status = ?, updated_at = ? ' +
+      'WHERE operation_id = ?', [WORKFLOW_STEP.SYNCING, 'syncing',
+        scenario.timeSource.now() + GCP_TIMEOUT_ELAPSED_MS, syncing.operation_id]), null);
+    await reapHeldFounders(scenario);
+    t.same(heldFounders(scenario.ledger).map((row) => row.status).sort(),
+      ['failed', 'failed', 'syncing']);
+    await assertFoundedNotAdoptable(t, scenario, heldFounders(scenario.ledger));
+  }));
+
+test('split child whose founders are all ACTIVE is founded, adoptable and untouched by the reaper', (t) =>
+  withHeldSplitChild(t, async (scenario) => {
+    for (const row of heldFounders(scenario.ledger)) {
+      t.equal(stepLedgerRow(scenario.ledger.leader, row.operation_id, WORKFLOW_STEP.ACTIVE), null);
+    }
+    await reapHeldFounders(scenario);
+    t.same(heldFounders(scenario.ledger).map((row) => row.status), ['active', 'active', 'active']);
+    const refused = resultOfAnswer(await resubmitFound(scenario, 'found-active'));
+    t.equal(refused.reason, PLACEMENT_REFUSAL.ALREADY_FOUNDED);
+    const probe = await probeSplitChild(scenario);
+    t.equal(probe.foundingAnswer.state, FOUNDING_STATE.FOUNDED);
+    t.equal(probe.foundingAnswer.adoptable, true, 'the live founders are this workflow\'s generation');
+    t.equal(probe.foundingAnswer.foundingEntryId, refused.foundingEntryId);
+    t.same(probe.foundingAnswer.liveFounderNodeIds.slice().sort(), SPLIT_TARGETS);
+    t.same(scenario.candidateProbes, [], 'an adoptable generation is adopted, never probed');
+    t.same(probe.admittedTargetNodeIds.slice().sort(), SPLIT_TARGETS);
+    t.equal(probe.maximumProvisionableReplicaCount,
+      routableCountOf(probe) + probe.foundingAnswer.liveFounderNodeIds.length);
+    t.equal(heldFounders(scenario.ledger).length, 3);
+  }));
+
+test('a later founding generation under one intent: the ledger answers unfounded over six dead ' +
+  'rows, founds a third time, and the precheck then adopts the live third generation', (t) =>
+  withHeldSplitChild(t, async (scenario) => {
+    await reapHeldFounders(scenario);
+    const second = await foundFurtherGeneration(scenario, 'found-second');
+    t.equal(second.outcome, PLACEMENT_OUTCOME.ADMITTED);
+    await reapHeldFounders(scenario);
+    t.equal(heldFounders(scenario.ledger).length, 6);
+    t.ok(heldFounders(scenario.ledger).every((row) => row.status === 'failed'), 'six failed founders');
+    const dead = await probeSplitChild(scenario);
+    t.equal(dead.foundingAnswer.state, FOUNDING_STATE.UNFOUNDED,
+      'six terminal founder rows under one intent are unfounded');
+    t.same(scenario.candidateProbes.slice().sort(), SPLIT_TARGETS, 'an unfounded child probes its candidates');
+    scenario.candidateProbes.length = 0;
+    const third = resultOfAnswer(await resubmitFound(scenario, 'found-third'));
+    t.equal(third.outcome, PLACEMENT_OUTCOME.ADMITTED, 'the ledger admits a third FOUND');
+    const live = await probeSplitChild(scenario);
+    t.equal(live.foundingAnswer.state, FOUNDING_STATE.FOUNDED);
+    t.equal(live.foundingAnswer.adoptable, true, 'the live third generation is adoptable');
+    t.same(live.foundingAnswer.liveOperationIds, third.operationIds,
+      'the precheck selects the live generation, not the dead ones');
+    t.same(scenario.candidateProbes, [], 'a live generation is never probed');
+    const error = await retrySplitChildProvisioning(scenario);
+    t.equal(error, null, `provisioning adopts the live generation: ${error?.message}`);
+    t.equal(heldFounders(scenario.ledger).length, 9, 'no fourth generation was founded');
+    t.same(liveFounders(scenario.ledger).map((row) => row.operation_id).sort(),
+      third.operationIds.slice().sort(), 'the live founders are the third generation');
   }));

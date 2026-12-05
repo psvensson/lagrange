@@ -6,17 +6,13 @@ import {
 import {
   buildSchemaProvisioningChildIntent,
 } from './schema-provisioning-child-intent.js';
-import {provePlacementFounderOperations} from
-  '../partition/partition-placement-founder-proof.js';
+import {
+  censusRowOf, isFoundingRefusalAdoptable, readFoundingAnswer, refusalOfFoundingAnswer,
+} from '../partition/partition-placement-admission-decision.js';
+import {PLACEMENT_OUTCOME, PLACEMENT_REFUSAL} from
+  '../rebalancer/replica-placement-owner-constants.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
-import {
-  REPLICA_OPERATION_SUPERSEDED_STATUS,
-  ReplicaStatus,
-} from '../rebalancer/replica-operation-progress.js';
-import {
-  isBootstrapTopologyDispatchDeferred,
-  readOriginalCreatePlacementAdmission,
-} from '../rebalancer/replica-status.js';
+import {isBootstrapTopologyDispatchDeferred} from '../rebalancer/replica-status.js';
 import {OPERATION_OWNER_TURN_POLICY} from '../rebalancer/operation-owner-turn-policy.js';
 import {REBALANCER_SKIP_REASON} from '../rebalancer/rebalancer-constants.js';
 
@@ -29,71 +25,80 @@ const LOCAL_STR_WARN = 'warn';
 const LOCAL_STR_ADMISSION_REENTER_CODE = 'OPERATION_CREATION_ADMISSION_REENTER';
 const LOCAL_STR_PLANNING_IDENTITY_CHANGED = 'readiness_planning_identity_changed';
 const PROMISE_REJECTED_STATUS = 'rejected';
-const PROVEN_FOUNDING_COHORT_STATE = Object.freeze({FOUNDED: 'founded', ABSENT: 'absent'});
-const ABSENT_PROVEN_FOUNDING_COHORT = Object.freeze({
-  state: PROVEN_FOUNDING_COHORT_STATE.ABSENT, viableNodeIds: Object.freeze([]),
-});
-const DEAD_FOUNDING_OPERATION_STATUSES = Object.freeze(new Set([
-  ReplicaStatus.FAILED, ReplicaStatus.REMOVING,
-  ReplicaStatus.REMOVED, REPLICA_OPERATION_SUPERSEDED_STATUS,
-]));
-const DEAD_FOUNDING_WORKFLOW_STEPS = Object.freeze(new Set([
-  WORKFLOW_STEP.FAILED, WORKFLOW_STEP.STOPPING,
-  WORKFLOW_STEP.REMOVED, WORKFLOW_STEP.SUPERSEDED,
-]));
 
-function isViableFounderOperation(operation) {
-  return !DEAD_FOUNDING_OPERATION_STATUSES.has(operation?.status) &&
-    !DEAD_FOUNDING_WORKFLOW_STEPS.has(operation?.workflowStep);
+function isNonemptyIdentity(value) {
+  return typeof value === LOCAL_STR_STRING && value.length > 0 && value.trim() === value;
 }
 
-function resolveFoundingWorkflowId(options = {}) {
-  const schemaJobId = options?.schemaJobId;
-  const partitionWorkflowId = options?.partitionWorkflowId;
+// The one founding workflow identity: a schema job XOR a partition workflow.
+function foundingWorkflowIdOf(context) {
+  const schemaJobId = context?.schemaJobId;
+  const partitionWorkflowId = context?.partitionWorkflowId;
   const workflowId = schemaJobId ?? partitionWorkflowId;
-  if ((schemaJobId != null && partitionWorkflowId != null) ||
-      typeof workflowId !== LOCAL_STR_STRING ||
-      workflowId.trim().length === 0) {
-    return null;
-  }
-  return workflowId;
+  return (schemaJobId != null && partitionWorkflowId != null) ||
+    !isNonemptyIdentity(workflowId) ? null : workflowId;
 }
 
-function seedProvenFoundedProbeTargets(provenFoundedNodeIds, routableNodeIdSet) {
-  const checked = [];
-  const founded = [];
-  for (const targetNodeId of provenFoundedNodeIds) {
-    if (!routableNodeIdSet.has(targetNodeId)) {
-      checked.push(targetNodeId);
-      founded.push(targetNodeId);
-    }
-  }
-  return {
-    checkedTargetNodeIds: checked,
-    admittedTargetNodeIds: founded,
-  };
+function foundingIntentIdOf(workflowId, partitionId) {
+  return `${workflowId}:${partitionId}`;
 }
 
-function collectProvenFounderCohort(operations, partitionId, foundingIntentId) {
-  const matching = operations
-    .map((operation) => ({
-      ...operation,
-      admission: readOriginalCreatePlacementAdmission(operation.stepsHistory),
-    }))
-    .filter((operation) => operation.admission?.foundingIntentId === foundingIntentId);
-  if (!provePlacementFounderOperations(matching, {partitionId, foundingIntentId})) {
-    return ABSENT_PROVEN_FOUNDING_COHORT;
+// The FOUND path: the callers whose provisioning is granted by a ledger FOUND
+// (no routable replica yet, or a managed workflow). The founding answer
+// governs only them; a reconciliation that adds replicas to a routable
+// partition uses ordinary ADD admission.
+function isFoundPathCaller(coordinator, routableNodeIdSet, context) {
+  return coordinator?.placementAdmissionEnabled === true &&
+    (routableNodeIdSet.size === 0 || Boolean(context?.partitionWorkflowId));
+}
+
+function seedAdoptedFounderProbeTargets(liveFounderNodeIds, routableNodeIdSet) {
+  const founders = liveFounderNodeIds.filter((nodeId) => !routableNodeIdSet.has(nodeId));
+  return {checkedTargetNodeIds: [...founders], admittedTargetNodeIds: [...founders]};
+}
+
+function isAdoptableAnswer(foundingAnswer) {
+  return foundingAnswer?.adoptable === true;
+}
+
+const PLACEMENT_FOUND_REFUSED_CODE = 'PLACEMENT_FOUND_REFUSED';
+
+// The partition already serves: its routable replicas meet a positive required minimum.
+function isServingMinimum(options, routableNodeIdSet) {
+  const minimum = options?.minimumRoutableReplicaCount;
+  return Number.isInteger(minimum) && minimum > 0 && routableNodeIdSet.size >= minimum;
+}
+
+// A live generation this attempt may not adopt (a competing or partial set) defers the attempt and
+// names its live operations. It clears when those rows leave the live census (a FAILED step) or
+// when the existing routable replicas already meet the minimum (the partition needs no FOUND). An
+// ACTIVE generation never leaves the census, so an unservable one holds the deferral without bound
+// (the declared out-of-scope class), unless the partition already serves its routable minimum.
+// Every other refusal keeps its code and meaning.
+function isUnadoptableFoundingRefusal(result, foundingIntentId) {
+  return result?.outcome === PLACEMENT_OUTCOME.REFUSED &&
+    result.reason === PLACEMENT_REFUSAL.ALREADY_FOUNDED &&
+    !isFoundingRefusalAdoptable(result, foundingIntentId);
+}
+
+function throwFoundingPlacementError(partitionId, answer, result, foundingIntentId) {
+  const failureCode = result?.reason || PLACEMENT_FOUND_REFUSED_CODE;
+  const unadoptable = isUnadoptableFoundingRefusal(result, foundingIntentId);
+  const liveIds = unadoptable && Array.isArray(result.operationIds) ? [...result.operationIds] : [];
+  const liveSuffix = unadoptable ? ` (live founders ${liveIds})` : '';
+  const error = new Error(
+    `Founding placement admission refused for ${partitionId}: ${failureCode}${liveSuffix}`);
+  error.code = failureCode;
+  error.failureCode = failureCode;
+  error.entryId = answer?.entryId || null;
+  error.placementResult = result || null;
+  error.admissionAnswer = answer || null;
+  if (unadoptable) {
+    error.retryable = true;
+    error.deferRetry = true;
+    error.operationIds = liveIds;
   }
-  const viableNodeIds = [...new Set(
-    matching
-      .filter(isViableFounderOperation)
-      .map((operation) => operation.targetNodeId)
-      .filter(Boolean),
-  )];
-  return Object.freeze({
-    state: PROVEN_FOUNDING_COHORT_STATE.FOUNDED,
-    viableNodeIds: Object.freeze(viableNodeIds),
-  });
+  throw error;
 }
 
 function isPlanningIdentityChangedRejection(rejection) {
@@ -315,6 +320,7 @@ class SQLQueryEngineProvisioningAdmissionMethods {
       error.code =
         QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE;
     }
+    attachLiveOperationIds(error, details);
     throw error;
   }
 
@@ -439,71 +445,67 @@ class SQLQueryEngineProvisioningAdmissionMethods {
     return outcome;
   }
 
-  async resolveProvenWorkflowFoundedCohort(partitionId, options = {}) {
+  // The placement ledger owner's founding answer over the entity's complete
+  // leader-read rows, or null when this caller is not on the FOUND path (no
+  // founding identity, no placement admission or no ledger repository: no
+  // answer governs it). An incomplete read throws a retryable error: the
+  // partition is concluded unfounded only from a complete row set. The answer is always returned
+  // as read; only the deferral for a set this attempt cannot adopt is withheld when the routable
+  // replicas already meet the minimum.
+  async readWorkflowFoundingAnswer(partitionId, options, routableNodeIdSet) {
     const coordinator = this.rebalanceCoordinator;
-    if (coordinator?.placementAdmissionEnabled !== true) {
-      return ABSENT_PROVEN_FOUNDING_COHORT;
+    const workflowId = foundingWorkflowIdOf(options);
+    const repository = coordinator?.repository;
+    if (workflowId === null || !repository ||
+        !isFoundPathCaller(coordinator, routableNodeIdSet, options)) {
+      return null;
     }
-    const workflowId = resolveFoundingWorkflowId(options);
-    const repository = coordinator.repository;
-    if (!workflowId || !repository) {
-      return ABSENT_PROVEN_FOUNDING_COHORT;
+    const rows = await repository.readRequiredEntityOperationRows(
+      SERVICE_TYPE.PARTITION, partitionId,
+    );
+    const foundingIntentId = foundingIntentIdOf(workflowId, partitionId);
+    const answer = readFoundingAnswer(rows.map(censusRowOf), {
+      partitionId, entityType: SERVICE_TYPE.PARTITION, entityId: partitionId, foundingIntentId,
+    });
+    const refusal = refusalOfFoundingAnswer(answer, foundingIntentId);
+    if (!isServingMinimum(options, routableNodeIdSet) &&
+        isUnadoptableFoundingRefusal(refusal, foundingIntentId)) {
+      throwFoundingPlacementError(partitionId, null, refusal, foundingIntentId);
     }
-    const operations = await repository.getRequiredOperationsByEntity(
-      SERVICE_TYPE.PARTITION,
-      partitionId,
-    );
-    return collectProvenFounderCohort(
-      operations, partitionId, `${workflowId}:${partitionId}`,
-    );
+    return answer;
   }
 
-  async selectProvenWorkflowFoundedCohort(
-    supportsAdmissionPrecheck, admissionConvergence, partitionId, context,
+  async selectWorkflowFoundingAnswer(
+    supportsAdmissionPrecheck, admissionConvergence, partitionId, context, routableNodeIdSet,
   ) {
     if (!supportsAdmissionPrecheck) {
-      return ABSENT_PROVEN_FOUNDING_COHORT;
-    }
-    if (admissionConvergence?.provenFoundedCohortState ===
-        PROVEN_FOUNDING_COHORT_STATE.FOUNDED) {
-      return {
-        state: PROVEN_FOUNDING_COHORT_STATE.FOUNDED,
-        viableNodeIds: this.normalizeTargetNodeIds(
-          admissionConvergence.provenFoundedNodeIds,
-        ),
-      };
+      return null;
     }
     if (admissionConvergence) {
-      return ABSENT_PROVEN_FOUNDING_COHORT;
+      return admissionConvergence.foundingAnswer ?? null;
     }
-    return this.resolveProvenWorkflowFoundedCohort(partitionId, context);
+    return this.readWorkflowFoundingAnswer(partitionId, context, routableNodeIdSet);
   }
 
   async admitProvenWorkflowFoundedTargets({
     supportsAdmissionPrecheck, admissionConvergence, candidateTargetNodeIds,
     partitionId, context, routableNodeIdSet, precheckedTargetNodeIds, admittedTargetNodeIds,
   }) {
-    const provenCohort = await this.selectProvenWorkflowFoundedCohort(
-      supportsAdmissionPrecheck, admissionConvergence, partitionId, context,
+    const foundingAnswer = await this.selectWorkflowFoundingAnswer(
+      supportsAdmissionPrecheck, admissionConvergence, partitionId, context, routableNodeIdSet,
     );
-    if (provenCohort.state !== PROVEN_FOUNDING_COHORT_STATE.FOUNDED) {
-      return {
-        state: PROVEN_FOUNDING_COHORT_STATE.ABSENT,
-        remainingCandidates: candidateTargetNodeIds,
-      };
+    if (!isAdoptableAnswer(foundingAnswer)) {
+      return candidateTargetNodeIds;
     }
     const alreadyAdmitted = new Set(admittedTargetNodeIds);
-    for (const foundedNodeId of provenCohort.viableNodeIds) {
-      if (!routableNodeIdSet.has(foundedNodeId) && !alreadyAdmitted.has(foundedNodeId)) {
-        alreadyAdmitted.add(foundedNodeId);
-        precheckedTargetNodeIds.add(foundedNodeId);
-        admittedTargetNodeIds.push(foundedNodeId);
+    for (const founderNodeId of foundingAnswer.liveFounderNodeIds) {
+      if (!routableNodeIdSet.has(founderNodeId) && !alreadyAdmitted.has(founderNodeId)) {
+        alreadyAdmitted.add(founderNodeId);
+        precheckedTargetNodeIds.add(founderNodeId);
+        admittedTargetNodeIds.push(founderNodeId);
       }
     }
-    return {
-      state: PROVEN_FOUNDING_COHORT_STATE.FOUNDED,
-      remainingCandidates: Object.freeze([]),
-    };
+    return Object.freeze([]);
   }
 
   /**
@@ -536,19 +538,19 @@ class SQLQueryEngineProvisioningAdmissionMethods {
       };
     }
 
-    const provenCohort = await this.resolveProvenWorkflowFoundedCohort(
-      partitionId, options,
+    const foundingAnswer = await this.readWorkflowFoundingAnswer(
+      partitionId, options, routableNodeIdSet,
     );
-    const isProvenFounded =
-      provenCohort.state === PROVEN_FOUNDING_COHORT_STATE.FOUNDED;
     const {
       checkedTargetNodeIds,
       admittedTargetNodeIds,
-    } = seedProvenFoundedProbeTargets(provenCohort.viableNodeIds, routableNodeIdSet);
+    } = seedAdoptedFounderProbeTargets(
+      isAdoptableAnswer(foundingAnswer) ? foundingAnswer.liveFounderNodeIds : [], routableNodeIdSet,
+    );
     const {requiredReplicaCount} = options;
     const acceptedTargetPlans = [];
     const rejectedTargetNodePlans = [];
-    const remainingCandidates = isProvenFounded ?
+    const remainingCandidates = isAdoptableAnswer(foundingAnswer) ?
       [] :
       candidateTargetNodeIds;
     for (const targetNodeId of remainingCandidates) {
@@ -584,8 +586,7 @@ class SQLQueryEngineProvisioningAdmissionMethods {
       admittedTargetNodeIds,
       admittedTargetPlans: Object.freeze(acceptedTargetPlans),
       rejectedTargetNodePlans,
-      provenFoundedCohortState: provenCohort.state,
-      provenFoundedNodeIds: provenCohort.viableNodeIds,
+      foundingAnswer,
       maximumProvisionableReplicaCount:
         existingRoutableNodeIds.length + admittedTargetNodeIds.length,
     };
@@ -700,6 +701,11 @@ function isDispatchableFoundingRelease(release, foundedProvisioned) {
     op.completedAt === null && !isBootstrapTopologyDispatchDeferred(op);
 }
 
+// The live founding operations that made the attempt defer, for the deferral's diagnostics.
+function attachLiveOperationIds(error, details) {
+  if (details?.operationIds?.length > 0) error.operationIds = [...details.operationIds];
+}
+
 function createRetryableProvisioningError(message, cause = null) {
   const error = cause ? new Error(message, {cause}) : new Error(message);
   error.code = QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE;
@@ -786,4 +792,8 @@ function createSQLQueryEngineProvisioningAdmissionMethods() {
   ).filter(([name]) => name !== 'constructor'));
 }
 
-export {createSQLQueryEngineProvisioningAdmissionMethods, releaseAndDispatchProvisioningOperations};
+export {
+  createSQLQueryEngineProvisioningAdmissionMethods, foundingIntentIdOf, foundingWorkflowIdOf,
+  isFoundPathCaller, isNonemptyIdentity, releaseAndDispatchProvisioningOperations,
+  throwFoundingPlacementError,
+};

@@ -1,0 +1,37 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "provisioning-founding-answer-consumption",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "dead-founders-refound-with-real-owners",
+      "passed": true,
+      "detail": "test/query/provisioning-founding-answer.test.js (210 tests, 0 fail) W2, W5, W6, W7 schema job, and test/query/schema-provisioning-native-admission.test.js (238 tests, 0 fail) tests 26 and 27, which were red at seal on unchanged production code (provisionable 0 of required 2, zero admission probes; a retry refused instead of founding again). Real provisioning probe, placement admission decision and operation ledger; the cluster transport, Raft and the hold release are substituted (held-split-child-fixture.js)."
+    },
+    {
+      "id": "owner-consumer-founding-parity",
+      "passed": true,
+      "detail": "W1 over 11 census cases: the precheck founding state equals the ledger decision for the same committed rows; the unadoptable cases compare the thrown refusal with the ledger's own; S9 another entity. Independent census of 9 cases base versus candidate: the ledger FOUND decision and refusal fields are identical; only the probe changes as intended (verification 2 and 3)."
+    },
+    {
+      "id": "live-generation-adopted-never-duplicated",
+      "passed": true,
+      "detail": "W2, W4, S5, S7, native 30 and 31; U1, U2, U4 (a partition already serving its routable minimum proceeds, no FOUND is sent, no rows created). Verification 3: with the gate open and routability then dropped, provisioning sends one FOUND, the ledger refuses it, zero new rows, zero dispatches."
+    },
+    {
+      "id": "stale-founding-view-defers-never-fails",
+      "passed": true,
+      "detail": "W3 stale, W3 precheck, W6, S1, S3, S6, U3 (routable at minimum minus one still defers), native (refused) and (refused-lost) on the job path: an unadoptable live generation is a typed retryable deferral (code ALREADY_FOUNDED, retryable, deferRetry, the live operation ids) that writes nothing."
+    },
+    {
+      "id": "schema-job-and-merge-founding-parity",
+      "passed": true,
+      "detail": "S2 (real merge planning and retry classifier), S3, W7 schema job, W7 merge, S4 (seed keeps its meaning: SYSTEM_PARTITION_SEED_FOUNDED is not retried), S8 (explicit-minimum shortfall unchanged), U5 (the two other throw sites separated)."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent Opus verifier, three rounds: verification 1 reject (B1, B2), verification 2 reject (U2), verification 3 approve with conditions (reports a1-repair-verification-1.md, -2.md, -3.md of the acceleration coordination record, 2026-12-05). Verification 3: 12 test files, 1347 tests, 0 failures; all 7 non-equivalent mutants killed; the positive-minimum condition measured green by the verifier and applied. Not exercised: any cluster, lab or GCP run; the real split and merge catch blocks; the cause of the missed hold release."
+    }
+  ]
+}
