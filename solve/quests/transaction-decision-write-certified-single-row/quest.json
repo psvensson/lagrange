@@ -1,0 +1,39 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-decision-write-certified-single-row",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A coordinator or recovery writer treats a distributed transaction decision as recorded only when its guarded insert-once write is certified to have changed exactly one row or the recorded row carries that writer's own decision digest; an answer that carries no row count never establishes a decision, and a writer that did not record the decision follows the recorded one.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-decision-write-certified-single-row/evidence/receipt.json",
+      "requiredReceipts": [
+        "uncounted-answer-over-recorded-decision-refused",
+        "losing-writer-follows-recorded-decision",
+        "counted-refusal-settled-replay-and-first-write-unchanged",
+        "no-second-certification-rule",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the executed witness (W-S4) through the production decision-write path: with ROLLBACK durable, a late COMMIT write whose partition answer carries no row count returns normally from persistDistributedTransactionDecision and recordTransactionDecision then holds COMMIT while the stored row stays ROLLBACK; the counted (zero rows) and settled-replay variants are refused. The witness is confirmed red on unmodified main before any production edit. No path by which the partition answers an ordinary UPDATE without a count is known today: the defect is latent and the Quest says so."
+    },
+    {
+      "id": "existing-owner-and-rule",
+      "statement": "The change is in the existing decision persistence owner and uses the existing single-row certification already applied to the participant-set write, with the existing authoritative transaction-row read where the recorded decision must be established. The guarded UPDATE, the mutation outcome classifier's meaning for every other consumer, the gateway, the decision digest and the recovery schedule are unchanged. No new column, state, retry, timer, option or second certification rule."
+    },
+    {
+      "id": "no-weakened-requirement",
+      "statement": "A first decision write still records exactly once, a settled replay of the writer's own write is still accepted, a counted refusal is still refused, and no decision is ever overwritten or reversed. A writer that cannot establish which decision is recorded fails typed and retryable rather than proceeding."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Only the decision write's acceptance changes. Progress writes that can regress a terminal status and the classifier's treatment of an uncounted answer for other writers are separate quests. Witnesses use the real persistence method, decision recorder, system-table gateway, classifier and SQL engine with a single SQLite partition under the production schema; Raft and committed-statement replay are named as not exercised."
+    }
+  ],
+  "sealedAt": "e2fd8f8bfbd27525de3fba07a48cffdfae4e1635"
+}

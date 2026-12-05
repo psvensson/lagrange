@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 316,
-    "query-sql": 252,
+    "query-sql": 253,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 169,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2956,
-  "digest": "fnv1a32-81e19938",
+  "censusSize": 2957,
+  "digest": "fnv1a32-49e04411",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8356c83a",
+  "observationDigest": "fnv1a32-4275745d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1893,6 +1893,7 @@
     "test/query/transaction-coordinator-participant-protocol.test.js": "query-sql",
     "test/query/transaction-coordinator-settlement.test.js": "query-sql",
     "test/query/transaction-decision-carries-prepare-evidence.test.js": "query-sql",
+    "test/query/transaction-decision-write-insert-once.test.js": "query-sql",
     "test/query/transaction-evidence-binding-production.test.js": "query-sql",
     "test/query/transaction-owned-commit-mode-guard.test.js": "query-sql",
     "test/query/transaction-participant-set-authority.test.js": "query-sql",
@@ -21585,6 +21586,20 @@
         "test/test-helpers/coordinator-table-replica-fixture.js",
         "test/test-helpers/participant-protocol-double.js",
         "test/test-helpers/replica-handler-identity-fixture.js",
+        "test/test-helpers/transaction-persistence-gateway.js"
+      ]
+    },
+    "test/query/transaction-decision-write-insert-once.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-committed-statement-outcome-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator-constants.js",
+        "src/query/distributed/distributed-transaction-decision.js",
+        "src/query/distributed/distributed-transaction-participant-manifest.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js",
         "test/test-helpers/transaction-persistence-gateway.js"
       ]
     },

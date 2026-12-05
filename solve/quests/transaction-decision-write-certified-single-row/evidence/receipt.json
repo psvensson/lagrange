@@ -1,0 +1,32 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "transaction-decision-write-certified-single-row",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "uncounted-answer-over-recorded-decision-refused",
+      "passed": true,
+      "detail": "A decision write whose partition answer carries no row count is no longer believed recorded: persistDistributedTransactionDecision reads the row back and refuses with TRANSACTION_DECISION_RECORDED when another digest stands (witness tests 4 and 12; test 13 for the same decision value with a different digest). Red on unmodified main (7 tests, 5 pass, 2 fail: the no-count refusal and the no-count loser); green on the candidate (transaction-decision-write-insert-once.test.js 14 tests, 14 pass, 0 fail). Mutants killed: certification removed (6 fail), digest comparison inverted (4 fail), value compared instead of digest (1 fail)."
+    },
+    {
+      "id": "losing-writer-follows-recorded-decision",
+      "passed": true,
+      "detail": "recordTransactionDecision after an uncounted answer holds the recorded decision record, not its own: ROLLBACK over a recorded ROLLBACK (test 7; base held COMMIT) and the recorded digest over a same-value different-digest record (test 13). When the row cannot be read or the read throws, the writer fails typed (TRANSACTION_STATE_PERSIST_FAILED, cause kept), the recorder returns IN_DOUBT and tx.decision stays null (tests 11 and 14). Mutants: read throw left untyped (1 fail), unreadable row treated as recorded (2 fail)."
+    },
+    {
+      "id": "counted-refusal-settled-replay-and-first-write-unchanged",
+      "passed": true,
+      "detail": "Counted zero refusal, settled-replay refusal, counted first write and the losers' follow (tests 1, 2, 3, 5, 6) pass unchanged on main and the candidate; certified count 1, counted and settled replay, records with no row read (test 8); an uncounted answer on a first write whose row shows the writer's digest, and over the writer's own recorded decision, are accepted (tests 9, 10). The guarded UPDATE is unchanged, so no decision is overwritten. 17 related test files plus transaction-leg-a-three-replica.test.js: 0 fail."
+    },
+    {
+      "id": "no-second-certification-rule",
+      "passed": true,
+      "detail": "The change calls the existing isCertifiedSingleRowUpdate and the existing readDistributedTransactionRow; the only new logic compares the row's decision_digest with the record's. One source file changed (765 lines, complexity 12 clean, no new export, classifier/gateway/guarded UPDATE/digest/recovery untouched). The certification check removed turns 6 witness tests red."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent Opus subagent verifier (did not write the change), acceleration coordination record 2026-12-05, report b3-decision-write-certified-verification-1.md: APPROVE with no blocking findings, then delta verification 2 after conditions C1 and C2 were closed: APPROVE, no findings (the diff since approval is exactly the four claimed hunks; witness 14 of 14; probes 10 of 10; the digest-versus-value mutant now killed; zero read-backs on certified writes in two end-to-end suites). Not exercised: Raft replication of the decision UPDATE and committed-statement replay."
+    }
+  ]
+}

@@ -11,6 +11,9 @@
  * - The decision is recorded once: an UPDATE of the row guarded on
  *   `decision IS NULL`. A guarded write that changes no row lost to the
  *   decision recorded first, which the coordinator then reads and follows.
+ *   The decision is recorded only when that write is certified to have
+ *   changed exactly one row or the row read back carries this writer's own
+ *   decision digest; an answer without a count never establishes it.
  * - A participant row records a participant's failure or its settled
  *   decision. No participant row precedes the decision with PREPARE
  *   evidence: the decision record carries each prepared digest.
@@ -105,8 +108,8 @@ function trimmedString(value) {
   return String(value || '').trim();
 }
 
-function typedPersistenceError(code, message) {
-  const error = new Error(message);
+function typedPersistenceError(code, message, cause) {
+  const error = new Error(message, cause === undefined ? undefined : {cause});
   error.code = code;
   error.errorCode = code;
   return error;
@@ -150,6 +153,30 @@ function isCertifiedSingleRowUpdate(mutation) {
     hasSingleAffectedCount(mutation.partitionResult?.affectedRows) ||
     hasSingleAffectedCount(mutation.affectedRows) ||
     hasSingleAffectedCount(mutation.changes)
+  );
+}
+
+function assertRowCarriesDecision(row, record) {
+  const recordedDigest = row?.decision_digest;
+  if (typeof recordedDigest !== LOCAL_STR_STRING || recordedDigest.length === 0) {
+    throw typedPersistenceError(
+      QUERY_ERROR_CODE.TRANSACTION_STATE_PERSIST_FAILED,
+      QUERY_ERROR_MSG.TRANSACTION_STATE_PERSIST_FAILED,
+    );
+  }
+  if (recordedDigest !== record.decisionDigest) {
+    throw typedPersistenceError(
+      QUERY_ERROR_CODE.TRANSACTION_DECISION_RECORDED,
+      QUERY_ERROR_MSG.TRANSACTION_DECISION_RECORDED,
+    );
+  }
+}
+
+function failUnreadableDecisionRow(cause) {
+  throw typedPersistenceError(
+    QUERY_ERROR_CODE.TRANSACTION_STATE_PERSIST_FAILED,
+    QUERY_ERROR_MSG.TRANSACTION_STATE_PERSIST_FAILED,
+    cause,
   );
 }
 
@@ -411,7 +438,12 @@ const sqlQueryEngineTransactionPersistenceMethods = {
    * `COMMIT`, `ROLLING_BACK` for `ROLLBACK`) atomically:
    * the UPDATE is guarded on `decision IS NULL`; a guarded write that changes
    * no row found a decision already recorded (typed
-   * TRANSACTION_DECISION_RECORDED).
+   * TRANSACTION_DECISION_RECORDED). A write not certified to have changed
+   * exactly one row is established by the row read back: this writer's own
+   * decision digest is recorded, another digest is TRANSACTION_DECISION_RECORDED,
+   * and a row that cannot be read (the read's own error is kept as `cause`)
+   * or holds no decision fails typed (TRANSACTION_STATE_PERSIST_FAILED),
+   * never assumed recorded.
    * @param {Object} record - {transactionId, decision, decisionText,
    *   decisionDigest}.
    * @return {Promise<void>}
@@ -453,6 +485,13 @@ const sqlQueryEngineTransactionPersistenceMethods = {
       throw typedPersistenceError(
         QUERY_ERROR_CODE.TRANSACTION_DECISION_RECORDED,
         QUERY_ERROR_MSG.TRANSACTION_DECISION_RECORDED,
+      );
+    }
+    if (!isCertifiedSingleRowUpdate(result)) {
+      assertRowCarriesDecision(
+        await this.readDistributedTransactionRow(record.transactionId)
+          .catch(failUnreadableDecisionRow),
+        record,
       );
     }
   },
