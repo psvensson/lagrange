@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 365,
-    "cdc-metadata": 91,
+    "cdc-metadata": 93,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -18,17 +18,17 @@
     "runtime-primitives": 25,
     "services-runtime": 173,
     "solver-tooling": 8,
-    "storage-partition": 283,
+    "storage-partition": 284,
     "storage-raft": 172,
     "test-infrastructure": 188,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2972,
-  "digest": "fnv1a32-6dbb33af",
+  "censusSize": 2975,
+  "digest": "fnv1a32-bd77cbbe",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-a6e26496",
+  "observationDigest": "fnv1a32-3b5b7e83",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1350,6 +1350,8 @@
     "test/migration/migration-physical-step-after-supersession.test.js": "cdc-metadata",
     "test/migration/migration-pipeline.test.js": "cdc-metadata",
     "test/migration/migration-recovery-trigger.test.js": "cdc-metadata",
+    "test/migration/migration-refused-step-settlement-three-replica.test.js": "cdc-metadata",
+    "test/migration/migration-refused-step-settlement.test.js": "cdc-metadata",
     "test/migration/migration-retry-wait-bound-spent.test.js": "cdc-metadata",
     "test/migration/migration-stage-transition-cas.test.js": "cdc-metadata",
     "test/migration/migration-two-advancers-one-migration.test.js": "cdc-metadata",
@@ -1517,6 +1519,7 @@
     "test/partition/message-handler-registry-routing.property.test.js": "storage-partition",
     "test/partition/message-handler-registry.test.js": "storage-partition",
     "test/partition/migration-alter-entry-settlement.test.js": "storage-partition",
+    "test/partition/migration-alter-step-key-settlement.test.js": "storage-partition",
     "test/partition/mirror-effect-retention-lifecycle.test.js": "storage-partition",
     "test/partition/participant-decision-canonical-record.test.js": "storage-partition",
     "test/partition/participant-envelope-admission.test.js": "storage-partition",
@@ -15145,6 +15148,25 @@
         "src/control-plane/projection-readiness-constants.js"
       ]
     },
+    "test/migration/migration-refused-step-settlement-three-replica.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/migration/migration-retry-wait-bound-spent.test.js": {
       "files": [
         "src/logging/wait-bound-spent.js"
@@ -16745,6 +16767,26 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/partition/partition-committed-statement-outcome-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/partition/migration-alter-step-key-settlement.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",

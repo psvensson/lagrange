@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2945,
+    "ordinary": 2948,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2972,
-  "digest": "fnv1a32-e902a9ab",
+  "censusSize": 2975,
+  "digest": "fnv1a32-3a3ff476",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1330,6 +1330,8 @@
     "test/migration/migration-physical-step-after-supersession.test.js": "ordinary",
     "test/migration/migration-pipeline.test.js": "ordinary",
     "test/migration/migration-recovery-trigger.test.js": "ordinary",
+    "test/migration/migration-refused-step-settlement-three-replica.test.js": "ordinary",
+    "test/migration/migration-refused-step-settlement.test.js": "ordinary",
     "test/migration/migration-retry-wait-bound-spent.test.js": "ordinary",
     "test/migration/migration-stage-transition-cas.test.js": "ordinary",
     "test/migration/migration-two-advancers-one-migration.test.js": "ordinary",
@@ -1497,6 +1499,7 @@
     "test/partition/message-handler-registry-routing.property.test.js": "ordinary",
     "test/partition/message-handler-registry.test.js": "ordinary",
     "test/partition/migration-alter-entry-settlement.test.js": "ordinary",
+    "test/partition/migration-alter-step-key-settlement.test.js": "ordinary",
     "test/partition/mirror-effect-retention-lifecycle.test.js": "ordinary",
     "test/partition/participant-decision-canonical-record.test.js": "ordinary",
     "test/partition/participant-envelope-admission.test.js": "ordinary",

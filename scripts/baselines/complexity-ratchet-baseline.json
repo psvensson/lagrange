@@ -552,7 +552,6 @@
   "src/message-group/message-retry-handler.js::Async method 'executeWithRetry'#1": 22,
   "src/message-group/message-retry-handler.js::Constructor#1": 16,
   "src/migration/migration-coordinator-lifecycle-methods.js::Async method 'execute'#1": 15,
-  "src/migration/migration-coordinator-stage-methods.js::Async method 'executeDualWriteStage'#1": 13,
   "src/migration/migration-coordinator-stage-methods.js::Async method 'runPartitionOperationWithRetry'#1": 15,
   "src/migration/migration-pipeline.js::Method 'buildAlterSpec'#1": 26,
   "src/migration/migration-recovery-trigger.js::Function 'wireMigrationRecoveryOnLeaderElection'#1": 17,

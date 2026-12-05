@@ -58,6 +58,8 @@ import {createControlPlaneRuntimeBundle} from
   '../../src/control-plane/control-plane-runtime-bundle.js';
 import {MigrationCoordinator} from '../../src/migration/migration-coordinator.js';
 import {MigrationPipeline} from '../../src/migration/migration-pipeline.js';
+import {QueryExecutor} from '../../src/query/query-executor.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
 import {PartitionSplitMergeManager} from '../../src/partition/partition-split-merge-manager.js';
 import {buildWorkflow} from '../partition/managed-split-workflow-test-helpers.js';
 import {
@@ -1137,6 +1139,72 @@ test('W-LANE-DEFERRED-RELEASE: recovery releases a terminal migration\'s ' +
   await node.coordinator.recoverMigrations();
   t.equal(store.tablesRow().partition_transition_state, null,
     'recovery released the leftover occupancy');
+  await startSplit(splitOnRecordStore(store, openView(store), 'B'));
+  t.ok(splitHolds(store), 'a split then registers');
+  t.end();
+});
+
+// Receipt w-lane-applied-claim-no-count-unknown (Quest
+// migration-refused-step-settlement, constraint lane-witness): the claim
+// INSERT is executed by the production QueryExecutor.prototype.executeInsert
+// (its routing substituted), whose partition answer is applied and carries no
+// `changes`. The engine projects no count, so the claim is not certified: the
+// typed unknown, never the final conflict nor a free lane.
+test('W-LANE-APPLIED-CLAIM-NO-COUNT-UNKNOWN: a claim answered applied with no ' +
+  'count is the typed unknown, never ACTIVE_CONFLICT or LANE_FREE', async (t) => {
+  const store = openRecordStore({partitions: [{partition_id: SPLIT_SOURCE}]});
+  const control = {countless: false};
+  const claims = [];
+  const executor = Object.assign(Object.create(QueryExecutor.prototype), {
+    logger: SILENT_LOGGER,
+    executeOnPartition: async (partitionId, sql, params) => {
+      claims.push({partitionId, sql, params});
+      return {success: true, rows: []};
+    },
+  });
+  const node = migrationOnRecordStore(store, {before: (sql, params) =>
+    (control.countless && MIGRATION_INSERT.test(sql) ?
+      executor.executeInsert(new SQLParser(sql).parse(), MIGRATIONS_PARTITION, params) :
+      null)});
+  const m = await outcomeOf(admit(node, 'ALTER TABLE users ADD COLUMN x TEXT'));
+  t.ok(admitted(m), `schedule: M holds the lane: ${JSON.stringify(describe(m))}`);
+  control.countless = true;
+  const r = await outcomeOf(admit(node, 'ALTER TABLE users ADD COLUMN y TEXT'));
+  control.countless = false;
+  t.comment(`MEASURED R: ${JSON.stringify(describe(r))}; claims through executeInsert ` +
+    `${claims.length}`);
+  t.ok(claims.length > 0, 'schedule: R\'s claim went through executeInsert');
+  t.equal(r.thrown?.code, MIGRATION_ERROR_CODE.ADMISSION_OUTCOME_UNKNOWN,
+    'R is the typed unknown');
+  t.notOk(r.thrown?.code === MIGRATION_ERROR_CODE.ACTIVE_CONFLICT, 'not the final conflict');
+  t.notOk(admitted(r), 'not admitted on a lane read as free');
+  t.same(node.rows().filter((row) => row.lane !== null).map((row) => row.migration_id),
+    [m.answer?.migrationId], 'M alone holds the lane');
+  t.end();
+});
+
+// Receipt w-settle-topology-unblocked (Quest migration-refused-step-settlement):
+// the one partition's apply refused the migration's ALTER (its answer is the
+// committed refusal under the step key, in the shape measured on a real
+// 3-replica partition); the settlement releases the lane and the record, and
+// a split of the table then registers.
+test('W-SETTLE-TOPOLOGY-UNBLOCKED: after a refused migration settles FAILED a ' +
+  'split of its table registers', async (t) => {
+  const store = openRecordStore({partitions: [{partition_id: SPLIT_SOURCE}]});
+  const node = migrationOnRecordStore(store);
+  node.coordinator.sqlCore.queryExecutor.executeOnPartition = async (_partitionId, _sql,
+    _params, _forRead, _leader, _group, options = {}) => ({success: false,
+    error: 'Cannot add a NOT NULL column with default value NULL', failureCode: 'SQLITE_ERROR',
+    committed: true, outcome: 'statement_failed', entryId: options.entryId, logIndex: 41});
+  const admission = await outcomeOf(admit(node, 'ALTER TABLE users ADD COLUMN z TEXT NOT NULL'));
+  t.ok(admitted(admission), `schedule: admitted: ${JSON.stringify(describe(admission))}`);
+  const settled = await outcomeOf(node.coordinator.advanceMigration(
+    admission.answer?.migrationId));
+  t.comment(`MEASURED advance: ${JSON.stringify(describe(settled))}; rows ` +
+    `${JSON.stringify(node.rows())}; record ${JSON.stringify(recordOf(store))}`);
+  t.equal(settled.answer?.status, MIGRATION_STATUS.FAILED, 'the migration settled FAILED');
+  t.same(node.rows().map((row) => row.lane), [null], 'the lane is released');
+  t.equal(store.tablesRow().partition_transition_state, null, 'the record is released');
   await startSplit(splitOnRecordStore(store, openView(store), 'B'));
   t.ok(splitHolds(store), 'a split then registers');
   t.end();

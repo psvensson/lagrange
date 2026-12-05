@@ -63,6 +63,9 @@ const MIGRATION_STAGE_REASON = Object.freeze({
   // compare-and-set with its error.
   ATTEMPT: 'stage_attempt',
   FAILURE: 'migration_failed',
+  // Settlement: FAILED from DUAL_WRITE, decided only by the dual-write stage
+  // when every partition of the committed set refused the ALTER at apply.
+  STEP_REFUSED_SETTLED: 'migration_step_refused_settled',
 });
 
 const MIGRATION_SQL = Object.freeze({
@@ -416,7 +419,7 @@ class MigrationCoordinator {
     return randomUUID();
   }
 
-  isMonotonicStepAllowed(previousStatus, nextStatus) {
+  isMonotonicStepAllowed(previousStatus, nextStatus, reason = null) {
     const normalizedPrevious = String(previousStatus || '');
     const normalizedNext = String(nextStatus || '');
 
@@ -424,12 +427,17 @@ class MigrationCoordinator {
       return true;
     }
 
-    // FAILED only from PENDING: every partition ALTER is issued after its
-    // issuer's PENDING -> DUAL_WRITE applied, so a FAILED decided from PENDING
-    // that applies leaves no partition changed. From DUAL_WRITE on, the only
-    // terminal state is COMPLETED and the migration is recovered forward.
+    // FAILED from PENDING: every partition ALTER is issued after its issuer's
+    // PENDING -> DUAL_WRITE applied, so a FAILED decided from PENDING that
+    // applies leaves no partition changed. FAILED from DUAL_WRITE only for the
+    // settlement reason (owner direction 2026-12-05 set 6, instruction 4):
+    // every partition of the committed set refused the ALTER at apply, so no
+    // partition changed either. Any other failure from DUAL_WRITE on is an
+    // attempt record and the migration is recovered forward.
     if (normalizedNext === MIGRATION_STATUS.FAILED) {
-      return normalizedPrevious === MIGRATION_STATUS.PENDING;
+      return normalizedPrevious === MIGRATION_STATUS.PENDING ||
+        (normalizedPrevious === MIGRATION_STATUS.DUAL_WRITE &&
+          reason === MIGRATION_STAGE_REASON.STEP_REFUSED_SETTLED);
     }
 
     const previousIndex = mapStageIndex(normalizedPrevious);
@@ -549,7 +557,7 @@ class MigrationCoordinator {
       throw new Error(`${MIGRATION_ERROR_MSG.MIGRATION_NOT_FOUND}: ${migrationId}`);
     }
 
-    if (!this.isMonotonicStepAllowed(previousStage, nextStage)) {
+    if (!this.isMonotonicStepAllowed(previousStage, nextStage, reason)) {
       throw new Error(
         `${MIGRATION_ERROR_MSG.INVALID_STAGE_TRANSITION_PREFIX}` +
         `${previousStage} -> ${nextStage}`,

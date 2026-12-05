@@ -61,6 +61,7 @@ import {
   answerSettledRemoteWrite,
 } from './partition-committed-statement-outcome.js';
 import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from './partition-service-constants.js';
+import {isMigrationAlterStepOf} from './partition-committed-statement-outcome-constants.js';
 import {checkPartitionWriteLockingReadConflict} from
   './partition-locking-read-write-check.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
@@ -738,6 +739,8 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
     // entry key is settled is answered from its outcome row before admission,
     // which prepares the statement against a schema the first delivery changed.
     if (this.isSettledRedelivery(operation)) return this.proposeWrite(operation);
+    // A migration's own step under its exact key: the apply's admission records its refusal.
+    if (isMigrationAlterStepOf(operation, this.partitionId)) return this.proposeWrite(operation);
     const admission = admitPartitionStatement(
       this, sql, params, PARTITION_STATEMENT_PATH.MIGRATION);
     if (!admission.admitted) return partitionStatementRefusalAnswer(this, sql, admission);

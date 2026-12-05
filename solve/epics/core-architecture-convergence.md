@@ -16,6 +16,7 @@ quests:
   - migration-advance-cas-and-exactly-once-steps
   - migration-physical-step-after-supersession
   - migration-admission-lane
+  - migration-refused-step-settlement
 authorizes:
   - architecture
   - docs

@@ -1,0 +1,101 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-refused-step-settlement",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A schema migration whose partition ALTER every partition of its committed partition set refused at apply is settled FAILED from DUAL_WRITE and releases its lane in the same guarded UPDATE; anything less keeps recovery custody (owner direction 2026-12-05 set 6, instruction 4). Today the migration ALTER ingress refuses an ALTER that SQLite rejects at prepare before proposing it: PartitionService.executeMigrationAlterQuery (partition-service-remote-query-methods.js:725) runs admitPartitionStatement(PATH.MIGRATION) at :741-743 after the settled-redelivery check at :740. Measured on a real 3-replica partition at 7c676a258: a duplicate ADD, a case-variant ADD (ID over id), a DROP of a missing column and a DROP of the PK column record nothing under the step key. The migration stays dual_write and holds the lane, which also blocks splits and merges of the table, for ever (F1). The same four ALTERs, proposed, commit statement_failed with a logIndex on r1-r3. That admission call is not shared with ordinary statements. It is reached only through executeRemoteMigrationAlter (:305), on the branch payload.migrationOperation === ALTER_TABLE (:320-322); every other remote statement goes to service.executeQuery (:324 onward) with its own admission. The only src producer of that branch is the migration step (migration-coordinator-stage-methods.js:385-392), which always carries the step key. The prepare admission is therefore removed only for a delivery whose entryId is exactly the migration step key schema-migration:<payload migrationId>:<this partitionId>:alter, built by the one step-key builder. Its only judge is then the apply's PATH.MIGRATION admission (partition-statement-admission.js:694-700), whose refusal is recorded under the key as a deterministic statement failure. Every other statement, including a migration ALTER without that key, keeps its prepare admission exactly as today. The step keeps the authoritative answer instead of throwing it (migration-coordinator-stage-methods.js:396-398) and never retries it, because the key is burnt. executeDualWriteStage is the one decider, reached by advance and by recovery alike. Its pure predicate holds only for a non-empty set in which every partition row is still pending and, in this advance, answered success:false, committed:true, outcome:'statement_failed' with a safe-integer logIndex, under its own step key. It then decides FAILED through transitionMigrationStage. That is the existing UPDATE_MIGRATION_BY_ID compare-and-set on status 'dual_write'; its active_lane_key is laneValueFor(FAILED, table_id) = NULL, so the lane is released in that statement, and the record occupancy is released after it. isMonotonicStepAllowed admits FAILED from DUAL_WRITE only for the new settlement reason, so the attempt path (recordAdvanceFailure) never reaches it. After settlement, schema_migrations shows status and current_stage 'failed', completed_at, active_lane_key NULL and the typed MIGRATION_STEP_REFUSED cause naming each partition, log index and failure; the next ALTER of the table is admitted.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-refused-step-settlement/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-settle-prepare-rejections-recorded",
+        "w-settle-all-refused-releases",
+        "w-settle-mixed-keeps-custody",
+        "w-settle-unknown-keeps-custody",
+        "w-settle-prepare-refusal-alone-keeps-custody",
+        "w-settle-lost-answer-after-record",
+        "w-settle-redelivery-applies-nothing",
+        "w-settle-crash-between-collection-and-decision",
+        "w-settle-second-admission-proceeds",
+        "w-settle-topology-unblocked",
+        "w-settle-three-real-replicas",
+        "w-settle-concurrent-advancers-decide-once",
+        "w-settle-attempt-path-never-fails-dual-write",
+        "w-lane-applied-claim-no-count-unknown",
+        "control-non-migration-prepare-rejection-refused-at-ingress",
+        "control-unkeyed-migration-alter-refused-at-prepare",
+        "docs-k2-corrected",
+        "mutant-settle-on-uncommitted-refusal-red",
+        "mutant-settle-without-logindex-red",
+        "mutant-settle-on-subset-red",
+        "mutant-empty-set-settles-red",
+        "mutant-mixed-settles-red",
+        "mutant-release-separate-statement-red",
+        "mutant-failed-via-attempt-path-red",
+        "mutant-ingress-prepare-kept-for-step-key-red",
+        "mutant-ingress-admission-dropped-for-all-red",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set6",
+      "statement": "Owner direction of 2026-12-05, set 6, instruction 4: 'Approve the migration settlement rule: when authoritative evidence establishes that all physical effects were refused or never occurred, and outstanding requests cannot subsequently create effects, permit terminal failure and release the migration lane. Where physical effects exist or remain uncertain, retain recovery custody. Do not build a competing SQL validation engine to predict every possible execution failure.'"
+    },
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from red-first witnesses on 7c676a258 (the approved lane). w-settle-prepare-rejections-recorded: the four prepare-time ALTERs record nothing under the step key today; they must record a committed statement_failed. w-settle-all-refused-releases: a migration whose ALTER every partition refused stays dual_write and holds its lane today; it must be decided FAILED with the lane released. The scratch probe measurement of 2026-12-05 is reports/a12-migration-settlement-design.md, Findings 1-2."
+    },
+    {
+      "id": "no-sql-validation-engine",
+      "statement": "No prediction of execution failure: no new check of ALTER text, column existence or constraints decides settlement. The partition apply's committed outcome under the step key is the only judge; the spec check of the lane stays column-existence only."
+    },
+    {
+      "id": "one-decision-path",
+      "statement": "executeDualWriteStage is the only place that decides FAILED from DUAL_WRITE, through one pure predicate over the answers collected in one advance, which are never persisted. Recovery reaches it only via advanceMigration and re-collects under the same keys. markAdvanceFailed and recordAdvanceFailure never write FAILED from DUAL_WRITE."
+    },
+    {
+      "id": "one-release-function",
+      "statement": "The lane is released only by laneValueFor in the one transition UPDATE (UPDATE_MIGRATION_BY_ID), in the same statement as FAILED; the record occupancy is released after it by releaseMigrationRecord. No second release path exists."
+    },
+    {
+      "id": "ingress-confinement",
+      "statement": "Only a migration ALTER delivery whose entryId is exactly its migration step key skips the prepare admission at partition-service-remote-query-methods.js:741-743. The key is built by the one step-key builder, shared by the coordinator and the partition, with no second copy of its format. Every other statement, including an unkeyed migration ALTER, keeps its prepare admission and its refusal unchanged (receipts control-non-migration-prepare-rejection-refused-at-ingress and control-unkeyed-migration-alter-refused-at-prepare, green before and after). The settled-redelivery check before admission and the system-table schema refusal stay."
+    },
+    {
+      "id": "custody",
+      "statement": "Custody is kept, with the lane held, for: any partition row dual_write or any APPLIED answer (a mixed set, exposed with a stable log code); any answer without committed:true, outcome:'statement_failed' and a safe-integer logIndex under its own key (prepare, admission or system-table refusal, NOT_LEADER, routing, deferral, timeout, capacity, RESERVED, OUTCOME_UNKNOWN, STATEMENT_ENVIRONMENT_FAILED); a partition without an answer in the deciding advance; and an empty partition set. Any recorded failure under the key settles, whatever its failureCode."
+    },
+    {
+      "id": "default-registry",
+      "statement": "registerMigrationDefaultFromAlterSql and migrationColumnDefaultsByTable are deleted in this candidate only if a census confirms no reader in src, test helpers, scripts or docs; the hits are listed in the attempt record. The census of 2026-12-05 at 7c676a258 found test readers (test/partition/partition-statement-admission.test.js:738, test/migration/migration-partition-alter-routing.test.js:82), so the registry stays. A keyed delivery never registers at the ingress; the apply-time registration (partition-service-entry-apply-base.js:319) is unchanged."
+    },
+    {
+      "id": "outcome-retention",
+      "statement": "Settlement relies on _partition_statement_outcomes rows never being retired and travelling in snapshot images (true at 7c676a258: no DELETE in src). Any future compaction of that table must not drop a schema-migration step key of a non-terminal migration. This is a constraint only: no compaction code is written here."
+    },
+    {
+      "id": "supersedes-sealed-properties",
+      "statement": "Authorized by owner direction 2026-12-05 set 6, instruction 4. Each superseded test carries a supersedes-sealed-properties header paragraph naming the old property, the new anchor and that instruction. (1) 'FAILED is a transition only from PENDING' (test/migration/migration-forward-only-after-dual-write.test.js:127) and the same property in the statement of Quest migration-physical-step-after-supersession ('a migration that has entered DUAL_WRITE is never FAILED') and in the supersession constraint of Quest migration-admission-lane ('FAILED remains only from PENDING'). New anchor: FAILED from DUAL_WRITE only on the settlement predicate; any other failure after DUAL_WRITE stays a recorded attempt. (2) test/partition/migration-alter-entry-settlement.test.js 'a fresh entry id for the same ALTER is still admitted against the local schema and refused, with no outcome recorded'. (3) That file's control test, last assertion: an executeMigrationAlterQuery without an entry id is refused at admission. (2) and (3) change only if the ingress confinement reaches them. Their ids ('...:other' and none) are not the exact step key, so both are expected to stay green, unsuperseded; that expectation is INFERRED. No other sealed property may change; if another turns red, the work stops."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "No flag, alias, fallback or compatibility path. The thrown-error branch for an exact committed refusal in the step is replaced, not kept beside the new answer."
+    },
+    {
+      "id": "docs-k2",
+      "statement": "In the same candidate, architecture/control-plane.md corrects its F1 overclaims. ':283-284' says a migration that entered dual_write is recovered forward to completed; it becomes: recovered forward to completed, or settled failed when every partition's apply recorded the step refused, otherwise held and exposed. ':293-294' says failed is a terminal escape only from pending; dual_write on settlement evidence is added. The partition-record refusal is stated as holding only while the DUAL_WRITE stage runs."
+    },
+    {
+      "id": "lane-witness",
+      "statement": "In the same candidate, the sealed lane file (test/migration/migration-admission-lane.test.js) gains w-lane-applied-claim-no-count-unknown. The claim INSERT is executed through the production QueryExecutor.prototype.executeInsert, with an applied answer that carries no changes, and the result is the typed UNKNOWN (never ACTIVE_CONFLICT or LANE_FREE). Mutants H2 (the executeInsert projection defaults to 0) and H8 (readAffectedRowCount reads an absent count as 0) are red. No existing lane assertion changes."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "src/partition/partition-service-remote-query-methods.js (ingress confinement); the one step-key builder's module; src/migration/{migration-coordinator,migration-coordinator-stage-methods,migration-coordinator-lifecycle-methods,migration-constants}.js; architecture/control-plane.md; the migration and partition migration-ALTER tests and harness doubles. Out of scope: DROP TABLE, pgwire SQLSTATE mapping of the new code, outcome-table compaction, the release-read liveness gap, F1 widening beyond settlement, and a refusal inside executeManagedSplit. Claim ceiling: a mixed set is held and exposed, not resolved; a snapshot install carrying outcome rows is measured only if a receipt exercises it."
+    }
+  ],
+  "sealedAt": "7c676a25859bf9b20813b8eb32b43c920a4d9cd1"
+}

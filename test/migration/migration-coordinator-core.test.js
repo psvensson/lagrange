@@ -132,6 +132,15 @@ test('Property 3: Partition migration record enumeration', async (t) => {
 // this test pinned FAILED as a transition from every non-terminal status
 // (through the harness's expected rule) and the cancel transitions. FAILED is
 // now allowed only from PENDING, and there is no cancellation.
+// supersedes-sealed-properties (owner direction 2026-12-05 set 6, instruction
+// 4; Quest migration-refused-step-settlement): Old property: 'FAILED is now
+// allowed only from PENDING'. New anchor: FAILED from DUAL_WRITE only on the
+// settlement predicate (every partition of the committed set answered the
+// committed refusal under its step key, in one advance; reason
+// migration_step_refused_settled); any other failure after DUAL_WRITE stays a
+// recorded attempt. Property 18 checks the transition rule without a reason,
+// which is unchanged; the reason-gated transition is
+// test/migration/migration-refused-step-settlement.test.js.
 test('Property 18: Monotonic stage transitions', async (t) => {
   const harness = createCoordinatorHarness();
   await fc.assert(

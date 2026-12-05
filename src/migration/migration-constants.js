@@ -117,6 +117,11 @@ const MIGRATION_ERROR_CODE = Object.freeze({
   // A split or merge holds the table's transition record: the migration is
   // FAILED from PENDING; retryable.
   TOPOLOGY_IN_FLIGHT: 'MIGRATION_TOPOLOGY_IN_FLIGHT',
+  // The migration's ALTER was refused at apply: a committed statement_failed
+  // under its step key. On every partition of the committed set, collected in
+  // one advance, it is the cause of FAILED from DUAL_WRITE (settlement); on
+  // only some, an exposed attempt and the migration is held.
+  STEP_REFUSED: 'MIGRATION_STEP_REFUSED',
 });
 
 // How one admission's claim of its table's lane was decided.
@@ -177,15 +182,6 @@ const MIGRATION_PARTITION_OPERATION = Object.freeze({
   ALTER_TABLE: 'alter_table',
 });
 
-// The identity of one migration step on one partition: the entry id every
-// delivery of that step proposes under, so a repeat settles to the first
-// committed outcome on the partition's committed-statement outcome owner.
-const MIGRATION_STEP_ENTRY_ID_PREFIX = 'schema-migration';
-
-const MIGRATION_STEP_OPERATION = Object.freeze({
-  ALTER: 'alter',
-});
-
 export {
   MIGRATION_STATUS,
   MIGRATION_TYPE,
@@ -202,6 +198,4 @@ export {
   MIGRATION_CATALOG_STAMP_KEY,
   MIGRATION_COLUMN,
   MIGRATION_PARTITION_OPERATION,
-  MIGRATION_STEP_ENTRY_ID_PREFIX,
-  MIGRATION_STEP_OPERATION,
 };

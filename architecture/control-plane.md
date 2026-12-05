@@ -281,7 +281,10 @@ Schema migration execution is explicitly single-owner:
    `schema_migrations` and `schema_migration_partitions`.
    It creates rows, advances stages, and persists each partition step and
    attempt record. There is no cancellation or rollback: a migration that has
-   entered `dual_write` is recovered forward to `completed`.
+   entered `dual_write` is recovered forward to `completed`, or settled
+   `failed` when every partition of its committed partition set recorded its
+   ALTER step refused at apply (a committed `statement_failed` under the step
+   key, collected in one advance); otherwise it is held and exposed.
 2. `PartitionService` owns local partition-side ALTER execution only.
    It applies migration ALTER SQL through the partition Raft log and
    does not mutate migration lifecycle rows directly.
@@ -291,8 +294,12 @@ Schema migration execution is explicitly single-owner:
 4. Stage progression is monotonic through
    `pending -> dual_write -> dual_write_complete -> backfill ->
    backfill_complete -> cutover_pending -> completed`; `failed` is a terminal
-   escape only from `pending`. A persisted row whose status this version does
-   not produce is refused (`MIGRATION_ROW_STATUS_UNSUPPORTED`), never advanced.
+   escape from `pending`, and from `dual_write` only on that settlement
+   evidence (reason `migration_step_refused_settled`, cause
+   `MIGRATION_STEP_REFUSED`). A persisted migration row whose status this
+   version does not produce is refused (`MIGRATION_ROW_STATUS_UNSUPPORTED`),
+   never advanced; a partition row's is refused only while the `dual_write`
+   stage runs.
 5. Cutover is one autocommit compare-and-set of `tables.schema_definition` on
    the migration's source bytes. The target bytes carry the migration's stamp
    (`schemaMigrationId`), and `completed` records an observed decision: an

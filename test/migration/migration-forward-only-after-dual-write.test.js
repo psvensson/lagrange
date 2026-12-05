@@ -124,6 +124,15 @@ async (t) => {
   t.end();
 });
 
+// supersedes-sealed-properties (owner direction 2026-12-05 set 6, instruction
+// 4; Quest migration-refused-step-settlement): Old property: 'FAILED is a
+// transition only from PENDING'. New anchor: FAILED from DUAL_WRITE only on the
+// settlement predicate (every partition of the committed set answered the
+// committed refusal under its step key, in one advance; reason
+// migration_step_refused_settled); any other failure after DUAL_WRITE stays a
+// recorded attempt. This test keeps the old property for every transition
+// without that reason; the new anchor is
+// test/migration/migration-refused-step-settlement.test.js.
 test('FAILED is a transition only from PENDING', async (t) => {
   const {coordinator} = createCoordinatorHarness();
   const failable = Object.values(MIGRATION_STATUS).filter((status) =>

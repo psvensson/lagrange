@@ -15,11 +15,10 @@ import {storedRecordOf, storedTransitionOf} from
   '../partition/managed-workflow-record-bytes.js';
 import {RecordProjectedWorkflowCoordinator} from
   '../partition/managed-workflow-record-coordinator.js';
-import {
-  MIGRATION_LOG_CODE,
-  MIGRATION_STEP_ENTRY_ID_PREFIX,
-  MIGRATION_STEP_OPERATION,
-} from './migration-constants.js';
+import {migrationAlterStepEntryId} from
+  '../partition/partition-committed-statement-outcome-constants.js';
+import {PARTITION_COMMITTED_COMMAND_OUTCOME} from '../partition/partition-service-constants.js';
+import {MIGRATION_LOG_CODE} from './migration-constants.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const MIGRATION_CUTOVER_RETRY_WAIT = Object.freeze({
@@ -38,12 +37,17 @@ const MIGRATION_PARTITION_RETRY_WAIT = Object.freeze({
   awaited: 'partition migration operation succeeded',
 });
 
-// The one entry id every delivery of a migration step on a partition proposes
-// under: a repeat of the step (another advancer, a retry, a recovery after a
-// crash) settles to the first committed outcome instead of executing again.
-function buildMigrationStepEntryId(migrationId, partitionId, operation) {
-  return `${MIGRATION_STEP_ENTRY_ID_PREFIX}:${migrationId}:${partitionId}:${operation}`;
+// A step's answer that is its partition's committed refusal of the ALTER under
+// the step's own key: recorded statement_failed at a log index. Any recorded
+// failure counts: the key is burnt, so the step can never apply under it.
+function isStepRefusedAtApply(answer, entryId) {
+  return answer?.success === false && answer.committed === true &&
+    answer.outcome === PARTITION_COMMITTED_COMMAND_OUTCOME.STATEMENT_FAILED &&
+    Number.isSafeInteger(answer.logIndex) && answer.entryId === entryId;
 }
+
+const STEP_REFUSED_CAUSE = Object.freeze({CODE_SEPARATOR: ': ', PART_SEPARATOR: '; ',
+  AT: '@', SPACE: ' '});
 
 // The migration's own record-store owner of its occupancies of the tables'
 // transition records (managed-workflow-record-store.js, record kinds): it
@@ -180,6 +184,30 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
       throw unsupportedRowStatusError(
         migrationId, String(unsupported.partition_id), String(unsupported.status));
     }
+  }
+
+  // The settlement predicate (owner direction 2026-12-05 set 6, instruction
+  // 4): a non-empty committed partition set every row of which is still
+  // pending and was answered, in this advance, the committed refusal under its
+  // own step key. Anything else keeps recovery custody.
+  function refusedOnEveryPartition(migrationId, partitionRows, answers) {
+    return partitionRows.length > LOCAL_NUM_ZERO && partitionRows.every((row) =>
+      String(row.status) === MIGRATION_STATUS.PENDING &&
+      isStepRefusedAtApply(answers.get(String(row.partition_id)),
+        migrationAlterStepEntryId(migrationId, String(row.partition_id))));
+  }
+
+  // The typed cause: each refusal collected, at its partition and log index.
+  function stepRefusedCause(migrationId, answers) {
+    const parts = [];
+    for (const [partitionId, answer] of answers) {
+      if (isStepRefusedAtApply(answer, migrationAlterStepEntryId(migrationId, partitionId))) {
+        parts.push([`${partitionId}${STEP_REFUSED_CAUSE.AT}${answer.logIndex}`,
+          answer.failureCode, answer.error].filter(Boolean).join(STEP_REFUSED_CAUSE.SPACE));
+      }
+    }
+    return parts.length === LOCAL_NUM_ZERO ? null : MIGRATION_ERROR_CODE.STEP_REFUSED +
+      STEP_REFUSED_CAUSE.CODE_SEPARATOR + parts.join(STEP_REFUSED_CAUSE.PART_SEPARATOR);
   }
 
   function bindRefusal(code, message, migrationId) {
@@ -361,48 +389,22 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
 
       const partitionRows = await this.getPartitionMigrationRows(migrationId);
       refuseUnsupportedPartitionRecord(migrationId, partitionRows);
-      for (const partitionRow of partitionRows) {
-        const partitionId = String(partitionRow.partition_id || '');
-        if (!partitionId) {
-          continue;
-        }
-
-        // schema_migration_partitions.status is NOT NULL.
-        const partitionStatus = String(partitionRow.status);
-        const partitionStageIndex = mapStageIndex(partitionStatus);
-        const dualWriteStageIndex = mapStageIndex(MIGRATION_STATUS.DUAL_WRITE);
-        if (partitionStageIndex >= dualWriteStageIndex) {
-          continue;
-        }
-
-        await this.runPartitionOperationWithRetry({
-          partitionRow,
-          timeoutBudget,
-          operation: async (_childTimeoutBudget) => {
-            const result = await this.executePartitionSql(
-              partitionId,
-              alterSql,
-              [],
-              {
-                forRead: false,
-                executionOptions: {
-                  migrationOperation: MIGRATION_PARTITION_OPERATION.ALTER_TABLE,
-                  migrationId,
-                  entryId: buildMigrationStepEntryId(
-                    migrationId, partitionId, MIGRATION_STEP_OPERATION.ALTER),
-                },
-              },
-            );
-            if (result?.success !== true) {
-              throw new Error(result?.error || LOCAL_STR_1S5V1);
-            }
-            await this.recordPartitionMigrationStep(partitionRow, MIGRATION_STATUS.DUAL_WRITE, {
-              errorMessage: null,
-              retryCount: normalizeInteger(partitionRow.retry_count, LOCAL_NUM_ZERO),
-            });
-            return result;
-          },
-        });
+      const answers = await this.deliverDualWriteSteps(migrationId, alterSql, partitionRows,
+        timeoutBudget);
+      if (refusedOnEveryPartition(migrationId, partitionRows, answers)) {
+        // Settlement: the lane is released in this transition's UPDATE.
+        await this.transitionMigrationStage(migrationId, MIGRATION_STATUS.FAILED,
+          MIGRATION_STAGE_REASON.STEP_REFUSED_SETTLED,
+          {decidedFromStatus: MIGRATION_STATUS.DUAL_WRITE,
+            errorMessage: stepRefusedCause(migrationId, answers)});
+        return;
+      }
+      const refusedOnSome = stepRefusedCause(migrationId, answers);
+      if (refusedOnSome !== null) {
+        // Refused on only some partitions (or not on every one in this
+        // advance): the migration is held, and this is its exposed attempt.
+        throw Object.assign(new Error(refusedOnSome),
+          {code: MIGRATION_ERROR_CODE.STEP_REFUSED, migrationId});
       }
 
       const refreshedPartitionRows = await this.getPartitionMigrationRows(migrationId);
@@ -416,6 +418,47 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           {decidedFromStatus: MIGRATION_STATUS.DUAL_WRITE},
         );
       }
+    }
+
+    // The ALTER step on every partition row below DUAL_WRITE, under the step's
+    // one key. The answers of this advance, by partition: an applied step is
+    // recorded on its row; a committed refusal under the key is returned and
+    // never retried (the key is burnt: a retry only replays it); any other
+    // failure is retried within the bound and then thrown.
+    async deliverDualWriteSteps(migrationId, alterSql, partitionRows, timeoutBudget) {
+      const answers = new Map();
+      const dualWriteStageIndex = mapStageIndex(MIGRATION_STATUS.DUAL_WRITE);
+      for (const partitionRow of partitionRows) {
+        const partitionId = String(partitionRow.partition_id || '');
+        // schema_migration_partitions.status is NOT NULL.
+        if (!partitionId || mapStageIndex(String(partitionRow.status)) >= dualWriteStageIndex) {
+          continue;
+        }
+        const entryId = migrationAlterStepEntryId(migrationId, partitionId);
+        answers.set(partitionId, await this.runPartitionOperationWithRetry({
+          partitionRow,
+          timeoutBudget,
+          operation: async (_childTimeoutBudget) => {
+            const result = await this.executePartitionSql(partitionId, alterSql, [], {
+              forRead: false,
+              executionOptions: {migrationOperation: MIGRATION_PARTITION_OPERATION.ALTER_TABLE,
+                migrationId, entryId},
+            });
+            if (isStepRefusedAtApply(result, entryId)) {
+              return result;
+            }
+            if (result?.success !== true) {
+              throw new Error(result?.error || LOCAL_STR_1S5V1);
+            }
+            await this.recordPartitionMigrationStep(partitionRow, MIGRATION_STATUS.DUAL_WRITE, {
+              errorMessage: null,
+              retryCount: normalizeInteger(partitionRow.retry_count, LOCAL_NUM_ZERO),
+            });
+            return result;
+          },
+        }));
+      }
+      return answers;
     }
 
     // The backfill stage writes no row. The partition ALTER is the user's own

@@ -309,6 +309,32 @@ const MIRROR_RELEASE_SQL = Object.freeze({
     'ON CONFLICT(singleton) DO UPDATE SET attempt = MAX(attempt, excluded.attempt)',
 });
 
+// The entry id of one schema migration's ALTER step on one partition: every
+// delivery of that step proposes under it (a retry, another advancer, a
+// recovery), so a repeat settles to the step's first committed outcome. The
+// migration coordinator's step and the migration ALTER ingress use this one
+// builder; nothing else spells the format.
+const MIGRATION_STEP_ENTRY_ID = Object.freeze({
+  PREFIX: 'schema-migration',
+  ALTER: 'alter',
+  SEPARATOR: ':',
+});
+
+function migrationAlterStepEntryId(migrationId, partitionId) {
+  return [MIGRATION_STEP_ENTRY_ID.PREFIX, migrationId, partitionId,
+    MIGRATION_STEP_ENTRY_ID.ALTER].join(MIGRATION_STEP_ENTRY_ID.SEPARATOR);
+}
+
+// A migration ALTER delivered under its migration's exact step key on this
+// partition: the only statement the ingress proposes without its prepare
+// admission (the apply's migration admission judges it and records a refusal
+// under the key). Any other key, partition, operation or a missing migration
+// id is an ordinary delivery.
+function isMigrationAlterStepOf(operation, partitionId) {
+  return operation.migrationId !== null &&
+    operation.entryId === migrationAlterStepEntryId(operation.migrationId, partitionId);
+}
+
 export {
   committedCommandDigest,
   committedStatementResult,
@@ -319,6 +345,8 @@ export {
   MIRROR_RETENTION_BARRIER_KIND,
   MIRROR_RETENTION_CUSTODY_ACTION,
   MIRROR_RETENTION_CUSTODY_COMMAND_ERROR,
+  isMigrationAlterStepOf,
+  migrationAlterStepEntryId,
   PARTITION_COMMITTED_STATEMENT_COLUMNS,
   PARTITION_COMMITTED_STATEMENT_ERROR_CODE,
   PARTITION_COMMITTED_STATEMENT_FORMAT,

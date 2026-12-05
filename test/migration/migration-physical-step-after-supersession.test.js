@@ -80,6 +80,15 @@ async function outcomeOf(promise) {
 // decided from DUAL_WRITE. FAILED is no longer reachable after DUAL_WRITE; the
 // test keeps the no-ALTER-after-FAILED check and adds the positive end state:
 // the migration is recovered forward to COMPLETED.
+// supersedes-sealed-properties (owner direction 2026-12-05 set 6, instruction
+// 4; Quest migration-refused-step-settlement): Old property (this Quest's
+// statement): 'a migration that has entered DUAL_WRITE is never FAILED'. New
+// anchor: FAILED from DUAL_WRITE only on the settlement predicate (every
+// partition of the committed set answered the committed refusal under its step
+// key, in one advance; reason migration_step_refused_settled); any other
+// failure after DUAL_WRITE stays a recorded attempt. Here the refusals are
+// uncommitted (p1 unavailable), which is not the predicate, so the end state
+// stays COMPLETED.
 test('W-ALTER: after the migration is durably FAILED no advancer performs an ' +
   'ALTER that was not already committed, and no partition holds a column of a ' +
   'FAILED migration', async (t) => {
