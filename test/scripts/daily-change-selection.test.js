@@ -9,6 +9,9 @@ import {
   selectDailyProofPlan,
 } from '../../scripts/checks/daily-change-selection.js';
 import {
+  IMPACT_CONTRACTS_PATH,
+  REASON_COUPLED_WITNESS,
+  REASON_IMPACT_WITNESS,
   REASON_SAFETY_SPINE,
   REFUSAL_UNKNOWN_SCOPE,
   SAFETY_SPINE_PATH,
@@ -25,7 +28,9 @@ import {
 } from '../../scripts/checks/test-subsystem-classification-constants.js';
 import {
   CONVERGENCE_PROBES_SHARD_PATH,
+  PRIMARY_CLASS_MANIFEST_PATH,
 } from '../../scripts/checks/test-primary-classification-constants.js';
+import {buildManifest as buildPrimaryManifest} from '../../scripts/checks/test-primary-classification.js';
 
 const REPO_ROOT = process.cwd();
 const UTF8 = 'utf8';
@@ -61,6 +66,30 @@ const SYNTHETIC_DEFAULTS = Object.freeze({
   smokeTests: Object.freeze(['test/smoke/core.test.js']),
   spineTests: Object.freeze(['test/spine/core.test.js']),
   omitImportGraph: false,
+  impactRegistry: null,
+  omitImpactRegistry: false,
+});
+
+// The registry the owner's loader accepts, smallest form: one contract and one
+// coupled pair on a sentinel path no test changes.
+const SENTINEL_TEST = 'test/sentinel/registry.test.js';
+const SENTINEL_REGISTRY = Object.freeze({
+  schemaVersion: 2,
+  id: 'impact-contracts',
+  contracts: {
+    sentinel: {description: 'sentinel', owners: ['src/sentinel/'], tests: [SENTINEL_TEST]},
+  },
+  coupledPairs: {
+    sentinel: {
+      description: 'sentinel',
+      contract: 'sentinel',
+      endpoints: [
+        {id: 'a', owners: ['src/sentinel/a.js']},
+        {id: 'b', owners: ['src/sentinel/b.js']},
+      ],
+      witnessTests: [SENTINEL_TEST],
+    },
+  },
 });
 
 function populateSyntheticFiles(dir, cfg) {
@@ -73,7 +102,12 @@ function populateSyntheticFiles(dir, cfg) {
 }
 
 function createSyntheticRepo(t, options = {}) {
-  const cfg = {...SYNTHETIC_DEFAULTS, ...options};
+  const given = {...SYNTHETIC_DEFAULTS, ...options};
+  const cfg = {
+    ...given,
+    classes: {...given.classes, [SENTINEL_TEST]: 'test-infrastructure'},
+    extraFiles: {...given.extraFiles, 'src/sentinel/a.js': '// a\n', 'src/sentinel/b.js': '// b\n'},
+  };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-selection-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   populateSyntheticFiles(dir, cfg);
@@ -87,6 +121,10 @@ function createSyntheticRepo(t, options = {}) {
   });
   writeSyntheticJson(dir, SAFETY_SPINE_PATH, {tests: cfg.spineTests});
   if (!cfg.omitImportGraph) writeSealedImportGraph(dir, cfg.importers);
+  if (!cfg.omitImpactRegistry) {
+    writeSyntheticJson(dir, IMPACT_CONTRACTS_PATH, cfg.impactRegistry || SENTINEL_REGISTRY);
+  }
+  writeSyntheticJson(dir, PRIMARY_CLASS_MANIFEST_PATH, buildPrimaryManifest(dir));
   return dir;
 }
 
@@ -380,4 +418,297 @@ test('a missing or invalid safety spine refuses the plan loudly instead of dropp
   writeSyntheticJson(dir, SAFETY_SPINE_PATH, {tests: []});
   assert.throws(() => selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']}),
     /safety spine/u);
+});
+
+const WITNESS_CLASSES = Object.freeze({
+  'test/smoke/core.test.js': 'test-infrastructure',
+  'test/spine/core.test.js': 'test-infrastructure',
+  'test/contract/alpha.test.js': 'storage-raft',
+  'test/contract/dir/one.test.js': 'storage-raft',
+  'test/contract/dir/two.test.js': 'storage-raft',
+  'test/contract/beta.test.js': 'query-sql',
+  'test/contract/doc.test.js': 'test-infrastructure',
+  'test/pair/named.test.js': 'placement-rebalance',
+  'test/rebalancer/in-opposite-subsystem.test.js': 'placement-rebalance',
+  'test/partition/in-opposite-subsystem.test.js': 'storage-partition',
+});
+
+const WITNESS_FILES = Object.freeze({
+  'src/raft/helper.js': '// owned\n',
+  'src/query/executor.js': '// owned\n',
+  'src/partition/service.js': '// owned\n',
+  'src/rebalancer/coordinator.js': '// owned\n',
+  'docs/development/solver-runbook.md': '# runbook\n',
+});
+
+const WITNESS_REGISTRY = Object.freeze({
+  schemaVersion: 2,
+  id: 'impact-contracts',
+  contracts: {
+    'alpha-contract': {
+      description: 'alpha',
+      owners: ['src/raft/'],
+      tests: ['test/contract/alpha.test.js', 'test/contract/dir/'],
+    },
+    'beta-contract': {
+      description: 'beta', owners: ['src/query/'], tests: ['test/contract/beta.test.js'],
+    },
+    'doc-contract': {
+      description: 'doc', owners: ['docs/development/'], tests: ['test/contract/doc.test.js'],
+    },
+    'pair-contract': {
+      description: 'pair',
+      owners: ['src/partition/', 'src/rebalancer/'],
+      tests: ['test/pair/named.test.js'],
+    },
+  },
+  coupledPairs: {
+    'left-right': {
+      description: 'left right',
+      contract: 'pair-contract',
+      endpoints: [
+        {id: 'left', owners: ['src/partition/']},
+        {id: 'right', owners: ['src/rebalancer/']},
+      ],
+      witnessTests: ['test/pair/named.test.js'],
+    },
+  },
+});
+
+function witnessRepo(t, options = {}) {
+  return createSyntheticRepo(t, {
+    classes: WITNESS_CLASSES,
+    spineTests: ['test/spine/core.test.js'],
+    impactRegistry: WITNESS_REGISTRY,
+    ...options,
+    extraFiles: {...WITNESS_FILES, ...options.extraFiles},
+  });
+}
+
+function reasonsOf(plan, testPath) {
+  return plan.tests.find((entry) => entry.path === testPath)?.reasons;
+}
+
+function withoutClass(testPath) {
+  return Object.fromEntries(Object.entries(WITNESS_CLASSES).filter(([key]) => key !== testPath));
+}
+
+test('a source path matching an impact contract selects exactly that contract witnesses, with the contract as reason', (t) => {
+  const dir = witnessRepo(t);
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
+  assert.equal(plan.kind, SELECTION_PRECISE);
+  const impact = `${REASON_IMPACT_WITNESS}: alpha-contract`;
+  for (const witness of ['test/contract/alpha.test.js', 'test/contract/dir/one.test.js',
+    'test/contract/dir/two.test.js']) {
+    assert.deepEqual(reasonsOf(plan, witness), [impact], `${witness} is in the plan because of its contract`);
+  }
+  assert.deepEqual(plan.tests.map((entry) => entry.path), [
+    'test/contract/alpha.test.js', 'test/contract/dir/one.test.js', 'test/contract/dir/two.test.js',
+    'test/smoke/core.test.js', 'test/spine/core.test.js',
+  ], 'no other contract and no unrelated test is selected');
+  assert.equal(plan.witnessCount, 3);
+  assert.equal(plan.spineCount, 1, 'the spine count stays the spine');
+  assert.equal(plan.selectedCount, 0, 'the selected count stays the direct selection');
+  assert.deepEqual(plan.coupledPairs, []);
+  assert.deepEqual(plan.explanation,
+    ['interaction witnesses: 3 tests (1 impact contracts, 0 coupled pairs fired)']);
+});
+
+test('every changed source path contributes its own contracts, and each witness names the right contract', (t) => {
+  const dir = witnessRepo(t);
+  const plan = selectDailyProofPlan({root: dir,
+    changedPaths: ['src/raft/helper.js', 'src/query/executor.js']});
+  assert.deepEqual(reasonsOf(plan, 'test/contract/beta.test.js'),
+    [`${REASON_IMPACT_WITNESS}: beta-contract`]);
+  assert.deepEqual(reasonsOf(plan, 'test/contract/alpha.test.js'),
+    [`${REASON_IMPACT_WITNESS}: alpha-contract`]);
+  assert.equal(plan.witnessCount, 4);
+});
+
+test('a deleted source path still fires its contract', (t) => {
+  const dir = witnessRepo(t);
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js'],
+    vanishedPaths: new Set(['src/raft/helper.js'])});
+  assert.equal(plan.witnessCount, 3, 'a removed owner file still owes its contract witnesses');
+  assert.deepEqual(reasonsOf(plan, 'test/contract/alpha.test.js'),
+    [`${REASON_IMPACT_WITNESS}: alpha-contract`]);
+});
+
+test('a path matching two contracts adds both after an earlier path matched the first', (t) => {
+  const bravo = {
+    description: 'bravo', owners: ['src/raft/helper.js'],
+    tests: ['test/contract/alpha.test.js', 'test/contract/bravo.test.js'],
+  };
+  const dir = witnessRepo(t, {
+    classes: {...WITNESS_CLASSES, 'test/contract/bravo.test.js': 'storage-raft'},
+    impactRegistry: {...WITNESS_REGISTRY,
+      contracts: {...WITNESS_REGISTRY.contracts, 'bravo-contract': bravo}},
+  });
+  const plan = selectDailyProofPlan({root: dir,
+    changedPaths: ['src/raft/other.js', 'src/raft/helper.js']});
+  assert.deepEqual(reasonsOf(plan, 'test/contract/bravo.test.js'),
+    [`${REASON_IMPACT_WITNESS}: bravo-contract`], 'the second contract of the later path is selected');
+  assert.deepEqual(reasonsOf(plan, 'test/contract/alpha.test.js'),
+    [`${REASON_IMPACT_WITNESS}: alpha-contract`, `${REASON_IMPACT_WITNESS}: bravo-contract`],
+    'a test both contracts name carries both contract ids');
+  assert.equal(plan.witnessCount, 4);
+  const alone = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
+  assert.equal(alone.witnessCount, 4, 'one path matching two contracts adds both');
+});
+
+test('a source path matching no contract adds no witness, and a changed test adds none either', (t) => {
+  const dir = witnessRepo(t);
+  const source = selectDailyProofPlan({root: dir, changedPaths: ['src/transport/channel.js']});
+  assert.equal(source.witnessCount, 0);
+  assert.deepEqual(source.tests.map((entry) => entry.path), ['test/smoke/core.test.js', 'test/spine/core.test.js']);
+  assert.deepEqual(source.explanation,
+    ['interaction witnesses: 0 tests (0 impact contracts, 0 coupled pairs fired)']);
+  const changedTest = selectDailyProofPlan({root: dir, changedPaths: ['test/contract/beta.test.js']});
+  assert.equal(changedTest.witnessCount, 0, 'a changed test file is not a contract owner path');
+  assert.deepEqual(reasonsOf(changedTest, 'test/contract/beta.test.js'), ['changed-test']);
+});
+
+test('a range with a source path selects witnesses whether or not any test file changed', (t) => {
+  const dir = witnessRepo(t);
+  const mixed = selectDailyProofPlan({root: dir,
+    changedPaths: ['src/raft/helper.js', 'test/contract/beta.test.js']});
+  const sourceOnly = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
+  assert.equal(mixed.witnessCount, 3);
+  assert.equal(sourceOnly.witnessCount, 3);
+});
+
+test('an inert range selects no interaction witness even when a contract owns the inert path', (t) => {
+  const dir = witnessRepo(t);
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['docs/development/solver-runbook.md']});
+  assert.equal(plan.inert, true);
+  assert.deepEqual(plan.tests, []);
+  assert.equal(plan.witnessCount, 0);
+  assert.deepEqual(plan.coupledPairs, []);
+  assert.deepEqual(plan.explanation, []);
+  fs.rmSync(path.join(dir, IMPACT_CONTRACTS_PATH));
+  assert.doesNotThrow(() => selectDailyProofPlan({root: dir,
+    changedPaths: ['docs/development/solver-runbook.md']}), 'an inert range never reads the registry');
+});
+
+test('an inert path a test observes keeps its observer and gains no interaction witness', (t) => {
+  const dir = witnessRepo(t, {
+    observations: {'test/contract/doc.test.js': {files: ['docs/development/solver-runbook.md']}},
+    testSources: {'test/contract/doc.test.js': 'import fs from \'node:fs\';\n' +
+      'fs.readFileSync(\'docs/development/solver-runbook.md\');\n'},
+  });
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['docs/development/solver-runbook.md']});
+  assert.equal(plan.runLiveE2e, false);
+  assert.equal(plan.witnessCount, 0);
+  assert.equal(reasonsOf(plan, 'test/contract/doc.test.js').some((reason) =>
+    reason.startsWith(REASON_IMPACT_WITNESS)), false, 'selected as an observer only');
+  assert.deepEqual(plan.explanation, []);
+});
+
+test('a refused plan carries no interaction witness and does not read the registry', (t) => {
+  const dir = witnessRepo(t);
+  const plan = selectDailyProofPlan({root: dir,
+    changedPaths: ['src/raft/helper.js', 'test/raft/brand-new-unclassified.test.js']});
+  assert.equal(plan.kind, SELECTION_REFUSED);
+  assert.deepEqual(plan.tests, []);
+  assert.equal(plan.witnessCount, 0);
+  assert.deepEqual(plan.coupledPairs, []);
+  assert.deepEqual(plan.explanation, []);
+  fs.rmSync(path.join(dir, IMPACT_CONTRACTS_PATH));
+  assert.equal(selectDailyProofPlan({root: dir,
+    changedPaths: ['mystery/unowned.js']}).kind, SELECTION_REFUSED);
+});
+
+test('a touched coupled pair puts its named witnesses in the plan and names the owed subsystem proof, without joining the subsystem', (t) => {
+  const dir = witnessRepo(t);
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/partition/service.js']});
+  assert.deepEqual(reasonsOf(plan, 'test/pair/named.test.js'),
+    [`${REASON_COUPLED_WITNESS}: left-right`, `${REASON_IMPACT_WITNESS}: pair-contract`]);
+  assert.equal(plan.tests.some((entry) => entry.path === 'test/rebalancer/in-opposite-subsystem.test.js'),
+    false, 'the opposite endpoint subsystem is not joined in Tier 1');
+  assert.deepEqual(plan.coupledPairs, [{
+    id: 'left-right',
+    changedPaths: ['src/partition/service.js'],
+    owedSubsystems: ['placement-rebalance'],
+  }]);
+  assert.equal(plan.explanation.length, 2);
+  assert.equal(plan.explanation[0],
+    'interaction witnesses: 1 tests (1 impact contracts, 1 coupled pairs fired)');
+  assert.equal(plan.explanation[1],
+    'coupled pair left-right fired by src/partition/service.js: its named witness tests are in ' +
+    'the plan; its subsystem-wide proof is owed to nightly or release: placement-rebalance');
+  const other = selectDailyProofPlan({root: dir, changedPaths: ['src/rebalancer/coordinator.js']});
+  assert.deepEqual(other.coupledPairs.map((pair) => pair.owedSubsystems), [['storage-partition']]);
+  assert.equal(other.tests.some((entry) => entry.path === 'test/partition/in-opposite-subsystem.test.js'), false);
+});
+
+test('a coupled pair touched by several changed paths is named once with all of them', (t) => {
+  const dir = witnessRepo(t);
+  const plan = selectDailyProofPlan({root: dir,
+    changedPaths: ['src/partition/service.js', 'src/partition/other.js']});
+  assert.deepEqual(plan.coupledPairs.map((pair) => [pair.id, pair.changedPaths]),
+    [['left-right', ['src/partition/other.js', 'src/partition/service.js']]]);
+});
+
+test('a witness the registry names but no classified test backs fails the selection loudly', (t) => {
+  const unclassified = witnessRepo(t, {
+    classes: withoutClass('test/contract/alpha.test.js'),
+    extraFiles: {'test/contract/alpha.test.js': '// on disk, not classified\n'},
+  });
+  assert.throws(() => selectDailyProofPlan({root: unclassified, changedPaths: ['src/raft/helper.js']}),
+    /not a classified test: contract alpha-contract: test\/contract\/alpha\.test\.js/u);
+  const nothing = witnessRepo(t, {
+    classes: Object.fromEntries(Object.entries(WITNESS_CLASSES)
+      .filter(([key]) => !key.startsWith('test/contract/dir/'))),
+    extraFiles: {'test/contract/dir/one.test.js': '// on disk, not classified\n'},
+    impactRegistry: {
+      ...WITNESS_REGISTRY,
+      contracts: {...WITNESS_REGISTRY.contracts,
+        'alpha-contract': {description: 'alpha', owners: ['src/raft/'], tests: ['test/contract/dir/']}},
+    },
+  });
+  assert.throws(() => selectDailyProofPlan({root: nothing, changedPaths: ['src/raft/helper.js']}),
+    /not a classified test: contract alpha-contract: no classified test/u);
+});
+
+test('a witness missing on disk fails the selection through the registry owner, whichever path changed', (t) => {
+  for (const witness of ['test/contract/alpha.test.js', 'test/pair/named.test.js']) {
+    const dir = witnessRepo(t);
+    fs.rmSync(path.join(dir, witness));
+    assert.throws(() => selectDailyProofPlan({root: dir, changedPaths: ['src/transport/channel.js']}),
+      new RegExp(`impact contract registry is unusable: .*dead path: ${witness.replace(/\./gu, '\\.')}`, 'u'),
+      witness);
+  }
+});
+
+test('a missing, unparsable or unsound impact registry fails the selection loudly with the owner problems, whatever path changed', (t) => {
+  const missing = witnessRepo(t, {omitImpactRegistry: true});
+  assert.throws(() => selectDailyProofPlan({root: missing, changedPaths: ['src/transport/channel.js']}),
+    /impact contract registry is unusable: missing impact contract registry: test\/shards\/impact-contracts\.json/u);
+  const unparsable = witnessRepo(t);
+  fs.writeFileSync(path.join(unparsable, IMPACT_CONTRACTS_PATH), '{not json', UTF8);
+  assert.throws(() => selectDailyProofPlan({root: unparsable, changedPaths: ['src/transport/channel.js']}),
+    /impact contract registry is unusable: invalid JSON/u);
+  const unsound = {
+    'schema version': {...WITNESS_REGISTRY, schemaVersion: 1},
+    'contracts is not a record': {...WITNESS_REGISTRY, contracts: []},
+    'no coupled pairs': {...WITNESS_REGISTRY, coupledPairs: {}},
+    'contract without tests': {...WITNESS_REGISTRY, contracts: {...WITNESS_REGISTRY.contracts,
+      'beta-contract': {description: 'beta', owners: ['src/query/']}}},
+    'contract owner is dead': {...WITNESS_REGISTRY, contracts: {...WITNESS_REGISTRY.contracts,
+      'beta-contract': {description: 'beta', owners: ['src/nowhere/'], tests: ['test/contract/beta.test.js']}}},
+    'pair without witnessTests': {...WITNESS_REGISTRY, coupledPairs: {'left-right':
+      {...WITNESS_REGISTRY.coupledPairs['left-right'], witnessTests: undefined}}},
+  };
+  for (const [label, registry] of Object.entries(unsound)) {
+    const dir = witnessRepo(t, {impactRegistry: registry});
+    assert.throws(() => selectDailyProofPlan({root: dir, changedPaths: ['src/transport/channel.js']}),
+      /impact contract registry is unusable: \S/u, label);
+  }
+});
+
+test('a witness that is a convergence probe is observed elsewhere and not counted as an executed witness', (t) => {
+  const dir = witnessRepo(t, {convergenceProbes: ['test/contract/alpha.test.js']});
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
+  assert.deepEqual(plan.observedElsewhere.map((entry) => entry.path), ['test/contract/alpha.test.js']);
+  assert.equal(plan.witnessCount, 2);
 });

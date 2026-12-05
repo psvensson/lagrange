@@ -28,7 +28,7 @@
   "censusSize": 2951,
   "digest": "fnv1a32-ac0c1bf2",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-dd585ffd",
+  "observationDigest": "fnv1a32-f228fa45",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -30623,12 +30623,19 @@
         "scripts/test-machine-factor.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/release/project-hardening-contracts.test.js",
+        "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
       "directories": [
         "data",
+        "docs/development",
+        "scripts",
         "scripts/checks",
         "solve/quests",
+        "src/partition",
+        "src/query",
+        "src/raft",
+        "src/rebalancer",
         "src/test-helpers"
       ],
       "env": [
@@ -31227,6 +31234,8 @@
       "directories": [
         "data",
         "data/releases",
+        "scripts",
+        "scripts/checks",
         "solve/quests",
         "src/test-helpers"
       ],
@@ -31480,6 +31489,7 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -31487,6 +31497,8 @@
         "data",
         "data/releases",
         "data/tidb-comparison",
+        "scripts",
+        "scripts/checks",
         "solve/quests",
         "src/test-helpers"
       ],
@@ -32159,12 +32171,15 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/manifests/developer-smoke-proof-manifest.json",
+        "test/shards/impact-contracts.json",
         "test/shards/primary-classes.json"
       ],
       "directories": [
         ".githooks",
         "data",
         "data/releases",
+        "scripts",
+        "scripts/checks",
         "scripts/lab",
         "solve/quests",
         "src/raft",
@@ -32200,6 +32215,7 @@
         "scripts/checks/changed-paths.js",
         "scripts/checks/daily-change-selection.js",
         "scripts/checks/helper-import-closure.js",
+        "scripts/checks/impact-contract-registry.js",
         "scripts/checks/impact-proof-cone-constants.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/nightly-physical.js",
@@ -32257,6 +32273,7 @@
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "src/raft/raft-rs-binding-owner.js",
+        "src/utils/canonical-json-data.js",
         "src/utils/certification-evidence-record.js",
         "test/distributed/harness/scenario-certification.js",
         "test/distributed/run-runtime-helpers.js",
@@ -32280,6 +32297,7 @@
         "data",
         "data/releases",
         "scripts",
+        "scripts/checks",
         "solve/quests",
         "src",
         "src/test-helpers"

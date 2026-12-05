@@ -25,6 +25,7 @@ import {
   decidePushProof,
   fullCorpusTriggers,
   recordCorpusProof,
+  renderDecision,
   runClassifiedCone,
   runDecision,
   runFullCorpus,
@@ -70,6 +71,8 @@ const TRIGGERING_FILES = Object.freeze([
   'scripts/checks/changed-paths.js',
   'scripts/checks/change-proof-string-collections.js',
   'scripts/checks/helper-import-closure.js',
+  'scripts/checks/impact-contract-registry.js',
+  'src/utils/canonical-json-data.js',
   'scripts/checks/push-gate-change-proof.js',
   'scripts/checks/test-primary-classification.js',
   'scripts/checks/impact-proof-cone-constants.js',
@@ -318,6 +321,40 @@ test('the stage explains its decision without running a test', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /proof range: HEAD \(environment\)/u);
   assert.match(result.stdout, /test stage: (change-proof|full-corpus)/u);
+});
+
+test('the stage prints the witness count and each plan explanation line, and nothing extra when there are none', () => {
+  const range = {base: 'main', source: RANGE_SOURCE.ENVIRONMENT};
+  const decision = {mode: PROOF_MODE.CHANGE_PROOF, reasons: []};
+  const plan = {
+    kind: SELECTION_PRECISE, tests: [{path: 'a'}, {path: 'b'}, {path: 'c'}, {path: 'd'}, {path: 'e'}],
+    refusals: [], runLiveE2e: true, spineCount: 32, selectedCount: 3, witnessCount: 2,
+    explanation: [],
+  };
+  const header = '[push-gate-change-proof] proof range: main (environment)\n' +
+    '[push-gate-change-proof] selection: PRECISE, 5 test(s) (32 spine, 3 selected, 2 witness)\n';
+  const trailer = '[push-gate-change-proof] test stage: change-proof\n' +
+    '[push-gate-change-proof] live-e2e: movielens-3node\n';
+  const fired = {...plan, explanation: [
+    'interaction witnesses: 2 tests (1 impact contracts, 1 coupled pairs fired)',
+    'coupled pair p fired by src/x.js: its named witness tests are in the plan; ' +
+      'its subsystem-wide proof is owed to nightly or release: query-sql',
+  ]};
+  assert.equal(renderDecision(range, fired, decision), header +
+    '[push-gate-change-proof]  interaction witnesses: 2 tests (1 impact contracts, 1 coupled pairs fired)\n' +
+    '[push-gate-change-proof]  coupled pair p fired by src/x.js: its named witness tests are in the plan; ' +
+    'its subsystem-wide proof is owed to nightly or release: query-sql\n' + trailer);
+  const none = {...plan, explanation: [
+    'interaction witnesses: 2 tests (1 impact contracts, 0 coupled pairs fired)']};
+  assert.equal(renderDecision(range, none, decision), header +
+    '[push-gate-change-proof]  interaction witnesses: 2 tests (1 impact contracts, 0 coupled pairs fired)\n' +
+    trailer, 'a range that fires no pair prints the count line and no pair line');
+  assert.equal(renderDecision(range, plan, decision), header + trailer, 'an empty explanation prints nothing');
+  const wholeCorpus = {
+    kind: SELECTION_PRECISE, tests: [], refusals: [], spineCount: 32, selectedCount: 0,
+  };
+  assert.match(renderDecision(range, wholeCorpus, decision), /\(32 spine, 0 selected\)\n/u,
+    'a plan without a witness count keeps the old selection line');
 });
 
 // The gate must not be proved by the thing a change altered: every repository

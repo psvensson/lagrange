@@ -667,12 +667,31 @@ export function expandContractTests(registry, contractNames, classifiedTests) {
   return selected;
 }
 
+// The owner specs of every endpoint opposite to a touched one: the other side
+// of a coupling whose proof a one-sided change leaves unproved.
+function oppositeOwnerSpecs(pair, matchedPaths) {
+  const specs = [];
+  for (let index = 0; index < pair.endpoints.length; index += 1) {
+    const touched = pair.endpoints[index];
+    if (matchedPaths[touched.id].length === 0) continue;
+    for (let otherIndex = 0; otherIndex < pair.endpoints.length; otherIndex += 1) {
+      const other = pair.endpoints[otherIndex];
+      if (other.id === touched.id) continue;
+      for (let ownerIndex = 0; ownerIndex < other.owners.length; ownerIndex += 1) {
+        appendOwnArrayValue(specs, other.owners[ownerIndex].spec);
+      }
+    }
+  }
+  return specs;
+}
+
 export function evaluateCoupledPairGuards(registry, changedPaths) {
   if (!registry) {
     return {problems: [PROBLEM_REGISTRY_UNAVAILABLE], triggeredPairs: []};
   }
   const problems = copyArrayByIndex(registry.problems);
   const triggeredPairs = [];
+  const touchedPairs = [];
   const selectedWitnessTests = new SetConstructor();
   for (let pairIndex = 0;
     pairIndex < registry.coupledPairs.length;
@@ -696,6 +715,12 @@ export function evaluateCoupledPairGuards(registry, changedPaths) {
     const anyEndpointTouched = arraySome(pair.endpoints, (endpoint) =>
       matchedPaths[endpoint.id].length > 0);
     if (!anyEndpointTouched) continue;
+    appendOwnArrayValue(touchedPairs, {
+      id: pair.id,
+      matchedPaths,
+      oppositeOwnerSpecs: oppositeOwnerSpecs(pair, matchedPaths),
+      witnessTests: copyArrayByIndex(pair.witnessTests),
+    });
 
     if (arrayIsArray(pair.witnessTests)) {
       for (let wIndex = 0; wIndex < pair.witnessTests.length; wIndex += 1) {
@@ -731,7 +756,7 @@ export function evaluateCoupledPairGuards(registry, changedPaths) {
     appendOwnArrayValue(sortedWitnessTests, testPath));
   arraySort(sortedWitnessTests);
 
-  return {problems, triggeredPairs, selectedWitnessTests: sortedWitnessTests};
+  return {problems, triggeredPairs, touchedPairs, selectedWitnessTests: sortedWitnessTests};
 }
 
 function main() {

@@ -5,8 +5,9 @@
 //
 // Daytime pushes and PRs run a fast, bounded Tier 1 daily proof:
 //   1. Direct changed-file tests + 1-hop same-subsystem importers + exact file
-//      observers + the 17-file developer-smoke manifest + the safety spine for
-//      every non-inert range (daily-change-selection.js).
+//      observers + the 17-file developer-smoke manifest + the safety spine and
+//      the interaction witnesses of the changed source paths for every
+//      non-inert range (daily-change-selection.js).
 //   2. One live local 3-node MovieLens E2E cluster run exercising distributed
 //      SQL, pgwire, WASI service execution, and partition affinity.
 //
@@ -141,6 +142,7 @@ const HEAD_REVISION_ARGUMENTS = Object.freeze(['rev-parse', DEFAULT_HEAD]);
 const TEXT_ENCODING = 'utf8';
 const LABEL_BECAUSE = 'because:';
 const TESTS_SUFFIX = ' test(s)';
+const WITNESS_SUFFIX = ' witness';
 
 // The triggers and modes are owned by change-selection-constants.js, next to
 // the selection outcomes they are decided from.
@@ -229,16 +231,22 @@ export async function checkHostedQualification(event, range, checkout = root, wa
   return EXIT_FAILURE;
 }
 
-function renderDecision(range, plan, decision) {
+export function renderDecision(range, plan, decision) {
+  const witnesses = typeof plan.witnessCount === 'number' ?
+    `, ${plan.witnessCount}${WITNESS_SUFFIX}` : '';
   const lines = [
     `${LOG_PREFIX} ${LABEL_RANGE} ${range.base || WORKTREE_RANGE_LABEL} ` +
       `(${range.source})`,
     `${LOG_PREFIX} ${LABEL_SELECTION} ${plan.kind}, ` +
       `${plan.tests.length}${TESTS_SUFFIX} ` +
-      `(${plan.spineCount} spine, ${plan.selectedCount} selected)`,
+      `(${plan.spineCount} spine, ${plan.selectedCount} selected${witnesses})`,
   ];
   for (let index = 0; index < plan.refusals.length; index += 1) {
     appendArrayValue(lines, `${LOG_PREFIX}${INDENT}${plan.refusals[index]}`);
+  }
+  const explanation = Array.isArray(plan.explanation) ? plan.explanation : [];
+  for (let index = 0; index < explanation.length; index += 1) {
+    appendArrayValue(lines, `${LOG_PREFIX}${INDENT}${explanation[index]}`);
   }
   appendArrayValue(lines, `${LOG_PREFIX} ${LABEL_MODE} ${decision.mode}`);
   if (typeof plan.runLiveE2e === 'boolean' && decision.mode === PROOF_MODE.CHANGE_PROOF) {
