@@ -63,8 +63,7 @@ function producerReceipt(root) {
 function installMetadataFixture(root) {
   fs.mkdirSync(path.join(root, path.dirname(PRODUCER_PATH)), {recursive: true});
   fs.writeFileSync(path.join(root, PRODUCER_PATH),
-    `import(${JSON.stringify(import.meta.url)}).then((fixture) => ` +
-    'process.stdout.write(fixture.producerReceipt(process.cwd())));\n');
+    `import(${JSON.stringify(import.meta.url)});\n`);
   fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify({
     name: 'land-fixture', private: true, scripts: {
       'generate:integration-metadata':
@@ -77,8 +76,16 @@ if (process.argv[1] === THIS_MODULE && process.argv[2] === REFRESH_COMMAND) {
   refreshMetadata(process.cwd());
 }
 
+// Imported by the fixture repository's producer, which is run from that root.
+// Real paths on both sides: a temporary directory may be reached via a symlink.
+const isProducerRun = (main) => Boolean(main) && fs.existsSync(main) &&
+  fs.existsSync(PRODUCER_PATH) && fs.realpathSync(main) === fs.realpathSync(PRODUCER_PATH);
+if (isProducerRun(process.argv[1])) {
+  process.stdout.write(producerReceipt(process.cwd()));
+}
+
 // The generated files `refreshMetadata` writes; a fixture commit that stages
 // them seeds a graph that matches the committed sources.
 const GENERATED_FIXTURE_PATHS = Object.freeze([IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH]);
 
-export {GENERATED_FIXTURE_PATHS, installMetadataFixture, producerReceipt, refreshMetadata};
+export {GENERATED_FIXTURE_PATHS, installMetadataFixture, refreshMetadata};

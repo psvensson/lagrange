@@ -86,6 +86,6 @@ function goGreen(root) {
 }
 
 export {
-  DOC_FILE, EPIC_ID, GATED_FILE, ORACLE, QUEST_ID, SRC_FILE, STATEMENT, TEXT, VERIFIER,
+  DOC_FILE, EPIC_ID, GATED_FILE, ORACLE, QUEST_ID, SRC_FILE, TEXT, VERIFIER,
   approve, assign, git, goGreen, refuses, repo, write,
 };
