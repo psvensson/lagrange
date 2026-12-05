@@ -24,8 +24,10 @@ const RECORD_KEYS = Object.freeze(['schema', 'date', 'sha', 'observedAt', 'phase
 const PHASE_KEYS = Object.freeze(['outcome', 'reason']);
 const CLEANUP = 'cleanup';
 const PHASES = Object.freeze([...EXECUTION_PHASES, CLEANUP]);
-const OUTSTANDING = Object.freeze(['no-commissioned-workers', 'window-closed',
-  'not-admitted', 'source-object-unavailable', 'insufficient-independent-hosts', 'trusted-observer-unavailable']);
+const UNSTAFFED_REASON = 'no-commissioned-workers';
+const INSUFFICIENT_HOSTS_REASON = 'insufficient-independent-hosts';
+const OUTSTANDING = Object.freeze([UNSTAFFED_REASON, 'window-closed',
+  'not-admitted', 'source-object-unavailable', INSUFFICIENT_HOSTS_REASON, 'trusted-observer-unavailable']);
 const ERROR = Object.freeze(['source-unavailable', 'worker-unavailable', 'worker-busy', 'worker-thermal',
   'execution-interrupted', 'invalid-evidence', 'evidence-unreadable', 'cleanup-unconfirmed', 'worker-refused']);
 const CORPUS_PROOF_UNAVAILABLE = Object.freeze({outcome: 'error',
@@ -75,16 +77,22 @@ function validDate(value) {
   return Number.isFinite(instant.getTime()) && instant.toISOString().startsWith(value);
 }
 
-function validateNightlyObservation(record, date, sha) {
-  if (!validDate(date) || typeof sha !== 'string' || !SHA.test(sha) ||
-      !exactKeys(record, RECORD_KEYS) ||
-      record.schema !== SCHEMA || record.date !== date || record.sha !== sha) {
-    throw new Error(INVALID);
-  }
+function malformedObservationHeader(record, date, sha) {
+  return !validDate(date) || typeof sha !== 'string' || !SHA.test(sha) ||
+    !exactKeys(record, RECORD_KEYS) ||
+    record.schema !== SCHEMA || record.date !== date || record.sha !== sha;
+}
+
+function malformedObservationPhases(record) {
   const instant = new Date(record.observedAt);
-  if (!Number.isFinite(instant.getTime()) || instant.toISOString() !== record.observedAt ||
-      !exactKeys(record.phases, PHASES) ||
-      !PHASES.every((name) => validPhase(name, record.phases[name]))) throw new Error(INVALID);
+  return !Number.isFinite(instant.getTime()) || instant.toISOString() !== record.observedAt ||
+    !exactKeys(record.phases, PHASES) ||
+    !PHASES.every((name) => validPhase(name, record.phases[name]));
+}
+
+function validateNightlyObservation(record, date, sha) {
+  if (malformedObservationHeader(record, date, sha)) throw new Error(INVALID);
+  if (malformedObservationPhases(record)) throw new Error(INVALID);
   const {phases} = record;
   if (!EXECUTION_PHASES.every((phase) => consistentPhaseCleanup(phase,
     {verdict: phases[phase], cleanup: phases.cleanup}))) throw new Error(INVALID);
@@ -97,12 +105,16 @@ function readNightlyObservation({directory = DIRECTORY, date, sha, ownerUid}) {
   return validateNightlyObservation(JSON.parse(raw), date, sha);
 }
 
+function malformedProtectedRow(row, keys, phase, sha) {
+  return !exactKeys(row, keys) || row.sha !== sha || !Number.isSafeInteger(row.elapsedMs) ||
+    row.elapsedMs < 0 || !validPhase(phase, row.verdict) || !validPhase(CLEANUP, row.cleanup) ||
+    !consistentPhaseCleanup(phase, row);
+}
+
 function validProtectedPhase(row, phase, sha) {
   const progress = row && Object.hasOwn(row, PROGRESS);
   const keys = progress ? [...PHASE_RECORD_KEYS, PROGRESS] : PHASE_RECORD_KEYS;
-  if (!exactKeys(row, keys) || row.sha !== sha || !Number.isSafeInteger(row.elapsedMs) ||
-      row.elapsedMs < 0 || !validPhase(phase, row.verdict) || !validPhase(CLEANUP, row.cleanup) ||
-      !consistentPhaseCleanup(phase, row)) return false;
+  if (malformedProtectedRow(row, keys, phase, sha)) return false;
   if (progress) {
     return CHECK_PHASES.has(phase) &&
       validNightlyCheckProgress(row.progress, {phase, sha}, row.verdict);
@@ -137,5 +149,7 @@ function closeNightlyObservation({directory = DIRECTORY, admission, ownerUid, ob
 
 export {DIRECTORY as NIGHTLY_OBSERVATIONS_DIRECTORY, PHASES as NIGHTLY_PHASES,
   CORPUS_PROOF_UNAVAILABLE, MALFORMED_NIGHTLY_PHASE, closeNightlyObservation,
-  consistentPhaseCleanup, readNightlyObservation, readProtectedPhase,
+  EXECUTION_PHASES as NIGHTLY_EXECUTION_PHASES,
+  INSUFFICIENT_HOSTS_REASON as NIGHTLY_INSUFFICIENT_HOSTS_REASON,
+  UNSTAFFED_REASON as NIGHTLY_UNSTAFFED_REASON, consistentPhaseCleanup, readNightlyObservation, readProtectedPhase,
   validateNightlyObservation, validPhase};

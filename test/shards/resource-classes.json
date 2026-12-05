@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2923,
+    "ordinary": 2924,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2950,
-  "digest": "fnv1a32-f97b6498",
+  "censusSize": 2951,
+  "digest": "fnv1a32-168814bf",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2603,6 +2603,7 @@
     "test/scripts/model-invariants.test.js": "ordinary",
     "test/scripts/model-tlc-mode-selection.test.js": "ordinary",
     "test/scripts/model-tlc-output-tail.test.js": "ordinary",
+    "test/scripts/nightly-controller-install.test.js": "ordinary",
     "test/scripts/nightly-lab-admission.test.js": "ordinary",
     "test/scripts/nightly-lab-execution.test.js": "ordinary",
     "test/scripts/nightly-static-models.test.js": "ordinary",

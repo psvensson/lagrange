@@ -10,17 +10,21 @@ import {execGit, spawnGit} from '../../scripts/checks/git-invocation.js';
 import {runTestFileSync} from '../../scripts/run-test-files.js';
 import {stageNightlySource} from '../../scripts/lab/nightly-source.js';
 import {watchNightlyCommand} from '../../scripts/lab/nightly-thermal.js';
-import {checkPhysicalBuildContext, observeGuestCleanup, observePhysicalLease, recoveryVerdict} from '../../scripts/checks/nightly-physical.js';
+import {checkPhysicalBuildContext, observeGuestCleanup, observePhysicalLease, recoveryVerdict,
+  runNightlyPhysical} from '../../scripts/checks/nightly-physical.js';
 import {buildScenarioEntry} from '../../test/distributed/harness/report-writer.js';
 import {freezeNightlyAdmission} from '../../scripts/nightly-lab-admission.js';
 import {
   closeNightlyObservation, readNightlyObservation, readProtectedPhase,
   validateNightlyObservation,
 } from '../../scripts/nightly-lab-observation.js';
-import {nightlyDeadline, parseNightlyWorkers} from '../../scripts/lab/nightly-worker-config.js';
+import {
+  nightlyDeadline, nightlyPhysicalScenarioConfig, parseNightlyWorkers,
+  readNightlyCommissionedInventory,
+} from '../../scripts/lab/nightly-worker-config.js';
 import {parseWorkerRequest, prepareNightlyCorpusFixture} from '../../scripts/lab/nightly-worker.js';
 import {
-  observeNightlyLab, planNightlyPhases, resolveNightlyCorpusProof, workerResult,
+  observeNightlyLab, planNightlyPhases, resolveNightlyCorpusProof, runPhase, workerResult,
 } from '../../scripts/lab/nightly-execution.js';
 import {CORPUS_FULL_PROOF} from '../../scripts/proof-authority.js';
 import {MOVIELENS_FILE, READINESS, startHeldLabCommand} from '../../scripts/lab/probe.js';
@@ -48,7 +52,8 @@ test('worker commissioning refuses public hosts, shared guest domains and unreco
   const fleet = (...workers) => parseNightlyWorkers(JSON.stringify({workers}));
   assert.deepEqual(fleet(guest), [guest]);
   for (const edited of [{address: '8.8.8.8'}, {guestAddress: guest.address},
-    {roles: ['corpus']}, {command: '/bin/sh'}, {roles: ['root']}]) {
+    {roles: ['corpus']}, {command: '/bin/sh'}, {roles: ['root']}, {name: 'Bad Name'},
+    {roles: ['physical', 'physical']}, {roles: ['physical', 'root']}]) {
     assert.throws(() => fleet({...guest, ...edited}));
   }
   assert.throws(() => fleet(guest, {name: 'second', roles: ['corpus'], address: guest.guestAddress}));
@@ -63,7 +68,9 @@ test('an allowlisted result must agree with the admission and cleanup observatio
     phases: phases()};
   assert.deepEqual(validateNightlyObservation(observed, DATE, SHA), observed);
   for (const changed of [{sha: 'e'.repeat(40)}, {privateText: 'outside allowlist'}, {phases: {...phases(),
-    corpus: {outcome: 'complete', reason: 'validated-corpus-execution'}}}]) {
+    corpus: {outcome: 'complete', reason: 'validated-corpus-execution'}}},
+  {schema: 'nightly-lab-observation/2'}, {date: '2024-01-04'}, {observedAt: '2024-01-03T00:15:00Z'},
+  {phases: {...phases(), extra: ABSENT}}]) {
     assert.throws(() => validateNightlyObservation({...observed, ...changed}, DATE, SHA));
   }
   assert.throws(() => validateNightlyObservation({...observed, phases: {...phases(),
@@ -476,4 +483,77 @@ test('a guest lease fences its child and isolates the next disk after interrupti
   assert.equal(fs.readFileSync(path.join(scratch, 'boots'), 'utf8'), 'commissionedcommissioned');
   assert.equal(fs.readFileSync(path.join(interrupted, 'guest.qcow2'), 'utf8'), 'changed');
   assert.equal(fs.existsSync(finished), false);
+});
+
+test('a phase without a worker of its role is outstanding with the existing reason, never passed', async () => {
+  const context = {deadline: Date.now() + 60000};
+  const fleet = [{name: 'one', address: '192.168.1.1', roles: ['corpus']}];
+  const unstaffed = {outcome: 'outstanding', reason: 'no-commissioned-workers'};
+  for (const phase of ['static', 'models']) {
+    assert.deepEqual(await runPhase(context, phase, fleet), {verdict: unstaffed, cleanup: NO_WORK});
+  }
+  const record = {schema: 'nightly-lab-observation/1', date: DATE, sha: SHA,
+    observedAt: FROZEN, phases: {...phases(), static: unstaffed, models: unstaffed,
+      physical: {outcome: 'outstanding', reason: 'insufficient-independent-hosts'}}};
+  assert.equal(validateNightlyObservation(record, DATE, SHA), record);
+});
+
+test('a corpus with no proof and no corpus worker is outstanding, never passed', async (t) => {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'nightly-corpus-unstaffed-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.chmodSync(root, 0o700);
+  const [store, source, directory] = ['proof.git', 'source', 'run'].map((name) => path.join(root, name));
+  const inSource = (...args) => execGit(['-C', source, ...args], {encoding: 'utf8'}).trim();
+  execGit(['init', '--quiet', '--bare', store]);
+  execGit(['init', '--quiet', source]);
+  fs.writeFileSync(path.join(source, 'a.txt'), 'a\n');
+  inSource('add', 'a.txt');
+  inSource('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false',
+    'commit', '--quiet', '-m', 'a');
+  // The fixed proof remote is rewritten to an empty local store: no receipt, no network.
+  inSource('config', `url.${store}.insteadOf`, 'https://github.com/psvensson/lagrange.git');
+  fs.chmodSync(source, 0o700);
+  // Offline guard: if the rewrite ever stopped applying, this test must fail here, not on the network.
+  assert.equal(inSource('ls-remote', '--get-url', 'https://github.com/psvensson/lagrange.git'), store);
+  fs.mkdirSync(directory, {mode: 0o700});
+  const context = {deadline: Date.now() + 60000, sourceRoot: source, directory,
+    admission: {date: DATE, sha: inSource('rev-parse', 'HEAD')}};
+  const fleet = [{name: 'one', address: '192.168.1.1', roles: ['static']}];
+  assert.deepEqual(await runPhase(context, 'corpus', fleet), {
+    verdict: {outcome: 'outstanding', reason: 'no-commissioned-workers'}, cleanup: NO_WORK});
+});
+
+test('the physical scenario keeps its five-machine requirement for none, one and four workers', async (t) => {
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => String(file).endsWith('test/distributed/config/local.json') ?
+    JSON.stringify({size: 5}) : read(file, ...rest));
+  for (const count of [0, 1, 4]) {
+    const workers = Array.from({length: count}, (_, i) => ({name: `lab-${i}`, roles: ['physical']}));
+    assert.deepEqual(await runNightlyPhysical({admission: {date: DATE, sha: SHA}, workers,
+      deadline: Date.now() + 60000}), {
+      verdict: {outcome: 'outstanding', reason: 'insufficient-independent-hosts'}, cleanup: NO_WORK});
+  }
+});
+
+test('the physical scenario still needs five machines and refuses a vacuous size', (t) => {
+  const repository = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+  assert.equal(nightlyPhysicalScenarioConfig(repository).size, 5);
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'nightly-scenario-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.mkdirSync(path.join(root, 'test/distributed/config'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'test/distributed/config/local.json'), '{"size":0}');
+  assert.throws(() => nightlyPhysicalScenarioConfig(root), /invalid-nightly-worker-configuration/u);
+});
+
+test('the commissioned inventory reader refuses absence and an empty fleet', (t) => {
+  const directory = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'nightly-fleet-'));
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  fs.chmodSync(directory, 0o700);
+  const uid = process.getuid();
+  assert.throws(() => readNightlyCommissionedInventory(directory, uid), {code: 'ENOENT'});
+  fs.writeFileSync(path.join(directory, 'workers.json'), '{"workers":[]}', {mode: 0o600});
+  assert.throws(() => readNightlyCommissionedInventory(directory, uid), /at least one worker/u);
+  fs.writeFileSync(path.join(directory, 'workers.json'), JSON.stringify({workers: [
+    {name: 'lab', address: '192.168.1.1', roles: ['static']}]}), {mode: 0o600});
+  assert.equal(readNightlyCommissionedInventory(directory, uid).workers.length, 1);
 });

@@ -1,7 +1,10 @@
 /** Publish a dated admission or verified observation to its exact commit. */
 import {NIGHTLY_ACCOUNTS, evidenceUrl, nightlyAssetUrl, nightlyOwner, nightlyPublicEvidence}
   from './nightly-evidence.js';
-import {NIGHTLY_OBSERVATIONS_DIRECTORY} from '../nightly-lab-observation.js';
+import {
+  NIGHTLY_EXECUTION_PHASES, NIGHTLY_INSUFFICIENT_HOSTS_REASON, NIGHTLY_OBSERVATIONS_DIRECTORY,
+  NIGHTLY_UNSTAFFED_REASON,
+} from '../nightly-lab-observation.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -56,13 +59,79 @@ function statusFor(date, state, targetUrl) {
   return {context: CONTEXT, state, description: `${date} ${STATUS_TEXT[state]}`, target_url: targetUrl};
 }
 
+function evidenceProblem(observation) {
+  return Boolean(observation.corpus?.problem || Object.values(observation.phaseDetails)
+    .some((detail) => detail?.problem));
+}
+
 function verdict(observation) {
   const phases = Object.values(observation.phases);
   if (phases.some((phase) => phase.outcome === PHASE_FAILURE)) return PHASE_FAILURE;
-  const issue = observation.corpus?.problem || Object.values(observation.phaseDetails)
-    .some((detail) => detail?.problem);
-  return !issue && phases.every((phase) => phase.outcome === PHASE_COMPLETE) ?
-    SUCCESS : ERROR;
+  return !evidenceProblem(observation) &&
+    phases.every((phase) => phase.outcome === PHASE_COMPLETE) ? SUCCESS : ERROR;
+}
+
+const PHASE_OUTSTANDING = 'outstanding';
+const PHYSICAL_ROLE = 'physical';
+const CORPUS_PHASE = 'corpus';
+const EXISTING_CORPUS_PROOF = 'validated-corpus-proof';
+const NIGHTLY_ACTIVATION = Object.freeze({COMPLETE: 'complete',
+  STAFFED_COMPLETE: 'staffed-complete', INCOMPLETE: 'incomplete'});
+export {NIGHTLY_ACTIVATION};
+const NIGHTLY_CORPUS_PROOF = Object.freeze({REQUIRED: 'required', NOT_REQUIRED: 'not-required'});
+const NOT_ACTIVATABLE = Object.freeze({activation: NIGHTLY_ACTIVATION.INCOMPLETE,
+  state: null, description: null, corpusProof: null});
+
+// The reason a phase is legitimately unstaffed for this commissioned
+// inventory, or null when the inventory staffs it.
+function unstaffedReason(phase, workers, physicalHostsRequired) {
+  if (phase === PHYSICAL_ROLE) {
+    const physical = workers.filter((worker) => worker.roles.includes(PHYSICAL_ROLE)).length;
+    return physical < physicalHostsRequired ? NIGHTLY_INSUFFICIENT_HOSTS_REASON : null;
+  }
+  return workers.some((worker) => worker.roles.includes(phase)) ? null : NIGHTLY_UNSTAFFED_REASON;
+}
+
+// A phase ran tonight: complete by its own execution, not by reusing an earlier proof.
+function executedPhase(result) {
+  return result.outcome === PHASE_COMPLETE && result.reason !== EXISTING_CORPUS_PROOF;
+}
+
+// An unstaffed corpus phase may also be complete from an existing exact-SHA
+// proof: proof reuse needs no corpus worker.
+function acceptedPhase(phase, result, workers, physicalHostsRequired) {
+  const reason = unstaffedReason(phase, workers, physicalHostsRequired);
+  if (reason === null) return result.outcome === PHASE_COMPLETE;
+  return (result.outcome === PHASE_OUTSTANDING && result.reason === reason) ||
+    (phase === CORPUS_PHASE && result.outcome === PHASE_COMPLETE &&
+      result.reason === EXISTING_CORPUS_PROOF);
+}
+
+/**
+ * Activation accepts a fully verified night, or a night whose only open
+ * phases are exactly those the commissioned inventory cannot staff, and in
+ * which at least one commissioned phase executed and passed. Every night is
+ * held to the sealed inventory: a phase it does not staff cannot have run.
+ * The expected GitHub status is the one this module delivers for the night.
+ */
+export function nightlyActivation(observation, {workers}, physicalHostsRequired) {
+  const state = verdict(observation);
+  if (state === PHASE_FAILURE) return NOT_ACTIVATABLE;
+  if (!NIGHTLY_EXECUTION_PHASES.some((phase) => executedPhase(observation.phases[phase]))) {
+    return NOT_ACTIVATABLE;
+  }
+  if (evidenceProblem(observation) || observation.phases.cleanup.outcome !== PHASE_COMPLETE ||
+      !NIGHTLY_EXECUTION_PHASES.every((phase) => acceptedPhase(phase,
+        observation.phases[phase], workers, physicalHostsRequired))) {
+    return NOT_ACTIVATABLE;
+  }
+  return Object.freeze({
+    activation: state === SUCCESS ?
+      NIGHTLY_ACTIVATION.COMPLETE : NIGHTLY_ACTIVATION.STAFFED_COMPLETE,
+    state, description: statusFor(observation.date, state, null).description,
+    corpusProof: observation.phases[CORPUS_PHASE].outcome === PHASE_COMPLETE ?
+      NIGHTLY_CORPUS_PROOF.REQUIRED : NIGHTLY_CORPUS_PROOF.NOT_REQUIRED,
+  });
 }
 
 /** The CLI takes a date only. Code under test cannot select a state or destination. */

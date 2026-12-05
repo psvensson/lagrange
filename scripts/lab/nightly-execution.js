@@ -9,7 +9,7 @@ import {assertNightlyDirectory, fetchNightlySource, readNightlyAdmission, NIGHTL
   from '../nightly-lab-admission.js';
 import {
   CORPUS_PROOF_UNAVAILABLE, MALFORMED_NIGHTLY_PHASE,
-  NIGHTLY_OBSERVATIONS_DIRECTORY, closeNightlyObservation,
+  NIGHTLY_OBSERVATIONS_DIRECTORY, NIGHTLY_UNSTAFFED_REASON, closeNightlyObservation,
   consistentPhaseCleanup, readNightlyObservation, readProtectedPhase, validPhase,
 } from '../nightly-lab-observation.js';
 import {buildExecutionReport, describeCheckout} from '../test-execution-report.js';
@@ -50,7 +50,9 @@ const NON_ADMISSION = {outcome: 'outstanding', reason: 'not-admitted'};
 
 const OUTSTANDING = 'outstanding';
 const WINDOW_CLOSED = 'window-closed';
-const EMPTY_FLEET = 'no-commissioned-workers';
+const EMPTY_FLEET = NIGHTLY_UNSTAFFED_REASON;
+// A phase whose role has no commissioned worker is unstaffed, not refused.
+const UNSTAFFED = {outcome: OUTSTANDING, reason: EMPTY_FLEET};
 const CORPUS = 'corpus';
 const INSPECT = 'inspect';
 const EXECUTE = 'execute';
@@ -98,26 +100,37 @@ const DECISIVE = new Set(['complete', 'failure']);
 const RESPONSE_KEYS = new Set(['schema', 'request', 'observedAt', 'cleanup',
   ...Object.values(RESPONSE_FIELD), PROGRESS]);
 
-function validWorkerPayload(result, request) {
-  if (!Object.keys(result).every((key) => RESPONSE_KEYS.has(key))) return false;
-  const verdict = Object.hasOwn(result, RESPONSE_FIELD.verdict);
-  const runs = Object.hasOwn(result, RESPONSE_FIELD.runs);
-  const eligible = Object.hasOwn(result, RESPONSE_FIELD.eligible);
-  const progress = Object.hasOwn(result, PROGRESS);
-  if (verdict && !validPhase(request.phase, result.verdict)) return false;
-  if (request.phase === CORPUS && verdict &&
-      result.verdict.reason === CORPUS_PROOF_UNAVAILABLE.reason) return false;
-  if (request.operation === INSPECT) {
-    return !progress && !runs && (eligible ? result.eligible === true && !verdict :
-      result.verdict?.outcome === ERROR);
-  }
-  if (eligible) return false;
-  if (request.phase !== CORPUS) {
-    return verdict && !runs && (progress ? validNightlyCheckProgress(result.progress, request,
-      result.verdict) : !DECISIVE.has(result.verdict.outcome));
-  }
+// An inspection answers either eligibility or a refusal, and never carries a run or progress.
+function validInspectPayload(result, {verdict, runs, eligible, progress}) {
+  return !progress && !runs && (eligible ? result.eligible === true && !verdict :
+    result.verdict?.outcome === ERROR);
+}
+
+// A static or models execution is one verdict, either decisive with its progress or not.
+function validCheckPayload(result, request, {verdict, runs, progress}) {
+  return verdict && !runs && (progress ? validNightlyCheckProgress(result.progress, request,
+    result.verdict) : !DECISIVE.has(result.verdict.outcome));
+}
+
+// A corpus shard answers either an error verdict or its runs.
+function validCorpusPayload(result, {verdict, runs, progress}) {
   return !progress && (!verdict || result.verdict.outcome === ERROR) &&
     (runs ? Array.isArray(result.runs) : verdict);
+}
+
+function validWorkerPayload(result, request) {
+  if (!Object.keys(result).every((key) => RESPONSE_KEYS.has(key))) return false;
+  const present = {verdict: Object.hasOwn(result, RESPONSE_FIELD.verdict),
+    runs: Object.hasOwn(result, RESPONSE_FIELD.runs),
+    eligible: Object.hasOwn(result, RESPONSE_FIELD.eligible),
+    progress: Object.hasOwn(result, PROGRESS)};
+  if (present.verdict && !validPhase(request.phase, result.verdict)) return false;
+  if (request.phase === CORPUS && present.verdict &&
+      result.verdict.reason === CORPUS_PROOF_UNAVAILABLE.reason) return false;
+  if (request.operation === INSPECT) return validInspectPayload(result, present);
+  if (present.eligible) return false;
+  if (request.phase !== CORPUS) return validCheckPayload(result, request, present);
+  return validCorpusPayload(result, present);
 }
 
 export function workerResult(text, status, request, admittedAt, deadline) {
@@ -195,6 +208,24 @@ function sourceCheckout(context) {
   return checkout;
 }
 
+// A run counts only for the exact checkout and for a file its shard still owns (once).
+function assertShardRun(run, checkout, plannedFiles) {
+  const file = run?.planned?.[0];
+  if (run?.checkout?.head !== checkout.head || run.checkout.tree !== checkout.tree ||
+      !run.checkout.clean || !isDeepStrictEqual(run.planned, [file]) ||
+      !plannedFiles.delete(file)) throw new Error(SOURCE_MISMATCH);
+}
+
+function shardCommand(machine, files, received, checkout, runs) {
+  const plannedFiles = new Set(files);
+  for (const run of received) {
+    assertShardRun(run, checkout, plannedFiles);
+    runs.push(run);
+  }
+  const passed = !plannedFiles.size && received.every((run) => run.exitStatus === 0);
+  return {label: machine.name + CORPUS_LABEL, exitStatus: passed ? 0 : 1};
+}
+
 function corpusReport(context, checkout, planned, shards, observations) {
   const runs = [];
   const commands = [];
@@ -202,16 +233,7 @@ function corpusReport(context, checkout, planned, shards, observations) {
     const {machine, files} = shard;
     const received = observations[index].runs;
     if (!Array.isArray(received)) continue;
-    const plannedFiles = new Set(files);
-    for (const run of received) {
-      const file = run?.planned?.[0];
-      if (run?.checkout?.head !== checkout.head || run.checkout.tree !== checkout.tree ||
-          !run.checkout.clean || !isDeepStrictEqual(run.planned, [file]) ||
-          !plannedFiles.delete(file)) throw new Error(SOURCE_MISMATCH);
-      runs.push(run);
-    }
-    const passed = !plannedFiles.size && received.every((run) => run.exitStatus === 0);
-    commands.push({label: machine.name + CORPUS_LABEL, exitStatus: passed ? 0 : 1});
+    commands.push(shardCommand(machine, files, received, checkout, runs));
   }
   return buildExecutionReport({candidate: {sha: checkout.head, tree: checkout.tree, clean: true},
     producer: {kind: CORPUS_PRODUCER, id: context.admission.date}, commands, planned, runs});
@@ -239,7 +261,7 @@ async function runCorpus(context, workers) {
   if (prior !== null) {
     return {verdict: prior, cleanup: NO_WORK};
   }
-  if (!workers.length) return {verdict: NON_ADMISSION, cleanup: NO_WORK};
+  if (!workers.length) return {verdict: UNSTAFFED, cleanup: NO_WORK};
   const admissionResult = await admittedWorkers(context, workers, CORPUS);
   if (!admissionResult.eligible.length) return admissionResult;
   const planned = wholeCorpusFiles(sourceRoot);
@@ -270,7 +292,7 @@ async function runCorpus(context, workers) {
   }
 }
 
-async function runPhase(context, phase, workers) {
+export async function runPhase(context, phase, workers) {
   if (Date.now() >= context.deadline) {
     return {verdict: {outcome: OUTSTANDING, reason: WINDOW_CLOSED}, cleanup: NO_WORK};
   }
@@ -282,7 +304,7 @@ async function runPhase(context, phase, workers) {
     return runNightlyPhysical({...context, workers: eligible,
       evidenceDirectory: context.directory});
   }
-  if (!eligible.length) return {verdict: NON_ADMISSION, cleanup: NO_WORK};
+  if (!eligible.length) return {verdict: UNSTAFFED, cleanup: NO_WORK};
   const inspected = await admittedWorkers(context, eligible, phase);
   if (!inspected.eligible.length) return inspected;
   const result = await remoteJob({...context, phase, worker: inspected.eligible[0]});

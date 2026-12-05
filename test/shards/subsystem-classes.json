@@ -20,15 +20,15 @@
     "solver-tooling": 7,
     "storage-partition": 282,
     "storage-raft": 172,
-    "test-infrastructure": 185,
+    "test-infrastructure": 186,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2950,
-  "digest": "fnv1a32-de013621",
+  "censusSize": 2951,
+  "digest": "fnv1a32-ac0c1bf2",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-5ab7fd13",
+  "observationDigest": "fnv1a32-8ca0c1d9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2623,6 +2623,7 @@
     "test/scripts/model-invariants.test.js": "test-infrastructure",
     "test/scripts/model-tlc-mode-selection.test.js": "test-infrastructure",
     "test/scripts/model-tlc-output-tail.test.js": "test-infrastructure",
+    "test/scripts/nightly-controller-install.test.js": "test-infrastructure",
     "test/scripts/nightly-lab-admission.test.js": "test-infrastructure",
     "test/scripts/nightly-lab-execution.test.js": "test-infrastructure",
     "test/scripts/nightly-static-models.test.js": "test-infrastructure",
@@ -11862,14 +11863,18 @@
     "test/distributed/harness/__tests__/scenario-certification.test.js": {
       "files": [
         "Dockerfile",
+        "architecture/contracts/invariants.json",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "package-lock.json",
         "package.json",
+        "scripts/checks/nightly-verifier-modules.js",
+        "scripts/checks/run-static-audits.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/process.js",
+        "scripts/nightly-lab-admission.js",
         "scripts/run-classified-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/test-execution-report.js",
@@ -11903,6 +11908,8 @@
       ],
       "directories": [
         "architecture",
+        "architecture/contracts/evidence",
+        "architecture/models/alloy",
         "docs",
         "scripts",
         "solve/epics/raft-rs-full-cutover",
@@ -11912,11 +11919,13 @@
         "test/distributed/scenarios"
       ],
       "env": [
+        "ALLOY_BIN",
         "APPDATA",
         "LAGRANGE_CAPTURE_LOGS",
         "LAGRANGE_DEBUG_LOGS",
         "LAGRANGE_LAB_HOME",
         "TAP",
+        "TLA_TOOLS_JAR",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -31687,6 +31696,17 @@
         "TLA_TOOLS_JAR"
       ]
     },
+    "test/scripts/nightly-controller-install.test.js": {
+      "files": [
+        "scripts/lab/install-nightly-controller.sh",
+        "scripts/lab/nightly-install-checks.js",
+        "test/distributed/config/local.json"
+      ],
+      "directories": [
+        "scripts",
+        "scripts/lab/systemd"
+      ]
+    },
     "test/scripts/nightly-lab-admission.test.js": {
       "files": [
         "scripts/nightly-lab-admission.js"
@@ -31700,6 +31720,7 @@
         "architecture/contracts/invariants.json",
         "package-lock.json",
         "package.json",
+        "scripts/checks/nightly-physical.js",
         "scripts/checks/nightly-verifier-modules.js",
         "scripts/checks/run-static-audits.js",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -31752,6 +31773,7 @@
         "src/test-helpers",
         "test",
         "test/config",
+        "test/distributed/config",
         "test/distributed/scenarios"
       ],
       "env": [
@@ -31983,6 +32005,7 @@
         "scripts/run-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
+        "test/distributed/config/local.json",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -33597,7 +33620,8 @@
         "scripts/checks/run-static-audits.js",
         "scripts/nightly-lab-admission.js",
         "scripts/nightly-lab-observation.js",
-        "scripts/solve/nightly-evidence.js"
+        "scripts/solve/nightly-evidence.js",
+        "test/distributed/config/local.json"
       ],
       "directories": [
         "architecture/contracts/evidence",

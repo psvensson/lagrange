@@ -10,7 +10,8 @@ import {runHarness} from '../lab/harness.js';
 import {spawnGit} from './git-invocation.js';
 import {dockerfileContextRoots} from '../../test/distributed/harness/docker-build-context.js';
 import {requireGroupTermination} from './local-corpus-observation.js';
-import {RUNTIME, nightlySshArgs} from '../lab/nightly-worker-config.js';
+import {RUNTIME, nightlyPhysicalScenarioConfig, nightlySshArgs} from '../lab/nightly-worker-config.js';
+import {NIGHTLY_INSUFFICIENT_HOSTS_REASON} from '../nightly-lab-observation.js';
 import {verifyEvidenceDir} from '../../src/utils/certification-evidence-record.js';
 import {CERTIFICATION_CONDITION} from '../../test/distributed/harness/scenario-certification.js';
 import {SCENARIO_OUTCOME} from '../../test/distributed/harness/scenario-outcome.js';
@@ -21,7 +22,6 @@ import {commitIdentityProblem, observeCommitIdentity}
 
 const FORMATION = 'public-path-multinode-baseline';
 const RECOVERY = 'rolling-restart';
-const BASE = 'test/distributed/config/local.json';
 const SELF = fileURLToPath(import.meta.url);
 const SSH = '/usr/bin/ssh';
 const GUEST = 'lagrange-formation@';
@@ -45,7 +45,7 @@ const INVALID = Object.freeze({outcome: 'error', reason: 'invalid-evidence'});
 const UNCLASSIFIED = Object.freeze({outcome: 'error', reason: 'unclassified-physical-failure'});
 const INTERRUPTED = Object.freeze({outcome: 'error', reason: 'execution-interrupted'});
 const UNAVAILABLE = Object.freeze({outcome: 'error', reason: 'worker-unavailable'});
-const INSUFFICIENT = Object.freeze({outcome: 'outstanding', reason: 'insufficient-independent-hosts'});
+const INSUFFICIENT = Object.freeze({outcome: 'outstanding', reason: NIGHTLY_INSUFFICIENT_HOSTS_REASON});
 const SUCCESS = Object.freeze({outcome: 'complete', reason: 'validated-physical-evidence'});
 const FAILURE = Object.freeze({outcome: 'failure', reason: 'observed-physical-failure'});
 const SHA = /^[0-9a-f]{40}$/u;
@@ -145,6 +145,11 @@ function refusedScenario(entry) {
   return scenarioHasOutcome(entry, SCENARIO_OUTCOME.REFUSED) && entry.refusal;
 }
 
+function failedRecoveryVerdict(entry) {
+  if (recoveryLoss(entry)) return FAILURE;
+  return typeof entry.error === 'string' && entry.error.length ? UNCLASSIFIED : INVALID;
+}
+
 // Read the report-writer and rolling-restart scenario's recorded observations.
 export function recoveryVerdict(report, size) {
   if (report?.scenarios?.length !== 1) return INVALID;
@@ -152,10 +157,7 @@ export function recoveryVerdict(report, size) {
   if (entry?.scenario !== RECOVERY || entry.clusterSize !== size) return INVALID;
   if (refusedScenario(entry)) return REFUSED;
   if (entry.refusal) return INVALID;
-  if (scenarioHasOutcome(entry, SCENARIO_OUTCOME.FAILED)) {
-    if (recoveryLoss(entry)) return FAILURE;
-    return typeof entry.error === 'string' && entry.error.length ? UNCLASSIFIED : INVALID;
-  }
+  if (scenarioHasOutcome(entry, SCENARIO_OUTCOME.FAILED)) return failedRecoveryVerdict(entry);
   return scenarioHasOutcome(entry, SCENARIO_OUTCOME.PASSED) &&
     completeRecovery(entry.details, size) ? SUCCESS : INVALID;
 }
@@ -444,9 +446,22 @@ async function admitPhysicalHost(worker, admission, hosts, leases) {
   }
 }
 
+// Every host of the formation was held, and each on its own boot.
+function assertDistinctHosts(hosts, leases, size, refusal) {
+  if (hosts.length !== size) throw refusal;
+  if (new Set(arrayMap(leases, (lease) => lease.bootId)).size !== hosts.length) {
+    throw new Error(ISSUE.shared);
+  }
+}
+
+// A busy or hot host is an observed refusal, not an unexpected loss.
+function passedOverHost(error) {
+  return error.message === THERMAL || error.message === WORKER_BUSY;
+}
+
 export async function runNightlyPhysical({admission, workers, sourceRoot,
   evidenceDirectory, deadline}) {
-  const config = JSON.parse(fs.readFileSync(path.join(RUNTIME, BASE), TEXT));
+  const config = nightlyPhysicalScenarioConfig();
   if (workers.length < config.size) return {verdict: INSUFFICIENT, cleanup: EMPTY};
   if (Date.now() >= deadline) return {verdict: WINDOW_CLOSED, cleanup: EMPTY};
   const roster = [...workers].sort((a, b) => a.name.localeCompare(b.name));
@@ -469,10 +484,7 @@ export async function runNightlyPhysical({admission, workers, sourceRoot,
       pendingLease = false;
       if (hosts.length === config.size) break;
     }
-    if (hosts.length !== config.size) throw refusal;
-    if (new Set(arrayMap(leases, (lease) => lease.bootId)).size !== hosts.length) {
-      throw new Error(ISSUE.shared);
-    }
+    assertDistinctHosts(hosts, leases, config.size, refusal);
     if (!await awaitGuestEngines(work, hosts, leases, deadline)) throw new Error(ISSUE.dirty);
     privateFile(work, NODES_FILE, {sourceRoot, nodes: arrayMap(hosts, (host) => ({
       name: host.name, ip: host.guestAddress, ssh: GUEST + host.guestAddress, os: LINUX,
@@ -482,7 +494,7 @@ export async function runNightlyPhysical({admission, workers, sourceRoot,
   } catch (error) {
     privateFile(work, FAILURE_FILE, {message: String(error.message)});
     helpersUnaccounted = error.message === GROUP_REMAINS;
-    if (error.message === THERMAL || error.message === WORKER_BUSY) {
+    if (passedOverHost(error)) {
       pendingLease = false;
       verdict = {outcome: ERROR, reason: error.message};
     } else {

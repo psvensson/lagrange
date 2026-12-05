@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2567,
+    "unit": 2568,
     "integration": 139,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2950,
-  "digest": "fnv1a32-19160142",
+  "censusSize": 2951,
+  "digest": "fnv1a32-cc391fa5",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2604,6 +2604,7 @@
     "test/scripts/model-invariants.test.js": "unit",
     "test/scripts/model-tlc-mode-selection.test.js": "unit",
     "test/scripts/model-tlc-output-tail.test.js": "unit",
+    "test/scripts/nightly-controller-install.test.js": "unit",
     "test/scripts/nightly-lab-admission.test.js": "unit",
     "test/scripts/nightly-lab-execution.test.js": "unit",
     "test/scripts/nightly-static-models.test.js": "unit",

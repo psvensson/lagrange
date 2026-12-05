@@ -350,12 +350,14 @@ with the product publication owner and keep public GitHub runners off the fleet.
 1. Prepare and independently verify the [offline tool bundle](nightly-offline-tools.md)
    for each host architecture and the approved controller revision.
 2. Follow the [nightly controller installation runbook](nightly-controller-install.md).
-   Use `controller` on the controller to install the runtime, service identities,
-   units, transport configuration and public source-object mirror. Use
+   Use `controller` on the controller for the attended installation and
+   commissioning, or `stage` to stop after installing the runtime, service
+   identities, units, transport configuration and public source-object mirror. Use
    `worker-runtime` on each authorized worker to install the runtime and the pinned corpus fixture.
 3. Configure each worker's isolation, SSH, source mount and any physical guest
-   below. The controller terminal continues through commissioning and activation.
-   Use the runbook’s resume modes if that terminal was interrupted.
+   below. Coordinate the supervised restart and commission with the timer
+   disabled. The runbook's default operation continues through these steps.
+   Use `commission` and `activate` to resume separately when needed.
 
 #### Configure worker isolation and SSH
 
@@ -472,7 +474,46 @@ SSH certificates, additional authorized-key providers and interactive logins.
 #### Configure physical guests
 
 The physical scenario requires five independent machines with dedicated guest
-Docker engines. Install the controller-side formation SSH configuration using
+Docker engines. That requirement belongs to the scenario, not to commissioning.
+Commissioning needs at least one worker, with no particular count or role.
+Activation needs more: at least one commissioned phase that ran on a
+commissioned worker that night and passed all of its obligations. A phase
+without a worker is reported outstanding with its reason, except the corpus
+phase satisfied by an existing exact-SHA proof; neither counts as an executed
+scope for activation. A static or models phase without a worker of its role
+ends outstanding with `no-commissioned-workers`, and the physical phase with
+fewer than five physical workers ends outstanding with
+`insufficient-independent-hosts`.
+
+A corpus phase without a corpus worker can end in two ways that activation
+accepts, each only when another commissioned phase ran and passed that night:
+
+- outstanding with `no-commissioned-workers`;
+- complete from an existing exact-SHA corpus proof
+  (`validated-corpus-proof`), which reuses an earlier run and does not count
+  as a phase that ran.
+
+Any other ending is refused. The reasons the code can produce are:
+
+- `window-closed`;
+- `source-object-unavailable` and `source-unavailable`, when the source cannot
+  be fetched or staged;
+- `corpus-proof-unavailable`, when the proof store is unreachable;
+- `invalid-evidence`, when the proof answer is not recognized, the source
+  checkout does not match or a phase record is malformed;
+- `evidence-unreadable` and `execution-interrupted`, when a replay finds a
+  phase record unreadable or missing.
+
+A fleet with no corpus, static or models worker and fewer than five physical
+workers can be commissioned but never activated.
+
+A night in which every staffed phase passed and every other phase is
+outstanding with its reason is published as `error`
+`<date> Qualification incomplete`, exactly like a night with a real error;
+GitHub cannot tell them apart. Read the phases in the linked evidence asset,
+or let `activate` decide from the protected observation. The formation
+identity and guest host keys are needed only when at least one worker has the
+`physical` role. Install the controller-side formation SSH configuration using
 the installation runbook. Before commissioning, inspect the controller's
 effective SSH configuration for each approved guest with
 `sudo -u lagrange-observer ssh -G lagrange-formation@<guest-ip>`. Confirm the
@@ -621,9 +662,10 @@ sudo mv -T "$approval_tmp" "$conf/reviewed-main-sha"
 
 With the product owner's lab work complete and the timer disabled, run
 `commission` from the [installation runbook](nightly-controller-install.md)
-during 00:00–06:00 Stockholm. Use the same mode to resume commissioning. Inspect
-each dated service, worker locks and holder records, private evidence and guest
-residual resources. Alongside the successful run, demonstrate a busy host,
+during 00:00–06:00 Stockholm. Use the same mode to observe the current date
+after an interrupted terminal. Follow the installation runbook to inspect the
+original native request and root delivery claim. Inspect each dated service,
+worker locks and holder records, private evidence and guest residual resources. Alongside the successful run, demonstrate a busy host,
 an interrupted child, a malformed report, a lost delivery acknowledgement and
 advancing main. Retain the first failure and its cause for each control.
 
@@ -688,8 +730,12 @@ git ls-tree -rz --name-only "$REVIEWED_SHA" -- test | node --input-type=module -
 
 After independent commissioning review, Agent A's publication and operator
 cutover approval, use `activate` from the
-[installation runbook](nightly-controller-install.md). It verifies custody,
-published evidence and the exact-SHA corpus proof before enabling the timer.
+[installation runbook](nightly-controller-install.md). It verifies custody and
+published evidence, and the exact-SHA corpus proof when the corpus phase is
+complete, before enabling the timer. It accepts a complete night that the
+commissioned workers can staff, or a night whose only open phases are the ones
+they cannot staff, provided at least one commissioned phase ran and passed that
+night. A night in which nothing ran is refused whatever the worker count.
 Coordinate removal of the daytime remainder dispatch and the recurring GCP
 schedule at cutover. On-demand cloud qualification retains its explicit
 spending authority. Measure the first twenty ordinary publication attempts

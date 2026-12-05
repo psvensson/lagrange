@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import {isIP} from 'node:net';
+import path from 'node:path';
 import {readNightlyFile, stockholmDate} from '../nightly-lab-admission.js';
 
 const CONFIG_DIRECTORY = '/etc/lagrange-nightly';
@@ -13,6 +15,7 @@ const LOCAL_NET = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)/u;
 const ROLES = new Set(['corpus', 'static', 'models', 'physical']);
 const IP_V4 = 4;
 const INVALID = 'invalid-nightly-worker-configuration';
+const NO_WORKERS = 'Commissioning requires at least one worker in workers.json.';
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const SHA = /^[a-f0-9]{40}$/u;
 const HOUR = new Intl.DateTimeFormat('en-GB', {timeZone: 'Europe/Stockholm',
@@ -43,15 +46,23 @@ function privateAddress(address) {
   return typeof address === 'string' && isIP(address) === IP_V4 && LOCAL_NET.test(address);
 }
 
+function malformedHost(worker) {
+  return !worker || typeof worker.name !== 'string' || !LABEL.test(worker.name) ||
+    !privateAddress(worker.address) || !Array.isArray(worker.roles);
+}
+
+function validHostRoles(roles) {
+  return roles.length > 0 &&
+    new Set(roles).size === roles.length && roles.every((r) => ROLES.has(r));
+}
+
 function validHost(worker) {
-  if (!worker || typeof worker.name !== 'string' || !LABEL.test(worker.name) ||
-      !privateAddress(worker.address) || !Array.isArray(worker.roles)) return false;
+  if (malformedHost(worker)) return false;
   const physical = worker.roles.includes(PHYSICAL);
   const keys = physical ? PHYSICAL_KEYS : HOST_KEYS;
   return Object.keys(worker).length === keys.length &&
     keys.every((key) => Object.hasOwn(worker, key)) &&
-    (!physical || privateAddress(worker.guestAddress)) && worker.roles.length > 0 &&
-    new Set(worker.roles).size === worker.roles.length && worker.roles.every((r) => ROLES.has(r));
+    (!physical || privateAddress(worker.guestAddress)) && validHostRoles(worker.roles);
 }
 
 function readNightlyWorkers() {
@@ -78,6 +89,33 @@ export function parseNightlyWorkers(raw) {
     [w.address, w.guestAddress] : [w.address]);
   if (new Set(addresses).size !== addresses.length) throw new Error(INVALID);
   return document.workers;
+}
+
+// Commissioning needs at least one worker and nothing else about counts or
+// roles: a phase without a worker of its role is observed as outstanding at
+// run time, and the physical scenario enforces its own topology size.
+export function nightlyCommissioningInventory(raw) {
+  const workers = parseNightlyWorkers(raw);
+  if (!workers.length) throw new Error(NO_WORKERS);
+  return {workers, workerAddresses: workers.map((worker) => worker.address),
+    guestAddresses: workers.filter((worker) => worker.roles.includes(PHYSICAL))
+      .map((worker) => worker.guestAddress)};
+}
+
+// The installed inventory as commissioned: absence or an empty fleet is refused.
+export function readNightlyCommissionedInventory(directory = CONFIG_DIRECTORY, ownerUid = 0) {
+  return nightlyCommissioningInventory(readNightlyFile(directory, FLEET, ownerUid, CONFIG_LIMIT));
+}
+
+const PHYSICAL_SCENARIO_CONFIG = 'test/distributed/config/local.json';
+const TEXT = 'utf8';
+
+// The physical formation scenario owns its topology; `size` independent
+// machines are required and fewer end the physical phase as outstanding.
+export function nightlyPhysicalScenarioConfig(root = RUNTIME) {
+  const config = JSON.parse(fs.readFileSync(path.join(root, PHYSICAL_SCENARIO_CONFIG), TEXT));
+  if (!Number.isSafeInteger(config?.size) || config.size < 1) throw new Error(INVALID);
+  return config;
 }
 
 function nightlyDeadline(date) {

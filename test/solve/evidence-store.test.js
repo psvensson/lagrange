@@ -22,8 +22,9 @@ import {closeNightlyObservation} from '../../scripts/nightly-lab-observation.js'
 import {freezeNightlyAdmission} from '../../scripts/nightly-lab-admission.js';
 import {nightlyAssetUrl, nightlyPublicEvidence, publishNightlyEvidence} from '../../scripts/solve/nightly-evidence.js';
 import {
-  deliverPendingAdmission, reportNightlyAdmission,
+  deliverPendingAdmission, nightlyActivation, reportNightlyAdmission,
 } from '../../scripts/solve/nightly-admission-status.js';
+import {nightlyCommissioningInventory} from '../../scripts/lab/nightly-worker-config.js';
 
 function scratchFile(name, content) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evidence-store-'));
@@ -263,6 +264,107 @@ test('credentials and transport error text stay outside service diagnostics', as
   })}), {message: 'nightly status GET response unreadable'});
 });
 
+const ACTIVATION_PHYSICAL_HOSTS = 5;
+const ACTIVATION_ROLES = ['corpus', 'static', 'models'];
+const activationPhysical = (count, roles = []) => Array.from({length: count}, (_, i) => ({
+  name: `lab-${i + 1}`, address: `192.168.1.${i + 1}`, guestAddress: `192.168.1.${i + 101}`,
+  roles: i === 0 ? [...roles, 'physical'] : ['physical']}));
+const ACTIVATION_FIVE_PHYSICAL = activationPhysical(5, ACTIVATION_ROLES);
+const activationFleet = (workers) => nightlyCommissioningInventory(JSON.stringify({workers}));
+
+// A night that delivered `success` activates with exactly that status; any other night is refused.
+function assertActivationMatchesDelivery(decision, expected, delivered) {
+  if (expected !== 'success') {
+    assert.equal(decision.activation, 'incomplete');
+    return;
+  }
+  assert.equal(decision.state, delivered.state);
+  assert.equal(decision.description, delivered.description);
+}
+
+test('activation accepts a complete night or exactly the unstaffed phases, never a failure or a wrong reason', () => {
+  const date = '2026-12-04';
+  const done = {corpus: {outcome: 'complete', reason: 'validated-corpus-execution'},
+    static: {outcome: 'complete', reason: 'validated-static-evidence'},
+    models: {outcome: 'complete', reason: 'validated-model-evidence'},
+    physical: {outcome: 'complete', reason: 'validated-physical-evidence'},
+    cleanup: {outcome: 'complete', reason: 'nothing-admitted'}};
+  const unstaffed = {outcome: 'outstanding', reason: 'no-commissioned-workers'};
+  const insufficient = {outcome: 'outstanding', reason: 'insufficient-independent-hosts'};
+  const night = (phases, extra = {}) => ({date, phases: {...done, ...phases}, corpus: null,
+    phaseDetails: {corpus: {elapsedMs: 1}, static: {elapsedMs: 1}, models: {elapsedMs: 1},
+      physical: {elapsedMs: 1}}, ...extra});
+  const decide = (observation, workers) =>
+    nightlyActivation(observation, activationFleet(workers), ACTIVATION_PHYSICAL_HOSTS);
+  const oneStatic = [{name: 'lab-1', address: '192.168.1.1', roles: ['static']}];
+  const oneCorpus = [{name: 'lab-1', address: '192.168.1.1', roles: ['corpus']}];
+  const partial = {corpus: unstaffed, models: unstaffed, physical: insufficient};
+  const corpusOnly = {corpus: done.corpus, static: unstaffed, models: unstaffed,
+    physical: insufficient};
+  const nothingRan = {...partial, static: unstaffed, physical: insufficient};
+  const reusedProof = {outcome: 'complete', reason: 'validated-corpus-proof'};
+  const refused = {activation: 'incomplete', state: null, description: null, corpusProof: null};
+  const incomplete = {state: 'error', description: `${date} Qualification incomplete`};
+  assert.deepEqual(decide(night({}), ACTIVATION_FIVE_PHYSICAL), {activation: 'complete',
+    state: 'success', description: `${date} Verified all lab obligations`, corpusProof: 'required'});
+  assert.deepEqual(decide(night(partial), oneStatic),
+    {activation: 'staffed-complete', ...incomplete, corpusProof: 'not-required'});
+  assert.deepEqual(decide(night(corpusOnly), oneCorpus),
+    {activation: 'staffed-complete', ...incomplete, corpusProof: 'required'});
+  assert.equal(decide(night({physical: insufficient}),
+    activationPhysical(4, ACTIVATION_ROLES)).activation, 'staffed-complete');
+  // Five physical workers that ran, with every other phase unstaffed, is an executed scope.
+  const noOther = {corpus: unstaffed, static: unstaffed, models: unstaffed};
+  assert.deepEqual(decide(night(noOther), activationPhysical(5)),
+    {activation: 'staffed-complete', ...incomplete, corpusProof: 'not-required'});
+  // An existing exact-SHA proof completes a corpus phase that nobody can run.
+  assert.deepEqual(decide(night({...partial, corpus: {outcome: 'complete',
+    reason: 'validated-corpus-proof'}}), oneStatic),
+  {activation: 'staffed-complete', ...incomplete, corpusProof: 'required'});
+  // A complete night whose corpus is an earlier proof, with a corpus-less inventory, stays complete.
+  assert.deepEqual(decide(night({corpus: reusedProof}), activationPhysical(5, ['static', 'models'])),
+    {activation: 'complete', state: 'success', description: `${date} Verified all lab obligations`,
+      corpusProof: 'required'});
+  const cases = {
+    // A complete night is held to the sealed inventory too: a phase nobody could staff did not run.
+    'a complete night on an inventory with one static worker': [night({}), oneStatic],
+    'a complete night on five physical workers with no other role': [night({}),
+      activationPhysical(5)],
+    'a complete night on four physical workers with all roles': [night({}),
+      activationPhysical(4, ACTIVATION_ROLES)],
+    'a staffed phase claiming to be unstaffed': [night({...partial, static: unstaffed}), oneStatic],
+    'a refusal instead of a missing worker': [night({...partial,
+      models: {outcome: 'outstanding', reason: 'not-admitted'}}), oneStatic],
+    'a closed window': [night({...partial, models: {outcome: 'outstanding', reason: 'window-closed'}}),
+      oneStatic],
+    'five physical workers that ended insufficient': [night({physical: insufficient}),
+      ACTIVATION_FIVE_PHYSICAL],
+    'physical reported as having no workers': [night({...partial, physical: unstaffed}), oneStatic],
+    'a busy worker': [night({...partial, static: {outcome: 'error', reason: 'worker-busy'}}), oneStatic],
+    'an observed failure': [night({...partial, static: {outcome: 'failure',
+      reason: 'observed-static-failure'}}), oneStatic],
+    'a phase evidence problem': [night(partial, {phaseDetails: {corpus: {elapsedMs: 1},
+      static: {problem: 'missing-phase-report'}, models: {elapsedMs: 1}, physical: {elapsedMs: 1}}}),
+    oneStatic],
+    'a corpus evidence problem': [night(corpusOnly,
+      {corpus: {problem: 'missing-corpus-report'}}), oneCorpus],
+    'unconfirmed cleanup': [night({...partial, cleanup: {outcome: 'error',
+      reason: 'cleanup-unconfirmed'}}), oneStatic],
+    // No phase ran on a commissioned worker: nothing was executed, whatever the worker count.
+    'one physical worker and nothing executed': [night(nothingRan), activationPhysical(1)],
+    'four physical workers and nothing executed': [night(nothingRan), activationPhysical(4)],
+    'one physical worker and an earlier corpus proof': [night({...nothingRan,
+      corpus: reusedProof}), activationPhysical(1)],
+    'one corpus worker whose corpus completed by an earlier proof': [night({...nothingRan,
+      corpus: reusedProof}), oneCorpus],
+    'an unstaffed corpus completed by execution': [night({...partial, corpus: done.corpus}),
+      oneStatic],
+  };
+  for (const [name, [observation, workers]] of Object.entries(cases)) {
+    assert.deepEqual(decide(observation, workers), refused, name);
+  }
+});
+
 test('trusted dated observations acquire verified evidence before exact-SHA terminal delivery', async (t) => {
   if (process.platform !== 'linux') return;
   const root = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'nightly-terminal-'));
@@ -381,6 +483,10 @@ test('trusted dated observations acquire verified evidence before exact-SHA term
     await publish(date);
     assert.deepEqual(history.at(-1), {state: expected, context: 'nightly/lab',
       description: history.at(-1).description, target_url: nightlyAssetUrl(observed)});
+    // Activation expects exactly the status that delivery published.
+    const decision = nightlyActivation(nightlyPublicEvidence(admission, observations, uid),
+      activationFleet(ACTIVATION_FIVE_PHYSICAL), ACTIVATION_PHYSICAL_HOSTS);
+    assertActivationMatchesDelivery(decision, expected, history.at(-1));
     assert.equal(await publish(date, 'pending'), 'terminal status already delivered');
     assert.equal(history.filter((entry) => entry.description.startsWith(date)).length, 2);
   }

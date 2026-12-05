@@ -1391,7 +1391,7 @@
   "test/distributed/harness/validation-matrix.js::Function 'hasConcreteStructuredFailureEvidence'#1": 24,
   "test/distributed/run-args-helpers.js::Function 'parseArgs'#1": 21,
   "test/distributed/run-phase-event-helpers.js::Function 'formatScenarioPhaseEventLine'#1": 19,
-  "test/distributed/run-runtime-helpers.js::Async function 'runScenarios'#1": 80,
+  "test/distributed/run-runtime-helpers.js::Async function 'runScenarios'#1": 79,
   "test/distributed/run-runtime-helpers.js::Function 'buildHistoricalBaselineIndex'#1": 20,
   "test/distributed/run-runtime-helpers.js::Function 'evaluateMemoryLeakAssertions'#1": 21,
   "test/distributed/run-runtime-helpers.js::Function 'evaluateTraceAssertions'#1": 14,
