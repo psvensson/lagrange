@@ -35,6 +35,8 @@ import {setActualCoreEntryObserver} from
 import {RaftRsPeerIdentityRegistry} from
   '../../../src/raft/raft-rs-peer-identity.js';
 import {createRaftRsOperationPort} from '../../../src/raft/raft-rs-operation-port.js';
+import {tuningOf} from '../../../src/raft/raft-rs-runtime-tuning.js';
+import {VirtualTimeSource} from '../../../src/time/time-source.js';
 import {buildDeliveryEnvelope} from
   '../../../src/transport/transport-semantic-outcome.js';
 
@@ -528,4 +530,60 @@ class PartitionNodeCluster {
   }
 }
 
-export {DELIVERED_TO_PEER, PARTITION_TIMING, PartitionNodeCluster};
+// The queued-delivery scaffolding two scenario harnesses shared: a virtual
+// clock, an envelope queue the cluster's `sendFor` fills through `enqueue`, and
+// delivery, settling and heartbeat driving over the leader's port. A scenario
+// subclass builds its own `this.cluster` and measurement counters.
+class QueuedPartitionScenario {
+  constructor({leaderId, settleLimit}) {
+    this.clock = new VirtualTimeSource({startMs: 0});
+    this.queue = [];
+    this.leaderId = leaderId;
+    this.settleLimit = settleLimit;
+  }
+
+  enqueue(from, address, envelope) {
+    this.queue.push({from, to: this.cluster.replicaIdOf(address), envelope});
+    return DELIVERED_TO_PEER;
+  }
+
+  port(replicaId) {
+    return this.cluster.node(replicaId);
+  }
+
+  deliver(predicate) {
+    const selected = [];
+    const kept = [];
+    for (const item of this.queue.splice(0)) {
+      (predicate(item) ? selected : kept).push(item);
+    }
+    this.queue.push(...kept);
+    for (const item of selected) {
+      this.port(item.to).step(item.envelope);
+    }
+    this.clock.advance(0);
+    return selected;
+  }
+
+  settle() {
+    for (let round = 0; round < this.settleLimit; round += 1) {
+      if (this.queue.length === 0) return;
+      this.deliver(() => true);
+    }
+    throw new Error('the partition did not settle');
+  }
+
+  leaderTicksOneHeartbeat() {
+    const heartbeatTicks = tuningOf(
+      this.cluster.replica(this.leaderId).request.timing,
+    ).heartbeatTick;
+    for (let tick = 0; tick < heartbeatTicks; tick += 1) {
+      this.port(this.leaderId).tick();
+    }
+  }
+}
+
+export {
+  DELIVERED_TO_PEER, PARTITION_TIMING, PartitionNodeCluster,
+  QueuedPartitionScenario,
+};

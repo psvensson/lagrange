@@ -27,7 +27,6 @@ import Database from 'better-sqlite3';
 
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
-import {tuningOf} from '../../src/raft/raft-rs-runtime-tuning.js';
 import {RAFT_RS_MESSAGE_TYPE} from '../../src/raft/raft-rs-ingress-constants.js';
 import {
   RAFT_RS_CONF_CHANGE_ENTRY_TYPES,
@@ -35,7 +34,6 @@ import {
 import {setActualCoreEntryObserver} from '../../src/raft/raft-rs-runtime-owner.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 import {REPLICA_DB_PRAGMA} from '../../src/storage/storage-constants.js';
-import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {
   DURABLE_EVENT,
   SQLITE_SYNCHRONOUS,
@@ -43,7 +41,7 @@ import {
   persistCommits,
   raftRsRequiresSync,
 } from './raft-rs-backend/durable-commit-observer.js';
-import {DELIVERED_TO_PEER, PartitionNodeCluster} from
+import {PartitionNodeCluster, QueuedPartitionScenario} from
   './raft-rs-backend/partition-node-cluster.js';
 import {loadRaftRsCore} from './raft-rs-backend/raw-raft-rs-test-core.js';
 
@@ -62,10 +60,9 @@ function settleHost() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-class EmptyReadyPersistenceScenario {
+class EmptyReadyPersistenceScenario extends QueuedPartitionScenario {
   constructor() {
-    this.clock = new VirtualTimeSource({startMs: 0});
-    this.queue = [];
+    super({leaderId: LEADER, settleLimit: SETTLE_LIMIT});
     this.database = {transactions: 0, prepares: 0, pragmas: 0};
     this.applications = 0;
     this.measuring = false;
@@ -74,10 +71,7 @@ class EmptyReadyPersistenceScenario {
       partitionId: PARTITION_ID,
       replicaIds: FOUNDING,
       substrateFor: () => ({timeSource: this.clock}),
-      sendFor: (from, address, envelope) => {
-        this.queue.push({from, to: this.cluster.replicaIdOf(address), envelope});
-        return DELIVERED_TO_PEER;
-      },
+      sendFor: (from, address, envelope) => this.enqueue(from, address, envelope),
       applyFor: (replicaId) => {
         if (replicaId === FOLLOWER) this.applications += 1;
       },
@@ -124,44 +118,9 @@ class EmptyReadyPersistenceScenario {
     }});
   }
 
-  port(replicaId) {
-    return this.cluster.node(replicaId);
-  }
-
-  deliver(predicate) {
-    const selected = [];
-    const kept = [];
-    for (const item of this.queue.splice(0)) {
-      (predicate(item) ? selected : kept).push(item);
-    }
-    this.queue.push(...kept);
-    for (const item of selected) {
-      this.port(item.to).step(item.envelope);
-    }
-    this.clock.advance(0);
-    return selected;
-  }
-
-  settle() {
-    for (let round = 0; round < SETTLE_LIMIT; round += 1) {
-      if (this.queue.length === 0) return;
-      this.deliver(() => true);
-    }
-    throw new Error('the partition did not settle');
-  }
-
   take(predicate) {
     const index = this.queue.findIndex(predicate);
     return index < 0 ? null : this.queue.splice(index, 1)[0];
-  }
-
-  leaderTicksOneHeartbeat() {
-    const heartbeatTicks = tuningOf(
-      this.cluster.replica(LEADER).request.timing,
-    ).heartbeatTick;
-    for (let tick = 0; tick < heartbeatTicks; tick += 1) {
-      this.port(LEADER).tick();
-    }
   }
 
   async measure(work) {

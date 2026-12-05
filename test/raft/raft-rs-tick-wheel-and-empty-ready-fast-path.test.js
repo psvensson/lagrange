@@ -21,10 +21,8 @@ import {
   RECOVERY_REQUIRED,
   USABLE,
 } from '../../src/raft/raft-rs-runtime-owner-constants.js';
-import {tuningOf} from '../../src/raft/raft-rs-runtime-tuning.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
-import {VirtualTimeSource} from '../../src/time/time-source.js';
-import {DELIVERED_TO_PEER, PartitionNodeCluster} from
+import {PartitionNodeCluster, QueuedPartitionScenario} from
   './raft-rs-backend/partition-node-cluster.js';
 
 const PARTITION_ID = 'tf-p1';
@@ -75,61 +73,22 @@ function createCountingTimers(startMs = 0) {
   return timers;
 }
 
-class FastPathScenario {
+class FastPathScenario extends QueuedPartitionScenario {
   constructor() {
-    this.clock = new VirtualTimeSource({startMs: 0});
-    this.queue = [];
+    super({leaderId: LEADER, settleLimit: SETTLE_LIMIT});
     this.measuring = false;
     this.entries = new Map();
     this.cluster = new PartitionNodeCluster({
       partitionId: PARTITION_ID,
       replicaIds: [LEADER, FOLLOWER_A, FOLLOWER_B],
       substrateFor: () => ({timeSource: this.clock}),
-      sendFor: (from, address, envelope) => {
-        this.queue.push({from, to: this.cluster.replicaIdOf(address), envelope});
-        return DELIVERED_TO_PEER;
-      },
+      sendFor: (from, address, envelope) => this.enqueue(from, address, envelope),
     });
     setActualCoreEntryObserver((entry) => {
       if (this.measuring) {
         this.entries.set(entry.operation, (this.entries.get(entry.operation) ?? 0) + 1);
       }
     });
-  }
-
-  port(replicaId) {
-    return this.cluster.node(replicaId);
-  }
-
-  deliver(predicate) {
-    const selected = [];
-    const kept = [];
-    for (const item of this.queue.splice(0)) {
-      (predicate(item) ? selected : kept).push(item);
-    }
-    this.queue.push(...kept);
-    for (const item of selected) {
-      this.port(item.to).step(item.envelope);
-    }
-    this.clock.advance(0);
-    return selected;
-  }
-
-  settle() {
-    for (let round = 0; round < SETTLE_LIMIT; round += 1) {
-      if (this.queue.length === 0) return;
-      this.deliver(() => true);
-    }
-    throw new Error('partition did not settle');
-  }
-
-  leaderTicksOneHeartbeat() {
-    const heartbeatTicks = tuningOf(
-      this.cluster.replica(LEADER).request.timing,
-    ).heartbeatTick;
-    for (let tick = 0; tick < heartbeatTicks; tick += 1) {
-      this.port(LEADER).tick();
-    }
   }
 
   async electAndWarm() {
