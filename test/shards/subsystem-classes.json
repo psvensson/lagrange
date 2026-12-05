@@ -11,7 +11,7 @@
     "convergence-topology": 88,
     "distributed-harness": 245,
     "examples-e2e": 9,
-    "pgwire-compat": 28,
+    "pgwire-compat": 29,
     "placement-rebalance": 316,
     "query-sql": 251,
     "release-packaging": 15,
@@ -20,15 +20,15 @@
     "solver-tooling": 7,
     "storage-partition": 282,
     "storage-raft": 172,
-    "test-infrastructure": 186,
+    "test-infrastructure": 188,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2951,
-  "digest": "fnv1a32-ac0c1bf2",
+  "censusSize": 2954,
+  "digest": "fnv1a32-a8a53c39",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f228fa45",
+  "observationDigest": "fnv1a32-e5b83f5f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1244,6 +1244,7 @@
     "test/integration/pgwire-rollback-recovery.integration.test.js": "pgwire-compat",
     "test/integration/pgwire-schema-owner-loss.integration.test.js": "pgwire-compat",
     "test/integration/pgwire-schema-provisioning-deadline.integration.test.js": "pgwire-compat",
+    "test/integration/pgwire-schema-provisioning-handover.integration.test.js": "pgwire-compat",
     "test/integration/preflight-critical-path-hops.integration.test.js": "control-plane",
     "test/integration/priority-spread-one-authority-rebalance.integration.test.js": "placement-rebalance",
     "test/integration/public-application-database-multinode.integration.test.js": "query-sql",
@@ -2784,8 +2785,10 @@
     "test/storage/sqlite-store.property.test.js": "storage-partition",
     "test/storage/sqlite-store.test.js": "storage-partition",
     "test/test-helpers/committed-write-answer.test.js": "test-infrastructure",
+    "test/test-helpers/embedded-cluster-harness-evidence.test.js": "test-infrastructure",
     "test/test-helpers/managed-timers.test.js": "test-infrastructure",
     "test/test-helpers/port-allocator.test.js": "test-infrastructure",
+    "test/test-helpers/schema-provisioning-durable-record.test.js": "test-infrastructure",
     "test/test-helpers/topology-leak-check.test.js": "test-infrastructure",
     "test/threading/service-thread-manager.test.js": "services-runtime",
     "test/time/dt4-seam-collapse.test.js": "runtime-primitives",
@@ -14083,6 +14086,26 @@
       ]
     },
     "test/integration/pgwire-schema-provisioning-deadline.integration.test.js": {
+      "files": [
+        "src/bootstrap/rejoin-hints.js",
+        "src/bootstrap/seed-startup-storage-admission.js",
+        "src/control-plane/owners/deployment-binding-contract.js",
+        "src/control-plane/owners/endpoint-incarnation-currentness.js",
+        "src/control-plane/owners/postgres-wire-scale-contract.js",
+        "src/embedded-lagrange.js",
+        "src/rebalancer/replica-operation-progress.js",
+        "src/service/call-cell-batch-executor.js",
+        "src/service/service-local-oci-layout-builder.js",
+        "src/storage/data-directory-process-owner.js",
+        "test/integration/helpers/embedded-node-worker.js",
+        "test/integration/helpers/schema-provisioning-wire-worker.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js"
+      ],
+      "directories": [
+        "wit"
+      ]
+    },
+    "test/integration/pgwire-schema-provisioning-handover.integration.test.js": {
       "files": [
         "src/bootstrap/rejoin-hints.js",
         "src/bootstrap/seed-startup-storage-admission.js",
@@ -33799,12 +33822,40 @@
         "src/query/query-executor-partition-failure.js"
       ]
     },
+    "test/test-helpers/embedded-cluster-harness-evidence.test.js": {
+      "files": [
+        "src/bootstrap/rejoin-hints.js",
+        "src/bootstrap/seed-startup-storage-admission.js",
+        "src/storage/data-directory-process-owner.js",
+        "test/integration/helpers/embedded-node-worker.js"
+      ]
+    },
     "test/test-helpers/port-allocator.test.js": {
       "files": [
         "test/integration/node-joining-rebalance.integration.test.js"
       ],
       "env": [
         "TEST_FILE_ID"
+      ]
+    },
+    "test/test-helpers/schema-provisioning-durable-record.test.js": {
+      "files": [
+        "src/bootstrap/rejoin-hints.js",
+        "src/bootstrap/seed-startup-storage-admission.js",
+        "src/control-plane/owners/deployment-binding-contract.js",
+        "src/control-plane/owners/endpoint-incarnation-currentness.js",
+        "src/control-plane/owners/postgres-wire-scale-contract.js",
+        "src/embedded-lagrange.js",
+        "src/rebalancer/replica-operation-progress.js",
+        "src/service/call-cell-batch-executor.js",
+        "src/service/service-local-oci-layout-builder.js",
+        "src/storage/data-directory-process-owner.js",
+        "test/integration/helpers/embedded-node-worker.js",
+        "test/integration/helpers/schema-provisioning-wire-worker.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/topology/cdc-group-propagation-foreground-boundary.test.js": {

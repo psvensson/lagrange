@@ -22,10 +22,13 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
   rmSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs';
 import {hostname, tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join, relative, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import pg from 'pg';
 import {
@@ -109,6 +112,51 @@ function referenceBudgetUntil(deadline) {
   const factor = scaleByMachineFactor(REFERENCE_SCALE_MS) / REFERENCE_SCALE_MS;
   return Math.max(MIN_REMAINING_BUDGET_MS,
     Math.floor((deadline - Date.now()) / factor));
+}
+
+// What a failed test leaves behind: every node's log (the evidence), each
+// bounded to its newest bytes. Data directories are the bulk of a cluster
+// root (tens of MB per node) and are not evidence, so they are removed.
+const RETAINED_LOG_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Keep at most the newest RETAINED_LOG_MAX_BYTES of a log file.
+ * @param {string} logPath
+ * @return {void}
+ */
+function boundRetainedLog(logPath) {
+  const size = statSync(logPath).size;
+  if (size <= RETAINED_LOG_MAX_BYTES) return;
+  const newest = Buffer.alloc(RETAINED_LOG_MAX_BYTES);
+  const fd = openSync(logPath, 'r');
+  try {
+    readSync(fd, newest, 0, RETAINED_LOG_MAX_BYTES, size - RETAINED_LOG_MAX_BYTES);
+  } finally {
+    closeSync(fd);
+  }
+  writeFileSync(logPath, newest);
+}
+
+/**
+ * Settle a cluster root after its test ended: a passed test leaves nothing; a
+ * failed one keeps the root with bounded logs and names it in the test output.
+ * @param {object} t - tap test (its verdict decides)
+ * @param {string} rootDir
+ * @param {Object[]} nodes
+ * @return {void}
+ */
+function settleClusterRoot(t, rootDir, nodes) {
+  if (t.passing()) {
+    rmSync(rootDir, {force: true, recursive: true});
+    return;
+  }
+  for (const node of nodes) {
+    if (!relative(rootDir, node.dataDir).startsWith(`..${sep}`)) {
+      rmSync(node.dataDir, {force: true, recursive: true});
+    }
+    boundRetainedLog(node.logPath);
+  }
+  t.comment(`embedded cluster evidence retained at ${rootDir}`);
 }
 
 const LOG_DIGEST = Object.freeze({
@@ -617,9 +665,11 @@ function createEmbeddedCluster(t, options = {}) {
     stopped = true;
     await Promise.allSettled(pgClients.map((client) => client.end()));
     await Promise.allSettled(nodes.map((node) => stopNode(t, node)));
-    rmSync(rootDir, {force: true, recursive: true});
   }
 
+  // Teardowns run in reverse registration order: the root is settled after
+  // every process has stopped, and the test's verdict is complete by then.
+  t.teardown(() => settleClusterRoot(t, rootDir, nodes));
   t.teardown(stopAll);
 
   return {
