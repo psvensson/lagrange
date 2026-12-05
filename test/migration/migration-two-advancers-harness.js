@@ -406,7 +406,6 @@ export {
   MIGRATIONS_PARTITION,
   NODE_A,
   NODE_B,
-  SELECT,
   USER_PARTITIONS,
   admit,
   admittedMigrationId,
