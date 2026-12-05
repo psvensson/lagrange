@@ -1,0 +1,38 @@
+{
+  "schema": "solve-quest/2",
+  "id": "corpus-continuation-batch-and-shard-units",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "A non-verdict red (truncated or signalled run, thermal not-run, lost shard) re-runs only that run planned files (that batch of at most 100 files or that host shard), never the corpus, and the local-corpus and --post-merge producers consume the same continuation, with the same admission in the one authority.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/corpus-continuation-batch-and-shard-units/evidence/receipt.json",
+      "requiredReceipts": [
+        "truncated-batch-reruns-only-that-batch",
+        "lost-shard-reruns-only-that-shard",
+        "post-merge-producer-consumes-the-same-continuation",
+        "admission-refuses-substitutions",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owners: scripts/test-execution-report.js (continuationPlan and its admission, shared with corpus-red-continuation), scripts/run-test-files.js, scripts/local-corpus-observation.js (writeLocalCorpusReport near L70-88) and the publish-head.js post-merge arm. One test cannot make another file recorded pass false because each file runs in its own process (run-test-files.js near L741-773), so the unit is the smallest affected set; the corpus is re-run only when the tree changed. Trigger rules fired: test-runner, selection-machinery and qualification-authority (a foundational publication with an exact-candidate corpus). Lands after corpus-red-continuation (the sealed Q1) and consumes its owner functions."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c4-corpus-resume-failed-design.md sections 3 and 6 (Q2), finding 10. Evidence state at registration: PROPOSED design (C4 section 6 Q2); the failure classes are MEASURED in the C4 evidence. C4 finding 10 (the unit of re-execution), finding 1 (the red run evidence was destroyed: the 290 KB stdout has verdict lines for all 2,948 files but no runner sections)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "admission-gating"
+  ]
+}

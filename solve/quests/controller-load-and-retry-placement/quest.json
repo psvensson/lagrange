@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "controller-load-and-retry-placement",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The bootstrap and exclusive batches of a corpus run wait for load headroom on the controller (a typed refusal, evidence not consumed), every attempt record carries load1 and core count, and a controller red gets its in-run retry on a lab host (the mirror of the existing lab-to-controller retry).",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/controller-load-and-retry-placement/evidence/receipt.json",
+      "requiredReceipts": [
+        "load-wait-before-bootstrap-and-exclusive-batches-witness",
+        "attempt-record-carries-load1-and-cores",
+        "controller-red-retried-on-a-lab-host-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owners: scripts/run-classified-test-files.js (the headroom wait next to the thermal wait), scripts/run-test-files.js (attemptRecord), scripts/lab/probe.js (retry placement). Timing-sensitive integration files do NOT prefer lab hosts by default (they are 1.6-2.2x slower and on Wi-Fi: lab latency is network-amplified); only the in-run retry of a controller red moves. Trigger rules: test-runner and test-placement. The C4 design asks the owner whether the controller may host corpus shards while other local work runs (recommendation: yes, with the load wait); that is policy question 4 of the design and is not decided here."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c4-corpus-resume-failed-design.md sections 3 (finding 12), 5 (Q4, Q5) and 6 (Q4); PROGRESS.md eleventh update. Evidence state at registration: MEASURED (C4 findings 4 and 5; the corpus ran with controller load 8-10). Today the red file sat in the controller last lane, a serial 46-file batch of about 12.9 minutes; the retry ran at the end of that lane on the same machine (stdout 1495, 1569-1628)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

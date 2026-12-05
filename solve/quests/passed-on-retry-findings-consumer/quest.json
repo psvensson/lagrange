@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "passed-on-retry-findings-consumer",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Every passed-on-retry finding in a corpus or gate execution report is surfaced after the receipt as a named follow-up obligation (file, first-attempt failure text, host, attempts), so the follow-up rule can register a record for it, and a file that passed on retry in the same tree twice is refused as flaky-unrecorded.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/passed-on-retry-findings-consumer/evidence/receipt.json",
+      "requiredReceipts": [
+        "passed-on-retry-finding-reaches-a-consumer-witness",
+        "banner-after-receipt-lists-file-host-and-first-failure",
+        "no-new-proof-authority-or-admission",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the execution report reader (scripts/test-execution-report.js) and the publisher output (scripts/publish-head.js receipt summary); reuse the existing finding line and report field; no new store, no new proof id, no change to what the authority admits (a banner, non-blocking, as the C4 design Q5.2 proposes for continuation-cleared files). Do not duplicate the continuation clearedBy record of corpus-red-continuation: share its field."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c4-corpus-resume-failed-design.md finding 7. Evidence state at registration: MEASURED (grep: nothing consumes the finding line; two intermittent files on 2026-12-05 went nowhere). C4 design Q5.2: a file that failed twice and passed on a quiet re-run counts only if the receipt carries it and a follow-up record is owed (banner, non-blocking)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

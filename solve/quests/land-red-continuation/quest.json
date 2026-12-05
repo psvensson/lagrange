@@ -1,0 +1,39 @@
+{
+  "schema": "solve-quest/2",
+  "id": "land-red-continuation",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "When a solve land change proof ends red, the land retains its execution report keyed by the staged tree; the next land of the same staged tree re-runs only the not-ok files (the same bounded set, authority, admission and refusals as corpus-red-continuation: at most the corpus continuation bound of verdict-failed files, non-verdict reds by the batch and shard units of corpus-continuation-batch-and-shard-units), composes the report in the one authority, and a changed staged tree or base runs the whole change proof again.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/land-red-continuation/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-land-same-staged-tree-reruns-only-the-failed-files",
+        "changed-tree-or-base-runs-the-whole-change-proof",
+        "composed-report-admitted-by-the-one-authority-with-cleared-by-record",
+        "non-verdict-red-uses-the-slice-2-batch-and-shard-units",
+        "persisting-failure-still-refuses-the-land",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owners: the solve land change-proof executor (scripts/solve land path that runs scripts/select-change-tests.js) and the execution-report authority (scripts/test-execution-report.js continuationPlan and admission, shared with corpus-red-continuation: no second authority, no second report format, no second retention store). Cross-reference: c4-corpus-resume-failed-design.md section 3 slice 2 (the batch and shard re-execution units) and Q2; land-retry-parity already reruns a failed file once standalone (flakes), and this record is the next land, not the same run. The continuation must not clear a failure by composition alone: a file is ok only if every run result for it is ok unless the authority records a continuation clearedBy entry (C4 finding 2). Same bounds as the corpus continuation (the file cap, the thermal and load gate, the typed refusals continuation-host-loaded and the others the design names). No change to what land proves (land-proves-the-quest-delta pins the base to HEAD); no cached or skipped file; a red from an environment cause that does not change the staged tree is exactly the case it serves. Depends on the shared report field and continuationPlan of corpus-red-continuation (sealed, queue state only: design Q1) and on slice 2 for non-verdict reds."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): lab/commits/a1-land.log; c4-corpus-resume-failed-design.md section 3 slice 2 and Q2; a1-owner-loss-first-attempt-causal-read.md (the land it belongs to). Evidence state at registration: MEASURED (one red land on 2026-12-05); the design exists (PROPOSED). a1-land.log: line 1 \"land: change proof base HEAD ... failed files rerun once standalone\"; WIDENED 1366 tests (32 spine); placement lines per machine (controller 637, adam-laptop 186, adams-gamla 179, tv-dator 233, carinas-windows 131); \"# test-files planned=637\" on the controller; the failing file, its rerun and \"# retried-once fail\"; \"npm test failed (exit 1)\". The 27 minute wall clock is the lead figure and is not computed from this log (UNVERIFIED here). Note the figure 637 of the lead brief is the controller share of 1366 selected files."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "harness-fidelity"
+  ]
+}

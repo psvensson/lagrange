@@ -33,6 +33,7 @@ quests:
   - gcp-vm-image-and-startup-package-pinning
   - gcp-ssh-ingress-restriction-enforcement
   - gcp-script-static-lint
+  - aws-azure-provisioning-docker-group-grant-decision
 authorizes:
   - architecture
   - wit

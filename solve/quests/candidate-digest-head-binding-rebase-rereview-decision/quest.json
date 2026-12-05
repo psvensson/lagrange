@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "candidate-digest-head-binding-rebase-rereview-decision",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The owner has decided whether the candidate digest keeps binding the HEAD commit or binds only what the review judged (a change of proof meaning), with the chosen binding, its residual risk and the verification-after-rebase rule recorded, and the digest code and its tests changed to match.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/candidate-digest-head-binding-rebase-rereview-decision/evidence/receipt.json",
+      "requiredReceipts": [
+        "options-and-risks-assembled-from-the-code",
+        "owner-decision-recorded",
+        "digest-change-with-red-witnesses-if-changed",
+        "independent-verification-if-changed"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Decision quest first (a change of proof meaning; no digest edit before the decision). Options grounded in the code: (A) keep head in the digest (today): a rebase over unrelated main changes invalidates every approval even when the content identity of every changed input is equal; risk: re-review cost, no weakened proof. (B) drop head and bind only content identities of changed inputs and proof inputs: a rebase onto a base that changed a file the candidate depends on but did not edit would leave the digest equal while the meaning could change (the digest hashes only changed paths, not their imports): the risk is an unreviewed interaction. (C) keep head but allow a mechanical rebase attestation: the verifier or the tool records that the candidate diff is byte-identical before and after the rebase and that the base delta touches none of the candidate impact cone; risk: depends on the impact graph being correct and fresh. No recommendation beyond the code; whichever option is chosen needs red witnesses for a base change that alters a dependency. Owner: scripts/solve/candidate-review.js and its tests; quest-evidence-and-candidate-binding is the existing record of the binding."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): scripts/solve/candidate-review.js near L160-179 (computeCandidateDigest), scripts/solve/commands.js near L700-712 and L734-745 (verificationProblems with the digest); lead request, round 4 item 14. Evidence state at registration: MEASURED by reading (scripts/solve/candidate-review.js computeCandidateDigest binds head: first). The digest inputs are exactly those lines; landing refuses on CANDIDATE_CHANGED when the expected digest differs (commands.js near L710)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating"
+  ]
+}

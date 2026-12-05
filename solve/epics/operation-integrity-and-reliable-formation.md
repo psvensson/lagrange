@@ -130,6 +130,8 @@ quests:
   - reservation-release-paths-absence-decision-audit
   - reservation-release-owner-fact-floor-from-ledger-position
   - authority-contract-owner-fact-text-corrections
+  - nodes-lease-leader-loss-load-sensitivity
+  - participant-transaction-cutover-pause-after-coordinator-loss
 authorizes:
   - src
   - test

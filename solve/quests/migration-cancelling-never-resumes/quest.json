@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-cancelling-never-resumes",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A migration left CANCELLING by a cancel whose rollback did not finish is resumed to CANCELLED (or failed with a named code) by recovery or by a repeated cancel, and the cancel that observes CANCELLING is no longer refused as terminal-like.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-cancelling-never-resumes/evidence/receipt.json",
+      "requiredReceipts": [
+        "cancelling-after-budget-spent-red-witness",
+        "repeated-cancel-or-recovery-reaches-terminal",
+        "no-forward-alter-after-rollback-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/migration/migration-coordinator-lifecycle-methods.js (cancelMigration and the advance loop skip of CANCELLING), migration-coordinator-stage-methods.js (rollback). Depends on the sealed advance CAS quest (migration-advance-cas-and-exactly-once-steps: deterministic entry ids make a repeated rollback settle to its first outcome) and must not change the stage CAS. The typed MIGRATION_STAGE_TRANSITION_SUPERSEDED is the answer a cancel that lost a race receives; this record concerns only the rollback budget case."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a8-migration-advance-verification-1.md interleaving table row 11. Evidence state at registration: INFERRED (a8 verification 1 interleaving row 11; same on base). Verifier table row 11: \"cancel throws; CANCELLING stays forever (advance returns on CANCELLING, cancel refuses it); same on base: pre-existing liveness hole\"."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay"
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "schema": "solve-quest/2",
+  "id": "participant-transaction-cutover-pause-after-coordinator-loss",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "After abrupt loss of a node that coordinated a distributed write, a participant partition resumes admitting writes within a stated, measured bound: the participant entry whose commit outcome is unknown is resolved (committed or rolled back strictly by the recorded decision, by a surviving node) instead of holding the cutover pause until a retry loop of minutes ends, so founder replicas can write their services rows and the owner-loss schema job completes the same CREATE; a transaction that is genuinely undecided still holds the pause.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/participant-transaction-cutover-pause-after-coordinator-loss/evidence/receipt.json",
+      "requiredReceipts": [
+        "owner-loss-pause-reproduced-with-an-unknown-outcome-participant-entry-in-flight",
+        "coordinator-of-the-unresolved-entry-identified-and-recorded",
+        "unknown-outcome-entry-resolved-by-survivor-within-the-stated-bound",
+        "system-partition-writes-admitted-after-resolution",
+        "undecided-transaction-still-holds-the-pause-and-no-wrong-durable-outcome",
+        "alternating-standalone-series-or-stop-rule-outcome-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owners (named in the causal read; line numbers as that report gives them at base 419c03a47): src/partition/partition-participant-transaction-request.js (refusal with CUTOVER_PAUSED near L239 and again near L416), src/partition/partition-participant-transaction-pause.js (pausedWriteAnswerOf near L298-308), and the partition CDC acceptance loop for dwrite-participant-* entries (cdc-delivery-outcome UNKNOWN = cdc_committed_acceptance_unknown). First step is an investigation, not a fix: which coordinator owned the unresolved transaction (its id is not in the retained logs: UNVERIFIED), what raises the pause for this entry (the causal read INFERS an in-flight distributed write coordinated by the lost node; this record read only the refusal sites and the lift event WRITE_PATH_RELEASED, not the raise path), and why the entry stays unknown for 3 min 20 s after the coordinator is gone (no survivor resolves it). Safety first: an entry may be resolved only from the recorded commit decision; guessing a commit or rollback to end the pause is a wrong durable outcome and is out of scope. No retry-count or timeout tuning, no widening of the 60 s CREATING step timeout, no change to the founding code of the split repair. Optional measurement the causal read proposes (confirms causality and the frequency, not needed to land the split repair): run test/integration/pgwire-schema-owner-loss.integration.test.js standalone on one quiet lab host chosen by the lab coordination convention (one heavy job at a time, thermal discipline), alternating the split-repair candidate (staged tree) and base 419c03a47, up to 10 runs each, keeping the node logs and recording per run whether partition_write_cutover_paused occurs on services-p1 or control_plane_publications-p1 and for how long. Stop rule: the first candidate failure WITHOUT such a pause, or with an ALREADY_FOUNDED or founding refusal in the successor log, falsifies the verdict (B) (stop and send it to the lead); the first base failure WITH the pause confirms the pre-existing weakness independently (that run can stop the base series); if ten candidate runs pass, (B) stands and the frequency question stays with this quest."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a1-owner-loss-first-attempt-causal-read.md (timeline, Answers 1-5, \"What would falsify (B)\"); lab/commits/a1-land-owner-loss-logs (first-attempt-tap.txt and four node logs). Evidence state at registration: MEASURED once (one lab run, node logs retained); the mechanism that raises the pause and whether base fails the same run are UNVERIFIED. The causal read marks as MEASURED: the 3 min pause window, the 84-line retry loop, the two failed generations, the absence of any ALREADY_FOUNDED, founding refusal or provisionable message in the successor log, and that the founders reached CREATING (so this is not the GCP missed-hold-release signature of founders FAILED in PENDING). INFERRED: that the lost node coordinated the entry; that base would also fail this run. UNVERIFIED: the coordinator id; whether the test counts a FAILED terminal job as passing its first assertion. The causal read did not search the quest board; this record searched solve/quests for partition_write_cutover_paused, cdc_committed_acceptance_unknown and the participant-transaction pause by name and found no record that owns this pause (nearest: participant-release-* records own the release flow, transaction-recovery-* own poison rows, replicated-transaction-decision-and-apply and cdc-obligation-range-shipping mention the words only in logs); the overlap with the distributed-write recovery owner is UNVERIFIED and is the first thing the executing agent reads. Cost per occurrence: the owner-loss job fails or stalls for minutes and the integration test fails its first attempt (it passed on retry)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "admission-gating",
+    "owner-interaction"
+  ]
+}

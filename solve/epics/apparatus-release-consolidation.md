@@ -73,6 +73,17 @@ quests:
   - ci-resources-plan-driven-budget-row
   - precommit-hook-failed-checks-summary
   - run-runtime-helpers-complexity-extraction
+  - passed-on-retry-findings-consumer
+  - corpus-continuation-batch-and-shard-units
+  - controller-load-and-retry-placement
+  - nightly-install-guide-release-sha-prompt-text
+  - selected-test-host-capability-declaration
+  - candidate-digest-head-binding-rebase-rereview-decision
+  - repository-heavy-job-guard-during-gate
+  - land-red-continuation
+  - land-change-proof-named-prerequisite-check
+  - userns-contract-assertion-neutralizing-mutants
+  - self-hosted-release-proof-userns-capability
 authorizes:
   - scripts
   - test

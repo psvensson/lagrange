@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "userns-contract-assertion-neutralizing-mutants",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The contract assertion goes red for \"|| true\" on either line of the user-namespace step and for any step-level if condition (including if: false), and stays green for the correct step.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/userns-contract-assertion-neutralizing-mutants/evidence/receipt.json",
+      "requiredReceipts": [
+        "or-true-on-probe-mutant-red",
+        "or-true-on-sysctl-mutant-red",
+        "step-if-false-mutant-red",
+        "correct-step-still-green",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/release/project-hardening-contracts.test.js, the assertion for the step that the sealed hosted-gate-user-namespace-capability adds (that candidate is not in this tree: apply after it lands). Test code only; no workflow edit. The verifier called this hardening optional; the mutants are measured as the three gaps (C5 verification finding 5). The other gaps and mutants stay as measured red. The class record selected-test-host-capability-declaration owns the capability registry, not this assertion."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c5-hosted-userns-fix-verification-1.md (finding 5 and the mutant table). Evidence state at registration: MEASURED (three mutants that the candidate assertion leaves green, 12/12). C5 verification finding 5 and its mutant table: probe \"|| true\" 12/0 (gap), sysctl \"|| true\" 12/0 (gap), \"if: false\" on the step 12/0 (gap). Verification verdict: APPROVE (a9b8cce0573c0a046 per PROGRESS); the three gaps were recorded as non-blocking."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "adversarial-js-intrinsics"
+  ]
+}

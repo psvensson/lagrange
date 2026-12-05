@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "land-change-proof-named-prerequisite-check",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Before any test of a solve land change proof runs, the land verifies the prerequisites the selected files need (the digest-pinned ratings file is the measured case) by the same function the push gate change proof uses, and a prerequisite that is absent after that step is refused up front as a typed named refusal (file needing it, prerequisite, remedy) rather than as a test failure after the proof.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/land-change-proof-named-prerequisite-check/evidence/receipt.json",
+      "requiredReceipts": [
+        "fresh-worktree-land-red-witness-for-the-missing-ratings-file",
+        "prerequisite-checked-before-the-first-test-runs",
+        "absent-prerequisite-named-refusal-with-file-and-remedy",
+        "one-function-shared-with-the-push-gate-change-proof",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the solve land preflight, calling the existing dataset prerequisite step of scripts/checks/push-gate-change-proof.js (one version of the logic: extract or reuse it, do not copy it; no second digest constant). Checked for an existing record first: corpus-proof-worktree-pinned-dataset-preparation owns the corpus proof checkout preparation (scripts/checks/proof-checkout-preparation.js) and states \"no network fetch in a gate\", and corpus-placement-dataset-gap-routing owns the per-host gap; neither owns the land preflight, so this is a second consumer with a different owner, cross-referenced by a finding on corpus-proof-worktree-pinned-dataset-preparation. Whether the land provisions (as the push gate does, by the pinned fetch script) or only refuses is a decision this record must align with that quest \"no network fetch in a gate\" constraint: the apparent difference between the two is UNVERIFIED and is the first thing the executing agent settles with the owner of the preparation (the lead). No test skip, no fixture, no weakening of the nightly-lab-execution corpus admission test, which correctly requires the pinned bytes. Related fresh-worktree prerequisites already owned elsewhere: clean-worktree-generated-import-graph and push-gate-change-proof-test-fresh-worktree-import-graph (the generated import graph)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): lab/commits/a1-land.log (nightly-lab-execution.test.js ENOENT); scripts/checks/push-gate-change-proof.js (the existing dataset prerequisite). Evidence state at registration: MEASURED (one land; the push gate provisioning is read in code). a1-land.log: \"not ok test/scripts/nightly-lab-execution.test.js (20 assertions, 2000ms)\", the standalone rerun \"(20 assertions, 2209ms)\" and \"# retried-once fail\" with \"error: ENOENT: no such file or directory, open .../data/examples/movielens-100k/u.data\", code ENOENT, at the corpus admission test (test file near L248 and L273). .gitignore line 19 (/data/*) ignores the file (git check-ignore). The land ran the whole change proof before this surfaced (a1-land.log placement and totals)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

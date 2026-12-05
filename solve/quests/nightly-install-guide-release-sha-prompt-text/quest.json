@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "nightly-install-guide-release-sha-prompt-text",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The nightly controller install guide names no prompt that the installer does not have: the release SHA is the pinned value in the block, and the only SHA prompt (the canonical main SHA of the commissioning run) is described once, correctly.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/nightly-install-guide-release-sha-prompt-text/evidence/receipt.json",
+      "requiredReceipts": [
+        "guide-text-matches-installer-prompts",
+        "documentation-audits-green",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Docs only: docs/development/nightly-controller-install.md. The text lives in the nightly installer commit (419c03a47 on main per PROGRESS twelfth update); confirm the line by git grep on current main before sealing (this worktree base e2fd8f8bf does not hold it: UNVERIFIED here)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c3-nightly-pin-review.md finding 4 (pre-existing wording, present at 4fbcbc967 line 136). Evidence state at registration: MEASURED (c3 pin review: the installer prompts only for the canonical main SHA of the commissioning run). The reviewer measured the guide sha256 and installer modes (controller, stage, worker-runtime, commission, activate) at 419c03a47."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

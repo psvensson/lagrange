@@ -41,6 +41,11 @@ quests:
   - migration-during-split-or-merge-column-inheritance-investigation
   - committed-statement-outcome-retention-bound
   - artifact-payload-chunk-read-overall-deadline
+  - partition-cdc-obligation-oversized-entry-scaling-compose-span-bound
+  - migration-cancelling-never-resumes
+  - migration-failed-alter-partition-status-dual-write
+  - migration-partition-row-update-compare-and-set
+  - artifact-chunk-duplicate-upload-latency-live-confirmation
 authorizes:
   - architecture
   - docs

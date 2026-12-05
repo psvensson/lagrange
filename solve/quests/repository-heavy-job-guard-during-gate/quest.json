@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "repository-heavy-job-guard-during-gate",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "A gate or corpus run on a machine records a machine-wide busy marker through one repository-owned lock (the machine evidence lock convention) for its duration, and the repository runner refuses to start its bootstrap and exclusive batches while another heavy holder is present, so a heavy local job cannot overlap a gate without the tools having to know about corpus runs.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/repository-heavy-job-guard-during-gate/evidence/receipt.json",
+      "requiredReceipts": [
+        "gate-or-corpus-run-holds-the-machine-marker-witness",
+        "heavy-job-during-a-gate-refused-or-waited-witness",
+        "stale-marker-after-crash-recovered-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Repository side only: the tools themselves are outside the repository and are not edited here (the 180 s kill message, the heavy.sh corpus guard added on 2026-12-05 stay with their owner). Reuse the existing machine-wide lock owner (parallel-evidence-machine-mutex) and the lab-lock holder-record shape; no new daemon. Interacts with controller-load-and-retry-placement (the load wait inside the corpus runner): that quest waits on load, this one marks the machine; decide at design whether one mechanism serves both."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md eleventh update (round 4 items); tools/light.sh header (outside the repository). Evidence state at registration: MEASURED once (PROGRESS eleventh update: the nightly corpus ran with controller load 8-10 while agents ran ratchet chains and tests; heavy.sh admits below load 10). The a4 verifier saw a local test killed by SIGALRM at 41-43 s under light.sh, which is not the 180 s timer (which timer fired is UNVERIFIED); the report states the corpus red cost."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating"
+  ]
+}

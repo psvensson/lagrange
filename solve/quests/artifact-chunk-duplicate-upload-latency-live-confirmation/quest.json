@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "artifact-chunk-duplicate-upload-latency-live-confirmation",
+  "epic": "core-architecture-convergence",
+  "statement": "The latency of a duplicate artifact chunk upload on a real partition is measured (live movielens run or a real three-replica partition), the classification \"tier A double artifact\" is confirmed or refuted, and the tier A double answers committed STATEMENT_FAILED for deterministic SQLite errors so the failed-INSERT site at the store (near line 422) has a tier A witness.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/artifact-chunk-duplicate-upload-latency-live-confirmation/evidence/receipt.json",
+      "requiredReceipts": [
+        "real-partition-duplicate-chunk-latency-measured",
+        "classification-confirmed-or-repair-quest-registered",
+        "tier-a-double-answers-statement-failed-for-sqlite-refusals",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Measurement plus a test-fixture change (the owner-fact group tier A double); no src change unless the measurement shows a real delay (then a repair quest). Reuse the live movielens publish run when it executes; do not add a run only for this."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-verification-1.md Verification 2 finding 4 and V2-C2; a4-absence-read-stage2-implementation.md finding on the failed-INSERT tier A witness. Evidence state at registration: UNVERIFIED classification (INFERRED from code that the 30 s is a tier A double artifact, not engine or product behaviour). V2-C2 asks to reword the follow-up; the suggested follow-up is the double change plus a real-partition measurement."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity",
+    "retry-loops"
+  ]
+}

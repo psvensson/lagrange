@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "aws-azure-provisioning-docker-group-grant-decision",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "The owner has decided whether the AWS and Azure provisioning scripts keep their docker group grant (with an approval, its conditions and the census coverage) or lose it (the grant removed from both scripts and the census extended to forbid it), and the decision is recorded; if removal, the scripts are changed in a follow-up.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/aws-azure-provisioning-docker-group-grant-decision/evidence/receipt.json",
+      "requiredReceipts": [
+        "owner-decision-recorded",
+        "scripts-and-census-aligned-with-decision",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Decision quest. Options: (1) remove the grant from both scripts (container commands then need another route, the scripts use sudo or a rootless setup: design); (2) approve it with the same conditions as GCP (dedicated disposable VM, narrow service account, no production credentials, restricted network, exact image, bounded lifetime, verified teardown), which needs those conditions in both scripts; (3) delete the two scripts if nothing runs them (check for callers by git grep). No spend authorization is implied. Not an execution target today."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b6-verification-2.md C4 (and finding table); b6-verification-3.md; PROGRESS.md eleventh update. Evidence state at registration: MEASURED (b6 verification 2 C4; the lines are in the committed scripts). b6 verification 2 states they are outside the census and pre-existing; the census globs docs/benchmarks/cloud/*.sh after verification 3 (the verifier killed a docker grant in a new cloud script), so whether the existing two files are now flagged by the census or excused is UNVERIFIED: confirm by running the census."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

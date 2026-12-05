@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "selected-test-host-capability-declaration",
+  "epic": "apparatus-release-consolidation",
+  "statement": "A test that needs a host capability (unprivileged user namespaces, privileged ports, docker, a specific kernel feature) declares it in one registry; the selector refuses or flags a selection whose declared capability is not provided by the hosted image workflow configuration, so the class fails before publication instead of on main.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/selected-test-host-capability-declaration/evidence/receipt.json",
+      "requiredReceipts": [
+        "capability-registry-declares-userns-for-the-install-test",
+        "selection-missing-hosted-capability-flagged-red-witness",
+        "existing-hosted-gate-step-provides-and-proves-it",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Class record; the immediate repair (the hosted gate step that provides and proves unprivileged user namespaces, with a contract assertion) belongs to the sealed quest hosted-gate-user-namespace-capability and is NOT redone here. Owner: the test classification manifests (test/manifests, the shard classes) and the hosted workflow contract test (test/release/project-hardening-contracts.test.js); reuse the existing impact-contract registry shape, no second registry. Design first: how many tests need a non-default capability is not measured (UNVERIFIED: census by git grep for unshare, sudo, docker, port numbers below 1024)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md twelfth update; read-only gh run view of 47514656668 (head 419c03a47, workflow ci, conclusion failure); the repair is the sealed quest hosted-gate-user-namespace-capability. Evidence state at registration: MEASURED (hosted ci run 47514656668, gate job, Ordinary proof: unshare: write failed /proc/self/uid_map: Operation not permitted; the local gate and lab allow it). Run 47514656668 failed 1 of 73 files; 72 passed (PROGRESS twelfth update). The gh log line quoted is from the failed job log."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity",
+    "admission-gating"
+  ]
+}

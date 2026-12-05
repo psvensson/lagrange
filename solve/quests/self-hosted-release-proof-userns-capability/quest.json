@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "self-hosted-release-proof-userns-capability",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "It is measured, for the image the self-hosted GCP release-proof runner VMs actually run, whether unprivileged user namespaces are available; if they are not, the full-gate release-proof job provides and proves them before its first test-running step by the same declared mechanism as the hosted jobs, and a release proof that needs a capability its runner lacks is refused up front by name.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/self-hosted-release-proof-userns-capability/evidence/receipt.json",
+      "requiredReceipts": [
+        "runner-image-userns-state-measured-on-a-gcp-runner-vm",
+        "release-proof-installer-test-outcome-on-that-runner",
+        "if-restricted-step-provides-and-proves-capability-before-tests",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: .github/workflows/full-gate.yml (gate job) and the GCP runner VM image preparation; the mechanism is the hosted repair (sysctl kernel.apparmor_restrict_unprivileged_userns provision and a probe) or the AppArmor-profile route; do not copy the step by hand without the one capability declaration (selected-test-host-capability-declaration is the class owner). The first step is a measurement on a runner VM (no cloud spend beyond an existing runner; if a fresh VM must be created the GCP spend custody rules apply). Two UNVERIFIED links to check: that the release proof test selection includes the installer test (run-release-proof.js runs npm run test:ci and other steps; this record did not trace whether the installer test is in them), and the runner image identity and kernel setting. The C5 report explicitly leaves this out of its scope and asks for a follow-up record."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c5-hosted-userns-fix-verification-1.md (finding 8 and the coverage table); .github/workflows/full-gate.yml (the gate job on [self-hosted, gcp]; node scripts/run-release-proof.js). Evidence state at registration: UNVERIFIED (inference from the hosted failure and the workflow runner labels; nothing measured on the runner). C5 verification finding 8 (UNVERIFIED; \"per the owner rule, record it as a follow-up quest\") and its coverage table row for full-gate.yml gate on self-hosted gcp (\"probably yes (run-release-proof.js), out of scope as not hosted\"). The workflow file lines: runs-on [self-hosted, gcp] for the gate and node scripts/run-release-proof.js as its release-proof command. Whether the runner image is Ubuntu 24.04 is UNVERIFIED."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}
