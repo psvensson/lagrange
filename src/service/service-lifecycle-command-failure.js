@@ -89,9 +89,6 @@ const SERVICE_LIFECYCLE_COMMAND_LITERAL = Object.freeze({
   ERROR_NAME: 'ServiceLifecycleCommandError',
 });
 
-const LOCAL_STR_ARTIFACT_PAYLOAD_STORE_UNAVAILABLE =
-  'artifact_payload_store_unavailable';
-const LOCAL_STR_ARTIFACT_PAYLOAD_MISSING = 'artifact_payload_missing';
 const RUNTIME_ACCESS_POLICY_PROJECTION_UNAVAILABLE =
   RUNTIME_ACCESS_POLICY_ERROR_CODE.PROJECTION_UNAVAILABLE;
 
@@ -111,12 +108,12 @@ function commandFailure(code, stage, path, message, detail = {}) {
 }
 
 const ARTIFACT_PAYLOAD_FAILURE_CLASS = Object.freeze({
-  [LOCAL_STR_ARTIFACT_PAYLOAD_STORE_UNAVAILABLE]: Object.freeze({
+  [ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE]: Object.freeze({
     code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.STORE_UNAVAILABLE,
     known: true,
     stage: SERVICE_LIFECYCLE_COMMAND_STAGE.COMMAND,
   }),
-  [LOCAL_STR_ARTIFACT_PAYLOAD_MISSING]: Object.freeze({
+  [ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_MISSING]: Object.freeze({
     code: SERVICE_LIFECYCLE_COMMAND_ERROR_CODE.PAYLOAD_MISSING,
     known: true,
     stage: SERVICE_LIFECYCLE_COMMAND_STAGE.ARTIFACT,
@@ -202,6 +199,33 @@ function unclassifiedFailure(command) {
   };
 }
 
+// The keys of a store error's detail a wire client may see, and only for the
+// typed retryable store-unavailable outcome: what the publish client needs to
+// recognise and pace its retry. Every other store error code carries no
+// detail on the wire (an in-process caller keeps the whole detail on the
+// error), so no table name, cluster-wide counter or driver text reaches it.
+const STORE_UNAVAILABLE_WIRE_DETAIL_KEYS = Object.freeze([
+  'reason', 'retryAfterMs',
+]);
+
+function storeErrorWireDetail(error) {
+  const detail = {};
+  if (error.code !== ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE) {
+    return detail;
+  }
+  for (const key of STORE_UNAVAILABLE_WIRE_DETAIL_KEYS) {
+    if (Object.hasOwn(error.detail, key)) detail[key] = error.detail[key];
+  }
+  return detail;
+}
+
+function wireDetailOf(error, known) {
+  if (error instanceof ArtifactPayloadStoreError) {
+    return storeErrorWireDetail(error);
+  }
+  return known ? error.detail : {};
+}
+
 function describeFailure(error, command) {
   const delegated = classifyDelegatedFailure(error, command);
   const lifecycle = error instanceof ServiceLifecycleCommandError;
@@ -209,7 +233,7 @@ function describeFailure(error, command) {
   return {
     code: lifecycle ? error.code : delegated.code,
     detail: {
-      ...(known ? error.detail : {}),
+      ...wireDetailOf(error, known),
       ...(delegated.known ? {ownerCode: error.code} : {}),
       path: known ? error.path : delegated.path,
       stage: lifecycle ? error.stage : delegated.stage,

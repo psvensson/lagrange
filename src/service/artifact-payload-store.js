@@ -4,24 +4,28 @@
  * the sole chunked write / seal / verified-read / reclaim owner for the
  * internal `artifact_payloads` + `artifact_payload_chunks` system tables.
  *
- * All persistence goes through the injected `executeInternal(sql, params)`
- * executor on the NORMAL replicated write path — no filesystem, no CDC or
- * system-table-cache reads, no separate blob store. Chunk bytes ride as
+ * Every WRITE goes through the injected `executeInternal(sql, params)`
+ * executor on the NORMAL replicated write path — no filesystem, no
+ * system-table-cache reads, no separate blob store. Every READ is an owner
+ * fact (artifact-payload-store-owner-fact-read.js) through the injected
+ * `readLeaderRows` gateway port: an absence or completeness conclusion is
+ * drawn only from the artifact partitions' leader at a read point that has
+ * applied everything it committed, and an unavailable owner fact is the typed
+ * retryable STORE_UNAVAILABLE outcome, never absence. Chunk bytes ride as
  * base64 TEXT because Raft log entries are JSON-serialized and raw binary
  * SQL parameters do not survive replication; every digest is computed
  * over the DECODED bytes.
  *
  * Write discipline: a duplicate-key INSERT on a replicated table surfaces as
  * an opaque participant failure, never a clean constraint error, so no
- * caught INSERT error is ever trusted to mean "already exists" — the row
- * is re-read and compared instead. Sealing is a guarded single-row UPDATE
- * (state UPLOADING -> SEALED) verified by re-read, so byte-identical
- * retries converge to SEALED from any interruption point while a
- * conflicting retry fails closed with a typed error.
+ * caught INSERT error is ever trusted to mean "already exists" — the owner
+ * fact is read and compared instead. A write's own acknowledgement of one
+ * affected row proves its conclusion (no re-read). Sealing is a guarded
+ * single-row UPDATE (state UPLOADING -> SEALED), so byte-identical retries
+ * converge to SEALED from any interruption point while a conflicting retry
+ * fails closed with a typed error.
  */
 
-import {SYSTEM_TABLE_NAME} from
-  '../bootstrap/system-table-schemas-constants.js';
 import {ARTIFACT_PAYLOAD_STATE} from
   '../bootstrap/system-table-artifact-schema-definitions.js';
 import {
@@ -43,90 +47,62 @@ import {
   payloadIdentityConflicts,
   projectPayloadRow,
   sha256DigestOf,
-  sqlLiteral,
   validateBeginRequest,
   validatePutRequest,
   validateReclaimRequest,
   validateSealRequest,
   validateStagedChunkRequest,
 } from './artifact-payload-store-contract.js';
-
-const PAYLOAD_TABLE = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOADS;
-const CHUNK_TABLE = SYSTEM_TABLE_NAME.ARTIFACT_PAYLOAD_CHUNKS;
-const PAYLOAD_COLUMN_LIST =
-  'payload_digest, artifact_digest, media_type, total_size, ' +
-  'chunk_count, state, created_at, sealed_at';
-const CHUNK_COLUMN_LIST =
-  'payload_digest, chunk_number, chunk_digest, chunk_size, ' +
-  'chunk_bytes_base64';
-
-const SELECT_PAYLOAD_SQL =
-  `SELECT ${PAYLOAD_COLUMN_LIST} FROM ${PAYLOAD_TABLE} ` +
-  'WHERE payload_digest = $1';
-const SELECT_PAYLOADS_BY_ARTIFACT_SQL =
-  `SELECT ${PAYLOAD_COLUMN_LIST} FROM ${PAYLOAD_TABLE} ` +
-  'WHERE artifact_digest = $1';
-const SELECT_PAYLOADS_BY_STATE_SQL =
-  `SELECT ${PAYLOAD_COLUMN_LIST} FROM ${PAYLOAD_TABLE} ` +
-  'WHERE state = $1';
-const INSERT_PAYLOAD_SQL =
-  `INSERT INTO ${PAYLOAD_TABLE} (${PAYLOAD_COLUMN_LIST}) ` +
-  'VALUES ($1, $2, $3, $4, $5, $6, $7, $8)';
-const SEAL_PAYLOAD_SQL =
-  `UPDATE ${PAYLOAD_TABLE} SET state = $1, sealed_at = $2 ` +
-  'WHERE payload_digest = $3 AND state = $4';
-const MARK_PAYLOAD_RECLAIMING_SQL =
-  `UPDATE ${PAYLOAD_TABLE} SET state = $1 ` +
-  'WHERE payload_digest = $2 AND state = $3';
-const DELETE_RECLAIMING_PAYLOAD_SQL =
-  `DELETE FROM ${PAYLOAD_TABLE} WHERE payload_digest = $1 AND state = $2`;
-const SELECT_CHUNK_SQL =
-  `SELECT ${CHUNK_COLUMN_LIST} FROM ${CHUNK_TABLE} ` +
-  'WHERE payload_digest = $1 AND chunk_number = $2';
-// The multi-row chunk read DELIBERATELY does not project payload_digest:
-// the engine serves single-table system-table selects whose projection
-// includes the table's primary-key field from the node-local
-// authoritative view, which merges rows keyed by that single field - and
-// that would collapse every chunk row into one per payload. Omitting the
-// key (the caller already holds it) keeps this read on the normal
-// partition read path that returns every row.
-const SELECT_CHUNKS_SQL =
-  'SELECT chunk_number, chunk_digest, chunk_size, chunk_bytes_base64 ' +
-  `FROM ${CHUNK_TABLE} ` +
-  'WHERE payload_digest = $1 ORDER BY chunk_number';
-const INSERT_CHUNK_SQL =
-  `INSERT INTO ${CHUNK_TABLE} (${CHUNK_COLUMN_LIST}) ` +
-  'VALUES ($1, $2, $3, $4, $5)';
-const DELETE_PAYLOAD_CHUNKS_SQL =
-  `DELETE FROM ${CHUNK_TABLE} WHERE payload_digest = $1`;
+import {createStoreOwnerFactReader} from
+  './artifact-payload-store-owner-fact-read.js';
+import {
+  CHUNK_TABLE,
+  DELETE_PAYLOAD_CHUNKS_SQL,
+  DELETE_RECLAIMING_PAYLOAD_SQL,
+  INSERT_CHUNK_SQL,
+  INSERT_PAYLOAD_SQL,
+  MARK_PAYLOAD_RECLAIMING_SQL,
+  PAYLOAD_TABLE,
+  SEAL_PAYLOAD_SQL,
+  SELECT_CHUNK_SQL,
+  SELECT_PAYLOAD_SQL,
+  SELECT_PAYLOADS_BY_ARTIFACT_SQL,
+  SELECT_PAYLOADS_BY_STATE_SQL,
+  chunkRangeStatements,
+  renderParamsInline,
+} from './artifact-payload-store-statements.js';
 
 const TYPE_FUNCTION = 'function';
-const SQL_PARAM_PATTERN = /\$(\d+)/gu;
-
-function resultRows(result) {
-  return result?.results || result?.rows || [];
-}
+const SINGLE_AFFECTED_ROW = 1;
 
 function positiveIntOrDefault(value, defaultValue) {
   return Number.isInteger(value) && value > 0 ? value : defaultValue;
 }
 
-function renderParamsInline(sql, params) {
-  return sql.replace(SQL_PARAM_PATTERN, (_match, rawIndex) => {
-    const paramIndex = Number(rawIndex) - 1;
-    if (paramIndex < 0 || paramIndex >= params.length) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
-        ARTIFACT_PAYLOAD_MESSAGE.QUERY_FAILED,
-      );
-    }
-    return sqlLiteral(params[paramIndex]);
-  });
-}
-
 function chunkNumberSortKey(row) {
   const parsed = parseNonNegativeInt(row?.chunk_number);
   return parsed === null ? Number.MAX_SAFE_INTEGER : parsed;
+}
+
+// The write's own acknowledged count: the engine's canonical affectedRows
+// (an absent or non-count field is unknown, never zero).
+function affectedRowsOf(result) {
+  const affectedRows = result?.affectedRows;
+  return Number.isSafeInteger(affectedRows) && affectedRows >= 0 ?
+    affectedRows : null;
+}
+
+function uploadingPayloadRowOf(identity, createdAt) {
+  return {
+    artifact_digest: identity.artifactDigest,
+    chunk_count: identity.chunkCount,
+    created_at: createdAt,
+    media_type: identity.mediaType,
+    payload_digest: identity.payloadDigest,
+    sealed_at: 0,
+    state: ARTIFACT_PAYLOAD_STATE.UPLOADING,
+    total_size: identity.totalSize,
+  };
 }
 
 function assertPayloadWritableOrSealed(row, payloadDigest) {
@@ -256,8 +232,9 @@ function assertChunkRowFitsPayload(payloadRow, chunk, chunkSizeBytes) {
 }
 
 function createStoreConfig(options) {
-  const {executeInternal, nowProvider = Date.now} = options;
-  if (typeof executeInternal !== TYPE_FUNCTION) {
+  const {executeInternal, nowProvider = Date.now, readLeaderRows} = options;
+  if (typeof executeInternal !== TYPE_FUNCTION ||
+      typeof readLeaderRows !== TYPE_FUNCTION) {
     throw new TypeError(ARTIFACT_PAYLOAD_MESSAGE.CONSTRUCTOR_REQUIRES);
   }
   return {
@@ -277,13 +254,16 @@ function createStoreConfig(options) {
       options.maxPendingUploads, ARTIFACT_PAYLOAD_DEFAULT_MAX_PENDING_UPLOADS,
     ),
     nowProvider,
+    readLeaderRows,
   };
 }
 
 /**
  * Create the artifact payload store owner.
  *
- * @param {object} options {executeInternal (required), nowProvider,
+ * @param {object} options {executeInternal (required, writes only),
+ *   readLeaderRows (required, the owner-fact gateway reader port: (table,
+ *   sql, params, readOptions) -> gateway read result), nowProvider,
  *   chunkSizeBytes, maxPayloadBytes, maxPendingUploads,
  *   maxPendingUploadBytes, logger}
  * @return {object} frozen store surface
@@ -298,15 +278,18 @@ function createArtifactPayloadStore(options = {}) {
     maxPendingUploadBytes,
     maxPendingUploads,
     nowProvider,
+    readLeaderRows,
   } = config;
+  const ownerFacts = createStoreOwnerFactReader(readLeaderRows);
 
-  async function runQuery(sql, params) {
+  async function runWrite(sql, params) {
     const result = await executeInternal(
       renderParamsInline(sql, params), []);
     if (result?.success === false) {
       failTyped(
         ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
-        result?.error || ARTIFACT_PAYLOAD_MESSAGE.QUERY_FAILED,
+        ARTIFACT_PAYLOAD_MESSAGE.QUERY_FAILED,
+        {error: result.error},
       );
     }
     return result;
@@ -314,14 +297,19 @@ function createArtifactPayloadStore(options = {}) {
 
   const activeReclaims = new Set();
 
+  async function readOwnerFactRows(tableName, sql, params) {
+    return ownerFacts.readRows(tableName, renderParamsInline(sql, params));
+  }
+
   async function readPayloadRow(payloadDigest) {
-    const result = await runQuery(SELECT_PAYLOAD_SQL, [payloadDigest]);
-    return resultRows(result)[0] || null;
+    const rows = await readOwnerFactRows(
+      PAYLOAD_TABLE, SELECT_PAYLOAD_SQL, [payloadDigest]);
+    return rows[0] || null;
   }
 
   async function readPayloadsByState(state) {
-    const result = await runQuery(SELECT_PAYLOADS_BY_STATE_SQL, [state]);
-    return resultRows(result);
+    return readOwnerFactRows(
+      PAYLOAD_TABLE, SELECT_PAYLOADS_BY_STATE_SQL, [state]);
   }
 
   async function readPendingPayloadRows() {
@@ -335,10 +323,9 @@ function createArtifactPayloadStore(options = {}) {
   }
 
   async function readChunkRow(payloadDigest, chunkNumber) {
-    const result = await runQuery(
-      SELECT_CHUNK_SQL, [payloadDigest, chunkNumber],
-    );
-    return resultRows(result)[0] || null;
+    const rows = await readOwnerFactRows(
+      CHUNK_TABLE, SELECT_CHUNK_SQL, [payloadDigest, chunkNumber]);
+    return rows[0] || null;
   }
 
   function requireIdentityMatch(row, identity) {
@@ -382,41 +369,48 @@ function createArtifactPayloadStore(options = {}) {
     return null;
   }
 
+  // The payload row another writer holds after this insert did not apply one
+  // row (a duplicate key surfaces as an opaque failure, `insertError`): the
+  // owner fact decides, an absent row re-raises the failure.
+  async function adoptConcurrentRow(identity, insertError) {
+    const concurrent = await readPayloadRow(identity.payloadDigest);
+    if (!concurrent) {
+      throw insertError ?? new ArtifactPayloadStoreError(
+        ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
+        ARTIFACT_PAYLOAD_MESSAGE.INSERT_NOT_APPLIED,
+        {payloadDigest: identity.payloadDigest},
+      );
+    }
+    assertPayloadWritableOrSealed(concurrent, identity.payloadDigest);
+    return requireIdentityMatch(concurrent, identity);
+  }
+
   async function insertOrAdoptUploadingRow(identity) {
+    const createdAt = Number(nowProvider());
+    let insertError = null;
     try {
-      await runQuery(INSERT_PAYLOAD_SQL, [
+      const acknowledged = await runWrite(INSERT_PAYLOAD_SQL, [
         identity.payloadDigest,
         identity.artifactDigest,
         identity.mediaType,
         identity.totalSize,
         identity.chunkCount,
         ARTIFACT_PAYLOAD_STATE.UPLOADING,
-        Number(nowProvider()),
+        createdAt,
         0,
       ]);
-    } catch (insertError) {
-      const concurrent = await readPayloadRow(identity.payloadDigest);
-      if (!concurrent) {
-        throw insertError;
+      if (affectedRowsOf(acknowledged) === SINGLE_AFFECTED_ROW) {
+        return uploadingPayloadRowOf(identity, createdAt);
       }
-      assertPayloadWritableOrSealed(concurrent, identity.payloadDigest);
-      return requireIdentityMatch(concurrent, identity);
+    } catch (error) {
+      insertError = error;
     }
-    const written = await readPayloadRow(identity.payloadDigest);
-    if (!written) {
-      failTyped(
-        ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
-        ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_ROW_UNREADABLE,
-        {payloadDigest: identity.payloadDigest},
-      );
-    }
-    assertPayloadWritableOrSealed(written, identity.payloadDigest);
-    return requireIdentityMatch(written, identity);
+    return adoptConcurrentRow(identity, insertError);
   }
 
   async function writeChunkIdempotently(chunk) {
     try {
-      await runQuery(INSERT_CHUNK_SQL, [
+      await runWrite(INSERT_CHUNK_SQL, [
         chunk.payloadDigest,
         chunk.chunkNumber,
         chunk.chunkDigest,
@@ -438,10 +432,11 @@ function createArtifactPayloadStore(options = {}) {
   async function readVerifiedPayloadBytes(payloadRow) {
     const payloadDigest = payloadRow.payload_digest;
     const expectedChunkCount = Number(payloadRow.chunk_count);
-    const result = await runQuery(SELECT_CHUNKS_SQL, [payloadDigest]);
+    const ownerFactChunkRows = await ownerFacts.readRowBatches(
+      CHUNK_TABLE, chunkRangeStatements(payloadDigest, expectedChunkCount));
     // Re-establish numeric chunk ordering in JS because distributed ORDER BY
     // compares as strings (10 sorts before 2).
-    const chunkRows = resultRows(result).slice().sort(
+    const chunkRows = ownerFactChunkRows.sort(
       (left, right) => chunkNumberSortKey(left) - chunkNumberSortKey(right));
     if (chunkRows.length > expectedChunkCount) {
       failTyped(
@@ -478,22 +473,35 @@ function createArtifactPayloadStore(options = {}) {
     return assembled;
   }
 
-  async function sealPayloadRow(payloadDigest) {
-    await runQuery(SEAL_PAYLOAD_SQL, [
+  // The guarded UPDATE's own acknowledgement of one row proves the
+  // transition. Any other count means no row changed here: the owner fact
+  // tells an already SEALED payload (an idempotent retry) from a reclaimed or
+  // absent one.
+  async function sealPayloadRow(payloadRow) {
+    const payloadDigest = payloadRow.payload_digest;
+    const sealedAt = Number(nowProvider());
+    const acknowledged = await runWrite(SEAL_PAYLOAD_SQL, [
       ARTIFACT_PAYLOAD_STATE.SEALED,
-      Number(nowProvider()),
+      sealedAt,
       payloadDigest,
       ARTIFACT_PAYLOAD_STATE.UPLOADING,
     ]);
-    const sealed = await readPayloadRow(payloadDigest);
-    if (!sealed || sealed.state !== ARTIFACT_PAYLOAD_STATE.SEALED) {
+    if (affectedRowsOf(acknowledged) === SINGLE_AFFECTED_ROW) {
+      return {
+        ...payloadRow,
+        sealed_at: sealedAt,
+        state: ARTIFACT_PAYLOAD_STATE.SEALED,
+      };
+    }
+    const current = await readPayloadRow(payloadDigest);
+    if (!current || current.state !== ARTIFACT_PAYLOAD_STATE.SEALED) {
       failTyped(
         ARTIFACT_PAYLOAD_ERROR_CODE.SEAL_FAILED,
-        ARTIFACT_PAYLOAD_MESSAGE.SEAL_UNVERIFIED,
+        ARTIFACT_PAYLOAD_MESSAGE.SEAL_NOT_APPLIED,
         {payloadDigest},
       );
     }
-    return sealed;
+    return current;
   }
 
   async function beginStagedPayload(request = {}) {
@@ -577,7 +585,7 @@ function createArtifactPayloadStore(options = {}) {
       });
     }
     await readVerifiedPayloadBytes(payloadRow);
-    const sealedRow = await sealPayloadRow(validated.payloadDigest);
+    const sealedRow = await sealPayloadRow(payloadRow);
     const payload = projectPayloadRow(sealedRow);
     logger?.info?.(ARTIFACT_PAYLOAD_MESSAGE.SEALED_LOG, {
       chunkCount: payload.chunkCount,
@@ -608,7 +616,7 @@ function createArtifactPayloadStore(options = {}) {
     activeReclaims.add(digest);
     try {
       if (row.state === ARTIFACT_PAYLOAD_STATE.UPLOADING) {
-        await runQuery(MARK_PAYLOAD_RECLAIMING_SQL, [
+        await runWrite(MARK_PAYLOAD_RECLAIMING_SQL, [
           ARTIFACT_PAYLOAD_STATE.RECLAIMING,
           digest,
           ARTIFACT_PAYLOAD_STATE.UPLOADING,
@@ -621,8 +629,8 @@ function createArtifactPayloadStore(options = {}) {
       if (!fenced || fenced.state !== ARTIFACT_PAYLOAD_STATE.RECLAIMING) {
         return null;
       }
-      await runQuery(DELETE_PAYLOAD_CHUNKS_SQL, [digest]);
-      await runQuery(DELETE_RECLAIMING_PAYLOAD_SQL, [
+      await runWrite(DELETE_PAYLOAD_CHUNKS_SQL, [digest]);
+      await runWrite(DELETE_RECLAIMING_PAYLOAD_SQL, [
         digest,
         ARTIFACT_PAYLOAD_STATE.RECLAIMING,
       ]);
@@ -734,10 +742,9 @@ function createArtifactPayloadStore(options = {}) {
         ARTIFACT_PAYLOAD_MESSAGE.DIGEST_FORMAT_INVALID,
       );
     }
-    const result = await runQuery(
-      SELECT_PAYLOADS_BY_ARTIFACT_SQL, [artifactDigest],
-    );
-    const sealedRows = resultRows(result)
+    const artifactRows = await readOwnerFactRows(
+      PAYLOAD_TABLE, SELECT_PAYLOADS_BY_ARTIFACT_SQL, [artifactDigest]);
+    const sealedRows = artifactRows
       .filter((row) => row.state === ARTIFACT_PAYLOAD_STATE.SEALED)
       .sort(newestSealedFirst);
     if (sealedRows.length === 0) {

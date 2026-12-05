@@ -20,6 +20,9 @@
  * not distort the data-affinity matrix).
  */
 
+import {
+  readAuthoritativeControlPlaneRows,
+} from '../../control-plane/control-plane-system-table-gateway.js';
 import {createArtifactPayloadStore} from
   '../../service/artifact-payload-store.js';
 
@@ -75,6 +78,17 @@ function buildEngineBackedStore(sqlQueryEngine, options) {
     logger: options.logger,
     maxPayloadBytes: tunables.maxPayloadBytes,
     nowProvider: () => Date.now(),
+    // Every read of the store is an owner fact (readOwnerFact) over the
+    // engine's control-plane gateway, resolved when the read is issued;
+    // executeInternal above carries the store's writes only.
+    readLeaderRows: (tableName, sql, params, readOptions) =>
+      readAuthoritativeControlPlaneRows(
+        sqlQueryEngine.controlPlaneSystemTableGateway,
+        tableName,
+        sql,
+        params,
+        readOptions,
+      ),
   });
 }
 

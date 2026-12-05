@@ -1,0 +1,47 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "artifact-payload-absence-owner-fact-read",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "seal-absence-red-on-lagging-follower",
+      "passed": true,
+      "detail": "Tier A witness test/service/artifact-payload-seal-follower-absence.test.js: 25 of 25 on the repaired source; against base source 13 of 25 fail, the seal and the chunk put on a SEALED payload answering artifact_payload_chunk_missing or CONFLICTING_PAYLOAD drawn from a lagging follower (re-measured by the independent verifier). Mutant M11a (readChunkRow back on the plain read) turns the sealed-path chunk witness and the store-level failed-INSERT witness red."
+    },
+    {
+      "id": "owner-fact-seal-read-sealed-or-typed-unavailable",
+      "passed": true,
+      "detail": "The seal reads the payload row and the chunk ranges on the owner fact only: sealed through a qualified leader read, the typed artifact_payload_store_unavailable with an owner-fact reason otherwise. The zero-row UPDATE branch is decided on the owner fact (already sealed: idempotent; RECLAIMING or absent: SEAL_FAILED; unavailable: typed unavailable), red against mutant M16; an acknowledgement without a count is never taken as applied (M14). Batches of the chunk-range read must share serving node, replica and term (red against M19, and M13b for the unbounded last range at multiples of 8). test/service/artifact-payload-store-owner-fact-read.test.js 134 of 134."
+    },
+    {
+      "id": "fresh-leader-behind-commit-is-unavailable-not-absent",
+      "passed": true,
+      "detail": "Tier A: reason owner_fact_apply_behind_commit. Tier B on a real receiver (test/cdc/cdc-owner-fact-artifact-chunks.test.js, 8 of 8): reason owner_fact_election_log_not_applied. Ceiling: tier B exercises a single batch of 5 chunks; a multi-batch read over a real receiver is not exercised."
+    },
+    {
+      "id": "store-absence-read-census",
+      "passed": true,
+      "detail": "Every absence conclusion of the store is drawn from the owner fact: payload row, chunk ranges, the chunk-row site (two call sites: the chunk put on a SEALED payload witnessed in tier A; the failed-INSERT site witnessed at store level only, because the tier A replica double makes the executor redeliver for its 30 s budget) and the seal zero-row branch. Verification: 26 of 26 mutants killed."
+    },
+    {
+      "id": "no-second-read-path",
+      "passed": true,
+      "detail": "One executeInternal call site in the store (runWrite, writes only); every store SELECT goes through the owner-fact reader; the plain SQL path carries no store read; nothing changed under the control plane, the receiver or the router (verification 1, by grep and diff)."
+    },
+    {
+      "id": "publish-client-bounded-retry-on-typed-unavailable",
+      "passed": true,
+      "detail": "test/service/artifact-payload-publish-client-retry.test.js 31 of 31: begin, chunk and seal are retried within the hint-bounded wait (at most 5 attempts; the hint, else 500 ms; ceiling 5000 ms); nothing but the typed unavailable outcome is retried (QUERY_FAILED with an owner-fact reason is not: mutant M15 red). The retry runs on the real wire projection of the failure (describeFailure); only the PostgreSQL-wire JSON hop is substituted: that the detail survives the live wire (SQLSTATE XX000 with JSON detail ownerCode, reason, stage and retryAfterMs when hinted) is inferred from the code path and not executed end to end. The Scenario B driver has its own retry, which does not recognise the typed outcome (recorded follow-up)."
+    },
+    {
+      "id": "contract-and-test-text-corrected",
+      "passed": true,
+      "detail": "ArtifactPayloadStoreError.detail has one spelling; contract messages corrected; architecture/contracts/authority-and-recovery.md names every store read that is an owner fact; architecture/images-distributed-public-seam.md states the XX000 outcome and its exact wire keys (a retryable SQLSTATE class is a recorded follow-up). Wire detail: only the typed unavailable outcome carries store detail on the wire, and only reason and retryAfterMs beside the ownerCode and stage every failure already carried; the 15 store codes that exist at base produce identical wire detail in both trees; for QUERY_FAILED the driver text no longer reaches the wire. test/service/service-lifecycle-command-failure-wire-detail.test.js 26 of 26 (allowlist removed: 20 of 26 red)."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent Opus subagent verifier (did not write the change), acceleration coordination record 2026-12-05, report a4-absence-read-verification-1.md: verification 1 REJECT (registry pair naming a missing contract; two unwitnessed absence decisions), verification 2 after corrective stage 3: APPROVE with conditions, no blocking findings (26 of 26 mutants killed; no assertion weakened; static checks clean). Conditions applied by the lead: the seam text names the exact wire keys; receipt ceilings stated; generated shard classes refreshed and the impact-contract registry re-run. Not exercised: the live three-node publish over real PostgreSQL wire (lab), multi-batch reads over real receivers, duplicate-chunk latency on a real partition."
+    }
+  ]
+}

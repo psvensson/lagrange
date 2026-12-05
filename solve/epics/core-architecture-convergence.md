@@ -12,6 +12,7 @@ quests:
   - core-convergence-rs-raft-readiness-baseline
   - transaction-decision-write-certified-single-row
   - reservation-orphan-release-owner-fact-read
+  - artifact-payload-absence-owner-fact-read
 authorizes:
   - architecture
   - docs

@@ -47,6 +47,9 @@ const ARTIFACT_PAYLOAD_ERROR_CODE = Object.freeze({
     'artifact_payload_pending_upload_limit_exceeded',
   QUERY_FAILED: 'artifact_payload_query_failed',
   SEAL_FAILED: 'artifact_payload_seal_failed',
+  // The artifact partitions' owner fact is unavailable: retryable, never an
+  // absence conclusion. The lifecycle classifies it as STORE_UNAVAILABLE.
+  STORE_UNAVAILABLE: 'artifact_payload_store_unavailable',
 });
 
 const ARTIFACT_PAYLOAD_MESSAGE = Object.freeze({
@@ -67,12 +70,17 @@ const ARTIFACT_PAYLOAD_MESSAGE = Object.freeze({
   CHUNK_SIZE_MISMATCH:
     'a chunk decoded size differs from its expected chunk size',
   CONSTRUCTOR_REQUIRES:
-    'createArtifactPayloadStore requires an executeInternal function',
+    'createArtifactPayloadStore requires executeInternal and ' +
+    'readLeaderRows functions',
   DIGEST_FORMAT_INVALID:
     'digest must use the sha256:<64 lowercase hex> format',
   INPUT_DIGEST_MISMATCH:
     'the provided bytes do not hash to the claimed payload digest',
+  INSERT_NOT_APPLIED:
+    'the payload row insert was acknowledged without applying one row',
   MEDIA_TYPE_REQUIRED: 'artifact payload requires a non-empty media type',
+  OWNER_FACT_UNAVAILABLE:
+    'the artifact payload owner fact is unavailable',
   PAYLOAD_CONFLICT:
     'an existing payload row conflicts with the requested identity',
   PAYLOAD_DIGEST_MISMATCH:
@@ -81,8 +89,6 @@ const ARTIFACT_PAYLOAD_MESSAGE = Object.freeze({
   PAYLOAD_OVERSIZED: 'the payload exceeds the configured byte bound',
   PAYLOAD_RECLAIMING:
     'the payload row is actively being reclaimed and cannot accept writes',
-  PAYLOAD_ROW_UNREADABLE:
-    'the payload row is unreadable after a verified write',
   PAYLOAD_SIZE_MISMATCH:
     'the stored payload size differs from the sealed metadata',
   PAYLOAD_UNSEALED: 'the payload row exists but is not SEALED',
@@ -94,8 +100,8 @@ const ARTIFACT_PAYLOAD_MESSAGE = Object.freeze({
   RECLAIM_MIN_AGE_INVALID:
     'minAgeMs must be a non-negative safe integer',
   SEALED_LOG: 'artifact payload sealed',
-  SEAL_UNVERIFIED:
-    'the payload row did not verify as SEALED after the guarded seal',
+  SEAL_NOT_APPLIED:
+    'the guarded seal applied no row and the payload is not SEALED',
   TOTAL_SIZE_INVALID: 'total_size must be a positive safe integer',
 });
 
@@ -104,7 +110,9 @@ class ArtifactPayloadStoreError extends Error {
     super(message);
     this.name = ARTIFACT_PAYLOAD_STORE_ERROR_NAME;
     this.code = code;
-    this.details = Object.freeze({...details});
+    // `detail` is the one spelling a lifecycle failure projection reads
+    // (service-lifecycle-command-failure.js describeFailure).
+    this.detail = Object.freeze({...details});
   }
 }
 

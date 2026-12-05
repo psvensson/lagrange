@@ -78,6 +78,10 @@ import {
   createArtifactPayloadStore,
 } from '../../src/service/artifact-payload-store.js';
 import {
+  createCaughtUpLeaderReader,
+  selectRowsThrough,
+} from '../test-helpers/artifact-payload-owner-fact-reader.js';
+import {
   loadComponentPayloadThroughStore,
 } from '../../src/service/artifact-payload-loader.js';
 import {normalizeExternalServiceManifest} from
@@ -338,6 +342,8 @@ describe('developer-journey-j1-j2-j3.integration', () => {
     storeDb = createStoreDatabase();
     artifactPayloadStore = createArtifactPayloadStore({
       executeInternal: storeDb.executeInternal,
+      readLeaderRows: createCaughtUpLeaderReader(
+        selectRowsThrough(storeDb.executeInternal)),
     });
 
     // Control-plane and metadata owners
@@ -1021,6 +1027,8 @@ describe('developer-journey-j1-j2-j3.integration', () => {
       // Create second node command owner sharing the same replicated store database
       const node2Store = createArtifactPayloadStore({
         executeInternal: storeDb.executeInternal,
+        readLeaderRows: createCaughtUpLeaderReader(
+          selectRowsThrough(storeDb.executeInternal)),
       });
       const node2Owner = {
         artifactPayloadStore: node2Store,

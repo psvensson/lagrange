@@ -4,12 +4,14 @@
  *
  * Drives the store through a real in-memory SQLite database whose two
  * tables are created from the REAL registered schemas
- * (generateCreateTableSQL / generateCreateIndexSQL over
- * ARTIFACT_PAYLOADS_SCHEMA and ARTIFACT_PAYLOAD_CHUNKS_SCHEMA), with an
+ * (test-helpers/artifact-payload-store-fixture.js), with an
  * executeInternal shim that translates the store's $n parameter grammar
  * to SQLite placeholders and — mirroring production replicated-write
  * semantics — surfaces every SQLite failure as an opaque
- * participant-failure result, never a clean constraint error.
+ * participant-failure result, never a clean constraint error. The store's
+ * reads are owner facts answered by a caught-up leader double over the same
+ * database; the owner-fact reads themselves are
+ * artifact-payload-store-owner-fact-read.test.js.
  *
  * Proves: multi-chunk put → seal → verified read round-trip; idempotent
  * byte-identical retries (including convergence to SEALED from any
@@ -22,15 +24,9 @@
 
 import {createHash} from 'node:crypto';
 
-import Database from 'better-sqlite3';
-
 import {test} from '../../src/test-helpers/tap.js';
-import {generateCreateIndexSQL, generateCreateTableSQL} from
-  '../../src/bootstrap/system-table-schema-sql.js';
 import {
-  ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
   ARTIFACT_PAYLOAD_STATE,
-  ARTIFACT_PAYLOADS_SCHEMA,
 } from '../../src/bootstrap/system-table-artifact-schema-definitions.js';
 import {
   publishArtifactThroughLifecycleSql,
@@ -39,17 +35,19 @@ import {
   ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ArtifactPayloadStoreError,
-  createArtifactPayloadStore,
 } from '../../src/service/artifact-payload-store.js';
+import {
+  OPAQUE_FAILURE,
+  START_NOW,
+  TEST_CHUNK_SIZE,
+  createPayloadStoreFixture,
+  healthyStore,
+} from '../test-helpers/artifact-payload-store-fixture.js';
 
-const TEST_CHUNK_SIZE = 8;
 const CONFLICTING_CHUNK_SIZE = 4;
-const START_NOW = 10_000;
 const ONE_MIB = 1024 * 1024;
 const MEDIA_TYPE = 'application/wasm';
 const OTHER_MEDIA_TYPE = 'application/octet-stream';
-const OPAQUE_FAILURE =
-  'Distributed operation failed due to participant failures';
 // 37 bytes -> 5 chunks of 8, 8, 8, 8, 5 at TEST_CHUNK_SIZE.
 const PAYLOAD_TEXT = 'the-artifact-payload-bytes-0123456789';
 const ARTIFACT_SEED = 'artifact-identity-seed';
@@ -90,66 +88,6 @@ function chunkSlicesOf(bytes, chunkSize) {
     slices.push(bytes.subarray(offset, offset + chunkSize));
   }
   return slices;
-}
-
-// The executeInternal shim: $n params -> SQLite placeholders, reads
-// return {rows}, writes return {affectedRows}; every SQLite error
-// surfaces as the opaque participant-failure result the replicated
-// write path produces (the store must never parse failure text).
-function createExecuteInternal(database) {
-  return async (sql, params = []) => {
-    const ordered = [];
-    const translated = params.length === 0 ?
-      sql :
-      sql.replace(/\$(\d+)/g, (_match, position) => {
-        ordered.push(params[Number(position) - 1]);
-        return '?';
-      });
-    try {
-      const statement = database.prepare(translated);
-      if (statement.reader) {
-        return {rows: statement.all(...ordered), success: true};
-      }
-      const info = statement.run(...ordered);
-      return {affectedRows: info.changes, success: true};
-    } catch {
-      return {error: OPAQUE_FAILURE, success: false};
-    }
-  };
-}
-
-function createPayloadStoreFixture(options = {}) {
-  const database = new Database(':memory:');
-  for (const schema of [
-    ARTIFACT_PAYLOADS_SCHEMA,
-    ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
-  ]) {
-    database.exec(generateCreateTableSQL(schema));
-    for (const indexSql of generateCreateIndexSQL(schema)) {
-      database.exec(indexSql);
-    }
-  }
-  const executeInternal = createExecuteInternal(database);
-  const nowRef = {now: START_NOW};
-  const store = createArtifactPayloadStore({
-    chunkSizeBytes: options.chunkSizeBytes ?? TEST_CHUNK_SIZE,
-    executeInternal: options.wrapExecute ?
-      options.wrapExecute(executeInternal, database) :
-      executeInternal,
-    maxPayloadBytes: options.maxPayloadBytes,
-    maxPendingUploadBytes: options.maxPendingUploadBytes,
-    maxPendingUploads: options.maxPendingUploads,
-    nowProvider: () => nowRef.now,
-  });
-  return {database, executeInternal, nowRef, store};
-}
-
-function healthyStore(fixture, options = {}) {
-  return createArtifactPayloadStore({
-    chunkSizeBytes: options.chunkSizeBytes ?? TEST_CHUNK_SIZE,
-    executeInternal: fixture.executeInternal,
-    nowProvider: () => fixture.nowRef.now,
-  });
 }
 
 function allPayloadRows(database) {
@@ -513,7 +451,7 @@ test('corruption reads refuse typed naming the failing chunk', async (t) => {
     (error) => {
       t.equal(error.code, ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_MISSING,
         'a deleted chunk row reads as CHUNK_MISSING');
-      t.equal(error.details.chunkNumber, 2,
+      t.equal(error.detail.chunkNumber, 2,
         'the error names the missing chunk');
     },
   );
@@ -533,7 +471,7 @@ test('corruption reads refuse typed naming the failing chunk', async (t) => {
         ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_DIGEST_MISMATCH,
         'same-length tampering reads as CHUNK_DIGEST_MISMATCH ' +
           'over the decoded bytes');
-      t.equal(error.details.chunkNumber, 1,
+      t.equal(error.detail.chunkNumber, 1,
         'the error names the tampered chunk');
     },
   );
@@ -551,7 +489,7 @@ test('corruption reads refuse typed naming the failing chunk', async (t) => {
       t.equal(error.code,
         ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_SIZE_MISMATCH,
         'a decoded-size mismatch reads as CHUNK_SIZE_MISMATCH');
-      t.equal(error.details.chunkNumber, 3,
+      t.equal(error.detail.chunkNumber, 3,
         'the error names the truncated chunk');
     },
   );

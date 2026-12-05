@@ -2365,6 +2365,30 @@
         "test/rebalancer/failed-authoritative-read-admission-verdict.test.js"
       ]
     },
+    "artifact-payload-store-owner-fact": {
+      "description": "Every read of the artifact payload store (payload row by digest, rows by state, rows by artifact digest, one chunk row, the chunk range batches) is an owner fact of its artifact partition (readOwnerFact through the gateway port): READY rows through ownerFactRows; an UNAVAILABLE owner fact is the typed retryable artifact_payload_store_unavailable outcome (detail ownerCode, reason, retryAfterMs), never rows and never an absence conclusion. A write's own acknowledgement (affectedRows equal one) decides the begin and seal transitions; any other acknowledgement is decided on the owner fact. The publish client retries only that typed outcome, a fixed number of times, at its retryExecute seam.",
+      "owners": [
+        "src/control-plane/control-plane-owner-fact-read.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/partition/partition-service-remote-query-methods.js",
+        "src/bootstrap/shared/artifact-payload-store-setup.js",
+        "src/service/artifact-payload-publish-client.js",
+        "src/service/artifact-payload-publish-retry.js",
+        "src/service/artifact-payload-store-contract.js",
+        "src/service/artifact-payload-store-owner-fact-read.js",
+        "src/service/artifact-payload-store-statements.js",
+        "src/service/artifact-payload-store.js",
+        "src/service/service-lifecycle-command-failure.js"
+      ],
+      "tests": [
+        "test/cdc/cdc-owner-fact-artifact-chunks.test.js",
+        "test/service/artifact-payload-publish-client-retry.test.js",
+        "test/service/artifact-payload-seal-follower-absence.test.js",
+        "test/service/artifact-payload-store-owner-fact-read.test.js",
+        "test/service/artifact-payload-store.test.js",
+        "test/service/service-lifecycle-command-failure-wire-detail.test.js"
+      ]
+    },
     "locking-read-reciprocal-committed-exclusion": {
       "description": "Authoritative FOR_UPDATE locking-read reservations and participant PREPARE/COMMIT/SQL application enforce reciprocal committed exclusion in the same partition log order solely from durable SQLite state; gateway cleanup clears only process-local bookkeeping and never mutates durable reservations.",
       "owners": [
@@ -5207,6 +5231,41 @@
         "test/rebalancer/services-inventory-owner-fact-siblings.test.js",
         "test/rebalancer/replace-target-binding-owner-fact-retry.test.js",
         "test/rebalancer/failed-authoritative-read-admission-verdict.test.js"
+      ]
+    },
+    "artifact-payload-store-owner-fact-read": {
+      "description": "The owner-fact read (producer), answered at the artifact partitions' receiver, and the artifact payload store, its setup seam and its lifecycle failure projection change together: what READY and UNAVAILABLE mean at the receiver is what the store concludes (absence, completeness) and refuses as the typed retryable store-unavailable outcome, which the publish client retries.",
+      "endpoints": [
+        {
+          "id": "owner-fact-read",
+          "owners": [
+            "src/control-plane/control-plane-owner-fact-read.js",
+            "src/control-plane/control-plane-owner-fact-read-contract.js",
+            "src/partition/partition-service-remote-query-methods.js"
+          ]
+        },
+        {
+          "id": "artifact-payload-store-consumers",
+          "owners": [
+            "src/bootstrap/shared/artifact-payload-store-setup.js",
+            "src/service/artifact-payload-publish-client.js",
+            "src/service/artifact-payload-publish-retry.js",
+            "src/service/artifact-payload-store-contract.js",
+            "src/service/artifact-payload-store-owner-fact-read.js",
+            "src/service/artifact-payload-store-statements.js",
+            "src/service/artifact-payload-store.js",
+            "src/service/service-lifecycle-command-failure.js"
+          ]
+        }
+      ],
+      "contract": "artifact-payload-store-owner-fact",
+      "witnessTests": [
+        "test/cdc/cdc-owner-fact-artifact-chunks.test.js",
+        "test/service/artifact-payload-publish-client-retry.test.js",
+        "test/service/artifact-payload-seal-follower-absence.test.js",
+        "test/service/artifact-payload-store-owner-fact-read.test.js",
+        "test/service/artifact-payload-store.test.js",
+        "test/service/service-lifecycle-command-failure-wire-detail.test.js"
       ]
     },
     "locking-read-acquire-and-participant-prepare": {

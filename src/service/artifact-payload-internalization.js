@@ -18,9 +18,11 @@
  * artifact without a payloadDescriptor — an OCI container — is skipped.
  */
 
-import {ArtifactPayloadStoreError} from './artifact-payload-store.js';
+import {
+  ARTIFACT_PAYLOAD_ERROR_CODE,
+  ArtifactPayloadStoreError,
+} from './artifact-payload-store.js';
 
-const STORE_UNAVAILABLE_CODE = 'artifact_payload_store_unavailable';
 const STORE_UNAVAILABLE_MESSAGE = 'artifact payload store is unavailable';
 
 const INTERNALIZATION_SKIP_REASON = Object.freeze({
@@ -48,7 +50,7 @@ async function internalizeResolvedArtifact(options = {}) {
   const payloadDescriptor = artifact?.payloadDescriptor || null;
   if (!store) {
     throw new ArtifactPayloadStoreError(
-      STORE_UNAVAILABLE_CODE,
+      ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
       STORE_UNAVAILABLE_MESSAGE,
     );
   }
@@ -88,7 +90,7 @@ async function internalizeResolvedArtifact(options = {}) {
 async function internalizeInstallPayload(owner, resolvedArtifact) {
   if (!owner.artifactPayloadStore) {
     throw new ArtifactPayloadStoreError(
-      STORE_UNAVAILABLE_CODE,
+      ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
       STORE_UNAVAILABLE_MESSAGE,
     );
   }

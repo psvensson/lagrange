@@ -67,18 +67,24 @@ import {
 } from '../partition/partition-group-raft-controls.js';
 import {TEST_BOOT_INCARNATION} from '../test-helpers/boot-incarnation-fixture.js';
 
-const TABLE = SYSTEM_TABLE_NAME.REPLICA_OPERATIONS;
+// The table a group hosts: its name, schema, the statement a raft write or a
+// seeded row uses (rowParams maps (operationId, replicaId) to its parameters)
+// and the statement the owner-fact draft reads. The default is the ledger.
+const LEDGER_TABLE = Object.freeze({
+  tableName: SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
+  schema: Object.freeze({columns: [
+    {name: 'operation_id', type: 'TEXT', primaryKey: true},
+    {name: 'workflow_step', type: 'TEXT'},
+  ]}),
+  insertSql: 'INSERT INTO replica_operations (operation_id, workflow_step) VALUES (?, ?)',
+  readSql: 'SELECT operation_id, workflow_step FROM replica_operations ' +
+    'WHERE operation_id = ?',
+  rowParams: (operationId, replicaId) => [operationId, replicaId],
+});
+const TABLE = LEDGER_TABLE.tableName;
 const PARTITION = INITIAL_PARTITION_IDS[TABLE];
+const READ_SQL = LEDGER_TABLE.readSql;
 const NODES = Object.freeze(['owner-fact-node-a', 'owner-fact-node-b', 'owner-fact-node-c']);
-const MEMBERS = Object.freeze(NODES.map((nodeId, index) =>
-  Object.freeze([`${PARTITION}-r${index + 1}`, nodeId])));
-const SCHEMA = Object.freeze({columns: [
-  {name: 'operation_id', type: 'TEXT', primaryKey: true},
-  {name: 'workflow_step', type: 'TEXT'},
-]});
-const INSERT_SQL = 'INSERT INTO replica_operations (operation_id, workflow_step) VALUES (?, ?)';
-const READ_SQL = 'SELECT operation_id, workflow_step FROM replica_operations ' +
-  'WHERE operation_id = ?';
 const RAFT_TIMING = Object.freeze({
   heartbeatIntervalMs: 20,
   electionTimeoutMinMs: 150,
@@ -137,7 +143,11 @@ function ownerFactDraft(params, overrides = {}) {
  * @param {string} testFileUrl - The test file (port allocation identity).
  * @return {Promise<Object>} The group surface (see the returned members).
  */
-async function openLedgerGroupSurface(t, testFileUrl) {
+async function openLedgerGroupSurface(t, testFileUrl, ledger = LEDGER_TABLE) {
+  const table = ledger.tableName;
+  const partition = INITIAL_PARTITION_IDS[table];
+  const members = Object.freeze(NODES.map((nodeId, index) =>
+    Object.freeze([`${partition}-r${index + 1}`, nodeId])));
   ConfigurationManager.resetInstance();
   LoggingService.resetInstance();
   ConfigurationManager.getInstance().initialize({node: {id: NODES[0]}, raft: RAFT_TIMING});
@@ -163,8 +173,8 @@ async function openLedgerGroupSurface(t, testFileUrl) {
     }
   });
   group = await formAdmittedGroup({
-    partitionId: PARTITION, members: MEMBERS, tempPrefix: 'owner-fact-group-',
-    serviceOptions: {tableId: TABLE, tableName: TABLE, schema: SCHEMA},
+    partitionId: partition, members, tempPrefix: 'owner-fact-group-',
+    serviceOptions: {tableId: table, tableName: table, schema: ledger.schema},
     budgetMs: FORMATION_BUDGET_MS, transport: raft.network,
   });
   const {services} = group;
@@ -201,7 +211,7 @@ async function openLedgerGroupSurface(t, testFileUrl) {
   function redirectAnswerOf(targetNodeId) {
     const next = redirects.get(targetNodeId);
     return {success: false, error: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
-      failureCode: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER, partitionId: PARTITION,
+      failureCode: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER, partitionId: partition,
       redirect: QUERY_RESPONSE_TYPE.LEADER_REDIRECT, leaderAddress: next.unifiedAddress};
   }
 
@@ -253,13 +263,13 @@ async function openLedgerGroupSurface(t, testFileUrl) {
     const local = serviceOfNode(nodeId);
     const cache = new SystemTableCache();
     cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.INSERT, {
-      partition_id: PARTITION, table_id: TABLE,
+      partition_id: partition, table_id: table,
       ...(leaderNodeId === null ? {} : {leader_node_id: leaderNodeId}),
     });
     for (const service of services) {
       cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.INSERT, {
         service_id: service.replicaId, replica_id: service.replicaId,
-        service_type: SERVICE_TYPE.PARTITION, partition_id: PARTITION,
+        service_type: SERVICE_TYPE.PARTITION, partition_id: partition,
         node_id: service.nodeId, address: service.unifiedAddress,
         status: SERVICE_STATUS.ACTIVE,
       });
@@ -296,7 +306,7 @@ async function openLedgerGroupSurface(t, testFileUrl) {
       queryExecutor: sqlQueryEngine.queryExecutor,
       publishLeader(publishedNodeId) {
         cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.UPDATE, {
-          partition_id: PARTITION, table_id: TABLE, leader_node_id: publishedNodeId,
+          partition_id: partition, table_id: table, leader_node_id: publishedNodeId,
         });
       },
       // The gateway's leader-qualified read, as every strict consumer asks it.
@@ -317,7 +327,7 @@ async function openLedgerGroupSurface(t, testFileUrl) {
 
   // A raft write through the leader; answers the applied index it reached.
   const writeRow = (leader, operationId) => writeThroughLeader(group, leader, {
-    sql: INSERT_SQL, params: [operationId, leader.replicaId],
+    sql: ledger.insertSql, params: ledger.rowParams(operationId, leader.replicaId),
     entryId: `owner-fact-write-${operationId}`});
 
   return {
@@ -338,7 +348,7 @@ async function openLedgerGroupSurface(t, testFileUrl) {
     },
     // A raft write through the leader, not awaited: its pending answer.
     issueWrite(leader, operationId) {
-      return leader.executeQuery(INSERT_SQL, [operationId, leader.replicaId],
+      return leader.executeQuery(ledger.insertSql, ledger.rowParams(operationId, leader.replicaId),
         {entryId: `owner-fact-write-${operationId}`});
     },
     // Hold, pending, the leader's sends that tell a follower the commit
@@ -359,7 +369,7 @@ async function openLedgerGroupSurface(t, testFileUrl) {
     },
     // The row as one replica holds it: `workflow_step` names that replica.
     seedRow(service, operationId) {
-      service.db.prepare(INSERT_SQL).run(operationId, service.replicaId);
+      service.db.prepare(ledger.insertSql).run(...ledger.rowParams(operationId, service.replicaId));
     },
     setReachable(nodeId, reachable) {
       if (reachable) unreachable.delete(nodeId);

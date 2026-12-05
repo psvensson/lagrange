@@ -99,7 +99,17 @@ required or permitted.
   write-conflict detection at prepare and apply.
 - Across sessions and nodes: an autocommit read is a follower-local snapshot
   read. A committed autocommit write becomes visible on another node after
-  replication; no staleness bound is documented.
+  replication; no staleness bound is documented. The `PUBLISH SERVICE ARTIFACT`
+  store is the exception it names for itself: whether a payload row or a chunk
+  is absent is decided only on the artifact partitions' owner fact, and an
+  unavailable owner fact is the typed retryable `service_lifecycle_store_unavailable`
+  outcome that the publish client retries a fixed number of times, never an
+  absence. It reaches a PostgreSQL-wire client as SQLSTATE `XX000` with a JSON
+  `detail` of exactly `ownerCode`, `reason`, `stage` and, only when the owner
+  hinted one, `retryAfterMs`; no other store error carries a store detail on
+  the wire. A
+  retryable SQLSTATE class for it does not exist yet (recorded follow-up); the
+  client recognises it from that detail.
 - Transactions through `db.transaction`: one coordinator, two-phase commit
   (`PARTICIPANT_PREPARE` + `PARTICIPANT_DECISION`) for every nonempty
   transaction including single-participant transactions; a failed statement

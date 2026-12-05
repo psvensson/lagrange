@@ -69,13 +69,11 @@ async function readVerifiedSealedPayloadIfFound(store, target) {
   return {found: true, payloadDigest, sealed};
 }
 
-const STORE_UNAVAILABLE_CODE = 'artifact_payload_store_unavailable';
-
 async function loadComponentPayloadThroughStore(owner, target) {
   const store = owner?.artifactPayloadStore;
   if (!store) {
     throw new ArtifactPayloadStoreError(
-      STORE_UNAVAILABLE_CODE,
+      ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
       ARTIFACT_PAYLOAD_LOADER_MESSAGE.STORE_UNAVAILABLE,
       {artifactDigest: target?.artifactDigest},
     );

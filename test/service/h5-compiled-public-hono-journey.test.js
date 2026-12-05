@@ -74,6 +74,10 @@ import {
   createArtifactPayloadStore,
 } from '../../src/service/artifact-payload-store.js';
 import {
+  createCaughtUpLeaderReader,
+  selectRowsThrough,
+} from '../test-helpers/artifact-payload-owner-fact-reader.js';
+import {
   decodeCanonicalPartialValue,
   validateValueAgainstSchema,
 } from '../../src/service/call-canonical-partial-codec.js';
@@ -199,11 +203,15 @@ function createInMemoryArtifactStore() {
       return {rows: stmt.all(...params), success: true};
     }
     const info = stmt.run(...params);
-    return {changes: info.changes, rows: [], success: true};
+    return {affectedRows: info.changes, rows: [], success: true};
   };
   return {
     db,
-    store: createArtifactPayloadStore({executeInternal}),
+    store: createArtifactPayloadStore({
+      executeInternal,
+      readLeaderRows:
+        createCaughtUpLeaderReader(selectRowsThrough(executeInternal)),
+    }),
   };
 }
 

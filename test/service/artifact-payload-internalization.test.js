@@ -44,6 +44,13 @@ import {
   attachArtifactPayloadStore,
 } from '../../src/bootstrap/shared/artifact-payload-store-setup.js';
 
+import {SYSTEM_TABLE_NAME} from
+  '../../src/bootstrap/system-table-schemas-constants.js';
+import {CONTROL_PLANE_READ_LEADER_MODE} from
+  '../../src/control-plane/control-plane-system-table-gateway-constants.js';
+import {createCaughtUpLeaderReader} from
+  '../test-helpers/artifact-payload-owner-fact-reader.js';
+
 const ARTIFACT_DIGEST = `sha256:${'a'.repeat(64)}`;
 const PAYLOAD_BYTES = Buffer.from('wasm component payload fixture bytes');
 const PAYLOAD_DIGEST = `sha256:${createHash('sha256')
@@ -408,11 +415,22 @@ test('an absent store refuses WASM artifacts and non-WASM artifacts bind unchang
     'the gate never queries the store for a container artifact');
 });
 
-function makeEngineStub(executed) {
+// The engine's internal SQL path answers the store's WRITES (one affected
+// row); its control-plane gateway answers the store's READS as the owner fact
+// of a caught-up leader holding no row (the gateway is substituted, the
+// store's reader port and readOwnerFact are real).
+function makeEngineStub(executed, gatewayReads = []) {
+  const readLeaderRows = createCaughtUpLeaderReader(async () => []);
   return {
+    controlPlaneSystemTableGateway: {
+      readAuthoritativeRows: async (tableName, sql, params, options) => {
+        gatewayReads.push({options, sql, tableName});
+        return readLeaderRows(tableName, sql, params, options);
+      },
+    },
     executeQuery: async (sql, params, options) => {
       executed.push({sql, params, options});
-      return {success: true, rows: []};
+      return {affectedRows: 1, rows: [], success: true};
     },
     getTablePartitions: () => [],
     parse: () => null,
@@ -424,12 +442,13 @@ function makeEngineStub(executed) {
 test('the attachment binds ONE shared store to both owners over the ' +
   'dedicated coordination session', async (t) => {
   const executed = [];
+  const gatewayReads = [];
   const commandOwner = {};
   const bindingOwner = {};
   const store = attachArtifactPayloadStore({
     serviceLifecycleCommandOwner: commandOwner,
     deploymentBindingOwner: bindingOwner,
-    sqlQueryEngine: makeEngineStub(executed),
+    sqlQueryEngine: makeEngineStub(executed, gatewayReads),
   });
   t.ok(store, 'a store is attached');
   t.equal(commandOwner.artifactPayloadStore, store);
@@ -438,9 +457,23 @@ test('the attachment binds ONE shared store to both owners over the ' +
   const missing = await store.findSealedPayloadByArtifactDigest(
     ARTIFACT_DIGEST);
   t.same(missing, {found: false});
+  t.equal(gatewayReads.length, 1, 'the lookup is one gateway read');
+  t.equal(gatewayReads[0].tableName, SYSTEM_TABLE_NAME.ARTIFACT_PAYLOADS);
+  t.equal(gatewayReads[0].options.leaderMode,
+    CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+    'the absence is concluded from a leader-required owner fact');
+  t.equal(executed.length, 0, 'a read never rides the plain SQL path');
+  await store.beginStagedPayload({
+    artifactDigest: ARTIFACT_DIGEST,
+    chunkCount: 1,
+    mediaType: EXTERNAL_SERVICE_MEDIA_TYPE.WASM_COMPONENT,
+    payloadDigest: PAYLOAD_DIGEST,
+    totalSize: PAYLOAD_BYTES.length,
+  });
   t.equal(executed[0].options.sessionId,
     ARTIFACT_PAYLOAD_COORDINATION_SESSION,
-    'store SQL rides the coordination session without issuingServiceId');
+    'store write SQL rides the coordination session without ' +
+    'issuingServiceId');
 
   const again = attachArtifactPayloadStore({
     serviceLifecycleCommandOwner: commandOwner,

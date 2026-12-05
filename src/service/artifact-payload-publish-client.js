@@ -18,6 +18,7 @@ import {
   ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
   parseNonNegativeInt,
 } from './artifact-payload-store-contract.js';
+import {createStoreUnavailableRetry} from './artifact-payload-publish-retry.js';
 
 const PUBLISH_ARTIFACT_SQL = 'PUBLISH SERVICE ARTIFACT $1';
 const PUBLISH_RPC_LABEL = Object.freeze({
@@ -62,10 +63,6 @@ const PUBLISH_CLIENT_MESSAGE = Object.freeze({
 function sha256DigestOf(buffer) {
   return SHA256_PREFIX +
     createHash(HASH_ALGORITHM).update(buffer).digest(HEX_ENCODING);
-}
-
-function invokeDirectly(fn) {
-  return fn();
 }
 
 function toPayloadBuffer(bytes) {
@@ -115,7 +112,10 @@ function validatePublishClientRequest(request) {
     manifest: request.manifest,
     mediaType: request.mediaType || DEFAULT_MEDIA_TYPE,
     payloadDigest,
-    retryExecute: request.retryExecute ?? invokeDirectly,
+    // An injected retryExecute replaces the default exactly; the default
+    // repeats only the typed store-unavailable outcome, within a bound.
+    retryExecute: request.retryExecute ??
+      createStoreUnavailableRetry(request.timeSource),
     totalSize: buffer.length,
   };
 }
@@ -187,7 +187,10 @@ async function uploadBoundedChunks(params) {
  * Publish one artifact through bounded chunked `PUBLISH SERVICE ARTIFACT $1`
  * RPCs (`begin` -> `chunk` 0..N-1 -> `seal`).
  *
- * @param {object} request
+ * @param {object} request `{execute, artifactDigest, bytes, ...}`;
+ *   `retryExecute(fn, label)` replaces the default retry (the typed
+ *   store-unavailable outcome, a fixed number of attempts), whose waits run
+ *   on `timeSource` ({now, setTimeout}; unsupplied, the host clock).
  * @return {Promise<object>} frozen verified server publish metadata
  */
 async function publishArtifactThroughLifecycleSql(request = {}) {

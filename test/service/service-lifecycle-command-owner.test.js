@@ -2,15 +2,9 @@ import {createHash, generateKeyPairSync, sign} from 'node:crypto';
 import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
 
-import Database from 'better-sqlite3';
-
 import {
-  ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
-  ARTIFACT_PAYLOADS_SCHEMA,
   ARTIFACT_PAYLOAD_STATE,
 } from '../../src/bootstrap/system-table-artifact-schema-definitions.js';
-import {generateCreateIndexSQL, generateCreateTableSQL} from
-  '../../src/bootstrap/system-table-schema-sql.js';
 import {TABLES} from '../../src/constants/index.js';
 import {createSystemMetadataOwners} from
   '../../src/control-plane/owners/index.js';
@@ -21,8 +15,9 @@ import {PUBLISH_ARTIFACT_ACTION} from
   '../../src/query/service-lifecycle-sql-contract.js';
 import {
   ARTIFACT_PAYLOAD_ERROR_CODE,
-  createArtifactPayloadStore,
 } from '../../src/service/artifact-payload-store.js';
+import {createPayloadStoreFixture} from
+  '../test-helpers/artifact-payload-store-fixture.js';
 import {normalizeExternalServiceManifest} from
   '../../src/service/external-service-manifest.js';
 import {
@@ -403,28 +398,8 @@ describe('service lifecycle command and catalog composition', () => {
 
   it('validates manifest, descriptor, signature policy, tenant package_id, ' +
     'and pending upload limit on PUBLISH_ARTIFACT', async () => {
-    const db = new Database(':memory:');
-    for (const schema of [
-      ARTIFACT_PAYLOADS_SCHEMA,
-      ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
-    ]) {
-      db.exec(generateCreateTableSQL(schema));
-      for (const indexSql of generateCreateIndexSQL(schema)) {
-        db.exec(indexSql);
-      }
-    }
-    const store = createArtifactPayloadStore({
+    const {database: db, store} = createPayloadStoreFixture({
       chunkSizeBytes: 8,
-      executeInternal: async (sql) => {
-        try {
-          const stmt = db.prepare(sql);
-          return stmt.reader ?
-            {rows: stmt.all(), success: true} :
-            {affectedRows: stmt.run().changes, success: true};
-        } catch (error) {
-          return {error: error.message, success: false};
-        }
-      },
       maxPendingUploads: 1,
     });
     const {privateKey, publicKey} = generateKeyPairSync('ed25519');
@@ -650,28 +625,8 @@ describe('service lifecycle command and catalog composition', () => {
   it('refuses omitted manifest on begin and seal under REQUIRED signature ' +
     'policy, avoids synthetic totalSize=0 on seal, and maps PAYLOAD_RECLAIMING',
   async () => {
-    const db = new Database(':memory:');
-    for (const schema of [
-      ARTIFACT_PAYLOADS_SCHEMA,
-      ARTIFACT_PAYLOAD_CHUNKS_SCHEMA,
-    ]) {
-      db.exec(generateCreateTableSQL(schema));
-      for (const indexSql of generateCreateIndexSQL(schema)) {
-        db.exec(indexSql);
-      }
-    }
-    const store = createArtifactPayloadStore({
+    const {database: db, store} = createPayloadStoreFixture({
       chunkSizeBytes: 16,
-      executeInternal: async (sql) => {
-        try {
-          const stmt = db.prepare(sql);
-          return stmt.reader ?
-            {rows: stmt.all(), success: true} :
-            {affectedRows: stmt.run().changes, success: true};
-        } catch (error) {
-          return {error: error.message, success: false};
-        }
-      },
     });
     const {privateKey, publicKey} = generateKeyPairSync('ed25519');
     const signaturePolicy = {

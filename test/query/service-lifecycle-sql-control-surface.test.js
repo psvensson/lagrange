@@ -48,6 +48,10 @@ import {
 import {
   createArtifactPayloadStore,
 } from '../../src/service/artifact-payload-store.js';
+import {
+  createCaughtUpLeaderReader,
+  selectRowsThrough,
+} from '../test-helpers/artifact-payload-owner-fact-reader.js';
 import {normalizeExternalServiceManifest} from
   '../../src/service/external-service-manifest.js';
 import {
@@ -270,6 +274,7 @@ function createFixturePayloadStore(options = {}) {
     chunkSizeBytes: options.chunkSizeBytes,
     executeInternal,
     nowProvider: () => now,
+    readLeaderRows: createCaughtUpLeaderReader(selectRowsThrough(executeInternal)),
   });
   const seedPayloadRow = db.prepare(
     'INSERT INTO artifact_payloads (payload_digest, artifact_digest, ' +

@@ -54,6 +54,10 @@ import {
   createArtifactPayloadStore,
 } from '../../src/service/artifact-payload-store.js';
 import {
+  createCaughtUpLeaderReader,
+  selectRowsThrough,
+} from '../test-helpers/artifact-payload-owner-fact-reader.js';
+import {
   EXTERNAL_SERVICE_EXPORT_INTERFACE,
   EXTERNAL_SERVICE_MANIFEST_SCHEMA_VERSION,
   EXTERNAL_SERVICE_MEDIA_TYPE,
@@ -404,7 +408,11 @@ describe('artifact payload durability across nodes', () => {
     fixture.payloadDescriptor = layout.payloadDescriptor;
     const {database, executeInternal} = createStoreDatabase(timeline);
     fixture.database = database;
-    fixture.store = createArtifactPayloadStore({executeInternal});
+    fixture.store = createArtifactPayloadStore({
+      executeInternal,
+      readLeaderRows: createCaughtUpLeaderReader(
+        selectRowsThrough(executeInternal)),
+    });
     fixture.catalogOwner = createSystemMetadataOwners({
       controlPlaneSystemTableGateway: createCatalogGateway(timeline),
       now: () => Date.now(),

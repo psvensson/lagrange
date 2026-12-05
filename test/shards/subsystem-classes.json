@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 365,
-    "cdc-metadata": 82,
+    "cdc-metadata": 83,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -16,7 +16,7 @@
     "query-sql": 253,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 169,
+    "services-runtime": 173,
     "solver-tooling": 8,
     "storage-partition": 282,
     "storage-raft": 172,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2958,
-  "digest": "fnv1a32-f6e68c86",
+  "censusSize": 2963,
+  "digest": "fnv1a32-781005d8",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4fda57a7",
+  "observationDigest": "fnv1a32-605b4bde",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -401,6 +401,7 @@
     "test/cdc/cdc-integration-service.test.js": "cdc-metadata",
     "test/cdc/cdc-leader-required-fresh-leader-absence.test.js": "cdc-metadata",
     "test/cdc/cdc-observability.test.js": "cdc-metadata",
+    "test/cdc/cdc-owner-fact-artifact-chunks.test.js": "cdc-metadata",
     "test/cdc/cdc-owner-fact-hosted-replica.test.js": "cdc-metadata",
     "test/cdc/cdc-owner-fact-non-leader-absence.test.js": "cdc-metadata",
     "test/cdc/cdc-owner-fact-queued-successor-acceptance.test.js": "cdc-metadata",
@@ -2700,6 +2701,9 @@
     "test/sea/runtime-file-resolution.test.js": "release-packaging",
     "test/service/adapters/adapter-conformance.test.js": "services-runtime",
     "test/service/artifact-payload-internalization.test.js": "services-runtime",
+    "test/service/artifact-payload-publish-client-retry.test.js": "services-runtime",
+    "test/service/artifact-payload-seal-follower-absence.test.js": "services-runtime",
+    "test/service/artifact-payload-store-owner-fact-read.test.js": "services-runtime",
     "test/service/artifact-payload-store.test.js": "services-runtime",
     "test/service/call-binding-route-resolver.test.js": "services-runtime",
     "test/service/call-cell-authority-custody-contracts.test.js": "services-runtime",
@@ -2750,6 +2754,7 @@
     "test/service/service-dispatcher.test.js": "services-runtime",
     "test/service/service-installation-readiness.test.js": "services-runtime",
     "test/service/service-installation-reconciler.test.js": "services-runtime",
+    "test/service/service-lifecycle-command-failure-wire-detail.test.js": "services-runtime",
     "test/service/service-lifecycle-command-owner.test.js": "services-runtime",
     "test/service/service-lifecycle-errors.test.js": "services-runtime",
     "test/service/service-lifecycle-manager.test.js": "services-runtime",
@@ -5036,6 +5041,37 @@
         "scripts",
         "test",
         "test/distributed"
+      ]
+    },
+    "test/cdc/cdc-owner-fact-artifact-chunks.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-artifact-schema-definitions.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/index.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/query/query-executor-partition-request-builders.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/service/artifact-payload-store.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/artifact-payload-owner-fact-reader.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/cdc/cdc-owner-fact-hosted-replica.test.js": {
@@ -13077,6 +13113,7 @@
     "test/integration/artifact-payload-durability.integration.test.js": {
       "files": [
         "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/owners/index.js",
         "src/runtime/wasi-component-cell-runtime.js",
         "src/service/service-lifecycle-command-contract.js",
@@ -13380,6 +13417,7 @@
     "test/integration/developer-journey-j1-j2-j3.integration.test.js": {
       "files": [
         "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/service/external-service-manifest.js"
@@ -21112,6 +21150,7 @@
     "test/query/service-lifecycle-sql-control-surface.test.js": {
       "files": [
         "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/owners/index.js",
         "src/control-plane/projection-readiness-constants.js",
@@ -33154,14 +33193,38 @@
     "test/service/artifact-payload-internalization.test.js": {
       "files": [
         "src/bootstrap/shared/startup-sql-runtime-handoff.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/owners/deployment-binding-contract.js",
         "src/service/external-service-manifest.js",
-        "src/service/service-lifecycle-command-contract.js"
+        "src/service/service-lifecycle-command-contract.js",
+        "test/test-helpers/artifact-payload-owner-fact-reader.js"
+      ]
+    },
+    "test/service/artifact-payload-seal-follower-absence.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/test-helpers/participant-protocol-double.js"
+      ]
+    },
+    "test/service/artifact-payload-store-owner-fact-read.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/service/artifact-payload-store-statements.js",
+        "src/service/artifact-payload-store.js"
       ]
     },
     "test/service/artifact-payload-store.test.js": {
       "files": [
-        "src/bootstrap/system-table-schema-sql.js"
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/service/artifact-payload-store.js"
       ]
     },
     "test/service/call-binding-route-resolver.test.js": {
@@ -33225,6 +33288,7 @@
       "files": [
         "src/authoring/index.js",
         "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/control-plane/owners/service-install-catalog-contract.js",
         "src/runtime/runtime-driver-registry.js",
@@ -33488,11 +33552,14 @@
     "test/service/service-lifecycle-command-owner.test.js": {
       "files": [
         "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/owners/index.js",
         "src/query/service-lifecycle-sql-contract.js",
+        "src/service/artifact-payload-store.js",
         "src/service/external-service-manifest.js",
         "src/service/oci-image-layout-contract.js",
-        "src/service/service-lifecycle-command-contract.js"
+        "src/service/service-lifecycle-command-contract.js",
+        "test/test-helpers/artifact-payload-store-fixture.js"
       ]
     },
     "test/service/service-local-oci-layout-builder.test.js": {

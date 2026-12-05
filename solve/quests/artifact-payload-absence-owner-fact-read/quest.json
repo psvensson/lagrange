@@ -1,0 +1,55 @@
+{
+  "schema": "solve-quest/2",
+  "id": "artifact-payload-absence-owner-fact-read",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "Every absence or completeness conclusion of the artifact payload store (seal, fetch, find, begin, chunk) is decided only on the artifact partitions' owner fact through readOwnerFact; when the owner fact is unavailable the store returns a typed retryable store-unavailable outcome that the publish client retries within a bound; and the follower-capable read and the redundant re-reads those conclusions used are deleted.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/artifact-payload-absence-owner-fact-read/evidence/receipt.json",
+      "requiredReceipts": [
+        "seal-absence-red-on-lagging-follower",
+        "owner-fact-seal-read-sealed-or-typed-unavailable",
+        "fresh-leader-behind-commit-is-unavailable-not-absent",
+        "store-absence-read-census",
+        "no-second-read-path",
+        "publish-client-bounded-retry-on-typed-unavailable",
+        "contract-and-test-text-corrected",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from hosted CI run 47496742058 on 6b3677284 (live three-node witness: PUBLISH SERVICE ARTIFACT rejected, a payload chunk row is missing). The red receipt reproduces CHUNK_MISSING through the production routing fall-through of a read whose leader answer fails transiently and a non-leader replica that has not applied the last chunk write; a red produced by any other mechanism is non-measuring. Which replica answered in the hosted run is not established and is not claimed."
+    },
+    {
+      "id": "one-canonical-read",
+      "statement": "Every store absence or completeness decision uses the existing readOwnerFact through the gateway port. No second read option, no leader-required read kind for absence, no fallback to the plain read, no compatibility alias. The plain internal SQL path stays for the store's writes only."
+    },
+    {
+      "id": "no-weakened-requirement",
+      "statement": "Chunk completeness and whole-payload digest verification at seal and fetch stay. An owner-fact refusal is never retried by the server and never mapped to absence. A read that is deleted is deleted only where the write's own acknowledgement (changes equals one) already proves the conclusion."
+    },
+    {
+      "id": "general-not-artifact-specific",
+      "statement": "No change to readOwnerFact, its receiver or the query router for this consumer. If the owner fact cannot serve a store read shape, the attempt stops and records it instead of special-casing artifacts."
+    },
+    {
+      "id": "bounded-retry-owner",
+      "statement": "The only retry of the typed store-unavailable outcome is the publish client's existing retry, bounded by the outcome's retry-after hint and a fixed attempt count or the statement deadline, for its idempotent begin, chunk and seal commands. No sleep and no retry loop in any witness; no retry in the server."
+    },
+    {
+      "id": "bounded-scope-and-claim-ceiling",
+      "statement": "Scope is the artifact payload store's reads, its setup seam, its contract codes and lifecycle failure mapping, the publish client's retry of the typed outcome, the affected store doubles and tests, the owner-fact group fixture's parameterization for the artifact partitions, and the contract and seam text. Sibling consumers (call activation lease, call-cell reduce slots, move-assignment token, migration backfill empty scan, transaction recovery MISSING, the participant-release duplicate read-point predicate, the engine's confirm-empty lane) are named follow-ups and are not changed. Component witnesses use real owners with named substitutions; this Quest does not claim the live three-node witness green and does not claim the seed stall seen in the hosted run."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "retry-loops"
+  ],
+  "sealedAt": "e2fd8f8bfbd27525de3fba07a48cffdfae4e1635"
+}

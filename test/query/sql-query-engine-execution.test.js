@@ -1362,7 +1362,7 @@ async (t) => {
       null,
     ),
     true,
-    'sessionless user-table SELECT defaults to preferLeader: true for read-after-write visibility',
+    'sessionless user-table SELECT prefers the leader (candidate ordering only; not a read-after-write guarantee)',
   );
   t.equal(
     engine.resolveSelectPreferLeader(

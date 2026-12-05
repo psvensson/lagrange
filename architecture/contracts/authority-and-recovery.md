@@ -239,7 +239,19 @@ was answered, plus the answer's transit, which the caller's deadline bounds.
 Precondition for consumers: an absence-dependent consumer (one that concludes
 from an empty result that a row does not exist) may rely only on `readOwnerFact`,
 whose receiver refuses an insufficient read point
-(`test/cdc/cdc-owner-fact-receiver-read-point.test.js`). Every other
+(`test/cdc/cdc-owner-fact-receiver-read-point.test.js`). The artifact payload
+store is such a consumer, for every read it makes: the payload row by digest
+(begin, chunk, seal, fetch, the reclaim fence), the payload rows by state
+(pending-upload bounds, reclaim candidates), the payload rows by artifact digest
+(find), one chunk row (the chunk retry after a failed insert, a chunk put on a
+sealed payload) and the chunk ranges (seal and fetch completeness, read in
+batches that must all name one serving replica and term). Each is drawn from the
+owner fact of the artifact partitions
+(`src/service/artifact-payload-store-owner-fact-read.js`); the plain internal SQL
+path carries the store's writes only. An unavailable owner fact is the typed
+retryable `artifact_payload_store_unavailable` outcome, never an absence. A
+plain `preferLeader` read only orders candidates: a transient failure falls through to a replica that may lag, so it is no
+read-after-write guarantee for such a conclusion. Every other
 leader-REQUIRED read is qualified only by the serving replica's leader role and
 can answer a row its leader's predecessor committed as absent
 (`test/cdc/cdc-leader-required-fresh-leader-absence.test.js`, open); its
